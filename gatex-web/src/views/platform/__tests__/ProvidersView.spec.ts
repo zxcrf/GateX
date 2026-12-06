@@ -8,7 +8,7 @@ import { addMockDefaultGroup, mockAccountRecord, mockAccountsSnapshot, mockAccou
 import { bumpMockProvider, mockProviderRow, setMockProbe, setMockPublishedCodes } from '@/api/mock/providerOnboardData'
 import { formatDateTime } from '@/components/house'
 import ProvidersView from '../ProvidersView.vue'
-import { $, $$, btn, captureRequests, click, menuItem, mountView, pickOption, setInput, spyConsole, waitFor } from '../../team/__tests__/helpers'
+import { $, $$, answered, btn, captureRequests, click, menuItem, mountView, pickOption, setInput, spyConsole, waitFor } from '../../team/__tests__/helpers'
 
 vi.setConfig({ testTimeout: 15000 })
 
@@ -502,7 +502,10 @@ describe('私有化部署', () => {
     expect($('[data-test=sh-save]')!.textContent!.trim()).toBe('保存')
     click($('[data-test=sh-save]'))
     await waitFor(() => cap.where('POST', '/gatex/admin/providers').length > 0)
-    await flushPromises()
+    // The POST is recorded when it is sent; the mock creates the account on a later timer. With no
+    // connection test to wait for, wait for the answer: reading the store earlier finds no account, and
+    // the account created after this test ends leaks into the next one.
+    await answered()
     const body = cap.where('POST', '/gatex/admin/providers')[0].body!
     expect(body).toMatchObject({ platform: 'openai', openai_protocol: 'passthrough', api_key: '' })
     const a = accountNamed('Qwen3 内部')
