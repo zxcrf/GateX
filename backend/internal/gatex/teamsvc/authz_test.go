@@ -461,7 +461,7 @@ func TestAuthorizationMatrix(t *testing.T) {
 	// Coverage: every exported Service method must appear in this matrix (or be
 	// listed as exempt) so a new operation cannot ship without an isolation case.
 	covered := map[string]bool{"ListPeople": true, "SetPersonStatus": true, "ResetPersonPassword": true,
-		"ListPersonMemberships": true, "ForceLogoutPerson": true, "CreatePerson": true, "DeletePerson": true, "SettleMember": true, "ResolveNativeUsers": true, "ListAllTransfers": true, "ListLeftovers": true,
+		"ListPersonMemberships": true, "NativeUserIDsByPerson": true, "ForceLogoutPerson": true, "CreatePerson": true, "DeletePerson": true, "SettleMember": true, "ResolveNativeUsers": true, "ListAllTransfers": true, "ListLeftovers": true,
 		"ListOwnTransfers": true, "Reconcile": true, "ReconcileWith": true, "Context": true, "ListTeams": true, "ListTeamSummaries": true}
 	for _, op := range teamOps() {
 		covered[methodOf[op.name]] = true
@@ -502,6 +502,8 @@ func TestAuthorizationMatrix(t *testing.T) {
 			_, err = e.svc.ResetPersonPassword(bg, ac.a, uid, "")
 			require.Equal(t, want, classify(err))
 			_, err = e.svc.ListPersonMemberships(bg, ac.a, uid)
+			require.Equal(t, want, classify(err))
+			_, err = e.svc.NativeUserIDsByPerson(bg, ac.a, uid)
 			require.Equal(t, want, classify(err))
 			_, err = e.svc.ForceLogoutPerson(bg, ac.a, uid)
 			require.Equal(t, want, classify(err))
