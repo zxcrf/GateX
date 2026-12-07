@@ -67,6 +67,15 @@ const usageLogsUpstreamRequestIDIndex = "idx_usage_logs_upstream_request_id"
 const usageLogsAPIKeyCostIndexMigration = "249_add_usage_logs_api_key_cost_index_notx.sql"
 const usageLogsAPIKeyCostIndex = "idx_usage_logs_api_key_created_cost"
 
+// GATEX-HOOK: guard audit dedup
+const guardAuditDedupIndexMigration = "gatex_0021_guard_audit_dedup_idx_notx.sql"
+
+// GATEX-HOOK: guard audit dedup
+const guardAuditDedupCreatedIndex = "idx_gatex_guard_events_dedup_created"
+
+// GATEX-HOOK: guard audit dedup
+const guardAuditDedupKeyIndex = "idx_gatex_guard_events_dedup_key"
+
 type migrationChecksumCompatibilityRule struct {
 	fileChecksum       string
 	acceptedDBChecksum map[string]struct{}
@@ -313,6 +322,21 @@ func prepareNonTransactionalMigration(ctx context.Context, db migrationConnectio
 		return dropInvalidIndexIfPresent(ctx, db, usageLogsUpstreamRequestIDIndex)
 	case usageLogsAPIKeyCostIndexMigration:
 		return dropInvalidIndexIfPresent(ctx, db, usageLogsAPIKeyCostIndex)
+	// GATEX-HOOK: guard audit dedup
+	//
+	// The two dedup indexes are what the console's repeat listing and the
+	// retention sweep read, so an invalid one is not a slow query — it is a
+	// missing index on the hottest read of the compliance trail.
+	// CREATE INDEX CONCURRENTLY IF NOT EXISTS silently skips a same-named
+	// invalid index, and the migration is then recorded as applied and never
+	// re-runs, so without this drop the index stays missing for good.
+	case guardAuditDedupIndexMigration:
+		for _, indexName := range []string{guardAuditDedupCreatedIndex, guardAuditDedupKeyIndex} {
+			if err := dropInvalidIndexIfPresent(ctx, db, indexName); err != nil {
+				return err
+			}
+		}
+		return nil
 	default:
 		return nil
 	}

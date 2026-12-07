@@ -224,6 +224,12 @@ export const routes: RouteRecordRaw[] = [
     meta: { titleKey: 'nav.announcements', access: 'member', roles: PLATFORM_ROLES, layout: 'app' }
   },
   {
+    path: '/platform/guard',
+    name: 'platform-guard',
+    component: () => import('@/views/platform/GuardView.vue'),
+    meta: { titleKey: 'nav.platformGuard', access: 'member', roles: PLATFORM_ROLES, layout: 'app' }
+  },
+  {
     path: '/platform/audit',
     name: 'platform-audit',
     component: () => import('@/views/platform/AuditLogView.vue'),

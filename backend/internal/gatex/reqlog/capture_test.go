@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	servermiddleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
@@ -667,4 +668,164 @@ func TestTapRestoresWriter(t *testing.T) {
 	s.Tap(func(c *gin.Context) { inside = c.Writer })(c)
 	require.IsType(t, &teeWriter{}, inside)
 	require.True(t, c.Writer == orig, "the tap must put the original writer back")
+}
+
+// withGuardVerdict publishes a guard verdict on the request, as the guard
+// gateway does once it has decided.
+func withGuardVerdict(c *gin.Context, v ctxkey.GuardVerdict) {
+	c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), ctxkey.GuardVerdictKey, v))
+}
+
+// A request the guard recorded is logged whatever capture_errors says: a block
+// is a 403, and the audit trail must not lose it.
+func TestCaptureGuardVerdictForcesDocument(t *testing.T) {
+	es := newFakeES(t)
+	s := newService(t, es, svcOpt{cfg: func(c *Config) { c.CaptureErrors = false }})
+	gw := newGateway(t, s, func(c *gin.Context) {
+		switch c.Request.URL.Path {
+		case "/blocked":
+			withGuardVerdict(c, ctxkey.GuardVerdict{SchemaVersion: 3, FinalAction: "block", DataLevel: 4,
+				SensitiveContent: true, HitCount: 2, SnapshotVersion: 11, PolicyVersion: 5, ExcerptMode: "strict_redacted"})
+			c.JSON(http.StatusForbidden, gin.H{"error": "blocked by guard"})
+		case "/allowed":
+			// A clean pass is no reason to log a 403.
+			withGuardVerdict(c, ctxkey.GuardVerdict{FinalAction: "allow"})
+			c.JSON(http.StatusForbidden, gin.H{"error": "plain 403"})
+		default:
+			c.JSON(http.StatusForbidden, gin.H{"error": "plain 403"})
+		}
+	})
+	for _, path := range []string{"/blocked", "/allowed", "/plain"} {
+		require.Equal(t, http.StatusForbidden, call(t, gw, http.MethodPost, path, jsonHeader(), []byte(`{"q":1}`)).status)
+	}
+	es.waitDocs(1)
+	time.Sleep(3 * s.cfg.FlushInterval)
+	docs := es.docs()
+	require.Len(t, docs, 1, "only the request the guard recorded is logged")
+	d := docs[0]
+	require.Equal(t, "/blocked", d.str("path"))
+	require.EqualValues(t, http.StatusForbidden, d.num("status_code"))
+	require.Equal(t, `{"error":"blocked by guard"}`, d.str("response_body"))
+	guard, ok := d.src["guard"].(map[string]any)
+	require.True(t, ok, "the document carries the guard object")
+	require.Equal(t, "block", guard["final_action"])
+	require.EqualValues(t, 2, guard["hit_count"])
+	require.Equal(t, false, guard["masked"])
+	require.EqualValues(t, 3, guard["schema_version"], "the verdict's schema version is kept")
+	require.EqualValues(t, 4, guard["data_level"])
+	require.Equal(t, true, guard["sensitive_content"])
+	require.EqualValues(t, 11, guard["snapshot_version"])
+	require.EqualValues(t, 5, guard["policy_version"])
+	require.Equal(t, "strict_redacted", guard["excerpt_mode"],
+		"the mode is stored: it is what makes masked unambiguous")
+}
+
+// Every field of the verdict reaches the guard object; a writer that predates
+// schema_version gets 1.
+func TestCaptureGuardSummaryMapping(t *testing.T) {
+	ctx := context.WithValue(context.Background(), ctxkey.GuardVerdictKey, ctxkey.GuardVerdict{
+		SchemaVersion: 4, FinalAction: "mask", DataLevel: 3, SensitiveContent: true, AttachmentHit: true,
+		Masked: true, ExemptApplied: "allowlist", SnapshotVersion: 12, PolicyVersion: 7, HitCount: 2,
+		ExcerptMode: "raw_excerpt",
+	})
+	require.Equal(t, &GuardSummary{
+		SchemaVersion: 4, FinalAction: "mask", DataLevel: 3, SensitiveContent: true, AttachmentHit: true,
+		Masked: true, ExemptApplied: "allowlist", SnapshotVersion: 12, PolicyVersion: 7, HitCount: 2,
+		ExcerptMode: "raw_excerpt",
+	}, captureGuard(ctx))
+
+	old := context.WithValue(context.Background(), ctxkey.GuardVerdictKey, ctxkey.GuardVerdict{FinalAction: "block"})
+	require.Equal(t, 1, captureGuard(old).SchemaVersion, "a writer that predates the field")
+
+	require.Nil(t, captureGuard(context.Background()), "no verdict, no guard object")
+	require.Nil(t, captureGuard(context.WithValue(context.Background(), ctxkey.GuardVerdictKey, ctxkey.GuardVerdict{})),
+		"a verdict without an action is no verdict")
+}
+
+// The audit trail keeps the inbound body: the guard gateway publishes it before
+// masking the body in place, and the tap stores that, not what the upstream got.
+func TestCaptureGuardRawBody(t *testing.T) {
+	es := newFakeES(t)
+	s := newService(t, es, svcOpt{})
+	const raw = `{"messages":[{"content":"my secret prompt"}]}`
+	const masked = `{"messages":[{"content":"[REDACTED]"}]}`
+	var handlerSaw atomic.Value
+	gw := newGateway(t, s, func(c *gin.Context) {
+		if c.Request.URL.Path == "/masked" {
+			// What the guard gateway does: publish the inbound body, then mask
+			// the body the rest of the chain reads.
+			c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), ctxkey.GuardRawBodyKey, []byte(raw)))
+			withGuardVerdict(c, ctxkey.GuardVerdict{FinalAction: "mask", HitCount: 1, Masked: true, ExcerptMode: "masked_context"})
+		}
+		c.Request.Body = httputil.NewPrereadBody([]byte(masked))
+		got, err := io.ReadAll(c.Request.Body)
+		require.NoError(t, err)
+		handlerSaw.Store(string(got))
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
+
+	call(t, gw, http.MethodPost, "/masked", jsonHeader(), []byte(raw))
+	require.Equal(t, masked, handlerSaw.Load(), "the chain reads the masked body")
+	d := es.waitDocs(1)[0]
+	require.Equal(t, raw, d.str("request_body"), "the document keeps the inbound body")
+	require.EqualValues(t, len(raw), d.num("request_body_bytes"))
+	guard, ok := d.src["guard"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, true, guard["masked"], "the document says the body was masked")
+	require.Equal(t, "mask", guard["final_action"])
+
+	// Without the published body the masked one is what is stored: that is what
+	// the raw body is for.
+	call(t, gw, http.MethodPost, "/unpublished", jsonHeader(), []byte(raw))
+	docs := es.waitDocs(2)
+	require.Equal(t, masked, docs[1].str("request_body"))
+	require.NotContains(t, docs[1].src, "guard")
+}
+
+// strict_redacted promises the audit trail holds no input text at all. A block
+// answers 403 without rewriting the body, so the buffered body is still the
+// client's original text: the tap must not take it, and the reason says why.
+func TestCaptureGuardStrictRedactedStoresNoBody(t *testing.T) {
+	es := newFakeES(t)
+	s := newService(t, es, svcOpt{cfg: func(c *Config) { c.CaptureErrors = false }})
+	const raw = `{"messages":[{"content":"my secret prompt"}]}`
+	gw := newGateway(t, s, func(c *gin.Context) {
+		// What the guard gateway does on a block: publish the verdict, leave the
+		// body alone, answer 403.
+		withGuardVerdict(c, ctxkey.GuardVerdict{FinalAction: "block", DataLevel: 4, HitCount: 1,
+			ExcerptMode: "strict_redacted"})
+		c.Request.Body = httputil.NewPrereadBody([]byte(raw))
+		c.JSON(http.StatusForbidden, gin.H{"error": "blocked by guard"})
+	})
+
+	require.Equal(t, http.StatusForbidden,
+		call(t, gw, http.MethodPost, "/blocked", jsonHeader(), []byte(raw)).status)
+	d := es.waitDocs(1)[0]
+	require.NotContains(t, d.src, "request_body", "strict_redacted stores no input text")
+	require.Equal(t, "guard_strict_redacted", d.str("body_omitted_reason"))
+	require.EqualValues(t, len(raw), d.num("request_body_bytes"), "the size is metadata, not text")
+	guard, ok := d.src["guard"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "strict_redacted", guard["excerpt_mode"])
+}
+
+// With Elasticsearch unavailable the document is still lost, but a request the
+// guard recorded is counted apart (Stats.DroppedGuard) and named, not silently
+// skipped. The circuit is open before the request comes in, so no document is
+// built: the tap itself has to count it.
+func TestCaptureGuardRowDroppedByCircuitIsObservable(t *testing.T) {
+	es := newFakeES(t)
+	logs := &logBuffer{}
+	s := newService(t, es, svcOpt{logger: logs.logger(), cfg: func(c *Config) { c.CaptureErrors = false }})
+	s.openCircuit(time.Minute)
+	gw := newGateway(t, s, func(c *gin.Context) {
+		withGuardVerdict(c, ctxkey.GuardVerdict{FinalAction: "block", HitCount: 1})
+		c.JSON(http.StatusForbidden, gin.H{"error": "blocked"})
+	})
+	require.Equal(t, http.StatusForbidden, call(t, gw, http.MethodPost, "/blocked", jsonHeader(), []byte(`{"q":1}`)).status)
+	st := s.Stats()
+	require.EqualValues(t, 1, st.DroppedCircuit)
+	require.EqualValues(t, 1, st.DroppedGuard, "the compliance row is counted apart")
+	require.Contains(t, logs.String(), "a request the guard recorded was not logged")
+	require.Empty(t, es.bulkCalls(), "nothing is sent while the circuit is open")
 }

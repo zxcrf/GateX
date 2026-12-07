@@ -71,13 +71,14 @@ describe('AppSidebar menu per role (v1-plan section 2)', () => {
       '模型供应商', '模型目录', '路由策略', '限流策略',
       '调用明细', '账单 & 充值',
       '团队管理', '模型授权',
-      '用户管理', '公告管理', '审计日志', '用量审计', '系统状态', '系统设置'
+      '用户管理', '公告管理', '安全防护', '审计日志', '用量审计', '系统状态', '系统设置'
     ])
     const href = (label: string) => $$('nav a').find((a) => a.textContent!.trim() === label)!.getAttribute('href')
     expect(href('仪表盘')).toBe('/platform/dashboard')
     expect(href('运维监控')).toBe('/platform/ops')
     expect(href('模型目录')).toBe('/platform/models')
     expect(href('公告管理')).toBe('/platform/announcements')
+    expect(href('安全防护')).toBe('/platform/guard')
     expect(href('审计日志')).toBe('/platform/audit')
     expect(href('用量审计')).toBe('/platform/usage-audit')
     expect(href('账单 & 充值')).toBe('/billing')
@@ -98,7 +99,7 @@ describe('AppSidebar menu per role (v1-plan section 2)', () => {
     const { answered } = await open('admin@gatex.dev', 0, '/dashboard', () => setMockFlags({ model_plaza_enabled: false, ops_monitoring_enabled: false }))
     await answered()
     await settled()
-    expect(labels()).toHaveLength(17)
+    expect(labels()).toHaveLength(18)
     expect(labels()).toEqual(expect.arrayContaining(['运维监控', '模型目录', '系统设置']))
   })
 })

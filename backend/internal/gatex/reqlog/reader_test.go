@@ -291,3 +291,135 @@ func TestReadConfigDefaults(t *testing.T) {
 	t.Setenv("GATEX_REQUEST_LOG_TEAM_ADMIN_READ", "false")
 	require.False(t, LoadConfig(newViper()).TeamAdminRead)
 }
+
+// FetchByRequestID finds the document by the server request id the answer
+// carried, on the monthly index of at, with one exact term.
+func TestFetchByRequestIDReadsWhatTheWriterWrote(t *testing.T) {
+	es := newFakeES(t)
+	s := newService(t, es, svcOpt{})
+	gw := newGateway(t, s, func(c *gin.Context) {
+		c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), ctxkey.RequestID, "srv-req-1"))
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
+	call(t, gw, http.MethodPost, "/v1/messages", jsonHeader(), []byte(`{"q":1}`))
+	written := es.waitDocs(1)[0]
+	require.Equal(t, "srv-req-1", written.str("request_id"), "request_id is written to the document")
+	completed, err := time.Parse(time.RFC3339Nano, written.str("@timestamp"))
+	require.NoError(t, err)
+
+	for _, at := range []time.Time{completed, completed.AddDate(0, 0, -1), completed.AddDate(0, 0, 1)} {
+		doc, err := s.FetchByRequestID(context.Background(), "srv-req-1", at)
+		require.NoError(t, err, at)
+		require.Equal(t, "srv-req-1", doc.RequestID)
+		require.Equal(t, written.str("client_request_id"), doc.ClientRequestID)
+		require.Equal(t, `{"q":1}`, doc.RequestBody)
+		doc.Release()
+	}
+	_, err = s.FetchByRequestID(context.Background(), "srv-req-1", completed.AddDate(0, 2, 0))
+	require.ErrorIs(t, err, ErrNotRecorded, "two months off: the document's index is not asked")
+
+	// The request: the monthly index of at (and the neighbouring month near a
+	// boundary), one term on request_id.
+	first := es.searchCalls()[0]
+	require.Equal(t, http.MethodPost, first.method)
+	require.Equal(t, "/"+strings.Join(s.fetchIndices(completed), ",")+"/_search", first.path)
+	require.Equal(t, s.indexOf(completed), s.fetchIndices(completed)[0], "the document's own month first")
+	require.Contains(t, first.query, "ignore_unavailable=true")
+	want, err := json.Marshal(requestIDQuery("srv-req-1"))
+	require.NoError(t, err)
+	require.JSONEq(t, string(want), string(first.body))
+	require.NotContains(t, string(first.body), "client_request_id", "request_id alone is matched")
+}
+
+// The two lookups are not interchangeable: FetchByRequestID takes a document
+// matched on request_id only, Fetch one matched on client_request_id only.
+func TestFetchByRequestIDIgnoresClientRequestID(t *testing.T) {
+	at := time.Date(2026, 3, 15, 0, 30, 0, 0, time.UTC)
+	es := newFakeES(t)
+	es.setSearch(func(w http.ResponseWriter, _ *http.Request, _ []byte) bool {
+		// The client request id asked for, but another request_id: not the
+		// document asked for.
+		searchHits(w, hit(map[string]any{"client_request_id": "abc", "request_id": "other", "request_body": "x"}))
+		return true
+	})
+	s := newService(t, es, svcOpt{noStart: true})
+	_, err := s.FetchByRequestID(context.Background(), "abc", at)
+	require.ErrorIs(t, err, ErrNotRecorded)
+	doc, err := s.Fetch(context.Background(), "abc", at)
+	require.NoError(t, err)
+	require.Equal(t, "abc", doc.ClientRequestID)
+	doc.Release()
+}
+
+func TestFetchByRequestIDOutcomes(t *testing.T) {
+	at := time.Date(2026, 3, 15, 0, 30, 0, 0, time.UTC)
+	jsonReply := func(body string) func(w http.ResponseWriter) {
+		return func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(body))
+		}
+	}
+	cases := []struct {
+		name  string
+		reply func(w http.ResponseWriter)
+		want  error // nil = found
+	}{
+		{"found", func(w http.ResponseWriter) {
+			searchHits(w, hit(map[string]any{"client_request_id": "c", "request_id": "r1", "request_body": "hello"}))
+		}, nil},
+		{"no index exists / no document", func(w http.ResponseWriter) { searchHits(w) }, ErrNotRecorded},
+		{"no document and a shard failed", jsonReply(`{"_shards":{"failed":1}}`), ErrUnavailable},
+		{"a document matched on client_request_id only", func(w http.ResponseWriter) {
+			searchHits(w, hit(map[string]any{"client_request_id": "r1", "request_id": "other"}))
+		}, ErrNotRecorded},
+		{"not json", func(w http.ResponseWriter) { _, _ = w.Write([]byte("<html>")) }, ErrUnavailable},
+		{"500", func(w http.ResponseWriter) { http.Error(w, "CANARY-body", http.StatusInternalServerError) }, ErrUnavailable},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			es := newFakeES(t)
+			es.setSearch(func(w http.ResponseWriter, _ *http.Request, _ []byte) bool {
+				tc.reply(w)
+				return true
+			})
+			s := newService(t, es, svcOpt{noStart: true})
+			got, err := s.FetchByRequestID(context.Background(), "r1", at)
+			if tc.want == nil {
+				require.NoError(t, err)
+				require.Equal(t, "r1", got.RequestID)
+				require.Equal(t, "hello", got.RequestBody)
+				got.Release()
+				return
+			}
+			require.ErrorIs(t, err, tc.want)
+			require.Nil(t, got)
+			require.NotContains(t, err.Error(), "CANARY")
+			require.Len(t, es.searchCalls(), 1, "a read is never retried")
+		})
+	}
+}
+
+// A request id is the correlation id of the answer: it may hold a ':' or a
+// blank, unlike a client request id. Junk never reaches Elasticsearch.
+func TestFetchByRequestIDAcceptsAnyCorrelationID(t *testing.T) {
+	at := time.Date(2026, 3, 15, 0, 30, 0, 0, time.UTC)
+	es := newFakeES(t)
+	es.setSearch(func(w http.ResponseWriter, _ *http.Request, _ []byte) bool {
+		searchHits(w, hit(map[string]any{"client_request_id": "c", "request_id": "a b:c"}))
+		return true
+	})
+	s := newService(t, es, svcOpt{noStart: true})
+	doc, err := s.FetchByRequestID(context.Background(), "a b:c", at)
+	require.NoError(t, err)
+	require.Equal(t, "a b:c", doc.RequestID)
+	doc.Release()
+	_, err = s.Fetch(context.Background(), "a b:c", at)
+	require.ErrorIs(t, err, ErrNotRecorded, "Fetch never asks for such an id")
+
+	asked := len(es.searchCalls())
+	for _, id := range []string{"", "   ", "a\x00b", strings.Repeat("a", maxModelBytes+1)} {
+		_, err := s.FetchByRequestID(context.Background(), id, at)
+		require.ErrorIs(t, err, ErrNotRecorded, id)
+	}
+	require.Len(t, es.searchCalls(), asked, "ids that cannot be a request id never reach Elasticsearch")
+}

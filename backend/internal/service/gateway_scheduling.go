@@ -1036,6 +1036,8 @@ func (s *GatewayService) listSchedulableAccounts(ctx context.Context, groupID *i
 				}
 			}
 		}
+		// GATEX-HOOK: drop the accounts the request's compliance requirement vetoes.
+		accounts = filterAccountsByGatexCompliance(ctx, accounts)
 		return accounts, useMixed, err
 	}
 	useMixed := (platform == PlatformAnthropic || platform == PlatformGemini) && !hasForcePlatform
@@ -1080,6 +1082,8 @@ func (s *GatewayService) listSchedulableAccounts(ctx context.Context, groupID *i
 					"tls_fingerprint", acc.IsTLSFingerprintEnabled())
 			}
 		}
+		// GATEX-HOOK: drop the accounts the request's compliance requirement vetoes.
+		filtered = filterAccountsByGatexCompliance(ctx, filtered)
 		return s.filterAccountsBySchedulingThreshold(ctx, filtered), useMixed, nil
 	}
 
@@ -1119,6 +1123,8 @@ func (s *GatewayService) listSchedulableAccounts(ctx context.Context, groupID *i
 	if platform == PlatformGrok || strings.EqualFold(platform, PlatformGrok) {
 		accounts = s.filterGrokFreeQuotaAccountsForGateway(ctx, accounts)
 	}
+	// GATEX-HOOK: drop the accounts the request's compliance requirement vetoes.
+	accounts = filterAccountsByGatexCompliance(ctx, accounts)
 	return accounts, useMixed, nil
 }
 
@@ -1535,6 +1541,11 @@ func (s *GatewayService) getSchedulableAccount(ctx context.Context, accountID in
 	}
 	if err != nil || account == nil {
 		return account, err
+	}
+	// GATEX-HOOK: a sticky session must not reuse an account the request's
+	// compliance requirement vetoes.
+	if vetoed, _ := gatexComplianceVetoReason(ctx, account); vetoed {
+		return nil, nil
 	}
 	if s.isAccountBlockedBySchedulingThreshold(ctx, account) {
 		return nil, nil

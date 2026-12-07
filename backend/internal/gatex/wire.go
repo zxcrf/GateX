@@ -158,6 +158,9 @@ func ProvideRouter(
 	if err := m.RegisterRoutes(r); err != nil {
 		return nil, err
 	}
+	// The public moderation endpoint sits outside the GateX prefix and
+	// authenticates with an API key, so it is mounted separately.
+	m.RegisterModerationRoutes(r, gin.HandlerFunc(apiKeyAuth))
 	return r, nil
 }
 

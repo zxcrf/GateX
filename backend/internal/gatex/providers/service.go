@@ -23,6 +23,9 @@ import (
 type Accounts interface {
 	CreateAccount(ctx context.Context, input *service.CreateAccountInput) (*service.Account, error)
 	UpdateAccount(ctx context.Context, id int64, input *service.UpdateAccountInput) (*service.Account, error)
+	// UpdateAccountExtra merges updates into accounts.extra at key level. It is
+	// the only safe way to touch one key: UpdateAccount replaces the whole map.
+	UpdateAccountExtra(ctx context.Context, id int64, updates map[string]any) error
 	GetAccount(ctx context.Context, id int64) (*service.Account, error)
 	GetAccountsByIDs(ctx context.Context, ids []int64) ([]*service.Account, error)
 	ListAccountsForSchedulerScoreFilter(ctx context.Context, platform, accountType, status, search string, groupID int64, privacyMode string) ([]service.Account, error)

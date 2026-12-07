@@ -35,6 +35,19 @@ func (f *fakeAccounts) UpdateAccount(_ context.Context, id int64, in *service.Up
 	return f.acc, nil
 }
 
+func (f *fakeAccounts) UpdateAccountExtra(_ context.Context, id int64, updates map[string]any) error {
+	if f.acc == nil || f.acc.ID != id {
+		return service.ErrAccountNotFound
+	}
+	if f.acc.Extra == nil {
+		f.acc.Extra = map[string]any{}
+	}
+	for k, v := range updates {
+		f.acc.Extra[k] = v
+	}
+	return nil
+}
+
 func (f *fakeAccounts) GetAccount(_ context.Context, id int64) (*service.Account, error) {
 	if f.acc == nil || f.acc.ID != id {
 		return nil, service.ErrAccountNotFound

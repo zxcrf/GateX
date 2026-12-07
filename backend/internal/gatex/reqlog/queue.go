@@ -43,9 +43,13 @@ type Stats struct {
 	DroppedFull    uint64 // documents dropped because the queue was full
 	DroppedCircuit uint64 // documents not captured or dropped while Elasticsearch was unavailable (open circuit, missing template)
 	DroppedBudget  uint64 // requests that lost their bodies, or their whole document, to an exhausted in-flight byte budget
-	Written        uint64 // documents acknowledged by Elasticsearch
-	Rejected       uint64 // documents Elasticsearch refused (4xx item, 429/5xx item after its one retry, or a document sent alone answered 413/429: its stand-in without bodies counts in Written)
-	FailedBatches  uint64 // bulk requests given up on; their documents are lost
+	// DroppedGuard counts the subset of DroppedFull/DroppedCircuit documents that
+	// carried a guard verdict. Those are the compliance rows: losing them is not
+	// the same as losing an ordinary request log line, so they are counted apart.
+	DroppedGuard  uint64
+	Written       uint64 // documents acknowledged by Elasticsearch
+	Rejected      uint64 // documents Elasticsearch refused (4xx item, 429/5xx item after its one retry, or a document sent alone answered 413/429: its stand-in without bodies counts in Written)
+	FailedBatches uint64 // bulk requests given up on; their documents are lost
 
 	InflightBytes int64 // body bytes currently held by requests and the queue
 	Queued        int   // documents waiting in the queue
@@ -58,6 +62,7 @@ type Stats struct {
 
 type counters struct {
 	enqueued, droppedFull, droppedCircuit, droppedBudget atomic.Uint64
+	droppedGuard                                         atomic.Uint64
 	written, rejected, failedBatches                     atomic.Uint64
 }
 
@@ -160,6 +165,7 @@ func (s *Service) Stats() Stats {
 		DroppedFull:    s.stats.droppedFull.Load(),
 		DroppedCircuit: s.stats.droppedCircuit.Load(),
 		DroppedBudget:  s.stats.droppedBudget.Load(),
+		DroppedGuard:   s.stats.droppedGuard.Load(),
 		Written:        s.stats.written.Load(),
 		Rejected:       s.stats.rejected.Load(),
 		FailedBatches:  s.stats.failedBatches.Load(),
@@ -228,6 +234,7 @@ func (s *Service) enqueue(d *document) {
 	}
 	if s.circuitIsOpen() {
 		s.stats.droppedCircuit.Add(1)
+		s.countGuardDrop(d)
 		s.discard(d)
 		return
 	}
@@ -236,8 +243,18 @@ func (s *Service) enqueue(d *document) {
 		s.stats.enqueued.Add(1)
 	default:
 		n := s.stats.droppedFull.Add(1)
+		s.countGuardDrop(d)
 		s.discard(d)
 		s.warnRateLimited(&s.warnFull, "gatex reqlog: queue full, dropping documents", "dropped_full", n)
+	}
+}
+
+// countGuardDrop records that a document carrying a guard verdict was dropped.
+// The compliance trail is the reason the guard writes to the request log at all,
+// so its loss has to be visible as a number, not only as a warning line.
+func (s *Service) countGuardDrop(d *document) {
+	if d != nil && d.guard != nil {
+		s.stats.droppedGuard.Add(1)
 	}
 }
 
@@ -254,6 +271,7 @@ func (s *Service) dropQueued() {
 		select {
 		case d := <-s.q:
 			s.stats.droppedCircuit.Add(1)
+			s.countGuardDrop(d)
 			s.discard(d)
 		default:
 			return

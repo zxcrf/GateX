@@ -2,8 +2,10 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
+	"math"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -236,4 +238,128 @@ func (s *AuthService) GatexGuardTargetUser(ctx context.Context, id *int64) error
 		return nil
 	}
 	return s.GatexGuardUserID(ctx, *id)
+}
+
+// GateX compliance routing.
+//
+// The gateway middleware grades a request and, when the grade or the verdict
+// demands it, records what the request needs from the account it is routed to.
+// The schedulers read that requirement and drop every account that cannot
+// satisfy it. The requirement travels in the request context, so it reaches
+// every scheduling path without threading a parameter through them.
+
+// Keys the guard owns in accounts.extra. They must match
+// guard.ExtraKeyGuardMaxDataLevel and guard.ExtraKeyGuardIsInternal; the
+// duplication is deliberate, because internal/service must not import a GateX
+// package.
+const (
+	GatexExtraKeyGuardMaxDataLevel = "guard_max_data_level"
+	GatexExtraKeyGuardIsInternal   = "guard_is_internal"
+)
+
+// GatexComplianceRequirement is what a request needs from its account.
+type GatexComplianceRequirement struct {
+	// DataLevel is the graded level (1..7). <= 1 means no level filter.
+	DataLevel int16
+	// RequireInternal demands an account with guard_is_internal = true.
+	RequireInternal bool
+}
+
+type gatexComplianceCtxKey struct{}
+
+// WithGatexComplianceRequirement attaches the requirement to ctx.
+func WithGatexComplianceRequirement(ctx context.Context, req GatexComplianceRequirement) context.Context {
+	return context.WithValue(ctx, gatexComplianceCtxKey{}, req)
+}
+
+// GatexComplianceRequirementFromContext reads the requirement, if any.
+func GatexComplianceRequirementFromContext(ctx context.Context) (GatexComplianceRequirement, bool) {
+	req, ok := ctx.Value(gatexComplianceCtxKey{}).(GatexComplianceRequirement)
+	return req, ok
+}
+
+// ErrGatexComplianceVetoed reports that an account cannot serve a request that
+// carries a compliance requirement. Callers that load an account by id return
+// it instead of (nil, nil), so an existing "if err != nil" guard already
+// handles the veto.
+var ErrGatexComplianceVetoed = errors.New("gatex: the account does not satisfy the request's compliance requirement")
+
+// gatexComplianceVetoReason reports whether account may serve the request that
+// ctx describes, and why not. With no requirement in ctx it costs one context
+// lookup and returns immediately.
+func gatexComplianceVetoReason(ctx context.Context, account *Account) (bool, string) {
+	req, ok := GatexComplianceRequirementFromContext(ctx)
+	if !ok {
+		return false, ""
+	}
+	if account == nil {
+		return true, "guard_account_missing"
+	}
+	if req.DataLevel > 1 {
+		if maxLevel := gatexExtraInt(account.Extra, GatexExtraKeyGuardMaxDataLevel, 1); maxLevel < int(req.DataLevel) {
+			return true, "guard_data_level"
+		}
+	}
+	if req.RequireInternal && !gatexExtraBool(account.Extra, GatexExtraKeyGuardIsInternal, false) {
+		return true, "guard_internal_required"
+	}
+	return false, ""
+}
+
+// filterAccountsByGatexCompliance drops the accounts the requirement vetoes.
+// It returns the input slice unchanged when there is no requirement, so the
+// common path allocates nothing.
+func filterAccountsByGatexCompliance(ctx context.Context, accounts []Account) []Account {
+	if _, ok := GatexComplianceRequirementFromContext(ctx); !ok {
+		return accounts
+	}
+	out := accounts[:0]
+	for i := range accounts {
+		if vetoed, _ := gatexComplianceVetoReason(ctx, &accounts[i]); vetoed {
+			continue
+		}
+		out = append(out, accounts[i])
+	}
+	// The slice is compacted in place, so the tail still references the dropped
+	// accounts (and their Extra maps). Clear it, as compactSchedulableAccounts
+	// does, so the whole backing array can be collected.
+	clear(accounts[len(out):])
+	return out
+}
+
+// gatexExtraInt reads an int out of accounts.extra. The column is JSONB, so a
+// value written by another process comes back as float64.
+func gatexExtraInt(extra map[string]any, key string, fallback int) int {
+	v, ok := extra[key]
+	if !ok {
+		return fallback
+	}
+	switch n := v.(type) {
+	case int:
+		return n
+	case int32:
+		return int(n)
+	case int64:
+		return int(n)
+	case float64:
+		if n != math.Trunc(n) {
+			return fallback
+		}
+		return int(n)
+	case json.Number:
+		i, err := n.Int64()
+		if err != nil {
+			return fallback
+		}
+		return int(i)
+	}
+	return fallback
+}
+
+// gatexExtraBool reads a bool out of accounts.extra.
+func gatexExtraBool(extra map[string]any, key string, fallback bool) bool {
+	if v, ok := extra[key].(bool); ok {
+		return v
+	}
+	return fallback
 }

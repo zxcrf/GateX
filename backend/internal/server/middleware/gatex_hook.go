@@ -36,3 +36,36 @@ func GatexGatewayTap(inner gin.HandlerFunc) gin.HandlerFunc {
 	}
 	return inner
 }
+
+// GatexSecurityGuardFunc wraps the first shared middleware of every gateway
+// chain with the inbound security guard.
+type GatexSecurityGuardFunc func(inner gin.HandlerFunc) gin.HandlerFunc
+
+var gatexSecurityGuard atomic.Pointer[GatexSecurityGuardFunc]
+
+// SetGatexSecurityGuard installs the guard that GatexSecurityGuard applies. Like
+// SetGatexGatewayTap it only affects chains built afterwards: the gateway chains
+// are built once, when the routes are registered, so the guard must be set
+// before that. Passing nil later clears the pointer for routers built after it;
+// chains that already exist keep their wrapper, which then passes every request
+// through.
+func SetGatexSecurityGuard(g func(inner gin.HandlerFunc) gin.HandlerFunc) {
+	if g == nil {
+		gatexSecurityGuard.Store(nil)
+		return
+	}
+	f := GatexSecurityGuardFunc(g)
+	gatexSecurityGuard.Store(&f)
+}
+
+// GatexSecurityGuardInstalled reports whether a guard is installed.
+func GatexSecurityGuardInstalled() bool { return gatexSecurityGuard.Load() != nil }
+
+// GatexSecurityGuard returns inner wrapped by the installed guard. With no guard
+// installed it returns inner itself, so the gateway chains are unchanged.
+func GatexSecurityGuard(inner gin.HandlerFunc) gin.HandlerFunc {
+	if f := gatexSecurityGuard.Load(); f != nil {
+		return (*f)(inner)
+	}
+	return inner
+}

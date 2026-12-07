@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"sync/atomic"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -116,6 +117,27 @@ type Deps struct {
 	// Live is the deployment's in-flight requests. Optional: without it
 	// /admin/dashboard/live is not mounted.
 	Live LiveSource
+	// Guard is the enterprise security guard's admin surface. Optional: without
+	// it the /admin/guard routes are not mounted.
+	Guard GuardAdmin
+	// GuardKeys is the read-only API-key view of the guard audit pages. Optional:
+	// nil degrades to "#ID" in the UI.
+	GuardKeys GuardKeyLookup
+	// GuardPeople resolves a person's memberships for the guard audit filters.
+	// Optional: nil makes person_id answer an empty page.
+	GuardPeople GuardPeople
+	// RequestLog reads one request-log document by its server request id. Nil
+	// when the request log is off, which is what makes the audit page fall back
+	// to the PostgreSQL excerpt.
+	RequestLog RequestLogReader
+}
+
+// RequestLogReader is the one read the guard audit pages need from the request
+// log: the document of a single request, by its server request id. It is a
+// narrow interface rather than *reqlog.Service so the handlers can be tested
+// without Elasticsearch.
+type RequestLogReader interface {
+	FetchByRequestID(ctx context.Context, requestID string, at time.Time) (*reqlog.Document, error)
 }
 
 // API registers the GateX routes.
@@ -145,10 +167,28 @@ func New(d Deps) (*API, error) {
 	return &API{d: d, scope: &ScopeResolver{Store: d.Store, Users: d.Users, Platform: d.Auth}}, nil
 }
 
+// SetRequestLog installs the request-log reader once the log has started. The
+// module builds the API before the log exists — the log belongs to the gateway,
+// not to the team system — so the handle is attached afterwards. A nil reader
+// leaves the guard audit pages on the PostgreSQL excerpt.
+func (a *API) SetRequestLog(r RequestLogReader) {
+	if a != nil {
+		a.d.RequestLog = r
+	}
+}
+
+// guardBodyOverrides widens the cap for the routes that carry more than a form.
+// 10,000 rules are a few megabytes and a dry run carries up to 256 KiB of text
+// plus its attachments; the rest of the panel stays at 64 KiB.
+var guardBodyOverrides = map[string]int64{
+	Prefix + "/admin/guard/rules/batch-import": 8 << 20,
+	Prefix + "/admin/guard/dry-run":            512 << 10,
+}
+
 // Register mounts /api/v1/gatex/{auth,team,admin} on r.
 func (a *API) Register(r gin.IRouter) {
 	root := r.Group(Prefix)
-	root.Use(NoStore(), Gate(a.d.Ready), BodyLimit(a.d.BodyLimit))
+	root.Use(NoStore(), Gate(a.d.Ready), BodyLimitWithOverrides(a.d.BodyLimit, guardBodyOverrides))
 
 	au := root.Group("/auth")
 	au.POST("/login", a.d.LoginLimit, a.login)
@@ -300,4 +340,5 @@ func (a *API) Register(r gin.IRouter) {
 	}
 	a.registerCatalog(ad)
 	a.registerProviders(ad)
+	a.registerGuard(ad)
 }

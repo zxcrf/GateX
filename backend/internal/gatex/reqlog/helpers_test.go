@@ -146,11 +146,13 @@ func (f *fakeES) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 // serveSearch answers AIStack's body-log lookup (a term on client_request_id
-// or request_id, newest first, size 1) from the documents the fake accepted
-// through _bulk. Missing indices are ignored, as ignore_unavailable asks.
+// or request_id, newest first, size 1) and the exact request_id lookup, from
+// the documents the fake accepted through _bulk. Missing indices are ignored,
+// as ignore_unavailable asks.
 func (f *fakeES) serveSearch(w http.ResponseWriter, r *http.Request, body []byte) {
 	var req struct {
 		Query struct {
+			Term map[string]string `json:"term"`
 			Bool struct {
 				Should []map[string]map[string]string `json:"should"`
 			} `json:"bool"`
@@ -161,12 +163,18 @@ func (f *fakeES) serveSearch(w http.ResponseWriter, r *http.Request, body []byte
 		return
 	}
 	want := map[string]map[string]bool{}
+	add := func(field, v string) {
+		if want[field] == nil {
+			want[field] = map[string]bool{}
+		}
+		want[field][v] = true
+	}
+	for field, v := range req.Query.Term {
+		add(field, v)
+	}
 	for _, clause := range req.Query.Bool.Should {
 		for field, v := range clause["term"] {
-			if want[field] == nil {
-				want[field] = map[string]bool{}
-			}
-			want[field][v] = true
+			add(field, v)
 		}
 	}
 	indices := map[string]bool{}
@@ -179,7 +187,14 @@ func (f *fakeES) serveSearch(w http.ResponseWriter, r *http.Request, body []byte
 		if !indices[d.index] {
 			continue
 		}
-		if !want["client_request_id"][d.str("client_request_id")] && !want["request_id"][d.str("request_id")] {
+		matched := false
+		for field, values := range want {
+			if values[d.str(field)] {
+				matched = true
+				break
+			}
+		}
+		if !matched {
 			continue
 		}
 		if best == nil || d.str("@timestamp") > best.str("@timestamp") {

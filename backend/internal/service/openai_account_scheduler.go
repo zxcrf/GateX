@@ -1771,6 +1771,10 @@ func (s *defaultOpenAIAccountScheduler) isAccountRequestCompatible(ctx context.C
 // openAISelectionFilterStats so that "no available accounts" errors state why
 // each candidate was dropped instead of failing silently (#4599).
 func (s *defaultOpenAIAccountScheduler) isAccountRequestCompatibleReason(ctx context.Context, account *Account, req OpenAIAccountScheduleRequest) (bool, string) {
+	// GATEX-HOOK: the request's compliance requirement vetoes the account.
+	if vetoed, reason := gatexComplianceVetoReason(ctx, account); vetoed {
+		return false, reason
+	}
 	if account == nil {
 		return false, "account_nil"
 	}

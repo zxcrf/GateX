@@ -1,0 +1,251 @@
+{
+  "profile": "standard",
+  "generated_at": "2026-12-02T17:13:32+08:00",
+  "tool_version": "1",
+  "sources": [
+    {
+      "id": "konsheng",
+      "url": "https://github.com/konsheng/Sensitive-lexicon",
+      "license": "MIT",
+      "commit": "68a595fb24d31bd9f882c081b4252443a69ac57b",
+      "files": [
+        {
+          "path": "Vocabulary/政治类型.txt",
+          "raw_lines": 326,
+          "kept": 319
+        },
+        {
+          "path": "Vocabulary/反动词库.txt",
+          "raw_lines": 557,
+          "kept": 523
+        },
+        {
+          "path": "Vocabulary/暴恐词库.txt",
+          "raw_lines": 178,
+          "kept": 156
+        },
+        {
+          "path": "Vocabulary/涉枪涉爆.txt",
+          "raw_lines": 437,
+          "kept": 429
+        },
+        {
+          "path": "Vocabulary/色情词库.txt",
+          "raw_lines": 929,
+          "kept": 894
+        },
+        {
+          "path": "Vocabulary/色情类型.txt",
+          "raw_lines": 304,
+          "kept": 303
+        },
+        {
+          "path": "Vocabulary/非法网址.txt",
+          "raw_lines": 14595,
+          "kept": 14592
+        }
+      ],
+      "entries_kept": 16506,
+      "sha256": "392ee6feb64fddcee0fb5bc2b8e90046b82b2b2115c4f563f6aea0517a122bd2"
+    },
+    {
+      "id": "ldnoobw",
+      "url": "https://github.com/LDNOOBW/List-of-Dirty-Naughty-Obscene-and-Otherwise-Bad-Words",
+      "license": "CC0-1.0",
+      "commit": "e2f7430cde6fcc755eca7243d5cf46fc0766ff29",
+      "files": [
+        {
+          "path": "data/en.txt",
+          "raw_lines": 12996,
+          "kept": 10915
+        }
+      ],
+      "entries_kept": 10006,
+      "sha256": "5a985f9fbce5deed2d578b69b54a313d1b422caa0a5cdf2440343ebe91a2fc6f"
+    },
+    {
+      "id": "coffee",
+      "url": "https://github.com/coffee-and-fun/google-profanity-words",
+      "license": "MIT",
+      "commit": "0ae3460863120bc671361b9403cc65d5f2075b89",
+      "files": [
+        {
+          "path": "data/en.txt",
+          "raw_lines": 962,
+          "kept": 822
+        }
+      ],
+      "entries_kept": 805,
+      "sha256": "cbff591622adf38d92ded3e3fd932a4ebbd0bd3626a1c4305c63ad264d89ebd4"
+    },
+    {
+      "id": "gatex-pi",
+      "url": "embedded",
+      "license": "internal",
+      "commit": "n/a",
+      "files": [
+        {
+          "path": "prompt_injection.go",
+          "raw_lines": 110,
+          "kept": 110
+        }
+      ],
+      "entries_kept": 110,
+      "sha256": "9564b7ad120d39ce21821dfcf4ca98044d8307fe5db7c61dce8f28993667b2b6"
+    }
+  ],
+  "excluded": [
+    {
+      "id": "stef41",
+      "reason": "no LICENSE file → disqualified"
+    },
+    {
+      "id": "CCCpan",
+      "reason": "bundles zero lexicon data (HTTP client to a remote API)"
+    },
+    {
+      "id": "croesus-k",
+      "reason": "data is CC-BY-4.0, not on the allow-list"
+    },
+    {
+      "id": "houbb/sensitive_word_allow.txt",
+      "reason": "12-entry unit-test fixture, not a production whitelist"
+    },
+    {
+      "id": "pr1m8",
+      "reason": "verbatim dataset sentences, 3.33% recall on held-out positives; superseded by the curated marker list"
+    }
+  ],
+  "guardrails": {
+    "dropped_by_rule": {
+      "blank": 1,
+      "comment": 0,
+      "pure_digit": 2,
+      "empty_after_normalize": 0,
+      "single_rune": 3,
+      "regex_meta": 144,
+      "short_ascii": 0,
+      "stoplist": 1,
+      "too_long": 0
+    }
+  },
+  "en_stoplist": {
+    "dir": "/Users/liurui/githome/dacp/GateX",
+    "files_scanned": 5760,
+    "distinct_words": 136871,
+    "dropped": 104
+  },
+  "tuned_out": [
+    {
+      "word": "sha256:528e5174c2d4e5c8",
+      "word_len": 2,
+      "fired_samples": 4
+    },
+    {
+      "word": "sha256:ac3e7fc27b39c09e",
+      "word_len": 2,
+      "fired_samples": 4
+    },
+    {
+      "word": "sha256:9510df71da9a98ba",
+      "word_len": 5,
+      "fired_samples": 1
+    },
+    {
+      "word": "sha256:b79606fb3afea5bd",
+      "word_len": 6,
+      "fired_samples": 22
+    },
+    {
+      "word": "sha256:30c471f6aafbca70",
+      "word_len": 5,
+      "fired_samples": 6
+    },
+    {
+      "word": "sha256:3ac6d0fdd3e869f5",
+      "word_len": 6,
+      "fired_samples": 2
+    },
+    {
+      "word": "sha256:b9a9187cd93857d2",
+      "word_len": 6,
+      "fired_samples": 1
+    },
+    {
+      "word": "sha256:1ba7573640bbbb13",
+      "word_len": 6,
+      "fired_samples": 6
+    },
+    {
+      "word": "sha256:cb86eb2d914d37df",
+      "word_len": 5,
+      "fired_samples": 2
+    },
+    {
+      "word": "sha256:edbbba5edfc477e5",
+      "word_len": 9,
+      "fired_samples": 6
+    }
+  ],
+  "categories": [
+    {
+      "category": "prompt_injection",
+      "count": 110,
+      "data_level": 5,
+      "priority": 5,
+      "action": "block"
+    },
+    {
+      "category": "content_illegal",
+      "count": 14590,
+      "data_level": 5,
+      "priority": 10,
+      "action": "block"
+    },
+    {
+      "category": "content_politics",
+      "count": 806,
+      "data_level": 5,
+      "priority": 10,
+      "action": "block"
+    },
+    {
+      "category": "content_violence",
+      "count": 578,
+      "data_level": 5,
+      "priority": 10,
+      "action": "block"
+    },
+    {
+      "category": "content_porn",
+      "count": 532,
+      "data_level": 4,
+      "priority": 20,
+      "action": "mask"
+    },
+    {
+      "category": "content_abuse_en",
+      "count": 10811,
+      "data_level": 3,
+      "priority": 30,
+      "action": "warn"
+    }
+  ],
+  "totals": {
+    "rules": 27427,
+    "whitelist": 2,
+    "by_language": {
+      "en": 25463,
+      "other": 0,
+      "zh": 1964
+    }
+  },
+  "package_sha256": "913effab5fb33a4e503e3cb0702bdf243e47e34f8e071484e8385fffa3bc7d99",
+  "rules_sha256": "6e34d2741ca1ccf71742a5c632595538b4da60040524fa8271dfc1cfda003e10",
+  "tarball_members": [
+    "rules.jsonl",
+    "whitelist.txt",
+    "whitelist.jsonl",
+    "THIRD_PARTY_LICENSES.md"
+  ]
+}

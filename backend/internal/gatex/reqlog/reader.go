@@ -180,6 +180,21 @@ func plausibleDocumentID(id string) bool {
 	return true
 }
 
+// plausibleRequestID: request_id is the correlation id the gateway answered
+// with (X-Request-Id), any non-empty text of bounded length. Unlike a client
+// request id it may hold a ':' or a blank.
+func plausibleRequestID(id string) bool {
+	if id == "" || len(id) > maxModelBytes {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		if ch := id[i]; ch < ' ' || ch == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
 // fetchIndices are the monthly indices a document recorded around at can be
 // in: its month, and the neighbouring one when at is within a day of the month
 // boundary (the row's time and the document's @timestamp are taken a moment
@@ -203,6 +218,14 @@ func (s *Service) fetchIndices(at time.Time) []string {
 	return out
 }
 
+// newestFirst is the sort of a lookup: the newest document wins.
+func newestFirst() []any {
+	return []any{
+		map[string]any{"@timestamp": map[string]any{"order": "desc", "missing": "_last", "unmapped_type": "date"}},
+		map[string]any{"created_at": map[string]any{"order": "desc", "missing": "_last", "unmapped_type": "date"}},
+	}
+}
+
 // bodyLogQuery is AIStack's lookup of a body-log document (esBodyLogQuery in
 // AIStack's sub2api module): the id in any of the id fields, newest first.
 func bodyLogQuery(id string) map[string]any {
@@ -218,10 +241,17 @@ func bodyLogQuery(id string) map[string]any {
 		"query": map[string]any{"bool": map[string]any{
 			"should": should, "minimum_should_match": 1,
 		}},
-		"sort": []any{
-			map[string]any{"@timestamp": map[string]any{"order": "desc", "missing": "_last", "unmapped_type": "date"}},
-			map[string]any{"created_at": map[string]any{"order": "desc", "missing": "_last", "unmapped_type": "date"}},
-		},
+		"sort": newestFirst(),
+	}
+}
+
+// requestIDQuery is the exact lookup of a document by its server request id:
+// request_id is a keyword, so one term, nothing analyzed.
+func requestIDQuery(requestID string) map[string]any {
+	return map[string]any{
+		"size":  1,
+		"query": map[string]any{"term": map[string]any{"request_id": requestID}},
+		"sort":  newestFirst(),
 	}
 }
 
@@ -238,28 +268,21 @@ type searchResponse struct {
 	} `json:"hits"`
 }
 
-// Fetch reads the document of the request whose client request id is id (bare,
-// or the "client:" form of usage_logs.request_id). at is when PostgreSQL
-// recorded the request: the document lives in the monthly index of its
-// completion, that month or a neighbour (fetchIndices). A missing index is not
-// an error.
+// searchOne runs query against the monthly indices of at and returns the newest
+// hit, or ErrNotRecorded when there is none. shardsFailed reports that part of
+// the data could not be searched, so "not recorded" would be a guess. The
+// returned document holds its part of the read budget until Release; whether it
+// is the document the caller asked for is the caller's to decide.
 //
-// It returns the document, ErrNotRecorded, ErrBusy (the read budget is taken by
-// reads in progress) or ErrUnavailable. A returned document holds its part of
-// the read budget until Release. The request is bounded by ctx and by
-// Config.ReadTimeout plus the time the answer takes at bulkBytesPerSecond (the
-// deadline grows as it arrives, like the writer's), uses the writer's client
-// (same credentials, TLS and proxy rule, no redirects) and reads a bounded
-// answer. Errors never carry bodies or credentials.
-func (s *Service) Fetch(ctx context.Context, id string, at time.Time) (*Document, error) {
-	id = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(id), requestIDPrefix))
-	if !plausibleDocumentID(id) {
-		// Forced usage ids ("web_search:…") and junk never reach Elasticsearch.
-		return nil, ErrNotRecorded
-	}
-	body, err := json.Marshal(bodyLogQuery(id))
+// The request is bounded by ctx and by Config.ReadTimeout plus the time the
+// answer takes at bulkBytesPerSecond (the deadline grows as it arrives, like the
+// writer's), uses the writer's client (same credentials, TLS and proxy rule, no
+// redirects) and reads a bounded answer. Errors never carry bodies or
+// credentials.
+func (s *Service) searchOne(ctx context.Context, query map[string]any, at time.Time) (*Document, bool, error) {
+	body, err := json.Marshal(query)
 	if err != nil {
-		return nil, fmt.Errorf("%w: building the request failed", ErrUnavailable)
+		return nil, false, fmt.Errorf("%w: building the request failed", ErrUnavailable)
 	}
 	indices := s.fetchIndices(at)
 	for i := range indices {
@@ -287,16 +310,16 @@ func (s *Service) Fetch(ctx context.Context, id string, at time.Time) (*Document
 
 	req, err := s.newRequest(ctx, http.MethodPost, path, body, "application/json")
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+		return nil, false, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return nil, failed("request failed")
+		return nil, false, failed("request failed")
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		// Redirects end here too: the client never follows one.
-		return nil, fmt.Errorf("%w: status %d", ErrUnavailable, resp.StatusCode)
+		return nil, false, fmt.Errorf("%w: status %d", ErrUnavailable, resp.StatusCode)
 	}
 	limit := s.fetchLimit()
 	raw, held, err := s.readAnswer(resp.Body, resp.ContentLength, limit, arrived)
@@ -304,32 +327,87 @@ func (s *Service) Fetch(ctx context.Context, id string, at time.Time) (*Document
 	switch {
 	case errors.Is(err, ErrBusy):
 		hold.release()
-		return nil, err
+		return nil, false, err
 	case errors.Is(err, errAnswerTooLarge):
 		hold.release()
-		return nil, fmt.Errorf("%w: answer larger than %d bytes", ErrUnavailable, limit)
+		return nil, false, fmt.Errorf("%w: answer larger than %d bytes", ErrUnavailable, limit)
 	case err != nil:
 		hold.release()
-		return nil, failed("reading the answer failed")
+		return nil, false, failed("reading the answer failed")
 	}
 	var parsed searchResponse
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		hold.release()
-		return nil, fmt.Errorf("%w: unreadable answer", ErrUnavailable)
+		return nil, false, fmt.Errorf("%w: unreadable answer", ErrUnavailable)
 	}
+	shardsFailed := parsed.Shards != nil && parsed.Shards.Failed > 0
 	if len(parsed.Hits.Hits) > 0 && parsed.Hits.Hits[0].Source != nil {
-		doc := parsed.Hits.Hits[0].Source
-		// The query also matches request_id; only the document of this client
-		// request id is ever handed out.
-		if strings.TrimPrefix(doc.ClientRequestID, requestIDPrefix) == id {
-			doc.hold = hold
-			return doc, nil
-		}
+		hit := parsed.Hits.Hits[0].Source
+		hit.hold = hold
+		return hit, shardsFailed, nil
 	}
 	hold.release()
-	if parsed.Shards != nil && parsed.Shards.Failed > 0 {
+	if shardsFailed {
 		// Nothing found and part of the data could not be searched: "not
 		// recorded" would be a guess.
+		return nil, true, fmt.Errorf("%w: a shard could not be searched", ErrUnavailable)
+	}
+	return nil, false, ErrNotRecorded
+}
+
+// Fetch reads the document of the request whose client request id is id (bare,
+// or the "client:" form of usage_logs.request_id). at is when PostgreSQL
+// recorded the request: the document lives in the monthly index of its
+// completion, that month or a neighbour (fetchIndices). A missing index is not
+// an error.
+//
+// It returns the document, ErrNotRecorded, ErrBusy (the read budget is taken by
+// reads in progress) or ErrUnavailable. A returned document holds its part of
+// the read budget until Release (see searchOne for the bounds of the request).
+func (s *Service) Fetch(ctx context.Context, id string, at time.Time) (*Document, error) {
+	id = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(id), requestIDPrefix))
+	if !plausibleDocumentID(id) {
+		// Forced usage ids ("web_search:…") and junk never reach Elasticsearch.
+		return nil, ErrNotRecorded
+	}
+	doc, shardsFailed, err := s.searchOne(ctx, bodyLogQuery(id), at)
+	if err != nil {
+		return nil, err
+	}
+	// The query also matches request_id; only the document of this client
+	// request id is ever handed out.
+	if strings.TrimPrefix(doc.ClientRequestID, requestIDPrefix) == id {
+		return doc, nil
+	}
+	doc.Release()
+	if shardsFailed {
+		return nil, fmt.Errorf("%w: a shard could not be searched", ErrUnavailable)
+	}
+	return nil, ErrNotRecorded
+}
+
+// FetchByRequestID reads the document of the request whose server request id is
+// requestID (request_id, the X-Request-Id of the answer). at is when the request
+// happened: the document lives in the monthly index of its completion, that
+// month or a neighbour (fetchIndices). A missing index is not an error.
+//
+// Unlike Fetch it matches request_id alone, with one exact term: a document
+// whose client_request_id happens to equal requestID is not the document asked
+// for. The outcomes, the budget (Release) and the bounds are Fetch's.
+func (s *Service) FetchByRequestID(ctx context.Context, requestID string, at time.Time) (*Document, error) {
+	requestID = strings.TrimSpace(requestID)
+	if !plausibleRequestID(requestID) {
+		return nil, ErrNotRecorded
+	}
+	doc, shardsFailed, err := s.searchOne(ctx, requestIDQuery(requestID), at)
+	if err != nil {
+		return nil, err
+	}
+	if doc.RequestID == requestID {
+		return doc, nil
+	}
+	doc.Release()
+	if shardsFailed {
 		return nil, fmt.Errorf("%w: a shard could not be searched", ErrUnavailable)
 	}
 	return nil, ErrNotRecorded

@@ -65,6 +65,18 @@ func (s *Service) ListPeople(ctx context.Context, a Actor, f store.ListUsersFilt
 	return out, total, nil
 }
 
+// NativeUserIDsByPerson returns every upstream user id ever attached to one
+// human, purged members and deleted teams included. The guard audit filter needs
+// the full history: the audit display resolves names for those rows, so a filter
+// that skipped them would report "never happened" for an event it still shows.
+// An unknown person is an empty set, not an error.
+func (s *Service) NativeUserIDsByPerson(ctx context.Context, a Actor, gatexUserID int64) ([]int64, error) {
+	if err := a.requirePlatform(); err != nil {
+		return nil, err
+	}
+	return s.st.NativeUserIDsByPerson(ctx, gatexUserID)
+}
+
 // ListPersonMemberships lists every membership of one human in live teams, in
 // every status (removed included), ordered by team path. Each row carries the
 // effective status and the upstream balance, like ListMembers.

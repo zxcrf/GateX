@@ -312,6 +312,19 @@ WHERE m.gatex_user_id = $1 AND m.deleted_at IS NULL AND t.deleted_at IS NULL AND
 ORDER BY m.team_id`, append([]any{gatexUserID}, f.args()...)...)
 }
 
+// NativeUserIDsByPerson returns every upstream user id ever attached to this
+// human, soft-deleted members and deleted teams included. The guard audit
+// filter must see exactly the rows the audit display resolves names for, so
+// this deliberately applies no liveness filter.
+func (s *Store) NativeUserIDsByPerson(ctx context.Context, gatexUserID int64) ([]int64, error) {
+	return queryAll(ctx, s.ex(ctx), func(r scanner) (int64, error) {
+		var id int64
+		return id, r.Scan(&id)
+	}, `SELECT DISTINCT native_user_id FROM gatex_members
+WHERE gatex_user_id = $1 AND native_user_id <> 0
+ORDER BY native_user_id`, gatexUserID)
+}
+
 // ListMembersByTeam pages non-deleted members of one team.
 func (s *Store) ListMembersByTeam(ctx context.Context, teamID int64, f StatusFilter, p Page) ([]domain.MemberDetail, int, error) {
 	return s.listMembers(ctx, `m.team_id = $1`, teamID, f, MemberFilter{}, p, ListOpts{})

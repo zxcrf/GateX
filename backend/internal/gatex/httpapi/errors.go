@@ -15,6 +15,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/catalog"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/domain"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/grants"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/guard"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/providers"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/ratelimit"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/session"
@@ -114,6 +115,23 @@ var errTable = []errEntry{
 	{err: teamsvc.ErrMemberBalanceInsufficient, status: http.StatusConflict, reason: "GATEX_MEMBER_BALANCE_INSUFFICIENT", msg: "the member's balance is lower than the deduction"},
 	{err: teamsvc.ErrInvalidInput, status: http.StatusBadRequest, reason: "GATEX_INVALID_INPUT", msg: "invalid input"},
 	{err: teamsvc.ErrLockInTransaction, status: http.StatusInternalServerError, reason: reasonInternal, msg: "internal error"},
+
+	// --- guard (before domain: the not-found and conflict cases wrap it)
+	{err: guard.ErrNotFound, status: http.StatusNotFound, reason: "GATEX_GUARD_NOT_FOUND", msg: "not found"},
+	{err: guard.ErrDuplicateRule, status: http.StatusConflict, reason: "GATEX_GUARD_RULE_DUPLICATE", msg: "a rule with this pattern already exists"},
+	{err: guard.ErrDuplicateDetectorCode, status: http.StatusConflict, reason: "GATEX_GUARD_DETECTOR_DUPLICATE", msg: "a builtin rule already uses this detector code"},
+	{err: guard.ErrVersionConflict, status: http.StatusConflict, reason: "GATEX_GUARD_VERSION_CONFLICT", msg: "the object was changed in the meantime; reload and try again"},
+	{err: guard.ErrBuiltinRuleProtected, status: http.StatusConflict, reason: "GATEX_GUARD_BUILTIN_PROTECTED", msg: "builtin rules cannot be deleted or imported"},
+	{err: guard.ErrInvalidRegex, status: http.StatusBadRequest, reason: "GATEX_GUARD_INVALID_REGEX", msg: "invalid regular expression"},
+	{err: guard.ErrTooManyUnanchoredRegex, status: http.StatusBadRequest, reason: "GATEX_GUARD_TOO_MANY_UNANCHORED_REGEX", msg: "too many enabled regex rules without an anchor prefix"},
+	{err: guard.ErrBatchTooLarge, status: http.StatusBadRequest, reason: "GATEX_GUARD_BATCH_TOO_LARGE", msg: "the batch is too large"},
+	{err: guard.ErrInvalidInput, status: http.StatusBadRequest, reason: "GATEX_GUARD_INVALID_INPUT", msg: "invalid input"},
+	{err: guard.ErrAccountNotFound, status: http.StatusNotFound, reason: "GATEX_GUARD_ACCOUNT_NOT_FOUND", msg: "account not found"},
+	{err: guard.ErrAPIKeyNotFound, status: http.StatusNotFound, reason: "GATEX_GUARD_API_KEY_NOT_FOUND", msg: "API key not found"},
+	{err: guard.ErrAccountStoreUnavailable, status: http.StatusServiceUnavailable, reason: "GATEX_GUARD_ACCOUNT_STORE_UNAVAILABLE", msg: "the account store is not available on this server"},
+	{err: guard.ErrAccountUpdateFailed, status: http.StatusBadGateway, reason: "GATEX_GUARD_ACCOUNT_UPDATE_FAILED", msg: "the account could not be updated"},
+	{err: guard.ErrEngineNotReady, status: http.StatusServiceUnavailable, reason: "GATEX_GUARD_ENGINE_NOT_READY", msg: "the guard engine has no snapshot yet; try again shortly"},
+	{err: guard.ErrModerationInputTooLarge, status: http.StatusBadRequest, reason: "GATEX_GUARD_INPUT_TOO_LARGE", msg: "the moderation input is too large"},
 
 	// --- domain
 	{err: domain.ErrNotFound, status: http.StatusNotFound, reason: ReasonNotFound, msg: "not found"},

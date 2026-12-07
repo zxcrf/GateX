@@ -89,6 +89,7 @@ export default {
     platformPeople: '用户管理',
     platformSystem: '系统状态',
     announcements: '公告管理',
+    platformGuard: '安全防护',
     auditLog: '审计日志',
     usageAudit: '用量审计',
     profile: '个人资料',
@@ -115,6 +116,7 @@ export default {
     platformPeople: '管理平台用户、状态与所属团队',
     platformSystem: '服务运行状态与版本信息',
     announcements: '发布与管理面向成员的公告',
+    platformGuard: '全局入站安全：识别、分级、处置与旁路审计',
     auditLog: '全局安全与管理操作追溯',
     profile: '账号与安全'
   },

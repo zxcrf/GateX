@@ -1266,3 +1266,21 @@ func TestBuildSchedulerMetadataAccount_KeepsRPMFieldsForRPMGate(t *testing.T) {
 			"投影裁掉 rpm_strategy 会让粘性豁免账号退回三区判定")
 	})
 }
+
+// TestFilterSchedulerExtraKeepsGuardComplianceKeys: the compliance router reads
+// guard_max_data_level / guard_is_internal off the scheduler projection. When
+// the projection drops them every account grades as (1, false), so any request
+// above data level 1 is refused with "no available accounts" and the internal
+// compliant account can never be selected.
+func TestFilterSchedulerExtraKeepsGuardComplianceKeys(t *testing.T) {
+	filtered := filterSchedulerExtra(map[string]any{
+		service.GatexExtraKeyGuardMaxDataLevel: 7,
+		service.GatexExtraKeyGuardIsInternal:   true,
+		"unrelated_key":                        "dropped",
+	})
+
+	require.Equal(t, 7, filtered[service.GatexExtraKeyGuardMaxDataLevel])
+	require.Equal(t, true, filtered[service.GatexExtraKeyGuardIsInternal])
+	require.NotContains(t, filtered, "unrelated_key",
+		"the projection must stay a whitelist")
+}

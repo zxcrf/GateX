@@ -116,8 +116,12 @@ type document struct {
 
 	responseID string
 	omitted    string
-	cost       int64 // everything this document holds of the budget
-	respCost   int64 // the part of cost held by the response buffers
+	// guard is the verdict of the guard gateway, nil when it did not evaluate
+	// the request.
+	guard *GuardSummary
+	cost  int64 // everything this document holds of the budget
+	// respCost is the part of cost held by the response buffers.
+	respCost int64
 }
 
 // SetResponseSink makes the tap hand the response id and status of every
@@ -144,6 +148,7 @@ func (s *Service) Tap(inner gin.HandlerFunc) gin.HandlerFunc {
 			inner(c)
 			if _, _, ok := s.loggable(c, c.Writer.Status()); ok {
 				s.stats.droppedCircuit.Add(1)
+				s.guardDropped(requestContext(c))
 			}
 			return
 		}
@@ -189,12 +194,108 @@ func (s *Service) identify(c *gin.Context) (*service.APIKey, string, bool) {
 }
 
 // loggable reports whether a finished request gets a document: it must be
-// identified and pass the capture_errors switch.
+// identified and pass the capture_errors switch. A request the guard gateway
+// recorded (a hit, a mask, a block) is always logged: a blocked request is a
+// 403, and dropping it with capture_errors off would lose the audit trail.
 func (s *Service) loggable(c *gin.Context, status int) (*service.APIKey, string, bool) {
 	if !s.cfg.CaptureErrors && status >= http.StatusBadRequest {
-		return nil, "", false
+		if v, ok := guardVerdict(requestContext(c)); !ok || !v.Recorded() {
+			return nil, "", false
+		}
 	}
 	return s.identify(c)
+}
+
+// requestContext is the context of the request being served, nil-safe.
+func requestContext(c *gin.Context) context.Context {
+	if c == nil || c.Request == nil {
+		return nil
+	}
+	return c.Request.Context()
+}
+
+// guardVerdict is the verdict the guard gateway published for the request.
+func guardVerdict(ctx context.Context) (ctxkey.GuardVerdict, bool) {
+	if ctx == nil {
+		return ctxkey.GuardVerdict{}, false
+	}
+	v, ok := ctx.Value(ctxkey.GuardVerdictKey).(ctxkey.GuardVerdict)
+	return v, ok
+}
+
+// guardRawBody is the inbound body the guard gateway published before masking
+// it in place (ctxkey.GuardRawBodyKey). The slice belongs to the request.
+func guardRawBody(ctx context.Context) ([]byte, bool) {
+	if ctx == nil {
+		return nil, false
+	}
+	raw, ok := ctx.Value(ctxkey.GuardRawBodyKey).([]byte)
+	return raw, ok && len(raw) > 0
+}
+
+// excerptModeStrictRedacted is guard.ExcerptMode's strict_redacted: the audit
+// trail keeps no input text at all. reqlog cannot import guard (guard publishes
+// the verdict through ctxkey for exactly that reason), so the value is spelled
+// out here.
+const excerptModeStrictRedacted = "strict_redacted"
+
+// guardExcerptMode is the retention mode the guard gateway published with the
+// verdict: how much of the request the audit row keeps. Empty means the guard did
+// not evaluate the request, or a writer that predates the field.
+func guardExcerptMode(ctx context.Context) string {
+	v, ok := guardVerdict(ctx)
+	if !ok {
+		return ""
+	}
+	return v.ExcerptMode
+}
+
+// captureGuard builds the guard object of a document from the verdict the guard
+// gateway published: every field of the verdict, ExcerptMode included. The mode
+// is what makes Masked unambiguous — under raw_excerpt the stored body is the
+// inbound one, under masked_context it is the masked one — so a reader of the
+// document can tell the two apart without the policy. A request the guard did not
+// evaluate (no verdict, or one without an action) gets none.
+func captureGuard(ctx context.Context) *GuardSummary {
+	v, ok := guardVerdict(ctx)
+	if !ok || v.FinalAction == "" {
+		return nil
+	}
+	action, _ := cutText(v.FinalAction, maxModelBytes)
+	exempt, _ := cutText(v.ExemptApplied, maxModelBytes)
+	schema := v.SchemaVersion
+	if schema == 0 {
+		// A writer that predates the field: the summary is still this shape.
+		schema = 1
+	}
+	return &GuardSummary{
+		SchemaVersion:    schema,
+		FinalAction:      action,
+		DataLevel:        int(v.DataLevel),
+		SensitiveContent: v.SensitiveContent,
+		AttachmentHit:    v.AttachmentHit,
+		Masked:           v.Masked,
+		ExemptApplied:    exempt,
+		SnapshotVersion:  v.SnapshotVersion,
+		PolicyVersion:    v.PolicyVersion,
+		HitCount:         v.HitCount,
+		ExcerptMode:      v.ExcerptMode,
+	}
+}
+
+// guardDropped counts and reports a request the guard recorded whose document
+// the open circuit dropped. Ordinary drops are only counted; a lost compliance
+// row is counted apart (Stats.DroppedGuard) and named in the log (rate limited
+// like the other warnings). The circuit is open before the request comes in, so
+// no document is built and the queue's own counting never sees it.
+func (s *Service) guardDropped(ctx context.Context) {
+	v, ok := guardVerdict(ctx)
+	if !ok || !v.Recorded() {
+		return
+	}
+	s.stats.droppedGuard.Add(1)
+	s.warnRateLimited(&s.warnOverload, "gatex reqlog: Elasticsearch is unavailable; a request the guard recorded was not logged",
+		"final_action", v.FinalAction, "hit_count", v.HitCount)
 }
 
 // finish records the response of a completed request and builds and queues
@@ -226,6 +327,7 @@ func (s *Service) finish(c *gin.Context, tee *teeWriter, start time.Time, bodyDe
 	}
 	if circuit {
 		s.stats.droppedCircuit.Add(1)
+		s.guardDropped(requestContext(c))
 		resp.free(s)
 		return
 	}
@@ -256,6 +358,7 @@ func (s *Service) finish(c *gin.Context, tee *teeWriter, start time.Time, bodyDe
 		d.groupID = &g
 	}
 	s.captureRouting(c, apiKey, d)
+	d.guard = captureGuard(c.Request.Context())
 
 	// Metadata is client controlled too: it is bounded and charged like bodies.
 	var reqHeaderBytes, respHeaderBytes int
@@ -268,6 +371,9 @@ func (s *Service) finish(c *gin.Context, tee *teeWriter, start time.Time, bodyDe
 	}
 	meta := int64(len(d.id) + len(d.serverRequestID) + len(d.platform) + len(d.model) + len(d.requestedModel) + len(d.upstreamModel) +
 		len(d.method) + len(d.path) + len(d.reqContentType) + len(d.responseID) + reqHeaderBytes + respHeaderBytes)
+	if g := d.guard; g != nil {
+		meta += int64(len(g.FinalAction) + len(g.ExemptApplied))
+	}
 	if !s.reserve(meta) {
 		// Not even the metadata fits: the document is dropped.
 		if d.omitted != omitBudget {
@@ -338,19 +444,45 @@ func ginString(c *gin.Context, k string) string {
 	return str
 }
 
-// captureRequestBody copies at most MaxRequestBytes of the request body. It
-// only reads a body the gateway chain has already buffered (PrereadBody, set
-// by RejectConflictingRequestFields on every chain); an unread body is never
-// touched.
+// captureRequestBody copies at most MaxRequestBytes of the request body. What it
+// copies is decided by the policy's retention mode, which the guard gateway
+// published with the verdict:
+//
+//   - raw_excerpt: the inbound body the guard published before masking it in
+//     place (ctxkey.GuardRawBodyKey). The audit trail keeps what the client sent,
+//     and guard.masked says it was masked.
+//   - masked_context: the body the gateway chain has already buffered
+//     (PrereadBody, set by RejectConflictingRequestFields on every chain), which
+//     is the masked one.
+//   - strict_redacted: nothing. The mode promises the audit trail holds no input
+//     text at all, and a block answers 403 without rewriting the body, so the
+//     buffered body is still the client's original text — storing it would break
+//     the promise on exactly the requests the mode exists for.
+//
+// An unread body is never touched.
 func (s *Service) captureRequestBody(req *http.Request, d *document) {
-	preread, ok := req.Body.(*httputil.PrereadBody)
-	if !ok {
+	if guardExcerptMode(req.Context()) == excerptModeStrictRedacted {
+		// The body is not read at all, not even to count it: the declared length
+		// is metadata, the bytes are not.
 		if req.ContentLength > 0 {
 			d.reqBytes = req.ContentLength
 		}
+		if d.omitted == "" {
+			d.omitted = omitGuardStrictRedacted
+		}
 		return
 	}
-	body := preread.Bytes()
+	body, ok := guardRawBody(req.Context())
+	if !ok {
+		preread, isPreread := req.Body.(*httputil.PrereadBody)
+		if !isPreread {
+			if req.ContentLength > 0 {
+				d.reqBytes = req.ContentLength
+			}
+			return
+		}
+		body = preread.Bytes()
+	}
 	d.reqBytes = int64(len(body))
 	if len(body) == 0 || d.omitted == omitBudget || d.omitted == omitRoute {
 		return

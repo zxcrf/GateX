@@ -521,3 +521,81 @@ func TestEncodeIndexUsesCompletionUTCMonth(t *testing.T) {
 	require.EqualValues(t, 9, docs[0].num("request_body_bytes"))
 	require.NotContains(t, docs[0].src, "group_id")
 }
+
+// guardTemplateFields are the guard summary fields the template must declare:
+// with dynamic:false an undeclared subfield only reaches _source.
+var guardTemplateFields = map[string]string{
+	"schema_version":    "integer",
+	"final_action":      "keyword",
+	"data_level":        "integer",
+	"sensitive_content": "boolean",
+	"attachment_hit":    "boolean",
+	"masked":            "boolean",
+	"exempt_applied":    "keyword",
+	"snapshot_version":  "long",
+	"policy_version":    "long",
+	"hit_count":         "integer",
+	"excerpt_mode":      "keyword",
+}
+
+func TestIndexTemplateGuardObject(t *testing.T) {
+	tmpl := indexTemplate("acme-reqlog-*")
+	mappings := tmpl["template"].(map[string]any)["mappings"].(map[string]any)
+	require.Equal(t, false, mappings["dynamic"])
+	props := mappings["properties"].(map[string]any)
+	guard, ok := props["guard"].(map[string]any)
+	require.True(t, ok, "the guard summary is declared")
+	require.Equal(t, "object", guard["type"])
+	fields := guard["properties"].(map[string]any)
+	require.Len(t, fields, len(guardTemplateFields), "every guard field is declared, and only those")
+	for name, typ := range guardTemplateFields {
+		require.Equal(t, typ, fields[name].(map[string]any)["type"], name)
+	}
+
+	// The JSON the template is sent as carries the same object.
+	raw, err := json.Marshal(templateBody("acme-reqlog-*", nil))
+	require.NoError(t, err)
+	var sent struct {
+		Template struct {
+			Mappings struct {
+				Properties map[string]struct {
+					Type       string                    `json:"type"`
+					Properties map[string]map[string]any `json:"properties"`
+				} `json:"properties"`
+			} `json:"mappings"`
+		} `json:"template"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &sent))
+	sentGuard := sent.Template.Mappings.Properties["guard"]
+	require.Equal(t, "object", sentGuard.Type)
+	require.Len(t, sentGuard.Properties, len(guardTemplateFields))
+	for name, typ := range guardTemplateFields {
+		require.Equal(t, typ, sentGuard.Properties[name]["type"], name)
+	}
+}
+
+// The guard object of a document is written as it is, and left out entirely
+// when the guard did not evaluate the request.
+func TestDocumentGuardSerialization(t *testing.T) {
+	doc := Document{ClientRequestID: "c", Guard: &GuardSummary{
+		SchemaVersion: 1, FinalAction: "mask", DataLevel: 3, SensitiveContent: true, AttachmentHit: true,
+		Masked: true, ExemptApplied: "allowlist", SnapshotVersion: 12, PolicyVersion: 7, HitCount: 2,
+		ExcerptMode: "raw_excerpt",
+	}}
+	raw, err := json.Marshal(doc)
+	require.NoError(t, err)
+	var got struct {
+		Guard map[string]any `json:"guard"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &got))
+	require.Equal(t, map[string]any{
+		"schema_version": float64(1), "final_action": "mask", "data_level": float64(3),
+		"sensitive_content": true, "attachment_hit": true, "masked": true, "exempt_applied": "allowlist",
+		"snapshot_version": float64(12), "policy_version": float64(7), "hit_count": float64(2),
+		"excerpt_mode": "raw_excerpt",
+	}, got.Guard)
+
+	raw, err = json.Marshal(Document{ClientRequestID: "c"})
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), "guard", "no verdict, no guard member")
+}

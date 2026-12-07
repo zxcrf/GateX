@@ -20,3 +20,8 @@ backend/migrations/*.sql text eol=lf
 
 # Dockerfile
 Dockerfile text eol=lf
+
+# 标准词表发布包：压缩归档，禁止 diff / 文本转换
+# 词表以 tar.gz 形式入库，仓库内不存在明文词条；标记为 binary 可避免
+# PR 审阅与 git grep 展开压缩包内容。
+deploy/lexicon/**/*.tar.gz binary -diff -text

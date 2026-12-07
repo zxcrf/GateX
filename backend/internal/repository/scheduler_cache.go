@@ -1585,6 +1585,12 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 		service.OpenAIAutoResetCredit7dThresholdExtraKey,
 		service.OpenAIAutoResetCreditStateExtraKey,
 		"model_rate_limits",
+		// 合规路由读的也是本投影：gatexComplianceVetoReason 从 extra 取
+		// guard_max_data_level / guard_is_internal，裁掉后每个账号都按默认
+		// (1, false) 判定，任何 data_level>1 的请求都会被判成"无可用账号"，
+		// 内网合规账号永远选不中。
+		service.GatexExtraKeyGuardMaxDataLevel,
+		service.GatexExtraKeyGuardIsInternal,
 		service.UpstreamBillingProbeExtraKey,
 		service.GrokMediaEligibleExtraKey,
 		"grok_billing_snapshot",

@@ -81,4 +81,57 @@ const (
 
 	// ClaudeCodeVersion stores the extracted Claude Code version from User-Agent (e.g. "2.1.22")
 	ClaudeCodeVersion Key = "ctx_claude_code_version"
+
+	// GATEX-HOOK: guard audit — the guard publishes its verdict and the pre-mask
+	// body on the request context so the request log can record them without
+	// importing the guard package.
+	//
+	// GuardVerdictKey 携带本次请求的 guard 裁决摘要，由 guard 网关在裁决完成后设置。
+	// 请求日志据此判断「即使 capture_errors 关闭也必须落 ES」。
+	GuardVerdictKey Key = "ctx_guard_verdict"
+
+	// GuardRawBodyKey 携带 guard 遮挡前的原始入站请求体，由 guard 网关在就地改写
+	// body 之前设置。仅当策略 audit_excerpt_mode 为 raw_excerpt 时设置；缺失表示
+	// 「按当前 body 记录」。
+	GuardRawBodyKey Key = "ctx_guard_raw_body"
 )
+
+// GuardVerdict 是 guard 裁决的摘要，发布到请求 context 上供请求日志读取。
+//
+// 刻意用普通值类型而不是 guard 包的结构体：reqlog 不能反向依赖 guard。
+// 字段与 ES 文档的 guard 子对象一一对应。
+type GuardVerdict struct {
+	// SchemaVersion 是处置意见 Schema 的版本，与 PG decision_json 同源。
+	SchemaVersion int
+	// FinalAction 是最终动作："allow" / "mask" / "block" / "warn"。
+	FinalAction string
+	// DataLevel 是本次请求的密级。
+	DataLevel int16
+	// SensitiveContent 表示命中过敏感内容。
+	SensitiveContent bool
+	// AttachmentHit 表示命中发生在附件里。
+	AttachmentHit bool
+	// Masked 表示请求体已被就地遮挡。
+	Masked bool
+	// ExemptApplied 是生效的豁免模式，空串表示未豁免。
+	ExemptApplied string
+	// SnapshotVersion 是裁决所用规则快照版本。
+	SnapshotVersion int64
+	// PolicyVersion 是裁决所用策略版本。
+	PolicyVersion int64
+	// HitCount 是命中规则数。
+	HitCount int
+	// ExcerptMode 是产生本次审计行的摘录模式。请求日志据此决定存哪一份 body
+	// （遮挡前 / 遮挡后 / 不存），并把它写进 ES 的 guard 对象。
+	ExcerptMode string
+}
+
+// Recorded 报告这次裁决是否必须落请求日志：任何改变了请求或命中规则的结果都要记，
+// 只有纯放行才交给 capture_errors 决定。
+//
+// AttachmentHit 单独判真：附件命中可以不带文本命中（HitCount 为 0）而 FinalAction
+// 仍是 allow，但 ShouldAudit 会为它写 PG 行，ES 必须跟着落，否则同一次请求在
+// PG 有审计行、在 ES 没有报文。
+func (v GuardVerdict) Recorded() bool {
+	return v.FinalAction != "" && (v.FinalAction != "allow" || v.HitCount > 0 || v.AttachmentHit)
+}

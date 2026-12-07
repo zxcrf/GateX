@@ -183,6 +183,10 @@ const (
 	// omitTooLarge: the document could not be made to fit maxDocumentBytes
 	// (only its metadata would be larger).
 	omitTooLarge = "too_large"
+	// omitGuardStrictRedacted: the policy's retention mode is strict_redacted,
+	// which promises the audit trail holds no input text at all, so the request
+	// body is not read (captureRequestBody).
+	omitGuardStrictRedacted = "guard_strict_redacted"
 )
 
 // classifyContentType maps a Content-Type value to a body class.

@@ -278,9 +278,29 @@ func indexTemplate(pattern string) map[string]any {
 	keyword := map[string]any{"type": "keyword"}
 	date := map[string]any{"type": "date"}
 	long := map[string]any{"type": "long"}
+	integer := map[string]any{"type": "integer"}
 	boolean := map[string]any{"type": "boolean"}
 	body := map[string]any{"type": "text", "index": false}
 	headers := map[string]any{"type": "object", "enabled": false}
+	// The guard summary is an object of its own. dynamic:false is inherited by
+	// inner objects, so every field that must be searchable is declared here:
+	// an undeclared one would only reach _source.
+	guard := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"schema_version":    integer,
+			"final_action":      keyword,
+			"data_level":        integer,
+			"sensitive_content": boolean,
+			"attachment_hit":    boolean,
+			"masked":            boolean,
+			"exempt_applied":    keyword,
+			"snapshot_version":  long,
+			"policy_version":    long,
+			"hit_count":         integer,
+			"excerpt_mode":      keyword,
+		},
+	}
 	return map[string]any{
 		"index_patterns": []string{pattern},
 		"priority":       200,
@@ -320,6 +340,7 @@ func indexTemplate(pattern string) map[string]any {
 					"response_body_truncated": boolean,
 					"response_body_tail":      body,
 					"body_omitted_reason":     keyword,
+					"guard":                   guard,
 				},
 			},
 		},
@@ -412,9 +433,46 @@ type Document struct {
 	// with ResponseBody).
 	ResponseBodyTail  string `json:"response_body_tail,omitempty"`
 	BodyOmittedReason string `json:"body_omitted_reason,omitempty"`
+	// Guard is the security dimension of the request: the verdict of the guard
+	// gateway. Absent when the guard did not evaluate the request.
+	Guard *GuardSummary `json:"guard,omitempty"`
 
 	// hold is what a fetched document holds of the read budget (Release).
 	hold *readHold
+}
+
+// GuardSummary is the guard verdict stored with a document. Its fields are the
+// ones the index template declares (indexTemplate): a field added here must be
+// declared there too, or it only reaches _source.
+type GuardSummary struct {
+	// SchemaVersion is the version of this summary object.
+	SchemaVersion int `json:"schema_version"`
+	// FinalAction is what the guard did: "allow" / "mask" / "block" / "warn".
+	FinalAction string `json:"final_action"`
+	// DataLevel is the highest data level the request was graded at.
+	DataLevel int `json:"data_level"`
+	// SensitiveContent reports that the request held sensitive content.
+	SensitiveContent bool `json:"sensitive_content"`
+	// AttachmentHit reports that a hit was in an attachment.
+	AttachmentHit bool `json:"attachment_hit"`
+	// Masked reports that the request body was masked in place. What the stored
+	// request_body holds then depends on ExcerptMode: the inbound body under
+	// raw_excerpt, the masked one under masked_context.
+	Masked bool `json:"masked"`
+	// ExemptApplied names the exemption that let the request through, if any.
+	ExemptApplied string `json:"exempt_applied,omitempty"`
+	// SnapshotVersion and PolicyVersion are the rule snapshot and the policy
+	// the verdict was taken under.
+	SnapshotVersion int64 `json:"snapshot_version"`
+	PolicyVersion   int64 `json:"policy_version"`
+	// HitCount is the number of rules that hit.
+	HitCount int `json:"hit_count"`
+	// ExcerptMode is the retention mode the audit row of this request was written
+	// under. It is what makes Masked unambiguous: under raw_excerpt the stored
+	// request_body is the inbound body, under masked_context it is the masked one,
+	// and under strict_redacted there is no body at all. Empty means the guard did
+	// not report one (a writer that predates the field).
+	ExcerptMode string `json:"excerpt_mode,omitempty"`
 }
 
 // HeaderMap is a stored header object. Reading it accepts any JSON values (a
@@ -622,6 +680,7 @@ func (s *Service) plan(d *document) (*docPlan, error) {
 		ResponseBodyBytes:     d.respBytes,
 		ResponseBodyTruncated: d.respTruncated,
 		BodyOmittedReason:     d.omitted,
+		Guard:                 d.guard,
 	}
 	var req, resp, tail []byte
 	if len(d.reqBody) > 0 {

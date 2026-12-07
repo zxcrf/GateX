@@ -45,14 +45,15 @@ describe('visibleMenu (docs/gatex/v1-plan.md section 2)', () => {
     expect(flat(menu).map((i) => i.key).filter((k) => k.startsWith('c-'))).toEqual([])
   })
 
-  it('the 系统 section holds the six native pages, 用量审计 after 审计日志, 系统设置 last (where AIStack has it)', () => {
+  it('the 系统 section holds the seven native pages, 安全防护 before 审计日志, 用量审计 after it, 系统设置 last (where AIStack has it)', () => {
     const system = visibleMenu(menu, ['platform_admin']).find((s) => s.key === 'system')!.children!
-    expect(system.map((c) => c.key)).toEqual(['p-people', 'p-announcements', 'p-audit', 'p-usage-audit', 'p-system', 'p-settings'])
+    expect(system.map((c) => c.key)).toEqual(['p-people', 'p-announcements', 'p-guard', 'p-audit', 'p-usage-audit', 'p-system', 'p-settings'])
     expect(system.find((c) => c.key === 'p-usage-audit')).toMatchObject({ to: '/platform/usage-audit', labelKey: 'nav.usageAudit', roles: ['platform_admin'] })
     expect(system.every((c) => typeof c.to === 'string' && c.to.startsWith('/platform/'))).toBe(true)
     expect(system.find((c) => c.key === 'p-settings')).toMatchObject({ to: '/platform/settings', labelKey: 'nav.platformSettings', roles: ['platform_admin'] })
     for (const role of [['team_admin'], ['team_member']] as Role[][]) {
       expect(keys(role)).not.toEqual(expect.arrayContaining(['p-announcements']))
+      expect(keys(role)).not.toContain('p-guard')
       expect(keys(role)).not.toContain('p-audit')
       expect(keys(role)).not.toContain('p-usage-audit')
       expect(keys(role)).not.toContain('p-settings')

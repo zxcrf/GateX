@@ -348,6 +348,111 @@ CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS idx_scheduler_outbox_pending_dedu
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
+// TestApplyMigrationsFS_NonTransactionalMigration_GuardAuditDedupIndexDropsInvalidIndexBeforeRetry
+// pins the recovery path of gatex_0021. The two dedup indexes are what the
+// console's repeat listing and the retention sweep read, and CREATE INDEX
+// CONCURRENTLY IF NOT EXISTS silently skips an invalid same-named index — the
+// migration is then recorded as applied and never re-runs. The drop is the only
+// way back, and it has to cover both indexes, not just the first one.
+func TestApplyMigrationsFS_NonTransactionalMigration_GuardAuditDedupIndexDropsInvalidIndexBeforeRetry(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	prepareMigrationsBootstrapExpectations(mock)
+	mock.ExpectQuery("SELECT checksum FROM schema_migrations WHERE filename = \\$1").
+		WithArgs(guardAuditDedupIndexMigration).
+		WillReturnError(sql.ErrNoRows)
+	mock.ExpectQuery("SELECT EXISTS \\(").
+		WithArgs(guardAuditDedupCreatedIndex).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+	mock.ExpectExec("DROP INDEX CONCURRENTLY IF EXISTS idx_gatex_guard_events_dedup_created").
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery("SELECT EXISTS \\(").
+		WithArgs(guardAuditDedupKeyIndex).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	mock.ExpectExec("DROP INDEX CONCURRENTLY IF EXISTS uq_gatex_guard_events_dedup").
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec("CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_gatex_guard_events_dedup_created").
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec("CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_gatex_guard_events_dedup_key").
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec("INSERT INTO schema_migrations \\(filename, checksum\\) VALUES \\(\\$1, \\$2\\)").
+		WithArgs(guardAuditDedupIndexMigration, sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectExec("SELECT pg_advisory_unlock\\(\\$1\\)").
+		WithArgs(migrationsAdvisoryLockID).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	fsys := fstest.MapFS{
+		guardAuditDedupIndexMigration: &fstest.MapFile{
+			Data: []byte(`
+DROP INDEX CONCURRENTLY IF EXISTS uq_gatex_guard_events_dedup;
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_gatex_guard_events_dedup_created
+  ON gatex_guard_events (created_at DESC, dedup_key) WHERE dedup_key <> '';
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_gatex_guard_events_dedup_key
+  ON gatex_guard_events (dedup_key, created_at DESC) WHERE dedup_key <> '';
+`),
+		},
+	}
+
+	err = applyMigrationsFS(context.Background(), db, fsys)
+	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// TestApplyMigrationsFS_NonTransactionalMigration_GuardAuditDedupIndexKeepsAValidIndex
+// pins the other half of the recovery path: a valid index must NOT be dropped.
+// Without this case, making dropInvalidIndexIfPresent unconditional would pass
+// every other test in this file — and would rebuild a perfectly good index on
+// every startup.
+func TestApplyMigrationsFS_NonTransactionalMigration_GuardAuditDedupIndexKeepsAValidIndex(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	prepareMigrationsBootstrapExpectations(mock)
+	mock.ExpectQuery("SELECT checksum FROM schema_migrations WHERE filename = \\$1").
+		WithArgs(guardAuditDedupIndexMigration).
+		WillReturnError(sql.ErrNoRows)
+	mock.ExpectQuery("SELECT EXISTS \\(").
+		WithArgs(guardAuditDedupCreatedIndex).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	mock.ExpectQuery("SELECT EXISTS \\(").
+		WithArgs(guardAuditDedupKeyIndex).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	// No DROP expectation: sqlmock is ordered, so a DROP here would be matched
+	// against the CREATE below and fail.
+	mock.ExpectExec("DROP INDEX CONCURRENTLY IF EXISTS uq_gatex_guard_events_dedup").
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec("CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_gatex_guard_events_dedup_created").
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec("CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_gatex_guard_events_dedup_key").
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec("INSERT INTO schema_migrations \\(filename, checksum\\) VALUES \\(\\$1, \\$2\\)").
+		WithArgs(guardAuditDedupIndexMigration, sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectExec("SELECT pg_advisory_unlock\\(\\$1\\)").
+		WithArgs(migrationsAdvisoryLockID).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	fsys := fstest.MapFS{
+		guardAuditDedupIndexMigration: &fstest.MapFile{
+			Data: []byte(`
+DROP INDEX CONCURRENTLY IF EXISTS uq_gatex_guard_events_dedup;
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_gatex_guard_events_dedup_created
+  ON gatex_guard_events (created_at DESC, dedup_key) WHERE dedup_key <> '';
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_gatex_guard_events_dedup_key
+  ON gatex_guard_events (dedup_key, created_at DESC) WHERE dedup_key <> '';
+`),
+		},
+	}
+
+	err = applyMigrationsFS(context.Background(), db, fsys)
+	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 func TestApplyMigrationsFS_TransactionalMigration(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)

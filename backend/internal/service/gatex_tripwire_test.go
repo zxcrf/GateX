@@ -458,12 +458,13 @@ func TestGatexTripwire_HookMarkerTable(t *testing.T) {
 		"internal/service/openai_gateway_chat_completions_raw.go": 3,
 		"internal/service/openai_stream_read_error.go":            1,
 		// Gateway chains: the request-log tap and the member model grants around the group allowlist,
+		// the inbound security guard around the conflict check,
 		// the public group's route check in the two composite route middlewares, the
 		// fixed-path passthrough routes of gatex.fixed_passthrough (routes/gatex_custom_passthrough.go),
 		// /v1/rerank (its text body limit, its route, and its composite route endpoint: embeddings),
 		// and the OpenAI-only endpoints' platform gate, which lets a composite call without a readable
 		// model reach the handler's 400 (middleware.GatexCompositeModelUnreadable).
-		"internal/server/routes/gateway.go": 9,
+		"internal/server/routes/gateway.go": 10,
 		// Passthrough (service/gatex_custom_passthrough.go): the passthrough capability, the
 		// zero-cost RecordOnly usage row (field and cost), and no balance gate on the key for a
 		// call that is never charged.
@@ -493,6 +494,15 @@ func TestGatexTripwire_HookMarkerTable(t *testing.T) {
 		// tells the 429 fallback (no reset time) from an upstream rate-limit window.
 		"internal/service/gatex_pause_probe.go": 1,
 		"internal/service/ratelimit_service.go": 1,
+		// The dual SPA serving in the router.
+		"internal/server/router.go": 1,
+		// Compliance routing: every return path of the schedulers drops the accounts the request's
+		// compliance requirement vetoes (listSchedulableAccounts has three, listSchedulableAccountsOnce
+		// four), plus the sticky-session lookups.
+		"internal/service/gateway_scheduling.go":             4,
+		"internal/service/gemini_messages_compat_service.go": 5,
+		"internal/service/openai_account_scheduler.go":       1,
+		"internal/service/openai_gateway_scheduling.go":      1,
 	}
 	got := map[string]int{}
 	for rel, f := range repoFiles(t) {
@@ -508,7 +518,9 @@ func TestGatexTripwire_HookMarkerTable(t *testing.T) {
 		require.Equal(t, n, got[file], "%s: expected %d GATEX-HOOK markers (an upstream merge dropped or duplicated one)", file, n)
 	}
 	for file := range got {
-		inAuth := strings.HasPrefix(file, "internal/service/") || strings.HasPrefix(file, "internal/handler/")
+		inAuth := strings.HasPrefix(file, "internal/service/") ||
+			strings.HasPrefix(file, "internal/handler/") ||
+			strings.HasPrefix(file, "internal/server/")
 		if _, ok := want[file]; !ok && inAuth && path.Base(file) != "gatex_hook.go" {
 			t.Errorf("%s carries an unexpected GATEX-HOOK marker; add it to the table deliberately", file)
 		}

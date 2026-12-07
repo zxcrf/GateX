@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"strconv"
 	"time"
 
 	"github.com/lib/pq"
@@ -61,6 +62,125 @@ type KeyFilter struct {
 	Status   string
 	MemberID int64
 	GroupID  int64
+}
+
+// KeySummary is the read-only, masked view of one upstream API key used by the
+// guard audit pages. The key value never leaves the database.
+type KeySummary struct {
+	ID        int64
+	Name      string
+	KeyPrefix string // maskedKeyExpr output: first 4 + **** + last 4
+	UserID    int64
+	GroupID   *int64
+	Deleted   bool
+}
+
+// keySummaryCols is the column list of KeySummary, in scan order.
+const keySummaryCols = `k.id, k.name, ` + maskedKeyExpr + `, k.user_id, k.group_id, k.deleted_at IS NOT NULL`
+
+func scanKeySummary(r scanner) (KeySummary, error) {
+	var (
+		k     KeySummary
+		group sql.NullInt64
+	)
+	if err := r.Scan(&k.ID, &k.Name, &k.KeyPrefix, &k.UserID, &group, &k.Deleted); err != nil {
+		return k, err
+	}
+	if group.Valid {
+		k.GroupID = &group.Int64
+	}
+	return k, nil
+}
+
+// KeySummariesByIDs returns the summaries of the given key ids, soft-deleted
+// ones included (Deleted reports it). Missing ids are absent from the map.
+func (s *Store) KeySummariesByIDs(ctx context.Context, ids []int64) (map[int64]KeySummary, error) {
+	out := make(map[int64]KeySummary, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := queryAll(ctx, s.ex(ctx), scanKeySummary,
+		`SELECT `+keySummaryCols+` FROM api_keys k WHERE k.id = ANY($1::bigint[])`, pq.Array(ids))
+	if err != nil {
+		return nil, err
+	}
+	for _, k := range rows {
+		out[k.ID] = k
+	}
+	return out, nil
+}
+
+// KeySearchFilter narrows SearchKeys; zero values match everything.
+type KeySearchFilter struct {
+	// Query matches the key NAME (case-insensitive substring), the MASKED key
+	// value prefix, or — when it is all digits — the key id exactly.
+	Query string
+	// NativeUserIDs narrows to keys owned by any of these upstream users.
+	NativeUserIDs []int64
+	// KeyID, when positive, matches exactly one key id and includes soft-deleted
+	// keys: the audit filter must be able to confirm a key the audit rows still
+	// reference. It is ANDed with the other fields, not ORed into Query.
+	KeyID int64
+}
+
+// SearchKeys returns live (not soft-deleted) key summaries, newest id first.
+// An explicit KeyID also matches a soft-deleted key.
+//
+// The masked form is matched instead of the raw value so a caller cannot
+// confirm a guessed middle one character at a time. The cost is that no index
+// serves this predicate (the trgm GIN indexes are on the raw columns), so the
+// scan is sequential; api_keys is small and the route is rate limited. A
+// trigram expression index on the masked form is the follow-up fix.
+func (s *Store) SearchKeys(ctx context.Context, f KeySearchFilter, limit int) ([]KeySummary, error) {
+	where := ``
+	args := []any{}
+	// An exact id is asked for by a caller that already knows the key, so it is
+	// also allowed to match a soft-deleted row.
+	switch {
+	case f.KeyID > 0:
+		args = append(args, f.KeyID)
+		where = ` WHERE k.id = $` + itoa(len(args))
+	default:
+		where = ` WHERE k.deleted_at IS NULL`
+	}
+	if f.Query != "" {
+		// The name is matched as a substring, the value only as a prefix of the
+		// MASKED form: matching the raw value would let a caller confirm a
+		// guessed middle one character at a time, and matching the masked form
+		// reveals nothing beyond the first 4 characters the caller already sees.
+		args = append(args, "%"+escapeLike(f.Query)+"%", escapeLike(f.Query)+"%")
+		cond := `(k.name ILIKE $` + itoa(len(args)-1) + ` ESCAPE '\' OR ` + maskedKeyExpr + ` LIKE $` + itoa(len(args)) + ` ESCAPE '\'`
+		if id, ok := parseKeyIDQuery(f.Query); ok {
+			args = append(args, id)
+			cond += ` OR k.id = $` + itoa(len(args))
+		}
+		where += ` AND ` + cond + `)`
+	}
+	if len(f.NativeUserIDs) > 0 {
+		args = append(args, pq.Array(f.NativeUserIDs))
+		where += ` AND k.user_id = ANY($` + itoa(len(args)) + `::bigint[])`
+	}
+	args = append(args, limit)
+	return queryAll(ctx, s.ex(ctx), scanKeySummary,
+		`SELECT `+keySummaryCols+` FROM api_keys k`+where+` ORDER BY k.id DESC LIMIT $`+itoa(len(args)), args...)
+}
+
+// parseKeyIDQuery reads an all-digit query as a key id. Anything else (empty, a
+// sign, a letter, an overflow) is not an id.
+func parseKeyIDQuery(raw string) (int64, bool) {
+	if raw == "" || len(raw) > 19 {
+		return 0, false
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < '0' || raw[i] > '9' {
+			return 0, false
+		}
+	}
+	v, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || v <= 0 {
+		return 0, false
+	}
+	return v, true
 }
 
 const scopedKeyCols = `k.id, k.name, ` + maskedKeyExpr + `, k.group_id, COALESCE(g.name, ''), k.status,

@@ -96,6 +96,7 @@ export const menu: MenuItem[] = [
     children: [
       { key: 'p-people', labelKey: 'nav.platformPeople', icon: 'human', to: '/platform/users', roles: PLATFORM },
       { key: 'p-announcements', labelKey: 'nav.announcements', icon: 'bell', to: '/platform/announcements', roles: PLATFORM },
+      { key: 'p-guard', labelKey: 'nav.platformGuard', icon: 'shieldCheck', to: '/platform/guard', roles: PLATFORM },
       { key: 'p-audit', labelKey: 'nav.auditLog', icon: 'documentCheck', to: '/platform/audit', roles: PLATFORM },
       // The token-farming audit (runs, verdicts, its private model): the platform administrator's.
       { key: 'p-usage-audit', labelKey: 'nav.usageAudit', icon: 'shieldCheck', to: '/platform/usage-audit', roles: PLATFORM },

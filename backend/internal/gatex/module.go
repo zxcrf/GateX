@@ -7,9 +7,11 @@ package gatex
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"math/rand/v2"
 	"strings"
 	"sync"
@@ -26,6 +28,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/catalog"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/domain"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/grants"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/guard"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/httpapi"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/live"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/logincaptcha"
@@ -229,7 +232,11 @@ type Module struct {
 	Catalog *catalog.Service
 	// Providers onboards model providers; nil without ModuleDeps.Providers.
 	Providers *providers.Service
-	api       *httpapi.API
+	// Guard is the enterprise security guard's admin surface. Its account port
+	// is nil without ModuleDeps.Providers, and the account-compliance routes
+	// then answer 503.
+	Guard *guard.Service
+	api   *httpapi.API
 	// loginCaptcha is the built-in login CAPTCHA; nil unless the mode is math.
 	loginCaptcha *logincaptcha.Service
 
@@ -427,13 +434,26 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		m.probeStore = pauseprobe.NewStore(d.Redis)
 		probes = m.probeStore
 	}
+	// The guard's admin surface. The account port is optional: without
+	// ModuleDeps.Providers the account-compliance routes answer 503.
+	var guardAccounts guard.AccountStore
+	if d.Providers != nil {
+		guardAccounts = guardAccountStore{accounts: d.Providers}
+	}
+	m.Guard = guard.NewService(guard.New(d.DB), guardAccounts, guardAPIKeyLookup{keys: d.APIKeys},
+		guard.RuntimeOptions{Redis: d.Redis, Logger: o.Logger})
+	// The gateway chains are built once, when the routes are registered, so the
+	// guard has to be installed before ProvideRouter runs.
+	servermiddleware.SetGatexSecurityGuard(m.securityGuard)
+
 	m.api, err = httpapi.New(httpapi.Deps{Live: m.liveCluster, LogMirror: m.logMirror, Auth: auth, Team: team, Usage: m.Usage, RateLimits: m.RateLimits, Store: st, Users: d.Users,
 		Captcha: captcha, MathCaptcha: math, Ready: m.ready, Preflight: m.preflight,
 		JWTAuth: d.JWTAuth, AdminAuth: d.AdminAuth, AuditLog: d.AuditLog, LoginLimit: d.LoginLimit, Heavy: d.Heavy,
 		Global: d.Global, BackendModeGuard: d.BackendModeGuard, AdminCompliance: d.AdminCompliance,
 		BodyLimit: o.BodyLimit, Audit: st, RequestLogStats: m.RequestLogStats, RequestLogEnabled: m.requestLogEnabled,
 		RequestLogRetention: m.retentionStore, SystemSettings: sys, SMTP: smtp, UsageAudit: usageAudit, Catalog: m.Catalog,
-		Providers: m.Providers, AccountLoad: d.AccountLoad, PauseProbes: probes, Grants: m.Grants})
+		Providers: m.Providers, AccountLoad: d.AccountLoad, PauseProbes: probes, Grants: m.Grants,
+		Guard: guardAdmin(m.Guard), GuardKeys: st, GuardPeople: team})
 	if err != nil {
 		return nil, fmt.Errorf("gatex: http api: %w", err)
 	}
@@ -455,6 +475,10 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 	m.startGrants(ctx)
 	m.startFixedPassthrough()
 	m.startPauseProbe()
+	// The guard's engine loads its first snapshot and starts its refresh loops.
+	// It runs even when the team endpoints are unavailable: the moderation
+	// endpoint and the gateway both read it.
+	m.Guard.Start(ctx)
 
 	if m.unavailable.Load() != nil {
 		close(m.done)
@@ -659,6 +683,16 @@ func (m *Module) RegisterRoutes(r gin.IRouter) error {
 	return nil
 }
 
+// RegisterModerationRoutes mounts the public moderation endpoint. It is a
+// separate call because it lives outside the GateX prefix and authenticates
+// with an API key rather than a panel session.
+func (m *Module) RegisterModerationRoutes(r gin.IRouter, apiKeyAuth gin.HandlerFunc) {
+	if m == nil || m.api == nil {
+		return
+	}
+	m.api.RegisterModeration(r, apiKeyAuth)
+}
+
 // OpsRuntime is the part of upstream's *service.OpsService that keeps a
 // snapshot of ops_monitoring_enabled.
 type OpsRuntime interface {
@@ -700,6 +734,14 @@ func (m *Module) Stop(ctx context.Context) {
 		m.stopRateLimits(ctx)
 		m.Grants.Stop(ctx)
 		m.stopPauseProbe(ctx)
+		// A module built by hand (tests) may have no guard at all. The method
+		// itself is nil-safe; the check keeps a nil *Service off the call.
+		if m.Guard != nil {
+			m.Guard.Stop(ctx)
+		}
+		// Clears the pointer for routers built after this one; chains that
+		// already exist keep their wrapper, which then passes everything.
+		servermiddleware.SetGatexSecurityGuard(nil)
 	})
 	select {
 	case <-m.done:
@@ -735,6 +777,11 @@ func (m *Module) startRequestLog() {
 	svc.Start()
 	m.reqlog = svc
 	m.installGatewayTap()
+	// The guard audit pages read one document by its server request id: the
+	// reveal endpoint rebuilds the hit fields from it and the body endpoint hands
+	// it out whole. The API was built before the log existed, so the handle is
+	// attached here; off, it stays nil and both pages fall back.
+	m.api.SetRequestLog(svc)
 	// The reader uses the writer's Elasticsearch client and settings.
 	m.setBodyAccess(svc, cfg.TeamAdminRead)
 	if m.audit != nil {
@@ -904,4 +951,102 @@ func (p publishLock) WithPublishLock(ctx context.Context, fn func(tx *sql.Tx) er
 
 func (publishLock) PublishedCodesOnAccount(ctx context.Context, q catalog.Querier, accountID int64) (map[string]string, error) {
 	return catalog.PublishedCodesOnAccount(ctx, q, accountID)
+}
+
+// guardAdmin returns nil for a nil service. Assigning a nil *guard.Service to
+// the httpapi.GuardAdmin interface would produce a non-nil interface holding a
+// nil pointer, and the "not mounted" check in registerGuard would never fire.
+func guardAdmin(s *guard.Service) httpapi.GuardAdmin {
+	if s == nil {
+		return nil
+	}
+	return s
+}
+
+// guardAccountStore adapts the upstream admin service to the guard's account
+// port. It lives in the composition root so the guard package stays free of
+// internal/service.
+type guardAccountStore struct{ accounts providers.Accounts }
+
+// GetAccountCompliance reads the two keys the guard owns in accounts.extra.
+// Anything else in that map is carried through untouched.
+func (a guardAccountStore) GetAccountCompliance(ctx context.Context, id int64) (guard.AccountCompliance, error) {
+	acc, err := a.accounts.GetAccount(ctx, id)
+	if err != nil {
+		if errors.Is(err, service.ErrAccountNotFound) {
+			return guard.AccountCompliance{}, guard.ErrAccountNotFound
+		}
+		return guard.AccountCompliance{}, err
+	}
+	out := guard.AccountCompliance{AccountID: acc.ID, MaxDataLevel: 1, Extra: acc.Extra}
+	if v, ok := acc.Extra[guard.ExtraKeyGuardMaxDataLevel]; ok {
+		out.Configured = true
+		if n, ok := guardExtraInt(v); ok && n >= 1 && n <= 7 {
+			out.MaxDataLevel = int16(n)
+		}
+	}
+	if v, ok := acc.Extra[guard.ExtraKeyGuardIsInternal]; ok {
+		out.Configured = true
+		if b, ok := v.(bool); ok {
+			out.IsInternal = b
+		}
+	}
+	return out, nil
+}
+
+// UpdateAccountExtra merges the guard keys into accounts.extra. It must not go
+// through UpdateAccount: that one replaces the whole map, and the repository
+// forbids it for exactly this reason (internal/handler/admin/account_handler.go:
+// "Extra 走 UpdateAccountExtra(JSONB key 级合并)，绝不全量覆盖").
+func (a guardAccountStore) UpdateAccountExtra(ctx context.Context, id int64, updates map[string]any) error {
+	err := a.accounts.UpdateAccountExtra(ctx, id, updates)
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, service.ErrAccountNotFound) {
+		return guard.ErrAccountNotFound
+	}
+	return fmt.Errorf("%w: %w", guard.ErrAccountUpdateFailed, err)
+}
+
+// guardExtraInt reads an int out of accounts.extra. The column is JSONB, so a
+// value written by another process comes back as float64.
+func guardExtraInt(v any) (int, bool) {
+	switch n := v.(type) {
+	case int:
+		return n, true
+	case int32:
+		return int(n), true
+	case int64:
+		return int(n), true
+	case float64:
+		if n != math.Trunc(n) {
+			return 0, false
+		}
+		return int(n), true
+	case json.Number:
+		i, err := n.Int64()
+		if err != nil {
+			return 0, false
+		}
+		return int(i), true
+	}
+	return 0, false
+}
+
+// guardAPIKeyLookup adapts the upstream API key service to the guard's
+// existence check. Only a not-found answer becomes (false, nil): a database
+// failure must not look like a missing key.
+type guardAPIKeyLookup struct{ keys teamsvc.APIKeyLister }
+
+func (l guardAPIKeyLookup) Exists(ctx context.Context, id int64) (bool, error) {
+	_, err := l.keys.GetByID(ctx, id)
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, service.ErrAPIKeyNotFound):
+		return false, nil
+	default:
+		return false, err
+	}
 }
