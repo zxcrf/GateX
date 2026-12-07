@@ -473,10 +473,11 @@ func TestGatexTripwire_HookMarkerTable(t *testing.T) {
 		"internal/server/middleware/api_key_auth.go": 1,
 		// Rerank (/v1/rerank, served like embeddings): its inbound endpoint name, the handler that
 		// shares the embeddings path, and in the service the endpoint switch and the token count read
-		// from meta.tokens / meta.billed_units.
-		"internal/handler/endpoint.go":          1,
-		"internal/handler/openai_embeddings.go": 1,
-		"internal/service/openai_embeddings.go": 2,
+		// from meta.tokens / meta.billed_units; the ingress reject classifies it with embeddings.
+		"internal/handler/endpoint.go":                 1,
+		"internal/handler/openai_embeddings.go":        1,
+		"internal/service/openai_embeddings.go":        2,
+		"internal/server/middleware/ingress_reject.go": 1,
 		// Chat <-> Responses usage conversion keeps image/audio input counts.
 		"internal/pkg/apicompat/types.go":                            1,
 		"internal/pkg/apicompat/chatcompletions_responses_bridge.go": 1,
@@ -494,8 +495,9 @@ func TestGatexTripwire_HookMarkerTable(t *testing.T) {
 		// tells the 429 fallback (no reset time) from an upstream rate-limit window.
 		"internal/service/gatex_pause_probe.go": 1,
 		"internal/service/ratelimit_service.go": 1,
-		// The dual SPA serving in the router.
+		// The dual SPA serving in the router, and the app's API calls under its context path.
 		"internal/server/router.go": 1,
+		"internal/server/http.go":   1,
 		// Compliance routing: every return path of the schedulers drops the accounts the request's
 		// compliance requirement vetoes (listSchedulableAccounts has three, listSchedulableAccountsOnce
 		// four), plus the sticky-session lookups.
