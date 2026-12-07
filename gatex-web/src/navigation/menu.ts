@@ -59,9 +59,10 @@ export const menu: MenuItem[] = [
       { key: 'catalog', labelKey: 'nav.modelCatalog', icon: 'appstore', to: '/catalog', notRoles: PLATFORM },
       // Native (API Key accounts).
       { key: 'p-accounts', labelKey: 'nav.platformAccounts', icon: 'api', to: '/platform/providers', roles: PLATFORM },
-      // 模型目录 management (drafts, prices, sources), placed as in AIStack: after 模型供应商, before 路由策略.
+      // 模型目录 management (drafts, prices, sources), placed as in AIStack: after 模型供应商, before 调度策略.
       { key: 'p-models', labelKey: 'nav.modelCatalog', icon: 'appstore', to: '/platform/models', roles: PLATFORM },
-      { key: 'p-routing', labelKey: 'nav.routing', icon: 'ranking', to: '/platform/routing', roles: PLATFORM },
+      { key: 'p-qos-queues', labelKey: 'nav.qosQueues', icon: 'cluster', to: '/platform/qos-queues', activeFor: ['/platform/qos-queues'], roles: PLATFORM },
+      { key: 'p-routing-policies', labelKey: 'nav.routingPolicies', icon: 'routingTable', to: '/platform/routing-policies', roles: PLATFORM },
       // Rate-limit policies and their bindings: the platform administrator's (a member's limits are on 团队管理 → 成员).
       { key: 'limits', labelKey: 'nav.limits', icon: 'clock', to: '/team/limits', activeFor: ['/team/limits'], roles: PLATFORM }
     ]

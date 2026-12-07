@@ -59,6 +59,20 @@ const (
 // Model types.
 var ModelTypes = []string{"chat", "embedding", "rerank", "image", "audio", "video"}
 
+// Source roles distinguish normal scheduling pool sources from fallback-only sources.
+const (
+	RolePrimary  = "primary"
+	RoleFallback = "fallback"
+)
+
+// QoS rollout modes per catalog model (Stage 2 YARN concurrency queue).
+const (
+	QoSModeInherit = "inherit"
+	QoSModeOff     = "off"
+	QoSModeShadow  = "shadow"
+	QoSModeEnforce = "enforce"
+)
+
 // Source health, derived from the upstream account at read time.
 const (
 	HealthHealthy       = "healthy"
@@ -116,6 +130,9 @@ var (
 	// ErrVersionFrozen: the write reached a frozen version (a publication came
 	// in between; the database refused it).
 	ErrVersionFrozen = errors.New("gatex catalog: the version is frozen")
+	// ErrFallbackTargetInvalid: a cross-model fallback target does not exist or
+	// is self-referential / duplicated.
+	ErrFallbackTargetInvalid = errors.New("gatex catalog: invalid fallback target")
 )
 
 // InputError names the invalid field; it wraps ErrInvalidInput.
@@ -223,6 +240,24 @@ func (p Prices) Equal(o Prices) bool {
 		samePrice(p.PerRequestPrice, o.PerRequestPrice)
 }
 
+// FallbackModelRef describes one cross-model fallback target configured for a model.
+type FallbackModelRef struct {
+	ModelID     int64
+	Code        string
+	DisplayName string
+	Platform    string
+	Status      string
+	Priority    int
+}
+
+// UpdateQoSInput updates per-model concurrency QoS settings on gatex_models.
+type UpdateQoSInput struct {
+	RowVersion         int64
+	CappedCM           *int
+	QoSMode            *string
+	QoSOverrideEnabled *bool
+}
+
 // Model is one catalog entry.
 type Model struct {
 	ID                 int64
@@ -245,6 +280,13 @@ type Model struct {
 	// its access now: they come back into force when its access is 'granted'.
 	// Filled by Get and List only.
 	GrantCount int
+	// QoS & capacity fields (routing-qos design).
+	CappedCM           int
+	QoSMode            string
+	QoSOverrideEnabled bool
+	FallbackModels     []FallbackModelRef
+	PrimaryCM          int
+	Passthrough        bool
 }
 
 // Version is one snapshot of a model's content.
@@ -267,14 +309,17 @@ type Version struct {
 
 // Source is one upstream account serving a version.
 type Source struct {
-	AccountID     int64
-	UpstreamModel string
-	Enabled       bool
-	CreatedAt     time.Time
+	AccountID        int64
+	UpstreamModel    string
+	Enabled          bool
+	SourceRole       string
+	FallbackPriority int
+	CreatedAt        time.Time
 	// Read-time view of the account (zero when it no longer exists).
 	AccountName     string
 	AccountPlatform string
 	AccountStatus   string
+	Concurrency     int
 	Health          string
 }
 
@@ -320,9 +365,11 @@ type VersionInput struct {
 
 // SourceInput names an account and the model it is asked for upstream.
 type SourceInput struct {
-	AccountID     int64
-	UpstreamModel string
-	Enabled       bool
+	AccountID        int64
+	UpstreamModel    string
+	Enabled          bool
+	SourceRole       string
+	FallbackPriority int
 }
 
 // CreateInput creates a draft model.
@@ -355,6 +402,23 @@ func sameContent(v *Version, in VersionInput, srcs []SourceInput) bool {
 	return sameSources(v.Sources, srcs)
 }
 
+func normalizeSourceRole(role string) string {
+	r := strings.ToLower(strings.TrimSpace(role))
+	if r == "" {
+		return RolePrimary
+	}
+	return r
+}
+
+func validQoSMode(mode string) bool {
+	switch mode {
+	case QoSModeInherit, QoSModeOff, QoSModeShadow, QoSModeEnforce:
+		return true
+	default:
+		return false
+	}
+}
+
 func sameSources(have []Source, want []SourceInput) bool {
 	if len(have) != len(want) {
 		return false
@@ -365,7 +429,9 @@ func sameSources(have []Source, want []SourceInput) bool {
 	}
 	for _, w := range want {
 		h, ok := by[w.AccountID]
-		if !ok || h.UpstreamModel != w.UpstreamModel || h.Enabled != w.Enabled {
+		if !ok || h.UpstreamModel != w.UpstreamModel || h.Enabled != w.Enabled ||
+			normalizeSourceRole(h.SourceRole) != normalizeSourceRole(w.SourceRole) ||
+			h.FallbackPriority != w.FallbackPriority {
 			return false
 		}
 	}
@@ -378,7 +444,13 @@ func inputOf(v *Version) (VersionInput, []SourceInput) {
 		Description: v.Description, BillingMode: v.BillingMode, Prices: v.Prices}
 	srcs := make([]SourceInput, 0, len(v.Sources))
 	for _, s := range v.Sources {
-		srcs = append(srcs, SourceInput{AccountID: s.AccountID, UpstreamModel: s.UpstreamModel, Enabled: s.Enabled})
+		srcs = append(srcs, SourceInput{
+			AccountID:        s.AccountID,
+			UpstreamModel:    s.UpstreamModel,
+			Enabled:          s.Enabled,
+			SourceRole:       normalizeSourceRole(s.SourceRole),
+			FallbackPriority: s.FallbackPriority,
+		})
 	}
 	return in, srcs
 }
@@ -524,6 +596,7 @@ func normalizeSources(in []SourceInput) ([]SourceInput, error) {
 	seen := make(map[int64]bool, len(in))
 	for _, s := range in {
 		s.UpstreamModel = strings.TrimSpace(s.UpstreamModel)
+		s.SourceRole = normalizeSourceRole(s.SourceRole)
 		if err := validSource(s); err != nil {
 			if s.AccountID > 0 {
 				return nil, sourceErr(s.AccountID, err)
@@ -545,6 +618,13 @@ func validSource(s SourceInput) error {
 	}
 	if s.UpstreamModel == "" || utf8.RuneCountInString(s.UpstreamModel) > MaxUpstreamLen || hasControl(s.UpstreamModel) || strings.ContainsAny(s.UpstreamModel, " \t") {
 		return invalid("sources.upstream_model", "required, at most 200 characters, no spaces")
+	}
+	role := normalizeSourceRole(s.SourceRole)
+	if role != RolePrimary && role != RoleFallback {
+		return invalid("sources.source_role", "primary or fallback")
+	}
+	if s.FallbackPriority < 0 {
+		return invalid("sources.fallback_priority", "must be non-negative")
 	}
 	return nil
 }

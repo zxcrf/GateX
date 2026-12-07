@@ -15,8 +15,10 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/catalog"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/grants"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/providers"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/qos"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/ratelimit"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/reqlog"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/routing"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/teamsvc"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/usage"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -101,6 +103,14 @@ type Deps struct {
 	// Grants manages the member model grants. Optional: without it the
 	// /team/model-grants routes are not mounted.
 	Grants *grants.Service
+	// Routing manages scheduling policy templates. Optional: without it the
+	// /admin/routing-policies routes are not mounted.
+	Routing *routing.Service
+	// RoutingHealthDropped reports cumulative dropped routing health samples. Optional.
+	RoutingHealthDropped func() int64
+	// QoS manages scenario concurrency queues, VIPs, and per-model quotas.
+	// Optional: without it the /admin/qos and /team/qos routes are not mounted.
+	QoS *qos.Service
 }
 
 // API registers the GateX routes.
@@ -251,4 +261,6 @@ func (a *API) Register(r gin.IRouter) {
 	ad.GET("/dashboard/users-ranking", a.d.Heavy, a.dashboardUserRanking)
 	a.registerCatalog(ad)
 	a.registerProviders(ad)
+	a.registerRouting(ad)
+	a.registerQoS(ad, mgr)
 }

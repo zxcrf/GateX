@@ -30,7 +30,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
-var servicePackages = []string{"authsvc", "teamsvc", "usage", "domain", "session", "bootstrap", "catalog", "ratelimit", "providers", "grants"}
+var servicePackages = []string{"authsvc", "teamsvc", "usage", "domain", "session", "bootstrap", "catalog", "ratelimit", "providers", "grants", "routing", "qos"}
 
 // exportedErrVars lists "pkg.ErrX" for every package-level exported Err* variable
 // of a service package (non-test files).

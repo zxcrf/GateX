@@ -36,7 +36,7 @@
       </p>
 
       <div class="gx-form-item grid grid-cols-1 gap-x-4 gap-y-6 sm:grid-cols-2">
-        <GxInput id="limits-concurrency" v-model="form.concurrency" inputmode="numeric" :label="t('limits.concurrency')" :placeholder="base.concurrency > 0 ? undefined : t('limits.unlimited')" :hint="base.concurrency > 0 ? undefined : t('limits.concurrencyUnlimitedHint')" :error="errors.concurrency" autocomplete="off" />
+        <GxInput id="limits-concurrency" v-model="form.concurrency" inputmode="numeric" :label="t('limits.concurrency')" :placeholder="base.concurrency > 0 ? undefined : t('limits.unlimited')" :hint="base.concurrency > 0 ? t('limits.concurrencyQosHint') : `${t('limits.concurrencyUnlimitedHint')}；${t('limits.concurrencyQosHint')}`" :error="errors.concurrency" autocomplete="off" />
         <GxInput id="limits-rpm" v-model="form.rpm" inputmode="numeric" :label="t('limits.rpm')" :hint="t('limits.rpmHint')" :error="errors.rpm" autocomplete="off" />
       </div>
 

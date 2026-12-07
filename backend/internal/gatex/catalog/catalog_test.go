@@ -202,3 +202,75 @@ func TestNewSources(t *testing.T) {
 	require.Equal(t, []SourceInput{{AccountID: 3}}, newSources([]SourceInput{{AccountID: 1}, {AccountID: 3}}, cur))
 	require.Empty(t, newSources(cur, cur))
 }
+
+func TestSourceRoleNormalizationValidationAndComparison(t *testing.T) {
+	srcs, err := normalizeSources([]SourceInput{
+		{AccountID: 1, UpstreamModel: "m1", Enabled: true},
+		{AccountID: 2, UpstreamModel: "m2", Enabled: true, SourceRole: " FALLBACK ", FallbackPriority: 3},
+	})
+	require.NoError(t, err)
+	require.Equal(t, RolePrimary, srcs[0].SourceRole)
+	require.Equal(t, RoleFallback, srcs[1].SourceRole)
+	require.Equal(t, 3, srcs[1].FallbackPriority)
+
+	_, err = normalizeSources([]SourceInput{{AccountID: 1, UpstreamModel: "m1", SourceRole: "bogus"}})
+	require.ErrorIs(t, err, ErrInvalidInput)
+	_, err = normalizeSources([]SourceInput{{AccountID: 1, UpstreamModel: "m1", SourceRole: RoleFallback, FallbackPriority: -1}})
+	require.ErrorIs(t, err, ErrInvalidInput)
+
+	have := []Source{{AccountID: 1, UpstreamModel: "m1", Enabled: true, SourceRole: RolePrimary, FallbackPriority: 0}}
+	require.True(t, sameSources(have, []SourceInput{{AccountID: 1, UpstreamModel: "m1", Enabled: true}}))
+	require.False(t, sameSources(have, []SourceInput{{AccountID: 1, UpstreamModel: "m1", Enabled: true, SourceRole: RoleFallback}}))
+	require.False(t, sameSources(have, []SourceInput{{AccountID: 1, UpstreamModel: "m1", Enabled: true, FallbackPriority: 1}}))
+}
+
+func TestComputeCapacityAndValidQoSMode(t *testing.T) {
+	m := &Model{CappedCM: 0}
+	v := &Version{Sources: []Source{
+		{AccountID: 1, Enabled: true, SourceRole: RolePrimary, Concurrency: 10},
+		{AccountID: 2, Enabled: true, SourceRole: RolePrimary, Concurrency: 15},
+		{AccountID: 3, Enabled: true, SourceRole: RoleFallback, Concurrency: 50},
+		{AccountID: 4, Enabled: false, SourceRole: RolePrimary, Concurrency: 100},
+	}}
+	computeCapacity(m, v)
+	require.Equal(t, 25, m.PrimaryCM)
+	require.False(t, m.Passthrough)
+
+	// Unhealthy/error/disabled/unschedulable primary sources are excluded from PrimaryCM,
+	// and empty healthy primary sources yield PrimaryCM == 0 without setting Passthrough=true.
+	vUnhealthy := &Version{Sources: []Source{
+		{AccountID: 1, Enabled: true, SourceRole: RolePrimary, Concurrency: 10, Health: HealthError},
+		{AccountID: 2, Enabled: true, SourceRole: RolePrimary, Concurrency: 0, Health: HealthDisabled},
+		{AccountID: 3, Enabled: true, SourceRole: RolePrimary, Concurrency: 20, Health: HealthUnschedulable},
+	}}
+	mZero := &Model{CappedCM: 0}
+	computeCapacity(mZero, vUnhealthy)
+	require.Equal(t, 0, mZero.PrimaryCM)
+	require.False(t, mZero.Passthrough)
+
+	// Partial outage: only healthy primary sources count toward PrimaryCM.
+	vUnhealthy.Sources = append(vUnhealthy.Sources, Source{
+		AccountID: 4, Enabled: true, SourceRole: RolePrimary, Concurrency: 6, Health: HealthHealthy,
+	})
+	computeCapacity(mZero, vUnhealthy)
+	require.Equal(t, 6, mZero.PrimaryCM)
+	require.False(t, mZero.Passthrough)
+
+	// Unlimited primary source sets Passthrough=true when CappedCM == 0.
+	v.Sources = append(v.Sources, Source{AccountID: 5, Enabled: true, SourceRole: RolePrimary, Concurrency: 0, Health: HealthHealthy})
+	computeCapacity(m, v)
+	require.Equal(t, 25, m.PrimaryCM)
+	require.True(t, m.Passthrough)
+
+	// Explicit CappedCM disables Passthrough.
+	m.CappedCM = 20
+	computeCapacity(m, v)
+	require.False(t, m.Passthrough)
+
+	for _, ok := range []string{QoSModeInherit, QoSModeOff, QoSModeShadow, QoSModeEnforce} {
+		require.True(t, validQoSMode(ok), ok)
+	}
+	for _, bad := range []string{"", "auto", "ENFORCE"} {
+		require.False(t, validQoSMode(bad), bad)
+	}
+}

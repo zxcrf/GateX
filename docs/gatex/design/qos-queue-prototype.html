@@ -1,0 +1,1801 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Token Nexus · 场景并发队列（QoS）与模型目录联动核心设计稿</title>
+  <style>
+    :root {
+      --bg-canvas: #eef1f5;
+      --bg-page: #f6f7f9;
+      --bg-card: #ffffff;
+      --bg-subtle: #edeff2;
+      --border: #dfe3e8;
+      --border-strong: #c0c5cc;
+      --ink-900: #1c2127;
+      --ink-700: #384350;
+      --ink-500: #5f6b7c;
+      --ink-400: #73808c;
+      --primary-500: #2d72d2;
+      --primary-600: #1b52ab;
+      --primary-50: #f0f9ff;
+      --primary-100: #d9eeff;
+      --primary-200: #abd2f7;
+      --success-500: #238551;
+      --success-600: #1d7045;
+      --success-50: #e7f6ee;
+      --success-200: #96dcba;
+      --warning-500: #c87619;
+      --warning-600: #b76b16;
+      --warning-50: #fcf8f2;
+      --warning-200: #f0d9b4;
+      --danger-500: #cd4246;
+      --danger-50: #fdf3f3;
+      --danger-200: #f4c6c8;
+      --radius: 8px;
+      --shadow-sm: 0 1px 2px rgba(28, 33, 39, 0.05);
+      --shadow-drawer: -12px 0 32px rgba(28, 33, 39, 0.14);
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      padding: 28px 24px 64px;
+      background: var(--bg-canvas);
+      color: var(--ink-900);
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
+      font-size: 13px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .board-nav {
+      width: 1280px;
+      margin: 0 auto 20px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .board-nav-title { font-size: 14px; font-weight: 600; color: var(--ink-900); }
+    .board-nav-sub { font-size: 12px; color: var(--ink-500); margin-left: 10px; }
+    .board-nav-links { display: flex; gap: 8px; flex-wrap: wrap; }
+
+    .nav-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 5px 11px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--ink-700);
+      background: var(--bg-page);
+      border: 1px solid var(--border);
+      text-decoration: none;
+    }
+
+    .nav-pill:hover {
+      border-color: var(--primary-500);
+      color: var(--primary-500);
+      background: var(--primary-50);
+    }
+
+    .screen-wrapper { width: 1280px; margin: 0 auto 32px; }
+
+    .screen-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 10px;
+      padding: 0 4px;
+    }
+
+    .screen-label-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink-900);
+    }
+
+    .screen-index {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 2px 8px;
+      border-radius: 4px;
+      background: var(--primary-500);
+      color: #fff;
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .screen-desc { font-size: 12px; color: var(--ink-500); }
+
+    .app-frame {
+      width: 1280px;
+      background: var(--bg-page);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      display: flex;
+      position: relative;
+      box-shadow: 0 8px 24px rgba(28, 33, 39, 0.08);
+    }
+
+    .sidebar {
+      width: 184px;
+      flex-shrink: 0;
+      background: var(--bg-card);
+      border-right: 1px solid var(--border);
+      padding: 16px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      padding: 4px 8px 12px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .brand-logo {
+      width: 28px;
+      height: 28px;
+      border-radius: 7px;
+      background: var(--primary-500);
+      color: #fff;
+      font-weight: 700;
+      font-size: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .brand-text { font-size: 14px; font-weight: 700; color: var(--ink-900); }
+    .brand-tag { font-size: 12px; color: var(--ink-400); }
+
+    .menu-group-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ink-400);
+      padding: 0 10px 4px;
+    }
+
+    .menu-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 10px;
+      border-radius: 6px;
+      font-size: 13px;
+      color: var(--ink-700);
+      margin-bottom: 2px;
+    }
+
+    .menu-item.active {
+      background: var(--primary-50);
+      color: var(--primary-600);
+      font-weight: 600;
+    }
+
+    .menu-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--ink-400);
+      flex-shrink: 0;
+    }
+
+    .menu-item.active .menu-dot { background: var(--primary-500); }
+
+    .menu-badge-new {
+      margin-left: auto;
+      font-size: 12px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: var(--primary-100);
+      color: var(--primary-600);
+      font-weight: 600;
+    }
+
+    .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+
+    .topbar {
+      background: var(--bg-card);
+      border-bottom: 1px solid var(--border);
+      padding: 14px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .topbar-left { min-width: 0; }
+    .topbar-left h1 {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 600;
+      color: var(--ink-900);
+      line-height: 1.3;
+    }
+
+    .topbar-left p { margin: 3px 0 0; font-size: 12px; color: var(--ink-500); }
+    .topbar-actions { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+
+    .tabs-bar {
+      background: var(--bg-card);
+      border-bottom: 1px solid var(--border);
+      padding: 0 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .tabs-list { display: flex; gap: 24px; }
+
+    .tab-item {
+      padding: 10px 2px;
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--ink-500);
+      border-bottom: 2px solid transparent;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .tab-item.active {
+      color: var(--primary-500);
+      font-weight: 600;
+      border-bottom-color: var(--primary-500);
+    }
+
+    .tab-count {
+      font-size: 12px;
+      padding: 0 6px;
+      border-radius: 10px;
+      background: var(--bg-subtle);
+      color: var(--ink-700);
+    }
+
+    .tab-item.active .tab-count {
+      background: var(--primary-100);
+      color: var(--primary-600);
+    }
+
+    .page-body {
+      padding: 16px 18px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 10px;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .card-title {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--ink-900);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 6px 14px;
+      border-radius: 6px;
+      font-size: 13px;
+      font-weight: 500;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--ink-700);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .btn-primary { background: var(--primary-500); border-color: var(--primary-500); color: #fff; }
+    .btn-sm { padding: 4px 10px; font-size: 12px; }
+
+    .btn-link {
+      border: none;
+      background: transparent;
+      color: var(--primary-500);
+      padding: 2px 4px;
+      font-size: 12px;
+      font-weight: 500;
+      white-space: nowrap;
+    }
+
+    .tag {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 7px;
+      border-radius: 4px;
+      font-size: 12px;
+      font-weight: 500;
+      line-height: 18px;
+      border: 1px solid transparent;
+      white-space: nowrap;
+    }
+
+    .tag-blue { background: var(--primary-50); color: var(--primary-600); border-color: var(--primary-200); }
+    .tag-green { background: var(--success-50); color: var(--success-600); border-color: var(--success-200); }
+    .tag-orange { background: var(--warning-50); color: var(--warning-600); border-color: var(--warning-200); }
+    .tag-gray { background: var(--bg-subtle); color: var(--ink-700); border-color: var(--border); }
+
+    .balance-bar-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12px;
+      color: var(--ink-700);
+      margin-bottom: 6px;
+      gap: 12px;
+    }
+
+    .balance-bar {
+      height: 22px;
+      width: 100%;
+      border-radius: 6px;
+      overflow: hidden;
+      display: flex;
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+    }
+
+    .seg {
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #fff;
+      font-size: 12px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+    }
+
+    .seg-green { background: var(--success-500); }
+    .seg-blue { background: var(--primary-500); }
+    .seg-gray { background: var(--ink-500); }
+
+    .balance-legend {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-top: 8px;
+      font-size: 12px;
+      color: var(--ink-700);
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .legend-dot {
+      display: inline-block;
+      width: 9px;
+      height: 9px;
+      border-radius: 2px;
+      margin-right: 5px;
+      vertical-align: middle;
+    }
+
+    .filter-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 10px;
+      gap: 10px;
+    }
+
+    .input-box {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 5px 10px;
+      font-size: 12px;
+      color: var(--ink-700);
+      background: var(--bg-card);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+
+    thead th {
+      text-align: left;
+      padding: 8px 4px;
+      background: var(--bg-page);
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+      color: var(--ink-500);
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    tbody td {
+      padding: 10px 4px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: middle;
+      color: var(--ink-900);
+    }
+
+    tbody tr:last-child td { border-bottom: none; }
+
+    .switch {
+      width: 34px;
+      height: 18px;
+      border-radius: 10px;
+      background: var(--primary-500);
+      position: relative;
+      display: inline-block;
+    }
+
+    .switch::after {
+      content: "";
+      position: absolute;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: #fff;
+      top: 2px;
+      right: 2px;
+    }
+
+    .switch.off { background: var(--ink-400); }
+    .switch.off::after { right: auto; left: 2px; }
+
+    /* Drawer Views */
+    .drawer-backdrop { position: relative; display: flex; width: 100%; }
+
+    .drawer-dim {
+      flex: 1;
+      background: rgba(28, 33, 39, 0.35);
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+
+    .dim-hint-card {
+      background: rgba(255, 255, 255, 0.96);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px 16px;
+      max-width: 470px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .drawer-panel {
+      width: 790px;
+      background: var(--bg-card);
+      border-left: 1px solid var(--border);
+      box-shadow: var(--shadow-drawer);
+      display: flex;
+      flex-direction: column;
+    }
+
+    .drawer-header {
+      padding: 12px 20px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .drawer-title { font-size: 15px; font-weight: 600; color: var(--ink-900); }
+    .drawer-body { padding: 12px 20px; display: flex; flex-direction: column; gap: 10px; }
+
+    .step-section {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      background: var(--bg-card);
+    }
+
+    .step-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 8px;
+      gap: 8px;
+    }
+
+    .step-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink-900);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .step-num {
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      background: var(--primary-500);
+      color: #fff;
+      font-size: 12px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .tpl-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+    .tpl-card { border: 1px solid var(--border); border-radius: 6px; padding: 7px 9px; background: var(--bg-page); }
+    .tpl-card.selected { border-color: var(--primary-500); background: var(--primary-50); }
+
+    .form-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+    .form-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+
+    .field-label {
+      font-size: 12px;
+      color: var(--ink-500);
+      margin-bottom: 4px;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .field-input {
+      width: 100%;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 5px 9px;
+      font-size: 12px;
+      color: var(--ink-900);
+      background: var(--bg-card);
+      font-weight: 500;
+    }
+    .input-with-unit {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 5px 9px;
+      font-size: 12px;
+      color: var(--ink-900);
+      background: var(--bg-card);
+      font-weight: 600;
+    }
+    .field-help {
+      font-size: 12px;
+      color: var(--ink-500);
+      margin-top: 4px;
+      line-height: 1.4;
+    }
+    .qmark {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 15px;
+      height: 15px;
+      border-radius: 50%;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      color: var(--ink-500);
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .rule-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+    .rule-card {
+      background: var(--bg-page);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 11px 13px;
+    }
+    .rule-card-title { font-size: 13px; font-weight: 600; color: var(--ink-900); margin-bottom: 5px; }
+    .rule-card-desc { font-size: 12px; color: var(--ink-700); line-height: 1.55; }
+
+    .calc-preview {
+      margin-top: 8px;
+      padding: 8px 11px;
+      border-radius: 6px;
+      background: var(--primary-50);
+      border: 1px solid var(--primary-200);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--ink-900);
+      gap: 8px;
+    }
+
+    .slider-track {
+      height: 6px;
+      border-radius: 3px;
+      background: var(--bg-subtle);
+      position: relative;
+      margin: 7px 0 5px;
+    }
+
+    .slider-fill-green { height: 100%; border-radius: 3px; background: var(--success-500); }
+    .slider-fill-blue { height: 100%; border-radius: 3px; background: var(--primary-500); }
+
+    .drawer-footer {
+      padding: 12px 20px;
+      border-top: 1px solid var(--border);
+      background: var(--bg-page);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .callout-info {
+      background: var(--primary-50);
+      border: 1px solid var(--primary-200);
+      border-radius: 8px;
+      padding: 12px 16px;
+      color: var(--ink-900);
+      font-size: 13px;
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+    }
+
+    .vip-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+
+    .seg-toggle {
+      display: inline-flex;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      overflow: hidden;
+      background: var(--bg-page);
+    }
+
+    .seg-opt { padding: 5px 12px; font-size: 12px; color: var(--ink-700); font-weight: 500; }
+    .seg-opt.active { background: var(--primary-500); color: #fff; font-weight: 600; }
+
+    .muted { color: var(--ink-500); }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+  </style>
+</head>
+<body>
+
+  <div class="board-nav">
+    <div>
+      <span class="board-nav-title">Token Nexus · 场景并发队列（QoS）与模型目录联动核心设计稿</span>
+      <span class="board-nav-sub">画像管分母定容校准 · 配额管分子 100% 切分 · 预设模板集中维护且队列可单调</span>
+    </div>
+    <div class="board-nav-links">
+      <a class="nav-pill" href="#screen-queue-list">① 场景并发队列主列表</a>
+      <a class="nav-pill" href="#screen-queue-drawer">② 新建/编辑四步抽屉</a>
+      <a class="nav-pill" href="#screen-templates-tab">③ 场景预设模板维护</a>
+      <a class="nav-pill" href="#screen-vip-tab">④ VIP 同源优先名单</a>
+      <a class="nav-pill" href="#screen-model-qos">⑤ 模型目录汇总与微调</a>
+    </div>
+  </div>
+
+  <!-- ===================================================================
+       SCREEN 1: 模型服务 → 场景并发队列（QoS）主列表页（纯粹全局配置）
+       =================================================================== -->
+  <section id="screen-queue-list" class="screen-wrapper">
+    <div class="screen-label">
+      <div class="screen-label-badge">
+        <span class="screen-index">界面 1</span>
+        <span>模型服务 → 场景并发队列（QoS）主控制台</span>
+      </div>
+      <span class="screen-desc">纯净全局配置视图（不含具体模型与监控杂项）· 顶部仅保留全局 100% 平账条 · default 常驻不可停用</span>
+    </div>
+
+    <div class="app-frame">
+      <aside class="sidebar">
+        <div class="brand">
+          <div class="brand-logo">TN</div>
+          <div>
+            <div class="brand-text">Token Nexus</div>
+            <div class="brand-tag">运营管理台</div>
+          </div>
+        </div>
+
+        <div>
+          <div class="menu-group-title">业务概览</div>
+          <div class="menu-item"><span class="menu-dot"></span>运营监控总览</div>
+          <div class="menu-item"><span class="menu-dot"></span>API Keys</div>
+          <div class="menu-item"><span class="menu-dot"></span>调用明细</div>
+        </div>
+
+        <div>
+          <div class="menu-group-title">模型服务</div>
+          <div class="menu-item"><span class="menu-dot"></span>模型供应商</div>
+          <div class="menu-item"><span class="menu-dot"></span>模型目录</div>
+          <div class="menu-item"><span class="menu-dot"></span>路由策略</div>
+          <div class="menu-item"><span class="menu-dot"></span>限流策略</div>
+          <div class="menu-item active"><span class="menu-dot"></span>场景并发队列<span class="menu-badge-new">QoS</span></div>
+        </div>
+
+        <div>
+          <div class="menu-group-title">数据安全</div>
+          <div class="menu-item"><span class="menu-dot"></span>安全服务接入</div>
+          <div class="menu-item"><span class="menu-dot"></span>分类分级策略</div>
+        </div>
+      </aside>
+
+      <div class="main">
+        <header class="topbar">
+          <div class="topbar-left">
+            <h1>场景并发队列（QoS）</h1>
+            <p>全局配置场景保底比例（min%）、弹性上限（max%）、关联路由策略与 Key 归属，运行时按目标模型总并发折算</p>
+          </div>
+          <div class="topbar-actions">
+            <button class="btn">查看运行水位监控 ↗</button>
+            <button class="btn btn-primary">+ 新建场景队列</button>
+          </div>
+        </header>
+
+        <div class="tabs-bar">
+          <div class="tabs-list">
+            <div class="tab-item active">场景并发队列 <span class="tab-count">4</span></div>
+            <div class="tab-item">VIP 优先名单 <span class="tab-count">6</span></div>
+            <div class="tab-item">场景预设模板 <span class="tab-count">4</span></div>
+          </div>
+          <span class="muted" style="font-size:12px;">最近同步至网关：刚刚（100% 一致）</span>
+        </div>
+
+        <div class="page-body">
+          <!-- 紧凑全局 100% 平账条（不含任何具体模型名） -->
+          <div class="card">
+            <div class="balance-bar-head">
+              <div>
+                <b style="font-size:13px;">全局保底比例平账条（∑ min% ≡ 100%）</b>
+                <span class="muted" style="margin-left:8px;">已启用业务保底合计 <b>70%</b>，剩余 <b>30%</b> 自动归入 default 默认队列</span>
+              </div>
+              <button class="btn-link">在「模型目录」查看各模型总并发与单模型覆盖 ↗</button>
+            </div>
+            <div class="balance-bar">
+              <div class="seg seg-green" style="width:40%;">实时装维助手 · 40%</div>
+              <div class="seg seg-blue" style="width:30%;">运维根因 Agent · 30%</div>
+              <div class="seg seg-gray" style="width:30%;">default 默认队列 · 30%（自动余量）</div>
+            </div>
+            <div class="balance-legend">
+              <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;">
+                <span><i class="legend-dot" style="background:var(--success-500);"></i>实时装维助手（实时生产 · P1）</span>
+                <span><i class="legend-dot" style="background:var(--primary-500);"></i>运维根因 Agent（长程智能体 · P2）</span>
+                <span><i class="legend-dot" style="background:var(--ink-500);"></i>default 默认兜底（内置 · P3）</span>
+              </div>
+              <span class="tag tag-orange">离线话务质检（离线批量 · P4）：min = 0% · max = 20%（仅波谷空闲借用）</span>
+            </div>
+          </div>
+
+          <!-- 主体：全局场景并发队列列表 -->
+          <div class="card">
+            <div class="filter-row">
+              <div style="display:flex;align-items:center;gap:8px;">
+                <span class="card-title">全局场景并发队列列表</span>
+                <span class="tag tag-gray">一次绑定 Key 即可同时生效并发配额与路由策略</span>
+              </div>
+              <div style="display:flex;gap:8px;">
+                <span class="input-box" style="width:210px;">搜索队列名称 / 路由策略 / Key...</span>
+                <span class="input-box">全部状态 ▾</span>
+              </div>
+            </div>
+
+            <table>
+              <thead>
+                <tr>
+                  <th>场景队列名称</th>
+                  <th>预设模板与排队规则</th>
+                  <th>场景负载画像（压测与校准）</th>
+                  <th>配额 (min/max)</th>
+                  <th>关联路由策略</th>
+                  <th>关联 Key</th>
+                  <th>状态</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>
+                    <div style="font-weight:600;color:var(--ink-900);white-space:nowrap;">实时装维助手</div>
+                    <div class="muted">一线装维与即时派单</div>
+                  </td>
+                  <td>
+                    <div style="white-space:nowrap;"><span class="tag tag-green">实时生产</span> <span class="tag tag-blue">P1 最高</span></div>
+                    <div class="muted" style="margin-top:4px;white-space:nowrap;">最多等 3s · 溢出兜底备源</div>
+                  </td>
+                  <td>
+                    <div style="white-space:nowrap;">ISL 2K · OSL 300 · Cache 30%</div>
+                    <div style="margin-top:4px;"><span class="tag tag-green">供评测基准 · 实测吻合</span></div>
+                  </td>
+                  <td style="white-space:nowrap;">
+                    <div><b>min 40%</b></div>
+                    <div class="muted">max 80%</div>
+                  </td>
+                  <td>
+                    <div style="font-weight:500;white-space:nowrap;">极速低延迟策略</div>
+                    <div class="muted" style="white-space:nowrap;">TTFT 最快 + 异常回退</div>
+                  </td>
+                  <td style="white-space:nowrap;"><b>12 个</b><div class="muted">装维部 2 组</div></td>
+                  <td><span class="switch"></span></td>
+                  <td style="white-space:nowrap;">
+                    <button class="btn-link">编辑</button>
+                    <button class="btn-link">绑 Key</button>
+                  </td>
+                </tr>
+
+                <tr>
+                  <td>
+                    <div style="font-weight:600;color:var(--ink-900);white-space:nowrap;">运维根因 Agent</div>
+                    <div class="muted">长链路告警多轮定位</div>
+                  </td>
+                  <td>
+                    <div style="white-space:nowrap;"><span class="tag tag-blue">长程智能体</span> <span class="tag tag-blue">P2 高</span></div>
+                    <div class="muted" style="margin-top:4px;white-space:nowrap;">最多等 20s · 仅同池换机重试</div>
+                  </td>
+                  <td>
+                    <div style="white-space:nowrap;">ISL 24K · OSL 1.2K · Cache 80%</div>
+                    <div style="margin-top:4px;display:flex;gap:4px;">
+                      <span class="tag tag-blue">供评测与校准</span>
+                      <span class="tag tag-green">需缓存亲和</span>
+                    </div>
+                  </td>
+                  <td style="white-space:nowrap;">
+                    <div><b>min 30%</b></div>
+                    <div class="muted">max 60%</div>
+                  </td>
+                  <td>
+                    <div style="font-weight:500;white-space:nowrap;">全局默认策略</div>
+                    <div class="muted" style="white-space:nowrap;">Default · 保持亲和</div>
+                  </td>
+                  <td style="white-space:nowrap;"><b>7 个</b><div class="muted">运维中心</div></td>
+                  <td><span class="switch"></span></td>
+                  <td style="white-space:nowrap;">
+                    <button class="btn-link">编辑</button>
+                    <button class="btn-link">绑 Key</button>
+                  </td>
+                </tr>
+
+                <tr>
+                  <td>
+                    <div style="font-weight:600;color:var(--ink-900);white-space:nowrap;">default 默认队列 <span class="tag tag-gray">内置</span></div>
+                    <div class="muted">兜底未归类与新增 Key</div>
+                  </td>
+                  <td>
+                    <div style="white-space:nowrap;"><span class="tag tag-gray">通用办公</span> <span class="tag tag-gray">P3 普通</span></div>
+                    <div class="muted" style="margin-top:4px;white-space:nowrap;">最多等 10s · 仅同池换机重试</div>
+                  </td>
+                  <td>
+                    <div style="white-space:nowrap;">ISL 4K · OSL 600 · Cache 50%</div>
+                    <div style="margin-top:4px;display:flex;gap:4px;">
+                      <span class="tag tag-blue">供评测基准</span>
+                      <span class="tag tag-green">需缓存亲和</span>
+                    </div>
+                  </td>
+                  <td style="white-space:nowrap;">
+                    <div><b>min 30%</b> <span class="muted">余量</span></div>
+                    <div class="muted">max 70%</div>
+                  </td>
+                  <td>
+                    <div style="font-weight:500;white-space:nowrap;">全局默认策略</div>
+                    <div class="muted" style="white-space:nowrap;">Default · 保持亲和</div>
+                  </td>
+                  <td style="white-space:nowrap;"><b>自动兜底</b><div class="muted">承接 38 个 Key</div></td>
+                  <td><span class="tag tag-gray">常驻兜底</span></td>
+                  <td style="white-space:nowrap;">
+                    <button class="btn-link">编辑规则</button>
+                  </td>
+                </tr>
+
+                <tr>
+                  <td>
+                    <div style="font-weight:600;color:var(--ink-900);white-space:nowrap;">离线话务质检</div>
+                    <div class="muted">夜间及波谷批量质检</div>
+                  </td>
+                  <td>
+                    <div style="white-space:nowrap;"><span class="tag tag-orange">离线批量</span> <span class="tag tag-gray">P4 低</span></div>
+                    <div class="muted" style="margin-top:4px;white-space:nowrap;">最多等 30s · 快速失败退避</div>
+                  </td>
+                  <td>
+                    <div style="white-space:nowrap;">ISL 16K · OSL 400 · Cache 20%</div>
+                    <div style="margin-top:4px;"><span class="tag tag-orange">供评测基准 · 建议仅波谷借用</span></div>
+                  </td>
+                  <td style="white-space:nowrap;">
+                    <div><b>min 0%</b> <span class="muted">波谷</span></div>
+                    <div class="muted">max 20%</div>
+                  </td>
+                  <td>
+                    <div style="font-weight:500;white-space:nowrap;">批量高吞吐策略</div>
+                    <div class="muted" style="white-space:nowrap;">TPOT 优先 · 不溢外网</div>
+                  </td>
+                  <td style="white-space:nowrap;"><b>4 个</b><div class="muted">质检批处理</div></td>
+                  <td><span class="switch"></span></td>
+                  <td style="white-space:nowrap;">
+                    <button class="btn-link">编辑</button>
+                    <button class="btn-link">绑 Key</button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================================================================
+       SCREEN 2: 新建 / 编辑场景队列四步抽屉（画像管分母、配额管分子 + 参数白话说明）
+       =================================================================== -->
+  <section id="screen-queue-drawer" class="screen-wrapper">
+    <div class="screen-label">
+      <div class="screen-label-badge">
+        <span class="screen-index">界面 2</span>
+        <span>「新建 / 编辑场景队列」四步一页式配置抽屉（以运维根因 Agent 为例）</span>
+      </div>
+      <span class="screen-desc">点选预设模板填默认值 · 每项参数可单改并附白话说明 · 画像只管分母压测校准，不限 min%/max%</span>
+    </div>
+
+    <div class="app-frame">
+      <div class="drawer-backdrop">
+        <div class="drawer-dim">
+          <div class="dim-hint-card">
+            <div style="font-weight:600;font-size:14px;margin-bottom:6px;">配置逻辑与解耦设计说明</div>
+            <div class="muted" style="font-size:12px;line-height:1.65;">
+              1. <b>画像管分母定容，配额管分子切分（零冲突）</b>：<code>负载画像</code>仅用于新供应商在「模型评测」按场景压测定容与运行后反哺调优总并发，绝不反过来限制下方的 <code>min% / max%</code> 比例。<br/>
+              2. <b>预设模板可维护，队列参数可单调</b>：点选模板快速填入推荐默认值，任意队列均可单独修改优先级、排队秒数与容灾处理；模板默认值统一在「场景预设模板」页签修改。<br/>
+              3. <b>100% 恒等平账 + 同源联动</b>：<code>min%</code> 滑块上限严格受其余启用队列约束，剩余自动归 <code>default</code>；<code>max%</code> 自动联动 <code>≥ min%</code>。
+            </div>
+          </div>
+          <div class="dim-hint-card" style="background:rgba(240,249,255,0.96);border-color:var(--primary-200);">
+            <div style="font-weight:600;font-size:13px;color:var(--primary-600);margin-bottom:4px;">兼容既有显式路由优先级</div>
+            <div style="font-size:12px;color:var(--ink-700);">
+              Auth 阶段一次性解析生效策略：<code>单 Key 显式策略 &gt; 本队列关联策略 &gt; 全局默认策略</code>。
+            </div>
+          </div>
+        </div>
+
+        <div class="drawer-panel">
+          <div class="drawer-header">
+            <div class="drawer-title">编辑场景并发队列：运维根因 Agent</div>
+            <span class="tag tag-blue">基于「长程智能体」模板微调</span>
+          </div>
+
+          <div class="drawer-body">
+            <!-- Step 1 -->
+            <div class="step-section">
+              <div class="step-head">
+                <div class="step-title"><span class="step-num">1</span>基础信息、预设模板与排队规则</div>
+                <span class="muted" style="font-size:12px;">点选模板一键填默认值，下方均可单独改（模板在「场景预设模板」维护）</span>
+              </div>
+              <div class="tpl-grid" style="margin-bottom:10px;">
+                <div class="tpl-card">
+                  <div style="font-weight:600;font-size:12px;">实时生产</div>
+                  <div class="muted" style="font-size:12px;margin-top:2px;">P1 · 等 3s · 溢备源</div>
+                </div>
+                <div class="tpl-card selected">
+                  <div style="font-weight:600;color:var(--primary-600);font-size:12px;">✓ 长程智能体</div>
+                  <div class="muted" style="font-size:12px;margin-top:2px;">P2 · 等 20s · 同池重试</div>
+                </div>
+                <div class="tpl-card">
+                  <div style="font-weight:600;font-size:12px;">通用办公</div>
+                  <div class="muted" style="font-size:12px;margin-top:2px;">P3 · 等 10s · 同池重试</div>
+                </div>
+                <div class="tpl-card">
+                  <div style="font-weight:600;font-size:12px;">离线批量</div>
+                  <div class="muted" style="font-size:12px;margin-top:2px;">P4 · 等 30s · 快速退避</div>
+                </div>
+              </div>
+              <div class="form-grid-2" style="margin-bottom:8px;">
+                <div>
+                  <label class="field-label">场景队列名称</label>
+                  <div class="field-input">运维根因 Agent</div>
+                </div>
+                <div>
+                  <label class="field-label">关联路由策略（免重复绑 Key）</label>
+                  <div class="field-input" style="border-color:var(--primary-500);color:var(--primary-600);">全局默认策略（Default · 保持多轮缓存亲和）▾</div>
+                </div>
+              </div>
+              <div class="form-grid-3">
+                <div>
+                  <label class="field-label">调度优先级 <span class="qmark">?</span></label>
+                  <div class="field-input">P2 · 高优先级 ▾</div>
+                  <div class="field-help">决定释放空位时唤醒顺序（P1 &gt; P2 &gt; P3 &gt; P4）</div>
+                </div>
+                <div>
+                  <label class="field-label">最大排队等待时长 <span class="qmark">?</span></label>
+                  <div class="input-with-unit">
+                    <span>20</span>
+                    <span class="muted" style="font-weight:400;">秒（支持 1~45s）</span>
+                  </div>
+                  <div class="field-help">满载无空闲时的最长等待（超 12s 发心跳保活）</div>
+                </div>
+                <div>
+                  <label class="field-label">超时与容灾处理 <span class="qmark">?</span></label>
+                  <div class="field-input">仅同池换机重试（不溢外网）▾</div>
+                  <div class="field-help">首包前异常同池换机；等满 20s 返 429（流式已发心跳则发 error 帧）</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Step 2 -->
+            <div class="step-section">
+              <div class="step-head">
+                <div class="step-title"><span class="step-num">2</span>场景负载画像（选填 · 供新供应商压测定容与运行后校准）</div>
+                <span class="tag tag-blue">管分母定容校准 · 不限制下方 min%/max%</span>
+              </div>
+              <div class="form-grid-3">
+                <div>
+                  <label class="field-label">典型输入长度 ISL (P90)</label>
+                  <div class="field-input">24,000 Token</div>
+                </div>
+                <div>
+                  <label class="field-label">典型输出长度 OSL (P90)</label>
+                  <div class="field-input">1,200 Token</div>
+                </div>
+                <div>
+                  <label class="field-label">预期缓存命中率</label>
+                  <div class="field-input">80%</div>
+                </div>
+              </div>
+              <div class="calc-preview">
+                <div style="font-size:12px;color:var(--ink-700);">
+                  📌 供「<b>模型评测</b>」导入做新供应商压测定容；运行后对比真实日志自动提示修正画像与模型总并发
+                </div>
+                <span class="tag tag-green">✓ 缓存 ≥ 50%，已匹配 Default 亲和策略</span>
+              </div>
+            </div>
+
+            <!-- Step 3 -->
+            <div class="step-section">
+              <div class="step-head">
+                <div class="step-title"><span class="step-num">3</span>全局弹性并发配额（min% / max%）与 100% 自动平账</div>
+                <span class="tag tag-gray">管分子切分 · 恒等保证 ∑ min% ≡ 100% 且 max% ≥ min%</span>
+              </div>
+              <div class="form-grid-2">
+                <div>
+                  <div style="display:flex;justify-content:space-between;font-size:12px;">
+                    <span><b>基础保底比例 min%</b></span>
+                    <span style="color:var(--success-600);font-weight:600;">30%</span>
+                  </div>
+                  <div class="slider-track"><div class="slider-fill-green" style="width:30%;"></div></div>
+                  <div class="muted" style="font-size:12px;">可拉上限锁定为 <b>60%</b>（其余启用业务队列已占 40%）</div>
+                </div>
+                <div>
+                  <div style="display:flex;justify-content:space-between;font-size:12px;">
+                    <span><b>最大弹性比例 max%</b></span>
+                    <span style="color:var(--primary-600);font-weight:600;">60%</span>
+                  </div>
+                  <div class="slider-track"><div class="slider-fill-blue" style="width:60%;"></div></div>
+                  <div class="muted" style="font-size:12px;">自动联动 <b>30% ≤ max% ≤ 100%</b>，闲时最高借用至 60%</div>
+                </div>
+              </div>
+              <div style="margin-top:8px;padding:7px 10px;border-radius:6px;background:var(--bg-page);border:1px solid var(--border);font-size:12px;color:var(--ink-700);">
+                <b>✓ 100% 恒等平账校验通过：</b>实时装维 <code>40%</code> + 本队列 <code>30%</code> + 离线质检 <code>0%</code> = <code>70%</code> → <b>剩余 <code>30%</code> 自动归入 default 默认队列</b>
+              </div>
+              <div class="form-grid-2" style="margin-top:10px;">
+                <div>
+                  <div style="display:flex;align-items:center;justify-content:space-between;font-size:12px;">
+                    <span><b>保底硬预留（不外借）</b> <span class="muted">选填 · 默认关闭</span></span>
+                    <span class="switch off"></span>
+                  </div>
+                  <div class="muted" style="font-size:12px;margin-top:4px;">开启后本队空闲保底不借给其他队列，保底内 0 排队；代价是其他队列合计最多借到 <b>100% − 30% = 70%</b>。建议仅等待 ≤ 5s 的实时队列开启。</div>
+                </div>
+                <div>
+                  <div style="display:flex;align-items:center;justify-content:space-between;font-size:12px;">
+                    <span><b>单 Key 并发上限</b> <span class="muted">选填 · 0 = 不限</span></span>
+                    <span class="input-box" style="width:90px;">0</span>
+                  </div>
+                  <div class="muted" style="font-size:12px;margin-top:4px;">防止单个失控脚本 Key 吃满本队列上限；超限请求只在该 Key 维度排队，不影响同队其他 Key。可在单个 API Key 上单独覆盖。</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Step 4 -->
+            <div class="step-section">
+              <div class="step-head">
+                <div class="step-title"><span class="step-num">4</span>勾选关联 API Key（创建时可留空，支持按团队快选）</div>
+                <span class="tag tag-blue">已勾选 7 个 Key · 新建可先留空</span>
+              </div>
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;">
+                <div style="display:flex;gap:8px;">
+                  <span class="input-box">按团队：网络运维中心 ▾</span>
+                  <span class="input-box" style="width:170px;">搜索 Key 名称或前缀...</span>
+                </div>
+                <button class="btn btn-sm">全选「网络运维中心」(7)</button>
+              </div>
+              <table>
+                <thead>
+                  <tr>
+                    <th style="width:32px;">✓</th>
+                    <th>API Key 名称</th>
+                    <th>所属团队</th>
+                    <th>原归属与变更提示</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><input type="checkbox" checked readonly /></td>
+                    <td><b>noc-rootcause-agent</b> <span class="muted mono">sk-rc***5b1</span></td>
+                    <td>网络运维中心</td>
+                    <td><span class="tag tag-blue">当前已在本队列</span></td>
+                  </tr>
+                  <tr>
+                    <td><input type="checkbox" checked readonly /></td>
+                    <td><b>ops-topology-copilot</b> <span class="muted mono">sk-tp***9d4</span></td>
+                    <td>网络运维中心</td>
+                    <td><span class="tag tag-orange">原属 default → 保存后迁入并继承策略</span></td>
+                  </tr>
+                  <tr>
+                    <td><input type="checkbox" readonly /></td>
+                    <td><b>qa-sandbox-test-key</b> <span class="muted mono">sk-qa***19e</span></td>
+                    <td>测试沙箱组</td>
+                    <td><span class="tag tag-gray">当前归属：离线话务质检</span></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="drawer-footer">
+            <span class="muted" style="font-size:12px;">保存后这 7 个 Key 自动生效本队列配额与「全局默认策略」；未选自动进 default</span>
+            <div style="display:flex;gap:10px;flex-shrink:0;">
+              <button class="btn">取消</button>
+              <button class="btn btn-primary">保存并下发网关</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================================================================
+       SCREEN 3: 场景预设模板统一维护与规则说明页签
+       =================================================================== -->
+  <section id="screen-templates-tab" class="screen-wrapper">
+    <div class="screen-label">
+      <div class="screen-label-badge">
+        <span class="screen-index">界面 3</span>
+        <span>「场景预设模板」统一维护与队列核心参数说明页签</span>
+      </div>
+      <span class="screen-desc">集中查看调度优先级、等待秒数、超时容灾原理说明 · 可修改各模板默认值或新增自定义模板</span>
+    </div>
+
+    <div class="app-frame">
+      <aside class="sidebar">
+        <div class="brand">
+          <div class="brand-logo">TN</div>
+          <div>
+            <div class="brand-text">Token Nexus</div>
+            <div class="brand-tag">运营管理台</div>
+          </div>
+        </div>
+
+        <div>
+          <div class="menu-group-title">业务概览</div>
+          <div class="menu-item"><span class="menu-dot"></span>运营监控总览</div>
+          <div class="menu-item"><span class="menu-dot"></span>API Keys</div>
+          <div class="menu-item"><span class="menu-dot"></span>调用明细</div>
+        </div>
+
+        <div>
+          <div class="menu-group-title">模型服务</div>
+          <div class="menu-item"><span class="menu-dot"></span>模型供应商</div>
+          <div class="menu-item"><span class="menu-dot"></span>模型目录</div>
+          <div class="menu-item"><span class="menu-dot"></span>路由策略</div>
+          <div class="menu-item"><span class="menu-dot"></span>限流策略</div>
+          <div class="menu-item active"><span class="menu-dot"></span>场景并发队列<span class="menu-badge-new">QoS</span></div>
+        </div>
+
+        <div>
+          <div class="menu-group-title">数据安全</div>
+          <div class="menu-item"><span class="menu-dot"></span>安全服务接入</div>
+          <div class="menu-item"><span class="menu-dot"></span>分类分级策略</div>
+        </div>
+      </aside>
+
+      <div class="main">
+        <header class="topbar">
+          <div class="topbar-left">
+            <h1>场景并发队列（QoS）</h1>
+            <p>统一维护场景预设模板的默认值与参数规则；修改模板仅作用于后续新建队列，不影响线上运行中队列</p>
+          </div>
+          <div class="topbar-actions">
+            <button class="btn">查看运行水位监控 ↗</button>
+            <button class="btn btn-primary">+ 新建预设模板</button>
+          </div>
+        </header>
+
+        <div class="tabs-bar">
+          <div class="tabs-list">
+            <div class="tab-item">场景并发队列 <span class="tab-count">4</span></div>
+            <div class="tab-item">VIP 优先名单 <span class="tab-count">6</span></div>
+            <div class="tab-item active">场景预设模板 <span class="tab-count">4</span></div>
+          </div>
+          <span class="muted" style="font-size:12px;">说明：模板只提供默认值，具体队列抽屉内仍可逐项微调</span>
+        </div>
+
+        <div class="page-body">
+          <!-- 核心参数配置说明卡片 -->
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title">队列核心参数规则说明（新管理员必读）</div>
+              <span class="tag tag-blue">运行时全自动生效 · 无需手改网关</span>
+            </div>
+            <div class="rule-grid-3">
+              <div class="rule-card">
+                <div class="rule-card-title">① 调度优先级（P1 ~ P4）</div>
+                <div class="rule-card-desc">
+                  决定集群释放并发位时的跨队列唤醒顺序：<b>优先还清欠保底队列</b>，无欠账后再按 <code>P1 &gt; P2 &gt; P3 &gt; P4</code> 借用余量；同队列内 VIP 队首插队且普通请求等满半程自动老化防饿死。
+                </div>
+              </div>
+              <div class="rule-card">
+                <div class="rule-card-title">② 最大排队等待时长（1~45 秒）</div>
+                <div class="rule-card-desc">
+                  队列满载且无空闲可借时允许请求在网关排队的最长秒数（低于客户端常规 <code>60s</code> 超时）。等待 <b>≤ 12s</b>（及非流式）不发心跳以保纯正 <code>429</code>；流式超 <code>12s</code> 自动发 <code>: ping</code> 保活（超时续流备源或发 SSE <code>error</code> 帧）。
+                </div>
+              </div>
+              <div class="rule-card">
+                <div class="rule-card-title">③ 超时与容灾处理（三选一）</div>
+                <div class="rule-card-desc">
+                  <b>溢出兜底备源</b>：同池重试 + 超时非敏感请求溢至模型目录备源；<b>仅同池换机重试</b>：首包前同池换机，超时返 <code>429</code> 不溢外网；<b>快速失败退避</b>：超时直接返 <code>429 + Retry-After</code>。
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 预设模板维护列表 -->
+          <div class="card">
+            <div class="filter-row">
+              <div style="display:flex;align-items:center;gap:8px;">
+                <span class="card-title">场景预设模板维护列表</span>
+                <span class="tag tag-gray">内置 4 套开箱模板 + 支持自定义企业模板</span>
+              </div>
+              <span class="input-box" style="width:200px;">搜索模板名称 / 适用场景...</span>
+            </div>
+
+            <table>
+              <thead>
+                <tr>
+                  <th>模板名称 / 适用场景</th>
+                  <th>默认优先级</th>
+                  <th>默认排队等待</th>
+                  <th>默认超时与容灾</th>
+                  <th>默认参考画像（供评测定容）</th>
+                  <th>默认推荐路由策略</th>
+                  <th>引用队列</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>
+                    <div style="font-weight:600;">实时生产 <span class="tag tag-gray">内置</span></div>
+                    <div class="muted">一线装维、实时客服与应急派单</div>
+                  </td>
+                  <td><span class="tag tag-blue">P1 最高</span></td>
+                  <td><b>3 秒</b><div class="muted">可调 1~45s</div></td>
+                  <td><span class="tag tag-green">溢出兜底备源</span><div class="muted">敏感数据锁内网</div></td>
+                  <td style="white-space:nowrap;">ISL 2K · OSL 300 · Cache 30%</td>
+                  <td><b>极速低延迟策略</b><div class="muted">TTFT 最快</div></td>
+                  <td><b>1 个</b></td>
+                  <td style="white-space:nowrap;"><button class="btn-link">编辑默认值</button> <button class="btn-link">复制新建</button></td>
+                </tr>
+                <tr>
+                  <td>
+                    <div style="font-weight:600;">长程智能体 <span class="tag tag-gray">内置</span></div>
+                    <div class="muted">多轮 Agent、告警根因定位分析</div>
+                  </td>
+                  <td><span class="tag tag-blue">P2 高</span></td>
+                  <td><b>20 秒</b><div class="muted">可调 1~45s</div></td>
+                  <td><span class="tag tag-blue">仅同池换机重试</span><div class="muted">超时返 429 / 流式 error 帧</div></td>
+                  <td style="white-space:nowrap;">ISL 24K · OSL 1.2K · Cache 80%</td>
+                  <td><b>全局默认策略</b><div class="muted">Default · 保持亲和</div></td>
+                  <td><b>1 个</b></td>
+                  <td style="white-space:nowrap;"><button class="btn-link">编辑默认值</button> <button class="btn-link">复制新建</button></td>
+                </tr>
+                <tr>
+                  <td>
+                    <div style="font-weight:600;">通用办公 <span class="tag tag-gray">内置</span></div>
+                    <div class="muted">日常办公助手、写作与 default 兜底</div>
+                  </td>
+                  <td><span class="tag tag-gray">P3 普通</span></td>
+                  <td><b>10 秒</b><div class="muted">可调 1~45s</div></td>
+                  <td><span class="tag tag-blue">仅同池换机重试</span><div class="muted">超时返 429</div></td>
+                  <td style="white-space:nowrap;">ISL 4K · OSL 600 · Cache 50%</td>
+                  <td><b>全局默认策略</b><div class="muted">Default · 保持亲和</div></td>
+                  <td><b>1 个</b></td>
+                  <td style="white-space:nowrap;"><button class="btn-link">编辑默认值</button> <button class="btn-link">复制新建</button></td>
+                </tr>
+                <tr>
+                  <td>
+                    <div style="font-weight:600;">离线批量 <span class="tag tag-gray">内置</span></div>
+                    <div class="muted">全网历史话务质检、夜间批量回归</div>
+                  </td>
+                  <td><span class="tag tag-gray">P4 低</span></td>
+                  <td><b>30 秒</b><div class="muted">可调 1~45s</div></td>
+                  <td><span class="tag tag-orange">快速失败退避</span><div class="muted">推荐 min=0%</div></td>
+                  <td style="white-space:nowrap;">ISL 16K · OSL 400 · Cache 20%</td>
+                  <td><b>批量高吞吐策略</b><div class="muted">TPOT 优先</div></td>
+                  <td><b>1 个</b></td>
+                  <td style="white-space:nowrap;"><button class="btn-link">编辑默认值</button> <button class="btn-link">复制新建</button></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================================================================
+       SCREEN 4: VIP 优先名单双维度同源管理页签（纯净配置态）
+       =================================================================== -->
+  <section id="screen-vip-tab" class="screen-wrapper">
+    <div class="screen-label">
+      <div class="screen-label-badge">
+        <span class="screen-index">界面 4</span>
+        <span>「VIP 优先名单」双维度同源管理与联动视图</span>
+      </div>
+      <span class="screen-desc">移除重复按钮与模拟监控数字 · 保持纯净管理台配置字段 · 与 API Keys / 用户管理开关实时双向同步</span>
+    </div>
+
+    <div class="app-frame">
+      <aside class="sidebar">
+        <div class="brand">
+          <div class="brand-logo">TN</div>
+          <div>
+            <div class="brand-text">Token Nexus</div>
+            <div class="brand-tag">运营管理台</div>
+          </div>
+        </div>
+
+        <div>
+          <div class="menu-group-title">业务概览</div>
+          <div class="menu-item"><span class="menu-dot"></span>运营监控总览</div>
+          <div class="menu-item"><span class="menu-dot"></span>API Keys</div>
+          <div class="menu-item"><span class="menu-dot"></span>调用明细</div>
+        </div>
+
+        <div>
+          <div class="menu-group-title">模型服务</div>
+          <div class="menu-item"><span class="menu-dot"></span>模型供应商</div>
+          <div class="menu-item"><span class="menu-dot"></span>模型目录</div>
+          <div class="menu-item"><span class="menu-dot"></span>路由策略</div>
+          <div class="menu-item"><span class="menu-dot"></span>限流策略</div>
+          <div class="menu-item active"><span class="menu-dot"></span>场景并发队列<span class="menu-badge-new">QoS</span></div>
+        </div>
+
+        <div>
+          <div class="menu-group-title">用户与权限</div>
+          <div class="menu-item"><span class="menu-dot"></span>用户管理</div>
+          <div class="menu-item"><span class="menu-dot"></span>团队管理</div>
+        </div>
+      </aside>
+
+      <div class="main">
+        <header class="topbar">
+          <div class="topbar-left">
+            <h1>场景并发队列（QoS）</h1>
+            <p>API Key 直接复用「API Keys」既有 VIP 开关；用户 VIP 为「用户管理」新增开关，两处均双向实时同步</p>
+          </div>
+          <div class="topbar-actions">
+            <button class="btn">查看 VIP 优待对比监控 ↗</button>
+          </div>
+        </header>
+
+        <div class="tabs-bar">
+          <div class="tabs-list">
+            <div class="tab-item">场景并发队列 <span class="tab-count">4</span></div>
+            <div class="tab-item active">VIP 优先名单 <span class="tab-count">6</span></div>
+            <div class="tab-item">场景预设模板 <span class="tab-count">4</span></div>
+          </div>
+          <span class="muted" style="font-size:12px;">判定规则：<code>user.is_vip || key.vip_high_performance_enabled</code>（满足其一即生效）</span>
+        </div>
+
+        <div class="page-body">
+          <div class="callout-info">
+            <span class="tag tag-orange" style="margin-top:1px;">同源一标两用</span>
+            <div>
+              <b>复用「API Keys」既有 VIP 开关 +「用户管理」新增 VIP 开关，同时贯通排队与选机：</b>
+              <span class="muted">① <b>队列内队首插队</b>：所属队列满载时直接写入等待池优先段，永远排在普通请求前面（普通请求等满 50% 时限自动老化提权防饿死）；② <b>路由高速节点偏好</b>：出队选机时自动激活路由策略「VIP 性能优先」，优先调度标有高速档位的南向节点。</span>
+            </div>
+          </div>
+
+          <div class="vip-grid">
+            <!-- Left: VIP Users -->
+            <div class="card">
+              <div class="card-header">
+                <div class="card-title">
+                  VIP 用户（与用户管理新增 VIP 开关同步）
+                  <span class="tag tag-blue">3 人</span>
+                </div>
+                <button class="btn btn-sm btn-primary">+ 添加 VIP 用户</button>
+              </div>
+              <div class="filter-row">
+                <span class="input-box" style="width:100%;">搜索用户姓名 / 邮箱 / 团队...</span>
+              </div>
+              <table>
+                <thead>
+                  <tr>
+                    <th>用户信息</th>
+                    <th>所属团队 / 角色</th>
+                    <th>生效范围</th>
+                    <th>授权时间</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>
+                      <div style="font-weight:600;white-space:nowrap;">张*明 <span class="tag tag-orange">VIP</span></div>
+                      <div class="muted">zhangxm@corp</div>
+                    </td>
+                    <td>网络运维中心<div class="muted">部门负责人</div></td>
+                    <td>名下全 Key (3) + 体验场</td>
+                    <td class="muted">2026-11-18</td>
+                    <td style="white-space:nowrap;"><button class="btn-link" style="color:var(--danger-500);">移除</button></td>
+                  </tr>
+                  <tr>
+                    <td>
+                      <div style="font-weight:600;white-space:nowrap;">李*华 <span class="tag tag-orange">VIP</span></div>
+                      <div class="muted">lih@corp</div>
+                    </td>
+                    <td>家宽装维部<div class="muted">重保技术专家</div></td>
+                    <td>名下全 Key (2) + 体验场</td>
+                    <td class="muted">2026-11-22</td>
+                    <td style="white-space:nowrap;"><button class="btn-link" style="color:var(--danger-500);">移除</button></td>
+                  </tr>
+                  <tr>
+                    <td>
+                      <div style="font-weight:600;white-space:nowrap;">陈*远 <span class="tag tag-orange">VIP</span></div>
+                      <div class="muted">chenxy@corp</div>
+                    </td>
+                    <td>架构委员会<div class="muted">首席架构师</div></td>
+                    <td>名下全 Key (4) + 体验场</td>
+                    <td class="muted">2026-11-29</td>
+                    <td style="white-space:nowrap;"><button class="btn-link" style="color:var(--danger-500);">移除</button></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <!-- Right: VIP API Keys -->
+            <div class="card">
+              <div class="card-header">
+                <div class="card-title">
+                  VIP 应用 API Key（复用 API Keys 列表开关）
+                  <span class="tag tag-green">3 个</span>
+                </div>
+                <button class="btn btn-sm btn-primary">+ 添加 VIP Key</button>
+              </div>
+              <div class="filter-row">
+                <span class="input-box" style="width:100%;">搜索 API Key 名称 / 归属队列...</span>
+              </div>
+              <table>
+                <thead>
+                  <tr>
+                    <th>API Key / 所属团队</th>
+                    <th>归属场景队列</th>
+                    <th>状态</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>
+                      <div style="font-weight:600;">emergency-dispatch-prod <span class="tag tag-orange">VIP</span></div>
+                      <div class="muted mono">sk-em***9f1 · 家宽装维部</div>
+                    </td>
+                    <td><span class="tag tag-green">实时装维助手 (P1)</span></td>
+                    <td><span class="tag tag-green">生效中</span></td>
+                    <td style="white-space:nowrap;"><button class="btn-link" style="color:var(--danger-500);">移除</button></td>
+                  </tr>
+                  <tr>
+                    <td>
+                      <div style="font-weight:600;">noc-fault-copilot <span class="tag tag-orange">VIP</span></div>
+                      <div class="muted mono">sk-no***2d4 · 网络运维中心</div>
+                    </td>
+                    <td><span class="tag tag-blue">运维根因 Agent (P2)</span></td>
+                    <td><span class="tag tag-green">生效中</span></td>
+                    <td style="white-space:nowrap;"><button class="btn-link" style="color:var(--danger-500);">移除</button></td>
+                  </tr>
+                  <tr>
+                    <td>
+                      <div style="font-weight:600;">exec-portal-assistant <span class="tag tag-orange">VIP</span></div>
+                      <div class="muted mono">sk-ex***7c0 · 总部综合门户</div>
+                    </td>
+                    <td><span class="tag tag-gray">default 默认队列</span></td>
+                    <td><span class="tag tag-green">生效中</span></td>
+                    <td style="white-space:nowrap;"><button class="btn-link" style="color:var(--danger-500);">移除</button></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================================================================
+       SCREEN 5: 模型目录（/admin/api-models）主用总并发汇总与单模型配比抽屉
+       =================================================================== -->
+  <section id="screen-model-qos" class="screen-wrapper">
+    <div class="screen-label">
+      <div class="screen-label-badge">
+        <span class="screen-index">界面 5</span>
+        <span>「模型目录」主用总并发汇总与单模型例外配比抽屉（解答模型盘子从哪来）</span>
+      </div>
+      <span class="screen-desc">北向模型天然在「模型目录」挂载南向实例 · 自动汇总主用并发（排除兜底备源）· 默认继承全局比例，特殊模型可单独覆盖</span>
+    </div>
+
+    <div class="app-frame">
+      <aside class="sidebar">
+        <div class="brand">
+          <div class="brand-logo">TN</div>
+          <div>
+            <div class="brand-text">Token Nexus</div>
+            <div class="brand-tag">运营管理台</div>
+          </div>
+        </div>
+
+        <div>
+          <div class="menu-group-title">业务概览</div>
+          <div class="menu-item"><span class="menu-dot"></span>运营监控总览</div>
+          <div class="menu-item"><span class="menu-dot"></span>API Keys</div>
+          <div class="menu-item"><span class="menu-dot"></span>调用明细</div>
+        </div>
+
+        <div>
+          <div class="menu-group-title">模型服务</div>
+          <div class="menu-item"><span class="menu-dot"></span>模型供应商</div>
+          <div class="menu-item active"><span class="menu-dot"></span>模型目录</div>
+          <div class="menu-item"><span class="menu-dot"></span>路由策略</div>
+          <div class="menu-item"><span class="menu-dot"></span>限流策略</div>
+          <div class="menu-item"><span class="menu-dot"></span>场景并发队列<span class="menu-badge-new">QoS</span></div>
+        </div>
+
+        <div>
+          <div class="menu-group-title">数据安全</div>
+          <div class="menu-item"><span class="menu-dot"></span>安全服务接入</div>
+          <div class="menu-item"><span class="menu-dot"></span>分类分级策略</div>
+        </div>
+      </aside>
+
+      <div class="main">
+        <header class="topbar">
+          <div class="topbar-left">
+            <h1>模型目录</h1>
+            <p>发布对外北向模型并绑定南向渠道；系统自动按健康主用渠道汇总每款模型的主用总并发，供场景并发队列运行时动态折算</p>
+          </div>
+          <div class="topbar-actions">
+            <button class="btn">管理全局场景队列 ↗</button>
+            <button class="btn btn-primary">+ 新增北向模型</button>
+          </div>
+        </header>
+
+        <div class="drawer-backdrop">
+          <div class="drawer-dim" style="padding:16px;background:rgba(28,33,39,0.22);">
+            <div class="card" style="width:100%;">
+              <div class="card-header">
+                <div class="card-title">北向模型列表（含主用并发汇总与队列配比模式）</div>
+                <span class="input-box" style="width:180px;">按模型 ID 搜索...</span>
+              </div>
+              <table>
+                <thead>
+                  <tr>
+                    <th>北向模型</th>
+                    <th>主用总并发（排除兜底）</th>
+                    <th>队列配比模式</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><b>DeepSeek-R1</b><div class="muted">推理主力模型</div></td>
+                    <td><b>100 并发</b><div class="muted">5 主用 + 1 兜底</div></td>
+                    <td><span class="tag tag-green">继承全局比例</span></td>
+                    <td><button class="btn-link">并发配比</button></td>
+                  </tr>
+                  <tr style="background:var(--primary-50);">
+                    <td><b>Qwen3-32B</b><div class="muted">客服微调主力</div></td>
+                    <td><b>50 并发</b><div class="muted">2 主用 + 1 兜底</div></td>
+                    <td><span class="tag tag-orange">单独定制比例</span></td>
+                    <td><button class="btn-link">编辑中</button></td>
+                  </tr>
+                  <tr>
+                    <td><b>DeepSeek-V3</b><div class="muted">通用对话模型</div></td>
+                    <td><b>40 并发</b><div class="muted">2 健康主用</div></td>
+                    <td><span class="tag tag-green">继承全局比例</span></td>
+                    <td><button class="btn-link">并发配比</button></td>
+                  </tr>
+                  <tr>
+                    <td><b style="white-space:nowrap;">GPT-4o-Proxy</b><div class="muted">纯外部云端转发</div></td>
+                    <td><span class="tag tag-gray">不限并发 (0)</span></td>
+                    <td><span class="tag tag-gray">免队列直通</span></td>
+                    <td style="white-space:nowrap;"><button class="btn-link">核定上限</button></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="dim-hint-card" style="max-width:none;">
+              <div style="font-weight:600;font-size:13px;color:var(--primary-600);margin-bottom:4px;">为什么总并发与单模型例外配比放在「模型目录」？</div>
+              <div class="muted" style="font-size:12px;">
+                每款北向模型挂载了哪些南向供应商、谁是主用、谁是兜底备源，本来就是在「模型目录」维护的。因此并发总容量在这里天然自动算出；90% 模型无需任何操作直接继承全局队列比例，只有遇到“某模型专供某场景”的少数特例时，才在这里点开单模型微调。
+              </div>
+            </div>
+          </div>
+
+          <!-- Right Drawer: Model Concurrency & Override -->
+          <div class="drawer-panel" style="width:620px;">
+            <div class="drawer-header">
+              <div class="drawer-title">Qwen3-32B · 主用总并发与单模型配比</div>
+              <span class="tag tag-orange">已开启单模型定制</span>
+            </div>
+
+            <div class="drawer-body">
+              <!-- Section A: Source Concurrency Aggregation -->
+              <div class="step-section">
+                <div class="step-head">
+                  <div class="step-title">一、主用总并发自动汇总（来自已绑定南向供应商）</div>
+                  <span class="tag tag-green">合计主用：50 并发</span>
+                </div>
+                <div class="muted" style="font-size:12px;margin-bottom:7px;">
+                  单机并发可由「模型评测」导入线上场景负载画像（ISL/OSL）实测核定；运行后按实际日志负载偏差提示调优分母总并发。
+                </div>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>已挂载南向渠道</th>
+                      <th>角色定位</th>
+                      <th>健康状态</th>
+                      <th>单机并发上限</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td><b>GPUStack-Qwen-01</b></td>
+                      <td><span class="tag tag-blue">主用实例</span></td>
+                      <td><span class="tag tag-green">健康可调度</span></td>
+                      <td><b>25</b></td>
+                    </tr>
+                    <tr>
+                      <td><b>GPUStack-Qwen-02</b></td>
+                      <td><span class="tag tag-blue">主用实例</span></td>
+                      <td><span class="tag tag-green">健康可调度</span></td>
+                      <td><b>25</b></td>
+                    </tr>
+                    <tr>
+                      <td><span class="muted">Bailian-Qwen-Backup</span></td>
+                      <td><span class="tag tag-gray">兜底备源</span></td>
+                      <td><span class="tag tag-gray">仅超限/异常溢出</span></td>
+                      <td class="muted">不计入保底盘子</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <!-- Section B: Mode Toggle -->
+              <div class="step-section">
+                <div class="step-head" style="margin-bottom:0;">
+                  <div class="step-title">二、本模型队列配额模式</div>
+                  <div class="seg-toggle">
+                    <span class="seg-opt">继承全局比例（默认）</span>
+                    <span class="seg-opt active">✓ 单独定制本模型比例</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Section C: Per-model Custom Table -->
+              <div class="step-section">
+                <div class="step-head">
+                  <div class="step-title">三、Qwen3-32B 专属队列配额（总并发 = 50）</div>
+                  <span class="tag tag-green">∑ min% ≡ 100%（50 并发）</span>
+                </div>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>全局场景队列</th>
+                      <th>min%（可调）</th>
+                      <th>折算保底并发</th>
+                      <th>max%（上限）</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td><b>实时装维助手</b> <span class="tag tag-green">P1</span></td>
+                      <td><span class="field-input" style="width:68px;padding:3px 6px;">80%</span></td>
+                      <td><b>40 并发</b></td>
+                      <td><span class="field-input" style="width:68px;padding:3px 6px;">90%</span> <span class="muted">(45)</span></td>
+                    </tr>
+                    <tr>
+                      <td><b>运维根因 Agent</b> <span class="tag tag-blue">P2</span></td>
+                      <td><span class="field-input" style="width:68px;padding:3px 6px;">0%</span></td>
+                      <td>0 并发</td>
+                      <td><span class="field-input" style="width:68px;padding:3px 6px;">40%</span> <span class="muted">(20)</span></td>
+                    </tr>
+                    <tr>
+                      <td><b>离线话务质检</b> <span class="tag tag-orange">P4</span></td>
+                      <td><span class="field-input" style="width:68px;padding:3px 6px;">0%</span></td>
+                      <td>0 并发</td>
+                      <td><span class="field-input" style="width:68px;padding:3px 6px;">20%</span> <span class="muted">(10)</span></td>
+                    </tr>
+                    <tr>
+                      <td><b>default 默认队列</b> <span class="tag tag-gray">内置</span></td>
+                      <td><b>20%</b> <span class="muted">自动</span></td>
+                      <td><b>10 并发</b></td>
+                      <td><span class="field-input" style="width:68px;padding:3px 6px;">70%</span> <span class="muted">(35)</span></td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="drawer-footer">
+              <span class="muted" style="font-size:12px;">若需恢复统一管理，切换回「继承全局比例」即可</span>
+              <div style="display:flex;gap:10px;flex-shrink:0;">
+                <button class="btn">取消</button>
+                <button class="btn btn-primary">保存本模型配比</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <script>
+    (function () {
+      var view = new URLSearchParams(window.location.search).get("view");
+      var map = {
+        main: "screen-queue-list",
+        drawer: "screen-queue-drawer",
+        templates: "screen-templates-tab",
+        vip: "screen-vip-tab",
+        models: "screen-model-qos"
+      };
+      if (view && map[view]) {
+        document.body.style.padding = "0";
+        document.body.style.background = "#ffffff";
+        var nav = document.querySelector(".board-nav");
+        if (nav) nav.style.display = "none";
+        document.querySelectorAll(".screen-wrapper").forEach(function (sec) {
+          if (sec.id !== map[view]) {
+            sec.style.display = "none";
+          } else {
+            sec.style.margin = "0";
+            var lbl = sec.querySelector(".screen-label");
+            if (lbl) lbl.style.display = "none";
+            var frame = sec.querySelector(".app-frame");
+            if (frame) {
+              frame.style.borderRadius = "0";
+              frame.style.boxShadow = "none";
+            }
+          }
+        });
+      }
+    })();
+  </script>
+</body>
+</html>

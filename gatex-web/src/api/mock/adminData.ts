@@ -7,6 +7,7 @@
  * ADMIN_COMPLIANCE_ACK_REQUIRED until POST /admin/compliance/accept succeeds with the expected phrase.
  */
 import { mockSchedulerSettings } from './routingData'
+import { getMockUserVIP } from './qosData'
 import { mockMembershipsOf, mockPersons } from './teamData'
 import { mockUserErrorViewAllowed, setMockUserErrorView } from './usageRecordsData'
 import { mockServerZone } from './zone'
@@ -252,7 +253,8 @@ export function adminRoutes(ctx: AdminCtx): Record<string, Handler> {
       // teamsvc ListPeople: the count and the balance sum are over the non-removed memberships in live teams.
       const items = rows.slice((page - 1) * size, page * size).map((x) => {
         const live = mockMembershipsOf(x.id).filter((m) => m.status !== 'removed')
-        return { ...x, membership_count: live.length, balance: +live.reduce((sum, m) => sum + m.balance, 0).toFixed(8) }
+        const vip = getMockUserVIP(x.id)
+        return { ...x, ...vip, membership_count: live.length, balance: +live.reduce((sum, m) => sum + m.balance, 0).toFixed(8) }
       })
       return { items, total: rows.length, page, page_size: size, pages: Math.max(1, Math.ceil(rows.length / size)) }
     },

@@ -193,6 +193,9 @@ func wrapReleaseOnDone(ctx context.Context, releaseFunc func()) func() {
 	releaseOnce := func() {
 		once.Do(releaseFunc)
 	}
+	if service.IsGatexQoSExecutionRelease(ctx) { // GATEX-HOOK
+		return releaseOnce
+	}
 	stop := context.AfterFunc(ctx, releaseOnce)
 
 	return func() {
@@ -224,6 +227,9 @@ func (h *ConcurrencyHelper) DecrementAccountWaitCount(ctx context.Context, accou
 // TryAcquireUserSlot 尝试立即获取用户并发槽位。
 // 返回值: (releaseFunc, acquired, error)
 func (h *ConcurrencyHelper) TryAcquireUserSlot(ctx context.Context, userID int64, maxConcurrency int) (func(), bool, error) {
+	if releaseFunc, acquired, err, handled := gatexTryAcquireUserSlot(ctx, userID, service.GatexAPIKeyIDFromContext(ctx)); handled { // GATEX-HOOK
+		return releaseFunc, acquired, err
+	}
 	result, err := h.concurrencyService.AcquireUserSlot(ctx, userID, maxConcurrency)
 	if err != nil {
 		return nil, false, err
@@ -235,6 +241,9 @@ func (h *ConcurrencyHelper) TryAcquireUserSlot(ctx context.Context, userID int64
 }
 
 func (h *ConcurrencyHelper) TryAcquireUserSlotForAPIKey(ctx context.Context, userID int64, maxConcurrency int, apiKeyID int64) (func(), bool, error) {
+	if releaseFunc, acquired, err, handled := gatexTryAcquireUserSlot(ctx, userID, apiKeyID); handled { // GATEX-HOOK
+		return releaseFunc, acquired, err
+	}
 	releaseFunc, acquired, err := h.TryAcquireUserSlot(ctx, userID, maxConcurrency)
 	if err != nil || !acquired {
 		return releaseFunc, acquired, err
@@ -268,6 +277,9 @@ func (h *ConcurrencyHelper) TryAcquireAccountSlot(ctx context.Context, accountID
 // For streaming requests, sends ping events during the wait.
 // streamStarted is updated if streaming response has begun.
 func (h *ConcurrencyHelper) AcquireUserSlotWithWait(c *gin.Context, userID int64, maxConcurrency int, isStream bool, streamStarted *bool) (func(), error) {
+	if releaseFunc, err, handled := gatexAcquireUserSlotWithWait(h, c, userID, isStream, streamStarted); handled { // GATEX-HOOK
+		return releaseFunc, err
+	}
 	return h.acquireUserSlotWithWaitTimeout(c, userID, maxConcurrency, maxConcurrencyWait, isStream, streamStarted)
 }
 

@@ -149,8 +149,8 @@ describe('UsersView (GET /gatex/admin/users)', () => {
     click(rowOf('admin@gatex.dev').querySelector('[data-test=row-more]'))
     await waitFor(() => $$('[role=menuitem]').length > 0)
     const item = (label: string) => $$('[role=menuitem]').find((e) => e.textContent!.trim().startsWith(label))!
-    expect($$('[role=menuitem]')).toHaveLength(7)
-    expect($$('[role=menuitem]').map((e) => (e.querySelector('.truncate')?.textContent ?? e.textContent)!.trim())).toEqual(['充值', '扣减余额', '余额记录', '重置密码', '强制下线', '停用', '删除用户'])
+    expect($$('[role=menuitem]')).toHaveLength(8)
+    expect($$('[role=menuitem]').map((e) => (e.querySelector('.truncate')?.textContent ?? e.textContent)!.trim())).toEqual(['充值', '扣减余额', '余额记录', '重置密码', '强制下线', '停用', '设为 VIP', '删除用户'])
     expect(item('充值').hasAttribute('disabled')).toBe(false)
     expect(item('停用').hasAttribute('disabled')).toBe(true)
     expect(item('停用').textContent).toContain('平台管理员账号不能停用或删除')
@@ -234,6 +234,19 @@ describe('UsersView (GET /gatex/admin/users)', () => {
     })
     const r = rowOf('noname.person@example.com')
     expect(r.querySelector('[data-test=user-name]')!.textContent).toBe('noname.person')
+  })
+
+  it('shows natural-person VIP badges and grants/revokes VIP via PATCH /users/:id/vip', async () => {
+    await mount()
+    expect(rowOf('alice@gatex.dev').querySelector('[data-test=user-vip-badge]')?.textContent).toContain('VIP')
+    expect(rowOf('bob@gatex.dev').querySelector('[data-test=user-vip-badge]')).toBeNull()
+
+    click(await menuItem(rowOf('bob@gatex.dev').querySelector('[data-test=row-more]')!, '设为 VIP'))
+    await waitFor(() => !!$('[data-test=confirm-ok]'))
+    click($('[data-test=confirm-ok]'))
+    await waitFor(() => !!rowOf('bob@gatex.dev').querySelector('[data-test=user-vip-badge]'))
+    expect(cap.where('PATCH', '/vip')[0].body).toEqual({ is_vip: true })
+    expect(useToast().toasts.value.some((x) => x.message === '已将该用户设为 VIP（跨全部团队生效）')).toBe(true)
   })
 })
 

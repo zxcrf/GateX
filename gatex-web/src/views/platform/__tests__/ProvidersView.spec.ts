@@ -68,7 +68,7 @@ describe('list (GET /gatex/admin/providers)', () => {
     expect(lists()[0].params).not.toHaveProperty('kind')
     expect(names()).toEqual(SEEDED)
     expect(names()).not.toContain('claude-max-oauth')
-    expect($$('thead th').map((th) => th.textContent!.trim())).toEqual(['名称', '接入方式', '模型', '平台 / 类型', '状态', '可调度', '分组', '优先级', '并发', '操作'])
+    expect($$('thead th').map((th) => th.textContent!.trim())).toEqual(['名称', '接入方式', '模型', '平台 / 类型', '状态', '可调度', '分组', '区域 / 档位', '优先级', '并发', '操作'])
     expect($$('a').some((a) => a.getAttribute('href')?.startsWith('/console'))).toBe(false)
   })
 
@@ -421,7 +421,11 @@ describe('私有化部署', () => {
       models: [{ code: 'qwen3-32b', upstream: 'Qwen/Qwen3-32B', model_type: 'chat', context_window: 32768 }],
       priority: 1,
       concurrency: 8,
-      load_factor: 0
+      load_factor: 0,
+      region: 'internal',
+      performance_tier: 'normal',
+      ttft_p99_threshold_ms: 0,
+      max_data_level: 0
     })
     expect(cap.where('POST', '/admin/accounts').filter((c) => !c.url.includes('/test'))).toHaveLength(0)
     const a = accountNamed('Qwen3 内部')
@@ -676,7 +680,11 @@ describe('接供应商', () => {
       ],
       priority: 1,
       concurrency: 10,
-      load_factor: 0
+      load_factor: 0,
+      region: 'internal',
+      performance_tier: 'normal',
+      ttft_p99_threshold_ms: 0,
+      max_data_level: 0
     })
     const a = accountNamed('DeepSeek')
     expect(a.platform).toBe('deepseek')
@@ -911,6 +919,26 @@ describe('接供应商', () => {
     await mount()
     await start('DeepSeek')
     expect($('#vd-protocol')).toBeNull()
+  })
+
+  it('saves routing attributes (region, performance_tier, ttft_p99_threshold_ms, max_data_level) and renders badges', async () => {
+    await mount()
+    await openEdit('openai-main')
+    await pickOption('vd-region', '外网')
+    await pickOption('vd-tier', '高速')
+    setInput(input('#vd-ttft-p99'), '3200')
+    setInput(input('#vd-data-level'), '2')
+    await flushPromises()
+    click($('[data-test=vd-next]'))
+    await waitFor(() => !$('#vd-name'))
+    expect(cap.where('PUT', '/gatex/admin/providers/1')[0].body).toMatchObject({
+      region: 'external',
+      performance_tier: 'fast',
+      ttft_p99_threshold_ms: 3200,
+      max_data_level: 2
+    })
+    await waitFor(() => rowOf('openai-main').querySelector('[data-test=row-routing]')!.textContent!.includes('外网'))
+    expect(rowOf('openai-main').querySelector('[data-test=row-routing]')!.textContent).toContain('高速')
   })
 
   describe('从上游获取', () => {

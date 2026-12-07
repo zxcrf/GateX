@@ -96,7 +96,7 @@ describe('list (GET /gatex/admin/catalog/models)', () => {
     await mount()
     expect(lists()).toHaveLength(1)
     expect(lists()[0].params).toMatchObject({ page: 1, page_size: 20 })
-    expect($$('thead th').map((th) => th.textContent!.trim())).toEqual(['模型', '平台', '价格（$ / 百万 Token）', '来源', '状态', '更新时间', '操作'])
+    expect($$('thead th').map((th) => th.textContent!.trim())).toEqual(['模型', '平台', '价格（$ / 百万 Token）', '来源', '并发容量 / 队列模式', '状态', '更新时间', '操作'])
     expect(codes()).toEqual(['kimi-k2', 'gpt-4o', 'gemini-2.5-pro', 'claude-sonnet-5-5', 'gpt-5', 'gpt-image-1', 'claude-opus-5-5', 'text-embedding-3-large'])
   })
 
@@ -151,11 +151,11 @@ describe('list (GET /gatex/admin/catalog/models)', () => {
 describe('row actions', () => {
   it('the publish action fits the row; access on every row; 下架 when published; 删除 for a never-published draft', async () => {
     await mount()
-    expect(await menuLabels('gpt-5')).toEqual(['设为仅授权成员', '下架'])
-    expect(await menuLabels('gpt-4o')).toEqual(['发布更新', '设为仅授权成员', '下架'])
-    expect(await menuLabels('claude-opus-5-5')).toEqual(['重新发布', '设为所有人可用', '授权成员'])
-    expect(await menuLabels('gemini-2.5-pro')).toEqual(['发布', '设为仅授权成员', '删除'])
-    expect(await menuLabels('gpt-image-1')).toEqual(['重试发布', '设为仅授权成员', '取消发布'])
+    expect(await menuLabels('gpt-5')).toEqual(['设为仅授权成员', '并发配比', '下架'])
+    expect(await menuLabels('gpt-4o')).toEqual(['发布更新', '设为仅授权成员', '并发配比', '下架'])
+    expect(await menuLabels('claude-opus-5-5')).toEqual(['重新发布', '设为所有人可用', '授权成员', '并发配比'])
+    expect(await menuLabels('gemini-2.5-pro')).toEqual(['发布', '设为仅授权成员', '并发配比', '删除'])
+    expect(await menuLabels('gpt-image-1')).toEqual(['重试发布', '设为仅授权成员', '并发配比', '取消发布'])
   })
 
   it('发布 asks first, sends the row version, and the row is 已发布', async () => {
@@ -213,7 +213,7 @@ describe('row actions', () => {
     expect(cell('claude-opus-5-5', 'row-status')).toBe('已下架待对账仅授权成员')
     expect(rowOf('claude-opus-5-5').querySelector('[data-test=row-unreconciled]')).not.toBeNull()
     expect(rowOf('claude-opus-5-5').querySelector('[data-test=row-failed]')).toBeNull()
-    expect(await menuLabels('claude-opus-5-5')).toEqual(['重试发布', '设为所有人可用', '授权成员', '取消发布'])
+    expect(await menuLabels('claude-opus-5-5')).toEqual(['重试发布', '设为所有人可用', '授权成员', '并发配比', '取消发布'])
     // A published model has nothing to cancel, and a plain delisted one neither.
     expect(await menuLabels('gpt-5')).not.toContain('取消发布')
     await confirmed('claude-opus-5-5', '取消发布')
@@ -235,12 +235,12 @@ describe('row actions', () => {
     })
     expect($('[data-test=catalog-gateway-error]')).not.toBeNull()
     expect($('[data-test=catalog-drift]')).toBeNull()
-    expect(await menuLabels('gemini-2.5-pro')).toEqual(['设为仅授权成员', '删除'])
+    expect(await menuLabels('gemini-2.5-pro')).toEqual(['设为仅授权成员', '并发配比', '删除'])
     const before = gatewayReads().length
     click($('[data-test=catalog-gateway-retry]'))
     await waitFor(() => !$('[data-test=catalog-gateway-error]'))
     expect(gatewayReads().length).toBe(before + 1)
-    expect(await menuLabels('gemini-2.5-pro')).toEqual(['发布', '设为仅授权成员', '删除'])
+    expect(await menuLabels('gemini-2.5-pro')).toEqual(['发布', '设为仅授权成员', '并发配比', '删除'])
   })
 
   it('no publication on a server without it: the actions are not offered', async () => {
@@ -248,10 +248,8 @@ describe('row actions', () => {
       setMockFault({ method: 'GET', path: '/gatex/admin/catalog/gateway', status: 200, body: { code: 0, message: 'success', data: { available: false, group_id: null, channel_id: null, desired_rev: 0, applied_rev: 0, pending_models: 0, last_error: '', last_reconciled_at: null, drift: [] } }, times: 1 })
     })
     expect($('[data-test=catalog-drift]')).toBeNull()
-    expect(await menuLabels('gemini-2.5-pro')).toEqual(['设为仅授权成员', '删除'])
-    // 编辑 and one more action: both inline (AIStack draws no one-item ⋮ menu)
-    expect(rowOf('gpt-5').querySelector('[data-test=row-more]')).toBeNull()
-    expect([...rowOf('gpt-5').querySelectorAll('[data-test=row-actions] button')].map((b) => b.getAttribute('aria-label'))).toEqual(['编辑', '设为仅授权成员'])
+    expect(await menuLabels('gemini-2.5-pro')).toEqual(['设为仅授权成员', '并发配比', '删除'])
+    expect(await menuLabels('gpt-5')).toEqual(['设为仅授权成员', '并发配比'])
   })
 
   it('access applies at once and makes no draft (nothing to publish)', async () => {
@@ -540,7 +538,7 @@ describe('the drawer: create', () => {
       description: '',
       billing_mode: 'token',
       prices: { input_price: 0.00000015, output_price: 0.0000006 },
-      sources: [{ account_id: 1, upstream_model: 'gpt-4o-2024-08-06', enabled: true }]
+      sources: [{ account_id: 1, upstream_model: 'gpt-4o-2024-08-06', enabled: true, source_role: 'primary', fallback_priority: 0 }]
     })
     await waitFor(() => codes()[0] === 'gpt-4o-mini')
     expect(cell('gpt-4o-mini', 'row-status')).toBe('草稿')
@@ -592,5 +590,52 @@ describe('the drawer: create', () => {
     await openAddSource()
     await waitFor(() => $$('[role=option]').length > 0)
     expect($$('[role=option]').every((o) => !o.textContent!.includes('openai'))).toBe(true)
+  })
+
+  it('supports fallback source role warning and ordered cross-model fallback saving', async () => {
+    await mount()
+    await openEdit('gpt-4o')
+
+    // Switch both sources to fallback -> shows no-primary warning alert.
+    for (const li of $$('[data-test=cf-source-list] li')) {
+      click(li.querySelector('[data-test=cf-source-role] button'))
+      await waitFor(() => $$('[role=option]').some((o) => o.textContent!.trim() === '兜底备源'))
+      click($$('[role=option]').find((o) => o.textContent!.trim() === '兜底备源'))
+    }
+    await waitFor(() => !!$('[data-test=cf-no-primary-warning]'))
+
+    // Switch first source back to primary -> warning disappears; keep second as fallback with priority 5.
+    const firstLi = $$('[data-test=cf-source-list] li')[0]
+    click(firstLi.querySelector('[data-test=cf-source-role] button'))
+    await waitFor(() => $$('[role=option]').some((o) => o.textContent!.trim() === '主用'))
+    click($$('[role=option]').find((o) => o.textContent!.trim() === '主用'))
+    await waitFor(() => !$('[data-test=cf-no-primary-warning]'))
+    setInput($$('[data-test=cf-source-priority]')[0] as HTMLInputElement, '5')
+
+    // Add cross-model fallback target gpt-5.
+    click($('[data-test=cf-fallback-add] button'))
+    await waitFor(() => $$('[role=option]').some((o) => o.textContent!.includes('gpt-5')))
+    click($$('[role=option]').find((o) => o.textContent!.includes('gpt-5')))
+    await waitFor(() => $$('[data-test=cf-fallback-list] li').length === 1)
+
+    save()
+    await drawerGone()
+    const putDraft = cap.where('PUT', '/gatex/admin/catalog/models/2').filter((c) => !c.url.endsWith('/fallback-models'))
+    expect(putDraft[0].body).toMatchObject({
+      sources: [
+        { account_id: 1, source_role: 'primary', fallback_priority: 0 },
+        { account_id: 6, source_role: 'fallback', fallback_priority: 5 }
+      ]
+    })
+    const putFallback = cap.where('PUT', '/gatex/admin/catalog/models/2/fallback-models')
+    expect(putFallback).toHaveLength(1)
+    expect(putFallback[0].body).toMatchObject({ fallback_model_ids: [1] })
+    await waitFor(() => !!rowOf('gpt-4o').querySelector('[data-test=row-fallback-summary]') && cell('gpt-4o', 'row-fallback-summary').includes('1 个跨模型回退'))
+    // Published list row shows published version sources (1 primary) + fallback_models summary from the model record.
+    expect(cell('gpt-4o', 'row-fallback-summary')).toBe('1 个跨模型回退')
+    // Re-opening the edit drawer shows both the draft's fallback source priority and the cross-model fallback list.
+    await openEdit('gpt-4o')
+    expect($$('[data-test=cf-fallback-list] li')).toHaveLength(1)
+    expect(($$('[data-test=cf-source-priority]')[0] as HTMLInputElement).value).toBe('5')
   })
 })

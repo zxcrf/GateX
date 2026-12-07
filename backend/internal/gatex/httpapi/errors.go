@@ -15,7 +15,9 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/domain"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/grants"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/providers"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/qos"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/ratelimit"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/routing"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/session"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/teamsvc"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/usage"
@@ -201,6 +203,7 @@ var errTable = []errEntry{
 	{err: catalog.ErrAccountUnsupported, status: http.StatusBadRequest, reason: "GATEX_MODEL_ACCOUNT_UNSUPPORTED", msg: "only API key accounts can serve catalog models", kind: kindWithData},
 	{err: catalog.ErrPlatformMismatch, status: http.StatusBadRequest, reason: "GATEX_MODEL_PLATFORM_MISMATCH", msg: "a source account is on another platform than the model", kind: kindWithData},
 	{err: catalog.ErrAccountNotProvider, status: http.StatusBadRequest, reason: "GATEX_MODEL_ACCOUNT_NOT_PROVIDER", msg: "only model provider accounts can serve catalog models", kind: kindWithData},
+	{err: catalog.ErrFallbackTargetInvalid, status: http.StatusBadRequest, reason: "GATEX_CATALOG_FALLBACK_TARGET_INVALID", msg: "invalid cross-model fallback target"},
 	{err: catalog.ErrInvalidInput, status: http.StatusBadRequest, reason: "GATEX_MODEL_INVALID", msg: "invalid model field", kind: kindWithData},
 	{err: catalog.ErrTooManySources, status: http.StatusBadRequest, reason: "GATEX_MODEL_TOO_MANY_SOURCES", msg: "a model has at most 50 sources"},
 	{err: catalog.ErrNotDeletable, status: http.StatusConflict, reason: "GATEX_MODEL_NOT_DELETABLE", msg: "only a draft that was never published, with no publication in progress, can be deleted"},
@@ -236,6 +239,33 @@ var errTable = []errEntry{
 	{err: ratelimit.ErrPolicyNotFound, status: http.StatusNotFound, reason: "GATEX_RATE_POLICY_NOT_FOUND", msg: "rate-limit policy not found"},
 	{err: ratelimit.ErrTargetNotFound, status: http.StatusNotFound, reason: "GATEX_RATE_TARGET_NOT_FOUND", msg: "the member or key does not exist"},
 	{err: ratelimit.ErrInvalidTarget, status: http.StatusBadRequest, reason: ReasonInvalidRequest, msg: "invalid binding target"},
+
+	// --- routing policies
+	{err: routing.ErrPolicyNotFound, status: http.StatusNotFound, reason: "GATEX_ROUTING_POLICY_NOT_FOUND", msg: "routing policy not found"},
+	{err: routing.ErrPolicyCodeTaken, status: http.StatusConflict, reason: "GATEX_ROUTING_POLICY_CODE_TAKEN", msg: "a routing policy with this code already exists"},
+	{err: routing.ErrPolicyNameTaken, status: http.StatusConflict, reason: "GATEX_ROUTING_POLICY_NAME_TAKEN", msg: "a routing policy with this name already exists"},
+	{err: routing.ErrPolicyInUse, status: http.StatusConflict, reason: "GATEX_ROUTING_POLICY_IN_USE", msg: "routing policy is still referenced by active queues or templates", kind: kindWithData},
+	{err: routing.ErrPolicyBuiltinLocked, status: http.StatusConflict, reason: "GATEX_ROUTING_POLICY_BUILTIN_LOCKED", msg: "built-in policy code cannot be changed or deleted"},
+	{err: routing.ErrDefaultCannotDisable, status: http.StatusConflict, reason: "GATEX_ROUTING_DEFAULT_CANNOT_DISABLE", msg: "the default routing policy cannot be disabled or deleted"},
+	{err: routing.ErrInvalidInput, status: http.StatusBadRequest, reason: "GATEX_INVALID_INPUT", msg: "invalid routing policy input", kind: kindWithData},
+
+	// --- scenario qos queues
+	{err: qos.ErrQueueNotFound, status: http.StatusNotFound, reason: "GATEX_QOS_QUEUE_NOT_FOUND", msg: "qos queue not found"},
+	{err: qos.ErrQueueCodeTaken, status: http.StatusConflict, reason: "GATEX_QOS_QUEUE_CODE_TAKEN", msg: "a qos queue with this code already exists"},
+	{err: qos.ErrQueueNameTaken, status: http.StatusConflict, reason: "GATEX_QOS_QUEUE_NAME_TAKEN", msg: "a qos queue with this name already exists"},
+	{err: qos.ErrDefaultQueueLocked, status: http.StatusConflict, reason: "GATEX_QOS_DEFAULT_QUEUE_LOCKED", msg: "built-in default queue cannot be disabled, deleted, or modified in min_pct or code"},
+	{err: qos.ErrMinPctExceeded, status: http.StatusConflict, reason: "GATEX_QOS_MIN_PCT_EXCEEDED", msg: "sum of enabled non-default queue min_pct exceeds 100"},
+	{err: qos.ErrTemplateNotFound, status: http.StatusNotFound, reason: "GATEX_QOS_TEMPLATE_NOT_FOUND", msg: "qos template not found"},
+	{err: qos.ErrTemplateCodeTaken, status: http.StatusConflict, reason: "GATEX_QOS_TEMPLATE_CODE_TAKEN", msg: "a qos template with this code already exists"},
+	{err: qos.ErrTemplateNameTaken, status: http.StatusConflict, reason: "GATEX_QOS_TEMPLATE_NAME_TAKEN", msg: "a qos template with this name already exists"},
+	{err: qos.ErrTemplateBuiltinLocked, status: http.StatusConflict, reason: "GATEX_QOS_TEMPLATE_BUILTIN_LOCKED", msg: "built-in qos template code cannot be changed or deleted"},
+	{err: qos.ErrPolicyNotFound, status: http.StatusNotFound, reason: "GATEX_QOS_POLICY_NOT_FOUND", msg: "routing policy not found"},
+	{err: qos.ErrUserNotFound, status: http.StatusNotFound, reason: "GATEX_QOS_USER_NOT_FOUND", msg: "user not found"},
+	{err: qos.ErrAPIKeyNotFound, status: http.StatusNotFound, reason: "GATEX_QOS_API_KEY_NOT_FOUND", msg: "api key not found"},
+	{err: qos.ErrModelNotFound, status: http.StatusNotFound, reason: "GATEX_QOS_MODEL_NOT_FOUND", msg: "catalog model not found"},
+	{err: qos.ErrModelChanged, status: http.StatusConflict, reason: "GATEX_QOS_MODEL_CHANGED", msg: "catalog model was changed concurrently; reload and try again"},
+	{err: qos.ErrFallbackSourceUnlimited, status: http.StatusConflict, reason: "GATEX_QOS_FALLBACK_SOURCE_UNLIMITED", msg: "overflow_mode fallback requires all enabled fallback sources to configure concurrency > 0"},
+	{err: qos.ErrInvalidInput, status: http.StatusBadRequest, reason: "GATEX_QOS_INVALID_INPUT", msg: "invalid qos input", kind: kindWithData},
 
 	// --- bootstrap
 	{err: bootstrap.ErrNoAdmin, status: http.StatusServiceUnavailable, reason: ReasonUnavailable, msg: "the team system is not available"},

@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/lib/pq"
@@ -57,6 +58,46 @@ type Service struct {
 	catalog  Catalog
 	fetcher  ModelFetcher
 	log      *slog.Logger
+	hookMu   sync.RWMutex
+	onChange []func(context.Context)
+}
+
+// SetChangeHook installs the hook run after provider creation, update, or
+// recovery (nil removes it). It runs synchronously, detached from the request.
+func (s *Service) SetChangeHook(fn func(context.Context)) {
+	s.hookMu.Lock()
+	defer s.hookMu.Unlock()
+	if fn == nil {
+		s.onChange = nil
+		return
+	}
+	s.onChange = []func(context.Context){fn}
+}
+
+// AddChangeHook registers an additional change hook without clearing existing ones.
+func (s *Service) AddChangeHook(fn func(context.Context)) {
+	if fn == nil {
+		return
+	}
+	s.hookMu.Lock()
+	defer s.hookMu.Unlock()
+	s.onChange = append(s.onChange, fn)
+}
+
+func (s *Service) notifyChange(ctx context.Context) {
+	s.hookMu.RLock()
+	hooks := make([]func(context.Context), len(s.onChange))
+	copy(hooks, s.onChange)
+	s.hookMu.RUnlock()
+	if len(hooks) == 0 {
+		return
+	}
+	detached := context.WithoutCancel(ctx)
+	for _, fn := range hooks {
+		if fn != nil {
+			fn(detached)
+		}
+	}
 }
 
 // New builds the service. drafts may be nil (CreateDrafts then fails each
@@ -170,14 +211,16 @@ func providerOf(a *service.Account, row *Row, published map[string]string) *Prov
 
 /* ---------------- rows ---------------- */
 
-const rowCols = `account_id, kind, vendor, vendor_name, models, metrics_url, created_at, updated_at`
+const rowCols = `account_id, kind, vendor, vendor_name, models, metrics_url, region, performance_tier, ttft_p99_threshold_ms, max_data_level, created_at, updated_at`
 
 type scanner interface{ Scan(dest ...any) error }
 
 func scanRow(r scanner) (*Row, error) {
 	var row Row
 	var models []byte
-	if err := r.Scan(&row.AccountID, &row.Kind, &row.Vendor, &row.VendorName, &models, &row.MetricsURL, &row.CreatedAt, &row.UpdatedAt); err != nil {
+	if err := r.Scan(&row.AccountID, &row.Kind, &row.Vendor, &row.VendorName, &models, &row.MetricsURL,
+		&row.Region, &row.PerformanceTier, &row.TTFTP99ThresholdMs, &row.MaxDataLevel,
+		&row.CreatedAt, &row.UpdatedAt); err != nil {
 		return nil, err
 	}
 	if err := json.Unmarshal(models, &row.Models); err != nil {
@@ -429,6 +472,7 @@ func (s *Service) Create(ctx context.Context, actorMemberID int64, in CreateInpu
 	if in.CreateDrafts {
 		drafts = s.createDrafts(ctx, actorMemberID, acc.ID, in)
 	}
+	s.notifyChange(ctx)
 	p, err := s.Get(ctx, acc.ID)
 	if err != nil {
 		return nil, nil, err
@@ -442,7 +486,18 @@ func (s *Service) create(ctx context.Context, actorMemberID int64, input *servic
 	if err != nil {
 		return nil, err
 	}
-	row := &Row{AccountID: acc.ID, Kind: in.Kind, Vendor: in.Vendor, VendorName: in.VendorName, Models: metasOf(in.Models), MetricsURL: in.MetricsURL}
+	row := &Row{
+		AccountID:          acc.ID,
+		Kind:               in.Kind,
+		Vendor:             in.Vendor,
+		VendorName:         in.VendorName,
+		Models:             metasOf(in.Models),
+		MetricsURL:         in.MetricsURL,
+		Region:             in.Region,
+		PerformanceTier:    in.PerformanceTier,
+		TTFTP99ThresholdMs: in.TTFTP99ThresholdMs,
+		MaxDataLevel:       in.MaxDataLevel,
+	}
 	if err := s.insertRow(ctx, row, actorMemberID); err != nil {
 		// Detached: the request may be gone, the orphan must not stay.
 		if derr := s.accounts.DeleteAccount(context.WithoutCancel(ctx), acc.ID); derr != nil {
@@ -485,9 +540,14 @@ func (s *Service) insertRow(ctx context.Context, row *Row, actorMemberID int64) 
 	if err != nil {
 		return err
 	}
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO gatex_providers (account_id, kind, vendor, vendor_name, models, metrics_url, created_by_member_id, updated_by_member_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $7)`,
-		row.AccountID, row.Kind, row.Vendor, row.VendorName, models, row.MetricsURL, nullable(actorMemberID)); err != nil {
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO gatex_providers (
+  account_id, kind, vendor, vendor_name, models, metrics_url,
+  region, performance_tier, ttft_p99_threshold_ms, max_data_level,
+  created_by_member_id, updated_by_member_id
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11)`,
+		row.AccountID, row.Kind, row.Vendor, row.VendorName, models, row.MetricsURL,
+		row.Region, row.PerformanceTier, row.TTFTP99ThresholdMs, row.MaxDataLevel,
+		nullable(actorMemberID)); err != nil {
 		return fmt.Errorf("gatex providers: store row: %w", err)
 	}
 	return nil
@@ -575,20 +635,69 @@ func scheduleInput(sc Schedule) *service.UpdateAccountInput {
 // or change its upstream model); the account is written upstream, then the
 // row. When the row cannot be written or the transaction cannot commit, the
 // account write is undone.
+func hasRoutingUpdate(in UpdateInput) bool {
+	return in.Region != nil || in.PerformanceTier != nil || in.TTFTP99ThresholdMs != nil || in.MaxDataLevel != nil
+}
+
+func hasScheduleUpdate(sc Schedule) bool {
+	return sc.Priority != nil || sc.Concurrency != nil || sc.LoadFactor != nil || sc.ProxyID != nil
+}
+
+func mergeRoutingAttrs(row *Row, in UpdateInput) (region, tier string, ttftMs, dataLevel int) {
+	region, tier, ttftMs, dataLevel = row.Region, row.PerformanceTier, row.TTFTP99ThresholdMs, row.MaxDataLevel
+	if region == "" {
+		region = RegionInternal
+	}
+	if tier == "" {
+		tier = TierNormal
+	}
+	if in.Region != nil {
+		region = strings.TrimSpace(*in.Region)
+	}
+	if in.PerformanceTier != nil {
+		tier = strings.TrimSpace(*in.PerformanceTier)
+	}
+	if in.TTFTP99ThresholdMs != nil {
+		ttftMs = *in.TTFTP99ThresholdMs
+	}
+	if in.MaxDataLevel != nil {
+		dataLevel = *in.MaxDataLevel
+	}
+	return region, tier, ttftMs, dataLevel
+}
+
 func (s *Service) Update(ctx context.Context, actorMemberID, id int64, in UpdateInput) (*Provider, error) {
 	if err := validSchedule(in.Schedule); err != nil {
 		return nil, err
 	}
 	if !in.Credentials {
-		if _, err := s.row(ctx, s.db, id, false); err != nil {
+		row, err := s.row(ctx, s.db, id, false)
+		if err != nil {
 			return nil, err
 		}
 		if _, err := s.account(ctx, id); err != nil {
 			return nil, err
 		}
-		if _, err := s.accounts.UpdateAccount(ctx, id, scheduleInput(in.Schedule)); err != nil {
-			return nil, err
+		routingUpdate := hasRoutingUpdate(in)
+		var region, tier string
+		var ttftMs, dataLevel int
+		if routingUpdate {
+			region, tier, ttftMs, dataLevel = mergeRoutingAttrs(row, in)
+			if err := validRoutingAttrs(region, tier, ttftMs, dataLevel); err != nil {
+				return nil, err
+			}
 		}
+		if hasScheduleUpdate(in.Schedule) || !routingUpdate {
+			if _, err := s.accounts.UpdateAccount(ctx, id, scheduleInput(in.Schedule)); err != nil {
+				return nil, err
+			}
+		}
+		if routingUpdate {
+			if err := s.updateRoutingAttrs(ctx, id, actorMemberID, region, tier, ttftMs, dataLevel); err != nil {
+				return nil, err
+			}
+		}
+		s.notifyChange(ctx)
 		return s.Get(ctx, id)
 	}
 	version, err := parseVersion(in.Version)
@@ -633,6 +742,7 @@ func (s *Service) Update(ctx context.Context, actorMemberID, id int64, in Update
 		}
 		return nil, err
 	}
+	s.notifyChange(ctx)
 	return s.Get(ctx, id)
 }
 
@@ -643,8 +753,10 @@ func (s *Service) edit(ctx context.Context, q catalog.Querier, acc *service.Acco
 	if mode == "" {
 		mode = acc.GetCredential("account_mode") // the stored mode stays
 	}
+	region, tier, ttftMs, dataLevel := mergeRoutingAttrs(row, in)
 	ci := CreateInput{Kind: row.Kind, Name: in.Name, Platform: acc.Platform, AccountMode: mode, OpenAIProtocol: in.OpenAIProtocol,
 		Vendor: in.Vendor, VendorName: in.VendorName, BaseURL: in.BaseURL, APIKey: in.APIKey, MetricsURL: in.MetricsURL,
+		Region: region, PerformanceTier: tier, TTFTP99ThresholdMs: ttftMs, MaxDataLevel: dataLevel,
 		Models: in.Models, Schedule: in.Schedule}
 	if strings.TrimSpace(ci.APIKey) == "" {
 		ci.APIKey = "kept" // validated as present; the stored key is kept below
@@ -699,6 +811,21 @@ func parseVersion(v string) (time.Time, error) {
 	return t, nil
 }
 
+func (s *Service) updateRoutingAttrs(ctx context.Context, id, actorMemberID int64, region, tier string, ttftMs, dataLevel int) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE gatex_providers SET region = $2, performance_tier = $3,
+  ttft_p99_threshold_ms = $4, max_data_level = $5,
+  updated_by_member_id = $6, updated_at = GREATEST(NOW(), updated_at + INTERVAL '1 microsecond')
+WHERE account_id = $1`,
+		id, region, tier, ttftMs, dataLevel, nullable(actorMemberID))
+	if err != nil {
+		return fmt.Errorf("gatex providers: store routing attrs: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // updateRow writes the edited row in tx if its version is still the one read;
 // the new version is always later than the old one.
 func (s *Service) updateRow(ctx context.Context, tx *sql.Tx, id int64, version time.Time, actorMemberID int64, ci CreateInput) error {
@@ -707,9 +834,12 @@ func (s *Service) updateRow(ctx context.Context, tx *sql.Tx, id int64, version t
 		return err
 	}
 	res, err := tx.ExecContext(ctx, `UPDATE gatex_providers SET vendor = $2, vendor_name = $3, models = $4, metrics_url = $5,
-  updated_by_member_id = $6, updated_at = GREATEST(NOW(), updated_at + INTERVAL '1 microsecond')
-WHERE account_id = $1 AND updated_at = $7`,
-		id, ci.Vendor, ci.VendorName, models, ci.MetricsURL, nullable(actorMemberID), version)
+  region = $6, performance_tier = $7, ttft_p99_threshold_ms = $8, max_data_level = $9,
+  updated_by_member_id = $10, updated_at = GREATEST(NOW(), updated_at + INTERVAL '1 microsecond')
+WHERE account_id = $1 AND updated_at = $11`,
+		id, ci.Vendor, ci.VendorName, models, ci.MetricsURL,
+		ci.Region, ci.PerformanceTier, ci.TTFTP99ThresholdMs, ci.MaxDataLevel,
+		nullable(actorMemberID), version)
 	if err != nil {
 		return fmt.Errorf("gatex providers: store row: %w", err)
 	}
@@ -746,6 +876,7 @@ func (s *Service) Recover(ctx context.Context, id int64) (*Provider, error) {
 			return nil, err
 		}
 	}
+	s.notifyChange(ctx)
 	return s.Get(ctx, id)
 }
 

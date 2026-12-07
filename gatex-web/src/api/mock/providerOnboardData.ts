@@ -14,7 +14,20 @@
  * 同时生成目录草稿 through the catalog mock's own create. Also upstream's GET /admin/proxies/all, the proxy
  * picker's list.
  */
-import { CODE_RE, MODEL_TYPES, OPENAI_PROTOCOLS, PROVIDER_KINDS, PROVIDER_LIMITS, SELF_HOSTED_PLATFORMS, VENDOR_PLATFORMS, type ProviderKind } from '../providers'
+import {
+  CODE_RE,
+  MODEL_TYPES,
+  OPENAI_PROTOCOLS,
+  PROVIDER_KINDS,
+  PROVIDER_LIMITS,
+  PROVIDER_REGIONS,
+  PROVIDER_TIERS,
+  SELF_HOSTED_PLATFORMS,
+  VENDOR_PLATFORMS,
+  type ProviderKind,
+  type ProviderRegion,
+  type ProviderTier
+} from '../providers'
 import { mockAccountStore, type MockStoredAccount } from './accountsData'
 
 interface Req {
@@ -44,6 +57,10 @@ interface Row {
   vendor_name: string
   models: Meta[]
   metrics_url: string
+  region: ProviderRegion
+  performance_tier: ProviderTier
+  ttft_p99_threshold_ms: number
+  max_data_level: number
   /** gatex_providers.updated_at: a full edit must carry it. */
   version: string
   /** Code → upstream model of the catalog models published from this account (the catalog's say, kept here). */
@@ -52,6 +69,7 @@ interface Row {
 
 const VENDOR_RE = /^[a-z0-9-]{1,32}$/
 const SCHEDULE = ['priority', 'concurrency', 'load_factor', 'proxy_id']
+const CREDENTIAL_FIELDS = ['version', 'name', 'account_mode', 'openai_protocol', 'vendor', 'vendor_name', 'base_url', 'api_key', 'metrics_url', 'models']
 
 /** The models an upstream's list answers with, by platform (POST .../discover-models). */
 const DISCOVERED: Record<string, string[]> = {
@@ -85,10 +103,12 @@ function store(): Map<number, Row> {
   if (rows) return rows
   rows = new Map()
   seq = 0
-  const anthropic = (code: string): Row => ({ kind: 'vendor', vendor: 'anthropic', vendor_name: 'Anthropic', metrics_url: '', version: stamp(), published: {}, models: [{ code, model_type: 'chat', context_window: 200000 }] })
+  const defaults = { region: 'internal' as ProviderRegion, performance_tier: 'normal' as ProviderTier, ttft_p99_threshold_ms: 0, max_data_level: 0 }
+  const anthropic = (code: string): Row => ({ ...defaults, kind: 'vendor', vendor: 'anthropic', vendor_name: 'Anthropic', metrics_url: '', version: stamp(), published: {}, models: [{ code, model_type: 'chat', context_window: 200000 }] })
   rows.set(2, anthropic('claude-sonnet-5-5'))
   rows.set(7, anthropic('claude-opus-5-5'))
   rows.set(1, {
+    ...defaults,
     kind: 'vendor',
     vendor: 'openai',
     vendor_name: 'OpenAI',
@@ -109,7 +129,7 @@ function store(): Map<number, Row> {
     priority: 1,
     load_factor: null
   })
-  rows.set(a.id, { kind: 'self_hosted', vendor: '', vendor_name: '', metrics_url: 'http://10.20.0.8:8000/metrics', version: stamp(), published: {}, models: [{ code: 'qwen3-32b', model_type: 'chat', context_window: 32768 }] })
+  rows.set(a.id, { ...defaults, kind: 'self_hosted', vendor: '', vendor_name: '', metrics_url: 'http://10.20.0.8:8000/metrics', version: stamp(), published: {}, models: [{ code: 'qwen3-32b', model_type: 'chat', context_window: 32768 }] })
   const k = mockAccountStore.create({
     name: 'Kimi Coding 套餐',
     platform: 'kimi',
@@ -119,7 +139,7 @@ function store(): Map<number, Row> {
     priority: 2,
     load_factor: null
   })
-  rows.set(k.id, { kind: 'vendor', vendor: 'kimi-coding-plan', vendor_name: 'Kimi Coding Plan（套餐）', metrics_url: '', version: stamp(), published: {}, models: [{ code: 'kimi-for-coding', model_type: 'chat', context_window: 262144 }] })
+  rows.set(k.id, { ...defaults, kind: 'vendor', vendor: 'kimi-coding-plan', vendor_name: 'Kimi Coding Plan（套餐）', metrics_url: '', version: stamp(), published: {}, models: [{ code: 'kimi-for-coding', model_type: 'chat', context_window: 262144 }] })
   return rows
 }
 
@@ -200,6 +220,10 @@ function item(a: MockStoredAccount) {
       vendor: row.vendor,
       vendor_name: row.vendor_name,
       metrics_url: row.metrics_url,
+      region: row.region || 'internal',
+      performance_tier: row.performance_tier || 'normal',
+      ttft_p99_threshold_ms: row.ttft_p99_threshold_ms ?? 0,
+      max_data_level: row.max_data_level ?? 0,
       models: modelsOf(a, row),
       needs_recovery: needsRecovery(a),
       version: row.version,
@@ -253,6 +277,27 @@ export function providerOnboardRoutes(ctx: ProvidersCtx): Record<string, Handler
     if (s.concurrency !== undefined) a.concurrency = s.concurrency
     if (s.load_factor !== undefined) a.load_factor = s.load_factor > 0 ? s.load_factor : null
     if (s.proxy_id !== undefined) a.proxy_id = s.proxy_id > 0 ? s.proxy_id : null
+  }
+
+  const routingAttrs = (b: Record<string, unknown>, base?: Row) => {
+    const region = str(b.region) || base?.region || 'internal'
+    if (!(PROVIDER_REGIONS as readonly string[]).includes(region)) invalid('region', 'internal or external')
+    const performance_tier = str(b.performance_tier) || base?.performance_tier || 'normal'
+    if (!(PROVIDER_TIERS as readonly string[]).includes(performance_tier)) invalid('performance_tier', 'normal or fast')
+    const rawTtft = b.ttft_p99_threshold_ms === undefined || b.ttft_p99_threshold_ms === null ? (base?.ttft_p99_threshold_ms ?? 0) : b.ttft_p99_threshold_ms
+    if (typeof rawTtft !== 'number' || !Number.isInteger(rawTtft) || rawTtft < 0 || rawTtft > PROVIDER_LIMITS.ttftP99ThresholdMs) {
+      invalid('ttft_p99_threshold_ms', '0 to 600000')
+    }
+    const rawData = b.max_data_level === undefined || b.max_data_level === null ? (base?.max_data_level ?? 0) : b.max_data_level
+    if (typeof rawData !== 'number' || !Number.isInteger(rawData) || rawData < 0 || rawData > PROVIDER_LIMITS.maxDataLevel) {
+      invalid('max_data_level', '0 to 100')
+    }
+    return {
+      region: region as ProviderRegion,
+      performance_tier: performance_tier as ProviderTier,
+      ttft_p99_threshold_ms: rawTtft as number,
+      max_data_level: rawData as number
+    }
   }
 
   /** providers.CreateInput.normalize: the same order of checks, the same field names. */
@@ -368,11 +413,13 @@ export function providerOnboardRoutes(ctx: ProvidersCtx): Record<string, Handler
         load_factor: n.sched.load_factor ? n.sched.load_factor : null
       })
       a.proxy_id = n.sched.proxy_id ? n.sched.proxy_id : null
+      const routing = routingAttrs(b)
       store().set(a.id, {
         kind: kind as Row['kind'],
         vendor: n.vendor,
         vendor_name: n.vendorName,
         metrics_url: n.metricsUrl,
+        ...routing,
         version: stamp(),
         published: {},
         models: n.models.map(({ code, model_type, context_window }) => ({ code, model_type, context_window }))
@@ -426,11 +473,15 @@ export function providerOnboardRoutes(ctx: ProvidersCtx): Record<string, Handler
     'PUT /gatex/admin/providers/:id': (c, raw) => {
       const a = find(c)
       const b = isObject(raw) ? raw : {}
-      const full = Object.keys(b).some((k) => !SCHEDULE.includes(k))
+      const full = CREDENTIAL_FIELDS.some((k) => b[k] !== undefined)
       const row = store().get(a.id)!
       if (!full) {
+        const routing = routingAttrs(b, row)
         applySchedule(a, schedule(b))
-        // The scheduling fields live on the upstream account: the GateX record (and its version) is untouched.
+        if (b.region !== undefined || b.performance_tier !== undefined || b.ttft_p99_threshold_ms !== undefined || b.max_data_level !== undefined) {
+          store().set(a.id, { ...row, ...routing, version: stamp() })
+        }
+        // The scheduling fields live on the upstream account: the GateX record (and its version) is untouched when only schedule changed.
         a.updated_at = new Date().toISOString()
         return item(a)
       }
@@ -439,6 +490,7 @@ export function providerOnboardRoutes(ctx: ProvidersCtx): Record<string, Handler
       if (version !== row.version) ctx.fail(409, 'GATEX_PROVIDER_CHANGED', 'the provider was changed since it was loaded')
       // account_mode absent or '' keeps the stored one.
       const n = normalize({ ...b, account_mode: str(b.account_mode) || a.credentials.account_mode }, row.kind, a.platform, false)
+      const routing = routingAttrs(b, row)
       const sent = new Map(n.models.map((x) => [x.code, x.upstream]))
       const lost = Object.entries(row.published)
         .filter(([code, up]) => sent.get(code) !== up)
@@ -459,7 +511,7 @@ export function providerOnboardRoutes(ctx: ProvidersCtx): Record<string, Handler
       a.name = n.name
       applySchedule(a, n.sched)
       a.updated_at = new Date().toISOString()
-      store().set(a.id, { ...row, vendor: n.vendor, vendor_name: n.vendorName, metrics_url: n.metricsUrl, version: stamp(), models: n.models.map(({ code, model_type, context_window }) => ({ code, model_type, context_window })) })
+      store().set(a.id, { ...row, vendor: n.vendor, vendor_name: n.vendorName, metrics_url: n.metricsUrl, ...routing, version: stamp(), models: n.models.map(({ code, model_type, context_window }) => ({ code, model_type, context_window })) })
       return item(a)
     },
 

@@ -230,3 +230,36 @@ func TestGatexProjectGroupFollowsTheSnapshot(t *testing.T) {
 	other := &service.Group{ID: 3, Name: "x"}
 	require.Same(t, other, GatexProjectGroup(other, 1))
 }
+
+func TestGatexGrantsStrictCaseSensitiveModelMatch(t *testing.T) {
+	src := &fakeGrantSource{group: 8, known: true, ready: true, users: map[int64][]string{}}
+	src.set(1, "deepseek-v4.1-flash", "minimax-m3.1-flash")
+	installGrantSource(t, src)
+
+	var seen grantSeen
+	r := grantRouter(publicKey(8, 1), &seen)
+
+	// Exact canonical case passes.
+	w := doJSON(t, r, http.MethodPost, "/v1/chat/completions", `{"model":"deepseek-v4.1-flash"}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	// Case mismatch is rejected immediately with 404 (never falls through to cross-model fallback).
+	seen = grantSeen{}
+	w = doJSON(t, r, http.MethodPost, "/v1/chat/completions", `{"model":"DeepSeek-V4.1-Flash"}`)
+	require.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
+	require.Nil(t, seen.key, "handler must not run on case mismatch")
+	require.Contains(t, w.Body.String(), `Model \"DeepSeek-V4.1-Flash\" is not available for this group`)
+
+	// Anthropic endpoint also rejects case mismatch with native 404 format.
+	seen = grantSeen{}
+	w = doJSON(t, r, http.MethodPost, "/v1/messages", `{"model":"DeepSeek-V4.1-Flash"}`)
+	require.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
+	require.Nil(t, seen.key)
+	require.Contains(t, w.Body.String(), `"type":"not_found_error"`)
+
+	// Unknown model is rejected with 404.
+	seen = grantSeen{}
+	w = doJSON(t, r, http.MethodPost, "/v1/chat/completions", `{"model":"no-such-model-xyz"}`)
+	require.Equal(t, http.StatusNotFound, w.Code)
+	require.Nil(t, seen.key)
+}

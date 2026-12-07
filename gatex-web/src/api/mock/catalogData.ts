@@ -16,14 +16,17 @@ import type {
   CatalogCandidate,
   CatalogDetail,
   CatalogDrift,
+  CatalogFallbackModel,
   CatalogGateway,
   CatalogListItem,
   CatalogPendingAction,
   CatalogPrices,
   CatalogSource,
   CatalogVersion,
+  ModelQoSMode,
   ReconcileResult,
-  SourceHealth
+  SourceHealth,
+  SourceRole
 } from '../catalog'
 import { mockAccountsSnapshot } from './accountsData'
 import { MockReply } from './teamData'
@@ -44,6 +47,8 @@ interface StoredSource {
   account_id: number
   upstream_model: string
   enabled: boolean
+  source_role: SourceRole
+  fallback_priority: number
 }
 
 type StoredVersion = Omit<CatalogVersion, 'sources'> & { sources: StoredSource[] }
@@ -62,6 +67,10 @@ interface StoredModel {
   /** The version a pending publish names. */
   pending: StoredVersion | null
   published_at: string | null
+  capped_cm: number
+  qos_mode: ModelQoSMode
+  qos_override_enabled: boolean
+  fallback_model_ids: number[]
   created_at: string
   updated_at: string
 }
@@ -87,7 +96,13 @@ function version(no: number, v: Partial<StoredVersion> & Pick<StoredVersion, 'di
   }
 }
 
-const src = (account_id: number, upstream_model: string, enabled = true): StoredSource => ({ account_id, upstream_model, enabled })
+const src = (account_id: number, upstream_model: string, enabled = true, source_role: SourceRole = 'primary', fallback_priority = 0): StoredSource => ({
+  account_id,
+  upstream_model,
+  enabled,
+  source_role,
+  fallback_priority
+})
 
 function seed(): StoredModel[] {
   versionSeq = 100
@@ -104,6 +119,10 @@ function seed(): StoredModel[] {
     pending_action: '',
     pending: null,
     published_at: published ? ago(updatedAgo + DAY) : null,
+    capped_cm: 0,
+    qos_mode: 'inherit',
+    qos_override_enabled: false,
+    fallback_model_ids: [],
     created_at: ago(updatedAgo + 20 * DAY),
     updated_at: ago(updatedAgo),
     ...extra
@@ -185,6 +204,68 @@ export function mockCatalogGrantView(): Array<{ id: number; code: string; displa
   return models.map((m) => ({ id: m.id, code: m.code, display_name: m.published?.display_name || m.draft?.display_name || '', platform: m.platform, status: m.status, access: m.access }))
 }
 
+export interface MockCatalogQoSModel {
+  id: number
+  code: string
+  status: StoredModel['status']
+  row_version: number
+  capped_cm: number
+  raw_cm: number
+  effective_cm: number
+  passthrough: boolean
+  qos_mode: ModelQoSMode
+  qos_override_enabled: boolean
+  primary_sources: Array<{ account_id: number; account_name: string; concurrency: number; health: SourceHealth; counted: boolean }>
+}
+
+/** Exposes catalog models and their live primary-source concurrency for Stage 2 QoS mock endpoints. */
+export function mockCatalogModelsForQoS(): MockCatalogQoSModel[] {
+  const accts = accounts()
+  return models.map((m) => {
+    const v = m.published ?? m.draft
+    const sources: MockCatalogQoSModel['primary_sources'] = []
+    let sum = 0
+    let unlimited = false
+    for (const s of v?.sources ?? []) {
+      if (!s.enabled || (s.source_role || 'primary') !== 'primary') continue
+      const a = accts.find((x) => x.id === s.account_id)
+      const h = healthOf(s.account_id)
+      const conc = a?.concurrency ?? 0
+      const counted = h === 'healthy'
+      if (h === 'healthy') {
+        if (conc <= 0) unlimited = true
+        else sum += conc
+      }
+      sources.push({ account_id: s.account_id, account_name: a?.name ?? `#${s.account_id}`, concurrency: conc, health: h, counted })
+    }
+    const rawCM = !unlimited && sum <= 0 ? 0 : m.capped_cm > 0 ? (unlimited ? m.capped_cm : Math.min(m.capped_cm, sum)) : unlimited ? 0 : sum
+    const passthrough = m.capped_cm === 0 && unlimited
+    return {
+      id: m.id,
+      code: m.code,
+      status: m.status,
+      row_version: m.row_version,
+      capped_cm: m.capped_cm,
+      raw_cm: rawCM,
+      effective_cm: rawCM,
+      passthrough,
+      qos_mode: m.qos_mode,
+      qos_override_enabled: m.qos_override_enabled,
+      primary_sources: sources
+    }
+  })
+}
+
+export function setMockCatalogOverrideEnabled(modelId: number, rowVersion: number, enabled: boolean): 'ok' | 'not_found' | 'stale' {
+  const m = models.find((x) => x.id === modelId)
+  if (!m) return 'not_found'
+  if (m.row_version !== rowVersion) return 'stale'
+  m.qos_override_enabled = enabled
+  m.row_version++
+  m.updated_at = new Date().toISOString()
+  return 'ok'
+}
+
 /** Test hook: let another writer change a model in between (the next write with the old row_version is stale). */
 export function bumpMockCatalogModel(id: number): void {
   const m = models.find((x) => x.id === id)
@@ -205,7 +286,16 @@ function sameContent(a: Content, b: Content): boolean {
   if (fields.some((k) => a[k] !== b[k])) return false
   if (PRICE_KEYS.some((k) => (a.prices as Record<string, unknown>)[k] !== (b.prices as Record<string, unknown>)[k])) return false
   if (a.sources.length !== b.sources.length) return false
-  return a.sources.every((s) => b.sources.some((x) => x.account_id === s.account_id && x.upstream_model === s.upstream_model && x.enabled === s.enabled))
+  return a.sources.every((s) =>
+    b.sources.some(
+      (x) =>
+        x.account_id === s.account_id &&
+        x.upstream_model === s.upstream_model &&
+        x.enabled === s.enabled &&
+        (x.source_role || 'primary') === (s.source_role || 'primary') &&
+        (x.fallback_priority ?? 0) === (s.fallback_priority ?? 0)
+    )
+  )
 }
 
 /** catalog.collapseDraft: a separate draft equal to the published version is dropped. */
@@ -230,7 +320,16 @@ function healthOf(id: number): SourceHealth {
 
 function viewSource(s: StoredSource): CatalogSource {
   const a = accounts().find((x) => x.id === s.account_id)
-  return { ...s, account_name: a?.name ?? '', account_platform: a?.platform ?? '', account_status: a?.status ?? '', health: healthOf(s.account_id) }
+  return {
+    ...s,
+    source_role: s.source_role || 'primary',
+    fallback_priority: s.fallback_priority ?? 0,
+    concurrency: a?.concurrency ?? 0,
+    account_name: a?.name ?? '',
+    account_platform: a?.platform ?? '',
+    account_status: a?.status ?? '',
+    health: healthOf(s.account_id)
+  }
 }
 
 function viewVersion(v: StoredVersion | null): CatalogVersion | null {
@@ -244,7 +343,45 @@ export function setMockGrantCounter(fn: (modelId: number) => number): void {
   grantCounter = fn
 }
 
+function computePrimaryCM(m: StoredModel): { primary_cm: number; passthrough: boolean } {
+  const v = m.published ?? m.draft
+  if (!v) return { primary_cm: 0, passthrough: false }
+  const accts = accounts()
+  let total = 0
+  let unlimited = false
+  for (const s of v.sources) {
+    if (!s.enabled || (s.source_role || 'primary') !== 'primary') continue
+    if (healthOf(s.account_id) !== 'healthy') continue
+    const a = accts.find((x) => x.id === s.account_id)
+    if (!a || a.concurrency <= 0) {
+      unlimited = true
+      continue
+    }
+    total += a.concurrency
+  }
+  return { primary_cm: total, passthrough: m.capped_cm === 0 && unlimited }
+}
+
+function resolveFallbacks(m: StoredModel): CatalogFallbackModel[] {
+  return m.fallback_model_ids
+    .map((fid, idx): CatalogFallbackModel | null => {
+      const target = models.find((x) => x.id === fid)
+      if (!target) return null
+      const tv = target.published ?? target.draft
+      return {
+        model_id: target.id,
+        code: target.code,
+        display_name: tv?.display_name ?? '',
+        platform: target.platform,
+        status: target.status,
+        priority: idx
+      }
+    })
+    .filter((x): x is CatalogFallbackModel => x !== null)
+}
+
 function base(m: StoredModel) {
+  const cap = computePrimaryCM(m)
   return {
     id: m.id,
     code: m.code,
@@ -258,6 +395,12 @@ function base(m: StoredModel) {
     grant_count: grantCounter(m.id),
     pending_action: m.pending_action,
     published_at: m.published_at,
+    capped_cm: m.capped_cm,
+    qos_mode: m.qos_mode,
+    qos_override_enabled: m.qos_override_enabled,
+    primary_cm: cap.primary_cm,
+    passthrough: cap.passthrough,
+    fallback_models: resolveFallbacks(m),
     created_at: m.created_at,
     updated_at: m.updated_at
   }
@@ -314,7 +457,17 @@ export function catalogRoutes(ctx: CatalogCtx): Record<string, Handler> {
     if (!Array.isArray(raw)) return []
     return raw.map((x) => {
       const o = isObject(x) ? x : {}
-      return { account_id: Number(o.account_id), upstream_model: String(o.upstream_model ?? '').trim(), enabled: o.enabled !== false }
+      const role = String(o.source_role ?? 'primary').trim().toLowerCase()
+      if (role !== 'primary' && role !== 'fallback') invalid('sources.source_role', 'must be primary or fallback')
+      const pri = o.fallback_priority === undefined || o.fallback_priority === null ? 0 : Number(o.fallback_priority)
+      if (!Number.isInteger(pri) || pri < 0) invalid('sources.fallback_priority', 'must be >= 0')
+      return {
+        account_id: Number(o.account_id),
+        upstream_model: String(o.upstream_model ?? '').trim(),
+        enabled: o.enabled !== false,
+        source_role: role as SourceRole,
+        fallback_priority: pri
+      }
     })
   }
 
@@ -371,14 +524,16 @@ export function catalogRoutes(ctx: CatalogCtx): Record<string, Handler> {
     if (models.some((x) => x.code === code && x.id !== except)) ctx.fail(409, 'GATEX_MODEL_CODE_TAKEN', 'another model already uses this code', { field: 'code' })
   }
 
-  /** catalog.publishable: an enabled source and the prices upstream bills by. */
+  /** catalog.publishable: an enabled primary source and the prices upstream bills by. */
   function publishable(v: StoredVersion): void {
     const fail = (field: string, reason: string): never => ctx.fail(400, 'GATEX_MODEL_NOT_PUBLISHABLE', 'the model cannot be published yet', { field, reason })
     if (v.billing_mode === 'token') {
       if (v.prices.input_price === undefined) fail('prices.input_price', 'required to publish')
       if (v.prices.output_price === undefined) fail('prices.output_price', 'required to publish')
     } else if (v.prices.per_request_price === undefined) fail('prices.per_request_price', 'required to publish')
-    if (!v.sources.some((s) => s.enabled)) fail('sources', 'an enabled source is required to publish')
+    if (!v.sources.some((s) => s.enabled && (s.source_role || 'primary') === 'primary')) {
+      fail('sources', 'an enabled primary source is required to publish')
+    }
   }
 
   /** Applies every queued intent (the whole published state, as Reconcile does). */
@@ -475,6 +630,10 @@ export function catalogRoutes(ctx: CatalogCtx): Record<string, Handler> {
         pending_action: '',
         pending: null,
         published_at: null,
+        capped_cm: 0,
+        qos_mode: 'inherit',
+        qos_override_enabled: false,
+        fallback_model_ids: [],
         created_at: now,
         updated_at: now
       }
@@ -518,6 +677,42 @@ export function catalogRoutes(ctx: CatalogCtx): Record<string, Handler> {
       checkRowVersion(m, b.row_version)
       if (m.access === access) return detail(m)
       m.access = access
+      touch(m)
+      return detail(m)
+    },
+    'PATCH /gatex/admin/catalog/models/:id/qos': (c, body) => {
+      guard(c)
+      const m = modelOf(c)
+      const b = isObject(body) ? body : {}
+      checkRowVersion(m, b.row_version)
+      const capped = Number(b.capped_cm ?? 0)
+      if (!Number.isInteger(capped) || capped < 0) invalid('capped_cm', 'must be >= 0')
+      const mode = String(b.qos_mode || 'inherit') as ModelQoSMode
+      if (!['inherit', 'off', 'shadow', 'enforce'].includes(mode)) invalid('qos_mode', 'must be inherit, off, shadow or enforce')
+      m.capped_cm = capped
+      m.qos_mode = mode
+      m.qos_override_enabled = b.qos_override_enabled === true
+      touch(m)
+      return detail(m)
+    },
+    'PUT /gatex/admin/catalog/models/:id/fallback-models': (c, body) => {
+      guard(c)
+      const m = modelOf(c)
+      const b = isObject(body) ? body : {}
+      checkRowVersion(m, b.row_version)
+      const ids = Array.isArray(b.fallback_model_ids) ? b.fallback_model_ids.map(Number) : []
+      const seen = new Set<number>()
+      for (const fid of ids) {
+        if (!Number.isInteger(fid) || fid <= 0 || fid === m.id || seen.has(fid)) {
+          ctx.fail(400, 'GATEX_CATALOG_FALLBACK_TARGET_INVALID', 'invalid cross-model fallback target')
+        }
+        seen.add(fid)
+        const target = models.find((x) => x.id === fid)
+        if (!target || target.status !== 'published') {
+          ctx.fail(400, 'GATEX_CATALOG_FALLBACK_TARGET_INVALID', 'cross-model fallback target must be published')
+        }
+      }
+      m.fallback_model_ids = ids
       touch(m)
       return detail(m)
     },

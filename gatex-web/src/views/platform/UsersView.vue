@@ -37,6 +37,7 @@
             <div class="flex min-w-0 items-center gap-3">
               <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-brand-50 text-brand-600" data-test="user-avatar"><GxIcon name="human" /></span>
               <span class="min-w-0 truncate font-medium text-fg" data-test="user-name">{{ row.display_name || row.email.split('@')[0] }}</span>
+              <GxTag v-if="row.is_vip" tone="brand" data-test="user-vip-badge"><GxIcon name="anCrown" size="12px" /> {{ t('platform.users.vipTag') }}</GxTag>
             </div>
           </template>
           <template #cell-email="{ row }"><span data-test="user-email">{{ row.email }}</span></template>
@@ -110,10 +111,10 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { deleteUser, forceLogoutPerson, listPersonMemberships, listUsers, resetUserPassword, setUserStatus } from '@/api/admin'
+import { deleteUser, forceLogoutPerson, listPersonMemberships, listUsers, resetUserPassword, setUserStatus, setUserVIP } from '@/api/admin'
 import { errorMessage } from '@/api/errors'
 import type { MemberView, PersonInfo, PersonListItem } from '@/api/types'
-import { GxButton, GxDataTable, GxInput, GxPagination, GxSelect, GxStatusBadge, useToast, type Column } from '@/components/base'
+import { GxButton, GxDataTable, GxInput, GxPagination, GxSelect, GxStatusBadge, GxTag, useToast, type Column } from '@/components/base'
 import {
   formatDateTime, formatMoney, MetricCard, OneTimeSecretDialog, OutcomeDialog, Page, provideOutcome, QueryField, QueryFilter, RowActions, RowActionsProvider, TableEmpty, type KeyValueItem, type RowMenuItem
 } from '@/components/house'
@@ -209,6 +210,15 @@ function menuItems(row: PersonListItem): RowMenuItem[] {
         message: active ? t('platform.users.disableMessage', { name: row.email }) : t('team.members.enableMessage', { name: row.email })
       }
     },
+    {
+      key: 'vip',
+      label: row.is_vip ? t('platform.users.revokeVip') : t('platform.users.grantVip'),
+      icon: 'anCrown',
+      confirm: {
+        title: row.is_vip ? t('platform.users.revokeVip') : t('platform.users.grantVip'),
+        message: t(row.is_vip ? 'platform.users.revokeVipMessage' : 'platform.users.grantVipMessage', { name: row.display_name || row.email })
+      }
+    },
     { key: 'sep', label: '', divider: true },
     {
       // The server decides whether it can be done (memberships left, balance held, a platform-admin holder).
@@ -294,6 +304,11 @@ async function onAction(key: string, row: PersonListItem): Promise<void> {
         toast.error(errorMessage(e))
       }
       // Applied, partly applied or refused: the list shows what is true now.
+      await list.reload()
+    } else if (key === 'vip') {
+      const next = !row.is_vip
+      await setUserVIP(row.id, next)
+      toast.success(t(next ? 'platform.users.vipGranted' : 'platform.users.vipRevoked'))
       await list.reload()
     } else if (key === 'delete') {
       try {

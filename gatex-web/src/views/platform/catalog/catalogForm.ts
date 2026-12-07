@@ -4,7 +4,18 @@
  *
  * Access is not here: it is the model's, not the draft's (a row action, applied at once).
  */
-import type { BillingMode, CatalogCandidate, CatalogDetail, CatalogPrices, CatalogVersion, CreateCatalogBody, ModelType, SourceBody, UpdateCatalogBody } from '@/api/catalog'
+import type {
+  BillingMode,
+  CatalogCandidate,
+  CatalogDetail,
+  CatalogPrices,
+  CatalogVersion,
+  CreateCatalogBody,
+  ModelType,
+  SourceBody,
+  SourceRole,
+  UpdateCatalogBody
+} from '@/api/catalog'
 
 /** Token price keys, in the order the form shows them. */
 export const TOKEN_PRICE_KEYS = ['input_price', 'output_price', 'cache_write_price', 'cache_read_price'] as const
@@ -21,6 +32,8 @@ export interface SourceRow {
   account_id: number
   upstream_model: string
   enabled: boolean
+  source_role: SourceRole
+  fallback_priority: string
 }
 
 export interface CatalogForm {
@@ -114,7 +127,16 @@ export function formFromDetail(d: CatalogDetail): CatalogForm {
   f.billing_mode = v.billing_mode
   for (const k of TOKEN_PRICE_KEYS) f.token[k] = perTokenToMTok(v.prices[k])
   f.per_request = v.prices.per_request_price === undefined ? '' : String(v.prices.per_request_price)
-  f.sources = v.sources.map((s) => ({ account_id: s.account_id, upstream_model: s.upstream_model, enabled: s.enabled }))
+  f.sources = v.sources.map((s) => {
+    const role: SourceRole = s.source_role === 'fallback' ? 'fallback' : 'primary'
+    return {
+      account_id: s.account_id,
+      upstream_model: s.upstream_model,
+      enabled: s.enabled,
+      source_role: role,
+      fallback_priority: role === 'fallback' && s.fallback_priority ? String(s.fallback_priority) : ''
+    }
+  })
   return f
 }
 
@@ -145,6 +167,10 @@ export function validateForm(f: CatalogForm): FormErrors {
     const m = s.upstream_model.trim()
     if (!m || /\s/.test(m) || m.length > 200) e[`source.${i}`] = 'upstreamInvalid'
     if (seen.has(s.account_id)) e[`source.${i}`] = 'sourceDuplicate'
+    if (s.source_role === 'fallback' && s.fallback_priority.trim() !== '') {
+      const p = s.fallback_priority.trim()
+      if (!/^\d+$/.test(p) || Number(p) > 10000) e[`source.${i}.priority`] = 'fallbackPriorityInvalid'
+    }
     seen.add(s.account_id)
   })
   return e
@@ -173,7 +199,17 @@ function pricesOf(f: CatalogForm): CatalogPrices {
 }
 
 function sourcesOf(f: CatalogForm): SourceBody[] {
-  return f.sources.map((s) => ({ account_id: s.account_id, upstream_model: s.upstream_model.trim(), enabled: s.enabled }))
+  return f.sources.map((s) => {
+    const role: SourceRole = s.source_role === 'fallback' ? 'fallback' : 'primary'
+    const pri = role === 'fallback' && s.fallback_priority.trim() !== '' ? Number(s.fallback_priority.trim()) : 0
+    return {
+      account_id: s.account_id,
+      upstream_model: s.upstream_model.trim(),
+      enabled: s.enabled,
+      source_role: role,
+      fallback_priority: pri
+    }
+  })
 }
 
 function versionOf(f: CatalogForm) {

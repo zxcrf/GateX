@@ -86,7 +86,7 @@ describe('formFromDetail', () => {
     // Access is the model's, not the draft's: not in the form.
     expect(f).not.toHaveProperty('access')
     expect(f.token).toEqual({ input_price: '2.5', output_price: '10', cache_write_price: '', cache_read_price: '1.25' })
-    expect(f.sources).toEqual([{ account_id: 3, upstream_model: 'gpt-4o-2024-08-06', enabled: true }])
+    expect(f.sources).toEqual([{ account_id: 3, upstream_model: 'gpt-4o-2024-08-06', enabled: true, source_role: 'primary', fallback_priority: '' }])
     const pub = formFromDetail(detail({ draft: null, published: version({ display_name: 'Published', prices: { input_price: 0.000001 } }) }))
     expect(pub.display_name).toBe('Published')
     expect(pub.token.input_price).toBe('1')
@@ -150,10 +150,10 @@ describe('validateForm', () => {
     f.vendor = 'x'.repeat(65)
     f.description = 'x'.repeat(2001)
     f.sources = [
-      { account_id: 1, upstream_model: 'gpt 4o', enabled: true },
-      { account_id: 2, upstream_model: 'ok', enabled: true },
-      { account_id: 2, upstream_model: 'ok', enabled: false },
-      { account_id: 3, upstream_model: '  ', enabled: true }
+      { account_id: 1, upstream_model: 'gpt 4o', enabled: true, source_role: 'primary', fallback_priority: '' },
+      { account_id: 2, upstream_model: 'ok', enabled: true, source_role: 'fallback', fallback_priority: '1' },
+      { account_id: 2, upstream_model: 'ok', enabled: false, source_role: 'fallback', fallback_priority: 'bad' },
+      { account_id: 3, upstream_model: '  ', enabled: true, source_role: 'primary', fallback_priority: '' }
     ]
     expect(validateForm(f)).toEqual({
       context_window: 'contextInvalid',
@@ -162,6 +162,7 @@ describe('validateForm', () => {
       description: 'tooLong2000',
       'source.0': 'upstreamInvalid',
       'source.2': 'sourceDuplicate',
+      'source.2.priority': 'fallbackPriorityInvalid',
       'source.3': 'upstreamInvalid'
     })
     f.context_window = '100000001'
@@ -177,7 +178,7 @@ describe('request bodies', () => {
     f.context_window = '200000'
     f.token.input_price = '1'
     f.token.output_price = '5'
-    f.sources = [{ account_id: 4, upstream_model: ' claude-haiku-5-5 ', enabled: true }]
+    f.sources = [{ account_id: 4, upstream_model: ' claude-haiku-5-5 ', enabled: true, source_role: 'primary', fallback_priority: '' }]
     expect(createBody(f)).toEqual({
       code: 'claude-haiku-5-5',
       platform: 'anthropic',
@@ -188,7 +189,7 @@ describe('request bodies', () => {
       description: '',
       billing_mode: 'token',
       prices: { input_price: 0.000001, output_price: 0.000005 },
-      sources: [{ account_id: 4, upstream_model: 'claude-haiku-5-5', enabled: true }]
+      sources: [{ account_id: 4, upstream_model: 'claude-haiku-5-5', enabled: true, source_role: 'primary', fallback_priority: 0 }]
     })
   })
 
@@ -206,7 +207,15 @@ describe('request bodies', () => {
     const d = detail({ draft: version({ prices: { input_price: 1.2345678901234566e-7,output_price: 2.9999999999999997e-6 } }) })
     const b = updateBody(formFromDetail(d), 7)
     expect(b.prices).toEqual(d.draft!.prices)
-    expect(b.sources).toEqual(d.draft!.sources.map((s) => ({ account_id: s.account_id, upstream_model: s.upstream_model, enabled: s.enabled })))
+    expect(b.sources).toEqual(
+      d.draft!.sources.map((s) => ({
+        account_id: s.account_id,
+        upstream_model: s.upstream_model,
+        enabled: s.enabled,
+        source_role: s.source_role ?? 'primary',
+        fallback_priority: s.fallback_priority ?? 0
+      }))
+    )
   })
 
   it('isDirty compares with what the drawer opened with', () => {

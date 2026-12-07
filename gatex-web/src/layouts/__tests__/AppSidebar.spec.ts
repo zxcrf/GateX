@@ -68,7 +68,7 @@ describe('AppSidebar menu per role (v1-plan section 2)', () => {
     expect(sections()).toEqual(['总览', '模型服务', '用量与计费', '团队', '系统'])
     expect(labels()).toEqual([
       '仪表盘', '运维监控', 'API 密钥',
-      '模型供应商', '模型目录', '路由策略', '限流策略',
+      '模型供应商', '模型目录', '并发队列', '调度策略', '限流策略',
       '调用明细', '账单 & 充值',
       '团队管理', '模型授权',
       '用户管理', '公告管理', '审计日志', '系统状态', '系统设置'
@@ -77,11 +77,12 @@ describe('AppSidebar menu per role (v1-plan section 2)', () => {
     expect(href('仪表盘')).toBe('/platform/dashboard')
     expect(href('运维监控')).toBe('/platform/ops')
     expect(href('模型目录')).toBe('/platform/models')
+    expect(href('并发队列')).toBe('/platform/qos-queues')
+    expect(href('调度策略')).toBe('/platform/routing-policies')
     expect(href('公告管理')).toBe('/platform/announcements')
     expect(href('审计日志')).toBe('/platform/audit')
     expect(href('账单 & 充值')).toBe('/billing')
     expect(href('模型供应商')).toBe('/platform/providers')
-    expect(href('路由策略')).toBe('/platform/routing')
     expect(href('限流策略')).toBe('/team/limits')
     expect(href('模型授权')).toBe('/team/model-grants')
     expect(href('用户管理')).toBe('/platform/users')
@@ -97,7 +98,7 @@ describe('AppSidebar menu per role (v1-plan section 2)', () => {
     const { answered } = await open('admin@gatex.dev', 0, '/dashboard', () => setMockFlags({ model_plaza_enabled: false, ops_monitoring_enabled: false }))
     await answered()
     await settled()
-    expect(labels()).toHaveLength(16)
+    expect(labels()).toHaveLength(17)
     expect(labels()).toEqual(expect.arrayContaining(['运维监控', '模型目录', '系统设置']))
   })
 })

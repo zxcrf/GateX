@@ -2331,6 +2331,7 @@ func isOpsLocalBusinessLimitError(code string, msg string) bool {
 		strings.Contains(msg, "usage quota exhausted for this platform") ||
 		strings.Contains(msg, "requests-per-minute limit exceeded") ||
 		strings.Contains(msg, service.GatexRateLimitMessagePrefix) || // GATEX-HOOK
+		strings.Contains(msg, service.GatexQoSMessagePrefix) || // GATEX-HOOK
 		strings.Contains(msg, "too many pending requests") ||
 		strings.Contains(msg, "concurrency limit exceeded") ||
 		strings.Contains(msg, "image generation concurrency limit exceeded") ||

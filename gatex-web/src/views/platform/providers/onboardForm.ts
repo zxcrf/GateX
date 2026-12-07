@@ -2,7 +2,16 @@
  * The forms of 私有化部署 and 接供应商: blank and loaded values, the checks the server makes (gatex/providers
  * providers.go, same field names), and the request bodies. Numbers are typed as text and checked here.
  */
-import { CODE_RE, PROVIDER_LIMITS, type CreateProviderBody, type OpenAIProtocol, type ProviderItem, type UpdateProviderBody } from '@/api/providers'
+import {
+  CODE_RE,
+  PROVIDER_LIMITS,
+  type CreateProviderBody,
+  type OpenAIProtocol,
+  type ProviderItem,
+  type ProviderRegion,
+  type ProviderTier,
+  type UpdateProviderBody
+} from '@/api/providers'
 import { codeOf, presetOf, presetProtocol, type VendorPreset } from './presets'
 
 export interface ModelRow {
@@ -25,6 +34,10 @@ export interface ScheduleForm {
   concurrency: string
   /** 权重; blank: the upstream falls back to the concurrency. */
   load_factor: string
+  region: ProviderRegion
+  performance_tier: ProviderTier
+  ttft_p99_threshold_ms: string
+  max_data_level: string
 }
 
 export interface SelfHostedForm extends ScheduleForm {
@@ -52,7 +65,15 @@ export interface VendorForm extends ScheduleForm {
 /** Field → message key under platform.providers.onboard.error. */
 export type FormErrors = Record<string, string>
 
-const schedule = (): ScheduleForm => ({ priority: '1', concurrency: '3', load_factor: '' })
+const schedule = (): ScheduleForm => ({
+  priority: '1',
+  concurrency: '3',
+  load_factor: '',
+  region: 'internal',
+  performance_tier: 'normal',
+  ttft_p99_threshold_ms: '',
+  max_data_level: ''
+})
 
 export const blankModel = (manual = true): ModelRow => ({ on: true, upstream: '', code: '', codeTouched: false, model_type: 'chat', context_window: '', manual, locked: false })
 
@@ -84,7 +105,15 @@ export function switchPreset(f: VendorForm, id: string): void {
   if (p.platform === 'openai') f.openai_protocol = presetProtocol(id)
 }
 
-const scheduleOf = (p: ProviderItem): ScheduleForm => ({ priority: String(p.priority), concurrency: String(p.concurrency), load_factor: p.load_factor ? String(p.load_factor) : '' })
+const scheduleOf = (p: ProviderItem): ScheduleForm => ({
+  priority: String(p.priority),
+  concurrency: String(p.concurrency),
+  load_factor: p.load_factor ? String(p.load_factor) : '',
+  region: p.provider.region || 'internal',
+  performance_tier: p.provider.performance_tier || 'normal',
+  ttft_p99_threshold_ms: p.provider.ttft_p99_threshold_ms ? String(p.provider.ttft_p99_threshold_ms) : '',
+  max_data_level: p.provider.max_data_level ? String(p.provider.max_data_level) : ''
+})
 
 const rowOf = (m: ProviderItem['provider']['models'][number], published: Record<string, string>): ModelRow => ({
   on: true,
@@ -176,6 +205,12 @@ function checkSchedule(e: FormErrors, f: ScheduleForm): void {
   if (!isInt(f.priority, 1, PROVIDER_LIMITS.priority)) e.priority = 'priorityInvalid'
   if (!isInt(f.concurrency, 1, PROVIDER_LIMITS.concurrency)) e.concurrency = 'concurrencyInvalid'
   if (f.load_factor.trim() && !isInt(f.load_factor, 1, PROVIDER_LIMITS.loadFactor)) e.load_factor = 'loadFactorInvalid'
+  if (f.ttft_p99_threshold_ms.trim() && !isInt(f.ttft_p99_threshold_ms, 0, PROVIDER_LIMITS.ttftP99ThresholdMs)) {
+    e.ttft_p99_threshold_ms = 'ttftP99Invalid'
+  }
+  if (f.max_data_level.trim() && !isInt(f.max_data_level, 0, PROVIDER_LIMITS.maxDataLevel)) {
+    e.max_data_level = 'maxDataLevelInvalid'
+  }
 }
 
 function checkModel(e: FormErrors, prefix: string, m: ModelRow, platform: string, seen: Set<string>): void {
@@ -246,7 +281,11 @@ const modelBody = (m: ModelRow) => ({ code: m.code.trim().toLowerCase(), upstrea
 const scheduleBody = (f: ScheduleForm) => ({
   priority: Number(f.priority),
   concurrency: Number(f.concurrency),
-  load_factor: f.load_factor.trim() ? Number(f.load_factor) : 0
+  load_factor: f.load_factor.trim() ? Number(f.load_factor) : 0,
+  region: f.region,
+  performance_tier: f.performance_tier,
+  ttft_p99_threshold_ms: f.ttft_p99_threshold_ms.trim() ? Number(f.ttft_p99_threshold_ms) : 0,
+  max_data_level: f.max_data_level.trim() ? Number(f.max_data_level) : 0
 })
 
 const protocolBody = (platform: string, protocol: OpenAIProtocol | ''): { openai_protocol?: OpenAIProtocol } => (platform === 'openai' && protocol ? { openai_protocol: protocol } : {})

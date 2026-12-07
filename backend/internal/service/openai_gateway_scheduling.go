@@ -1538,6 +1538,9 @@ func (s *OpenAIGatewayService) tryAcquireAccountSlot(ctx context.Context, accoun
 	if s.concurrencyService == nil {
 		return &AcquireResult{Acquired: true, ReleaseFunc: func() {}}, nil
 	}
+	if gatexRoutingEngineInstalled() { // GATEX-HOOK
+		return gatexAcquireAccountSlot(ctx, s.concurrencyService, accountID, maxConcurrency)
+	}
 	return s.concurrencyService.AcquireAccountSlot(ctx, accountID, maxConcurrency)
 }
 

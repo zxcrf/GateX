@@ -258,9 +258,11 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	}
 	// 在请求结束或 Context 取消时确保释放槽位，避免客户端断开造成泄漏
 	userReleaseFunc = wrapReleaseOnDone(c.Request.Context(), userReleaseFunc)
-	if userReleaseFunc != nil {
-		defer userReleaseFunc()
-	}
+	defer func() {
+		if userReleaseFunc != nil {
+			userReleaseFunc()
+		}
+	}()
 
 	// 2. 【新增】Wait后二次检查余额/订阅
 	if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKey)); err != nil {
@@ -367,7 +369,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 						zap.Error(err),
 					)
 					message := cls.Message
-					if !cls.ModelNotFound {
+					if !cls.ModelNotFound && !strings.HasPrefix(cls.ErrType, "qos_") { // GATEX-HOOK
 						message = "No available accounts: " + err.Error()
 					}
 					h.handleStreamingAwareError(c, cls.Status, cls.ErrType, message, streamStarted)
@@ -662,9 +664,13 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		}
 	}()
 
+	originModel := reqModel
+	var gatexFallbackState gatexCrossModelFallbackState
+
 	for {
 		fs := NewFailoverState(h.maxAccountSwitches, hasBoundSession)
 		retryWithFallback := false
+		switchedCrossModel := false
 
 		for {
 			attemptParsedReq, err := parsedReq.CloneForBody(body)
@@ -686,6 +692,27 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					reqLog.Info("gateway.account_select_aborted_client_disconnected", zap.Error(err))
 					return
 				}
+				if sw, ok := gatexTrySwitchCrossModelFallback(c, &gatexFallbackState, currentAPIKey, subject.UserID, originModel, reqStream, service.CompositeRouteEndpointMessages, func(p string) bool { return !domain.UsesOpenAIGateway(p) && p != service.PlatformGemini }, h.gatewayService.ResolveCompositeRoute, &userReleaseFunc); ok { // GATEX-HOOK
+					reqModel = sw.Model
+					body = h.gatewayService.ReplaceModelInBody(body, sw.BodyModel)
+					if err := parsedReq.ReplaceBody(body); err != nil {
+						h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
+						return
+					}
+					channelMapping, _ = h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), currentAPIKey.GroupID, reqModel)
+					if sw.TargetPlatform != "" {
+						platform = sw.TargetPlatform
+					}
+					for _, acc := range sessionSlotAccounts {
+						h.gatewayService.ReleaseAccountSession(context.Background(), acc, sessionKey)
+					}
+					sessionSlotAccounts = make(map[int64]*service.Account)
+					sessionBoundAccountID = 0
+					hasBoundSession = false
+					reqLog = reqLog.With(zap.String("model", reqModel))
+					switchedCrossModel = true
+					break
+				}
 				if len(fs.FailedAccountIDs) == 0 {
 					cls := classifyNoAccountErrorFromGin(c, h.gatewayService, currentAPIKey, reqModel, reqModel, platform)
 					if !cls.ModelNotFound {
@@ -700,7 +727,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 						zap.Error(err),
 					)
 					message := cls.Message
-					if !cls.ModelNotFound {
+					if !cls.ModelNotFound && !strings.HasPrefix(cls.ErrType, "qos_") { // GATEX-HOOK
 						message = "No available accounts: " + err.Error()
 					}
 					h.handleStreamingAwareError(c, cls.Status, cls.ErrType, message, streamStarted)
@@ -1145,7 +1172,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			upstreamServedSession = true
 			return
 		}
-		if !retryWithFallback {
+		if !retryWithFallback && !switchedCrossModel {
 			return
 		}
 	}

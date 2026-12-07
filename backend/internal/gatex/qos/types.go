@@ -1,0 +1,657 @@
+// Package qos implements GateX's tiered scenario concurrency queues, VIP
+// fast-track admission with lockless virtual-deadline aging, Redis Cluster
+// single-slot Lua admission control, capacity debouncing, and PostgreSQL store.
+package qos
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+// Rollout modes (global default and per-model override).
+const (
+	ModeOff     = "off"
+	ModeShadow  = "shadow"
+	ModeEnforce = "enforce"
+	ModeInherit = "inherit"
+)
+
+// Overflow modes when a waiting queue times out, reaches wait depth, or C_m == 0.
+const (
+	OverflowFallback  = "fallback"
+	OverflowRetryPool = "retry_pool"
+	OverflowFailFast  = "fail_fast"
+)
+
+// Redis queue metadata states.
+const (
+	StateActive   = "active"
+	StateDraining = "draining"
+)
+
+// Limits and defaults aligned with the routing-qos technical specification.
+const (
+	MaxCodeLen     = 64
+	MaxNameLen     = 100
+	MaxDescLen     = 500
+	MinPriority    = 1
+	MaxPriority    = 4
+	MinWaitSeconds = 1
+	MaxWaitSeconds = 45
+	MaxAgeDelayMs  = int64(10_000)
+
+	StreamPingDelay                  = 12 * time.Second
+	DefaultLeaseTTL                  = 60 * time.Second
+	DefaultHeartbeatInterval         = 20 * time.Second
+	DefaultAdmitTimeout              = 200 * time.Millisecond
+	DefaultWakeupPoll                = 100 * time.Millisecond
+	DefaultPollInterval              = 2 * time.Second
+	DefaultRefreshInterval           = 10 * time.Second
+	DefaultCapacityReconcileInterval = 5 * time.Second
+	DefaultCapacityUpDebounce        = 30 * time.Second
+)
+
+var (
+	codeRegexp = regexp.MustCompile(`^[a-z][a-z0-9_-]{1,63}$`)
+
+	ErrInvalidInput            = errors.New("gatex qos: invalid input")
+	ErrQueueNotFound           = errors.New("gatex qos: queue not found")
+	ErrQueueCodeTaken          = errors.New("gatex qos: queue code already exists")
+	ErrQueueNameTaken          = errors.New("gatex qos: queue name already exists")
+	ErrDefaultQueueLocked      = errors.New("gatex qos: built-in default queue cannot be disabled, deleted, or modified in min_pct/code")
+	ErrMinPctExceeded          = errors.New("gatex qos: sum of enabled non-default min_pct exceeds 100")
+	ErrTemplateNotFound        = errors.New("gatex qos: template not found")
+	ErrTemplateCodeTaken       = errors.New("gatex qos: template code already exists")
+	ErrTemplateNameTaken       = errors.New("gatex qos: template name already exists")
+	ErrTemplateBuiltinLocked   = errors.New("gatex qos: built-in template cannot change code or be deleted")
+	ErrPolicyNotFound          = errors.New("gatex qos: routing policy not found")
+	ErrUserNotFound            = errors.New("gatex qos: user not found")
+	ErrAPIKeyNotFound          = errors.New("gatex qos: api key not found")
+	ErrModelNotFound           = errors.New("gatex qos: model not found")
+	ErrFallbackSourceUnlimited = errors.New("gatex qos: overflow_mode fallback requires all enabled fallback sources to configure concurrency > 0")
+)
+
+// InputError identifies a single invalid request field; it wraps ErrInvalidInput.
+type InputError struct {
+	Field  string
+	Reason string
+}
+
+func (e *InputError) Error() string {
+	return fmt.Sprintf("gatex qos: invalid %s: %s", e.Field, e.Reason)
+}
+
+func (e *InputError) Unwrap() error { return ErrInvalidInput }
+
+func invalid(field, reason string) error { return &InputError{Field: field, Reason: reason} }
+
+// OverflowFallbackError is mapped into service execution by the admitter adapter.
+type OverflowFallbackError struct{}
+
+func (OverflowFallbackError) Error() string { return "gatex qos: overflow to fallback" }
+
+// Settings holds the global QoS rollout configuration.
+type Settings struct {
+	GlobalMode string    `json:"global_mode"`
+	UpdatedAt  time.Time `json:"updated_at"`
+}
+
+// Template defines reusable default settings for newly created queues.
+type Template struct {
+	ID                       int64     `json:"id"`
+	Code                     string    `json:"code"`
+	Name                     string    `json:"name"`
+	Description              string    `json:"description"`
+	DefaultPriority          int       `json:"default_priority"`
+	DefaultMaxWaitSeconds    int       `json:"default_max_wait_seconds"`
+	DefaultOverflowMode      string    `json:"default_overflow_mode"`
+	DefaultRoutingPolicyID   *int64    `json:"default_routing_policy_id"`
+	DefaultRoutingPolicyCode string    `json:"default_routing_policy_code,omitempty"`
+	DefaultRoutingPolicyName string    `json:"default_routing_policy_name,omitempty"`
+	DefaultProfileISL        int       `json:"default_profile_isl"`
+	DefaultProfileOSL        int       `json:"default_profile_osl"`
+	DefaultProfileCacheHit   int       `json:"default_profile_cache_hit_pct"`
+	DefaultMinPct            int       `json:"default_min_pct"`
+	DefaultMaxPct            int       `json:"default_max_pct"`
+	IsBuiltin                bool      `json:"is_builtin"`
+	CreatedAt                time.Time `json:"created_at"`
+	UpdatedAt                time.Time `json:"updated_at"`
+}
+
+// Queue represents a global scenario concurrency queue.
+type Queue struct {
+	ID                int64     `json:"id"`
+	Code              string    `json:"code"`
+	Name              string    `json:"name"`
+	Description       string    `json:"description"`
+	TemplateID        *int64    `json:"template_id"`
+	TemplateCode      string    `json:"template_code,omitempty"`
+	TemplateName      string    `json:"template_name,omitempty"`
+	Priority          int       `json:"priority"`
+	MaxWaitSeconds    int       `json:"max_wait_seconds"`
+	OverflowMode      string    `json:"overflow_mode"`
+	MinPct            int       `json:"min_pct"`
+	MaxPct            int       `json:"max_pct"`
+	HardReserve       bool      `json:"hard_reserve"`
+	PerKeyMax         int       `json:"per_key_max"`
+	RoutingPolicyID   *int64    `json:"routing_policy_id"`
+	RoutingPolicyCode string    `json:"routing_policy_code,omitempty"`
+	RoutingPolicyName string    `json:"routing_policy_name,omitempty"`
+	ProfileISL        int       `json:"profile_isl"`
+	ProfileOSL        int       `json:"profile_osl"`
+	ProfileCacheHit   int       `json:"profile_cache_hit_pct"`
+	Enabled           bool      `json:"enabled"`
+	IsDefault         bool      `json:"is_default"`
+	BoundKeyCount     int       `json:"bound_key_count"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
+}
+
+// BindableKey describes an API key eligible for queue assignment or inspection.
+type BindableKey struct {
+	APIKeyID          int64      `json:"api_key_id"`
+	KeyName           string     `json:"key_name"`
+	MaskedKey         string     `json:"masked_key"`
+	Status            string     `json:"status"`
+	TeamID            int64      `json:"team_id"`
+	TeamCode          string     `json:"team_code"`
+	TeamName          string     `json:"team_name"`
+	MemberID          int64      `json:"member_id"`
+	GatexUserID       int64      `json:"gatex_user_id"`
+	UserEmail         string     `json:"user_email"`
+	UserDisplayName   string     `json:"user_display_name"`
+	UserIsVIP         bool       `json:"user_is_vip"`
+	QueueID           *int64     `json:"queue_id"`
+	QueueCode         string     `json:"queue_code"`
+	QueueName         string     `json:"queue_name"`
+	KeyIsVIP          bool       `json:"key_is_vip"`
+	VIPGrantedAt      *time.Time `json:"vip_granted_at,omitempty"`
+	PerKeyMaxOverride *int       `json:"per_key_max_override,omitempty"`
+	RoutingPolicyID   *int64     `json:"routing_policy_id,omitempty"`
+	RoutingPolicyName string     `json:"routing_policy_name,omitempty"`
+}
+
+// KeyQuery filters bindable key listings.
+type KeyQuery struct {
+	TeamID   int64
+	QueueID  *int64 // 0 filters default/unbound keys when positive pointer == 0
+	Unbound  bool
+	Search   string
+	Page     int
+	PageSize int
+}
+
+// VIPUserItem represents a user with VIP priority enabled.
+type VIPUserItem struct {
+	UserID       int64      `json:"user_id"`
+	Email        string     `json:"email"`
+	DisplayName  string     `json:"display_name"`
+	Status       string     `json:"status"`
+	IsVIP        bool       `json:"is_vip"`
+	VIPGrantedAt *time.Time `json:"vip_granted_at,omitempty"`
+	Teams        []string   `json:"teams"`
+}
+
+// VIPKeyItem represents an API key with VIP priority enabled.
+type VIPKeyItem struct {
+	APIKeyID     int64      `json:"api_key_id"`
+	KeyName      string     `json:"key_name"`
+	MaskedKey    string     `json:"masked_key"`
+	Status       string     `json:"status"`
+	TeamID       int64      `json:"team_id"`
+	TeamName     string     `json:"team_name"`
+	UserEmail    string     `json:"user_email"`
+	QueueID      *int64     `json:"queue_id"`
+	QueueName    string     `json:"queue_name"`
+	IsVIP        bool       `json:"is_vip"`
+	VIPGrantedAt *time.Time `json:"vip_granted_at,omitempty"`
+}
+
+// VIPList bundles both VIP dimensions managed from one tab.
+type VIPList struct {
+	Users []VIPUserItem `json:"users"`
+	Keys  []VIPKeyItem  `json:"keys"`
+}
+
+// UserVIPState exposes the person's VIP attributes.
+type UserVIPState struct {
+	UserID       int64
+	IsVIP        bool
+	VIPGrantedAt *time.Time
+}
+
+// ModelOverrideEntry represents one queue's custom quota on a specific model.
+type ModelOverrideEntry struct {
+	QueueID        int64  `json:"queue_id"`
+	QueueCode      string `json:"queue_code"`
+	QueueName      string `json:"queue_name"`
+	Priority       int    `json:"priority"`
+	IsDefault      bool   `json:"is_default"`
+	MinPct         int    `json:"min_pct"`
+	MaxPct         int    `json:"max_pct"`
+	EffectiveMin   int    `json:"effective_min_slots"`
+	EffectiveMax   int    `json:"effective_max_slots"`
+	GlobalMinPct   int    `json:"global_min_pct"`
+	GlobalMaxPct   int    `json:"global_max_pct"`
+	HardReserve    bool   `json:"hard_reserve"`
+	PerKeyMax      int    `json:"per_key_max"`
+	MaxWaitSeconds int    `json:"max_wait_seconds"`
+	OverflowMode   string `json:"overflow_mode"`
+}
+
+// ModelPrimarySourceCapacity shows each enabled primary source's concurrency contribution.
+type ModelPrimarySourceCapacity struct {
+	AccountID   int64  `json:"account_id"`
+	AccountName string `json:"account_name"`
+	Concurrency int    `json:"concurrency"`
+	Health      string `json:"health"`
+	Counted     bool   `json:"counted"`
+}
+
+// ModelCapacityDetail combines a catalog model's C_m breakdown with queue allocations.
+type ModelCapacityDetail struct {
+	ModelID            int64                        `json:"model_id"`
+	ModelCode          string                       `json:"model_code"`
+	CappedCM           int                          `json:"capped_cm"`
+	RawCM              int                          `json:"raw_cm"`
+	EffectiveCM        int                          `json:"effective_cm"`
+	Passthrough        bool                         `json:"passthrough"`
+	QoSMode            string                       `json:"qos_mode"`
+	EffectiveMode      string                       `json:"effective_mode"`
+	QoSOverrideEnabled bool                         `json:"qos_override_enabled"`
+	RowVersion         int64                        `json:"row_version"`
+	PrimarySources     []ModelPrimarySourceCapacity `json:"primary_sources"`
+	Allocations        []ModelOverrideEntry         `json:"allocations"`
+}
+
+// QueueMetrics reports real-time and cumulative QoS stats for one queue on a model.
+type QueueMetrics struct {
+	QueueID              int64   `json:"queue_id"`
+	QueueCode            string  `json:"queue_code"`
+	QueueName            string  `json:"queue_name"`
+	Priority             int     `json:"priority"`
+	IsDefault            bool    `json:"is_default"`
+	MinPct               int     `json:"min_pct"`
+	MaxPct               int     `json:"max_pct"`
+	MinSlots             int     `json:"min_slots"`
+	MaxSlots             int     `json:"max_slots"`
+	HardReserve          bool    `json:"hard_reserve"`
+	Inflight             int64   `json:"inflight"`
+	Waiting              int64   `json:"waiting"`
+	AdmittedTotal        int64   `json:"admitted_total"`
+	EnqueuedTotal        int64   `json:"enqueued_total"`
+	TimeoutTotal         int64   `json:"timeout_total"`
+	OverflowTotal        int64   `json:"overflow_total"`
+	QueueFullTotal       int64   `json:"queue_full_total"`
+	RejectedTotal        int64   `json:"rejected_total"`
+	ShadowTotal          int64   `json:"shadow_total"`
+	ShadowWouldBlock     int64   `json:"shadow_would_block_total"`
+	ShadowWouldBlockRate float64 `json:"shadow_would_block_rate"`
+	WaitP50Ms            int64   `json:"wait_p50_ms"`
+	WaitP95Ms            int64   `json:"wait_p95_ms"`
+}
+
+// ModelMetrics reports live concurrency and queue metrics for one published model.
+type ModelMetrics struct {
+	ModelID            int64          `json:"model_id"`
+	ModelCode          string         `json:"model_code"`
+	EffectiveCM        int            `json:"effective_cm"`
+	RawCM              int            `json:"raw_cm"`
+	Passthrough        bool           `json:"passthrough"`
+	DebouncePending    bool           `json:"debounce_pending"`
+	EffectiveMode      string         `json:"effective_mode"`
+	QoSOverrideEnabled bool           `json:"qos_override_enabled"`
+	InflightTotal      int64          `json:"inflight_total"`
+	WaitingTotal       int64          `json:"waiting_total"`
+	CMChangesTotal     int64          `json:"cm_changes_total"`
+	Queues             []QueueMetrics `json:"queues"`
+}
+
+// MetricsSnapshot is returned by GET /admin/qos/metrics.
+type MetricsSnapshot struct {
+	GlobalMode           string         `json:"global_mode"`
+	CollectedAt          time.Time      `json:"collected_at"`
+	RuntimeGoroutines    int            `json:"runtime_goroutines"`
+	HealthDroppedSamples int64          `json:"health_dropped_samples"`
+	Models               []ModelMetrics `json:"models"`
+}
+
+// TeamKeyQoSInfo describes a team's own API key's QoS assignment (read-only).
+type TeamKeyQoSInfo struct {
+	APIKeyID  int64  `json:"api_key_id"`
+	KeyName   string `json:"key_name"`
+	MaskedKey string `json:"masked_key"`
+	Status    string `json:"status"`
+	QueueID   int64  `json:"queue_id"`
+	QueueCode string `json:"queue_code"`
+	QueueName string `json:"queue_name"`
+	Priority  int    `json:"priority"`
+	IsDefault bool   `json:"is_default"`
+	IsVIP     bool   `json:"is_vip"`
+	PerKeyMax int    `json:"per_key_max"`
+}
+
+// TeamModelWaterline exposes non-sensitive public model capacity/saturation to teams.
+type TeamModelWaterline struct {
+	ModelCode     string `json:"model_code"`
+	EffectiveCM   int    `json:"effective_cm"`
+	Passthrough   bool   `json:"passthrough"`
+	EffectiveMode string `json:"effective_mode"`
+	InflightTotal int64  `json:"inflight_total"`
+	WaitingTotal  int64  `json:"waiting_total"`
+}
+
+// TeamQoSSummary is returned by GET /team/qos/summary.
+type TeamQoSSummary struct {
+	TeamID     int64                `json:"team_id"`
+	GlobalMode string               `json:"global_mode"`
+	Keys       []TeamKeyQoSInfo     `json:"keys"`
+	Models     []TeamModelWaterline `json:"models"`
+}
+
+// EffectiveContext holds request-scoped resolved queue, VIP, per_key_max, and routing policy.
+type EffectiveContext struct {
+	QueueID         int64
+	QueueCode       string
+	RoutingPolicyID int64
+	IsVIP           bool
+	PerKeyMax       int
+}
+
+/* ---------------- Write Inputs ---------------- */
+
+type CreateQueueInput struct {
+	Code            string
+	Name            string
+	Description     string
+	TemplateID      *int64
+	Priority        int
+	MaxWaitSeconds  int
+	OverflowMode    string
+	MinPct          int
+	MaxPct          int
+	HardReserve     bool
+	PerKeyMax       int
+	RoutingPolicyID *int64
+	ProfileISL      int
+	ProfileOSL      int
+	ProfileCacheHit int
+	Enabled         *bool
+	APIKeyIDs       []int64
+}
+
+type UpdateQueueInput struct {
+	Code            *string
+	Name            string
+	Description     string
+	TemplateID      *int64
+	Priority        int
+	MaxWaitSeconds  int
+	OverflowMode    string
+	MinPct          *int
+	MaxPct          int
+	HardReserve     bool
+	PerKeyMax       int
+	RoutingPolicyID *int64
+	ProfileISL      int
+	ProfileOSL      int
+	ProfileCacheHit int
+}
+
+type BindKeysInput struct {
+	APIKeyIDs []int64
+	Mode      string // "add" | "replace"
+}
+
+type CreateTemplateInput struct {
+	Code                   string
+	Name                   string
+	Description            string
+	DefaultPriority        int
+	DefaultMaxWaitSeconds  int
+	DefaultOverflowMode    string
+	DefaultRoutingPolicyID *int64
+	DefaultProfileISL      int
+	DefaultProfileOSL      int
+	DefaultProfileCacheHit int
+	DefaultMinPct          int
+	DefaultMaxPct          int
+}
+
+type UpdateTemplateInput struct {
+	Code                   *string
+	Name                   string
+	Description            string
+	DefaultPriority        int
+	DefaultMaxWaitSeconds  int
+	DefaultOverflowMode    string
+	DefaultRoutingPolicyID *int64
+	DefaultProfileISL      int
+	DefaultProfileOSL      int
+	DefaultProfileCacheHit int
+	DefaultMinPct          int
+	DefaultMaxPct          int
+}
+
+type APIKeyQoSInput struct {
+	QueueID           *int64
+	IsVIP             *bool
+	PerKeyMaxOverride *int
+	ClearPerKeyMax    bool
+	RoutingPolicyID   *int64
+}
+
+type ModelOverrideInput struct {
+	QueueID int64
+	MinPct  int
+	MaxPct  int
+}
+
+type SetModelOverridesInput struct {
+	RowVersion         int64
+	QoSOverrideEnabled bool
+	Overrides          []ModelOverrideInput
+}
+
+/* ---------------- Validation Helpers ---------------- */
+
+func ValidGlobalMode(mode string) bool {
+	return mode == ModeOff || mode == ModeShadow || mode == ModeEnforce
+}
+
+func ValidOverflowMode(mode string) bool {
+	return mode == OverflowFallback || mode == OverflowRetryPool || mode == OverflowFailFast
+}
+
+func validateCode(code string) (string, error) {
+	c := strings.ToLower(strings.TrimSpace(code))
+	if c == "" {
+		return "", invalid("code", "required")
+	}
+	if utf8.RuneCountInString(c) > MaxCodeLen || !codeRegexp.MatchString(c) {
+		return "", invalid("code", "must start with a-z and contain 2-64 chars of a-z, 0-9, _, -")
+	}
+	return c, nil
+}
+
+func validateName(name string) (string, error) {
+	n := strings.TrimSpace(name)
+	if n == "" {
+		return "", invalid("name", "required")
+	}
+	if utf8.RuneCountInString(n) > MaxNameLen {
+		return "", invalid("name", "too long")
+	}
+	return n, nil
+}
+
+func validateDesc(desc string) (string, error) {
+	d := strings.TrimSpace(desc)
+	if utf8.RuneCountInString(d) > MaxDescLen {
+		return "", invalid("description", "too long")
+	}
+	return d, nil
+}
+
+func validateQueueCommon(prio, waitSec int, overflow string, minPct, maxPct, perKeyMax, isl, osl, cacheHit int) (string, error) {
+	if prio < MinPriority || prio > MaxPriority {
+		return "", invalid("priority", "must be between 1 and 4")
+	}
+	if waitSec < MinWaitSeconds || waitSec > MaxWaitSeconds {
+		return "", invalid("max_wait_seconds", "must be between 1 and 45")
+	}
+	ov := strings.ToLower(strings.TrimSpace(overflow))
+	if !ValidOverflowMode(ov) {
+		return "", invalid("overflow_mode", "must be fallback, retry_pool, or fail_fast")
+	}
+	if minPct < 0 || minPct > 100 {
+		return "", invalid("min_pct", "must be between 0 and 100")
+	}
+	if maxPct < minPct || maxPct > 100 {
+		return "", invalid("max_pct", "must be between min_pct and 100")
+	}
+	if perKeyMax < 0 {
+		return "", invalid("per_key_max", "must be non-negative")
+	}
+	if isl < 0 {
+		return "", invalid("profile_isl", "must be non-negative")
+	}
+	if osl < 0 {
+		return "", invalid("profile_osl", "must be non-negative")
+	}
+	if cacheHit < 0 || cacheHit > 100 {
+		return "", invalid("profile_cache_hit_pct", "must be between 0 and 100")
+	}
+	return ov, nil
+}
+
+func ValidateCreateQueue(in *CreateQueueInput) error {
+	c, err := validateCode(in.Code)
+	if err != nil {
+		return err
+	}
+	if c == "default" {
+		return ErrDefaultQueueLocked
+	}
+	n, err := validateName(in.Name)
+	if err != nil {
+		return err
+	}
+	d, err := validateDesc(in.Description)
+	if err != nil {
+		return err
+	}
+	ov, err := validateQueueCommon(in.Priority, in.MaxWaitSeconds, in.OverflowMode, in.MinPct, in.MaxPct, in.PerKeyMax, in.ProfileISL, in.ProfileOSL, in.ProfileCacheHit)
+	if err != nil {
+		return err
+	}
+	in.Code = c
+	in.Name = n
+	in.Description = d
+	in.OverflowMode = ov
+	return nil
+}
+
+func ValidateUpdateQueue(in *UpdateQueueInput, isDefault bool) error {
+	if in.Code != nil {
+		c, err := validateCode(*in.Code)
+		if err != nil {
+			return err
+		}
+		if isDefault && c != "default" {
+			return ErrDefaultQueueLocked
+		}
+		in.Code = &c
+	}
+	n, err := validateName(in.Name)
+	if err != nil {
+		return err
+	}
+	d, err := validateDesc(in.Description)
+	if err != nil {
+		return err
+	}
+	minCheck := 0
+	if in.MinPct != nil {
+		if isDefault {
+			return ErrDefaultQueueLocked
+		}
+		minCheck = *in.MinPct
+	}
+	ov, err := validateQueueCommon(in.Priority, in.MaxWaitSeconds, in.OverflowMode, minCheck, in.MaxPct, in.PerKeyMax, in.ProfileISL, in.ProfileOSL, in.ProfileCacheHit)
+	if err != nil {
+		return err
+	}
+	in.Name = n
+	in.Description = d
+	in.OverflowMode = ov
+	return nil
+}
+
+func ValidateCreateTemplate(in *CreateTemplateInput) error {
+	c, err := validateCode(in.Code)
+	if err != nil {
+		return err
+	}
+	n, err := validateName(in.Name)
+	if err != nil {
+		return err
+	}
+	d, err := validateDesc(in.Description)
+	if err != nil {
+		return err
+	}
+	ov, err := validateQueueCommon(in.DefaultPriority, in.DefaultMaxWaitSeconds, in.DefaultOverflowMode,
+		in.DefaultMinPct, in.DefaultMaxPct, 0, in.DefaultProfileISL, in.DefaultProfileOSL, in.DefaultProfileCacheHit)
+	if err != nil {
+		return err
+	}
+	in.Code = c
+	in.Name = n
+	in.Description = d
+	in.DefaultOverflowMode = ov
+	return nil
+}
+
+func ValidateUpdateTemplate(in *UpdateTemplateInput, curCode string, isBuiltin bool) error {
+	if in.Code != nil {
+		c, err := validateCode(*in.Code)
+		if err != nil {
+			return err
+		}
+		if isBuiltin && c != curCode {
+			return ErrTemplateBuiltinLocked
+		}
+		in.Code = &c
+	}
+	n, err := validateName(in.Name)
+	if err != nil {
+		return err
+	}
+	d, err := validateDesc(in.Description)
+	if err != nil {
+		return err
+	}
+	ov, err := validateQueueCommon(in.DefaultPriority, in.DefaultMaxWaitSeconds, in.DefaultOverflowMode,
+		in.DefaultMinPct, in.DefaultMaxPct, 0, in.DefaultProfileISL, in.DefaultProfileOSL, in.DefaultProfileCacheHit)
+	if err != nil {
+		return err
+	}
+	in.Name = n
+	in.Description = d
+	in.DefaultOverflowMode = ov
+	return nil
+}
+
+// ValidateContext carries caller context needed when validating key QoS updates.
+func CheckCanceled(ctx context.Context) error {
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return nil
+}

@@ -69,9 +69,9 @@ func newDiscoverFixture(t *testing.T, withFetcher bool) *discoverFixture {
 	return &discoverFixture{api: &API{d: Deps{Providers: svc, Heavy: func(*gin.Context) {}}}, mock: mock, f: f}
 }
 
-var discoverRowColumns = []string{"account_id", "kind", "vendor", "vendor_name", "models", "metrics_url", "created_at", "updated_at"}
+var discoverRowColumns = []string{"account_id", "kind", "vendor", "vendor_name", "models", "metrics_url", "region", "performance_tier", "ttft_p99_threshold_ms", "max_data_level", "created_at", "updated_at"}
 
-const discoverSelectRow = `SELECT account_id, kind, vendor, vendor_name, models, metrics_url, created_at, updated_at FROM gatex_providers WHERE account_id = \$1$`
+const discoverSelectRow = `SELECT account_id, kind, vendor, vendor_name, models, metrics_url, region, performance_tier, ttft_p99_threshold_ms, max_data_level, created_at, updated_at FROM gatex_providers WHERE account_id = \$1$`
 
 // post sends body to the route under an admin group guarded by guard.
 func (d *discoverFixture) post(t *testing.T, guard gin.HandlerFunc, body string) *httptest.ResponseRecorder {
@@ -131,7 +131,7 @@ func TestDiscoverModelsAnswersTheIdsOnly(t *testing.T) {
 func TestDiscoverModelsOfASavedProvider(t *testing.T) {
 	d := newDiscoverFixture(t, true)
 	now := time.Now()
-	d.mock.ExpectQuery(discoverSelectRow).WithArgs(int64(7)).WillReturnRows(sqlmock.NewRows(discoverRowColumns).AddRow(int64(7), providers.KindVendor, "deepseek", "DeepSeek", []byte(`[]`), "", now, now))
+	d.mock.ExpectQuery(discoverSelectRow).WithArgs(int64(7)).WillReturnRows(sqlmock.NewRows(discoverRowColumns).AddRow(int64(7), providers.KindVendor, "deepseek", "DeepSeek", []byte(`[]`), "", providers.RegionInternal, providers.TierNormal, 0, 0, now, now))
 	w := d.post(t, allow, `{"account_id":7}`)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.Equal(t, []string{"m-a", "m-b"}, decodeDiscover(t, w).Data.Models)
@@ -150,7 +150,7 @@ func TestDiscoverModelsOfASavedProvider(t *testing.T) {
 func TestDiscoverModelsRefusesSelfHosted(t *testing.T) {
 	d := newDiscoverFixture(t, true)
 	now := time.Now()
-	d.mock.ExpectQuery(discoverSelectRow).WithArgs(int64(7)).WillReturnRows(sqlmock.NewRows(discoverRowColumns).AddRow(int64(7), providers.KindSelfHosted, "", "", []byte(`[]`), "", now, now))
+	d.mock.ExpectQuery(discoverSelectRow).WithArgs(int64(7)).WillReturnRows(sqlmock.NewRows(discoverRowColumns).AddRow(int64(7), providers.KindSelfHosted, "", "", []byte(`[]`), "", providers.RegionInternal, providers.TierNormal, 0, 0, now, now))
 	w := d.post(t, allow, `{"account_id":7}`)
 	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 	require.Contains(t, w.Body.String(), `"field":"account_id"`)

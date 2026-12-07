@@ -83,3 +83,41 @@ func TestGatexWSOtherGroupUnaffected(t *testing.T) {
 		t.Fatalf("expected two completed events, got %d", len(got.clientEvents))
 	}
 }
+
+func TestGatexWSCaseMismatchClosesSession(t *testing.T) {
+	for _, mode := range []string{service.OpenAIWSIngressModePassthrough, service.OpenAIWSIngressModeDedicated} {
+		t.Run("subsequent_turn_"+mode, func(t *testing.T) {
+			src := &wsGrantSource{group: 4201, codes: []string{"gpt-5.4"}}
+			installWSGrants(t, src)
+			runOpenAIResponsesWebSocketUsageLogCase(t, openAIResponsesWSUsageLogCase{
+				firstPayload:            `{"type":"response.create","model":"gpt-5.4","stream":false}`,
+				secondPayload:           `{"type":"response.create","model":"GPT-5.4","stream":false}`,
+				group:                   wsAllowlistGroup(true, "gpt-5.4"),
+				ingressMode:             mode,
+				secondTurnCloseExpected: true,
+			})
+		})
+	}
+
+	t.Run("candidate_helper_exact_case_for_public_group", func(t *testing.T) {
+		src := &wsGrantSource{group: 4201, codes: []string{"gpt-5.4"}}
+		installWSGrants(t, src)
+
+		pubGroup := wsAllowlistGroup(true, "gpt-5.4")
+		if got := blockedModelAllowlistCandidate(pubGroup, []string{"GPT-5.4"}); got != "GPT-5.4" {
+			t.Fatalf("expected public group to reject GPT-5.4, got %q", got)
+		}
+		if got := blockedModelAllowlistCandidate(pubGroup, []string{"gpt-5.4"}); got != "" {
+			t.Fatalf("expected public group to allow exact gpt-5.4, got %q", got)
+		}
+
+		otherGroup := &service.Group{
+			ID:             99,
+			Name:           "non-public",
+			ModelAllowlist: service.GroupModelAllowlist{Enabled: true, Models: []string{"gpt-5.4"}},
+		}
+		if got := blockedModelAllowlistCandidate(otherGroup, []string{"GPT-5.4"}); got != "" {
+			t.Fatalf("expected non-public group to keep case-insensitive match, got %q", got)
+		}
+	})
+}

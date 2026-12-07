@@ -64,6 +64,18 @@
               {{ t('catalogAdmin.sourcesTitle', { healthy: healthyCount(row), total: sourcesOf(row).length }) }}
             </span>
             <span v-else class="text-fg-muted" data-test="row-sources">{{ t('catalogAdmin.noSources') }}</span>
+            <span v-if="fallbackSourceCount(row) > 0 || (row.fallback_models?.length ?? 0) > 0" class="mt-0.5 block text-caption text-fg-muted" data-test="row-fallback-summary">
+              {{ fallbackSummary(row) }}
+            </span>
+          </template>
+          <template #cell-concurrencyQoS="{ row }">
+            <div class="flex flex-wrap items-center gap-1.5" data-test="row-concurrency-qos">
+              <GxTag v-if="row.passthrough" tone="neutral">{{ t('catalogAdmin.passthrough') }}</GxTag>
+              <span v-else class="tabular-nums font-medium text-fg">{{ t('catalogAdmin.cmValue', { cm: effectiveCmOf(row) }) }}</span>
+              <GxTag :tone="row.qos_mode === 'enforce' ? 'brand' : row.qos_mode === 'shadow' ? 'warning' : 'neutral'" data-test="row-qos-mode">
+                {{ t(`catalogAdmin.qosMode.${row.qos_mode || 'inherit'}`) }}
+              </GxTag>
+            </div>
           </template>
           <template #cell-status="{ row }">
             <div class="flex items-center gap-1.5" data-test="row-status">
@@ -89,7 +101,8 @@
       </div>
     </RowActionsProvider>
 
-    <CatalogModelDrawer :show="drawerOpen" :editing-id="editingId" @close="drawerOpen = false" @saved="onSaved" />
+    <CatalogModelDrawer :show="drawerOpen" :editing-id="editingId" :published-models="publishedModelChoices" @close="drawerOpen = false" @saved="onSaved" />
+    <CatalogQoSDrawer :show="qosDrawerOpen" :model="qosTarget" @close="qosDrawerOpen = false" @saved="onQoSSaved" />
   </Page>
 </template>
 
@@ -118,6 +131,7 @@ import { GxIcon } from '@/components/icons'
 import { enumField, textField } from '@/composables/listFields'
 import { useListPage } from '@/composables/useListPage'
 import CatalogModelDrawer from './catalog/CatalogModelDrawer.vue'
+import CatalogQoSDrawer from './catalog/CatalogQoSDrawer.vue'
 import { priceSummary } from './catalog/catalogForm'
 import { PLATFORMS, platformName } from './providers/labels'
 
@@ -149,10 +163,24 @@ const columns = computed<Column[]>(() => [
   { key: 'platform', label: t('catalogAdmin.col.platform') },
   { key: 'price', label: t('catalogAdmin.col.price') },
   { key: 'sources', label: t('catalogAdmin.col.sources') },
+  { key: 'concurrencyQoS', label: t('catalogAdmin.col.concurrencyQoS') },
   { key: 'status', label: t('catalogAdmin.col.status') },
   { key: 'updated', label: t('catalogAdmin.col.updated') },
   { key: 'actions', label: t('catalogAdmin.col.actions') }
 ])
+
+function effectiveCmOf(row: CatalogListItem): number {
+  const primaryUnlimited = (row.version?.sources ?? []).some(
+    (s) => s.enabled && (s.source_role || 'primary') === 'primary' && s.health === 'healthy' && (s.concurrency ?? 0) <= 0
+  )
+  const capped = row.capped_cm ?? 0
+  const primary = row.primary_cm ?? 0
+  if (capped > 0) {
+    if (primaryUnlimited) return capped
+    return primary <= 0 ? 0 : Math.min(capped, primary)
+  }
+  return primary
+}
 
 const all = computed(() => ({ value: '', label: t('keys.filter.all') }))
 const platformOptions = computed(() => [all.value, ...PLATFORMS.map((p) => ({ value: p, label: platformName(p) }))])
@@ -161,6 +189,27 @@ const statusOptions = computed(() => [all.value, ...STATUSES.map((s) => ({ value
 const priceOf = (row: CatalogListItem) => priceSummary(row.version)
 const sourcesOf = (row: CatalogListItem): CatalogSource[] => row.version?.sources ?? []
 const healthyCount = (row: CatalogListItem): number => sourcesOf(row).filter((s) => s.enabled && s.health === 'healthy').length
+const fallbackSourceCount = (row: CatalogListItem): number => sourcesOf(row).filter((s) => s.source_role === 'fallback').length
+
+function fallbackSummary(row: CatalogListItem): string {
+  const parts: string[] = []
+  const fbSrc = fallbackSourceCount(row)
+  if (fbSrc > 0) parts.push(t('catalogAdmin.fallbackCount', { n: fbSrc }))
+  const fbModels = row.fallback_models?.length ?? 0
+  if (fbModels > 0) parts.push(t('catalogAdmin.fallbackModelCount', { n: fbModels }))
+  return parts.join(' · ')
+}
+
+const publishedModelChoices = computed(() =>
+  list.items.value
+    .filter((x) => x.status === 'published')
+    .map((x) => ({
+      id: x.id,
+      code: x.code,
+      display_name: x.version?.display_name,
+      platform: x.platform
+    }))
+)
 
 function sourcesDot(row: CatalogListItem): string {
   const n = healthyCount(row)
@@ -203,6 +252,7 @@ function menuItems(row: CatalogListItem): RowMenuItem[] {
   items.push({ key: `access-${next}`, label: t(`catalogAdmin.setAccess.${next}`), icon: next === 'granted' ? 'lock' : 'unlock', confirm: { title: t(`catalogAdmin.setAccess.${next}`), message: accessMessage } })
   // Who holds a 仅授权成员 model is managed on 模型授权 (团队), opened on this model.
   if (row.access === 'granted') items.push({ key: 'grants', label: t('catalogAdmin.grantMembers'), icon: 'shieldCheck' })
+  items.push({ key: 'qos', label: t('catalogAdmin.qosConfig'), icon: 'cluster' })
   if (gateway.value?.available && row.status === 'published') {
     items.push({ key: 'delist', label: t('catalogAdmin.delist'), icon: 'stop', danger: true, confirm: { title: t('catalogAdmin.delist'), message: t('catalogAdmin.delistMessage', { code: row.code }) } })
   }
@@ -272,11 +322,22 @@ async function onSaved(): Promise<void> {
   await list.reload()
 }
 
+const qosDrawerOpen = ref(false)
+const qosTarget = ref<CatalogListItem | null>(null)
+
+function onQoSSaved(): void {
+  qosDrawerOpen.value = false
+  void refresh()
+}
+
 async function onAction(key: string, row: CatalogListItem): Promise<void> {
   try {
     if (key === 'edit') {
       editingId.value = row.id
       drawerOpen.value = true
+    } else if (key === 'qos') {
+      qosTarget.value = row
+      qosDrawerOpen.value = true
     } else if (key === 'grants') {
       await router.push({ path: '/team/model-grants', query: { model: String(row.id) } })
     } else if (key === 'publish') {

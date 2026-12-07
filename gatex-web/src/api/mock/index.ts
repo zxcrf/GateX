@@ -20,7 +20,9 @@ import { MockText, platformRoutes, resetPlatformData } from './platformData'
 import { modelGrantRoutes, resetModelGrantsData } from './modelGrantsData'
 import { providerOnboardRoutes, resetProviderOnboardData } from './providerOnboardData'
 import { rateRoutes, resetRateData } from './rateData'
+import { qosRoutes, resetQoSData } from './qosData'
 import { resetRoutingData, routingRoutes } from './routingData'
+import { resetRoutingPoliciesData, routingPoliciesRoutes } from './routingPoliciesData'
 import { balanceOf, frozenOfMember, MockReply, resetTeamData, teamRoutes } from './teamData'
 import { mockActiveSubscriptionsOf, resetSubscriptionData, subscriptionRoutes } from './subscriptionData'
 import { mockRequestLogCaps, resetTeamUsageData, teamUsageRoutes } from './teamUsageData'
@@ -434,6 +436,24 @@ const routes: Record<string, Handler> = {
       throw new MockHttpError(status, reason, message)
     }
   }),
+  ...routingPoliciesRoutes({
+    platform: (c) => accessMember(c as InternalAxiosRequestConfig).p.upstream_role === 'admin',
+    fail: (status, reason, message, data) => {
+      throw new MockHttpError(status, reason, message, data === undefined ? {} : { data })
+    },
+    reply: (status, data) => new MockReply(status, { code: 0, message: 'success', data })
+  }),
+  ...qosRoutes({
+    platform: (c) => accessMember(c as InternalAxiosRequestConfig).p.upstream_role === 'admin',
+    actor: (c) => {
+      const { p, m } = accessMember(c as InternalAxiosRequestConfig)
+      return { memberId: m.member_id, nativeId: nativeId(m), platform: p.upstream_role === 'admin', role: m.role, teamId: m.team_id }
+    },
+    fail: (status, reason, message, data) => {
+      throw new MockHttpError(status, reason, message, data === undefined ? {} : { data })
+    },
+    reply: (status, data) => new MockReply(status, { code: 0, message: 'success', data })
+  }),
   ...rateRoutes({
     platform: (c) => accessMember(c as InternalAxiosRequestConfig).p.upstream_role === 'admin',
     fail: (status, reason, message) => {
@@ -620,6 +640,8 @@ export function resetMockState(): void {
   resetProviderOnboardData()
   resetPlatformData()
   resetRoutingData()
+  resetRoutingPoliciesData()
+  resetQoSData()
   resetRateData()
   resetUsageRecords()
   setMockServerTimezone(null)
