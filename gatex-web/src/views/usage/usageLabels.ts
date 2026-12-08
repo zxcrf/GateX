@@ -94,6 +94,21 @@ export const imageParts = (r: UsageRecord) => ({
   outputTokens: part(r.image_output_tokens),
   outputCost: part(r.image_output_cost)
 })
+/**
+ * The price a part of a call was charged at, per million tokens: its cost ÷ its tokens (as sub2api's call list does,
+ * utils/usagePricing.ts). A record keeps costs, not prices, so this is the price actually applied, peak periods
+ * included, which the catalog's current price is not for an older call. null when the part had no tokens, the
+ * cost is not a number, or the call is not billed by token (per request, image, video: the cost is not per token).
+ * `¥1.00`, `¥0.02`, `¥0.0035`: 2 decimals, up to 6 when a cheaper price needs them.
+ */
+export function unitPrice(r: Pick<UsageRecord, 'billing_mode'>, cost: number | null | undefined, tokens: number): string | null {
+  if (r.billing_mode && r.billing_mode !== 'token') return null
+  if (!(tokens > 0) || typeof cost !== 'number' || !Number.isFinite(cost) || cost < 0) return null
+  const perMillion = Number(((cost / tokens) * 1_000_000).toFixed(6))
+  const text = perMillion.toString()
+  const decimals = text.includes('.') ? text.split('.')[1].length : 0
+  return formatMoney(perMillion, Math.min(6, Math.max(2, decimals)))
+}
 /** A cost summed over a range (the totals above the list): 4 decimals are enough for a total. */
 export const totalCost = (n: number): string => formatMoney(n, 4)
 
