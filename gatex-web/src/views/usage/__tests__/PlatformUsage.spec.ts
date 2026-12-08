@@ -39,6 +39,25 @@ const search = async () => {
   click($('[data-test=qf-search]'))
   await flushPromises()
 }
+/**
+ * Types into the search of a remote select and waits for its options; returns their texts. The field's own dropdown
+ * (the trigger's aria-controls): one just closed can linger in the DOM while it fades out.
+ */
+const dropdownOf = (test: string) => document.getElementById(field(test).querySelector('.select-trigger')!.getAttribute('aria-controls') ?? '')?.parentElement ?? null
+const optionsOf = (test: string) => Array.from(dropdownOf(test)?.querySelectorAll('[role=option]') ?? [])
+const typeIn = async (test: string, query: string, until: (labels: string[]) => boolean) => {
+  if (!dropdownOf(test)) click(field(test).querySelector('.select-trigger'))
+  await waitFor(() => !!dropdownOf(test)?.querySelector('.select-search-input'))
+  setInput(dropdownOf(test)!.querySelector('.select-search-input') as HTMLInputElement, query)
+  await waitFor(() => until(optionsOf(test).map((o) => o.textContent!.trim())))
+  return optionsOf(test).map((o) => o.textContent!.trim())
+}
+const choose = async (test: string, label: string) => {
+  click(optionsOf(test).find((o) => o.textContent!.trim() === label))
+  await flushPromises()
+}
+const nameSearches = () => page.get(/^\/gatex\/admin\/native-users\/search$/)
+const keySearches = () => page.get(/^\/admin\/usage\/search-api-keys$/)
 const COLUMNS_KEY = 'gatex.usage.platform.columns.v4'
 /** The default order of the platform list's v2 settings. */
 const V2_ORDER = ['time', 'user', 'team', 'model', 'upstream', 'key', 'account', 'group', 'kind', 'billing', 'tokens', 'cost', 'ttft', 'duration', 'ip', 'actions']
@@ -280,6 +299,26 @@ describe('调用明细 · 全平台 (GET /gatex/admin/usage-records)', () => {
     expect((field('status-filter') as HTMLInputElement).value).toBe('状态码：200')
     expect(field('status-filter').getAttribute('title')).toBe('调用明细只列出成功的调用')
     expect((field('status-filter') as HTMLInputElement).disabled).toBe(true)
+  })
+
+  it('用户名称 is found by the person\'s name or e-mail, once per team, marked when removed or gone', async () => {
+    await open()
+    // by the name: alice is in two teams, so two upstream users
+    expect(await typeIn('user-filter', 'ALICE', (l) => l.length === 2 && l.every((x) => x.includes('alice@')))).toEqual(['Alice · alice@gatex.dev（rd）', 'Alice · alice@gatex.dev（platform）'])
+    expect(nameSearches().pop()!.params).toEqual({ q: 'ALICE' })
+    expect(page.get(/^\/admin\/usage\/search-users$/)).toHaveLength(0)
+    // a removed member and a gone one are still offered (their calls are listed), and say so
+    expect(await typeIn('user-filter', 'frank', (l) => l.length === 1 && l[0].includes('frank@'))).toEqual(['Frank · frank@gatex.dev（platform）（已移除）'])
+    expect(await typeIn('user-filter', 'gone@', (l) => l.length === 1 && l[0].includes('gone@'))).toEqual(['Gone · gone@gatex.dev（platform）（已删除）'])
+    // by the e-mail; picking one narrows the keys to that upstream user
+    expect(await typeIn('user-filter', 'bob@', (l) => l.length === 1 && l[0].includes('bob@'))).toEqual(['Bob · bob@gatex.dev（platform）'])
+    await choose('user-filter', 'Bob · bob@gatex.dev（platform）')
+    await waitFor(() => keySearches().some((c) => (c.params as Record<string, unknown>).user_id === 1004))
+    await search()
+    await waitFor(() => calls().length === 2)
+    expect(last()).toMatchObject({ user_id: 1004 })
+    expect(page.router.currentRoute.value.query).toMatchObject({ user: '1004' })
+    expect(field('user-filter').textContent).toContain('Bob · bob@gatex.dev（platform）')
   })
 
   it('响应 ID (a part of it), 请求 ID (as typed), 套餐 and 流式请求 reach the server', async () => {
@@ -972,6 +1011,70 @@ describe('错误请求 · 全平台 (the ops error log)', () => {
     page = await openUsage('admin@gatex.dev', '/usage/all?tab=errors&status=502&phase=upstream&owner=provider&view=all&q=x')
     await waitFor(() => errorCalls().length === 1)
     expect(errorCalls()[0].params).toMatchObject({ status_codes: '502', phase: 'upstream', error_owner: 'provider', view: 'all', q: 'x' })
+  })
+
+  it('one user (found by name or e-mail) and one API key narrow the list; picking a user starts its keys afresh', async () => {
+    page = await openUsage('admin@gatex.dev', '/usage/all?tab=errors')
+    await waitFor(() => errorCalls().length === 1 && !!$('[data-test=error-detail]'))
+    // 用户 and API Key come right after the keyword
+    const where = $$('[data-test=errors-filter] [data-field]').map((e) => e.getAttribute('data-field'))
+    expect(where).toEqual(['time', 'q', 'user', 'key', 'status', 'phase', 'owner', 'group', 'view'])
+    expect(field('errors-user').textContent).toContain('全部用户')
+    expect(field('errors-key').textContent).toContain('全部 API Key')
+    // anyone's keys while no user is picked
+    await waitFor(() => keySearches().length > 0)
+    expect(keySearches()[0].params).not.toHaveProperty('user_id')
+
+    expect(await typeIn('errors-user', 'Alice', (l) => l.length === 2 && l.every((x) => x.includes('alice@')))).toEqual(['Alice · alice@gatex.dev（rd）', 'Alice · alice@gatex.dev（platform）'])
+    await choose('errors-user', 'Alice · alice@gatex.dev（rd）')
+    await waitFor(() => keySearches().some((c) => (c.params as Record<string, unknown>).user_id === 1002))
+    expect(errorCalls()).toHaveLength(1)
+    await search()
+    await waitFor(() => errorCalls().length === 2 && field('errors-table').getAttribute('aria-busy') === 'false')
+    expect(errorCalls()[1].params).toMatchObject({ user_id: 1002, page: 1 })
+    expect(errorCalls()[1].params).not.toHaveProperty('api_key_id')
+    expect(page.router.currentRoute.value.query).toMatchObject({ tab: 'errors', user: '1002' })
+    // alice's two failures that count against the SLA (the third is business-limited)
+    expect($$('[data-test=error-detail]')).toHaveLength(2)
+    expect($$('[data-test=ops-who]').every((e) => e.textContent!.includes('Alice'))).toBe(true)
+
+    // one of her keys
+    click(field('errors-key').querySelector('.select-trigger'))
+    await waitFor(() => optionsOf('errors-key').length > 0)
+    const key = optionsOf('errors-key')[0].textContent!.trim()
+    await choose('errors-key', key)
+    await search()
+    await waitFor(() => errorCalls().length === 3)
+    const keyId = (errorCalls()[2].params as Record<string, unknown>).api_key_id
+    expect(typeof keyId).toBe('number')
+    expect(errorCalls()[2].params).toMatchObject({ user_id: 1002 })
+    expect(page.router.currentRoute.value.query).toMatchObject({ user: '1002', key: String(keyId) })
+    expect(field('errors-key').textContent).toContain(key)
+
+    // another user drops the key (the one picked stays offered on top while another is searched for)
+    expect(await typeIn('errors-user', 'bob', (l) => l.some((x) => x.includes('bob@')))).toEqual(['Alice · alice@gatex.dev（rd）', 'Bob · bob@gatex.dev（platform）'])
+    await choose('errors-user', 'Bob · bob@gatex.dev（platform）')
+    expect(field('errors-key').textContent).toContain('全部 API Key')
+    await search()
+    await waitFor(() => errorCalls().length === 4)
+    expect(errorCalls()[3].params).toMatchObject({ user_id: 1004 })
+    expect(errorCalls()[3].params).not.toHaveProperty('api_key_id')
+  })
+
+  it('a link with a user and a key opens on them; 重置 clears both', async () => {
+    page = await openUsage('admin@gatex.dev', '/usage/all?tab=errors&user=1002&key=7001')
+    await waitFor(() => errorCalls().length === 1 && !!$('[data-test=error-detail]'))
+    expect(errorCalls()[0].params).toMatchObject({ user_id: 1002, api_key_id: 7001 })
+    expect($$('[data-test=error-detail]')).toHaveLength(2)
+    // names not seen yet: by id
+    expect(field('errors-user').textContent).toContain('上游用户 #1002')
+    expect(field('errors-key').textContent).toContain('密钥 #7001')
+    click($('[data-test=qf-reset]'))
+    await waitFor(() => errorCalls().length === 2)
+    expect(errorCalls()[1].params).not.toHaveProperty('user_id')
+    expect(errorCalls()[1].params).not.toHaveProperty('api_key_id')
+    expect(page.router.currentRoute.value.query).not.toHaveProperty('user')
+    expect(page.router.currentRoute.value.query).not.toHaveProperty('key')
   })
 
   it('the error type is on hover, the group in its own column (no second lines)', async () => {

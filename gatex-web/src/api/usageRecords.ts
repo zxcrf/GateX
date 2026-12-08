@@ -582,11 +582,6 @@ export async function getAdminUsageStats(params: AdminUsageFilterParams, signal?
   return (await http.get<AdminUsageStats>('/admin/usage/stats', { params: clean(params), signal })).data
 }
 
-/** At most 30 upstream users whose e-mail contains `q`; an empty `q` answers nothing. */
-export async function searchUsageUsers(q: string, signal?: AbortSignal): Promise<Array<{ id: number; email: string; deleted: boolean }>> {
-  return (await http.get<Array<{ id: number; email: string; deleted: boolean }>>('/admin/usage/search-users', { params: { q }, signal })).data
-}
-
 /** At most 30 keys, of one user when `userId` is given. */
 export async function searchUsageApiKeys(userId: number | null, q: string, signal?: AbortSignal): Promise<Array<{ id: number; name: string; user_id: number }>> {
   const params = clean({ user_id: userId ?? undefined, q })

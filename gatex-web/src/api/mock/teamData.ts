@@ -1339,6 +1339,32 @@ export function teamRoutes(ctx: TeamCtx): Record<string, Handler> {
       }
       return { resolved, unknown }
     },
+    'GET /gatex/admin/native-users/search': (c) => {
+      if (!ctx.actor(c).platform) fail(403, 'GATEX_PLATFORM_ONLY', 'platform administrator only')
+      const needle = String(q(c).q ?? '').trim().toLowerCase()
+      if ([...needle].length > 100) fail(400, 'GATEX_INVALID_INPUT', 'invalid input')
+      if (!needle) return []
+      const gone = (m: (typeof members)[number]) => m.status === 'removed' || !!m.purged
+      return members
+        .map((m) => ({ m, p: persons.find((x) => x.id === m.gatex_user_id), t: teams.find((x) => x.id === m.team_id) }))
+        .filter((x): x is { m: (typeof members)[number]; p: (typeof persons)[number]; t: (typeof teams)[number] } => !!x.p && !!x.t)
+        .filter(({ p, t }) => [p.email, p.display_name, `${t.code}-${p.email}`].some((s) => s.toLowerCase().includes(needle)))
+        .sort((a, b) => Number(gone(a.m)) - Number(gone(b.m)) || a.p.email.localeCompare(b.p.email) || a.m.native_user_id - b.m.native_user_id)
+        .slice(0, 30)
+        .map(({ m, p, t }) => ({
+          native_user_id: m.native_user_id,
+          email: `${t.code}-${p.email}`,
+          deleted: false,
+          resolved: {
+            native_user_id: m.native_user_id,
+            member_id: m.id,
+            member_status: m.status,
+            member_purged: !!m.purged,
+            person: { id: p.id, email: p.email, display_name: p.display_name, deleted: false },
+            team: { id: t.id, code: t.code, name: t.name, path: t.path, deleted: t.deleted }
+          }
+        }))
+    },
     'POST /gatex/admin/members/:id/mint': (c, raw) => {
       const a = ctx.actor(c)
       if (!a.platform) fail(403, 'GATEX_FORBIDDEN', 'forbidden')

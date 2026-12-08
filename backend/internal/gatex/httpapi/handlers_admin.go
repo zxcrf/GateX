@@ -262,6 +262,38 @@ func (a *API) resolveNativeUsers(c *gin.Context) {
 	response.Success(c, resolveResp{Resolved: mapSlice(res.Resolved, toResolved), Unknown: res.Unknown})
 }
 
+// nativeUserMatchDTO is one upstream user found by searchNativeUsers: its own
+// address, and the member row, person and team behind it (null: an upstream
+// user GateX does not manage).
+type nativeUserMatchDTO struct {
+	NativeUserID int64        `json:"native_user_id"`
+	Email        string       `json:"email"`
+	Deleted      bool         `json:"deleted"`
+	Resolved     *resolvedDTO `json:"resolved"`
+}
+
+func toNativeUserMatch(m store.NativeUserMatch) nativeUserMatchDTO {
+	out := nativeUserMatchDTO{NativeUserID: m.NativeUserID, Email: m.NativeEmail, Deleted: m.NativeDeleted}
+	if m.MemberID != 0 {
+		r := toResolved(m.ResolvedNativeUser)
+		out.Resolved = &r
+	}
+	return out
+}
+
+// searchNativeUsers finds upstream users by the person's e-mail or display
+// name, or the upstream address or username (platform only): the user filter
+// of the platform-wide call and error lists. A read: GET ?q=; an empty q finds
+// nothing.
+func (a *API) searchNativeUsers(c *gin.Context) {
+	rows, err := a.d.Team.SearchNativeUsers(c.Request.Context(), scopeOf(c).Actor, c.Query("q"))
+	if err != nil {
+		fail(c, err, nil)
+		return
+	}
+	response.Success(c, mapSlice(rows, toNativeUserMatch))
+}
+
 type reconcileReq struct {
 	ScopePath       string `json:"scope_path" binding:"max=200"`
 	ContainTampered bool   `json:"contain_tampered"`

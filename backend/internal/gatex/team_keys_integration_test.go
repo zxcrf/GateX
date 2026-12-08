@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/httpapi"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/teamsvc"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -1116,4 +1118,44 @@ func TestResolveNativeUsersOverHTTP(t *testing.T) {
 	// It is a read: the POST is gone.
 	post := k.call("POST", "/admin/native-users/resolve", k.adm, gin.H{"ids": []int64{k.bob.NativeUserID}})
 	require.Contains(t, []int{404, 405}, post.Status, post.raw)
+}
+
+func TestSearchNativeUsersOverHTTP(t *testing.T) {
+	k := newKeysEnv(t)
+	search := func(s *session, q string) *reply {
+		return k.call("GET", "/admin/native-users/search?q="+url.QueryEscape(q), s, nil)
+	}
+	_, err := k.db.Exec(`UPDATE gatex_users SET display_name = '鲍勃' WHERE email = 'bob@example.com'`)
+	require.NoError(t, err)
+	var stranger int64
+	require.NoError(t, k.db.QueryRow(`INSERT INTO users (email, password_hash, role) VALUES ('stranger@upstream.test', 'x', 'user') RETURNING id`).Scan(&stranger))
+
+	r := search(k.adm, "鲍勃")
+	require.Equal(t, 200, r.Status, r.raw)
+	var out []map[string]any
+	r.into(t, &out)
+	require.Len(t, out, 1)
+	require.Equal(t, []string{"deleted", "email", "native_user_id", "resolved"}, jsonKeys(out[0]))
+	require.Equal(t, []any{float64(k.bob.NativeUserID), "alpha-bob@example.com", false}, []any{out[0]["native_user_id"], out[0]["email"], out[0]["deleted"]})
+	res := out[0]["resolved"].(map[string]any)
+	require.Equal(t, []string{"member_id", "member_purged", "member_status", "native_user_id", "person", "team"}, jsonKeys(res))
+	require.Equal(t, []any{"bob@example.com", "鲍勃"}, []any{res["person"].(map[string]any)["email"], res["person"].(map[string]any)["display_name"]})
+	require.Equal(t, "alpha", res["team"].(map[string]any)["code"])
+
+	// An upstream user GateX does not manage has no person behind it.
+	r = search(k.adm, "stranger@upstream")
+	require.Equal(t, 200, r.Status, r.raw)
+	out = nil
+	r.into(t, &out)
+	require.Len(t, out, 1)
+	require.Equal(t, []any{float64(stranger), "stranger@upstream.test", nil}, []any{out[0]["native_user_id"], out[0]["email"], out[0]["resolved"]})
+
+	empty := search(k.adm, "")
+	require.Equal(t, 200, empty.Status, empty.raw)
+	require.JSONEq(t, `[]`, string(empty.Data))
+	long := search(k.adm, strings.Repeat("x", teamsvc.MaxNativeUserQuery+1))
+	require.Equal(t, []any{400, "GATEX_INVALID_INPUT"}, []any{long.Status, long.Reason}, long.raw)
+	require.Equal(t, 403, search(k.as, "bob").Status, "a team administrator may not")
+	require.Equal(t, 403, search(k.bs, "bob").Status)
+	require.Equal(t, 401, search(nil, "bob").Status)
 }

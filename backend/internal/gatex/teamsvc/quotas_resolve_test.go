@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -285,5 +286,98 @@ func TestResolveNativeUsers(t *testing.T) {
 	_, err = k.svc.ResolveNativeUsers(bg, k.actor(k.adm), []int64{k.sameA.NativeUserID})
 	require.ErrorIs(t, err, teamsvc.ErrPlatformOnly)
 	_, err = k.svc.ResolveNativeUsers(bg, k.actor(k.sameA), []int64{k.sameA.NativeUserID})
+	require.ErrorIs(t, err, teamsvc.ErrForbidden)
+}
+
+// The platform admin finds upstream users by the person's display name or
+// e-mail, or by the upstream address and username of users GateX does not
+// manage; each membership is its own upstream user.
+func TestSearchNativeUsers(t *testing.T) {
+	k := newKeyEnv(t)
+	bg := context.Background()
+	_, err := k.db.Exec(`UPDATE gatex_users SET display_name = '张三丰' WHERE email = 'same@example.com'`)
+	require.NoError(t, err)
+	_, err = k.db.Exec(`UPDATE gatex_users SET display_name = 'Al Example' WHERE email = 'al@example.com'`)
+	require.NoError(t, err)
+	var stranger int64
+	require.NoError(t, k.db.QueryRow(`INSERT INTO users (email, username, password_hash, role) VALUES ('stranger@upstream.test', 'console_zhang', 'x', 'user') RETURNING id`).Scan(&stranger))
+
+	ids := func(rows []store.NativeUserMatch) []int64 {
+		out := make([]int64, len(rows))
+		for i, r := range rows {
+			out[i] = r.NativeUserID
+		}
+		return out
+	}
+
+	// By display name: the person in two teams is found once per membership, each with its team.
+	rows, err := k.svc.SearchNativeUsers(bg, k.rootAdm, "  三丰 ")
+	require.NoError(t, err)
+	require.ElementsMatch(t, []int64{k.sameA.NativeUserID, k.sameB.NativeUserID}, ids(rows))
+	codes := map[string]bool{}
+	for _, r := range rows {
+		require.Equal(t, []any{"same@example.com", "张三丰", false}, []any{r.PersonEmail, r.PersonDisplayName, r.NativeDeleted})
+		require.NotZero(t, r.MemberID)
+		codes[r.TeamCode] = true
+	}
+	require.Equal(t, map[string]bool{"aa": true, "bb": true}, codes)
+	byA := rows[0]
+	if byA.TeamCode != "aa" {
+		byA = rows[1]
+	}
+	require.Equal(t, "aa-same@example.com", byA.NativeEmail, "the upstream row's own address is given too")
+
+	// Case-insensitive, by the person's e-mail and display name alike.
+	rows, err = k.svc.SearchNativeUsers(bg, k.rootAdm, "al EXAMPLE")
+	require.NoError(t, err)
+	require.Equal(t, []int64{k.al.NativeUserID}, ids(rows))
+	rows, err = k.svc.SearchNativeUsers(bg, k.rootAdm, "AL@example")
+	require.NoError(t, err)
+	require.Equal(t, []int64{k.al.NativeUserID}, ids(rows))
+
+	// An upstream user GateX does not manage: by its address or username, with no member row.
+	rows, err = k.svc.SearchNativeUsers(bg, k.rootAdm, "console_zh")
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, store.NativeUserMatch{ResolvedNativeUser: store.ResolvedNativeUser{NativeUserID: stranger}, NativeEmail: "stranger@upstream.test"}, rows[0])
+	rows, err = k.svc.SearchNativeUsers(bg, k.rootAdm, "stranger@")
+	require.NoError(t, err)
+	require.Equal(t, []int64{stranger}, ids(rows))
+
+	// LIKE metacharacters are literal.
+	rows, err = k.svc.SearchNativeUsers(bg, k.rootAdm, "%")
+	require.NoError(t, err)
+	require.Empty(t, rows)
+	rows, err = k.svc.SearchNativeUsers(bg, k.rootAdm, "a_a") // unescaped, it would match "aa-al@…"
+	require.NoError(t, err)
+	require.Empty(t, rows)
+
+	// A removed member is still found (its calls are listed), after the live ones.
+	_, err = k.svc.RemoveMember(bg, k.rootAdm, k.sameA.ID)
+	require.NoError(t, err)
+	rows, err = k.svc.SearchNativeUsers(bg, k.rootAdm, "张三丰")
+	require.NoError(t, err)
+	require.Equal(t, []int64{k.sameB.NativeUserID, k.sameA.NativeUserID}, ids(rows))
+	require.Equal(t, domain.StatusRemoved, rows[1].MemberStatus)
+
+	// Nothing asked, nothing found; too long a query is refused; at most MaxNativeUserSearch rows.
+	rows, err = k.svc.SearchNativeUsers(bg, k.rootAdm, "   ")
+	require.NoError(t, err)
+	require.Equal(t, []store.NativeUserMatch{}, rows)
+	_, err = k.svc.SearchNativeUsers(bg, k.rootAdm, strings.Repeat("张", teamsvc.MaxNativeUserQuery+1))
+	require.ErrorIs(t, err, teamsvc.ErrInvalidInput)
+	_, err = k.svc.SearchNativeUsers(bg, k.rootAdm, strings.Repeat("张", teamsvc.MaxNativeUserQuery))
+	require.NoError(t, err)
+	for i := 0; i < teamsvc.MaxNativeUserSearch+5; i++ {
+		k.memberEmail(k.a, fmt.Sprintf("bulk%02d@example.com", i), domain.RoleTeamMember)
+	}
+	rows, err = k.svc.SearchNativeUsers(bg, k.rootAdm, "bulk")
+	require.NoError(t, err)
+	require.Len(t, rows, teamsvc.MaxNativeUserSearch)
+
+	// Platform only.
+	_, err = k.svc.SearchNativeUsers(bg, k.actor(k.adm), "same")
+	require.ErrorIs(t, err, teamsvc.ErrPlatformOnly)
+	_, err = k.svc.SearchNativeUsers(bg, k.actor(k.al), "same")
 	require.ErrorIs(t, err, teamsvc.ErrForbidden)
 }

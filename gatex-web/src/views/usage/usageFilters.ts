@@ -206,11 +206,14 @@ export const OPS_OWNERS = ['provider', 'client', 'platform'] as const
 
 /**
  * The filters of the platform 错误请求 list (GET /admin/ops/request-errors), in the URL like the call list's.
- * `view` '' is the SLA view (`errors`).
+ * `user` is one upstream user and `key` one API key (upstream ids, as in the call list). `view` '' is the SLA view
+ * (`errors`).
  */
 export const platformErrorFields = {
   time: instantRangeField(),
   q: textField('', { maxLength: 200 }),
+  user: idField(),
+  key: idField(),
   status: numberField({ min: 100, max: 599, int: true }),
   phase: enumField(OPS_PHASES),
   owner: enumField(OPS_OWNERS),
