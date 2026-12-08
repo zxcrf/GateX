@@ -115,6 +115,54 @@ func (s *Service) Allowlist(userID int64) ([]string, bool) {
 	return snap.allowlist(userID), true
 }
 
+// PublicNames implements middleware.GatexModelGrantSource: the published codes
+// open to everybody, then their aliases.
+func (s *Service) PublicNames() ([]string, bool) {
+	snap := s.snap.Load()
+	if snap == nil {
+		return nil, false
+	}
+	return snap.public, true
+}
+
+// CanonicalModel returns the code an alias (映射) is served as, or name itself
+// when it is not an alias (or no snapshot is loaded): the mapping the last
+// reconciliation applied, which is what the alias's route rewrites a call to.
+// Aliases compare with case, as the composite routes that serve them do.
+func (s *Service) CanonicalModel(name string) string {
+	if snap := s.snap.Load(); snap != nil {
+		if code, ok := snap.aliases[name]; ok {
+			return code
+		}
+	}
+	return name
+}
+
+// AliasOf is an alias (映射) a user may call and the code of its standard model.
+type AliasOf struct {
+	Alias string `json:"alias"`
+	Model string `json:"model"`
+}
+
+// OwnAliases returns the aliases userID may call through the public group,
+// with their codes, in the order of the user's projection: exactly the aliases
+// of the published codes open to everybody and of the codes the member holds
+// (a granted model's aliases are nobody else's to see). ready=false while no
+// snapshot is loaded.
+func (s *Service) OwnAliases(userID int64) ([]AliasOf, bool) {
+	snap := s.snap.Load()
+	if snap == nil {
+		return nil, false
+	}
+	out := []AliasOf{}
+	for _, name := range snap.allowlist(userID) {
+		if code, ok := snap.aliases[name]; ok {
+			out = append(out, AliasOf{Alias: name, Model: code})
+		}
+	}
+	return out, true
+}
+
 // Ready reports whether a snapshot is loaded.
 func (s *Service) Ready() bool { return s.snap.Load() != nil }
 

@@ -92,12 +92,12 @@ func (s *Service) SettleMember(ctx context.Context, a Actor, memberID int64) (*S
 		row := &domain.BalanceTransfer{ActorNativeUserID: &own, Notes: SettleNote}
 		switch {
 		case f.Balance > 0:
-			steps := [][2]any{{native, -f.Balance}, {own, f.Balance}}
+			steps := [2]balanceStep{{native, -f.Balance}, {own, f.Balance}}
 			if own < native {
 				steps[0], steps[1] = steps[1], steps[0]
 			}
 			for _, st := range steps {
-				if err := adjust(st[0].(int64), st[1].(float64)); err != nil {
+				if err := adjust(st.nativeUserID, st.delta); err != nil {
 					return err
 				}
 			}

@@ -149,9 +149,10 @@ describe('UsersView (GET /gatex/admin/users)', () => {
     click(rowOf('admin@gatex.dev').querySelector('[data-test=row-more]'))
     await waitFor(() => $$('[role=menuitem]').length > 0)
     const item = (label: string) => $$('[role=menuitem]').find((e) => e.textContent!.trim().startsWith(label))!
-    expect($$('[role=menuitem]')).toHaveLength(7)
-    expect($$('[role=menuitem]').map((e) => (e.querySelector('.truncate')?.textContent ?? e.textContent)!.trim())).toEqual(['充值', '扣减余额', '余额记录', '重置密码', '强制下线', '停用', '删除用户'])
+    expect($$('[role=menuitem]')).toHaveLength(8)
+    expect($$('[role=menuitem]').map((e) => (e.querySelector('.truncate')?.textContent ?? e.textContent)!.trim())).toEqual(['充值', '扣减余额', '余额记录', '限额', '重置密码', '强制下线', '停用', '删除用户'])
     expect(item('充值').hasAttribute('disabled')).toBe(false)
+    expect(item('限额').hasAttribute('disabled')).toBe(false)
     expect(item('停用').hasAttribute('disabled')).toBe(true)
     expect(item('停用').textContent).toContain('平台管理员账号不能停用或删除')
     expect(item('删除用户').hasAttribute('disabled')).toBe(true)

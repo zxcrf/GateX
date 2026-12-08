@@ -202,7 +202,7 @@ func (s *Service) loggable(c *gin.Context, status int) (*service.APIKey, string,
 // in, no body was buffered and the document is dropped.
 func (s *Service) finish(c *gin.Context, tee *teeWriter, start time.Time, bodyDenied, circuit bool) {
 	resp := tee.close()
-	status := tee.ResponseWriter.Status()
+	status := tee.Status()
 	completedAt := time.Now()
 	if s.sink != nil {
 		// The response id and the status are metadata of the call, recorded
@@ -212,7 +212,7 @@ func (s *Service) finish(c *gin.Context, tee *teeWriter, start time.Time, bodyDe
 		// without a body (c.Status(204)) is what gin sends after it: kept.
 		if apiKey, id, ok := s.identify(c); ok {
 			answered := status
-			if !tee.ResponseWriter.Written() && status == http.StatusOK {
+			if !tee.Written() && status == http.StatusOK {
 				answered = 0
 			}
 			s.sink.Record(ResponseRecord{RequestID: requestIDPrefix + id, APIKeyID: apiKey.ID,
@@ -260,7 +260,7 @@ func (s *Service) finish(c *gin.Context, tee *teeWriter, start time.Time, bodyDe
 	// Metadata is client controlled too: it is bounded and charged like bodies.
 	var reqHeaderBytes, respHeaderBytes int
 	d.reqHeaders, reqHeaderBytes = redactHeaders(c.Request.Header, requestHeaderAllowed)
-	d.respHeaders, respHeaderBytes = redactHeaders(tee.ResponseWriter.Header(), responseHeaderAllowed)
+	d.respHeaders, respHeaderBytes = redactHeaders(tee.Header(), responseHeaderAllowed)
 	d.reqContentType, _ = cutText(c.Request.Header.Get("Content-Type"), maxHeaderValueBytes)
 	if c.Request.URL != nil {
 		// Path only: Gemini clients may pass the key as ?key=.
@@ -501,7 +501,7 @@ func observe[T []byte | string](w *teeWriter, p T, failed bool) {
 // decide looks at the response headers once, at the first body byte.
 func (w *teeWriter) decide() {
 	w.decided = true
-	h := w.ResponseWriter.Header()
+	h := w.Header()
 	contentType := h.Get("Content-Type")
 	w.stream = isEventStream(contentType)
 	if enc := strings.TrimSpace(h.Get("Content-Encoding")); enc != "" && !strings.EqualFold(enc, "identity") {

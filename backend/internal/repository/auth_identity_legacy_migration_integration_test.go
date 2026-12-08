@@ -942,7 +942,13 @@ CREATE TABLE IF NOT EXISTS user_external_identities (
 func truncateAuthIdentityLegacyFixtureTables(t *testing.T, tx *sql.Tx, ctx context.Context) {
 	t.Helper()
 
-	_, err := tx.ExecContext(ctx, `
+	// The CASCADE from users reaches the GateX tables, whose triggers refuse any
+	// TRUNCATE (gatex_forbid_truncate). The fixture's transaction is always
+	// rolled back (testTx), so it turns triggers off for this one statement.
+	_, err := tx.ExecContext(ctx, `SET LOCAL session_replication_role = replica`)
+	require.NoError(t, err)
+
+	_, err = tx.ExecContext(ctx, `
 TRUNCATE TABLE
 	auth_identity_channels,
 	identity_adoption_decisions,
@@ -955,5 +961,8 @@ TRUNCATE TABLE
 	users
 RESTART IDENTITY CASCADE;
 `)
+	require.NoError(t, err)
+
+	_, err = tx.ExecContext(ctx, `SET LOCAL session_replication_role = DEFAULT`)
 	require.NoError(t, err)
 }

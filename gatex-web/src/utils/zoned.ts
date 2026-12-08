@@ -80,6 +80,17 @@ export function inputText(ms: number, zone: string): string {
 }
 
 /**
+ * `2026-11-20T14:30:00+08:00`: the minute of an instant as RFC 3339 with the offset `zone` has at that instant. Unlike
+ * the wall clock alone it names one instant even where the clock is set back and shows the same time twice.
+ */
+export function rfc3339Text(ms: number, zone: string): string {
+  const at = Math.floor(ms / 60_000) * 60_000
+  const minutes = Math.round(offsetAt(at, zone) / 60_000)
+  const abs = Math.abs(minutes)
+  return `${inputText(at, zone)}:00${minutes < 0 ? '-' : '+'}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`
+}
+
+/**
  * `2026-11-20 14:30:05`: the time of a record in `zone`, to the second. Zone offsets are whole minutes, so the second
  * is the instant's own.
  */

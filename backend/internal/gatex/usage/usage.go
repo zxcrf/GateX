@@ -95,6 +95,9 @@ type MemberUsage struct {
 	TodayCost    float64        `json:"today_cost"`
 	ByPlatform   []PlatformCost `json:"by_platform,omitempty"`
 	Metrics
+	// Latency is the member's TTFT and TPOT over the range; absent when the
+	// member made no request in it.
+	Latency *UserLatency `json:"latency,omitempty"`
 }
 
 // TeamCost is one team's usage inside a subtree query. Cost counts the team's
@@ -194,6 +197,15 @@ func (s *Service) TeamUsage(ctx context.Context, actorScopePath string, platform
 	if err != nil {
 		return nil, err
 	}
+	// The listed members' latency (the unlisted rows have no row to show it on).
+	memberIDs := make([]int64, 0, len(members))
+	for _, m := range members {
+		memberIDs = append(memberIDs, m.NativeUserID)
+	}
+	latency, err := s.fetchLatency(ctx, memberIDs, start, end)
+	if err != nil {
+		return nil, err
+	}
 	platforms := map[string]*PlatformCost{}
 	listed := make(map[int64]struct{}, len(members))
 	teamOwn := map[int64]*TeamCost{}
@@ -242,6 +254,9 @@ func (s *Service) TeamUsage(ctx context.Context, actorScopePath string, platform
 			}
 		}
 		mu.Metrics = mstats[m.NativeUserID]
+		if l, ok := latency[m.NativeUserID]; ok {
+			mu.Latency = &l
+		}
 		if tc := teamOwn[m.TeamID]; tc != nil {
 			tc.Cost += mu.Cost
 			tc.TodayCost += mu.TodayCost

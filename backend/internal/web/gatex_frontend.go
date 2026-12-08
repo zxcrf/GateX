@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -27,21 +28,27 @@ import (
 // wizard (ServeGateXSetupFrontend) is a separate server and is not affected.
 const ConsoleEnabledKey = "gatex.console"
 
-// consoleGuardTag is injected before </head> of the console index.html.
-const consoleGuardTag = `<script src="/gatex/console-guard.js"></script>`
+// consoleGuardTag is injected before </head> of the console index.html; the guard is a file of
+// the GateX app, so it lives under the context path.
+func consoleGuardTag(contextPath string) string {
+	return `<script src="` + contextBase(contextPath) + `console-guard.js"></script>`
+}
 
 var headCloseRe = regexp.MustCompile(`(?i)</head>`)
 
 //go:embed all:gatexdist
 var gatexFS embed.FS
 
-// GateXFrontendServer serves the GateX app at "/" and, when enabled, the upstream console under "/console/".
+// GateXFrontendServer serves the GateX app under its context path (ContextPath, default /gatex)
+// and, when enabled, the upstream console under "/console/".
 type GateXFrontendServer struct {
 	console *FrontendServer
 	app     *FrontendServer // nil in degraded mode (no gatexdist/index.html)
 	// consoleEnabled serves /console/*; off, it answers 404. Degraded mode serves
 	// the console regardless (it is then the only UI).
 	consoleEnabled bool
+	// contextPath is "/" or "/gatex" (no trailing slash).
+	contextPath string
 }
 
 // NewGateXFrontendServer builds the dual-SPA server from the embedded dist and gatexdist trees.
@@ -54,18 +61,25 @@ func NewGateXFrontendServer(settingsProvider PublicSettingsProvider) (*GateXFron
 	if err != nil {
 		return nil, err
 	}
-	return newGateXFrontendServer(consoleFS, appFS, settingsProvider, filepath.Join("data", "public"), viper.GetBool(ConsoleEnabledKey))
+	return newGateXFrontendServer(consoleFS, appFS, settingsProvider, filepath.Join("data", "public"), viper.GetBool(ConsoleEnabledKey), ContextPath())
 }
 
-func newGateXFrontendServer(consoleFS, appFS fs.FS, settings PublicSettingsProvider, overrideRoot string, consoleEnabled bool) (*GateXFrontendServer, error) {
-	console, err := newFrontendServerFromFS(consoleFS, settings, filepath.Join(overrideRoot, "console"), injectConsoleGuard)
+func newGateXFrontendServer(consoleFS, appFS fs.FS, settings PublicSettingsProvider, overrideRoot string, consoleEnabled bool, contextPath string) (*GateXFrontendServer, error) {
+	guard := consoleGuardTag(contextPath)
+	console, err := newFrontendServerFromFS(consoleFS, settings, filepath.Join(overrideRoot, "console"), func(html []byte) []byte {
+		return injectConsoleGuard(html, guard)
+	})
 	if err != nil {
 		return nil, err
 	}
-	s := &GateXFrontendServer{console: console, consoleEnabled: consoleEnabled}
+	s := &GateXFrontendServer{console: console, consoleEnabled: consoleEnabled, contextPath: contextPath}
 	if _, err := fs.Stat(appFS, "index.html"); err != nil {
 		log.Printf("Warning: gatexdist/index.html not found, GateX app disabled; redirecting to /console/")
 		return s, nil
+	}
+	appFS, err = withContextBase(appFS, contextBase(contextPath))
+	if err != nil {
+		return nil, err
 	}
 	app, err := newFrontendServerFromFS(appFS, settings, overrideRoot, nil)
 	if err != nil {
@@ -100,16 +114,16 @@ func newFrontendServerFromFS(distFS fs.FS, settings PublicSettingsProvider, over
 	}, nil
 }
 
-// injectConsoleGuard inserts the guard script immediately before the first </head>
+// injectConsoleGuard inserts the guard script tag immediately before the first </head>
 // (case-insensitive); unchanged if absent.
-func injectConsoleGuard(html []byte) []byte {
+func injectConsoleGuard(html []byte, tag string) []byte {
 	loc := headCloseRe.FindIndex(html)
 	if loc == nil {
 		return html
 	}
-	out := make([]byte, 0, len(html)+len(consoleGuardTag))
+	out := make([]byte, 0, len(html)+len(tag))
 	out = append(out, html[:loc[0]]...)
-	out = append(out, consoleGuardTag...)
+	out = append(out, tag...)
 	return append(out, html[loc[0]:]...)
 }
 
@@ -178,22 +192,6 @@ func (s *GateXFrontendServer) Middleware() gin.HandlerFunc {
 			}
 		}
 
-		// Missing /gatex/* assets must 404 rather than fall back to an SPA index.
-		if strings.HasPrefix(path, "/gatex/") {
-			clean := strings.TrimPrefix(path, "/")
-			switch {
-			case s.app == nil:
-			case s.app.fileExists(clean):
-				appHandler(c)
-				return
-			case s.app.tryServeOverride(c, clean):
-				return
-			}
-			c.Status(http.StatusNotFound)
-			c.Abort()
-			return
-		}
-
 		if appHandler == nil {
 			// Degraded mode: keep root-level console files (favicon, logo) reachable, send the rest to the console.
 			if clean := strings.TrimPrefix(path, "/"); clean != "" && s.console.fileExists(clean) {
@@ -204,8 +202,64 @@ func (s *GateXFrontendServer) Middleware() gin.HandlerFunc {
 			c.Abort()
 			return
 		}
+
+		rel, inApp := s.appPath(path)
+		if !inApp {
+			// Outside the context path: pages bookmarked before it existed (/, /login, /platform/...)
+			// move under it. Anything else is left to the routes.
+			if m := c.Request.Method; m == http.MethodGet || m == http.MethodHead {
+				target := url.URL{Path: s.contextPath + path, RawQuery: c.Request.URL.RawQuery}
+				c.Redirect(http.StatusFound, target.String())
+				c.Abort()
+				return
+			}
+			c.Next()
+			return
+		}
+		if rel == "" {
+			target := url.URL{Path: s.contextPath + "/", RawQuery: c.Request.URL.RawQuery}
+			c.Redirect(http.StatusMovedPermanently, target.String())
+			c.Abort()
+			return
+		}
+
+		// Missing build files must 404 rather than fall back to an SPA index.
+		if strings.HasPrefix(rel, "/assets/") {
+			clean := strings.TrimPrefix(rel, "/")
+			if !s.app.fileExists(clean) {
+				if !s.app.tryServeOverride(c, clean) {
+					c.Status(http.StatusNotFound)
+					c.Abort()
+				}
+				return
+			}
+		}
+		// Under the context path every path is the app's, API look-alikes included.
+		if shouldBypassEmbeddedFrontend(rel) {
+			s.app.serveIndexHTML(c)
+			return
+		}
+		u := c.Request.URL
+		origPath, origRaw := u.Path, u.RawPath
+		defer func() { u.Path, u.RawPath = origPath, origRaw }()
+		u.Path, u.RawPath = rel, ""
 		appHandler(c)
 	}
+}
+
+// appPath maps a request path to the app's own path ("/..."): ok is false outside the context
+// path; rel is "" for the context path itself without its trailing slash.
+func (s *GateXFrontendServer) appPath(p string) (rel string, ok bool) {
+	cp := s.contextPath
+	switch {
+	case cp == "/" || cp == "":
+		return p, true
+	case p == cp:
+		return "", true
+	case strings.HasPrefix(p, cp+"/"):
+		return strings.TrimPrefix(p, cp), true
+	}
+	return "", false
 }
 
 // ServeGateXSetupFrontend serves the first-run setup wizard: the upstream SPA (built with base

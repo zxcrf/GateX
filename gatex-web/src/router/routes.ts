@@ -273,10 +273,22 @@ export const routes: RouteRecordRaw[] = [
     meta: { titleKey: 'nav.platformSystem', access: 'member', roles: PLATFORM_ROLES, layout: 'app' }
   },
   {
+    path: '/platform/usage-audit',
+    name: 'platform-usage-audit',
+    component: () => import('@/views/platform/UsageAuditView.vue'),
+    meta: { titleKey: 'nav.usageAudit', access: 'member', roles: PLATFORM_ROLES, layout: 'app' }
+  },
+  {
     path: '/platform/settings',
     name: 'platform-settings',
     component: () => import('@/views/platform/SettingsView.vue'),
     meta: { titleKey: 'nav.platformSettings', access: 'member', roles: PLATFORM_ROLES, layout: 'app' }
+  },
+  {
+    path: '/platform/higress-import',
+    name: 'platform-higress-import',
+    component: () => import('@/views/platform/higress/HigressImportView.vue'),
+    meta: { titleKey: 'nav.higressImport', access: 'member', roles: PLATFORM_ROLES, layout: 'app' }
   },
   {
     // Reached through the 423 handler (http.ts); platform administrators only, never in the menu.

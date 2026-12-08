@@ -105,14 +105,16 @@ func TestFetchReadsWhatTheWriterWrote(t *testing.T) {
 func TestFetchIndicesAcrossAMonthBoundary(t *testing.T) {
 	es := newFakeES(t)
 	s := newService(t, es, svcOpt{noStart: true})
-	p := "sub2api-gateway-body-log-"
+	// The current pattern's indices first, then the earlier default's (a call
+	// recorded before the rename).
+	p, old := "gatex-body-log-", "sub2api-gateway-body-log-"
 	cases := map[string][]string{
-		"2026-03-15T12:00:00Z": {p + "2026.03"},
-		"2026-03-01T00:30:00Z": {p + "2026.03", p + "2026.02"},
-		"2026-03-31T23:30:00Z": {p + "2026.03", p + "2026.04"},
-		"2026-01-01T08:00:00Z": {p + "2026.01", p + "2025.12"},
+		"2026-03-15T12:00:00Z": {p + "2026.03", old + "2026.03"},
+		"2026-03-01T00:30:00Z": {p + "2026.03", p + "2026.02", old + "2026.03", old + "2026.02"},
+		"2026-03-31T23:30:00Z": {p + "2026.03", p + "2026.04", old + "2026.03", old + "2026.04"},
+		"2026-01-01T08:00:00Z": {p + "2026.01", p + "2025.12", old + "2026.01", old + "2025.12"},
 		// The month is UTC's, whatever zone the row's time is in.
-		"2026-04-01T07:00:00+08:00": {p + "2026.03", p + "2026.04"},
+		"2026-04-01T07:00:00+08:00": {p + "2026.03", p + "2026.04", old + "2026.03", old + "2026.04"},
 	}
 	for at, want := range cases {
 		tm, err := time.Parse(time.RFC3339, at)

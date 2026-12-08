@@ -3,8 +3,15 @@ import { flushPromises } from '@vue/test-utils'
 import { cleanup } from '@/components/base/__tests__/real'
 import { useToast } from '@/components/base'
 import { setMockFault } from '@/api/mock'
+import { teamUsage } from '@/api/team'
+import { getTeamRanking } from '@/api/usageRanking'
+import { formatCompact } from '@/components/house'
+import { msText } from '@/views/dashboard/dashboardMetrics'
+import { readBlob } from '@/views/usage/__tests__/usageHelpers'
 import TeamDashboardView from '../TeamDashboardView.vue'
-import { $, $$, btn, captureRequests, click, mountView, pickOption, spyConsole, waitFor } from './helpers'
+import { $, $$, btn, captureRequests, click, mountView, pickOption, setInput, spyConsole, waitFor } from './helpers'
+
+const text = (sel: string) => $(sel)!.textContent!.replace(/\s+/g, ' ').trim()
 
 vi.setConfig({ testTimeout: 15000 })
 
@@ -16,17 +23,23 @@ const dayStr = (offset: number) => {
   const t = new Date(d.getFullYear(), d.getMonth(), d.getDate() + offset)
   return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`
 }
-const memberRows = () => $$('[data-test=usage-members] tbody tr').filter((r) => r.querySelector('td') && !r.querySelector('.gx-skeleton') && !r.querySelector('[data-test^=list-]'))
+/** The 用量排行 card's rows (the shown dimension's table), its headers, and the text of one column by header. */
+const memberRows = () => $$('[data-test=ranking-table] tbody tr.gx-tr')
 const cells = (r: Element) => [...r.querySelectorAll('td')].map((c) => c.textContent!.replace(/\s+/g, ' ').trim())
-/** GET /teams/:id/usage (the totals); the trend and the model split are their own requests. */
+const heads = () => $$('[data-test=ranking-table] thead th').map((th) => th.textContent!.replace(/\s+/g, ' ').trim())
+const col = (head: string) => memberRows().map((r) => cells(r)[heads().indexOf(head)])
+const rowOf = (email: string) => memberRows().find((r) => r.querySelector('[data-test=ranking-open-user]')!.getAttribute('title') === email)!
+const rankReady = () => $('[data-test=usage-ranking]')?.getAttribute('data-state') === 'ready'
+/** GET /teams/:id/usage (the totals); the trend, the model split and the ranking are their own requests. */
 const calls = () => cap.calls.filter((c) => c.method === 'GET' && /\/teams\/\d+\/usage$/.test(c.url))
 const trendCalls = () => cap.calls.filter((c) => c.method === 'GET' && /\/teams\/\d+\/usage\/trend$/.test(c.url))
 const modelCalls = () => cap.calls.filter((c) => c.method === 'GET' && /\/teams\/\d+\/usage\/models$/.test(c.url))
+const rankCalls = () => cap.calls.filter((c) => c.method === 'GET' && /\/teams\/\d+\/usage\/ranking$/.test(c.url))
 
 async function mount(email: string, index = 0, url = '/team/dashboard', setup?: () => Promise<void>) {
   cap = captureRequests()
   const r = await mountView(TeamDashboardView, '/team/dashboard', email, index, url, setup)
-  await waitFor(() => !!$('[data-test=usage-stats]') && !$('[data-test=usage-stats] .gx-skeleton') && memberRows().length > 0 || !!$('[data-test=usage-error]') || !!$('[data-test=usage-members] [data-test=list-empty]'))
+  await waitFor(() => (!!$('[data-test=usage-stats]') && !$('[data-test=usage-stats] .gx-skeleton') && rankReady()) || !!$('[data-test=usage-error]'))
   await flushPromises()
   return r
 }
@@ -79,10 +92,17 @@ describe('TeamDashboardView: trend, model split and top members', () => {
     await mount('alice@gatex.dev', 0, '/team/dashboard?range_from=2026-11-18&range_to=2026-11-20')
     await waitFor(() => trendCalls().length === 1 && modelCalls().length === 1 && $$('[data-test=chart-point]').length === 3)
     const title = () => $('[data-test=trend-panel] [data-test=chart-point]')!.getAttribute('title')!
+    // the line wears the metric's colour of every chart (metricColours.ts): requests navy, tokens blue, cost dark green
+    const stroke = () => [...$('[data-test=trend-panel] [data-test=chart-line-path]')!.classList].find((c) => c.startsWith('stroke-'))
     expect(title()).toMatch(/^11-\d{2} · [\d,]+$/)
+    expect(stroke()).toBe('stroke-brand-700')
+    click($('[data-test=trend-metric] [data-value=total_tokens]'))
+    await flushPromises()
+    expect(stroke()).toBe('stroke-brand-500')
     click($('[data-test=trend-metric] [data-value=cost]'))
     await flushPromises()
     expect(title()).toMatch(/^11-\d{2} · \$\d+\.\d{4}$/)
+    expect(stroke()).toBe('stroke-success-700')
     expect(trendCalls()).toHaveLength(1)
 
     click($('[data-test=trend-granularity] [data-value=hour]'))
@@ -233,72 +253,87 @@ describe('TeamDashboardView: trend, model split and top members', () => {
 })
 
 describe('TeamDashboardView: totals, members and teams', () => {
-  it('defaults to the actor\'s team and the last 30 days (inclusive), shows the four stats and the per-member table', async () => {
+  it('defaults to the actor\'s team and the last 30 days (inclusive), shows the four stats and the 用量排行 of the members', async () => {
     const { router } = await mount('alice@gatex.dev', 0)
     expect(calls()).toHaveLength(1)
     expect(calls()[0].url).toContain('/teams/2/usage')
     expect(calls()[0].params).toMatchObject({ start: dayStr(-29), end: dayStr(0) })
     expect(calls()[0].params).not.toHaveProperty('subtree')
+    // the ranking: the same team and range, asked the same way as the totals (the same time-zone argument), by total
+    // Token, page 1 of 10
+    expect(rankCalls()).toHaveLength(1)
+    expect(rankCalls()[0].url).toContain('/teams/2/usage/ranking')
+    expect(rankCalls()[0].params).toMatchObject({ start: dayStr(-29), end: dayStr(0), dim: 'user', sort_by: 'total_tokens', sort_order: 'desc', page: 1, page_size: 10 })
+    expect(rankCalls()[0].params).not.toHaveProperty('subtree')
+    expect(rankCalls()[0].params.timezone).toBe(calls()[0].params.timezone)
     const stats = $('[data-test=usage-stats]')!.textContent!
     for (const s of ['请求数', 'Token', '费用', '成员数']) expect(stats).toContain(s)
-    expect(memberRows().map((r) => cells(r)[0])).toEqual(expect.arrayContaining([expect.stringContaining('alice@gatex.dev')]))
-    expect($$('[data-test=usage-members] thead th').map((th) => th.textContent!.trim())).toEqual(['成员', '请求数', '输入 Token', '缓存命中率', '输出 Token', 'Token', '费用'])
+    expect(rowOf('alice@gatex.dev')).toBeTruthy()
+    expect(heads()).toEqual(['#', '成员', '请求数', '输入 Token', '输出 Token', '总 Token', '费用', '最近使用', '首 Token P90', 'TPOT P90'])
     expect(router.currentRoute.value.query).toEqual({}) // defaults are not written to the URL
     expect($('[data-test=usage-teams]')).toBeNull()
   })
 
-  it('输入 is all the input (the cache in it); thousands separators; input + output is the Token column', async () => {
-    await mount('admin@gatex.dev', 0, '/team/dashboard?team=3&range_from=2026-11-01&range_to=2026-11-30')
-    expect(calls()[0].params).toMatchObject({ start: '2026-11-01', end: '2026-11-30' })
-    const carol = memberRows().find((r) => cells(r)[0].includes('carol@gatex.dev'))!
-    const c = cells(carol)
-    expect(c[1]).toMatch(/^\d{1,3}(,\d{3})*$/)
-    const m = (s: string) => Number(s.replace(/,/g, ''))
-    expect(c[3]).toMatch(/^(\d+\.\d%|0%|100%|-)$/)
-    expect(m(c[5])).toBe(m(c[2]) + m(c[4]))
-    expect(c[6]).toBe('$0.0000')
-  })
-
-  it('a member with input 707, cache read 535296, cache write 10 and output 100: 输入 536,013, 缓存命中率 99.9%, and 输入 + 输出 is the Token column', async () => {
-    const metrics = { requests: 4, input_tokens: 707, output_tokens: 100, cache_creation_tokens: 10, cache_read_tokens: 535296, total_tokens: 536113 }
-    const row = { ...metrics, member_id: 31, native_user_id: 31, gatex_user_id: 31, email: 'cache@gatex.dev', display_name: 'Cache', team_id: 2, team_code: 'T', member_status: 'active', today_cost: 0.5, cost: 1.5 }
-    await mount('alice@gatex.dev', 0, '/team/dashboard', async () => {
-      setMockFault({
-        method: 'GET',
-        path: '/gatex/team/teams/:id/usage',
-        body: { code: 0, message: 'success', data: { ...metrics, total_cost: 1.5, today_cost: 0.5, unlisted_cost: 0, unlisted_usage: { requests: 0, input_tokens: 0, output_tokens: 0, cache_creation_tokens: 0, cache_read_tokens: 0, total_tokens: 0 }, by_member: [row], member_count: 1 } }
-      })
-    })
-    const c = cells(memberRows().find((r) => cells(r)[0].includes('cache@gatex.dev'))!)
-    expect(c.slice(2, 6)).toEqual(['536,013', '99.9%', '100', '536,113'])
-  })
-
-  it('输入 Token sorts on the total input, not on the uncached part; a member without input has no hit rate', async () => {
-    const zero = { requests: 0, input_tokens: 0, output_tokens: 0, cache_creation_tokens: 0, cache_read_tokens: 0, total_tokens: 0 }
-    const member = (id: number, m: Partial<typeof zero>) => {
-      const x = { ...zero, ...m }
-      return { ...x, total_tokens: x.input_tokens + x.output_tokens + x.cache_creation_tokens + x.cache_read_tokens, member_id: id, native_user_id: id, gatex_user_id: id, email: `m${id}@gatex.dev`, display_name: `M${id}`, team_id: 2, team_code: 'T', member_status: 'active', today_cost: 0, cost: 0 }
+  it('the ranking agrees with the totals: every member row of /usage, the same figures; its summary counts them', async () => {
+    await mount('admin@gatex.dev', 0, '/team/dashboard?team=3')
+    const usage = await teamUsage(3, { start: dayStr(-29), end: dayStr(0) })
+    const rank = await getTeamRanking(3, { start: dayStr(-29), end: dayStr(0), page_size: 100 })
+    expect(rank.items.map((r) => r.member_id).sort()).toEqual(usage.by_member.map((m) => m.member_id).sort())
+    for (const m of usage.by_member) {
+      const r = rank.items.find((x) => x.member_id === m.member_id)!
+      expect([r.requests, r.total_tokens, r.cost]).toEqual([m.requests, m.total_tokens, m.cost])
     }
-    // uncached input order: M3 0 < M1 100 < M2 900; total input order: M3 0 < M2 900 < M1 5,100
-    const rows = [member(1, { requests: 1, input_tokens: 100, cache_read_tokens: 5000 }), member(2, { requests: 1, input_tokens: 900 }), member(3, {})]
+    expect(rank.totals.requests + rank.unlisted.requests).toBe(usage.requests)
+    expect(text('[data-test=usage-ranking]')).toContain(`共 ${rank.all} 人，其中 ${rank.active} 人有用量`)
+    // the page shows the server's first ten, by total Token
+    expect(col('总 Token')).toEqual(rank.items.slice(0, 10).map((r) => formatCompact(r.total_tokens)))
+    expect(col('首 Token P90')).toEqual(rank.items.slice(0, 10).map((r) => msText(r.latency.ttft_p90_ms)))
+  })
+
+  it('输入 is all the input (the cache in it), with a header that says so; 缓存命中率 is behind 列设置', async () => {
+    const metrics = { requests: 4, input_tokens: 707, output_tokens: 100, cache_creation_tokens: 10, cache_read_tokens: 535296, total_tokens: 536113, cost: 1.5 }
+    const real = await getTeamRanking(2, { start: dayStr(-29), end: dayStr(0) })
+    const row = { ...real.items[0], ...metrics, email: 'cache@gatex.dev', display_name: 'Cache', cache_hit_rate: 535296 / 536013 }
     await mount('alice@gatex.dev', 0, '/team/dashboard', async () => {
-      setMockFault({
-        method: 'GET',
-        path: '/gatex/team/teams/:id/usage',
-        body: { code: 0, message: 'success', data: { ...zero, requests: 2, total_tokens: 6000, total_cost: 0, today_cost: 0, unlisted_cost: 0, unlisted_usage: zero, by_member: rows, member_count: 3 } }
-      })
+      setMockFault({ method: 'GET', path: '/gatex/team/teams/:id/usage/ranking', body: { code: 0, message: 'success', data: { ...real, items: [row], total: 1, all: 1, active: 1 } } })
     })
-    const th = $$('[data-test=usage-members] thead th').find((x) => x.textContent!.includes('输入 Token'))!
-    const inputs = () => memberRows().map((r) => cells(r)[2])
-    click(th)
+    expect(cells(memberRows()[0])[heads().indexOf('输入 Token')]).toBe(formatCompact(536013))
+    expect(col('总 Token')).toEqual([formatCompact(536113)])
+    expect($$('[data-test=ranking-table] thead th').find((h) => h.textContent!.trim() === '输入 Token')!.querySelector('[title]')!.getAttribute('title')).toContain('缓存')
+    expect(heads()).not.toContain('缓存命中率')
+  })
+
+  it('a header asks the server for that order from page 1, largest first; the order is in the address as rank_sort, and nothing else is read again', async () => {
+    const { router } = await mount('admin@gatex.dev', 0, '/team/dashboard?team=3')
+    click($$('[data-test=ranking-table] thead th').find((x) => x.textContent!.trim() === '输入 Token'))
+    await waitFor(() => rankCalls().length === 2)
+    expect(rankCalls()[1].params).toMatchObject({ sort_by: 'total_input_tokens', sort_order: 'desc', page: 1 })
+    await waitFor(() => router.currentRoute.value.query.rank_sort === 'total_input_tokens')
+    expect(router.currentRoute.value.query).toMatchObject({ team: '3', rank_sort: 'total_input_tokens', rank_order: 'desc' })
     await flushPromises()
-    expect(inputs()).toEqual(['0', '900', '5,100'])
-    click(th)
-    await flushPromises()
-    expect(inputs()).toEqual(['5,100', '900', '0'])
-    // 5,000 of 5,100 is read from the cache: 98.0%; none read is 0%; no input at all is the placeholder
-    const rate = (email: string) => cells(memberRows().find((r) => cells(r)[0].includes(email))!)[3]
-    expect([rate('m1@'), rate('m2@'), rate('m3@')]).toEqual(['98.0%', '0%', '-'])
+    expect(calls()).toHaveLength(1)
+    expect(trendCalls()).toHaveLength(1)
+  })
+
+  it('the order and the dimension come from the address', async () => {
+    await mount('admin@gatex.dev', 0, '/team/dashboard?team=3&rank=keys&rank_sort=cost&rank_order=asc')
+    expect(rankCalls()[0].params).toMatchObject({ dim: 'key', sort_by: 'cost', sort_order: 'asc' })
+    expect(heads().slice(0, 3)).toEqual(['#', 'API Key', '所属成员'])
+  })
+
+  it('a member opens 调用明细 (团队) with that member, a key with that key; the team, range and 含下级 go along', async () => {
+    const { router } = await mount('admin@gatex.dev', 0, '/team/dashboard?team=3&subtree=1&range_from=2026-11-01&range_to=2026-11-30')
+    const first = await getTeamRanking(3, { start: '2026-11-01', end: '2026-11-30', subtree: true })
+    click($$('[data-test=ranking-open-user]')[0])
+    await waitFor(() => router.currentRoute.value.path === '/usage/team')
+    expect(router.currentRoute.value.query).toEqual({ team: '3', subtree: '1', range_from: '2026-11-01', range_to: '2026-11-30', member: String(first.items[0].member_id) })
+    cleanup()
+    cap.stop()
+    const keys = await mount('admin@gatex.dev', 0, '/team/dashboard?team=3&rank=keys')
+    const k = await getTeamRanking(3, { start: dayStr(-29), end: dayStr(0), dim: 'key' })
+    click($$('[data-test=ranking-open-key]')[0])
+    await waitFor(() => keys.router.currentRoute.value.path === '/usage/team')
+    expect(keys.router.currentRoute.value.query).toMatchObject({ team: '3', member: String(k.items[0].member_id), key: String(k.items[0].key_id) })
   })
 
   it('a zero-cost row with requests shows ONE short hint; no hint otherwise', async () => {
@@ -312,9 +347,13 @@ describe('TeamDashboardView: totals, members and teams', () => {
 
   it('removed (not yet purged) members stay listed with a status tag; only purged rows form the one unlisted bucket', async () => {
     await mount('admin@gatex.dev', 0, '/team/dashboard?team=3')
-    const frank = memberRows().find((r) => cells(r)[0].includes('frank@gatex.dev'))!
-    expect(frank.querySelector('[data-test=member-status]')!.textContent).toBe('已移除')
-    expect(memberRows().some((r) => cells(r)[0].includes('gone@gatex.dev'))).toBe(false)
+    const all = await getTeamRanking(3, { start: dayStr(-29), end: dayStr(0), page_size: 100 })
+    expect(all.items.some((r) => r.email === 'frank@gatex.dev' && r.member_status === 'removed')).toBe(true)
+    expect(all.items.some((r) => r.email === 'gone@gatex.dev')).toBe(false)
+    const asked = rankCalls().length
+    setInput($('[data-test=ranking-search] input') as HTMLInputElement, 'frank')
+    await waitFor(() => rankCalls().length === asked + 1 && rankReady() && memberRows().length === 1)
+    expect(rowOf('frank@gatex.dev').querySelector('[data-test=member-status]')!.textContent).toBe('已移除')
     const bucket = $('[data-test=usage-unlisted]')!.textContent!.replace(/\s+/g, ' ')
     expect(bucket).toContain('已移除成员')
     expect(bucket).toMatch(/请求数 [\d,]+ · Token [\d,]+ · 费用 \$[\d.]+/)
@@ -329,7 +368,9 @@ describe('TeamDashboardView: totals, members and teams', () => {
     await waitFor(() => !!$('[data-test=usage-teams]'))
     expect(calls().at(-1)!.params.subtree).toBe(1)
     await waitFor(() => router.currentRoute.value.query.subtree === '1')
-    expect($$('[data-test=usage-members] thead th').map((th) => th.textContent!.trim())).toContain('团队')
+    await waitFor(() => rankCalls().length === 2 && rankReady())
+    expect(rankCalls()[1].params.subtree).toBe(1)
+    expect(heads()).toContain('团队')
     const teamRows = $$('[data-test=usage-teams] tbody tr').filter((r) => r.querySelector('td'))
     expect(teamRows.map((r) => cells(r)[0])).toEqual(['研发中心', '平台组'])
     const own = Number(cells(teamRows[0])[3].replace('$', ''))
@@ -337,17 +378,45 @@ describe('TeamDashboardView: totals, members and teams', () => {
     expect(sub).toBeGreaterThan(own)
   })
 
-  it('the member table sorts on the client by clicking a numeric header', async () => {
-    await mount('admin@gatex.dev', 0, '/team/dashboard?team=3')
-    const requests = () => memberRows().map((r) => Number(cells(r)[1].replace(/,/g, '')))
-    const th = $$('[data-test=usage-members] thead th').find((x) => x.textContent!.includes('请求数'))!
-    click(th)
-    await flushPromises()
-    expect(requests()).toEqual([...requests()].sort((a, b) => a - b))
-    click(th)
-    await flushPromises()
-    expect(requests()).toEqual([...requests()].sort((a, b) => b - a))
-    expect(calls()).toHaveLength(1) // no refetch
+  it('搜索 and 重置 read the totals and the ranking again, even with the filters as they were', async () => {
+    await mount('alice@gatex.dev', 0)
+    click(btn('搜索'))
+    await waitFor(() => calls().length === 2 && rankCalls().length === 2)
+    click($('[data-test=qf-reset]'))
+    await waitFor(() => calls().length === 3 && rankCalls().length === 3)
+  })
+
+  it('the card\'s order survives the list\'s own writes (含下级, the team), and the card follows an address that drops it', async () => {
+    const { router } = await mount('admin@gatex.dev', 0, '/team/dashboard?team=3')
+    click($$('[data-test=ranking-table] thead th').find((x) => x.textContent!.trim() === '费用'))
+    await waitFor(() => router.currentRoute.value.query.rank_sort === 'cost')
+    await waitFor(() => rankReady())
+    click($('[data-test=subtree]'))
+    await waitFor(() => router.currentRoute.value.query.subtree === '1')
+    expect(router.currentRoute.value.query).toMatchObject({ team: '3', subtree: '1', rank_sort: 'cost', rank_order: 'desc' })
+    // the new filters read the ranking again, in the same order
+    await waitFor(() => rankCalls().at(-1)!.params.subtree === 1)
+    expect(rankCalls().at(-1)!.params).toMatchObject({ sort_by: 'cost', sort_order: 'desc', page: 1 })
+    await waitFor(() => rankReady())
+    // a link to the bare page (the 团队 tab): the card goes back to its default order and reads it
+    const asked = rankCalls().length
+    await router.replace({ path: '/team/dashboard', query: { team: '3', subtree: '1' } })
+    await waitFor(() => rankCalls().length === asked + 1)
+    expect(rankCalls().at(-1)!.params).toMatchObject({ sort_by: 'total_tokens', sort_order: 'desc' })
+    expect(calls().length).toBeGreaterThan(0)
+  })
+
+  it('a team picked reads the ranking of that team; the card stays while the totals fail', async () => {
+    await mount('alice@gatex.dev', 0)
+    await pickOption($$('label').find((l) => l.textContent === '团队')!.getAttribute('for')!, '平台组（platform）')
+    await waitFor(() => rankCalls().length === 2)
+    expect(rankCalls()[1].url).toContain('/teams/3/usage/ranking')
+    expect(rankCalls()[1].params).toMatchObject({ page: 1 })
+    cleanup()
+    cap.stop()
+    await mount('alice@gatex.dev', 0, '/team/dashboard', async () => setMockFault({ method: 'GET', path: '/gatex/team/teams/:id/usage', status: 500, body: { code: 500, message: 'boom' }, times: 1 }))
+    expect($('[data-test=usage-error]')).toBeTruthy()
+    await waitFor(() => rankReady() && memberRows().length > 0)
   })
 
   it('enforces the 93-day maximum for a deep link: inline message, no request', async () => {
@@ -393,5 +462,127 @@ describe('TeamDashboardView: totals, members and teams', () => {
     expect(useToast().toasts.value).toHaveLength(0)
     click(btn('重试', $('[data-test=usage-error]')!))
     await waitFor(() => memberRows().length > 0 && !$('[data-test=usage-error]'))
+  })
+})
+
+describe('TeamDashboardView: 用量排行 CSV export', () => {
+  let blobs: Blob[]
+  let names: string[]
+  beforeEach(() => {
+    blobs = []
+    names = []
+    URL.createObjectURL = vi.fn((b: Blob) => (blobs.push(b), 'blob:mock')) as never
+    URL.revokeObjectURL = vi.fn()
+    const realClick = HTMLElement.prototype.click
+    vi.spyOn(HTMLElement.prototype, 'click').mockImplementation(function (this: HTMLElement) {
+      if (this instanceof HTMLAnchorElement && this.download) names.push(this.download)
+      else realClick.call(this)
+    })
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+  const lines = async () => (await readBlob(blobs[0])).replace(/^\u{feff}/u, '').trim().split('\r\n')
+  const range = `range_from=${dayStr(-29)}&range_to=${dayStr(0)}`
+
+  it('reads every row in one page in the card\'s order and writes them, with the removed members as a last line', async () => {
+    await mount('admin@gatex.dev', 0, `/team/dashboard?team=3&${range}`)
+    click($$('[data-test=ranking-table] thead th').find((x) => x.textContent!.trim() === '费用'))
+    await waitFor(() => rankCalls().at(-1)!.params.sort_by === 'cost' && rankReady())
+    const asked = rankCalls().length
+    click($('[data-test=ranking-export]'))
+    await waitFor(() => blobs.length === 1)
+    expect(rankCalls()).toHaveLength(asked + 1)
+    expect(rankCalls().at(-1)!.url).toContain('/teams/3/usage/ranking')
+    expect(rankCalls().at(-1)!.params).toMatchObject({ page: 1, page_size: 5000, sort_by: 'cost', sort_order: 'desc', start: dayStr(-29), end: dayStr(0) })
+    expect(names[0]).toBe(`用量排行-用户-platform-${dayStr(-29)}至${dayStr(0)}.csv`)
+    const rank = await getTeamRanking(3, { start: dayStr(-29), end: dayStr(0), sort_by: 'cost', page_size: 5000 })
+    const l = await lines()
+    expect(l[0].startsWith('排名,成员,邮箱,成员状态,团队,团队编码,请求数,总输入 Token')).toBe(true)
+    expect(l).toHaveLength(rank.items.length + 2)
+    expect(l.slice(1, -1).map((x) => x.split(',')[2])).toEqual(rank.items.map((r) => r.email))
+    expect(l.at(-1)!.startsWith(',已移除成员,')).toBe(true)
+    expect(useToast().toasts.value.map((x) => x.message)).toContain(`已导出 ${rank.items.length} 行`)
+  })
+
+  it('a search leaves the removed members out (their line ignores the search); the key dimension writes keys', async () => {
+    await mount('admin@gatex.dev', 0, `/team/dashboard?team=3&${range}&rank=keys`)
+    const asked = rankCalls().length
+    setInput($('[data-test=ranking-search] input') as HTMLInputElement, 'gatex.dev')
+    await waitFor(() => rankCalls().length === asked + 1 && rankReady())
+    expect(memberRows().length).toBeGreaterThan(0)
+    click($('[data-test=ranking-export]'))
+    await waitFor(() => blobs.length === 1)
+    expect(rankCalls().at(-1)!.params).toMatchObject({ dim: 'key', q: 'gatex.dev', page_size: 5000 })
+    expect(names[0]).toBe(`用量排行-API Key-platform-${dayStr(-29)}至${dayStr(0)}.csv`)
+    const l = await lines()
+    expect(l[0].startsWith('排名,Key 名称,Key,Key 状态,成员,邮箱')).toBe(true)
+    expect(l.length).toBeGreaterThan(1)
+    expect(l.slice(1).every((x) => x.includes('@gatex.dev'))).toBe(true)
+    expect(l.some((x) => x.includes('已移除成员'))).toBe(false)
+  })
+
+  it('a 429 is waited out (said in the card) and the read asked again', async () => {
+    await mount('admin@gatex.dev', 0, `/team/dashboard?team=3&${range}`)
+    const asked = rankCalls().length
+    setMockFault({ method: 'GET', path: '/gatex/team/teams/:id/usage/ranking', status: 429, headers: { 'retry-after': '1' }, body: { code: 429, message: 'slow down' }, times: 1 })
+    click($('[data-test=ranking-export]'))
+    await waitFor(() => $('[data-test=ranking-export-progress]')?.textContent?.includes('1 秒后重试') === true)
+    expect($('[data-test=ranking-export-cancel]')).toBeTruthy()
+    await waitFor(() => blobs.length === 1, 5000)
+    expect(rankCalls()).toHaveLength(asked + 2)
+    expect($('[data-test=ranking-export-progress]')).toBeNull()
+  })
+
+  it('取消导出 then 导出 again: one file, of the second export', async () => {
+    await mount('admin@gatex.dev', 0, `/team/dashboard?team=3&${range}`)
+    setMockFault({ method: 'GET', path: '/gatex/team/teams/:id/usage/ranking', delayMs: 600, times: 1 })
+    click($('[data-test=ranking-export]'))
+    await waitFor(() => !!$('[data-test=ranking-export-cancel]'))
+    click($('[data-test=ranking-export-cancel]'))
+    await waitFor(() => !!$('[data-test=ranking-export]'))
+    expect(useToast().toasts.value.map((x) => x.message)).toContain('导出已取消')
+    setMockFault({ method: 'GET', path: '/gatex/team/teams/:id/usage/ranking', delayMs: 300, times: 1 })
+    click($('[data-test=ranking-export]'))
+    await waitFor(() => !!$('[data-test=ranking-export-progress]'))
+    await waitFor(() => blobs.length === 1)
+    await new Promise((r) => setTimeout(r, 700))
+    expect(blobs).toHaveLength(1)
+    expect(rankCalls().at(-1)!.params).toMatchObject({ page_size: 5000 })
+  })
+
+  it('a file cut at the cap says so under the filters, until the card changes', async () => {
+    await mount('admin@gatex.dev', 0, `/team/dashboard?team=3&${range}`)
+    const real = await getTeamRanking(3, { start: dayStr(-29), end: dayStr(0), page_size: 5000 })
+    setMockFault({ method: 'GET', path: '/gatex/team/teams/:id/usage/ranking', body: { code: 0, message: 'success', data: { ...real, total: 6000 } }, times: 1 })
+    click($('[data-test=ranking-export]'))
+    await waitFor(() => blobs.length === 1)
+    expect($('[data-test=ranking-export-note]')!.textContent).toBe(`共 6,000 行，文件只含按当前排序的前 ${real.items.length} 行。`)
+    click($$('[data-test=ranking-table] thead th').find((x) => x.textContent!.trim() === '费用'))
+    await waitFor(() => !$('[data-test=ranking-export-note]'))
+  })
+
+  it('a failed export says why and writes no file; the card stays as it was', async () => {
+    await mount('admin@gatex.dev', 0, `/team/dashboard?team=3&${range}`)
+    const shown = memberRows().length
+    setMockFault({ method: 'GET', path: '/gatex/team/teams/:id/usage/ranking', status: 500, body: { code: 500, message: 'boom' }, times: 1 })
+    click($('[data-test=ranking-export]'))
+    await waitFor(() => useToast().toasts.value.some((x) => x.message === '导出失败：boom'))
+    expect(blobs).toHaveLength(0)
+    expect(memberRows()).toHaveLength(shown)
+    expect($('[data-test=ranking-export]')).toBeTruthy()
+  })
+
+  it('a change of the filters while it reads cancels it: no file of the old filters', async () => {
+    await mount('admin@gatex.dev', 0, `/team/dashboard?team=3&${range}`)
+    setMockFault({ method: 'GET', path: '/gatex/team/teams/:id/usage/ranking', delayMs: 600, times: 1 })
+    click($('[data-test=ranking-export]'))
+    await waitFor(() => !!$('[data-test=ranking-export-progress]'))
+    click($('[data-test=subtree]'))
+    await waitFor(() => !$('[data-test=ranking-export-progress]') && rankReady())
+    await new Promise((r) => setTimeout(r, 800))
+    expect(blobs).toHaveLength(0)
+    expect(useToast().toasts.value.map((x) => x.message)).toContain('导出已取消')
+    expect($('[data-test=ranking-export]')).toBeTruthy()
   })
 })

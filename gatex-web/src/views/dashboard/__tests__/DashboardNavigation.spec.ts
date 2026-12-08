@@ -26,7 +26,7 @@ describe('the dashboard\'s drill-downs are routes of the app, not paths that som
     await router.isReady()
     mountReal(RouterView, { global: { plugins: [router, pinia] } })
     expect(router.currentRoute.value.name).toBe('platform-dashboard')
-    await waitFor(() => !!$('[data-test=dash-model-link]') && !!$('[data-test=dash-user-link]'))
+    await waitFor(() => !!$('[data-test=dash-model-link]') && !!$('[data-test=ranking-open-user]'))
 
     click($$('[data-test=dash-model-link]').find((e) => e.textContent === 'gpt-5'))
     await waitFor(() => router.currentRoute.value.name === 'platform-dashboard-model' && title() === 'gpt-5')
@@ -35,10 +35,10 @@ describe('the dashboard\'s drill-downs are routes of the app, not paths that som
     // the way back is the path's first step
     expect($('[data-test=page-back]')).toBeNull()
     click($('[data-test=dash-breadcrumbs] a'))
-    await waitFor(() => router.currentRoute.value.name === 'platform-dashboard' && !!$('[data-test=dash-user-link]'))
+    await waitFor(() => router.currentRoute.value.name === 'platform-dashboard' && !!$('[data-test=ranking-open-user]'))
     expect(router.currentRoute.value.query).toMatchObject({ start: '2026-11-20T00:00', end: '2026-11-21T00:00', granularity: 'hour' })
 
-    click($$('[data-test=dash-user-link]').find((e) => e.textContent === 'Alice'))
+    click($$('[data-test=ranking-open-user]').find((e) => e.textContent === 'Alice'))
     await waitFor(() => router.currentRoute.value.name === 'platform-dashboard-user' && title() === 'Alice')
     expect(router.currentRoute.value.params.userId).toBe('1002')
 

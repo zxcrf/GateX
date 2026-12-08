@@ -57,10 +57,11 @@ var (
 	ErrReconcileFailed = errors.New("gatex catalog: the public gateway could not be updated")
 	// ErrNoUpstream: publication is not wired (no upstream services).
 	ErrNoUpstream = errors.New("gatex catalog: publication is not available")
-	// ErrAccessConflict: the code is an allowlist candidate form of another
-	// served code (or the reverse) whose access differs, so the group
-	// allowlist could not tell them apart (AccessConflictError names it).
-	ErrAccessConflict = errors.New("gatex catalog: the code is a variant of a served code with other access")
+	// ErrAccessConflict: a name of the model (its code or an alias) is an
+	// allowlist candidate form of another served model's name (or the
+	// reverse), and the two models are not both open, so the allowlist could
+	// not tell them apart (AccessConflictError names both).
+	ErrAccessConflict = errors.New("gatex catalog: a name of the model is a variant of another served model's name, and the two are not both open")
 	// ErrForeignPublicObject: upstream has a group or channel under GateX's
 	// public name that GateX did not make; rename it, GateX will not take it.
 	ErrForeignPublicObject = errors.New("gatex catalog: an upstream group or channel already uses GateX's public name and was not made by GateX")
@@ -74,7 +75,7 @@ type AccessConflictError struct {
 }
 
 func (e *AccessConflictError) Error() string {
-	return fmt.Sprintf("gatex catalog: %s and %s are variants of one model name with different access", e.Code, e.Other)
+	return fmt.Sprintf("gatex catalog: %s and %s are variants of one model name, and their models are not both open", e.Code, e.Other)
 }
 
 func (e *AccessConflictError) Unwrap() error { return ErrAccessConflict }
@@ -312,30 +313,60 @@ func (s *Service) publishable(ctx context.Context, m *Model, v *Version) error {
 }
 
 // accessConflict refuses a code that the group allowlist cannot tell apart
-// from another served code (published, or queued for publication) whose access
-// differs: upstream's allowlist also admits candidate forms of an entry (the
-// Claude -thinking suffix, an OpenAI reasoning-effort suffix, a models/
-// prefix; service.GroupModelAllowlist.Allows), so a granted code could be
-// reached through a public one, or the reverse.
+// from a name of another served model (published, or queued for publication)
+// unless both models are open to everybody: upstream's allowlist also admits
+// candidate forms of an entry (the Claude -thinking suffix, an OpenAI
+// reasoning-effort suffix, a models/ prefix; service.GroupModelAllowlist.Allows),
+// so a granted code could be reached through a public one, the reverse, or
+// one granted model through another one's holders.
+//
+// Every name of the model counts (its code and its aliases), against every
+// name of the other served models (theirs too).
 func accessConflict(ctx context.Context, q querier, modelID int64, code, access string) error {
 	// Serialise with every other check-then-write of the same kind (a write
 	// skew would let two models each pass against the other's old access).
-	if _, err := q.ExecContext(ctx, `SELECT 1 FROM gatex_public_gateway WHERE id = 1 FOR UPDATE`); err != nil {
+	if err := lockNames(ctx, q); err != nil {
 		return fmt.Errorf("gatex catalog: access conflicts: %w", err)
 	}
-	rows, err := q.QueryContext(ctx, `SELECT code FROM gatex_models
-WHERE id <> $1 AND access <> $2 AND (status = 'published' OR pending_action = 'publish') ORDER BY code`, modelID, access)
+	own, err := aliasNames(ctx, q, []int64{modelID})
+	if err != nil {
+		return err
+	}
+	return servedNameConflict(ctx, q, modelID, append([]string{code}, own[modelID]...), access, 0)
+}
+
+// servedNameConflict compares names (of model modelID, whose access is
+// access) with every name of the other served models, except the alias row
+// skipAlias (an alias being moved to modelID: it leaves its old model). Two
+// models open to everybody may share candidate forms (anybody may call
+// either); any other pair may not. The caller holds lockNames (it is taken
+// again here, harmlessly).
+func servedNameConflict(ctx context.Context, q querier, modelID int64, names []string, access string, skipAlias int64) error {
+	if err := lockNames(ctx, q); err != nil {
+		return fmt.Errorf("gatex catalog: access conflicts: %w", err)
+	}
+	rows, err := q.QueryContext(ctx, `SELECT m.code, m.access FROM gatex_models m
+WHERE m.id <> $1 AND (m.status = 'published' OR m.pending_action = 'publish')
+UNION ALL
+SELECT a.alias, m.access FROM gatex_model_aliases a JOIN gatex_models m ON m.id = a.model_id
+WHERE m.id <> $1 AND (m.status = 'published' OR m.pending_action = 'publish') AND a.id <> $2
+ORDER BY 1`, modelID, skipAlias)
 	if err != nil {
 		return fmt.Errorf("gatex catalog: access conflicts: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
-		var other string
-		if err := rows.Scan(&other); err != nil {
+		var other, otherAccess string
+		if err := rows.Scan(&other, &otherAccess); err != nil {
 			return err
 		}
-		if candidateForms(code, other) {
-			return &AccessConflictError{Code: code, Other: other}
+		if access == AccessAll && otherAccess == AccessAll {
+			continue
+		}
+		for _, name := range names {
+			if candidateForms(name, other) {
+				return &AccessConflictError{Code: name, Other: other}
+			}
 		}
 	}
 	return rows.Err()
@@ -344,24 +375,36 @@ WHERE id <> $1 AND access <> $2 AND (status = 'published' OR pending_action = 'p
 // dropConflicts is the last line against a variant collision (the checks at
 // publish and access time can be raced, or a code can be renamed under a
 // pending publication): every granted model of the target that is a candidate
-// form of an open one (or the reverse) is taken out of the target and comes
-// back as failed with an AccessConflictError, so the group serves neither it
-// nor its route. The granted side is dropped: failing closed.
+// form of another model (open, or granted too) is taken out of the target and
+// comes back as failed with an AccessConflictError, so the group serves
+// neither it nor its route. The granted side is dropped, both sides when both
+// are granted: failing closed. Two open models may share candidate forms.
 func dropConflicts(t Target) (Target, map[int64]error) {
-	var open, granted []TargetModel
-	for _, m := range t.Models {
-		if m.Access == AccessAll {
-			open = append(open, m)
-		} else {
-			granted = append(granted, m)
-		}
-	}
 	bad := map[int64]error{}
-	for _, g := range granted {
-		for _, o := range open {
-			if candidateForms(g.Code, o.Code) {
-				bad[g.ModelID] = &AccessConflictError{Code: g.Code, Other: o.Code}
-				break
+	clash := func(a, b TargetModel) (string, string, bool) {
+		for _, an := range a.Names() {
+			for _, bn := range b.Names() {
+				if candidateForms(an, bn) {
+					return an, bn, true
+				}
+			}
+		}
+		return "", "", false
+	}
+	for i, a := range t.Models {
+		for _, b := range t.Models[i+1:] {
+			if a.Access == AccessAll && b.Access == AccessAll {
+				continue
+			}
+			an, bn, ok := clash(a, b)
+			if !ok {
+				continue
+			}
+			if a.Access != AccessAll && bad[a.ModelID] == nil {
+				bad[a.ModelID] = &AccessConflictError{Code: an, Other: bn}
+			}
+			if b.Access != AccessAll && bad[b.ModelID] == nil {
+				bad[b.ModelID] = &AccessConflictError{Code: bn, Other: an}
 			}
 		}
 	}
@@ -486,6 +529,17 @@ FROM gatex_models WHERE status = 'published' OR pending_action IS NOT NULL ORDER
 	if err != nil {
 		return Target{}, nil, nil, err
 	}
+	mids := make([]int64, 0, len(rs))
+	for i := range rs {
+		mids = append(mids, rs[i].m.ModelID)
+	}
+	aliases, err := aliasNames(ctx, q, mids)
+	if err != nil {
+		return Target{}, nil, nil, err
+	}
+	for i := range rs {
+		rs[i].m.Aliases = aliases[rs[i].m.ModelID]
+	}
 	build := func(base TargetModel, v *Version) TargetModel {
 		m := base
 		m.BillingMode, m.Prices, m.Sources = v.BillingMode, v.Prices, nil
@@ -540,7 +594,7 @@ func (s *Service) Reconcile(ctx context.Context) (*ReconcileResult, error) {
 	if err != nil {
 		return res, s.recordFailure(ctx, s.db, nil, nil, nil, stepErr("reconcile connection", err))
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock($1::int4, $2::int4)`, PublishLockNamespace, PublishLockKey); err != nil {
 		return res, s.recordFailure(ctx, s.db, nil, nil, nil, stepErr("reconcile lock", err))
 	}
@@ -563,7 +617,7 @@ func (s *Service) Reconcile(ctx context.Context) (*ReconcileResult, error) {
 	}
 	r := &reconciler{s: s, conn: conn, st: st, target: target, codes: codes, res: res,
 		accts: map[int64]*acctState{}, srcFail: map[srcKey]error{}, failed: failed,
-		next: Summary{Routes: map[string]string{}, Pricing: map[string]PricingSummary{}, Accounts: map[string]AccountSummary{}}}
+		next: Summary{Routes: map[string]string{}, Pricing: map[string]PricingSummary{}, Aliases: map[string]string{}, Accounts: map[string]AccountSummary{}}}
 	if rerr := r.run(ctx); rerr != nil {
 		r.report()
 		return res, s.recordFailure(ctx, conn, intents, r.failed, codes, rerr)
@@ -782,17 +836,32 @@ func (r *reconciler) run(ctx context.Context) error {
 		// (or on their published version) for the rest of the run.
 		r.settle()
 		want = r.eff.Allowlist()
-		if err := r.channel(ctx); err != nil {
+		// An alias moving to another model never bills one model's calls at
+		// the other's lower price: its price entry is the higher of the two
+		// until its route is rewritten, or (billing modes differ) its route
+		// goes first and the alias is refused until both are written again.
+		rt := r.eff.RetargetsFrom(r.st.Summary)
+		if len(rt.Unroute) > 0 {
+			if err := r.unroute(ctx, rt.Unroute); err != nil {
+				return err
+			}
+		}
+		if err := r.channel(ctx, rt.Hold); err != nil {
 			return err
 		}
 		if err := r.routes(ctx); err != nil {
 			return err
+		}
+		if len(rt.Hold) > 0 {
+			if err := r.channel(ctx, nil); err != nil {
+				return err
+			}
 		}
 	} else {
 		if err := r.routes(ctx); err != nil {
 			return err
 		}
-		if err := r.channel(ctx); err != nil {
+		if err := r.channel(ctx, nil); err != nil {
 			return err
 		}
 		r.accounts(ctx)
@@ -805,18 +874,21 @@ func (r *reconciler) run(ctx context.Context) error {
 	return nil
 }
 
-// adds reports whether the target adds anything: a code to the allowlist, or
-// a route, a price or a source account that is not applied yet.
+// adds reports whether the target adds anything: a name to the allowlist, or
+// a route (or an alias's new model), a price or a source account that is not
+// applied yet.
 func (r *reconciler) adds(cur, want []string) bool {
 	if len(minus(want, cur)) > 0 {
 		return true
 	}
 	prev := r.st.Summary
-	for _, m := range r.eff.Models {
-		if _, ok := prev.Routes[m.Code]; !ok {
+	for name, w := range r.eff.RouteWants() {
+		if _, ok := prev.Routes[name]; !ok || prev.routeUpstream(name) != w.Upstream {
 			return true
 		}
-		if p, ok := prev.Pricing[m.Code]; !ok || p.BillingMode != m.BillingMode || !p.Prices.Equal(m.Prices) {
+	}
+	for name, w := range r.eff.PricingWants() {
+		if p, ok := prev.Pricing[name]; !ok || p.BillingMode != w.BillingMode || !p.Prices.Equal(w.Prices) {
 			return true
 		}
 	}
@@ -1214,16 +1286,21 @@ WHERE id = 1`, key, string(raw))
 
 // channel: restricted to the catalog codes, billed by the requested model, one
 // pricing entry per code, no channel-level mapping, bound to the group only.
-func (r *reconciler) channel(ctx context.Context) error {
+// hold overrides the price of the names in it (Retarget.Hold).
+func (r *reconciler) channel(ctx context.Context, hold map[string]PricingSummary) error {
 	up := r.s.up
 	cid := r.next.ChannelID
 	ch, err := up.GetChannel(ctx, cid)
 	if err != nil {
 		return stepErr(fmt.Sprintf("read public channel %d", cid), err)
 	}
-	want := r.eff.Pricing()
-	for _, m := range r.eff.Models {
-		r.next.Pricing[m.Code] = PricingSummary{Platform: m.Platform, BillingMode: m.BillingMode, Prices: m.Prices}
+	prices := r.eff.PricingWants()
+	for name, p := range hold {
+		prices[name] = p
+	}
+	want := pricingList(prices)
+	for name, p := range prices {
+		r.next.Pricing[name] = p
 	}
 	if channelMatches(ch, r.group.ID, r.next.Pricing) {
 		return nil
@@ -1286,8 +1363,11 @@ func pricingDiff(have []service.ChannelModelPricing, want map[string]PricingSumm
 	return out
 }
 
-// routes: one enabled exact route per code to the model's platform (a code
-// without a route is a 400 in a composite group); nothing else.
+// routes: one enabled exact route per public name to the model's platform (a
+// name without a route is a 400 in a composite group): a code's route sends
+// the code on, an alias's route rewrites the request to its model's code
+// (upstream's composite middleware does it before any handler reads the
+// body). Nothing else.
 func (r *reconciler) routes(ctx context.Context) error {
 	up := r.s.up
 	gid := r.group.ID
@@ -1295,18 +1375,15 @@ func (r *reconciler) routes(ctx context.Context) error {
 	if err != nil {
 		return stepErr("list routes", err)
 	}
-	want := map[string]string{}
-	for _, m := range r.eff.Models {
-		want[m.Code] = m.Platform
-	}
+	want := r.eff.RouteWants()
 	done := map[string]bool{}
 	for _, rt := range have {
-		p, ok := want[rt.PublicModel]
+		w, ok := want[rt.PublicModel]
 		switch {
-		case ok && !done[rt.PublicModel] && routeMatches(rt, p):
+		case ok && !done[rt.PublicModel] && routeMatches(rt, w.Platform, w.Upstream):
 			done[rt.PublicModel] = true
 		case ok && !done[rt.PublicModel]:
-			if _, err := up.UpdateCompositeRoute(ctx, gid, rt.ID, routeInput(rt.PublicModel, p)); err != nil {
+			if _, err := up.UpdateCompositeRoute(ctx, gid, rt.ID, routeInput(rt.PublicModel, w)); err != nil {
 				return stepErr("update route "+rt.PublicModel, err)
 			}
 			done[rt.PublicModel] = true
@@ -1318,34 +1395,57 @@ func (r *reconciler) routes(ctx context.Context) error {
 			r.change("route %s deleted", rt.PublicModel)
 		}
 	}
-	codes := make([]string, 0, len(want))
-	for code := range want {
-		codes = append(codes, code)
-	}
-	sort.Strings(codes)
-	for _, code := range codes {
-		if done[code] {
+	for _, name := range sortedKeys(want) {
+		if done[name] {
 			continue
 		}
-		if _, err := up.CreateCompositeRoute(ctx, gid, routeInput(code, want[code])); err != nil {
-			return stepErr("create route "+code, err)
+		if _, err := up.CreateCompositeRoute(ctx, gid, routeInput(name, want[name])); err != nil {
+			return stepErr("create route "+name, err)
 		}
-		r.change("route %s created", code)
+		r.change("route %s created", name)
 	}
-	for code, p := range want {
-		r.next.Routes[code] = p
+	for name, w := range want {
+		r.next.Routes[name] = w.Platform
+	}
+	for alias, code := range r.eff.AliasesOf() {
+		r.next.Aliases[alias] = code
 	}
 	return nil
 }
 
-func routeInput(code, platform string) service.CompositeRouteInput {
-	return service.CompositeRouteInput{PublicModel: code, MatchType: service.CompositeRouteMatchExact, TargetPlatform: platform,
-		UpstreamModel: code, Endpoint: service.CompositeRouteEndpointAny, Enabled: true, Notes: "GateX 模型目录"}
+// unroute deletes the routes of names (Retarget.Unroute), nothing else: the
+// composite group refuses a name without a route.
+func (r *reconciler) unroute(ctx context.Context, names map[string]bool) error {
+	up := r.s.up
+	gid := r.group.ID
+	have, err := up.ListCompositeRoutes(ctx, gid)
+	if err != nil {
+		return stepErr("list routes", err)
+	}
+	for _, rt := range have {
+		if !names[rt.PublicModel] {
+			continue
+		}
+		if err := up.DeleteCompositeRoute(ctx, gid, rt.ID); err != nil {
+			return stepErr("delete route "+rt.PublicModel, err)
+		}
+		r.change("route %s deleted while %s moves to another billing mode", rt.PublicModel, rt.PublicModel)
+	}
+	return nil
 }
 
-func routeMatches(rt service.CompositeModelRoute, platform string) bool {
+func routeInput(name string, w RouteWant) service.CompositeRouteInput {
+	notes := "GateX 模型目录"
+	if w.Upstream != name {
+		notes = "GateX 模型目录映射 → " + w.Upstream
+	}
+	return service.CompositeRouteInput{PublicModel: name, MatchType: service.CompositeRouteMatchExact, TargetPlatform: w.Platform,
+		UpstreamModel: w.Upstream, Endpoint: service.CompositeRouteEndpointAny, Enabled: true, Notes: notes}
+}
+
+func routeMatches(rt service.CompositeModelRoute, platform, upstream string) bool {
 	return rt.MatchType == service.CompositeRouteMatchExact && rt.TargetPlatform == platform && rt.Enabled &&
-		rt.UpstreamModel == rt.PublicModel && rt.Endpoint == service.CompositeRouteEndpointAny
+		rt.UpstreamModel == upstream && rt.Endpoint == service.CompositeRouteEndpointAny
 }
 
 // groupAccountIDs lists the accounts bound to a group, through upstream's
@@ -1433,7 +1533,7 @@ func (s *Service) Drift(ctx context.Context) ([]Drift, error) {
 			switch {
 			case !ok:
 				out = append(out, driftf("route", rt.PublicModel, "route not made by GateX"))
-			case !routeMatches(rt, p) || seen[rt.PublicModel]:
+			case !routeMatches(rt, p, sum.routeUpstream(rt.PublicModel)) || seen[rt.PublicModel]:
 				out = append(out, driftf("route", rt.PublicModel, "route changed"))
 			}
 			seen[rt.PublicModel] = true

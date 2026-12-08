@@ -2,42 +2,42 @@
   <section class="gx-card min-w-0 p-4" data-test="dash-models">
     <CardHeader :title="t('dash.models.title')" :subtitle="t('dash.models.subtitle')">
       <template v-if="options" #action>
-        <div class="w-52 max-w-full">
+        <div class="w-44 max-w-full">
           <GxSelect id="dash-model" :model-value="selected" :options="modelOptions" :placeholder="t('team.dashboard.model')" :aria-label="t('team.dashboard.model')" clearable data-test="dash-model-filter" @update:model-value="(v) => emit('update:selected', typeof v === 'string' ? v : '')" />
         </div>
       </template>
     </CardHeader>
-    <GxSkeleton v-if="state.loading && !state.data" height="260px" />
+    <GxSkeleton v-if="state.loading && !state.data" :height="`${BODY}px`" />
     <PanelError v-else-if="state.error" :message="state.error" data-test="dash-models-error" @retry="emit('retry')" />
-    <GxEmpty v-else-if="rows.length === 0" class="min-h-[260px]" data-test="dash-models-empty">{{ t('chart.noData') }}</GxEmpty>
-    <!-- AIStack: a 220px ring and the table beside it -->
-    <!-- side by side when the card is wide (one column, or the widest screens); stacked in a narrow third -->
-    <div v-else class="grid min-h-[260px] items-center gap-4 lg:grid-cols-[220px_minmax(0,1fr)] xl:grid-cols-1 2xl:grid-cols-[220px_minmax(0,1fr)]">
-      <div class="justify-self-center lg:justify-self-start xl:justify-self-center 2xl:justify-self-start">
-        <DonutChart :slices="slices" :size="220" :legend="false" :aria-label="t('dash.models.title')" />
+    <GxEmpty v-else-if="rows.length === 0" :style="{ height: `${BODY}px` }" data-test="dash-models-empty">{{ t('chart.noData') }}</GxEmpty>
+    <!-- A small ring and its table, together as high as the trend chart of the same row (BODY); past that the table scrolls. Beside each other
+         where the card is wide (alone on its row, or a third of the widest screens); the ring above in a narrow third and on a phone. -->
+    <div v-else class="grid content-center items-center gap-4 sm:grid-cols-[120px_minmax(0,1fr)] sm:gap-5 xl:grid-cols-1 xl:gap-4 2xl:grid-cols-[120px_minmax(0,1fr)] 2xl:gap-5" :style="{ minHeight: `${BODY}px` }">
+      <div class="justify-self-center">
+        <DonutChart :slices="slices" :size="120" :legend="false" :aria-label="t('dash.models.title')" />
       </div>
-      <div class="max-h-[240px] min-w-0 overflow-y-auto overflow-x-hidden">
-      <table class="w-full table-fixed text-xs" data-test="dash-models-table">
-        <thead class="text-ink-500">
-          <tr>
-            <th class="pb-2 text-left font-medium">{{ t('team.dashboard.model') }}</th>
-            <th class="w-16 whitespace-nowrap pb-2 text-right font-medium">{{ t('team.usage.requests') }}</th>
-            <th class="w-16 whitespace-nowrap pb-2 text-right font-medium">Token</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="(r, i) in rows" :key="r.model" class="border-t border-border">
-            <td class="py-2">
-              <span class="flex min-w-0 items-center gap-2">
-                <span :class="['h-2.5 w-2.5 shrink-0 rounded-full', SERIES_CLASSES[i % SERIES_CLASSES.length].bg]" aria-hidden="true"></span>
-                <button type="button" class="min-w-0 truncate text-left font-medium gx-link" :title="r.model" data-test="dash-model-link" @click="emit('open', r.model)">{{ r.model }}</button>
-              </span>
-            </td>
-            <td class="py-2 text-right tabular-nums text-ink-500">{{ formatNumber(r.requests) }}</td>
-            <td class="py-2 text-right tabular-nums text-ink-500">{{ formatCompact(r.total_tokens) }}</td>
-          </tr>
-        </tbody>
-      </table>
+      <div class="max-h-[132px] min-w-0 overflow-y-auto overflow-x-hidden sm:max-h-[268px] xl:max-h-[132px] 2xl:max-h-[268px]">
+        <table class="gx-table gx-table-compact gx-table-plain gx-table-sticky table-fixed" data-test="dash-models-table">
+          <thead>
+            <tr>
+              <th class="text-left">{{ t('team.dashboard.model') }}</th>
+              <th class="w-16 whitespace-nowrap text-right">{{ t('team.usage.requests') }}</th>
+              <th class="w-16 whitespace-nowrap text-right">Token</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(r, i) in rows" :key="r.model">
+              <td>
+                <span class="flex min-w-0 items-center gap-2">
+                  <span :class="['h-2 w-2 shrink-0 rounded-full', SERIES_CLASSES[i % SERIES_CLASSES.length].bg]" aria-hidden="true"></span>
+                  <button type="button" class="min-w-0 truncate text-left gx-link" :title="r.model" data-test="dash-model-link" @click="emit('open', r.model)">{{ r.model }}</button>
+                </span>
+              </td>
+              <td class="text-right tabular-nums">{{ formatNumber(r.requests) }}</td>
+              <td class="text-right tabular-nums">{{ formatCompact(r.total_tokens) }}</td>
+            </tr>
+          </tbody>
+        </table>
       </div>
     </div>
   </section>
@@ -63,6 +63,8 @@ const emit = defineEmits<{ (e: 'update:selected', model: string): void; (e: 'ret
 const { t } = useI18n()
 
 const TOP = 10
+/** The height of the card's body: what a trend chart of the row takes (its legend line, a 220px plot, the time axis). */
+const BODY = 268
 const rows = computed(() =>
   (props.state.data ?? [])
     .filter((m) => m.total_tokens > 0 && (!props.selected || m.model === props.selected))

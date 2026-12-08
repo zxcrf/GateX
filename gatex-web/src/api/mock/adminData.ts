@@ -6,6 +6,7 @@
  * `setMockComplianceRequired(true)` makes every `/gatex/admin/*` route answer 423
  * ADMIN_COMPLIANCE_ACK_REQUIRED until POST /admin/compliance/accept succeeds with the expected phrase.
  */
+import { higressRoutes, resetHigressData } from './higressData'
 import { mockSchedulerSettings } from './routingData'
 import { getMockUserVIP } from './qosData'
 import { mockMembershipsOf, mockPersons } from './teamData'
@@ -25,7 +26,8 @@ import type {
   PreflightWarning,
   ReconcileReport
 } from '../types'
-import type { RequestLogRetention } from '../admin'
+import type { LogMirrorInput, LogMirrorTestResult, LogMirrorView, RequestLogRetention } from '../admin'
+import type { SmtpSettings } from '../settings'
 
 export const MOCK_COMPLIANCE_PHRASE = '我已阅读、理解并同意 Sub2API 部署与运营合规承诺'
 export const MOCK_COMPLIANCE_VERSION = 'v2026.06.10'
@@ -144,7 +146,53 @@ export function setMockRetention(patch: Partial<RequestLogRetention>): void {
 }
 export const mockRetention = (): RequestLogRetention => ({ ...retention })
 
+/**
+ * The 现场日志镜像 (GET / PUT / DELETE /gatex/admin/log-mirror, POST .../test). By default it is the deployment
+ * config: off, one address, basic auth.
+ */
+const defaultLogMirror = (): LogMirrorView => ({
+  source: 'deployment_config',
+  enabled: false,
+  urls: ['http://es-1.internal:9200'],
+  index_prefix: 'ai_model_log_',
+  timezone: 'Asia/Shanghai',
+  route_name_template: '{group}',
+  deployment: { raw_credentials: false, auth_mode: 'basic', insecure_skip_verify: false, urls_locked: false },
+  status: { active: false, urls: [], dropped: 0, failures: 0 }
+})
+let logMirror = defaultLogMirror()
+
+/** Test hook: what the log mirror endpoint reports (e.g. a locked address list, raw credentials). */
+export function setMockLogMirror(patch: Partial<LogMirrorView>): void {
+  logMirror = { ...logMirror, ...patch }
+}
+export const mockLogMirror = (): LogMirrorView => ({ ...logMirror })
+
+/**
+ * The mail server (GET / PUT /gatex/admin/smtp) and upstream's tests of it (POST /admin/settings/test-smtp,
+ * /send-test-email): a host with `down` in it cannot be reached; the password is kept apart and never answered.
+ */
+const defaultSmtp = (): SmtpSettings => ({ host: '', port: 587, username: '', from: '', from_name: '', use_tls: false, password_set: false })
+let smtp = defaultSmtp()
+let smtpPassword = ''
+export const mockSmtp = (): SmtpSettings & { password: string } => ({ ...smtp, password: smtpPassword })
+export function setMockSmtp(patch: Partial<SmtpSettings>, password?: string): void {
+  smtp = { ...smtp, ...patch }
+  if (password !== undefined) {
+    smtpPassword = password
+    smtp.password_set = password !== ''
+  }
+}
+/** The test e-mails sent (the address and the host they went through). */
+let sentTestMails: Array<{ email: string; host: string }> = []
+export const mockSentTestMails = () => [...sentTestMails]
+
 export function resetAdminData(): void {
+  smtp = defaultSmtp()
+  smtpPassword = ''
+  sentTestMails = []
+  logMirror = defaultLogMirror()
+  resetHigressData()
   retention = defaultRetention()
   complianceRequired = false
   queue = { count: 3, oldest: 125 }
@@ -189,6 +237,7 @@ export function adminRoutes(ctx: AdminCtx): Record<string, Handler> {
   }
 
   return {
+    ...higressRoutes(admin, ctx.fail),
     'GET /admin/compliance': (c) => {
       if (!ctx.platform(c)) ctx.fail(403, 'FORBIDDEN', 'Admin access required')
       return status()
@@ -291,6 +340,44 @@ export function adminRoutes(ctx: AdminCtx): Record<string, Handler> {
       queue = { count: queue.count - (attempted - failed), oldest: queue.oldest }
       return { attempted, drained: attempted - failed, failed, remaining: queue.count, oldest_age_seconds: queue.count ? queue.oldest : 0 }
     },
+    'GET /gatex/admin/smtp': (c): SmtpSettings => {
+      admin(c)
+      return { ...smtp }
+    },
+    // As the server: every field but the password is required; the password absent keeps the stored one.
+    'PUT /gatex/admin/smtp': (c, raw): SmtpSettings => {
+      admin(c)
+      const b = (raw ?? {}) as Partial<SmtpSettings> & { password?: string }
+      for (const k of ['host', 'username', 'from', 'from_name'] as const) if (typeof b[k] !== 'string') ctx.fail(400, 'GATEX_INVALID_REQUEST', 'host, port, username, from, from_name and use_tls are required')
+      if (typeof b.port !== 'number' || typeof b.use_tls !== 'boolean') ctx.fail(400, 'GATEX_INVALID_REQUEST', 'host, port, username, from, from_name and use_tls are required')
+      const field = (f: string) => ctx.fail(400, 'GATEX_SMTP_INVALID', `smtp setting ${f} is invalid`)
+      if (/[\s/@]/.test(b.host!.trim())) field('host')
+      if (!Number.isInteger(b.port) || b.port! < 1 || b.port! > 65535) field('port')
+      if (b.from!.trim() && !/^[^\s@<>]+@[^\s@<>]+$/.test(b.from!.trim())) field('from')
+      smtp = { host: b.host!.trim(), port: b.port!, username: b.username!.trim(), from: b.from!.trim(), from_name: b.from_name!.trim(), use_tls: b.use_tls!, password_set: smtp.password_set }
+      if (typeof b.password === 'string') {
+        smtpPassword = b.password
+        smtp.password_set = b.password !== ''
+      }
+      return { ...smtp }
+    },
+    'POST /admin/settings/test-smtp': (c, raw) => {
+      admin(c)
+      const host = String((raw as { smtp_host?: string })?.smtp_host || smtp.host)
+      if (!host) ctx.fail(400, 'BAD_REQUEST', 'SMTP host is required')
+      if (host.includes('down')) ctx.fail(400, 'BAD_REQUEST', 'SMTP connection test failed: dial tcp: connection refused')
+      return { message: 'SMTP connection successful' }
+    },
+    'POST /admin/settings/send-test-email': (c, raw) => {
+      admin(c)
+      const b = (raw ?? {}) as { email?: string; smtp_host?: string }
+      const host = String(b.smtp_host || smtp.host)
+      if (!b.email || !/@/.test(b.email)) ctx.fail(400, 'BAD_REQUEST', 'Invalid request: email')
+      if (!host) ctx.fail(400, 'BAD_REQUEST', 'SMTP host is required')
+      if (host.includes('down')) ctx.fail(400, 'BAD_REQUEST', 'Failed to send test email: dial tcp: connection refused')
+      sentTestMails.push({ email: b.email!, host })
+      return { message: 'Test email sent successfully' }
+    },
     'GET /gatex/admin/request-log/retention': (c): RequestLogRetention => {
       admin(c)
       return { ...retention }
@@ -304,6 +391,44 @@ export function adminRoutes(ctx: AdminCtx): Record<string, Handler> {
       if (typeof days !== 'number' || !Number.isInteger(days) || days < 1 || days > 3650) ctx.fail(400, 'GATEX_INVALID_REQUEST', 'Invalid request: retention_days must be an integer from 1 to 3650')
       retention = { ...retention, enabled: body.enabled as boolean, retention_days: days as number, updated_at: new Date().toISOString() }
       return { ...retention }
+    },
+    'GET /gatex/admin/log-mirror': (c): LogMirrorView => {
+      admin(c)
+      return { ...logMirror }
+    },
+    'PUT /gatex/admin/log-mirror': (c, raw): LogMirrorView => {
+      admin(c)
+      const b = (raw ?? {}) as Partial<LogMirrorInput>
+      const urls = Array.isArray(b.urls) ? b.urls : null
+      if (typeof b.enabled !== 'boolean' || !urls || urls.length > 10 || urls.some((u) => typeof u !== 'string' || !/^https?:\/\/[^/\s]+(\/\S*)?$/.test(u))) ctx.fail(400, 'GATEX_INVALID_REQUEST', 'Invalid request: urls')
+      if (b.enabled && urls!.length === 0 && !logMirror.deployment.urls_locked) ctx.fail(400, 'GATEX_INVALID_REQUEST', 'Invalid request: urls')
+      const p = b.index_prefix ?? ''
+      // as the server: lowercase, none of \ / * ? " < > | space , # :, not starting with - _ + ., at most 200 bytes
+      if (!p || p !== p.toLowerCase() || /[\\/*?"<>| ,#:]/.test(p) || /^[-_+.]/.test(p) || p.length > 200 || !b.timezone) ctx.fail(400, 'GATEX_INVALID_REQUEST', 'Invalid request: index_prefix / timezone')
+      // the locked addresses are the deployment's: the request's are ignored; status is the answering instance's, as it is
+      logMirror = {
+        ...logMirror,
+        source: 'runtime_setting',
+        enabled: b.enabled as boolean,
+        urls: logMirror.deployment.urls_locked ? logMirror.urls : (urls as string[]),
+        index_prefix: p,
+        timezone: b.timezone as string,
+        route_name_template: b.route_name_template ?? ''
+      }
+      return { ...logMirror }
+    },
+    'DELETE /gatex/admin/log-mirror': (c): LogMirrorView => {
+      admin(c)
+      logMirror = defaultLogMirror()
+      return { ...logMirror }
+    },
+    'POST /gatex/admin/log-mirror/test': (c, raw): { results: LogMirrorTestResult[] } => {
+      admin(c)
+      const urls = ((raw ?? {}) as { urls?: string[] }).urls ?? []
+      const list = urls.length ? urls : logMirror.urls
+      return {
+        results: list.map((url) => (url.includes('down') ? { url, ok: false, version: '', error: 'unreachable' } : { url, ok: true, version: '7.17.9', error: '' }))
+      }
     },
     'GET /gatex/admin/preflight': (c): PreflightWarning[] => {
       admin(c)

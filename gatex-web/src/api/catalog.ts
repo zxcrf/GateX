@@ -10,6 +10,15 @@
  *   `pending_action` and `last_publish_error`, and 重新对账 (reconcileCatalog) completes it. Publishing a delisted
  *   model lists it again.
  * - Error data: `field` names an invalid field (`code` for a taken code), `account_id` the source an error is about.
+ *   409 GATEX_MODEL_ACCESS_CONFLICT (a variant collision) has `data.name` (this model's code or alias) and
+ *   `data.conflict_code` (the other model's name); 409 GATEX_MODEL_CODE_TAKEN by another code with one price key
+ *   (claude-x.1 / claude-x-1) has `data.conflict_code`.
+ * - 映射 (aliases): an old gateway's name for a standard model (kept with its case, e.g. GLM-5.3). Calling it is
+ *   calling the model (its sources, price and access); it is served only while the model is. The list mixes both
+ *   kinds (`kind`). Alias errors: 409 GATEX_ALIAS_CONFLICT (`data.reason` taken | own_code | variant,
+ *   `data.conflict_with`), 400 GATEX_ALIAS_INVALID (`data.reason`), 400 GATEX_ALIAS_TARGET_INVALID, 409
+ *   GATEX_ALIAS_CHANGED; `data.alias` names the alias. A code taken by an alias is 409 GATEX_MODEL_CODE_TAKEN with
+ *   `data.conflict_alias`.
  */
 import { http } from './http'
 import type { PaginatedResponse } from './types'
@@ -105,9 +114,40 @@ export interface CatalogModelBase {
   fallback_models?: CatalogFallbackModel[]
   created_at: string
   updated_at: string
+  /** The model's 映射 (old names), sorted. */
+  aliases: string[]
 }
 
 export type CatalogPendingAction = '' | 'publish' | 'delist'
+
+export type CatalogKind = 'standard' | 'alias'
+
+/**
+ * Whether calls to an alias are served now: `active`; `pending` (its model is served, the alias waits for a
+ * reconciliation); `target_draft` / `target_delisted` (its model is not served: the alias answers like an unknown
+ * model).
+ */
+export type CatalogAliasState = 'active' | 'pending' | 'target_draft' | 'target_delisted'
+
+/** An alias row of the list (and what the alias writes answer). */
+export interface CatalogAliasRow {
+  kind: 'alias'
+  id: number
+  alias: string
+  row_version: number
+  state: CatalogAliasState
+  target: {
+    id: number
+    code: string
+    platform: string
+    status: CatalogStatus
+    access: CatalogAccess
+    pending_action: CatalogPendingAction
+    display_name: string
+  }
+  created_at: string
+  updated_at: string
+}
 
 export interface CatalogDrift {
   kind: 'group' | 'channel' | 'route' | 'pricing' | 'account'
@@ -136,10 +176,14 @@ export interface ReconcileResult {
   delisted: number[]
 }
 
-/** A list row: `version` is the published version when there is one, else the draft. */
+/** A standard model row: `version` is the published version when there is one, else the draft. */
 export interface CatalogListItem extends CatalogModelBase {
+  kind: 'standard'
   version: CatalogVersion | null
 }
+
+/** One row of the catalog list. */
+export type CatalogRow = CatalogListItem | CatalogAliasRow
 
 export interface CatalogDetail extends CatalogModelBase {
   draft: CatalogVersion | null
@@ -157,12 +201,14 @@ export interface CatalogCandidate {
   models: Array<{ name: string; upstream: string }>
 }
 
+/** An alias row matches `platform` and `status` by its model's, `search` by its own name or its model's code. */
 export interface ListCatalogParams {
   page: number
   page_size: number
   search?: string
   platform?: string
   status?: CatalogStatus | ''
+  kind?: CatalogKind | ''
 }
 
 export interface SourceBody {
@@ -202,8 +248,22 @@ export interface UpdateCatalogBody extends VersionBody {
 
 const clean = (p: object): Record<string, unknown> => Object.fromEntries(Object.entries(p).filter(([, v]) => v !== undefined && v !== null && v !== ''))
 
-export async function listCatalogModels(p: ListCatalogParams, signal?: AbortSignal): Promise<PaginatedResponse<CatalogListItem>> {
-  return (await http.get<PaginatedResponse<CatalogListItem>>(`${C}/models`, { params: clean(p), signal })).data
+export async function listCatalogModels(p: ListCatalogParams, signal?: AbortSignal): Promise<PaginatedResponse<CatalogRow>> {
+  return (await http.get<PaginatedResponse<CatalogRow>>(`${C}/models`, { params: clean(p), signal })).data
+}
+
+/** Adds old names to a standard model, all or none (201). A served model reconciles at once. */
+export async function createCatalogAliases(modelId: number, aliases: string[]): Promise<CatalogAliasRow[]> {
+  return (await http.post<CatalogAliasRow[]>(`${C}/aliases`, { model_id: modelId, aliases })).data
+}
+
+/** Points an alias at another standard model. */
+export async function updateCatalogAlias(id: number, rowVersion: number, modelId: number): Promise<CatalogAliasRow> {
+  return (await http.put<CatalogAliasRow>(`${C}/aliases/${id}`, { row_version: rowVersion, model_id: modelId })).data
+}
+
+export async function deleteCatalogAlias(id: number, rowVersion: number): Promise<void> {
+  await http.delete(`${C}/aliases/${id}`, { params: { row_version: rowVersion } })
 }
 
 export async function getCatalogModel(id: number, signal?: AbortSignal): Promise<CatalogDetail> {

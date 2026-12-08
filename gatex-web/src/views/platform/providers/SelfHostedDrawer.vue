@@ -34,7 +34,7 @@
           :label="t('platform.providers.form.apiKey')"
           :placeholder="current ? t('platform.providers.form.apiKeyKeep') : undefined"
           :error="msg('api_key')"
-          :required="!current"
+          :required="!current && !isPassthrough"
           maxlength="2000"
           data-test="sh-api-key"
         />
@@ -59,14 +59,18 @@
         <GxInput id="sh-ttft-p99" v-model="form.ttft_p99_threshold_ms" :label="t('platform.providers.onboard.ttftP99ThresholdMs')" :error="msg('ttft_p99_threshold_ms')" :placeholder="t('platform.providers.onboard.ttftP99Placeholder')" inputmode="numeric" data-test="sh-ttft-p99" />
         <GxInput id="sh-data-level" v-model="form.max_data_level" :label="t('platform.providers.onboard.maxDataLevel')" :error="msg('max_data_level')" :placeholder="t('platform.providers.onboard.maxDataLevelPlaceholder')" inputmode="numeric" data-test="sh-data-level" />
         <GxInput id="sh-metrics" v-model="form.metrics_url" class="sm:col-span-2" :label="t('platform.providers.onboard.metricsUrl')" :error="msg('metrics_url')" placeholder="http://10.0.0.5:8000/metrics" maxlength="500" data-test="sh-metrics" />
+        <label v-if="takesFillMissingUser(form.platform, form.openai_protocol)" class="gx-check-label sm:col-span-2">
+          <GxToggle v-model="form.fill_missing_user" data-test="sh-fill-user" />
+          {{ t('platform.providers.onboard.fillMissingUser') }}
+        </label>
       </div>
 
-      <ConnectionTest v-if="current" :key="current.id" :autorun="created" :account-id="current.id" :models="current.provider.models.map((m) => m.code)" :needs-recovery="current.provider.needs_recovery" @changed="onChanged" />
+      <ConnectionTest v-if="current && !storedPassthrough" :key="current.id" :autorun="created" :account-id="current.id" :models="current.provider.models.map((m) => m.code)" :needs-recovery="current.provider.needs_recovery" @changed="onChanged" />
     </form>
 
     <template #footer>
       <GxButton :disabled="submitting" data-test="sh-cancel" @click="requestClose">{{ created ? t('common.close') : t('common.cancel') }}</GxButton>
-      <GxButton type="submit" form="self-hosted-form" variant="primary" :loading="submitting" :disabled="submitting" data-test="sh-save">{{ current ? t('common.save') : t('platform.providers.onboard.saveAndTest') }}</GxButton>
+      <GxButton type="submit" form="self-hosted-form" variant="primary" :loading="submitting" :disabled="submitting" data-test="sh-save">{{ current || isPassthrough ? t('common.save') : t('platform.providers.onboard.saveAndTest') }}</GxButton>
     </template>
   </GxDrawer>
 
@@ -97,10 +101,10 @@ import { useI18n } from 'vue-i18n'
 import { errorKey, errorMessage } from '@/api/errors'
 import { createProvider, getProvider, MODEL_TYPES, PROVIDER_REGIONS, PROVIDER_TIERS, updateProvider, type ProviderItem } from '@/api/providers'
 import type { ApiError } from '@/api/types'
-import { GxButton, GxConfirmDialog, GxDrawer, GxInput, GxSelect, useToast } from '@/components/base'
+import { GxButton, GxConfirmDialog, GxDrawer, GxInput, GxSelect, GxToggle, useToast } from '@/components/base'
 import { GxIcon } from '@/components/icons'
 import ConnectionTest from './ConnectionTest.vue'
-import { blankSelfHosted, changesCredentials, groupCount, selfHostedCreate, selfHostedFrom, selfHostedUpdate, validateSelfHosted, type FormErrors, type SelfHostedForm } from './onboardForm'
+import { blankSelfHosted, changesCredentials, groupCount, selfHostedCreate, selfHostedFrom, selfHostedUpdate, takesFillMissingUser, validateSelfHosted, type FormErrors, type SelfHostedForm } from './onboardForm'
 import { codeOf } from './presets'
 
 /**
@@ -124,9 +128,12 @@ const submitting = ref(false)
 const confirmDiscard = ref(false)
 const confirmLive = ref(false)
 
-/** One select for platform and OpenAI protocol: chat_completions, responses (both openai), anthropic, gemini. */
-const PROTOCOLS = ['chat_completions', 'responses', 'anthropic', 'gemini'] as const
-const isOpenAI = (v: string): boolean => v === 'chat_completions' || v === 'responses'
+/** One select for platform and OpenAI protocol: chat_completions, responses, passthrough (all openai), anthropic, gemini. */
+const PROTOCOLS = ['chat_completions', 'responses', 'passthrough', 'anthropic', 'gemini'] as const
+const isOpenAI = (v: string): boolean => v === 'chat_completions' || v === 'responses' || v === 'passthrough'
+const isPassthrough = computed(() => form.platform === 'openai' && form.openai_protocol === 'passthrough')
+/** The connection test sends a chat request, which a private-protocol upstream cannot answer. */
+const storedPassthrough = computed(() => current.value?.provider.openai_protocol === 'passthrough')
 const protocol = computed(() => (form.platform === 'openai' ? form.openai_protocol || 'chat_completions' : form.platform))
 const protocolOptions = computed(() =>
   PROTOCOLS.map((p) => ({ value: p, label: t(`platform.providers.onboard.protocolName.${p}`), disabled: !!current.value && current.value.platform === 'openai' && !isOpenAI(p) }))

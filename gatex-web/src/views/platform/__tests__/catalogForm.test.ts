@@ -33,6 +33,7 @@ const detail = (over: Partial<CatalogDetail> = {}): CatalogDetail => ({
   published_at: '2026-11-02T00:00:00Z',
   created_at: '2026-11-01T00:00:00Z',
   updated_at: '2026-11-25T00:00:00Z',
+  aliases: [],
   draft: version(),
   published: version({ id: 10, version_no: 1, frozen: true }),
   ...over

@@ -346,11 +346,12 @@ describe('UI labels (the label rule) and result dialogs', () => {
 
   it('the usage page keeps the picked team on 重置, and its empty state does not blame the time range', async () => {
     const { router } = await mountView(TeamDashboardView, '/team/dashboard', 'alice@gatex.dev', 0, '/team/dashboard?team=3&subtree=1&range_from=2026-11-01&range_to=2026-11-10')
-    await waitFor(() => !!$('[data-test=usage-members]') && rows('[data-test=usage-members] tbody tr').length > 0)
+    await waitFor(() => !!$('[data-test=usage-ranking]') && rows('[data-test=ranking-table] tbody tr').length > 0)
     click($('[data-test=qf-reset]'))
     await waitFor(() => Object.keys(router.currentRoute.value.query).join() === 'team')
     expect(router.currentRoute.value.query.team).toBe('3')
+    // the ranking's empty state names no time range
     const { default: zh } = await import('@/i18n/zh-CN')
-    expect((zh as { team: { usage: { empty: string } } }).team.usage.empty).toBe('该团队下没有成员')
+    expect((zh as { ranking: { empty: string } }).ranking.empty).not.toMatch(/时间|范围/)
   })
 })

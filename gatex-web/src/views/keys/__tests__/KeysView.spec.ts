@@ -476,3 +476,126 @@ describe('KeysView follow-ups', () => {
     }
   })
 })
+
+/** Open the create drawer with a name and the group picked, and switch to a typed-in key. */
+async function openCustom(name: string) {
+  click($('[data-test=create-key]'))
+  await waitFor(() => !!$('#key-name'))
+  expect($('#key-custom')).toBeNull()
+  expect($<HTMLInputElement>('[data-test=key-mode-auto]')!.checked).toBe(true)
+  setInput($<HTMLInputElement>('#key-name')!, name)
+  await pick('key-group', 'Claude 标准')
+  click($('[data-test=key-mode-custom]'))
+  await waitFor(() => document.activeElement === $('#key-custom'))
+  expect($('#key-custom')!.getAttribute('aria-label')).toBe('密钥值')
+}
+
+describe('KeysView create with a typed-in key (migration)', () => {
+  it('sends the typed value as custom_key (surrounding white space dropped) and shows exactly that key once', async () => {
+    await mountKeys('bob@gatex.dev')
+    await openCustom('迁移-生产')
+    expect($('.drawer-panel')!.textContent).toContain('16 至 128 个字符')
+    setInput($<HTMLInputElement>('#key-custom')!, '  sk-legacy-0123456789abcdefABCDEF_x \n')
+    click($('[data-test=form-save]'))
+    await waitFor(() => !!$('[data-test=created-key]'))
+    const post = cap.where('POST', '/keys').at(-1)!.body!
+    expect(post).toMatchObject({ name: '迁移-生产', group_id: 1, custom_key: 'sk-legacy-0123456789abcdefABCDEF_x' })
+    expect($('[data-test=created-key]')!.textContent).toBe('sk-legacy-0123456789abcdefABCDEF_x')
+    await waitFor(() => rows()[0]?.textContent?.includes('迁移-生产') ?? false)
+    expect(rows()[0].textContent).toContain('…EF_x')
+    click($('[data-test=created-done]'))
+    await waitFor(() => !$('[data-test=created-key]'))
+    expect(document.body.innerHTML).not.toContain('sk-legacy-0123456789abcdefABCDEF_x')
+  })
+
+  it('checks the value client-side (required, characters, 16..128) without sending anything', async () => {
+    await mountKeys('bob@gatex.dev')
+    await openCustom('k')
+    const save = async (value: string, message: string) => {
+      setInput($<HTMLInputElement>('#key-custom')!, value)
+      await flushPromises() // let the "edited" watcher clear the previous message first
+      click($('[data-test=form-save]'))
+      await waitFor(() => $('.drawer-panel')!.textContent!.includes(message))
+      expect($('#key-custom')!.getAttribute('aria-invalid')).toBe('true')
+      await waitFor(() => document.activeElement === $('#key-custom'))
+    }
+    await save('', '请输入密钥')
+    await save('   ', '请输入密钥')
+    await save('sk-has space-0123456789', '只能包含英文字母、数字、下划线和连字符')
+    await save('sk-0123456789.abcdef', '只能包含英文字母、数字、下划线和连字符')
+    await save('sk-密钥0123456789abcdef', '只能包含英文字母、数字、下划线和连字符')
+    await save('sk-0123456789a', '至少需要 16 个字符')
+    await save(`sk-${'a'.repeat(126)}`, '不能超过 128 个字符')
+    expect(cap.where('POST', '/keys')).toHaveLength(0)
+    // Exactly the upper bound passes.
+    setInput($<HTMLInputElement>('#key-custom')!, `sk-${'a'.repeat(125)}`)
+    click($('[data-test=form-save]'))
+    await waitFor(() => !!$('[data-test=created-key]'))
+    expect((cap.where('POST', '/keys')[0].body!.custom_key as string).length).toBe(128)
+  })
+
+  it('a value that is already taken is refused under the field (no toast); the drawer keeps the form; editing clears the message', async () => {
+    await mountKeys('bob@gatex.dev')
+    await openCustom('第一把')
+    setInput($<HTMLInputElement>('#key-custom')!, 'sk-taken-0123456789abcdef')
+    click($('[data-test=form-save]'))
+    await waitFor(() => !!$('[data-test=created-key]'))
+    click($('[data-test=created-done]'))
+    await waitFor(() => !$('[data-test=created-key]') && !$('.drawer-panel'))
+
+    await openCustom('第二把')
+    setInput($<HTMLInputElement>('#key-custom')!, 'sk-taken-0123456789abcdef')
+    click($('[data-test=form-save]'))
+    await waitFor(() => $('.drawer-panel')?.textContent?.includes('该密钥已被使用') ?? false)
+    expect(cap.where('POST', '/keys')).toHaveLength(2)
+    expect(useToast().toasts.value).toHaveLength(0)
+    expect($('[data-test=created-key]')).toBeNull()
+    expect($<HTMLInputElement>('#key-name')!.value).toBe('第二把')
+    expect($('#key-custom')!.getAttribute('aria-invalid')).toBe('true')
+    await waitFor(() => document.activeElement === $('#key-custom'))
+    setInput($<HTMLInputElement>('#key-custom')!, 'sk-fresh-0123456789abcdef')
+    await waitFor(() => !$('.drawer-panel')!.textContent!.includes('该密钥已被使用'))
+    click($('[data-test=form-save]'))
+    await waitFor(() => !!$('[data-test=created-key]'))
+    expect($('[data-test=created-key]')!.textContent).toBe('sk-fresh-0123456789abcdef')
+  })
+
+  it('switching back to 自动生成 sends no custom_key and the server generates the key', async () => {
+    await mountKeys('bob@gatex.dev')
+    await openCustom('k')
+    setInput($<HTMLInputElement>('#key-custom')!, 'bad value')
+    click($('[data-test=form-save]'))
+    await waitFor(() => $('.drawer-panel')!.textContent!.includes('只能包含'))
+    click($('[data-test=key-mode-auto]'))
+    await waitFor(() => !$('#key-custom'))
+    expect($('.drawer-panel')!.textContent).not.toContain('只能包含')
+    click($('[data-test=form-save]'))
+    await waitFor(() => !!$('[data-test=created-key]'))
+    expect(cap.where('POST', '/keys')[0].body).not.toHaveProperty('custom_key')
+    expect($('[data-test=created-key]')!.textContent).toMatch(/^sk-[a-z0-9]{48}$/)
+  })
+
+  it('editing an existing key offers no key choice (a key value never changes)', async () => {
+    await mountKeys('alice@gatex.dev', 0)
+    click($$('[data-test=row-inline]')[2])
+    await waitFor(() => !!$('#key-name'))
+    expect($('[data-test=key-mode]')).toBeNull()
+    expect($('#key-custom')).toBeNull()
+    setInput($<HTMLInputElement>('#key-name')!, '改名')
+    click($('[data-test=form-save]'))
+    await waitFor(() => cap.where('PUT', '/keys/').length === 1)
+    expect(cap.where('PUT', '/keys/')[0].body).toEqual({ name: '改名' })
+  })
+
+  it('a typed-in key is not dropped silently: closing the drawer asks first', async () => {
+    await mountKeys('bob@gatex.dev')
+    click($('[data-test=create-key]'))
+    await waitFor(() => !!$('#key-name'))
+    click($('[data-test=key-mode-custom]'))
+    await waitFor(() => !!$('#key-custom'))
+    setInput($<HTMLInputElement>('#key-custom')!, 'sk-legacy-0123456789abcdef')
+    click($('[data-test=form-cancel]'))
+    await waitFor(() => document.body.textContent!.includes('放弃未保存的修改'))
+    expect($('.drawer-panel')).not.toBeNull()
+  })
+})

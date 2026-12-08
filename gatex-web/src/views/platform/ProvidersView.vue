@@ -73,7 +73,7 @@
             <span class="block text-caption text-fg-muted">{{ typeName(row.type) }}</span>
           </template>
           <template #cell-status="{ row }">
-            <div class="space-y-0.5" data-test="row-status">
+            <div class="space-y-0.5" data-test="row-status" :title="statusTip(row)">
               <div><GxStatusBadge :status="badgeOf(runtimeOf(row).kind)" :label="t(`platform.providers.runtime.${runtimeOf(row).kind}`)" /></div>
               <span v-if="runtimeOf(row).until" class="block text-caption tabular-nums text-fg-muted" data-test="row-until">{{ t('platform.providers.until', { time: formatDateTime(runtimeOf(row).until) }) }}</span>
               <span v-if="row.temp_unschedulable_reason && runtimeOf(row).kind === 'temp_unschedulable'" class="block max-w-[200px] truncate text-caption text-fg-muted" :title="row.temp_unschedulable_reason">{{ row.temp_unschedulable_reason }}</span>
@@ -132,7 +132,7 @@ import { enumField, textField } from '@/composables/listFields'
 import { useListPage } from '@/composables/useListPage'
 import { platformName, STATUS_FILTERS, typeName } from './providers/labels'
 import ProviderTestDialog from './providers/ProviderTestDialog.vue'
-import { badgeOf, isDisabled, modelLimits, needsRecovery, runtimeOf } from './providers/providerStatus'
+import { badgeOf, isDisabled, modelLimits, needsRecovery, runtimeOf, statusTip } from './providers/providerStatus'
 import SelfHostedDrawer from './providers/SelfHostedDrawer.vue'
 import VendorDrawer from './providers/VendorDrawer.vue'
 

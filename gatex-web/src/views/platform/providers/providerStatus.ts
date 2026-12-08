@@ -1,4 +1,7 @@
 import type { ProviderAccount } from '@/api/accounts'
+import type { ProviderItem, ProviderProbe } from '@/api/providers'
+import { formatDateTime } from '@/components/house/format'
+import { i18n } from '@/i18n'
 
 /**
  * What an account is doing right now, one state. The console's AccountStatusIndicator shows a rate limit or an
@@ -52,3 +55,42 @@ export const isDisabled = (a: ProviderAccount): boolean => (a.status as string) 
 
 /** provider.needs_recovery as the server derives it: something to clear, on an account that is not disabled. A pause is not one. */
 export const needsRecovery = (a: ProviderAccount, now = Date.now()): boolean => !isDisabled(a) && hasClearable(a, now)
+
+/** `14:05:09`: local time of day. */
+const clock = (iso: string): string => formatDateTime(iso).slice(11)
+
+/** The pause probe's failure reasons that are codes, not upstream text. */
+const PROBE_REASONS = ['timeout', 'no_model'] as const
+
+/**
+ * The pause probe's line in the status tooltip (provider.probe): 「最近探测 14:05:09 成功 · 下次 14:05:39」, 「最近探测
+ * 14:05:09 失败（API returned 529: …）· 下次 14:05:39」, 「下次探测 14:05:39」 before the first probe. '' when there is
+ * nothing to say.
+ */
+export function probeLine(p: ProviderProbe | null | undefined): string {
+  if (!p) return ''
+  const { t } = i18n.global
+  const parts: string[] = []
+  if (p.last_at && formatDateTime(p.last_at)) {
+    const code = PROBE_REASONS.find((r) => r === p.last_reason)
+    const reason = code ? t(`platform.providers.probe.reason.${code}`) : p.last_reason || t('platform.providers.probe.reason.unknown')
+    const result = p.last_ok ? t('platform.providers.probe.ok') : t('platform.providers.probe.failed', { reason })
+    parts.push(t('platform.providers.probe.last', { time: clock(p.last_at), result }))
+  }
+  if (p.next_at && formatDateTime(p.next_at)) {
+    parts.push(t(parts.length ? 'platform.providers.probe.next' : 'platform.providers.probe.nextOnly', { time: clock(p.next_at) }))
+  }
+  // A full-width bracket carries its own space: 「…）· 下次」, else 「成功 · 下次」.
+  return parts.reduce((out, p) => (out ? `${out}${out.endsWith('）') ? '· ' : ' · '}${p}` : p), '')
+}
+
+/** The status cell's tooltip: the state (and when it ends), then the pause probe's line when there is one. */
+export function statusTip(a: ProviderItem, now = Date.now()): string {
+  const { t } = i18n.global
+  const rt = runtimeOf(a, now)
+  const state = t(`platform.providers.runtime.${rt.kind}`)
+  const lines = [rt.until ? `${state} ${t('platform.providers.until', { time: formatDateTime(rt.until) })}` : state]
+  const probe = probeLine(a.provider?.probe)
+  if (probe) lines.push(probe)
+  return lines.join('\n')
+}

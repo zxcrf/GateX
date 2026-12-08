@@ -32,8 +32,8 @@
             <span v-if="finishHint(row as Leftover)" class="flex max-w-[260px] flex-col items-start gap-1 text-caption text-fg-muted" data-test="claimed-hint">
               {{ t('billing.leftovers.claimedHint') }}
               <span class="flex gap-3">
-                <a href="/platform/users" class="gx-link" @click.prevent="router.push('/platform/users')">{{ t('billing.leftovers.goUsers') }}</a>
-                <a href="/platform/system" class="gx-link" @click.prevent="router.push('/platform/system')">{{ t('billing.leftovers.goSystem') }}</a>
+                <RouterLink to="/platform/users" class="gx-link">{{ t('billing.leftovers.goUsers') }}</RouterLink>
+                <RouterLink to="/platform/system" class="gx-link">{{ t('billing.leftovers.goSystem') }}</RouterLink>
               </span>
             </span>
           </div>
@@ -58,7 +58,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRouter } from 'vue-router'
+import { RouterLink } from 'vue-router'
 import { errorMessage } from '@/api/errors'
 import { listLeftovers, type Leftover } from '@/api/billing'
 import { GxButton, GxConfirmDialog, GxDataTable, GxPagination, GxStatusBadge, useToast, type Column } from '@/components/base'
@@ -74,7 +74,6 @@ import { settleHeld } from '@/views/platform/settle'
  */
 const { t } = useI18n()
 const toast = useToast()
-const router = useRouter()
 
 const list = useListPage({
   fields: {},

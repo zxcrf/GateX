@@ -1,11 +1,15 @@
 <template>
-  <section class="min-w-0 rounded-lg border border-border bg-surface p-4" data-test="ops-latency">
-    <h3 class="gx-card-title mb-4">{{ t('ops.latency') }}</h3>
-    <p v-if="stale" class="mb-2 text-caption text-warning-700" data-test="ops-stale-latency">{{ stale }}</p>
-    <GxSkeleton v-if="loading && !latency" height="140px" />
+  <OpsCard :title="t('ops.latency')" data-test="ops-latency">
+    <template #action>
+      <span v-if="stale" class="text-caption text-warning-700" data-test="ops-stale-latency">{{ stale }}</span>
+      <!-- The unit of the buckets below, beside the title rather than in it. -->
+      <span v-else class="text-caption text-fg-muted" aria-hidden="true">ms</span>
+    </template>
+    <GxSkeleton v-if="loading && !latency" :height="`${height}px`" />
     <PanelError v-else-if="error && !latency" :message="error" data-test="ops-latency-error" @retry="emit('retry')" />
-    <BarChart v-else :items="bars" wrap-labels :aria-label="t('ops.latency')" :format-value="formatNumber" :format-tick="String" />
-  </section>
+    <!-- The requests by how long they took: the request duration's colour of every chart (metricColours.ts). -->
+    <BarChart v-else :items="bars" :height="height" wrap-labels :tone="C.duration" :aria-label="t('ops.latency')" :format-value="formatNumber" :format-tick="tick" />
+  </OpsCard>
 </template>
 
 <script setup lang="ts">
@@ -13,16 +17,21 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { OpsLatencyHistogram } from '@/api/ops'
 import { GxSkeleton } from '@/components/base'
-import { BarChart } from '@/components/charts'
-import { formatNumber } from '@/components/house'
+import { BarChart, METRIC_COLOURS as C } from '@/components/charts'
+import { formatCompact, formatNumber } from '@/components/house'
 import PanelError from '@/views/dashboard/PanelError.vue'
 import { latencyLabel } from './latency'
 import { num } from './loaded'
+import OpsCard from './OpsCard.vue'
 
-/** 延迟分布: the requests of the window by how long they took (the server's buckets). */
-const props = defineProps<{ latency: OpsLatencyHistogram | null; loading: boolean; error: string; stale: string }>()
+/**
+ * 延迟分布: the requests of the window by how long they took (the server's buckets). The chart with its labels is as
+ * high as the trends beside it (their plot and time axis); a label that has no room is left out, never broken in two.
+ */
+const props = withDefaults(defineProps<{ latency: OpsLatencyHistogram | null; loading: boolean; error: string; stale: string; height?: number }>(), { height: 180 })
 const emit = defineEmits<{ (e: 'retry'): void }>()
 const { t } = useI18n()
 
 const bars = computed(() => (props.latency?.buckets ?? []).map((b) => ({ label: latencyLabel(String(b.range)), value: num(b.count) })))
+const tick = (v: number): string => (v >= 1000 ? formatCompact(v) : String(v))
 </script>

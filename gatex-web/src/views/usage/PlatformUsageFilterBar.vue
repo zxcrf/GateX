@@ -133,6 +133,9 @@
     <template #field-mismatch>
       <GxSelect :aria-label="t('usageAll.filter.mismatch')" :model-value="filters.mismatch || null" :options="mismatchOptions" :placeholder="t('usageAll.filter.mismatch')" :searchable="false" clearable data-test="mismatch-filter" @update:model-value="(v) => draft({ mismatch: choice<V['mismatch']>(v) })" />
     </template>
+    <template #field-audit>
+      <GxSelect :aria-label="t('usageAll.filter.audit')" :model-value="filters.audit || null" :options="auditOptions" :placeholder="t('usageAll.filter.audit')" :searchable="false" clearable data-test="audit-filter" @update:model-value="(v) => draft({ audit: choice<V['audit']>(v) })" />
+    </template>
     <template #field-duration>
       <BoundsField :name="t('usageAll.filter.duration')" :min="filters.dur_min" :max="filters.dur_max" :unit="t('usageAll.filter.ms')" data-test="duration-filter" @update:min="(v) => draft({ dur_min: v })" @update:max="(v) => draft({ dur_max: v })" />
     </template>
@@ -160,7 +163,7 @@ import BoundsField from './BoundsField.vue'
 import FitFilterBar from './FitFilterBar.vue'
 import type { FitField } from './fitFilter'
 import InstantRangePicker from './InstantRangePicker.vue'
-import { badBound, BILLING_MODE_VALUES, REQUEST_TYPE_VALUES, RESPONSE_ID_MAX, type PlatformUsageFilterValues } from './usageFilters'
+import { AUDIT_VERDICT_VALUES, badBound, BILLING_MODE_VALUES, REQUEST_TYPE_VALUES, RESPONSE_ID_MAX, type PlatformUsageFilterValues } from './usageFilters'
 
 /**
  * The filter bar of the platform call list (AIStack's call-details filters): every field edits the draft and
@@ -228,6 +231,7 @@ const fields = computed<FitField[]>(() => [
   { key: 'billing', active: f.value.billing !== '' },
   { key: 'mode', active: f.value.mode !== '' },
   { key: 'mismatch', active: f.value.mismatch !== '' },
+  { key: 'audit', active: f.value.audit !== '' },
   { key: 'duration', active: f.value.dur_min !== null || f.value.dur_max !== null },
   { key: 'ttft', active: f.value.ttft_min !== null || f.value.ttft_max !== null },
   { key: 'tokens', active: f.value.tok_min !== null || f.value.tok_max !== null }
@@ -309,6 +313,7 @@ const billingOptions = computed(() => [
   { value: '1', label: t('usage.billing.subscription') }
 ])
 const modeOptions = computed(() => BILLING_MODE_VALUES.map((v) => ({ value: v, label: t(`usage.mode.${v}`) })))
+const auditOptions = computed(() => AUDIT_VERDICT_VALUES.map((v) => ({ value: v, label: t(`usageAll.filter.audit_${v}`) })))
 const mismatchOptions = computed(() => [
   { value: '1', label: t('usageAll.filter.mismatchYes') },
   { value: '0', label: t('usageAll.filter.mismatchNo') }

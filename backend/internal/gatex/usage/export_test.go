@@ -4,6 +4,7 @@ package usage
 
 import (
 	"context"
+	"sort"
 	"time"
 )
 
@@ -58,6 +59,28 @@ func WindowQueryForTest(format string, accountArg int, detail bool) string {
 
 func OpsQueryForTest(format string, accountArg int, withAvailability bool) string {
 	return opsQuery(format, accountArg, withAvailability)
+}
+
+// GranularitiesForTest are the keys of the shared bucketFormat, sorted.
+func GranularitiesForTest() []string {
+	keys := make([]string, 0, len(bucketFormat))
+	for k := range bucketFormat {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// ErrorSummaryQueryForTest is the error summary's query of a granularity, with
+// its arguments, for plan checks.
+func ErrorSummaryQueryForTest(granularity string, start, end time.Time, f ErrorSummaryFilter) (string, []any) {
+	return errorSummaryQuery(bucketFormat[granularity], start, end, f)
+}
+
+// StreamFailedUpstreamForTest is the provider part of the summary's
+// stream_failed, for the comparison with upstream's overview.
+func StreamFailedUpstreamForTest(r *ErrorSummaryResult) RecoveredCounts {
+	return r.streamFailedUpstream
 }
 
 // SetLateralMaxForTest changes the id count up to which the per-id query form is

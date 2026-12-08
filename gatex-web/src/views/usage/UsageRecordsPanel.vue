@@ -8,28 +8,6 @@
     <!-- A list without a filter bar keeps its export above the table. -->
     <div v-if="!$slots.filters" class="flex items-center justify-end gap-2"><component :is="exportAction" /></div>
 
-    <section v-if="source.stats" class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4" data-test="usage-stats">
-      <template v-if="stats">
-        <GxStatCard :title="t('usage.stat.requests')" :value="formatNumber(stats.requests)" :icon="icon('chartBar')" />
-        <GxStatCard :title="t('usage.stat.tokens')" :value="formatNumber(stats.tokens)" :icon="icon('grid')" icon-variant="success" />
-        <GxStatCard :title="t('usage.stat.cost')" :value="totalCost(stats.cost)" :icon="icon('inbox')" icon-variant="warning" />
-        <GxStatCard v-if="stats.durationMs !== undefined" :title="t('usage.stat.duration')" :value="durationLabel(stats.durationMs)" :icon="icon('clock')" />
-        <GxStatCard v-else-if="stats.members !== undefined" :title="t('usage.stat.members')" :value="formatNumber(stats.members)" :icon="icon('users')" />
-      </template>
-      <template v-else-if="statsState === 'na'">
-        <p class="col-span-full rounded-lg border border-border bg-surface px-4 py-3 text-body text-fg-muted" data-test="usage-stats-na">{{ t('usage.stat.notApplicable') }}</p>
-      </template>
-      <template v-else-if="statsError">
-        <div class="col-span-full flex items-center justify-between gap-3 rounded-lg border border-border bg-surface p-4 text-body" data-test="usage-stats-error">
-          <span class="text-fg-muted">{{ statsError }}</span>
-          <GxButton size="sm" @click="loadStats">{{ t('house.list.retry') }}</GxButton>
-        </div>
-      </template>
-      <template v-else>
-        <div v-for="i in 4" :key="i" class="flex h-[74px] items-center gap-3 rounded-lg border border-border bg-surface p-4"><GxSkeleton height="20px" width="60%" /></div>
-      </template>
-    </section>
-
     <div class="overflow-hidden rounded-lg border border-border bg-surface" :class="refreshing && 'opacity-60'" :aria-busy="list.loading.value" data-test="usage-table">
       <!-- The export's progress is said here, not beside its button: the filter row keeps its width while it runs. -->
       <p v-if="exporting" class="border-b border-border bg-canvas px-4 py-2 text-body text-fg-muted tabular-nums" role="status" data-test="export-progress">{{ progressText }}</p>
@@ -91,9 +69,9 @@ import { computed, h, onBeforeUnmount, reactive, ref, shallowRef, watch } from '
 import { useI18n } from 'vue-i18n'
 import { errorMessage } from '@/api/errors'
 import type { UsageRecord } from '@/api/usageRecords'
-import { GxAlert, GxButton, GxPagination, GxSkeleton, GxStatCard, useToast } from '@/components/base'
+import { GxAlert, GxButton, GxPagination, useToast } from '@/components/base'
 import { formatNumber, TableEmpty } from '@/components/house'
-import { GxIcon, type GxIconName } from '@/components/icons'
+import { GxIcon } from '@/components/icons'
 import type { FieldMap, FilterValues } from '@/composables/listFields'
 import { useListPage } from '@/composables/useListPage'
 import { useSessionStore } from '@/stores/session'
@@ -101,11 +79,10 @@ import { COLUMNS_STORAGE_KEYS, SCOPE_COLUMNS, useColumnSettings } from './platfo
 import UsageDetailDrawer from './UsageDetailDrawer.vue'
 import UsageRecordsTable from './UsageRecordsTable.vue'
 import { collectUsageRows, downloadText, EXPORT_ROW_CAP, usageCsv } from './usageExport'
-import { durationLabel, totalCost } from './usageLabels'
-import type { UsageSource, UsageSummary } from './usageSource'
+import type { UsageSource } from './usageSource'
 
 /**
- * A call list: stats strip, table (the scope's columns, with 列设置), paging, CSV export and the detail drawer over
+ * A call list: table (the scope's columns, with 列设置), paging, CSV export and the detail drawer over
  * a UsageSource. The list's own filters (`fields`, also its URL keys) and filter bar (slot `filters`) come from the
  * page.
  */
@@ -177,38 +154,7 @@ const rows = computed(() => {
 /** The table's columns: those the scope has data for, shown, ordered and sized as this browser keeps them. */
 const columns = useColumnSettings(COLUMNS_STORAGE_KEYS[props.source.scope], SCOPE_COLUMNS[props.source.scope])
 
-/*
- * ---- stats of the filtered range: refetched whenever the applied filters change ----
- * The cost here is a total and shows 4 decimals (totalCost); the rows and the detail show single calls
- * with 6 (rowCost). See usageLabels.ts. A source answers `null` when its summary cannot apply the filters
- * in use: the strip then says so instead of showing the numbers of a wider set.
- */
-const stats = ref<UsageSummary | null>(null)
-const statsState = ref<'loading' | 'ok' | 'na' | 'error'>('loading')
-const statsError = ref('')
-let statsController: AbortController | null = null
-
-async function loadStats(): Promise<void> {
-  if (!props.source.stats) return
-  statsController?.abort()
-  const mine = (statsController = new AbortController())
-  statsError.value = ''
-  stats.value = null
-  statsState.value = 'loading'
-  try {
-    const res = await props.source.stats(list.applied.value, mine.signal)
-    if (mine.signal.aborted) return
-    stats.value = res
-    statsState.value = res ? 'ok' : 'na'
-  } catch (e) {
-    if (mine.signal.aborted) return
-    statsError.value = errorMessage(e)
-    statsState.value = 'error'
-  }
-}
-watch(() => JSON.stringify(list.applied.value), loadStats, { immediate: true })
 onBeforeUnmount(() => {
-  statsController?.abort()
   exportController?.abort()
   enrichController?.abort()
 })
@@ -334,6 +280,4 @@ const exportAction = () =>
         },
         { icon: () => h(GxIcon, { name: 'download' }), default: () => t('usage.export.button') }
       )
-
-const icon = (name: GxIconName) => (_p: unknown, { attrs }: { attrs: Record<string, unknown> }) => h(GxIcon, { name, ...attrs })
 </script>

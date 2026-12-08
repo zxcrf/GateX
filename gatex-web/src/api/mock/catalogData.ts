@@ -10,9 +10,16 @@
  * Publication (S2): publish freezes the version and, unless a failure is armed (failNextMockPublish), applies it
  * at once; a failure keeps the intent (pending_action, last_publish_error, 502 GATEX_MODEL_PUBLISH_FAILED with
  * data.model) until 重新对账 applies it. The gateway reports drift (setMockCatalogDrift) until a reconcile.
+ *
+ * 映射 (catalog/alias.go): an alias names a standard model and is served while it is (state from the model's status);
+ * names are checked like the server does, without regard to case, except the server's allowlist-variant check
+ * (reason `variant`), which the mock does not imitate. Deleting a model (a never-published draft, or a delisted one,
+ * with no intent left to apply) deletes its aliases and its member grants.
  */
 import { PLATFORMS } from '@/views/platform/providers/labels'
 import type {
+  CatalogAliasRow,
+  CatalogAliasState,
   CatalogCandidate,
   CatalogDetail,
   CatalogDrift,
@@ -21,6 +28,7 @@ import type {
   CatalogListItem,
   CatalogPendingAction,
   CatalogPrices,
+  CatalogRow,
   CatalogSource,
   CatalogVersion,
   ModelQoSMode,
@@ -151,6 +159,33 @@ function seed(): StoredModel[] {
 
 const PUBLISH_ERROR = 'create route gpt-image-1: upstream error'
 
+interface StoredAlias {
+  id: number
+  alias: string
+  model_id: number
+  row_version: number
+  created_at: string
+  updated_at: string
+}
+
+function seedAliases(): StoredAlias[] {
+  const a = (id: number, alias: string, model_id: number, updatedAgo: number): StoredAlias => ({
+    id,
+    alias,
+    model_id,
+    row_version: 1,
+    created_at: ago(updatedAgo + DAY),
+    updated_at: ago(updatedAgo)
+  })
+  return [
+    a(1, 'GPT-5', 1, 30 * 60_000),
+    a(2, 'gpt5-legacy', 1, 2 * 3600_000),
+    a(3, 'Claude-Sonnet', 3, 20 * 3600_000),
+    a(4, 'Opus-Old', 4, 7 * DAY),
+    a(5, 'Kimi-Latest', 6, 50 * 60_000)
+  ]
+}
+
 function seedGateway(): CatalogGateway {
   return {
     available: true,
@@ -166,15 +201,24 @@ function seedGateway(): CatalogGateway {
 }
 
 let models: StoredModel[] = seed()
+let aliases: StoredAlias[] = seedAliases()
 let nextId = 100
+let nextAliasId = 100
 let gateway: CatalogGateway = seedGateway()
 let failNext = ''
 
 export function resetCatalogData(): void {
   models = seed()
+  aliases = seedAliases()
   nextId = 100
+  nextAliasId = 100
   gateway = seedGateway()
   failNext = ''
+}
+
+/** Test hook: the aliases the mock holds (alias -> model id). */
+export function mockCatalogAliases(): Record<string, number> {
+  return Object.fromEntries(aliases.map((a) => [a.alias, a.model_id]))
 }
 
 /** Test hook: the next publish or delist fails its reconciliation with this message (kept on the row). */
@@ -380,6 +424,13 @@ function resolveFallbacks(m: StoredModel): CatalogFallbackModel[] {
     .filter((x): x is CatalogFallbackModel => x !== null)
 }
 
+let grantDropper: (modelId: number) => void = () => {}
+
+/** modelGrantsData.ts drops a deleted model's grants (ON DELETE CASCADE). */
+export function setMockGrantDropper(fn: (modelId: number) => void): void {
+  grantDropper = fn
+}
+
 function base(m: StoredModel) {
   const cap = computePrimaryCM(m)
   return {
@@ -402,12 +453,46 @@ function base(m: StoredModel) {
     passthrough: cap.passthrough,
     fallback_models: resolveFallbacks(m),
     created_at: m.created_at,
-    updated_at: m.updated_at
+    updated_at: m.updated_at,
+    aliases: aliases
+      .filter((a) => a.model_id === m.id)
+      .map((a) => a.alias)
+      .sort((x, y) => x.toLowerCase().localeCompare(y.toLowerCase()))
   }
 }
 
 const detail = (m: StoredModel): CatalogDetail => ({ ...base(m), draft: viewVersion(m.draft), published: viewVersion(m.published) })
-const listItem = (m: StoredModel): CatalogListItem => ({ ...base(m), version: viewVersion(m.published ?? m.draft) })
+const listItem = (m: StoredModel): CatalogListItem => ({ kind: 'standard', ...base(m), version: viewVersion(m.published ?? m.draft) })
+
+/** catalog.aliasState: served while the model is (the mock applies every reconciliation at once). */
+function aliasState(m: StoredModel): CatalogAliasState {
+  if (m.status === 'published' || m.pending_action === 'publish') return m.pending_action === 'publish' ? 'pending' : 'active'
+  return m.status === 'delisted' ? 'target_delisted' : 'target_draft'
+}
+
+function aliasRow(a: StoredAlias): CatalogAliasRow {
+  const m = models.find((x) => x.id === a.model_id)!
+  return {
+    kind: 'alias',
+    id: a.id,
+    alias: a.alias,
+    row_version: a.row_version,
+    state: aliasState(m),
+    target: {
+      id: m.id,
+      code: m.code,
+      platform: m.platform,
+      status: m.status,
+      access: m.access,
+      pending_action: m.pending_action,
+      display_name: (m.published ?? m.draft)?.display_name ?? ''
+    },
+    created_at: a.created_at,
+    updated_at: a.updated_at
+  }
+}
+
+const ALIAS_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/
 
 const q = (c: Req) => (c.params ?? {}) as Record<string, string | number | undefined>
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -522,6 +607,39 @@ export function catalogRoutes(ctx: CatalogCtx): Record<string, Handler> {
 
   const codeTaken = (code: string, except = 0) => {
     if (models.some((x) => x.code === code && x.id !== except)) ctx.fail(409, 'GATEX_MODEL_CODE_TAKEN', 'another model already uses this code', { field: 'code' })
+    // catalog.codeAliasClash: another model's alias (without case), or exactly one of its own.
+    const a = aliases.find((x) => x.alias.toLowerCase() === code && (x.model_id !== except || x.alias === code))
+    if (a) ctx.fail(409, 'GATEX_MODEL_CODE_TAKEN', 'another model already uses this code', { field: 'code', conflict_alias: a.alias })
+    // catalog.CodeKeyError: another spelling of a code under upstream's pricing key (claude-*: '.' is '-').
+    const key = (n: string) => (n.startsWith('claude-') ? n.replace(/\./g, '-') : n)
+    const same = models.find((x) => x.id !== except && x.code !== code && key(x.code) === key(code))
+    if (same) ctx.fail(409, 'GATEX_MODEL_CODE_TAKEN', 'another model already uses this code', { field: 'code', conflict_code: same.code })
+  }
+
+  const aliasFail = (status: number, reason: string, message: string, alias: string, why: string, withName = ''): never =>
+    ctx.fail(status, reason, message, { field: 'aliases', reason: why, alias, ...(withName ? { conflict_with: withName } : {}) })
+  const aliasInvalid = (alias: string, why: string): never => aliasFail(400, 'GATEX_ALIAS_INVALID', 'invalid alias', alias, why)
+  const aliasConflict = (alias: string, why: string, withName: string): never =>
+    aliasFail(409, 'GATEX_ALIAS_CONFLICT', 'the alias is already a name of another model, or a variant of one and the two models are not both open', alias, why, withName)
+
+  /** catalog.validAlias + checkAliasName. */
+  function checkAlias(name: string, m: StoredModel, self = 0): void {
+    if (!ALIAS_RE.test(name)) aliasInvalid(name, 'format')
+    if (m.platform === 'gemini' && name.includes('/')) aliasInvalid(name, 'gemini_slash')
+    const code = models.find((x) => x.code === name.toLowerCase())
+    if (code && code.id !== m.id) aliasConflict(name, 'taken', code.code)
+    if (code && code.code === name) aliasConflict(name, 'own_code', code.code)
+    const other = aliases.find((x) => x.id !== self && x.alias.toLowerCase() === name.toLowerCase())
+    if (other) aliasConflict(name, 'taken', other.alias)
+  }
+
+  const targetOf = (id: unknown): StoredModel => models.find((x) => x.id === Number(id)) ?? ctx.fail(400, 'GATEX_ALIAS_TARGET_INVALID', 'an alias must point to an existing standard model', { field: 'model_id' })
+  const aliasOf = (c: Req): StoredAlias => {
+    const id = Number(/\/catalog\/aliases\/(\d+)/.exec(String(c.url))?.[1])
+    return aliases.find((x) => x.id === id) ?? ctx.fail(404, 'GATEX_ALIAS_NOT_FOUND', 'alias not found')
+  }
+  const checkAliasVersion = (a: StoredAlias, rv: unknown) => {
+    if (Number(rv) !== a.row_version) ctx.fail(409, 'GATEX_ALIAS_CHANGED', 'the alias was changed in the meantime; reload and try again')
   }
 
   /** catalog.publishable: an enabled primary source and the prices upstream bills by. */
@@ -590,18 +708,74 @@ export function catalogRoutes(ctx: CatalogCtx): Record<string, Handler> {
       const search = String(p.search ?? '').trim().toLowerCase()
       const platform = String(p.platform ?? '')
       const status = String(p.status ?? '')
+      const kind = String(p.kind ?? '')
       if (status && !['draft', 'published', 'delisted'].includes(status)) invalid('status', 'unknown status')
-      const rows = models
-        .filter((m) => (!platform || m.platform === platform) && (!status || m.status === status))
-        .filter((m) => {
-          if (!search) return true
-          const v = m.published ?? m.draft
-          return [m.code, v?.display_name ?? '', v?.vendor ?? ''].some((s) => s.toLowerCase().includes(search))
-        })
-        .sort((a, b) => b.updated_at.localeCompare(a.updated_at) || b.id - a.id)
+      if (kind && kind !== 'standard' && kind !== 'alias') invalid('kind', 'must be standard or alias')
+      const fits = (m: StoredModel) => (!platform || m.platform === platform) && (!status || m.status === status)
+      const standard: CatalogRow[] =
+        kind === 'alias'
+          ? []
+          : models
+              .filter(fits)
+              .filter((m) => {
+                if (!search) return true
+                const v = m.published ?? m.draft
+                return [m.code, v?.display_name ?? '', v?.vendor ?? ''].some((s) => s.toLowerCase().includes(search))
+              })
+              .map(listItem)
+      const alias: CatalogRow[] =
+        kind === 'standard'
+          ? []
+          : aliases
+              .filter((a) => {
+                const m = models.find((x) => x.id === a.model_id)!
+                return fits(m) && (!search || a.alias.toLowerCase().includes(search) || m.code.includes(search))
+              })
+              .map(aliasRow)
+      const rows = [...standard, ...alias].sort((a, b) => b.updated_at.localeCompare(a.updated_at) || b.id - a.id)
       const page = Math.max(1, Number(p.page) || 1)
       const size = Math.min(100, Math.max(1, Number(p.page_size) || 20))
-      return { items: rows.slice((page - 1) * size, page * size).map(listItem), total: rows.length, page, page_size: size, pages: Math.max(1, Math.ceil(rows.length / size)) }
+      return { items: rows.slice((page - 1) * size, page * size), total: rows.length, page, page_size: size, pages: Math.max(1, Math.ceil(rows.length / size)) }
+    },
+    'POST /gatex/admin/catalog/aliases': (c, body) => {
+      guard(c)
+      const b = isObject(body) ? body : {}
+      const m = targetOf(b.model_id)
+      const names: string[] = []
+      for (const raw of Array.isArray(b.aliases) ? b.aliases : []) {
+        const n = String(raw ?? '').trim()
+        if (!n) continue
+        if (names.some((x) => x.toLowerCase() === n.toLowerCase())) aliasInvalid(n, 'duplicate')
+        names.push(n)
+      }
+      if (names.length === 0) aliasInvalid('', 'empty')
+      if (names.length > 50) aliasInvalid('', 'too_many')
+      if (aliases.filter((a) => a.model_id === m.id).length + names.length > 100) aliasInvalid('', 'model_limit')
+      for (const n of names) checkAlias(n, m)
+      const now = new Date().toISOString()
+      const added = names.map((alias) => ({ id: ++nextAliasId, alias, model_id: m.id, row_version: 1, created_at: now, updated_at: now }))
+      aliases.push(...added)
+      return new MockReply(201, { code: 0, message: 'success', data: added.map(aliasRow) })
+    },
+    'PUT /gatex/admin/catalog/aliases/:id': (c, body) => {
+      guard(c)
+      const a = aliasOf(c)
+      const b = isObject(body) ? body : {}
+      checkAliasVersion(a, b.row_version)
+      const m = targetOf(b.model_id)
+      if (m.id === a.model_id) return aliasRow(a)
+      checkAlias(a.alias, m, a.id)
+      a.model_id = m.id
+      a.row_version++
+      a.updated_at = new Date().toISOString()
+      return aliasRow(a)
+    },
+    'DELETE /gatex/admin/catalog/aliases/:id': (c) => {
+      guard(c)
+      const a = aliasOf(c)
+      checkAliasVersion(a, q(c).row_version)
+      aliases = aliases.filter((x) => x.id !== a.id)
+      return {}
     },
     'GET /gatex/admin/catalog/models/:id': (c) => {
       guard(c)
@@ -720,8 +894,11 @@ export function catalogRoutes(ctx: CatalogCtx): Record<string, Handler> {
       guard(c)
       const m = modelOf(c)
       checkRowVersion(m, q(c).row_version)
-      if (m.published || m.status !== 'draft' || m.pending_action) ctx.fail(409, 'GATEX_MODEL_NOT_DELETABLE', 'only a draft that was never published, with no publication in progress, can be deleted')
+      const deletable = !m.pending_action && ((m.status === 'draft' && !m.published) || m.status === 'delisted')
+      if (!deletable) ctx.fail(409, 'GATEX_MODEL_NOT_DELETABLE', 'only a draft that was never published or a delisted model, with no publication or delist in progress, can be deleted')
       models = models.filter((x) => x.id !== m.id)
+      aliases = aliases.filter((x) => x.model_id !== m.id) // its aliases and grants go with it
+      grantDropper(m.id)
       return {}
     },
     'POST /gatex/admin/catalog/models/:id/sources': (c, body) => {

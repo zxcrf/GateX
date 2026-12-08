@@ -11,7 +11,7 @@ export const catalogApiErrors = {
   GATEX_MODEL_ACCOUNT_NOT_FOUND: '来源账号不存在',
   GATEX_MODEL_ACCOUNT_UNSUPPORTED: '只有 API Key 账号可以作为来源',
   GATEX_MODEL_PLATFORM_MISMATCH: '来源账号的平台与模型不一致',
-  GATEX_MODEL_NOT_DELETABLE: '只有从未发布过的草稿可以删除',
+  GATEX_MODEL_NOT_DELETABLE: '只有从未发布过的草稿和已下架的模型可以删除，且发布或下架要先完成',
   GATEX_MODEL_INVALID_STATE: '当前状态下不能这样操作',
   GATEX_MODEL_VERSION_FROZEN: '这个版本刚被发布，请刷新后重试',
   GATEX_MODEL_PUBLISH_FAILED: '网关更新失败，改动已保留，重新对账即可完成',
@@ -19,9 +19,16 @@ export const catalogApiErrors = {
   GATEX_MODEL_NOT_PUBLISHABLE: '模型还不能发布：需要启用的来源和完整的价格',
   GATEX_MODEL_ACCOUNT_NOT_PROVIDER: '只有模型供应商的账号可以作为来源',
   GATEX_MODEL_SOURCE_NOT_IN_PROVIDER: '模型供应商的映射里没有这个编码：请先在模型供应商里添加该模型',
-  GATEX_MODEL_ACCESS_CONFLICT: '这个编码与一个已发布、可见范围不同的编码互为变体，白名单无法区分',
+  GATEX_MODEL_ACCESS_CONFLICT: '这个模型的编码或映射名与另一个已发布模型的名称互为变体，白名单无法区分',
+  GATEX_MODEL_ACCESS_CONFLICT_NAMED: '编码或映射名「{name}」与已发布的「{other}」互为变体，白名单无法区分',
   GATEX_PUBLIC_NAME_TAKEN: '上游已有同名的分组或渠道，且不是 AIStack 创建的，请先改名',
   GATEX_CATALOG_FALLBACK_TARGET_INVALID: '跨模型回退目标必须是其他已发布的目录模型',
+  // 映射
+  GATEX_ALIAS_CONFLICT: '这个名称已被其他模型或映射使用',
+  GATEX_ALIAS_INVALID: '映射名称有误，请检查后重试',
+  GATEX_ALIAS_TARGET_INVALID: '标准模型不存在，请重新选择',
+  GATEX_ALIAS_NOT_FOUND: '映射不存在或已被删除',
+  GATEX_ALIAS_CHANGED: '映射刚被修改过，请刷新后重试',
   // 模型授权 (S3)
   GATEX_GRANT_MODEL_NOT_FOUND: '模型不存在，或不在你可授权的范围内',
   GATEX_GRANT_MODEL_OPEN: '这个模型对所有人开放，请先把可用范围设为仅授权成员',
@@ -55,9 +62,10 @@ export default {
     kind: { group: '分组', channel: '渠道', route: '路由', pricing: '定价', account: '账号' }
   },
   empty: '目录里还没有模型',
-  filter: { search: '搜索', searchPlaceholder: '模型编码、名称或厂商', platform: '平台', status: '状态' },
+  filter: { search: '搜索', searchPlaceholder: '模型编码、名称或厂商', platform: '平台', status: '状态', kind: '类型' },
   // The column carries the unit of token prices once; a per-request row says its own unit.
-  col: { model: '模型', platform: '平台', price: '价格（$ / 百万 Token）', sources: '来源', concurrencyQoS: '并发容量 / 队列模式', status: '状态', updated: '更新时间', actions: '操作' },
+  col: { model: '模型', kind: '类型', platform: '平台', price: '价格（$ / 百万 Token）', sources: '来源', concurrencyQoS: '并发容量 / 队列模式', status: '状态', updated: '更新时间', actions: '操作' },
+  kind: { standard: '标准', alias: '映射' },
   qosConfig: '并发配比',
   passthrough: '不限并发',
   cmValue: '最大并发 {cm}',
@@ -91,6 +99,37 @@ export default {
     saved: '模型并发与队列配比已保存',
     cappedInvalid: '请输入大于 0 的整数'
   },
+  // 映射: an old gateway's name for a standard model, served while the model is.
+  alias: {
+    create: '新建映射',
+    retarget: '修改指向',
+    delete: '删除映射',
+    deleteMessage: '映射「{alias}」将被删除，之后用这个名称调用会失败。确定继续吗？',
+    state: { active: '生效中', pending: '待对账', target_draft: '未生效', target_delisted: '未生效' },
+    reason: { target_draft: '标准模型未发布', target_delisted: '标准模型已下架', pending: '等待写入公共网关' },
+    createTitle: '新建映射',
+    editTitle: '修改映射「{alias}」',
+    target: '标准模型',
+    targetPlaceholder: '搜索模型编码或名称',
+    names: '旧名称',
+    namesPlaceholder: '每行一个，保留原大小写，例如\nGLM-5.3\ndeepseek-v4',
+    namesHint: '调用旧名称等同于调用标准模型：同样的来源、价格和可用范围',
+    toast: { created: '已添加 {n} 个映射', saved: '映射已更新', deleted: '映射已删除', pending: '映射已保存，公共网关待重新对账' },
+    error: {
+      targetRequired: '请选择标准模型',
+      namesRequired: '请至少输入一个旧名称',
+      taken: '「{alias}」已被「{with}」使用',
+      takenSame: '「{alias}」已被其他模型或映射使用',
+      own_code: '「{alias}」与标准模型编码完全相同，无需映射',
+      variant: '「{alias}」与「{with}」互为变体，且两者不都对所有人开放，白名单无法区分',
+      format: '「{alias}」只能用字母、数字和 . _ / -，以字母或数字开头，最多 128 个字符',
+      gemini_slash: 'Gemini 平台的映射名称不能含 /：「{alias}」',
+      duplicate: '「{alias}」重复填写了（不区分大小写）',
+      empty: '请至少输入一个旧名称',
+      too_many: '一次最多添加 50 个',
+      model_limit: '一个标准模型最多 100 个映射'
+    }
+  },
   status: { draft: '草稿', published: '已发布', delisted: '已下架' },
   pending: '待发布',
   price: { token: '${input} / ${output}', request: '${price} / 次', none: '未定价' },
@@ -112,6 +151,10 @@ export default {
   },
   billing: { token: '按 Token', per_request: '按次', image: '按图片', video: '按视频' },
   deleteMessage: '草稿「{code}」将被永久删除。确定继续吗？',
+  deleteWithAliasesMessage: '草稿「{code}」和它的 {n} 个映射将被永久删除。确定继续吗？',
+  // A delisted model goes with every version it had, its 映射 and the member grants it kept (joined with 、).
+  deleteDelistedMessage: '已下架的「{code}」将被永久删除，{what}一并删除，无法恢复。确定继续吗？',
+  deleteParts: { versions: '它的全部版本记录', aliases: '{n} 个映射', grants: '{n} 条成员授权' },
   delistMessage: '「{code}」将从公共网关移除，之后调用它的请求会失败。确定继续吗？',
   toast: {
     created: '已创建',
@@ -180,13 +223,15 @@ export default {
     noSources: '还没有主力渠道',
     noCandidates: '没有可用的 {platform} API Key 账号',
     candidatesFailed: '读取账号失败',
-    accountMissing: '账号 #{id}（已删除）'
+    accountMissing: '账号 #{id}（已删除）',
+    aliases: '兼容名称（映射）'
   },
   error: {
     codeRequired: '请输入模型编码',
     codeInvalid: '只能用小写字母、数字和 . _ / -，以字母或数字开头，最多 128 个字符',
     codeSlashGemini: 'Gemini 平台的模型编码不能含 /',
     codeTaken: '这个模型编码已被使用',
+    codeTakenKey: '与已有编码「{code}」视为同一名称（Claude 名中的点和横线等价）',
     accountNotFound: '账号不存在',
     accountUnsupported: '只有 API Key 账号可以作为来源',
     platformMismatch: '账号的平台与模型不一致',

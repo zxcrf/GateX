@@ -573,12 +573,12 @@ func (s *Service) removeInTx(txCtx context.Context, a Actor, md *domain.MemberDe
 		if len(ids) != 2 {
 			return false, 0, fmt.Errorf("teamsvc: member %d holds balance but the acting admin has no upstream row to receive it", md.ID)
 		}
-		first, second := []any{from, -amount}, []any{own, amount}
+		first, second := balanceStep{from, -amount}, balanceStep{own, amount}
 		if own < from {
 			first, second = second, first
 		}
-		for _, step := range [][]any{first, second} {
-			if _, err := s.d.Users.AdjustBalance(txCtx, step[0].(int64), step[1].(float64)); err != nil {
+		for _, step := range []balanceStep{first, second} {
+			if _, err := s.d.Users.AdjustBalance(txCtx, step.nativeUserID, step.delta); err != nil {
 				if errors.Is(err, service.ErrBalanceNegative) {
 					return false, 0, ErrRecipientBalanceNegative
 				}
@@ -593,6 +593,13 @@ func (s *Service) removeInTx(txCtx context.Context, a Actor, md *domain.MemberDe
 		reclaimed = amount
 	}
 	return personDisabled, reclaimed, s.st.EnqueueProjectionMember(txCtx, md.ID, "member_removed")
+}
+
+// balanceStep is one balance adjustment of a two-row move. The rows are adjusted
+// in ascending user id order, the order every path takes their locks in.
+type balanceStep struct {
+	nativeUserID int64
+	delta        float64
 }
 
 // afterReclaim drops the cached balances of both rows once a removal that moved
@@ -838,7 +845,7 @@ func (v *KeyView) setMember(md *domain.MemberDetail) {
 // third of it: the first 4 and last 4 characters only for a key of at least 24
 // characters, the first 4 only for a key of 12 to 23 characters (so a
 // 16-character custom key shows a quarter of itself, not half), and nothing of a
-// shorter one. store's maskedKeyExpr is the same rule in SQL; the two are tested
+// shorter one. store.MaskedKeyExpr is the same rule in SQL; the two are tested
 // against each other.
 func MaskKey(k string) string {
 	r := []rune(k)

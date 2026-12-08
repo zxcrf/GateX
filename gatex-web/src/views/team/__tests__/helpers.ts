@@ -43,4 +43,9 @@ export const pickOption = async (triggerId: string, label: string) => {
   click($$('[role=option]').find((o) => o.textContent!.trim().endsWith(label) || o.textContent!.trim() === label))
 }
 
+/** Press the item of a segmented switch (found by its data-test) that reads `label`. */
+export const pickSegment = async (testId: string, label: string) => {
+  click($$(`[data-test=${testId}] button`).find((b) => b.textContent!.trim() === label))
+}
+
 export { $, $$ }

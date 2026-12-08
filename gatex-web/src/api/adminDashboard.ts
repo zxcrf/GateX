@@ -36,7 +36,7 @@ export interface PlatformStats {
 }
 
 export interface PlatformTrendPoint {
-  /** `YYYY-MM-DD`, or `YYYY-MM-DD HH:00` by hour. */
+  /** `YYYY-MM-DD`, or `YYYY-MM-DD HH:00` by hour (GateX's read of the same points, by the minute: `YYYY-MM-DD HH:mm`). */
   date: string
   requests: number
   input_tokens: number

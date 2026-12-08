@@ -34,6 +34,9 @@ func (m *Metrics) add(o Metrics) {
 // logs in [start, end).
 type MetricsSource interface {
 	UserMetrics(ctx context.Context, userIDs []int64, start, end time.Time) (map[int64]Metrics, error)
+	// UserLatency is each user's TTFT and TPOT (UserLatency) over the same
+	// rows; a user without rows is absent.
+	UserLatency(ctx context.Context, userIDs []int64, start, end time.Time) (map[int64]UserLatency, error)
 }
 
 // sqlMetrics reads usage_logs directly (read only, parameterised). The query
@@ -69,6 +72,46 @@ func (s sqlMetrics) UserMetrics(ctx context.Context, ids []int64, start, end tim
 		out[id] = m
 	}
 	return out, rows.Err()
+}
+
+// userLatencyQuery is a constant like metricsQuery (the same index).
+var userLatencyQuery = `
+SELECT ul.user_id, ` + userLatencyCols + `
+FROM usage_logs ul
+WHERE ul.user_id = ANY($1) AND ul.created_at >= $2 AND ul.created_at < $3
+GROUP BY ul.user_id`
+
+func (s sqlMetrics) UserLatency(ctx context.Context, ids []int64, start, end time.Time) (map[int64]UserLatency, error) {
+	rows, err := s.db.QueryContext(ctx, userLatencyQuery, pq.Array(ids), start, end)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := make(map[int64]UserLatency, len(ids))
+	for rows.Next() {
+		var id int64
+		var l UserLatency
+		if err := rows.Scan(append([]any{&id}, l.dest()...)...); err != nil {
+			return nil, err
+		}
+		out[id] = l
+	}
+	return out, rows.Err()
+}
+
+// fetchLatency queries in chunks of ChunkSize and merges.
+func (s *Service) fetchLatency(ctx context.Context, ids []int64, start, end time.Time) (map[int64]UserLatency, error) {
+	merged := make(map[int64]UserLatency, len(ids))
+	for i := 0; i < len(ids); i += ChunkSize {
+		got, err := s.metrics.UserLatency(ctx, ids[i:min(i+ChunkSize, len(ids))], start, end)
+		if err != nil {
+			return nil, fmt.Errorf("gatex usage: latency: %w", err)
+		}
+		for id, l := range got {
+			merged[id] = l
+		}
+	}
+	return merged, nil
 }
 
 // fetchMetrics queries in chunks of ChunkSize and merges.

@@ -1,0 +1,310 @@
+# GateX __GATEX_TAG__: 3 replicas + PostgreSQL + Redis, exposed by NodePort 30080. Images from __REGISTRY__.
+# Template: deploy/k8s/gatex-k8s.yaml in the GateX repository; the release workflow fills in the placeholders.
+#
+# First install: ./deploy.sh (creates the namespace and the gatex-secrets Secret, applies this file).
+# Upgrade an installed cluster: ./upgrade.sh, not this file (UPGRADE.md).
+# Private Harbor project: create a pull secret and uncomment the three "# imagePullSecrets" lines:
+#   kubectl -n gatex create secret docker-registry harbor-pull --docker-server=<harbor host> \
+#     --docker-username=<user> --docker-password=<password>
+#
+# gatex-secrets.env keys: DATABASE_PASSWORD, REDIS_PASSWORD, JWT_SECRET, TOTP_ENCRYPTION_KEY,
+# ADMIN_EMAIL, ADMIN_PASSWORD.
+# Optional ES credentials in the same Secret: GATEX_REQUEST_LOG_ES_USERNAME / _PASSWORD / _API_KEY (UPGRADE.md section 3).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: gatex
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gatex-config
+  namespace: gatex
+data:
+  AUTO_SETUP: "true"
+  DATABASE_HOST: gatex-postgres
+  DATABASE_PORT: "5432"
+  DATABASE_USER: gatex
+  DATABASE_DBNAME: gatex
+  DATABASE_SSLMODE: disable
+  # 3 pods x (80 + ~26 internal) stays well under PostgreSQL max_connections=400.
+  DATABASE_MAX_OPEN_CONNS: "80"
+  DATABASE_MAX_IDLE_CONNS: "20"
+  REDIS_HOST: gatex-redis
+  REDIS_PORT: "6379"
+  REDIS_DB: "0"
+  SERVER_HOST: 0.0.0.0
+  SERVER_PORT: "8080"
+  TZ: Asia/Shanghai
+  # GateX deploy checklist: access tokens live 15 minutes at most.
+  JWT_ACCESS_TOKEN_EXPIRE_MINUTES: "15"
+  # Clients reach the pods directly (NodePort, externalTrafficPolicy Local): trust no
+  # forwarding headers, so login throttling sees the real source IP and cannot be spoofed.
+  # Behind your own load balancer: set SERVER_TRUSTED_PROXIES to the LB addresses instead.
+  SERVER_TRUSTED_PROXIES: ""
+  SECURITY_TRUST_FORWARDED_IP_FOR_API_KEY_ACL: "false"
+  # Logs to stdout only (kubectl logs); no log files growing in the pod.
+  LOG_OUTPUT_TO_FILE: "false"
+  # First start on an empty database: pods wait for each other's migrations.
+  SETUP_MIGRATION_TIMEOUT_SECONDS: "600"
+  # Web console path: http://<node>:30080/gatex/ ("/" = site root). The LLM API stays at /v1.
+  GATEX_CONTEXT_PATH: /gatex
+
+  # 请求体日志（ES）不在这里改：装好后在 upgrade.env 写 ES_URL=...，执行 ./upgrade.sh（UPGRADE.md 第 3 节）。
+  # 现场日志镜像在后台「系统设置 → 现场日志镜像」里配置。
+---
+# ---------------------------------------------------------------- PostgreSQL
+apiVersion: v1
+kind: Service
+metadata:
+  name: gatex-postgres
+  namespace: gatex
+spec:
+  clusterIP: None
+  selector: {app: gatex-postgres}
+  ports:
+    - {name: pg, port: 5432}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: gatex-postgres
+  namespace: gatex
+spec:
+  serviceName: gatex-postgres
+  replicas: 1
+  selector:
+    matchLabels: {app: gatex-postgres}
+  template:
+    metadata:
+      labels: {app: gatex-postgres}
+    spec:
+      # imagePullSecrets: [{name: harbor-pull}]
+      containers:
+        - name: postgres
+          image: __REGISTRY__/postgres:18-alpine
+          imagePullPolicy: IfNotPresent
+          # Sized for 16Gi (see CAPACITY.md). 3 GateX pods use at most ~320 connections.
+          args:
+            - -c
+            - max_connections=400
+            - -c
+            - shared_buffers=4GB
+            - -c
+            - effective_cache_size=12GB
+            - -c
+            - work_mem=32MB
+            - -c
+            - maintenance_work_mem=1GB
+            - -c
+            - max_wal_size=4GB
+            - -c
+            - random_page_cost=1.1
+          env:
+            - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
+            - {name: TZ, value: Asia/Shanghai}
+            - name: POSTGRES_USER
+              valueFrom: {configMapKeyRef: {name: gatex-config, key: DATABASE_USER}}
+            - name: POSTGRES_DB
+              valueFrom: {configMapKeyRef: {name: gatex-config, key: DATABASE_DBNAME}}
+            - name: POSTGRES_PASSWORD
+              valueFrom: {secretKeyRef: {name: gatex-secrets, key: DATABASE_PASSWORD}}
+          ports:
+            - {name: pg, containerPort: 5432}
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "pg_isready -h 127.0.0.1 -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
+            periodSeconds: 5
+          livenessProbe:
+            exec:
+              command: ["sh", "-c", "pg_isready -h 127.0.0.1 -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
+            initialDelaySeconds: 60
+            periodSeconds: 20
+            failureThreshold: 6
+          resources:
+            requests: {cpu: "4", memory: 16Gi}
+            limits: {cpu: "8", memory: 16Gi}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/postgresql/data}
+            # Container default /dev/shm is 64 MB; parallel queries need more.
+            - {name: dshm, mountPath: /dev/shm}
+      volumes:
+        - name: dshm
+          emptyDir: {medium: Memory, sizeLimit: 2Gi}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        # storageClassName: <ssd-or-block-class>   # default class if omitted; avoid NFS for PG if you can
+        # ~1 GB/day for the first 90 days, ~120 GB at steady state (CAPACITY.md).
+        resources:
+          requests: {storage: 500Gi}
+---
+# ---------------------------------------------------------------- Redis
+apiVersion: v1
+kind: Service
+metadata:
+  name: gatex-redis
+  namespace: gatex
+spec:
+  clusterIP: None
+  selector: {app: gatex-redis}
+  ports:
+    - {name: redis, port: 6379}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: gatex-redis
+  namespace: gatex
+spec:
+  serviceName: gatex-redis
+  replicas: 1
+  selector:
+    matchLabels: {app: gatex-redis}
+  template:
+    metadata:
+      labels: {app: gatex-redis}
+    spec:
+      # imagePullSecrets: [{name: harbor-pull}]
+      containers:
+        - name: redis
+          image: __REGISTRY__/redis:8-alpine
+          imagePullPolicy: IfNotPresent
+          # noeviction: concurrency slots and locks live here and must never be evicted.
+          args: ["redis-server", "--requirepass", "$(REDIS_PASSWORD)", "--appendonly", "yes",
+                 "--appendfsync", "everysec", "--save", "60", "1",
+                 "--maxmemory", "3gb", "--maxmemory-policy", "noeviction"]
+          env:
+            - name: REDIS_PASSWORD
+              valueFrom: {secretKeyRef: {name: gatex-secrets, key: REDIS_PASSWORD}}
+            - name: REDISCLI_AUTH
+              valueFrom: {secretKeyRef: {name: gatex-secrets, key: REDIS_PASSWORD}}
+          ports:
+            - {name: redis, containerPort: 6379}
+          readinessProbe:
+            exec: {command: ["redis-cli", "ping"]}
+            periodSeconds: 5
+          livenessProbe:
+            exec: {command: ["redis-cli", "ping"]}
+            initialDelaySeconds: 30
+            periodSeconds: 20
+          resources:
+            requests: {cpu: "1", memory: 2Gi}
+            limits: {cpu: "2", memory: 4Gi}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests: {storage: 20Gi}
+---
+# ---------------------------------------------------------------- GateX
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gatex
+  namespace: gatex
+spec:
+  replicas: 3
+  selector:
+    matchLabels: {app: gatex}
+  # Replace one pod at a time without needing a 4th node.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxSurge: 0, maxUnavailable: 1}
+  template:
+    metadata:
+      labels: {app: gatex}
+    spec:
+      # imagePullSecrets: [{name: harbor-pull}]
+      # One pod per node: with externalTrafficPolicy Local a node without a pod drops NodePort traffic.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels: {app: gatex}
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        runAsNonRoot: true
+      initContainers:
+        - name: wait-postgres
+          image: __REGISTRY__/postgres:18-alpine
+          imagePullPolicy: IfNotPresent
+          # -U is required: uid 1000 has no passwd entry in this image, so pg_isready cannot guess a user.
+          command: ["sh", "-c", "until pg_isready -q -h \"$DATABASE_HOST\" -p \"$DATABASE_PORT\" -U \"$DATABASE_USER\"; do sleep 2; done"]
+          envFrom:
+            - configMapRef: {name: gatex-config}
+        # Auto setup exits when Redis is unreachable; its DNS name only exists once Redis is ready.
+        - name: wait-redis
+          image: __REGISTRY__/redis:8-alpine
+          imagePullPolicy: IfNotPresent
+          command: ["sh", "-c", "until [ \"$(redis-cli -h \"$REDIS_HOST\" -p \"$REDIS_PORT\" ping 2>/dev/null)\" = PONG ]; do sleep 2; done"]
+          envFrom:
+            - configMapRef: {name: gatex-config}
+          env:
+            - name: REDISCLI_AUTH
+              valueFrom: {secretKeyRef: {name: gatex-secrets, key: REDIS_PASSWORD}}
+      containers:
+        - name: gatex
+          image: __REGISTRY__/gatex:__GATEX_TAG__
+          imagePullPolicy: IfNotPresent
+          ports:
+            - {name: http, containerPort: 8080}
+          envFrom:
+            - configMapRef: {name: gatex-config}
+            - secretRef: {name: gatex-secrets}
+          env:
+            # Go GC target below the container limit, so heap growth triggers GC instead of an OOM kill.
+            - {name: GOMEMLIMIT, value: 7000MiB}
+          # Per pod at design peak: ~70 in-flight requests, ~200 with one pod down (CAPACITY.md).
+          # Generous on purpose: no usage metrics from the old deployment.
+          resources:
+            requests: {cpu: "2", memory: 4Gi}
+            limits: {cpu: "4", memory: 8Gi}
+          startupProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 5
+            failureThreshold: 120
+          readinessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 20
+            failureThreshold: 3
+          volumeMounts:
+            - {name: data, mountPath: /app/data}
+      volumes:
+        - name: data
+          emptyDir: {sizeLimit: 1Gi}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: gatex
+  namespace: gatex
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels: {app: gatex}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gatex
+  namespace: gatex
+spec:
+  type: NodePort
+  # Keep the client source IP (no SNAT); each node serves only its own pod.
+  externalTrafficPolicy: Local
+  selector: {app: gatex}
+  ports:
+    - {name: http, port: 8080, targetPort: http, nodePort: 30080}

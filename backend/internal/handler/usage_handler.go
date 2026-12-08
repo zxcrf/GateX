@@ -238,6 +238,7 @@ func (h *UsageHandler) List(c *gin.Context) {
 	if !ok {
 		return
 	}
+	parsed.Filters.ModelFilterSource = usagestats.ModelSourceGatexAnyName // GATEX-HOOK: 调用明细: a standard model's filter also finds its alias calls
 
 	params := pagination.PaginationParams{
 		Page:      page,

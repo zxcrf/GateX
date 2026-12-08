@@ -375,3 +375,65 @@ describe('useListPage', () => {
     expect(api.selectedIds.value).toEqual([])
   })
 })
+
+describe('useListPage quietKeys (keys another part of the page owns)', () => {
+  async function quietSetup(fetch: Fetch, url: string) {
+    const router: Router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        {
+          path: '/list',
+          component: defineComponent({
+            setup: () => {
+              api = useListPage({ fields, fetch, quietKeys: ['rank', 'rank_sort'] })
+              return () => h('div')
+            }
+          })
+        }
+      ]
+    })
+    await router.push(url)
+    await router.isReady()
+    mounted = mount(RouterView, { global: { plugins: [router] } })
+    await flushPromises()
+    return router
+  }
+  const q = (r: Router) => r.currentRoute.value.query
+
+  it('survive the normalisation on mount and every write of the list (apply, search, reset)', async () => {
+    const f = ok()
+    const r = await quietSetup(f, '/list?q=a&rank=keys&rank_sort=cost&junk=1')
+    expect(q(r)).toEqual({ q: 'a', rank: 'keys', rank_sort: 'cost' })
+    await api.apply({ s: 'active' })
+    await flushPromises()
+    expect(q(r)).toMatchObject({ s: 'active', rank: 'keys', rank_sort: 'cost' })
+    await api.search()
+    await flushPromises()
+    await api.reset()
+    await flushPromises()
+    expect(q(r)).toEqual({ rank: 'keys', rank_sort: 'cost' })
+  })
+
+  it('a navigation that moves only a quiet key neither reads nor rewrites; one with a list key too reads once', async () => {
+    const f = ok()
+    const r = await quietSetup(f, '/list?q=a')
+    expect(f).toHaveBeenCalledTimes(1)
+    const replace = vi.spyOn(r, 'replace')
+    await r.replace({ path: '/list', query: { ...q(r), rank_sort: 'cost' } })
+    await flushPromises()
+    expect(f).toHaveBeenCalledTimes(1)
+    expect(replace).toHaveBeenCalledTimes(1) // the test's own
+    expect(q(r)).toEqual({ q: 'a', rank_sort: 'cost' })
+    await r.replace({ path: '/list', query: { q: 'b', rank_sort: 'requests' } })
+    await flushPromises()
+    expect(f).toHaveBeenCalledTimes(2)
+    expect(lastCall(f).filters.q).toBe('b')
+    expect(q(r)).toEqual({ q: 'b', rank_sort: 'requests' })
+    // a later write of the list carries the quiet key it holds now, and is the only write
+    replace.mockClear()
+    await api.apply({ s: 'inactive' })
+    await flushPromises()
+    expect(q(r)).toEqual({ q: 'b', s: 'inactive', rank_sort: 'requests' })
+    expect(replace).toHaveBeenCalledTimes(1)
+  })
+})

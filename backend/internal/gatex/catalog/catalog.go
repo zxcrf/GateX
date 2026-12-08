@@ -123,8 +123,10 @@ var (
 	// ErrAccountNotProvider: only a model provider account (one onboarded
 	// through 模型供应商, with a gatex_providers row) can be a source.
 	ErrAccountNotProvider = errors.New("gatex catalog: only model provider accounts can be sources")
-	// ErrNotDeletable: only a model that was never published can be deleted.
-	ErrNotDeletable = errors.New("gatex catalog: only a never-published draft can be deleted")
+	// ErrNotDeletable: only a model that is not served (a never-published
+	// draft or a delisted model) with no publication or delist in progress
+	// can be deleted.
+	ErrNotDeletable = errors.New("gatex catalog: only a never-published draft or a delisted model can be deleted")
 	// ErrInvalidTransition: the status change is not allowed from the current status.
 	ErrInvalidTransition = errors.New("gatex catalog: invalid status change")
 	// ErrVersionFrozen: the write reached a frozen version (a publication came
@@ -287,6 +289,9 @@ type Model struct {
 	FallbackModels     []FallbackModelRef
 	PrimaryCM          int
 	Passthrough        bool
+	// Aliases are the model's other public names (映射), sorted. Filled by Get
+	// and List only.
+	Aliases []string
 }
 
 // Version is one snapshot of a model's content.
@@ -331,20 +336,31 @@ type Detail struct {
 	Published *Version
 }
 
-// ListItem is one row of the catalog list. Version (with its sources) is the
-// published version when there is one, else the draft; PendingDraft says a
-// draft differs from it.
+// ListItem is one row of the catalog list: a standard model, or (Alias set) an
+// alias. For a model, Version (with its sources) is the published version when
+// there is one, else the draft; PendingDraft says a draft differs from it. For
+// an alias the other fields are zero.
 type ListItem struct {
 	Model
 	Version      *Version
 	PendingDraft bool
+	Alias        *Alias
 }
 
-// ListFilter narrows List. Empty fields do not filter.
+// Kinds of catalog rows (ListFilter.Kind).
+const (
+	KindStandard = "standard"
+	KindAlias    = "alias"
+)
+
+// ListFilter narrows List. Empty fields do not filter. An alias row matches
+// Platform and Status by its model's, Search by its own name or its model's
+// code.
 type ListFilter struct {
 	Search   string
 	Platform string
 	Status   string
+	Kind     string
 }
 
 // Page is a LIMIT / OFFSET window.

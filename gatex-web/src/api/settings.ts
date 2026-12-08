@@ -57,3 +57,47 @@ export async function getSystemSwitches(signal?: AbortSignal): Promise<SystemSwi
 export async function setSystemSwitches(patch: Partial<SystemSwitches>): Promise<SystemSwitchesView> {
   return (await http.patch<SystemSwitchesView>('/gatex/admin/settings', patch)).data
 }
+
+/**
+ * The mail server upstream sends its e-mails through, alert e-mails included (GET / PUT /gatex/admin/smtp, platform
+ * administrator only). The password is never read back: `password_set` says whether one is stored.
+ */
+export interface SmtpSettings {
+  host: string
+  port: number
+  username: string
+  from: string
+  from_name: string
+  use_tls: boolean
+  password_set: boolean
+}
+
+/** A write of the mail server: every field but the password as given; `password` absent keeps the stored one. */
+export type SmtpInput = Omit<SmtpSettings, 'password_set'> & { password?: string }
+
+export async function getSmtpSettings(signal?: AbortSignal): Promise<SmtpSettings> {
+  return (await http.get<SmtpSettings>('/gatex/admin/smtp', { signal })).data
+}
+
+export async function setSmtpSettings(input: SmtpInput): Promise<SmtpSettings> {
+  return (await http.put<SmtpSettings>('/gatex/admin/smtp', input)).data
+}
+
+/** The form as typed, for upstream's tests: a field left empty (the password) is taken from what is stored. */
+export interface SmtpProbe {
+  smtp_host: string
+  smtp_port: number
+  smtp_username: string
+  smtp_password: string
+  smtp_use_tls: boolean
+}
+
+/** POST /admin/settings/test-smtp: connects and signs in, sends nothing. */
+export async function testSmtp(probe: SmtpProbe): Promise<void> {
+  await http.post('/admin/settings/test-smtp', probe)
+}
+
+/** POST /admin/settings/send-test-email: sends a test e-mail to `email` with the form as typed. */
+export async function sendTestEmail(email: string, probe: SmtpProbe & { smtp_from_email: string; smtp_from_name: string }): Promise<void> {
+  await http.post('/admin/settings/send-test-email', { email, ...probe })
+}

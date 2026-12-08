@@ -14,6 +14,7 @@
       </DashFilterBar>
       <PanelError v-if="keys.error" :message="keys.error" data-test="drill-keys-error" @retry="loadKeys" />
       <DrillStats :tokens="d.totals.value" :latency="d.summary" @retry-tokens="d.loadModels" @retry-latency="d.loadSummary" />
+      <UserPerformance :user-id="userId" :range="d.range.value" :refresh-token="d.readToken.value" :key-id="keyId" />
       <DrillTrends :state="d.rows.value" :latency="d.latRows.value" @retry="d.loadChart" @retry-latency="d.loadLatTrend" />
       <ModelDistribution :state="d.models" :selected="''" :options="null" @retry="d.loadModels" @open="openModel" />
     </template>
@@ -38,13 +39,15 @@ import DrillFrame from './parts/DrillFrame.vue'
 import DrillStats from './parts/DrillStats.vue'
 import DrillTrends from './parts/DrillTrends.vue'
 import ModelDistribution from './parts/ModelDistribution.vue'
+import UserPerformance from './parts/UserPerformance.vue'
 import { useDrill } from './useDrill'
 import { userIdOf } from './userId'
 
 /**
  * 用户详情 (platform administrator): one upstream user over the window, named as the person behind it. The figures
- * are the user's; the three trends can be narrowed to one of the user's API keys; the model split (GateX's, by the raw
- * model column, like every filter here) opens a user's model.
+ * are the user's; the three trends and the user's experience (UserPerformance: latency percentiles, ISL / Prefill ISL /
+ * OSL, per model and upstream account) can be narrowed to one of the user's API keys; the model split (GateX's, by the
+ * raw model column, like every filter here) opens a user's model.
  */
 const { t } = useI18n()
 const route = useRoute()

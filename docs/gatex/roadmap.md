@@ -1,6 +1,6 @@
 # GateX 路线图
 
-> 2026-11-25 更新。初版范围和已定决定见 `v1-plan.md`，已知限制和部署清单见 `followups.md`，进度交接见 `handoff.md`。
+> 2026-11-25 更新。初版范围和已定决定见 `v1-plan.md`，已知限制和部署清单见 `followups.md`。
 
 ## 1. MVP
 

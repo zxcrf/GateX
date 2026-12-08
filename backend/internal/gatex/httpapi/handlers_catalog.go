@@ -39,8 +39,17 @@ func (a *API) registerCatalog(ad gin.IRouter) {
 	g.POST("/models/:id/access", a.setCatalogAccess)
 	g.PATCH("/models/:id/qos", a.updateCatalogModelQoS)
 	g.PUT("/models/:id/fallback-models", a.setCatalogFallbackModels)
+	// Aliases (映射): other public names of a standard model; a write on a
+	// served model reconciles like a publication.
+	g.POST("/aliases", a.createCatalogAliases)
+	g.PUT("/aliases/:id", a.updateCatalogAlias)
+	g.DELETE("/aliases/:id", a.deleteCatalogAlias)
 	g.POST("/reconcile", a.reconcileCatalog)
 	g.GET("/gateway", a.d.Heavy, a.catalogGateway)
+	// What the public group serves now (handlers_catalog_serving.go): several
+	// catalog reads and every source account's credentials, polled by the ops
+	// page, so rate-limited like the other heavy admin reads.
+	g.GET("/serving", a.d.Heavy, a.catalogServing)
 	// Reads the platform's accounts with their credentials: rate-limited like
 	// the other heavy admin reads, and only one platform at a time.
 	g.GET("/source-candidates", a.d.Heavy, a.catalogCandidates)
@@ -111,6 +120,48 @@ type catalogModelDTO struct {
 	FallbackModels     []catalogFallbackModelDTO `json:"fallback_models"`
 	CreatedAt          time.Time                 `json:"created_at"`
 	UpdatedAt          time.Time                 `json:"updated_at"`
+	// Aliases: the model's other public names (映射), sorted.
+	Aliases []string `json:"aliases"`
+}
+
+// catalogAliasTargetDTO is the model an alias names.
+type catalogAliasTargetDTO struct {
+	ID            int64  `json:"id"`
+	Code          string `json:"code"`
+	Platform      string `json:"platform"`
+	Status        string `json:"status"`
+	Access        string `json:"access"`
+	PendingAction string `json:"pending_action"`
+	DisplayName   string `json:"display_name"`
+}
+
+// catalogAliasDTO is one alias. State: active (served), pending (its model is
+// served, the alias waits for a reconciliation), target_draft or
+// target_delisted (not served: it answers like an unknown model).
+type catalogAliasDTO struct {
+	Kind       string                `json:"kind"` // always "alias"
+	ID         int64                 `json:"id"`
+	Alias      string                `json:"alias"`
+	RowVersion int64                 `json:"row_version"`
+	State      string                `json:"state"`
+	Target     catalogAliasTargetDTO `json:"target"`
+	CreatedAt  time.Time             `json:"created_at"`
+	UpdatedAt  time.Time             `json:"updated_at"`
+}
+
+func toCatalogAlias(x *catalog.Alias) catalogAliasDTO {
+	return catalogAliasDTO{Kind: catalog.KindAlias, ID: x.ID, Alias: x.Alias, RowVersion: x.RowVersion, State: x.State,
+		Target: catalogAliasTargetDTO{ID: x.ModelID, Code: x.TargetCode, Platform: x.TargetPlatform, Status: x.TargetStatus,
+			Access: x.TargetAccess, PendingAction: x.TargetPendingAction, DisplayName: x.TargetDisplayName},
+		CreatedAt: x.CreatedAt, UpdatedAt: x.UpdatedAt}
+}
+
+func toCatalogAliases(xs []catalog.Alias) []catalogAliasDTO {
+	out := make([]catalogAliasDTO, 0, len(xs))
+	for i := range xs {
+		out = append(out, toCatalogAlias(&xs[i]))
+	}
+	return out
 }
 
 type catalogDriftDTO struct {
@@ -132,7 +183,10 @@ type catalogGatewayDTO struct {
 	Drift            []catalogDriftDTO `json:"drift"`
 }
 
+// catalogListItemDTO is a standard model row of the list (kind "standard");
+// alias rows are catalogAliasDTO (kind "alias").
 type catalogListItemDTO struct {
+	Kind string `json:"kind"`
 	catalogModelDTO
 	Version *catalogVersionDTO `json:"version"`
 }
@@ -195,7 +249,15 @@ func toCatalogModel(m *catalog.Model) catalogModelDTO {
 		FallbackModels:     fbs,
 		CreatedAt:          m.CreatedAt,
 		UpdatedAt:          m.UpdatedAt,
+		Aliases:            stringsOrEmpty(m.Aliases),
 	}
+}
+
+func stringsOrEmpty(xs []string) []string {
+	if xs == nil {
+		return []string{}
+	}
+	return xs
 }
 
 func toCatalogVersion(v *catalog.Version) *catalogVersionDTO {
@@ -315,6 +377,19 @@ type catalogFallbackModelsReq struct {
 	FallbackModelIDs []int64 `json:"fallback_model_ids"`
 }
 
+// catalogAliasCreateReq adds one or more old names to a standard model, all
+// or none.
+type catalogAliasCreateReq struct {
+	ModelID int64    `json:"model_id" binding:"required,gt=0"`
+	Aliases []string `json:"aliases" binding:"required"`
+}
+
+// catalogAliasUpdateReq points an alias at another standard model.
+type catalogAliasUpdateReq struct {
+	RowVersion int64 `json:"row_version" binding:"required,gt=0"`
+	ModelID    int64 `json:"model_id" binding:"required,gt=0"`
+}
+
 /* ---------------- handlers ---------------- */
 
 // catalogFail renders a catalog error. data.field names an invalid field (code
@@ -335,9 +410,33 @@ func catalogFail(c *gin.Context, err error) {
 	if errors.Is(err, catalog.ErrAccountNotProvider) {
 		data["field"], data["reason"] = "sources.account_id", "not a model provider account"
 	}
+	// A variant collision names both sides: data.name is this model's name
+	// (its code or one of its aliases), data.conflict_code the other model's.
 	var ac *catalog.AccessConflictError
 	if errors.As(err, &ac) {
-		data["conflict_code"] = ac.Other
+		data["name"], data["conflict_code"] = ac.Code, ac.Other
+	}
+	// A code that shares its price key with another code (claude-x.1, claude-x-1).
+	var ke *catalog.CodeKeyError
+	if errors.As(err, &ke) {
+		data["conflict_code"] = ke.Other
+	}
+	// An alias error names the alias (data.alias), why (data.reason) and, for a
+	// conflict, the name it collides with (data.conflict_with). A code taken
+	// by an alias stays a code error (field code) naming the alias.
+	var ae *catalog.AliasError
+	if errors.As(err, &ae) {
+		if errors.Is(err, catalog.ErrCodeTaken) {
+			data["conflict_alias"] = ae.Alias
+		} else {
+			data["field"], data["reason"], data["alias"] = "aliases", ae.Reason, ae.Alias
+			if ae.With != "" {
+				data["conflict_with"] = ae.With
+			}
+		}
+	}
+	if errors.Is(err, catalog.ErrAliasTargetInvalid) {
+		data["field"] = "model_id"
 	}
 	fail(c, err, data)
 }
@@ -367,18 +466,84 @@ func (a *API) listCatalogModels(c *gin.Context) {
 	if !ok {
 		return
 	}
-	f := catalog.ListFilter{Search: search, Platform: strings.TrimSpace(c.Query("platform")), Status: strings.TrimSpace(c.Query("status"))}
+	f := catalog.ListFilter{Search: search, Platform: strings.TrimSpace(c.Query("platform")), Status: strings.TrimSpace(c.Query("status")),
+		Kind: strings.TrimSpace(c.Query("kind"))}
 	items, total, err := a.d.Catalog.List(c.Request.Context(), f, catalog.Page{Limit: pg.Size, Offset: (pg.Page - 1) * pg.Size})
 	if err != nil {
 		catalogFail(c, err)
 		return
 	}
-	out := make([]catalogListItemDTO, 0, len(items))
+	out := make([]any, 0, len(items))
 	for i := range items {
-		dto := catalogListItemDTO{catalogModelDTO: toCatalogModel(&items[i].Model), Version: toCatalogVersion(items[i].Version)}
-		out = append(out, dto)
+		if items[i].Alias != nil {
+			out = append(out, toCatalogAlias(items[i].Alias))
+			continue
+		}
+		out = append(out, catalogListItemDTO{Kind: catalog.KindStandard, catalogModelDTO: toCatalogModel(&items[i].Model),
+			Version: toCatalogVersion(items[i].Version)})
 	}
 	response.Paginated(c, out, int64(total), pg.Page, pg.Size)
+}
+
+// createCatalogAliases adds old names to a model (201 with the aliases). When
+// the model is served the reconciliation runs; its failure is a 502 whose
+// data carries the aliases (kept) so the page can show them and retry.
+func (a *API) createCatalogAliases(c *gin.Context) {
+	var req catalogAliasCreateReq
+	if !bindJSON(c, &req) {
+		return
+	}
+	xs, err := a.d.Catalog.CreateAliases(c.Request.Context(), actorMemberID(c), req.ModelID, req.Aliases)
+	if err != nil && errors.Is(err, catalog.ErrReconcileFailed) && xs != nil {
+		fail(c, err, gin.H{"aliases": toCatalogAliases(xs)})
+		return
+	}
+	if err != nil {
+		catalogFail(c, err)
+		return
+	}
+	response.Created(c, toCatalogAliases(xs))
+}
+
+func (a *API) updateCatalogAlias(c *gin.Context) {
+	id, ok := pathID(c, "id")
+	if !ok {
+		return
+	}
+	var req catalogAliasUpdateReq
+	if !bindJSON(c, &req) {
+		return
+	}
+	x, err := a.d.Catalog.UpdateAlias(c.Request.Context(), actorMemberID(c), id, req.RowVersion, req.ModelID)
+	if err != nil && errors.Is(err, catalog.ErrReconcileFailed) && x != nil {
+		fail(c, err, gin.H{"alias": toCatalogAlias(x)})
+		return
+	}
+	if err != nil {
+		catalogFail(c, err)
+		return
+	}
+	response.Success(c, toCatalogAlias(x))
+}
+
+func (a *API) deleteCatalogAlias(c *gin.Context) {
+	id, ok := pathID(c, "id")
+	if !ok {
+		return
+	}
+	rv, ok := queryRowVersion(c)
+	if !ok {
+		return
+	}
+	if err := a.d.Catalog.DeleteAlias(c.Request.Context(), id, rv); err != nil {
+		if errors.Is(err, catalog.ErrReconcileFailed) {
+			fail(c, err, gin.H{})
+			return
+		}
+		catalogFail(c, err)
+		return
+	}
+	response.Success(c, gin.H{})
 }
 
 func (a *API) getCatalogModel(c *gin.Context) {

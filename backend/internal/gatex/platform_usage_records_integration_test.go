@@ -110,6 +110,27 @@ func TestPlatformUsageRecordsOverHTTP(t *testing.T) {
 		got, _ := get(query)
 		require.Equal(t, want, got.ids(), query)
 	}
+	// The audit verdict: the requests of the sources the usage audit judged so.
+	var run int64
+	require.NoError(t, u.db.QueryRow(`INSERT INTO gatex_audit_runs (status, window_start, window_end) VALUES ('done', $1::timestamptz - INTERVAL '1 day', $1) RETURNING id`, u.at).Scan(&run))
+	for _, j := range []struct {
+		verdict string
+		row     int64
+	}{{"farming", b1}, {"suspicious", c1}, {"legit", a1}} {
+		_, err := u.db.Exec(`WITH s AS (INSERT INTO gatex_audit_sources (run_id, fingerprint, requests, first_at, last_at, candidate, verdict)
+  VALUES ($1, substr(md5($2), 1, 12), 1, NOW(), NOW(), TRUE, $2) RETURNING id)
+INSERT INTO gatex_audit_requests (request_id, source_id) SELECT ul.request_id, s.id FROM usage_logs ul, s WHERE ul.id = $3`, run, j.verdict, j.row)
+		require.NoError(t, err)
+	}
+	for query, want := range map[string][]int64{
+		"audit_verdict=farming":    {b1},
+		"audit_verdict=suspicious": {c1},
+		"audit_verdict=flagged":    {c1, b1},
+	} {
+		got, _ := get(query)
+		require.Equal(t, want, got.ids(), query)
+	}
+
 	// Seconds: a window that ends one second after a row holds it; one that ends at it does not.
 	at := u.at.Add(-10 * time.Minute)
 	win := func(end time.Time) string {
@@ -150,7 +171,7 @@ func TestPlatformUsageRecordsOverHTTP(t *testing.T) {
 	}
 	bad(httpapi.ReasonInvalidRequest, "", u.rng+"&client_ip=10.0.0", u.rng+"&client_ip=abc", u.rng+"&duration_min=-1",
 		u.rng+"&duration_min=x", u.rng+"&duration_min=5&duration_max=4", u.rng+"&tokens_max=99999999999999999",
-		u.rng+"&request_type=bogus", u.rng+"&billing_mode=free", u.rng+"&upstream_model_mismatch=maybe", u.rng+"&team_id=0",
+		u.rng+"&request_type=bogus", u.rng+"&billing_mode=free", u.rng+"&upstream_model_mismatch=maybe", u.rng+"&team_id=0", u.rng+"&audit_verdict=legit",
 		u.rng+"&user_id=x", u.rng+"&page_size=0", u.rng+"&sort_order=up", u.rng+"&subtree=2")
 	bad("GATEX_INVALID_CURSOR", u.rng+"&cursor=garbage")
 	bad("GATEX_INVALID_RANGE", "start=2026-01-02T00:00:00Z&end=2026-01-01T00:00:00Z")

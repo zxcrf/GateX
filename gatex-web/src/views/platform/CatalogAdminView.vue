@@ -33,7 +33,13 @@
           <GxSelect :id="id" :model-value="list.filters.status" :options="statusOptions" :searchable="false" @update:model-value="(v) => list.apply({ status: v as StatusFilter })" />
         </template>
       </QueryField>
+      <QueryField :label="t('catalogAdmin.filter.kind')">
+        <template #default="{ id }">
+          <GxSelect :id="id" :model-value="list.filters.kind" :options="kindOptions" :searchable="false" data-test="catalog-kind-filter" @update:model-value="(v) => list.apply({ kind: v as KindFilter })" />
+        </template>
+      </QueryField>
       <template #extra>
+        <GxButton data-test="catalog-alias-create" @click="openAlias(null)">{{ t('catalogAdmin.alias.create') }}</GxButton>
         <GxButton variant="primary" data-test="catalog-create" @click="openCreate">
           <template #icon><GxIcon name="plus" /></template>
           {{ t('catalogAdmin.create') }}
@@ -43,33 +49,46 @@
 
     <RowActionsProvider>
       <div class="overflow-hidden rounded-lg border border-border bg-surface" :class="refreshing && 'opacity-60'" :aria-busy="list.loading.value" data-focus-fallback tabindex="-1" data-test="catalog-table">
-        <GxDataTable :columns="columns" :data="list.items.value" :loading="initialLoading" row-key="id">
+        <GxDataTable :columns="columns" :data="list.items.value" :loading="initialLoading" :row-key="rowKey">
           <template #cell-model="{ row }">
-            <span class="block max-w-[240px] truncate font-medium text-fg" :title="row.code" data-test="row-code">{{ row.code }}</span>
-            <span v-if="row.version?.display_name && row.version.display_name !== row.code" class="block max-w-[240px] truncate text-caption text-fg-muted">{{ row.version.display_name }}</span>
+            <span v-if="row.kind === 'alias'" class="flex max-w-[280px] items-center gap-1.5" data-test="row-alias">
+              <span class="truncate font-medium text-fg" :title="row.alias" data-test="row-code">{{ row.alias }}</span>
+              <span class="shrink-0 text-fg-muted" aria-hidden="true">→</span>
+              <span class="truncate text-fg-muted" :title="row.target.code" data-test="row-target">{{ row.target.code }}</span>
+            </span>
+            <template v-else>
+              <span class="block max-w-[240px] truncate font-medium text-fg" :title="row.code" data-test="row-code">{{ row.code }}</span>
+              <span v-if="row.version?.display_name && row.version.display_name !== row.code" class="block max-w-[240px] truncate text-caption text-fg-muted">{{ row.version.display_name }}</span>
+            </template>
+          </template>
+          <template #cell-kind="{ row }">
+            <GxTag :tone="row.kind === 'alias' ? 'brand' : 'neutral'" data-test="row-kind">{{ t(`catalogAdmin.kind.${row.kind}`) }}</GxTag>
           </template>
           <template #cell-platform="{ row }">
-            <span class="whitespace-nowrap">{{ platformName(row.platform) }}</span>
+            <span class="whitespace-nowrap">{{ platformName(row.kind === 'alias' ? row.target.platform : row.platform) }}</span>
           </template>
           <template #cell-price="{ row }">
-            <span class="whitespace-nowrap tabular-nums" data-test="row-price">
+            <span v-if="row.kind === 'alias'" class="text-fg-muted" data-test="row-price">—</span>
+            <span v-else class="whitespace-nowrap tabular-nums" data-test="row-price">
               <template v-if="priceOf(row).kind === 'token'">{{ t('catalogAdmin.price.token', { input: priceOf(row).input, output: priceOf(row).output }) }}</template>
               <template v-else-if="priceOf(row).kind === 'request'">{{ t('catalogAdmin.price.request', { price: priceOf(row).request }) }}</template>
               <span v-else class="text-fg-muted">{{ t('catalogAdmin.price.none') }}</span>
             </span>
           </template>
           <template #cell-sources="{ row }">
-            <span v-if="sourcesOf(row).length" class="inline-flex items-center gap-1.5 whitespace-nowrap tabular-nums" :title="sourcesTitle(row)" data-test="row-sources">
+            <span v-if="row.kind === 'alias'" class="text-fg-muted" data-test="row-sources">—</span>
+            <span v-else-if="sourcesOf(row).length" class="inline-flex items-center gap-1.5 whitespace-nowrap tabular-nums" :title="sourcesTitle(row)" data-test="row-sources">
               <span :class="['inline-block h-2 w-2 rounded-full', sourcesDot(row)]"></span>
               {{ t('catalogAdmin.sourcesTitle', { healthy: healthyCount(row), total: sourcesOf(row).length }) }}
             </span>
             <span v-else class="text-fg-muted" data-test="row-sources">{{ t('catalogAdmin.noSources') }}</span>
-            <span v-if="fallbackSourceCount(row) > 0 || (row.fallback_models?.length ?? 0) > 0" class="mt-0.5 block text-caption text-fg-muted" data-test="row-fallback-summary">
+            <span v-if="row.kind !== 'alias' && (fallbackSourceCount(row) > 0 || (row.fallback_models?.length ?? 0) > 0)" class="mt-0.5 block text-caption text-fg-muted" data-test="row-fallback-summary">
               {{ fallbackSummary(row) }}
             </span>
           </template>
           <template #cell-concurrencyQoS="{ row }">
-            <div class="flex flex-wrap items-center gap-1.5" data-test="row-concurrency-qos">
+            <span v-if="row.kind === 'alias'" class="text-fg-muted" data-test="row-concurrency-qos">—</span>
+            <div v-else class="flex flex-wrap items-center gap-1.5" data-test="row-concurrency-qos">
               <GxTag v-if="row.passthrough" tone="neutral">{{ t('catalogAdmin.passthrough') }}</GxTag>
               <span v-else class="tabular-nums font-medium text-fg">{{ t('catalogAdmin.cmValue', { cm: effectiveCmOf(row) }) }}</span>
               <GxTag :tone="row.qos_mode === 'enforce' ? 'brand' : row.qos_mode === 'shadow' ? 'warning' : 'neutral'" data-test="row-qos-mode">
@@ -78,20 +97,31 @@
             </div>
           </template>
           <template #cell-status="{ row }">
-            <div class="flex items-center gap-1.5" data-test="row-status">
+            <template v-if="row.kind === 'alias'">
+              <div class="flex items-center gap-1.5" data-test="row-status">
+                <GxStatusBadge :status="aliasBadge(row.state)" :label="t(`catalogAdmin.alias.state.${row.state}`)" data-test="row-alias-state" />
+                <GxTag v-if="row.target.access === 'granted'" data-test="row-access">{{ t('catalogAdmin.access.granted') }}</GxTag>
+              </div>
+              <span v-if="row.state !== 'active'" class="mt-0.5 block text-caption text-fg-muted" data-test="row-alias-reason">{{ t(`catalogAdmin.alias.reason.${row.state}`) }}</span>
+            </template>
+            <div v-else class="flex items-center gap-1.5" data-test="row-status">
               <GxStatusBadge :status="statusBadge(row.status)" :label="t(`catalogAdmin.status.${row.status}`)" />
               <GxStatusBadge v-if="row.pending_action && row.last_publish_error" status="error" :label="t(row.pending_action === 'delist' ? 'catalogAdmin.delistFailed' : 'catalogAdmin.publishFailed')" data-test="row-failed" />
               <GxStatusBadge v-else-if="row.pending_action" status="warning" :label="t('catalogAdmin.unreconciled')" data-test="row-unreconciled" />
               <GxStatusBadge v-else-if="row.pending_draft" status="brand" :label="t('catalogAdmin.pending')" data-test="row-pending" />
               <GxTag v-if="row.access === 'granted'" data-test="row-access">{{ t('catalogAdmin.access.granted') }}</GxTag>
             </div>
-            <span v-if="row.last_publish_error" class="mt-0.5 block max-w-[280px] truncate text-caption text-danger-700" :title="row.last_publish_error" data-test="row-error">{{ row.last_publish_error }}</span>
+            <span v-if="row.kind !== 'alias' && row.last_publish_error" class="mt-0.5 block max-w-[280px] truncate text-caption text-danger-700" :title="row.last_publish_error" data-test="row-error">{{ row.last_publish_error }}</span>
           </template>
           <template #cell-updated="{ row }">
             <span class="whitespace-nowrap tabular-nums">{{ formatDateTime(row.updated_at) }}</span>
           </template>
           <template #cell-actions="{ row }">
-            <RowActions :inline="{ key: 'edit', label: t('catalogAdmin.edit'), icon: 'pencil' }" :items="menuItems(row)" :handler="(k) => onAction(k, row)" />
+            <RowActions
+              :inline="row.kind === 'alias' ? { key: 'retarget', label: t('catalogAdmin.alias.retarget'), icon: 'pencil' } : { key: 'edit', label: t('catalogAdmin.edit'), icon: 'pencil' }"
+              :items="menuItems(row)"
+              :handler="(k) => onAction(k, row)"
+            />
           </template>
           <template #empty>
             <TableEmpty :error="list.error.value" :filtered="list.filtered.value" :title="t('catalogAdmin.empty')" @retry="list.reload" @reset="list.reset()" />
@@ -103,6 +133,7 @@
 
     <CatalogModelDrawer :show="drawerOpen" :editing-id="editingId" :published-models="publishedModelChoices" @close="drawerOpen = false" @saved="onSaved" />
     <CatalogQoSDrawer :show="qosDrawerOpen" :model="qosTarget" @close="qosDrawerOpen = false" @saved="onQoSSaved" />
+    <CatalogAliasDialog :show="aliasOpen" :editing="aliasEditing" @close="aliasOpen = false" @saved="onAliasSaved" />
   </Page>
 </template>
 
@@ -111,6 +142,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import {
+  deleteCatalogAlias,
   deleteCatalogModel,
   delistCatalogModel,
   getCatalogGateway,
@@ -119,8 +151,11 @@ import {
   reconcileCatalog,
   setCatalogAccess,
   type CatalogAccess,
+  type CatalogAliasRow,
+  type CatalogAliasState,
   type CatalogGateway,
   type CatalogListItem,
+  type CatalogRow,
   type CatalogSource,
   type CatalogStatus
 } from '@/api/catalog'
@@ -130,6 +165,7 @@ import { formatDateTime, Page, QueryField, QueryFilter, RowActions, RowActionsPr
 import { GxIcon } from '@/components/icons'
 import { enumField, textField } from '@/composables/listFields'
 import { useListPage } from '@/composables/useListPage'
+import CatalogAliasDialog from './catalog/CatalogAliasDialog.vue'
 import CatalogModelDrawer from './catalog/CatalogModelDrawer.vue'
 import CatalogQoSDrawer from './catalog/CatalogQoSDrawer.vue'
 import { priceSummary } from './catalog/catalogForm'
@@ -140,26 +176,33 @@ const toast = useToast()
 const router = useRouter()
 
 const STATUSES = ['draft', 'published', 'delisted'] as const
+const KINDS = ['standard', 'alias'] as const
 type PlatformFilter = (typeof PLATFORMS)[number] | ''
 type StatusFilter = CatalogStatus | ''
+type KindFilter = (typeof KINDS)[number] | ''
 
 const list = useListPage({
   fields: {
     search: textField('', { maxLength: 100 }),
     platform: enumField(PLATFORMS),
-    status: enumField(STATUSES)
+    status: enumField(STATUSES),
+    kind: enumField(KINDS)
   },
   fetch: async ({ page, pageSize, filters, signal }) => {
-    const res = await listCatalogModels({ page, page_size: pageSize, search: filters.search.trim(), platform: filters.platform, status: filters.status }, signal)
+    const res = await listCatalogModels({ page, page_size: pageSize, search: filters.search.trim(), platform: filters.platform, status: filters.status, kind: filters.kind }, signal)
     return { items: res.items, total: res.total }
   }
 })
+
+/** Models and aliases have their own ids. */
+const rowKey = (row: CatalogRow): string => `${row.kind}-${row.id}`
 
 const initialLoading = computed(() => list.loading.value && list.items.value.length === 0)
 const refreshing = computed(() => list.loading.value && list.items.value.length > 0)
 
 const columns = computed<Column[]>(() => [
   { key: 'model', label: t('catalogAdmin.col.model') },
+  { key: 'kind', label: t('catalogAdmin.col.kind') },
   { key: 'platform', label: t('catalogAdmin.col.platform') },
   { key: 'price', label: t('catalogAdmin.col.price') },
   { key: 'sources', label: t('catalogAdmin.col.sources') },
@@ -185,6 +228,12 @@ function effectiveCmOf(row: CatalogListItem): number {
 const all = computed(() => ({ value: '', label: t('keys.filter.all') }))
 const platformOptions = computed(() => [all.value, ...PLATFORMS.map((p) => ({ value: p, label: platformName(p) }))])
 const statusOptions = computed(() => [all.value, ...STATUSES.map((s) => ({ value: s, label: t(`catalogAdmin.status.${s}`) }))])
+const kindOptions = computed(() => [all.value, ...KINDS.map((k) => ({ value: k, label: t(`catalogAdmin.kind.${k}`) }))])
+
+function aliasBadge(s: CatalogAliasState): string {
+  // 待对账 waits for an action (warning); 未生效 (its model not served, a draft or delisted) is neutral.
+  return s === 'active' ? 'success' : s === 'pending' ? 'warning' : 'neutral'
+}
 
 const priceOf = (row: CatalogListItem) => priceSummary(row.version)
 const sourcesOf = (row: CatalogListItem): CatalogSource[] => row.version?.sources ?? []
@@ -202,7 +251,7 @@ function fallbackSummary(row: CatalogListItem): string {
 
 const publishedModelChoices = computed(() =>
   list.items.value
-    .filter((x) => x.status === 'published')
+    .filter((x): x is CatalogListItem => x.kind !== 'alias' && x.status === 'published')
     .map((x) => ({
       id: x.id,
       code: x.code,
@@ -237,7 +286,10 @@ function publishKind(row: CatalogListItem): 'first' | 'update' | 'again' | 'retr
 }
 
 /** Access is the model's, applied at once (not a draft change): its own action, confirmed. Publication needs the gateway. */
-function menuItems(row: CatalogListItem): RowMenuItem[] {
+function menuItems(row: CatalogRow): RowMenuItem[] {
+  if (row.kind === 'alias') {
+    return [{ key: 'alias-delete', label: t('catalogAdmin.alias.delete'), icon: 'trash', danger: true, confirm: { title: t('catalogAdmin.alias.delete'), message: t('catalogAdmin.alias.deleteMessage', { alias: row.alias }) } }]
+  }
   const next: CatalogAccess = row.access === 'granted' ? 'all' : 'granted'
   const items: RowMenuItem[] = []
   const pk = publishKind(row)
@@ -259,10 +311,29 @@ function menuItems(row: CatalogListItem): RowMenuItem[] {
   if (gateway.value?.available && (row.status === 'draft' || row.status === 'delisted') && row.pending_action === 'publish') {
     items.push({ key: 'cancel', label: t('catalogAdmin.cancelPublish'), icon: 'closeCircle', confirm: { title: t('catalogAdmin.cancelPublish'), message: t('catalogAdmin.cancelPublishMessage', { code: row.code }) } })
   }
-  if (row.status === 'draft' && !row.code_locked && !row.pending_action) {
-    items.push({ key: 'delete', label: t('catalogAdmin.delete'), icon: 'trash', danger: true, confirm: { title: t('catalogAdmin.delete'), message: t('catalogAdmin.deleteMessage', { code: row.code }) } })
+  if (deletable(row)) {
+    items.push({ key: 'delete', label: t('catalogAdmin.delete'), icon: 'trash', danger: true, confirm: { title: t('catalogAdmin.delete'), message: deleteMessage(row) } })
   }
   return items
+}
+
+/** catalog.Deletable: a never-published draft or a delisted model, with no publication or delist left to apply. */
+function deletable(row: CatalogListItem): boolean {
+  if (row.pending_action) return false
+  return (row.status === 'draft' && !row.code_locked) || row.status === 'delisted'
+}
+
+/** What goes with the model (the server deletes it in the same transaction): its 映射, and for a delisted one its versions and kept grants. */
+function deleteMessage(row: CatalogListItem): string {
+  if (row.status === 'delisted') {
+    const what = [t('catalogAdmin.deleteParts.versions')]
+    if (row.aliases.length > 0) what.push(t('catalogAdmin.deleteParts.aliases', { n: row.aliases.length }))
+    if (row.grant_count > 0) what.push(t('catalogAdmin.deleteParts.grants', { n: row.grant_count }))
+    return t('catalogAdmin.deleteDelistedMessage', { code: row.code, what: what.join('、') })
+  }
+  return row.aliases.length > 0
+    ? t('catalogAdmin.deleteWithAliasesMessage', { code: row.code, n: row.aliases.length })
+    : t('catalogAdmin.deleteMessage', { code: row.code })
 }
 
 /* ---------------- the public gateway ---------------- */
@@ -330,7 +401,41 @@ function onQoSSaved(): void {
   void refresh()
 }
 
-async function onAction(key: string, row: CatalogListItem): Promise<void> {
+/* ---------------- 映射 ---------------- */
+
+const aliasOpen = ref(false)
+const aliasEditing = ref<CatalogAliasRow | null>(null)
+
+function openAlias(editing: CatalogAliasRow | null): void {
+  aliasEditing.value = editing
+  aliasOpen.value = true
+}
+
+async function onAliasSaved(res: { count: number; pending: boolean }): Promise<void> {
+  const editing = aliasEditing.value
+  aliasOpen.value = false
+  if (res.pending) toast.warning(t('catalogAdmin.alias.toast.pending'))
+  else toast.success(editing ? t('catalogAdmin.alias.toast.saved') : t('catalogAdmin.alias.toast.created', { n: res.count }))
+  await refresh()
+}
+
+async function onAliasAction(key: string, row: CatalogAliasRow): Promise<void> {
+  if (key === 'retarget') {
+    openAlias(row)
+    return
+  }
+  try {
+    await deleteCatalogAlias(row.id, row.row_version)
+    toast.success(t('catalogAdmin.alias.toast.deleted'))
+  } catch (e) {
+    if (errorKey(e) === 'GATEX_MODEL_PUBLISH_FAILED') toast.warning(t('catalogAdmin.alias.toast.pending'))
+    else toast.error(errorMessage(e))
+  }
+  await refresh()
+}
+
+async function onAction(key: string, row: CatalogRow): Promise<void> {
+  if (row.kind === 'alias') return onAliasAction(key, row)
   try {
     if (key === 'edit') {
       editingId.value = row.id

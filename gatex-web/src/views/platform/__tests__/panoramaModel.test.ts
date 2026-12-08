@@ -70,8 +70,10 @@ const catSource = (account_id: number, account_name: string, concurrency: number
 })
 
 const catModel = (id: number, code: string, sources: CatalogSource[], fallbackIds: number[] = []): CatalogListItem => ({
+  kind: 'standard',
   id,
   code,
+  aliases: [],
   platform: 'openai',
   status: 'published',
   access: 'all',

@@ -20,13 +20,18 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/audit"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/authsvc"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/bootstrap"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/catalog"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/domain"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/grants"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/higressimport"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/httpapi"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/live"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/logincaptcha"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/logmirror"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/pauseprobe"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/providers"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/qos"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/ratelimit"
@@ -89,12 +94,24 @@ type ModuleDeps struct {
 	// AccountLoad reads the accounts' current concurrency for the provider list
 	// (service.ConcurrencyService). Optional.
 	AccountLoad httpapi.AccountLoad
+	// The pause probe (pauseprobe): ProbeTester runs the connection test
+	// (service.AccountTestService), ProbeClearer ends a disproved pause
+	// (service.RateLimitService), ProbeAccounts loads the paused accounts
+	// (service.AccountRepository). Optional: without all three it does not run.
+	ProbeTester   pauseprobe.Tester
+	ProbeClearer  pauseprobe.Clearer
+	ProbeAccounts pauseprobe.Accounts
 
 	Captcha httpapi.Captcha
 
 	// SystemSettings is upstream's setting service for the 系统设置 page
 	// (syssettings). Optional: nil leaves GET/PATCH /admin/settings unmounted.
 	SystemSettings syssettings.Store
+
+	// KeyImporter is upstream's API key service, for the platform admin's key
+	// import (POST /admin/members/:id/keys). Optional: without it that route
+	// answers 503.
+	KeyImporter teamsvc.KeyImporter
 
 	// Upstream middleware and limiters used by the routes.
 	JWTAuth    gin.HandlerFunc
@@ -138,6 +155,13 @@ type Options struct {
 	// RequestLog configures the gateway request-body log (off by default). A
 	// misconfiguration leaves it off; it never stops the server.
 	RequestLog reqlog.Config
+	// LogMirror is the deployment configuration of the site log mirror (off by
+	// default; the platform administrator can switch it at runtime). It is
+	// independent of RequestLog.
+	LogMirror logmirror.Config
+	// LogMirrorPoll overrides how often the runtime setting is read (default
+	// logmirror.PollInterval; tests shorten it).
+	LogMirrorPoll time.Duration
 	// RateLimits tunes the policy snapshot refresh (zero value = defaults).
 	RateLimits RateLimitOptions
 	// DriftInterval is the period of the public gateway drift check, which only
@@ -248,7 +272,23 @@ type Module struct {
 	// the request log is on.
 	retentionStore reqlog.RetentionStore
 	retention      *reqlog.Retention
+	// logMirror is the site log mirror (always built by New; its tap costs one
+	// atomic load per request while it is off). nil in unit tests.
+	logMirror *logmirror.Mirror
 
+	// live tracks the gateway requests in flight (always built by New, its tap
+	// always installed); liveCluster publishes them to Redis and merges every
+	// instance's for /admin/dashboard/live. nil in unit tests.
+	live        *live.Tracker
+	liveCluster *live.Cluster
+
+	// probeStore holds the pause probe's shared state; probeStop ends its
+	// worker. Both nil while the probe does not run.
+	probeStore *pauseprobe.Store
+	probeStop  func(context.Context)
+
+	// audit is the usage audit (用量审计); nil without a database.
+	audit *audit.Service
 	// sysSettings backs the 系统设置 page; nil without ModuleDeps.SystemSettings.
 	sysSettings *syssettings.Service
 
@@ -340,7 +380,7 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 	}
 	team, err := teamsvc.New(st, teamsvc.Deps{Users: d.Users, Admin: d.Admin, Sessions: d.Auth, Settings: d.Settings,
 		APIKeys: d.APIKeys, AuthCache: d.AuthCache, BillingCache: d.BillingCache, PersonSessions: auth, RedeemCodes: d.RedeemCodes,
-		Quotas: d.Quotas, QuotaCache: d.QuotaCache})
+		Quotas: d.Quotas, QuotaCache: d.QuotaCache, KeyImporter: d.KeyImporter})
 	if err != nil {
 		return nil, fmt.Errorf("gatex: team service: %w", err)
 	}
@@ -387,9 +427,11 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		return nil, fmt.Errorf("gatex: unknown login captcha mode %q", string(o.LoginCaptcha))
 	}
 	var sys httpapi.SystemSettings
+	var smtp httpapi.SMTPSettings
 	if d.SystemSettings != nil {
 		m.sysSettings = syssettings.New(d.SystemSettings, !d.Config.Ops.Enabled)
 		sys = m.sysSettings
+		smtp = m.sysSettings
 	}
 	gopt := o.Grants
 	if gopt.Logger == nil {
@@ -426,14 +468,42 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 	if d.DB != nil {
 		m.retentionStore = reqlog.NewRetentionStore(d.DB)
 	}
-	m.api, err = httpapi.New(httpapi.Deps{Auth: auth, Team: team, Usage: m.Usage, RateLimits: m.RateLimits, Store: st, Users: d.Users,
+	var mirrorStore logmirror.Store
+	if d.DB != nil {
+		mirrorStore = logmirror.NewSQLStore(d.DB)
+	}
+	m.logMirror = logmirror.New(o.LogMirror, mirrorStore, o.Logger)
+	if o.LogMirrorPoll > 0 {
+		m.logMirror.SetPollInterval(o.LogMirrorPoll)
+	}
+	m.live = live.NewTracker()
+	// A catalog alias (映射) is counted under its standard model.
+	m.live.SetCanonical(m.Grants.CanonicalModel)
+	m.liveCluster = live.NewCluster(m.live, d.Redis, o.Logger)
+	// The usage audit: its runs read the request log, given once it starts
+	// (startRequestLog); without it settings and past runs stay readable.
+	var usageAudit httpapi.UsageAudit
+	if d.DB != nil {
+		m.audit = audit.New(audit.NewStore(d.DB), audit.NewSettingsStore(d.DB), nil, o.Logger)
+		usageAudit = m.audit
+	}
+	var probes httpapi.PauseProbes
+	if d.probeEnabled() {
+		m.probeStore = pauseprobe.NewStore(d.Redis)
+		probes = m.probeStore
+	}
+	var higress httpapi.HigressImport
+	if d.DB != nil {
+		higress = higressimport.New(d.DB, team, m.Grants)
+	}
+	m.api, err = httpapi.New(httpapi.Deps{Live: m.liveCluster, LogMirror: m.logMirror, HigressImport: higress, Auth: auth, Team: team, Usage: m.Usage, RateLimits: m.RateLimits, Store: st, Users: d.Users,
 		Captcha: captcha, MathCaptcha: math, Ready: m.ready, Preflight: m.preflight,
 		JWTAuth: d.JWTAuth, AdminAuth: d.AdminAuth, AuditLog: d.AuditLog, LoginLimit: d.LoginLimit, Heavy: d.Heavy,
 		Global: d.Global, BackendModeGuard: d.BackendModeGuard, AdminCompliance: d.AdminCompliance,
 		BodyLimit: o.BodyLimit, Audit: st, RequestLogStats: m.RequestLogStats, RequestLogEnabled: m.requestLogEnabled,
-		RequestLogRetention: m.retentionStore, SystemSettings: sys, Catalog: m.Catalog,
-		Providers: m.Providers, AccountLoad: d.AccountLoad, Grants: m.Grants, Routing: m.Routing,
-		RoutingHealthDropped: m.RoutingHealth.DroppedSamples, QoS: m.QoS})
+		RequestLogRetention: m.retentionStore, SystemSettings: sys, SMTP: smtp, UsageAudit: usageAudit, Catalog: m.Catalog,
+		Providers: m.Providers, AccountLoad: d.AccountLoad, PauseProbes: probes, Grants: m.Grants,
+		Routing: m.Routing, RoutingHealthDropped: m.RoutingHealth.DroppedSamples, QoS: m.QoS})
 	if err != nil {
 		return nil, fmt.Errorf("gatex: http api: %w", err)
 	}
@@ -442,13 +512,21 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		return nil, err
 	}
 	m.logPreflight(ctx)
-	// The request log and the rate limits belong to the gateway, not to the
-	// team system: they run even when the team endpoints are unavailable.
+	// The live tracker, the request log, the log mirror and the rate limits
+	// belong to the gateway, not to the team system: they run even when the
+	// team endpoints are unavailable.
+	m.startLive()
+	m.startLogMirror(ctx)
 	m.startRequestLog()
+	if m.audit != nil {
+		m.audit.Start()
+	}
 	m.startRateLimits(ctx)
 	m.startGrants(ctx)
 	m.startRouting(ctx)
 	m.startQoS(ctx)
+	m.startFixedPassthrough()
+	m.startPauseProbe()
 
 	if m.unavailable.Load() != nil {
 		close(m.done)
@@ -689,6 +767,8 @@ func (m *Module) Stop(ctx context.Context) {
 			m.cancel()
 		}
 		m.stopRequestLog(ctx)
+		m.stopLogMirror(ctx)
+		m.liveCluster.Stop(ctx)
 		m.stopRateLimits(ctx)
 		m.Grants.Stop(ctx)
 		m.stopQoS(ctx)
@@ -696,6 +776,7 @@ func (m *Module) Stop(ctx context.Context) {
 		if m.ctxRedis != nil {
 			_ = m.ctxRedis.Close()
 		}
+		m.stopPauseProbe(ctx)
 	})
 	select {
 	case <-m.done:
@@ -729,15 +810,78 @@ func (m *Module) startRequestLog() {
 		svc.SetResponseSink(m.responses)
 	}
 	svc.Start()
-	servermiddleware.SetGatexGatewayTap(svc.Tap)
 	m.reqlog = svc
+	m.installGatewayTap()
 	// The reader uses the writer's Elasticsearch client and settings.
 	m.setBodyAccess(svc, cfg.TeamAdminRead)
+	if m.audit != nil {
+		m.audit.SetScanner(svc)
+	}
 	if m.retentionStore != nil {
 		m.retention = svc.NewRetention(m.retentionStore)
 		m.retention.Start()
 	}
-	m.log.Info("gatex: request log enabled", "index_pattern", cfg.IndexPattern, "team_admin_read", cfg.TeamAdminRead)
+	m.log.Info("gatex: request log enabled", "index_pattern", cfg.IndexPattern, "legacy_index_patterns", cfg.LegacyIndexPatterns, "team_admin_read", cfg.TeamAdminRead)
+}
+
+// startLogMirror applies the log mirror's current setting, starts its poll and
+// installs its gateway tap. Like the request log it must run before the
+// gateway routes are registered; it is installed whether it is on or off,
+// because the platform administrator can switch it at runtime.
+func (m *Module) startLogMirror(ctx context.Context) {
+	if m.logMirror == nil {
+		return
+	}
+	m.logMirror.Start(ctx)
+	m.installGatewayTap()
+}
+
+// startLive starts publishing the in-flight requests and installs the
+// tracker's gateway tap. Like the other taps it must run before the gateway
+// routes are registered.
+func (m *Module) startLive() {
+	if m.live == nil {
+		return
+	}
+	m.liveCluster.Start()
+	m.installGatewayTap()
+}
+
+// installGatewayTap installs the composition of the gateway taps that run:
+// the live tracker outermost (a request is in flight from the moment it
+// reaches the gateway), then the log mirror, the request log inside it. Each
+// tap passes the request, the answer and its flushing through unchanged, so
+// the order only decides which one starts its clock first. With none, no tap
+// is installed.
+func (m *Module) installGatewayTap() {
+	tracker, rl, mirror := m.live, m.reqlog, m.logMirror
+	if tracker == nil && rl == nil && mirror == nil {
+		servermiddleware.SetGatexGatewayTap(nil)
+		return
+	}
+	servermiddleware.SetGatexGatewayTap(func(inner gin.HandlerFunc) gin.HandlerFunc {
+		h := inner
+		if rl != nil {
+			h = rl.Tap(h)
+		}
+		if mirror != nil {
+			h = mirror.Tap(h)
+		}
+		if tracker != nil {
+			h = tracker.Tap(h)
+		}
+		return h
+	})
+}
+
+// stopLogMirror stops the log mirror and writes what it queued (bounded by
+// ctx). The chains keep its tap, which passes everything through once stopped.
+func (m *Module) stopLogMirror(ctx context.Context) {
+	if m.logMirror == nil {
+		return
+	}
+	servermiddleware.SetGatexGatewayTap(nil)
+	m.logMirror.Stop(ctx)
 }
 
 // requestLogEnabled reports whether the request log runs.
@@ -810,6 +954,7 @@ func (m *Module) stopRequestLog(ctx context.Context) {
 	}
 	servermiddleware.SetGatexGatewayTap(nil)
 	m.retention.Stop(ctx)
+	m.audit.Stop(ctx)
 	m.reqlog.Stop(ctx)
 	// After the tap: a request still in flight may hand over its record.
 	m.responses.Stop(ctx)

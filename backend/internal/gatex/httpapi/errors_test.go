@@ -30,7 +30,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
-var servicePackages = []string{"authsvc", "teamsvc", "usage", "domain", "session", "bootstrap", "catalog", "ratelimit", "providers", "grants", "routing", "qos"}
+var servicePackages = []string{"authsvc", "teamsvc", "usage", "domain", "session", "bootstrap", "catalog", "ratelimit", "providers", "grants", "audit", "routing", "qos"}
 
 // exportedErrVars lists "pkg.ErrX" for every package-level exported Err* variable
 // of a service package (non-test files).
@@ -135,9 +135,7 @@ func TestMapErrorWrappedAndSpecial(t *testing.T) {
 		{"retryable", domain.ErrRetryable, 503, "GATEX_RETRY"},
 		{"groups error", &domain.GroupsError{IDs: []int64{9}}, 400, "GATEX_INVALID_GROUPS"},
 		{"usage range", usage.ErrRangeTooLarge, 400, "GATEX_RANGE_TOO_LARGE"},
-		{"ranking sort_by", usage.ErrInvalidSortBy, 400, ReasonInvalidRequest},
 		{"trend granularity", fmt.Errorf("x: %w", usage.ErrInvalidGranularity), 400, ReasonInvalidRequest},
-		{"ranking limit", fmt.Errorf("x: %w", usage.ErrInvalidLimit), 400, ReasonInvalidRequest},
 		{"usage query timeout", fmt.Errorf("gatex usage: records: %w", fmt.Errorf("%w (%v)", usage.ErrQueryTimeout, context.DeadlineExceeded)), 503, "GATEX_USAGE_QUERY_TIMEOUT"},
 		{"usage caller timeout stays a lifecycle error", fmt.Errorf("gatex usage: records: %w", context.DeadlineExceeded), 503, ReasonUnavailable},
 		{"password reset incomplete", &teamsvc.PasswordResetIncompleteError{Err: errors.New("x")}, 202, ReasonPasswordResetIncomplete},

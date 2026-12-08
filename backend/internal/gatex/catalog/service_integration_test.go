@@ -622,7 +622,6 @@ func TestStatusAndDelete(t *testing.T) {
 	require.Equal(t, catalog.StatusDelisted, d.Status)
 	_, err = e.svc.Delist(e.ctx, 8, d.ID, d.RowVersion)
 	require.ErrorIs(t, err, catalog.ErrInvalidTransition)
-	require.ErrorIs(t, e.svc.Delete(e.ctx, d.ID, d.RowVersion), catalog.ErrNotDeletable)
 	// Relisting is publishing again (the same frozen version: no new one).
 	n0 := e.versions(d.ID)
 	d, err = e.svc.Publish(e.ctx, 8, d.ID, d.RowVersion)
@@ -746,4 +745,112 @@ func requirePQ(t *testing.T, err error, code string) {
 	var pe *pq.Error
 	require.ErrorAs(t, err, &pe)
 	require.Equal(t, code, string(pe.Code), pe.Message)
+}
+
+// member adds an active member (in the root team) and returns its id.
+func (e *env) member(email string) int64 {
+	e.t.Helper()
+	var team int64
+	err := e.db.QueryRow(`SELECT id FROM gatex_teams WHERE kind = 'root'`).Scan(&team)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = e.db.QueryRow(`INSERT INTO gatex_teams (id, code, name, kind, path, depth) VALUES (900, 'root', 'Root', 'root', '/900/', 0) RETURNING id`).Scan(&team)
+	}
+	require.NoError(e.t, err)
+	// A person must belong to a live team when the transaction commits.
+	tx, err := e.db.Begin()
+	require.NoError(e.t, err)
+	defer func() { _ = tx.Rollback() }()
+	var native, person, id int64
+	require.NoError(e.t, tx.QueryRow(`INSERT INTO users (email, password_hash) VALUES ($1, 'x') RETURNING id`, email).Scan(&native))
+	require.NoError(e.t, tx.QueryRow(`INSERT INTO gatex_users (email, password_hash) VALUES ($1, 'x') RETURNING id`, email).Scan(&person))
+	require.NoError(e.t, tx.QueryRow(`INSERT INTO gatex_members (gatex_user_id, team_id, role, native_user_id) VALUES ($1, $2, 'team_member', $3) RETURNING id`,
+		person, team, native).Scan(&id))
+	require.NoError(e.t, tx.Commit())
+	return id
+}
+
+func (e *env) rows(query string, args ...any) int {
+	e.t.Helper()
+	var n int
+	require.NoError(e.t, e.db.QueryRow(query, args...).Scan(&n))
+	return n
+}
+
+// A delisted model is deleted for good: every version (the frozen ones too),
+// their sources, its aliases and the member grants it kept. Its code and alias
+// names are free again, and nothing upstream changes (the delist already took
+// it out). A served model, or one whose delist has not reached the gateway yet
+// (下架未完成), is not deleted, by the service or by the database.
+func TestDeleteDelisted(t *testing.T) {
+	e := newEnv(t)
+	d := e.create("gpt-4o", src(1, "gpt-4o-2024-08-06"))
+	d = e.publishOK(d.ID)
+	pub := d.Published.ID
+	// A draft on top of the frozen published version.
+	d, err := e.svc.AddSource(e.ctx, 8, d.ID, d.RowVersion, src(2, "gpt-4o"))
+	require.NoError(t, err)
+	require.NotEqual(t, pub, d.Draft.ID)
+	_, err = e.svc.CreateAliases(e.ctx, 8, d.ID, []string{"GPT-4o-Legacy"})
+	require.NoError(t, err)
+	_, err = e.db.Exec(`INSERT INTO gatex_model_grants (model_id, member_id) VALUES ($1, $2)`, d.ID, e.member("grantee@example.com"))
+	require.NoError(t, err)
+	d = e.get(d.ID)
+	require.Equal(t, 1, d.GrantCount)
+	require.ErrorIs(t, e.svc.Delete(e.ctx, d.ID, d.RowVersion), catalog.ErrNotDeletable, "a published model is delisted first")
+
+	// 下架未完成: the delist is recorded but did not reach the gateway.
+	e.up.failNext("UpdateGroup", 1, errors.New("down"))
+	d, err = e.svc.Delist(e.ctx, 8, d.ID, d.RowVersion)
+	require.ErrorIs(t, err, catalog.ErrReconcileFailed)
+	require.Equal(t, catalog.PendingDelist, d.PendingAction)
+	require.ErrorIs(t, e.svc.Delete(e.ctx, d.ID, d.RowVersion), catalog.ErrNotDeletable)
+	_, err = e.db.Exec(`DELETE FROM gatex_models WHERE id = $1`, d.ID)
+	requirePQ(t, err, "23001")
+	_, err = e.svc.Reconcile(e.ctx)
+	require.NoError(t, err)
+	d = e.get(d.ID)
+	require.Equal(t, catalog.StatusDelisted, d.Status)
+	require.Empty(t, d.PendingAction)
+
+	// A frozen version still never goes on its own.
+	_, err = e.db.Exec(`DELETE FROM gatex_model_versions WHERE id = $1`, pub)
+	requirePQ(t, err, "23001")
+
+	gw := e.gateway()
+	writes := e.up.writes.Load()
+	require.ErrorIs(t, e.svc.Delete(e.ctx, d.ID, d.RowVersion+1), catalog.ErrStale)
+	require.NoError(t, e.svc.Delete(e.ctx, d.ID, d.RowVersion))
+	_, err = e.svc.Get(e.ctx, d.ID)
+	require.ErrorIs(t, err, catalog.ErrModelNotFound)
+	require.Zero(t, e.versions(d.ID))
+	require.Zero(t, e.rows(`SELECT COUNT(*) FROM gatex_model_sources`))
+	require.Zero(t, e.rows(`SELECT COUNT(*) FROM gatex_model_aliases WHERE model_id = $1`, d.ID))
+	require.Zero(t, e.rows(`SELECT COUNT(*) FROM gatex_model_grants WHERE model_id = $1`, d.ID))
+	require.Equal(t, gw.DesiredRev, e.gateway().DesiredRev, "no reconciliation is due")
+	require.Equal(t, writes, e.up.writes.Load(), "nothing is written upstream")
+
+	// The code and the alias name are free again; the new model starts empty.
+	d = e.create("gpt-4o", src(1, "gpt-4o-2024-08-06"))
+	_, err = e.svc.CreateAliases(e.ctx, 8, d.ID, []string{"GPT-4o-Legacy"})
+	require.NoError(t, err)
+	d = e.get(d.ID)
+	require.Zero(t, d.GrantCount)
+	require.Equal(t, 1, e.versions(d.ID))
+}
+
+// A draft whose first publication was cancelled holds a frozen version but was
+// never published: it is deleted like any draft.
+func TestDeleteDraftAfterCancelledPublication(t *testing.T) {
+	e := newEnv(t)
+	d := e.create("gpt-4o", src(1, "gpt-4o-2024-08-06"))
+	e.up.failNext("CreateGroup", 1, errors.New("boom"))
+	d, err := e.svc.Publish(e.ctx, 8, d.ID, d.RowVersion)
+	require.ErrorIs(t, err, catalog.ErrReconcileFailed)
+	d, err = e.svc.Delist(e.ctx, 8, d.ID, d.RowVersion)
+	require.NoError(t, err)
+	require.Equal(t, catalog.StatusDraft, d.Status)
+	require.Empty(t, d.PendingAction)
+	require.NotNil(t, d.Draft.FrozenAt)
+	require.NoError(t, e.svc.Delete(e.ctx, d.ID, d.RowVersion))
+	require.Zero(t, e.versions(d.ID))
 }

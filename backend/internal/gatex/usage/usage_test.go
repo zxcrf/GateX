@@ -593,3 +593,41 @@ FROM usage_logs WHERE user_id = ANY($1) AND created_at >= $2 AND created_at < $3
 		t.Log("EXPLAIN 93d/500 ids: " + l)
 	}
 }
+
+// A member's TTFT and TPOT over the range, with the dashboard's sample rules;
+// a member without a request in the range has none.
+func TestTeamUsageMemberLatency(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	root := e.team(0, "")
+	a := e.team(root.ID, "alpha")
+	ma, mb := e.first(a.ID, "alice@x.co"), e.first(a.ID, "bob@x.co")
+	var key int64
+	require.NoError(t, e.db.QueryRow(`INSERT INTO api_keys (user_id, key, name) VALUES ($1,'sk-lat','k') RETURNING id`, ma.NativeUserID).Scan(&key))
+	row := func(stream bool, ttft, dur, out any, at time.Time) {
+		_, err := e.db.Exec(`INSERT INTO usage_logs (user_id, api_key_id, account_id, model, actual_cost, total_cost, stream, first_token_ms, duration_ms, output_tokens, created_at)
+VALUES ($1,$2,$3,'m',0,0,$4,$5,$6,$7,$8)`, ma.NativeUserID, key, e.acct, stream, ttft, dur, out, at)
+		require.NoError(t, err)
+	}
+	row(true, 100, 1100, 20, t1) // tpot 50
+	row(true, 300, 2300, 50, t1) // tpot 40
+	row(true, 200, 200, 20, t1)  // finished at the first token: no tpot
+	row(false, nil, 900, 30, t1) // not streamed: no first token
+	row(true, 9000, 9900, 30, t0.Add(-time.Hour))
+
+	res, err := e.svc.TeamUsage(ctx, root.Path, true, a.ID, false, t0, t2)
+	require.NoError(t, err)
+	byMember := map[int64]usage.MemberUsage{}
+	for _, m := range res.ByMember {
+		byMember[m.MemberID] = m
+	}
+	l := byMember[ma.ID].Latency
+	require.NotNil(t, l)
+	require.EqualValues(t, 3, l.TTFTSamples)
+	require.InDelta(t, 200, *l.TTFTP50, 1e-9)
+	require.InDelta(t, 280, *l.TTFTP90, 1e-9)
+	require.EqualValues(t, 2, l.TPOTSamples)
+	require.InDelta(t, 45, *l.TPOTP50, 1e-9)
+	require.InDelta(t, 49, *l.TPOTP90, 1e-9)
+	require.Nil(t, byMember[mb.ID].Latency, "no request in the range")
+}

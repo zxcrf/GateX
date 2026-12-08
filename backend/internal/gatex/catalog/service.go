@@ -211,7 +211,17 @@ func PendingDraft(m *Model) bool {
 	return m.DraftVersionID != nil && m.PublishedVersionID != nil && *m.DraftVersionID != *m.PublishedVersionID
 }
 
-// List returns one page of models, newest change first, and the total.
+// Deletable reports a model Delete accepts: one that is not served and has no
+// intent left to apply, i.e. a never-published draft or a delisted model.
+func Deletable(m *Model) bool {
+	if m.PendingAction != "" {
+		return false
+	}
+	return (m.Status == StatusDraft && m.PublishedVersionID == nil) || m.Status == StatusDelisted
+}
+
+// List returns one page of catalog rows (standard models and aliases, or one
+// kind), newest change first, and the total.
 func (s *Service) List(ctx context.Context, f ListFilter, pg Page) ([]ListItem, int, error) {
 	f.Search = strings.TrimSpace(f.Search)
 	if f.Platform != "" {
@@ -222,75 +232,145 @@ func (s *Service) List(ctx context.Context, f ListFilter, pg Page) ([]ListItem, 
 	if f.Status != "" && !validStatus(f.Status) {
 		return nil, 0, invalid("status", "unknown status")
 	}
+	if f.Kind != "" && f.Kind != KindStandard && f.Kind != KindAlias {
+		return nil, 0, invalid("kind", "must be standard or alias")
+	}
 	if pg.Limit <= 0 {
 		pg.Limit = 20
 	}
-	where := `($1 = '' OR m.platform = $1) AND ($2 = '' OR m.status = $2)
-  AND ($3 = '' OR m.code ILIKE $3 ESCAPE '\' OR v.display_name ILIKE $3 ESCAPE '\' OR v.vendor ILIKE $3 ESCAPE '\')`
-	from := `gatex_models m LEFT JOIN gatex_model_versions v ON v.id = COALESCE(m.published_version_id, m.draft_version_id)`
+	var parts []string
+	if f.Kind != KindAlias {
+		parts = append(parts, `SELECT 's' AS kind, m.id, m.updated_at
+FROM gatex_models m LEFT JOIN gatex_model_versions v ON v.id = COALESCE(m.published_version_id, m.draft_version_id)
+WHERE ($1 = '' OR m.platform = $1) AND ($2 = '' OR m.status = $2)
+  AND ($3 = '' OR m.code ILIKE $3 ESCAPE '\' OR v.display_name ILIKE $3 ESCAPE '\' OR v.vendor ILIKE $3 ESCAPE '\')`)
+	}
+	if f.Kind != KindStandard {
+		parts = append(parts, `SELECT 'a' AS kind, a.id, a.updated_at
+FROM gatex_model_aliases a JOIN gatex_models m ON m.id = a.model_id
+WHERE ($1 = '' OR m.platform = $1) AND ($2 = '' OR m.status = $2)
+  AND ($3 = '' OR a.alias ILIKE $3 ESCAPE '\' OR m.code ILIKE $3 ESCAPE '\')`)
+	}
+	rowsSQL := strings.Join(parts, "\nUNION ALL\n")
 	like := ""
 	if f.Search != "" {
 		like = "%" + escapeLike(f.Search) + "%"
 	}
 	var total int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+from+` WHERE `+where, f.Platform, f.Status, like).Scan(&total); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (`+rowsSQL+`) r`, f.Platform, f.Status, like).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("gatex catalog: count: %w", err)
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT `+modelCols+` FROM `+from+` WHERE `+where+`
-ORDER BY m.updated_at DESC, m.id DESC LIMIT $4 OFFSET $5`, f.Platform, f.Status, like, pg.Limit, pg.Offset)
+	rows, err := s.db.QueryContext(ctx, `SELECT kind, id FROM (`+rowsSQL+`) r
+ORDER BY updated_at DESC, id DESC, kind LIMIT $4 OFFSET $5`, f.Platform, f.Status, like, pg.Limit, pg.Offset)
 	if err != nil {
 		return nil, 0, fmt.Errorf("gatex catalog: list: %w", err)
 	}
-	var items []ListItem
+	type ref struct {
+		kind string
+		id   int64
+	}
+	var refs []ref
+	var mids, aids []int64
 	for rows.Next() {
-		var it ListItem
-		if err := scanModel(rows, &it.Model); err != nil {
+		var r ref
+		if err := rows.Scan(&r.kind, &r.id); err != nil {
 			_ = rows.Close()
 			return nil, 0, fmt.Errorf("gatex catalog: list scan: %w", err)
 		}
-		it.PendingDraft = PendingDraft(&it.Model)
-		items = append(items, it)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, 0, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, 0, err
-	}
-	ids := make([]int64, 0, len(items))
-	for i := range items {
-		if v := shownVersion(&items[i].Model); v != nil {
-			ids = append(ids, *v)
+		refs = append(refs, r)
+		if r.kind == "a" {
+			aids = append(aids, r.id)
+		} else {
+			mids = append(mids, r.id)
 		}
 	}
-	versions, err := loadVersions(ctx, s.db, ids)
+	if err := firstErr(rows.Err(), rows.Close()); err != nil {
+		return nil, 0, err
+	}
+	models, err := s.listModels(ctx, mids)
 	if err != nil {
 		return nil, 0, err
 	}
-	if err := s.decorate(ctx, versions); err != nil {
-		return nil, 0, err
-	}
-	mids := make([]int64, 0, len(items))
-	for i := range items {
-		mids = append(mids, items[i].ID)
-	}
-	counts, err := s.grantCounts(ctx, mids)
-	if err != nil {
-		return nil, 0, err
-	}
-	fallbacks, err := s.loadFallbackModels(ctx, s.db, mids)
-	if err != nil {
-		return nil, 0, err
-	}
-	for i := range items {
-		items[i].GrantCount = counts[items[i].ID]
-		items[i].FallbackModels = fallbacks[items[i].ID]
-		if v := shownVersion(&items[i].Model); v != nil {
-			items[i].Version = versions[*v]
+	aliases := map[int64]*Alias{}
+	if len(aids) > 0 {
+		as, err := loadAliases(ctx, s.db, `a.id = ANY($1)`, pq.Array(aids))
+		if err != nil {
+			return nil, 0, err
 		}
-		computeCapacity(&items[i].Model, items[i].Version)
+		for i := range as {
+			aliases[as[i].ID] = &as[i]
+		}
+	}
+	items := make([]ListItem, 0, len(refs))
+	for _, r := range refs {
+		switch {
+		case r.kind == "a" && aliases[r.id] != nil:
+			items = append(items, ListItem{Alias: aliases[r.id]})
+		case r.kind == "s" && models[r.id] != nil:
+			items = append(items, *models[r.id])
+		}
 	}
 	return items, total, nil
+}
+
+// listModels reads the list rows of models by id: the shown version with its
+// sources, the grant count and the aliases.
+func (s *Service) listModels(ctx context.Context, ids []int64) (map[int64]*ListItem, error) {
+	out := map[int64]*ListItem{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+modelCols+` FROM gatex_models m WHERE m.id = ANY($1)`, pq.Array(ids))
+	if err != nil {
+		return nil, fmt.Errorf("gatex catalog: list: %w", err)
+	}
+	for rows.Next() {
+		it := &ListItem{}
+		if err := scanModel(rows, &it.Model); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("gatex catalog: list scan: %w", err)
+		}
+		it.PendingDraft = PendingDraft(&it.Model)
+		out[it.ID] = it
+	}
+	if err := firstErr(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	vids := make([]int64, 0, len(out))
+	for _, it := range out {
+		if v := shownVersion(&it.Model); v != nil {
+			vids = append(vids, *v)
+		}
+	}
+	versions, err := loadVersions(ctx, s.db, vids)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.decorate(ctx, versions); err != nil {
+		return nil, err
+	}
+	counts, err := s.grantCounts(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	fallbacks, err := s.loadFallbackModels(ctx, s.db, ids)
+	if err != nil {
+		return nil, err
+	}
+	names, err := aliasNames(ctx, s.db, ids)
+	if err != nil {
+		return nil, err
+	}
+	for id, it := range out {
+		it.GrantCount = counts[id]
+		it.FallbackModels = fallbacks[id]
+		it.Aliases = names[id]
+		if v := shownVersion(&it.Model); v != nil {
+			it.Version = versions[*v]
+		}
+		computeCapacity(&it.Model, it.Version)
+	}
+	return out, nil
 }
 
 // Get returns a model with its draft and published versions.
@@ -338,6 +418,11 @@ func (s *Service) Get(ctx context.Context, id int64) (*Detail, error) {
 		capVer = d.Draft
 	}
 	computeCapacity(&d.Model, capVer)
+	names, err := aliasNames(ctx, s.db, []int64{id})
+	if err != nil {
+		return nil, err
+	}
+	d.Aliases = names[id]
 	return &d, nil
 }
 
@@ -688,6 +773,12 @@ func (s *Service) Create(ctx context.Context, actorMemberID int64, in CreateInpu
 	}
 	var id int64
 	err = s.inTx(ctx, func(tx *sql.Tx) error {
+		if err := lockNames(ctx, tx); err != nil {
+			return err
+		}
+		if err := codeAliasClash(ctx, tx, in.Code, 0); err != nil {
+			return err
+		}
 		if err := tx.QueryRowContext(ctx, `INSERT INTO gatex_models (code, platform, access, updated_by_member_id)
 VALUES ($1, $2, $3, $4) RETURNING id`, in.Code, in.Platform, in.Access, nullable(actorMemberID)).Scan(&id); err != nil {
 			return mapPG(err)
@@ -763,6 +854,24 @@ func (s *Service) Update(ctx context.Context, actorMemberID, id int64, in Update
 			return false, err
 		}
 		if codeChanged {
+			if err := lockNames(ctx, tx); err != nil {
+				return false, err
+			}
+			if err := codeAliasClash(ctx, tx, in.Code, m.ID); err != nil {
+				return false, err
+			}
+			if in.Platform != m.Platform {
+				// The model's aliases follow its platform's rules (no '/' on gemini).
+				own, err := aliasNames(ctx, tx, []int64{m.ID})
+				if err != nil {
+					return false, err
+				}
+				for _, a := range own[m.ID] {
+					if err := validAlias(a, in.Platform); err != nil {
+						return false, err
+					}
+				}
+			}
 			if _, err := tx.ExecContext(ctx, `UPDATE gatex_models SET code = $2, platform = $3 WHERE id = $1`,
 				m.ID, in.Code, in.Platform); err != nil {
 				return false, mapPG(err)
@@ -797,8 +906,8 @@ func (s *Service) Update(ctx context.Context, actorMemberID, id int64, in Update
 // SetAccess sets who may use the model. It is the model's, not a version's:
 // it applies at once and creates no draft. Setting the current value writes
 // nothing. The member grants snapshot follows at once (the change hook), and a
-// change that would make the code a variant of a served code with other
-// access is refused (ErrAccessConflict).
+// change that would leave a name of the model a variant of another served
+// model's name, the two not both open, is refused (ErrAccessConflict).
 func (s *Service) SetAccess(ctx context.Context, actorMemberID, id, rowVersion int64, access string) (*Detail, error) {
 	if err := validAccess(access); err != nil {
 		return nil, err
@@ -998,16 +1107,21 @@ func (s *Service) RemoveSource(ctx context.Context, actorMemberID, id, rowVersio
 	return s.Get(ctx, id)
 }
 
-// Delete removes a model that was never published, with its versions and
-// sources (a hard delete; a published model is delisted instead). A model with
-// a publication in progress is delisted (cancelled) first.
+// Delete removes a model that is not served: a draft that was never
+// published, or a delisted model (a hard delete, migration gatex_0025). Its
+// versions, sources, aliases and member grants go with it, and its code is
+// free again. A published model is delisted first; a model whose publication
+// or delist is still to be applied (a queued intent, 下架未完成) waits for
+// the reconciliation, or has its publication cancelled. The aliases go with it
+// rather than block the delete: they are not served while the model is not,
+// and an alias means nothing without its model.
 func (s *Service) Delete(ctx context.Context, id, rowVersion int64) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {
 		m, err := lockModel(ctx, tx, id, rowVersion)
 		if err != nil {
 			return err
 		}
-		if m.PublishedVersionID != nil || m.Status != StatusDraft || m.PendingAction != "" {
+		if !Deletable(m) {
 			return ErrNotDeletable
 		}
 		_, err = tx.ExecContext(ctx, `DELETE FROM gatex_models WHERE id = $1`, id)

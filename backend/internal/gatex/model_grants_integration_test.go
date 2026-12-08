@@ -71,7 +71,12 @@ func (g *grantsEnv) allowed(native int64) []string {
 	return codes
 }
 
-// eventually waits for the snapshot to (not) list code for the user.
+// eventually waits for the snapshot to (not) list code for the user. Every
+// read of the snapshot after a change goes through it: a change reloads the
+// snapshot on the request path only when no reload is running, and otherwise
+// leaves it to the loop, which reloads again as soon as the running one ends
+// (grants.Service.Changed). So the snapshot catches up a moment after the
+// answer, not always before it.
 func (g *grantsEnv) eventually(native int64, code string, want bool) {
 	g.t.Helper()
 	require.Eventually(g.t, func() bool {
@@ -170,7 +175,7 @@ func TestModelGrantsScopeAndPassingOn(t *testing.T) {
 	r = g.grant(g.adm, g.x, g.alice.MemberID)
 	require.Equal(t, 200, r.Status, r.raw)
 	require.JSONEq(t, `{"added":1}`, string(r.Data))
-	require.Contains(t, g.allowed(g.alice.NativeUserID), "secret-x", "applies without a restart")
+	g.eventually(g.alice.NativeUserID, "secret-x", true) // applies without a restart
 	require.NotContains(t, g.allowed(g.bob.NativeUserID), "secret-x")
 
 	ms := g.grantable(g.as)
@@ -192,6 +197,7 @@ func TestModelGrantsScopeAndPassingOn(t *testing.T) {
 	r = g.grant(g.as, g.y, g.bob.MemberID)
 	require.Equal(t, "GATEX_GRANT_MODEL_NOT_FOUND", r.Reason)
 	for _, u := range []created{g.bob, g.dave} {
+		g.eventually(u.NativeUserID, "secret-x", true)
 		require.Equal(t, []string{"pub-model", "secret-x"}, g.allowed(u.NativeUserID))
 	}
 	require.Equal(t, []string{"pub-model"}, g.allowed(g.erin.NativeUserID))
@@ -213,10 +219,11 @@ func TestModelGrantsScopeAndPassingOn(t *testing.T) {
 	require.Equal(t, 404, r.Status, "revoking follows the same scope")
 	require.Contains(t, g.allowed(g.bob.NativeUserID), "secret-x")
 
-	// Revoke: applies at once, idempotent.
+	// Revoke: applies without a restart, idempotent.
 	r = g.revoke(g.as, g.x, g.dave.MemberID)
 	require.Equal(t, 200, r.Status, r.raw)
 	require.JSONEq(t, `{"removed":true}`, string(r.Data))
+	g.eventually(g.dave.NativeUserID, "secret-x", false)
 	require.Equal(t, []string{"pub-model"}, g.allowed(g.dave.NativeUserID))
 	r = g.revoke(g.as, g.x, g.dave.MemberID)
 	require.JSONEq(t, `{"removed":false}`, string(r.Data))
@@ -224,7 +231,7 @@ func TestModelGrantsScopeAndPassingOn(t *testing.T) {
 	// No cascade: alice loses hers, bob keeps the one she made; she can no
 	// longer pass it on or take it back.
 	require.Equal(t, 200, g.revoke(g.adm, g.x, g.alice.MemberID).Status)
-	require.NotContains(t, g.allowed(g.alice.NativeUserID), "secret-x")
+	g.eventually(g.alice.NativeUserID, "secret-x", false)
 	require.Contains(t, g.allowed(g.bob.NativeUserID), "secret-x")
 	require.Empty(t, g.grantable(g.as))
 	require.Equal(t, "GATEX_GRANT_MODEL_NOT_FOUND", g.revoke(g.as, g.x, g.bob.MemberID).Reason)
@@ -276,16 +283,16 @@ func TestModelGrantsFollowTheTeamAndTheCatalog(t *testing.T) {
 	d := g.catalogModel(g.x)
 	r = g.call("POST", fmt.Sprintf("/admin/catalog/models/%d/access", g.x), g.adm, map[string]any{"row_version": d["row_version"], "access": "all"})
 	require.Equal(t, 200, r.Status, r.raw)
-	require.Contains(t, g.allowed(g.carol.NativeUserID), "secret-x", "the catalog change reloads the snapshot")
+	g.eventually(g.carol.NativeUserID, "secret-x", true) // the catalog change reloads the snapshot
 	d = g.catalogModel(g.x)
 	r = g.call("POST", fmt.Sprintf("/admin/catalog/models/%d/access", g.x), g.adm, map[string]any{"row_version": d["row_version"], "access": "granted"})
 	require.Equal(t, 200, r.Status, r.raw)
-	require.NotContains(t, g.allowed(g.carol.NativeUserID), "secret-x")
+	g.eventually(g.carol.NativeUserID, "secret-x", false)
 	require.Contains(t, g.allowed(g.dave.NativeUserID), "secret-x")
 	d = g.catalogModel(g.x)
 	r = g.call("POST", fmt.Sprintf("/admin/catalog/models/%d/delist", g.x), g.adm, map[string]any{"row_version": d["row_version"]})
 	require.Equal(t, 200, r.Status, r.raw)
-	require.NotContains(t, g.allowed(g.dave.NativeUserID), "secret-x")
+	g.eventually(g.dave.NativeUserID, "secret-x", false)
 	ms := g.grantable(g.adm)
 	require.Equal(t, "delisted", ms["secret-x"]["status"], "still listed for its grants")
 }

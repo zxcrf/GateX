@@ -481,6 +481,8 @@ export interface PlatformUsageParams {
   billing_type?: number
   billing_mode?: string
   upstream_model_mismatch?: boolean
+  /** the usage audit's verdict of the call's source (gatex_audit_requests): farming, suspicious, or flagged (either) */
+  audit_verdict?: 'farming' | 'suspicious' | 'flagged'
   client_ip?: string
   duration_min?: number
   duration_max?: number

@@ -144,8 +144,8 @@ func TestRetentionDueWindow(t *testing.T) {
 func TestRetentionRound(t *testing.T) {
 	var done atomic.Bool
 	r := &retentionES{
-		indices: monthIndices("sub2api-gateway-body-log-2026.10", "sub2api-gateway-body-log-2026.11",
-			"sub2api-gateway-body-log-2026.11-old", "sub2api-gateway-body-log-latest"),
+		indices: monthIndices("gatex-body-log-2026.12", "sub2api-gateway-body-log-2026.10", "sub2api-gateway-body-log-2026.11",
+			"sub2api-gateway-body-log-2026.11-old", "sub2api-gateway-body-log-latest", "gatex-body-log-latest"),
 		tsType: "date", missing: 2,
 		pollReply: func(w http.ResponseWriter) {
 			if !done.Load() {
@@ -174,7 +174,8 @@ func TestRetentionRound(t *testing.T) {
 	require.True(t, strings.HasPrefix(st.OpaqueID, "gatex-reqlog-retention-"))
 	require.Equal(t, st.OpaqueID, r.deleteOp.Load(), "the deletion carries the round's opaque id")
 	path := r.deleteP.Load().(string)
-	require.True(t, strings.HasPrefix(path, "/sub2api-gateway-body-log-2026.10,sub2api-gateway-body-log-2026.11/_delete_by_query?"), path)
+	// The current pattern's indices and the earlier default's, exact monthly names only.
+	require.True(t, strings.HasPrefix(path, "/gatex-body-log-2026.12,sub2api-gateway-body-log-2026.10,sub2api-gateway-body-log-2026.11/_delete_by_query?"), path)
 	require.Contains(t, path, "wait_for_completion=false")
 	require.Contains(t, path, "conflicts=proceed")
 	var q map[string]any

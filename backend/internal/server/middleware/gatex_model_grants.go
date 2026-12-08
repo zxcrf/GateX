@@ -20,6 +20,7 @@ package middleware
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -40,6 +41,11 @@ type GatexModelGrantSource interface {
 	// public group. ready=false while the snapshot is not loaded. The slice
 	// is shared: callers must not modify it.
 	Allowlist(userID int64) (codes []string, ready bool)
+	// PublicNames returns the names open to everybody: the published codes
+	// whose access is all and their aliases (what the model plaza shows an
+	// anonymous visitor). ready=false while the snapshot is not loaded. The
+	// slice is shared: callers must not modify it.
+	PublicNames() (names []string, ready bool)
 }
 
 var gatexModelGrantSource atomic.Pointer[GatexModelGrantSource]
@@ -87,6 +93,12 @@ func gatexIsPublicGroup(src GatexModelGrantSource, g *service.Group) bool {
 		return true
 	}
 	return name != "" && g.Name == name
+}
+
+// GatexIsPublicGroup reports whether g is GateX's public group, by id (from
+// the installed source) or by name.
+func GatexIsPublicGroup(g *service.Group) bool {
+	return gatexIsPublicGroup(loadGatexModelGrantSource(), g)
 }
 
 // gatexProjectGroup returns a copy of g whose allowlist is the user's, and
@@ -165,6 +177,13 @@ func GatexModelGrants(inner gin.HandlerFunc) gin.HandlerFunc {
 			inner(c)
 			return
 		}
+		if gatexUnservedEndpoint(c) {
+			service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
+			MarkIngressRejected(c, IngressRejectModelNotAllowed)
+			groupModelAllowlistErrorWriter(c)(c, http.StatusNotFound, "Model is not available for this group")
+			c.Abort()
+			return
+		}
 		// The public group without a source (or with its id not read yet) is
 		// refused, never passed through.
 		if src == nil {
@@ -197,6 +216,19 @@ func GatexModelGrants(inner gin.HandlerFunc) gin.HandlerFunc {
 		}
 		inner(c)
 	}
+}
+
+// gatexUnservedEndpoint reports the entries the public group does not serve,
+// whatever the model: they would reach an account without the composite route
+// check (GatexResolvedAllowed) that keeps a caller to its own codes.
+//   - The routes forced to one platform (/antigravity/v1, /antigravity/v1beta):
+//     upstream schedules them on that platform's accounts directly; GateX does
+//     not serve the public group that way.
+//   - Gemini explicit caching (/v1beta/cachedContents and its records): the
+//     model is in the body of the create call, which no composite middleware
+//     resolves; the records only exist through that call.
+func gatexUnservedEndpoint(c *gin.Context) bool {
+	return HasForcePlatform(c) || strings.HasPrefix(c.FullPath(), "/v1beta/cachedContents")
 }
 
 func gatexCheckExactModelCase(c *gin.Context, allowed []string) (blocked string, handled bool) {
@@ -301,5 +333,156 @@ func GatexProjectGroup(g *service.Group, userID int64) *service.Group {
 		return &cp
 	}
 	out, _ := gatexProjectGroup(src, g, userID)
+	return out
+}
+
+// GatexResolvedAllowed reports whether the composite route decision d may
+// serve apiKey's caller. Admission (GatexModelGrants) reads the name the
+// client wrote together with upstream's candidate forms of it (the Claude
+// -thinking suffix, a reasoning-effort suffix, a models/ prefix), while the
+// route that then serves the call is matched on the name alone. On the public
+// group a call is therefore served only through an explicit route (the
+// catalog writes one per published code and alias) whose target code is
+// exactly one of the caller's own names right now: a name admitted as a
+// variant of one code can never be rewritten to another code the caller does
+// not hold, and an alias whose route still points at its old model (a
+// reconcile not done yet, or failed) serves only the callers of that model.
+// A decision of the fallbacks (account ownership, the model-name detector)
+// or no decision is refused there; as is everything while the snapshot is not
+// loaded. Other groups: always true.
+func GatexResolvedAllowed(apiKey *service.APIKey, d service.CompositeRouteDecision) bool {
+	if apiKey == nil || apiKey.Group == nil || !gatexIsPublicGroup(loadGatexModelGrantSource(), apiKey.Group) {
+		return true
+	}
+	if !d.Matched || d.Source != service.CompositeRouteSourceExplicit {
+		return false
+	}
+	code := strings.TrimSpace(d.UpstreamModel)
+	return code != "" && slices.Contains(GatexProjectGroup(apiKey.Group, apiKey.UserID).ModelAllowlist.Models, code)
+}
+
+// GatexRefuseRoute answers a request on the public group whose route
+// GatexResolvedAllowed refuses (the marked lines of the composite route
+// middlewares in routes/gateway.go) the way admission refuses a model: 404
+// with the protocol's error shape and the name the client wrote, so a refusal
+// says nothing about which models exist. It reports whether it answered.
+func GatexRefuseRoute(c *gin.Context, apiKey *service.APIKey, model string, d service.CompositeRouteDecision) bool {
+	if GatexResolvedAllowed(apiKey, d) {
+		return false
+	}
+	service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
+	MarkIngressRejected(c, IngressRejectModelNotAllowed)
+	groupModelAllowlistErrorWriter(c)(c, http.StatusNotFound, fmt.Sprintf("Model %q is not available for this group", model))
+	c.Abort()
+	return true
+}
+
+// GatexPlazaGroups narrows the model plaza (GET /model-plaza; the one marked
+// line in handler/model_plaza_handler.go) to what the caller may call. Upstream
+// lists every priced name of a group's channels, so on the public group
+// anybody who can see the group (an anonymous visitor too while the plaza does
+// not require a login) would see the codes granted to some members only and
+// their aliases (映射), with prices. The public group keeps only the names the
+// caller may call, exactly as written: for a signed-in caller its projection
+// (the published codes open to everybody and the codes the member holds, each
+// with its aliases), for an anonymous one (userID 0) the names open to
+// everybody. It is dropped without a source, while the public group id or the
+// snapshot is not loaded, and when nothing is left (fail closed). Other groups
+// are returned as they are. groups is not modified.
+func GatexPlazaGroups(groups []service.PlazaGroup, userID int64) []service.PlazaGroup {
+	src := loadGatexModelGrantSource()
+	out := make([]service.PlazaGroup, 0, len(groups))
+	for _, g := range groups {
+		if !gatexIsPublicGroup(src, &service.Group{ID: g.ID, Name: g.Name}) {
+			out = append(out, g)
+			continue
+		}
+		allowed, ok := gatexCallerNames(src, userID)
+		if !ok {
+			continue
+		}
+		models := make([]service.PlazaModel, 0, len(g.Models))
+		for _, m := range g.Models {
+			if _, ok := allowed[m.Name]; ok {
+				models = append(models, m)
+			}
+		}
+		if len(models) == 0 {
+			continue
+		}
+		g.Models = models
+		out = append(out, g)
+	}
+	return out
+}
+
+// gatexCallerNames is the set of public-group names the caller may call,
+// exactly as written: a signed-in user's projection, or (userID 0) the names
+// open to everybody. ok=false without a source, while the public group id or
+// the snapshot is not loaded: the caller shows nothing of the public group.
+func gatexCallerNames(src GatexModelGrantSource, userID int64) (map[string]struct{}, bool) {
+	if src == nil {
+		return nil, false
+	}
+	if _, _, known := src.PublicGroup(); !known {
+		return nil, false
+	}
+	var names []string
+	var ready bool
+	if userID > 0 {
+		names, ready = src.Allowlist(userID)
+	} else {
+		names, ready = src.PublicNames()
+	}
+	if !ready {
+		return nil, false
+	}
+	allowed := make(map[string]struct{}, len(names))
+	for _, n := range names {
+		allowed[n] = struct{}{}
+	}
+	return allowed, true
+}
+
+// GatexAvailableChannels narrows the 可用渠道 page (GET /api/v1/channels/
+// available; the one marked line in handler/available_channel_handler.go) as
+// GatexPlazaGroups narrows the plaza: upstream lists every priced name of a
+// channel with its price, so a channel bound to the public group would show
+// every signed-in user the codes granted to others and their aliases. Such a
+// channel keeps only the names of the caller's projection, exactly as written;
+// it is dropped without a source, while the public group id or the snapshot is
+// not loaded, and when nothing is left (fail closed). Other channels are
+// returned as they are. channels is not modified.
+func GatexAvailableChannels(channels []service.AvailableChannel, userID int64) []service.AvailableChannel {
+	src := loadGatexModelGrantSource()
+	out := make([]service.AvailableChannel, 0, len(channels))
+	for _, ch := range channels {
+		public := false
+		for _, g := range ch.Groups {
+			if gatexIsPublicGroup(src, &service.Group{ID: g.ID, Name: g.Name}) {
+				public = true
+				break
+			}
+		}
+		if !public {
+			out = append(out, ch)
+			continue
+		}
+		allowed, ok := gatexCallerNames(src, userID)
+		if !ok || userID <= 0 {
+			continue
+		}
+		models := make([]service.SupportedModel, 0, len(ch.SupportedModels))
+		for _, m := range ch.SupportedModels {
+			if _, ok := allowed[m.Name]; ok {
+				models = append(models, m)
+			}
+		}
+		if len(models) == 0 {
+			continue
+		}
+		ch.SupportedModels = models
+		out = append(out, ch)
+	}
 	return out
 }

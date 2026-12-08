@@ -66,9 +66,6 @@ export const streamLabel = (r: Pick<UsageRecord, 'stream'>): string => i18n.glob
 /** AIStack's latency cells: `8291ms`, — when not recorded. */
 export const latencyLabel = (ms: number | null | undefined): string => (ms === null || ms === undefined || !Number.isFinite(ms) ? NONE : `${Math.round(ms)}ms`)
 
-/** 首 Token 延迟 (AIStack): `-` for a call that did not stream (there is no first token to wait for), else latencyLabel. */
-export const ttftLabel = (r: Pick<UsageRecord, 'stream' | 'first_token_ms'>): string => (r.stream ? latencyLabel(r.first_token_ms) : '-')
-
 /** `1.2 KB` / `340 字节`: the size of a stored body. */
 export function bytesLabel(n: number): string {
   if (!Number.isFinite(n) || n < 0) return '-'
@@ -91,8 +88,6 @@ export const imageParts = (r: UsageRecord) => ({
   outputTokens: part(r.image_output_tokens),
   outputCost: part(r.image_output_cost)
 })
-/** A cost summed over a range (the stats strip): 4 decimals are enough for a total. */
-export const totalCost = (n: number): string => formatMoney(n, 4)
 
 /** `1.23 秒` / `850 毫秒`; empty duration shows `-`. */
 export function durationLabel(ms: number | null | undefined): string {

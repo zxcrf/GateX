@@ -1,0 +1,343 @@
+#!/usr/bin/env bash
+# GateX on Kubernetes: upgrade the image and/or switch the request log (Elasticsearch), in one step.
+#
+#   cp upgrade.env.example upgrade.env    # edit it
+#   ./upgrade.sh                          # shows what will change, asks, then does it
+#
+#   DRY_RUN=1 ./upgrade.sh                # only show what would change
+#   YES=1 ./upgrade.sh                    # no question
+#   ENV_FILE=other.env ./upgrade.sh
+#
+# Settings (upgrade.env or environment; the environment wins):
+#   IMAGE         target image (default: the image of this release, __GATEX_IMAGE__)
+#   ES_URL        request log: one Elasticsearch address; "off" switches the request log off
+#   ES_USERNAME, ES_PASSWORD or ES_API_KEY   only when Elasticsearch asks for credentials
+#   ES_REPLICAS   replicas of the log indices; default: 0 for a one-node Elasticsearch, else 1
+#   ES_TLS_SKIP_VERIFY=true                  https with a self-signed certificate
+#   KUBE_CONTEXT, NAMESPACE (gatex), BACKUP_DIR (./backups), UNSET (keys to remove), DRY_RUN=1, YES=1
+#   PUSH=1        docker load images/gatex-*.tar.gz and push it as IMAGE first (normally someone else uploads)
+# Any other KEY=VALUE in upgrade.env is written as a GateX setting: a key already in the ConfigMap or the
+# Secret stays there; a new key goes to the Secret when its name has PASSWORD / SECRET / API_KEY / USERNAME /
+# TOKEN, else to the ConfigMap. From the environment only GATEX_* names are taken this way.
+#
+# Steps: compare with the cluster -> ask Elasticsearch (from inside a GateX pod) whether it answers and how many
+# data nodes it has -> back up PostgreSQL (new image only) -> patch only the keys set -> roll the pods one at
+# a time -> check pods, /health, migrations and that every pod has the request log as intended.
+set -euo pipefail
+
+D=$(cd "$(dirname "$0")" && pwd)
+ENV_FILE=${ENV_FILE:-$D/upgrade.env}
+CONTROL=" IMAGE KUBE_CONTEXT NAMESPACE BACKUP_DIR UNSET PUSH DRY_RUN YES ENV_FILE ES_URL ES_USERNAME ES_PASSWORD ES_API_KEY ES_REPLICAS ES_TLS_SKIP_VERIFY "
+PROTECTED_RE='^(DATABASE_.*|REDIS_.*|JWT_SECRET|TOTP_ENCRYPTION_KEY|ADMIN_EMAIL|ADMIN_PASSWORD|AUTO_SETUP)$'
+SECRET_RE='(PASSWORD|SECRET|API_KEY|USERNAME|TOKEN)'
+RL=GATEX_REQUEST_LOG
+# Filled in by the release workflow (.github/workflows/k8s-release.yml); a placeholder left as is means "unknown".
+RELEASE_IMAGE="__GATEX_IMAGE__"
+MIGRATIONS="__NEW_MIGRATIONS__"   # migrations added since the previous release, checked after an image change
+case "$RELEASE_IMAGE" in __*__) RELEASE_IMAGE= ;; esac
+case "$MIGRATIONS" in __*__) MIGRATIONS= ;; esac
+
+step() { printf '\n== %s\n' "$*"; }
+die() { printf '\nERROR: %s\n' "$*" >&2; exit 1; }
+warn() { printf 'WARNING: %s\n' "$*" >&2; }
+lower() { printf '%s' "$1" | tr 'A-Z' 'a-z'; }
+
+# ---------------------------------------------------------------- 1. read settings
+KEYS=(); VALS=()
+set_kv() { # key value ; later wins
+  local i
+  for i in "${!KEYS[@]}"; do
+    if [ "${KEYS[$i]}" = "$1" ]; then VALS[$i]=$2; return; fi
+  done
+  KEYS+=("$1"); VALS+=("$2")
+}
+has_kv() { local i; for i in "${!KEYS[@]}"; do [ "${KEYS[$i]}" != "$1" ] || return 0; done; return 1; }
+
+if [ -f "$ENV_FILE" ]; then
+  lineno=0
+  while IFS= read -r line || [ -n "$line" ]; do
+    lineno=$((lineno+1))
+    line=${line%$'\r'}
+    t=${line#"${line%%[![:space:]]*}"}
+    case "$t" in ''|'#'*) continue ;; esac
+    case "$t" in export\ *) t=${t#export } ;; esac
+    key=${t%%=*}
+    [ "$key" != "$t" ] || die "$ENV_FILE line $lineno: expected KEY=VALUE"
+    key=${key%"${key##*[![:space:]]}"}
+    val=${t#*=}
+    val=${val#"${val%%[![:space:]]*}"}
+    val=${val%"${val##*[![:space:]]}"}
+    case "$val" in \"*\") val=${val#\"}; val=${val%\"} ;; \'*\') val=${val#\'}; val=${val%\'} ;; esac
+    [[ $key =~ ^[A-Z][A-Z0-9_]*$ ]] || die "$ENV_FILE line $lineno: bad name '$key' (A-Z, 0-9, _)"
+    if [[ $CONTROL == *" $key "* ]]; then
+      if [ -z "${!key+x}" ]; then printf -v "$key" '%s' "$val"; fi   # the environment wins
+    elif [ -n "${!key+x}" ] && [[ $key == GATEX_* ]]; then
+      :                                                               # taken from the environment below
+    else
+      set_kv "$key" "$val"
+    fi
+  done < "$ENV_FILE"
+  echo "settings file: $ENV_FILE"
+else
+  echo "settings file: none ($ENV_FILE not found), using the environment only"
+fi
+while IFS= read -r key; do
+  [[ $key == GATEX_* ]] || continue
+  set_kv "$key" "${!key}"
+done < <(compgen -e)
+
+IMAGE=${IMAGE:-$RELEASE_IMAGE}
+[ -n "$IMAGE" ] || die "set IMAGE (the GateX image to run)"
+NS=${NAMESPACE:-gatex}
+BACKUP_DIR=${BACKUP_DIR:-$D/backups}
+UNSET=${UNSET:-}
+
+# Short ES_* names -> the request log settings. Empty means "not given".
+ES_TOUCHED=0
+if [ -n "${ES_URL:-}" ]; then
+  ES_TOUCHED=1
+  case "$(lower "$ES_URL")" in
+    off|false|no|none|0) set_kv ${RL}_ENABLED false ;;
+    *)
+      [[ $ES_URL != *,* && $ES_URL != *" "* ]] || die "ES_URL takes one address. For an Elasticsearch of several nodes give its load balancer / Service address, or any one node."
+      case "$ES_URL" in http://*|https://*) ;; *) die "ES_URL must start with http:// or https://" ;; esac
+      [[ $ES_URL != *@* ]] || die "ES_URL must not contain credentials: use ES_USERNAME / ES_PASSWORD"
+      set_kv ${RL}_ENABLED true
+      set_kv ${RL}_ES_URL "${ES_URL%/}" ;;
+  esac
+fi
+if [ -n "${ES_USERNAME:-}" ]; then set_kv ${RL}_ES_USERNAME "$ES_USERNAME"; ES_TOUCHED=1; fi
+if [ -n "${ES_PASSWORD:-}" ]; then set_kv ${RL}_ES_PASSWORD "$ES_PASSWORD"; ES_TOUCHED=1; fi
+if [ -n "${ES_API_KEY:-}" ];  then set_kv ${RL}_ES_API_KEY "$ES_API_KEY"; ES_TOUCHED=1; fi
+if [ -n "${ES_TLS_SKIP_VERIFY:-}" ]; then set_kv ${RL}_ES_TLS_SKIP_VERIFY "$ES_TLS_SKIP_VERIFY"; ES_TOUCHED=1; fi
+if [ -n "${ES_REPLICAS:-}" ]; then
+  [[ $ES_REPLICAS =~ ^[0-9]$ ]] || die "ES_REPLICAS must be 0..9"
+  set_kv ${RL}_ES_NUMBER_OF_REPLICAS "$ES_REPLICAS"; ES_TOUCHED=1
+fi
+for i in "${!KEYS[@]}"; do [[ ${KEYS[$i]} != ${RL}_* ]] || ES_TOUCHED=1; done
+for k in $UNSET; do [[ $k != ${RL}_* ]] || ES_TOUCHED=1; done
+
+for i in "${!KEYS[@]}"; do
+  k=${KEYS[$i]}
+  [[ ! $k =~ $PROTECTED_RE ]] || die "$k is not changed by this script (it would break the running installation)"
+  case "${VALS[$i]}" in *$'\n'*) die "$k: value must be one line" ;; esac
+done
+for k in $UNSET; do
+  [[ $k =~ ^[A-Z][A-Z0-9_]*$ ]] || die "UNSET: bad name '$k'"
+  [[ ! $k =~ $PROTECTED_RE ]] || die "UNSET: $k is not changed by this script"
+done
+
+K=(kubectl)
+if [ -n "${KUBE_CONTEXT:-}" ]; then K+=(--context "$KUBE_CONTEXT"); CTX=$KUBE_CONTEXT
+else CTX=$(kubectl config current-context); fi
+KN=("${K[@]}" -n "$NS")
+SAFE_CTX=${CTX//[^A-Za-z0-9._-]/_}
+STAMP=$(date +%Y%m%d-%H%M%S)
+
+# ---------------------------------------------------------------- 2. the cluster as it is
+step "Cluster $CTX, namespace $NS"
+"${K[@]}" get nodes -o wide
+CUR_IMAGE=$("${KN[@]}" get deployment gatex -o jsonpath='{.spec.template.spec.containers[?(@.name=="gatex")].image}') \
+  || die "deployment gatex not found in namespace $NS"
+"${KN[@]}" get configmap gatex-config >/dev/null || die "configmap gatex-config not found"
+"${KN[@]}" get secret gatex-secrets >/dev/null || die "secret gatex-secrets not found"
+LIST_TPL='{{range $k, $v := .data}}{{$k}}{{"\n"}}{{end}}'
+CM_KEYS=" $("${KN[@]}" get configmap gatex-config -o go-template="$LIST_TPL" | tr '\n' ' ') "
+SEC_KEYS=" $("${KN[@]}" get secret gatex-secrets -o go-template="$LIST_TPL" | tr '\n' ' ') "
+cm_get() { "${KN[@]}" get configmap gatex-config -o go-template="{{index .data \"$1\"}}"; }
+sec_get() { "${KN[@]}" get secret gatex-secrets -o go-template="{{index .data \"$1\"}}" | base64 --decode; }
+is_secret() {
+  if [[ $CM_KEYS == *" $1 "* ]]; then return 1; fi
+  if [[ $SEC_KEYS == *" $1 "* ]]; then return 0; fi
+  [[ $1 =~ $SECRET_RE ]]
+}
+# Value after this run: what we write, else what the cluster has.
+eff() {
+  local i x k=$1
+  for x in $UNSET; do [ "$x" != "$k" ] || return 0; done
+  for i in "${!KEYS[@]}"; do [ "${KEYS[$i]}" != "$k" ] || { printf '%s' "${VALS[$i]}"; return 0; }; done
+  if [[ $CM_KEYS == *" $k "* ]]; then cm_get "$k"; elif [[ $SEC_KEYS == *" $k "* ]]; then sec_get "$k"; fi
+}
+truthy() { case "$(lower "$1")" in true|1|yes|on) return 0 ;; *) return 1 ;; esac; }
+
+# ---------------------------------------------------------------- 3. Elasticsearch
+RL_ON=0
+truthy "$(eff ${RL}_ENABLED)" && RL_ON=1
+if [ "$RL_ON" = 1 ]; then
+  step "Elasticsearch of the request log, asked from inside a GateX pod"
+  # A run that does not touch the request log only warns: an ES outage must not block an upgrade.
+  es_fail() { if [ "$ES_TOUCHED" = 1 ]; then die "$1"; else warn "$1"; fi; }
+  url=$(eff ${RL}_ES_URL)
+  if [ -z "$url" ]; then es_fail "the request log is on but has no address: set ES_URL"
+  else
+    key=$(eff ${RL}_ES_API_KEY); user=$(eff ${RL}_ES_USERNAME); pass=$(eff ${RL}_ES_PASSWORD)
+    hdr=""
+    if [ -n "$key" ]; then hdr="Authorization: ApiKey $key"
+    elif [ -n "$user$pass" ]; then hdr="Authorization: Basic $(printf '%s:%s' "$user" "$pass" | base64 | tr -d '\n')"; fi
+    # The header goes in on stdin, so credentials are never on a command line of this machine.
+    out=$(printf '%s\n' "$hdr" | "${KN[@]}" exec -i deploy/gatex -c gatex -- sh -c \
+      'read -r h; if [ -n "$h" ]; then wget -S -q -T 8 -O - --header "$h" "$1/_cluster/health"; else wget -S -q -T 8 -O - "$1/_cluster/health"; fi' \
+      sh "$url" 2>&1 || true)
+    # wget's "HTTP/1.1 200 OK" may follow the JSON body on the same line (no trailing newline)
+    code=$(printf '%s\n' "$out" | grep -oE 'HTTP/[0-9.]+ [0-9]{3}' | head -1 | sed 's/.* //' || true)
+    nodes=$(printf '%s' "$out" | tr -d ' \n' | sed -n 's/.*"number_of_data_nodes":\([0-9]*\).*/\1/p')
+    health=$(printf '%s' "$out" | tr -d ' \n' | sed -n 's/.*"status":"\([a-z]*\)".*/\1/p')
+    case "$code" in
+      200)
+        echo "  $url -> reachable, status ${health:-?}, ${nodes:-?} data node(s)"
+        if ! has_kv ${RL}_ES_NUMBER_OF_REPLICAS && [ -n "$nodes" ]; then
+          if [ "$nodes" -ge 2 ]; then r=1; else r=0; fi
+          echo "  index replicas: $r (automatic; ES_REPLICAS overrides)"
+          set_kv ${RL}_ES_NUMBER_OF_REPLICAS "$r"
+        fi ;;
+      401) es_fail "$url asks for credentials, or the ones given are wrong: set ES_USERNAME and ES_PASSWORD (or ES_API_KEY)" ;;
+      403)
+        warn "$url answers but these credentials may not read the cluster health; the number of data nodes is unknown"
+        has_kv ${RL}_ES_NUMBER_OF_REPLICAS || es_fail "set ES_REPLICAS yourself: 0 for a one-node Elasticsearch, 1 otherwise" ;;
+      "") es_fail "$url does not answer from inside the cluster (address, port, network policy, or https with a self-signed certificate: ES_TLS_SKIP_VERIFY=true)" ;;
+      *) es_fail "$url answered HTTP $code to /_cluster/health; is it Elasticsearch?" ;;
+    esac
+  fi
+fi
+
+# ---------------------------------------------------------------- 4. what changes
+json_str() { local s=$1; s=${s//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\t'/\\t}; printf '"%s"' "$s"; }
+CM_PATCH=""; SEC_PATCH=""; SEC_RM=""; CHANGES=0
+add_patch() { # var key json-value
+  if [ -z "${!1}" ]; then printf -v "$1" '%s:%s' "$(json_str "$2")" "$3"
+  else printf -v "$1" '%s,%s:%s' "${!1}" "$(json_str "$2")" "$3"; fi
+}
+show() { printf '  %-44s %s\n' "$1" "$2"; }
+mask() { if [ -z "$1" ]; then echo "(empty)"; else echo "****"; fi; }
+
+step "Changes"
+if [ "$CUR_IMAGE" != "$IMAGE" ]; then show image "$CUR_IMAGE -> $IMAGE"; IMAGE_CHANGE=1
+else show image "$CUR_IMAGE (unchanged)"; IMAGE_CHANGE=0; fi
+for i in "${!KEYS[@]}"; do
+  k=${KEYS[$i]}; v=${VALS[$i]}
+  if is_secret "$k"; then
+    if [[ $SEC_KEYS == *" $k "* ]]; then old=$(sec_get "$k"); [ "$old" != "$v" ] || continue; was=$(mask "$old")
+    else was="(not set)"; fi
+    show "$k [secret]" "$was -> $(mask "$v")"; add_patch SEC_PATCH "$k" "$(json_str "$v")"
+  else
+    if [[ $CM_KEYS == *" $k "* ]]; then old=$(cm_get "$k"); [ "$old" != "$v" ] || continue; was=$old
+    else was="(not set)"; fi
+    show "$k" "$was -> $v"; add_patch CM_PATCH "$k" "$(json_str "$v")"
+  fi
+  CHANGES=$((CHANGES+1))
+done
+for k in $UNSET; do
+  if [[ $CM_KEYS == *" $k "* ]]; then show "$k" "remove"; add_patch CM_PATCH "$k" null; CHANGES=$((CHANGES+1)); fi
+  if [[ $SEC_KEYS == *" $k "* ]]; then show "$k [secret]" "remove"; add_patch SEC_RM "$k" null; CHANGES=$((CHANGES+1)); fi
+done
+[ "$CHANGES" -gt 0 ] || show settings "(no change)"
+show "request log after this run" "$([ "$RL_ON" = 1 ] && echo "on -> $(eff ${RL}_ES_URL)" || echo off)"
+
+if [ "$IMAGE_CHANGE" = 0 ] && [ "$CHANGES" = 0 ]; then echo; echo "Nothing to do."; exit 0; fi
+if [ "${DRY_RUN:-}" = 1 ]; then echo; echo "DRY_RUN=1: nothing changed."; exit 0; fi
+if [ "${YES:-}" != 1 ]; then
+  echo
+  read -r -p "Apply these changes to $CTX? [y/N] " ans
+  [ "$ans" = y ] || [ "$ans" = Y ] || { echo "aborted"; exit 1; }
+fi
+
+# ---------------------------------------------------------------- 5. image push (optional), backup
+if [ "$IMAGE_CHANGE" = 1 ] && [ "${PUSH:-}" = 1 ]; then
+  step "Push $IMAGE"
+  if command -v sha256sum >/dev/null; then (cd "$D" && sha256sum -c SHA256SUMS)
+  else (cd "$D" && shasum -a 256 -c SHA256SUMS); fi
+  loaded=$(docker load -i "$D"/images/gatex-*-linux-amd64.tar.gz | sed -n 's/^Loaded image: //p' | head -1)
+  [ -n "$loaded" ] || die "docker load did not report an image"
+  docker tag "$loaded" "$IMAGE"
+  docker push "$IMAGE"
+fi
+DUMP=""
+if [ "$IMAGE_CHANGE" = 1 ]; then
+  step "Back up PostgreSQL (the new version migrates the database; migrations only go forward)"
+  mkdir -p "$BACKUP_DIR"
+  DUMP="$BACKUP_DIR/gatex-$SAFE_CTX-$STAMP.dump"
+  ( umask 077
+    "${KN[@]}" exec gatex-postgres-0 -c postgres -- \
+      sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB"' > "$DUMP" )
+  [ -s "$DUMP" ] || die "backup is empty: $DUMP"
+  n=$("${KN[@]}" exec -i gatex-postgres-0 -c postgres -- pg_restore -l < "$DUMP" | grep -c ' TABLE DATA ' || true)
+  [ "$n" -gt 0 ] || die "backup does not read back as a pg_dump archive: $DUMP"
+  echo "  $DUMP ($(du -h "$DUMP" | cut -f1), $n tables)"
+fi
+
+# ---------------------------------------------------------------- 6. settings
+if [ -n "$CM_PATCH$SEC_PATCH$SEC_RM" ]; then step "Write settings"; fi
+if [ -n "$CM_PATCH" ]; then "${KN[@]}" patch configmap gatex-config --type merge -p "{\"data\":{$CM_PATCH}}"; fi
+if [ -n "$SEC_PATCH" ]; then "${KN[@]}" patch secret gatex-secrets --type merge -p "{\"stringData\":{$SEC_PATCH}}"; fi
+if [ -n "$SEC_RM" ]; then "${KN[@]}" patch secret gatex-secrets --type merge -p "{\"data\":{$SEC_RM}}"; fi
+
+# ---------------------------------------------------------------- 7. roll
+START=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+psql_q() { "${KN[@]}" exec gatex-postgres-0 -c postgres -- sh -c "psql -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -tAc \"$1\""; }
+DB_START=$(psql_q "SELECT now()")   # the database's own clock, for "migrations applied by this upgrade"
+if [ "$IMAGE_CHANGE" = 1 ]; then
+  step "Roll out $IMAGE (one pod at a time)"
+  "${KN[@]}" annotate deployment/gatex kubernetes.io/change-cause="upgrade.sh $STAMP: $CUR_IMAGE -> $IMAGE" --overwrite >/dev/null
+  "${KN[@]}" set image deployment/gatex gatex="$IMAGE"
+else
+  step "Restart the pods for the new settings (one at a time)"
+  "${KN[@]}" annotate deployment/gatex kubernetes.io/change-cause="upgrade.sh $STAMP: settings" --overwrite >/dev/null
+  "${KN[@]}" rollout restart deployment/gatex
+fi
+echo "$STAMP $CTX image=$CUR_IMAGE->$IMAGE settings=$CHANGES backup=${DUMP:-none}" >> "$D/upgrade-history.log"
+if [ "$IMAGE_CHANGE" = 1 ]; then
+  # An image nobody has uploaded yet would keep one node out of service for the whole timeout.
+  for _ in $(seq 1 30); do
+    reasons=$("${KN[@]}" get pods -l app=gatex -o jsonpath='{range .items[*]}{.status.containerStatuses[*].state.waiting.reason}{" "}{.status.initContainerStatuses[*].state.waiting.reason}{" "}{end}')
+    case "$reasons" in
+      *ErrImagePull*|*ImagePullBackOff*|*InvalidImageName*)
+        "${KN[@]}" rollout undo deployment/gatex
+        die "the cluster cannot pull $IMAGE (not uploaded yet, wrong name, or a private Harbor project without imagePullSecrets). Rolled back to $CUR_IMAGE; settings written above stay." ;;
+    esac
+    if "${KN[@]}" rollout status deployment/gatex --timeout=1s >/dev/null 2>&1; then break; fi
+    sleep 3
+  done
+fi
+if ! "${KN[@]}" rollout status deployment/gatex --timeout=900s; then
+  "${KN[@]}" get pods -l app=gatex -o wide
+  cat >&2 <<EOF
+
+ERROR: the rollout did not finish; pods not yet replaced keep running the old version.
+  Look:    kubectl -n $NS describe pod -l app=gatex ; kubectl -n $NS logs -l app=gatex --prefix --tail=200
+  Go back: kubectl -n $NS rollout undo deployment/gatex
+           (the old version runs on the migrated database; settings written above stay)
+  Backup:  ${DUMP:-none}
+EOF
+  exit 1
+fi
+
+# ---------------------------------------------------------------- 8. check
+step "Check"
+"${KN[@]}" get pods -l app=gatex -o custom-columns='POD:.metadata.name,NODE:.spec.nodeName,IMAGE:.spec.containers[0].image,READY:.status.containerStatuses[0].ready,RESTARTS:.status.containerStatuses[0].restartCount'
+printf 'health: '; "${KN[@]}" exec deploy/gatex -c gatex -- wget -q -T 5 -O - http://127.0.0.1:8080/health; echo
+FAIL=0
+if [ "$IMAGE_CHANGE" = 1 ]; then
+  ran=$(psql_q "SELECT string_agg(filename, ' ' ORDER BY filename) FROM schema_migrations WHERE applied_at >= timestamptz '$DB_START'")
+  echo "migrations applied by this upgrade: ${ran:-none}"
+  if [ -n "$MIGRATIONS" ]; then
+    total=$(echo $MIGRATIONS | wc -w | tr -d ' ')
+    list=$(printf "'%s'," $MIGRATIONS); list=${list%,}
+    n=$(psql_q "SELECT count(*) FROM schema_migrations WHERE filename IN ($list)")
+    echo "migrations added in this release present: $n of $total"
+    [ "$n" = "$total" ] || FAIL=1
+  fi
+fi
+echo "request log per pod (want: $([ "$RL_ON" = 1 ] && echo on || echo off)):"
+for p in $("${KN[@]}" get pods -l app=gatex -o jsonpath='{.items[*].metadata.name}'); do
+  logs=$("${KN[@]}" logs "$p" -c gatex --since-time="$START" 2>/dev/null || true)
+  if grep -q 'gatex: request log enabled' <<<"$logs"; then rl=on
+  elif grep -q 'request log is enabled but misconfigured' <<<"$logs"; then rl=MISCONFIGURED
+  else rl=off; fi
+  printf '  %-34s %s\n' "$p" "$rl"
+  if { [ "$RL_ON" = 1 ] && [ "$rl" != on ]; } || { [ "$RL_ON" = 0 ] && [ "$rl" != off ]; }; then FAIL=1; fi
+done
+if [ "$FAIL" = 1 ]; then
+  die "the rollout finished but a check above is wrong: kubectl -n $NS logs -l app=gatex --prefix --tail=300 | grep -iE 'error|misconfigured|reqlog'"
+fi
+step "Done${DUMP:+. Backup: $DUMP}"
+echo "Go back if needed: kubectl -n $NS rollout undo deployment/gatex"

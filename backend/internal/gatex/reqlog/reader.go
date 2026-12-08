@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -182,13 +183,21 @@ func plausibleDocumentID(id string) bool {
 // fetchIndices are the monthly indices a document recorded around at can be
 // in: its month, and the neighbouring one when at is within a day of the month
 // boundary (the row's time and the document's @timestamp are taken a moment
-// apart).
+// apart); of the current pattern, then of the legacy ones (a call recorded
+// before the index was renamed).
 func (s *Service) fetchIndices(at time.Time) []string {
 	at = at.UTC()
-	out := []string{s.indexOf(at)}
+	months := []string{at.Format(indexMonthLayout)}
 	for _, t := range []time.Time{at.AddDate(0, 0, -1), at.AddDate(0, 0, 1)} {
-		if idx := s.indexOf(t); idx != out[0] && (len(out) == 1 || out[1] != idx) {
-			out = append(out, idx)
+		if m := t.Format(indexMonthLayout); !slices.Contains(months, m) {
+			months = append(months, m)
+		}
+	}
+	prefixes := s.cfg.readPrefixes()
+	out := make([]string, 0, len(prefixes)*len(months))
+	for _, p := range prefixes {
+		for _, m := range months {
+			out = append(out, p+m)
 		}
 	}
 	return out

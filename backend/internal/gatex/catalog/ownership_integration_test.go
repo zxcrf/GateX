@@ -130,6 +130,22 @@ func TestGrantedCodesAreServedAndVariantsAreRefused(t *testing.T) {
 	require.NotContains(t, e.up.group(gid).ModelAllowlist.Models, "private-model")
 	require.Contains(t, e.summary().Accounts["1"].Uses, "private-model")
 	e.noDrift()
+
+	// Two granted models may not be variants of each other either: the
+	// holders of one would pass admission for the other.
+	g3 := e.createOn("private-model-thinking", "openai", catalog.AccessGranted, src(1, "gpt-5"))
+	_, err = e.svc.Publish(e.ctx, 8, g3.ID, g3.RowVersion)
+	require.ErrorIs(t, err, catalog.ErrAccessConflict)
+	require.ErrorAs(t, err, &ac)
+	require.Equal(t, "private-model", ac.Other)
+	// Through an alias too.
+	_, err = e.svc.CreateAliases(e.ctx, 8, g.ID, []string{"models/private-model"})
+	require.ErrorIs(t, err, catalog.ErrAliasConflict)
+	var ae *catalog.AliasError
+	require.ErrorAs(t, err, &ae)
+	require.Equal(t, catalog.AliasReasonVariant, ae.Reason)
+	// Open models may share candidate forms: qwen3 and qwen3-thinking are both open above.
+	require.Equal(t, catalog.StatusPublished, e.get(vd.ID).Status)
 }
 
 func TestOneBadSourceDoesNotBlockTheRest(t *testing.T) {

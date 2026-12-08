@@ -46,6 +46,8 @@ func (s *routesGrantSource) Allowlist(userID int64) ([]string, bool) {
 	return s.users[userID], true
 }
 
+func (s *routesGrantSource) PublicNames() ([]string, bool) { return s.Allowlist(0) }
+
 type grantsModelsUpstream struct{ service.HTTPUpstream }
 
 func (u *grantsModelsUpstream) Do(*http.Request, string, int64, int) (*http.Response, error) {
@@ -180,6 +182,26 @@ func TestGatexGrantsStaleGroupIDStillProjects(t *testing.T) {
 	r := grantsRouter(t)
 	w := grantsCall(r, 2, http.MethodPost, "/v1/chat/completions", `{"model":"granted-x","messages":[]}`)
 	require.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
+}
+
+func TestGatexPublicGroupRefusesTheAntigravityRoutes(t *testing.T) {
+	// The routes forced to one platform skip the composite route check, so the
+	// public group is refused there, the holder of a code included. (The
+	// /v1beta chains authenticate through the Google key reader this router
+	// cannot stand up; middleware's gatex_unserved_endpoints_test covers them
+	// on the same wrapped allowlist.)
+	installRoutesGrants(t, &routesGrantSource{group: grantsPublicGroupID, ready: true, users: map[int64][]string{1: {"pub-a", "granted-x"}}})
+	r := grantsRouter(t)
+	for _, c := range []struct{ method, path, body string }{
+		{http.MethodPost, "/antigravity/v1/messages", `{"model":"granted-x","messages":[]}`},
+		{http.MethodPost, "/antigravity/v1/messages", `{"model":"pub-a","messages":[]}`},
+		{http.MethodPost, "/antigravity/v1/messages/count_tokens", `{"model":"pub-a","messages":[]}`},
+		{http.MethodGet, "/antigravity/v1/models", ``},
+	} {
+		w := grantsCall(r, 1, c.method, c.path, c.body)
+		require.Equal(t, http.StatusNotFound, w.Code, "%s %s: %s", c.method, c.path, w.Body.String())
+		require.Contains(t, w.Body.String(), "Model is not available for this group")
+	}
 }
 
 func TestGatexGrantsWithoutASourceTheGatewayRefuses(t *testing.T) {

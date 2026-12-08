@@ -23,7 +23,7 @@ if (JSON.stringify(push) !== JSON.stringify(pr)) { console.error('push and pull_
 
 const MUST_MATCH = [
   'frontend/src/router/index.ts', 'frontend/package.json', 'frontend/vite.config.ts', 'frontend/index.html',
-  'Makefile', 'Dockerfile', 'deploy/Dockerfile', '.github/workflows/release.yml',
+  'Makefile', 'Dockerfile', 'deploy/Dockerfile', '.github/workflows/k8s-release.yml',
   'backend/internal/web/gatex_routes.go', 'backend/internal/web/embed_on.go', 'backend/cmd/server/main.go',
   'scripts/gatex/check-route-drift.mjs', 'gatex-web/src/router/routes.ts', 'gatex-web/package.json', wf,
 ]

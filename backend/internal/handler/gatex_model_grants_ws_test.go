@@ -26,6 +26,8 @@ func (s *wsGrantSource) Allowlist(int64) ([]string, bool) {
 	return s.codes, true
 }
 
+func (s *wsGrantSource) PublicNames() ([]string, bool) { return s.Allowlist(0) }
+
 func (s *wsGrantSource) set(codes ...string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

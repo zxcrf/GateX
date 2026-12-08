@@ -29,6 +29,7 @@ import { useCallBody } from './callBody'
 import CallBodySections from './CallBodySections.vue'
 import { callRequestModel } from './callStreamReply'
 import { billingLabel, durationLabel, imageParts, keyLabel, kindLabel, memberLabel, rowCost, traceId } from './usageLabels'
+import { outputRate, outputRateLabel } from './usageLatency'
 
 const props = defineProps<{
   show: boolean
@@ -146,6 +147,8 @@ const basic = computed<Item[]>(() => {
     ...(r.image_count > 0 ? [field('images', formatNumber(r.image_count))] : []),
     field('firstToken', durationLabel(r.first_token_ms)),
     field('duration', durationLabel(r.duration_ms)),
+    // no rate: the empty string, which orDash shows as - like every other field here
+    field('outputRate', outputRate(r) === null ? '' : outputRateLabel(r)),
     // Billing prices the image tokens apart: with their parts the costs add up to 标准费用.
     field('inputCost', rowCost(r.input_cost)),
     ...(img.inputCost > 0 ? [field('imageInputCost', rowCost(img.inputCost))] : []),

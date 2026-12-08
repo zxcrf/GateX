@@ -1,0 +1,132 @@
+# GateX __GATEX_TAG__ · Kubernetes 发布包
+
+镜像 `__GATEX_IMAGE__`，命名空间 `gatex`。本次改动和新增的数据库迁移见 `RELEASE-NOTES.md`。
+
+**从上一版升级到这一版的具体步骤**（这一版要现场额外做的事、行为变化、回退注意）见同一个 GitHub Release 上的 `UPGRADE.md`，升级前先看它。本文是每一版都一样的通用说明。
+
+| 文件 | 用途 |
+|---|---|
+| `upgrade.sh`、`upgrade.env.example` | **已安装的集群**：升级、打开/关闭请求体日志 |
+| `deploy.sh`、`gatex-k8s.yaml`、`CAPACITY.md` | **首次安装**（集群里还没有 GateX 时） |
+| `images/`、`SHA256SUMS` | 给上传镜像的人用 |
+
+## 1. 上传镜像（由负责镜像的人执行）
+
+```sh
+shasum -a 256 -c SHA256SUMS
+docker load -i images/gatex-__GATEX_TAG__-linux-__ARCH__.tar.gz
+docker tag gatex:__GATEX_TAG__ __GATEX_IMAGE__
+docker push __GATEX_IMAGE__
+```
+
+首次安装时还要上传 `postgres:18-alpine` 和 `redis:8-alpine` 到同一个仓库，升级不用。
+
+## 2. 升级（已安装的集群）
+
+在能执行 `kubectl` 的机器上：
+
+```sh
+cp upgrade.env.example upgrade.env
+vi upgrade.env          # 只升级的话不用改；要开 ES 日志见第 3 节
+./upgrade.sh
+```
+
+脚本会先列出要改的内容，问 `[y/N]`，回答 y 之后才动手：
+
+1. 读取 `upgrade.env`。同名环境变量优先，例如 `IMAGE=... ./upgrade.sh`
+2. 和集群当前状态对比，只列出真正有变化的项。Secret 里的值显示为 `****`
+3. 开了请求体日志时，从 GateX 的 Pod 里访问 ES：确认连得上、账号对，并按 ES 的节点数定副本数
+4. 要换镜像时，先用 `pg_dump` 备份数据库到 `backups/`，并读回一遍确认可用
+5. 只修改 `upgrade.env` 里写到的那几个配置项（ConfigMap `gatex-config` / Secret `gatex-secrets`），其他配置不碰
+6. 一次替换一个 Pod，服务不中断。只改配置时也会这样逐个重启，让新配置生效
+7. 检查 3 个 Pod 的版本、`/health`、本次新增的数据库迁移，以及每个 Pod 的请求体日志状态
+
+常用写法：
+
+```sh
+DRY_RUN=1 ./upgrade.sh                # 只看会改什么，不改
+YES=1 ./upgrade.sh                    # 不询问
+KUBE_CONTEXT=prod ./upgrade.sh        # 指定集群
+```
+
+重复执行是安全的，没有变化时会提示 `Nothing to do.` 后退出。每次执行的记录追加在 `upgrade-history.log`。
+
+**会自动处理的情况：**
+- 镜像还没上传、名字写错，或 Harbor 私有项目没有拉取凭据：脚本发现拉不到镜像就自动回退到原来的版本，并报错退出
+- ES 连不上或账号不对：在任何改动之前就停下
+- `upgrade.env` 里写了数据库、Redis、JWT、TOTP、管理员相关的键：拒绝执行，避免把正在运行的系统改坏
+
+**管理页面的访问路径**：默认 `http://<地址>/gatex/`，旧地址（`/`、`/login` 等）会自动跳过去；大模型 API 仍是 `/v1/...`，客户端不用改。要换路径，在 `upgrade.env` 写一行再执行 `./upgrade.sh`：
+
+```sh
+GATEX_CONTEXT_PATH=/ai-gateway    # 换成别的路径；写 / 则回到根路径
+```
+
+前面有反向代理/Ingress 按路径转发时，转发 `/gatex/`（页面和页面用的接口都在这下面）和 `/v1/`（大模型 API）即可。
+
+## 3. 打开 ES 日志
+
+这里说的是请求体日志：把每次调用的请求和响应原文写进 ES，在「调用明细」里点开查看。可以和升级一起开，也可以以后单独开。
+
+**最少只要一行**，写在 `upgrade.env` 里：
+
+```sh
+ES_URL=http://10.0.0.20:9200
+```
+
+ES 要账号时再加两行：
+
+```sh
+ES_USERNAME=elastic
+ES_PASSWORD=<密码>
+```
+
+然后执行 `./upgrade.sh`。
+
+| 情况 | 怎么填 |
+|---|---|
+| ES 只有一个节点 | 填这个节点的地址 |
+| ES 有多个节点 | 只填一个地址：ES 的负载均衡 / k8s Service / VIP |
+| 不要账号 | 不写 `ES_USERNAME` / `ES_PASSWORD` |
+| 要账号 | 写 `ES_USERNAME` / `ES_PASSWORD`，或者只写 `ES_API_KEY`；会自动写进 Secret |
+| 索引副本数 | **不用填**。脚本会问 ES 有几个数据节点：1 个设为 0，2 个及以上设为 1。要指定时写 `ES_REPLICAS=` |
+| https 自签证书 | 加 `ES_TLS_SKIP_VERIFY=true` |
+| 关闭 | `ES_URL=off` |
+
+改动之前，脚本会先从 GateX 的 Pod 里访问一次 ES 的 `/_cluster/health`。连不上、要账号却没给、账号密码不对，都会直接报错退出，什么都不改。
+
+执行完，脚本会逐个 Pod 打印请求体日志的状态（on / off）。如果和预期不一致，脚本会报错，并给出看日志的命令。ES 出问题只会丢日志，不会影响网关请求。
+
+日志保留天数在后台「系统设置 → 日志清理」里设，默认 7 天。
+
+> 现场日志镜像（Higress/MSE 格式，`ai_model_log_YYYYMM`）是另一个功能，在后台「系统设置 → 现场日志镜像」里开和配置，不用这个脚本。
+
+## 4. 回退
+
+```sh
+kubectl -n gatex rollout undo deployment/gatex
+```
+
+数据库迁移只能前进，不随镜像回退。旧版本能否直接跑在新库上，看 `RELEASE-NOTES.md` 里本次新增的迁移：只新增表和列时可以直接回退。
+
+数据本身出了问题时才用备份恢复。恢复会丢掉备份之后的数据；旧镜像名在 `upgrade-history.log` 里：
+
+```sh
+kubectl -n gatex scale deployment/gatex --replicas=0
+kubectl -n gatex exec -i gatex-postgres-0 -c postgres -- \
+  sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists' < backups/<备份文件>.dump
+kubectl -n gatex set image deployment/gatex gatex=<旧镜像>
+kubectl -n gatex scale deployment/gatex --replicas=3
+```
+
+## 5. 首次安装
+
+镜像（GateX、postgres、redis）上传好之后：
+
+```sh
+./deploy.sh
+```
+
+脚本会建命名空间，生成密钥文件 `gatex-secrets-<context>.env`（0600，**妥善保存**），部署 3 副本 + PostgreSQL + Redis，然后等所有 Pod 就绪。完成后访问 `http://<任一节点IP>:30080/gatex/`，用密钥文件里的 `ADMIN_EMAIL` / `ADMIN_PASSWORD` 登录。容量和节点规格见 `CAPACITY.md`。
+
+集群里已经有 GateX 时 `deploy.sh` 会拒绝执行，请用 `upgrade.sh`。

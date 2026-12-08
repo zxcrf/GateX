@@ -6,8 +6,8 @@
  */
 import type { Announcement, AnnouncementBody, AnnouncementReadRow, UserAnnouncement } from '../announcements'
 import type { AuditLog } from '../audit'
-import type { ModelPlaza } from '../modelPlaza'
-import type { OpsAlertEvent, OpsErrorDetail, OpsRequestError, OpsRequestRow } from '../ops'
+import type { ModelPlaza, OwnModelAliases } from '../modelPlaza'
+import type { OpsAlertEvent, OpsAlertRuleDetail, OpsEmailAlertConfig, OpsErrorDetail, OpsRequestError, OpsRequestRow } from '../ops'
 import type { PaginatedResponse } from '../types'
 import { mockFlags } from './adminData'
 import { people } from './seed'
@@ -97,6 +97,14 @@ const defaultPlaza = (): ModelPlaza => ({
           platform: 'openai',
           pricing: { billing_mode: 'per_request', input_price: null, output_price: null, cache_write_price: null, cache_read_price: null, per_request_price: 0.04 },
           official_pricing: null
+        },
+        // An alias of gpt-5 (group 2 stands for the GateX public group): the public channel prices it like its
+        // model, so upstream's plaza lists it as a model of its own.
+        {
+          name: 'gpt5-legacy',
+          platform: 'openai',
+          pricing: { billing_mode: 'token', input_price: 1.25e-6, output_price: 10e-6, cache_write_price: null, cache_read_price: 0.125e-6, per_request_price: null },
+          official_pricing: null
         }
       ]
     }
@@ -107,6 +115,21 @@ let plaza = defaultPlaza()
 /** Replace what GET /model-plaza answers (e.g. no groups at all). */
 export function setMockPlaza(next: ModelPlaza): void {
   plaza = next
+}
+
+/** GateX's GET /gatex/team/me/model-aliases: gpt-5's aliases on group 2, one differing only in case (not in the plaza). */
+const defaultModelAliases = (): OwnModelAliases => ({
+  group_id: 2,
+  items: [
+    { alias: 'GPT-5', model: 'gpt-5' },
+    { alias: 'gpt5-legacy', model: 'gpt-5' }
+  ]
+})
+let modelAliases = defaultModelAliases()
+
+/** Replace what GET /gatex/team/me/model-aliases answers. */
+export function setMockModelAliases(next: OwnModelAliases): void {
+  modelAliases = next
 }
 
 /* ---------------------------------------------------------------- announcements */
@@ -332,6 +355,28 @@ const seedAlerts = (): OpsAlertEvent[] =>
     }
   })
 
+/** The alert rules (GET / POST / PUT / DELETE /admin/ops/alert-rules); ids 1-4 are the rules the seeded events name. */
+const seedRules = (): OpsAlertRuleDetail[] => {
+  const base = { description: '', enabled: true, operator: '>', window_minutes: 1, sustained_minutes: 2, cooldown_minutes: 10, notify_email: true, filters: null, created_at: ago(9000), updated_at: ago(9000) }
+  return [
+    { ...base, id: 1, name: '错误率过高', severity: 'P0', metric_type: 'error_rate', threshold: 5, window_minutes: 5 },
+    { ...base, id: 2, name: 'P99 延迟升高', severity: 'P1', metric_type: 'concurrency_queue_depth', threshold: 10, description: 'queue depth as a proxy' },
+    { ...base, id: 3, name: '账号限流过多', severity: 'P2', metric_type: 'account_rate_limited_count', threshold: 3, notify_email: false, filters: { group_id: 1 } },
+    { ...base, id: 4, name: 'CPU 使用率过高', severity: 'P3', metric_type: 'cpu_usage_percent', threshold: 80, enabled: false, cooldown_minutes: 0 }
+  ]
+}
+let rules = seedRules()
+let nextRuleId = 100
+export const mockAlertRules = (): OpsAlertRuleDetail[] => rules.map((r) => ({ ...r }))
+
+const defaultEmailAlert = (): OpsEmailAlertConfig => ({ enabled: true, recipients: [], min_severity: '', rate_limit_per_hour: 0, batching_window_seconds: 0, include_resolved_alerts: false })
+let emailAlert = defaultEmailAlert()
+export const mockEmailAlert = (): OpsEmailAlertConfig => ({ ...emailAlert, recipients: [...emailAlert.recipients] })
+
+/** The percent metrics (upstream's isPercentOrRateMetric): their threshold is 0-100. */
+const PERCENT_METRICS = new Set(['success_rate', 'error_rate', 'upstream_error_rate', 'cpu_usage_percent', 'memory_usage_percent', 'group_available_ratio', 'group_rate_limit_ratio', 'account_error_ratio'])
+const RULE_METRICS = new Set([...PERCENT_METRICS, 'concurrency_queue_depth', 'group_available_accounts', 'account_rate_limited_count', 'account_error_count', 'account_temp_unscheduled_count', 'overload_account_count', 'proxy_expired_count', 'proxy_expiring_soon_count'])
+
 /** The alerts as they are now (they change while a page is open: a rule fires, an alert is resolved). */
 let alerts = seedAlerts()
 const alertEvents = (): OpsAlertEvent[] => alerts
@@ -357,49 +402,133 @@ export function setMockOpsRealtime(on: boolean): void {
 
 /** The server's load is a raw ratio (66.666...), not a rounded number: the page rounds what it shows. */
 const LOAD = (used: number, max: number, waiting = 0) => ({ current_in_use: used, max_capacity: max, load_percentage: max > 0 ? (used / max) * 100 : 0, waiting_in_queue: waiting })
-const ACCOUNTS = [
-  { id: 1, name: 'anthropic-main', platform: 'anthropic', group_id: 1, group_name: 'Claude 标准', load: LOAD(18, 20, 2), state: {} },
-  { id: 3, name: 'anthropic-backup', platform: 'anthropic', group_id: 1, group_name: 'Claude 标准', load: LOAD(2, 10), state: { is_rate_limited: true, rate_limit_remaining_sec: 125 } },
-  { id: 2, name: 'openai-main', platform: 'openai', group_id: 2, group_name: 'OpenAI 标准', load: LOAD(4, 30), state: { has_error: true, error_message: 'invalid api key' } }
+
+/** The catalog's public group (a composite group upstream: its accounts are of several platforms). */
+export const MOCK_PUBLIC_GROUP_ID = 41
+const GROUPS = {
+  claude: { id: 1, name: 'Claude 标准', platform: 'anthropic' },
+  openai: { id: 2, name: 'OpenAI 标准', platform: 'openai' },
+  public: { id: MOCK_PUBLIC_GROUP_ID, name: 'gatex-public', platform: 'composite' }
+}
+interface OpsAccountState {
+  is_rate_limited?: boolean
+  rate_limit_remaining_sec?: number
+  is_overloaded?: boolean
+  overload_remaining_sec?: number
+  has_error?: boolean
+  error_message?: string
+}
+/**
+ * The accounts of 运维监控 (concurrency, availability). An account is in one or more groups; the in-flight scene of
+ * the live mock (providersData liveScene) runs claude-sonnet-4-5 on 1 and 3 and gpt-5 on 5 and 6, so their slots in
+ * use are at least what is in flight on them there.
+ */
+const ACCOUNTS: Array<{ id: number; name: string; platform: string; groups: Array<(typeof GROUPS)[keyof typeof GROUPS]>; load: ReturnType<typeof LOAD>; state: OpsAccountState }> = [
+  { id: 1, name: 'anthropic-main', platform: 'anthropic', groups: [GROUPS.claude, GROUPS.public], load: LOAD(18, 20, 2), state: {} },
+  { id: 3, name: 'anthropic-backup', platform: 'anthropic', groups: [GROUPS.claude, GROUPS.public], load: LOAD(13, 16), state: { is_rate_limited: true, rate_limit_remaining_sec: 125 } },
+  { id: 2, name: 'openai-main', platform: 'openai', groups: [GROUPS.openai], load: LOAD(4, 30), state: { has_error: true, error_message: 'invalid api key' } },
+  { id: 5, name: 'siliconflow-pool', platform: 'openai', groups: [GROUPS.public], load: LOAD(8, 20), state: {} },
+  { id: 6, name: 'azure-openai', platform: 'openai', groups: [GROUPS.public], load: LOAD(1, 10, 1), state: { is_overloaded: true, overload_remaining_sec: 40 } },
+  { id: 12, name: 'deepseek-official', platform: 'openai', groups: [GROUPS.public], load: LOAD(0, 16), state: {} },
+  { id: 14, name: 'glm-selfhost', platform: 'openai', groups: [GROUPS.public], load: LOAD(0, 8), state: {} }
 ]
+
+/**
+ * GET /gatex/admin/catalog/serving over the accounts above: what the public group serves now. siliconflow-pool serves
+ * three models (one figure of its own, the same under each); glm-5.3 has a disabled source; glm-5.3-flash has a delist
+ * not complete yet. The codes with traffic are those of the live scene (gpt-5, claude-sonnet-4-5).
+ */
+function seedServing() {
+  const src = (account_id: number, upstream_model: string, enabled = true) => {
+    const a = ACCOUNTS.find((x) => x.id === account_id)
+    const provider: Record<number, { provider_kind: 'vendor' | 'self_hosted'; vendor_name: string }> = {
+      1: { provider_kind: 'vendor', vendor_name: 'Anthropic' },
+      3: { provider_kind: 'vendor', vendor_name: 'Anthropic' },
+      5: { provider_kind: 'vendor', vendor_name: '硅基流动' },
+      6: { provider_kind: 'vendor', vendor_name: 'Azure OpenAI' },
+      12: { provider_kind: 'vendor', vendor_name: 'DeepSeek' },
+      14: { provider_kind: 'self_hosted', vendor_name: '' }
+    }
+    // Every enabled source applied by the last reconciliation (a disabled one never is).
+    return { account_id, account_name: a?.name ?? '', ...(provider[account_id] ?? { provider_kind: '' as const, vendor_name: '' }), upstream_model, enabled, applied: enabled, unapplied_reason: '' as '' | 'not_provider' | 'not_in_mapping' }
+  }
+  const m = (id: number, code: string, platform: string, display_name: string, sources: ReturnType<typeof src>[], pending_action: '' | 'publish' | 'delist' = '') => ({ id, code, platform, display_name, status: 'published' as const, pending_action, last_publish_error: '', sources, pending_account_ids: [] as number[] })
+  return {
+    group_id: MOCK_PUBLIC_GROUP_ID as number | null,
+    models: [
+      m(21, 'claude-sonnet-4-5', 'anthropic', 'Claude Sonnet 4.5', [src(1, 'claude-sonnet-4-5-20250929'), src(3, 'claude-sonnet-4-5-20250929')]),
+      m(22, 'deepseek-v4.1-flash-1017', 'openai', 'DeepSeek V4.1 Flash', [src(12, 'deepseek-chat'), src(5, 'deepseek-ai/DeepSeek-V4.1-Flash')]),
+      m(23, 'glm-5.3', 'openai', 'GLM-5.3', [src(14, 'glm-5.3'), src(5, 'zai-org/GLM-5.3'), src(12, 'glm-5.3', false)]),
+      m(24, 'glm-5.3-flash', 'openai', 'GLM-5.3 Flash', [src(14, 'glm-5.3-flash')], 'delist'),
+      m(25, 'gpt-5', 'openai', 'GPT-5', [src(5, 'openai/gpt-5'), src(6, 'gpt-5-2025-08-07')])
+    ]
+  }
+}
+let serving = seedServing()
+/** Test hook: what the public group serves (null group: nothing was ever published). */
+export function setMockServing(next: ReturnType<typeof seedServing>): void {
+  serving = JSON.parse(JSON.stringify(next))
+}
+/** Test hook: the seeded answer, to start a variation from. */
+export const mockServingSeed = (): ReturnType<typeof seedServing> => seedServing()
 const USER_LOAD: Record<string, { user_id: number; user_email: string; username: string; current_in_use: number; max_capacity: number; load_percentage: number; waiting_in_queue: number }> = {
   '1002': { user_id: 1002, user_email: 'rd-alice@gatex.dev', username: 'Alice', ...LOAD(3, 5, 1) },
   '1004': { user_id: 1004, user_email: 'platform-bob@gatex.dev', username: 'Bob', ...LOAD(1, 3) },
   '9001': { user_id: 9001, user_email: 'legacy@upstream.invalid', username: '', ...LOAD(2, 10) }
 }
 
+/** The accounts of a platform and group filter, as upstream's ops endpoints read them. */
 function scoped(c: Req) {
   const { platform, group_id } = q(c)
-  return ACCOUNTS.filter((a) => (!platform || a.platform === platform) && (!group_id || a.group_id === Number(group_id)))
+  return ACCOUNTS.filter((a) => (!platform || a.platform === platform) && (!group_id || a.groups.some((g) => g.id === Number(group_id))))
 }
+/** The groups an account counts in: only the filtered one when there is a group filter (upstream's GetConcurrencyStats). */
+const groupsOf = (c: Req, a: (typeof ACCOUNTS)[number]) => (q(c).group_id ? a.groups.filter((g) => g.id === Number(q(c).group_id)) : a.groups)
+const available = (a: (typeof ACCOUNTS)[number]) => !a.state.is_rate_limited && !a.state.is_overloaded && !a.state.has_error
 
 function concurrency(c: Req) {
   // The realtime monitor off: the server answers `enabled: false` and empty maps.
   const rows = realtimeOn ? scoped(c) : []
   const sum = (list: typeof rows) => LOAD(list.reduce((s, a) => s + a.load.current_in_use, 0), list.reduce((s, a) => s + a.load.max_capacity, 0), list.reduce((s, a) => s + a.load.waiting_in_queue, 0))
   const platforms = [...new Set(rows.map((a) => a.platform))]
-  const groups = [...new Set(rows.map((a) => a.group_id))]
+  const groups = [...new Map(rows.flatMap((a) => groupsOf(c, a)).map((g) => [g.id, g])).values()]
   return {
     enabled: realtimeOn,
     platform: Object.fromEntries(platforms.map((p) => [p, { platform: p, ...sum(rows.filter((a) => a.platform === p)) }])),
-    group: Object.fromEntries(groups.map((g) => { const list = rows.filter((a) => a.group_id === g); return [String(g), { group_id: g, group_name: list[0].group_name, platform: list[0].platform, ...sum(list) }] })),
-    account: Object.fromEntries(rows.map((a) => [String(a.id), { account_id: a.id, account_name: a.name, platform: a.platform, group_id: a.group_id, group_name: a.group_name, ...a.load }]))
+    group: Object.fromEntries(groups.map((g) => [String(g.id), { group_id: g.id, group_name: g.name, platform: g.platform, ...sum(rows.filter((a) => groupsOf(c, a).includes(g))) }])),
+    // The account's display group: the filtered one, else its first.
+    account: Object.fromEntries(rows.map((a) => [String(a.id), { account_id: a.id, account_name: a.name, platform: a.platform, group_id: groupsOf(c, a)[0].id, group_name: groupsOf(c, a)[0].name, ...a.load }]))
   }
 }
 
 function availability(c: Req) {
   const rows = realtimeOn ? scoped(c) : []
-  const counts = (list: typeof rows) => ({ total_accounts: list.length, available_count: list.filter((a) => !a.state.is_rate_limited && !a.state.has_error).length, rate_limit_count: list.filter((a) => a.state.is_rate_limited).length, error_count: list.filter((a) => a.state.has_error).length })
+  const counts = (list: typeof rows) => ({ total_accounts: list.length, available_count: list.filter(available).length, rate_limit_count: list.filter((a) => a.state.is_rate_limited).length, error_count: list.filter((a) => a.state.has_error).length })
   const platforms = [...new Set(rows.map((a) => a.platform))]
-  const groups = [...new Set(rows.map((a) => a.group_id))]
+  // Every group of the accounts read, and the first one as the account's group, filter or not (upstream's GetAccountAvailabilityStats).
+  const groups = [...new Map(rows.flatMap((a) => a.groups).map((g) => [g.id, g])).values()]
   return {
     enabled: realtimeOn,
     platform: Object.fromEntries(platforms.map((p) => [p, { platform: p, ...counts(rows.filter((a) => a.platform === p)) }])),
-    group: Object.fromEntries(groups.map((g) => { const list = rows.filter((a) => a.group_id === g); return [String(g), { group_id: g, group_name: list[0].group_name, platform: list[0].platform, ...counts(list) }] })),
+    group: Object.fromEntries(groups.map((g) => [String(g.id), { group_id: g.id, group_name: g.name, platform: g.platform, ...counts(rows.filter((a) => a.groups.includes(g))) }])),
     account: Object.fromEntries(
       rows.map((a) => [
         String(a.id),
-        { account_id: a.id, account_name: a.name, platform: a.platform, group_id: a.group_id, group_name: a.group_name, status: 'active', is_available: !a.state.is_rate_limited && !a.state.has_error, is_rate_limited: !!a.state.is_rate_limited, rate_limit_remaining_sec: a.state.rate_limit_remaining_sec, is_overloaded: false, has_error: !!a.state.has_error, error_message: a.state.error_message ?? '' }
+        {
+          account_id: a.id,
+          account_name: a.name,
+          platform: a.platform,
+          group_id: a.groups[0].id,
+          group_name: a.groups[0].name,
+          status: a.state.has_error ? 'error' : 'active',
+          is_available: available(a),
+          is_rate_limited: !!a.state.is_rate_limited,
+          rate_limit_remaining_sec: a.state.rate_limit_remaining_sec,
+          is_overloaded: !!a.state.is_overloaded,
+          overload_remaining_sec: a.state.overload_remaining_sec,
+          has_error: !!a.state.has_error,
+          error_message: a.state.error_message ?? ''
+        }
       ])
     )
   }
@@ -407,8 +536,13 @@ function availability(c: Req) {
 
 export function resetPlatformData(): void {
   realtimeOn = true
+  serving = seedServing()
   alerts = seedAlerts()
+  rules = seedRules()
+  nextRuleId = 100
+  emailAlert = defaultEmailAlert()
   plaza = defaultPlaza()
+  modelAliases = defaultModelAliases()
   announcements = seedAnnouncements()
   nextAnnouncementId = 100
   audit = seedAudit()
@@ -478,6 +612,38 @@ export function platformRoutes(ctx: PlatformCtx): Record<string, Handler> {
     admin(c)
     if (!mockFlags().ops_monitoring_enabled) ctx.fail(404, 'OPS_DISABLED', 'Ops monitoring is disabled')
   }
+  /** upstream's validateOpsAlertRulePayload: the rule's fields as saved, or a 400 with its message. */
+  const checkRule = (raw: unknown): Omit<OpsAlertRuleDetail, 'id' | 'created_at' | 'updated_at'> => {
+    const b = (raw ?? {}) as Partial<OpsAlertRuleDetail>
+    const bad = (msg: string) => ctx.fail(400, 'BAD_REQUEST', msg)
+    if (!String(b.name ?? '').trim()) bad('name is required')
+    if (!RULE_METRICS.has(String(b.metric_type))) bad('metric_type must be one of the known metrics')
+    if (!['>', '>=', '<', '<=', '==', '!='].includes(String(b.operator))) bad('operator must be one of: >, <, >=, <=, ==, !=')
+    const th = Number(b.threshold)
+    if (typeof b.threshold !== 'number' || !Number.isFinite(th) || th < 0) bad('threshold must be >= 0')
+    if (PERCENT_METRICS.has(String(b.metric_type)) && th > 100) bad(`threshold must be between 0 and 100 for metric_type ${b.metric_type}`)
+    if (![1, 5, 60].includes(Number(b.window_minutes ?? 1))) bad('window_minutes must be one of: 1, 5, 60')
+    const sus = Number(b.sustained_minutes ?? 1)
+    if (!Number.isInteger(sus) || sus < 1 || sus > 1440) bad('sustained_minutes must be between 1 and 1440')
+    const cool = Number(b.cooldown_minutes ?? 0)
+    if (!Number.isInteger(cool) || cool < 0 || cool > 1440) bad('cooldown_minutes must be between 0 and 1440')
+    const sev = String(b.severity ?? '').toUpperCase() || 'P2'
+    if (!['P0', 'P1', 'P2', 'P3'].includes(sev)) bad('severity must be one of: P0, P1, P2, P3')
+    return {
+      name: String(b.name).trim(),
+      description: String(b.description ?? ''),
+      enabled: b.enabled ?? true,
+      severity: sev,
+      metric_type: String(b.metric_type),
+      operator: String(b.operator),
+      threshold: th,
+      window_minutes: Number(b.window_minutes ?? 1),
+      sustained_minutes: sus,
+      cooldown_minutes: cool,
+      notify_email: b.notify_email ?? true,
+      filters: b.filters ?? null
+    }
+  }
   const announcement = (c: Req): StoredAnnouncement => {
     const a = announcements.find((x) => x.id === idOf(c, 'announcements'))
     if (!a) ctx.fail(404, 'ANNOUNCEMENT_NOT_FOUND', 'announcement not found')
@@ -529,6 +695,10 @@ export function platformRoutes(ctx: PlatformCtx): Record<string, Handler> {
       ctx.nativeId(c)
       if (!mockFlags().model_plaza_enabled) ctx.fail(404, '', 'Model plaza is not enabled')
       return plaza
+    },
+    'GET /gatex/team/me/model-aliases': (c) => {
+      ctx.nativeId(c)
+      return modelAliases
     },
 
     /* ---- dashboard ---- */
@@ -678,12 +848,44 @@ export function platformRoutes(ctx: PlatformCtx): Record<string, Handler> {
     },
     'GET /admin/ops/alert-rules': (c) => {
       ops(c)
-      return [
-        { id: 1, name: '错误率过高', severity: 'P0' },
-        { id: 2, name: 'P99 延迟升高', severity: 'P1' },
-        { id: 3, name: '账号限流过多', severity: 'P2' },
-        { id: 4, name: 'CPU 使用率过高', severity: 'P3' }
-      ]
+      return mockAlertRules()
+    },
+    'POST /admin/ops/alert-rules': (c, raw) => {
+      ops(c)
+      const r: OpsAlertRuleDetail = { ...checkRule(raw), id: nextRuleId++, created_at: new Date().toISOString(), updated_at: new Date().toISOString() }
+      rules = [...rules, r]
+      return { ...r }
+    },
+    'PUT /admin/ops/alert-rules/:id': (c, raw) => {
+      ops(c)
+      const id = idOf(c, 'alert-rules')
+      const old = rules.find((r) => r.id === id)
+      if (!old) ctx.fail(404, 'NOT_FOUND', 'alert rule not found')
+      const r: OpsAlertRuleDetail = { ...old!, ...checkRule(raw), id, updated_at: new Date().toISOString() }
+      rules = rules.map((x) => (x.id === id ? r : x))
+      return { ...r }
+    },
+    'DELETE /admin/ops/alert-rules/:id': (c) => {
+      ops(c)
+      const id = idOf(c, 'alert-rules')
+      if (!rules.some((r) => r.id === id)) ctx.fail(404, 'NOT_FOUND', 'alert rule not found')
+      rules = rules.filter((r) => r.id !== id)
+      return { deleted: true }
+    },
+    'GET /admin/ops/email-notification/config': (c) => {
+      ops(c)
+      return { alert: mockEmailAlert(), report: { enabled: false, recipients: [] } }
+    },
+    // The alert part only is replaced (upstream: a nil part is left as it is); min_severity is '' or critical / warning / info.
+    'PUT /admin/ops/email-notification/config': (c, raw) => {
+      ops(c)
+      const a = ((raw ?? {}) as { alert?: Partial<OpsEmailAlertConfig> }).alert
+      if (a) {
+        if (!['', 'critical', 'warning', 'info'].includes(String(a.min_severity ?? ''))) ctx.fail(400, 'BAD_REQUEST', 'alert.min_severity must be one of: critical, warning, info, or empty')
+        if (Number(a.rate_limit_per_hour) < 0) ctx.fail(400, 'BAD_REQUEST', 'alert.rate_limit_per_hour must be >= 0')
+        emailAlert = { ...emailAlert, ...a, recipients: Array.isArray(a.recipients) ? [...a.recipients] : emailAlert.recipients } as OpsEmailAlertConfig
+      }
+      return { alert: mockEmailAlert(), report: { enabled: false, recipients: [] } }
     },
     'GET /admin/ops/alert-events/:id': (c) => {
       ops(c)
@@ -722,6 +924,11 @@ export function platformRoutes(ctx: PlatformCtx): Record<string, Handler> {
     'GET /admin/ops/user-concurrency': (c) => {
       ops(c)
       return { enabled: realtimeOn, user: realtimeOn ? USER_LOAD : {} }
+    },
+    /** GateX's catalog, not an ops endpoint: answers whatever the ops switch says. */
+    'GET /gatex/admin/catalog/serving': (c) => {
+      admin(c)
+      return JSON.parse(JSON.stringify(serving))
     },
 
     /* ---- announcements ---- */

@@ -1,5 +1,6 @@
 import { createI18n } from 'vue-i18n'
 import catalogAdmin, { catalogApiErrors } from './catalog-zh-CN'
+import higress from './higress-zh-CN'
 import modelGrants from './modelGrants-zh-CN'
 import qos, { qosApiErrors } from './qos-zh-CN'
 import routing from './routing-zh-CN'
@@ -20,7 +21,8 @@ export const i18n = createI18n({
       qos,
       catalogAdmin,
       modelGrants,
-      usageAll
+      usageAll,
+      higress
     }
   }
 })

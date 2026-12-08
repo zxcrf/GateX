@@ -86,10 +86,9 @@ func TestModelDrillDownIsConsistent(t *testing.T) {
 		require.Len(t, one, 1, m.Model)
 		require.Equal(t, m, one[0], m.Model)
 
-		rank, err := e.svc.UserRanking(ctx, dashStart, dashEnd, usage.RankByCost, 12, f)
-		require.NoError(t, err)
-		require.Equal(t, m.Requests, rank.TotalRequests, "ranking: "+m.Model)
-		require.Equal(t, m.TotalTokens, rank.TotalTokens, "ranking tokens: "+m.Model)
+		rank := e.rankActive(t, f, usage.RankingQuery{})
+		require.Equal(t, m.Requests, rank.Totals.Requests, "ranking: "+m.Model)
+		require.Equal(t, m.TotalTokens, rank.Totals.TotalTokens, "ranking tokens: "+m.Model)
 
 		// Latency: the duration sample is every row with a duration, so it equals
 		// the request count wherever all rows have one (u3's m-c rows have none).
@@ -137,51 +136,4 @@ func TestModelStatsMinuteWindow(t *testing.T) {
 	require.Equal(t, map[string]int64{"m-b": 1}, stats(h2, h2.Add(time.Minute)), "the row at h2 itself")
 	_, err := e.svc.ModelStats(ctx, h2, h1, usage.DashboardFilter{})
 	require.ErrorIs(t, err, usage.ErrInvalidRange)
-}
-
-func TestUserRankingFiltersAndTokenSplit(t *testing.T) {
-	e := newDashEnv(t)
-	ctx := context.Background()
-	rank := func(f usage.DashboardFilter) *usage.UserRanking {
-		t.Helper()
-		r, err := e.svc.UserRanking(ctx, dashStart, dashEnd, usage.RankByCost, 12, f)
-		require.NoError(t, err)
-		return r
-	}
-	all := rank(usage.DashboardFilter{})
-	// u2: out 100, cost 10; u1: in 50, out 125, cost 2.5; u3: out 1000, cost 0.2.
-	require.Equal(t, usage.RankedUser{UserID: e.u1, Email: "u1@x.co", ActualCost: 2.5, Requests: 5, Tokens: 175,
-		InputTokens: 50, OutputTokens: 125}, all.Ranking[1])
-	for _, r := range all.Ranking {
-		require.Equal(t, r.Tokens, r.InputTokens+r.OutputTokens+r.CacheCreationTokens+r.CacheReadTokens, "tokens is the sum of the split")
-	}
-	require.EqualValues(t, 1275, all.TotalTokens)
-	require.EqualValues(t, 50, all.TotalInputTokens)
-	require.EqualValues(t, 1225, all.TotalOutputTokens)
-	require.Zero(t, all.TotalCacheCreationTokens+all.TotalCacheReadTokens)
-
-	// Raw model filter: only A and B (u1); the totals follow the filter.
-	ma := rank(usage.DashboardFilter{Model: "m-a"})
-	require.Len(t, ma.Ranking, 1)
-	require.Equal(t, usage.RankedUser{UserID: e.u1, Email: "u1@x.co", ActualCost: 1, Requests: 2, Tokens: 90,
-		InputTokens: 20, OutputTokens: 70}, ma.Ranking[0])
-	require.EqualValues(t, []int64{2, 90, 20, 70}, []int64{ma.TotalRequests, ma.TotalTokens, ma.TotalInputTokens, ma.TotalOutputTokens})
-	require.Empty(t, rank(usage.DashboardFilter{Model: "nope"}).Ranking)
-
-	// Group filter: only u2's row. API key filter: only u1's key.
-	g := rank(usage.DashboardFilter{GroupID: e.g})
-	require.Len(t, g.Ranking, 1)
-	require.Equal(t, e.u2, g.Ranking[0].UserID)
-	k := rank(usage.DashboardFilter{APIKeyID: e.k1})
-	require.Len(t, k.Ranking, 1)
-	require.EqualValues(t, 5, k.TotalRequests)
-	// Filters combine; a user_id in the filter is ignored (it is a per-user ranking).
-	require.Empty(t, rank(usage.DashboardFilter{APIKeyID: e.k1, GroupID: e.g}).Ranking)
-	require.Len(t, rank(usage.DashboardFilter{UserID: e.u3}).Ranking, 3)
-
-	// The limit applies after the filter, the totals still cover the whole filtered set.
-	limited, err := e.svc.UserRanking(ctx, dashStart, dashEnd, usage.RankByRequests, 1, usage.DashboardFilter{})
-	require.NoError(t, err)
-	require.Len(t, limited.Ranking, 1)
-	require.EqualValues(t, 8, limited.TotalRequests)
 }

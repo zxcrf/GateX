@@ -42,6 +42,16 @@ var maxDocumentBytes = 90 << 20
 // indexPrefix is the index pattern without its month placeholder.
 func (c *Config) indexPrefix() string { return strings.TrimSuffix(c.IndexPattern, monthPlaceholder) }
 
+// readPrefixes are the prefixes of every pattern whose indices are read and
+// expired: the current one first, then the legacy ones (never written).
+func (c *Config) readPrefixes() []string {
+	out := []string{c.indexPrefix()}
+	for _, p := range c.LegacyIndexPatterns {
+		out = append(out, strings.TrimSuffix(p, monthPlaceholder))
+	}
+	return out
+}
+
 // indexOf is the monthly index of a document whose @timestamp is t.
 func (s *Service) indexOf(t time.Time) string {
 	return s.cfg.indexPrefix() + t.UTC().Format(indexMonthLayout)
@@ -52,9 +62,17 @@ func (s *Service) indexWildcard() string { return s.cfg.indexPrefix() + "*" }
 
 // templateName is the name GateX stores its index template under: a name of
 // its own, so a template another pipeline keeps for the same indices is never
-// overwritten.
+// overwritten: "gatex-" and the prefix. The default pattern's template is
+// gatex-body-log (not gatex-gatex-body-log). An explicit pattern keeps the
+// name earlier versions gave it, even one that starts with "gatex-": a second
+// template over the same indices at the same priority would be refused by
+// Elasticsearch, and every document dropped.
 func (s *Service) templateName() string {
-	return "gatex-" + strings.TrimSuffix(s.cfg.indexPrefix(), "-")
+	name := strings.TrimSuffix(s.cfg.indexPrefix(), "-")
+	if s.cfg.IndexPattern == DefaultIndexPattern {
+		return name
+	}
+	return "gatex-" + name
 }
 
 // newHTTPClient builds the Elasticsearch client: plain net/http, no redirects.
@@ -553,18 +571,6 @@ func (p *docPlan) fit() error {
 		return nil
 	}
 	return p.omitBodies(omitTooLarge)
-}
-
-// encode writes the two NDJSON lines of d, made to fit maxDocumentBytes.
-func (s *Service) encode(d *document) ([]byte, error) {
-	p, err := s.plan(d)
-	if err == nil {
-		err = p.fit()
-	}
-	if err != nil {
-		return nil, err
-	}
-	return p.appendTo(make([]byte, 0, p.size())), nil
 }
 
 // plan builds the docPlan of d. Bodies are stored verbatim: a body of

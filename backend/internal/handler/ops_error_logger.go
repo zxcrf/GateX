@@ -446,6 +446,7 @@ func setOpsRequestContext(c *gin.Context, model string, stream bool) {
 	model = strings.TrimSpace(model)
 	c.Set(opsModelKey, model)
 	c.Set(opsStreamKey, stream)
+	service.NoteGatexLiveRequest(c, model, stream) // GATEX-HOOK: live in-flight tracker
 	if c.Request != nil && model != "" {
 		ctx := context.WithValue(c.Request.Context(), ctxkey.Model, model)
 		c.Request = c.Request.WithContext(ctx)
@@ -470,6 +471,7 @@ func setOpsSelectedAccount(c *gin.Context, accountID int64, platform ...string) 
 	}
 	service.ClearOpsUpstreamModel(c)
 	c.Set(opsAccountIDKey, accountID)
+	service.NoteGatexLiveAccount(c, accountID) // GATEX-HOOK: live in-flight tracker
 	if c.Request != nil {
 		ctx := context.WithValue(c.Request.Context(), ctxkey.AccountID, accountID)
 		if len(platform) > 0 {

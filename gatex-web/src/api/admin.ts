@@ -186,6 +186,64 @@ export async function setRequestLogRetention(body: { enabled: boolean; retention
   return (await http.put<RequestLogRetention>(`${A}/request-log/retention`, body)).data
 }
 
+/* ---- 现场日志镜像 (AIStack LogMirrorSettings) ---- */
+
+/**
+ * GET / PUT / DELETE /gatex/admin/log-mirror: every gateway request mirrored to the customer's Elasticsearch in the
+ * Higress `ai_model_log_YYYYMM` format. `source` says where the answer comes from; DELETE drops the saved setting.
+ */
+export interface LogMirrorView {
+  source: 'runtime_setting' | 'deployment_config'
+  enabled: boolean
+  urls: string[]
+  index_prefix: string
+  timezone: string
+  route_name_template: string
+  deployment: {
+    raw_credentials: boolean
+    auth_mode: 'none' | 'basic' | 'api_key'
+    insecure_skip_verify: boolean
+    urls_locked: boolean
+  }
+  /** The instance that answered; the others follow within ~15 s. */
+  status: { active: boolean; urls: string[]; dropped: number; failures: number }
+}
+
+export interface LogMirrorInput {
+  enabled: boolean
+  urls: string[]
+  index_prefix: string
+  timezone: string
+  route_name_template: string
+}
+
+export interface LogMirrorTestResult {
+  url: string
+  ok: boolean
+  version: string
+  error: string
+}
+
+export const LOG_MIRROR_MAX_URLS = 10
+
+export async function getLogMirror(signal?: AbortSignal): Promise<LogMirrorView> {
+  return (await http.get<LogMirrorView>(`${A}/log-mirror`, { signal })).data
+}
+
+/** 400 on invalid input. */
+export async function setLogMirror(body: LogMirrorInput): Promise<LogMirrorView> {
+  return (await http.put<LogMirrorView>(`${A}/log-mirror`, body)).data
+}
+
+/** Back to the deployment config. */
+export async function resetLogMirror(): Promise<LogMirrorView> {
+  return (await http.delete<LogMirrorView>(`${A}/log-mirror`)).data
+}
+
+export async function testLogMirror(urls: string[]): Promise<{ results: LogMirrorTestResult[] }> {
+  return (await http.post<{ results: LogMirrorTestResult[] }>(`${A}/log-mirror/test`, { urls })).data
+}
+
 /* ---- compliance (upstream /admin/compliance, outside the guard) ---- */
 
 export async function getComplianceStatus(signal?: AbortSignal): Promise<ComplianceStatus> {

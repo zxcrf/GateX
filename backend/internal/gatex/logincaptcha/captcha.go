@@ -102,7 +102,7 @@ func New(rdb redis.Cmdable, secret string, expire time.Duration) (*Service, erro
 		return nil, fmt.Errorf("logincaptcha: expire %s is outside %s..%s", expire, MinExpire, MaxExpire)
 	}
 	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte("gatex-login-captcha-v1"))
+	_, _ = mac.Write([]byte("gatex-login-captcha-v1"))
 	return &Service{rdb: rdb, key: mac.Sum(nil), expire: expire, gen: arithmetic}, nil
 }
 
@@ -231,7 +231,7 @@ func (s *Service) answerDigest(id, answer string) string {
 
 func (s *Service) digest(v string) string {
 	mac := hmac.New(sha256.New, s.key)
-	mac.Write([]byte(v))
+	_, _ = mac.Write([]byte(v))
 	return hex.EncodeToString(mac.Sum(nil))
 }
 

@@ -6,6 +6,10 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it } from 'vitest'
 import {
+  createCatalogAliases,
+  createCatalogModel,
+  deleteCatalogAlias,
+  deleteCatalogModel,
   delistCatalogModel,
   getCatalogGateway,
   getCatalogModel,
@@ -14,17 +18,21 @@ import {
   publishCatalogModel,
   reconcileCatalog,
   setCatalogAccess,
+  updateCatalogAlias,
   updateCatalogModel,
   updateCatalogModelQoS,
-  type CatalogDetail
+  type CatalogAliasRow,
+  type CatalogDetail,
+  type CatalogListItem
 } from '../catalog'
 import { installMock, resetMockState } from '../mock'
-import { failNextMockPublish } from '../mock/catalogData'
+import { failNextMockPublish, mockCatalogAliases } from '../mock/catalogData'
 import { useSessionStore } from '@/stores/session'
 import { formFromDetail, updateBody } from '@/views/platform/catalog/catalogForm'
 
 const MODEL_KEYS = [
   'access',
+  'aliases',
   'capped_cm',
   'code',
   'code_locked',
@@ -48,7 +56,10 @@ const MODEL_KEYS = [
 /** TestCatalogPublishOverHTTP pins the same keys (JSONEq of the first GET /gateway). */
 const GATEWAY_KEYS = ['applied_rev', 'available', 'channel_id', 'desired_rev', 'drift', 'group_id', 'last_error', 'last_reconciled_at', 'pending_models']
 const DETAIL_KEYS = [...MODEL_KEYS, 'draft', 'published'].sort()
-const LIST_KEYS = [...MODEL_KEYS, 'version'].sort()
+const LIST_KEYS = [...MODEL_KEYS, 'kind', 'version'].sort()
+/** TestCatalogAliasesOverHTTP (catalog_alias_integration_test.go) pins the same keys. */
+const ALIAS_KEYS = ['alias', 'created_at', 'id', 'kind', 'row_version', 'state', 'target', 'updated_at']
+const ALIAS_TARGET_KEYS = ['access', 'code', 'display_name', 'id', 'pending_action', 'platform', 'status']
 const VERSION_KEYS = ['billing_mode', 'context_window', 'description', 'display_name', 'frozen', 'id', 'model_type', 'prices', 'sources', 'updated_at', 'vendor', 'version_no']
 const SOURCE_KEYS = ['account_id', 'account_name', 'account_platform', 'account_status', 'concurrency', 'enabled', 'fallback_priority', 'health', 'source_role', 'upstream_model']
 
@@ -67,12 +78,19 @@ beforeEach(async () => {
 
 describe('catalog mock: the wire shape of the handler', () => {
   it('list item, detail, version and source keys', async () => {
-    const page = await listCatalogModels({ page: 1, page_size: 20 })
+    const page = await listCatalogModels({ page: 1, page_size: 20, kind: 'standard' })
     expect(keys(page)).toEqual(['items', 'page', 'page_size', 'pages', 'total'])
-    for (const row of page.items) {
+    for (const row of page.items as CatalogListItem[]) {
       expect(keys(row)).toEqual(LIST_KEYS)
+      expect(row.kind).toBe('standard')
       if (row.version) expect(keys(row.version)).toEqual(VERSION_KEYS)
       for (const s of row.version?.sources ?? []) expect(keys(s)).toEqual(SOURCE_KEYS)
+    }
+    const aliases = await listCatalogModels({ page: 1, page_size: 20, kind: 'alias' })
+    expect(aliases.items.length).toBeGreaterThan(0)
+    for (const row of aliases.items as CatalogAliasRow[]) {
+      expect(keys(row)).toEqual(ALIAS_KEYS)
+      expect(keys(row.target)).toEqual(ALIAS_TARGET_KEYS)
     }
     const d = await getCatalogModel(2)
     expect(keys(d)).toEqual(DETAIL_KEYS)
@@ -94,6 +112,58 @@ describe('catalog mock: the wire shape of the handler', () => {
     const c = await listSourceCandidates('openai')
     expect(c.length).toBeGreaterThan(0)
     expect(c.every((x) => x.platform === 'openai')).toBe(true)
+  })
+})
+
+describe('catalog mock: 映射', () => {
+  it('the list mixes both kinds; an alias is served while its model is', async () => {
+    const all = await listCatalogModels({ page: 1, page_size: 100 })
+    const kinds = new Set(all.items.map((r) => r.kind))
+    expect(kinds).toEqual(new Set(['standard', 'alias']))
+    const byName = Object.fromEntries((all.items.filter((r) => r.kind === 'alias') as CatalogAliasRow[]).map((r) => [r.alias, r]))
+    expect(byName['GPT-5']).toMatchObject({ state: 'active', target: { code: 'gpt-5', status: 'published' } })
+    expect(byName['Opus-Old'].state).toBe('target_delisted')
+    expect(byName['Kimi-Latest'].state).toBe('target_draft')
+    // Platform and status are the model's; the search matches the alias or its model's code.
+    const anthropic = await listCatalogModels({ page: 1, page_size: 100, kind: 'alias', platform: 'anthropic' })
+    expect((anthropic.items as CatalogAliasRow[]).map((r) => r.alias).sort()).toEqual(['Claude-Sonnet', 'Opus-Old'])
+    const found = await listCatalogModels({ page: 1, page_size: 100, kind: 'alias', search: 'gpt-5' })
+    expect((found.items as CatalogAliasRow[]).map((r) => r.alias).sort()).toEqual(['GPT-5', 'gpt5-legacy'])
+    expect((await getCatalogModel(1)).aliases).toEqual(['GPT-5', 'gpt5-legacy'])
+  })
+
+  it('names are checked without regard to case, all or none', async () => {
+    await expect(createCatalogAliases(1, ['gpt-4O'])).rejects.toMatchObject({ status: 409, reason: 'GATEX_ALIAS_CONFLICT', data: { field: 'aliases', reason: 'taken', alias: 'gpt-4O', conflict_with: 'gpt-4o' } })
+    await expect(createCatalogAliases(1, ['gpt-5'])).rejects.toMatchObject({ status: 409, data: { reason: 'own_code' } })
+    await expect(createCatalogAliases(2, ['gpt5-LEGACY'])).rejects.toMatchObject({ status: 409, data: { reason: 'taken', conflict_with: 'gpt5-legacy' } })
+    await expect(createCatalogAliases(2, ['ok-name', 'qwen3:32b'])).rejects.toMatchObject({ status: 400, reason: 'GATEX_ALIAS_INVALID', data: { reason: 'format', alias: 'qwen3:32b' } })
+    await expect(createCatalogAliases(2, ['A', 'a'])).rejects.toMatchObject({ status: 400, data: { reason: 'duplicate' } })
+    await expect(createCatalogAliases(999, ['x'])).rejects.toMatchObject({ status: 400, reason: 'GATEX_ALIAS_TARGET_INVALID', data: { field: 'model_id' } })
+    expect(mockCatalogAliases()).not.toHaveProperty('ok-name')
+    const rows = await createCatalogAliases(2, ['GPT-4o', 'gpt4o-old'])
+    expect(rows.map((r) => r.alias)).toEqual(['GPT-4o', 'gpt4o-old'])
+    expect(rows[0]).toMatchObject({ kind: 'alias', state: 'active', target: { id: 2, code: 'gpt-4o' } })
+    // A code may not take an alias's name.
+    await expect(createCatalogModel({ code: 'gpt4o-old', platform: 'openai', display_name: '', vendor: '', model_type: 'chat', context_window: 0, description: '', billing_mode: 'token', prices: {}, sources: [] })).rejects.toMatchObject({
+      status: 409,
+      reason: 'GATEX_MODEL_CODE_TAKEN',
+      data: { conflict_alias: 'gpt4o-old' }
+    })
+  })
+
+  it('retarget and delete check the row version; deleting a draft deletes its aliases', async () => {
+    const [a] = await createCatalogAliases(2, ['legacy-4o'])
+    await expect(updateCatalogAlias(a.id, a.row_version + 1, 1)).rejects.toMatchObject({ status: 409, reason: 'GATEX_ALIAS_CHANGED' })
+    const moved = await updateCatalogAlias(a.id, a.row_version, 1)
+    expect(moved).toMatchObject({ row_version: a.row_version + 1, target: { id: 1, code: 'gpt-5' } })
+    await expect(deleteCatalogAlias(a.id, a.row_version)).rejects.toMatchObject({ status: 409 })
+    await deleteCatalogAlias(a.id, moved.row_version)
+    expect(mockCatalogAliases()).not.toHaveProperty('legacy-4o')
+
+    const kimi = await getCatalogModel(6)
+    expect(kimi.aliases).toEqual(['Kimi-Latest'])
+    await deleteCatalogModel(6, kimi.row_version)
+    expect(mockCatalogAliases()).not.toHaveProperty('Kimi-Latest')
   })
 })
 

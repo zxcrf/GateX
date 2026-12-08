@@ -17,6 +17,21 @@ import (
 	"go.uber.org/zap"
 )
 
+// OpenAITextEndpoint is a JSON-in, JSON-out text endpoint served by the
+// embeddings path: embeddings, or rerank (GATEX-HOOK), which differs only in
+// its upstream path and the shape of its usage.
+type OpenAITextEndpoint string
+
+const (
+	OpenAITextEndpointEmbeddings OpenAITextEndpoint = "/v1/embeddings"
+	OpenAITextEndpointRerank     OpenAITextEndpoint = "/v1/rerank"
+)
+
+// Name is the endpoint's short name for logs ("embeddings", "rerank").
+func (e OpenAITextEndpoint) Name() string {
+	return strings.TrimPrefix(string(e), "/v1/")
+}
+
 func (s *OpenAIGatewayService) ForwardEmbeddings(
 	ctx context.Context,
 	c *gin.Context,
@@ -24,7 +39,23 @@ func (s *OpenAIGatewayService) ForwardEmbeddings(
 	body []byte,
 	defaultMappedModel string,
 ) (*OpenAIForwardResult, error) {
+	return s.ForwardOpenAITextEndpoint(ctx, c, account, body, defaultMappedModel, OpenAITextEndpointEmbeddings)
+}
+
+// ForwardOpenAITextEndpoint forwards an embeddings or rerank request to the
+// account's {base}/v1/embeddings or {base}/v1/rerank.
+func (s *OpenAIGatewayService) ForwardOpenAITextEndpoint(
+	ctx context.Context,
+	c *gin.Context,
+	account *Account,
+	body []byte,
+	defaultMappedModel string,
+	endpoint OpenAITextEndpoint,
+) (*OpenAIForwardResult, error) {
 	startTime := time.Now()
+	if endpoint == "" {
+		endpoint = OpenAITextEndpointEmbeddings
+	}
 
 	originalModel := strings.TrimSpace(gjson.GetBytes(body, "model").String())
 	if originalModel == "" {
@@ -41,6 +72,7 @@ func (s *OpenAIGatewayService) ForwardEmbeddings(
 	}
 
 	logger.L().Debug("openai embeddings: forwarding",
+		zap.String("endpoint", string(endpoint)),
 		zap.Int64("account_id", account.ID),
 		zap.String("original_model", originalModel),
 		zap.String("billing_model", billingModel),
@@ -61,7 +93,7 @@ func (s *OpenAIGatewayService) ForwardEmbeddings(
 	if err != nil {
 		return nil, fmt.Errorf("invalid base_url: %w", err)
 	}
-	targetURL := buildOpenAIEmbeddingsURL(validatedURL)
+	targetURL := buildOpenAIEndpointURL(validatedURL, string(endpoint))
 
 	upstreamCtx, releaseUpstreamCtx := detachUpstreamContext(ctx)
 	upstreamReq, err := http.NewRequestWithContext(upstreamCtx, http.MethodPost, targetURL, bytes.NewReader(upstreamBody))
@@ -206,7 +238,18 @@ func writeOpenAIEmbeddingsError(c *gin.Context, statusCode int, errType, message
 func extractOpenAIEmbeddingsUsage(body []byte) OpenAIUsage {
 	usage := gjson.GetBytes(body, "usage")
 	if !usage.Exists() || !usage.IsObject() {
-		return OpenAIUsage{}
+		// Rerank in the Cohere shape (SiliconFlow and others) reports its
+		// tokens under meta.tokens / meta.billed_units, not usage. GATEX-HOOK
+		return OpenAIUsage{
+			InputTokens: firstPositiveGJSONInt(
+				gjson.GetBytes(body, "meta.tokens.input_tokens"),
+				gjson.GetBytes(body, "meta.billed_units.input_tokens"),
+			),
+			OutputTokens: firstPositiveGJSONInt(
+				gjson.GetBytes(body, "meta.tokens.output_tokens"),
+				gjson.GetBytes(body, "meta.billed_units.output_tokens"),
+			),
+		}
 	}
 	inputTokens := firstPositiveGJSONInt(
 		usage.Get("prompt_tokens"),

@@ -205,12 +205,12 @@ func TestModelProvidersEffectiveRetention(t *testing.T) {
 	e.svc.SetOpsPolicy(usage.OpsPolicy{HardEnabled: true, CleanupEnabled: true, RetentionDays: 0})
 	check("zero days", false, usage.ErrorsReasonBeforeRetention, n(0))
 
-	// error-days follows the same rule
-	res, err := e.svc.ErrorDays(ctx, mpStart, mpEnd, 0, "")
+	// the error summary follows the same rule
+	res, err := e.svc.ErrorSummary(ctx, mpStart, mpEnd, usage.GranularityDay, usage.ErrorSummaryFilter{})
 	require.NoError(t, err)
 	require.False(t, res.Errors.Available)
 	e.svc.SetOpsPolicy(usage.OpsPolicy{HardEnabled: true, CleanupEnabled: true, RetentionDays: -1})
-	res, err = e.svc.ErrorDays(ctx, mpStart, mpEnd, 0, "")
+	res, err = e.svc.ErrorSummary(ctx, mpStart, mpEnd, usage.GranularityDay, usage.ErrorSummaryFilter{})
 	require.NoError(t, err)
 	require.True(t, res.Errors.Available)
 }

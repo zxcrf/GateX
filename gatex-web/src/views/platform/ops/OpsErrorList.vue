@@ -3,8 +3,9 @@
     <div class="space-y-3" data-test="ops-errors-drawer">
       <Segmented :model-value="kind" :options="kindOptions" :label="t('ops.errors.title')" data-test="ops-errors-kind" @update:model-value="(k) => emit('update:kind', k)" />
 
-      <!-- AIStack QueryFilter (as every list page): the fields in one row, 阶段 / 归属 under 更多, then 重置 / 搜索. -->
-      <QueryFilter data-test="ops-errors-filters" @search="reload(1)" @reset="reset">
+      <!-- AIStack QueryFilter (as every list page): the fields in one row, 阶段 / 归属 under 更多, then 重置 / 搜索.
+           The owner a reason opens the list at is a preset: counted on the filter button, the panel stays closed. -->
+      <QueryFilter :auto-open="false" data-test="ops-errors-filters" @search="reload(1)" @reset="reset">
         <QueryField v-slot="{ id }" :label="t('ops.errors.search')" :active="search.trim() !== ''">
           <GxSearchInput :id="id" v-model="search" :placeholder="t('ops.errors.search')" data-test="ops-errors-search" @search="reload(1)" />
         </QueryField>
@@ -88,8 +89,12 @@ const props = defineProps<{
   show: boolean
   kind: OpsErrorKind
   filters: OpsFilters
-  /** The status codes the list opened at (a category of the distribution); null = none. */
+  /** The status codes the list opened at (a reason of the error distribution); null = none. */
   openCodes: number[] | null
+  /** The view the list opens at (a reason whose errors do not count against the SLA: 不计入 SLA); 计入 SLA by default. */
+  openView?: OpsErrorView
+  /** The owner the list opens at (a reason whose errors are all on one); every owner by default. */
+  openOwner?: string
 }>()
 const emit = defineEmits<{ (e: 'close'): void; (e: 'update:kind', k: OpsErrorKind): void; (e: 'openDetail', id: number): void; (e: 'refused'): void }>()
 const { t } = useI18n()
@@ -186,13 +191,13 @@ function onSort(by: string, order: 'asc' | 'desc'): void {
   void reload(1)
 }
 
-/** Back to what the list opens at: the SLA view, no search, no phase or owner. */
+/** Back to what the list opens at: the SLA view, every owner (or the ones it was opened at), no search, no phase. */
 function reset(): void {
   search.value = ''
   status.value = ''
   phase.value = ''
-  owner.value = ''
-  view.value = 'errors'
+  owner.value = props.kind === 'request' ? (props.openOwner ?? '') : ''
+  view.value = props.openView ?? 'errors'
   codes.value = props.openCodes?.length ? [...props.openCodes] : null
   sort.value = { by: 'created_at', order: 'desc' }
   void reload(1)
@@ -205,7 +210,7 @@ function clearCodes(): void {
 // Opening starts from the defaults (and the codes it was opened at), and so does the other kind of list: one
 // read for the one change; the window, the platform and the group change the list under it (below).
 watch(
-  () => [props.show, props.openCodes, props.kind] as const,
+  () => [props.show, props.openCodes, props.kind, props.openView, props.openOwner] as const,
   ([open]) => {
     if (!open) return
     items.value = []

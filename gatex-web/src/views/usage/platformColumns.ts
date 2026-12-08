@@ -24,8 +24,7 @@ export const USAGE_COLUMNS = [
   { key: 'status', width: 66 },
   { key: 'stream', width: 76 },
   { key: 'kind', width: 76, hidden: true },
-  { key: 'ttft', width: 96 },
-  { key: 'duration', width: 76 },
+  { key: 'latency', width: 176 },
   { key: 'tokens', width: 216 },
   { key: 'cost', width: 116 },
   { key: 'actions', width: 64, fixed: true }
@@ -54,21 +53,24 @@ export const SCOPE_COLUMNS: Record<UsageScope, UsageColumnKey[]> = {
  * set are read once through LEGACY_COLUMNS, not as they stand.
  */
 export const COLUMNS_STORAGE_KEYS: Record<UsageScope, string> = {
-  all: 'gatex.usage.platform.columns.v3',
-  team: 'gatex.usage.team.columns.v1',
-  mine: 'gatex.usage.mine.columns.v1'
+  all: 'gatex.usage.platform.columns.v4',
+  team: 'gatex.usage.team.columns.v2',
+  mine: 'gatex.usage.mine.columns.v2'
 }
 
 /**
- * The platform list's earlier settings. v2 (the eight-column default set) is carried over once when v3 has nothing
- * yet: the columns the user showed or hid there and the widths dragged (fromV2), then it is removed. v1 (the upstream
- * side shown, wider than the window) is removed unread.
+ * The lists' earlier settings. `prev` (the version before the merged 耗时 column: 首 Token 延迟 and 总耗时 were two
+ * columns) is carried over once when the current key has nothing yet (withLatency), then removed. The platform list's
+ * v2 (the eight-column default set) is carried over once when neither has anything (fromV2); its v1 (the upstream side
+ * shown, wider than the window) is removed unread.
  */
-const LEGACY_COLUMNS: Record<string, { v2: string; dropped: string[] }> = {
-  [COLUMNS_STORAGE_KEYS.all]: { v2: 'gatex.usage.platform.columns.v2', dropped: ['gatex.usage.platform.columns.v1'] }
+const LEGACY_COLUMNS: Record<string, { prev: string; v2?: string; dropped: string[] }> = {
+  [COLUMNS_STORAGE_KEYS.all]: { prev: 'gatex.usage.platform.columns.v3', v2: 'gatex.usage.platform.columns.v2', dropped: ['gatex.usage.platform.columns.v1'] },
+  [COLUMNS_STORAGE_KEYS.team]: { prev: 'gatex.usage.team.columns.v1', dropped: [] },
+  [COLUMNS_STORAGE_KEYS.mine]: { prev: 'gatex.usage.mine.columns.v1', dropped: [] }
 }
-const V2_ORDER: UsageColumnKey[] = ['time', 'user', 'team', 'model', 'upstream', 'key', 'account', 'group', 'kind', 'billing', 'tokens', 'cost', 'ttft', 'duration', 'ip', 'actions']
-const V2_HIDDEN: UsageColumnKey[] = ['upstream', 'account', 'group', 'kind', 'billing', 'ttft', 'ip']
+const V2_ORDER: string[] = ['time', 'user', 'team', 'model', 'upstream', 'key', 'account', 'group', 'kind', 'billing', 'tokens', 'cost', 'ttft', 'duration', 'ip', 'actions']
+const V2_HIDDEN: string[] = ['upstream', 'account', 'group', 'kind', 'billing', 'ttft', 'ip']
 
 export const COLUMN_MIN_WIDTH = 56
 export const COLUMN_MAX_WIDTH = 640
@@ -112,22 +114,46 @@ export function sanitise(raw: unknown, keys: UsageColumnKey[] = ALL_KEYS): Colum
 }
 
 /**
- * v2 settings made v3 ones: only what the user changed against v2's defaults is carried, on the columns both sets
- * have; everything else is v3's default (so a v2 default does not hide a column v3 shows). A column shown or hidden
- * against v2's default stays so, and a dragged width is kept. The order is v3's (AIStack's): v2's order was its own,
- * and one move there would carry the whole of it.
+ * v2 settings made current (v4) ones: only what the user changed against v2's defaults is carried, on the columns both
+ * sets have; everything else is the current default (so a v2 default does not hide a column v4 shows). A column shown
+ * or hidden against v2's default stays so, and a dragged width is kept. The order is the current one (AIStack's): v2's
+ * order was its own, and one move there would carry the whole of it. v2's 首 Token and 耗时 are not carried: 耗时 is
+ * always shown.
  */
 export function fromV2(raw: unknown, keys: UsageColumnKey[] = ALL_KEYS): ColumnSettings {
   const def = defaultSettings(keys)
   if (!raw || typeof raw !== 'object') return def
   const r = raw as Partial<Record<keyof ColumnSettings, unknown>>
-  const shared = (k: unknown): k is UsageColumnKey => typeof k === 'string' && V2_ORDER.includes(k as UsageColumnKey) && keys.includes(k as UsageColumnKey)
+  const shared = (k: unknown): k is UsageColumnKey => typeof k === 'string' && V2_ORDER.includes(k) && keys.includes(k as UsageColumnKey)
   let hidden = def.hidden
   if (Array.isArray(r.hidden)) {
     const was = new Set(r.hidden.filter(shared))
     hidden = keys.filter((k) => (shared(k) && was.has(k) !== V2_HIDDEN.includes(k) ? was.has(k) : def.hidden.includes(k)))
+    // v2's 首 Token and 耗时 are not carried: v2 hid the first token by default, which is no choice of the user's, so as
+    // v2 → v3 → v4 would have it (v3 shows the first token) 耗时 is always shown.
   }
   return sanitise({ order: def.order, hidden, widths: r.widths }, keys)
+}
+
+/**
+ * Settings of the version with 首 Token 延迟 and 总耗时 as two columns, made current: the merged 耗时 takes the place of
+ * the first of the two that was shown (both shown: the first; both hidden: the first, and 耗时 is hidden), is hidden only
+ * when both were, and the two widths are dropped (the cell is another one now); everything else stays as it was.
+ */
+export function withLatency(raw: unknown, keys: UsageColumnKey[] = ALL_KEYS): ColumnSettings {
+  if (!raw || typeof raw !== 'object') return defaultSettings(keys)
+  const r = raw as Partial<Record<keyof ColumnSettings, unknown>>
+  const strings = (v: unknown): string[] | undefined => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : undefined)
+  const split = (k: string) => k === 'ttft' || k === 'duration'
+  const order = strings(r.order)
+  const was = strings(r.hidden)
+  // where the first of the two that was shown stood (both hidden: the first of them), counted among the columns that stay
+  const anchor = order?.find((k) => split(k) && !was?.includes(k)) ?? order?.find(split)
+  const merged = order && order.filter((k) => !split(k))
+  if (merged && order && anchor !== undefined) merged.splice(order.slice(0, order.indexOf(anchor)).filter((k) => !split(k)).length, 0, 'latency')
+  const hidden = was && [...was.filter((k) => !split(k)), ...(was.includes('ttft') && was.includes('duration') ? ['latency'] : [])]
+  const widths = r.widths && typeof r.widths === 'object' ? Object.fromEntries(Object.entries(r.widths).filter(([k]) => !split(k))) : undefined
+  return sanitise({ order: merged, hidden, widths }, keys)
 }
 
 /** Moves `key` to index `to` of the order; the fixed columns (first and last) never move and nothing passes them. */
@@ -147,16 +173,20 @@ function read(storageKey: string): unknown {
   }
 }
 
-/** The stored settings of a list, its earlier ones carried over (and removed) the first time (LEGACY_COLUMNS). */
+/** The stored settings of a list; when it has none, its earlier ones are carried over (and removed) once (LEGACY_COLUMNS). */
 function initialSettings(storageKey: string, keys: UsageColumnKey[]): ColumnSettings {
   const current = read(storageKey)
   const legacy = LEGACY_COLUMNS[storageKey]
   if (!legacy) return sanitise(current, keys)
-  const old = current === null ? read(legacy.v2) : null
-  const state = current !== null ? sanitise(current, keys) : old !== null ? fromV2(old, keys) : defaultSettings(keys)
+  const prev = current === null ? read(legacy.prev) : null
+  const old = current === null && prev === null && legacy.v2 ? read(legacy.v2) : null
+  const state = current !== null ? sanitise(current, keys) : prev !== null ? withLatency(prev, keys) : old !== null ? fromV2(old, keys) : defaultSettings(keys)
+  // Only a carry done now removes the earlier keys: an older build still running (a rolling update) may write its own
+  // key again, and the one that is there beside a current key is not this load's to delete.
+  if (prev === null && old === null) return state
   try {
-    if (old !== null) window.localStorage.setItem(storageKey, JSON.stringify(state))
-    for (const k of [legacy.v2, ...legacy.dropped]) window.localStorage.removeItem(k)
+    window.localStorage.setItem(storageKey, JSON.stringify(state))
+    for (const k of [legacy.prev, ...(legacy.v2 ? [legacy.v2] : []), ...legacy.dropped]) window.localStorage.removeItem(k)
   } catch {
     /* storage not writable: read the same way next time */
   }

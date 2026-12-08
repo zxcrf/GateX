@@ -5,6 +5,7 @@
     <template v-else>
       <DashFilterBar :range="d.range.value" :granularity="d.granularity.value" :busy="d.busy.value" @update:range="d.setRange" @update:granularity="(g) => (d.granularity.value = g)" @refresh="d.refresh" />
       <DrillStats :tokens="d.totals.value" :latency="d.summary" @retry-tokens="d.loadModels" @retry-latency="d.loadSummary" />
+      <UserPerformance :user-id="userId" :range="d.range.value" :refresh-token="d.readToken.value" :fixed-model="model" />
       <DrillTrends :state="d.rows.value" :latency="d.latRows.value" @retry="d.loadChart" @retry-latency="d.loadLatTrend" />
     </template>
   </DrillFrame>
@@ -20,6 +21,7 @@ import DashFilterBar from './parts/DashFilterBar.vue'
 import DrillFrame from './parts/DrillFrame.vue'
 import DrillStats from './parts/DrillStats.vue'
 import DrillTrends from './parts/DrillTrends.vue'
+import UserPerformance from './parts/UserPerformance.vue'
 import { useDrill } from './useDrill'
 import { userIdOf } from './userId'
 

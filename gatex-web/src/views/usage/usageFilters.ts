@@ -60,13 +60,15 @@ export const RESPONSE_ID_MAX = 255
 
 /**
  * The filters of the team list (GET /gatex/team/teams/:id/usage-records). `team` unset = the actor's own
- * team. `model` and `request` are exact matches on the server, `response` a part of the response id.
+ * team. `model` and `request` are exact matches on the server, `response` a part of the response id. `key` is one
+ * API key (upstream id; the 用量排行 opens a key's calls with it).
  */
 export const teamUsageFields = {
   team: idField(),
   subtree: boolField(),
   range: dateRangeField(),
   member: idField(),
+  key: idField(),
   model: textField('', { maxLength: 200 }),
   request: textField('', { maxLength: 255 }),
   response: textField('', { maxLength: RESPONSE_ID_MAX }),
@@ -160,12 +162,15 @@ export const badBound = (v: number | null): boolean => v !== null && (!Number.is
 
 export const REQUEST_TYPE_VALUES = ['sync', 'stream', 'ws_v2', 'cyber', 'live'] as const
 export const BILLING_MODE_VALUES = ['token', 'per_request', 'image', 'video'] as const
+/** 审计结论 (the usage audit's verdict of the calls' source): 刷量, 可疑, either. */
+export const AUDIT_VERDICT_VALUES = ['farming', 'suspicious', 'flagged'] as const
 
 const bound = () => numberField({ min: 0, max: 2 ** 40, int: true })
 
 /**
  * The filters of the platform list (GET /gatex/admin/usage-records). The URL key is the name. `team` reads its
- * subtree (a team with its descendants); `mismatch` is upstream's upstream_model_mismatch. `package` is AIStack's
+ * subtree (a team with its descendants); `mismatch` is upstream's upstream_model_mismatch; `audit` is the usage
+ * audit's verdict of the calls' source (only the sources the model reviewed keep their calls). `package` is AIStack's
  * 套餐: a subscription group (the group a subscription call was billed under), so it and `group` are one
  * dimension and the bar keeps only one of them set.
  */
@@ -186,6 +191,7 @@ export const platformUsageFields = {
   billing: enumField(BILLING_VALUES),
   mode: enumField(BILLING_MODE_VALUES),
   mismatch: enumField(['1', '0'] as const),
+  audit: enumField(AUDIT_VERDICT_VALUES),
   dur_min: bound(),
   dur_max: bound(),
   ttft_min: bound(),

@@ -32,15 +32,16 @@ type providerView struct {
 }
 
 type providerInfoView struct {
-	Kind           string            `json:"kind"`
-	Vendor         string            `json:"vendor"`
-	VendorName     string            `json:"vendor_name"`
-	MetricsURL     string            `json:"metrics_url"`
-	NeedsRecovery  bool              `json:"needs_recovery"`
-	Version        string            `json:"version"`
-	OpenAIProtocol string            `json:"openai_protocol"`
-	PublishedCodes map[string]string `json:"published_codes"`
-	Models         []struct {
+	Kind            string            `json:"kind"`
+	Vendor          string            `json:"vendor"`
+	VendorName      string            `json:"vendor_name"`
+	MetricsURL      string            `json:"metrics_url"`
+	NeedsRecovery   bool              `json:"needs_recovery"`
+	Version         string            `json:"version"`
+	OpenAIProtocol  string            `json:"openai_protocol"`
+	FillMissingUser bool              `json:"fill_missing_user"`
+	PublishedCodes  map[string]string `json:"published_codes"`
+	Models          []struct {
 		Code          string `json:"code"`
 		Upstream      string `json:"upstream"`
 		ModelType     string `json:"model_type"`
@@ -543,4 +544,65 @@ func TestProvidersCreateDrafts(t *testing.T) {
 		}
 	}
 	require.Zero(t, k.groupsOf(p.ID), "drafts publish nothing")
+}
+
+// The missing-user switch (an empty user message for Chat Completions requests
+// that have none) is stored in the account's extra: set on create, kept by a
+// scheduling edit and by a full edit that leaves it out, cleared by false, and
+// refused off openai.
+func TestProvidersFillMissingUser(t *testing.T) {
+	k := newKeysEnv(t)
+	sh := map[string]any{"kind": "self_hosted", "name": "Qwen3.8", "platform": "openai", "fill_missing_user": true,
+		"base_url": "http://10.0.0.5:8000/v1", "api_key": "sk-q", "models": []map[string]any{{"code": "qwen3.8", "upstream": "Qwen/Qwen3.8-27B"}}}
+	r := k.call("POST", "/admin/providers", k.adm, sh)
+	require.Equal(t, 201, r.Status, r.raw)
+	var p providerView
+	r.into(t, &p)
+	id := p.ID
+	require.True(t, p.Provider.FillMissingUser)
+	require.Equal(t, true, p.Extra["gatex_fill_missing_user"])
+
+	path := fmt.Sprintf("/admin/providers/%d", id)
+	r = k.call("PUT", path, k.adm, map[string]any{"priority": 5})
+	require.Equal(t, 200, r.Status, r.raw)
+	require.True(t, k.provider(id).Provider.FillMissingUser, "a scheduling edit keeps it")
+
+	full := func(extra map[string]any) *reply {
+		body := map[string]any{"version": k.provider(id).Provider.Version, "name": "Qwen3.8", "base_url": "http://10.0.0.5:8000/v1",
+			"models": []map[string]any{{"code": "qwen3.8", "upstream": "Qwen/Qwen3.8-27B"}}}
+		for key, v := range extra {
+			body[key] = v
+		}
+		return k.call("PUT", path, k.adm, body)
+	}
+	r = full(nil)
+	require.Equal(t, 200, r.Status, r.raw)
+	p = k.provider(id)
+	require.True(t, p.Provider.FillMissingUser, "a full edit without the field keeps it")
+	require.Equal(t, true, p.Extra["gatex_fill_missing_user"])
+	require.Equal(t, "force_chat_completions", p.Extra["openai_responses_mode"], "the protocol extras are written beside it")
+
+	r = full(map[string]any{"fill_missing_user": false})
+	require.Equal(t, 200, r.Status, r.raw)
+	p = k.provider(id)
+	require.False(t, p.Provider.FillMissingUser)
+	require.NotContains(t, p.Extra, "gatex_fill_missing_user")
+
+	r = full(map[string]any{"fill_missing_user": true, "openai_protocol": "responses"})
+	require.Equal(t, 200, r.Status, r.raw)
+	p = k.provider(id)
+	require.True(t, p.Provider.FillMissingUser, "Responses converts the filled conversation too")
+	require.Equal(t, "responses", p.Provider.OpenAIProtocol)
+
+	r = full(map[string]any{"openai_protocol": "passthrough"})
+	require.Equal(t, 200, r.Status, r.raw)
+	p = k.provider(id)
+	require.False(t, p.Provider.FillMissingUser, "passthrough has no Chat Completions path")
+	require.NotContains(t, p.Extra, "gatex_fill_missing_user")
+
+	an := map[string]any{"kind": "self_hosted", "name": "Claude 内部", "platform": "anthropic", "fill_missing_user": true,
+		"base_url": "http://10.0.0.7:8000", "api_key": "sk-a", "models": []map[string]any{{"code": "claude-x", "upstream": "claude-x"}}}
+	r = k.call("POST", "/admin/providers", k.adm, an)
+	require.Equal(t, 400, r.Status, r.raw)
+	require.Equal(t, "fill_missing_user", r.field(t, "field"))
 }

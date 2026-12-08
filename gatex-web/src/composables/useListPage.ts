@@ -55,6 +55,11 @@ export interface UseListPageOptions<F extends FieldMap, T, X = never> {
   toastOnError?: boolean
   /** Query keys that are not list state but must survive URL normalisation (default `['tab']`). */
   keepKeys?: string[]
+  /**
+   * Query keys another part of the page owns (e.g. the 用量排行 card's order): kept like `keepKeys`, and a change of
+   * them alone neither reloads the list nor rewrites the URL.
+   */
+  quietKeys?: string[]
 }
 
 const PAGE_SIZE_DEFAULT = normalizeTablePageSize(undefined)
@@ -90,7 +95,10 @@ export function useListPage<F extends FieldMap, T, X = never>(opts: UseListPageO
   const toast = useToast()
   const sync = opts.syncUrl !== false
   const names = Object.keys(opts.fields) as Array<keyof F & string>
-  const keep = opts.keepKeys ?? ['tab']
+  const quiet = opts.quietKeys ?? []
+  const keep = [...(opts.keepKeys ?? ['tab']), ...quiet]
+  /** The query without the quiet keys: what the list's own state is read from. */
+  const loud = (q: LocationQueryRaw): LocationQueryRaw => (quiet.length ? Object.fromEntries(Object.entries(q).filter(([k]) => !quiet.includes(k))) : q)
   const sortCfg = opts.sort
   const cursorMode = opts.paging === 'cursor'
   const ownedKeys = new Set<string>([...names.flatMap((n) => opts.fields[n].keys(n)), 'page', 'page_size', 'sort_by', 'sort_order'])
@@ -347,9 +355,14 @@ export function useListPage<F extends FieldMap, T, X = never>(opts: UseListPageO
 
   // Back/forward, a deep link, or `route.params` changing while this page stays mounted.
   const stop = watch(
-    () => [ser(route.query as LocationQueryRaw), JSON.stringify(route.params)],
-    () => {
+    () => [ser(loud(route.query as LocationQueryRaw)), JSON.stringify(route.params)],
+    (now, before) => {
       if (!sync || disposed || route.matched[route.matched.length - 1]?.path !== recordPath) return
+      // Only a quiet key moved: not this list's business (the address it now holds is the one to keep).
+      if (quiet.length && before && now[0] === before[0] && now[1] === before[1]) {
+        intended = ser(route.query as LocationQueryRaw)
+        return
+      }
       const key = ser(route.query as LocationQueryRaw)
       const own = ownWrites.indexOf(key)
       if (own !== -1) {

@@ -54,6 +54,31 @@ func TestUsageConversionsPreserveCacheWriteTokens(t *testing.T) {
 	require.Equal(t, 200, roundTrip.InputTokensDetails.CacheWriteTokens)
 }
 
+func TestUsageConversionsPreserveImageAndAudioInputTokens(t *testing.T) {
+	// A vision request with no cache hit: the image count must still reach
+	// input_tokens_details instead of being dropped with the empty cache fields.
+	var chatUsage ChatUsage
+	require.NoError(t, json.Unmarshal([]byte(`{
+		"prompt_tokens":241,"completion_tokens":20,"total_tokens":261,
+		"prompt_tokens_details":{"cached_tokens":0,"image_tokens":206,"audio_tokens":3}
+	}`), &chatUsage))
+
+	responsesUsage := ChatUsageToResponsesUsage(&chatUsage)
+	require.NotNil(t, responsesUsage.InputTokensDetails)
+	assert.Equal(t, 206, responsesUsage.InputTokensDetails.ImageTokens)
+	assert.Equal(t, 3, responsesUsage.InputTokensDetails.AudioTokens)
+	assert.Equal(t, 0, responsesUsage.InputTokensDetails.CachedTokens)
+
+	encoded, err := json.Marshal(responsesUsage)
+	require.NoError(t, err)
+	assert.Contains(t, string(encoded), `"image_tokens":206`)
+
+	roundTrip := chatUsageFromResponsesUsage(responsesUsage)
+	require.NotNil(t, roundTrip.PromptTokensDetails)
+	assert.Equal(t, 206, roundTrip.PromptTokensDetails.ImageTokens)
+	assert.Equal(t, 3, roundTrip.PromptTokensDetails.AudioTokens)
+}
+
 func TestResponsesUsageNestedCacheWritePresenceOverridesTopLevelAlias(t *testing.T) {
 	tests := []struct {
 		name       string

@@ -153,6 +153,57 @@ func TestPublishThenReconcileIsIdempotent(t *testing.T) {
 	require.Nil(t, e.get(noPrice.ID).Draft.FrozenAt, "refused before anything is frozen")
 }
 
+// An alias written on a model whose queued version cannot be applied: the
+// model is still served on its published version, which carries the alias,
+// so the write is in effect and is not reported as failed. On a model that is
+// not served at all it is.
+func TestAliasWriteOnAModelServedOnItsPublishedVersion(t *testing.T) {
+	e := newEnv(t)
+	m := e.create("gpt-fast", src(1, "gpt-5"))
+	e.publishOK(m.ID)
+	gid := *e.gateway().GroupID
+	// A new version that adds a source whose account fails.
+	e.up.broken = map[int64]error{3: errors.New("down")}
+	e.acc.put(service.Account{ID: 3, Name: "openai-3", Platform: "openai", Type: "apikey", Status: "active", Schedulable: true})
+	e.serve(3, "gpt-fast", "gpt-fast")
+	e.serve(3, "gpt-new", "gpt-new")
+	in := same(e.get(m.ID))
+	srcs := append(*in.Sources, src(3, "gpt-fast"))
+	in.Sources = &srcs
+	d, err := e.svc.Update(e.ctx, 7, m.ID, in)
+	require.NoError(t, err)
+	_, err = e.svc.Publish(e.ctx, 8, m.ID, d.RowVersion)
+	require.ErrorIs(t, err, catalog.ErrReconcileFailed)
+	require.Equal(t, catalog.PendingPublish, e.get(m.ID).PendingAction)
+
+	_, err = e.svc.CreateAliases(e.ctx, 8, m.ID, []string{"Fast-Old"})
+	require.NoError(t, err, "served on its published version: the alias is in effect")
+	require.Equal(t, "openai", e.up.routeMap(gid)["Fast-Old"])
+	require.Equal(t, catalog.PendingPublish, e.get(m.ID).PendingAction)
+	require.NotEmpty(t, e.get(m.ID).LastPublishError, "the model's own failure still shows")
+
+	// Never published and its only source fails: not served.
+	n := e.create("gpt-new", src(3, "gpt-new"))
+	_, err = e.svc.Publish(e.ctx, 8, n.ID, n.RowVersion)
+	require.ErrorIs(t, err, catalog.ErrReconcileFailed)
+	created, err := e.svc.CreateAliases(e.ctx, 8, n.ID, []string{"New-Old"})
+	require.ErrorIs(t, err, catalog.ErrReconcileFailed)
+	require.NotContains(t, e.up.routeMap(gid), "New-Old")
+
+	// The alias moves to the served model: in effect, whatever the old
+	// model's own failure (correctness re-review N3).
+	require.Len(t, created, 1)
+	moved, err := e.svc.UpdateAlias(e.ctx, 8, created[0].ID, created[0].RowVersion, m.ID)
+	require.NoError(t, err, "gpt-new's own failure is not this write's")
+	require.Equal(t, m.ID, moved.ModelID)
+	require.Equal(t, "openai", e.up.routeMap(gid)["New-Old"])
+	require.NotEmpty(t, e.get(n.ID).LastPublishError, "it shows on gpt-new")
+	// And back: now the model it names is the one not served.
+	_, err = e.svc.UpdateAlias(e.ctx, 8, moved.ID, moved.RowVersion, n.ID)
+	require.ErrorIs(t, err, catalog.ErrReconcileFailed)
+	require.NotContains(t, e.up.routeMap(gid), "New-Old")
+}
+
 func TestPublishPartialFailureRecordsAndRetryConverges(t *testing.T) {
 	e := newEnv(t)
 	fast := e.create("gpt-fast", src(1, "gpt-5"))

@@ -1,7 +1,7 @@
 import axios, { AxiosError, type AxiosAdapter, type InternalAxiosRequestConfig } from 'axios'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { errorKey, errorMessage } from '../errors'
+import { aliasErrorMessage, errorKey, errorMessage } from '../errors'
 import { http, setHttpHooks } from '../http'
 import * as storage from '@/session/storage'
 import { getEpoch, useSessionStore } from '@/stores/session'
@@ -401,6 +401,22 @@ describe('backend error contract', () => {
     expect(err).toMatchObject({ status: 429, code: 429, reason: 'GATEX_TOO_MANY_ATTEMPTS' })
     expect(errorKey(err)).toBe('GATEX_TOO_MANY_ATTEMPTS')
     expect(errorMessage(err)).toBe('尝试次数过多，请稍后再试')
+  })
+
+  it('409 GATEX_MODEL_ACCESS_CONFLICT names the code or alias and the other name', () => {
+    const named = { status: 409, reason: 'GATEX_MODEL_ACCESS_CONFLICT', data: { name: 'pub-model-thinking', conflict_code: 'pub-model' } }
+    expect(errorMessage(named)).toBe('编码或映射名「pub-model-thinking」与已发布的「pub-model」互为变体，白名单无法区分')
+    expect(errorMessage({ status: 409, reason: 'GATEX_MODEL_ACCESS_CONFLICT' })).toBe('这个模型的编码或映射名与另一个已发布模型的名称互为变体，白名单无法区分')
+  })
+
+  it('an alias error names the alias, without "X 已被 X 使用" when the other name is spelled the same or unknown', () => {
+    const taken = (w?: string) => ({ status: 409, reason: 'GATEX_ALIAS_CONFLICT', data: { reason: 'taken', alias: 'Glm-X', ...(w ? { conflict_with: w } : {}) } })
+    expect(aliasErrorMessage(taken('glm-x'))).toBe('「Glm-X」已被「glm-x」使用')
+    expect(aliasErrorMessage(taken('Glm-X'))).toBe('「Glm-X」已被其他模型或映射使用')
+    expect(aliasErrorMessage(taken())).toBe('「Glm-X」已被其他模型或映射使用')
+    expect(aliasErrorMessage({ status: 400, reason: 'GATEX_ALIAS_INVALID', data: { reason: 'gemini_slash', alias: 'a/b' } })).toBe('Gemini 平台的映射名称不能含 /：「a/b」')
+    expect(aliasErrorMessage({ status: 400, reason: 'GATEX_ALIAS_INVALID', data: { reason: 'unknown_reason', alias: 'a' } })).toBeNull()
+    expect(aliasErrorMessage({ status: 409, reason: 'GATEX_MODEL_CODE_TAKEN', data: { reason: 'taken' } })).toBeNull()
   })
 
   it('429 from the login route limiter (rate_limiter.go abortRateLimit): no code, no reason, Retry-After', async () => {

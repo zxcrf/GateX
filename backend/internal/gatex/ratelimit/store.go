@@ -71,32 +71,53 @@ type BindingFilter struct {
 // pgStore is the SQL side.
 type pgStore struct{ db *sql.DB }
 
-const policyCols = `p.id, p.name, p.description, p.request_rules, p.token_rules, p.is_default, p.created_at, p.updated_at`
+const policyCols = `p.id, p.name, p.description, p.request_rules, p.token_rules, p.schedules, p.timezone, p.is_default, p.created_at, p.updated_at`
 
 func scanPolicy(sc interface{ Scan(...any) error }, extra ...any) (*Policy, error) {
 	var p Policy
-	var req, tok []byte
-	dst := append([]any{&p.ID, &p.Name, &p.Description, &req, &tok, &p.IsDefault, &p.CreatedAt, &p.UpdatedAt}, extra...)
+	var req, tok, sched []byte
+	dst := append([]any{&p.ID, &p.Name, &p.Description, &req, &tok, &sched, &p.Timezone, &p.IsDefault, &p.CreatedAt, &p.UpdatedAt}, extra...)
 	if err := sc.Scan(dst...); err != nil {
 		return nil, err
 	}
 	// A hand-edited list that does not parse reads as no rules (the snapshot
 	// logs it); an administrator can still see and fix the policy.
-	if r, err := parseRules(req, tok); err == nil {
-		p.Rules = r
-	} else {
-		p.Rules = Rules{Request: []Rule{}, Token: []Rule{}}
-	}
+	_ = applyStored(&p, req, tok, sched)
 	return &p, nil
+}
+
+// applyStored sets p's rules, periods and zone from the stored columns
+// (p.Timezone already scanned). Whatever does not parse or validate is left
+// empty (no rules, no periods) and the error says what it was. A zone that
+// does not resolve takes the periods with it: read in some other zone they
+// would switch at the wrong hour, and differently per replica.
+func applyStored(p *Policy, req, tok, sched []byte) error {
+	r, rerr := parseRules(req, tok)
+	if rerr != nil {
+		r = Rules{Request: []Rule{}, Token: []Rule{}}
+	}
+	p.Rules = r
+	sc, serr := parseSchedules(sched)
+	if serr != nil {
+		sc = []Schedule{}
+	}
+	var zerr error
+	if p.Timezone != "" {
+		if p.loc, zerr = LoadZone(p.Timezone); zerr != nil {
+			sc = []Schedule{}
+		}
+	}
+	p.Schedules = sc
+	return errors.Join(rerr, serr, zerr)
 }
 
 // badPolicy reports a stored policy whose rules cannot be applied.
 type badPolicy func(p *Policy, err error)
 
 // loadSnapshot reads every policy and binding (small tables) and the member
-// rows the default policy may apply to. A policy whose stored rules do not
-// parse or validate (a hand edit) is loaded without rules and reported to bad;
-// the rest load as usual.
+// rows the default policy may apply to. A policy whose stored rules or periods
+// do not parse or validate (a hand edit) is loaded without them and reported
+// to bad; the rest load as usual.
 func (s *pgStore) loadSnapshot(ctx context.Context, bad badPolicy) (*snapshot, error) {
 	snap := emptySnapshot()
 	rows, err := s.db.QueryContext(ctx, `SELECT `+policyCols+` FROM gatex_rate_policies p`)
@@ -105,19 +126,14 @@ func (s *pgStore) loadSnapshot(ctx context.Context, bad badPolicy) (*snapshot, e
 	}
 	for rows.Next() {
 		var p Policy
-		var req, tok []byte
-		if err := rows.Scan(&p.ID, &p.Name, &p.Description, &req, &tok, &p.IsDefault, &p.CreatedAt, &p.UpdatedAt); err != nil {
+		var req, tok, sched []byte
+		if err := rows.Scan(&p.ID, &p.Name, &p.Description, &req, &tok, &sched, &p.Timezone, &p.IsDefault, &p.CreatedAt, &p.UpdatedAt); err != nil {
 			_ = rows.Close()
 			return nil, err
 		}
-		r, perr := parseRules(req, tok)
-		if perr != nil {
-			r = Rules{Request: []Rule{}, Token: []Rule{}}
-			if bad != nil {
-				bad(&p, perr)
-			}
+		if perr := applyStored(&p, req, tok, sched); perr != nil && bad != nil {
+			bad(&p, perr)
 		}
-		p.Rules = r
 		snap.policies[p.ID] = &p
 		if p.IsDefault {
 			snap.def = p.ID
@@ -235,10 +251,19 @@ type PolicyInput struct {
 	Name        string
 	Description string
 	Rules       Rules
-	IsDefault   bool
+	Schedules   []Schedule
+	// Timezone: the IANA zone the periods are read in; "" = the server's zone
+	// (stored by name either way).
+	Timezone  string
+	IsDefault bool
 	// KeepDefault: on an update, leave the default flag as it is (IsDefault is
 	// ignored). PUT without is_default sends this.
 	KeepDefault bool
+	// KeepSchedules: on an update, leave the scheduled periods and their zone
+	// as they are (Schedules and Timezone are ignored); on a create, none. PUT
+	// without schedules sends this, so a client that predates them never
+	// wipes them.
+	KeepSchedules bool
 }
 
 func (s *pgStore) savePolicy(ctx context.Context, id int64, in PolicyInput) (int64, error) {
@@ -250,6 +275,11 @@ func (s *pgStore) savePolicy(ctx context.Context, id int64, in PolicyInput) (int
 	if err != nil {
 		return 0, err
 	}
+	sched, err := marshalSchedules(in.Schedules)
+	if err != nil {
+		return 0, err
+	}
+	keepSched := in.KeepSchedules && id != 0
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -263,12 +293,14 @@ func (s *pgStore) savePolicy(ctx context.Context, id int64, in PolicyInput) (int
 		}
 	}
 	if id == 0 {
-		err = tx.QueryRowContext(ctx, `INSERT INTO gatex_rate_policies (name, description, request_rules, token_rules, is_default)
-VALUES ($1, $2, $3, $4, $5) RETURNING id`, in.Name, in.Description, req, tok, in.IsDefault).Scan(&id)
+		err = tx.QueryRowContext(ctx, `INSERT INTO gatex_rate_policies (name, description, request_rules, token_rules, schedules, timezone, is_default)
+VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`, in.Name, in.Description, req, tok, sched, in.Timezone, in.IsDefault).Scan(&id)
 	} else {
 		var res sql.Result
 		res, err = tx.ExecContext(ctx, `UPDATE gatex_rate_policies SET name = $2, description = $3, request_rules = $4, token_rules = $5,
-  is_default = CASE WHEN $7 THEN is_default ELSE $6 END, updated_at = NOW() WHERE id = $1`, id, in.Name, in.Description, req, tok, in.IsDefault, keep)
+  is_default = CASE WHEN $7 THEN is_default ELSE $6 END,
+  schedules = CASE WHEN $10 THEN schedules ELSE $8 END,
+  timezone = CASE WHEN $10 THEN timezone ELSE $9 END, updated_at = NOW() WHERE id = $1`, id, in.Name, in.Description, req, tok, in.IsDefault, keep, sched, in.Timezone, keepSched)
 		if err == nil {
 			if n, _ := res.RowsAffected(); n == 0 {
 				return 0, ErrPolicyNotFound

@@ -187,8 +187,10 @@ describe('the six tiles: colour only where something was measured against a thre
     mountReal(OpsMetricCards, { props: { overview, thresholds: { sla_percent_min: 99.5, request_error_rate_percent_max: null, upstream_error_rate_percent_max: 1, ttft_p99_ms_max: null } } })
     expect(level('ops-sla')).toBe('critical')
     expect(level('ops-error-rate')).toBe('none')
+    // within its threshold: judged (the level says so), and plain: colour is kept for what is wrong
     expect(level('ops-upstream-rate')).toBe('normal')
-    expect(green('ops-upstream-rate')).toBe(true)
+    expect(green('ops-upstream-rate')).toBe(false)
+    expect($('[data-test=ops-sla]')!.className).toContain('text-danger')
   })
 
   it('a figure that is not there is plain, even with a threshold', () => {
@@ -205,12 +207,41 @@ describe('the six tiles: colour only where something was measured against a thre
     expect($('[data-test=ops-exceptions]')!.className).not.toMatch(/danger|warning|success/)
   })
 
-  it('the output speed is shown in full under the first-token tile: P50 and the spread and the samples, in the page', () => {
+  it('the output speed is a tile of its own, built like the duration tiles: P50 the headline, then P10, P5, Avg and the samples in two columns', () => {
     mountReal(OpsMetricCards, { props: { overview: { ...overview, output_tps: { p5: 13.5, p10: 15.4, p50: 29.8, avg: 30.3, sample_count: 28 } }, thresholds: null } })
-    const tile = $('[data-test=ops-card-ttft]')!
-    expect(tile.querySelector('[data-test=ops-output-p50]')!.textContent).toBe('29.8')
-    expect([...tile.querySelector('[data-test=ops-output-spread]')!.children].map((c) => c.textContent!.trim())).toEqual(['P5 13.5', 'P10 15.4', 'Avg 30.3', '样本 28'])
-    expect(tile.querySelector('[title]')).toBeNull()
+    const tile = $('[data-test=ops-card-output]')!
+    expect(tile.querySelector('h3')!.textContent).toBe('输出速度')
+    const headline = tile.querySelector('.gx-kpi-value')!
+    expect(headline.querySelector('[data-test=ops-output-p50]')!.textContent).toBe('29.8 tok/s')
+    expect(headline.textContent).toBe('29.8 tok/sP50')
+    const spread = tile.querySelector('[data-test=ops-output-spread]')!
+    expect(spread.tagName).toBe('DL')
+    expect(spread.className).toContain('grid-cols-2')
+    expect([...spread.children].map((c) => [c.querySelector('dt')!.textContent, c.querySelector('dd')!.textContent])).toEqual([['P10', '15.4'], ['P5', '13.5'], ['Avg', '30.3'], ['样本', '28']])
+    expect(['p10', 'p5', 'avg', 'samples'].map((k) => tile.querySelector(`[data-test=ops-output-${k}]`)!.textContent)).toEqual(['15.4', '13.5', '30.3', '28'])
+    // the same build as the duration tile next to it: a headline with its small label, then a two-column list
+    const duration = $('[data-test=ops-card-duration]')!
+    expect(duration.querySelector('.gx-kpi-value > span + span')!.className).toBe(headline.querySelector('span + span')!.className)
+    expect(duration.querySelector('dl')!.className).toBe(spread.className)
+    // nothing of it left in the first-token tile
+    expect($('[data-test=ops-card-ttft] [data-test^=ops-output]')).toBeNull()
+  })
+
+  it('the output speed without a read: dashes, never a made-up figure', () => {
+    mountReal(OpsMetricCards, { props: { overview, thresholds: null } })
+    expect($('[data-test=ops-output-p50]')!.textContent).toBe('-')
+    expect(['p10', 'p5', 'avg', 'samples'].map((k) => $(`[data-test=ops-output-${k}]`)!.textContent)).toEqual(['-', '-', '-', '-'])
+  })
+
+  it('a tile keeps its title row at the top and its figures in a body that takes the rest of the height', () => {
+    mountReal(OpsMetricCards, { props: { overview, thresholds: null } })
+    for (const tile of $$('[data-test=ops-cards] > section')) {
+      expect(tile.className).toContain('flex-col')
+      const body = tile.querySelector(':scope > [data-test=ops-tile-body]')!
+      expect(body.previousElementSibling!.querySelector('h3')).not.toBeNull()
+      expect(body.className).toMatch(/\bflex-1\b/)
+      expect(body.className).toContain('justify-center')
+    }
   })
 })
 

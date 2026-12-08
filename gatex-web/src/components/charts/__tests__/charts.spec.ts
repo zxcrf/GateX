@@ -134,6 +134,25 @@ describe('LineChart with several series', () => {
     expect(html().querySelector('[data-test=chart-readout]')!.textContent).toBe('10:01 · A 2')
   })
 
+  it('past 240 positions (a day by the minute) one band reads the pointer: the nearest point is named, no column per position', async () => {
+    const day = Array.from({ length: 1440 }, (_, i) => ({ label: `${String(Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}`, value: i }))
+    mountReal(LineChart, { props: { series: [{ key: 'a', label: 'A', points: day }] } })
+    expect(html().querySelectorAll('[data-test=chart-hover]')).toHaveLength(0)
+    const band = html().querySelector<HTMLElement>('[data-test=chart-hover-band]')!
+    // (jsdom lays nothing out: the band is 600px wide from x 0)
+    band.getBoundingClientRect = () => ({ left: 0, top: 0, width: 600, height: 160, right: 600, bottom: 160, x: 0, y: 0, toJSON: () => ({}) })
+    // the middle of the plot is position 719.5: 12:00 (720) by rounding; the left padding is the first minute, the right edge the last
+    band.dispatchEvent(new MouseEvent('mousemove', { clientX: 300, bubbles: true }))
+    await nextTick()
+    expect(html().querySelector('[data-test=chart-readout]')!.textContent).toBe('12:00 · A 720')
+    band.dispatchEvent(new MouseEvent('mousemove', { clientX: 2, bubbles: true }))
+    await nextTick()
+    expect(html().querySelector('[data-test=chart-readout]')!.textContent).toBe('00:00 · A 0')
+    band.dispatchEvent(new MouseEvent('mousemove', { clientX: 600, bubbles: true }))
+    await nextTick()
+    expect(html().querySelector('[data-test=chart-readout]')!.textContent).toBe('23:59 · A 1439')
+  })
+
   it('a chart with no right-axis series has no right label; no points at all is the empty text; a gap reads "-"', () => {
     mountReal(LineChart, { props: { series: [mk('a', 'A', [1, 2, 3])] } })
     expect(html().querySelector('[data-test=chart-axis-right]')).toBeNull()
@@ -202,11 +221,22 @@ describe('BarChart', () => {
   })
 
   it('wrap-labels: every label is written whole and may wrap (at its hyphen), never cut and never thinned', () => {
-    const items = Array.from({ length: 30 }, (_, i) => ({ label: `${i}00-${i + 1}00`, value: i + 1 }))
-    mountReal(BarChart, { props: { items, wrapLabels: true } })
-    const labels = [...html().querySelectorAll<HTMLElement>('[data-test=chart-bar-label]')]
-    expect(labels.map((l) => l.textContent)).toEqual(items.map((i) => i.label)) // not every nth: all of them
-    expect(labels.every((l) => l.classList.contains('break-words') && !l.classList.contains('truncate'))).toBe(true)
+    // five buckets have room (the 320px a box is taken to be before it is measured): every label whole
+    const few = Array.from({ length: 5 }, (_, i) => ({ label: `${i}00-${i + 1}00`, value: i + 1 }))
+    mountReal(BarChart, { props: { items: few, wrapLabels: true } })
+    let labels = [...html().querySelectorAll<HTMLElement>('[data-test=chart-bar-label]')]
+    expect(labels.map((l) => l.textContent)).toEqual(few.map((i) => i.label)) // not every nth: all of them
+    expect(labels.every((l) => !l.classList.contains('truncate'))).toBe(true)
+    // the only place a label may break is before its hyphen: each side is a piece that does not wrap
+    const pieces = [...labels[3].querySelectorAll('span')].map((s) => [s.textContent, s.classList.contains('whitespace-nowrap')])
+    expect(pieces).toEqual([['300', true], ['-400', true]])
+    cleanup()
+    // thirty in the same box: still every bar labelled, by its lower end only; the whole range stays the bar's title
+    const many = Array.from({ length: 30 }, (_, i) => ({ label: `${i}00-${i + 1}00`, value: i + 1 }))
+    mountReal(BarChart, { props: { items: many, wrapLabels: true } })
+    labels = [...html().querySelectorAll<HTMLElement>('[data-test=chart-bar-label]')]
+    expect(labels.map((l) => l.textContent)).toEqual(many.map((i) => i.label.split('-')[0]))
+    expect(html().querySelector<HTMLElement>('[data-test=chart-bar-item]')!.title).toContain('000-100')
   })
 
   it('many bars: the gap shrinks and only every nth label is written, each still under its bar', () => {

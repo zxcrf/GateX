@@ -117,7 +117,7 @@ func TestCaptureJSONRoundTrip(t *testing.T) {
 	require.Equal(t, time.UTC, completed.Location())
 	require.False(t, startedAt.After(completed))
 	require.WithinDuration(t, started, completed, 5*time.Second)
-	require.Equal(t, "sub2api-gateway-body-log-"+completed.Format("2006.01"), d.index, "AIStack's monthly index")
+	require.Equal(t, "gatex-body-log-"+completed.Format("2006.01"), d.index, "the monthly index of the default pattern")
 
 	reqHeaders, _ := d.src["request_header"].(map[string]any)
 	require.Equal(t, "application/json", reqHeaders["content-type"])

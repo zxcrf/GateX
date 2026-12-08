@@ -29,6 +29,7 @@ var (
 	ErrGroupNotAllowed      = infraerrors.Forbidden("GROUP_NOT_ALLOWED", "user is not allowed to bind this group")
 	ErrAPIKeyExists         = infraerrors.Conflict("API_KEY_EXISTS", "api key already exists")
 	ErrAPIKeyTooShort       = infraerrors.BadRequest("API_KEY_TOO_SHORT", "api key must be at least 16 characters")
+	ErrAPIKeyTooLong        = infraerrors.BadRequest("API_KEY_TOO_LONG", "api key must be at most 128 characters")
 	ErrAPIKeyInvalidChars   = infraerrors.BadRequest("API_KEY_INVALID_CHARS", "api key can only contain letters, numbers, underscores, and hyphens")
 	ErrAPIKeyRateLimited    = infraerrors.TooManyRequests("API_KEY_RATE_LIMITED", "too many failed attempts, please try again later")
 	ErrAPIKeyCreateLimited  = infraerrors.TooManyRequests("API_KEY_CREATE_RATE_LIMITED", "too many api keys created recently, please try again later")
@@ -403,9 +404,13 @@ func (s *APIKeyService) GenerateKey() (string, error) {
 
 // ValidateCustomKey 验证自定义API Key格式
 func (s *APIKeyService) ValidateCustomKey(key string) error {
-	// 检查长度
+	// 检查长度。上限与网关鉴权一致：超过 MaxAPIKeyCredentialBytes 的凭证在鉴权时直接拒绝，
+	// 这样的 Key 建出来也无法使用；同时也是 api_keys.key 列的长度上限（超出会在写库时报内部错误）。
 	if len(key) < 16 {
 		return ErrAPIKeyTooShort
+	}
+	if len(key) > MaxAPIKeyCredentialBytes {
+		return ErrAPIKeyTooLong
 	}
 
 	// 检查字符：只允许字母、数字、下划线、连字符

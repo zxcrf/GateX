@@ -5,10 +5,12 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/Wei-Shaw/sub2api/internal/gatex/catalog"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/pauseprobe"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/providers"
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
@@ -24,6 +26,12 @@ import (
 // AccountLoad reads the accounts' current concurrency (service.ConcurrencyService).
 type AccountLoad interface {
 	GetAccountConcurrencyBatch(ctx context.Context, accountIDs []int64) (map[int64]int, error)
+}
+
+// PauseProbes reads what the pause probe last did to accounts and plans next
+// (pauseprobe.Store).
+type PauseProbes interface {
+	Statuses(ctx context.Context, ids []int64) (map[int64]pauseprobe.Status, error)
 }
 
 func (a *API) registerProviders(ad gin.IRouter) {
@@ -71,9 +79,29 @@ type providerInfoDTO struct {
 	Version string `json:"version"`
 	// OpenAIProtocol: chat_completions or responses ("" off openai).
 	OpenAIProtocol string `json:"openai_protocol"`
+	// FillMissingUser: Chat Completions requests without a user message are
+	// sent with an empty one.
+	FillMissingUser bool `json:"fill_missing_user"`
 	// PublishedCodes: code -> upstream model of the catalog codes published
 	// from the account; an edit cannot remove them or change their upstream.
 	PublishedCodes map[string]string `json:"published_codes"`
+	// Probe: the pause probe's last probe of the account and its next one
+	// (null: never probed and none planned).
+	Probe *providerProbeDTO `json:"probe"`
+}
+
+// providerProbeDTO: the pause probe (pauseprobe) on one account. A pause
+// written for a transient upstream failure is probed 30 s in; a success ends
+// it, a failure leaves it and retries 30 s later.
+type providerProbeDTO struct {
+	// LastAt: when the last probe ended (null: none yet).
+	LastAt *time.Time `json:"last_at"`
+	LastOK bool       `json:"last_ok"`
+	// LastReason: why it failed, shortened ("" on success).
+	LastReason string `json:"last_reason"`
+	LastModel  string `json:"last_model"`
+	// NextAt: when the next probe is due (null: none planned).
+	NextAt *time.Time `json:"next_at"`
 }
 
 // providerDTO is upstream's account object (credentials redacted, as upstream's
@@ -100,7 +128,7 @@ type providerCreatedDTO struct {
 func toProvider(p *providers.Provider, load map[int64]int) providerDTO {
 	out := providerDTO{Account: dto.AccountFromService(p.Account), CurrentConcurrency: load[p.Account.ID],
 		Provider: providerInfoDTO{Kind: p.Kind, Models: make([]providerModelDTO, 0, len(p.Models)), NeedsRecovery: p.NeedsRecovery(),
-			Version: p.Version(), OpenAIProtocol: p.Protocol, PublishedCodes: p.Published}}
+			Version: p.Version(), OpenAIProtocol: p.Protocol, FillMissingUser: p.FillMissingUser, PublishedCodes: p.Published}}
 	if out.Provider.PublishedCodes == nil {
 		out.Provider.PublishedCodes = map[string]string{}
 	}
@@ -134,6 +162,35 @@ func (a *API) loadOf(ctx context.Context, ps []*providers.Provider) map[int64]in
 		return nil // a display figure: Redis trouble shows 0
 	}
 	return load
+}
+
+// withProbes sets the pause probe's status on the providers in out (in the
+// order of ps). Redis trouble leaves it null: a display figure.
+func (a *API) withProbes(ctx context.Context, ps []*providers.Provider, out []providerDTO) {
+	if a.d.PauseProbes == nil || len(ps) == 0 {
+		return
+	}
+	ids := make([]int64, 0, len(ps))
+	for _, p := range ps {
+		ids = append(ids, p.Account.ID)
+	}
+	sts, err := a.d.PauseProbes.Statuses(ctx, ids)
+	if err != nil {
+		return
+	}
+	now := time.Now()
+	for i, p := range ps {
+		st, ok := sts[p.Account.ID]
+		if !ok {
+			continue
+		}
+		v := st.View(now)
+		if v.LastAt == nil && v.NextAt == nil {
+			continue
+		}
+		out[i].Provider.Probe = &providerProbeDTO{LastAt: v.LastAt, LastOK: v.LastOK, LastReason: v.LastReason,
+			LastModel: v.LastModel, NextAt: v.NextAt}
+	}
 }
 
 /* ---------------- requests ---------------- */
@@ -173,7 +230,10 @@ type providerCreateReq struct {
 	AccountMode string `json:"account_mode"`
 	// OpenAIProtocol (openai only): chat_completions or responses; absent picks
 	// responses for api.openai.com and chat_completions otherwise.
-	OpenAIProtocol string             `json:"openai_protocol"`
+	OpenAIProtocol string `json:"openai_protocol"`
+	// FillMissingUser (openai only): send Chat Completions requests without a
+	// user message with an empty one (Qwen 3.5+ templates refuse them).
+	FillMissingUser    bool               `json:"fill_missing_user"`
 	Vendor             string             `json:"vendor"`
 	VendorName         string             `json:"vendor_name"`
 	BaseURL            string             `json:"base_url"`
@@ -191,12 +251,14 @@ type providerCreateReq struct {
 // providerUpdateReq: the scheduling/routing fields alone are a non-credential edit; any of
 // the other fields makes it a full edit, which then needs
 // version and all of them except api_key (absent or empty keeps the stored
-// key), account_mode and openai_protocol (absent or empty keep the stored ones).
+// key), account_mode and openai_protocol (absent or empty keep the stored ones)
+// and fill_missing_user (absent keeps the stored switch).
 type providerUpdateReq struct {
 	Version            *string             `json:"version"`
 	Name               *string             `json:"name"`
 	AccountMode        *string             `json:"account_mode"`
 	OpenAIProtocol     *string             `json:"openai_protocol"`
+	FillMissingUser    *bool               `json:"fill_missing_user"`
 	Vendor             *string             `json:"vendor"`
 	VendorName         *string             `json:"vendor_name"`
 	BaseURL            *string             `json:"base_url"`
@@ -219,9 +281,9 @@ func str(p *string) string {
 
 func (r providerUpdateReq) input() providers.UpdateInput {
 	in := providers.UpdateInput{Schedule: r.providerScheduleReq.input(),
-		Credentials: r.Name != nil || r.AccountMode != nil || r.OpenAIProtocol != nil || r.Vendor != nil || r.VendorName != nil ||
+		Credentials: r.Name != nil || r.AccountMode != nil || r.OpenAIProtocol != nil || r.FillMissingUser != nil || r.Vendor != nil || r.VendorName != nil ||
 			r.BaseURL != nil || r.APIKey != nil || r.MetricsURL != nil || r.Models != nil,
-		Version: str(r.Version), Name: str(r.Name), AccountMode: str(r.AccountMode), OpenAIProtocol: str(r.OpenAIProtocol),
+		Version: str(r.Version), Name: str(r.Name), AccountMode: str(r.AccountMode), OpenAIProtocol: str(r.OpenAIProtocol), FillMissingUser: r.FillMissingUser,
 		Vendor: str(r.Vendor), VendorName: str(r.VendorName), BaseURL: str(r.BaseURL), APIKey: str(r.APIKey), MetricsURL: str(r.MetricsURL),
 		Region: r.Region, PerformanceTier: r.PerformanceTier, TTFTP99ThresholdMs: r.TTFTP99ThresholdMs, MaxDataLevel: r.MaxDataLevel}
 	if r.Models != nil {
@@ -281,6 +343,7 @@ func (a *API) listProviders(c *gin.Context) {
 	for _, p := range ps {
 		out = append(out, toProvider(p, load))
 	}
+	a.withProbes(c.Request.Context(), ps, out)
 	response.Paginated(c, out, int64(total), pg.Page, pg.Size)
 }
 
@@ -289,7 +352,10 @@ func (a *API) providerReply(c *gin.Context, p *providers.Provider, err error) {
 		providerFail(c, err)
 		return
 	}
-	response.Success(c, toProvider(p, a.loadOf(c.Request.Context(), []*providers.Provider{p})))
+	ps := []*providers.Provider{p}
+	out := []providerDTO{toProvider(p, a.loadOf(c.Request.Context(), ps))}
+	a.withProbes(c.Request.Context(), ps, out)
+	response.Success(c, out[0])
 }
 
 func (a *API) getProvider(c *gin.Context) {
@@ -307,7 +373,7 @@ func (a *API) createProvider(c *gin.Context) {
 		return
 	}
 	p, drafts, err := a.d.Providers.Create(c.Request.Context(), actorMemberID(c), providers.CreateInput{Kind: req.Kind, Name: req.Name,
-		Platform: req.Platform, AccountMode: req.AccountMode, OpenAIProtocol: req.OpenAIProtocol, Vendor: req.Vendor, VendorName: req.VendorName, BaseURL: req.BaseURL,
+		Platform: req.Platform, AccountMode: req.AccountMode, OpenAIProtocol: req.OpenAIProtocol, FillMissingUser: req.FillMissingUser, Vendor: req.Vendor, VendorName: req.VendorName, BaseURL: req.BaseURL,
 		APIKey: req.APIKey, MetricsURL: req.MetricsURL, Region: req.Region, PerformanceTier: req.PerformanceTier,
 		TTFTP99ThresholdMs: req.TTFTP99ThresholdMs, MaxDataLevel: req.MaxDataLevel,
 		Models: modelInputs(req.Models), Schedule: req.providerScheduleReq.input(),

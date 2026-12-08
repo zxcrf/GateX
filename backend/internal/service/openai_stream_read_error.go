@@ -73,6 +73,9 @@ func classifyOpenAIUpstreamStreamReadError(err error) (code, message string) {
 		if errors.Is(err, ErrOpenAIUpstreamStreamTruncated) {
 			return OpenAIUpstreamStreamTruncatedCode, "Upstream response stream ended before completion"
 		}
+		if errors.Is(err, ErrOpenAIUpstreamStreamStalled) { // GATEX-HOOK: gatex_stream_truth.go
+			return OpenAIUpstreamStreamStalledCode, "Upstream response stream stalled before completion"
+		}
 		lower := strings.ToLower(err.Error())
 		// net/http's HTTP/2 stream error is unexported. Its stable text contains
 		// "stream error: stream ID ..."; match only the transport signature and

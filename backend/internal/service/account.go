@@ -1939,6 +1939,9 @@ func (a *Account) SupportsOpenAIEndpointCapability(capability OpenAIEndpointCapa
 		return configured["seedance"] && a.Platform == PlatformOpenAI && a.Type == AccountTypeAPIKey &&
 			strings.TrimSpace(a.GetCredential("base_url")) != ""
 	}
+	if capability == OpenAIEndpointCapabilityPassthrough { // GATEX-HOOK: private-protocol passthrough (gatex_custom_passthrough.go)
+		return a.IsCustomPassthroughAccount()
+	}
 	if capability == "" {
 		return true
 	}

@@ -13,6 +13,27 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// The granularity of every trend read: day by default, hour or minute; anything
+// else is a 400 before any read.
+func TestQueryGranularity(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for raw, want := range map[string]string{"": "day", "day": "day", "hour": "hour", "minute": "minute"} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodGet, "/x?granularity="+raw, nil)
+		got, ok := queryGranularity(c)
+		require.True(t, ok, raw)
+		require.Equal(t, want, got, raw)
+	}
+	for _, raw := range []string{"week", "Minute", "second"} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, "/x?granularity="+raw, nil)
+		_, ok := queryGranularity(c)
+		require.False(t, ok, raw)
+		require.Equal(t, http.StatusBadRequest, w.Code, raw)
+	}
+}
+
 // The load of a cached dashboard answer is shared by concurrent callers, so it
 // must not die with the first caller's request.
 func TestDashboardServeLoadSurvivesCallerCancel(t *testing.T) {

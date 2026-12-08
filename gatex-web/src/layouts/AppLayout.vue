@@ -1,11 +1,15 @@
 <template>
   <!-- AIStack (admin)/layout: grey sidebar, white content column; the layout gives the scroll box, the page its gutter. -->
-  <div class="flex h-dvh overflow-hidden bg-surface text-fg">
+  <!-- `relative` here too: what is absolute in the sidebar or the top bar is laid out against the shell, never the document. -->
+  <div class="relative flex h-dvh overflow-hidden bg-surface text-fg">
     <div v-if="menuOpen" class="fixed inset-0 z-20 bg-ink-900/40 md:hidden" @click="menuOpen = false"></div>
     <AppSidebar :open="menuOpen" />
     <div class="flex min-w-0 flex-1 flex-col overflow-hidden bg-surface">
       <TopBar @toggle-menu="menuOpen = !menuOpen" />
-      <main class="min-h-0 flex-1 overflow-auto"><slot /></main>
+      <!-- `relative`: the scroll box is the containing block of everything absolute inside a page (`sr-only` texts, chart
+           overlays). Without it they are laid out against the document, do not scroll with the page and make the
+           document itself taller than the window: a second scroll below the shell, blank, where the sidebar ends. -->
+      <main class="relative min-h-0 flex-1 overflow-auto"><slot /></main>
     </div>
   </div>
 </template>

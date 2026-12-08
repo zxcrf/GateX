@@ -5,7 +5,7 @@ import type { PlatformModelStat, PlatformTrendPoint } from '@/api/adminDashboard
 import { getLatencySummary, getLatencyTrend, type LatencySummary, type LatencyTrend } from '@/api/dashboardAdmin'
 import { loaded, type Loaded } from '@/views/platform/ops/loaded'
 import { sumModels, trendRows, type TokenTotals, type TrendRow } from './dashboardMetrics'
-import { bucketKeys, drillRangeQuery, gatexWindow, hourlyAllowed, rangeFromQuery, refreshedRange, windowTrend, type DashRange, type Granularity } from './dashboardRange'
+import { bucketKeys, drillRangeQuery, fitGranularity, gatexWindow, granularityFromQuery, rangeFromQuery, refreshedRange, windowTrend, type DashRange, type Granularity } from './dashboardRange'
 import { readModels, readTrend } from './dashboardSources'
 import { idlePanel, runPanel, type PanelView } from './panel'
 
@@ -36,8 +36,8 @@ export function useDrill(o: { scope: () => DrillScope; keyId?: () => number; ena
   const router = useRouter()
 
   const range = ref<DashRange>(rangeFromQuery(route.query))
-  const q = route.query.granularity
-  const granularity = ref<Granularity>(String(Array.isArray(q) ? q[0] : q) !== 'day' && hourlyAllowed(range.value) ? 'hour' : 'day')
+  // The address's granularity where the window allows it; else the window's default (`defaultGranularity`).
+  const granularity = ref<Granularity>(granularityFromQuery(route.query.granularity, range.value))
   const keyId = (): number => o.keyId?.() ?? 0
 
   /** The window as every drill-down keeps it in its address. */
@@ -92,8 +92,9 @@ export function useDrill(o: { scope: () => DrillScope; keyId?: () => number; ena
   })
   onBeforeUnmount(() => panels().forEach((p) => p.controller?.abort()))
 
+  /** A window the granularity cannot be read for (minutes past 24 hours, hours past 7 days) takes the window's default. */
   function setRange(r: DashRange): void {
-    if (!hourlyAllowed(r)) granularity.value = 'day'
+    granularity.value = fitGranularity(granularity.value, r)
     range.value = r
   }
   /** A rolling window moves to now, and so does one that runs up to now (today so far); a fixed one is read again (nothing kept from before). */
@@ -118,17 +119,17 @@ export function useDrill(o: { scope: () => DrillScope; keyId?: () => number; ena
     return { loading: models.loading, error: models.error, data: d ? { ...d, rpm: per(d.requests), tpm: per(d.total) } : null }
   })
   const keys = (): string[] => bucketKeys(range.value, granularity.value)
-  /** The token and request trends: upstream's tokens on the window's grid. */
+  /** The token and request trends: the tokens on the window's grid (upstream's by day or hour, GateX's by the minute). */
   const rows = computed<PanelView<TrendRow[]>>(() => ({
     loading: chart.loading,
     error: chart.error,
-    data: chart.data ? trendRows(keys(), windowTrend(chart.data, range.value), []) : null
+    data: chart.data ? trendRows(keys(), windowTrend(chart.data, range.value), [], granularity.value) : null
   }))
   /** The latency trend: GateX's, on the same grid, with its own loading and error (it does not wait for, or fail with, the tokens). */
   const latRows = computed<PanelView<TrendRow[]>>(() => ({
     loading: latTrend.loading,
     error: latTrend.error,
-    data: latTrend.data ? trendRows(keys(), [], latTrend.data.buckets) : null
+    data: latTrend.data ? trendRows(keys(), [], latTrend.data.buckets, granularity.value) : null
   }))
 
   return { range, granularity, readToken, busy, summary, latTrend, models, totals, rows, latRows, setRange, refresh, windowQuery, homeQuery, loadChart, loadSummary, loadLatTrend, loadModels }

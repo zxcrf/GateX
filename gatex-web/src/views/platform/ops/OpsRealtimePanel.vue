@@ -1,7 +1,7 @@
 <template>
   <div class="flex min-w-0 flex-1 flex-col" data-test="ops-throughput">
     <div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-      <h3 class="gx-card-subtitle">{{ t('ops.throughput') }}</h3>
+      <h3 class="gx-kpi-label">{{ t('ops.throughput') }}</h3>
       <span v-if="stale" class="text-caption text-warning-700" data-test="ops-stale-throughput">{{ stale }}</span>
     </div>
     <Segmented class="mt-1.5" :model-value="window" :options="windowOptions" :label="t('ops.realtimeWindow')" data-test="ops-realtime-window" @update:model-value="(w) => emit('update:window', w)" />
@@ -9,14 +9,14 @@
     <PanelError v-if="error && !realtime" class="mt-3" :message="error" data-test="ops-realtime-error" @retry="emit('retry')" />
     <template v-else>
       <!-- Every figure has its name (`dt`, hidden where the unit beside it says it already). -->
-      <dl class="mt-3 flex flex-wrap items-baseline gap-x-5 gap-y-1" data-test="ops-rates">
+      <dl class="mt-2 flex flex-wrap items-baseline gap-x-5 gap-y-1" data-test="ops-rates">
         <div class="flex items-baseline gap-1">
           <dt class="sr-only">{{ t('ops.current') }} {{ t('ops.qps') }}</dt>
-          <dd class="flex items-baseline gap-1"><span class="text-3xl font-bold leading-9 tracking-tight tabular-nums text-fg" data-test="ops-rate-qps">{{ show(qps?.current) }}</span><span class="text-caption text-fg-muted" aria-hidden="true">{{ t('ops.qps') }}</span></dd>
+          <dd class="flex items-baseline gap-1"><span class="gx-kpi-value gx-kpi-value-lg" data-test="ops-rate-qps">{{ show(qps?.current) }}</span><span class="text-caption text-fg-muted" aria-hidden="true">{{ t('ops.qps') }}</span></dd>
         </div>
         <div class="flex items-baseline gap-1">
           <dt class="sr-only">{{ t('ops.current') }} {{ t('ops.tps') }}</dt>
-          <dd class="flex items-baseline gap-1"><span class="text-3xl font-bold leading-9 tracking-tight tabular-nums text-fg" data-test="ops-rate-tps">{{ show(tps?.current) }}</span><span class="text-caption text-fg-muted" aria-hidden="true">{{ t('ops.tps') }}</span></dd>
+          <dd class="flex items-baseline gap-1"><span class="gx-kpi-value gx-kpi-value-lg" data-test="ops-rate-tps">{{ show(tps?.current) }}</span><span class="text-caption text-fg-muted" aria-hidden="true">{{ t('ops.tps') }}</span></dd>
         </div>
       </dl>
       <dl class="mt-2 grid grid-cols-2 gap-x-5 text-body tabular-nums text-fg">

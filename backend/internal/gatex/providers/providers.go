@@ -38,6 +38,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/catalog"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai_compat"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
 // Kinds.
@@ -122,7 +123,50 @@ func (e *PublishedError) Unwrap() error { return ErrCodePublished }
 const (
 	ProtocolChat      = "chat_completions"
 	ProtocolResponses = "responses"
+	// ProtocolPassthrough is a private-protocol small model: the account
+	// serves only the passthrough entry /x/{code}/... (requests forwarded
+	// unchanged, recorded at zero cost) and never a standard endpoint. It is
+	// stored as the account's openai_capabilities, not in its extra, and its
+	// upstream key is optional (most private deployments take none).
+	ProtocolPassthrough = "passthrough"
 )
+
+// capabilitiesKey is upstream's credentials key of an OpenAI account's
+// endpoint capabilities (service.Account.openAIEndpointCapabilitySet).
+const capabilitiesKey = "openai_capabilities"
+
+// isPassthroughCreds reports whether credentials mark a passthrough account.
+func isPassthroughCreds(creds map[string]any) bool {
+	switch caps := creds[capabilitiesKey].(type) {
+	case []any:
+		for _, c := range caps {
+			if s, ok := c.(string); ok && strings.EqualFold(strings.TrimSpace(s), ProtocolPassthrough) {
+				return true
+			}
+		}
+	case []string:
+		for _, s := range caps {
+			if strings.EqualFold(strings.TrimSpace(s), ProtocolPassthrough) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// withProtocolCreds writes the capabilities the protocol implies into creds:
+// passthrough only for ProtocolPassthrough. Leaving passthrough removes the key
+// (upstream then allows the standard text endpoints, its default); any other
+// capabilities an account was given elsewhere are left as they are.
+func withProtocolCreds(creds map[string]any, protocol string) {
+	if protocol == ProtocolPassthrough {
+		creds[capabilitiesKey] = []string{ProtocolPassthrough}
+		return
+	}
+	if isPassthroughCreds(creds) {
+		delete(creds, capabilitiesKey)
+	}
+}
 
 // InputError names the invalid field; it wraps ErrInvalidInput.
 type InputError struct {
@@ -197,10 +241,15 @@ type CreateInput struct {
 	// OpenAIProtocol (openai only): ProtocolChat or ProtocolResponses; ""
 	// picks Responses for OpenAI's own API and Chat Completions otherwise.
 	OpenAIProtocol string
-	Vendor         string
-	VendorName     string
-	BaseURL        string
-	APIKey         string
+	// FillMissingUser (openai only): a Chat Completions request without a user
+	// message is sent with an empty one (service.AccountExtraFillMissingUser),
+	// for upstreams whose chat template refuses a system-only conversation
+	// (Qwen 3.5 and later). A passthrough account never takes it.
+	FillMissingUser    bool
+	Vendor             string
+	VendorName         string
+	BaseURL            string
+	APIKey             string
 	MetricsURL         string
 	Region             string
 	PerformanceTier    string
@@ -214,7 +263,8 @@ type CreateInput struct {
 }
 
 // UpdateInput edits a provider. APIKey empty keeps the stored key,
-// AccountMode and OpenAIProtocol empty keep the stored ones.
+// AccountMode and OpenAIProtocol empty keep the stored ones, FillMissingUser
+// nil keeps the stored switch.
 type UpdateInput struct {
 	// Credentials says the body carries the credential and model fields below
 	// (false: a scheduling/routing-attribute-only edit).
@@ -225,6 +275,7 @@ type UpdateInput struct {
 	Name               string
 	AccountMode        string
 	OpenAIProtocol     string
+	FillMissingUser    *bool
 	Vendor             string
 	VendorName         string
 	BaseURL            string
@@ -390,8 +441,16 @@ func validProtocol(platform, p string) error {
 		return nil
 	case platform != domain.PlatformOpenAI:
 		return invalid("openai_protocol", "only for openai")
-	case p != ProtocolChat && p != ProtocolResponses:
-		return invalid("openai_protocol", "chat_completions or responses")
+	case p != ProtocolChat && p != ProtocolResponses && p != ProtocolPassthrough:
+		return invalid("openai_protocol", "chat_completions, responses or passthrough")
+	}
+	return nil
+}
+
+// validFillMissingUser: the switch is an OpenAI account's.
+func validFillMissingUser(platform string, on bool) error {
+	if on && platform != domain.PlatformOpenAI {
+		return invalid("fill_missing_user", "only for openai")
 	}
 	return nil
 }
@@ -473,8 +532,8 @@ func (in *CreateInput) normalize() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := firstErr(validProtocol(in.Platform, in.OpenAIProtocol), validName(in.Name), validVendor(in.Kind, in.Vendor, in.VendorName),
-		validURL("base_url", in.BaseURL, true), validAPIKey(in.APIKey, true), validURL("metrics_url", in.MetricsURL, false),
+	if err := firstErr(validProtocol(in.Platform, in.OpenAIProtocol), validFillMissingUser(in.Platform, in.FillMissingUser), validName(in.Name), validVendor(in.Kind, in.Vendor, in.VendorName),
+		validURL("base_url", in.BaseURL, true), validAPIKey(in.APIKey, in.OpenAIProtocol != ProtocolPassthrough), validURL("metrics_url", in.MetricsURL, false),
 		validSchedule(in.Schedule), validRoutingAttrs(in.Region, in.PerformanceTier, in.TTFTP99ThresholdMs, in.MaxDataLevel)); err != nil {
 		return "", err
 	}
@@ -602,11 +661,15 @@ func defaultProtocol(baseURL string) string {
 	return ProtocolChat
 }
 
-// protocolOf reads an account's OpenAI protocol back from its extra the way
-// upstream routes it (the mode, else the probe's verdict; "" off openai).
-func protocolOf(platform string, extra map[string]any) string {
+// protocolOf reads an account's OpenAI protocol back: passthrough from its
+// capabilities, otherwise from its extra the way upstream routes it (the mode,
+// else the probe's verdict; "" off openai).
+func protocolOf(platform string, creds, extra map[string]any) string {
 	if platform != domain.PlatformOpenAI {
 		return ""
+	}
+	if isPassthroughCreds(creds) {
+		return ProtocolPassthrough
 	}
 	if !openai_compat.ShouldUseResponsesAPI(extra) {
 		return ProtocolChat
@@ -632,7 +695,7 @@ func openAIExtra(extra map[string]any, protocol, baseURL string) map[string]any 
 		out[k] = v
 	}
 	out[extraResponsesMode] = modeResponses
-	if protocol == ProtocolChat {
+	if protocol == ProtocolChat || protocol == ProtocolPassthrough {
 		out[extraResponsesMode] = modeChatOnly
 	}
 	if protocol == ProtocolResponses && isOfficialOpenAI(baseURL) {
@@ -645,4 +708,21 @@ func openAIExtra(extra map[string]any, protocol, baseURL string) map[string]any 
 	out[extraWSForceHTTP] = true
 	out[extraWSv2Mode] = wsModeOff
 	return out
+}
+
+// withFillMissingUser writes the missing-user switch into an OpenAI account's
+// extra: true when on (never for passthrough, which has no Chat Completions
+// path), the key removed otherwise.
+func withFillMissingUser(extra map[string]any, protocol string, on bool) {
+	if on && protocol != ProtocolPassthrough {
+		extra[service.AccountExtraFillMissingUser] = true
+		return
+	}
+	delete(extra, service.AccountExtraFillMissingUser)
+}
+
+// fillMissingUserOf reads the switch back.
+func fillMissingUserOf(extra map[string]any) bool {
+	on, _ := extra[service.AccountExtraFillMissingUser].(bool)
+	return on
 }

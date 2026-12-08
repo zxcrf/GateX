@@ -52,8 +52,9 @@ describe('运维监控: 并发 / 排队', () => {
   it('the level follows the filter: platforms, then the groups of a platform, then the accounts of a group; a row is the way down', async () => {
     await mount()
     expect(text('[data-test=ops-conc-level]')).toBe('按平台')
-    // anthropic: 18 + 2 of 30 (67 %), 2 queued; one of its two accounts is rate limited. openai: 4 of 30, its only account is in error
-    expect(rows()).toEqual(['Anthropic20 / 30 · 67%可用 1/2限流 1队列 2', 'OpenAI4 / 30 · 13%可用 0/1异常 1'])
+    // anthropic: 18 + 13 of 36 (86 %), 2 queued; one of its two accounts is rate limited. openai: 13 of 84 over five
+    // accounts, one in error and one overloaded (not available), 1 queued
+    expect(rows()).toEqual(['Anthropic31 / 36 · 86%可用 1/2限流 1队列 2', 'OpenAI13 / 84 · 15%可用 3/5异常 1队列 1'])
     expect(ops('concurrency')[0].params.platform).toBeUndefined()
     expect(ops('account-availability')).toHaveLength(1)
 
@@ -62,8 +63,10 @@ describe('运维监控: 并发 / 排队', () => {
     expect(ops('concurrency').at(-1)!.params).toMatchObject({ platform: 'anthropic' })
     expect(ops('account-availability').at(-1)!.params).toMatchObject({ platform: 'anthropic' })
     expect(page.router.currentRoute.value.query.platform).toBe('anthropic')
-    await waitFor(() => rows().length === 1)
+    // its accounts are in two groups: their own and the catalog's public group (a composite group, listed too)
+    await waitFor(() => rows().length === 2)
     expect(rows()[0]).toContain('Claude 标准')
+    expect(rows()[1]).toContain('gatex-public')
 
     click($('[data-test=ops-conc-pick]'))
     await waitFor(() => text('[data-test=ops-conc-level]') === '按账号')
@@ -163,21 +166,90 @@ describe('运维监控: 并发 / 排队', () => {
 })
 
 describe('运维监控: 错误分布 and 错误明细', () => {
-  it('the distribution is a donut of four categories; a category opens the list at its status codes, and the codes can be dropped', async () => {
-    await mount()
-    expect($$('[data-test=ops-error-dist] [data-test=chart-arc]')).toHaveLength(3)
-    // a category keeps its colour: upstream (502...) orange, client (4xx) blue, system (500) red
-    const arcClass = $$('[data-test=ops-error-dist] [data-test=chart-arc]').map((a) => a.getAttribute('class'))
-    expect(arcClass[0]).toContain('stroke-warning-400')
-    expect(arcClass.join(' ')).toContain('stroke-brand-500')
-    click($$('[data-test=ops-error-dist] [data-test=chart-legend-item]')[0])
+  const counts = (o: Record<string, number> = {}) => ({ upstream: 0, upstream_429: 0, upstream_529: 0, platform: 0, client: 0, business_limited: 0, stream_failed: 0, stream_blocked: 0, ...o })
+  /** A summary of known numbers: three reasons, one all SLA, one none, one both; one more of failures inside a stream only. */
+  const FIXED = {
+    start: '',
+    end: '',
+    granularity: 'hour',
+    errors: { available: true, reason: '', retention_days: null, dropped_attempts: 0 },
+    total: 7,
+    sla: 4,
+    classes: counts({ upstream: 3, platform: 1, business_limited: 2, stream_failed: 1 }),
+    recovered: { total: 2, upstream: 2, upstream_429: 0, upstream_529: 0 },
+    reasons: [
+      { key: 'upstream_server_error', count: 3, sla: 3, codes: [502], classes: counts({ upstream: 3 }) },
+      { key: 'no_available_account', count: 2, sla: 1, codes: [503], classes: counts({ platform: 1, business_limited: 1 }) },
+      { key: 'user_limit', count: 1, sla: 0, codes: [429], classes: counts({ business_limited: 1 }) },
+      { key: 'upstream_timeout', count: 1, sla: 0, codes: [504], classes: counts({ stream_failed: 1 }) }
+    ],
+    trend: [{ start: '2026-11-20 10:00', total: 7, classes: counts({ upstream: 3, platform: 1, business_limited: 2, stream_failed: 1 }), recovered: 2 }]
+  }
+  const fixed = () => setMockFault({ method: 'GET', path: '/gatex/admin/dashboard/error-summary', body: { code: 0, message: 'success', data: FIXED } })
+  const openReason = (key: string) => click($(`[data-test=ops-error-reason][data-reason=${key}] [data-test=ops-error-reason-open]`))
+
+  it('the distribution: the total, SLA or not by class, the reasons; a reason opens the list at its codes in its view, and the codes can be dropped', async () => {
+    await mount('/platform/ops', fixed)
+    await waitFor(() => $$('[data-test=ops-error-reason]').length === 4)
+    expect(text('[data-test=ops-error-total]')).toBe('7')
+    expect(text('[data-test=ops-error-sla]')).toBe('4')
+    expect(text('[data-test=ops-error-not-sla]')).toBe('3')
+    expect(text('[data-test=ops-error-recovered]')).toBe('另有 2 次上游失败重试后成功，不算错误')
+    // a class keeps its colour wherever it is drawn: upstream red, business-limited grey
+    expect($('[data-test=ops-error-class][data-class=upstream] span')!.className).toContain('bg-danger-500')
+    expect($('[data-test=ops-error-class][data-class=business_limited] span')!.className).toContain('bg-ink-400')
+    // a failure inside a started stream is the light red in the legend, the share bar and the columns alike
+    expect($('[data-test=ops-error-class][data-class=stream_failed] span')!.className).toContain('bg-danger-300')
+    expect($$('[data-test=ops-error-split] span')[3].className).toContain('bg-danger-300')
+    expect($$('[data-test=ops-error-bucket] span').filter((s) => s.className.includes('bg-danger-300'))).toHaveLength(1)
+    // the share bar: a segment grows with its count
+    expect($$('[data-test=ops-error-split] span').map((s) => s.getAttribute('style'))).toEqual([3, 1, 2, 1].map((n) => `flex-grow: ${n};`))
+    // the failures inside a started stream are not in the error list: that reason opens nothing, and says why
+    const inStream = $('[data-test=ops-error-reason][data-reason=upstream_timeout]')!
+    expect(inStream.querySelector('[data-test=ops-error-reason-open]')).toBeNull()
+    expect(inStream.querySelector('td > span')!.getAttribute('title')).toContain('不在错误明细列表里')
+    const asked = ops('request-errors').length
+    click(inStream)
+    await flushPromises()
+    expect(ops('request-errors')).toHaveLength(asked)
+
+    // every error of the reason counts against the SLA: 计入 SLA; all are the upstream's: its owner
+    openReason('upstream_server_error')
     await waitFor(() => errorRows().length === 3)
     expect(text('[data-test=ops-errors-codes]')).toContain('状态码：502')
-    expect(ops('request-errors')[0].params).toMatchObject({ status_codes: '502', view: 'errors' })
+    expect(ops('request-errors').at(-1)!.params).toMatchObject({ status_codes: '502', view: 'errors', error_owner: 'provider' })
+    // the owner is a preset: the 更多 panel stays closed (the codes line is not covered), the filter button counts it
+    expect($('[data-test=ops-errors-filters] [data-test=query-filter-more]')!.style.display).toBe('none')
+    expect($('[data-test=ops-errors-filters] [data-test=qf-badge]')!.textContent!.trim()).toBe('1')
+    // none does: 不计入 SLA (the business-limited 429 of the mock), of no one owner
+    openReason('user_limit')
+    await waitFor(() => ops('request-errors').at(-1)!.params.view === 'excluded' && errorRows().length === 1)
+    expect(ops('request-errors').at(-1)!.params).toMatchObject({ status_codes: '429', view: 'excluded' })
+    expect(ops('request-errors').at(-1)!.params.error_owner).toBeUndefined()
+    expect($('[data-test=ops-errors-filters] [data-test=qf-badge]')).toBeNull()
+    expect(errorRows()[0].textContent).toContain('429')
+    // some do: 全部
+    openReason('no_available_account')
+    await waitFor(() => ops('request-errors').at(-1)!.params.view === 'all')
+    expect(ops('request-errors').at(-1)!.params).toMatchObject({ status_codes: '503' })
+    expect(ops('request-errors').at(-1)!.params.error_owner).toBeUndefined()
+
+    openReason('upstream_server_error')
+    await waitFor(() => ops('request-errors').at(-1)!.params.status_codes === '502' && errorRows().length === 3)
     click($('[data-test=ops-errors-codes-clear]'))
     await waitFor(() => errorRows().length === 5)
     expect(ops('request-errors').at(-1)!.params.status_codes).toBeUndefined()
     expect($('[data-test=ops-errors-codes]')).toBeNull()
+  })
+
+  it('全部错误请求 opens the list in the SLA view, without codes, after a reason opened it elsewhere', async () => {
+    await mount('/platform/ops', fixed)
+    await waitFor(() => $$('[data-test=ops-error-reason]').length === 4)
+    openReason('user_limit')
+    await waitFor(() => errorRows().length === 1)
+    click($('[data-test=ops-all-errors]'))
+    await waitFor(() => ops('request-errors').at(-1)!.params.view === 'errors' && errorRows().length === 5)
+    expect(ops('request-errors').at(-1)!.params.status_codes).toBeUndefined()
   })
 
   it('请求错误 from the card: search, status, phase, owner, view and sort are asked of the server; reset goes back to the default view', async () => {

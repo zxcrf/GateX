@@ -448,31 +448,73 @@ func TestGatexTripwire_HookMarkerTable(t *testing.T) {
 		// Rate-limit policies: the per-request admission (after upstream RPM), the token count after
 		// billing (repo and legacy paths), the 429 rendering, an OpenAI WebSocket session's first-turn
 		// close and later turns, and the ops error log's "local business limit" classification.
-		"internal/service/billing_cache_service.go":   1,
+		"internal/service/billing_cache_service.go":          1,
 		"internal/service/gateway_usage_billing.go":          3, // + routing health telemetry decoupled from billing (recordGatexRoutingUsageSuccess)
 		"internal/handler/gateway_handler.go":                  5, // + preserve QoS error messages after classifyNoAccountErrorFromGin + QoS 429 system log skip
 		"internal/handler/gateway_handler_chat_completions.go": 1, // QoS 429 system log skip
 		"internal/handler/gateway_handler_responses.go":        1, // QoS 429 system log skip
 		"internal/handler/gateway_systemone.go":                1, // QoS 429 system log skip
 		"internal/handler/no_account_error.go":                 1, // gatexClassifyNoAccountError override for fallback/zero-capacity errors
-		"internal/handler/openai_gateway_handler.go":           9, // + member model grants on WS later turns + WS exact-case allowlist check + image slot + cross-model fallback + QoS 429 system log skip
+		"internal/handler/openai_gateway_handler.go":           11, // + member model grants on WS later turns + WS exact-case allowlist + route check + image slot + cross-model fallback + QoS 429 skip
 		"internal/handler/openai_chat_completions.go":          1, // cross-model fallback on ChatCompletions
-		"internal/handler/ops_error_logger.go":                 4, // + worker cap + QoS 429 folding
+		"internal/handler/ops_error_logger.go":                 6, // + live in-flight notes + worker cap + QoS 429 folding
 		// QoS concurrency bridge, execution release guard, slot acquisition order, and error rendering.
-		"internal/handler/gateway_helper.go":               4,
-		"internal/handler/openai_images.go":                1,
-		"internal/handler/grok_media.go":                   1,
-		"internal/handler/gemini_v1beta_handler.go":        2, // + QoS 429 system log skip
-		"internal/handler/gemini_cached_contents_handler.go": 1, // + QoS 429 system log skip
-		"internal/handler/concurrency_error_response.go":   1,
+		"internal/handler/gateway_helper.go":                  4,
+		"internal/handler/openai_images.go":                   1,
+		"internal/handler/grok_media.go":                      1,
+		"internal/handler/gemini_v1beta_handler.go":           2, // + QoS 429 system log skip
+		"internal/handler/gemini_cached_contents_handler.go":  1, // + QoS 429 system log skip
+		"internal/handler/concurrency_error_response.go":      1,
 		// Unified routing engine & full-protocol execution telemetry across OpenAI and Gateway pipelines.
-		"internal/service/openai_account_scheduler.go":  7, // + GateX engine forces the advanced scheduler; soft sticky no longer short-circuits
-		"internal/service/gateway_scheduling.go":        4, // + engine bypass of layer 1.5 legacy sticky, Gatex routing invocation, skip account wait, fail-open account slot acquire
-		"internal/service/openai_gateway_scheduling.go": 2, // fail-open account slot acquire + transient DB recheck snapshot fallback
-		"internal/service/openai_gateway_usage.go":      1, // routing health telemetry before the simple-mode early return
-		"internal/service/ops_upstream_context.go":      1,
-		// Gateway chains: the request-log tap and the member model grants around the group allowlist.
-		"internal/server/routes/gateway.go": 2,
+		"internal/service/openai_account_scheduler.go":        7, // + GateX engine forces the advanced scheduler; soft sticky no longer short-circuits
+		"internal/service/gateway_scheduling.go":              4, // + engine bypass of layer 1.5 legacy sticky, Gatex routing invocation, skip account wait, fail-open account slot acquire
+		"internal/service/openai_gateway_scheduling.go":       2, // fail-open account slot acquire + transient DB recheck snapshot fallback
+		"internal/service/openai_gateway_usage.go":            3, // passthrough usage + routing health telemetry before simple-mode early return
+		"internal/service/ops_upstream_context.go":            1,
+		// Stream truth (gatex_stream_truth.go): the first token is the first output frame, and a stream
+		// the upstream left silent until the client gave up is an upstream failure, not a success.
+		"internal/service/openai_gateway_chat_completions_raw.go": 3,
+		"internal/service/openai_stream_read_error.go":            1,
+		// Gateway chains: the request-log tap and the member model grants around the group allowlist,
+		// the public group's route check in the two composite route middlewares, the
+		// fixed-path passthrough routes of gatex.fixed_passthrough (routes/gatex_custom_passthrough.go),
+		// /v1/rerank (its text body limit, its route, and its composite route endpoint: embeddings),
+		// and the OpenAI-only endpoints' platform gate, which lets a composite call without a readable
+		// model reach the handler's 400 (middleware.GatexCompositeModelUnreadable).
+		"internal/server/routes/gateway.go": 9,
+		// Passthrough (service/gatex_custom_passthrough.go): the passthrough capability, the
+		// zero-cost RecordOnly usage row (field and cost), and no balance gate on the key for a
+		// call that is never charged.
+		"internal/service/account.go":                1,
+		"internal/server/middleware/api_key_auth.go": 1,
+		// Rerank (/v1/rerank, served like embeddings): its inbound endpoint name, the handler that
+		// shares the embeddings path, and in the service the endpoint switch and the token count read
+		// from meta.tokens / meta.billed_units.
+		"internal/handler/endpoint.go":          1,
+		"internal/handler/openai_embeddings.go": 1,
+		"internal/service/openai_embeddings.go": 2,
+		// Chat <-> Responses usage conversion keeps image/audio input counts.
+		"internal/pkg/apicompat/types.go":                            1,
+		"internal/pkg/apicompat/chatcompletions_responses_bridge.go": 1,
+		"internal/pkg/apicompat/responses_to_chatcompletions.go":     1,
+		// Catalog aliases (映射): the user's own records list (GET /usage, not the dashboard) finds a
+		// standard model's alias calls (usagestats.ModelSourceGatexAnyName; predicate in
+		// repository/gatex_usage_model_filter.go),
+		// and the model plaza and the 可用渠道 page list the public group's models through the
+		// member's grants projection.
+		"internal/handler/usage_handler.go":     1,
+		"internal/repository/usage_log_repo.go": 2,
+		// RPM / TPM (系统指标): TPM sums all four token kinds, cache included, like every other token total.
+		"internal/repository/usage_log_repo_dashboard.go": 1,
+		"internal/handler/model_plaza_handler.go":         1,
+		"internal/handler/available_channel_handler.go":   1,
+		// Pause probe (internal/gatex/pauseprobe): the GateX-owned per-kind clears and the note that
+		// tells the 429 fallback (no reset time) from an upstream rate-limit window.
+		"internal/service/gatex_pause_probe.go": 1,
+		"internal/service/ratelimit_service.go": 1,
+		// Missing user message (gatex_fill_user.go): an account that asks for it gets an empty user
+		// message on a Chat Completions request that has none, before any protocol routing.
+		"internal/service/openai_gateway_chat_completions.go": 1,
 	}
 	got := map[string]int{}
 	for rel, f := range repoFiles(t) {
@@ -509,6 +551,17 @@ func TestGatexTripwire_ModelGrantHooks(t *testing.T) {
 	require.Equal(t, 1, strings.Count(string(ws), "blockedModelAllowlistCandidate(middleware2.GatexProjectGroup(apiKey.Group, apiKey.UserID), candidates)"))
 	require.Equal(t, 3, strings.Count(string(ws), "blockedModelAllowlistCandidate("),
 		"the definition, the first frame (gin-key copy) and later turns (re-projected)")
+	// The route a composite call is served through: checked in both composite
+	// route middlewares and on a WebSocket session's first frame and later turns.
+	require.Equal(t, 2, strings.Count(string(routes), "if middleware.GatexRefuseRoute(c, apiKey, model, decision) { // GATEX-HOOK"))
+	require.Equal(t, 2, strings.Count(string(routes), "resolver.Resolve("), "every composite resolution of the routes is checked")
+	refuse := strings.Index(string(routes), "if middleware.GatexRefuseRoute(c, apiKey, model, decision) { // GATEX-HOOK")
+	ambiguous := strings.Index(string(routes), "if decision.OAuthAmbiguous() {")
+	require.Equal(t, 1, strings.Count(string(routes), "if decision.OAuthAmbiguous() {"))
+	require.True(t, refuse >= 0 && refuse < ambiguous, "the public group's refusal precedes the 400 that names the group's accounts")
+	require.Equal(t, 1, strings.Count(string(ws), "gatexWSRouteRefusal(c, apiKey, reqModel, decision)"))
+	require.Equal(t, 1, strings.Count(string(ws), "gatexWSRouteRefusal(c, apiKey, model, gatexWSSessionRoute(ctx))"))
+	require.Equal(t, 1, strings.Count(string(ws), "h.compositeResolver.Resolve("), "the session resolves its route once")
 }
 
 // TestGatexTripwire_GuardPlacement checks, per upstream function, that the guard

@@ -534,3 +534,16 @@ func call(t testing.TB, srv *httptest.Server, method, path string, header map[st
 }
 
 func jsonHeader() map[string]string { return map[string]string{"Content-Type": "application/json"} }
+
+// encode writes the two NDJSON lines of d, made to fit maxDocumentBytes: the
+// writer's own steps (plan, fit, appendTo) for one document, for the tests.
+func (s *Service) encode(d *document) ([]byte, error) {
+	p, err := s.plan(d)
+	if err == nil {
+		err = p.fit()
+	}
+	if err != nil {
+		return nil, err
+	}
+	return p.appendTo(make([]byte, 0, p.size())), nil
+}

@@ -1,5 +1,24 @@
 <template>
   <GxModal :show="show" :title="t('limits.editTitle', { name: label })" size="lg" @close="emit('close')">
+    <!-- 用户管理: one upstream account per membership, each with its own limits; the administrator picks which. -->
+    <template v-if="picking">
+      <GxAlert v-if="accounts.length === 0" type="warning" data-test="limits-no-account">{{ t('limits.noAccount') }}</GxAlert>
+      <div v-else-if="accounts.length > 1" class="gx-form-item mb-5" data-test="limits-account-field">
+        <label for="limits-account" class="gx-form-label">{{ t('limits.account') }}</label>
+        <GxSelect
+          id="limits-account"
+          :model-value="picked"
+          :options="accountOptions"
+          :placeholder="t('limits.accountPlaceholder')"
+          :aria-label="t('limits.account')"
+          :searchable="false"
+          :disabled="submitting"
+          data-test="limits-account"
+          @update:model-value="(v) => (picked = typeof v === 'number' ? v : null)"
+        />
+      </div>
+    </template>
+
     <!-- The dialog starts from a fresh read of this member, never from the row of the list. -->
     <div v-if="loading" class="space-y-3" data-test="limits-loading">
       <GxSkeleton height="34px" />
@@ -124,6 +143,7 @@ import {
   type PlatformQuotaInput,
   type QuotaWindow
 } from '@/api/limits'
+import type { MemberView } from '@/api/types'
 import { GxAlert, GxButton, GxConfirmDialog, GxInput, GxModal, GxSelect, GxSkeleton, GxTag, useToast } from '@/components/base'
 import { formatMoney } from '@/components/house'
 
@@ -149,10 +169,27 @@ import { formatMoney } from '@/components/house'
  * are rebuilt from that answer, platforms the dialog did not hold included. It is offered only while the
  * form has no unsaved change, so that rebuilding never throws typed values away.
  */
-const props = defineProps<{ show: boolean; memberId: number | null; label: string }>()
+const props = defineProps<{
+  show: boolean
+  memberId: number | null
+  label: string
+  /**
+   * A person's memberships (用户管理): the administrator picks the account whose limits are edited. Removed
+   * memberships are not offered; a single one is taken without asking. When given, `memberId` is not used.
+   */
+  memberships?: MemberView[] | null
+}>()
 const emit = defineEmits<{ (e: 'close'): void; (e: 'saved', m: MemberLimits): void; (e: 'changed', m: MemberLimits): void }>()
 const { t } = useI18n()
 const toast = useToast()
+
+const picking = computed(() => !!props.memberships)
+const accounts = computed(() => (props.memberships ?? []).filter((m) => m.status !== 'removed'))
+const accountOptions = computed(() => accounts.value.map((m) => ({ value: m.id, label: `${m.team.name}（${m.team.code}）` })))
+/** The membership picked in the account field (person mode). */
+const picked = ref<number | null>(null)
+/** The member whose limits the dialog reads and writes. */
+const targetId = computed(() => (picking.value ? picked.value : props.memberId))
 
 /** Largest concurrency / RPM the server accepts (teamsvc.MaxLimitValue). */
 const MAX_LIMIT = 1_000_000
@@ -195,13 +232,17 @@ function fill(m: MemberLimits): void {
 
 let seq = 0
 async function load(): Promise<void> {
-  if (props.memberId === null) return
+  const id = targetId.value
   const mine = ++seq
-  loading.value = true
-  loadError.value = ''
   base.value = null
+  loadError.value = ''
+  if (id === null) {
+    loading.value = false
+    return
+  }
+  loading.value = true
   try {
-    const m = await getMemberLimits(props.memberId)
+    const m = await getMemberLimits(id)
     if (mine === seq) fill(m)
   } catch (e) {
     if (mine === seq) loadError.value = errorMessage(e, t('house.list.loadFailed'))
@@ -209,8 +250,16 @@ async function load(): Promise<void> {
     if (mine === seq) loading.value = false
   }
 }
+// Person mode: on opening, a single account is taken; with several the administrator picks one.
 watch(
-  () => [props.show, props.memberId] as const,
+  () => [props.show, props.memberships] as const,
+  ([open]) => {
+    if (open && picking.value) picked.value = accounts.value.length === 1 ? accounts.value[0].id : null
+  },
+  { immediate: true }
+)
+watch(
+  () => [props.show, targetId.value] as const,
   ([open]) => {
     if (open) void load()
     else seq++
@@ -288,12 +337,13 @@ function build(): LimitsPatch | null {
 }
 
 async function submit(): Promise<void> {
-  if (submitting.value || props.memberId === null || saveBlocked.value) return
+  const id = targetId.value
+  if (submitting.value || id === null || saveBlocked.value) return
   const body = build()
   if (!body) return
   submitting.value = true
   try {
-    const saved = await patchMemberLimits(props.memberId, body)
+    const saved = await patchMemberLimits(id, body)
     toast.success(t('limits.saved'))
     emit('saved', saved)
   } catch (e) {
@@ -320,10 +370,11 @@ const resetting = ref('')
 async function doReset(): Promise<void> {
   const target = askReset.value
   askReset.value = null
-  if (!target || props.memberId === null || dirty.value) return
+  const id = targetId.value
+  if (!target || id === null || dirty.value) return
   resetting.value = `${target.platform}.${target.window}`
   try {
-    const updated = await resetMemberQuota(props.memberId, target.platform, target.window)
+    const updated = await resetMemberQuota(id, target.platform, target.window)
     // The answer is the truth now, version included: the form is rebuilt from it (nothing was typed, see `dirty`).
     fill(updated)
     toast.success(t('limits.resetDone'))

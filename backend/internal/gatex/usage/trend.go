@@ -19,6 +19,9 @@ import (
 const (
 	GranularityDay  = "day"
 	GranularityHour = "hour"
+	// GranularityMinute buckets are wall-clock minutes, for a range of at most
+	// MaxMinuteRange (ErrMinuteRangeTooLarge).
+	GranularityMinute = "minute"
 )
 
 // Totals are request, token and cost sums.
@@ -150,16 +153,24 @@ func nextHour(b time.Time) time.Time {
 	return zs.Add(time.Hour - intoHour(zs))
 }
 
-// bucketStarts lists the starts of the day or hour buckets that cover
+// bucketStarts lists the starts of the day, hour or minute buckets that cover
 // [start, end) in loc. Days follow the calendar of loc (23 or 25 hours across a
 // DST change). Hours are wall-clock hours of loc, aligned bucket by bucket, so
 // they stay on the clock across any offset change, whole-hour or not. A whole
 // wall-clock hour that occurs twice is two buckets; an hour the clock is set
-// back inside (a 30-minute change) is one longer bucket.
-func bucketStarts(start, end time.Time, hourly bool, loc *time.Location) []time.Time {
+// back inside (a 30-minute change) is one longer bucket. Minutes are whole
+// minutes of absolute time, which are the wall clock's in every zone (offsets
+// are whole minutes): a minute that occurs twice is two buckets.
+func bucketStarts(start, end time.Time, granularity string, loc *time.Location) []time.Time {
 	s := start.In(loc)
 	var out []time.Time
-	if hourly {
+	switch granularity {
+	case GranularityMinute:
+		for b := s.Truncate(time.Minute); b.Before(end); b = b.Add(time.Minute) {
+			out = append(out, b)
+		}
+		return out
+	case GranularityHour:
 		for b := hourStart(s); b.Before(end); b = nextHour(b) {
 			out = append(out, b)
 		}
@@ -176,18 +187,14 @@ func bucketStarts(start, end time.Time, hourly bool, loc *time.Location) []time.
 }
 
 // Trend returns the usage of teamID (and its descendants with subtree) in
-// [start, end) per day or hour of loc. Hourly buckets are limited to
-// MaxHourlyRange (ErrHourlyRangeTooLarge).
+// [start, end) per day, hour or minute of loc. Hourly and minute buckets are
+// limited to MaxHourlyRange and MaxMinuteRange (CheckGranularity).
 func (s *Service) Trend(ctx context.Context, actorScopePath string, platform bool, teamID int64, subtree bool, start, end time.Time, granularity string, loc *time.Location) (*TrendResult, error) {
 	if err := checkRange(start, end); err != nil {
 		return nil, err
 	}
-	hourly := granularity == GranularityHour
-	if !hourly && granularity != GranularityDay {
-		return nil, fmt.Errorf("gatex usage: unknown granularity %q", granularity)
-	}
-	if hourly && end.Sub(start) > MaxHourlyRange {
-		return nil, ErrHourlyRangeTooLarge
+	if err := CheckGranularity(granularity, start, end); err != nil {
+		return nil, err
 	}
 	if loc == nil {
 		loc = time.UTC
@@ -196,7 +203,7 @@ func (s *Service) Trend(ctx context.Context, actorScopePath string, platform boo
 	if err != nil {
 		return nil, err
 	}
-	starts := bucketStarts(start, end, hourly, loc)
+	starts := bucketStarts(start, end, granularity, loc)
 	res := &TrendResult{Granularity: granularity, Timezone: loc.String(), Start: start.In(loc), End: end.In(loc), Buckets: make([]Bucket, len(starts))}
 	bounds := make([]string, len(starts))
 	for i, b := range starts {

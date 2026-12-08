@@ -1,12 +1,12 @@
 <template>
   <GxEmpty v-if="empty" :style="{ height: `${height}px` }" data-test="chart-empty">{{ t('chart.noData') }}</GxEmpty>
 
-  <!-- Several series (recharts look of AIStack's dashboard): a centred dot legend, value ticks on both sides, dashed
-       grid, smooth lines, a tooltip card at the pointer. -->
-  <figure v-else-if="multi" class="m-0" data-test="chart-multi">
-    <ul class="mb-2 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-caption" data-test="chart-legend">
-      <li v-for="(s, i) in series" :key="s.key" :class="['flex items-center gap-1', colour(s, i).text]" :data-test="`chart-legend-${s.key}`">
-        <span :class="['h-2.5 w-2.5 shrink-0 rounded-full', s.dashed ? 'border-2 border-current' : colour(s, i).bg]" aria-hidden="true"></span>
+  <!-- Several series: a dot legend at the left under the card's title (the dot carries the colour, the name is plain
+       text), value ticks on both sides, dashed grid, smooth lines, a tooltip card at the pointer. -->
+  <figure v-else-if="multi" class="relative m-0" data-test="chart-multi">
+    <ul class="mb-2 flex min-h-[16px] flex-wrap items-center gap-x-4 gap-y-1 text-caption text-fg-muted" data-test="chart-legend">
+      <li v-for="(s, i) in series" :key="s.key" class="flex items-center gap-1.5" :data-test="`chart-legend-${s.key}`">
+        <span :class="['h-2 w-2 shrink-0 rounded-full', colour(s, i).text, s.dashed ? 'border-2 border-current' : colour(s, i).bg]" aria-hidden="true"></span>
         <span>{{ s.label }}</span>
       </li>
     </ul>
@@ -58,18 +58,22 @@
         </svg>
         <!-- the cursor at the active position -->
         <span v-if="active !== null" class="pointer-events-none absolute inset-y-0 w-px bg-ink-200" :style="{ left: `${xPct(active)}%` }" aria-hidden="true"></span>
-        <!-- A column per x position, centred on its point: hovering or touching it names the time and every series' value there. -->
+        <!-- A column per x position, centred on its point: hovering or touching it names the time and every series' value there.
+             Past DENSE positions (a day by the minute) one band finds the position under the pointer instead. -->
         <div class="absolute inset-0" aria-hidden="true">
-          <span
-            v-for="(_label, i) in labels"
-            :key="i"
-            class="absolute top-0 h-full"
-            :style="column(i)"
-            :title="hoverText(i)"
-            data-test="chart-hover"
-            @mouseenter="active = i"
-            @click="active = i"
-          ></span>
+          <span v-if="dense" class="absolute inset-0" data-test="chart-hover-band" @mousemove="pointAt" @click="pointAt"></span>
+          <template v-else>
+            <span
+              v-for="(_label, i) in labels"
+              :key="i"
+              class="absolute top-0 h-full"
+              :style="column(i)"
+              :title="hoverText(i)"
+              data-test="chart-hover"
+              @mouseenter="active = i"
+              @click="active = i"
+            ></span>
+          </template>
         </div>
         <div
           v-if="active !== null"
@@ -107,15 +111,15 @@
       :aria-label="ariaLabel || t('chart.line')"
     >
       <line v-for="g in grid" :key="g" x1="0" :x2="W" :y1="g" :y2="g" stroke="var(--border)" stroke-width="1" stroke-dasharray="2 4" vector-effect="non-scaling-stroke" />
-      <path v-if="area && cs.length > 1" :d="shape.area" class="fill-brand-500 opacity-10" data-test="chart-area" />
-      <path v-if="cs.length > 1" :d="shape.line" fill="none" class="stroke-brand-500" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke" data-test="chart-line-path" />
+      <path v-if="area && cs.length > 1" :d="shape.area" :class="[one.fill, 'opacity-10']" data-test="chart-area" />
+      <path v-if="cs.length > 1" :d="shape.line" fill="none" :class="one.stroke" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke" data-test="chart-line-path" />
     </svg>
     <!-- Dots are HTML so they stay round while the SVG stretches; shown on hover (recharts activeDot). -->
     <div class="pointer-events-none relative -mt-[var(--h)]" :style="{ '--h': `${height}px`, height: `${height}px` }" aria-hidden="true">
       <span
         v-for="(c, i) in cs"
         :key="i"
-        :class="['pointer-events-auto absolute h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-surface bg-brand-500 transition-opacity', cs.length > 1 ? 'opacity-0 hover:opacity-100' : '']"
+        :class="['pointer-events-auto absolute h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-surface transition-opacity', one.bg, cs.length > 1 ? 'opacity-0 hover:opacity-100' : '']"
         :style="{ left: `${(c.x / W) * 100}%`, top: `${c.y}px` }"
         :title="`${c.label} · ${format(c.value)}`"
         data-test="chart-point"
@@ -133,7 +137,7 @@ import GxEmpty from '../base/GxEmpty.vue'
 import { computed, ref } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
-import { coords, dataMax, niceTicks, SERIES_CLASSES, smoothPaths, type ChartPoint, type ChartSeries } from './scale'
+import { coords, dataMax, niceTicks, seriesClasses, smoothPaths, type ChartPoint, type ChartSeries, type SeriesClasses } from './scale'
 
 const props = withDefaults(
   defineProps<{
@@ -143,6 +147,8 @@ const props = withDefaults(
     series?: ChartSeries[]
     /** Fill under the line (the first series of a multi-series chart). */
     area?: boolean
+    /** The colour of the one-series chart (a metric's, metricColours.ts); the brand's when absent. */
+    tone?: SeriesClasses
     height?: number
     ariaLabel?: string
     /** Formats a value of the left axis and of a series without its own formatter. */
@@ -150,7 +156,7 @@ const props = withDefaults(
     /** Formats the ticks of the left axis where the values are written otherwise (a count rounds, a tick 0.25 must not). */
     formatTick?: (n: number) => string
   }>(),
-  { points: () => [], series: undefined, area: false, height: 160, ariaLabel: undefined, formatValue: undefined, formatTick: undefined }
+  { points: () => [], series: undefined, area: false, tone: undefined, height: 160, ariaLabel: undefined, formatValue: undefined, formatTick: undefined }
 )
 
 const { t } = useI18n()
@@ -159,6 +165,7 @@ const multi = computed(() => (props.series?.length ?? 0) > 0)
 const empty = computed(() => (multi.value ? (props.series ?? []).every((s) => s.points.length === 0) : props.points.length === 0))
 
 /* ---- one series ---- */
+const one = computed(() => props.tone ?? seriesClasses(undefined, 0))
 const cs = computed(() => coords(props.points, W, props.height))
 const shape = computed(() => smoothPaths(cs.value, props.height))
 const grid = computed(() => [6, props.height / 2, props.height - 6])
@@ -196,7 +203,7 @@ const drawn = computed(() =>
     return { ...s, cs: list, shape: smoothPaths(list, props.height) }
   })
 )
-const colour = (s: ChartSeries, i: number) => SERIES_CLASSES[(s.colour ?? i) % SERIES_CLASSES.length]
+const colour = (s: ChartSeries, i: number) => seriesClasses(s.colour, i)
 const valueOf = (s: ChartSeries, i: number): string => {
   const v = s.points[i]?.value
   if (v === undefined || !Number.isFinite(v)) return '-'
@@ -204,6 +211,17 @@ const valueOf = (s: ChartSeries, i: number): string => {
   return f ? f(v) : String(v)
 }
 const active = ref<number | null>(null)
+/** Past this many positions there is no column per position (each with its own text): one band reads the pointer. */
+const DENSE = 240
+const dense = computed(() => labels.value.length > DENSE)
+/** The position under the pointer on the band: the nearest point (`coords` places position i at 6 + (W - 12) i / (n - 1)). */
+function pointAt(e: MouseEvent): void {
+  const n = labels.value.length
+  const box = (e.currentTarget as HTMLElement).getBoundingClientRect()
+  if (n === 0 || box.width <= 0) return
+  const x = ((e.clientX - box.left) / box.width) * W
+  active.value = Math.min(n - 1, Math.max(0, Math.round(((x - 6) / (W - 12)) * (n - 1))))
+}
 /** The box of the hover column of position `i`: centred on the point the chart draws there (see `coords`). */
 function column(i: number): { left: string; width: string } {
   const n = labels.value.length

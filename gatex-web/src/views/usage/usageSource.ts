@@ -1,7 +1,6 @@
 import {
   getTeamUsageRecord,
   getUsageRecord,
-  getUsageStats,
   fromPlatformRecord,
   fromTeamRecord,
   getMyUsageExtras,
@@ -14,7 +13,6 @@ import {
   type UsageExtras,
   type UsageRecord
 } from '@/api/usageRecords'
-import { teamUsage } from '@/api/team'
 import { formatDate } from '@/components/house'
 import { i18n } from '@/i18n'
 import type { UsageScope } from './platformColumns'
@@ -47,18 +45,6 @@ export interface UsageListQuery<V = UsageFilterValues> {
   fresh?: boolean
 }
 
-/** The numbers of the stats strip. */
-export interface UsageSummary {
-  requests: number
-  tokens: number
-  /** What was charged, USD. */
-  cost: number
-  /** Average duration; absent when the source has none. */
-  durationMs?: number
-  /** Members counted (team list). */
-  members?: number
-}
-
 /**
  * What a list adds to the export (and the detail) beyond the common fields: whose call it was (member / team /
  * user), the serving account, and the response id with the status code (GateX's lists carry it; the own list has
@@ -88,11 +74,6 @@ export interface UsageSource<V = UsageFilterValues> {
    * the wait, and only the rest is asked.
    */
   enrich?(items: UsageRecord[], signal: AbortSignal, answered?: Map<string, unknown>): Promise<UsageRecord[]>
-  /**
-   * Summary of the filtered range; absent = no stats strip. `null` = the summary endpoint cannot apply the
-   * filters in use, so the strip says "not applicable" instead of showing numbers of a wider set.
-   */
-  stats?(filters: V, signal: AbortSignal): Promise<UsageSummary | null>
   /** One record by id (the detail drawer refreshes from it). */
   detail?(id: number, signal: AbortSignal): Promise<UsageRecord>
   /** Every row is a call of the signed-in member (the own list). */
@@ -148,10 +129,6 @@ export const ownUsageSource: UsageSource<UsageFilterValues> = {
     return { items: res.items, total: res.total }
   },
   enrich: withUsageExtras,
-  async stats(filters, signal) {
-    const s = await getUsageStats(toUsageParams(filters), signal)
-    return { requests: s.total_requests, tokens: s.total_tokens, cost: s.total_actual_cost, durationMs: s.average_duration_ms }
-  },
   detail: (id, signal) => getUsageRecord(id, signal),
   range: (filters) => effectiveRange(filters.range)
 }
@@ -175,6 +152,7 @@ export function toTeamRecordParams(f: TeamUsageFilterValues): TeamUsageRecordPar
     timezone: browserTimezone(),
     subtree: f.subtree || undefined,
     member_id: f.member ?? undefined,
+    api_key_id: f.key ?? undefined,
     model: f.model.trim() || undefined,
     // as typed: the server matches the stored id or `client:` + it (the list shows the bare id)
     request_id: f.request.trim() || undefined,
@@ -186,13 +164,10 @@ export function toTeamRecordParams(f: TeamUsageFilterValues): TeamUsageRecordPar
 
 /**
  * The records of a team (and, with 含下级, of its descendants): GateX's team endpoint, keyset cursor paging.
- * `ownTeamId` is the team used while the filter names none. The count (`with_total`, a count over the filtered set
- * on top of the stats query) is asked for once per query: on its first page when the filters are new, when 搜索
+ * `ownTeamId` is the team used while the filter names none. The count (`with_total`, a count over the filtered set)
+ * is asked for once per query: on its first page when the filters are new, when 搜索
  * applies the same filters again, or when no count is held (the first load failed: its retry counts). A sort or
  * page-size change, paging and the way back to page 1 keep the count held (the server may answer without one).
- *
- * The summary is GET /teams/:id/usage for the same team, subtree flag and range. That endpoint knows no
- * member, model, request-id, response-id, stream or billing filter, so with any of them set there is no summary (`null`).
  */
 export function teamUsageSource(ownTeamId: () => number): UsageSource<TeamUsageFilterValues> {
   const teamOf = (f: TeamUsageFilterValues): number => f.team ?? ownTeamId()
@@ -222,12 +197,6 @@ export function teamUsageSource(ownTeamId: () => number): UsageSource<TeamUsageF
       if (recount) counted = { query, total: res.total }
       const total = counted?.query === query ? counted.total : undefined
       return { items: res.items.map(fromTeamRecord), nextCursor: res.has_more && res.next_cursor ? res.next_cursor : null, ...(total === undefined ? {} : { total }) }
-    },
-    async stats(f, signal) {
-      if (f.member !== null || f.model.trim() || f.request.trim() || f.response.trim() || f.stream !== '' || f.billing !== '') return null
-      const { from, to } = teamRange(f)
-      const u = await teamUsage(teamOf(f), { start: from, end: to, subtree: f.subtree }, signal)
-      return { requests: u.requests, tokens: u.total_tokens, cost: u.total_cost, members: u.member_count }
     },
     detail: (id, signal) => getTeamUsageRecord(id, signal),
     range: (f) => effectiveRange(f.range)
@@ -270,6 +239,7 @@ export function toPlatformParams(f: PlatformUsageFilterValues, now = new Date())
     billing_type: billingOf(f.billing),
     billing_mode: f.mode || undefined,
     upstream_model_mismatch: f.mismatch === '' ? undefined : f.mismatch === '1',
+    audit_verdict: f.audit || undefined,
     duration_min: optNum(f.dur_min),
     duration_max: optNum(f.dur_max),
     first_token_min: optNum(f.ttft_min),
@@ -282,7 +252,7 @@ export function toPlatformParams(f: PlatformUsageFilterValues, now = new Date())
 /**
  * Every record of the platform: GateX's GET /gatex/admin/usage-records (platform administrator only), keyset
  * cursor paging like the team list, the membership (person and team) of each row attached by the server. It has
- * no single-record endpoint, so the drawer shows the row, and no summary (the page has no stats strip).
+ * no single-record endpoint, so the drawer shows the row.
  *
  * The window: an open one ("the last 24 hours", a start with no end) ends at the instant the query was applied.
  * That instant is frozen when the query is applied (`fresh`, or filters the source has not seen) and reused

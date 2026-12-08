@@ -44,7 +44,7 @@
           <ul class="flex flex-wrap items-center justify-center gap-x-3 gap-y-1" data-test="provider-legend">
             <li v-for="l in LEGEND" :key="l.tone" class="inline-flex items-center gap-1.5"><span class="h-2 w-2 rounded-sm" :class="TONE_CLASS[l.tone]" />{{ l.label }}</li>
           </ul>
-          <span class="tabular-nums">{{ provider.bar[provider.bar.length - 1]?.start ?? '' }}</span>
+          <span class="tabular-nums">{{ lastKey }}</span>
         </div>
       </section>
 
@@ -79,12 +79,12 @@ import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getProviderDetail, type Dist, type ErrorsInfo, type PercentileKey, type ProviderDetail, type ProviderStat } from '@/api/dashboardAdmin'
 import { GxDrawer, GxSkeleton, GxStatCard } from '@/components/base'
-import { LineChart } from '@/components/charts'
+import { LineChart, METRIC_COLOURS as C } from '@/components/charts'
 import type { ChartSeries } from '@/components/charts/scale'
 import { formatCompact, formatNumber } from '@/components/house'
 import { loaded } from '@/views/platform/ops/loaded'
 import { DASH, msText, rateText } from '../dashboardMetrics'
-import { gatexWindow, rangeText, type DashRange, type Granularity } from '../dashboardRange'
+import { bucketLabels, gatexWindow, rangeText, type DashRange, type Granularity } from '../dashboardRange'
 import { runPanel } from '../panel'
 import PanelError from '../PanelError.vue'
 import { errorsReasonKey, pctText, providerName, successText, TONE_CLASS, tpotMs, type BarTone } from '../southMetrics'
@@ -100,6 +100,11 @@ const emit = defineEmits<{ (e: 'close'): void }>()
 const { t } = useI18n()
 
 const compact = (v: number | null): string => (v === null ? DASH : formatCompact(v))
+/** The key the bar ends at: its last cell's last bucket (a cell the server merged ends at `end`). */
+const lastKey = computed(() => {
+  const last = props.provider?.bar[props.provider.bar.length - 1]
+  return last?.end ?? last?.start ?? ''
+})
 /** Why the success rate is a dash, said where the dash is. */
 const why = computed(() => (errorsReasonKey(props.errors) ? t(errorsReasonKey(props.errors)) : undefined))
 const failedText = computed(() => (props.provider?.failed_attempts == null ? DASH : formatNumber(props.provider.failed_attempts)))
@@ -168,19 +173,24 @@ watch(
 )
 onBeforeUnmount(() => detail.controller?.abort())
 
-const label = (start: string): string => start.slice(5)
 const charts = computed(() => {
   const trend = detail.data?.trend ?? []
-  const line = (key: string, name: string, pick: (p: (typeof trend)[number]) => number | null, extra: Partial<ChartSeries> = {}): ChartSeries => ({ key, label: name, points: trend.map((p) => ({ label: label(p.start), value: pick(p) as number })), ...extra })
+  // `11-20` / `11-20 14:00` / `14:05` (`11-20 14:05` across days), as the dashboard's own trends.
+  const labels = bucketLabels(
+    trend.map((p) => p.start),
+    detail.data?.granularity ?? props.granularity
+  )
+  const line = (key: string, name: string, pick: (p: (typeof trend)[number]) => number | null, extra: Partial<ChartSeries> = {}): ChartSeries => ({ key, label: name, points: trend.map((p, i) => ({ label: labels[i], value: pick(p) as number })), ...extra })
   const out: Array<{ key: string; title: string; series: ChartSeries[]; format: (n: number) => string; tick?: (n: number) => string }> = [
-    { key: 'ttft', title: 'TTFT', series: [line('p50', 'P50', (p) => p.ttft_p50), line('p90', 'P90', (p) => p.ttft_p90, { colour: 2 })], format: msText },
-    { key: 'rate', title: t('dash.south.rate'), series: [line('p50', 'P50', (p) => p.output_rate_p50), line('p90', 'P90', (p) => p.output_rate_p90, { colour: 2 })], format: rateText },
-    { key: 'duration', title: t('dash.south.duration'), series: [line('avg', t('dash.south.avg'), (p) => p.duration_avg)], format: msText },
+    // Each metric in its own colour (metricColours.ts), as on the dashboard's charts; P90 is its P50 dashed.
+    { key: 'ttft', title: 'TTFT', series: [line('p50', 'P50', (p) => p.ttft_p50, { colour: C.ttft }), line('p90', 'P90', (p) => p.ttft_p90, { colour: C.ttft, dashed: true })], format: msText },
+    { key: 'rate', title: t('dash.south.rate'), series: [line('p50', 'P50', (p) => p.output_rate_p50, { colour: C.output }), line('p90', 'P90', (p) => p.output_rate_p90, { colour: C.output, dashed: true })], format: rateText },
+    { key: 'duration', title: t('dash.south.duration'), series: [line('avg', t('dash.south.avg'), (p) => p.duration_avg, { colour: C.duration })], format: msText },
     {
       key: 'errors',
       title: t('dash.south.requestsErrors'),
       // Errors are null while they are unavailable: no line then (never a flat zero that would read as "no errors").
-      series: [line('requests', t('dash.south.requests'), (p) => p.requests), ...(trend.some((p) => p.errors !== null) ? [line('errors', t('dash.south.errors'), (p) => p.errors, { colour: 3 })] : [])],
+      series: [line('requests', t('dash.south.requests'), (p) => p.requests, { colour: C.requests }), ...(trend.some((p) => p.errors !== null) ? [line('errors', t('dash.south.errors'), (p) => p.errors, { colour: C.errors })] : [])],
       format: formatNumber,
       tick: String
     }

@@ -1,22 +1,27 @@
 <template>
-  <section class="min-w-0 overflow-hidden rounded-lg border border-border bg-surface" data-test="ops-alerts">
-    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
+  <section class="gx-card min-w-0 overflow-hidden" data-test="ops-alerts">
+    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border p-4">
       <h3 class="gx-card-title">{{ t('ops.alerts') }}</h3>
       <div class="flex flex-wrap items-center gap-2" data-test="ops-alert-filters">
         <GxSelect class="w-[110px]" :model-value="range" :options="rangeOptions" :aria-label="t('ops.window')" :searchable="false" data-test="ops-alert-range" @update:model-value="(v) => ((range = String(v)), first())" />
         <GxSelect class="w-[120px]" :model-value="severity" :options="severityOptions" :aria-label="t('ops.alertSeverity')" :searchable="false" data-test="ops-alert-severity" @update:model-value="(v) => ((severity = String(v ?? '')), first())" />
         <GxSelect class="w-[110px]" :model-value="status" :options="statusOptions" :aria-label="t('ops.alertState')" :searchable="false" data-test="ops-alert-status" @update:model-value="(v) => ((status = String(v ?? '')), first())" />
         <GxSelect class="w-[110px]" :model-value="email" :options="emailOptions" :aria-label="t('ops.alertEmail')" :searchable="false" data-test="ops-alert-email" @update:model-value="(v) => ((email = String(v ?? '')), first())" />
+        <GxButton size="sm" data-test="ops-alert-settings-open" @click="emit('configure')">
+          <template #icon><GxIcon name="settings" /></template>
+          {{ t('ops.rules.open') }}
+        </GxButton>
       </div>
     </div>
     <p v-if="stale" class="border-b border-border px-4 py-2 text-caption text-warning-700" data-test="ops-stale-alerts">{{ stale }}</p>
     <PanelError v-if="error && !loaded" class="m-4" :message="error" data-test="ops-alerts-error" @retry="first" />
     <GxSkeleton v-else-if="!loaded" class="m-4" height="80px" />
     <GxEmpty v-else-if="events.length === 0" class="px-4 py-8" data-test="ops-alerts-empty">{{ filtered ? t('house.list.noResults') : t('ops.noAlerts') }}</GxEmpty>
-    <template v-else>
+    <!-- Ten rows show; the rest (and 加载更多) scroll inside the card, which never grows past them. -->
+    <div v-else class="max-h-[330px] overflow-y-auto" data-test="ops-alert-list">
       <ul class="divide-y divide-border">
         <li v-for="a in events" :key="a.id" :data-id="a.id" data-test="ops-alert">
-          <button type="button" class="flex w-full flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 text-left text-body hover:bg-canvas-hover" data-test="ops-alert-open" @click="open(a)">
+          <button type="button" class="flex min-h-[33px] w-full flex-wrap items-center gap-x-3 gap-y-1 px-4 py-1 text-left text-body hover:bg-canvas-hover" data-test="ops-alert-open" @click="open(a)">
             <GxTag :tone="severityTone(a.severity)" data-test="ops-severity">{{ severityText(a.severity) }}</GxTag>
             <span class="min-w-0 flex-1 truncate text-fg" :title="a.description">{{ a.title || a.description || `#${a.rule_id}` }}</span>
             <span :class="a.status === 'firing' ? 'text-danger-500' : 'text-fg-muted'">{{ statusText(a.status) }}</span>
@@ -28,7 +33,7 @@
         <p v-if="moreError" class="gx-form-error" data-test="ops-alerts-more-error">{{ moreError }}</p>
         <GxButton size="sm" :loading="loadingMore" data-test="ops-alerts-more" @click="more">{{ moreError ? t('house.list.retry') : t('ops.alertMore') }}</GxButton>
       </div>
-    </template>
+    </div>
 
     <GxDrawer :show="!!selected" :title="selected?.title || t('ops.alerts')" size="lg" @close="selected = null">
       <div v-if="selected" class="space-y-4" data-test="ops-alert-detail">
@@ -69,17 +74,19 @@ import { errorKey, errorMessage } from '@/api/errors'
 import { getOpsAlertEvent, listOpsAlertEventsQuery, type OpsAlertEvent } from '@/api/ops'
 import { GxButton, GxDrawer, GxSelect, GxSkeleton, GxTag, GxEmpty } from '@/components/base'
 import { formatDateTime, KeyValue, type KeyValueItem } from '@/components/house'
+import { GxIcon } from '@/components/icons'
 import PanelError from '@/views/dashboard/PanelError.vue'
 import { lifeSeconds, sameSource, severityText, severityTone, spanText } from './alerts'
 
 /**
- * 告警事件 (read only): the alerts of a window, newest first, filtered by severity, state and whether the e-mail
+ * 告警事件: the alerts of a window, newest first, filtered by severity, state and whether the e-mail
  * went out, paged by cursor (a page of 20 and 加载更多). A row opens the event with the history of the same
- * rule (events carry no scope). Silencing and resolving by hand stay in the console. Refreshed with the page
+ * rule (events carry no scope). 告警设置 (emit `configure`) opens the rules and the e-mail settings; silencing and
+ * resolving by hand stay in the console. Refreshed with the page
  * (`refreshToken`): the list starts over at the newest page.
  */
 const props = defineProps<{ refreshToken: number }>()
-const emit = defineEmits<{ (e: 'refused'): void }>()
+const emit = defineEmits<{ (e: 'refused'): void; (e: 'configure'): void }>()
 const { t, te } = useI18n()
 
 const PAGE = 20

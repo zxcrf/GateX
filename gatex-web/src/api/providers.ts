@@ -33,9 +33,13 @@ export const VENDOR_PLATFORMS = [...SELF_HOSTED_PLATFORMS, 'kimi', 'zhipu', 'dee
 export const PROVIDER_PLATFORMS = VENDOR_PLATFORMS
 export type ProviderPlatform = (typeof PROVIDER_PLATFORMS)[number]
 
-/** How an openai-platform account is spoken to. */
+/** How an openai-platform account is spoken to (the choices a vendor account has). */
 export const OPENAI_PROTOCOLS = ['chat_completions', 'responses'] as const
-export type OpenAIProtocol = (typeof OPENAI_PROTOCOLS)[number]
+/**
+ * `passthrough` (private deployments only): a private-protocol small model served at /x/{code}/..., requests
+ * forwarded unchanged and recorded at zero cost; never a standard endpoint, and its API key is optional.
+ */
+export type OpenAIProtocol = (typeof OPENAI_PROTOCOLS)[number] | 'passthrough'
 
 /** providers.go limits. */
 export const PROVIDER_LIMITS = {
@@ -89,8 +93,31 @@ export interface ProviderInfo {
   version: string
   /** '' unless the platform is openai. */
   openai_protocol: OpenAIProtocol | ''
+  /**
+   * openai only: a Chat Completions request without a user message is sent with an empty one (Qwen 3.5+ chat
+   * templates refuse a system-only conversation). Absent from older servers.
+   */
+  fill_missing_user?: boolean
   /** Code → upstream model of the catalog models published (or being published) with this account as a source. */
   published_codes: Record<string, string>
+  /** The pause probe on this account; null when it never probed it and plans no probe. Absent from older servers. */
+  probe?: ProviderProbe | null
+}
+
+/**
+ * The pause probe (backend internal/gatex/pauseprobe): a pause written for a transient upstream failure (529, a
+ * temporary pause, a 429 without a reset time, a model's transient limit) is probed with the account's connection
+ * test 30 s in; a success ends that pause, a failure leaves it and the next probe is 30 s later.
+ */
+export interface ProviderProbe {
+  /** When the last probe ended; null: none yet. */
+  last_at: string | null
+  last_ok: boolean
+  /** Why it failed, shortened: the upstream's error, `timeout`, or `no_model` (the account serves no model to probe with). */
+  last_reason: string
+  last_model: string
+  /** When the next probe is due; null: none planned. */
+  next_at: string | null
 }
 
 /** Upstream's account object (credentials redacted) with the provider fields beside it. */
@@ -132,6 +159,8 @@ export interface CreateProviderBody extends ProviderSchedule {
   account_mode?: string
   /** openai platform only; absent = responses for api.openai.com, chat_completions otherwise. */
   openai_protocol?: OpenAIProtocol
+  /** openai platform only (not passthrough): send requests without a user message with an empty one. */
+  fill_missing_user?: boolean
   vendor?: string
   vendor_name?: string
   base_url: string
@@ -149,13 +178,14 @@ export interface CreateProviderBody extends ProviderSchedule {
 /**
  * The scheduling fields alone (proxy_id included) are a scheduling edit; any other field makes it a full edit,
  * which then carries all of them and the `version` it was loaded with; api_key or
- * account_mode empty or absent keeps the stored one, openai_protocol absent keeps the current one.
+ * account_mode empty or absent keeps the stored one, openai_protocol and fill_missing_user absent keep the current ones.
  */
 export interface UpdateProviderBody extends ProviderSchedule {
   version?: string
   name?: string
   account_mode?: string
   openai_protocol?: OpenAIProtocol
+  fill_missing_user?: boolean
   vendor?: string
   vendor_name?: string
   base_url?: string

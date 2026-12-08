@@ -27,8 +27,15 @@ func TestGatewayRoutesRejectConflictingFieldsMountedOnEveryGatewayRoute(t *testi
 	// 每一处白名单挂载点后面都紧跟着字段歧义拒绝，两者数量一致。
 	allowlistUses := regexp.MustCompile(`\bgroupModelAllowlist\b`).FindAllStringIndex(source, -1)
 	followedByConflict := regexp.MustCompile(`\bgroupModelAllowlist(\)\s+\w+\.Use\(|, )rejectConflictingFields\b`).FindAllStringIndex(source, -1)
-	// allowlistUses 里有一处是变量定义本身。
-	require.Len(t, followedByConflict, len(allowlistUses)-1,
+	// allowlistUses 里有一处是变量定义本身，另一处是 GateX 私有协议透传链
+	// （GATEX-HOOK，gatex_custom_passthrough.go）：模型来自配置，请求体只转发不
+	// 解析（改写 BOM、按 JSON 拒重复键都会破坏原样透传），因此不挂字段歧义拒绝。
+	require.Contains(t, source, `registerGatexCustomPassthrough(r, h, bodyLimit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), groupModelAllowlist, `)
+	passthroughSource, err := os.ReadFile("gatex_custom_passthrough.go")
+	require.NoError(t, err)
+	require.Contains(t, string(passthroughSource), `grants := middleware.GatexSkipForFallback(groupModelAllowlist)`)
+	require.Contains(t, string(passthroughSource), `grants, composite, requireGroup, h.OpenAIGateway.CustomPassthrough)`)
+	require.Len(t, followedByConflict, len(allowlistUses)-2,
 		"every chain that mounts groupModelAllowlist must mount rejectConflictingFields right after it")
 	require.GreaterOrEqual(t, len(followedByConflict), 6, "gateway, gemini, root aliases, codexDirect and both antigravity chains")
 

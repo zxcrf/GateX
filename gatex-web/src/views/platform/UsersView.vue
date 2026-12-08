@@ -93,6 +93,14 @@
       :native-label="historyLabel"
       @close="history.open = false"
     />
+    <LimitsDialog
+      :show="limits.open"
+      :member-id="null"
+      :label="limits.person?.email ?? ''"
+      :memberships="limits.memberships"
+      @close="limits.open = false"
+      @saved="limits.open = false"
+    />
     <UserCreateDialog :show="createOpen" @close="createOpen = false" @created="onCreated" />
 
     <OneTimeSecretDialog
@@ -123,6 +131,7 @@ import { createNativeResolver } from '@/composables/nativeUsers'
 import { useListPage } from '@/composables/useListPage'
 import { useSessionStore } from '@/stores/session'
 import BalanceDialog from '@/views/team/BalanceDialog.vue'
+import LimitsDialog from '@/views/team/LimitsDialog.vue'
 import TransfersDrawer from '@/views/team/TransfersDrawer.vue'
 import PersonMembershipsDrawer from './PersonMembershipsDrawer.vue'
 import { heldLabels, settleHeld } from './settle'
@@ -185,6 +194,8 @@ function menuItems(row: PersonListItem): RowMenuItem[] {
     { key: 'deduct', label: t('platform.users.deduct'), icon: 'subtractCircle', disabled: !!noAccount, title: noAccount },
     // Removed memberships keep their ledger: the history is always there to read.
     { key: 'balanceHistory', label: t('platform.users.balanceHistory'), icon: 'history' },
+    // 并发、每分钟请求数和平台费用限额, per membership (each is its own upstream account).
+    { key: 'limits', label: t('limits.menu'), icon: 'clock', disabled: !!noAccount, title: noAccount },
     { key: 'sep0', label: '', divider: true },
     {
       key: 'reset',
@@ -237,6 +248,7 @@ const drawer = reactive<{ open: boolean; row: PersonInfo | null }>({ open: false
 /* ---- 充值 / 扣减余额 / 余额记录: on one of the person's memberships (GET /gatex/admin/users/:id/memberships) ---- */
 const balance = reactive<{ open: boolean; mode: 'mint' | 'deduct'; person: PersonInfo | null; memberships: MemberView[] }>({ open: false, mode: 'mint', person: null, memberships: [] })
 const history = reactive<{ open: boolean; person: PersonInfo | null; memberships: MemberView[] }>({ open: false, person: null, memberships: [] })
+const limits = reactive<{ open: boolean; person: PersonInfo | null; memberships: MemberView[] }>({ open: false, person: null, memberships: [] })
 let membershipsSeq = 0
 
 /** The person's memberships, or null when another row was clicked meanwhile (its answer wins). */
@@ -268,6 +280,10 @@ async function onAction(key: string, row: PersonListItem): Promise<void> {
       const ms = await membershipsOf(row)
       if (!ms) return
       Object.assign(balance, { mode: key === 'topUp' ? 'mint' : 'deduct', person: row, memberships: ms, open: true })
+    } else if (key === 'limits') {
+      const ms = await membershipsOf(row)
+      if (!ms) return
+      Object.assign(limits, { person: row, memberships: ms, open: true })
     } else if (key === 'balanceHistory') {
       const ms = await membershipsOf(row)
       if (!ms) return

@@ -76,6 +76,38 @@ export const successText = (rate: number | null | undefined, e: ErrorsInfo | nul
 /** The account as the table names it: its name, or `#id` when it has none. */
 export const providerName = (p: { name: string; account_id: number }): string => p.name.trim() || `#${p.account_id}`
 
+/**
+ * At most `max` cells of a time bar: up to `max` buckets each is its own cell; past it (a day by the minute) a cell is
+ * the same number of buckets in a row: their requests, errors and first-token samples summed (errors null only where
+ * every bucket's is), the first token the mean of all their samples (each bucket's mean weighted by its samples), the
+ * start the first one's key and the end the last one's (its own end where it was already a merged cell); as the
+ * server's usage.MergeBar.
+ */
+export function mergeBuckets(buckets: BarBucket[], max: number): BarBucket[] {
+  if (buckets.length <= max) return buckets
+  const size = Math.ceil(buckets.length / max)
+  const out: BarBucket[] = []
+  for (let i = 0; i < buckets.length; i += size) {
+    const group = buckets.slice(i, i + size)
+    let requests = 0
+    let errors: number | null = null
+    let weighted = 0
+    let samples = 0
+    for (const b of group) {
+      requests += b.requests
+      if (b.errors !== null) errors = (errors ?? 0) + b.errors
+      if (b.ttft_ms !== null && b.ttft_samples > 0) {
+        weighted += b.ttft_ms * b.ttft_samples
+        samples += b.ttft_samples
+      }
+    }
+    const last = group[group.length - 1]
+    const end = last.end ?? (group.length > 1 ? last.start : undefined)
+    out.push({ start: group[0].start, ...(end ? { end } : {}), requests, errors, ttft_ms: samples > 0 ? weighted / samples : null, ttft_samples: samples })
+  }
+  return out
+}
+
 /** How many buckets of a time bar have each tone, for a reader that does not see the colours. */
 export function toneCounts(buckets: BarBucket[]): Record<BarTone, number> {
   const out: Record<BarTone, number> = { none: 0, nosample: 0, ok: 0, slow: 0, bad: 0, fault: 0 }

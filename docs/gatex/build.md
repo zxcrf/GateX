@@ -48,16 +48,26 @@ VITE_GATEX_MOCK=1 pnpm --dir gatex-web dev
 ## 真实嵌入测试与降级模式
 
 - 若 `gatexdist/index.html` 缺失，服务器启动时打印 `gatexdist/index.html not found, GateX app disabled`，
-  进入降级模式：`/gatex/*` 返回 404，其余非控制台路径 302 到 `/console/`。
+  进入降级模式：非控制台路径 302 到 `/console/`。
 - 其余 `internal/web` 测试都用 fixture 文件系统，降级二进制也能通过。`gatex_embed_real_test.go`
-  （`-tags embed`）检查真实嵌入内容：`gatexdist/index.html` 含根绝对 `/assets/`，`dist/index.html` 含
-  `/console/assets/` 且无根绝对 `/assets/`，`gatexdist/gatex/console-guard.js` 存在；不满足则失败，
+  （`-tags embed`）检查真实嵌入内容：`gatexdist/index.html` 含占位 base `/__GATEX_BASE__/assets/` 且无根绝对
+  `/assets/`、换成 `/gatex/` 后不留占位符，`dist/index.html` 含 `/console/assets/` 且无根绝对 `/assets/`，
+  `gatexdist/console-guard.js` 存在；不满足则失败，
   因此降级产物不会被发布。CI 的 `embed` 作业、`release.yml` 与两个 Dockerfile 在 Go 构建前也做同样检查。
 - 用临时 fixture（最小的 `dist/index.html`、`gatexdist/index.html`）本地跑测试时，必须显式设置
   `GATEX_ALLOW_FIXTURE_EMBED=1`，否则该测试默认失败。
 
 ## 运行时
 
+- 新前端的访问路径（context path）：`gatex.context_path`，环境变量 `GATEX_CONTEXT_PATH`，默认 `/gatex`；
+  填 `/` 回到根路径。只挪页面：LLM API（`/v1`、`/v1beta` 等）、`/api/v1`、`/health`、`/console` 不变。
+  - 前端只构建一次：`vite build` 用占位 base `/__GATEX_BASE__/`，后端启动时在 `gatexdist` 的文本文件里换成配置值
+    （`backend/internal/web/context_path.go`、`context_path_fs.go`）。`pnpm dev` 仍在根路径。
+  - 页面的 API 走 `<context path>/api/v1/...`，后端在 HTTP 入口把它当 `/api/v1/...` 处理；反向代理只需转发
+    `<context path>/` 和 `/v1/`（LLM API）。`/api/v1/...` 照常可用。
+  - 不在 context path 下的页面请求（`/`、`/login`、旧书签）GET/HEAD 302 到 `<context path>` + 原路径。
+  - 取值：段内只允许字母数字和 `._~-`，第一段不能是服务已占用的路径（`api`、`v1`、`console`、`assets`、`health` 等）；
+    不合法时日志警告并用默认 `/gatex`。
 - 未配置（setup 模式）时：向导在 `/console/setup`，其余路径 302 到该地址。
 - 迁移 `gatex_0001_core.sql` 启动时若报 `canceling statement due to lock timeout`：安全，未记录任何迁移，重启重试即可。
 - `data/public/` 覆盖按 SPA 划分：`data/public/<file>` -> 新前端，`data/public/console/<file>` -> 控制台。
@@ -76,3 +86,11 @@ VITE_GATEX_MOCK=1 pnpm --dir gatex-web dev
   `go build -tags embed`、`go test -tags embed ./internal/web/...`。
 - 路由漂移失败时按提示处理：上游新增公开路由 -> 加入 `gatex_routes.go` 转发列表，或（新前端接管）加入
   `scripts/gatex/route-drift-allowlist.json` 并写明理由。
+
+## 发版
+
+- K8s 发布包由 `.github/workflows/k8s-release.yml` 构建、测试和发布（推 `gatex-*` tag，或手动运行并勾选 publish），
+  模板和脚本在 `deploy/k8s/`。
+- **每发布一个 Release，都要写一份从上一个 Release 升到这一版的升级文档**，放在 main 的 `docs/gatex/upgrade/`。
+  publish 前流水线会检查（`deploy/k8s/ci/upgrade-doc.sh`）：没有这份文档就不发布；有的话自动作为 `UPGRADE.md`
+  传到 Release 上。文件名、写法、发版流程和核对方法见 `docs/gatex/upgrade/README.md`。

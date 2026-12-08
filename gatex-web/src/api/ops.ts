@@ -395,6 +395,94 @@ export async function listOpsAlertRules(signal?: AbortSignal): Promise<OpsAlertR
   return (await http.get<OpsAlertRule[] | null>('/admin/ops/alert-rules', { signal })).data ?? []
 }
 
+/** What an alert rule watches (upstream's validOpsAlertMetricTypes, handler/admin/ops_alerts_handler.go). */
+export const OPS_ALERT_METRICS = [
+  'success_rate',
+  'error_rate',
+  'upstream_error_rate',
+  'cpu_usage_percent',
+  'memory_usage_percent',
+  'concurrency_queue_depth',
+  'group_available_accounts',
+  'group_available_ratio',
+  'group_rate_limit_ratio',
+  'account_rate_limited_count',
+  'account_error_count',
+  'account_error_ratio',
+  'account_temp_unscheduled_count',
+  'overload_account_count'
+] as const
+export type OpsAlertMetric = (typeof OPS_ALERT_METRICS)[number]
+export const OPS_ALERT_OPERATORS = ['>', '>=', '<', '<=', '==', '!='] as const
+export type OpsAlertOperator = (typeof OPS_ALERT_OPERATORS)[number]
+export const OPS_ALERT_SEVERITIES = ['P0', 'P1', 'P2', 'P3'] as const
+/** The statistics windows upstream accepts (minutes). */
+export const OPS_ALERT_WINDOWS = [1, 5, 60] as const
+
+/** An alert rule as upstream keeps it (service.OpsAlertRule). `filters` narrows it to a platform and / or a group. */
+export interface OpsAlertRuleDetail {
+  id: number
+  name: string
+  description: string
+  enabled: boolean
+  severity: string
+  metric_type: string
+  operator: string
+  threshold: number
+  window_minutes: number
+  sustained_minutes: number
+  cooldown_minutes: number
+  notify_email: boolean
+  filters?: { platform?: string; group_id?: number } | null
+  last_triggered_at?: string | null
+  created_at?: string
+  updated_at?: string
+}
+
+/** What a rule is saved with (POST / PUT /admin/ops/alert-rules): the whole rule, upstream validates each field. */
+export type OpsAlertRuleInput = Omit<OpsAlertRuleDetail, 'id' | 'last_triggered_at' | 'created_at' | 'updated_at'>
+
+/** GET /admin/ops/alert-rules: every rule, whole. */
+export async function listOpsAlertRuleDetails(signal?: AbortSignal): Promise<OpsAlertRuleDetail[]> {
+  return (await http.get<OpsAlertRuleDetail[] | null>('/admin/ops/alert-rules', { signal })).data ?? []
+}
+
+export async function createOpsAlertRule(input: OpsAlertRuleInput): Promise<OpsAlertRuleDetail> {
+  return (await http.post<OpsAlertRuleDetail>('/admin/ops/alert-rules', input)).data
+}
+
+export async function updateOpsAlertRule(id: number, input: OpsAlertRuleInput): Promise<OpsAlertRuleDetail> {
+  return (await http.put<OpsAlertRuleDetail>(`/admin/ops/alert-rules/${id}`, input)).data
+}
+
+/** Removes the rule (upstream keeps its past events). */
+export async function deleteOpsAlertRule(id: number): Promise<void> {
+  await http.delete(`/admin/ops/alert-rules/${id}`)
+}
+
+/**
+ * Who gets the alert e-mails (the `alert` part of GET /admin/ops/email-notification/config). `min_severity`: '' every
+ * level, `info` P0-P3, `warning` P0 and P1, `critical` P0 only (upstream maps the rule's level so). `rate_limit_per_hour`
+ * 0 = no cap. Upstream sends through the mail server of 系统设置 (SMTP).
+ */
+export interface OpsEmailAlertConfig {
+  enabled: boolean
+  recipients: string[]
+  min_severity: '' | 'critical' | 'warning' | 'info'
+  rate_limit_per_hour: number
+  batching_window_seconds: number
+  include_resolved_alerts: boolean
+}
+
+export async function getOpsEmailAlertConfig(signal?: AbortSignal): Promise<OpsEmailAlertConfig> {
+  return (await http.get<{ alert: OpsEmailAlertConfig }>('/admin/ops/email-notification/config', { signal })).data.alert
+}
+
+/** PUT /admin/ops/email-notification/config with the alert part only: upstream leaves the report part as it is. */
+export async function setOpsEmailAlertConfig(alert: OpsEmailAlertConfig): Promise<OpsEmailAlertConfig> {
+  return (await http.put<{ alert: OpsEmailAlertConfig }>('/admin/ops/email-notification/config', { alert })).data.alert
+}
+
 export async function getOpsAlertEvent(id: number, signal?: AbortSignal): Promise<OpsAlertEvent> {
   return (await http.get<OpsAlertEvent>(`/admin/ops/alert-events/${id}`, { signal })).data
 }

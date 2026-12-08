@@ -152,11 +152,77 @@ func TestOpenAIExtra(t *testing.T) {
 
 	require.Equal(t, ProtocolResponses, defaultProtocol("https://api.openai.com/v1"))
 	require.Equal(t, ProtocolChat, defaultProtocol("http://10.0.0.5:8000/v1"))
-	require.Equal(t, ProtocolChat, protocolOf("openai", compat))
-	require.Equal(t, ProtocolResponses, protocolOf("openai", official))
-	require.Equal(t, ProtocolResponses, protocolOf("openai", nil), "unprobed: Responses, as upstream routes it")
-	require.Equal(t, ProtocolChat, protocolOf("openai", map[string]any{"openai_responses_supported": false}), "the probe said no")
-	require.Equal(t, "", protocolOf("deepseek", compat))
+	require.Equal(t, ProtocolChat, protocolOf("openai", nil, compat))
+	require.Equal(t, ProtocolResponses, protocolOf("openai", nil, official))
+	require.Equal(t, ProtocolResponses, protocolOf("openai", nil, nil), "unprobed: Responses, as upstream routes it")
+	require.Equal(t, ProtocolChat, protocolOf("openai", nil, map[string]any{"openai_responses_supported": false}), "the probe said no")
+	require.Equal(t, "", protocolOf("deepseek", nil, compat))
+
+	passthrough := openAIExtra(nil, ProtocolPassthrough, "http://192.0.2.35:8001/gc_tele/asr")
+	require.Equal(t, map[string]any{extraResponsesMode: modeChatOnly, extraWSForceHTTP: true, extraWSv2Mode: wsModeOff}, passthrough,
+		"passthrough: no Responses, out of WS")
+	require.Equal(t, ProtocolPassthrough, protocolOf("openai", map[string]any{capabilitiesKey: []any{"passthrough"}}, passthrough),
+		"read back from the capabilities as stored (JSON: []any)")
+	require.Equal(t, "", protocolOf("deepseek", map[string]any{capabilitiesKey: []any{"passthrough"}}, nil))
+}
+
+func TestWithProtocolCreds(t *testing.T) {
+	creds := map[string]any{"base_url": "http://h:1"}
+	withProtocolCreds(creds, ProtocolPassthrough)
+	require.Equal(t, []string{"passthrough"}, creds[capabilitiesKey])
+	require.True(t, isPassthroughCreds(creds))
+
+	withProtocolCreds(creds, ProtocolChat)
+	require.NotContains(t, creds, capabilitiesKey, "leaving passthrough restores the default capabilities")
+
+	other := map[string]any{capabilitiesKey: []any{"chat_completions", "embeddings"}}
+	withProtocolCreds(other, ProtocolChat)
+	require.Equal(t, []any{"chat_completions", "embeddings"}, other[capabilitiesKey], "capabilities set elsewhere are kept")
+}
+
+func TestPassthroughAPIKeyOptional(t *testing.T) {
+	in := selfHosted()
+	in.APIKey = ""
+	_, err := in.normalize()
+	require.ErrorIs(t, err, ErrInvalidInput, "a key is still required for the standard protocols")
+
+	in = selfHosted()
+	in.APIKey = ""
+	in.OpenAIProtocol = ProtocolPassthrough
+	_, err = in.normalize()
+	require.NoError(t, err)
+
+	in = selfHosted()
+	in.Platform = "anthropic"
+	in.OpenAIProtocol = ProtocolPassthrough
+	_, err = in.normalize()
+	require.ErrorIs(t, err, ErrInvalidInput, "passthrough is an openai-platform protocol")
+}
+
+func TestFillMissingUser(t *testing.T) {
+	in := selfHosted()
+	in.FillMissingUser = true
+	_, err := in.normalize()
+	require.NoError(t, err)
+	v := vendor()
+	v.FillMissingUser = true
+	_, err = v.normalize()
+	require.Equal(t, "fill_missing_user", field(t, err), "only on openai")
+	v.FillMissingUser = false
+	_, err = v.normalize()
+	require.NoError(t, err)
+
+	extra := openAIExtra(nil, ProtocolChat, "http://10.0.0.5:8000/v1")
+	withFillMissingUser(extra, ProtocolChat, true)
+	require.Equal(t, true, extra[service.AccountExtraFillMissingUser])
+	require.True(t, fillMissingUserOf(extra))
+	withFillMissingUser(extra, ProtocolResponses, false)
+	require.NotContains(t, extra, service.AccountExtraFillMissingUser, "off removes the key")
+	require.False(t, fillMissingUserOf(extra))
+	withFillMissingUser(extra, ProtocolPassthrough, true)
+	require.NotContains(t, extra, service.AccountExtraFillMissingUser, "passthrough has no Chat Completions path")
+	require.False(t, fillMissingUserOf(nil))
+	require.False(t, fillMissingUserOf(map[string]any{service.AccountExtraFillMissingUser: "true"}))
 }
 
 func TestProtocolAndVersionInput(t *testing.T) {

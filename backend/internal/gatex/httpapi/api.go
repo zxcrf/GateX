@@ -88,9 +88,21 @@ type Deps struct {
 	// RequestLogRetention backs GET/PUT /admin/request-log/retention. Optional:
 	// without it the routes are not mounted.
 	RequestLogRetention reqlog.RetentionStore
+	// LogMirror backs GET/PUT/DELETE /admin/log-mirror and POST
+	// /admin/log-mirror/test. Optional: without it the routes are not mounted.
+	LogMirror LogMirror
+	// HigressImport backs /admin/higress-import (carrying a Higress gateway's
+	// consumers over). Optional: without it the routes are not mounted.
+	HigressImport HigressImport
 	// SystemSettings backs GET/PATCH /admin/settings. Optional: without it the
 	// routes are not mounted.
 	SystemSettings SystemSettings
+	// SMTP backs GET/PUT /admin/smtp (the mail server of the 系统设置 page).
+	// Optional: without it the routes are not mounted.
+	SMTP SMTPSettings
+	// UsageAudit backs /admin/usage-audit (the token-farming audit).
+	// Optional: without it the routes are not mounted.
+	UsageAudit UsageAudit
 	// Catalog is the model catalog. Optional: without it the /admin/catalog
 	// routes are not mounted.
 	Catalog *catalog.Service
@@ -100,6 +112,9 @@ type Deps struct {
 	// AccountLoad reads the accounts' current concurrency for the provider list.
 	// Optional: without it the figure is 0.
 	AccountLoad AccountLoad
+	// PauseProbes reads the pause probe's status for the provider list.
+	// Optional: without it every provider's probe is null.
+	PauseProbes PauseProbes
 	// Grants manages the member model grants. Optional: without it the
 	// /team/model-grants routes are not mounted.
 	Grants *grants.Service
@@ -111,6 +126,9 @@ type Deps struct {
 	// QoS manages scenario concurrency queues, VIPs, and per-model quotas.
 	// Optional: without it the /admin/qos and /team/qos routes are not mounted.
 	QoS *qos.Service
+	// Live is the deployment's in-flight requests. Optional: without it
+	// /admin/dashboard/live is not mounted.
+	Live LiveSource
 }
 
 // API registers the GateX routes.
@@ -172,6 +190,10 @@ func (a *API) Register(r gin.IRouter) {
 	tm.GET("/me/transfers", a.ownTransfers)
 	// What GateX adds to the caller's own usage rows (upstream's GET /usage).
 	tm.GET("/me/usage-extras", a.ownUsageExtras)
+	// The aliases (映射) the caller may call, for the model plaza (模型目录).
+	if a.d.Grants != nil {
+		tm.GET("/me/model-aliases", a.ownModelAliases)
+	}
 	mgr := tm.Group("", RequireTeamAdmin())
 	mgr.GET("/teams", a.listTeams)
 	mgr.POST("/teams", a.createTeam)
@@ -188,6 +210,7 @@ func (a *API) Register(r gin.IRouter) {
 	mgr.GET("/teams/:id/usage", a.d.Heavy, a.teamUsage)
 	mgr.GET("/teams/:id/usage/trend", a.d.Heavy, a.usageTrend)
 	mgr.GET("/teams/:id/usage/models", a.d.Heavy, a.usageModels)
+	mgr.GET("/teams/:id/usage/ranking", a.d.Heavy, a.teamRanking)
 	mgr.GET("/teams/:id/usage-records", a.d.Heavy, a.usageRecords)
 	mgr.GET("/usage-records/:id", a.usageRecord)
 	mgr.GET("/teams/:id/counts", a.teamCounts)
@@ -220,6 +243,7 @@ func (a *API) Register(r gin.IRouter) {
 	ad.POST("/users/:id/reset-password", a.resetPassword)
 	ad.POST("/users/:id/force-logout", a.forceLogoutUser)
 	ad.POST("/members/:id/mint", a.mint)
+	ad.POST("/members/:id/keys", a.importKey)
 	ad.POST("/members/:id/deduct", a.deduct)
 	ad.POST("/members/:id/contain", a.contain)
 	ad.POST("/members/:id/settle", a.settleMember)
@@ -235,9 +259,34 @@ func (a *API) Register(r gin.IRouter) {
 		ad.GET("/request-log/retention", a.getRequestLogRetention)
 		ad.PUT("/request-log/retention", a.putRequestLogRetention)
 	}
+	if a.d.LogMirror != nil {
+		ad.GET("/log-mirror", a.getLogMirror)
+		ad.PUT("/log-mirror", a.putLogMirror)
+		ad.DELETE("/log-mirror", a.deleteLogMirror)
+		ad.POST("/log-mirror/test", a.testLogMirror)
+	}
+	a.registerHigressImport(ad)
 	if a.d.SystemSettings != nil {
 		ad.GET("/settings", a.getSystemSettings)
 		ad.PATCH("/settings", a.patchSystemSettings)
+	}
+	if a.d.SMTP != nil {
+		ad.GET("/smtp", a.getSMTP)
+		ad.PUT("/smtp", a.putSMTP)
+	}
+	if a.d.UsageAudit != nil {
+		ad.GET("/usage-audit", a.getUsageAudit)
+		ad.PUT("/usage-audit/settings", a.putUsageAuditSettings)
+		ad.POST("/usage-audit/settings/test", a.testUsageAuditModel)
+		ad.GET("/usage-audit/runs", a.listUsageAuditRuns)
+		ad.POST("/usage-audit/runs", a.createUsageAuditRun)
+		ad.GET("/usage-audit/runs/:id", a.getUsageAuditRun)
+		ad.POST("/usage-audit/runs/:id/cancel", a.cancelUsageAuditRun)
+		ad.GET("/usage-audit/runs/:id/sources", a.listUsageAuditSources)
+		ad.POST("/usage-audit/runs/:id/sources/:sid/review", a.reviewUsageAuditSource)
+		ad.GET("/usage-audit/allowlist", a.listUsageAuditAllowlist)
+		ad.PUT("/usage-audit/allowlist/:fingerprint", a.putUsageAuditAllowlist)
+		ad.DELETE("/usage-audit/allowlist/:fingerprint", a.deleteUsageAuditAllowlist)
 	}
 	ad.GET("/usage-records", a.d.Heavy, a.adminUsageRecords)
 	// Rate-limit policies and their bindings to members and API keys.
@@ -253,12 +302,18 @@ func (a *API) Register(r gin.IRouter) {
 	// Platform dashboard reads: percentile_cont over a range is heavy.
 	ad.GET("/dashboard/latency-summary", a.d.Heavy, a.dashboardLatency)
 	ad.GET("/dashboard/latency-trend", a.d.Heavy, a.dashboardLatencyTrend)
+	ad.GET("/dashboard/usage-trend", a.d.Heavy, a.dashboardUsageTrend)
 	ad.GET("/dashboard/models", a.d.Heavy, a.dashboardModels)
 	ad.GET("/dashboard/model-providers", a.d.Heavy, a.modelProviders)
 	ad.GET("/dashboard/model-providers/:account_id", a.d.Heavy, a.modelProviderDetail)
 	ad.GET("/dashboard/active-members", a.d.Heavy, a.activeMembers)
-	ad.GET("/dashboard/error-days", a.d.Heavy, a.errorDays)
-	ad.GET("/dashboard/users-ranking", a.d.Heavy, a.dashboardUserRanking)
+	ad.GET("/dashboard/error-summary", a.d.Heavy, a.errorSummary)
+	ad.GET("/dashboard/ranking", a.d.Heavy, a.dashboardRanking)
+	ad.GET("/dashboard/users/:user_id/performance", a.d.Heavy, a.userPerformance)
+	if a.d.Live != nil {
+		// Not Heavy: a few minutes of rows and a Redis read, polled by the pages.
+		ad.GET("/dashboard/live", a.dashboardLive)
+	}
 	a.registerCatalog(ad)
 	a.registerProviders(ad)
 	a.registerRouting(ad)

@@ -21,7 +21,8 @@ import (
 const (
 	gxConsoleHTML = `<html><head><title>Console</title></head><body>console</body></html>`
 	gxAppHTML     = `<html><head><title>App</title></head><body>gatex-app</body></html>`
-	gxGuard       = `<script src="/gatex/console-guard.js"></script>`
+	// The tests below run the app at the root (gatex.context_path "/"); TestGateXFrontend_ContextPath* cover "/gatex".
+	gxGuard = `<script src="/console-guard.js"></script>`
 )
 
 type gxPanicSettings struct{}
@@ -41,7 +42,8 @@ func gxConsoleFS() fstest.MapFS {
 func gxApp() fstest.MapFS {
 	return fstest.MapFS{
 		"index.html":             {Data: []byte(gxAppHTML)},
-		"gatex/console-guard.js": {Data: []byte("guard()")},
+		"console-guard.js":       {Data: []byte("guard()")},
+		"assets/app-9f8e7d6c.js": {Data: []byte(`import("/__GATEX_BASE__/assets/x.js")`)},
 		"logo.svg":               {Data: []byte("<svg app/>")},
 		".keep":                  {},
 	}
@@ -58,7 +60,7 @@ func gxEngineConsole(t *testing.T, appFS fstest.MapFS, overrideRoot string, sett
 	if settings == nil {
 		settings = &mockSettingsProvider{}
 	}
-	s, err := newGateXFrontendServer(gxConsoleFS(), appFS, settings, overrideRoot, consoleEnabled)
+	s, err := newGateXFrontendServer(gxConsoleFS(), appFS, settings, overrideRoot, consoleEnabled, "/")
 	require.NoError(t, err)
 	reached := false
 	r := gin.New()
@@ -143,7 +145,7 @@ func TestGateXFrontend_ConsoleOffByDefault(t *testing.T) {
 
 	// The app, its assets and the API bypass are unaffected.
 	assert.Contains(t, gxGet(r, "/").Body.String(), "gatex-app")
-	assert.Equal(t, "guard()", gxGet(r, "/gatex/console-guard.js").Body.String())
+	assert.Equal(t, "guard()", gxGet(r, "/console-guard.js").Body.String())
 	for _, p := range []string{"/setup/status", "/api/v1/admin/settings", "/v1/messages"} {
 		assert.Equal(t, http.StatusTeapot, gxGet(r, p).Code, p)
 	}
@@ -243,7 +245,7 @@ func TestGateXFrontend_ConsoleBypassLookalikesServeIndex(t *testing.T) {
 }
 
 func TestGateXFrontend_RequestPathRestored(t *testing.T) {
-	s, err := newGateXFrontendServer(gxConsoleFS(), gxApp(), &mockSettingsProvider{}, t.TempDir(), true)
+	s, err := newGateXFrontendServer(gxConsoleFS(), gxApp(), &mockSettingsProvider{}, t.TempDir(), true, "/")
 	require.NoError(t, err)
 	var after string
 	r := gin.New()
@@ -252,7 +254,7 @@ func TestGateXFrontend_RequestPathRestored(t *testing.T) {
 	gxGet(r, "/console/admin/accounts")
 	assert.Equal(t, "/console/admin/accounts", after)
 
-	ps, err := newGateXFrontendServer(gxConsoleFS(), gxApp(), gxPanicSettings{}, t.TempDir(), true)
+	ps, err := newGateXFrontendServer(gxConsoleFS(), gxApp(), gxPanicSettings{}, t.TempDir(), true, "/")
 	require.NoError(t, err)
 	after = ""
 	pr := gin.New()
@@ -297,19 +299,121 @@ func TestGateXFrontend_SettingsErrorStillHasGuard(t *testing.T) {
 
 func TestGateXFrontend_GatexAssets(t *testing.T) {
 	r, _ := gxEngine(t, gxApp(), t.TempDir(), nil)
-	w := gxGet(r, "/gatex/console-guard.js")
+	w := gxGet(r, "/console-guard.js")
 	assert.Equal(t, http.StatusOK, w.Code)
 	assert.Equal(t, "guard()", w.Body.String())
 	assert.Contains(t, w.Header().Get("Content-Type"), "javascript")
 
-	w = gxGet(r, "/gatex/missing.js")
+	w = gxGet(r, "/assets/app-9f8e7d6c.js")
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, `import("/assets/x.js")`, w.Body.String())
+	assert.Equal(t, "22", w.Header().Get("Content-Length"))
+
+	w = gxGet(r, "/assets/missing.js")
 	assert.Equal(t, http.StatusNotFound, w.Code)
 	assert.NotContains(t, w.Body.String(), "<html")
+}
 
-	d, _ := gxEngine(t, fstest.MapFS{".keep": {}}, t.TempDir(), nil)
-	w = gxGet(d, "/gatex/console-guard.js")
-	assert.Equal(t, http.StatusNotFound, w.Code)
-	assert.Empty(t, w.Header().Get("Location"))
+func gxContextEngine(t *testing.T, consoleEnabled bool) (*gin.Engine, *bool) {
+	t.Helper()
+	s, err := newGateXFrontendServer(gxConsoleFS(), gxApp(), &mockSettingsProvider{}, t.TempDir(), consoleEnabled, "/gatex")
+	require.NoError(t, err)
+	reached := false
+	r := gin.New()
+	r.Use(s.Middleware())
+	r.NoRoute(func(c *gin.Context) { reached = true; c.String(http.StatusTeapot, "next") })
+	return r, &reached
+}
+
+func TestGateXFrontend_ContextPath(t *testing.T) {
+	r, reached := gxContextEngine(t, false)
+
+	for _, p := range []string{"/gatex/", "/gatex/login", "/gatex/platform/users?page=2", "/gatex/v1/models", "/gatex/api/v1/x"} {
+		w := gxGet(r, p)
+		assert.Equal(t, http.StatusOK, w.Code, p)
+		assert.Contains(t, w.Body.String(), "gatex-app", p)
+	}
+
+	w := gxGet(r, "/gatex?x=1")
+	assert.Equal(t, http.StatusMovedPermanently, w.Code)
+	assert.Equal(t, "/gatex/?x=1", w.Header().Get("Location"))
+
+	w = gxGet(r, "/gatex/assets/app-9f8e7d6c.js")
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, `import("/gatex/assets/x.js")`, w.Body.String())
+	assert.Contains(t, w.Header().Get("Cache-Control"), "immutable")
+	assert.Equal(t, http.StatusNotFound, gxGet(r, "/gatex/assets/missing.js").Code)
+	assert.Equal(t, "guard()", gxGet(r, "/gatex/console-guard.js").Body.String())
+	assert.Equal(t, "<svg app/>", gxGet(r, "/gatex/logo.svg").Body.String())
+
+	// Pages bookmarked before the context path move under it.
+	for p, want := range map[string]string{
+		"/":                 "/gatex/",
+		"/login?redirect=x": "/gatex/login?redirect=x",
+		"/platform/users":   "/gatex/platform/users",
+		"/console-guard.js": "/gatex/console-guard.js",
+		"//evil.com/x":      "/gatex/evil.com/x",
+	} {
+		w := gxGet(r, p)
+		assert.Equal(t, http.StatusFound, w.Code, p)
+		assert.Equal(t, want, w.Header().Get("Location"), p)
+	}
+	assert.Equal(t, http.StatusFound, gxDo(r, http.MethodHead, "/login").Code)
+
+	// The API, the LLM API and other methods are left to the routes; the console stays closed.
+	for _, p := range []string{"/api/v1/x", "/v1/messages", "/v1beta/models", "/health"} {
+		*reached = false
+		assert.Equal(t, http.StatusTeapot, gxGet(r, p).Code, p)
+		assert.True(t, *reached, p)
+	}
+	*reached = false
+	assert.Equal(t, http.StatusTeapot, gxDo(r, http.MethodPost, "/login").Code)
+	assert.True(t, *reached)
+	assert.Equal(t, http.StatusNotFound, gxGet(r, "/console/").Code)
+}
+
+func TestGateXFrontend_ContextPathConsole(t *testing.T) {
+	r, _ := gxContextEngine(t, true)
+	w := gxGet(r, "/console/admin")
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Contains(t, w.Body.String(), `<script src="/gatex/console-guard.js"></script>`)
+
+	w = gxGet(r, "/payment/result?x=1")
+	assert.Equal(t, http.StatusFound, w.Code)
+	assert.Equal(t, "/console/payment/result?x=1", w.Header().Get("Location"))
+}
+
+func TestNormalizeContextPath(t *testing.T) {
+	for in, want := range map[string]string{
+		"": "/gatex", "  ": "/gatex", "/": "/", "gatex": "/gatex", "/gatex/": "/gatex", "/ai/gatex": "/ai/gatex", "/Gate_X-1.0": "/Gate_X-1.0",
+	} {
+		got, ok := NormalizeContextPath(in)
+		assert.True(t, ok, in)
+		assert.Equal(t, want, got, in)
+	}
+	for _, in := range []string{"/api", "/v1", "/V1", "/console", "/assets", "/health", "/a/../b", "/a b", "/a?x", "/a%2f", "/.well-known"} {
+		_, ok := NormalizeContextPath(in)
+		assert.False(t, ok, in)
+	}
+}
+
+func TestWithContextPathAPI(t *testing.T) {
+	var got string
+	record := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.URL.Path + " " + r.RequestURI
+	})
+	h := withContextPathAPI("/gatex", record)
+	for in, want := range map[string]string{
+		"/gatex/api/v1/gatex/auth/me?x=1": "/api/v1/gatex/auth/me /api/v1/gatex/auth/me?x=1",
+		"/api/v1/x":                       "/api/v1/x /api/v1/x",
+		"/gatex/login":                    "/gatex/login /gatex/login",
+		"/gatex/apix":                     "/gatex/apix /gatex/apix",
+	} {
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, in, nil))
+		assert.Equal(t, want, got, in)
+	}
+	withContextPathAPI("/", record).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/gatex/api/v1/x", nil))
+	assert.Equal(t, "/gatex/api/v1/x /gatex/api/v1/x", got)
 }
 
 func TestGateXFrontend_Degraded(t *testing.T) {
@@ -329,7 +433,7 @@ func TestGateXFrontend_Degraded(t *testing.T) {
 }
 
 func TestGateXFrontend_InvalidateCache(t *testing.T) {
-	s, err := newGateXFrontendServer(gxConsoleFS(), gxApp(), &mockSettingsProvider{}, t.TempDir(), true)
+	s, err := newGateXFrontendServer(gxConsoleFS(), gxApp(), &mockSettingsProvider{}, t.TempDir(), true, "/")
 	require.NoError(t, err)
 	r := gin.New()
 	r.Use(s.Middleware())
@@ -343,9 +447,11 @@ func TestGateXFrontend_InvalidateCache(t *testing.T) {
 }
 
 func TestInjectConsoleGuard(t *testing.T) {
-	assert.Equal(t, "<head>"+gxGuard+"</head>", string(injectConsoleGuard([]byte("<head></head>"))))
-	assert.Equal(t, "<HEAD>x"+gxGuard+"</HEAD></head>", string(injectConsoleGuard([]byte("<HEAD>x</HEAD></head>"))))
-	assert.Equal(t, "<p>x</p>", string(injectConsoleGuard([]byte("<p>x</p>"))))
+	assert.Equal(t, "<head>"+gxGuard+"</head>", string(injectConsoleGuard([]byte("<head></head>"), gxGuard)))
+	assert.Equal(t, "<HEAD>x"+gxGuard+"</HEAD></head>", string(injectConsoleGuard([]byte("<HEAD>x</HEAD></head>"), gxGuard)))
+	assert.Equal(t, "<p>x</p>", string(injectConsoleGuard([]byte("<p>x</p>"), gxGuard)))
+	assert.Equal(t, gxGuard, consoleGuardTag("/"))
+	assert.Equal(t, `<script src="/gatex/console-guard.js"></script>`, consoleGuardTag("/gatex"))
 }
 
 func gxSetupEngine(fsys fs.FS) (*gin.Engine, *bool) {

@@ -37,6 +37,7 @@ func RegisterGatewayRoutes(
 		"/v1/systemone":                   true,
 		"/v1/alpha/search":                true,
 		"/v1/embeddings":                  true,
+		"/v1/rerank":                      true, // GATEX-HOOK
 		"/backend-api/codex/alpha/search": true,
 	}
 	groupBodyLimit := func(c *gin.Context) {
@@ -90,7 +91,8 @@ func RegisterGatewayRoutes(
 		h.Gateway.Models(c)
 	}
 	isOpenAIOnlyEndpointGatewayPlatform := func(c *gin.Context) bool {
-		return getGroupPlatform(c) == service.PlatformOpenAI
+		return getGroupPlatform(c) == service.PlatformOpenAI ||
+			middleware.GatexCompositeModelUnreadable(c) // GATEX-HOOK: a composite call without a readable model resolves no platform; its handler answers 400, not this gate 404
 	}
 	imagesHandler := func(c *gin.Context) {
 		switch getGroupPlatform(c) {
@@ -269,6 +271,20 @@ func RegisterGatewayRoutes(
 				return
 			}
 			h.OpenAIGateway.Embeddings(c)
+		})
+		// GATEX-HOOK: rerank, served like embeddings (OpenAI-compatible groups).
+		gateway.POST("/rerank", func(c *gin.Context) {
+			if !isOpenAIOnlyEndpointGatewayPlatform(c) {
+				service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalFeatureGate)
+				c.JSON(http.StatusNotFound, gin.H{
+					"error": gin.H{
+						"type":    "not_found_error",
+						"message": "Rerank API is not supported for this platform",
+					},
+				})
+				return
+			}
+			h.OpenAIGateway.Rerank(c)
 		})
 		gateway.POST("/images/generations", imagesHandler)
 		gateway.POST("/images/edits", imagesHandler)
@@ -508,6 +524,8 @@ func RegisterGatewayRoutes(
 		h.Gateway.XSearch(c)
 	})
 
+	registerGatexCustomPassthrough(r, h, bodyLimit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), groupModelAllowlist, requireGroupAnthropic, apiKeyService, compositeResolver) // GATEX-HOOK: fixed-path passthrough (gatex_custom_passthrough.go)
+
 	// Antigravity 模型列表
 	r.GET("/antigravity/models", gin.HandlerFunc(apiKeyAuth), requireGroupAnthropic, h.Gateway.AntigravityModels)
 
@@ -604,6 +622,9 @@ func compositeTargetPlatformMiddleware(resolver *service.CompositeRouteResolver)
 				c.Abort()
 				return
 			}
+			if middleware.GatexRefuseRoute(c, apiKey, model, decision) { // GATEX-HOOK: the public group serves explicit routes to the caller's own codes only (before the 400 below, which names accounts)
+				return
+			}
 			// 含 OAuth 账号的跨平台歧义是分组配置错误：拒绝而不是放行。否则未解析的
 			// 请求落到默认 Anthropic handler，handler 再按模型名前缀另猜平台，
 			// OAuth 凭据被送进不匹配的协议管线（如 ChatGPT token 发往 Anthropic）。
@@ -639,6 +660,9 @@ func compositeGeminiTargetPlatformMiddleware(resolver *service.CompositeRouteRes
 				if err != nil {
 					c.JSON(http.StatusInternalServerError, gin.H{"error": gin.H{"type": "server_error", "message": "Failed to resolve composite model route"}})
 					c.Abort()
+					return
+				}
+				if middleware.GatexRefuseRoute(c, apiKey, model, decision) { // GATEX-HOOK: as in compositeTargetPlatformMiddleware
 					return
 				}
 				if decision.Matched {
@@ -699,7 +723,7 @@ func compositeRouteEndpointForPath(path string) string {
 		return service.CompositeRouteEndpointResponses
 	case strings.Contains(path, "/chat/completions"):
 		return service.CompositeRouteEndpointChatCompletions
-	case strings.Contains(path, "/embeddings"):
+	case strings.Contains(path, "/embeddings"), strings.HasSuffix(path, "/v1/rerank"): // GATEX-HOOK: rerank
 		return service.CompositeRouteEndpointEmbeddings
 	case strings.Contains(path, "/images/"):
 		return service.CompositeRouteEndpointImages

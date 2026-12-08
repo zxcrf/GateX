@@ -269,9 +269,12 @@ func TestBatchReleasesOversizedBuffer(t *testing.T) {
 }
 
 // TestBodyDeniedRoutes: the Live call setup exchanges SDP, which carries ICE
-// credentials; its bodies are never stored.
+// credentials; the private-protocol passthrough carries base64 images and audio
+// that are only forwarded. Their bodies are never stored.
 func TestBodyDeniedRoutes(t *testing.T) {
-	denied := []string{"/v1/live", "/backend-api/codex/realtime/calls"}
+	servermiddleware.SetGatexFixedPassthroughPaths([]string{"/gc_tele/asr", "/qwen3/v1/embeddings"})
+	t.Cleanup(func() { servermiddleware.SetGatexFixedPassthroughPaths(nil) })
+	denied := []string{"/v1/live", "/backend-api/codex/realtime/calls", "/gc_tele/asr", "/qwen3/v1/embeddings"}
 	for _, route := range denied {
 		require.True(t, bodyDeniedRoute(route), route)
 	}
@@ -298,8 +301,10 @@ func TestBodyDeniedRoutes(t *testing.T) {
 	// The same bodies on another route are stored: the rule is the route.
 	call(t, gw, http.MethodPost, "/v1/messages", map[string]string{"Content-Type": "text/plain"}, []byte("visible"))
 
-	docs := es.waitDocs(4)
-	for _, d := range docs[:3] {
+	// One document per denied route, the JSON one on /v1/live, then /v1/messages.
+	docs := es.waitDocs(len(denied) + 2)
+	messages := docs[len(denied)+1]
+	for _, d := range docs[:len(denied)+1] {
 		require.Equal(t, "route", d.str("body_omitted_reason"), d.str("path"))
 		require.NotContains(t, d.src, "request_body")
 		require.NotContains(t, d.src, "response_body")
@@ -307,8 +312,8 @@ func TestBodyDeniedRoutes(t *testing.T) {
 		require.Positive(t, d.num("request_body_bytes"))
 		require.EqualValues(t, http.StatusCreated, d.num("status_code"))
 	}
-	require.Equal(t, "visible", docs[3].str("request_body"))
-	require.Contains(t, docs[3].str("response_body"), "CANARY-answer-pwd")
+	require.Equal(t, "visible", messages.str("request_body"))
+	require.Contains(t, messages.str("response_body"), "CANARY-answer-pwd")
 	for _, c := range es.bulkCalls() {
 		for _, d := range parseBulk(t, c.body) {
 			if d.str("path") != "/v1/messages" {

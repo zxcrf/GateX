@@ -220,7 +220,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	pluginKVStore := repository.NewPluginKVStore(redisClient)
 	pluginManager := service.ProvidePluginManager(pluginRepository, secretEncryptor, configConfig, pluginHostInfo, pluginKVStore, openAIGatewayService)
 	accountTestService := service.ProvideAccountTestService(accountRepository, geminiTokenProvider, claudeTokenProvider, grokTokenProvider, antigravityGatewayService, httpUpstream, configConfig, tlsFingerprintProfileService, openAIGatewayService, settingService, pluginManager)
-	module, err := gatex.ProvideModule(configConfig, db, redisClient, userRepository, adminService, authService, settingService, apiKeyRepository, apiKeyAuthCacheInvalidator, billingCacheService, totpService, refreshTokenCache, dashboardService, redeemCodeRepository, serviceUserPlatformQuotaRepository, billingCache, jwtAuthMiddleware, adminAuthMiddleware, auditLogMiddleware, channelService, accountTestService)
+	module, err := gatex.ProvideModule(configConfig, db, redisClient, userRepository, adminService, authService, settingService, apiKeyRepository, apiKeyAuthCacheInvalidator, billingCacheService, totpService, refreshTokenCache, dashboardService, redeemCodeRepository, serviceUserPlatformQuotaRepository, billingCache, jwtAuthMiddleware, adminAuthMiddleware, auditLogMiddleware, channelService, accountTestService, rateLimitService, accountRepository, apiKeyService)
 	if err != nil {
 		return nil, err
 	}

@@ -99,6 +99,17 @@ describe('style gate: one way to draw each thing', () => {
     expect(offenders(/\bborder border-(?:warning|danger|success)-\d{3}\b/, markup)).toEqual([])
   })
 
+  it('the page scroll box is positioned: what is absolute in a page (sr-only texts, overlays) scrolls with it and never makes the document taller than the window', () => {
+    const layout = files.find((f) => f.path === 'layouts/AppLayout.vue')!
+    const main = /<main\b[^>]*class="([^"]*)"/.exec(markup(layout))?.[1] ?? ''
+    expect(main).toMatch(/\boverflow-auto\b/)
+    expect(main).toMatch(/\brelative\b/)
+    // the shell around it too (the sidebar and the top bar are outside the scroll box)
+    const shell = /<div\b[^>]*class="([^"]*\bh-dvh\b[^"]*)"/.exec(markup(layout))?.[1] ?? ''
+    expect(shell).toMatch(/\boverflow-hidden\b/)
+    expect(shell).toMatch(/\brelative\b/)
+  })
+
   it('form labels are .gx-form-label (no caption-size labels over a field)', () => {
     expect(offenders(/<label\b[^>]*class="[^"]*\btext-caption\b[^"]*"/, markup)).toEqual([])
   })

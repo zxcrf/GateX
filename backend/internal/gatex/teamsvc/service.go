@@ -127,6 +127,9 @@ type Deps struct {
 	RedeemCodes RedeemCodeWriter
 	// NoBalanceHistory explicitly opts out of the upstream balance-history row.
 	NoBalanceHistory bool
+	// KeyImporter creates keys with a given value (ImportKey). Optional: without
+	// it ImportKey answers ErrKeyImportUnavailable.
+	KeyImporter KeyImporter
 	// PasswordCost is the bcrypt cost for temporary passwords; values below
 	// bcrypt.DefaultCost (including 0) are raised to it.
 	PasswordCost int

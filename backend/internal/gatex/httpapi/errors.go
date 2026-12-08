@@ -9,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/Wei-Shaw/sub2api/internal/gatex/audit"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/authsvc"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/bootstrap"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/catalog"
@@ -101,6 +102,7 @@ var errTable = []errEntry{
 	{err: teamsvc.ErrPersonHasBalance, status: http.StatusConflict, reason: "GATEX_PERSON_HAS_BALANCE", msg: "a removed membership still holds balance; reclaim it first", kind: kindWithData},
 	{err: teamsvc.ErrMemberHasFrozenBalance, status: http.StatusConflict, reason: "GATEX_MEMBER_HAS_FROZEN_BALANCE", msg: "the member has a frozen balance that has not settled yet; try again later", kind: kindWithData},
 	{err: teamsvc.ErrKeyAdminLocked, status: http.StatusForbidden, reason: teamsvc.KeyAdminLockedReason, msg: "this key was disabled by an administrator"},
+	{err: teamsvc.ErrKeyImportUnavailable, status: http.StatusServiceUnavailable, reason: "GATEX_KEY_IMPORT_UNAVAILABLE", msg: "key import is not available"},
 	{err: teamsvc.ErrTeamHasBalance, status: http.StatusConflict, reason: "GATEX_TEAM_HAS_BALANCE", msg: "a member of the team still holds balance; reclaim it first", kind: kindWithData},
 	{err: teamsvc.ErrPersonHasMemberships, status: http.StatusConflict, reason: "GATEX_PERSON_HAS_MEMBERSHIPS", msg: "the person still has memberships; remove them first"},
 	{err: teamsvc.ErrQuotasUnavailable, status: http.StatusServiceUnavailable, reason: "GATEX_PLATFORM_QUOTAS_UNAVAILABLE", msg: "the platform quota service is not available"},
@@ -164,11 +166,11 @@ var errTable = []errEntry{
 	{err: usage.ErrInvalidRange, status: http.StatusBadRequest, reason: "GATEX_INVALID_RANGE", msg: "end must be after start"},
 	{err: usage.ErrRangeTooLarge, status: http.StatusBadRequest, reason: "GATEX_RANGE_TOO_LARGE", msg: "the time range exceeds 93 days"},
 	{err: usage.ErrHourlyRangeTooLarge, status: http.StatusBadRequest, reason: "GATEX_HOURLY_RANGE_TOO_LARGE", msg: "hourly buckets are limited to a range of 7 days"},
-	{err: usage.ErrInvalidSortBy, status: http.StatusBadRequest, reason: ReasonInvalidRequest, msg: "sort_by must be cost, requests or tokens"},
-	{err: usage.ErrInvalidGranularity, status: http.StatusBadRequest, reason: ReasonInvalidRequest, msg: "granularity must be day or hour"},
+	{err: usage.ErrMinuteRangeTooLarge, status: http.StatusBadRequest, reason: "GATEX_MINUTE_RANGE_TOO_LARGE", msg: "minute buckets are limited to a range of 24 hours"},
+	{err: usage.ErrInvalidGranularity, status: http.StatusBadRequest, reason: ReasonInvalidRequest, msg: "granularity must be day, hour or minute"},
 	{err: usage.ErrProvidersRangeTooLarge, status: http.StatusBadRequest, reason: "GATEX_PROVIDERS_RANGE_TOO_LARGE", msg: "the provider distribution is limited to a range of 31 days"},
 	{err: usage.ErrModelRequired, status: http.StatusBadRequest, reason: ReasonInvalidRequest, msg: "model is required"},
-	{err: usage.ErrInvalidLimit, status: http.StatusBadRequest, reason: ReasonInvalidRequest, msg: "limit must be between 1 and 50"},
+	{err: usage.ErrInvalidRanking, status: http.StatusBadRequest, reason: ReasonInvalidRequest, msg: "invalid ranking query: check dim, usage, sort_by, sort_order, page and page_size"},
 	{err: usage.ErrQueryTimeout, status: http.StatusServiceUnavailable, reason: "GATEX_USAGE_QUERY_TIMEOUT", msg: "the query took too long; narrow the time range or the filters"},
 	{err: usage.ErrInvalidCursor, status: http.StatusBadRequest, reason: "GATEX_INVALID_CURSOR", msg: "invalid cursor"},
 	{err: usage.ErrInvalidFilter, status: http.StatusBadRequest, reason: ReasonInvalidRequest, msg: "invalid filter"},
@@ -186,13 +188,21 @@ var errTable = []errEntry{
 	{err: catalog.ErrNoUpstream, status: http.StatusServiceUnavailable, reason: "GATEX_MODEL_PUBLISH_UNAVAILABLE", msg: "publication is not available on this server"},
 	{err: catalog.ErrNotPublishable, status: http.StatusBadRequest, reason: "GATEX_MODEL_NOT_PUBLISHABLE", msg: "the model cannot be published yet", kind: kindWithData},
 	{err: catalog.ErrNotInProviderMapping, status: http.StatusBadRequest, reason: "GATEX_MODEL_SOURCE_NOT_IN_PROVIDER", msg: "the provider account does not serve this code with the source's upstream model; add the model to the provider first", kind: kindWithData},
-	{err: catalog.ErrAccessConflict, status: http.StatusConflict, reason: "GATEX_MODEL_ACCESS_CONFLICT", msg: "the code is a variant of a served code with different access; the group allowlist could not tell them apart", kind: kindWithData},
+	{err: catalog.ErrAccessConflict, status: http.StatusConflict, reason: "GATEX_MODEL_ACCESS_CONFLICT", msg: "a code or alias of the model is a variant of another served model's name and the two are not both open; the group allowlist could not tell them apart", kind: kindWithData},
 	// A reconciliation cause: it reaches a handler wrapped in ErrReconcileFailed
 	// (matched first, 502); listed for completeness.
 	{err: catalog.ErrForeignPublicObject, status: http.StatusConflict, reason: "GATEX_PUBLIC_NAME_TAKEN", msg: "an upstream group or channel already uses GateX's public name; rename it"},
 	{err: catalog.ErrModelNotFound, status: http.StatusNotFound, reason: "GATEX_MODEL_NOT_FOUND", msg: "model not found"},
 	{err: catalog.ErrStale, status: http.StatusConflict, reason: "GATEX_MODEL_CHANGED", msg: "the model was changed in the meantime; reload and try again"},
 	{err: catalog.ErrCodeTaken, status: http.StatusConflict, reason: "GATEX_MODEL_CODE_TAKEN", msg: "another model already uses this code", kind: kindWithData},
+	// Aliases (映射): data.field "aliases" (or "model_id"), data.alias, data.reason
+	// and, for a conflict, data.conflict_with. After ErrCodeTaken: a code taken
+	// by an alias is a code error.
+	{err: catalog.ErrAliasConflict, status: http.StatusConflict, reason: "GATEX_ALIAS_CONFLICT", msg: "the alias is already a name of another model, or a variant of one and the two models are not both open", kind: kindWithData},
+	{err: catalog.ErrAliasInvalid, status: http.StatusBadRequest, reason: "GATEX_ALIAS_INVALID", msg: "invalid alias", kind: kindWithData},
+	{err: catalog.ErrAliasTargetInvalid, status: http.StatusBadRequest, reason: "GATEX_ALIAS_TARGET_INVALID", msg: "an alias must point to an existing standard model", kind: kindWithData},
+	{err: catalog.ErrAliasNotFound, status: http.StatusNotFound, reason: "GATEX_ALIAS_NOT_FOUND", msg: "alias not found"},
+	{err: catalog.ErrAliasStale, status: http.StatusConflict, reason: "GATEX_ALIAS_CHANGED", msg: "the alias was changed in the meantime; reload and try again"},
 	{err: catalog.ErrCodeLocked, status: http.StatusConflict, reason: "GATEX_MODEL_CODE_LOCKED", msg: "code and platform cannot change after the model was published"},
 	{err: catalog.ErrVersionFrozen, status: http.StatusConflict, reason: "GATEX_MODEL_VERSION_FROZEN", msg: "the version was published in the meantime; reload and try again"},
 	// Source errors carry data.account_id (the row they are about); checked
@@ -206,8 +216,16 @@ var errTable = []errEntry{
 	{err: catalog.ErrFallbackTargetInvalid, status: http.StatusBadRequest, reason: "GATEX_CATALOG_FALLBACK_TARGET_INVALID", msg: "invalid cross-model fallback target"},
 	{err: catalog.ErrInvalidInput, status: http.StatusBadRequest, reason: "GATEX_MODEL_INVALID", msg: "invalid model field", kind: kindWithData},
 	{err: catalog.ErrTooManySources, status: http.StatusBadRequest, reason: "GATEX_MODEL_TOO_MANY_SOURCES", msg: "a model has at most 50 sources"},
-	{err: catalog.ErrNotDeletable, status: http.StatusConflict, reason: "GATEX_MODEL_NOT_DELETABLE", msg: "only a draft that was never published, with no publication in progress, can be deleted"},
+	{err: catalog.ErrNotDeletable, status: http.StatusConflict, reason: "GATEX_MODEL_NOT_DELETABLE", msg: "only a draft that was never published or a delisted model, with no publication or delist in progress, can be deleted"},
 	{err: catalog.ErrInvalidTransition, status: http.StatusConflict, reason: "GATEX_MODEL_INVALID_STATE", msg: "this status change is not allowed now"},
+
+	// --- usage audit
+	{err: audit.ErrUnavailable, status: http.StatusConflict, reason: "GATEX_AUDIT_UNAVAILABLE", msg: "the request log is off; there is nothing to audit"},
+	{err: audit.ErrNotReviewable, status: http.StatusConflict, reason: "GATEX_AUDIT_NO_MODEL", msg: "no review model is set"},
+	{err: audit.ErrBusy, status: http.StatusConflict, reason: "GATEX_AUDIT_BUSY", msg: "this source is being reviewed already"},
+	{err: audit.ErrNotFound, status: http.StatusNotFound, reason: "GATEX_AUDIT_NOT_FOUND", msg: "not found"},
+	{err: audit.ErrInvalid, status: http.StatusBadRequest, reason: "GATEX_AUDIT_INVALID", msg: "invalid audit field", kind: kindWithData},
+	{err: audit.ErrLLM, status: http.StatusBadGateway, reason: "GATEX_AUDIT_MODEL_FAILED", msg: "the review model did not answer", kind: kindWithData},
 
 	// --- providers
 	{err: providers.ErrNotFound, status: http.StatusNotFound, reason: "GATEX_PROVIDER_NOT_FOUND", msg: "provider not found"},

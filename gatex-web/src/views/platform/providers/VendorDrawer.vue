@@ -46,6 +46,10 @@
               <label for="vd-protocol" class="gx-form-label">{{ t('platform.providers.onboard.protocol') }}</label>
               <GxSelect id="vd-protocol" v-model="form.openai_protocol" :options="protocolOptions" :searchable="false" data-test="vd-protocol" />
             </div>
+            <label v-if="form.preset && takesFillMissingUser(platform, form.openai_protocol)" class="gx-check-label sm:col-span-2">
+              <GxToggle v-model="form.fill_missing_user" data-test="vd-fill-user" />
+              {{ t('platform.providers.onboard.fillMissingUser') }}
+            </label>
             <div class="grid grid-cols-1 gap-x-4 gap-y-6 sm:col-span-2 sm:grid-cols-3">
               <GxInput id="vd-priority" v-model="form.priority" :label="t('platform.providers.form.priority')" :error="msg('priority')" inputmode="numeric" required data-test="vd-priority" />
               <GxInput id="vd-load-factor" v-model="form.load_factor" :label="t('platform.providers.form.loadFactor')" :error="msg('load_factor')" :placeholder="t('platform.providers.onboard.weightDefault')" inputmode="numeric" data-test="vd-load-factor" />
@@ -172,6 +176,7 @@ import {
   groupCount,
   stepOf,
   switchPreset,
+  takesFillMissingUser,
   validateVendor,
   validateVendorStep,
   vendorCreate,

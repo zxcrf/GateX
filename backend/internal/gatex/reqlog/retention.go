@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -163,7 +164,7 @@ func (r *Retention) startRound(ctx context.Context, st *RetentionState, save fun
 	if err := save(); err != nil {
 		return err
 	}
-	r.log.Info("gatex reqlog: retention round started", "cutoff", cutoff.Format(time.RFC3339), "pattern", r.svc.indexWildcard())
+	r.log.Info("gatex reqlog: retention round started", "cutoff", cutoff.Format(time.RFC3339), "pattern", r.svc.indexWildcard(), "legacy_patterns", r.svc.cfg.LegacyIndexPatterns)
 	task, missing, err := r.svc.startDeletion(ctx, opaque, cutoff)
 	st.MissingTimestamp = missing
 	st.TaskID = task
@@ -301,16 +302,37 @@ func (s *Service) esJSON(ctx context.Context, method, path, opaque string, body,
 	return nil
 }
 
-// retentionIndices are the existing monthly indices of the pattern (names that
-// are exactly prefix + yyyy.mm). A closed one stops the round. AIStack resolves
-// them with _resolve/index (Elasticsearch 7.9+); _cat/indices answers the same
-// on every supported version and on OpenSearch.
+// retentionIndices are the existing monthly indices of the current and the
+// legacy patterns (names that are exactly prefix + yyyy.mm). A closed one
+// stops the round. AIStack resolves them with _resolve/index (Elasticsearch
+// 7.9+); _cat/indices answers the same on every supported version and on
+// OpenSearch.
 func (s *Service) retentionIndices(ctx context.Context) ([]string, error) {
+	var names []string
+	for _, prefix := range s.cfg.readPrefixes() {
+		got, err := s.prefixIndices(ctx, prefix)
+		if err != nil {
+			return nil, err
+		}
+		for _, n := range got {
+			if !slices.Contains(names, n) {
+				names = append(names, n)
+			}
+		}
+	}
+	sort.Strings(names)
+	if len(names) > 1024 {
+		return nil, errors.New("too many request-log indices")
+	}
+	return names, nil
+}
+
+// prefixIndices are the existing monthly indices of one prefix.
+func (s *Service) prefixIndices(ctx context.Context, prefix string) ([]string, error) {
 	var res []struct {
 		Index  string `json:"index"`
 		Status string `json:"status"`
 	}
-	prefix := s.cfg.indexPrefix()
 	err := s.esJSON(ctx, http.MethodGet, "/_cat/indices/"+url.PathEscape(prefix+"*")+"?format=json&h=index,status&expand_wildcards=all", "", nil, &res)
 	var se *esStatusError
 	if errors.As(err, &se) && se.status == http.StatusNotFound {
@@ -332,10 +354,6 @@ func (s *Service) retentionIndices(ctx context.Context) ([]string, error) {
 			return nil, fmt.Errorf("index %s is closed", idx.Index)
 		}
 		names = append(names, idx.Index)
-	}
-	sort.Strings(names)
-	if len(names) > 1024 {
-		return nil, errors.New("too many request-log indices")
 	}
 	return names, nil
 }

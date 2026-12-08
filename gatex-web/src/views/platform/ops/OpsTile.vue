@@ -1,14 +1,22 @@
 <template>
-  <section class="min-w-0 rounded-lg bg-canvas p-3">
-    <div class="mb-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-      <h3 class="gx-card-subtitle">{{ title }}</h3>
+  <section class="flex min-w-0 flex-col bg-surface px-4 pt-3">
+    <!-- The title row stays at the top; the figures are centred in what is left (a tile is as tall as the tallest of its row). -->
+    <div class="flex min-h-[20px] flex-wrap items-center justify-between gap-x-2 gap-y-1">
+      <h3 class="gx-kpi-label">{{ title }}</h3>
       <slot name="action" />
     </div>
-    <slot />
+    <!-- As much room above the figures as below them, down to the tile's edge. -->
+    <div class="flex flex-1 flex-col justify-center py-2.5" data-test="ops-tile-body">
+      <slot />
+    </div>
   </section>
 </template>
 
 <script setup lang="ts">
-/** A tile inside the overview card of the ops page: no border of its own, a quiet title and its figures. */
+/**
+ * A cell of the overview card of the ops page: a label and its figures on the card's own white; the grid it sits in
+ * draws the hairlines and stretches the cells of a row to one height. The title row keeps to the top, the figures
+ * sit in the middle of the rest.
+ */
 defineProps<{ title: string }>()
 </script>

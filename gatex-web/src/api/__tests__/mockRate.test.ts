@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { createRatePolicy, deleteRateBinding, deleteRatePolicy, effectiveRateLimits, listRateBindings, listRatePolicies, putRateBinding, updateRatePolicy, type RatePolicyInput } from '../ratePolicies'
+import { createRatePolicy, deleteRateBinding, deleteRatePolicy, effectiveRateLimits, listRateBindings, listRatePolicies, putRateBinding, updateRatePolicy, type RatePolicyInput, type Weekday } from '../ratePolicies'
 import { listTeamKeys } from '../teamKeys'
 import { loginAs } from '@/views/keys/__tests__/helpers'
 
@@ -42,6 +42,27 @@ describe('mock rate-limit policies match handlers_rate.go', () => {
     const six = Array.from({ length: 6 }, (_, i) => ({ limit: 1, window_seconds: i + 1 }))
     await fails(createRatePolicy(input({ name: '六条', request_rules: six })), 400, 'GATEX_RATE_INVALID_POLICY')
     await fails(createRatePolicy(input({ name: '高频' })), 409, 'GATEX_RATE_POLICY_NAME_TAKEN')
+  })
+
+  it('scheduled periods: stored with their zone, kept by an update without them, validated like schedule.go', async () => {
+    const night = { name: '夜间', days: [7, 1, 1] as Weekday[], start: '22:00', end: '08:00', request_rules: [{ limit: 5000, window_seconds: 60 }], token_rules: [] }
+    const p = await createRatePolicy(input({ name: '潮汐', request_rules: [{ limit: 200, window_seconds: 60 }], schedules: [night], timezone: 'Asia/Shanghai' }))
+    expect(p.timezone).toBe('Asia/Shanghai')
+    expect(p.schedules[0].days).toEqual([1, 7])
+    // An update that leaves schedules out keeps them and the zone (a client that predates them).
+    const kept = await updateRatePolicy(p.id, input({ name: '潮汐', request_rules: [{ limit: 300, window_seconds: 60 }] }))
+    expect(kept.schedules).toHaveLength(1)
+    expect(kept.timezone).toBe('Asia/Shanghai')
+    expect((await updateRatePolicy(p.id, input({ name: '潮汐', schedules: [] }))).schedules).toEqual([])
+
+    const bad = async (over: Partial<RatePolicyInput>, text: string) => {
+      const e = await fails(createRatePolicy(input({ name: '坏时段', ...over })), 400, 'GATEX_RATE_INVALID_POLICY')
+      expect(e.message).toContain(text)
+    }
+    await bad({ schedules: [{ ...night, days: [] }] }, 'period 1: pick at least one day')
+    await bad({ schedules: [night, { ...night, start: '24:00' }] }, 'period 2')
+    await bad({ schedules: [{ ...night, request_rules: [{ limit: 0, window_seconds: 60 }] }] }, 'period 1: request limit')
+    await bad({ schedules: [night], timezone: 'Local' }, 'timezone')
   })
 
   it('marking a policy default moves the flag', async () => {

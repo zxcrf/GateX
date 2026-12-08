@@ -1,7 +1,7 @@
 <template>
   <Page>
     <!-- The upstream switch is off: nothing is collected, and where to turn it on (系统设置). -->
-    <section v-if="disabled" class="rounded-lg border border-border bg-surface" data-test="ops-disabled">
+    <section v-if="disabled" class="gx-card" data-test="ops-disabled">
       <GxEmptyState :title="t('ops.disabledTitle')" :description="t('ops.disabledDesc')">
         <template #action>
           <RouterLink to="/platform/settings" class="gx-btn gx-btn-md gx-btn-default" data-test="ops-settings-link">
@@ -12,15 +12,14 @@
     </section>
 
     <template v-else>
-      <!-- The overview (health, diagnosis, the tiles) is the snapshot's: when its refresh fails what is shown is old, and says so. -->
-      <p v-if="staleOf(snapshot, stale)" class="text-caption text-warning-700" data-test="ops-stale-overview">{{ staleOf(snapshot, stale) }}</p>
-
-      <!-- One card holds what to look at first: health and the rate now, the six figures of the window, the system. -->
+      <!-- One card holds what to look at first: health and the rate now, the seven figures of the window, the system. -->
       <OpsOverviewCard>
         <template #header>
           <OpsFilterBar :filters="filters" :groups="groups" @update:filters="setFilters" />
           <div class="flex items-center gap-2">
-            <span v-if="updatedAt" class="text-caption text-fg-muted tabular-nums max-sm:hidden" data-test="ops-updated">{{ t('ops.updatedAt', { time: updatedAt }) }}</span>
+            <!-- The overview (health, diagnosis, the tiles) is the snapshot's: when its refresh fails what is shown is old, and says so where the time of the data is written. -->
+            <span v-if="staleOf(snapshot, stale)" class="text-caption text-warning-700 tabular-nums" data-test="ops-stale-overview">{{ staleOf(snapshot, stale) }}</span>
+            <span v-else-if="updatedAt" class="text-caption text-fg-muted tabular-nums max-sm:hidden" data-test="ops-updated">{{ t('ops.updatedAt', { time: updatedAt }) }}</span>
             <GxButton size="sm" :loading="refreshing" :aria-label="t('ops.refresh')" :title="t('ops.refresh')" data-test="ops-refresh" @click="refreshAll">
               <GxIcon name="refresh" />
             </GxButton>
@@ -52,12 +51,19 @@
         </template>
         <template #system><OpsSystemCards :overview="overview" /></template>
       </OpsOverviewCard>
+    </template>
 
-      <!-- Second row (upstream's order): who is loaded, how often accounts switch, the throughput. -->
-      <div class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4" data-test="ops-trends">
+    <!-- The gateway's requests in flight now (every model; not narrowed by the filters): the backlog the windowed figures only count once it ends.
+         GateX's own read (/gatex/admin/dashboard/live), not an ops endpoint: it is here whether ops monitoring is on or off. -->
+    <LiveInflight :state="live.state" breakdown @retry="live.read" />
+
+    <template v-if="!disabled">
+      <!-- Who is loaded, beside the throughput of the window. -->
+      <div class="grid grid-cols-1 gap-4 xl:grid-cols-12" data-test="ops-trends">
         <!-- The panels that read on their own wait until the switch is known: a page that turns out to be off asks nothing. -->
         <OpsConcurrencyCard
           v-if="ready"
+          class="xl:col-span-4"
           :platform="filters.platform"
           :group-id="filters.groupId"
           :refresh-token="refreshToken"
@@ -65,9 +71,8 @@
           @select-group="(id) => setFilters({ ...filters, groupId: id })"
           @refused="refused = true"
         />
-        <OpsSwitchTrendCard :trend="switchTrend.data" :loading="switchTrend.loading" :error="switchTrend.error" :stale="staleOf(switchTrend, stale)" :height="TREND_HEIGHT" @retry="loadSwitch" />
         <OpsThroughputCard
-          class="md:col-span-2"
+          class="xl:col-span-8"
           :snapshot="snapshot.data"
           :error="snapshot.error"
           :long-window="longWindow"
@@ -79,20 +84,24 @@
         />
       </div>
 
-      <!-- Third row: how long, which errors, how many errors. -->
-      <div class="grid grid-cols-1 gap-4 xl:grid-cols-3">
-        <OpsLatencyCard :latency="latency.data" :loading="latency.loading" :error="latency.error" :stale="staleOf(latency, stale)" @retry="loadLatency" />
-        <OpsErrorDistCard :dist="dist.data" :loading="dist.loading" :error="dist.error" :stale="staleOf(dist, stale)" @open="(codes) => openErrors('request', codes)" @retry="loadDist" />
-        <OpsErrorTrendCard :snapshot="snapshot.data" :error="snapshot.error" :long-window="longWindow" :stale="staleOf(snapshot, stale)" @retry="loadSnapshot" />
+      <!-- Three small charts on one line, their plots level: how often the upstream is switched, how many errors, how long. -->
+      <div class="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,5fr)_minmax(0,4fr)]" data-test="ops-charts">
+        <OpsSwitchTrendCard :trend="switchTrend.data" :loading="switchTrend.loading" :error="switchTrend.error" :stale="staleOf(switchTrend, stale)" :height="TREND_HEIGHT" @retry="loadSwitch" />
+        <OpsErrorTrendCard :snapshot="snapshot.data" :error="snapshot.error" :long-window="longWindow" :stale="staleOf(snapshot, stale)" :height="TREND_HEIGHT" @retry="loadSnapshot" />
+        <OpsLatencyCard :latency="latency.data" :loading="latency.loading" :error="latency.error" :stale="staleOf(latency, stale)" :height="TREND_HEIGHT + CHART_FRAME" @retry="loadLatency" />
       </div>
 
-      <OpsAlertEvents v-if="ready" :refresh-token="refreshToken" @refused="refused = true" />
+      <!-- Which errors: by class and reason, an hour a column; a reason opens the list at its status codes. -->
+      <OpsErrorDistCard :state="dist" :stale="staleOf(dist, stale)" selectable @open="(at) => openErrors('request', at.codes, at.view, at.owner)" @retry="loadDist" />
+
+      <OpsAlertEvents v-if="ready" :refresh-token="refreshToken" @refused="refused = true" @configure="alertSettings = true" />
     </template>
 
     <template v-if="!disabled">
-      <OpsErrorList :show="errors.open" :kind="errors.kind" :filters="filters" :open-codes="errors.codes" @close="errors.open = false" @update:kind="(k) => (errors.kind = k)" @open-detail="(id) => openDetail(errors.kind, id)" @refused="refused = true" />
+      <OpsErrorList :show="errors.open" :kind="errors.kind" :filters="filters" :open-codes="errors.codes" :open-view="errors.view" :open-owner="errors.owner" @close="errors.open = false" @update:kind="(k) => (errors.kind = k)" @open-detail="(id) => openDetail(errors.kind, id)" @refused="refused = true" />
       <OpsRequestList :show="requests.open" :open="requests.preset" :filters="filters" @close="requests.open = false" @open-error="(id) => openDetail('request', id)" @refused="refused = true" />
       <OpsErrorDetailDrawer :show="detail.open" :kind="detail.kind" :id="detail.id" @close="detail.open = false" @refused="refused = true" />
+      <OpsAlertSettings :show="alertSettings" :groups="groups" @close="alertSettings = false" />
     </template>
   </Page>
 </template>
@@ -103,16 +112,16 @@ import axios from 'axios'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { errorKey, errorMessage } from '@/api/errors'
+import { getErrorSummary, type ErrorSummary } from '@/api/dashboardAdmin'
 import {
-  getOpsErrorDistribution,
   getOpsLatency,
   getOpsMetricThresholds,
   getOpsRealtime,
   getOpsSnapshot,
   getOpsThroughputTrend,
   OPS_TIME_RANGES,
-  type OpsErrorDistribution,
   type OpsErrorKind,
+  type OpsErrorView,
   type OpsLatencyHistogram,
   type OpsMetricThresholds,
   type OpsRealtime,
@@ -126,10 +135,14 @@ import { GxButton, GxEmptyState } from '@/components/base'
 import { Page } from '@/components/house'
 import { GxIcon } from '@/components/icons'
 import { usePolling } from '@/composables/usePolling'
+import LiveInflight from '@/views/dashboard/parts/LiveInflight.vue'
+import { useLiveDashboard } from '@/views/dashboard/useLiveDashboard'
 import { useFeaturesStore } from '@/stores/features'
+import { summaryQuery } from './ops/errorCategories'
 import { loaded, num, staleOf as staleOfLoaded, type Loaded } from './ops/loaded'
 import { defaultFilters, isCustom, queryOf, rangeMinutes, realtimeWindowsFor, switchQuery, type OpsFilters, type OpsRangeKey } from './ops/opsFilters'
 import OpsAlertEvents from './ops/OpsAlertEvents.vue'
+import OpsAlertSettings from './ops/OpsAlertSettings.vue'
 import OpsConcurrencyCard from './ops/OpsConcurrencyCard.vue'
 import OpsErrorDetailDrawer from './ops/OpsErrorDetailDrawer.vue'
 import OpsErrorDistCard from './ops/OpsErrorDistCard.vue'
@@ -148,8 +161,9 @@ import OpsThroughputCard from './ops/OpsThroughputCard.vue'
 import type { RequestPreset } from './ops/requestPresets'
 
 /**
- * 运维监控 (platform administrator, read only) over upstream's ops endpoints. Alert rules, silences, e-mail,
- * runtime settings and system logs have no GateX page (the upstream console is hidden).
+ * 运维监控 (platform administrator) over upstream's ops endpoints: read only, but for 告警设置 (the alert rules and
+ * who gets the alert e-mails, OpsAlertSettings). Silences, runtime settings and system logs have no GateX page (the
+ * upstream console is hidden).
  *
  * Filters (platform, group, window) reach every windowed read and the URL. Refresh: the realtime rate every
  * POLL_MS, the other panels every second tick; nothing is asked while the tab is hidden (usePolling). A
@@ -218,14 +232,19 @@ const realtime = reactive(loaded<OpsRealtime>())
 const snapshot = reactive(loaded<OpsSnapshot>())
 const switchTrend = reactive(loaded<OpsThroughputTrend>())
 const latency = reactive(loaded<OpsLatencyHistogram>())
-const dist = reactive(loaded<OpsErrorDistribution>())
+/** 错误分布: GateX's error summary of the page's window, platform and group. */
+const dist = reactive(loaded<ErrorSummary>())
 const thresholds = reactive(loaded<OpsMetricThresholds>())
 const groups = ref<GroupOption[]>([])
+/** 告警设置 is open. */
+const alertSettings = ref(false)
 const overview = computed(() => snapshot.data?.overview ?? null)
 /** The QPS of each bucket of the window: the line under the realtime figures. */
 const qpsTrend = computed(() => (snapshot.data?.throughput_trend?.points ?? []).map((p) => num(p.qps)))
-/** The height of the charts of the second row, so that they stand level with the list beside them. */
+/** The height of the plots of the trend charts, the same on every row. */
 const TREND_HEIGHT = 160
+/** What a trend chart adds around its plot (the legend line and the time axis): a chart without them (the bars) is given it, to stand level. */
+const CHART_FRAME = 48
 
 /** The endpoints answered 404 OPS_DISABLED (the switch is off, whatever the settings read said). */
 const refused = ref(false)
@@ -268,7 +287,7 @@ const loadRealtime = () => run(realtime, (s) => getOpsRealtime(realtimeWindow.va
 const loadSnapshot = () => run(snapshot, (s) => getOpsSnapshot(queryOf(filters.value), s))
 const loadSwitch = () => run(switchTrend, (s) => getOpsThroughputTrend(switchQuery(filters.value), s))
 const loadLatency = () => run(latency, (s) => getOpsLatency(queryOf(filters.value), s))
-const loadDist = () => run(dist, (s) => getOpsErrorDistribution(queryOf(filters.value), s))
+const loadDist = () => run(dist, (s) => getErrorSummary(summaryQuery(filters.value), s))
 /** The thresholds only colour the cards: a read that fails leaves them as "none known". */
 const loadThresholds = async (): Promise<void> => {
   try {
@@ -348,6 +367,11 @@ usePolling(tick, POLL_MS)
 
 /** The switch is known (the settings were read): the panels that read on their own may start. */
 const ready = ref(false)
+/**
+ * The live in-flight block, read at once and on its own cadence: it is GateX's own read, not an ops endpoint, so the
+ * ops monitoring switch does not hold it back (the page shows it under the switched-off notice too).
+ */
+const live = useLiveDashboard()
 
 onMounted(async () => {
   void loadGroups()
@@ -391,12 +415,12 @@ function setRealtimeWindow(w: OpsRealtimeWindow): void {
 onBeforeUnmount(() => sources().forEach((s) => s.controller?.abort()))
 
 /* ---- the lists behind the figures ---- */
-const errors = reactive<{ open: boolean; kind: OpsErrorKind; codes: number[] | null }>({ open: false, kind: 'request', codes: null })
+const errors = reactive<{ open: boolean; kind: OpsErrorKind; codes: number[] | null; view: OpsErrorView; owner: string }>({ open: false, kind: 'request', codes: null, view: 'errors', owner: '' })
 const requests = reactive<{ open: boolean; preset: RequestPreset }>({ open: false, preset: 'all' })
 const detail = reactive<{ open: boolean; kind: OpsErrorKind; id: number | null }>({ open: false, kind: 'request', id: null })
 
-function openErrors(kind: OpsErrorKind, codes: number[] | null = null): void {
-  Object.assign(errors, { open: true, kind, codes })
+function openErrors(kind: OpsErrorKind, codes: number[] | null = null, view: OpsErrorView = 'errors', owner = ''): void {
+  Object.assign(errors, { open: true, kind, codes, view, owner })
 }
 function openRequests(preset: RequestPreset): void {
   Object.assign(requests, { open: true, preset })

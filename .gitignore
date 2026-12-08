@@ -39,6 +39,9 @@ frontend/dist/
 *.tsbuildinfo
 vite.config.d.ts
 vite.config.js.timestamp-*
+# GATEX-HOOK: pnpm audit 的输出，Security Scan 每次运行时生成，不入库
+frontend/audit.json
+gatex-web/audit.json
 
 # 日志
 npm-debug.log*

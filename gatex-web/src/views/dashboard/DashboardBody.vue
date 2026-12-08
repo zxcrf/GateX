@@ -84,12 +84,13 @@ const lastDays = (n: number) => {
 }
 const range = ref(lastDays(7))
 const filters = reactive({ group: 0, key: 0, model: '' })
-const granularity = ref<Granularity>('day')
+// The personal dashboard reads upstream's snapshot: by day or hour only (no minute).
+const granularity = ref<Exclude<Granularity, 'minute'>>('day')
 /** The first instant of a `YYYY-MM-DD` of the server's zone. */
 const dayOf = (s: string): Date => new Date(parseWall(s, getZone()) ?? startOfDay(Date.now()))
 const spanDays = (): number => Math.round((dayOf(range.value.to).getTime() - dayOf(range.value.from).getTime()) / DAY) + 1
 const hourlyAllowed = computed(() => spanDays() <= HOURLY_MAX_DAYS)
-const granularityOptions = computed<Array<{ value: Granularity; label: string; disabled?: boolean; reason?: string }>>(() => [
+const granularityOptions = computed<Array<{ value: Exclude<Granularity, 'minute'>; label: string; disabled?: boolean; reason?: string }>>(() => [
   { value: 'hour', label: t('team.dashboard.byHour'), disabled: !hourlyAllowed.value, reason: t('team.dashboard.hourlyLimit', { max: HOURLY_MAX_DAYS }) },
   { value: 'day', label: t('team.dashboard.byDay') }
 ])

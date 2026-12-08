@@ -732,6 +732,13 @@ input[type='radio'].gx-radio:disabled {
   border-bottom-color: var(--tabs-ink-bar);
   text-shadow: 0 0 0.25px currentcolor;
 }
+/* antd Tabs size="small"（horizontalItemPaddingSM 8px 0）：卡片里的页签 */
+.gx-tabs-sm {
+  gap: 24px;
+}
+.gx-tabs-sm > .gx-tab {
+  padding: 8px 0;
+}
 
 /* ===== 卡片（AIStack .card + CardHeader） ===== */
 .gx-card {
@@ -751,6 +758,61 @@ input[type='radio'].gx-radio:disabled {
   line-height: 16px;
   color: var(--color-text-secondary);
 }
+/* 卡片内的小节标题：一张卡分成几块时每块的安静标题（12px 中粗、次要色） */
+.gx-card-section {
+  font-size: var(--font-size-sm);
+  line-height: 16px;
+  font-weight: 500;
+  color: var(--color-text-secondary);
+}
+
+/* ===== KPI 块：标签 → 数字 → 说明，仪表盘与运维监控的数字统一用这三行 =====
+   数字一律等宽数字；颜色默认正文色，只有表达状态时才换（由使用处加 text-danger-500 等）。 */
+.gx-kpi-label {
+  font-size: var(--font-size-sm);
+  line-height: 16px;
+  color: var(--color-text-secondary);
+}
+.gx-kpi-value {
+  font-size: var(--font-size-heading-4);
+  line-height: 26px;
+  font-weight: var(--font-weight-strong);
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-heading);
+}
+/* 一张小卡自己的主数字（区间指标卡：一格里常有两个并排的数字，放不下最大的一档） */
+.gx-kpi-value-md {
+  font-size: var(--font-size-heading-3);
+  line-height: 32px;
+}
+/* 一张卡里最重要的那个数字 */
+.gx-kpi-value-lg {
+  font-size: var(--font-size-heading-2);
+  line-height: 36px;
+}
+/* 说明与标签同色（次要文字色，白底上达到 AA）；三级文字色对比度不够，不用在要读的字上 */
+.gx-kpi-hint {
+  font-size: var(--font-size-sm);
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-secondary);
+}
+
+/* ===== 分段条：一个总量按几种状态的构成（每段 flex-grow = 数量，颜色由使用处给） ===== */
+.gx-meter {
+  display: flex;
+  gap: 2px;
+  height: 8px;
+  overflow: hidden;
+  border-radius: 9999px;
+  background: var(--color-fill-secondary);
+}
+.gx-meter > * {
+  flex: 1 1 0;
+  min-width: 4px;
+}
+
 /* 表单 / 抽屉内分区标题（AIStack .form-section-title：14px 半粗） */
 .gx-section-title {
   font-size: var(--font-size-heading-5);
@@ -970,6 +1032,13 @@ input[type='radio'].gx-radio:disabled {
   white-space: nowrap;
   border-bottom: 1px solid var(--table-border);
 }
+/* 表头跟随列的对齐：上面的规则特异性高于工具类，数字列的表头写了 text-right 也要生效 */
+.gx-table > thead > tr > th.text-right {
+  text-align: right;
+}
+.gx-table > thead > tr > th.text-center {
+  text-align: center;
+}
 .gx-table > thead > tr > th:not(:last-child)::before {
   content: '';
   position: absolute;
@@ -999,6 +1068,56 @@ input[type='radio'].gx-radio:disabled {
   overflow: hidden;
   border: 1px solid var(--table-border);
   border-radius: var(--border-radius-lg);
+}
+/* 紧凑小表（卡片里的对照表、明细表）：表头 30px、行高 32px、表头 12px，数字列靠右由使用处给 */
+.gx-table-compact > thead > tr > th {
+  height: 30px;
+  padding: 0 12px;
+  font-size: var(--font-size-sm);
+}
+.gx-table-compact > thead > tr > th:not(:last-child)::before {
+  content: none;
+}
+.gx-table-compact > tbody > tr > td {
+  padding: 6px 12px;
+}
+/* 限高滚动的表：表头吸顶（外层 gx-table-frame 加 max-h 与 overflow-auto） */
+.gx-table-sticky > thead > tr > th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+/* 横向滚动的宽表：首列（名称）固定在左边，右侧一条发丝线与滚动的列分开 */
+.gx-table-pin > thead > tr > th:first-child,
+.gx-table-pin > tbody > tr > td:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  box-shadow: 1px 0 0 var(--table-border);
+}
+.gx-table-pin > tbody > tr > td:first-child {
+  background: var(--surface);
+}
+.gx-table-pin > tbody > tr:hover > td:first-child {
+  background: var(--table-row-hover-bg);
+}
+/* 不带外框、直接放在卡片里的紧凑表：表头透明，只留表头下的一条发丝线，行与行之间不画线 */
+.gx-table-plain > thead > tr > th {
+  padding-inline: 0 8px;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-weight: 400;
+}
+.gx-table-plain > tbody > tr > td {
+  padding-inline: 0 8px;
+  border-bottom: 0;
+}
+.gx-table-plain > thead > tr > th:last-child,
+.gx-table-plain > tbody > tr > td:last-child {
+  padding-inline-end: 0;
+}
+.gx-table-plain > tbody > tr:hover > td {
+  background: transparent;
 }
 /* GxDataTable 的表头与单元格同 antd Table：13/21（选择器比组件自带的 scoped 规则多一个元素名，确保胜出） */
 .gx-table-root th.gx-th,

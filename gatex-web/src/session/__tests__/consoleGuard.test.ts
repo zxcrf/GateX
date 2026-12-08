@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { parseForwardList } from './forwardList'
 
-const source = readFileSync(resolve(__dirname, '../../../public/gatex/console-guard.js'), 'utf8')
+const source = readFileSync(resolve(__dirname, '../../../public/console-guard.js'), 'utf8')
 
 interface Env {
   location: { pathname: string; search: string; hash: string; replace: ReturnType<typeof vi.fn> }
@@ -56,6 +56,22 @@ describe('console-guard.js on load', () => {
 
   it('lets admins through', () => {
     expect(run('/console/admin/accounts', admin)).not.toHaveBeenCalled()
+  })
+
+  it('sends people to the app under the directory it was loaded from (gatex.context_path)', () => {
+    const at = (src: string, store: Record<string, string>) => {
+      const replace = vi.fn()
+      const location = { pathname: '/console/keys', search: '', hash: '', replace }
+      const storage = { getItem: (k: string) => (k in store ? store[k] : null) }
+      const doc = { currentScript: { src } }
+      new Function('location', 'localStorage', 'history', 'window', 'document', source)(
+        location, storage, {}, { addEventListener: () => {} }, doc
+      )
+      return replace
+    }
+    expect(at('https://h.example/gatex/console-guard.js', {})).toHaveBeenCalledWith('/gatex/login?redirect=%2Fconsole%2Fkeys')
+    expect(at('https://h.example/ai/gatex/console-guard.js', member)).toHaveBeenCalledWith('/ai/gatex/403?from=console')
+    expect(at('https://h.example/console-guard.js', {})).toHaveBeenCalledWith('/login?redirect=%2Fconsole%2Fkeys')
   })
 
   it('ignores paths outside /console', () => {

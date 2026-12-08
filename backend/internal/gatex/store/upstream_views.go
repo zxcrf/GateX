@@ -12,11 +12,12 @@ import (
 // Read-only views of upstream tables (api_keys, users, user_platform_quotas)
 // joined to the member rows that own them. Nothing here writes upstream.
 
-// maskedKeyExpr never lets the key value leave the database. It is
+// MaskedKeyExpr never lets the key value leave the database. It is
 // teamsvc.MaskKey's rule applied in SQL, character for character (the two are
 // tested against each other): the first 4 and last 4 characters only for a key
 // of at least 24 characters, the first 4 only for a key of 12 to 23, nothing below.
-const maskedKeyExpr = `CASE WHEN length(btrim(k.key)) >= 24 THEN left(btrim(k.key), 4) || '****' || right(btrim(k.key), 4)
+// It reads api_keys aliased k.
+const MaskedKeyExpr = `CASE WHEN length(btrim(k.key)) >= 24 THEN left(btrim(k.key), 4) || '****' || right(btrim(k.key), 4)
      WHEN length(btrim(k.key)) >= 12 THEN left(btrim(k.key), 4) || '****'
      ELSE '****' END`
 
@@ -63,7 +64,7 @@ type KeyFilter struct {
 	GroupID  int64
 }
 
-const scopedKeyCols = `k.id, k.name, ` + maskedKeyExpr + `, k.group_id, COALESCE(g.name, ''), k.status,
+const scopedKeyCols = `k.id, k.name, ` + MaskedKeyExpr + `, k.group_id, COALESCE(g.name, ''), k.status,
 k.ip_whitelist, k.ip_blacklist, k.last_used_at, k.created_at, k.updated_at, k.expires_at,
 COALESCE(k.quota, 0)::double precision, COALESCE(k.quota_used, 0)::double precision,
 COALESCE(k.rate_limit_5h, 0)::double precision, COALESCE(k.rate_limit_1d, 0)::double precision, COALESCE(k.rate_limit_7d, 0)::double precision,
@@ -168,6 +169,9 @@ func (s *Store) listKeys(ctx context.Context, cond string, arg any, f KeyFilter,
 // first, and is then overwritten here, or runs after this commit, and is then
 // coerced by the trigger.
 //
+// It takes the key's row first (lockKeyRow), as UnlockKeyOn does: see there for
+// the race between two administrators that this closes.
+//
 // The status is written here and not through the upstream repository because it
 // must share the transaction of the lock; it is the same single-column write
 // (status, updated_at) the repository's field mask produces. The caller
@@ -178,6 +182,9 @@ func (s *Store) LockKeyOff(ctx context.Context, keyID int64, byMemberID *int64, 
 		native = &byNativeUserID
 	}
 	err = s.WithTx(ctx, func(ctx context.Context) error {
+		if err := s.lockKeyRow(ctx, keyID); err != nil {
+			return err
+		}
 		res, err := s.ex(ctx).ExecContext(ctx, `INSERT INTO gatex_key_locks (api_key_id, locked_by_member_id, locked_by_native_user_id)
 VALUES ($1, $2, $3) ON CONFLICT (api_key_id) DO NOTHING`, keyID, byMemberID, native)
 		if err != nil {
@@ -203,6 +210,9 @@ VALUES ($1, $2, $3) ON CONFLICT (api_key_id) DO NOTHING`, keyID, byMemberID, nat
 // whether the status changed.
 func (s *Store) UnlockKeyOn(ctx context.Context, keyID int64, from ...string) (changed bool, err error) {
 	err = s.WithTx(ctx, func(ctx context.Context) error {
+		if err := s.lockKeyRow(ctx, keyID); err != nil {
+			return err
+		}
 		if _, err := s.ex(ctx).ExecContext(ctx, `DELETE FROM gatex_key_locks WHERE api_key_id = $1`, keyID); err != nil {
 			return mapErr(err)
 		}
@@ -217,6 +227,24 @@ func (s *Store) UnlockKeyOn(ctx context.Context, keyID int64, from ...string) (c
 		return nil
 	})
 	return changed, err
+}
+
+// lockKeyRow takes the key's row lock (api_keys, FOR UPDATE) for the rest of the
+// transaction. LockKeyOff and UnlockKeyOn both take it before anything else, so
+// two administrators switching one key off and on run one after the other.
+//
+// Without it the two interleave: a LockKeyOff whose INSERT finds the lock already
+// there does nothing and holds no row; an UnlockKeyOn that then deletes the lock,
+// writes 'active' and commits is followed by LockKeyOff's UPDATE, which now sees
+// 'active' and writes 'inactive'. The key ends switched off with no lock, and its
+// owner may switch it on again. Taking the key row first (and only then the lock
+// row, in both) also keeps one lock order, so the two cannot deadlock either.
+// An owner's update through upstream locks the same row and waits as well.
+func (s *Store) lockKeyRow(ctx context.Context, keyID int64) error {
+	if _, err := s.ex(ctx).ExecContext(ctx, `SELECT 1 FROM api_keys WHERE id = $1 FOR UPDATE`, keyID); err != nil {
+		return mapErr(err)
+	}
+	return nil
 }
 
 // LockedKeys returns which of the given keys carry an administrative lock.

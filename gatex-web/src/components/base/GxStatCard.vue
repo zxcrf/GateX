@@ -1,11 +1,12 @@
 <template>
   <!-- AIStack StatCard (compact): label, a large bold figure and a hint on the left; the icon in a white tile on the
        right; a soft glow of the tone in the top-right corner. -->
-  <div class="gx-card relative cursor-default overflow-hidden p-4">
-    <div :class="['pointer-events-none absolute -right-12 -top-12 h-32 w-32 rounded-full bg-gradient-to-br opacity-70 ring-1 blur-2xl', glowClass]" aria-hidden="true"></div>
-    <div class="relative flex items-start justify-between gap-3">
-      <div class="min-w-0 flex-1">
-        <div class="flex min-w-0 items-center gap-1 text-xs font-medium text-ink-500" data-test="stat-title">
+  <!-- `plain` (the dashboards): no glow, no icon tile; the figure in the KPI roles (gx-kpi-*). `cell`: without a frame of its own, inside a card that parts its cells by hairlines. -->
+  <div :class="[cell ? 'bg-surface px-4 py-3' : 'gx-card p-4', 'relative min-w-0 cursor-default overflow-hidden']">
+    <div v-if="!quiet" :class="['pointer-events-none absolute -right-12 -top-12 h-32 w-32 rounded-full bg-gradient-to-br opacity-70 ring-1 blur-2xl', glowClass]" aria-hidden="true"></div>
+    <div :class="['relative flex items-start justify-between', quiet ? 'flex-wrap gap-x-5 gap-y-2' : 'gap-3']">
+      <div :class="['min-w-0 flex-1', $slots.aside && 'basis-36']">
+        <div :class="['flex min-w-0 items-center gap-1', quiet ? 'gx-kpi-label' : 'text-xs font-medium text-ink-500']" data-test="stat-title">
           <span class="truncate">{{ title }}</span>
           <!-- How the figure is defined: a button, so it opens by click, touch or Enter (and shows as a title on hover). -->
           <GxTooltip v-if="help" trigger="click" :content="help" data-test="stat-help">
@@ -17,11 +18,11 @@
           </GxTooltip>
         </div>
         <!-- The figure; a card with more than one (a total and a count side by side) draws them in the `value` slot, at the same size. -->
-        <div v-if="$slots.value" class="mt-1.5 flex flex-wrap items-baseline gap-x-4 gap-y-0 text-2xl font-bold tracking-tight text-ink-900" data-test="stat-value">
+        <div v-if="$slots.value" :class="['flex flex-wrap items-baseline gap-x-4 gap-y-0', valueClass]" data-test="stat-value">
           <slot name="value" />
         </div>
-        <div v-else class="mt-1.5 flex items-baseline gap-2">
-          <p class="truncate text-2xl font-bold tracking-tight text-ink-900" :title="String(formattedValue)" data-test="stat-value">
+        <div v-else :class="['flex items-baseline gap-2', quiet ? 'mt-1' : 'mt-1.5']">
+          <p :class="['truncate', cell ? 'gx-kpi-value' : plain ? 'gx-kpi-value gx-kpi-value-md' : 'text-2xl font-bold tracking-tight text-ink-900']" :title="String(formattedValue)" data-test="stat-value">
             {{ formattedValue }}
           </p>
           <span v-if="change !== undefined" :class="['inline-flex items-center gap-1 text-xs font-semibold', trendClass]">
@@ -30,11 +31,13 @@
           </span>
         </div>
         <!-- Detail under the figure: a plain line, or whatever the card needs (a small table of percentiles). -->
-        <div v-if="hint || $slots.hint" class="mt-1 text-caption text-ink-500" data-test="stat-hint">
+        <div v-if="hint || $slots.hint" :class="quiet ? 'gx-kpi-hint mt-1' : 'mt-1 text-caption text-ink-500'" data-test="stat-hint">
           <slot name="hint">{{ hint }}</slot>
         </div>
       </div>
-      <div v-if="icon" :class="['flex h-10 w-10 shrink-0 items-center justify-center rounded bg-white/70 text-lg ring-1 ring-ink-200/60', iconClass]">
+      <!-- Beside the figure (a small table of percentiles); it goes below where the card is too narrow for both. -->
+      <div v-if="$slots.aside" class="min-w-0 shrink-0 gx-kpi-hint"><slot name="aside" /></div>
+      <div v-else-if="icon && !quiet" :class="['flex h-10 w-10 shrink-0 items-center justify-center rounded bg-white/70 text-lg ring-1 ring-ink-200/60', iconClass]">
         <component :is="icon" aria-hidden="true" />
       </div>
     </div>
@@ -62,12 +65,22 @@ interface Props {
   change?: number
   changeType?: ChangeType
   formatValue?: (value: number | string) => string
+  /** No glow and no icon tile, the figure in the KPI roles: a card of a dashboard, where colour is kept for what is wrong. */
+  plain?: boolean
+  /** A plain card without a frame of its own: a cell of a card that parts its cells by hairlines. */
+  cell?: boolean
 }
 
 const props = withDefaults(defineProps<Props>(), {
   changeType: 'neutral',
-  iconVariant: 'brand'
+  iconVariant: 'brand',
+  plain: false,
+  cell: false
 })
+
+const quiet = computed(() => props.plain || props.cell)
+/** Several figures side by side (the `value` slot): a cell's are the size of every figure of its strip, a card's its headline. */
+const valueClass = computed(() => (props.cell ? 'mt-1 gx-kpi-value' : props.plain ? 'mt-1 gx-kpi-value gx-kpi-value-md' : 'mt-1.5 text-2xl font-bold tracking-tight text-ink-900'))
 
 const formattedValue = computed(() => {
   if (props.formatValue) return props.formatValue(props.value)

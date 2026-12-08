@@ -895,6 +895,38 @@ func (s *UsageLogRepoSuite) TestGetUserDashboardStats() {
 	s.Require().Equal(int64(1), stats.TotalRequests)
 }
 
+// GATEX: TPM is every token of the last five minutes, the cache read and the cache write too (the
+// dashboards' one definition of a token count), per minute. A user of their own keeps the rows apart.
+func (s *UsageLogRepoSuite) TestPerformanceStats_TPMIncludesCache() {
+	user := mustCreateUser(s.T(), s.client, &service.User{Email: "tpm-cache@test.com"})
+	apiKey := mustCreateApiKey(s.T(), s.client, &service.APIKey{UserID: user.ID, Key: "sk-tpm-cache", Name: "k"})
+	account := mustCreateAccount(s.T(), s.client, &service.Account{Name: "acc-tpm-cache"})
+
+	_, err := s.repo.Create(s.ctx, &service.UsageLog{
+		UserID:              user.ID,
+		APIKeyID:            apiKey.ID,
+		AccountID:           account.ID,
+		RequestID:           uuid.New().String(),
+		Model:               "claude-3",
+		InputTokens:         100,
+		OutputTokens:        50,
+		CacheCreationTokens: 30,
+		CacheReadTokens:     820,
+		CreatedAt:           time.Now().Add(-1 * time.Minute),
+	})
+	s.Require().NoError(err)
+
+	// 100 + 50 + 30 + 820 = 1000 tokens over five minutes: 200 a minute (input + output alone would be 30).
+	_, tpm, err := s.repo.getPerformanceStats(s.ctx, user.ID)
+	s.Require().NoError(err, "getPerformanceStats")
+	s.Require().Equal(int64(200), tpm)
+
+	// The same row by its API key: the two TPMs agree.
+	_, keyTpm, err := s.repo.getPerformanceStatsByAPIKey(s.ctx, apiKey.ID)
+	s.Require().NoError(err, "getPerformanceStatsByAPIKey")
+	s.Require().Equal(tpm, keyTpm)
+}
+
 // --- GetAccountTodayStats ---
 
 func (s *UsageLogRepoSuite) TestGetAccountTodayStats() {

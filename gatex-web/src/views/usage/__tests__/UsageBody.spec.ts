@@ -90,9 +90,15 @@ describe('usage detail: AIStack 调用详情 (基本信息, then the stored requ
     const items = basic()
     expect(items.slice(0, 6)).toEqual(['请求URL：/v1/chat/completions', '请求方法：POST', '团队名称：-', '客户 IP：203.0.113.7', '请求模型：gpt-4o', '状态码：200'])
     expect(basicLabels()).toEqual(
-      expect.arrayContaining(['请求 ID', '时间', '密钥', '分组', '请求类型', '计费', '总输入 Token', '未缓存输入 Token', '输出 Token', '缓存写入 Token', '缓存命中 Token', '缓存命中率', '首字耗时', '总耗时', '未缓存输入费用', '缓存命中费用', '标准费用', '费率倍数', '实际费用', 'User-Agent', '会话 ID'])
+      expect.arrayContaining(['请求 ID', '时间', '密钥', '分组', '请求类型', '计费', '总输入 Token', '未缓存输入 Token', '输出 Token', '缓存写入 Token', '缓存命中 Token', '缓存命中率', '首 Token 延迟', '总耗时', '输出速率', '未缓存输入费用', '缓存命中费用', '标准费用', '费率倍数', '实际费用', 'User-Agent', '会话 ID'])
     )
     expect(items).toContain('请求 ID：req_4_0001')
+    // 输出速率 = 120 output tokens over the 总耗时 shown (毫秒 or 秒, rounded there): the value, not just the label
+    const dur = items.find((i) => i.startsWith('总耗时：'))!.slice('总耗时：'.length)
+    const ms = dur.endsWith('毫秒') ? parseFloat(dur) : parseFloat(dur) * 1000
+    const rate = items.find((i) => i.startsWith('输出速率：'))!.slice('输出速率：'.length)
+    expect(rate).toMatch(/^\d+\.\d tok\/s$/)
+    expect(Math.abs(parseFloat(rate) - (120 * 1000) / ms) / parseFloat(rate)).toBeLessThan(0.01)
     // the stored input is the part outside the cache: 800 + 400 read + 256 written
     expect(items).toEqual(expect.arrayContaining(['总输入 Token：1,456', '未缓存输入 Token：800', '缓存命中 Token：400', '缓存写入 Token：256', '缓存命中率：27.5%（400 / 1,456）', '输出 Token：120']))
     // the input: its total, its parts, the rate; then the output
@@ -117,6 +123,8 @@ describe('usage detail: AIStack 调用详情 (基本信息, then the stored requ
     await waitFor(() => page.get(/^\/usage\/\d+$/).length === 1)
     await flushPromises()
     const items = basic()
+    // an image call has no output rate: - like every other field without a value
+    expect(items).toContain('输出速率：-')
     const value = (label: string) => items.find((i) => i.startsWith(`${label}：`))?.slice(label.length + 1)
     const money = (label: string) => Number(value(label)!.replace(/^\$/, ''))
     const labels = basicLabels()

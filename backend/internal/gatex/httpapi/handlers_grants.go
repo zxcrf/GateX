@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"net/http"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -19,6 +20,25 @@ func (a *API) registerGrants(mgr gin.IRoutes) {
 	mgr.GET("/model-grants/:model_id/members", a.grantHolders)
 	mgr.POST("/model-grants/:model_id/members", a.grantMembers)
 	mgr.DELETE("/model-grants/:model_id/members/:member_id", a.revokeMember)
+}
+
+// ownModelAliases is GET /team/me/model-aliases (every team identity): the
+// aliases (映射) the caller may call through the public group, each with its
+// standard model's code, from the caller's own projection (the one the gateway
+// admits and the model plaza lists): a granted model's aliases reach its
+// holders only. group_id is the public group (null while it does not exist).
+// 503 while the snapshot is not loaded.
+func (a *API) ownModelAliases(c *gin.Context) {
+	items, ready := a.d.Grants.OwnAliases(scopeOf(c).Detail.NativeUserID)
+	if !ready {
+		failReason(c, http.StatusServiceUnavailable, ReasonUnavailable, "model access is not loaded yet, retry shortly")
+		return
+	}
+	var group *int64
+	if id, _, known := a.d.Grants.PublicGroup(); known && id > 0 {
+		group = &id
+	}
+	response.Success(c, gin.H{"group_id": group, "items": items})
 }
 
 type grantableModelDTO struct {
@@ -88,7 +108,7 @@ func (a *API) grantMembers(c *gin.Context) {
 	s := scopeOf(c)
 	var actorMember int64
 	if s.Detail != nil {
-		actorMember = s.Detail.Member.ID
+		actorMember = s.Detail.ID
 	}
 	added, err := a.d.Grants.Grant(c.Request.Context(), s.Actor, actorMember, id, req.MemberIDs)
 	if err != nil {

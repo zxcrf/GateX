@@ -20,8 +20,11 @@ export interface ChartSeries {
   /** `right`: scaled to its own maximum, which the right edge of the chart names. */
   axis?: 'left' | 'right'
   dashed?: boolean
-  /** Index into SERIES_CLASSES (default: the series' own position). */
-  colour?: number
+  /**
+   * The series' colour: an index into SERIES_CLASSES (default: the series' own position), or the classes of a metric
+   * (metricColours.ts METRIC_COLOURS: a metric wears one colour on every chart).
+   */
+  colour?: number | SeriesClasses
   /** Formats this series' values in the tooltip (and the right axis). */
   formatValue?: (n: number) => string
   /** Formats the ticks of this series' axis where they are written otherwise than the tooltip's values (AIStack: `200.00K` on the axis). */
@@ -187,8 +190,16 @@ export function shares(slices: Slice[]): number[] {
   return slices.map((x) => (total > 0 ? finite(x.value) / total : 0))
 }
 
+/** The Tailwind classes that colour one series: its line, its legend dot, its area and its axis text. */
+export interface SeriesClasses {
+  readonly stroke: string
+  readonly bg: string
+  readonly fill: string
+  readonly text: string
+}
+
 /** Categorical colours of the house palette, in order of use (Tailwind classes, light theme). */
-export const SERIES_CLASSES = [
+export const SERIES_CLASSES: readonly SeriesClasses[] = [
   // AIStack dashboard CHART_COLORS / TOKEN_TREND_COLORS shades, keeping the house order (brand, success, warning, danger, …).
   { stroke: 'stroke-brand-500', bg: 'bg-brand-500', fill: 'fill-brand-500', text: 'text-brand-500' },
   { stroke: 'stroke-success-400', bg: 'bg-success-400', fill: 'fill-success-400', text: 'text-success-400' },
@@ -200,4 +211,8 @@ export const SERIES_CLASSES = [
   { stroke: 'stroke-danger-300', bg: 'bg-danger-300', fill: 'fill-danger-300', text: 'text-danger-300' },
   /** Index 8: grey, for "the rest" (never reached by cycling in order of use for fewer than nine series). */
   { stroke: 'stroke-ink-400', bg: 'bg-ink-400', fill: 'fill-ink-400', text: 'text-ink-400' }
-] as const
+]
+
+/** The classes of a series: its metric's own, else the categorical slot of its index (or of its position). */
+export const seriesClasses = (colour: number | SeriesClasses | undefined, position: number): SeriesClasses =>
+  typeof colour === 'object' ? colour : SERIES_CLASSES[(colour ?? position) % SERIES_CLASSES.length]

@@ -69,6 +69,38 @@ func (a *API) patchKey(c *gin.Context) {
 	response.Success(c, toKey(*k))
 }
 
+type importKeyReq struct {
+	Name    string  `json:"name" binding:"required,max=100"`
+	Key     string  `json:"key" binding:"required,max=128"`
+	GroupID int64   `json:"group_id" binding:"required,gt=0"`
+	Quota   float64 `json:"quota" binding:"gte=0"`
+}
+
+// importKey creates a key with a given value for a member (platform only), to
+// carry keys over from another system. 201 when created, 200 when the member
+// already holds that key. The value is never echoed back.
+func (a *API) importKey(c *gin.Context) {
+	id, ok := pathID(c, "id")
+	if !ok {
+		return
+	}
+	var req importKeyReq
+	if !bindJSON(c, &req) {
+		return
+	}
+	k, created, err := a.d.Team.ImportKey(c.Request.Context(), scopeOf(c).Actor, teamsvc.ImportKeyInput{
+		MemberID: id, Name: req.Name, Key: req.Key, GroupID: req.GroupID, Quota: req.Quota})
+	if err != nil {
+		fail(c, err, nil)
+		return
+	}
+	if created {
+		response.Created(c, toKey(*k))
+		return
+	}
+	response.Success(c, toKey(*k))
+}
+
 // ownTransfers is the caller's own ledger; open to team members.
 func (a *API) ownTransfers(c *gin.Context) {
 	// The range is start/end. Older clients sent from/to, which would be

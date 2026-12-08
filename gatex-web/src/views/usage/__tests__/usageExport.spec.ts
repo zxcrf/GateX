@@ -86,6 +86,9 @@ describe('usageCsv', () => {
     expect(lines[1]).toContain('req_1,gpt-4o,my key')
     // no cache: all the input is uncached
     expect(lines[1]).toContain('流式,余额,1000,1000,0,0,200,0.0045,0.0054,1.2,300,1500')
+    // 首 Token 延迟 and 总耗时 stay two columns, the output rate (tok/s, one decimal) is a third: 200 tokens over 1.5 s
+    expect(lines[0].endsWith('首 Token 延迟(毫秒),总耗时(毫秒),输出速率(tok/s)')).toBe(true)
+    expect(lines[1].endsWith(',300,1500,133.3')).toBe(true)
     expect(lines[2]).toContain("'=evil,9") // key id when the key is gone
     expect(lines[2]).toContain('同步,订阅')
   })

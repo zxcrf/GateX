@@ -28,6 +28,7 @@
           </template>
           <template #cell-request="{ row }"><RuleList :rules="(row as RatePolicy).request_rules" kind="request" /></template>
           <template #cell-token="{ row }"><RuleList :rules="(row as RatePolicy).token_rules" kind="token" /></template>
+          <template #cell-schedule="{ row }"><ScheduleList :schedules="(row as RatePolicy).schedules" :active="(row as RatePolicy).active_schedule" /></template>
           <template #cell-bound="{ row }">
             <span class="whitespace-nowrap tabular-nums text-fg-muted">{{ t('rate.boundCount', { members: formatNumber(row.member_count), keys: formatNumber(row.key_count) }) }}</span>
           </template>
@@ -62,11 +63,13 @@ import BindDialog from './rate/BindDialog.vue'
 import PolicyDrawer from './rate/PolicyDrawer.vue'
 import PolicyFormDialog from './rate/PolicyFormDialog.vue'
 import RuleList from './rate/RuleList.vue'
+import ScheduleList from './rate/ScheduleList.vue'
 
 /**
- * 限流策略 (platform administrator): named policies of request and token windows, and the members and API
- * keys bound to them (in the detail drawer). Member and key are enforced together; the default policy covers
- * members without a binding. backend/internal/gatex/ratelimit.
+ * 限流策略 (platform administrator): named policies of request and token windows, their scheduled periods
+ * (时段调度, the one in force now marked), and the members and API keys bound to them (in the detail drawer).
+ * Member and key are enforced together; the default policy covers members without a binding.
+ * backend/internal/gatex/ratelimit.
  */
 const { t } = useI18n()
 const toast = useToast()
@@ -79,6 +82,7 @@ const policyColumns = computed<Column[]>(() => [
   { key: 'policy', label: t('rate.col.policy') },
   { key: 'request', label: t('rate.col.request') },
   { key: 'token', label: t('rate.col.token') },
+  { key: 'schedule', label: t('rate.col.schedule') },
   { key: 'bound', label: t('rate.col.bound') },
   { key: 'updated_at', label: t('rate.col.updated') },
   { key: 'actions', label: t('team.col.actions') }

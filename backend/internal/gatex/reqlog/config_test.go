@@ -27,7 +27,8 @@ func TestLoadConfigDefaults(t *testing.T) {
 	c := LoadConfig(newViper())
 	require.Equal(t, DefaultConfig(), c)
 	require.False(t, c.Enabled, "off by default")
-	require.Equal(t, "sub2api-gateway-body-log-{yyyy.mm}", c.IndexPattern, "AIStack's default index")
+	require.Equal(t, "gatex-body-log-{yyyy.mm}", c.IndexPattern, "GateX's own index name")
+	require.Equal(t, []string{"sub2api-gateway-body-log-{yyyy.mm}"}, c.LegacyIndexPatterns, "the earlier default is still read and expired")
 	require.Equal(t, 2048, c.QueueSize)
 	require.Equal(t, 20971520, c.MaxRequestBytes, "AIStack's body_log.max_entry_mb: 20")
 	require.Equal(t, 20971520, c.MaxResponseBytes)
@@ -324,4 +325,42 @@ func TestTextHeadAndTail(t *testing.T) {
 	require.False(t, ok, "an uncut body with a broken rune is not text")
 	_, ok = textHead([]byte{0xff, 0xfe, 0x00, 0x80}, true)
 	require.False(t, ok)
+}
+
+func TestLegacyIndexPatterns(t *testing.T) {
+	// A blank value is "not set": the earlier default is still read and expired.
+	t.Setenv("GATEX_REQUEST_LOG_INDEX_PATTERN", " ")
+	c := LoadConfig(newViper())
+	require.Equal(t, []string{PreviousDefaultIndexPattern}, c.LegacyIndexPatterns)
+
+	// An explicit pattern, even the earlier default, is the operator's naming: no legacy pattern.
+	t.Setenv("GATEX_REQUEST_LOG_INDEX_PATTERN", PreviousDefaultIndexPattern)
+	c = LoadConfig(newViper())
+	require.Equal(t, PreviousDefaultIndexPattern, c.IndexPattern)
+	require.Empty(t, c.LegacyIndexPatterns)
+
+	// validate keeps each legacy pattern once and never the current one.
+	c = DefaultConfig()
+	c.ES.URL = "http://127.0.0.1:9200"
+	c.LegacyIndexPatterns = []string{PreviousDefaultIndexPattern, " " + PreviousDefaultIndexPattern + " ", DefaultIndexPattern, "old-{yyyy.mm}"}
+	require.NoError(t, c.validate())
+	require.Equal(t, []string{PreviousDefaultIndexPattern, "old-{yyyy.mm}"}, c.LegacyIndexPatterns)
+	require.Equal(t, []string{"gatex-body-log-", "sub2api-gateway-body-log-", "old-"}, c.readPrefixes())
+
+	c.LegacyIndexPatterns = []string{"Bad*"}
+	require.ErrorContains(t, c.validate(), "legacy index pattern")
+}
+
+func TestTemplateName(t *testing.T) {
+	for pattern, want := range map[string]string{
+		DefaultIndexPattern:         "gatex-body-log",
+		PreviousDefaultIndexPattern: "gatex-sub2api-gateway-body-log",
+		"acme-reqlog-{yyyy.mm}":     "gatex-acme-reqlog",
+		// An explicit gatex- pattern keeps the template earlier versions installed:
+		// a second one over the same indices at the same priority would be refused.
+		"gatex-reqlog-{yyyy.mm}": "gatex-gatex-reqlog",
+	} {
+		s := &Service{cfg: Config{IndexPattern: pattern}}
+		require.Equal(t, want, s.templateName(), pattern)
+	}
 }

@@ -25,6 +25,7 @@ import {
   SELF_HOSTED_PLATFORMS,
   VENDOR_PLATFORMS,
   type ProviderKind,
+  type ProviderProbe,
   type ProviderRegion,
   type ProviderTier
 } from '../providers'
@@ -143,8 +144,18 @@ function store(): Map<number, Row> {
   return rows
 }
 
+/** The pause probe's status by account (Redis on the server, not the GateX record); none seeded. */
+let probes = new Map<number, ProviderProbe>()
+
 export function resetProviderOnboardData(): void {
   rows = null
+  probes = new Map()
+}
+
+/** Test hook: what the pause probe last did to an account and plans next (null: nothing). */
+export function setMockProbe(id: number, probe: ProviderProbe | null): void {
+  if (probe) probes.set(id, { ...probe })
+  else probes.delete(id)
 }
 
 /** Test hook: the GateX record of an account (undefined: not a provider). */
@@ -181,12 +192,19 @@ const future = (v: string | null | undefined): boolean => !!v && Date.parse(v) >
 const disabled = (a: MockStoredAccount): boolean => (a.status as string) === 'inactive' || (a.status as string) === 'disabled'
 
 /** The protocol an openai account is on: Chat Completions when forced so, else Responses. */
-const protocolOf = (a: MockStoredAccount): string => (a.platform !== 'openai' ? '' : a.extra.openai_responses_mode === 'force_chat_completions' ? 'chat_completions' : 'responses')
+const isPassthrough = (a: MockStoredAccount): boolean => Array.isArray(a.credentials.openai_capabilities) && (a.credentials.openai_capabilities as unknown[]).includes('passthrough')
+const protocolOf = (a: MockStoredAccount): string =>
+  a.platform !== 'openai' ? '' : isPassthrough(a) ? 'passthrough' : a.extra.openai_responses_mode === 'force_chat_completions' ? 'chat_completions' : 'responses'
+/** providers.withProtocolCreds: passthrough sets the capability, leaving it removes it. */
+function withProtocolCreds(credentials: Record<string, unknown>, protocol: string): void {
+  if (protocol === 'passthrough') credentials.openai_capabilities = ['passthrough']
+  else if (Array.isArray(credentials.openai_capabilities) && (credentials.openai_capabilities as unknown[]).includes('passthrough')) delete credentials.openai_capabilities
+}
 
 /** providers.openAIExtra: Chat Completions is forced; Responses on the official API gets the WebSocket switch. */
 function openAIExtra(extra: Record<string, unknown>, base: string, protocol: string): Record<string, unknown> {
   const out = { ...extra }
-  if (protocol === 'chat_completions') {
+  if (protocol === 'chat_completions' || protocol === 'passthrough') {
     out.openai_responses_mode = 'force_chat_completions'
     delete out.openai_apikey_responses_websockets_v2_enabled
   } else if (official(base)) {
@@ -196,6 +214,14 @@ function openAIExtra(extra: Record<string, unknown>, base: string, protocol: str
     out.openai_responses_mode = 'force_responses'
     delete out.openai_apikey_responses_websockets_v2_enabled
   }
+  return out
+}
+
+/** providers.withFillMissingUser: the switch is stored in the extra, never on a passthrough account. */
+function withFillMissingUser(extra: Record<string, unknown>, protocol: string, on: boolean): Record<string, unknown> {
+  const out = { ...extra }
+  if (on && protocol !== 'passthrough') out.gatex_fill_missing_user = true
+  else delete out.gatex_fill_missing_user
   return out
 }
 
@@ -228,7 +254,9 @@ function item(a: MockStoredAccount) {
       needs_recovery: needsRecovery(a),
       version: row.version,
       openai_protocol: protocolOf(a),
-      published_codes: { ...row.published }
+      fill_missing_user: a.extra.gatex_fill_missing_user === true,
+      published_codes: { ...row.published },
+      probe: probes.has(a.id) ? { ...probes.get(a.id)! } : null
     }
   }
 }
@@ -314,7 +342,7 @@ export function providerOnboardRoutes(ctx: ProvidersCtx): Record<string, Handler
     if (kind === 'vendor' && !VENDOR_RE.test(vendor)) invalid('vendor', 'required: lower-case letters, digits and - only')
     const baseUrl = url('base_url', b.base_url, true)
     const apiKey = str(b.api_key)
-    if (!apiKey && keyRequired) invalid('api_key', 'required')
+    if (!apiKey && keyRequired && str(b.openai_protocol) !== 'passthrough') invalid('api_key', 'required')
     if (/\s/.test(apiKey) || apiKey.length > PROVIDER_LIMITS.apiKey) invalid('api_key', 'no spaces, at most 2000 characters')
     const metricsUrl = url('metrics_url', b.metrics_url, false)
     let mode = str(b.account_mode)
@@ -326,7 +354,9 @@ export function providerOnboardRoutes(ctx: ProvidersCtx): Record<string, Handler
       if (mode === 'coding' && platform === 'deepseek') invalid('account_mode', 'deepseek has pay-as-you-go only')
     }
     const protocol = str(b.openai_protocol)
-    if (protocol && (platform !== 'openai' || !(OPENAI_PROTOCOLS as readonly string[]).includes(protocol))) invalid('openai_protocol', 'chat_completions or responses, openai only')
+    if (protocol && (platform !== 'openai' || !([...OPENAI_PROTOCOLS, 'passthrough'] as readonly string[]).includes(protocol)))
+      invalid('openai_protocol', 'chat_completions, responses or passthrough, openai only')
+    if (b.fill_missing_user === true && platform !== 'openai') invalid('fill_missing_user', 'only for openai')
     const sched = schedule(b)
     const raw = Array.isArray(b.models) ? b.models : []
     if (raw.length === 0) invalid('models', 'at least one model')
@@ -400,14 +430,16 @@ export function providerOnboardRoutes(ctx: ProvidersCtx): Record<string, Handler
       const kind = str(b.kind)
       const platform = str(b.platform)
       const n = normalize(b, kind, platform, true)
-      const credentials: Record<string, unknown> = { base_url: n.baseUrl, api_key: n.apiKey, model_mapping: Object.fromEntries(n.models.map((m) => [m.code, m.upstream])) }
+      const credentials: Record<string, unknown> = { base_url: n.baseUrl, model_mapping: Object.fromEntries(n.models.map((m) => [m.code, m.upstream])) }
+      if (n.apiKey) credentials.api_key = n.apiKey
       if (n.mode) credentials.account_mode = n.mode
       const protocol = n.protocol || (official(n.baseUrl) ? 'responses' : 'chat_completions')
+      if (platform === 'openai') withProtocolCreds(credentials, protocol)
       const a = mockAccountStore.create({
         name: n.name,
         platform,
         credentials,
-        extra: platform === 'openai' ? openAIExtra({}, n.baseUrl, protocol) : {},
+        extra: platform === 'openai' ? withFillMissingUser(openAIExtra({}, n.baseUrl, protocol), protocol, b.fill_missing_user === true) : {},
         concurrency: n.sched.concurrency ?? 3,
         priority: n.sched.priority ?? 1,
         load_factor: n.sched.load_factor ? n.sched.load_factor : null
@@ -506,6 +538,9 @@ export function providerOnboardRoutes(ctx: ProvidersCtx): Record<string, Handler
       if (a.platform === 'openai') {
         const protocol = n.protocol || protocolOf(a)
         if (protocol !== protocolOf(a) || official(str(a.credentials.base_url)) !== official(n.baseUrl)) a.extra = openAIExtra(a.extra, n.baseUrl, protocol)
+        // fill_missing_user absent keeps the stored switch.
+        a.extra = withFillMissingUser(a.extra, protocol, typeof b.fill_missing_user === 'boolean' ? b.fill_missing_user : a.extra.gatex_fill_missing_user === true)
+        withProtocolCreds(credentials, protocol)
       }
       a.credentials = credentials
       a.name = n.name

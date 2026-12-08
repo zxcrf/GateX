@@ -39,8 +39,9 @@ import (
 // keep upstream's semantics (repository/usage_log_repo*.go), so the same filter
 // means the same rows on both endpoints. GateX's own, shared with the team
 // list: the request id also matches with "client:" in front (the lists show the
-// bare id), the response id matches a part of it in any case, and stream is
-// the team list's effective stream flag.
+// bare id), the response id matches a part of it in any case, stream is the
+// team list's effective stream flag, and the audit verdict reads the usage
+// audit's results (gatex_audit_requests, migration gatex_0019).
 
 // PlatformRecordFilter narrows a platform listing; zero values match everything.
 type PlatformRecordFilter struct {
@@ -52,7 +53,7 @@ type PlatformRecordFilter struct {
 	APIKeyID  int64
 	AccountID int64
 	GroupID   int64
-	Model     string // the requested model, exact
+	Model     string // the requested model, exact, or a standard code (RecordFilter.Model)
 	// RequestID: exact, bare or "client:" form (RecordFilter).
 	RequestID string
 	// ResponseID: a case-insensitive part of the response id (RecordFilter).
@@ -70,7 +71,19 @@ type PlatformRecordFilter struct {
 	DurationMin, DurationMax     *int64
 	FirstTokenMin, FirstTokenMax *int64
 	TokensMin, TokensMax         *int64
+	// AuditVerdict: the requests of the usage audit's sources the model judged
+	// so (AuditFarming, AuditSuspicious, or AuditFlagged for either), in any
+	// run whose window meets the range; a source marked known business is
+	// left out. Only reviewed sources keep their requests.
+	AuditVerdict string
 }
+
+// The values of PlatformRecordFilter.AuditVerdict.
+const (
+	AuditFarming    = "farming"
+	AuditSuspicious = "suspicious"
+	AuditFlagged    = "flagged"
+)
 
 // PlatformRecordQuery selects a page of platform records.
 type PlatformRecordQuery struct {
@@ -140,6 +153,11 @@ func (f PlatformRecordFilter) validate() error {
 	default:
 		return ErrInvalidFilter
 	}
+	switch f.AuditVerdict {
+	case "", AuditFarming, AuditSuspicious, AuditFlagged:
+	default:
+		return ErrInvalidFilter
+	}
 	return nil
 }
 
@@ -182,6 +200,21 @@ func (f PlatformRecordFilter) where(start, end time.Time) (string, []any) {
 	bound(`ul.duration_ms`, f.DurationMin, f.DurationMax)
 	bound(`ul.first_token_ms`, f.FirstTokenMin, f.FirstTokenMax)
 	bound(tokensExpr, f.TokensMin, f.TokensMax)
+	if f.AuditVerdict != "" {
+		verdicts := []string{f.AuditVerdict}
+		if f.AuditVerdict == AuditFlagged {
+			verdicts = []string{AuditFarming, AuditSuspicious}
+		}
+		// Uncorrelated: the requests of the judged sources of the runs meeting
+		// the range (a day of slack: the request log's time and the usage row's
+		// created_at are taken a request apart) are found once, then joined to
+		// the rows by request_id (stored in its usage_logs form).
+		cond += ` AND ul.request_id IN (SELECT q.request_id FROM gatex_audit_requests q
+  JOIN gatex_audit_sources s ON s.id = q.source_id
+  JOIN gatex_audit_runs ar ON ar.id = s.run_id
+  WHERE s.verdict = ANY(` + next(pq.Array(verdicts)) + `::text[]) AND NOT s.allowlisted
+    AND ar.window_start < $3::timestamptz + INTERVAL '1 day' AND ar.window_end > $2::timestamptz - INTERVAL '1 day')`
+	}
 	return cond, args
 }
 

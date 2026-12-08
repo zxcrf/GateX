@@ -11,8 +11,10 @@ import type { CaptchaChallenge, Membership } from '../types'
 import { MOCK_TOTP_CODE, people, teams, type SeedMember, type SeedPerson } from './seed'
 import { accountsRoutes, mockAccountTestFetch, resetAccountsData, type AccountsCtx } from './accountsData'
 import { adminRoutes, resetAdminData } from './adminData'
+import { auditRoutes, resetAuditData } from './auditData'
 import { catalogRoutes, resetCatalogData } from './catalogData'
 import { dashboardRoutes } from './dashboardData'
+import { setMockLiveScene, setMockProviderErrors } from './providersData'
 import { setMockServerTimezone } from './zone'
 
 export { setMockServerTimezone }
@@ -23,7 +25,7 @@ import { rateRoutes, resetRateData } from './rateData'
 import { qosRoutes, resetQoSData } from './qosData'
 import { resetRoutingData, routingRoutes } from './routingData'
 import { resetRoutingPoliciesData, routingPoliciesRoutes } from './routingPoliciesData'
-import { balanceOf, frozenOfMember, MockReply, resetTeamData, teamRoutes } from './teamData'
+import { balanceOf, frozenOfMember, MockReply, rankDirectory, resetTeamData, teamRoutes } from './teamData'
 import { mockActiveSubscriptionsOf, resetSubscriptionData, subscriptionRoutes } from './subscriptionData'
 import { mockRequestLogCaps, resetTeamUsageData, teamUsageRoutes } from './teamUsageData'
 import { resetUsageRecords, usageRecordsRoutes } from './usageRecordsData'
@@ -408,6 +410,12 @@ const routes: Record<string, Handler> = {
       if (st) Object.assign(st, { password: temp, mustChange: true })
     }
   }),
+  ...auditRoutes({
+    platform: (c) => accessMember(c as InternalAxiosRequestConfig).p.upstream_role === 'admin',
+    fail: (status, reason, message, data) => {
+      throw new MockHttpError(status, reason, message, data === undefined ? {} : { data })
+    }
+  }),
   ...accountsRoutes(accountsCtx),
   ...catalogHandlers,
   ...providerHandlers,
@@ -428,7 +436,8 @@ const routes: Record<string, Handler> = {
     platform: (c) => accessMember(c as InternalAxiosRequestConfig).p.upstream_role === 'admin',
     fail: (status, reason, message) => {
       throw new MockHttpError(status, reason, message)
-    }
+    },
+    directory: rankDirectory
   }),
   ...routingRoutes({
     platform: (c) => accessMember(c as InternalAxiosRequestConfig).p.upstream_role === 'admin',
@@ -548,8 +557,8 @@ function wait(ms: number, config: InternalAxiosRequestConfig): Promise<void> {
   })
 }
 
-/** `/gatex/team/teams/12/members` -> `/gatex/team/teams/:id/members`. */
-const normalisePath = (path: string): string => path.replace(/\/\d+(?=\/|$)/g, '/:id')
+/** `/gatex/team/teams/12/members` -> `/gatex/team/teams/:id/members`; an audit fingerprint (hex) -> `:fp`. */
+const normalisePath = (path: string): string => path.replace(/\/\d+(?=\/|$)/g, '/:id').replace(/(\/usage-audit\/allowlist\/)[^/]+$/, '$1:fp')
 
 /** `fail()` of httpapi/errors.go: a 202 GATEX_PROJECTION_PENDING is a success with `code` 0, `reason` and data. */
 export function pendingBody(data: unknown = {}): Record<string, unknown> {
@@ -634,6 +643,7 @@ export function resetMockState(): void {
   resetUserData()
   resetTeamData()
   resetAdminData()
+  resetAuditData()
   resetAccountsData()
   resetCatalogData()
   resetModelGrantsData()
@@ -645,6 +655,7 @@ export function resetMockState(): void {
   resetRateData()
   resetUsageRecords()
   setMockServerTimezone(null)
+  setMockLiveScene('default')
   resetSubscriptionData()
   resetTeamUsageData()
   clearMockFaults()
@@ -714,7 +725,15 @@ function installMockFetch(): void {
 
 /** Route the shared axios instances (http.ts and the bare axios used by tokenRefresh.ts) to the mock. */
 export function installMock(): void {
-  if (new URLSearchParams(window.location.search).get('mock') === 'backend-mode') backendMode = true
+  const params = new URLSearchParams(window.location.search)
+  if (params.get('mock') === 'backend-mode') backendMode = true
+  // Dev aid: `?mock_errors=ops_disabled` (or `before_retention`) makes the failed-request data untrustworthy, as the server says then.
+  const errors = params.get('mock_errors')
+  if (errors === 'ops_disabled' || errors === 'before_retention') setMockProviderErrors({ available: false, reason: errors })
+  // Dev aid: `?mock_live=idle` empties the in-flight scene (the quiet state of 实时在途 and of the concurrency card);
+  // `busy` fills it (six models, overflowing tables), `stuck` adds both notes to the stuck default (setMockLiveScene).
+  const scene = params.get('mock_live')
+  if (scene === 'idle' || scene === 'busy' || scene === 'stuck') setMockLiveScene(scene)
   axios.defaults.adapter = mockAdapter
   http.defaults.adapter = mockAdapter
   installMockFetch()

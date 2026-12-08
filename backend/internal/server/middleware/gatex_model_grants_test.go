@@ -37,6 +37,9 @@ func (f *fakeGrantSource) Allowlist(userID int64) ([]string, bool) {
 	return f.users[userID], true
 }
 
+// PublicNames: user 0's list stands for the names open to everybody.
+func (f *fakeGrantSource) PublicNames() ([]string, bool) { return f.Allowlist(0) }
+
 func (f *fakeGrantSource) set(userID int64, codes ...string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

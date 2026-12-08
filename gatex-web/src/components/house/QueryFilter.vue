@@ -59,6 +59,17 @@ import { GxIcon } from '@/components/icons'
 import { queryFilterKey } from './queryFilterContext'
 import QueryFilterMore from './QueryFilterMore.vue'
 
+const props = withDefaults(
+  defineProps<{
+    /**
+     * Open the 更多 panel by itself when a hidden filter is active at mount or turns active (a URL, say). Off where
+     * the page sets the hidden filters on entry (a preset the panel would only cover the list with): the count on
+     * the filter button says they are there.
+     */
+    autoOpen?: boolean
+  }>(),
+  { autoOpen: true }
+)
 const emit = defineEmits<{ (e: 'search'): void; (e: 'reset'): void }>()
 const slots = defineSlots<{ default?: () => unknown; more?: () => unknown; extra?: () => unknown }>()
 const { t } = useI18n()
@@ -80,11 +91,11 @@ provide(queryFilterKey, {
 const activeCount = computed(() => registered.value.filter((r) => r.value).length)
 
 onMounted(() => {
-  if (activeCount.value > 0) expanded.value = true
+  if (props.autoOpen && activeCount.value > 0) expanded.value = true
 })
 // A hidden filter becoming active (also from a later URL change) opens the panel.
 watch(activeCount, (now, before) => {
-  if (now > before) expanded.value = true
+  if (props.autoOpen && now > before) expanded.value = true
 })
 
 /** Enter in a text input submits exactly once (the native implicit submit is suppressed). */

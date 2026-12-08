@@ -44,6 +44,9 @@ type OpenAIRecordUsageInput struct {
 	// Responses handler from stream=true + compaction_trigger. It never stores
 	// the request payload and does not replace the transport request type.
 	NativeCompactionV2 bool
+	// RecordOnly writes the usage row at zero cost without looking up any price
+	// (GATEX-HOOK: the fixed-path passthrough, gatex_custom_passthrough.go).
+	RecordOnly bool
 	ChannelUsageFields
 }
 
@@ -261,6 +264,9 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		modelLongContextExempt,
 		pricingAt,
 	)
+	if input.RecordOnly { // GATEX-HOOK: passthrough calls are recorded, never priced (gatex_custom_passthrough.go)
+		cost, err = &CostBreakdown{BillingMode: string(BillingModePerRequest)}, nil
+	}
 	if err != nil {
 		if !isUsagePricingUnavailableError(err) {
 			return err

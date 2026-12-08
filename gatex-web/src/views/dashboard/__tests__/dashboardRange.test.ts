@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { setServerZone } from '@/utils/serverZone'
 import { wallToMs } from '@/utils/zoned'
-import { bucketKeys, dayRange, gatexWindow, hourlyAllowed, localInput, pickedRange, presetRange, rangeFromQuery, rangeIssue, rangeQuery, rollingRange, upstreamDays, windowTrend } from '../dashboardRange'
+import { bucketKeys, fieldRange, gatexWindow, hourlyAllowed, localInput, pickedRange, presetRange, rangeFromQuery, rangeIssue, rangeQuery, rollingRange, upstreamDays, windowTrend } from '../dashboardRange'
 import { latencyRows, rateOfTpot, rateRow, rateText, sumModels, tokensPerSecond, tpotShown, tpotText, trendRows } from '../dashboardMetrics'
 
 // The dashboards work in the server's zone whatever the browser's is: every case runs in several, whole-hour and
@@ -15,17 +15,22 @@ describe.each(ZONES)('in the zone %s', (zone) => {
   const use = () => setServerZone(zone)
 
   describe('one window, two backends', () => {
-    it('11-20 00:00 ~ 11-21 00:00: GateX takes it as it is, upstream takes only 11-20 (its end day is included)', () => {
+    // the zone's offset in late November (Los Angeles is on PST by then)
+    const OFFSET: Record<string, string> = { UTC: '+00:00', 'Asia/Shanghai': '+08:00', 'Asia/Kolkata': '+05:30', 'Asia/Kathmandu': '+05:45', 'America/Los_Angeles': '-08:00' }
+
+    it('11-20 00:00 ~ 11-21 00:00: GateX takes it as it is (RFC 3339, the zone\'s offset), upstream takes only 11-20 (its end day is included)', () => {
       use()
       const r = { start: at(2026, 11, 20), end: at(2026, 11, 21) }
-      expect(gatexWindow(r)).toEqual({ start_time: '2026-11-20T00:00', end_time: '2026-11-21T00:00' })
+      const w = gatexWindow(r)
+      expect(w).toEqual({ start_time: `2026-11-20T00:00:00${OFFSET[zone]}`, end_time: `2026-11-21T00:00:00${OFFSET[zone]}` })
+      expect([Date.parse(w.start_time), Date.parse(w.end_time)]).toEqual([r.start.getTime(), r.end.getTime()])
       expect(upstreamDays(r)).toEqual({ start_date: '2026-11-20', end_date: '2026-11-20' })
     })
 
     it('a window that does not end at midnight reaches the day it ends in', () => {
       use()
       const r = { start: at(2026, 11, 20, 14, 30), end: at(2026, 11, 21, 14, 30) }
-      expect(gatexWindow(r)).toEqual({ start_time: '2026-11-20T14:30', end_time: '2026-11-21T14:30' })
+      expect(gatexWindow(r)).toEqual({ start_time: `2026-11-20T14:30:00${OFFSET[zone]}`, end_time: `2026-11-21T14:30:00${OFFSET[zone]}` })
       expect(upstreamDays(r)).toEqual({ start_date: '2026-11-20', end_date: '2026-11-21' })
     })
 
@@ -109,7 +114,8 @@ describe.each(ZONES)('in the zone %s', (zone) => {
       const r = presetRange('today', midnight)
       expect(r.end.getTime() - r.start.getTime()).toBe(60_000)
       expect(rangeIssue(r)).toBe('')
-      const picked = dayRange('2026-11-23', '2026-11-23', midnight)!
+      // the two fields from that midnight to the next one
+      const picked = fieldRange(midnight, at(2026, 11, 24), midnight)
       expect(picked.end.getTime() - picked.start.getTime()).toBe(60_000)
       expect(rangeIssue(picked)).toBe('')
       // at half past: up to now

@@ -45,19 +45,17 @@ afterEach(() => {
 })
 
 describe('UsageView: 调用明细', () => {
-  it('loads the list and the stats with the default range (last seven days), newest first, in the browser timezone', async () => {
+  it('loads the list with the default range (last seven days), newest first, in the browser timezone', async () => {
     await mount()
     const range = effectiveRange({ from: '', to: '' })
     expect(listCalls()).toHaveLength(1)
     expect(listCalls()[0].params).toMatchObject({ page: 1, page_size: 20, start_date: range.from, end_date: range.to, sort_by: 'created_at', sort_order: 'desc' })
     expect(typeof listCalls()[0].params.timezone).toBe('string')
     for (const k of ['api_key_id', 'model', 'request_type', 'billing_type']) expect(listCalls()[0].params).not.toHaveProperty(k)
-    expect(statsCalls()).toHaveLength(1)
-    expect(statsCalls()[0].params).toMatchObject({ start_date: range.from, end_date: range.to })
-    expect(statsCalls()[0].params).not.toHaveProperty('page')
+    expect(statsCalls()).toHaveLength(0)
     expect(rows()).toHaveLength(20)
     // AIStack's columns less the person, the team and the serving account (the rows are the viewer's own)
-    expect($$('thead th').map((th) => th.textContent!.trim())).toEqual(['时间', '请求 ID', '响应 ID', 'API Key', '模型', '套餐', '计费类型', '客户 IP', '状态码', '流式请求', '首 Token 延迟', '延迟', 'Tokens', '费用', '操作'])
+    expect($$('thead th').map((th) => th.textContent!.trim())).toEqual(['时间', '请求 ID', '响应 ID', 'API Key', '模型', '套餐', '计费类型', '客户 IP', '状态码', '流式请求', '耗时', 'Tokens', '费用', '操作'])
     // the export is a page action at the far right of the filter row
     expect($('[data-test=query-filter-extra] [data-test=export]')).not.toBeNull()
     // upstream's list cannot filter by either id: no such field here
@@ -165,28 +163,22 @@ describe('UsageView: 调用明细', () => {
     })
   })
 
-  it('the stats strip shows requests, tokens (thousands separators), cost with currency and the average duration', async () => {
+  it('the call list has no stats strip and asks for no summary (the totals are on the dashboard)', async () => {
     await mount()
-    await waitFor(() => !!$('[data-test=usage-stats]')!.textContent!.includes('请求数'))
-    const text = $('[data-test=usage-stats]')!.textContent!
-    expect(text).toContain('请求数')
-    expect(text).toMatch(/\d{1,3}(,\d{3})+/) // tokens
-    expect(text).toMatch(/\$\d+\.\d{4}/)
-    expect(text).toMatch(/\d+(\.\d+)? 秒|\d+ 毫秒/)
+    expect(rows().length).toBeGreaterThan(0)
+    expect($('[data-test=usage-stats]')).toBeNull()
+    expect(statsCalls()).toHaveLength(0)
   })
 
-  it('each filter reaches the list AND the stats request; reset restores the defaults', async () => {
+  it('each filter reaches the list; reset restores the defaults', async () => {
     await mount('/usage?range_from=2026-11-01&range_to=2026-11-30')
     expect(listCalls()[0].params).toMatchObject({ start_date: '2026-11-01', end_date: '2026-11-30' })
-    expect(statsCalls()[0].params).toMatchObject({ start_date: '2026-11-01', end_date: '2026-11-30' })
 
     // model (text, applied by 搜索)
     setInput($<HTMLInputElement>(`#${labelFor('模型')}`), '  gpt-4o ')
     search()
     await waitFor(() => listCalls().length === 2)
     expect(listCalls()[1].params).toMatchObject({ model: 'gpt-4o', page: 1 })
-    await waitFor(() => statsCalls().length === 2)
-    expect(statsCalls()[1].params).toMatchObject({ model: 'gpt-4o' })
 
     // request type, billing type (selects apply on change)
     await pickOption(labelFor('请求类型'), '流式')
@@ -195,14 +187,11 @@ describe('UsageView: 调用明细', () => {
     await pickOption(labelFor('计费方式'), '订阅')
     await waitFor(() => listCalls().length === 4)
     expect(listCalls()[3].params).toMatchObject({ request_type: 'stream', billing_type: 1 })
-    await waitFor(() => statsCalls().length === 4)
-    expect(statsCalls()[3].params).toMatchObject({ request_type: 'stream', billing_type: 1, model: 'gpt-4o' })
 
     // key
     await pickOption(labelFor('密钥'), (await firstKeyName()) as string)
     await waitFor(() => listCalls().length === 5)
     expect(typeof listCalls()[4].params.api_key_id).toBe('number')
-    expect(statsCalls()[4]?.params ?? (await waitFor(() => statsCalls().length === 5), statsCalls()[4].params)).toMatchObject({ api_key_id: listCalls()[4].params.api_key_id })
 
     click($('[data-test=qf-reset]'))
     await waitFor(() => listCalls().length === 6)
@@ -215,7 +204,6 @@ describe('UsageView: 调用明细', () => {
     await waitFor(() => listCalls().length === 2)
     expect(listCalls()[1].params).toMatchObject({ page: 2, page_size: 20 })
     await waitFor(() => rows().length === 20)
-    expect(statsCalls()).toHaveLength(1) // paging does not change the filtered range
   })
 
   it('a filter with no match shows the no-result state', async () => {
@@ -224,16 +212,6 @@ describe('UsageView: 调用明细', () => {
     expect($('[data-test=export]')).not.toBeNull()
     expect(($('[data-test=export]') as HTMLButtonElement).disabled).toBe(true)
     expect(($('[data-test=export]') as HTMLButtonElement).title).toBe('没有可导出的记录')
-  })
-
-  it('a failed list shows the inline retry; a failed stats strip has its own retry', async () => {
-    cap = captureRequests()
-    await mountView(UsageView, '/usage', 'bob@gatex.dev', 0, '/usage', async () => {
-      setMockFault({ method: 'GET', path: '/usage/stats', status: 500, body: { code: 500, message: '服务异常', reason: 'INTERNAL_ERROR' }, times: 1 })
-    })
-    await waitFor(() => !!$('[data-test=usage-stats-error]'))
-    click(btn('重试', $('[data-test=usage-stats-error]')!))
-    await waitFor(() => !!$('[data-test=usage-stats]')!.textContent!.includes('请求数'))
   })
 })
 
@@ -426,7 +404,6 @@ describe('UsageView: date range from the URL', () => {
   it('only range_to: the seven days ending there, never a start after the end', async () => {
     await mount('/usage?range_to=2026-03-05')
     expect(listCalls()[0].params).toMatchObject({ start_date: '2026-02-27', end_date: '2026-03-05' })
-    expect(statsCalls()[0].params).toMatchObject({ start_date: '2026-02-27', end_date: '2026-03-05' })
   })
 
   it('only range_from: from there to today', async () => {

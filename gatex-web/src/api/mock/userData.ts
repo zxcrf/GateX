@@ -114,10 +114,14 @@ export function keysOf(memberId: number): ApiKey[] {
  */
 export const lockedKeys = new Set<number>()
 
+/** Upstream counts a member's taken custom keys (API_KEY_EXISTS) and refuses custom keys after 20 an hour. */
+let customKeyFailures = 0
+
 export function resetUserData(): void {
   store = new Map()
   idCounter = 1000
   lockedKeys.clear()
+  customKeyFailures = 0
 }
 
 const groupOf = (id: number | null): Group | undefined => GROUPS.find((g) => g.id === id)
@@ -230,12 +234,25 @@ export function userRoutes(ctx: MockCtx): Record<string, Handler> {
       if (body.expires_in_days !== undefined && body.expires_in_days !== null && !(Number.isInteger(body.expires_in_days) && body.expires_in_days > 0)) badLimits()
       assertIPs(body.ip_whitelist, body.ip_blacklist)
       assertGroup(m, body.group_id)
+      // APIKeyService.Create / ValidateCustomKey: a typed-in value is checked as sent (no trimming), and must be
+      // unique across every user's keys.
+      const custom = typeof body.custom_key === 'string' && body.custom_key !== '' ? body.custom_key : null
+      if (custom !== null) {
+        if (customKeyFailures >= 20) ctx.fail(429, 'API_KEY_RATE_LIMITED', 'too many failed attempts, please try again later')
+        if (custom.length < 16) ctx.fail(400, 'API_KEY_TOO_SHORT', 'api key must be at least 16 characters')
+        if (custom.length > 128) ctx.fail(400, 'API_KEY_TOO_LONG', 'api key must be at most 128 characters')
+        if (!/^[A-Za-z0-9_-]+$/.test(custom)) ctx.fail(400, 'API_KEY_INVALID_CHARS', 'api key can only contain letters, numbers, underscores, and hyphens')
+        if ([...store.values()].some((l) => l.some((k) => k.key === custom))) {
+          customKeyFailures++
+          ctx.fail(409, 'API_KEY_EXISTS', 'api key already exists')
+        }
+      }
       const list = keysOf(m)
       const now = new Date()
       const key = buildKey(m, list.length + 7, {
         name: goEscape(body.name),
         group_id: body.group_id ?? null,
-        key: `sk-${Array.from({ length: 48 }, () => Math.floor(Math.random() * 36).toString(36)).join('')}`,
+        key: custom ?? `sk-${Array.from({ length: 48 }, () => Math.floor(Math.random() * 36).toString(36)).join('')}`,
         status: 'active',
         ip_whitelist: body.ip_whitelist ?? null,
         ip_blacklist: body.ip_blacklist ?? null,

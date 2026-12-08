@@ -1,0 +1,248 @@
+name: K8s Release
+
+# Builds the GateX image, tests the Kubernetes bundle end to end on kind (install the previous release,
+# upgrade it with the bundle's own upgrade.sh, request log on Elasticsearch), and publishes the bundle
+# as a GitHub release. Templates and scripts: deploy/k8s/.
+#
+#   push a tag gatex-*            build + test + publish (release named after the tag)
+#   Actions → K8s Release → Run   build + test; publish when "publish" is ticked (tag gatex-<sha9>)
+#   pull request touching the bundle or the image: build + test only
+#
+# Publishing needs the upgrade guide from the previous release on main (docs/gatex/upgrade/README.md):
+# without it the publish job fails after build and test; write it, merge it, re-run the failed jobs.
+# The guide is attached to the release as UPGRADE.md.
+
+on:
+  push:
+    tags:
+      - 'gatex-*'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Branch, tag or commit to build'
+        required: true
+        default: main
+        type: string
+      publish:
+        description: 'Publish a GitHub release (tag gatex-<sha9>)'
+        required: false
+        default: false
+        type: boolean
+      arm64:
+        description: 'Also build the arm64 bundle'
+        required: false
+        default: false
+        type: boolean
+  pull_request:
+    paths:
+      - 'deploy/k8s/**'
+      - 'Dockerfile'
+      - '.github/workflows/k8s-release.yml'
+
+concurrency:
+  group: k8s-release-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  # Registry the clusters pull from; the bundle's manifests and scripts name it. Repository variable K8S_REGISTRY overrides.
+  REGISTRY: ${{ vars.K8S_REGISTRY || 'harbor.cloud.com/token-next' }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.p.outputs.sha }}
+      tag: ${{ steps.p.outputs.tag }}
+      release_tag: ${{ steps.p.outputs.release_tag }}
+      publish: ${{ steps.p.outputs.publish }}
+      arches: ${{ steps.p.outputs.arches }}
+      prev_tag: ${{ steps.p.outputs.prev_tag }}
+      prev_sha: ${{ steps.p.outputs.prev_sha }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 0
+      - id: p
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          IN_PUBLISH: ${{ inputs.publish }}
+          IN_ARM64: ${{ inputs.arm64 }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          tag=${sha:0:9}
+          case "$EVENT" in
+            push)              release_tag=$REF_NAME; publish=true;  arches='["amd64","arm64"]' ;;
+            workflow_dispatch) release_tag=gatex-$tag; publish=${IN_PUBLISH:-false}
+                               if [ "$IN_ARM64" = true ]; then arches='["amd64","arm64"]'; else arches='["amd64"]'; fi ;;
+            *)                 release_tag=gatex-$tag; publish=false; arches='["amd64"]' ;;
+          esac
+          prev=$(bash deploy/k8s/ci/prev-release.sh "$sha" || true)
+          {
+            echo "sha=$sha"; echo "tag=$tag"; echo "release_tag=$release_tag"; echo "publish=$publish"
+            echo "arches=$arches"; echo "prev_tag=${prev% *}"; echo "prev_sha=${prev#* }"
+          } >> "$GITHUB_OUTPUT"
+          echo "### GateX $tag" >> "$GITHUB_STEP_SUMMARY"
+          echo "release $release_tag, publish $publish, arches $arches, previous: ${prev:-none}" >> "$GITHUB_STEP_SUMMARY"
+          # Early notice only: the publish job is where a missing upgrade guide stops the release.
+          if [ "$publish" = true ] && [ -n "$prev" ] && \
+             ! bash deploy/k8s/ci/upgrade-doc.sh "${prev#* }" "$sha" "$RUNNER_TEMP/UPGRADE.md" 2> "$RUNNER_TEMP/upgrade-doc.err"; then
+            echo "::warning title=No upgrade guide yet::$(head -1 "$RUNNER_TEMP/upgrade-doc.err") Publishing will fail until it is on main."
+            { echo; echo "**No upgrade guide yet; publishing will fail until it is on main:**"; echo; echo '```'
+              cat "$RUNNER_TEMP/upgrade-doc.err"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  build:
+    needs: plan
+    strategy:
+      matrix:
+        arch: ${{ fromJSON(needs.plan.outputs.arches) }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          fetch-depth: 0
+      - name: Build image
+        env:
+          SHA: ${{ needs.plan.outputs.sha }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          DOCKER_BUILDKIT=1 docker build --progress plain \
+            --build-arg GOPROXY=https://proxy.golang.org,direct \
+            --build-arg GOSUMDB=sum.golang.org \
+            --build-arg COMMIT="$SHA" \
+            --label description="GateX (AIStack) AI API gateway" \
+            --label org.opencontainers.image.title=GateX \
+            --label org.opencontainers.image.source="https://github.com/${{ github.repository }}" \
+            --label org.opencontainers.image.revision="$SHA" \
+            -t "gatex:$TAG" .
+          docker image inspect "gatex:$TAG" --format '{{.Architecture}} {{.Size}}'
+      - name: Image runs as uid 1000 (as in the manifest)
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          docker run --rm --user 1000:1000 --entrypoint sh "gatex:$TAG" -c 'id && ls /app'
+      - name: Save image
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          mkdir -p out
+          docker save "gatex:$TAG" | gzip -1 > "out/gatex-$TAG-linux-$ARCH.tar.gz"
+          ls -lh out
+      - name: Render bundle
+        env:
+          SHA: ${{ needs.plan.outputs.sha }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          ARCH: ${{ matrix.arch }}
+          PREV_SHA: ${{ needs.plan.outputs.prev_sha }}
+          PREV_TAG: ${{ needs.plan.outputs.prev_tag }}
+        run: bash deploy/k8s/ci/render.sh bundle "out/gatex-$TAG-linux-$ARCH.tar.gz" "$ARCH"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bundle-${{ matrix.arch }}
+          path: bundle/gatex-k8s-${{ needs.plan.outputs.tag }}-${{ matrix.arch }}.tar.gz
+          retention-days: 14
+          compression-level: 0
+
+  e2e:
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: bundle-amd64
+          path: dl
+      - name: Previous release bundle
+        if: needs.plan.outputs.prev_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREV_TAG: ${{ needs.plan.outputs.prev_tag }}
+        run: |
+          mkdir -p prev
+          gh release download "$PREV_TAG" --repo "${{ github.repository }}" --pattern 'gatex-k8s-*-amd64.tar.gz' --dir prev
+          tar -C prev -xzf prev/gatex-k8s-*-amd64.tar.gz
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: gatex
+      - name: Install, upgrade, request log (kind)
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          tar -C dl -xzf "dl/gatex-k8s-$TAG-amd64.tar.gz"
+          B="dl/gatex-k8s-$TAG"
+          P=$(ls -d prev/gatex-k8s-*/ 2>/dev/null | head -1 || true)
+          WORK=$RUNNER_TEMP/e2e bash deploy/k8s/ci/kind-e2e.sh "$B" "$B/images/gatex-$TAG-linux-amd64.tar.gz" $P
+      - name: Pod logs on failure
+        if: failure()
+        run: |
+          kubectl -n gatex get pods -o wide || true
+          kubectl -n gatex logs -l app=gatex -c gatex --prefix --tail=300 || true
+
+  publish:
+    needs: [plan, build, e2e]
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          sparse-checkout: deploy/k8s/ci
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: bundle-*
+          path: dl
+          merge-multiple: true
+      - name: Upgrade guide from the previous release (docs/gatex/upgrade/README.md)
+        if: needs.plan.outputs.prev_sha != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.plan.outputs.sha }}
+          PREV_SHA: ${{ needs.plan.outputs.prev_sha }}
+        run: |
+          if ! bash deploy/k8s/ci/upgrade-doc.sh "$PREV_SHA" "$SHA" dl/UPGRADE.md 2> "$RUNNER_TEMP/upgrade-doc.err"; then
+            cat "$RUNNER_TEMP/upgrade-doc.err" >&2
+            echo "::error title=Not published: no upgrade guide::$(head -1 "$RUNNER_TEMP/upgrade-doc.err")"
+            { echo "### Not published: no upgrade guide"; echo; echo '```'; cat "$RUNNER_TEMP/upgrade-doc.err"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.plan.outputs.sha }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          RELEASE_TAG: ${{ needs.plan.outputs.release_tag }}
+          PREV_SHA: ${{ needs.plan.outputs.prev_sha }}
+          PREV_TAG: ${{ needs.plan.outputs.prev_tag }}
+        run: |
+          cd dl
+          sha256sum gatex-k8s-*.tar.gz > SHA256SUMS
+          tar -xzf "gatex-k8s-$TAG-amd64.tar.gz" "gatex-k8s-$TAG/RELEASE-NOTES.md"
+          notes="gatex-k8s-$TAG/RELEASE-NOTES.md"
+          files=(gatex-k8s-*.tar.gz SHA256SUMS)
+          if [ -f UPGRADE.md ]; then
+            files+=(UPGRADE.md)
+            { echo; echo "## 升级"; echo
+              echo "从上一版 $PREV_TAG 升级到这一版：看附件 \`UPGRADE.md\`（仓库里的 \`docs/gatex/upgrade/UPGRADE-${PREV_SHA:0:9}-to-$TAG.md\`）。"
+            } >> "$notes"
+          fi
+          if gh release view "$RELEASE_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "${files[@]}" --clobber --repo "${{ github.repository }}"
+          else
+            gh release create "$RELEASE_TAG" "${files[@]}" --repo "${{ github.repository }}" \
+              --target "$SHA" --title "GateX K8s $TAG" --notes-file "$notes" --latest
+          fi
+          echo "Release: ${{ github.server_url }}/${{ github.repository }}/releases/tag/$RELEASE_TAG" >> "$GITHUB_STEP_SUMMARY"

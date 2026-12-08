@@ -2,11 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import { cleanup } from '@/components/base/__tests__/real'
 import { setMockFault } from '@/api/mock'
+import { setMockProviderErrors } from '@/api/mock/providersData'
 import { routes } from '@/router/routes'
 import DashboardModelView from '../DashboardModelView.vue'
 import DashboardUserModelView from '../DashboardUserModelView.vue'
 import DashboardUserView from '../DashboardUserView.vue'
-import { $, $$, btn, captureRequests, click, mountView, pickOption, setInput, spyConsole, waitFor } from '../../team/__tests__/helpers'
+import { $, $$, btn, captureRequests, click, mountView, pickOption, pickSegment, setInput, spyConsole, waitFor } from '../../team/__tests__/helpers'
+import { onWall } from './wallParams'
 
 vi.setConfig({ testTimeout: 15000 })
 
@@ -14,14 +16,15 @@ let cap: ReturnType<typeof captureRequests>
 let con: ReturnType<typeof spyConsole>
 
 const up = (name: string) => cap.where('GET', `/admin/dashboard/${name}`).filter((c) => !c.url.includes('/gatex/'))
-const gx = (name: string) => cap.where('GET', `/gatex/admin/dashboard/${name}`)
+const gx = (name: string) => cap.where('GET', `/gatex/admin/dashboard/${name}`).map(onWall)
 const WIN = 'start=2026-11-20T09:00&end=2026-11-20T10:00&granularity=hour'
 const text = (sel: string) => ($(sel)?.textContent ?? '').replace(/\s+/g, ' ').trim()
 const value = (card: string) => text(`[data-test=drill-card-${card}] [data-test=stat-value]`)
-/** A native date field: the value, then `change` (the browser fires it once the date is whole). */
-const setDay = (el: HTMLInputElement | null, v: string) => {
+/** A native date-time field: the value, then `change` (the browser fires it once the value is whole), and the field left. */
+const setField = (el: HTMLInputElement | null, v: string) => {
   setInput(el, v)
   el!.dispatchEvent(new Event('change', { bubbles: true }))
+  el!.dispatchEvent(new FocusEvent('blur'))
 }
 
 /** The page has started (the zone is known) and nothing is reading. */
@@ -132,6 +135,35 @@ describe('model page', () => {
     expect(legend('requests')).toEqual(['请求'])
     expect(legend('latency')).toEqual(['平均 TTFT', '平均响应'])
     expect($$('[data-test=drill-trend-requests] [data-test=chart-hover]')).toHaveLength(1)
+    // each metric wears the colour it has on every chart (metricColours.ts): a solid dot is filled, a dashed series' dot is a ring
+    const dot = (id: string) => $$(`[data-test=drill-trend-${id}] [data-test=chart-legend] li > span:first-child`).map((d) => [...d.classList].filter((c) => /^(bg|text)-(brand|success|warning|danger|ink)-/.test(c) || c === 'border-current').join(' '))
+    expect(dot('token')).toEqual(['text-brand-500 bg-brand-500', 'text-success-500 bg-success-500', 'text-brand-300 border-current', 'text-brand-300 bg-brand-300'])
+    expect(dot('requests')).toEqual(['text-brand-700 bg-brand-700'])
+    expect(dot('latency')).toEqual(['text-warning-600 bg-warning-600', 'text-warning-400 bg-warning-400'])
+  })
+
+  it('by the minute: the three trends, the south-bound bar and the drawer trend have a point per minute, `HH:mm` on the axis; the tokens are GateX\'s usage trend', async () => {
+    const { router } = await mountModel(`/platform/dashboard/models?model=gpt-5&start=2026-11-20T09:00&end=2026-11-20T10:00&granularity=minute`)
+    const win = { start_time: '2026-11-20T09:00', end_time: '2026-11-20T10:00', model: 'gpt-5', granularity: 'minute' }
+    expect(up('trend')).toHaveLength(0)
+    expect(gx('usage-trend')).toHaveLength(1)
+    expect(gx('usage-trend')[0].params).toMatchObject(win)
+    expect(gx('latency-trend')[0].params).toMatchObject(win)
+    await waitFor(() => gx('model-providers').length === 1)
+    expect(gx('model-providers')[0].params).toMatchObject(win)
+    expect(router.currentRoute.value.query.granularity).toBe('minute')
+    // 60 minutes; the two gpt-5 requests of 09:20 in their minute
+    expect($$('[data-test=drill-trend-requests] [data-test=chart-hover]')).toHaveLength(60)
+    const at = (m: string) => $$('[data-test=drill-trend-requests] [data-test=chart-hover]').find((e) => e.getAttribute('title')!.startsWith(`${m} ·`))!.getAttribute('title')
+    expect(at('09:20')).toBe('09:20 · 请求 2')
+    expect(at('09:21')).toBe('09:21 · 请求 0')
+    expect(text('[data-test=drill-trend-token] [data-test=chart-x-ticks]')).toMatch(/^09:00.*09:59$/)
+    // the time bar: a cell per minute (60 are not merged); the drawer's trend on the same minutes
+    await waitFor(() => $$('[data-test=south-row]').length > 0)
+    expect($$('[data-test=south-row]')[0].querySelectorAll('[data-test=time-bar-cell]')).toHaveLength(60)
+    click($$('[data-test=south-row]')[0])
+    await waitFor(() => $$('[data-test=provider-chart-ttft] [data-test=chart-hover]').length === 60)
+    expect($$('[data-test=provider-chart-ttft] [data-test=chart-hover]')[0].getAttribute('title')).toMatch(/^09:00 ·/)
   })
 
   it('names the model and the window; the way back is the path\'s first step (no second "返回仪表盘"), with the window and not the model', async () => {
@@ -148,16 +180,17 @@ describe('model page', () => {
 
   it('a window applied here: everything is read again, the address follows; by day reads the chart again, the figures are not read again', async () => {
     const { router } = await mountModel()
-    // the window of the address (09:00 ~ 10:00) shows its day; picking the end day applies at once
-    expect(($('[data-test=dash-end]') as HTMLInputElement).value).toBe('2026-11-20')
-    setDay($('[data-test=dash-start]') as HTMLInputElement, '2026-11-19')
+    // the window of the address (09:00 ~ 10:00) shows its hours; picking the start applies at once
+    expect(($('[data-test=dash-start]') as HTMLInputElement).value).toBe('2026-11-20T09:00')
+    expect(($('[data-test=dash-end]') as HTMLInputElement).value).toBe('2026-11-20T10:00')
+    setField($('[data-test=dash-start]') as HTMLInputElement, '2026-11-19T00:00')
     await waitFor(() => gx('latency-summary').length === 2)
     await ready()
     // the drill-down reads no comparison: one read of each, for the window
-    expect(gx('latency-summary')[1].params).toMatchObject({ start_time: '2026-11-19T00:00', end_time: '2026-11-21T00:00' })
-    expect(gx('models')[1].params).toMatchObject({ end_time: '2026-11-21T00:00' })
-    expect(router.currentRoute.value.query).toMatchObject({ model: 'gpt-5', start: '2026-11-19T00:00', end: '2026-11-21T00:00', granularity: 'hour' })
-    await pickOption('dash-granularity', '按天')
+    expect(gx('latency-summary')[1].params).toMatchObject({ start_time: '2026-11-19T00:00', end_time: '2026-11-20T10:00' })
+    expect(gx('models')[1].params).toMatchObject({ end_time: '2026-11-20T10:00' })
+    expect(router.currentRoute.value.query).toMatchObject({ model: 'gpt-5', start: '2026-11-19T00:00', end: '2026-11-20T10:00', granularity: 'hour' })
+    await pickSegment('dash-granularity','按天')
     await waitFor(() => up('trend').length === 3)
     await ready()
     expect(up('trend')[2].params.granularity).toBe('day')
@@ -166,7 +199,7 @@ describe('model page', () => {
     expect(gx('models')).toHaveLength(2)
     expect(router.currentRoute.value.query.granularity).toBe('day')
     // back to hours: already read, nothing is sent
-    await pickOption('dash-granularity', '按小时')
+    await pickSegment('dash-granularity','按小时')
     await ready()
     expect(up('trend')).toHaveLength(3)
     expect(gx('latency-trend')).toHaveLength(3)
@@ -245,11 +278,11 @@ describe('model page', () => {
     await mountModel()
     const before = { summary: gx('latency-summary').length, trend: up('trend').length }
     // a window over 7 days cannot be hourly: the granularity falls back to day in the same move
-    // (an end day before the start day waits: it is not a window)
-    setDay($('[data-test=dash-end]') as HTMLInputElement, '2026-10-31')
+    // (an end before the start waits: it is not a window)
+    setField($('[data-test=dash-end]') as HTMLInputElement, '2026-10-31T00:00')
     await flushPromises()
     expect(gx('latency-summary')).toHaveLength(before.summary)
-    setDay($('[data-test=dash-start]') as HTMLInputElement, '2026-10-01')
+    setField($('[data-test=dash-start]') as HTMLInputElement, '2026-10-01T00:00')
     await waitFor(() => gx('latency-summary').length === before.summary + 1)
     await ready()
     expect(up('trend').length).toBe(before.trend + 1)
@@ -322,6 +355,15 @@ describe('user page', () => {
     expect(value('requests')).toBe('2')
   })
 
+  it('by the minute the user and the key narrow GateX\'s usage trend as they narrow upstream\'s', async () => {
+    await mountUser('/platform/dashboard/users/1002?start=2026-11-20T09:00&end=2026-11-20T10:00&granularity=minute&key=12')
+    expect(up('trend')).toHaveLength(0)
+    expect(gx('usage-trend')[0].params).toMatchObject({ user_id: 1002, api_key_id: 12, granularity: 'minute', start_time: '2026-11-20T09:00', end_time: '2026-11-20T10:00' })
+    // key 12 is Alice's haiku row at 09:20: one request in that minute
+    const at = (m: string) => $$('[data-test=drill-trend-requests] [data-test=chart-hover]').find((e) => e.getAttribute('title')!.startsWith(`${m} ·`))!.getAttribute('title')
+    expect(at('09:20')).toBe('09:20 · 请求 1')
+  })
+
   it('the key list fails: its error and retry, the rest of the page is there', async () => {
     await mountUser(undefined, () => setMockFault({ method: 'GET', path: '/admin/users/:id/api-keys', status: 500, body: { code: 500, message: 'boom' }, times: 1 }))
     expect($('[data-test=drill-keys-error]')).not.toBeNull()
@@ -373,7 +415,135 @@ describe('user page', () => {
   })
 })
 
+describe('the user\'s experience (user page)', () => {
+  const perf = () => gx('users/1002/performance')
+  const shown = async () => {
+    await waitFor(() => !!$('[data-test=user-perf-dist]') || !!$('[data-test=user-perf-error]') || !!$('[data-test=user-perf-toolong]'))
+    await flushPromises()
+  }
+  const cells = (el: Element) => Array.from(el.querySelectorAll('td')).map((e) => (e.textContent ?? '').replace(/\s+/g, ' ').trim())
+  const row = (key: string) => cells($(`[data-test=user-perf-dist-${key}]`)!).join(' ')
+  const heads = (sel: string) => $$(`${sel} thead th`).map((e) => e.textContent!.trim())
+  const routeRows = () => $$('[data-test=user-perf-route]').map((r) => cells(r).join(' | '))
+  afterEach(() => setMockProviderErrors(null))
+
+  it('one read of the window, every percentile in it: TTFT, TPOT, rate and time with the ISL, Prefill ISL and OSL behind them, overall and per route', async () => {
+    await mountUser()
+    await shown()
+    expect(perf()).toHaveLength(1)
+    expect(perf()[0].params).toMatchObject({ start_time: '2026-11-20T09:00', end_time: '2026-11-20T10:00' })
+    expect(perf()[0].params.api_key_id).toBeUndefined()
+    expect(perf()[0].params.model).toBeUndefined()
+    // Alice 09:20: sonnet (4000 in + 6000 cache read, 1000 out, first token 300ms of 2300ms) and haiku (500 + 100, 200 out, not streamed, 900ms)
+    expect(text('[data-test=user-perf-card-requests] [data-test=stat-value]')).toBe('2')
+    // ISL (10000 + 600) / 2; Prefill ISL without the cache hits (4000 + 500) / 2; OSL (1000 + 200) / 2
+    expect(text('[data-test=user-perf-card-shape] [data-test=stat-value]')).toBe('5.3K / 2.3K / 600')
+    expect(text('[data-test=user-perf-card-shape]')).toContain('按 2 个有用量的请求平均')
+    expect(text('[data-test=user-perf-card-cache] [data-test=stat-value]')).toBe('57.5%')
+    expect(heads('[data-test=user-perf-dist]')).toEqual(['', '平均', 'P50', 'P75', 'P90', 'P95', 'P99', '样本'])
+    expect($('[data-test=user-perf-dist] th[data-selected=true]')!.textContent).toBe('P90')
+    // the haiku row has no first token: one TTFT sample; one stream of at least 10 tokens: (2300 - 300) / 1000 a token
+    expect(row('ttft')).toBe('TTFT 300ms 300ms 300ms 300ms 300ms 300ms 1')
+    expect(row('tpot')).toBe('TPOT 2.0ms 2.0ms 2.0ms 2.0ms 2.0ms 2.0ms 1')
+    expect(row('duration')).toBe('请求耗时 1.6s 1.6s 1.9s 2.2s 2.2s 2.3s 2')
+    // the lengths: interpolated between the two requests, as percentile_cont does
+    expect(row('prefill_isl')).toBe('Prefill ISL 2.3K 2.3K 3.1K 3.7K 3.8K 4K 2')
+    expect(row('isl')).toBe('ISL 5.3K 5.3K 7.7K 9.1K 9.5K 9.9K 2')
+    expect(row('osl')).toBe('OSL 600 600 800 920 960 992 2')
+    // per route: the model and the account that served it, most tokens first; an account that only failed is there too
+    expect(heads('[data-test=user-perf-routes]')).toEqual(['模型 / 上游账号', '请求数', '成功率', 'TTFT P90', 'TPOT P90', '输出速率 P90', '请求耗时 P90', 'Prefill ISL', 'ISL', 'OSL', '缓存命中率', '样本覆盖', '费用'])
+    const routes = routeRows()
+    expect(routes).toHaveLength(3)
+    expect(routes[0]).toMatch(/^claude-sonnet-4-5 ?anthropic-main/)
+    expect(routes[1]).toMatch(/^claude-haiku-4-5 ?#13/)
+    expect(routes[2]).toMatch(/^claude-sonnet-4-5 ?anthropic-eu/)
+    // requests, success, TTFT / TPOT / rate / time at P90, Prefill ISL, ISL, OSL, cache hits
+    expect(routes[0]).toContain('| 1 | 100.0% | 300ms | 2.0ms | 500 | 2.3s | 4K | 10K | 1K | 60.0% |')
+    expect(text('[data-test=user-perf-route]:nth-child(3) [data-test=user-perf-route-success]')).toBe('0.0%')
+    // two attempts on anthropic-eu, both recovered by another account
+    expect(text('[data-test=user-perf-availability-rate]')).toBe('100.00%')
+    expect(text('[data-test=user-perf-recovered]')).toBe('2')
+    expect(text('[data-test=user-perf-final-failed]')).toBe('0')
+    expect($('[data-test=user-perf]')!.textContent).not.toMatch(/NaN|undefined/)
+  })
+
+  it('the percentile switch reads nothing: the route columns and the marked column follow it', async () => {
+    await mountUser()
+    await shown()
+    await pickSegment('user-perf-percentile', 'P99')
+    await flushPromises()
+    expect(perf()).toHaveLength(1)
+    expect($('[data-test=user-perf-dist] th[data-selected=true]')!.textContent).toBe('P99')
+    expect(heads('[data-test=user-perf-routes]')).toContain('TTFT P99')
+    expect(text('[data-test=user-perf-route]:first-child [data-test=user-perf-route-ttft]')).toBe('300ms')
+  })
+
+  it('follows the API key (the figures stay the user\'s); a key in the address narrows it from the start', async () => {
+    await mountUser()
+    await shown()
+    await pickOption('drill-key', 'Alice 主密钥')
+    await waitFor(() => perf().length === 2)
+    await shown()
+    expect(perf()[1].params).toMatchObject({ api_key_id: 11 })
+    expect(gx('models')[0].params.api_key_id).toBeUndefined()
+    // key 11 is the sonnet row: its account, and the one that only failed
+    await waitFor(() => routeRows().length === 2)
+    expect(routeRows().every((r) => r.startsWith('claude-sonnet-4-5'))).toBe(true)
+    expect(text('[data-test=user-perf-card-requests] [data-test=stat-value]')).toBe('1')
+    cleanup()
+    cap.stop()
+    await mountUser(`/platform/dashboard/users/1002?${WIN}&key=12`)
+    await shown()
+    expect(perf().map((c) => c.params.api_key_id)).toEqual([12])
+  })
+
+  it('errors unavailable: the success rates and the availability are a dash, and the reason is said', async () => {
+    await mountUser(undefined, () => setMockProviderErrors({ available: false, reason: 'ops_disabled' }))
+    await shown()
+    expect(text('[data-test=user-perf-availability-rate]')).toBe('—')
+    expect(text('[data-test=user-perf-availability]')).toContain('运维监控未开启')
+    expect($$('[data-test=user-perf-route-success]').map((e) => e.textContent!.trim())).toEqual(['—', '—', '—'])
+  })
+
+  it('longer than 31 days is not asked: the block says so, the rest of the page reads', async () => {
+    await mountUser('/platform/dashboard/users/1002?start=2026-10-01T00:00&end=2026-11-20T00:00&granularity=day')
+    await shown()
+    expect(perf()).toHaveLength(0)
+    expect(text('[data-test=user-perf-toolong]')).toBe('用户体验最多看 31 天')
+    expect(gx('models')).toHaveLength(1)
+  })
+
+  it('fails on its own: its error and retry, the rest of the page is there', async () => {
+    await mountUser(undefined, () => setMockFault({ method: 'GET', path: '/gatex/admin/dashboard/users/:id/performance', status: 500, body: { code: 500, message: 'boom' }, times: 1 }))
+    await shown()
+    expect($('[data-test=user-perf-error]')).not.toBeNull()
+    expect(value('requests')).toBe('2')
+    click(btn('重试', $('[data-test=user-perf-error]')!))
+    await waitFor(() => !!$('[data-test=user-perf-dist]'))
+    expect(perf()).toHaveLength(2)
+  })
+
+  it('a user that is not an id: nothing is asked', async () => {
+    await mountUser(`/platform/dashboard/users/abc?${WIN}`)
+    expect($('[data-test=user-perf]')).toBeNull()
+    expect(cap.where('GET', '/performance')).toHaveLength(0)
+  })
+})
+
 describe('user x model page', () => {
+  it('the user\'s experience of the model: the model fixed, the accounts that served it', async () => {
+    await mountUserModel(`/platform/dashboard/users/1002/models?model=claude-sonnet-4-5&${WIN}&key=11`)
+    await waitFor(() => !!$('[data-test=user-perf-routes]'))
+    const reads = gx('users/1002/performance')
+    expect(reads).toHaveLength(1)
+    expect(reads[0].params).toMatchObject({ model: 'claude-sonnet-4-5', start_time: '2026-11-20T09:00' })
+    // the page's figures are the user's over the model (the key only travels through it)
+    expect(reads[0].params.api_key_id).toBeUndefined()
+    expect($$('[data-test=user-perf-routes] thead th')[0].textContent!.trim()).toBe('模型供应商')
+    expect($$('[data-test=user-perf-route-model]')).toHaveLength(0)
+    expect($$('[data-test=user-perf-route-account]').map((e) => e.textContent!.trim())).toEqual(['anthropic-main', 'anthropic-eu'])
+  })
+
   it('reads the user and the model together; the path leads back through the user, with the window', async () => {
     await mountUserModel()
     expect(up('trend')[0].params).toMatchObject({ user_id: 1002, model: 'claude-sonnet-4-5' })

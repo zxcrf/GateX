@@ -8,9 +8,8 @@
  * 2026-11-30; it overrides the earlier AIStack alignment where 输入 was the uncached figure).
  */
 import type { PlatformModelStat, PlatformTrendPoint } from '@/api/adminDashboard'
-import type { ResolvedNativeUser } from '@/api/admin'
-import type { LatencyBucket, LatencyStats, RankedUser, ThroughputStats } from '@/api/dashboardAdmin'
-import { bucketLabel } from './dashboardRange'
+import type { LatencyBucket, LatencyStats, ThroughputStats } from '@/api/dashboardAdmin'
+import { bucketLabel, bucketLabels, type Granularity } from './dashboardRange'
 
 export interface TokenTotals {
   requests: number
@@ -27,9 +26,6 @@ export interface TokenTotals {
   isl?: number
   osl?: number
 }
-
-/** A ranking row with the person and team behind its upstream user (null: GateX does not know that user). */
-export type RankedRow = RankedUser & { who: ResolvedNativeUser | null }
 
 /** One row of a distribution card (a model, a plan, an API key). */
 export interface DistRow {
@@ -90,17 +86,23 @@ export interface TrendRow {
   avgTtft: number | null
   ttftSamples: number
   avgDuration: number | null
+  /** The first-token P50 and P90, and the mean prefill input (uncached + cache write) of the same samples; null without one. */
+  ttftP50: number | null
+  ttftP90: number | null
+  prefillInput: number | null
 }
 
 /**
  * The grid of the window with upstream's tokens and GateX's latency laid on it, by bucket key (both use the same
- * key, `YYYY-MM-DD` or `YYYY-MM-DD HH:00`). A key the grid does not have is dropped; a bucket neither side has is
- * an empty one (zero tokens, no latency), so the axis is the whole window.
+ * key, `YYYY-MM-DD`, `YYYY-MM-DD HH:00` or `YYYY-MM-DD HH:mm`). A key the grid does not have is dropped; a bucket
+ * neither side has is an empty one (zero tokens, no latency), so the axis is the whole window. With the granularity a
+ * minute is labelled `14:05` (`11-20 14:05` when the window spans days), see `bucketLabels`.
  */
-export function trendRows(keys: string[], trend: PlatformTrendPoint[], latency: LatencyBucket[]): TrendRow[] {
+export function trendRows(keys: string[], trend: PlatformTrendPoint[], latency: LatencyBucket[], granularity?: Granularity): TrendRow[] {
   const tokens = new Map(trend.map((p) => [p.date, p]))
   const lat = new Map(latency.map((b) => [b.date, b]))
-  return keys.map((key) => {
+  const labels = granularity ? bucketLabels(keys, granularity) : keys.map((k) => bucketLabel(k))
+  return keys.map((key, i) => {
     const p = tokens.get(key)
     const l = lat.get(key)
     const input = n(p?.input_tokens)
@@ -111,9 +113,11 @@ export function trendRows(keys: string[], trend: PlatformTrendPoint[], latency: 
     const samples = n(l?.ttft_sample_count)
     const ttft = l?.average_ttft_ms
     const dur = l?.average_duration_ms
+    /** A figure of the bucket's TTFT samples: null without one. */
+    const ofSamples = (v: number | null | undefined): number | null => (samples > 0 && typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null)
     return {
       key,
-      label: bucketLabel(key),
+      label: labels[i],
       requests: n(p?.requests),
       input,
       output,
@@ -124,7 +128,10 @@ export function trendRows(keys: string[], trend: PlatformTrendPoint[], latency: 
       hitRate: totalInput > 0 ? (cacheRead / totalInput) * 100 : 0,
       avgTtft: samples > 0 && typeof ttft === 'number' && ttft > 0 ? ttft : null,
       ttftSamples: samples,
-      avgDuration: typeof dur === 'number' && dur > 0 ? dur : null
+      avgDuration: typeof dur === 'number' && dur > 0 ? dur : null,
+      ttftP50: ofSamples(l?.ttft_p50_ms),
+      ttftP90: ofSamples(l?.ttft_p90_ms),
+      prefillInput: ofSamples(l?.prefill_input_avg)
     }
   })
 }

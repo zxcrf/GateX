@@ -1409,6 +1409,7 @@ func (s *RateLimitService) apply429FallbackRateLimit(ctx context.Context, accoun
 	if err := s.accountRepo.SetRateLimited(ctx, account.ID, resetAt); err != nil {
 		slog.Warn("rate_limit_set_failed", "account_id", account.ID, "error", err)
 	}
+	noteGatexFallback429(ctx, account.ID, resetAt) // GATEX-HOOK: gatex_pause_probe.go (a fallback limit, not an upstream window; unread unless the row holds this reset)
 }
 
 func (s *RateLimitService) get429FallbackCooldown(ctx context.Context, account *Account) (time.Duration, bool) {

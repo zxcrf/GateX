@@ -12,7 +12,10 @@ export default defineConfig(({ mode, command }) => {
   const mock = command === 'serve' && env.VITE_GATEX_MOCK === '1'
 
   return {
-    base: '/',
+    // The production build is served under a configurable context path (backend gatex.context_path, default
+    // /gatex): it is built with this placeholder base, which the server replaces in the files when it starts
+    // (backend/internal/web/context_path.go). The dev server runs at the root.
+    base: command === 'build' ? '/__GATEX_BASE__/' : '/',
     plugins: [vue()],
     define: { __GATEX_MOCK__: JSON.stringify(mock) },
     resolve: {

@@ -3,6 +3,8 @@ import { flushPromises } from '@vue/test-utils'
 import { cleanup } from '@/components/base/__tests__/real'
 import { setMockFault } from '@/api/mock'
 import { setMockFlags } from '@/api/mock/adminData'
+import { setMockProviderErrors } from '@/api/mock/providersData'
+import { formatNumber } from '@/components/house'
 import OpsView from '../OpsView.vue'
 import { $, $$, answered, btn, captureRequests, click, mountView, spyConsole, waitFor } from '../../team/__tests__/helpers'
 
@@ -13,9 +15,14 @@ let con: ReturnType<typeof spyConsole>
 let hidden = false
 
 const ops = (name: string) => cap.where('GET', `/admin/ops/${name}`)
-const PANELS = ['dashboard/snapshot-v2', 'dashboard/latency-histogram', 'dashboard/error-distribution', 'alert-events']
-/** The categories of the error distribution (upstream, client, system, other): one clickable legend row each. */
-const distRows = () => $$('[data-test=ops-error-dist] [data-test=chart-legend-item]')
+const PANELS = ['dashboard/snapshot-v2', 'dashboard/latency-histogram', 'alert-events']
+/** 错误分布 is GateX's error summary of the page's window. */
+const SUMMARY = '/gatex/admin/dashboard/error-summary'
+const summary = () => cap.where('GET', SUMMARY)
+/** The reasons of the error distribution: a row each, that opens the list. */
+const distRows = () => $$('[data-test=ops-error-dist] [data-test=ops-error-reason]')
+const reasonOf = (key: string) => distRows().find((r) => r.getAttribute('data-reason') === key)!
+const spanOf = (p: Record<string, unknown>) => Date.parse(String(p.end_time)) - Date.parse(String(p.start_time))
 const drawerRows = () => $$('[data-test=ops-errors-drawer] tbody tr').filter((r) => r.querySelector('td') && !r.querySelector('.gx-skeleton') && !r.querySelector('[data-test^=list-]'))
 const setHidden = (v: boolean) => {
   hidden = v
@@ -39,27 +46,38 @@ beforeEach(() => {
 })
 afterEach(() => {
   vi.useRealTimers()
+  setMockProviderErrors(null)
   cap?.stop()
   con.restore()
   cleanup()
 })
 
 describe('OpsView: the five panels and their requests', () => {
-  it('reads realtime traffic, the snapshot, latency, error distribution (window 1h) and the alert events', async () => {
+  it('reads realtime traffic, the snapshot, latency, the error summary (window 1h) and the alert events', async () => {
     await mount()
     expect(ops('realtime-traffic')[0].params).toMatchObject({ window: '1min' })
-    for (const p of PANELS.slice(0, 3)) expect(ops(p)[0].params).toMatchObject({ time_range: '1h' })
+    for (const p of PANELS.slice(0, 2)) expect(ops(p)[0].params).toMatchObject({ time_range: '1h' })
     expect(ops('alert-events')[0].params).toMatchObject({ limit: 20 })
     for (const p of ['realtime-traffic', ...PANELS]) expect(ops(p)).toHaveLength(1)
+    // the error summary: the last hour as a start and an end, a minute a column (the dashboard's default for an hour), in the server's zone; upstream's distribution is not read
+    expect(summary()).toHaveLength(1)
+    const s = summary()[0].params
+    expect(spanOf(s)).toBe(3600_000)
+    expect(Math.abs(Date.now() - Date.parse(String(s.end_time)))).toBeLessThan(60_000)
+    expect(s).toMatchObject({ granularity: 'minute' })
+    expect(typeof s.timezone).toBe('string')
+    expect(s.platform).toBeUndefined()
+    expect(ops('dashboard/error-distribution')).toHaveLength(0)
 
     expect($('[data-test=ops-rate-qps]')!.textContent).toBe('1.5')
     expect($('[data-test=ops-rate-qpsPeak]')!.textContent).toBe('4.25')
     expect($('[data-test=ops-rate-qpsAvg]')!.textContent).toBe('1.2')
     expect($('[data-test=ops-rate-tps]')!.textContent).toBe('5,200')
     expect($('[data-test=ops-rate-tpsPeak]')!.textContent).toBe('9,800')
-    // the error distribution is on the SLA basis, in four categories: 502 x3 upstream, 429 x1 client (one more 429 is
-    // business-limited and left out), 500 x1 system; 5 in all
-    expect(distRows().map((r) => r.textContent!.replace(/\s+/g, ' ').trim())).toEqual(['上游3 · 60%', '客户端1 · 20%', '系统1 · 20%'])
+    // the error distribution: its total is the sum of its reasons, each named in plain words
+    const counts = distRows().map((r) => Number(r.querySelectorAll('td')[1].textContent!.replace(/,/g, '')))
+    expect($('[data-test=ops-error-total]')!.textContent).toBe(formatNumber(counts.reduce((a, b) => a + b, 0)))
+    expect(reasonOf('upstream_server_error').textContent).toContain('上游服务出错')
     // alert severity is P0..P3 (upstream's own ladder), P0 the most severe
     expect($$('[data-test=ops-alert]').slice(0, 2).map((a) => [...a.querySelectorAll('button > *')].slice(0, 3).map((c) => c.textContent!.trim()))).toEqual([
       ['P0', '错误率过高', '告警中'],
@@ -75,22 +93,23 @@ describe('OpsView: the five panels and their requests', () => {
   it('another window asks the three windowed panels again with it, not the alerts', async () => {
     await mount()
     click($('[data-test=ops-range] [data-value="6h"]'))
-    await waitFor(() => PANELS.slice(0, 3).every((p) => ops(p).length === 2))
-    for (const p of PANELS.slice(0, 3)) expect(ops(p)[1].params).toMatchObject({ time_range: '6h' })
+    await waitFor(() => PANELS.slice(0, 2).every((p) => ops(p).length === 2) && summary().length === 2)
+    for (const p of PANELS.slice(0, 2)) expect(ops(p)[1].params).toMatchObject({ time_range: '6h' })
+    expect(spanOf(summary()[1].params)).toBe(6 * 3600_000)
     await flushPromises()
     expect(ops('alert-events')).toHaveLength(1)
   })
 
-  it('查看请求 opens the failed requests of that status code; 全部错误请求 sends no status filter', async () => {
+  it('a reason opens the failed requests of its status codes; 全部错误请求 sends no status filter', async () => {
     await mount()
-    click(distRows()[0])
+    click(reasonOf('upstream_server_error').querySelector('[data-test=ops-error-reason-open]'))
     await waitFor(() => drawerRows().length === 3)
-    // the `errors` view is sent, not left to the server's default: it is the basis of the distribution the row came from
+    // the `errors` view is sent, not left to the server's default: the reason's errors all count against the SLA
     expect(ops('request-errors')[0].params).toMatchObject({ time_range: '1h', status_codes: '502', view: 'errors', page: 1, page_size: 20, sort_by: 'created_at', sort_order: 'desc' })
     expect(drawerRows().every((r) => r.textContent!.includes('502'))).toBe(true)
     expect(drawerRows()[0].textContent).toContain('upstream answered an error')
 
-    // 5 rows count against the SLA; the business-limited 429 is not among them, and the count matches the distribution (3 + 1 + 1)
+    // 5 rows count against the SLA; the business-limited 429 is not among them
     click($('[data-test=ops-all-errors]'))
     await waitFor(() => drawerRows().length === 5)
     expect(ops('request-errors')[1].params.status_codes).toBeUndefined()
@@ -151,9 +170,27 @@ describe('OpsView: failures and incomplete answers', () => {
   it('a panel that fails shows its own error and retry; the others are there', async () => {
     await mount(() => setMockFault({ method: 'GET', path: '/admin/ops/dashboard/latency-histogram', status: 500, body: { code: 500, message: 'boom' }, times: 1 }))
     await waitFor(() => !!$('[data-test=ops-latency-error]'))
-    expect(distRows()).toHaveLength(3)
+    expect(distRows().length).toBeGreaterThan(0)
     click(btn('重试', $('[data-test=ops-latency-error]')!))
     await waitFor(() => !$('[data-test=ops-latency-error]') && ops('dashboard/latency-histogram').length === 2)
+  })
+
+  it('the error summary fails: its own error and retry, the other panels are there', async () => {
+    await mount(() => setMockFault({ method: 'GET', path: SUMMARY, status: 500, body: { code: 500, message: 'boom' }, times: 1 }), false)
+    await waitFor(() => !!$('[data-test=ops-dist-error]') && !!$('[data-test=ops-latency] [data-test=chart-bar]'))
+    click(btn('重试', $('[data-test=ops-dist-error]')!))
+    await waitFor(() => distRows().length > 0)
+    expect(summary()).toHaveLength(2)
+  })
+
+  it('the error log cannot be trusted for the window: dashes and why, never 0', async () => {
+    await mount(() => setMockProviderErrors({ available: false, reason: 'ops_disabled' }), false)
+    await waitFor(() => !!$('[data-test=ops-error-unavailable]'))
+    expect($('[data-test=ops-error-total]')!.textContent).toBe('—')
+    expect($('[data-test=ops-error-unavailable]')!.textContent).toContain('运维监控未开启')
+    expect(distRows()).toHaveLength(0)
+    // the button to the whole list is still there: the list is upstream's own
+    expect($('[data-test=ops-all-errors]')).toBeTruthy()
   })
 
   it('answers with fields missing render as zeros and dashes, never NaN or undefined', async () => {
@@ -163,7 +200,7 @@ describe('OpsView: failures and incomplete answers', () => {
       setMockFault({ method: 'GET', path: '/admin/ops/realtime-traffic', body: body({ enabled: false, summary: null }) })
       setMockFault({ method: 'GET', path: '/admin/ops/dashboard/snapshot-v2', body: body({ generated_at: '', overview: {}, throughput_trend: { points: null }, error_trend: {} }) })
       setMockFault({ method: 'GET', path: '/admin/ops/dashboard/latency-histogram', body: body({ buckets: null }) })
-      setMockFault({ method: 'GET', path: '/admin/ops/dashboard/error-distribution', body: body({ items: null }) })
+      setMockFault({ method: 'GET', path: SUMMARY, body: body({ errors: { available: true }, total: 0, reasons: null, trend: null }) })
       setMockFault({ method: 'GET', path: '/admin/ops/alert-events', body: body(null) })
     })
     await waitFor(() => !!$('[data-test=ops-alerts-empty]') && $('[data-test=ops-requests]')?.textContent === '0')
@@ -198,14 +235,14 @@ describe('OpsView: a refresh that fails, and a switch that comes back on', () =>
     expect($('[data-test=ops-latency-error]')).toBeNull()
     expect($$('[data-test=ops-latency] [data-test=chart-bar-item]').length).toBeGreaterThan(0)
     expect($$('[data-test^=ops-stale-]').map((e) => e.getAttribute('data-test'))).toEqual(['ops-stale-latency'])
-    expect(distRows()).toHaveLength(3)
+    expect(distRows().length).toBeGreaterThan(0)
   })
 
   it('the header time is the last moment ALL panels were fresh: absent while one has never loaded, set once it has', async () => {
     await mount(() => setMockFault({ method: 'GET', path: '/admin/ops/dashboard/latency-histogram', status: 500, body: { code: 500, message: 'boom' }, times: 1 }))
     await waitFor(() => !!$('[data-test=ops-latency-error]'))
     await flushPromises()
-    expect(distRows()).toHaveLength(3)
+    expect(distRows().length).toBeGreaterThan(0)
     expect($('[data-test=ops-updated]')).toBeNull()
     click(btn('重试', $('[data-test=ops-latency-error]')!))
     await waitFor(() => !!$('[data-test=ops-updated]'))
@@ -214,7 +251,7 @@ describe('OpsView: a refresh that fails, and a switch that comes back on', () =>
 
   it('the errors drawer follows the window while it is open', async () => {
     await mount()
-    click(distRows()[0])
+    click(reasonOf('upstream_server_error'))
     await waitFor(() => drawerRows().length === 3)
     click($('[data-test=ops-range] [data-value="6h"]'))
     await waitFor(() => ops('request-errors').length === 2)
@@ -236,7 +273,7 @@ describe('OpsView: a refresh that fails, and a switch that comes back on', () =>
     setMockFlags({ ops_monitoring_enabled: true })
     setHidden(true)
     setHidden(false)
-    await waitFor(() => !$('[data-test=ops-disabled]') && distRows().length === 3)
+    await waitFor(() => !$('[data-test=ops-disabled]') && distRows().length > 0)
     expect($('[data-test=ops-range]')).not.toBeNull()
     expect(cap.where('GET', '/admin/settings')).toHaveLength(3)
   })
@@ -257,7 +294,7 @@ describe('OpsView: a refresh that fails, and a switch that comes back on', () =>
     setMockFlags({ ops_monitoring_enabled: true })
     setHidden(true)
     setHidden(false)
-    await waitFor(() => !$('[data-test=ops-disabled]') && distRows().length === 3 && $$('[data-test=ops-alert]').length > 0)
+    await waitFor(() => !$('[data-test=ops-disabled]') && distRows().length > 0 && $$('[data-test=ops-alert]').length > 0)
   })
 
   it('while switched off the switch is looked at again once a minute, not on every tick', async () => {

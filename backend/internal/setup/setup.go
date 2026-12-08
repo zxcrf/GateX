@@ -29,7 +29,7 @@ import (
 const (
 	ConfigFileName             = "config.yaml"
 	InstallLockFile            = ".installed"
-	defaultUserConcurrency     = 5
+	defaultUserConcurrency     = 500
 	simpleModeAdminConcurrency = 30
 	defaultMigrationTimeout    = 60 * time.Second
 	postgresBootstrapDatabase  = "postgres"

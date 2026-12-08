@@ -2,7 +2,7 @@
   <Page>
     <DashboardTabs />
 
-    <QueryFilter @search="list.search" @reset="onReset">
+    <QueryFilter @search="onSearch" @reset="onReset">
       <QueryField :label="t('team.members.team')">
         <template #default="{ id }">
           <TeamPicker :id="id" :model-value="teamId" :teams="scope.teams.value" :aria-label="t('team.members.team')" @update:model-value="onTeam" />
@@ -56,7 +56,7 @@
             <span class="text-fg">{{ trend.error }}</span>
             <template #action><GxButton size="sm" @click="loadTrend">{{ t('house.list.retry') }}</GxButton></template>
           </GxAlert>
-          <LineChart v-else :points="trendPoints" area :aria-label="t('team.dashboard.trend')" :format-value="metricFormat" />
+          <LineChart v-else :points="trendPoints" area :tone="METRIC_TONE[metric]" :aria-label="t('team.dashboard.trend')" :format-value="metricFormat" />
         </section>
 
         <section class="min-w-0 rounded-lg border border-border bg-surface p-4" data-test="models-panel">
@@ -81,43 +81,34 @@
 
       <section v-if="topMembers.length > 1" class="rounded-lg border border-border bg-surface p-4" data-test="top-members">
         <h3 class="gx-card-title mb-4">{{ topByCost ? t('team.dashboard.topCost') : t('team.dashboard.topRequests') }}</h3>
-        <BarChart :items="topMembers" :aria-label="topByCost ? t('team.dashboard.topCost') : t('team.dashboard.topRequests')" :format-value="topByCost ? money4 : formatNumber" :format-tick="topByCost ? money4 : String" />
-      </section>
-
-      <section class="overflow-hidden rounded-lg border border-border bg-surface" :class="refreshing && 'opacity-60'" :aria-busy="list.loading.value" data-test="usage-members">
-        <GxDataTable :columns="memberColumns" :data="memberRows" :loading="initialLoading" row-key="member_id">
-          <template #cell-display_name="{ row }">
-            <div class="flex items-center gap-2">
-              <div class="min-w-0"><p class="truncate font-medium text-fg">{{ row.display_name || row.email }}</p><p v-if="row.display_name" class="truncate text-caption text-fg-muted">{{ row.email }}</p></div>
-              <GxTag v-if="row.member_status !== 'active'" :tone="row.member_status === 'removed' ? 'danger' : 'warning'" data-test="member-status">{{ t(`team.memberStatus.${row.member_status}`) }}</GxTag>
-            </div>
-          </template>
-          <template #cell-requests="{ row }"><span class="tabular-nums">{{ formatNumber(row.requests) }}</span></template>
-          <template #cell-total_input_tokens="{ row }"><span class="tabular-nums">{{ formatNumber(row.total_input_tokens) }}</span></template>
-          <template #cell-cache_hit_rate="{ row }"><span class="tabular-nums">{{ formatHitRate(row.cache_hit_rate) || '-' }}</span></template>
-          <template #cell-output_tokens="{ row }"><span class="tabular-nums">{{ formatNumber(row.output_tokens) }}</span></template>
-          <template #cell-total_tokens="{ row }"><span class="tabular-nums">{{ formatNumber(row.total_tokens) }}</span></template>
-          <template #cell-cost="{ row }"><span class="tabular-nums">{{ formatMoney(row.cost, 4) }}</span></template>
-          <template #empty><TableEmpty :title="t('team.usage.empty')" /></template>
-        </GxDataTable>
-        <div v-if="unlisted" class="flex items-center justify-between gap-3 border-t border-border bg-canvas px-4 py-3 text-body" data-test="usage-unlisted">
-          <span class="text-fg-muted">{{ t('team.usage.unlisted') }}</span>
-          <span class="tabular-nums text-fg">
-            {{ t('team.usage.requests') }} {{ formatNumber(result!.unlisted_usage.requests) }} · {{ t('team.usage.tokens') }} {{ formatNumber(result!.unlisted_usage.total_tokens) }} · {{ t('team.usage.cost') }} {{ formatMoney(result!.unlisted_cost, 4) }}
-          </span>
-        </div>
-      </section>
-
-      <section v-if="list.applied.value.subtree && (result?.by_team?.length ?? 0) > 0" class="overflow-hidden rounded-lg border border-border bg-surface" data-test="usage-teams">
-        <GxDataTable :columns="teamColumns" :data="teamRows" row-key="team_id">
-          <template #cell-name="{ row }"><span :style="{ paddingLeft: `${row.level * 16}px` }" class="font-medium text-fg">{{ row.name }}</span></template>
-          <template #cell-requests="{ row }"><span class="tabular-nums">{{ formatNumber(row.requests) }}</span></template>
-          <template #cell-total_tokens="{ row }"><span class="tabular-nums">{{ formatNumber(row.total_tokens) }}</span></template>
-          <template #cell-cost="{ row }"><span class="tabular-nums">{{ formatMoney(row.cost, 4) }}</span></template>
-          <template #cell-subtree_cost="{ row }"><span class="tabular-nums">{{ formatMoney(row.subtree_cost, 4) }}</span></template>
-        </GxDataTable>
+        <BarChart :items="topMembers" :tone="topByCost ? METRIC_TONE.cost : METRIC_TONE.requests" :aria-label="topByCost ? t('team.dashboard.topCost') : t('team.dashboard.topRequests')" :format-value="topByCost ? money4 : formatNumber" :format-tick="topByCost ? money4 : String" />
       </section>
     </template>
+
+    <!--
+      用量排行: every member row of the team (or subtree), or every key of one; the purged rows' usage under it. It reads
+      on its own, so it stays (with its search, page and columns) while the totals fail.
+    -->
+    <UsageRanking v-if="query" :load="loadRanking" :reload-key="rankKey" :show-team="list.applied.value.subtree" :sort-keys="RANK_SORT_URL" :export-label="rankExportLabel" @open="openRanked">
+      <template #footer="{ data }">
+        <div v-if="data && (data.unlisted.requests > 0 || data.unlisted.cost > 0)" class="mt-3 flex items-center justify-between gap-3 border-t border-border pt-3 text-body" data-test="usage-unlisted">
+          <span class="text-fg-muted">{{ t('team.usage.unlisted') }}</span>
+          <span class="tabular-nums text-fg">
+            {{ t('team.usage.requests') }} {{ formatNumber(data.unlisted.requests) }} · {{ t('team.usage.tokens') }} {{ formatNumber(data.unlisted.total_tokens) }} · {{ t('team.usage.cost') }} {{ formatMoney(data.unlisted.cost, 4) }}
+          </span>
+        </div>
+      </template>
+    </UsageRanking>
+
+    <section v-if="!list.error.value && list.applied.value.subtree && (result?.by_team?.length ?? 0) > 0" class="overflow-hidden rounded-lg border border-border bg-surface" data-test="usage-teams">
+      <GxDataTable :columns="teamColumns" :data="teamRows" row-key="team_id">
+        <template #cell-name="{ row }"><span :style="{ paddingLeft: `${row.level * 16}px` }" class="font-medium text-fg">{{ row.name }}</span></template>
+        <template #cell-requests="{ row }"><span class="tabular-nums">{{ formatNumber(row.requests) }}</span></template>
+        <template #cell-total_tokens="{ row }"><span class="tabular-nums">{{ formatNumber(row.total_tokens) }}</span></template>
+        <template #cell-cost="{ row }"><span class="tabular-nums">{{ formatMoney(row.cost, 4) }}</span></template>
+        <template #cell-subtree_cost="{ row }"><span class="tabular-nums">{{ formatMoney(row.subtree_cost, 4) }}</span></template>
+      </GxDataTable>
+    </section>
   </Page>
 </template>
 
@@ -125,25 +116,29 @@
 import { computed, h, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import axios from 'axios'
 import { useI18n } from 'vue-i18n'
+import { useRouter } from 'vue-router'
 import { errorMessage } from '@/api/errors'
 import { teamUsage, teamUsageModels, teamUsageTrend, type TeamModels, type TeamTrend } from '@/api/team'
-import { GxAlert, GxButton, GxDataTable, GxDateRangePicker, GxSkeleton, GxStatCard, GxTag, type Column } from '@/components/base'
-import { BarChart, DonutChart, LineChart } from '@/components/charts'
-import { formatCompact, formatDate, formatHitRate, formatMoney, Page, QueryField, QueryFilter, Segmented, TableEmpty, TeamPicker } from '@/components/house'
+import { getTeamRanking, type RankingItem, type RankingQuery, type UsageRanking as UsageRankingData } from '@/api/usageRanking'
+import { GxAlert, GxButton, GxDataTable, GxDateRangePicker, GxSkeleton, GxStatCard, type Column } from '@/components/base'
+import { BarChart, DonutChart, LineChart, METRIC_COLOURS } from '@/components/charts'
+import { formatCompact, formatDate, formatMoney, Page, QueryField, QueryFilter, Segmented, TableEmpty, TeamPicker } from '@/components/house'
 import { GxIcon, type GxIconName } from '@/components/icons'
 import { boolField, dateRangeField, idField } from '@/composables/listFields'
 import { useListPage } from '@/composables/useListPage'
 import { useTeamScope } from '@/composables/useTeamScope'
 import { useSessionStore } from '@/stores/session'
 import DashboardTabs from '@/views/dashboard/DashboardTabs.vue'
+import UsageRanking from '@/views/dashboard/parts/UsageRanking.vue'
 
 /**
  * 仪表盘 of a team (team administrators; the platform administrator at any team): totals, trend, split by
- * model, the members that used most, and the per-member and per-team tables, for one team (or its subtree)
- * and one date range. Three reads of the same row set, so their sums agree:
- * GET /teams/:id/usage, /usage/trend and /usage/models.
+ * model, the members that used most, the 用量排行 of the members (or their keys) and the per-team table, for one team
+ * (or its subtree) and one date range. Four reads of the same row set, so their sums agree:
+ * GET /teams/:id/usage, /usage/trend, /usage/models and /usage/ranking (paged and sorted on the server).
  */
 const { t } = useI18n()
+const router = useRouter()
 const session = useSessionStore()
 const scope = useTeamScope()
 
@@ -165,8 +160,16 @@ function effective(r: { from: string; to: string }): { from: string; to: string 
   return { from: r.from || formatDate(start), to: r.to || formatDate(end) }
 }
 
+/** Bumped by 搜索 and 重置 (which read the totals again, even with the same filters), so the 用量排行 reads again too. */
+const rankToken = ref(0)
+function onSearch(): void {
+  rankToken.value++
+  void list.search()
+}
 const list = useListPage({
   fields: { team: idField(), subtree: boolField(), range: dateRangeField() },
+  // the ranking card's dimension and order
+  quietKeys: ['rank', 'rank_sort', 'rank_order'],
   fetch: async ({ filters, signal }) => {
     const { from, to } = effective(filters.range)
     // Checked here as well as in the picker: a deep link can carry any range.
@@ -195,15 +198,15 @@ function onRange(r: { startDate: string; endDate: string }) {
 /** 重置 clears the range and 含下级 but keeps the picked team (as on the members page). */
 function onReset() {
   rangeError.value = ''
+  rankToken.value++
   void list.reset(['team'])
 }
-
-const initialLoading = computed(() => list.loading.value && result.value === null)
-const refreshing = computed(() => list.loading.value && result.value !== null)
 
 /* ---- trend and model split: the same team, subtree flag and range as the totals ---- */
 type Metric = 'requests' | 'total_tokens' | 'cost'
 const metric = ref<Metric>('requests')
+/** The trend and the bars wear the metric's colour of every chart (metricColours.ts): requests navy, tokens blue, cost dark green. */
+const METRIC_TONE = { requests: METRIC_COLOURS.requests, total_tokens: METRIC_COLOURS.tokens, cost: METRIC_COLOURS.cost } as const satisfies Record<Metric, unknown>
 const granularity = ref<'day' | 'hour'>('day')
 const metricOptions = computed<Array<{ value: Metric; label: string }>>(() => [
   { value: 'requests', label: t('team.usage.requests') },
@@ -307,24 +310,36 @@ const modelColumns = computed<Column[]>(() => [
   { key: 'cost', label: t('team.usage.cost'), sortable: true }
 ])
 
-/* ---- members ---- */
-/** 输入 Token is all the input, the cache in it: the stored `input_tokens` is only the uncached part. The hit rate is null without input. */
-const memberRows = computed(() =>
-  list.items.value.map((m) => {
-    const total = m.input_tokens + m.cache_creation_tokens + m.cache_read_tokens
-    return { ...m, total_input_tokens: total, cache_hit_rate: total > 0 ? (m.cache_read_tokens / total) * 100 : null }
-  })
-)
-const memberColumns = computed<Column[]>(() => [
-  { key: 'display_name', label: t('team.usage.col.member'), sortable: true },
-  ...(list.applied.value.subtree ? [{ key: 'team_code', label: t('team.members.team'), sortable: true }] : []),
-  { key: 'requests', label: t('team.usage.requests'), sortable: true },
-  { key: 'total_input_tokens', label: t('team.usage.col.input'), sortable: true },
-  { key: 'cache_hit_rate', label: t('team.usage.col.cacheHitRate'), sortable: true },
-  { key: 'output_tokens', label: t('team.usage.col.output'), sortable: true },
-  { key: 'total_tokens', label: t('team.usage.tokens'), sortable: true },
-  { key: 'cost', label: t('team.usage.cost'), sortable: true }
-])
+/* ---- 用量排行 (docs/gatex/design/usage-ranking.md): the shared card, read on its own, paged and sorted by the server ---- */
+/** The card's order in the address: `sort_by` / `sort_order` belong to the list state of this page. */
+const RANK_SORT_URL = { by: 'rank_sort', order: 'rank_order' }
+const rankKey = computed(() => `${JSON.stringify(query.value)}|${rankToken.value}`)
+/**
+ * The same team, range and 含下级 as the totals, asked the same way: neither names a time zone, so the http layer adds
+ * the browser's to both (api/http.ts) and they read the same days.
+ */
+function loadRanking(q: RankingQuery, signal: AbortSignal): Promise<UsageRankingData> {
+  const at = query.value
+  if (!at) return Promise.reject(new Error('range'))
+  return getTeamRanking(at.team, { start: at.start, end: at.end, subtree: at.subtree, ...q }, signal)
+}
+/** The export's file names the team (its code once the list has it), the days and 含下级. */
+const rankExportLabel = computed(() => {
+  const at = query.value
+  if (!at) return ''
+  const team = scope.teams.value.find((x) => x.id === at.team)?.code ?? `#${at.team}`
+  return `${team}-${at.start}至${at.end}${at.subtree ? `-${t('team.members.subtreeHint')}` : ''}`
+})
+/** A member opens its calls in 调用明细 (团队), a key the calls of that key; with the same team, range and 含下级. */
+function openRanked(row: RankingItem, target: 'user' | 'key'): void {
+  const f = list.applied.value
+  const { from, to } = effective(f.range)
+  const at: Record<string, string> = { range_from: from, range_to: to, member: String(row.member_id) }
+  if (f.team !== null) at.team = String(f.team)
+  if (f.subtree) at.subtree = '1'
+  if (target === 'key' && row.key_id) at.key = String(row.key_id)
+  void router.push({ path: '/usage/team', query: at })
+}
 
 /** The ten members that used most: by cost, or by requests while nothing in the range was billed. */
 const topByCost = computed(() => list.items.value.some((m) => m.cost > 0))
@@ -349,10 +364,8 @@ const teamColumns = computed<Column[]>(() => [
   { key: 'subtree_cost', label: t('team.usage.col.subtreeCost') }
 ])
 
-/** The bucket of soft-deleted members / teams, which have no row of their own. */
-const unlisted = computed(() => !!result.value && (result.value.unlisted_usage.requests > 0 || result.value.unlisted_cost > 0))
-/** Requests count every record, cost only billed ones: say so only when the screen shows the effect. */
-const zeroCostHint = computed(() => memberRows.value.some((r) => r.requests > 0 && r.cost === 0))
+/** Requests count every record, cost only billed ones: say so only when some member of the range shows the effect. */
+const zeroCostHint = computed(() => list.items.value.some((r) => r.requests > 0 && r.cost === 0))
 
 const formatNumber = (n: number): string => (n || 0).toLocaleString('en-US')
 const icon = (name: GxIconName) => (_p: unknown, { attrs }: { attrs: Record<string, unknown> }) => h(GxIcon, { name, ...attrs })

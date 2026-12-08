@@ -5,7 +5,7 @@
       <DashFilterBar :range="d.range.value" :granularity="d.granularity.value" :busy="d.busy.value" @update:range="d.setRange" @update:granularity="(g) => (d.granularity.value = g)" @refresh="d.refresh" />
       <DrillStats :tokens="d.totals.value" :latency="d.summary" @retry-tokens="d.loadModels" @retry-latency="d.loadSummary" />
       <DrillTrends :state="d.rows.value" :latency="d.latRows.value" @retry="d.loadChart" @retry-latency="d.loadLatTrend" />
-      <SouthSection :range="d.range.value" :granularity="d.granularity.value" :refresh-token="d.readToken.value" :fixed-model="model" />
+      <SouthSection :range="d.range.value" :granularity="d.granularity.value" :refresh-token="d.readToken.value" :fixed-model="model" :live="live.state.data" />
     </template>
   </DrillFrame>
 </template>
@@ -21,6 +21,7 @@ import DrillStats from './parts/DrillStats.vue'
 import DrillTrends from './parts/DrillTrends.vue'
 import SouthSection from './parts/SouthSection.vue'
 import { useDrill } from './useDrill'
+import { useLiveDashboard } from './useLiveDashboard'
 
 /**
  * 模型详情 (platform administrator): one model over the window. Reached from the model split of the dashboard
@@ -31,5 +32,10 @@ const { t } = useI18n()
 const route = useRoute()
 const model = String(Array.isArray(route.query.model) ? route.query.model[0] : (route.query.model ?? '')).trim()
 const d = useDrill({ scope: () => ({ model }), enabled: () => !!model, extraQuery: (): Record<string, string> => (model ? { model } : {}) })
+/**
+ * The model's requests in flight now (every few seconds), for the south table's 在途 · 停滞 column; the 实时在途
+ * block itself is on 运维监控 alone, so the latency of the last minutes is not asked for. No model, no read.
+ */
+const live = useLiveDashboard(() => model, () => !!model, { latency: false })
 const home = computed(() => ({ path: '/platform/dashboard', query: d.homeQuery() }))
 </script>

@@ -20,13 +20,13 @@ afterEach(cleanup)
 const FULL = 'sk-abcdefghijklmnopqrstuvwxyz0123456789ABCDEF'
 
 describe('QueryFilter (AIStack QueryFilter.tsx / DataTable.tsx DataTableFilterActions behaviour)', () => {
-  const host = (opts: { more?: boolean; active?: () => boolean; onSearch?: () => void; onReset?: () => void } = {}) =>
+  const host = (opts: { more?: boolean; active?: () => boolean; onSearch?: () => void; onReset?: () => void; autoOpen?: boolean } = {}) =>
     mountReal(
       defineComponent({
         setup: () => () =>
           h(
             QueryFilter,
-            { onSearch: opts.onSearch ?? vi.fn(), onReset: opts.onReset ?? vi.fn() },
+            { onSearch: opts.onSearch ?? vi.fn(), onReset: opts.onReset ?? vi.fn(), ...(opts.autoOpen === undefined ? {} : { autoOpen: opts.autoOpen }) },
             {
               default: () =>
                 h(QueryField, { label: '搜索' }, { default: ({ id }: { id: string }) => h(GxInput, { id, modelValue: '' }) }),
@@ -149,6 +149,26 @@ describe('QueryFilter (AIStack QueryFilter.tsx / DataTable.tsx DataTableFilterAc
 
   it('starts open when a hidden filter is already active at mount', async () => {
     host({ more: true, active: () => true })
+    await nextTick()
+    expect($('[data-test=query-filter-more]')!.style.display).not.toBe('none')
+  })
+
+  it('autoOpen off: an active hidden filter, at mount or later, leaves the panel closed and is counted on the button', async () => {
+    const active = ref(true)
+    host({ more: true, active: () => active.value, autoOpen: false })
+    await nextTick()
+    expect($('[data-test=query-filter-more]')!.style.display).toBe('none')
+    expect($('[data-test=qf-badge]')!.textContent!.trim()).toBe('1')
+    active.value = false
+    await nextTick()
+    expect($('[data-test=qf-badge]')).toBeNull()
+    active.value = true
+    await nextTick()
+    await nextTick()
+    expect($('[data-test=query-filter-more]')!.style.display).toBe('none')
+    expect($('[data-test=qf-badge]')!.textContent!.trim()).toBe('1')
+    // the button still opens it
+    $('[data-test=qf-more]')!.click()
     await nextTick()
     expect($('[data-test=query-filter-more]')!.style.display).not.toBe('none')
   })

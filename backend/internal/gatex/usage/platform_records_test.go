@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
 
 	"github.com/Wei-Shaw/sub2api/internal/gatex/domain"
@@ -75,6 +76,19 @@ func pids(p *usage.PlatformRecordPage) []int64 {
 }
 
 func ms(v int64) *int64 { return &v }
+
+// auditJudge records a finished usage audit run over window whose one source,
+// judged verdict (and marked known business or not), holds the rows' requests.
+func (e *env) auditJudge(verdict string, allowlisted bool, window [2]time.Time, rows ...int64) {
+	e.t.Helper()
+	var run, src int64
+	require.NoError(e.t, e.db.QueryRow(`INSERT INTO gatex_audit_runs (status, window_start, window_end) VALUES ('done', $1, $2) RETURNING id`,
+		window[0], window[1]).Scan(&run))
+	require.NoError(e.t, e.db.QueryRow(`INSERT INTO gatex_audit_sources (run_id, fingerprint, requests, first_at, last_at, candidate, allowlisted, verdict)
+VALUES ($1, substr(md5(random()::text), 1, 12), $2, $3, $3, TRUE, $4, $5) RETURNING id`, run, len(rows), window[0], allowlisted, verdict).Scan(&src))
+	_, err := e.db.Exec(`INSERT INTO gatex_audit_requests (request_id, source_id) SELECT request_id, $1 FROM usage_logs WHERE id = ANY($2)`, src, pq.Array(rows))
+	require.NoError(e.t, err)
+}
 
 func TestPlatformRecordsScopeAndView(t *testing.T) { bothForms(t, platformRecordsScopeAndView) }
 func TestPlatformRecordsPaging(t *testing.T)       { bothForms(t, platformRecordsPaging) }
@@ -188,6 +202,27 @@ func TestPlatformRecordFilters(t *testing.T) {
 		"tokens exactly":      {usage.PlatformRecordFilter{TokensMin: ms(15), TokensMax: ms(15)}, []int64{sync}},
 		"tokens up to 1":      {usage.PlatformRecordFilter{TokensMax: ms(1)}, []int64{video, img, legacyWS, legacyStream}},
 		"combined":            {usage.PlatformRecordFilter{UserID: n, RequestType: rt(service.RequestTypeStream), DurationMin: ms(1000), FirstTokenMin: ms(1)}, []int64{str}},
+		"audit: none yet":     {usage.PlatformRecordFilter{AuditVerdict: usage.AuditFlagged}, []int64{}},
+	} {
+		require.Equal(t, c.want, list(c.f), name)
+	}
+
+	// The audit verdict: the requests of the sources judged so, in runs meeting the range; known business is left out.
+	e.auditJudge("farming", false, [2]time.Time{t0, t2}, sync, str)
+	e.auditJudge("suspicious", false, [2]time.Time{t0, t2}, img)
+	e.auditJudge("farming", true, [2]time.Time{t0, t2}, video)
+	e.auditJudge("legit", false, [2]time.Time{t0, t2}, legacyWS)
+	e.auditJudge("farming", false, [2]time.Time{t2.Add(72 * time.Hour), t2.Add(96 * time.Hour)}, legacyStream)
+	for name, c := range map[string]struct {
+		f    usage.PlatformRecordFilter
+		want []int64
+	}{
+		"farming":       {usage.PlatformRecordFilter{AuditVerdict: usage.AuditFarming}, []int64{str, sync}},
+		"suspicious":    {usage.PlatformRecordFilter{AuditVerdict: usage.AuditSuspicious}, []int64{img}},
+		"flagged":       {usage.PlatformRecordFilter{AuditVerdict: usage.AuditFlagged}, []int64{img, str, sync}},
+		"with a user":   {usage.PlatformRecordFilter{UserID: n, AuditVerdict: usage.AuditFarming}, []int64{str, sync}},
+		"with a filter": {usage.PlatformRecordFilter{AuditVerdict: usage.AuditFlagged, BillingMode: "token"}, []int64{sync}},
+		"with a team":   {usage.PlatformRecordFilter{TeamID: a.ID, AuditVerdict: usage.AuditSuspicious}, []int64{img}},
 	} {
 		require.Equal(t, c.want, list(c.f), name)
 	}
@@ -209,6 +244,7 @@ func TestPlatformRecordFilters(t *testing.T) {
 		"negative max":    {FirstTokenMax: ms(-1)},
 		"unknown mode":    {BillingMode: "free"},
 		"tokens inverted": {TokensMin: ms(10), TokensMax: ms(1)},
+		"unknown verdict": {AuditVerdict: "legit"},
 	} {
 		_, err := e.svc.PlatformRecords(context.Background(), root.Path, usage.PlatformRecordQuery{Start: t0, End: t2, Filter: f})
 		require.ErrorIs(t, err, usage.ErrInvalidFilter, name)
@@ -290,7 +326,14 @@ SELECT $1, $2, $3, 'bulk-' || g, 'm' || (g % 500), CASE WHEN g % 2 = 0 THEN ' m'
        $4::timestamptz - (g || ' seconds')::interval, '10.0.' || (g % 200) || '.' || (g % 250), g % 3000
 FROM generate_series(1, 60000) g`, alice.NativeUserID, key, e.acct, t2)
 	require.NoError(t, err)
-	_, err = e.db.Exec(`ANALYZE usage_logs`)
+	// A day's audit whose farming source holds every 10th request.
+	var run, src int64
+	require.NoError(t, e.db.QueryRow(`INSERT INTO gatex_audit_runs (status, window_start, window_end) VALUES ('done', $1::timestamptz - INTERVAL '1 day', $1) RETURNING id`, t2).Scan(&run))
+	require.NoError(t, e.db.QueryRow(`INSERT INTO gatex_audit_sources (run_id, fingerprint, requests, first_at, last_at, candidate, verdict)
+VALUES ($1, 'aaaaaaaaaaaa', 6000, $2, $2, TRUE, 'farming') RETURNING id`, run, t2).Scan(&src))
+	_, err = e.db.Exec(`INSERT INTO gatex_audit_requests (request_id, source_id) SELECT 'bulk-' || g, $1 FROM generate_series(10, 60000, 10) g`, src)
+	require.NoError(t, err)
+	_, err = e.db.Exec(`ANALYZE usage_logs; ANALYZE gatex_audit_requests; ANALYZE gatex_audit_sources; ANALYZE gatex_audit_runs`)
 	require.NoError(t, err)
 
 	plan := func(name string, f usage.PlatformRecordFilter) string {
@@ -320,6 +363,8 @@ FROM generate_series(1, 60000) g`, alice.NativeUserID, key, e.acct, t2)
 		{"model", usage.PlatformRecordFilter{Model: "m7"}, "idx_usage_logs_effective_requested_model_created"},
 		// A residual filter that matches almost nothing still walks an index, never the table.
 		{"selective residual", usage.PlatformRecordFilter{DurationMin: ms(2990), TokensMax: ms(0)}, ""},
+		// The audit verdict: the judged requests are found once and the rows reached by them or by the range.
+		{"audit verdict", usage.PlatformRecordFilter{AuditVerdict: usage.AuditFlagged}, ""},
 	} {
 		p := plan(c.name, c.f)
 		require.NotContains(t, p, "Seq Scan on usage_logs", "%s:\n%s", c.name, p)

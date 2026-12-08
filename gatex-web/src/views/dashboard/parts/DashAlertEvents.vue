@@ -1,12 +1,15 @@
 <template>
-  <section class="min-w-0 rounded-lg border border-border bg-surface p-4" data-test="dash-alerts">
-    <h3 class="gx-card-title mb-4">{{ t('ops.alerts') }}</h3>
-    <GxSkeleton v-if="state.loading && !state.data" height="120px" />
-    <PanelError v-else-if="state.error" :message="state.error" data-test="dash-alerts-error" @retry="emit('retry')" />
-    <GxEmpty v-else-if="(state.data ?? []).length === 0" class="h-[160px]" data-test="dash-alerts-empty">{{ t('ops.noAlerts') }}</GxEmpty>
-    <div v-else class="max-h-[360px] gx-table-frame overflow-auto">
-      <table class="gx-table min-w-[720px]" data-test="dash-alerts-table">
-        <thead class="sticky top-0">
+  <section class="gx-card min-w-0 p-4" data-test="dash-alerts">
+    <!-- No alert in the window: the card is its title and that, on one line. -->
+    <div class="flex min-h-[24px] flex-wrap items-center justify-between gap-x-3 gap-y-1">
+      <h3 class="gx-card-title">{{ t('ops.alerts') }}</h3>
+      <span v-if="none" class="text-caption text-fg-muted" data-test="dash-alerts-empty">{{ t('ops.noAlerts') }}</span>
+    </div>
+    <GxSkeleton v-if="state.loading && !state.data" class="mt-4" height="96px" />
+    <PanelError v-else-if="state.error" class="mt-4" :message="state.error" data-test="dash-alerts-error" @retry="emit('retry')" />
+    <div v-else-if="!none" class="mt-4 max-h-[296px] gx-table-frame overflow-auto">
+      <table class="gx-table gx-table-compact gx-table-sticky min-w-[720px]" data-test="dash-alerts-table">
+        <thead>
           <tr>
             <th class="w-44 text-left">{{ t('dash.alerts.time') }}</th>
             <th class="w-44 text-left">{{ t('ops.alertSeverity') }}</th>
@@ -38,9 +41,10 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { OpsAlertEvent } from '@/api/ops'
-import { GxSkeleton, GxTag, GxEmpty } from '@/components/base'
+import { GxSkeleton, GxTag } from '@/components/base'
 import { getZone } from '@/utils/serverZone'
 import { secondText } from '@/utils/zoned'
 import { lifeSeconds, severityText, severityTone, spanText } from '@/views/platform/ops/alerts'
@@ -49,9 +53,12 @@ import PanelError from '../PanelError.vue'
 import type { PanelView } from '../panel'
 
 /** 告警事件: the alerts of the window, newest first (read only; what to do about them is the ops page's). */
-defineProps<{ state: PanelView<AlertRow[]> }>()
+const props = defineProps<{ state: PanelView<AlertRow[]> }>()
 const emit = defineEmits<{ (e: 'retry'): void }>()
 const { t, te } = useI18n()
+
+/** Read, and nothing fired in the window. */
+const none = computed(() => !props.state.error && !(props.state.loading && !props.state.data) && (props.state.data ?? []).length === 0)
 
 const statusText = (s: string): string => (te(`ops.alertStatus.${s}`) ? t(`ops.alertStatus.${s}`) : s)
 /** The time on the SERVER's wall clock, like every time of the dashboard, to the second. */

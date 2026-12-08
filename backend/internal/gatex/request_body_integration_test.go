@@ -125,8 +125,13 @@ func (f *bodyES) searches() []searchCall {
 	return append([]searchCall(nil), f.calls...)
 }
 
-// indexOf is AIStack's monthly index of a document completed at `at`.
-func indexOf(at time.Time) string { return "sub2api-gateway-body-log-" + at.UTC().Format("2006.01") }
+// indexOf is the default monthly index of a document completed at `at`.
+func indexOf(at time.Time) string { return "gatex-body-log-" + at.UTC().Format("2006.01") }
+
+// legacyIndexOf is the index of the earlier default name (still read).
+func legacyIndexOf(at time.Time) string {
+	return "sub2api-gateway-body-log-" + at.UTC().Format("2006.01")
+}
 
 // bare is the document id of a usage row's request id.
 func bare(requestID string) string { return strings.TrimPrefix(requestID, "client:") }
@@ -134,10 +139,15 @@ func bare(requestID string) string { return strings.TrimPrefix(requestID, "clien
 // put stores the document of a request completed at `at`, in AIStack's
 // body-log format. requestID may be a usage row's "client:" form.
 func (f *bodyES) put(requestID string, user, key int64, at time.Time) {
+	f.putIn(indexOf(at), requestID, user, key, at)
+}
+
+// putIn stores the document in the index named.
+func (f *bodyES) putIn(index, requestID string, user, key int64, at time.Time) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	ts := at.UTC().Format("2006-01-02T15:04:05.000Z")
-	f.docs[indexOf(at)+"|"+bare(requestID)] = map[string]any{
+	f.docs[index+"|"+bare(requestID)] = map[string]any{
 		"client_request_id": bare(requestID), "request_id": "srv-" + bare(requestID),
 		"user_id": user, "api_key_id": key, "group_id": 1, "account_id": 77, "platform": "anthropic",
 		"@timestamp": ts, "created_at": ts, "started_at": at.Add(-1500 * time.Millisecond).UTC().Format("2006-01-02T15:04:05.000Z"),
@@ -616,6 +626,10 @@ func TestRequestBodyOutcomes(t *testing.T) {
 		es.put(fmt.Sprintf("client:near-%d", i), b.mBob.NativeUserID, k, b.at.AddDate(0, 0, shift))
 		require.Equal(t, 200, b.body(b.bob, id).Status)
 	}
+	// A call recorded before the index was renamed is found in the earlier default's index.
+	legacyID, legacyKey := b.row(b.mBob.NativeUserID, "client:legacy", b.at)
+	es.putIn(legacyIndexOf(b.at), "client:legacy", b.mBob.NativeUserID, legacyKey, b.at)
+	require.Equal(t, 200, b.body(b.bob, legacyID).Status)
 
 	// The _search request: AIStack's lookup on the row's monthly index (and the
 	// neighbouring month near a boundary) for the row's own request id; nothing
@@ -633,9 +647,10 @@ func TestRequestBodyOutcomes(t *testing.T) {
 	require.Equal(t, "POST", last.method)
 	require.Contains(t, last.query, "ignore_unavailable=true")
 	require.Equal(t, indexOf(b.at), last.indices[0], "the row's month first")
-	require.LessOrEqual(t, len(last.indices), 2)
+	require.Contains(t, last.indices, legacyIndexOf(b.at), "and the earlier default's index of that month")
+	require.LessOrEqual(t, len(last.indices), 4, "two months at most, of the two names")
 	for _, idx := range last.indices {
-		require.True(t, strings.HasPrefix(idx, "sub2api-gateway-body-log-"), idx)
+		require.True(t, strings.HasPrefix(idx, "gatex-body-log-") || strings.HasPrefix(idx, "sub2api-gateway-body-log-"), idx)
 	}
 	require.Contains(t, last.body, `"`+bare(okReq)+`"`)
 	require.NotContains(t, last.body, "client:")

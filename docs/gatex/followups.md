@@ -86,7 +86,7 @@
 
 ## 请求体日志（ES，AIStack 格式）
 
-请求的元数据仍然在 PostgreSQL：计费请求在 `usage_logs`，失败请求在 `ops_error_logs`。请求体和响应体写进 Elasticsearch，文档格式、索引命名、查询方式和前台展示都与 AIStack 的网关请求体日志（`sub2api-gateway-body-log`）一致，两边按客户端请求号对上。代码在 `backend/internal/gatex/reqlog`。
+请求的元数据仍然在 PostgreSQL：计费请求在 `usage_logs`，失败请求在 `ops_error_logs`。请求体和响应体写进 Elasticsearch，文档格式、查询方式和前台展示都与 AIStack 的网关请求体日志一致，两边按客户端请求号对上。索引名 2026-12 起默认是 GateX 自己的 `gatex-body-log-{yyyy.mm}`（此前与 AIStack 同名 `sub2api-gateway-body-log-{yyyy.mm}`，见 `index_pattern`）。代码在 `backend/internal/gatex/reqlog`。
 
 ### 配置
 
@@ -103,7 +103,7 @@
 | `es.proxy_url` | 空 | 只有这里配了才走代理；环境变量 `HTTP(S)_PROXY` 一律不用 |
 | `es.manage_template` | `true` | 关闭后 GateX 不写索引模板，映射由运维负责（正文字段不能被索引，`@timestamp` 必须是日期类型） |
 | `es.number_of_replicas` | 不设 | 写进索引模板的副本数，0 到 10。不设时模板不带这个设置，用 ES 的默认值 1。单节点 ES 设 `0`。`manage_template` 关闭时无效 |
-| `index_pattern` | `sub2api-gateway-body-log-{yyyy.mm}` | AIStack 的按月索引：小写前缀（以 `-` 结尾）加 `{yyyy.mm}`，月份取文档 `@timestamp` 的 UTC 月份 |
+| `index_pattern` | `gatex-body-log-{yyyy.mm}` | 按月索引：小写前缀（以 `-` 结尾）加 `{yyyy.mm}`，月份取文档 `@timestamp` 的 UTC 月份。没设过这一项的部署，升级后新文档写进新名字，旧默认名 `sub2api-gateway-body-log-*` 里的文档仍然能在调用明细里查看，也按「日志清理」的保留期删除，但不再写入；显式设置了这一项（哪怕设成旧名）就只用设置的名字 |
 | `queue_size` | `2048` | 待写队列长度，满了丢新文档 |
 | `max_request_bytes` | `20971520`（20 MB） | 请求正文保留上限，与 AIStack 的 `gateway.body_log.max_entry_mb: 20` 一致。硬上限 32 MB，配得更大按 32 MB |
 | `max_response_bytes` | `20971520`（20 MB） | 响应正文开头保留上限；流式响应另留最后 16 KB。硬上限 32 MB |
@@ -134,7 +134,7 @@ AIStack 是网关写 `bodylogs/*.ndjson`、Filebeat 送进 ES；GateX 由网关�
 - 文档 `_id` 是**不带前缀的客户端请求号**（`ops_error_logs.client_request_id`；`usage_logs.request_id` 是 `client:` 加它）。
 - 字段（AIStack 的字段名）：`@timestamp` / `created_at`（完成时间）、`started_at`、`client_request_id`、`request_id`（服务端请求号，即响应头 `X-Request-Id`）、`user_id`、`api_key_id`、`group_id`、`account_id`、`platform`、`method`、`path`、`model`、`requested_model`、`upstream_model`、`status_code`、`response_id`（发给客户端的应答里的 id，见下文「响应 ID 与状态码」；没有时不写这个字段）、`stream`、`client_aborted`、`duration_ms`、`request_header`、`response_header`（对象）、`request_content_type`、`request_body`、`request_body_bytes`、`request_body_truncated`、`response_body`、`response_body_bytes`、`response_body_truncated`，以及 GateX 多出的 `response_body_tail`（截断的流式响应最后 16 KB）、`path_truncated`、`body_omitted_reason`。
 - token 和费用不写进 ES，以 PostgreSQL 为准。
-- 索引模板（`es.manage_template` 打开时）：名字是 `gatex-` 加前缀（默认 `gatex-sub2api-gateway-body-log`），匹配 `前缀*`，优先级 200，`dynamic: false`；请求号、模型、平台是 keyword，各种 id 是 long，正文 `index: false`，请求头/响应头 `enabled: false`（只存不索引）。同一个集群里如果已有别的管道给同样的索引建了同优先级的模板，ES 会拒绝 GateX 的模板（日志里能看到），这时关掉 `manage_template`，用已有的映射。
+- 索引模板（`es.manage_template` 打开时）：名字是 `gatex-` 加前缀（去掉末尾的 `-`）；默认名的模板是 `gatex-body-log`。显式设置的名字沿用以前的模板名（如 `gatex-reqlog-{yyyy.mm}` 仍是 `gatex-gatex-reqlog`），否则同一组索引会有两个同优先级的模板，ES 会拒绝。旧默认名的模板 `gatex-sub2api-gateway-body-log` 升级后留在集群里，只匹配旧索引，可以手动删，匹配 `前缀*`，优先级 200，`dynamic: false`；请求号、模型、平台是 keyword，各种 id 是 long，正文 `index: false`，请求头/响应头 `enabled: false`（只存不索引）。同一个集群里如果已有别的管道给同样的索引建了同优先级的模板，ES 会拒绝 GateX 的模板（日志里能看到），这时关掉 `manage_template`，用已有的映射。
 
 已定的做法：
 
@@ -222,6 +222,59 @@ AIStack 是网关写 `bodylogs/*.ndjson`、Filebeat 送进 ES；GateX 由网关�
 - 索引模板、查询和清理只在测试里用假的 ES 验证过，还没在真实的 ES 或 OpenSearch 上验证。
 - 上游的审计服务没有注入到 GateX 模块里（要改 `wire.go` 和生成的 `wire_gen.go`），所以审计是直接按上游的表结构写 `audit_logs`。上游改这张表时这里要跟着改。
 - `can_read_team` 只反映权限，不代表功能已开，界面要同时看 `enabled`。
+
+## 现场日志镜像（Higress `ai_model_log` 格式）
+
+移植自 AIStack 的「现场日志镜像」（`gateway.body_log_mirror`）：每个网关请求往**客户自己的** ES 多写一条文档，`_source` 与客户现有 Higress/MSE AI 网关索引 `ai_model_log_YYYYMM` 一致（字段名、顺序、类型：token 是字符串、正文 base64、`sTime` 去掉末尾的 0、`uuid` 是 32 位十六进制请求号加 `-YYYYMM`、未鉴权请求的 `routeName` 是 `-` 且响应头只有 `:status`、出错且没有用量时 token 为空串、只有非流式带 `modelMessageId`）。代码在 `backend/internal/gatex/logmirror`。与上面的请求体日志互相独立，可以只开其中一个。
+
+### 配置
+
+部署配置是 `config.yaml` 的 `gatex.log_mirror.*`，或环境变量 `GATEX_LOG_MIRROR_*`（`URLS` 逗号分隔）。启动时读一次。凭据、`raw_credentials`、TLS 只能在部署配置里改；开关、地址、索引前缀、时区、routeName 模板管理台可以在运行时改（见下）。
+
+```yaml
+gatex:
+  log_mirror:
+    enabled: false                      # 默认关；管理台可以随时打开
+    urls: ["http://es-a:9200", "http://es-b:9200"]   # 依次轮询，429/5xx/网络错误换下一个
+    username: ""                        # Basic 认证
+    password: ""
+    api_key: ""                         # 设了优先于 Basic。配了任一凭据，管理台只能用这里的地址（urls_locked）
+    index_prefix: "ai_model_log_"       # 索引名 = 前缀 + YYYYMM（按 timezone）
+    timezone: "Asia/Shanghai"           # 镜像里没有 tzdata 时用固定 UTC+8
+    route_name_template: "{group}"      # 占位符 {group} {model}；现场 Higress 形如 ai-route-{group}.internal
+    raw_credentials: false              # true 时写明文 API Key 和认证头，仅在客户书面确认后开启
+    insecure_skip_verify: false
+    queue_size: 4096                    # 满了丢新文档并计数
+    batch_size: 200
+    flush_interval: 1s
+    timeout: 10s                        # 单次 _bulk 超时
+    max_request_bytes: 10485760         # 每份正文保留上限 10 MB，硬上限 16 MB
+    max_response_bytes: 10485760        # 超出的流式响应另留最后 64 KB 只用来取用量
+    inflight_budget_bytes: 268435456    # 采集中和排队中的正文内存上限 256 MB，超出该请求不记、计入 dropped
+```
+
+### 管理台接口（仅平台管理员）
+
+- `GET /api/v1/gatex/admin/log-mirror` → `{source, enabled, urls, index_prefix, timezone, route_name_template, deployment: {raw_credentials, auth_mode, insecure_skip_verify, urls_locked}, status: {active, urls, dropped, failures}}`。`source` 是 `runtime_setting`（管理台保存过）或 `deployment_config`。`status` 是**响应这次请求的那个实例**的状态，`dropped`/`failures` 从该进程启动算起（换过的写入器的也算在内）。
+- `PUT /api/v1/gatex/admin/log-mirror` `{enabled, urls, index_prefix, timezone, route_name_template}`（`enabled`、`index_prefix`、`timezone` 必填）→ 同上。不合法 400 `GATEX_INVALID_REQUEST`（打开时必须有地址、最多 10 个、只收不带账号密码/查询串的 http(s) 地址、索引前缀小写且不含 ES 禁止的字符、时区是 IANA 名、模板不超过 128 字节；`urls_locked` 时地址必须等于部署配置的地址）。
+- `DELETE /api/v1/gatex/admin/log-mirror` → 删掉管理台设置，回到部署配置，返回同上。
+- `POST /api/v1/gatex/admin/log-mirror/test` `{urls}`（空数组或不传：测部署配置里的地址；`urls_locked` 时前端就这样发）→ `{results: [{url, ok, version, error}]}`，`GET /` 读 ES 版本；`error` 只给分类（`invalid_url`、`timeout`、`unreachable`、`http_<状态码>`、`invalid_response`），不回 ES 的应答正文；部署凭据只发给部署配置里的地址，不跟随重定向。
+- 保存在上游 `settings` 表，键 `gatex_log_mirror`（JSON）。保存的实例立刻生效；其他实例每 15 秒读一次，读失败或值不合法时保持当前输出；读和应用与 PUT/DELETE 串行，不会把刚保存的值改回旧值。启动时读不到（数据库不可用）先保持关闭，等下一次读到再按设置（没有设置则按部署配置）生效，不会越过管理员的「关」。部署凭据只认一条规则：有 `api_key` 用 API Key，否则有用户名或密码就用 Basic（用户名去首尾空白），三者任一存在即 `urls_locked`。换配置时先切到新的写入器，旧的在后台最多 5 秒写完队列，过时丢弃并计数，网关请求不等。PUT/DELETE/test 设置审计动作 `gatex.log_mirror.update` / `.reset` / `.test`，并打一条 `audit=true` 的日志。
+
+### 字段从哪来（与 AIStack 的差别）
+
+- **token**：GateX 的请求上下文里没有用量，从发给客户端的应答里解析：非流式取顶层 `usage`（OpenAI `prompt_tokens`/`completion_tokens`；Responses 与 Anthropic `input_tokens`/`output_tokens`，Anthropic 另有 `cache_read_input_tokens`/`cache_creation_input_tokens`）或 Gemini `usageMetadata`（`promptTokenCount`，输出 = `candidatesTokenCount` + `thoughtsTokenCount`）；流式取 Anthropic `message_start`/`message_delta`、OpenAI 带 `usage` 的最后一块、Responses `response.completed`、Gemini 每块的 `usageMetadata`，各字段取出现过的最大值。`promptTokens` 与 AIStack 同口径：Anthropic 是 输入 + 缓存读 + 缓存写；OpenAI 的 `prompt_tokens` 和 Responses 的 `input_tokens` 本来就含缓存，不再加。应答超过正文上限时，用另留的最后 64 KB 找结尾的用量。**应答里没有用量时成功请求的 token 写 `"0"`**（与现场成功记录都是数字串一致；只有出错且没有用量时才是空串）：例如上游是 Gemini、客户端走 Chat Completions 流式但没开 `stream_options.include_usage`，或流在最后的用量事件之前断了。这些解析在写入协程里做，不占用请求路径。
+- **首次写出时间**（AIStack 的 `ClientFirstWriteMs`）：从网关旁路开始到第一次给客户端写出正文（或刷新响应头）的毫秒数，用作 `duration`/`req-cost-time`，也用作 `tokenDelay`（GateX 不记首 token 时间；流式时是首 token 时间的近似，心跳或提前刷新响应头会让它偏早）。`x-envoy-upstream-service-time` 不知道，不写。
+- **身份**：分组名、Key 名来自鉴权后的 API Key；`apiKey` 默认是 AIStack 产品日志的掩码（前 4 位...后 4 位:sha256:12 位摘要），`raw_credentials` 时是明文。客户端 IP 是 gin 的 `ClientIP()`（按 `server.trusted_proxies`）。
+- **脱敏**（`raw_credentials` 关时）：`authorization`、`proxy-authorization`、`x-api-key`、`api-key`、`apikey`、`x-goog-api-key`、`x-auth-token`、`cookie`、`set-cookie` 的值写成 `[redacted]`；`:path` 查询串里 `key`、`api_key` 等参数的值同样替换（Gemini `?key=`；参数名先解码再比较，`%6Bey=` 也算）。
+- **客户端提前断开**：什么都没写出且请求已取消时记为 499，只有请求侧（与现场一致）。AIStack 在取消后 100 毫秒先补一条的做法没有移植：文档在处理链返回时提交。
+- `/v1/live`、`/backend-api/codex/realtime/calls` 不存正文（与请求体日志相同）。WebSocket 升级不记录。
+
+### 已知限制
+
+- 关着时网关每个请求只多一次原子读，不缓冲任何东西。开着时每个请求按实际字节占内存预算，正文写完 ES 前一直占着。
+- 进程崩溃时队列里的文档会丢；正常停止时在关机时限内尽量写完。
+- 只在测试里用假的 ES 验证过，还没对客户真实的 ES 验证映射和索引权限。
 
 ## 2026-11-22 补充（B10–B13）
 
@@ -313,9 +366,9 @@ AIStack 是网关写 `bodylogs/*.ndjson`、Filebeat 送进 ES；GateX 由网关�
 - 这次 `wire_gen.go` 是手工改的一行（给 `gatex.ProvideModule` 多传两个已有的依赖），原因见上文 `go generate` 的限制；下次能跑 wire 时重新生成核对一遍。
 - B10–B13 没跑 `golangci-lint`（开发机没装）。
 
-## 2026-11-25 南向供应商分布（model-providers、error-days、active-members）
+## 2026-11-25 南向供应商分布（model-providers、error-summary、active-members）
 
-仅平台管理员，Heavy 限流，30 秒缓存。代码在 `backend/internal/gatex/usage/model_providers.go`、`error_days.go`、`active_members.go`。
+仅平台管理员，Heavy 限流，30 秒缓存。代码在 `backend/internal/gatex/usage/model_providers.go`、`error_summary.go`（类别与原因在 `error_reasons.go`）、`active_members.go`。2026-12-04 起 `error-days` 换成 `error-summary`（见下文「错误分布」）。
 
 ### 失败怎么数（成功率是近似值）
 
@@ -330,7 +383,7 @@ AIStack 是网关写 `bodylogs/*.ndjson`、Filebeat 送进 ES；GateX 由网关�
 
 ### 查询代价（没加索引）
 
-- 窗口上限 31 天（`GATEX_PROVIDERS_RANGE_TOO_LARGE`），因为每次对一个模型的整个窗口读一遍。`error-days` 仍是 93 天。
+- 窗口上限 31 天（`GATEX_PROVIDERS_RANGE_TOO_LARGE`），因为每次对一个模型的整个窗口读一遍。`error-summary` 仍是 93 天（按小时最多 7 天，按分钟最多 24 小时）。
 - 列表和详情各只扫一遍 `usage_logs`（一个 `MATERIALIZED` CTE，之后的聚合共用它）、一遍 `ops_error_logs`。`usage_logs` 走 `idx_usage_logs_model_created_at`；`ops_error_logs` 走 `created_at` 索引，`model` 只是过滤条件，没有索引。
 - 读事务为只读、REPEATABLE READ：同一个答案里的多条查询看同一个快照。
 
@@ -338,6 +391,24 @@ AIStack 是网关写 `bodylogs/*.ndjson`、Filebeat 送进 ES；GateX 由网关�
 
 - 缓存命中率 = 缓存读取 /（输入 + 缓存创建 + 缓存读取），与仪表盘卡片一致。
 - `active-members` 的"本月"是对整月 `usage_logs` 的 `COUNT(DISTINCT user_id)`，较重，靠 Heavy 限流和 30 秒缓存。
+- 供应商分布的"已恢复"仍按"状态码 < 400 且类型 `upstream_error`"数，会把流中失败的行（见下文 `stream_failed`）也算进去；错误分布已改用 `Recovered ` 前缀，这里还没改。
+
+### 错误分布（error-summary，2026-12-04）
+
+`GET /gatex/admin/dashboard/error-summary`：全平台仪表盘和运维监控页的「错误分布」卡片共用。
+
+- 参数：`start_time`、`end_time`、`timezone`（与仪表盘其它接口相同）；`granularity` 取 `day`（缺省）、`hour` 或 `minute`，取值和窗口上限与其它趋势共用（`httpapi.queryGranularity`、`usage.granularityFormat`）：按小时最多 7 天（`GATEX_HOURLY_RANGE_TOO_LARGE`），按分钟最多 24 小时（`GATEX_MINUTE_RANGE_TOO_LARGE`），其它取值 400；可选 `group_id`、`platform`（转小写比较，同上游概览）、`model`（原始 `ops_error_logs.model`，同仪表盘的模型筛选）。
+- 返回：`total`、`sla`、`classes`（八个类别的数）、`recovered`（`total`、`upstream`、`upstream_429`、`upstream_529`）、`reasons[]`（`key`、`count`、`sla`、`codes`、`classes`，按次数降序）、`trend[]`（每个桶的 `start`、`total`、`classes`、`recovered`，桶键与其它趋势相同）、`errors`（`available`、`reason`、`retention_days`、`dropped_attempts`）。监控关闭或窗口早于保留期时 `errors.available=false`，计数为 null、列表为空，页面显示「—」和原因，不显示 0。
+- 读哪些行：窗口内全部 `ops_error_logs`，不含 `is_count_tokens`。
+- 类别（与上游概览 `repository/ops_repo_dashboard.go` 对账，集成测试 `TestErrorSummaryMatchesOpsOverview`、`TestErrorSummaryRealRows`）：
+  - 状态码 ≥ 400：业务限制 → `business_limited`；其余按 `error_owner`：`provider` 按 `COALESCE(upstream_status_code, status_code)` 分 `upstream_429`、`upstream_529`、`upstream`；`client` → `client`；`platform`、空、未知 → `platform`（同上游迁移 038）。前五类计入 SLA。
+  - 状态码 < 400：`error_message` 以 `Recovered ` 开头的上游行（只有 `logOpsRecoveredUpstream` 写这个前缀）→ `recovered`，重试后成功，不算错误；其余 `cyber_policy` 行 → `stream_blocked`；其余 → `stream_failed`（回答开始后失败：流已开始，比如排队时发过 ping，所有账号都失败、排队已满或没有可用账号时只能在流里返回错误）。
+  - 对账：概览 `business_limited` = `business_limited`；`error_sla` = 五个 SLA 类之和；`error_total` = `total` − `stream_failed` − `stream_blocked`；`upstream_excl` = `upstream` + `recovered.upstream` + `stream_failed` 的上游部分（429、529 同理）。
+  - `stream_failed` 不计入 SLA：上游按线上状态 200 记这类行，`error_sla` 只数状态码 ≥ 400 的行；处理器用 `MarkOpsStreamFailure` 标为计入的，记的是原意状态码（≥ 400），落在上面的类别里。
+- 原因：`error_reasons.go` 按类别、状态码、`error_phase`、`error_type` 和消息关键词（`error_message`、`upstream_error_message` 各取前 300 字，转小写）给每行一个原因键；页面给每个键一个中文名和一句话解释，未知键显示「其他（HTTP 码）」。`error_phase` 单独不可靠：上游对所有 `MarkOpsClientBusinessLimited` 的拒绝写 `auth`，对本地模型配置拒绝写 `routing`。
+- 状态码列：`COALESCE(upstream_status_code, status_code)`；状态码 < 400 的行只带上游的失败码，没有就显示「—」。
+- 点开错误明细（运维监控页）：按原因的状态码、所在视图（计入 SLA / 不计入 / 全部），原因只属于一个负责方时再带上负责方。上游的请求错误列表只含状态码 ≥ 400 和 `cyber_policy` 的行，所以只含 `stream_failed` 的原因不给链接。
+- 代价：消息关键词在 `CROSS JOIN LATERAL (… OFFSET 0)` 里每行转一次小写，`recovered` 和 `stream_blocked` 行不搜。1M 行 / 7 天（`GATEX_MEASURE=1` 跑 `TestMeasureErrorSummary`）：按小时 `EXPLAIN ANALYZE` 8.5 秒，接口按小时 9.3 秒、按天 8.9 秒（改前 17.8 秒，超过 15 秒截止）。查询是单线程的整窗口扫描，窗口内行数到约 150 万时接近 15 秒截止，93 天窗口在这种量级下会超时。
 
 ## 2026-11-26 上游控制台隐藏、系统设置、高级调度默认开启
 
@@ -422,7 +493,7 @@ AIStack 是网关写 `bodylogs/*.ndjson`、Filebeat 送进 ES；GateX 由网关�
 - 模块注册路由时若数据源没装（`!GatexModelGrantSourceInstalled()`），`RegisterRoutes` 返回 `ErrGrantSourceNotInstalled`，进程不启动（与 `ErrGuardNotInstalled` 同法）。
 - 发布也为 access=granted 的模型写路由、定价和账号绑定，但**分组白名单只列 access=all 的编码**（失败即关闭）：钩子缺席或被绕过（直接读分组白名单的上游列表）时授权模型不在白名单里。SetAccess 因此仍要对账（白名单随 access 变）：先提交、立刻重载快照，再对账；对账失败时 502 `GATEX_MODEL_PUBLISH_FAILED` 带回模型，其 access 已生效，前端提示「可用范围已生效，兜底白名单待重新对账」。
 - 变体冲突（`-thinking`、推理强度后缀等互为变体且 access 不同的编码）三层防守：Publish 和 SetAccess 在检查前先 `SELECT … FOR UPDATE` 公共网关行（消除写偏斜）；有发布进行中（pending_action=publish）的模型不能改编码；对账时对整个目标集合做两两检查，冲突的授权一方被剔出目标并记 `last_publish_error`。
-- `/antigravity/models` 读的是请求上下文里的原分组白名单（现在只含 access=all 的编码），不列授权编码。模型广场（`/model-plaza`，默认关）的代码不读分组白名单，读渠道定价；真实网关证明里开启广场后它的返回是空的（没有为它配置广场分组），所以授权编码是否会在配好的广场里露出名字和价格**没有验证**（见已知缺口）。
+- `/antigravity/models` 读的是请求上下文里的原分组白名单（现在只含 access=all 的编码），不列授权编码。模型广场（`/model-plaza`）见已知缺口下的「已修复」一条。
 - 授权按成员行：`gatex_model_grants(model_id, member_id, granted_by_member_id, created_at)`，(model_id, member_id) 唯一（迁移 `gatex_0012_model_grants.sql`）。成员被移除（status=removed 或 deleted_at）时触发器删掉其授权。
 - 谁能授权 / 撤销：平台管理员对任何成员；团队管理员只对本团队及下级团队成员，且只能转授自己持有的模型（转授），不能对自己或上游管理员行操作（`GATEX_ROOT_RESERVED`）。撤销范围相同，重复撤销返回 `removed:false`。
 - 「没持有」和「不存在」对团队管理员一律 404 `GATEX_GRANT_MODEL_NOT_FOUND`（不再有 `GATEX_GRANT_NOT_HELD`）；持有人列表里范围外的授权人显示为「上级管理员」。
@@ -439,7 +510,9 @@ AIStack 是网关写 `bodylogs/*.ndjson`、Filebeat 送进 ES；GateX 由网关�
 
 - 异步任务（任务提交时只在准入检查一次，之后异步完成）和 WebSocket 首帧之后的会话：只在准入或每轮检查时按当时的快照判断，撤销不会中断已经受理的异步任务（评审安全 L6，本切片不修）。
 - 快照重载没有合并和去抖：密集变更时每次变更各重载一次（评审 I2，本切片不修）。
-- 「模型广场」：授权模型有渠道定价，而广场代码不看分组白名单，配好广场分组后它可能向所有能看到公共分组的登录用户露出授权模型的名字和价格；本切片没有配出这种广场来验证。广场默认关，GateX 控制台不用它；要用需先给它加成员过滤（上游代码，另议）。
+- ~~「模型广场」：授权模型有渠道定价，而广场代码不看分组白名单，配好广场分组后它可能向所有能看到公共分组的登录用户露出授权模型的名字和价格。~~ **已修复**（映射切片，安全评审中2）：缺口确实存在，开广场后公共分组会把授权模型的编码和映射名连同价格列给所有人，`require_auth` 关闭时匿名访客也能看到。修法：`ModelPlazaHandler.Get` 加一行 GATEX-HOOK，调用 `middleware.GatexPlazaGroups`。公共分组只保留调用者能调的名字，按名字精确比较：登录用户按自己的投影（access=all 的已发布编码、自己持有的授权编码，以及它们的映射名）；匿名访客只保留 access=all 的已发布编码和指向它们的映射名。快照未加载、公共分组 id 未读到、没有数据源时，整个公共分组不列（失败即关闭）。其他分组不变。测试见 `server/middleware/gatex_plaza_groups_test.go` 和 `gatex/model_aliases_visibility_integration_test.go`。
+- **已修复**（映射切片，安全复核 S-a）：「可用渠道」页（`GET /api/v1/channels/available`，上游开关 `available_channels_enabled` 打开后）同样把公共分组渠道的全部定价名连同价格列给每个登录用户。修法同广场：`AvailableChannelHandler.List` 加一行 GATEX-HOOK，调用 `middleware.GatexAvailableChannels`。绑定公共分组的渠道只保留调用者投影里的名字（与广场共用 `gatexCallerNames`），没有数据源、快照未加载、id 未读到或过滤后为空时整条渠道不列。测试见 `server/middleware/gatex_available_channels_test.go` 和同一个集成测试。
+- **已修复**（映射切片，安全复核 S-b）：两类入口不经组合路由检查（`GatexResolvedAllowed`）：平台强制的 `/antigravity/v1/*`、`/antigravity/v1beta/*`（直接调度到 antigravity 账号），和 Gemini 显式缓存 `/v1beta/cachedContents`（模型在创建请求体里，没有组合中间件解析它）。公共分组不需要这两类入口：`GatexModelGrants` 对公共分组的这些请求一律 404（各协议的 model_not_found 形状，文案 `Model is not available for this group`），不论模型、不论快照是否就绪、没有数据源时也一样。缓存的查、改、删一并拒绝（记录只能经创建产生）。其他分组不变。测试见 `server/middleware/gatex_unserved_endpoints_test.go` 和 `server/routes/gatex_model_grants_routes_test.go`（真实路由链，覆盖 `/antigravity/v1`）。
 - 触发器写在上游 `users` 表上（仅 `UPDATE OF status, deleted_at` 与 DELETE，语句级）：上游升级若重建该表需重跑迁移。
 - 直接改库且不碰上述列的变化（例如手工改 `gatex_members.role`）不会进变更日志，只能等 30 秒无条件重载；快照不读这些列，所以不影响授权结果。
 
@@ -447,3 +520,120 @@ AIStack 是网关写 `bodylogs/*.ndjson`、Filebeat 送进 ES；GateX 由网关�
 
 - 「团队」下新增「模型授权」（`/team/model-grants`，团队管理员和平台管理员）：选模型（只列自己可转授的 access=granted 模型），看范围内的持有人，按范围搜索成员添加、确认后移除。
 - 「模型目录」（`/platform/models`）access=granted 的行多一个「授权成员」操作，跳到该页并选中该模型（`?model=<id>`）。
+
+## 2026-12-04 模型目录映射（兼容名称）
+
+设计见 `models-catalog-design.md` §2a。
+
+### 部署清单
+
+- 变体规则收紧了：两个在服务中的模型，名字（编码和映射名）互为变体时，只要不是都对所有人开放就算冲突（以前只查 granted 对 all）。升级后的第一次对账会把冲突里授权的一方剔出网关，两方都是授权时两方都剔除，`last_publish_error` 写明另一方的名字（模型目录行内和「并发 / 排队」卡片来源的「未生效」提示里可见）。
+- 部署前对要升级的库跑一次只读扫描（一个只读事务，只有 SELECT；0024 迁移前的库也能跑，那时没有映射名）。通过表示第一次对账不会剔除任何模型；失败会列出每一对冲突和会被剔除的模型：
+
+  ```
+  cd backend
+  GATEX_SCAN_DATABASE_URL='postgres://USER:PASSWORD@HOST:PORT/DBNAME?sslmode=disable' \
+    go test -tags gatexscan -count=1 -run TestScanVariantConflicts -v ./internal/gatex/catalog/
+  ```
+
+  DSN 必须写库名。2026-12-04 对本地预览副本 `gatex_preview`（11-30 的快照）跑过：3 个在服务模型（deepseek-v4.1-flash-1017 all，glm-5.3、glm-5.3-flash granted），没有冲突。
+
+### 已知缺口（复核后决定本切片不做）
+
+- 复核小问题 2（`catalog.aliasState`）：映射的状态只分「生效」（目标模型在服务，且最近一次对账已把这个名字指向它的编码）和「待对账」（目标在服务或待发布，其余情况），另有目标草稿、目标已下架。目标模型自己发布失败、或因变体冲突被剔出网关时，映射也只显示「待对账」，没有单独的失败状态；原因看目标模型行上的 `last_publish_error`。
+- 并发竞争没有专门的测试：映射写入与发布、改 access、改编码、另一条映射写入同时发生时，靠同一把锁串行（`lockTargets` 锁模型行，`lockNames` 锁公共网关行，检查都在锁内），对账时 `dropConflicts` 再兜底；但没有像 `TestAccessChecksSerialise` 那样对映射写入做并发压测。
+- 多副本时上游渠道定价缓存有毫秒级滞后：改指向（中3）时本实例按「先保留两边的较高价 → 换路由 → 再写新价」的顺序写，但其他副本的定价缓存各自刷新，换路由后的极短时间内，别的副本上的调用可能仍按旧价计费。
+
+## 2026-12-04 仪表盘 / 运维监控九项改动的遗留
+
+- 运维监控顶部筛选栏选了平台后，分组下拉不列组合分组（gatex-public），公共分组只能从「并发 / 排队」卡片点进去。
+- 「并发 / 排队」卡片自己读 `/dashboard/live?latency=0`（随页面 30 秒刷新），与页面上实时在途每 5 秒的轮询是两份读；要共用需改 `OpsView.vue`。
+- 公共分组的模型权限快照没加载好时返回 503「model access is not loaded yet」，这类行不带业务限制标记，计入 SLA（按「平台暂时不可用」处理，已确认可接受）。
+- 区间指标下钻页（模型 / 用户 / Provider 详情）没有单独做第二阶段排版，只跟着公共组件变化；图例点选隐藏序列没做。
+- 仪表盘筛选条在 1280px 宽时折成两行（粒度和刷新在第二行），1440px 起一行。
+
+## 2026-12-05 暂态暂停的探测恢复（账号 30 秒探测）
+
+代码在 `backend/internal/gatex/pauseprobe/`（`classify.go` 分类、`worker.go` 调度、`store.go` Redis、`models.go` 选模型、`source.go` 查库），模块接线在 `gatex/module_pauseprobe.go`。没有迁移，没有开关：模块拿到 Redis、账号测试服务和限流服务就启动。
+
+### 哪些暂停会探测
+
+| 来源 | 写入字段 | 默认时长 | 要不要探测 |
+|---|---|---|---|
+| 上游回 529（过载） | `overload_until` | 10 分钟（`rate_limit.overload_cooldown_minutes` 或系统设置） | 探测 |
+| 临时不可调度规则命中（账号级） | `temp_unschedulable_until` / `_reason`（JSON，`rule_index` ≥ 0） | 规则里管理员设的时长 | 探测 |
+| 流超时 | 同上（`matched_keyword=stream_timeout`） | 5 分钟（功能默认关） | 探测 |
+| OpenAI API Key 健康熔断 | 同上（`matched_keyword=openai_apikey_health_breaker`） | 5 分钟（功能默认关） | 探测 |
+| 上游传输错误（代理 / 网络） | `temp_unschedulable_until`，原因以 `upstream transport error (proxy/network):` 开头 | 10 分钟 | 探测 |
+| 429 没带重置时间（兜底冷却） | `rate_limited_at` / `rate_limit_reset_at`，另由 GATEX-HOOK 在 Redis 记一条「这是兜底」 | 5 秒（设置可调，最长 7200 秒） | 探测 |
+| 临时不可调度规则命中（模型级） | `extra.model_rate_limits[模型]` | 规则里的时长 | 探测（只解这个模型） |
+| Bedrock 限流 429 | `extra.model_rate_limits[模型]`，`reason=bedrock_throttling` | 同 429 兜底冷却 | 探测（只解这个模型） |
+| OpenAI 按账号 + 模型的内存冷却（`openai_account_model_transient.go`） | 进程内存，不落库 | 10 秒 / 45 秒 | 不探测（已经比 30 秒短） |
+| 上游给了重置时间的 429 / 额度窗口（5h/7d、Codex、Gemini、Grok 等） | `rate_limit_reset_at`（无兜底记录）、`extra` 里各平台窗口 | 上游给的 | 不探测 |
+| `status=error` / 停用、手动暂停（`schedulable=false`）、账号过期、账号额度用完、影子账号 | `status`、`schedulable`、`expires_at`、`extra` 额度 | — | 不探测 |
+| 其他 `temp_unschedulable` 原因（调度阈值等带 `source` 的 JSON、不认识的文本） | `temp_unschedulable_reason` | — | 不探测，且整个账号不探测 |
+| 混合：账号级同时有可探测和不可探测的暂停 | — | — | 整个账号不探测（探测解不掉留下的那个） |
+
+不认识的原因一律不探测，上游改名时失败即安全。模型级的不可探测限制不影响账号级探测，但探测不会选这些模型。
+
+### 怎么探测
+
+- 每个副本每 5 秒扫一次（`ScanInterval`），另外在已知的下一次探测到点时立刻扫，所以探测按时跑，不落到下一个 5 秒格子上。扫描只看 active + schedulable 且有未到期暂停的账号（最多 1000 个）。
+- 暂停开始 30 秒后第一次探测（`FirstProbeAfter`）。行里有开始时间的（兜底 429 的 `rate_limited_at`、规则命中的 `triggered_at_unix`、模型限制的 `rate_limited_at`）从它算；过载和传输错误的行里没有开始时间，从任一副本第一次扫到时算（Redis 共享），所以是 529 之后 30–35 秒。
+- 探测复用 `AccountTestService.RunTestBackground`，单次 20 秒超时（`ProbeTimeout`），每副本最多 4 个并发（`MaxConcurrent`）。每个账号一把 Redis 锁（`SET NX PX`，30 秒），三副本同一时刻只有一个在探。
+- 成功：只清这次探测证伪的那几类暂停（逐类比较原值后再写，探测期间新写入的暂停不动）。模型级暂停只在探测用的模型覆盖它时才清。失败：暂停原样保留，30 秒后（`RetryAfter`，从上一次探测结束算）再试；探测绝不延长暂停，暂停到期照常结束。
+- 选模型：先用这个账号在已发布目录里的来源模型，没有再用账号原始 `model_mapping`（不含通配符）；优先选能覆盖最多到期模型级暂停的那个。都没有时不探测，记一次失败（原因「没有可用来探测的模型」），30 秒后再看。不会回落到平台默认模型。
+- 每个账号每轮只探一次；不同模型上的几个模型级暂停轮流探。
+- 每次探测一条 `gatex_pause_probe` 日志：`account_id`、`platform`、`model`、`upstream_model`、`kinds`、`classes`、`scopes`、`paused_for_ms`、`result`、`latency_ms`、`cleared`，失败带 `reason`，还有下一次时带 `next_at`。
+
+### 对上游的改动（都带 `GATEX-HOOK`，已登记在 `gatex_tripwire_test.go`）
+
+- `service/gatex_pause_probe.go`（GateX 自有文件）：四个清除方法（过载、临时不可调度、兜底 429、模型限制），各自重读账号、原值没变才写，并通知调度器；另有兜底 429 的记录钩子 `SetGatexFallback429Note`。
+- `service/ratelimit_service.go`：`apply429FallbackRateLimit` 写完冷却后调一次记录钩子（区分「兜底冷却」和「上游给的窗口」）。
+
+### 探测流量不算用户流量
+
+- `RunTestBackground` 不写 `usage_logs`、不写 `ops_error_logs`，也不计费（集成测试和本地端到端都核对过：两张表里没有探测的行）。所以不进调用明细的用户统计、SLA 和错误分布。
+- 它失败时打一条 `account_test.failed` 警告日志，会进系统日志，不进错误分布。
+- 探测会向上游发一个真实的小请求，由供应商计费；每个暂停中的账号最多每 30 秒一次。
+
+### 已知缺口和决定
+
+- Grok 不探测：Grok 的测试失败时自己会写一段临时不可调度，可能比被探测的暂停更长，违反「绝不延长暂停」。
+- 探测时上游回 401/403，账号测试会把账号置为 `error`（上游原有行为，接受：探测只是让凭据问题早一点暴露）。OpenAI 探测遇到带重置时间的 429 会写上游窗口（之后按窗口处理、不再探测），同样接受。
+- 兜底 429 的默认冷却是 5 秒，30 秒的探测赶不上，只有管理员调长冷却后才有用。Bedrock 同理。
+- 兜底 429 靠 Redis 里的记录认出来；记录丢了（Redis 清空）就当成上游窗口不探测，失败即安全。
+- 探测状态存在 Redis `gatex:pauseprobe:status:{id}`（24 小时），Provider 列表和详情接口带 `probe` 字段（`last_at`、`last_ok`、`last_reason`、`last_model`、`next_at`）；下一次时间已过期太久（超过一次探测加两次扫描）或暂停已结束时不返回 `next_at`。
+- 没有开关，也没有按平台或按账号排除探测的设置。需要时加一个系统设置。
+
+## 2026-12-06 composite 分组上 OpenAI 专属入口缺 model 时回 400
+
+预览实例 e2e（F3、F5、G3）：Key 绑在公共分组（composite）上时，`/v1/embeddings`、`/v1/rerank` 的请求体里没有 model 或者不是 JSON，返回的是 404「… API is not supported for this platform」，不是 handler 的 400。原因是 composite 分组要靠请求体里的 model 解析目标平台；取不到 model 就解析不出平台，入口的平台闸门（`isOpenAIOnlyEndpointGatewayPlatform`）只认 openai，于是直接回 404，请求到不了 handler 的校验。
+
+### 对上游的改动（带 `GATEX-HOOK`，已登记在 `gatex_tripwire_test.go`）
+
+- `routes/gateway.go`：`isOpenAIOnlyEndpointGatewayPlatform` 多一个条件 `middleware.GatexCompositeModelUnreadable(c)`（GateX 自有文件 `server/middleware/gatex_composite_model.go`）。
+
+### 语义
+
+- 只有同时满足下面三条的请求才放给 handler：分组是 composite；平台没有解析出来；请求体已经由合成路由中间件缓存。请求体还必须是这三种之一：空、不是 JSON、没有非空的字符串 `model`。handler 对这三种请求体分别回 400：`Request body is empty`、`Failed to parse request body`、`model is required`。这一步发生在调度、计费和转发之前。
+- 其他情况保持原样：composite 分组解析到别的平台（比如 gemini）仍回 404；非 composite、非 openai 的分组仍回 404；成员没有权限的 model 仍由白名单准入回 404 `model_not_found`。
+- 判断条件照抄 `OpenAIGatewayHandler.embeddingsLike` 开头的校验；Embeddings 和 Rerank 都走这个函数，所以 `/v1/embeddings`、`/embeddings`、`/v1/rerank` 一起修好。以后再挂到这道闸门后面的入口，它的 handler 必须在做任何别的事之前，对这三种请求体回 400；否则就要改判断条件，不能直接复用。
+- 测试：`server/routes/gatex_composite_model_test.go`（走真实的 `RegisterGatewayRoutes`，覆盖 embeddings、rerank 两个入口，以及公共分组加成员授权的情况）和 `server/middleware/gatex_composite_model_test.go`。
+- 同一次合并顺带补登了 rerank（f5f1415）加的 GATEX-HOOK 标记。那次提交没有登记，`TestGatexTripwire_HookMarkerTable` 因此失败，`make test-unit` 过不了：
+  - `routes/gateway.go` 新增 3 处（文本请求体上限、`/v1/rerank` 路由、合成路由入口归类）。表里写的是 5，实际是 8，加上这次的 1 处，现在登记为 9。
+  - `handler/endpoint.go` 1 处、`handler/openai_embeddings.go` 1 处、`service/openai_embeddings.go` 2 处，都是新登记的。
+
+## 2026-12-07 只有 system 时补空 user 消息（供应商开关）
+
+Qwen3.5 及以后的模板拒绝没有 user 的对话（`No user query found in messages`）。供应商上新增开关，默认关，打开后对缺 user 的 Chat Completions 请求补一条空 user。语义、接口和验证见 `docs/gatex/fill-missing-user.md`。
+
+### 对上游的改动（带 `GATEX-HOOK`，已登记在 `gatex_tripwire_test.go`）
+
+- `service/openai_gateway_chat_completions.go`：`forwardAsChatCompletions` 开头调用 `gatexFillMissingUser`（GateX 自有文件 `service/gatex_fill_user.go`）。
+
+### 已知限制
+
+- 只处理 `/v1/chat/completions` 入站；`/v1/responses`、`/v1/messages` 入站的缺 user 请求不处理。
+- 只对 openai 平台的供应商提供；国产厂商原生平台（kimi、zhipu、deepseek、minimax）没有这个开关。
+- Qwen 模板也会在所有 user 消息都是 `<tool_response>` 包裹的工具结果时报同样的错，这种情况不处理（有 user 消息，开关不生效）。

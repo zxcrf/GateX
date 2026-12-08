@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { blankForm, createPayload, endOfDayRFC3339, expiresInDays, formFromKey, updatePayload } from '../keyPayload'
+import { blankForm, createPayload, customKeyProblem, endOfDayRFC3339, expiresInDays, formFromKey, updatePayload } from '../keyPayload'
 import type { ApiKey } from '@/api/types'
 
 const at = (y: number, m: number, d: number, h = 0, min = 0) => new Date(y, m - 1, d, h, min)
@@ -27,6 +27,35 @@ describe('expires_in_days (B1)', () => {
     const f = { ...blankForm(), name: ' k ', group_id: 1, expires: '2026-11-22' }
     expect(createPayload(f, at(2026, 11, 21, 3, 31))).toMatchObject({ name: 'k', group_id: 1, expires_in_days: 1 })
     expect(createPayload({ ...f, expires: '' })).not.toHaveProperty('expires_in_days')
+  })
+})
+
+describe('typed-in key value (migration of existing keys)', () => {
+  it('custom_key is sent only in custom mode, trimmed', () => {
+    const f = { ...blankForm(), name: 'k', group_id: 1 }
+    expect(createPayload(f)).not.toHaveProperty('custom_key')
+    // A value left over from custom mode is not sent once the user switched back to auto.
+    expect(createPayload({ ...f, custom_key: 'sk-legacy-0123456789abcdef' })).not.toHaveProperty('custom_key')
+    expect(createPayload({ ...f, key_mode: 'custom', custom_key: ' sk-legacy-0123456789abcdef\n' })).toMatchObject({ custom_key: 'sk-legacy-0123456789abcdef' })
+  })
+
+  it('mirrors upstream ValidateCustomKey: 16..128 of [A-Za-z0-9_-]; white space only around the value is ignored', () => {
+    expect(customKeyProblem('')).toBe('required')
+    expect(customKeyProblem(' \n\t')).toBe('required')
+    expect(customKeyProblem('a'.repeat(15))).toBe('tooShort')
+    expect(customKeyProblem('a'.repeat(16))).toBeNull()
+    expect(customKeyProblem(`  ${'a'.repeat(16)}  `)).toBeNull()
+    expect(customKeyProblem('Aa0_-'.repeat(25) + 'xyz')).toBeNull() // 128
+    expect(customKeyProblem('a'.repeat(129))).toBe('tooLong')
+    for (const bad of ['sk-has space-0123456789', 'sk-0123456789.abcdef', 'sk-0123456789abcdef=', 'sk-密钥0123456789abcdef', 'sk-0123456789abcdé', 'sk-0123\n456789abcdef']) {
+      expect(customKeyProblem(bad), bad).toBe('invalidChars')
+    }
+  })
+
+  it('an existing key never carries a key choice into the edit form or the update', () => {
+    const f = formFromKey(key())
+    expect(f).toMatchObject({ key_mode: 'auto', custom_key: '' })
+    expect(updatePayload(f, { ...f, key_mode: 'custom', custom_key: 'sk-legacy-0123456789abcdef' })).toEqual({})
   })
 })
 

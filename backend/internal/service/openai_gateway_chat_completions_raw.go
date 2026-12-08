@@ -318,6 +318,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 
 	var usage OpenAIUsage
 	var firstTokenMs *int
+	var lastOutputAt time.Time // GATEX-HOOK: the last frame with model output (gatex_stream_truth.go)
 	clientDisconnected := false
 	clientOutputStarted := false
 	flushPending := false
@@ -376,9 +377,15 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 				if u := extractCCStreamUsage(payload); u != nil {
 					usage = *u
 				}
-				if firstTokenMs == nil && !usageOnlyChunk {
-					elapsed := int(time.Since(startTime).Milliseconds())
-					firstTokenMs = &elapsed
+				// GATEX-HOOK: the first token is the first frame that carries
+				// output, not the role-only frame some servers send on accept;
+				// the last one dates a stall (gatex_stream_truth.go).
+				if !usageOnlyChunk && openAIChatChunkCarriesOutput(payload) {
+					lastOutputAt = time.Now()
+					if firstTokenMs == nil {
+						elapsed := int(lastOutputAt.Sub(startTime).Milliseconds())
+						firstTokenMs = &elapsed
+					}
 				}
 			}
 		}
@@ -449,6 +456,31 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		// 补发 SSE error 帧并把本次请求计入 SLA 失败。
 		recordOpenAIRawStreamTruncation(c, account, requestID, cause, "http_error")
 		return resultWithUsage(), newOpenAIUpstreamStreamReadError(cause)
+	}
+
+	// GATEX-HOOK: the client (or the drain budget after it left) gave up on a
+	// stream whose upstream had produced no output for the stall threshold. That
+	// is an upstream stall, not a client abort: record it as an upstream failure
+	// (ops error log, SLA) instead of a success with usage 0/0
+	// (gatex_stream_truth.go).
+	if clientAborted && !terminal.Terminated() {
+		since := lastOutputAt
+		if since.IsZero() {
+			since = startTime
+		}
+		if silentFor := time.Since(since); silentFor >= openAIRawStreamStallThreshold {
+			cause := newOpenAIRawStreamStalledError(silentFor, !lastOutputAt.IsZero())
+			logger.L().Warn("openai chat_completions raw: upstream stream stalled before terminal chunk",
+				zap.Error(cause),
+				zap.String("request_id", requestID),
+				zap.Int64("account_id", account.ID),
+				zap.String("upstream_model", upstreamModel),
+				zap.Bool("client_disconnected", clientDisconnected),
+				zap.Bool("client_output_started", clientOutputStarted),
+			)
+			recordOpenAIRawStreamTruncation(c, account, requestID, cause, "http_error")
+			return resultWithUsage(), newOpenAIUpstreamStreamReadError(cause)
+		}
 	}
 
 	if scanErr == nil && !clientDisconnected && !clientOutputStarted {

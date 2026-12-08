@@ -10,7 +10,7 @@
  * from the team mock.
  */
 import type { GrantableModel, GrantHolder } from '../modelGrants'
-import { mockCatalogGrantView, setMockGrantCounter } from './catalogData'
+import { mockCatalogGrantView, setMockGrantCounter, setMockGrantDropper } from './catalogData'
 import { mockGrantMember, mockScopePath, type TeamActor } from './teamData'
 
 interface Req {
@@ -49,6 +49,9 @@ export function resetModelGrantsData(): void {
 }
 
 setMockGrantCounter((modelId) => grants.filter((g) => g.model_id === modelId).length)
+setMockGrantDropper((modelId) => {
+  grants = grants.filter((g) => g.model_id !== modelId)
+})
 
 /** Test hook: the grants the mock holds. */
 export const mockModelGrants = (): StoredGrant[] => grants.map((g) => ({ ...g }))

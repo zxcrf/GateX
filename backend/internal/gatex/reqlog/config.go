@@ -3,15 +3,19 @@
 // block or fail a gateway request: every overload or Elasticsearch failure ends
 // in a counted drop.
 //
-// The documents follow AIStack's gateway body log (sub2api-gateway-body-log):
-// the request metadata stays in PostgreSQL (usage_logs, ops_error_logs), the
+// The documents follow AIStack's gateway body log (its index is named
+// sub2api-gateway-body-log; GateX's is gatex-body-log): the request metadata
+// stays in PostgreSQL (usage_logs, ops_error_logs), the
 // bodies are here, joined by the client request id.
 //
 // What is stored
 //
 //   - One document per authenticated HTTP request on the gateway chains, in the
-//     monthly index of index_pattern (default sub2api-gateway-body-log-{yyyy.mm},
-//     the month of the document's @timestamp in UTC). The document id is the
+//     monthly index of index_pattern (default gatex-body-log-{yyyy.mm}, the
+//     month of the document's @timestamp in UTC). Earlier versions wrote
+//     sub2api-gateway-body-log-{yyyy.mm} by default; a deployment that never set
+//     index_pattern still reads and expires those indices (LegacyIndexPatterns)
+//     but writes only the new ones. The document id is the
 //     bare client request id (usage_logs.request_id without "client:",
 //     ops_error_logs.client_request_id). WebSocket upgrades are not captured.
 //   - request_body is the body as the gateway forwarded it to the handler, not
@@ -38,6 +42,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -103,8 +108,15 @@ type Config struct {
 	ES      ESConfig
 	// IndexPattern names the index, AIStack's convention: a lowercase prefix
 	// ending in "-" and the placeholder {yyyy.mm}, the month of the document's
-	// @timestamp (UTC). Default sub2api-gateway-body-log-{yyyy.mm}.
-	IndexPattern        string
+	// @timestamp (UTC). Default gatex-body-log-{yyyy.mm}.
+	IndexPattern string
+	// LegacyIndexPatterns are patterns of earlier versions: their indices are
+	// read (the detail of an older call) and expired by the retention round,
+	// never written. By default the earlier default pattern, so a deployment
+	// that never set index_pattern keeps its old documents readable and
+	// cleaned after the rename; an explicit index_pattern leaves none (the
+	// operator owns the naming). Same rule as index_pattern.
+	LegacyIndexPatterns []string
 	QueueSize           int
 	MaxRequestBytes     int
 	MaxResponseBytes    int
@@ -123,8 +135,12 @@ type Config struct {
 	legacyPrefix bool
 }
 
-// DefaultIndexPattern is AIStack's default body-log index pattern.
-const DefaultIndexPattern = "sub2api-gateway-body-log-{yyyy.mm}"
+// DefaultIndexPattern is the default body-log index pattern.
+const DefaultIndexPattern = "gatex-body-log-{yyyy.mm}"
+
+// PreviousDefaultIndexPattern is the default of earlier versions (AIStack's
+// own body-log pattern): read and expired, no longer written (LegacyIndexPatterns).
+const PreviousDefaultIndexPattern = "sub2api-gateway-body-log-{yyyy.mm}"
 
 // monthPlaceholder is the one placeholder of an index pattern.
 const monthPlaceholder = "{yyyy.mm}"
@@ -137,11 +153,12 @@ const DefaultBodyCapBytes = 20 << 20
 // DefaultConfig is the configuration with nothing set: the feature is off.
 func DefaultConfig() Config {
 	return Config{
-		ES:               ESConfig{ManageTemplate: true},
-		IndexPattern:     DefaultIndexPattern,
-		QueueSize:        2048,
-		MaxRequestBytes:  DefaultBodyCapBytes,
-		MaxResponseBytes: DefaultBodyCapBytes,
+		ES:                  ESConfig{ManageTemplate: true},
+		IndexPattern:        DefaultIndexPattern,
+		LegacyIndexPatterns: []string{PreviousDefaultIndexPattern},
+		QueueSize:           2048,
+		MaxRequestBytes:     DefaultBodyCapBytes,
+		MaxResponseBytes:    DefaultBodyCapBytes,
 		// The raw bodies of requests in flight and queued, reserved as they
 		// arrive (ordinary traffic holds far less): six requests with both
 		// bodies at the default cap (40 MB each). The writer's encoded batch
@@ -183,6 +200,10 @@ func LoadConfig(v *viper.Viper) Config {
 	}
 	if v.IsSet(KeyIndexPattern) {
 		c.IndexPattern = strings.TrimSpace(v.GetString(KeyIndexPattern))
+		if c.IndexPattern != "" {
+			// The operator names the indices: no earlier default is assumed.
+			c.LegacyIndexPatterns = nil
+		}
 	}
 	c.legacyPrefix = v.IsSet(KeyLegacyIndexPrefix) && strings.TrimSpace(v.GetString(KeyLegacyIndexPrefix)) != ""
 	if v.IsSet(KeyQueueSize) {
@@ -257,6 +278,20 @@ func (c *Config) validate() error {
 	if !validIndexPattern(c.IndexPattern) {
 		return fmt.Errorf("index_pattern %q must be a lowercase prefix ending in \"-\" followed by %s", c.IndexPattern, monthPlaceholder)
 	}
+	// The legacy patterns: valid, distinct and not the current one, so an
+	// index is never read or expired twice. (Indices are matched by their
+	// exact name, prefix + yyyy.mm, so overlapping prefixes do not meet.)
+	legacy := make([]string, 0, len(c.LegacyIndexPatterns))
+	for _, p := range c.LegacyIndexPatterns {
+		p = strings.TrimSpace(p)
+		if !validIndexPattern(p) {
+			return fmt.Errorf("legacy index pattern %q must be a lowercase prefix ending in \"-\" followed by %s", p, monthPlaceholder)
+		}
+		if p != c.IndexPattern && !slices.Contains(legacy, p) {
+			legacy = append(legacy, p)
+		}
+	}
+	c.LegacyIndexPatterns = legacy
 	c.QueueSize = clampInt(c.QueueSize, d.QueueSize, 1, maxQueueSize)
 	c.MaxRequestBytes = clampInt(c.MaxRequestBytes, d.MaxRequestBytes, 1, maxBodyCapBytes)
 	c.MaxResponseBytes = clampInt(c.MaxResponseBytes, d.MaxResponseBytes, 1, maxBodyCapBytes)

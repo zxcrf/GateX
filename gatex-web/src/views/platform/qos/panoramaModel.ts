@@ -127,8 +127,9 @@ export async function fetchAllPublishedCatalogModels(signal?: AbortSignal): Prom
   const items: CatalogListItem[] = []
   let page = 1
   while (page <= MAX_FETCH_PAGES) {
-    const res = await listCatalogModels({ page, page_size: 100, status: 'published' }, signal)
-    items.push(...(res.items ?? []))
+    const res = await listCatalogModels({ page, page_size: 100, status: 'published', kind: 'standard' }, signal)
+    const batch = (res.items ?? []).filter((x): x is CatalogListItem => x.kind !== 'alias')
+    items.push(...batch)
     if (items.length >= res.total || (res.items?.length ?? 0) < 100) break
     page += 1
   }

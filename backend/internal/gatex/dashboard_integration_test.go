@@ -3,7 +3,6 @@
 package gatex_test
 
 import (
-	"encoding/json"
 	"fmt"
 	"strconv"
 	"testing"
@@ -12,15 +11,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/Wei-Shaw/sub2api/internal/gatex/httpapi"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/usage"
 )
-
-func anyMap(m map[string]map[string]any) map[string]any {
-	out := map[string]any{}
-	for k, v := range m {
-		out[k] = v
-	}
-	return out
-}
 
 // TestPlatformDashboardOverHTTP: the three /admin/dashboard reads answer the
 // platform admin and nobody else, and refuse bad input with 400.
@@ -48,8 +40,11 @@ VALUES ($1,$2,$3,$4,'m-a',10,$5,0,0,0,0,$8,$8,1,0,0,TRUE,$6,$7,$9)`,
 	paths := []string{
 		"/admin/dashboard/latency-summary?" + rng,
 		"/admin/dashboard/latency-trend?" + rng + "&granularity=hour",
-		"/admin/dashboard/users-ranking?" + rng + "&sort_by=requests&limit=5",
+		"/admin/dashboard/ranking?" + rng + "&sort_by=requests&usage=active",
 		"/admin/dashboard/models?" + rng,
+		"/admin/dashboard/usage-trend?" + rng + "&granularity=minute",
+		"/admin/dashboard/ranking?" + rng + "&dim=key",
+		"/admin/dashboard/users/" + strconv.FormatInt(k.bob.NativeUserID, 10) + "/performance?" + rng,
 	}
 	for _, p := range paths {
 		require.Equal(t, 200, k.call("GET", p, k.adm, nil).Status, p)
@@ -59,19 +54,21 @@ VALUES ($1,$2,$3,$4,'m-a',10,$5,0,0,0,0,$8,$8,1,0,0,TRUE,$6,$7,$9)`,
 		require.Equal(t, 401, k.call("GET", p, nil, nil).Status, p)
 	}
 
-	var sum map[string]map[string]any
+	var sum map[string]any
+	obj := func(key string) map[string]any { return sum[key].(map[string]any) }
 	r := k.call("GET", paths[0], k.adm, nil)
 	r.into(t, &sum)
-	require.Equal(t, []string{"duration", "tokens_per_second", "tpot", "ttft"}, jsonKeys(anyMap(sum)))
-	require.EqualValues(t, 3, sum["ttft"]["sample_count"])
-	require.InDelta(t, 200, sum["ttft"]["avg_ms"], 1e-9)
-	require.Equal(t, []string{"avg_ms", "p50_ms", "p90_ms", "p95_ms", "p99_ms", "sample_count"}, jsonKeys(sum["ttft"]))
-	require.Equal(t, []string{"avg", "p50", "p90", "p95", "p99", "sample_count"}, jsonKeys(sum["tokens_per_second"]))
+	require.Equal(t, []string{"duration", "incomplete", "requests", "stream_requests", "tokens_per_second", "tpot", "ttft", "ttft_censored"}, jsonKeys(sum))
+	require.EqualValues(t, 3, obj("ttft")["sample_count"])
+	require.InDelta(t, 200, obj("ttft")["avg_ms"], 1e-9)
+	require.EqualValues(t, []any{3.0, 3.0, 0.0, 0.0}, []any{sum["requests"], sum["stream_requests"], sum["ttft_censored"], sum["incomplete"]})
+	require.Equal(t, []string{"avg_ms", "p50_ms", "p90_ms", "p95_ms", "p99_ms", "sample_count"}, jsonKeys(obj("ttft")))
+	require.Equal(t, []string{"avg", "p50", "p90", "p95", "p99", "sample_count"}, jsonKeys(obj("tokens_per_second")))
 	// A filter reaches the query: only erin's key.
 	r = k.call("GET", paths[0]+"&api_key_id="+strconv.FormatInt(k.erinKey, 10), k.adm, nil)
 	r.into(t, &sum)
-	require.EqualValues(t, 1, sum["ttft"]["sample_count"])
-	require.InDelta(t, 300, sum["ttft"]["avg_ms"], 1e-9)
+	require.EqualValues(t, 1, obj("ttft")["sample_count"])
+	require.InDelta(t, 300, obj("ttft")["avg_ms"], 1e-9)
 
 	var tr struct {
 		Granularity string           `json:"granularity"`
@@ -80,17 +77,94 @@ VALUES ($1,$2,$3,$4,'m-a',10,$5,0,0,0,0,$8,$8,1,0,0,TRUE,$6,$7,$9)`,
 	k.call("GET", paths[1], k.adm, nil).into(t, &tr)
 	require.Equal(t, "hour", tr.Granularity)
 	require.Len(t, tr.Buckets, 1)
-	require.Equal(t, []string{"average_duration_ms", "average_ttft_ms", "date", "ttft_sample_count"}, jsonKeys(tr.Buckets[0]))
+	require.Equal(t, []string{"average_duration_ms", "average_ttft_ms", "date", "prefill_input_avg", "ttft_p50_ms", "ttft_p90_ms", "ttft_sample_count"}, jsonKeys(tr.Buckets[0]))
 	require.EqualValues(t, 3, tr.Buckets[0]["ttft_sample_count"])
+	// By the minute: one bucket, 06:10 in the database session zone, keyed as the latency trend is.
+	k.call("GET", "/admin/dashboard/latency-trend?"+rng+"&granularity=minute", k.adm, nil).into(t, &tr)
+	require.Equal(t, "minute", tr.Granularity)
+	require.Len(t, tr.Buckets, 1)
+	minuteKey := tr.Buckets[0]["date"]
+	var zone string
+	require.NoError(t, k.db.QueryRow(`SHOW TimeZone`).Scan(&zone))
+	sessionLoc, err := time.LoadLocation(zone)
+	require.NoError(t, err)
+	require.Equal(t, at.In(sessionLoc).Format("2006-01-02 15:04"), minuteKey)
 
-	var rk struct {
-		Ranking []map[string]any `json:"ranking"`
+	// The usage trend: upstream's points, field for field, by the same key.
+	var ut struct {
+		Granularity string           `json:"granularity"`
+		Trend       []map[string]any `json:"trend"`
 	}
-	r = k.call("GET", paths[2], k.adm, nil)
-	r.into(t, &rk)
-	require.Len(t, rk.Ranking, 2)
-	require.Equal(t, []string{"actual_cost", "cache_creation_tokens", "cache_read_tokens", "email", "input_tokens", "output_tokens", "requests", "tokens", "user_id", "username"}, jsonKeys(rk.Ranking[0]))
-	require.EqualValues(t, k.bob.NativeUserID, rk.Ranking[0]["user_id"], "by requests: bob has two")
+	k.call("GET", paths[4], k.adm, nil).into(t, &ut)
+	require.Equal(t, "minute", ut.Granularity)
+	require.Len(t, ut.Trend, 1)
+	require.Equal(t, []string{"actual_cost", "cache_creation_tokens", "cache_read_tokens", "cost", "date", "input_tokens", "output_tokens", "requests", "total_tokens"}, jsonKeys(ut.Trend[0]))
+	require.Equal(t, []any{minuteKey, 3.0, 30.0, 100.0, 130.0, 7.0}, []any{ut.Trend[0]["date"], ut.Trend[0]["requests"], ut.Trend[0]["input_tokens"], ut.Trend[0]["output_tokens"], ut.Trend[0]["total_tokens"], ut.Trend[0]["cost"]})
+	k.call("GET", paths[4]+"&api_key_id="+strconv.FormatInt(k.erinKey, 10), k.adm, nil).into(t, &ut)
+	require.EqualValues(t, 1, ut.Trend[0]["requests"], "the filter reaches the query")
+
+	type rankPage struct {
+		Total int64            `json:"total"`
+		Items []map[string]any `json:"items"`
+	}
+	var rk rankPage
+	k.call("GET", paths[2], k.adm, nil).into(t, &rk)
+	require.Len(t, rk.Items, 2)
+	require.EqualValues(t, 2, rk.Total)
+	require.EqualValues(t, k.bob.NativeUserID, rk.Items[0]["native_user_id"], "by requests: bob has two")
+	// The field names the page reads (gatex-web/src/api/usageRanking.ts).
+	require.Equal(t, []string{"cache_creation_tokens", "cache_hit_rate", "cache_read_tokens", "cost", "display_name", "email",
+		"gatex_user_id", "input_tokens", "isl", "known", "last_used_at", "latency", "member_id", "member_purged", "member_status",
+		"native_user_id", "osl", "output_tokens", "prefill_isl", "rank", "requests", "team_code", "team_deleted", "team_id", "team_name",
+		"total_tokens", "usage_requests"}, jsonKeys(rk.Items[0]))
+	require.Equal(t, []string{"incomplete", "stream_requests", "tpot_p50_ms", "tpot_p75_ms", "tpot_p90_ms", "tpot_p95_ms", "tpot_p99_ms", "tpot_samples",
+		"ttft_censored", "ttft_p50_ms", "ttft_p75_ms", "ttft_p90_ms", "ttft_p95_ms", "ttft_p99_ms", "ttft_samples"}, jsonKeys(rk.Items[0]["latency"].(map[string]any)))
+	var whole map[string]any
+	k.call("GET", paths[2], k.adm, nil).into(t, &whole)
+	require.Equal(t, []string{"active", "all", "dim", "items", "page", "page_size", "sort_by", "sort_order", "total", "totals", "unlisted"}, jsonKeys(whole))
+	totalKeys := []string{"cache_creation_tokens", "cache_read_tokens", "cost", "input_tokens", "output_tokens", "requests", "total_tokens"}
+	require.Equal(t, totalKeys, jsonKeys(whole["totals"].(map[string]any)))
+	require.Equal(t, totalKeys, jsonKeys(whole["unlisted"].(map[string]any)))
+	// A page further on: the same order, the total unchanged.
+	var page rankPage
+	k.call("GET", paths[2]+"&page=2&page_size=1", k.adm, nil).into(t, &page)
+	require.Len(t, page.Items, 1)
+	require.EqualValues(t, 2, page.Total)
+	require.Equal(t, rk.Items[1]["native_user_id"], page.Items[0]["native_user_id"])
+	// One user's experience: the provider distribution's figures over bob's two requests.
+	var up map[string]any
+	k.call("GET", paths[6], k.adm, nil).into(t, &up)
+	require.Equal(t, []string{"availability", "end", "errors", "overall", "routes", "start", "user_id"}, jsonKeys(up))
+	require.EqualValues(t, k.bob.NativeUserID, up["user_id"])
+	routes := up["routes"].([]any)
+	require.Len(t, routes, 1)
+	route := routes[0].(map[string]any)
+	require.Equal(t, []any{"m-a", "dash", 2.0}, []any{route["model"], route["name"], route["requests"]})
+	// The field names the page reads (gatex-web/src/api/dashboardAdmin.ts).
+	perfKeys := []string{"actual_cost", "cache_creation_tokens", "cache_hit_rate", "cache_read_tokens", "duration", "incomplete",
+		"input_tokens", "isl", "isl_dist", "osl", "osl_dist", "output_rate", "output_tokens", "prefill_isl", "prefill_isl_dist",
+		"prefill_tokens", "prompt_tokens", "requests", "stream_requests", "total_tokens", "tpot", "ttft", "ttft_censored", "usage_requests"}
+	require.Equal(t, perfKeys, jsonKeys(up["overall"].(map[string]any)))
+	require.Equal(t, []string{"account_id", "actual_cost", "cache_creation_tokens", "cache_hit_rate", "cache_read_tokens", "deleted", "duration",
+		"failed_attempts", "incomplete", "input_tokens", "isl", "isl_dist", "model", "name", "osl", "osl_dist", "other_upstream_models", "output_rate",
+		"output_tokens", "platform", "prefill_isl", "prefill_isl_dist", "prefill_tokens", "prompt_tokens", "requests", "stream_requests", "success_rate",
+		"total_tokens", "tpot", "ttft", "ttft_censored", "upstream_model", "usage_requests"}, jsonKeys(route))
+	require.Equal(t, []string{"avg", "p50", "p75", "p90", "p95", "p99", "samples"}, jsonKeys(route["ttft"].(map[string]any)))
+	require.Equal(t, []string{"final_failed", "rate", "recovered", "requests"}, jsonKeys(up["availability"].(map[string]any)))
+	require.EqualValues(t, 2, route["ttft"].(map[string]any)["samples"])
+	// The key filter reaches the query: erin's key has none of bob's requests.
+	k.call("GET", paths[6]+"&api_key_id="+strconv.FormatInt(k.erinKey, 10), k.adm, nil).into(t, &up)
+	require.Empty(t, up["routes"])
+	// 31 days at most, like the provider distribution; a user id must be one.
+	long := k.call("GET", "/admin/dashboard/users/"+strconv.FormatInt(k.bob.NativeUserID, 10)+"/performance?start_time=2025-01-01T00:00:00Z&end_time=2025-03-11T00:00:00Z", k.adm, nil)
+	require.Equal(t, 400, long.Status)
+	require.Equal(t, "GATEX_PROVIDERS_RANGE_TOO_LARGE", long.Reason)
+	for _, id := range []string{"0", "-1", "abc"} {
+		require.Equal(t, 400, k.call("GET", "/admin/dashboard/users/"+id+"/performance?"+rng, k.adm, nil).Status, id)
+	}
+
+	// The older users-ranking is gone; /dashboard/ranking replaced it.
+	require.Equal(t, 404, k.call("GET", "/admin/dashboard/users-ranking?"+rng, k.adm, nil).Status)
 	var md struct {
 		Models    []map[string]any `json:"models"`
 		StartDate string           `json:"start_date"`
@@ -105,20 +179,67 @@ VALUES ($1,$2,$3,$4,'m-a',10,$5,0,0,0,0,$8,$8,1,0,0,TRUE,$6,$7,$9)`,
 	k.call("GET", paths[3]+"&api_key_id="+strconv.FormatInt(k.erinKey, 10), k.adm, nil).into(t, &md)
 	require.Len(t, md.Models, 1, "the filter reaches the query")
 	require.EqualValues(t, 1, md.Models[0]["requests"])
-	var splitRk struct {
-		Ranking []map[string]any `json:"ranking"`
+
+	// The ranking: every member row, zero usage included; the dashboard's model filter.
+	var rank struct {
+		Total, Active int64
+		Items         []map[string]any
+		Totals        map[string]any
 	}
-	k.call("GET", paths[2]+"&model=m-a", k.adm, nil).into(t, &splitRk)
-	require.Len(t, splitRk.Ranking, 2)
-	require.Equal(t, []string{"actual_cost", "cache_creation_tokens", "cache_read_tokens", "email", "input_tokens", "output_tokens", "requests", "tokens", "user_id", "username"}, jsonKeys(splitRk.Ranking[0]))
-	var whole map[string]any
-	require.NoError(t, json.Unmarshal(r.Data, &whole))
-	require.Equal(t, []string{"end_date", "ranking", "sort_by", "start_date", "total_actual_cost", "total_cache_creation_tokens", "total_cache_read_tokens", "total_input_tokens", "total_output_tokens", "total_requests", "total_tokens"}, jsonKeys(whole))
-	require.Equal(t, "requests", whole["sort_by"])
-	require.Equal(t, "2025-03-10", whole["start_date"])
-	require.Equal(t, "2025-03-10", whole["end_date"])
-	k.call("GET", "/admin/dashboard/users-ranking?"+rng+"&sort_by=cost&limit=1", k.adm, nil).into(t, &rk)
-	require.EqualValues(t, k.erin.NativeUserID, rk.Ranking[0]["user_id"], "by cost: erin spent 5")
+	rr := k.call("GET", "/admin/dashboard/ranking?"+rng+"&sort_by=cost", k.adm, nil)
+	require.Equal(t, 200, rr.Status, rr.raw)
+	rr.into(t, &rank)
+	require.Greater(t, rank.Total, int64(2), "members without usage are rows too")
+	require.EqualValues(t, 2, rank.Active)
+	require.EqualValues(t, k.erin.NativeUserID, rank.Items[0]["native_user_id"])
+	require.Equal(t, true, rank.Items[0]["known"])
+	require.EqualValues(t, 3, rank.Totals["requests"])
+	rr = k.call("GET", "/admin/dashboard/ranking?"+rng+"&model=m-b&usage=active", k.adm, nil)
+	rr.into(t, &rank)
+	require.Zero(t, rank.Total)
+	keyRank := k.call("GET", "/admin/dashboard/ranking?"+rng+"&dim=key&usage=active", k.adm, nil)
+	require.Equal(t, 200, keyRank.Status, keyRank.raw)
+	keyRank.into(t, &rank)
+	require.EqualValues(t, 2, rank.Total)
+	// A key row adds the key fields (the empty ones are left out).
+	require.Subset(t, jsonKeys(rank.Items[0]), []string{"key_id", "key_name", "masked_key", "key_status", "key_created_at", "native_user_id", "known"})
+	// Only masked keys: no key value of the listed rows is in the body.
+	for _, id := range []int64{k.bobKey, k.erinKey} {
+		var value string
+		require.NoError(t, k.db.QueryRow(`SELECT key FROM api_keys WHERE id = $1`, id).Scan(&value))
+		require.NotContains(t, keyRank.raw, value)
+	}
+	noForbidden(t, keyRank.raw, "the platform key ranking")
+	require.Equal(t, "miss", k.call("GET", "/admin/dashboard/ranking?"+rng+"&page_size=7", k.adm, nil).Header.Get("X-Dashboard-Cache"))
+	require.Equal(t, "hit", k.call("GET", "/admin/dashboard/ranking?"+rng+"&page_size=7", k.adm, nil).Header.Get("X-Dashboard-Cache"))
+	require.Equal(t, "miss", k.call("GET", "/admin/dashboard/ranking?"+rng+"&page_size=7&q=bob", k.adm, nil).Header.Get("X-Dashboard-Cache"))
+	// The key is built after normalizing: the defaults and the old sort names
+	// share an entry, and the values cannot run into each other.
+	require.Equal(t, "hit", k.call("GET", "/admin/dashboard/ranking?"+rng+"&page_size=7&dim=user&sort_by=tokens&sort_order=DESC", k.adm, nil).Header.Get("X-Dashboard-Cache"))
+	require.Equal(t, "miss", k.call("GET", "/admin/dashboard/ranking?"+rng+"&page_size=7&q=bob+x", k.adm, nil).Header.Get("X-Dashboard-Cache"))
+	require.Equal(t, 400, k.call("GET", "/admin/dashboard/ranking?"+rng+"&page_size=7&dim=user+x&q=bob", k.adm, nil).Status)
+	// The CSV export's one page (bigger than the cards show) bypasses the
+	// cache, twice alike; a size above the cap is read at the cap, and said.
+	// The boundary: the cards' largest page (100) is cached, 101 is not.
+	require.Equal(t, "miss", k.call("GET", "/admin/dashboard/ranking?"+rng+"&page_size=100", k.adm, nil).Header.Get("X-Dashboard-Cache"))
+	require.Equal(t, "hit", k.call("GET", "/admin/dashboard/ranking?"+rng+"&page_size=100", k.adm, nil).Header.Get("X-Dashboard-Cache"))
+	for range 2 {
+		require.Empty(t, k.call("GET", "/admin/dashboard/ranking?"+rng+"&page_size=101", k.adm, nil).Header.Get("X-Dashboard-Cache"))
+	}
+	for range 2 {
+		ex := k.call("GET", "/admin/dashboard/ranking?"+rng+"&sort_by=cost&page_size=9999", k.adm, nil)
+		require.Equal(t, 200, ex.Status, ex.raw)
+		require.Empty(t, ex.Header.Get("X-Dashboard-Cache"))
+		var all struct {
+			Total    int64 `json:"total"`
+			PageSize int   `json:"page_size"`
+			Items    []map[string]any
+		}
+		ex.into(t, &all)
+		require.Equal(t, usage.MaxRankPageSize, all.PageSize)
+		require.Len(t, all.Items, int(all.Total))
+		require.EqualValues(t, k.erin.NativeUserID, all.Items[0]["native_user_id"])
+	}
 
 	bad := []string{
 		"/admin/dashboard/latency-summary",
@@ -128,15 +249,14 @@ VALUES ($1,$2,$3,$4,'m-a',10,$5,0,0,0,0,$8,$8,1,0,0,TRUE,$6,$7,$9)`,
 		"/admin/dashboard/latency-summary?" + rng + "&user_id=x",
 		"/admin/dashboard/latency-summary?" + rng + "&group_id=0x1",
 		"/admin/dashboard/latency-trend?" + rng + "&granularity=week",
-		"/admin/dashboard/latency-trend?" + rng + "&granularity=minute",
-		"/admin/dashboard/users-ranking?" + rng + "&sort_by=price",
-		"/admin/dashboard/users-ranking?" + rng + "&sort_by=",
-		"/admin/dashboard/users-ranking?" + rng + "&limit=0",
-		"/admin/dashboard/users-ranking?" + rng + "&limit=51",
-		"/admin/dashboard/users-ranking?" + rng + "&limit=abc",
-		"/admin/dashboard/users-ranking?" + rng + "&limit=%2B5",
-		"/admin/dashboard/users-ranking?" + rng + "&limit=-5",
-		"/admin/dashboard/users-ranking?" + rng + "&limit=%205",
+		"/admin/dashboard/latency-trend?" + rng + "&granularity=second",
+		"/admin/dashboard/usage-trend?" + rng + "&granularity=week",
+		"/admin/dashboard/ranking",
+		"/admin/dashboard/ranking?" + rng + "&sort_by=price",
+		"/admin/dashboard/ranking?" + rng + "&dim=team",
+		"/admin/dashboard/ranking?" + rng + "&page=0",
+		"/admin/dashboard/ranking?" + rng + "&q=%00",
+		"/admin/dashboard/ranking?" + rng + "&group_id=x",
 	}
 	for _, p := range bad {
 		got := k.call("GET", p, k.adm, nil)
@@ -144,11 +264,14 @@ VALUES ($1,$2,$3,$4,'m-a',10,$5,0,0,0,0,$8,$8,1,0,0,TRUE,$6,$7,$9)`,
 		require.Equal(t, httpapi.ReasonInvalidRequest, got.Reason, p)
 	}
 	for p, reason := range map[string]string{
-		"/admin/dashboard/latency-summary?start_time=2025-03-11&end_time=2025-03-10":                "GATEX_INVALID_RANGE",
-		"/admin/dashboard/latency-trend?start_time=2025-01-01&end_time=2025-12-31":                  "GATEX_RANGE_TOO_LARGE",
-		"/admin/dashboard/users-ranking?start_time=2025-01-01&end_time=2025-12-31":                  "GATEX_RANGE_TOO_LARGE",
-		"/admin/dashboard/users-ranking?start_time=2025-03-10&end_time=2025-03-10+00:00":            "GATEX_INVALID_RANGE",
-		"/admin/dashboard/latency-trend?start_time=2025-03-01&end_time=2025-03-09&granularity=hour": "GATEX_HOURLY_RANGE_TOO_LARGE",
+		"/admin/dashboard/latency-summary?start_time=2025-03-11&end_time=2025-03-10":                              "GATEX_INVALID_RANGE",
+		"/admin/dashboard/latency-trend?start_time=2025-01-01&end_time=2025-12-31":                                "GATEX_RANGE_TOO_LARGE",
+		"/admin/dashboard/ranking?start_time=2025-01-01&end_time=2025-12-31":                                      "GATEX_RANGE_TOO_LARGE",
+		"/admin/dashboard/ranking?start_time=2025-03-10&end_time=2025-03-10+00:00":                                "GATEX_INVALID_RANGE",
+		"/admin/dashboard/latency-trend?start_time=2025-03-01&end_time=2025-03-09&granularity=hour":               "GATEX_HOURLY_RANGE_TOO_LARGE",
+		"/admin/dashboard/latency-trend?start_time=2025-03-10T00:00&end_time=2025-03-11T00:01&granularity=minute": "GATEX_MINUTE_RANGE_TOO_LARGE",
+		"/admin/dashboard/usage-trend?start_time=2025-03-10T00:00&end_time=2025-03-11T00:01&granularity=minute":   "GATEX_MINUTE_RANGE_TOO_LARGE",
+		"/admin/dashboard/usage-trend?start_time=2025-03-01&end_time=2025-03-09&granularity=hour":                 "GATEX_HOURLY_RANGE_TOO_LARGE",
 	} {
 		got := k.call("GET", p, k.adm, nil)
 		require.Equal(t, []any{400, reason}, []any{got.Status, got.Reason}, "%s: %s", p, got.raw)
@@ -157,16 +280,16 @@ VALUES ($1,$2,$3,$4,'m-a',10,$5,0,0,0,0,$8,$8,1,0,0,TRUE,$6,$7,$9)`,
 	zoned := k.call("GET", "/admin/dashboard/latency-summary?start_time=2025-03-10+08:00&end_time=2025-03-11+08:00&timezone=Asia/Shanghai", k.adm, nil)
 	require.Equal(t, 200, zoned.Status, zoned.raw)
 	zoned.into(t, &sum)
-	require.EqualValues(t, 3, sum["ttft"]["sample_count"], "06:10 UTC is inside 08:00-08:00 Shanghai")
+	require.EqualValues(t, 3, obj("ttft")["sample_count"], "06:10 UTC is inside 08:00-08:00 Shanghai")
 	zoned = k.call("GET", "/admin/dashboard/latency-summary?start_time=2025-03-10T06:11&end_time=2025-03-11T06:11&timezone=UTC", k.adm, nil)
 	zoned.into(t, &sum)
-	require.EqualValues(t, 0, sum["ttft"]["sample_count"], "one minute after the rows")
+	require.EqualValues(t, 0, obj("ttft")["sample_count"], "one minute after the rows")
 
 	// The answer is cached per full parameter set: with the rows gone, the same
 	// request is answered from the cache (no query), any changed parameter is not.
 	first := k.call("GET", paths[0], k.adm, nil)
 	require.Equal(t, "hit", first.Header.Get("X-Dashboard-Cache"), "paths[0] was asked before")
-	_, err := k.db.Exec(`DELETE FROM usage_logs`)
+	_, err = k.db.Exec(`DELETE FROM usage_logs`)
 	require.NoError(t, err)
 	again := k.call("GET", paths[0], k.adm, nil)
 	require.Equal(t, "hit", again.Header.Get("X-Dashboard-Cache"))
@@ -174,7 +297,7 @@ VALUES ($1,$2,$3,$4,'m-a',10,$5,0,0,0,0,$8,$8,1,0,0,TRUE,$6,$7,$9)`,
 	changed := k.call("GET", paths[0]+"&user_id="+strconv.FormatInt(k.bob.NativeUserID, 10), k.adm, nil)
 	require.Equal(t, "miss", changed.Header.Get("X-Dashboard-Cache"))
 	changed.into(t, &sum)
-	require.EqualValues(t, 0, sum["ttft"]["sample_count"], "a new parameter set queries the database")
+	require.EqualValues(t, 0, obj("ttft")["sample_count"], "a new parameter set queries the database")
 	tz := k.call("GET", paths[0]+"&timezone=Europe/Berlin", k.adm, nil)
 	require.Equal(t, "miss", tz.Header.Get("X-Dashboard-Cache"), "timezone is part of the key")
 	// The new parameters are part of the key (the rows are gone: a miss is empty).
@@ -184,12 +307,13 @@ VALUES ($1,$2,$3,$4,'m-a',10,$5,0,0,0,0,$8,$8,1,0,0,TRUE,$6,$7,$9)`,
 		paths[3] + "&model=m-a",
 		paths[3] + "&group_id=" + strconv.FormatInt(k.group, 10),
 		paths[2] + "&model=m-b",
-		paths[2] + "&api_key_id=" + strconv.FormatInt(k.erinKey, 10),
 		paths[2] + "&group_id=" + strconv.FormatInt(k.group, 10),
+		paths[2] + "&page_size=6",
 	} {
 		require.Equal(t, "miss", k.call("GET", p, k.adm, nil).Header.Get("X-Dashboard-Cache"), p)
 	}
 	rank2 := k.call("GET", paths[2], k.adm, nil)
 	require.Equal(t, "hit", rank2.Header.Get("X-Dashboard-Cache"))
-	require.Equal(t, "miss", k.call("GET", "/admin/dashboard/users-ranking?"+rng+"&sort_by=requests&limit=6", k.adm, nil).Header.Get("X-Dashboard-Cache"))
+	// api_key_id means nothing for a ranking: dropped, so the same entry.
+	require.Equal(t, "hit", k.call("GET", paths[2]+"&api_key_id="+strconv.FormatInt(k.erinKey, 10), k.adm, nil).Header.Get("X-Dashboard-Cache"))
 }

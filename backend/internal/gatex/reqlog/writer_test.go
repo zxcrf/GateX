@@ -509,7 +509,7 @@ func TestEncodeIndexUsesCompletionUTCMonth(t *testing.T) {
 	require.NoError(t, err)
 	docs := parseBulk(t, lines)
 	require.Len(t, docs, 1)
-	require.Equal(t, "sub2api-gateway-body-log-2025.12", docs[0].index)
+	require.Equal(t, "gatex-body-log-2025.12", docs[0].index)
 	require.Equal(t, `x"quoted`, docs[0].id)
 	require.Equal(t, `x"quoted`, docs[0].str("client_request_id"))
 	require.Equal(t, "2025-12-31T16:30:00.500Z", docs[0].str("@timestamp"))

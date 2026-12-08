@@ -1078,7 +1078,7 @@ default:
   # 新用户默认设置
   # Max concurrent requests per user
   # 每用户最大并发请求数
-  user_concurrency: 5
+  user_concurrency: 500
   # Initial balance for new users
   # 新用户初始余额
   user_balance: 0
@@ -1355,3 +1355,19 @@ image_storage:
   presign_expiry_hours: 24
   # 当上游返回的是图片 url 时，下载该图片再转存的字节上限（默认 32MB）
   max_download_bytes: 33554432
+
+# =============================================================================
+# GateX 私有协议小模型固定入口（docs/gatex/custom-passthrough.md）
+# =============================================================================
+# 调用方按上游原路径调用（如 POST /gc_tele/asr），请求原样转发到该模型编码在
+# 「模型供应商」里配置的账号（协议选「私有协议透传」，Base URL 填完整服务地址），
+# 每次调用记一条零费用记录。带有效 GateX Key 的调用记在该 Key 名下；不带 Key 或
+# 带的不是 GateX Key 时放行，记在 GateX 自动创建的系统账号「小模型固定入口」名下。
+# 客户的 17 条路径已内置，现场只需打开开关（或环境变量 GATEX_FIXED_PASSTHROUGH_ENABLED=true）。
+# 需要增删路径时再写 routes（整体替换内置列表），例如：
+#   routes:
+#     - { path: /gc_tele/asr, model: whisper-asr }
+# 路径不能与网关已有路由重复，重复时进程启动失败并指出是哪条。
+gatex:
+  fixed_passthrough:
+    enabled: false

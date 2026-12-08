@@ -109,7 +109,7 @@ func appendUsageLogModelWhereCondition(conditions []string, args []any, model st
 	if strings.TrimSpace(model) == "" {
 		return conditions, args
 	}
-	conditions = append(conditions, fmt.Sprintf("%s = $%d", resolveModelDimensionExpression(source), len(args)+1))
+	conditions = append(conditions, usageLogModelFilterPredicate(source, len(args)+1)) // GATEX-HOOK: a standard model's calls through its aliases
 	args = append(args, model)
 	return conditions, args
 }
@@ -133,7 +133,7 @@ func appendUsageLogModelQueryFilter(query string, args []any, model string, sour
 	if strings.TrimSpace(model) == "" {
 		return query, args
 	}
-	query += fmt.Sprintf(" AND %s = $%d", resolveModelDimensionExpression(source), len(args)+1)
+	query += " AND " + usageLogModelFilterPredicate(source, len(args)+1) // GATEX-HOOK: a standard model's calls through its aliases
 	args = append(args, model)
 	return query, args
 }

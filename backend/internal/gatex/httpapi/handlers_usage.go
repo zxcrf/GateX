@@ -271,6 +271,9 @@ func platformRecordFilter(c *gin.Context) (f usage.PlatformRecordFilter, ok bool
 	if f.BillingMode, ok = queryText(c, "billing_mode", 32); !ok {
 		return f, false
 	}
+	if f.AuditVerdict, ok = queryText(c, "audit_verdict", 32); !ok {
+		return f, false
+	}
 	if c.Query("upstream_model_mismatch") != "" {
 		v, ok := queryBool(c, "upstream_model_mismatch")
 		if !ok {
@@ -358,13 +361,8 @@ func (a *API) usageTrend(c *gin.Context) {
 	if !ok {
 		return
 	}
-	gran := c.Query("granularity")
-	switch gran {
-	case "":
-		gran = usage.GranularityDay
-	case usage.GranularityDay, usage.GranularityHour:
-	default:
-		failReason(c, http.StatusBadRequest, ReasonInvalidRequest, "invalid granularity")
+	gran, ok := queryGranularity(c)
+	if !ok {
 		return
 	}
 	loc, ok := strictLocation(c)

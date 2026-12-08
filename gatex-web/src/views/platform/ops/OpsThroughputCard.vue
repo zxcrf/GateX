@@ -1,6 +1,6 @@
 <template>
   <!-- 吞吐趋势: requests per second on the left, tokens per second on the right -->
-  <OpsCard :title="title ?? t('ops.chart.throughput')" :heading="heading" data-test="ops-throughput-trend">
+  <OpsCard :title="title ?? t('ops.chart.throughput')" data-test="ops-throughput-trend">
     <template #action><span v-if="stale" class="text-caption text-warning-700" data-test="ops-stale-throughput-trend">{{ stale }}</span></template>
     <!-- Click a group (or, without groups, a platform) to make it the page's filter. -->
     <div v-if="pickable && chips.length && !empty" class="mb-3 flex flex-wrap gap-2" data-test="ops-chips">
@@ -30,8 +30,8 @@ import { useI18n } from 'vue-i18n'
 import type { OpsSnapshot } from '@/api/ops'
 import { platformLabel } from '@/api/limits'
 import { GxSkeleton, GxEmpty } from '@/components/base'
-import { LineChart, type ChartSeries } from '@/components/charts'
-import { formatNumber } from '@/components/house'
+import { LineChart, METRIC_COLOURS as C, type ChartSeries } from '@/components/charts'
+import { formatCompact, formatNumber } from '@/components/house'
 import PanelError from '@/views/dashboard/PanelError.vue'
 import { num } from './loaded'
 import { bucketLabel } from './opsFilters'
@@ -51,27 +51,28 @@ const props = withDefaults(
     pickable?: boolean
     /** The dashboard calls it 实时吞吐. */
     title?: string
-    /** The title is a panel's heading (the dashboard's), not a tile's. */
-    heading?: boolean
     /** The label of a bucket on the axis: the browser's wall clock unless the page says another. */
     label?: (iso: string, long: boolean) => string
     /** The height of the chart in px. */
     height?: number
   }>(),
-  { pickable: true, title: undefined, heading: false, label: bucketLabel, height: 180 }
+  { pickable: true, title: undefined, label: bucketLabel, height: 160 }
 )
 const emit = defineEmits<{ (e: 'selectPlatform', platform: string): void; (e: 'selectGroup', id: number): void; (e: 'retry'): void }>()
 const { t } = useI18n()
 
 const rate = (v: number): string => (v >= 100 ? formatNumber(v) : String(Number(v.toFixed(2))))
+/** A tick of an axis: a rate below a thousand as it is (0.25), from a thousand up compact (200K, not 200000). */
+const tick = (v: number): string => (v >= 1000 ? formatCompact(v) : String(v))
 
 const trend = computed(() => props.snapshot?.throughput_trend)
 const series = computed<ChartSeries[]>(() => {
   const pts = trend.value?.points ?? []
   const label = (p: { bucket_start: string }) => props.label(p.bucket_start, props.longWindow)
   return [
-    { key: 'qps', label: t('ops.qps'), formatTick: String, points: pts.map((p) => ({ label: label(p), value: num(p.qps) })) },
-    { key: 'tps', label: t('ops.tps'), axis: 'right', colour: 1, formatValue: rate, formatTick: String, points: pts.map((p) => ({ label: label(p), value: num(p.tps) })) }
+    // The requests' navy and the tokens' blue of every chart (metricColours.ts).
+    { key: 'qps', label: t('ops.qps'), colour: C.requests, formatTick: tick, points: pts.map((p) => ({ label: label(p), value: num(p.qps) })) },
+    { key: 'tps', label: t('ops.tps'), axis: 'right', colour: C.tokens, formatValue: rate, formatTick: tick, points: pts.map((p) => ({ label: label(p), value: num(p.tps) })) }
   ]
 })
 

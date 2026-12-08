@@ -13,6 +13,33 @@
         autocomplete="off"
       />
 
+      <!-- A key's value is fixed once it exists, so the choice is offered on create only. -->
+      <fieldset v-if="!editing" class="gx-form-item" data-test="key-mode">
+        <legend class="gx-form-label">{{ t('keys.form.keyMode') }}</legend>
+        <div class="flex gap-4">
+          <label class="gx-check-label">
+            <input v-model="form.key_mode" type="radio" name="key-mode" value="auto" class="gx-radio" data-test="key-mode-auto" />{{ t('keys.form.keyModeAuto') }}
+          </label>
+          <label class="gx-check-label">
+            <input v-model="form.key_mode" type="radio" name="key-mode" value="custom" class="gx-radio" data-test="key-mode-custom" />{{ t('keys.form.keyModeCustom') }}
+          </label>
+        </div>
+        <GxInput
+          v-if="form.key_mode === 'custom'"
+          id="key-custom"
+          v-model="form.custom_key"
+          class="mt-2"
+          :aria-label="t('keys.form.customKeyLabel')"
+          :placeholder="t('keys.form.customKeyPlaceholder')"
+          :hint="t('keys.form.customKeyHint')"
+          :error="errors.custom_key"
+          autocomplete="off"
+          autocapitalize="off"
+          spellcheck="false"
+          data-test="custom-key"
+        />
+      </fieldset>
+
       <div class="gx-form-item">
         <label for="key-group" class="gx-form-label"><span class="mr-1 text-danger-500" aria-hidden="true">*</span>{{ t('keys.form.group') }}</label>
         <GxSelect
@@ -103,7 +130,8 @@ import type { ApiKey, Group } from '@/api/types'
 import { GxButton, GxConfirmDialog, GxDrawer, GxInput, GxSelect, GxTextArea, useToast } from '@/components/base'
 import { encodeEntities, formatDate } from '@/components/house'
 import { GxIcon } from '@/components/icons'
-import { blankForm, createPayload, expiresInDays, formFromKey, updatePayload, type FormState } from './keyPayload'
+import { errorKey, errorMessage } from '@/api/errors'
+import { blankForm, createPayload, customKeyProblem, expiresInDays, formFromKey, updatePayload, type CustomKeyProblem, type FormState } from './keyPayload'
 
 const props = defineProps<{ show: boolean; editing: ApiKey | null; groups: Group[] }>()
 const emit = defineEmits<{ (e: 'close'): void; (e: 'saved', key: ApiKey, created: boolean): void }>()
@@ -169,6 +197,14 @@ watch(
 for (const k of Object.keys(blankForm()) as Array<keyof FormState>) {
   watch(() => form[k], () => delete errors[k])
 }
+// Switching to a typed-in key: the field appears, so put the cursor in it; switching back drops its message.
+watch(
+  () => form.key_mode,
+  (mode) => {
+    delete errors.custom_key
+    if (mode === 'custom') void nextTick(() => focusField('key-custom'))
+  }
+)
 
 const groupOptions = computed(() => {
   const opts = props.groups.map((g) => ({ value: g.id, label: g.name }))
@@ -191,6 +227,7 @@ function discard() {
 const badNum = (s: string): boolean => s.trim() !== '' && !(Number.isFinite(Number(s)) && Number(s) >= 0)
 const FIELD_IDS: Record<string, string> = {
   name: 'key-name',
+  custom_key: 'key-custom',
   group_id: 'key-group',
   quota: 'key-quota',
   expires: 'key-expires',
@@ -199,11 +236,24 @@ const FIELD_IDS: Record<string, string> = {
   rate_limit_7d: 'key-rl7d'
 }
 
+const CUSTOM_KEY_MESSAGES: Record<CustomKeyProblem, string> = {
+  required: 'keys.form.customKeyRequired',
+  invalidChars: 'keys.form.customKeyInvalidChars',
+  tooShort: 'keys.form.customKeyTooShort',
+  tooLong: 'keys.form.customKeyTooLong'
+}
+/** Upstream's refusals of a typed-in key value (APIKeyService.Create): shown under the key field, not in a toast. */
+const CUSTOM_KEY_REASONS = new Set(['API_KEY_EXISTS', 'API_KEY_TOO_SHORT', 'API_KEY_TOO_LONG', 'API_KEY_INVALID_CHARS', 'API_KEY_RATE_LIMITED'])
+
 function validate(): boolean {
   for (const k of Object.keys(errors)) delete errors[k]
   const name = form.name.trim()
   if (!name) errors.name = t('keys.form.nameRequired')
   else if (encodeEntities(name).length > 100) errors.name = t('keys.form.nameTooLong')
+  if (!props.editing && form.key_mode === 'custom') {
+    const problem = customKeyProblem(form.custom_key)
+    if (problem) errors.custom_key = t(CUSTOM_KEY_MESSAGES[problem])
+  }
   if (form.group_id === null) errors.group_id = t('keys.form.groupRequired')
   if (badNum(form.quota)) errors.quota = t('keys.form.numberInvalid')
   for (const k of ['rate_limit_5h', 'rate_limit_1d', 'rate_limit_7d'] as const) {
@@ -262,7 +312,12 @@ async function submit() {
       emit('saved', saved, true)
     }
   } catch (e) {
-    toast.error((e as { message?: string }).message || t('keys.toast.saveFailed'))
+    if (!props.editing && form.key_mode === 'custom' && CUSTOM_KEY_REASONS.has(errorKey(e))) {
+      errors.custom_key = errorMessage(e)
+      await markInvalid()
+    } else {
+      toast.error(errorMessage(e, t('keys.toast.saveFailed')))
+    }
   } finally {
     submitting.value = false
   }

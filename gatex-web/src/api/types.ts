@@ -545,6 +545,31 @@ export interface UsageMetrics {
   total_tokens: number
 }
 
+/**
+ * A user's first-token and per-output-token times over the window (ms): TTFT over the streamed requests with a first
+ * token (a stream that never got one counts with its duration, a lower bound), TPOT over the streamed ones with at least
+ * 10 output tokens (the dashboard's TTFT / TPOT rules); the percentiles of the provider distribution. A percentile is
+ * null without a sample. The last three are the population: the streamed requests (the TPOT coverage is
+ * `tpot_samples / stream_requests`), the streams without a first token, the streams cut before their usage.
+ */
+export interface UserLatency {
+  ttft_samples: number
+  ttft_p50_ms: number | null
+  ttft_p75_ms: number | null
+  ttft_p90_ms: number | null
+  ttft_p95_ms: number | null
+  ttft_p99_ms: number | null
+  tpot_samples: number
+  tpot_p50_ms: number | null
+  tpot_p75_ms: number | null
+  tpot_p90_ms: number | null
+  tpot_p95_ms: number | null
+  tpot_p99_ms: number | null
+  stream_requests: number
+  ttft_censored: number
+  incomplete: number
+}
+
 /** usage/usage.go:72 MemberUsage */
 export interface MemberUsage extends UsageMetrics {
   member_id: number
@@ -557,6 +582,8 @@ export interface MemberUsage extends UsageMetrics {
   member_status: string
   cost: number
   today_cost: number
+  /** The member's TTFT / TPOT over the range; absent when the member made no request in it. */
+  latency?: UserLatency
 }
 
 /** usage/usage.go:88 TeamCost (own members only; `subtree_cost` includes descendants) */

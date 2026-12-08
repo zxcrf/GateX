@@ -21,6 +21,18 @@ import (
 // Embeddings handles the OpenAI-compatible Embeddings API.
 // POST /v1/embeddings
 func (h *OpenAIGatewayHandler) Embeddings(c *gin.Context) {
+	h.embeddingsLike(c, service.OpenAITextEndpointEmbeddings)
+}
+
+// Rerank handles the rerank API (Jina / Cohere / vLLM / SiliconFlow shape:
+// model, query, documents). It is forwarded as it is to {base}/v1/rerank on the
+// same accounts, scheduling and billing as embeddings. GATEX-HOOK
+// POST /v1/rerank
+func (h *OpenAIGatewayHandler) Rerank(c *gin.Context) {
+	h.embeddingsLike(c, service.OpenAITextEndpointRerank)
+}
+
+func (h *OpenAIGatewayHandler) embeddingsLike(c *gin.Context, ep service.OpenAITextEndpoint) {
 	streamStarted := false
 	requestStart := time.Now()
 
@@ -37,7 +49,7 @@ func (h *OpenAIGatewayHandler) Embeddings(c *gin.Context) {
 	}
 	reqLog := requestLogger(
 		c,
-		"handler.openai_gateway.embeddings",
+		"handler.openai_gateway."+ep.Name(),
 		zap.Int64("user_id", subject.UserID),
 		zap.Int64("api_key_id", apiKey.ID),
 		zap.Any("group_id", apiKey.GroupID),
@@ -79,7 +91,7 @@ func (h *OpenAIGatewayHandler) Embeddings(c *gin.Context) {
 	reqLog = reqLog.With(zap.String("model", reqModel))
 	setOpsRequestContext(c, reqModel, false)
 	setOpsEndpointContext(c, "", int16(service.RequestTypeSync))
-	if decision := h.checkSecurityAudit(c, reqLog, apiKey, subject, "openai_embeddings", reqModel, body); decision != nil && !decision.AllowNextStage {
+	if decision := h.checkSecurityAudit(c, reqLog, apiKey, subject, "openai_"+ep.Name(), reqModel, body); decision != nil && !decision.AllowNextStage {
 		h.openAISecurityAuditError(c, decision)
 		return
 	}
@@ -210,7 +222,7 @@ func (h *OpenAIGatewayHandler) Embeddings(c *gin.Context) {
 					accountReleaseFunc()
 				}
 			}()
-			return h.gatewayService.ForwardEmbeddings(c.Request.Context(), c, account, forwardBody, "")
+			return h.gatewayService.ForwardOpenAITextEndpoint(c.Request.Context(), c, account, forwardBody, "", ep)
 		}()
 
 		forwardDurationMs := time.Since(forwardStart).Milliseconds()
@@ -290,7 +302,7 @@ func (h *OpenAIGatewayHandler) Embeddings(c *gin.Context) {
 				PricingAt:          pricingAt,
 			}); err != nil {
 				logger.L().With(
-					zap.String("component", "handler.openai_gateway.embeddings"),
+					zap.String("component", "handler.openai_gateway."+ep.Name()),
 					zap.Int64("user_id", subject.UserID),
 					zap.Int64("api_key_id", apiKey.ID),
 					zap.Any("group_id", apiKey.GroupID),

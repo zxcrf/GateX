@@ -494,6 +494,9 @@ export function teamUsageRoutes(ctx: TeamUsageCtx): Record<string, Handler> {
       })
     return [...members, ...strays]
   }
+  /** The mock's usage audit of the calls: every 7th row's source was judged farming, every 11th's suspicious. */
+  const auditOf = (r: PlatformUsageRecordRaw): 'farming' | 'suspicious' | null => (r.id % 7 === 0 ? 'farming' : r.id % 11 === 0 ? 'suspicious' : null)
+  const auditIs = (r: PlatformUsageRecordRaw, want: string): boolean => (want === 'flagged' ? auditOf(r) !== null : auditOf(r) === want)
   /** The stored flag, as the server's `IS TRUE` / `IS FALSE` reads it: a row without one matches neither. */
   const mismatchIs = (r: PlatformUsageRecordRaw, want: boolean): boolean => r.upstream_model_mismatch === want
   const tokensOf = (r: PlatformUsageRecordRaw): number => r.input_tokens + r.output_tokens + r.cache_creation_tokens + r.cache_read_tokens
@@ -689,6 +692,7 @@ export function teamUsageRoutes(ctx: TeamUsageCtx): Record<string, Handler> {
       if (p.request_type !== undefined && !['unknown', 'sync', 'stream', 'ws_v2', 'cyber', 'live'].includes(str(p.request_type))) bad('invalid request_type')
       if (p.stream !== undefined && !['0', '1', 'true', 'false'].includes(str(p.stream))) bad('invalid stream')
       if (p.billing_mode !== undefined && !['token', 'per_request', 'image', 'video'].includes(str(p.billing_mode))) bad('invalid filter')
+      if (p.audit_verdict !== undefined && !['farming', 'suspicious', 'flagged'].includes(str(p.audit_verdict))) bad('invalid filter')
       idLengths(p)
       const ip = str(p.client_ip).trim()
       if (ip && !/^(\d{1,3}(\.\d{1,3}){3}|[0-9a-fA-F:]+:[0-9a-fA-F:.]*)$/.test(ip)) bad('invalid client_ip')
@@ -720,6 +724,7 @@ export function teamUsageRoutes(ctx: TeamUsageCtx): Record<string, Handler> {
         if (p.billing_type !== undefined && r.billing_type !== Number(p.billing_type)) return false
         if (p.billing_mode !== undefined && (r.billing_mode || 'token') !== str(p.billing_mode)) return false
         if (p.upstream_model_mismatch !== undefined && !mismatchIs(r, truthy(p.upstream_model_mismatch))) return false
+        if (p.audit_verdict !== undefined && !auditIs(r, str(p.audit_verdict))) return false
         for (const b of bounds) {
           if (b.lo === null && b.hi === null) continue
           const v = value[b.n](r)

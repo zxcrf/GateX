@@ -39,6 +39,8 @@ const (
 	MaxRecordPageSize     = 100
 	// MaxHourlyRange is the longest range served with hourly buckets.
 	MaxHourlyRange = 7 * 24 * time.Hour
+	// MaxMinuteRange is the longest range served with minute buckets (1440 of them).
+	MaxMinuteRange = 24 * time.Hour
 )
 
 // Every usage read of this file and of trend.go runs through readTx. They are
@@ -58,6 +60,8 @@ var (
 	ErrInvalidCursor = errors.New("gatex usage: invalid cursor")
 	// ErrHourlyRangeTooLarge: hourly buckets were asked for more than MaxHourlyRange.
 	ErrHourlyRangeTooLarge = errors.New("gatex usage: hourly buckets are limited to 7 days")
+	// ErrMinuteRangeTooLarge: minute buckets were asked for more than MaxMinuteRange.
+	ErrMinuteRangeTooLarge = errors.New("gatex usage: minute buckets are limited to 24 hours")
 )
 
 // RecordFilter narrows a record listing; zero values match everything.
@@ -65,7 +69,9 @@ type RecordFilter struct {
 	MemberID int64
 	APIKeyID int64
 	GroupID  int64
-	Model    string // the requested model, exact
+	// Model: the requested model, exact; a standard code also matches the
+	// calls served as it on the public group (its aliases; modelFilterExpr).
+	Model string
 	// RequestID matches exactly, as given or with requestIDPrefix in front.
 	RequestID string
 	// ResponseID matches a case-insensitive part of the recorded response id
@@ -172,6 +178,19 @@ type RecordPage struct {
 // exactly as the expression of migration 226's index idx_usage_logs_effective_requested_model_created, so a
 // model filter can use that index.
 const modelExpr = `COALESCE(NULLIF(BTRIM(ul.requested_model), ''), ul.model)`
+
+// modelFilterExpr matches a model filter ($n): the requested name (modelExpr),
+// or a call on the GateX public group served as that model. On the public group
+// usage_logs.model is the standard model an alias (映射) rewrote the call to,
+// so a standard code also finds the calls made through its aliases, by the
+// model each call was actually served as (an alias later moved or deleted
+// keeps its old calls with the old model). Other groups keep matching the
+// requested name only: their stored model is the channel-mapped one, which
+// the record views never show (a filter on it would be an oracle).
+// idx_usage_logs_model_created_at serves the second branch.
+func modelFilterExpr(n string) string {
+	return `(` + modelExpr + ` = $` + n + ` OR (ul.model = $` + n + ` AND ul.group_id = (SELECT pg.group_id FROM gatex_public_gateway pg WHERE pg.id = 1)))`
+}
 
 // streamExpr is upstream's effective stream flag (service.UsageLog
 // EffectiveRequestType + ApplyLegacyRequestFields) for filtering.
@@ -348,7 +367,8 @@ func (f RecordFilter) where(start, end time.Time) (string, []any) {
 		add(`ul.group_id`, f.GroupID)
 	}
 	if f.Model != "" {
-		add(modelExpr, f.Model)
+		args = append(args, f.Model)
+		cond += ` AND ` + modelFilterExpr(strconv.Itoa(len(args)))
 	}
 	if f.RequestID != "" {
 		// A plainly forwarded request is stored as "client:" + the client's

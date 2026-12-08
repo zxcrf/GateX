@@ -43,7 +43,8 @@ export async function selectTeamAndEnter(
   const wasLive = session.hasMember
   await session.selectTeam(memberId, opts.totpCode)
   if (wasLive) {
-    pageNav.assign(resolveRedirect(opts.redirect, dashboardHome(session.roles)))
+    // A route path; the page URL carries the context path (router base).
+    pageNav.assign(router.resolve(resolveRedirect(opts.redirect, dashboardHome(session.roles))).href)
     return
   }
   await goToRedirect(router, opts.redirect)

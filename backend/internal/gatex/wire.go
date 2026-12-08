@@ -13,6 +13,8 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/catalog"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/httpapi"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/logmirror"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/pauseprobe"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/reqlog"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/middleware"
@@ -68,6 +70,9 @@ func ProvideModule(
 	auditLog servermiddleware.AuditLogMiddleware,
 	channels *service.ChannelService,
 	accountTest *service.AccountTestService,
+	rateLimit *service.RateLimitService,
+	accountRepo service.AccountRepository,
+	apiKeyService *service.APIKeyService,
 ) (*Module, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), moduleStartTimeout)
 	defer cancel()
@@ -86,9 +91,17 @@ func ProvideModule(
 	if cfg.RunMode != config.RunModeSimple && channels != nil {
 		catalogUp = catalog.UpstreamServices{Admin: admin, Channels: channels}
 	}
+	// The pause probe: upstream's connection test, the rate-limit service's
+	// GateX clears (service/gatex_pause_probe.go), the account repository.
+	var probeTester pauseprobe.Tester
+	var probeClearer pauseprobe.Clearer
+	var probeAccounts pauseprobe.Accounts
+	if accountTest != nil && rateLimit != nil && accountRepo != nil {
+		probeTester, probeClearer, probeAccounts = accountTest, rateLimit, accountRepo
+	}
 	return New(ctx, ModuleDeps{
 		Config: cfg, DB: db, Redis: rdb,
-		Users: users, Admin: admin, Auth: authService, Settings: settings, APIKeys: apiKeys,
+		Users: users, Admin: admin, Auth: authService, Settings: settings, APIKeys: apiKeys, KeyImporter: apiKeyService,
 		AuthCache: authCache, BillingCache: billingCache, Totp: totp, RefreshTokens: refreshTokens,
 		Dashboard: dashboard, RedeemCodes: redeemCodes, Quotas: quotas, QuotaCache: quotaCache,
 		Accounts:        admin,
@@ -98,6 +111,9 @@ func ProvideModule(
 		// The provider list shows each account's in-flight requests, read from
 		// the same Redis slots the gateway's concurrency limiter keeps.
 		AccountLoad:    service.NewConcurrencyService(repository.ProvideConcurrencyCache(rdb, cfg)),
+		ProbeTester:    probeTester,
+		ProbeClearer:   probeClearer,
+		ProbeAccounts:  probeAccounts,
 		Captcha:        &captchaAdapter{auth: authService, settings: settings},
 		SystemSettings: settings,
 		JWTAuth:        gin.HandlerFunc(jwtAuth),
@@ -113,7 +129,8 @@ func ProvideModule(
 		Global:           panel.Global(),
 		BackendModeGuard: servermiddleware.BackendModeUserGuard(settings),
 	}, Options{LoginCaptcha: mode, LoginCaptchaExpire: captchaExpire,
-		RequestLog: reqlog.LoadConfig(viper.GetViper())})
+		RequestLog: reqlog.LoadConfig(viper.GetViper()),
+		LogMirror:  logmirror.LoadConfig(viper.GetViper())})
 }
 
 // ProvideRouter is server.ProvideRouter plus the GateX routes. Depending on the

@@ -158,6 +158,7 @@ func (h *AvailableChannelHandler) List(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	channels = middleware.GatexAvailableChannels(channels, subject.UserID) // GATEX-HOOK: the public group through the member's model grants
 
 	acceptLanguage := c.GetHeader("Accept-Language")
 	out := make([]userAvailableChannel, 0, len(channels))

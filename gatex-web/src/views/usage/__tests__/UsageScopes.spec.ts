@@ -3,6 +3,7 @@ import { flushPromises } from '@vue/test-utils'
 import { cleanup } from '@/components/base/__tests__/real'
 import { useToast } from '@/components/base'
 import { setMockFault } from '@/api/mock'
+import { memberKeys } from '@/api/team'
 import { formatDate } from '@/components/house'
 import { effectiveRange } from '../usageFilters'
 import { toTeamRecordParams } from '../usageSource'
@@ -105,7 +106,7 @@ describe('调用明细: the scope switch per role', () => {
 })
 
 describe('调用明细 · 团队 (GET /gatex/team/teams/:id/usage-records)', () => {
-  it('asks the own team for the last seven days, newest first, with the count; AIStack\'s columns but the upstream side; the strip is the team totals', async () => {
+  it('asks the own team for the last seven days, newest first, with the count; AIStack\'s columns but the upstream side; no stats strip (the totals are on the team dashboard)', async () => {
     await open('alice@gatex.dev', '/usage/team')
     expect(recordCalls()).toHaveLength(1)
     expect(recordCalls()[0].url).toBe('/gatex/team/teams/2/usage-records')
@@ -113,7 +114,7 @@ describe('调用明细 · 团队 (GET /gatex/team/teams/:id/usage-records)', () 
     expect(typeof recordCalls()[0].params.timezone).toBe('string')
     for (const k of ['cursor', 'subtree', 'member_id', 'model', 'request_id', 'response_id', 'stream', 'billing_type']) expect(recordCalls()[0].params).not.toHaveProperty(k)
     // a team administrator never sees the serving account (模型供应商)
-    expect(headers()).toEqual(['时间', '请求 ID', '响应 ID', 'API Key', '模型', '套餐', '计费类型', '用户名称', '团队名称', '客户 IP', '状态码', '流式请求', '首 Token 延迟', '延迟', 'Tokens', '费用', '操作'])
+    expect(headers()).toEqual(['时间', '请求 ID', '响应 ID', 'API Key', '模型', '套餐', '计费类型', '用户名称', '团队名称', '客户 IP', '状态码', '流式请求', '耗时', 'Tokens', '费用', '操作'])
     expect(tableRows()).toHaveLength(20)
     // the name on one line, the address on hover (AIStack UserIdentityCell)
     expect(new Set(columnOf('user'))).toEqual(new Set(['Alice', 'Dave']))
@@ -125,13 +126,8 @@ describe('调用明细 · 团队 (GET /gatex/team/teams/:id/usage-records)', () 
     // AIStack's footer: the count and the pages
     expect($('[data-test=usage-pagination] [data-test=pagination-total]')!.textContent).toMatch(/^共 \d+ 条$/)
 
-    await waitFor(() => totalCalls().length === 1 && $('[data-test=usage-stats]')!.textContent!.includes('成员数'))
-    expect(totalCalls()[0].url).toBe('/gatex/team/teams/2/usage')
-    expect(totalCalls()[0].params).toMatchObject({ start: range().from, end: range().to })
-    expect(totalCalls()[0].params).not.toHaveProperty('subtree')
-    const strip = $('[data-test=usage-stats]')!.textContent!
-    for (const s of ['请求数', 'Token 总数', '实际费用', '成员数']) expect(strip).toContain(s)
-    expect(strip).not.toContain('平均耗时')
+    expect($('[data-test=usage-stats]')).toBeNull()
+    expect(totalCalls()).toHaveLength(0)
   })
 
   it('every filter of a deep link reaches the request', async () => {
@@ -148,6 +144,26 @@ describe('调用明细 · 团队 (GET /gatex/team/teams/:id/usage-records)', () 
       stream: 0,
       billing_type: 0
     })
+  })
+
+  it('a key from the 用量排行 (key=): sent as api_key_id, named among the member\'s keys; another member drops it', async () => {
+    await open('alice@gatex.dev', '/usage/team?team=3&member=4')
+    const k = (await memberKeys(4, { page: 1, page_size: 100 })).items[0]
+    cleanup()
+    page.cap.stop()
+    await open('alice@gatex.dev', `/usage/team?team=3&member=4&key=${k.id}`)
+    expect(recordCalls()[0].params).toMatchObject({ member_id: 4, api_key_id: k.id })
+    await waitFor(() => $('[data-test=key-filter]')!.textContent!.includes(k.name))
+    // a key the member's list does not hold is named by its id
+    cleanup()
+    page.cap.stop()
+    await open('alice@gatex.dev', '/usage/team?team=3&key=987654')
+    expect(recordCalls()[0].params).toMatchObject({ api_key_id: 987654 })
+    await waitFor(() => $('[data-test=key-filter]')!.textContent!.includes('密钥 #987654'))
+    await pickOption(labelFor('成员'), 'Bob（bob@gatex.dev）')
+    await waitFor(() => recordCalls().length === 2)
+    expect(recordCalls()[1].params).toMatchObject({ member_id: 4 })
+    expect(recordCalls()[1].params).not.toHaveProperty('api_key_id')
   })
 
   it('请求 ID and 响应 ID sit in the first row; the response id is a part of it, the request id is sent as typed', async () => {
@@ -217,32 +233,6 @@ describe('调用明细 · 团队 (GET /gatex/team/teams/:id/usage-records)', () 
     await waitFor(() => Object.keys(router.currentRoute.value.query).join() === 'team')
   })
 
-  it('the totals endpoint has no member / model / request / type / billing filter: with one set the strip says "not applicable" and asks nothing', async () => {
-    await open('alice@gatex.dev', '/usage/team')
-    await waitFor(() => totalCalls().length === 1 && !!$('[data-test=usage-stats]')!.textContent!.includes('请求数'))
-    await pickOption(labelFor('成员'), 'Dave（dave@gatex.dev）')
-    await waitFor(() => recordCalls().length === 2)
-    await waitFor(() => !!$('[data-test=usage-stats-na]'))
-    expect($('[data-test=usage-stats-na]')!.textContent).toBe('当前筛选条件没有对应的汇总数据。')
-    expect($('[data-test=usage-stats]')!.textContent).not.toContain('请求数')
-    expect(totalCalls()).toHaveLength(1)
-    cleanup()
-
-    for (const q of ['model=gpt-4o', 'request=req_2_0001', 'stream=1', 'billing=0']) {
-      await open('alice@gatex.dev', `/usage/team?${q}`)
-      await waitFor(() => !!$('[data-test=usage-stats-na]'))
-      expect(totalCalls()).toHaveLength(0)
-      page.cap.stop()
-      cleanup()
-    }
-    // team, 含下级 and the range are what the totals do know
-    await open('alice@gatex.dev', '/usage/team?team=3&subtree=1&range_from=2026-11-01&range_to=2026-11-20')
-    await waitFor(() => totalCalls().length === 1)
-    expect(totalCalls()[0].url).toBe('/gatex/team/teams/3/usage')
-    expect(totalCalls()[0].params).toMatchObject({ subtree: 1, start: '2026-11-01', end: '2026-11-20' })
-    expect($('[data-test=usage-stats-na]')).toBeNull()
-  })
-
   it('cursor paging: next sends the cursor of the page before, back the one already used; no page number in the URL', async () => {
     const { router } = await open('alice@gatex.dev', '/usage/team')
     expect(currentPage()).toBe('1')
@@ -276,7 +266,7 @@ describe('调用明细 · 团队 (GET /gatex/team/teams/:id/usage-records)', () 
     expect(recordCalls()[4].params).not.toHaveProperty('cursor')
     await waitFor(() => tableRows().map((r) => cellsOf(r).slice(1).join('|')).join() === first.join())
     expect(router.currentRoute.value.query).toEqual({})
-    expect(totalCalls()).toHaveLength(1) // paging does not change the totals
+    expect(totalCalls()).toHaveLength(0) // the list asks for no totals
   })
 
   it('the count is asked once per query: the way back to page 1, a sort and a page size keep it; 搜索 and a filter change count again', async () => {
@@ -350,7 +340,7 @@ describe('调用明细 · 团队 (GET /gatex/team/teams/:id/usage-records)', () 
   })
 
   it('an inverted range is refused before any request (the same check as the dashboard)', () => {
-    const f = { team: null, subtree: false, member: null, model: '', request: '', response: '', stream: '', billing: '' } as const
+    const f = { team: null, subtree: false, member: null, key: null, model: '', request: '', response: '', stream: '', billing: '' } as const
     expect(() => toTeamRecordParams({ ...f, range: { from: '2026-11-20', to: '2026-11-01' } })).toThrow(expect.objectContaining({ message: '开始日期不能晚于结束日期' }))
     expect(() => toTeamRecordParams({ ...f, range: { from: '2026-01-01', to: '2026-11-01' } })).toThrow(expect.objectContaining({ message: '时间范围不能超过 93 天' }))
     expect(toTeamRecordParams({ ...f, range: { from: '2026-11-01', to: '2026-11-01' } })).toMatchObject({ start: '2026-11-01', end: '2026-11-01' })

@@ -36,14 +36,31 @@
             clearable
             data-test="member-filter"
             @search="searchMembers"
-            @update:model-value="(v) => emit('apply', { member: typeof v === 'number' ? v : null })"
+            @update:model-value="(v) => emit('apply', { member: typeof v === 'number' ? v : null, key: null })"
+          />
+        </template>
+      </QueryField>
+      <!-- A key is picked among the member's keys: the field is there once a member is (or a link names a key). -->
+      <QueryField v-if="filters.member !== null || filters.key !== null" :label="t('usageAll.filter.key')" :active="filters.key !== null">
+        <template #default="{ id }">
+          <GxSelect
+            :id="id"
+            :aria-label="t('usageAll.filter.key')"
+            :model-value="filters.key"
+            :options="keyOptions"
+            :placeholder="t('usageAll.filter.keyAll')"
+            :loading="keys.loading"
+            :searchable="false"
+            clearable
+            data-test="key-filter"
+            @update:model-value="(v) => emit('apply', { key: typeof v === 'number' ? v : null })"
           />
         </template>
       </QueryField>
       <QueryField label-hidden :active="filters.subtree">
         <template #default="{ id }">
           <label class="gx-check-label h-ctl">
-            <input :id="id" type="checkbox" :checked="filters.subtree" class="gx-checkbox" data-test="subtree" @change="emit('apply', { subtree: ($event.target as HTMLInputElement).checked, member: null })" />
+            <input :id="id" type="checkbox" :checked="filters.subtree" class="gx-checkbox" data-test="subtree" @change="emit('apply', { subtree: ($event.target as HTMLInputElement).checked, member: null, key: null })" />
             {{ t('team.members.subtreeHint') }}
           </label>
         </template>
@@ -71,10 +88,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { listMembers } from '@/api/team'
+import { listMembers, memberKeys } from '@/api/team'
 import type { TeamListItem } from '@/api/types'
 import { GxDateRangePicker, GxInput, GxSelect } from '@/components/base'
-import { QueryField, QueryFilter, TeamPicker } from '@/components/house'
+import { decodeEntities, QueryField, QueryFilter, TeamPicker } from '@/components/house'
 import { effectiveRange, rangeDays, RESPONSE_ID_MAX, TEAM_RANGE_MAX_DAYS, type TeamUsageFilterValues } from './usageFilters'
 
 /**
@@ -105,7 +122,7 @@ const range = computed(() => effectiveRange(props.filters.range))
 const rangeError = ref('')
 
 // A member belongs to one team: another team (or scope) starts without a member filter.
-const onTeam = (id: number | null) => emit('apply', { team: id === null || id === props.ownTeamId ? null : id, member: null })
+const onTeam = (id: number | null) => emit('apply', { team: id === null || id === props.ownTeamId ? null : id, member: null, key: null })
 
 function onRange(r: { startDate: string; endDate: string }): void {
   rangeError.value = ''
@@ -153,6 +170,39 @@ const memberOptions = computed(() => {
   const picked = props.filters.member
   if (picked === null || members.rows.some((m) => m.value === picked)) return members.rows
   return [{ value: picked, label: names[picked] ?? t('usage.filter.memberId', { id: picked }) }, ...members.rows]
+})
+
+/*
+ * ---- key filter: the picked member's keys (GET /members/:id/keys, the first 100) ----
+ * A key the list does not hold (deleted, or named by a link without its member) is shown by its id.
+ */
+const keys = reactive<{ loading: boolean; rows: Array<{ value: number; label: string }> }>({ loading: false, rows: [] })
+let keyController: AbortController | null = null
+async function loadKeys(member: number | null): Promise<void> {
+  keyController?.abort()
+  keys.rows = []
+  if (member === null) {
+    keys.loading = false
+    return
+  }
+  const mine = (keyController = new AbortController())
+  keys.loading = true
+  try {
+    const res = await memberKeys(member, { page: 1, page_size: 100 }, mine.signal)
+    if (mine.signal.aborted) return
+    keys.rows = res.items.map((k) => ({ value: k.id, label: decodeEntities(k.name) }))
+  } catch {
+    if (!mine.signal.aborted) keys.rows = []
+  } finally {
+    if (!mine.signal.aborted) keys.loading = false
+  }
+}
+watch(() => props.filters.member, (m) => void loadKeys(m), { immediate: true })
+onBeforeUnmount(() => keyController?.abort())
+const keyOptions = computed(() => {
+  const picked = props.filters.key
+  if (picked === null || keys.rows.some((k) => k.value === picked)) return keys.rows
+  return [{ value: picked, label: t('usage.filter.keyId', { id: picked }) }, ...keys.rows]
 })
 
 const all = { value: '', label: t('usage.filter.all') }

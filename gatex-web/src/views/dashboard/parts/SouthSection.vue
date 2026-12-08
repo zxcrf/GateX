@@ -1,13 +1,18 @@
 <template>
-  <section class="min-w-0 rounded-lg border border-border bg-surface p-4" data-test="dash-south">
-    <div class="mb-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-      <h3 ref="heading" tabindex="-1" class="rounded text-body font-medium text-fg outline-none" data-test="dash-south-title">{{ t('dash.south.title') }}</h3>
+  <section class="gx-card min-w-0 p-4" data-test="dash-south">
+    <div class="mb-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+      <h3 ref="heading" tabindex="-1" class="gx-card-title rounded outline-none" data-test="dash-south-title">{{ t('dash.south.title') }}</h3>
       <div class="flex flex-wrap items-center gap-2">
         <GxSelect v-if="!fixedModel" id="dash-south-model" class="w-[220px]" :model-value="model" :options="options" :placeholder="t('team.dashboard.model')" :aria-label="t('team.dashboard.model')" :searchable="options.length > 8" data-test="dash-south-model" @update:model-value="(v) => (chosen = typeof v === 'string' ? v : '')" />
         <Segmented v-model="percentile" :options="percentileOptions" :label="t('dash.south.percentile')" data-test="dash-south-percentile" />
       </div>
     </div>
 
+    <!-- Accounts of the model that have requests in flight but none finished in the window: no row below can show them. -->
+    <p v-if="!tooLong && liveOnly.length > 0" class="mb-3 text-body text-danger-500 tabular-nums" data-test="dash-south-live-only">
+      {{ t('dash.south.liveOnly') }}
+      <span v-for="(a, i) in liveOnly" :key="a.account_id" data-test="south-live-only-item"><template v-if="i > 0">；</template>{{ t('dash.south.liveOnlyItem', { name: a.account_id === 0 ? t('dash.live.unassigned') : a.name || `#${a.account_id}`, n: formatNumber(a.counts.in_flight), silent: formatNumber(a.counts.silent), age: ageText(a.counts.oldest_without_output_ms) }) }}</span>
+    </p>
     <p v-if="tooLong" class="flex h-[120px] items-center justify-center text-body text-fg-muted" data-test="dash-south-toolong">{{ t('dash.south.tooLong', { days: SOUTH_MAX_DAYS }) }}</p>
     <GxSkeleton v-else-if="(state.loading && !state.data) || (!model && modelsLoading)" height="160px" />
     <PanelError v-else-if="state.error" :message="state.error" data-test="dash-south-error" @retry="load" />
@@ -22,17 +27,19 @@
         <span :title="why">{{ t('dash.south.recovered') }} <span class="font-medium text-fg" data-test="dash-south-recovered">{{ state.data.model_availability.recovered === null ? DASH : formatNumber(state.data.model_availability.recovered) }}</span></span>
       </p>
       <div class="gx-table-frame overflow-x-auto">
-        <table class="gx-table min-w-[1360px]" data-test="dash-south-table">
+        <!-- Seventeen columns scroll sideways; the provider's name stays at the left edge while they do. -->
+        <table class="gx-table gx-table-compact gx-table-pin min-w-[1600px]" data-test="dash-south-table">
           <thead>
             <tr>
               <th class="text-left">{{ t('dash.south.provider') }}</th>
               <th class="w-40 text-left">{{ t('dash.south.timeBar') }}</th>
-              <th v-for="c in numeric" :key="c.key" class="whitespace-nowrap text-right">{{ c.label }}</th>
+              <th v-for="c in numeric" :key="c.key" class="whitespace-nowrap text-right" :title="c.help">{{ c.label }}</th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="p in state.data.providers" :key="p.account_id" tabindex="0" role="button" :aria-label="providerName(p)" class="cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-500" data-test="south-row" @click="openRow(p, $event)" @keydown.enter.prevent="openRow(p, $event)" @keydown.space.prevent="openRow(p, $event)">
-              <td class="max-w-[240px]">
+              <!-- 200px: at 1280px the four percentile columns still end inside the frame (names truncate, with a title) -->
+              <td class="max-w-[200px]">
                 <div class="flex min-w-0 items-center gap-1.5">
                   <span class="truncate font-medium text-fg" :title="providerName(p)" data-test="south-name">{{ providerName(p) }}</span>
                   <span class="shrink-0 text-fg-muted">{{ platformLabel(p.platform) }}</span>
@@ -41,7 +48,8 @@
                 <div v-if="p.upstream_model && p.upstream_model !== model" class="truncate text-fg-muted" :title="p.upstream_model" data-test="south-upstream">→ {{ p.upstream_model }}<span v-if="p.other_upstream_models > 0"> +{{ p.other_upstream_models }}</span></div>
                 <div v-else-if="p.other_upstream_models > 0" class="text-fg-muted" data-test="south-upstream">+{{ p.other_upstream_models }}</div>
               </td>
-              <td class="w-40"><TimeBar :buckets="p.bar" /></td>
+              <!-- (the bar's cells have no width of their own: without a minimum the column shrinks to its heading) -->
+              <td class="w-40"><div class="min-w-[9rem]"><TimeBar :buckets="p.bar" /></div></td>
               <td v-for="c in numeric" :key="c.key" class="whitespace-nowrap text-right tabular-nums text-fg" :data-test="`south-${c.key}`">
                 <template v-if="c.key === 'share'">
                   <span class="inline-flex items-center justify-end gap-2">
@@ -49,7 +57,7 @@
                     <span class="h-1.5 w-12 overflow-hidden rounded-full bg-border"><span class="block h-full bg-brand-500" :style="{ width: `${barWidth(p.token_share)}%` }" /></span>
                   </span>
                 </template>
-                <span v-else :title="c.key === 'success' ? why : undefined">{{ c.cell(p) }}</span>
+                <span v-else :class="c.tone?.(p)" :title="c.key === 'success' ? why : undefined">{{ c.cell(p) }}</span>
               </td>
             </tr>
           </tbody>
@@ -64,7 +72,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { getModelProviders, type ModelProviders, type PercentileKey, type ProviderStat } from '@/api/dashboardAdmin'
+import { getModelProviders, type LiveDashboard, type ModelProviders, type PercentileKey, type ProviderStat } from '@/api/dashboardAdmin'
 import { errorKey } from '@/api/errors'
 import { platformLabel } from '@/api/limits'
 import { GxSelect, GxSkeleton, GxTag, GxEmpty } from '@/components/base'
@@ -72,11 +80,19 @@ import { formatCompact, formatMoney, formatNumber, Segmented } from '@/component
 import { loaded } from '@/views/platform/ops/loaded'
 import { DASH } from '../dashboardMetrics'
 import { gatexWindow, type DashRange, type Granularity } from '../dashboardRange'
+import { accountLive, ageText, coverageText, liveOnlyAccounts } from '../liveMetrics'
 import { runPanel } from '../panel'
 import PanelError from '../PanelError.vue'
 import { barWidth, durationText, errorsReasonKey, outputRateText, PERCENTILES, pctText, providerName, SOUTH_MAX_DAYS, SOUTH_RANGE_REASON, southTooLong, successText, topModel, tpotText, ttftText } from '../southMetrics'
 import ProviderDrawer from './ProviderDrawer.vue'
 import TimeBar from './TimeBar.vue'
+
+/**
+ * The cells of a row's time bar the server merges the buckets into: a day by the minute is 1440 buckets a row; 360
+ * keep what the bar draws (the table's 72 cells of 20 minutes, the drawer's 180 of 8: each a run of the server's
+ * 4-minute cells) at a quarter of the size. Six hours by the minute and less are not merged.
+ */
+const BAR_CELLS = 360
 
 /**
  * 南向 Provider 分布: for one model, the upstream accounts that served it and how each did: requests, success rate,
@@ -98,6 +114,8 @@ const props = defineProps<{
   preferred?: string
   /** The page's model: nothing to choose. */
   fixedModel?: string
+  /** The in-flight requests (the page's live read, of every model or of this one); absent: no live column figures. */
+  live?: LiveDashboard | null
 }>()
 const { t } = useI18n()
 
@@ -136,7 +154,7 @@ const load = (): Promise<void> => {
     state,
     async (s) => {
       try {
-        return await getModelProviders({ ...gatexWindow(props.range), model: m, granularity: props.granularity }, s)
+        return await getModelProviders({ ...gatexWindow(props.range), model: m, granularity: props.granularity, bar_cells: BAR_CELLS }, s)
       } catch (e) {
         if (errorKey(e) === SOUTH_RANGE_REASON) refused.value = true
         throw e
@@ -175,23 +193,42 @@ watch(open, async (now, was) => {
 const why = computed(() => (errorsReasonKey(state.data?.errors) ? t(errorsReasonKey(state.data?.errors)) : undefined))
 const percentileOptions = PERCENTILES.map((k) => ({ value: k, label: k.toUpperCase() }))
 
-const numeric = computed<Array<{ key: string; label: string; cell: (p: ProviderStat) => string }>>(() => {
+/** The in-flight requests of the model on one account: `在途 · 停滞或无输出`; a dash without the live read. */
+/** The live read when it covers the model on show (it may be of another model: the page's filter). */
+const live = computed(() => (props.live && (!props.live.model || props.live.model === model.value) ? props.live : null))
+const liveOf = (p: ProviderStat) => (live.value ? accountLive(live.value, model.value, p.account_id) : null)
+const liveCell = (p: ProviderStat): string => {
+  if (!live.value) return DASH
+  const c = liveOf(p)
+  return c ? `${formatNumber(c.in_flight)} · ${formatNumber(c.silent)}` : '0 · 0'
+}
+const liveOnly = computed(() => (state.data && model.value ? liveOnlyAccounts(live.value, model.value, state.data.providers.map((p) => p.account_id)) : []))
+/** TPOT samples of the streams, the streams without a first token, the streams cut before their usage. */
+const coverageCell = (p: ProviderStat): string =>
+  p.stream_requests === undefined ? DASH : t('dash.south.coverageCell', { tpot: coverageText(p.tpot.samples, p.stream_requests), censored: formatNumber(p.ttft_censored ?? 0), incomplete: formatNumber(p.incomplete ?? 0) })
+
+const numeric = computed<Array<{ key: string; label: string; help?: string; cell: (p: ProviderStat) => string; tone?: (p: ProviderStat) => string }>>(() => {
   const k = percentile.value
+  // The four columns the switch changes say which percentile they show, and come right after the success rate: at
+  // 1280px the table scrolls sideways, and the switch has to change something in sight.
+  const at = (label: string): string => `${label} ${k.toUpperCase()}`
   const c = (v: number | null): string => (v === null ? DASH : formatCompact(v))
   const errors = state.data?.errors
   return [
     { key: 'requests', label: t('dash.south.requests'), cell: (p) => formatNumber(p.requests) },
+    { key: 'live', label: t('dash.south.live'), help: t('dash.south.liveHelp'), cell: liveCell, tone: (p) => ((liveOf(p)?.silent ?? 0) > 0 ? 'font-semibold text-danger-500' : '') },
     { key: 'success', label: t('dash.south.successRate'), cell: (p) => successText(p.success_rate, errors) },
+    { key: 'ttft', label: at('TTFT'), cell: (p) => ttftText(p, k) },
+    { key: 'tpot', label: at('TPOT'), cell: (p) => tpotText(p, k) },
+    { key: 'rate', label: at(t('dash.south.rate')), cell: (p) => outputRateText(p, k) },
+    { key: 'duration', label: at(t('dash.south.duration')), cell: (p) => durationText(p, k) },
     { key: 'input', label: t('dash.south.input'), cell: (p) => formatCompact(p.prompt_tokens) },
     { key: 'output', label: t('dash.south.output'), cell: (p) => formatCompact(p.output_tokens) },
     { key: 'total', label: t('dash.south.total'), cell: (p) => formatCompact(p.total_tokens) },
     { key: 'share', label: t('dash.south.share'), cell: (p) => pctText(p.token_share) },
     { key: 'cache', label: t('dash.south.cacheHit'), cell: (p) => pctText(p.cache_hit_rate) },
     { key: 'islosl', label: 'ISL / OSL', cell: (p) => `${c(p.isl)} / ${c(p.osl)}` },
-    { key: 'ttft', label: 'TTFT', cell: (p) => ttftText(p, k) },
-    { key: 'tpot', label: 'TPOT', cell: (p) => tpotText(p, k) },
-    { key: 'rate', label: t('dash.south.rate'), cell: (p) => outputRateText(p, k) },
-    { key: 'duration', label: t('dash.south.duration'), cell: (p) => durationText(p, k) },
+    { key: 'coverage', label: t('dash.south.coverage'), help: t('dash.south.coverageHelp'), cell: coverageCell, tone: (p) => ((p.ttft_censored ?? 0) + (p.incomplete ?? 0) > 0 ? 'text-warning-700' : '') },
     { key: 'cost', label: t('dash.south.cost'), cell: (p) => formatMoney(p.actual_cost) }
   ]
 })

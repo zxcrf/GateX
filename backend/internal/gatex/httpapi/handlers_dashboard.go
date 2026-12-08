@@ -141,18 +141,29 @@ func (a *API) dashboardModels(c *gin.Context) {
 	})
 }
 
+// queryGranularity reads the optional granularity of a trend read: day (the
+// default), hour or minute; anything else is a 400. Whether the range allows it
+// (hours at most 7 days, minutes at most 24 hours) is the service's
+// (usage.CheckGranularity: GATEX_HOURLY_RANGE_TOO_LARGE,
+// GATEX_MINUTE_RANGE_TOO_LARGE).
+func queryGranularity(c *gin.Context) (string, bool) {
+	switch gran := c.Query("granularity"); gran {
+	case "":
+		return usage.GranularityDay, true
+	case usage.GranularityDay, usage.GranularityHour, usage.GranularityMinute:
+		return gran, true
+	}
+	failReason(c, http.StatusBadRequest, ReasonInvalidRequest, "invalid granularity")
+	return "", false
+}
+
 func (a *API) dashboardLatencyTrend(c *gin.Context) {
 	start, end, loc, ok := dashboardRange(c)
 	if !ok {
 		return
 	}
-	gran := c.Query("granularity")
-	switch gran {
-	case "":
-		gran = usage.GranularityDay
-	case usage.GranularityDay, usage.GranularityHour:
-	default:
-		failReason(c, http.StatusBadRequest, ReasonInvalidRequest, "invalid granularity")
+	gran, ok := queryGranularity(c)
+	if !ok {
 		return
 	}
 	f, ok := dashboardFilter(c)
@@ -164,45 +175,22 @@ func (a *API) dashboardLatencyTrend(c *gin.Context) {
 	})
 }
 
-// userRankingResp is upstream's users-ranking payload (start_date/end_date are
-// the first and the last day of the range in the request's zone).
-type userRankingResp struct {
-	*usage.UserRanking
-	SortBy    string `json:"sort_by"`
-	StartDate string `json:"start_date"`
-	EndDate   string `json:"end_date"`
-}
-
-func (a *API) dashboardUserRanking(c *gin.Context) {
+// dashboardUsageTrend is upstream's dashboard trend (requests, tokens, cost per
+// bucket) read to the minute, by day, hour or minute.
+func (a *API) dashboardUsageTrend(c *gin.Context) {
 	start, end, loc, ok := dashboardRange(c)
 	if !ok {
 		return
 	}
-	// Filters: model (raw column), api_key_id, group_id. user_id has no meaning
-	// for a per-user ranking and is ignored.
+	gran, ok := queryGranularity(c)
+	if !ok {
+		return
+	}
 	f, ok := dashboardFilter(c)
 	if !ok {
 		return
 	}
-	f.UserID = 0
-	sortBy := c.DefaultQuery("sort_by", usage.RankByCost)
-	limit := int64(usage.DefaultRankingLimit)
-	if raw := c.Query("limit"); raw != "" {
-		// Digits only: no sign, no space.
-		if limit, ok = parseID(raw); !ok {
-			failReason(c, http.StatusBadRequest, ReasonInvalidRequest, "invalid limit")
-			return
-		}
-	}
-	if limit > usage.MaxRankingLimit {
-		limit = usage.MaxRankingLimit + 1 // the service refuses it
-	}
-	a.dashboardServe(c, dashboardKey("ranking", start, end, loc, f, sortBy, limit), func(ctx context.Context) (any, error) {
-		res, err := a.d.Usage.UserRanking(ctx, start, end, sortBy, int(limit), f)
-		if err != nil {
-			return nil, err
-		}
-		return userRankingResp{UserRanking: res, SortBy: sortBy,
-			StartDate: start.In(loc).Format("2006-01-02"), EndDate: end.Add(-time.Nanosecond).In(loc).Format("2006-01-02")}, nil
+	a.dashboardServe(c, dashboardKey("usage-trend", start, end, loc, f, gran), func(ctx context.Context) (any, error) {
+		return a.d.Usage.UsageTrend(ctx, start, end, gran, f)
 	})
 }

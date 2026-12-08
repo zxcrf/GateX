@@ -42,18 +42,25 @@ afterEach(() => {
 describe('运维监控: the filters', () => {
   it('platform, group and the window reach every windowed read and the URL; the switch-rate chart keeps its own five hours', async () => {
     await mount()
-    for (const p of ['dashboard/snapshot-v2', 'dashboard/latency-histogram', 'dashboard/error-distribution']) {
+    for (const p of ['dashboard/snapshot-v2', 'dashboard/latency-histogram']) {
       expect(ops(p)[0].params).toMatchObject({ time_range: '1h' })
       expect(ops(p)[0].params.platform).toBeUndefined()
       expect(ops(p)[0].params.group_id).toBeUndefined()
     }
+    // the error distribution is GateX's error summary of the same window
+    const summary = () => cap.where('GET', '/gatex/admin/dashboard/error-summary')
+    await waitFor(() => summary().length === 1)
+    expect(summary()[0].params.platform).toBeUndefined()
+    expect(summary()[0].params.group_id).toBeUndefined()
     const first = ops('dashboard/throughput-trend')[0].params
     expect(first.time_range).toBeUndefined()
     expect(Date.parse(String(first.end_time)) - Date.parse(String(first.start_time))).toBe(5 * 3600_000)
 
     await pick('[data-test=ops-platform]', 'OpenAI')
     await waitFor(() => ops('dashboard/snapshot-v2').length === 2)
-    for (const p of ['dashboard/snapshot-v2', 'dashboard/latency-histogram', 'dashboard/error-distribution', 'dashboard/throughput-trend']) expect(ops(p).at(-1)!.params).toMatchObject({ platform: 'openai' })
+    for (const p of ['dashboard/snapshot-v2', 'dashboard/latency-histogram', 'dashboard/throughput-trend']) expect(ops(p).at(-1)!.params).toMatchObject({ platform: 'openai' })
+    await waitFor(() => summary().length === 2)
+    expect(summary().at(-1)!.params).toMatchObject({ platform: 'openai', granularity: 'minute' })
     expect(ops('realtime-traffic').at(-1)!.params).toMatchObject({ platform: 'openai', window: '1min' })
     expect(page.router.currentRoute.value.query.platform).toBe('openai')
 
@@ -61,6 +68,8 @@ describe('运维监控: the filters', () => {
     await pick('[data-test=ops-group]', 'OpenAI 标准')
     await waitFor(() => ops('dashboard/snapshot-v2').length === 3)
     expect(ops('dashboard/snapshot-v2').at(-1)!.params).toMatchObject({ platform: 'openai', group_id: 2 })
+    await waitFor(() => summary().length === 3)
+    expect(summary().at(-1)!.params).toMatchObject({ platform: 'openai', group_id: 2 })
     await waitFor(() => text('[data-test=ops-requests]') === '240')
     expect(page.router.currentRoute.value.query).toMatchObject({ platform: 'openai', group_id: '2' })
 
@@ -185,11 +194,14 @@ describe('运维监控: the filters', () => {
     await mount()
     await waitFor(() => $$('[data-test=ops-latency] [data-test=chart-bar-label]').length === 6)
     expect($$('[data-test=ops-latency] [data-test=chart-bar-label]').map((l) => l.textContent)).toEqual(['0-100', '100-200', '200-500', '500-1k', '1k-2k', '2k+'])
-    expect($('[data-test=ops-latency] h3')!.textContent).toBe('延迟分布 (ms)')
-    // no label is longer than 7 characters, and a label wraps (at its hyphen) rather than being cut where a bucket is narrow
+    // the unit stands beside the title, at the right of the card's head
+    expect($('[data-test=ops-latency] h3')!.textContent).toBe('延迟分布')
+    expect($('[data-test=ops-latency] h3')!.parentElement!.textContent).toContain('ms')
+    // no label is longer than 7 characters, and a label wraps (before its hyphen) rather than being cut where a bucket is narrow
     const labels = $$('[data-test=ops-latency] [data-test=chart-bar-label]')
     expect(Math.max(...labels.map((l) => l.textContent!.length))).toBeLessThanOrEqual(7)
-    expect(labels.every((l) => l.classList.contains('break-words') && !l.classList.contains('truncate'))).toBe(true)
+    expect(labels.every((l) => !l.classList.contains('truncate'))).toBe(true)
+    expect([...labels[1].querySelectorAll('span')].map((s) => s.textContent)).toEqual(['100', '-200'])
   })
 
   it('a peak the server reports below the current figure is shown as the current figure (QPS and TPS)', async () => {
@@ -225,25 +237,31 @@ describe('运维监控: the overview', () => {
     expect($('[data-test=ops-diagnosis-open]')!.getAttribute('aria-expanded')).toBe('true')
     expect($$('[data-test=ops-diagnosis-item]').map((i) => i.textContent!.replace(/\s+/g, ' ').trim())).toEqual(['警告首 Token 时间偏高（1500 ms）用户感知时长增加优化请求处理流程，减少前置逻辑耗时'])
     expect(text('[data-test=ops-requests]')).toBe('1,200')
-    expect(text('[data-test=ops-tokens]')).toBe('5,400,000')
+    // large figures are written short (the whole number is the title)
+    expect(text('[data-test=ops-tokens]')).toBe('5.4M')
+    expect($('[data-test=ops-tokens]')!.getAttribute('title')).toBe('5,400,000')
     expect(text('[data-test=ops-avg-qps]')).toBe('1.1')
-    expect(text('[data-test=ops-avg-tps]')).toBe('4000.0')
+    expect(text('[data-test=ops-avg-tps]')).toBe('4K')
     expect(text('[data-test=ops-sla]')).toBe('99.583%')
     expect(text('[data-test=ops-exceptions]')).toBe('5')
-    expect(text('[data-test=ops-duration-p99]')).toBe('9100')
-    expect(text('[data-test=ops-duration-max]')).toBe('21000')
-    expect(text('[data-test=ops-ttft-p99]')).toBe('1500')
+    // durations carry their unit: seconds from a thousand ms up
+    expect(text('[data-test=ops-duration-p99]')).toBe('9.1s')
+    expect(text('[data-test=ops-duration-max]')).toBe('21.0s')
+    expect(text('[data-test=ops-ttft-p99]')).toBe('1.5s')
     expect(text('[data-test=ops-error-rate]')).toBe('0.42%')
     expect(text('[data-test=ops-error-count]')).toBe('5')
     expect(text('[data-test=ops-business-limited]')).toBe('1')
     expect(text('[data-test=ops-upstream-rate]')).toBe('0.42%')
     expect(text('[data-test=ops-upstream-count]')).toBe('4')
     expect(text('[data-test=ops-limited-count]')).toBe('1')
-    expect(text('[data-test=ops-output-p50]')).toBe('61.3')
-    expect(text('[data-test=ops-output-samples]')).toBe('样本 840')
+    // 错误数 is the short label; what it leaves out is in its title
+    expect($('[data-test=ops-upstream-count]')!.previousElementSibling!.textContent).toBe('错误数')
+    expect($('[data-test=ops-upstream-count]')!.previousElementSibling!.getAttribute('title')).toBe('错误数（排除 429/529）')
+    expect(text('[data-test=ops-output-p50]')).toBe('61.3 tok/s')
+    expect(text('[data-test=ops-output-samples]')).toBe('840')
   })
 
-  it('the page reads like upstream\'s: one overview card (filters, health and rate, six figures, six system tiles), then the second and third rows', async () => {
+  it('the page reads like upstream\'s: one overview card (filters, health and rate, seven figures, six system tiles), then the second and third rows', async () => {
     await mount()
     await waitFor(() => !!$('[data-test=ops-concurrency]') && !!$('[data-test=ops-switch-trend]') && !!$('[data-test=ops-throughput-trend]'))
     const card = $('[data-test=ops-overview]')!
@@ -254,26 +272,31 @@ describe('运维监控: the overview', () => {
     expect(card.querySelector('[data-test=ops-health]')).not.toBeNull()
     expect(card.querySelector('[data-test=ops-throughput]')).not.toBeNull()
     expect(card.querySelector('[data-test=ops-spark]')).not.toBeNull()
-    // right: the six figures in upstream's order, the output speed a line of the first-token tile
-    expect([...card.querySelectorAll('[data-test=ops-cards] > section')].map((s) => s.getAttribute('data-test'))).toEqual([
-      'ops-card-requests', 'ops-card-sla', 'ops-card-errors', 'ops-card-duration', 'ops-card-ttft', 'ops-card-upstream'
+    // right: how much and what failed (four, a quarter of the row each from xl), then how fast (three, a third each);
+    // the output speed is a tile of its own, no longer a line of the first-token tile
+    const tiles = [...card.querySelectorAll('[data-test=ops-cards] > section')]
+    expect(tiles.map((s) => s.getAttribute('data-test'))).toEqual([
+      'ops-card-requests', 'ops-card-sla', 'ops-card-errors', 'ops-card-upstream', 'ops-card-duration', 'ops-card-ttft', 'ops-card-output'
     ])
-    expect($('[data-test=ops-card-ttft] [data-test=ops-card-output-tps]')).not.toBeNull()
+    expect($('[data-test=ops-cards]')!.className).toContain('xl:grid-cols-12')
+    expect(tiles.map((s) => s.className.match(/xl:col-span-\d+/)?.[0])).toEqual([...Array(4).fill('xl:col-span-3'), ...Array(3).fill('xl:col-span-4')])
+    expect($('[data-test=ops-card-ttft] [data-test^=ops-output]')).toBeNull()
+    expect($('[data-test=ops-card-ttft]')!.textContent).not.toContain('tok/s')
     // bottom: the six system tiles
     expect([...card.querySelectorAll('[data-test=ops-system] > section')].map((s) => s.getAttribute('data-test'))).toEqual(['ops-sys-cpu', 'ops-sys-memory', 'ops-sys-db', 'ops-sys-redis', 'ops-sys-goroutines', 'ops-sys-jobs'])
     // the diagnosis list is nowhere in the document until the info mark is opened
     expect($('[data-test=ops-diagnosis]')).toBeNull()
-    // second row: concurrency, account switches, throughput; third: latency, error distribution, error trend; then the alert events
-    const ids = ['ops-overview', 'ops-concurrency', 'ops-switch-trend', 'ops-throughput-trend', 'ops-latency', 'ops-error-dist', 'ops-error-trend', 'ops-alerts']
+    // second row: concurrency, throughput; third: account switches, the error trend, latency (three plots level); the error distribution; then the alert events
+    const ids = ['ops-overview', 'ops-concurrency', 'ops-throughput-trend', 'ops-switch-trend', 'ops-error-trend', 'ops-latency', 'ops-error-dist', 'ops-alerts']
     await waitFor(() => ids.every((id) => !!$(`[data-test=${id}]`)))
     const follows = ids.slice(1).map((id, i) => ($(`[data-test=${ids[i]}]`)!.compareDocumentPosition($(`[data-test=${id}]`)!) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0)
     expect(follows).toEqual([true, true, true, true, true, true, true])
     // the alert events are the fourth block of the page: after the card and the two rows
     const blocks = [...$('[data-test=ops-overview]')!.parentElement!.children].map((c) => c.getAttribute('data-test') ?? ([...c.querySelectorAll('[data-test]')][0]?.getAttribute('data-test') ?? ''))
-    expect(blocks.filter((b) => ['ops-overview', 'ops-trends', 'ops-latency', 'ops-alerts'].includes(b))).toEqual(['ops-overview', 'ops-trends', 'ops-latency', 'ops-alerts'])
+    expect(blocks.filter((b) => ['ops-overview', 'ops-trends', 'ops-charts', 'ops-error-dist', 'ops-alerts'].includes(b))).toEqual(['ops-overview', 'ops-trends', 'ops-charts', 'ops-error-dist', 'ops-alerts'])
     expect($('[data-test=ops-trends]')!.contains($('[data-test=ops-concurrency]'))).toBe(true)
-    expect($('[data-test=ops-trends]')!.contains($('[data-test=ops-switch-trend]'))).toBe(true)
     expect($('[data-test=ops-trends]')!.contains($('[data-test=ops-throughput-trend]'))).toBe(true)
+    for (const id of ['ops-switch-trend', 'ops-error-trend', 'ops-latency']) expect($('[data-test=ops-charts]')!.contains($(`[data-test=${id}]`)), id).toBe(true)
   })
 
   it('the SLA and the rates colour against the thresholds the server holds: amber within 0.1 point above the minimum', async () => {
@@ -310,7 +333,11 @@ describe('运维监控: the trend charts', () => {
     const chart = $('[data-test=ops-throughput-trend]')!
     expect([...chart.querySelectorAll('[data-test=chart-legend] li')].map((l) => l.textContent!.trim())).toEqual(['QPS', 'TPS'])
     // each axis has AIStack's ticks of its own: zero and four equal steps
-    const ticks = (side: string) => [...chart.querySelectorAll(`[data-test=chart-axis-${side}], [data-test=chart-tick-${side}]`)].map((e) => Number(e.textContent!.replace(/,/g, '')))
+    const ticks = (side: string) => [...chart.querySelectorAll(`[data-test=chart-axis-${side}], [data-test=chart-tick-${side}]`)].map((e) => {
+      // from a thousand up a tick is written short (1.2K)
+      const s = e.textContent!.replace(/,/g, '').trim()
+      return /K$/.test(s) ? Number(s.slice(0, -1)) * 1000 : /M$/.test(s) ? Number(s.slice(0, -1)) * 1e6 : Number(s)
+    })
     for (const side of ['left', 'right']) {
       const list = ticks(side)
       expect(list, side).toHaveLength(5)
@@ -345,13 +372,22 @@ describe('运维监控: the trend charts', () => {
     await mount()
     const chart = $('[data-test=ops-error-trend]')!
     expect([...chart.querySelectorAll('[data-test=chart-legend] li')].map((l) => l.textContent!.trim())).toEqual(['错误（SLA 范围） 7', '上游（排除 429/529） 6', '业务限制 1'])
-    expect(chart.querySelector('[data-test=chart-path-limited]')!.getAttribute('stroke-dasharray')).toBe('6 4')
+    // red is errors only: dark the SLA errors, the upstream's (a part of them, 错误分布's 上游 red) dashed; 业务限制 the grey it has in 错误分布
+    const path = (k: string) => chart.querySelector(`[data-test=chart-path-${k}]`)!
+    expect(path('sla').getAttribute('class')).toContain('stroke-danger-700')
+    expect(path('sla').getAttribute('stroke-dasharray')).toBeNull()
+    expect(path('upstream').getAttribute('class')).toContain('stroke-danger-500')
+    expect(path('upstream').getAttribute('stroke-dasharray')).toBe('6 4')
+    expect(path('limited').getAttribute('class')).toContain('stroke-ink-400')
+    expect(path('limited').getAttribute('stroke-dasharray')).toBeNull()
   })
 
   it('switch rate: switches per request of the last five hours', async () => {
     await mount()
     const chart = $('[data-test=ops-switch-trend]')!
     expect(chart.textContent).toContain('近 5 小时')
+    expect(chart.textContent).toContain('上游切换趋势')
+    expect(chart.textContent).not.toContain('账号切换')
     expect(chart.querySelector('[data-test=chart-path-switch]')).not.toBeNull()
     // a bucket with 1 switch in 20 requests is 0.05
     expect(chart.querySelector('[data-test=chart-axis-left]')!.textContent).toMatch(/^0\.0\d\d$/)

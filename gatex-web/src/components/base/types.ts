@@ -15,4 +15,10 @@ export interface Column {
   width?: number | null
   /** `false` keeps the column out of the 列设置 popover (always shown). The actions column is never listed. */
   hideable?: boolean
+  /** Hidden until shown in 列设置 (a column that is there for those who look for it). */
+  defaultHidden?: boolean
+  /** The order of the first click on the header (`asc` by default); a ranking's numbers want `desc`. */
+  firstSort?: 'asc' | 'desc'
+  /** What the figure means, as the header's tooltip (the header is underlined dotted). */
+  help?: string
 }

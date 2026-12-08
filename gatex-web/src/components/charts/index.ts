@@ -1,4 +1,5 @@
 export { default as BarChart } from './BarChart.vue'
 export { default as DonutChart } from './DonutChart.vue'
 export { default as LineChart } from './LineChart.vue'
-export type { ChartPoint, ChartSeries, Slice } from './scale'
+export type { ChartPoint, ChartSeries, SeriesClasses, Slice } from './scale'
+export { METRIC_COLOURS, type MetricColour } from './metricColours'

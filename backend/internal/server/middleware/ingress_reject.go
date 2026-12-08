@@ -159,7 +159,7 @@ func ingressRejectRoute(path string) (string, string) {
 		return "images", "openai"
 	case strings.Contains(path, "/videos"):
 		return "videos", "openai"
-	case strings.Contains(path, "/embeddings"):
+	case strings.Contains(path, "/embeddings"), strings.HasSuffix(path, "/v1/rerank"): // GATEX-HOOK: rerank
 		return "embeddings", "openai"
 	case strings.Contains(path, "/models"):
 		return "models", "openai"

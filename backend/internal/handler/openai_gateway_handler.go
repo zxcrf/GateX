@@ -2729,6 +2729,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, decision.AmbiguousMessage())
 			return
 		}
+		if reason := gatexWSRouteRefusal(c, apiKey, reqModel, decision); reason != "" { // GATEX-HOOK: the public group's route, as over HTTP
+			closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, reason)
+			return
+		}
 		if decision.Matched {
 			c.Request = c.Request.WithContext(service.WithCompositeRouteDecision(c.Request.Context(), decision))
 			wsRouteModel = decision.UpstreamModel
@@ -3195,6 +3199,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
 					middleware2.MarkIngressRejected(c, middleware2.IngressRejectModelNotAllowed)
 					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, fmt.Sprintf("Model %q is not available for this group", blocked), nil)
+				}
+				if reason := gatexWSRouteRefusal(c, apiKey, model, gatexWSSessionRoute(ctx)); reason != "" { // GATEX-HOOK: the session's route against the caller's names now
+					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, reason, nil)
 				}
 				// 后续 turn 同首帧：帧内有重复字段即关闭连接，避免计费/策略读到的
 				// 值与上游实际绑定的值分叉。

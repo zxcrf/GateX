@@ -108,7 +108,9 @@ const global = {
   '--font-size': px(d.fontSize),
   '--font-size-sm': px(d.fontSizeSM),
   '--font-size-lg': px(d.fontSizeLG),
+  '--font-size-heading-2': px(d.fontSizeHeading2),
   '--font-size-heading-3': px(d.fontSizeHeading3),
+  '--font-size-heading-4': px(d.fontSizeHeading4),
   '--font-size-heading-5': px(d.fontSizeHeading5),
   // unitless, as antd: 13px × 1.6153846 = 21px (fontHeight); the 12px tag line 12 × 1.8 = 21.6px
   '--line-height': String(d.lineHeight),

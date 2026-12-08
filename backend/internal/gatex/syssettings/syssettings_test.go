@@ -5,6 +5,7 @@ package syssettings_test
 import (
 	"context"
 	"errors"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -25,10 +26,22 @@ type fakeStore struct {
 }
 
 func (f *fakeStore) parse() *service.SystemSettings {
+	port, err := strconv.Atoi(f.values[service.SettingKeySMTPPort])
+	if err != nil {
+		port = 587 // upstream's default
+	}
 	return &service.SystemSettings{
 		ModelPlazaEnabled:          f.values[service.SettingKeyModelPlazaEnabled] == "true",
 		OpsMonitoringEnabled:       f.values[service.SettingKeyOpsMonitoringEnabled] != "false",
 		AllowUserViewErrorRequests: f.values[service.SettingKeyAllowUserViewErrorRequests] == "true",
+		SMTPHost:                   f.values[service.SettingKeySMTPHost],
+		SMTPPort:                   port,
+		SMTPUsername:               f.values[service.SettingKeySMTPUsername],
+		SMTPPassword:               f.values[service.SettingKeySMTPPassword],
+		SMTPPasswordConfigured:     f.values[service.SettingKeySMTPPassword] != "",
+		SMTPFrom:                   f.values[service.SettingKeySMTPFrom],
+		SMTPFromName:               f.values[service.SettingKeySMTPFromName],
+		SMTPUseTLS:                 f.values[service.SettingKeySMTPUseTLS] == "true",
 	}
 }
 
