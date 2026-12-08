@@ -255,6 +255,12 @@ export const routes: RouteRecordRaw[] = [
     meta: { titleKey: 'nav.platformSystem', access: 'member', roles: PLATFORM_ROLES, layout: 'app' }
   },
   {
+    path: '/platform/ops-agent',
+    name: 'platform-ops-agent',
+    component: () => import('@/views/platform/OpsAgentView.vue'),
+    meta: { titleKey: 'nav.opsAgent', access: 'member', roles: PLATFORM_ROLES, layout: 'app' }
+  },
+  {
     path: '/platform/usage-audit',
     name: 'platform-usage-audit',
     component: () => import('@/views/platform/UsageAuditView.vue'),

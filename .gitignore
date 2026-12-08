@@ -183,3 +183,6 @@ backend/internal/web/gatexdist/*
 scripts/*
 !scripts/gatex/
 !scripts/gatex/**
+
+# GATEX-HOOK: Track embedded ops-agent workspace AGENTS.md (upstream ignores `AGENTS.md`)
+!backend/internal/gatex/opsagent/workspace/AGENTS.md

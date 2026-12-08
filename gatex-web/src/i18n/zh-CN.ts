@@ -89,6 +89,7 @@ export default {
     higressImport: 'Higress 迁移',
     platformPeople: '用户管理',
     platformSystem: '系统状态',
+    opsAgent: '运维智能体',
     announcements: '公告管理',
     auditLog: '审计日志',
     usageAudit: '用量审计',
@@ -116,6 +117,7 @@ export default {
     higressImport: '把 Higress 网关的用户、API Key 和模型权限迁入本平台',
     platformPeople: '管理平台用户、状态与所属团队',
     platformSystem: '服务运行状态与版本信息',
+    opsAgent: '平台级智能运维诊断与故障定位助手',
     announcements: '发布与管理面向成员的公告',
     auditLog: '全局安全与管理操作追溯',
     profile: '账号与安全'
@@ -1394,6 +1396,16 @@ export default {
     continue: '继续'
   },
   platform: {
+    opsAgent: {
+      loading: '正在连接平台运维智能体...',
+      disabledTitle: '平台运维智能体尚未启用',
+      disabledDesc: '该功能仅面向平台管理员开放，当前服务端尚未开启 gatex.ops_agent 配置。请在 config.yaml 或部署环境变量中完成如下配置后重启服务：',
+      configExampleTitle: '环境变量配置示例',
+      retry: '重新检测',
+      loadFailed: '无法连接运维智能体服务：{message}',
+      unauthorized: '当前平台管理员凭证已失效或过期，请重新刷新页面或重新选择团队后重试。',
+      forbidden: '仅认证通过的平台管理员（platform_admin）可使用运维智能体。'
+    },
     providers: {
       create: '新建供应商',
       edit: '编辑',

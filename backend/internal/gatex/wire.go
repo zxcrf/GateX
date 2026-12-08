@@ -14,6 +14,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/catalog"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/httpapi"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/logmirror"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/opsagent"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/pauseprobe"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/reqlog"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
@@ -130,7 +131,8 @@ func ProvideModule(
 		BackendModeGuard: servermiddleware.BackendModeUserGuard(settings),
 	}, Options{LoginCaptcha: mode, LoginCaptchaExpire: captchaExpire,
 		RequestLog: reqlog.LoadConfig(viper.GetViper()),
-		LogMirror:  logmirror.LoadConfig(viper.GetViper())})
+		LogMirror:  logmirror.LoadConfig(viper.GetViper()),
+		OpsAgent:   opsagent.LoadConfig(viper.GetViper())})
 }
 
 // ProvideRouter is server.ProvideRouter plus the GateX routes. Depending on the
