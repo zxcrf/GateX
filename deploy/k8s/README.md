@@ -36,7 +36,11 @@ vi upgrade.env          # 只升级的话不用改；要开 ES 日志见第 3 �
 1. 读取 `upgrade.env`。同名环境变量优先，例如 `IMAGE=... ./upgrade.sh`
 2. 和集群当前状态对比，只列出真正有变化的项。Secret 里的值显示为 `****`
 3. 开了请求体日志时，从 GateX 的 Pod 里访问 ES：确认连得上、账号对，并按 ES 的节点数定副本数
-4. 要换镜像时，先用 `pg_dump` 备份数据库到 `backups/`，并读回一遍确认可用
+4. 要换镜像时，先用 `pg_dump` 备份数据库到 `backups/`：
+   - 先在 PostgreSQL 的 Pod 里导出到数据卷（PGDATA 之外），在 Pod 里把整份文件读一遍。
+   - 再复制出来，按大小和 sha256 核对。复制不完整会自动重试，最多 3 次。
+   - 数据卷空间不够时（要求按库大小算还剩 2 GiB），改为直接流式导出，导完把整份文件送回 Pod 读一遍。
+   - 任何一步没通过，脚本都会停下、不换镜像，不完整的文件改名为 `.dump.incomplete`。
 5. 只修改 `upgrade.env` 里写到的那几个配置项（ConfigMap `gatex-config` / Secret `gatex-secrets`），其他配置不碰
 6. 一次替换一个 Pod，服务不中断。只改配置时也会这样逐个重启，让新配置生效
 7. 检查 3 个 Pod 的版本、`/health`、本次新增的数据库迁移，以及每个 Pod 的请求体日志状态

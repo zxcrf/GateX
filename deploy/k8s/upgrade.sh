@@ -252,17 +252,63 @@ if [ "$IMAGE_CHANGE" = 1 ] && [ "${PUSH:-}" = 1 ]; then
   docker push "$IMAGE"
 fi
 DUMP=""
+# A kubectl exec stream can break part way (API server timeouts) and still exit 0, so nothing that crossed it
+# is trusted unchecked. The dump is written and read back in full inside the pod, then copied out and compared
+# by size and sha256. pg_restore -l alone is no check: the table list sits at the start of the archive and
+# reads fine from a truncated file.
+pg_sh() { "${KN[@]}" exec gatex-postgres-0 -c postgres -- sh -c "$@"; }
+sha256_of() {
+  if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1
+  else shasum -a 256 "$1" | cut -d' ' -f1; fi
+}
 if [ "$IMAGE_CHANGE" = 1 ]; then
   step "Back up PostgreSQL (the new version migrates the database; migrations only go forward)"
   mkdir -p "$BACKUP_DIR"
   DUMP="$BACKUP_DIR/gatex-$SAFE_CTX-$STAMP.dump"
-  ( umask 077
-    "${KN[@]}" exec gatex-postgres-0 -c postgres -- \
-      sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB"' > "$DUMP" )
-  [ -s "$DUMP" ] || die "backup is empty: $DUMP"
-  n=$("${KN[@]}" exec -i gatex-postgres-0 -c postgres -- pg_restore -l < "$DUMP" | grep -c ' TABLE DATA ' || true)
-  [ "$n" -gt 0 ] || die "backup does not read back as a pg_dump archive: $DUMP"
-  echo "  $DUMP ($(du -h "$DUMP" | cut -f1), $n tables)"
+  PF=/var/lib/postgresql/data/gatex-upgrade-$STAMP.dump   # on the data volume, outside PGDATA
+  # Only when the volume keeps 2 GiB free even if the dump were as large as the database, so PostgreSQL
+  # itself never runs out of room; otherwise the dump is streamed out as before and checked afterwards.
+  r=$(pg_sh '
+    set -e; f=$1
+    size=$(psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "SELECT pg_database_size(current_database())")
+    avail_kb=$(df -Pk "${f%/*}" | awk "NR==2{print \$4}")
+    if [ "$avail_kb" -lt $((size / 1024 + 2097152)) ]; then echo "NOSPACE $size $avail_kb"; exit 0; fi
+    umask 077
+    pg_dump -U "$POSTGRES_USER" -Fc -f "$f" "$POSTGRES_DB"
+    pg_restore -f /dev/null "$f"
+    n=$(pg_restore -l "$f" | grep -c " TABLE DATA " || true)
+    echo "DUMP_OK $n $(wc -c < "$f") $(sha256sum "$f" | cut -d" " -f1)"' sh "$PF" | tail -n 1) \
+    || { pg_sh 'rm -f "$1"' sh "$PF" || true; die "backup inside gatex-postgres-0 failed (see above)"; }
+  case "$r" in
+    DUMP_OK\ *)
+      read -r _ n psize psum <<< "$r"
+      ok=""
+      for try in 1 2 3; do
+        ( umask 077; "${KN[@]}" exec gatex-postgres-0 -c postgres -- cat "$PF" > "$DUMP" ) || true
+        if [ "$(wc -c < "$DUMP" | tr -d ' ')" = "$psize" ] && [ "$(sha256_of "$DUMP")" = "$psum" ]; then ok=1; break; fi
+        warn "copy $try of the backup arrived incomplete ($(wc -c < "$DUMP" | tr -d ' ') of $psize bytes), retrying"
+      done
+      pg_sh 'rm -f "$1"' sh "$PF" || warn "could not remove $PF in gatex-postgres-0: remove it by hand"
+      [ -n "$ok" ] || { mv -f "$DUMP" "$DUMP.incomplete"; die "backup did not copy out whole after 3 tries: $DUMP.incomplete (not usable)"; }
+      ;;
+    NOSPACE\ *)
+      read -r _ dbsize avail_kb <<< "$r"
+      warn "the PostgreSQL volume has $((avail_kb >> 10)) MiB free for a database of $((dbsize >> 20)) MiB: streaming the dump out instead"
+      ( umask 077; pg_sh 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB"' > "$DUMP" ) \
+        || { mv -f "$DUMP" "$DUMP.incomplete"; die "pg_dump failed: $DUMP.incomplete (not usable)"; }
+      [ -s "$DUMP" ] || die "backup is empty: $DUMP"
+      # read the whole file back; a truncated archive fails here (no RESTORE_OK)
+      v=$("${KN[@]}" exec -i gatex-postgres-0 -c postgres -- sh -c 'pg_restore -f /dev/null && echo RESTORE_OK' < "$DUMP" | tail -n 1 || true)
+      [ "$v" = RESTORE_OK ] || { mv -f "$DUMP" "$DUMP.incomplete"; die "backup does not read back in full (truncated?): $DUMP.incomplete (not usable)"; }
+      # table count from the table list at the start of the archive; send only that part
+      n=$(head -c 8388608 "$DUMP" | "${KN[@]}" exec -i gatex-postgres-0 -c postgres -- pg_restore -l 2>/dev/null | grep -c ' TABLE DATA ' || true)
+      ;;
+    *)
+      pg_sh 'rm -f "$1"' sh "$PF" || true
+      die "backup inside gatex-postgres-0 did not finish: ${r:-no answer}" ;;
+  esac
+  [ "${n:-0}" -gt 0 ] || die "backup has no table data: $DUMP"
+  echo "  $DUMP ($(du -h "$DUMP" | cut -f1), $n tables, read back in full)"
 fi
 
 # ---------------------------------------------------------------- 6. settings
