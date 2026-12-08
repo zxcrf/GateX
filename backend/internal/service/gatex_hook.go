@@ -510,10 +510,11 @@ func ClearGatexQoSOverflowFallback(ctx context.Context) context.Context {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	rc := GatexRoutingContextFromContext(ctx)
 	if st := GatexSlotStateFromContext(ctx); st != nil {
 		st.SetOverflowFallback(false)
+		rc.QoSEnforced = st.QoSEnforced()
 	}
-	rc := GatexRoutingContextFromContext(ctx)
 	rc.InFallback = false
 	return context.WithValue(ctx, gatexRoutingCtxKey{}, rc)
 }
@@ -591,6 +592,7 @@ type GatexQoSAdmitRequest struct {
 // GatexQoSAdmitResult contains the QoS decision and reverse-order release closure.
 type GatexQoSAdmitResult struct {
 	Action         GatexQoSAdmitAction
+	Degraded       bool
 	Release        func()
 	Effective      GatexQoSEffectiveContext
 	MaxWaitSeconds int

@@ -17,9 +17,12 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 type qosStubCache struct {
@@ -923,4 +926,138 @@ func TestGatexCrossModelFallback_NoAccountErrorClassification(t *testing.T) {
 		require.True(t, cls.ModelNotFound)
 		require.Empty(t, w.Header().Get("Retry-After"))
 	})
+}
+
+func TestGatexQoS_DegradedDoesNotEnforceSkipAccountWait(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t.Cleanup(func() {
+		service.SetGatexQoSAdmitter(nil)
+		service.SetGatexRoutingEngine(nil)
+	})
+
+	service.SetGatexQoSAdmitter(&fakeQoSAdmitter{
+		admitFn: func(context.Context, service.GatexQoSAdmitRequest) (service.GatexQoSAdmitResult, error) {
+			return service.GatexQoSAdmitResult{
+				Action:   service.GatexQoSActionAdmitted,
+				Degraded: true,
+				Release:  func() {},
+			}, nil
+		},
+		switchFn: func(context.Context, service.GatexQoSAdmitRequest, func(), func(context.Context, string) error) (service.GatexQoSAdmitResult, error) {
+			return service.GatexQoSAdmitResult{
+				Action:   service.GatexQoSActionAdmitted,
+				Degraded: true,
+				Release:  func() {},
+			}, nil
+		},
+	})
+
+	helper := NewConcurrencyHelper(nil, SSEPingFormatComment, time.Second)
+
+	// 1. Streaming / blocking admit on Degraded Fail-Open keeps execution release but leaves QoSEnforced=false.
+	w1 := httptest.NewRecorder()
+	c1, _ := gin.CreateTestContext(w1)
+	c1.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(service.WithGatexRequestedModel(context.Background(), "m1"))
+	started := false
+	rel1, err := helper.AcquireUserSlotWithWait(c1, 10, 5, false, &started)
+	require.NoError(t, err)
+	require.NotNil(t, rel1)
+	defer rel1()
+
+	st1 := service.GatexSlotStateFromContext(c1.Request.Context())
+	require.NotNil(t, st1)
+	require.True(t, st1.QoSExecution())
+	require.False(t, st1.QoSEnforced())
+	require.False(t, service.GatexRoutingContextFromContext(c1.Request.Context()).QoSEnforced)
+
+	// 2. Non-blocking TryAcquireUserSlotForAPIKey with Degraded=true also leaves QoSEnforced=false.
+	ctx2 := service.WithGatexRequestedModel(context.Background(), "m1")
+	rel2, acq2, err2 := helper.TryAcquireUserSlotForAPIKey(ctx2, 10, 5, 42)
+	require.NoError(t, err2)
+	require.True(t, acq2)
+	require.NotNil(t, rel2)
+	defer rel2()
+	// Verify GatexRoutingContextFromContext when GatexSlotState was pre-attached on ctx.
+	ctx2b, _ := service.EnsureGatexSlotState(service.WithGatexRequestedModel(context.Background(), "m1"))
+	rel2b, acq2b, err2b := helper.TryAcquireUserSlotForAPIKey(ctx2b, 10, 5, 42)
+	require.NoError(t, err2b)
+	require.True(t, acq2b)
+	defer rel2b()
+	require.False(t, service.GatexRoutingContextFromContext(ctx2b).QoSEnforced)
+
+	// 3. Cross-model switch from overflow-fallback (previously QoSEnforced=true) to Degraded=true clears QoSEnforced.
+	service.SetGatexRoutingEngine(&fakeRoutingEngineForFallback{fallbackModels: []string{"m-fb"}})
+	ctx3, st3 := service.EnsureGatexSlotState(service.WithGatexRequestedModel(context.Background(), "m1"))
+	ctx3 = service.WithGatexQoSOverflowFallback(service.WithGatexQoSExecutionRelease(ctx3, true))
+	require.True(t, st3.QoSEnforced())
+	w3 := httptest.NewRecorder()
+	c3, _ := gin.CreateTestContext(w3)
+	c3.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(ctx3)
+	apiKey := &service.APIKey{ID: 7, UserID: 10, Group: &service.Group{ID: 1, Platform: service.PlatformOpenAI}}
+	var state gatexCrossModelFallbackState
+	_, ok := gatexTrySwitchCrossModelFallback(c3, &state, apiKey, 10, "m1", false, service.CompositeRouteEndpointChatCompletions, nil, nil, nil)
+	require.True(t, ok)
+	require.False(t, service.GatexRoutingContextFromContext(c3.Request.Context()).QoSEnforced)
+}
+
+func TestGatexQoSErrorFolder_ZeroBlindSpotAndNonQoSUntouched(t *testing.T) {
+	now := time.Unix(1_750_000_000, 0)
+	folder := newQoSErrorFolder(5*time.Second, 3, 4096, func() time.Time { return now })
+
+	// First 3 identical QoS 429s in 5s window are emitted verbatim (0 folded).
+	for i := 0; i < 3; i++ {
+		allow, folded := folder.allow(http.StatusTooManyRequests, 101, "deepseek-v4", service.GatexQoSCodeTimeout, service.GatexQoSMessagePrefix+": queue wait timeout")
+		require.True(t, allow)
+		require.Equal(t, int64(0), folded)
+	}
+	// Next 10 identical QoS 429s in the same 5s window are folded.
+	for i := 0; i < 10; i++ {
+		allow, folded := folder.allow(http.StatusTooManyRequests, 101, "deepseek-v4", service.GatexQoSCodeTimeout, service.GatexQoSMessagePrefix+": queue wait timeout")
+		require.False(t, allow)
+		require.Equal(t, int64(0), folded)
+	}
+
+	// Distinct API key keeps its own independent first-3 burst visibility.
+	allowOther, foldedOther := folder.allow(http.StatusTooManyRequests, 102, "deepseek-v4", service.GatexQoSCodeTimeout, service.GatexQoSMessagePrefix+": queue wait timeout")
+	require.True(t, allowOther)
+	require.Equal(t, int64(0), foldedOther)
+
+	// Crossing into the next 5s window emits the leading event annotated with folded count = 10.
+	now = now.Add(5 * time.Second)
+	allowNext, foldedNext := folder.allow(http.StatusTooManyRequests, 101, "deepseek-v4", service.GatexQoSCodeTimeout, service.GatexQoSMessagePrefix+": queue wait timeout")
+	require.True(t, allowNext)
+	require.Equal(t, int64(10), foldedNext)
+
+	// Non-QoS errors (500, 503, 400, upstream 429) must NEVER be folded.
+	for i := 0; i < 20; i++ {
+		for _, tc := range []struct {
+			status int
+			code   string
+			msg    string
+		}{
+			{http.StatusInternalServerError, "internal_error", "db boom"},
+			{http.StatusServiceUnavailable, "no_available_accounts", "upstream unavailable"},
+			{http.StatusTooManyRequests, "rate_limit_error", "upstream rate limited by openai"},
+		} {
+			allow, folded := folder.allow(tc.status, 101, "deepseek-v4", tc.code, tc.msg)
+			require.True(t, allow)
+			require.Equal(t, int64(0), folded)
+		}
+	}
+}
+
+func TestGatexLogUserSlotAcquireFailed_SkipsOpsSystemLogOnCanceled(t *testing.T) {
+	core, logs := observer.New(zapcore.InfoLevel)
+	reqLog := zap.New(core)
+
+	gatexLogUserSlotAcquireFailed(reqLog, "openai.user_slot_acquire_failed", context.Canceled)
+	gatexLogUserSlotAcquireFailed(reqLog, "openai.user_slot_acquire_failed", errors.New("unexpected redis boom"))
+
+	entries := logs.All()
+	require.Len(t, entries, 2)
+	require.Equal(t, zapcore.InfoLevel, entries[0].Level)
+	require.Equal(t, true, entries[0].ContextMap()[logger.OpsSystemLogSkipField])
+	require.Equal(t, zapcore.WarnLevel, entries[1].Level)
+	_, hasSkip := entries[1].ContextMap()[logger.OpsSystemLogSkipField]
+	require.False(t, hasSkip)
 }

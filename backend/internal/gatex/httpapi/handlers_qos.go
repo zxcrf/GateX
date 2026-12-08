@@ -592,6 +592,9 @@ func normalizeModelCapacityDetail(d *qos.ModelCapacityDetail) {
 	if d == nil {
 		return
 	}
+	if d.GlobalMode == "" {
+		d.GlobalMode = qos.ModeOff
+	}
 	if d.PrimarySources == nil {
 		d.PrimarySources = []qos.ModelPrimarySourceCapacity{}
 	}

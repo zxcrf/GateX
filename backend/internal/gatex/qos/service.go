@@ -7,12 +7,14 @@ import (
 	"log/slog"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/Wei-Shaw/sub2api/internal/gatex/routing"
 )
@@ -32,6 +34,8 @@ type Options struct {
 	LeaseTTL                  time.Duration
 	HeartbeatInterval         time.Duration
 	WakeupPollInterval        time.Duration
+	WaitLivenessTTL           time.Duration
+	MetricsCacheTTL           time.Duration
 	Now                       func() time.Time
 	Logger                    *slog.Logger
 }
@@ -60,6 +64,12 @@ func (o *Options) defaults() {
 	}
 	if o.WakeupPollInterval <= 0 {
 		o.WakeupPollInterval = DefaultWakeupPoll
+	}
+	if o.WaitLivenessTTL <= 0 {
+		o.WaitLivenessTTL = DefaultWaitLivenessTTL
+	}
+	if o.MetricsCacheTTL == 0 {
+		o.MetricsCacheTTL = DefaultMetricsCacheTTL
 	}
 	if o.Now == nil {
 		o.Now = time.Now
@@ -91,6 +101,22 @@ type Service struct {
 	knownQueues   map[string][]int64
 	metaVer       atomic.Int64
 
+	cleanupCh   chan cleanupTask
+	cleanupCtx  context.Context
+	cleanupStop context.CancelFunc
+	cleanupOnce sync.Once
+	cleanupWg   sync.WaitGroup
+
+	liveCacheMu   sync.RWMutex
+	liveCacheAt   time.Time
+	liveCacheVer  int64
+	liveCacheKey  string
+	liveCacheData map[string]modelLiveCounts
+	liveSF        singleflight.Group
+
+	sweepMu     sync.Mutex
+	lastSweepMs map[string]int64
+
 	instanceID string
 	seq        atomic.Uint64
 	warnAt     atomic.Int64
@@ -104,6 +130,7 @@ type Service struct {
 func New(db *sql.DB, rdb *redis.Client, opt Options) *Service {
 	opt.defaults()
 	hot, own := cloneContextRedisClient(rdb)
+	cleanupCtx, cleanupStop := context.WithCancel(context.Background())
 	s := &Service{
 		st:          newPGStore(db),
 		rdb:         rdb,
@@ -114,10 +141,14 @@ func New(db *sql.DB, rdb *redis.Client, opt Options) *Service {
 		capTracker:  NewCapacityTracker(opt.CapacityUpDebounce, opt.Now),
 		metrics:     newMetricsRegistry(),
 		knownQueues: make(map[string][]int64),
+		cleanupCh:   make(chan cleanupTask, 4096),
+		cleanupCtx:  cleanupCtx,
+		cleanupStop: cleanupStop,
+		lastSweepMs: make(map[string]int64),
 		instanceID:  fmt.Sprintf("qos-%d-%d", os.Getpid(), opt.Now().UnixNano()),
 	}
 	s.snap.Store(newEmptySnapshot())
-	s.wakeup = newWakeupHub(rdb, opt.Logger, func(rctx context.Context) {
+	s.wakeup = newWakeupHub(rdb, s.instanceID, opt.Logger, func(rctx context.Context) {
 		if err := s.Reload(rctx); err != nil && s.st.db != nil {
 			s.log.Warn("gatex qos: config reload from pubsub failed", "error", err)
 		}
@@ -130,6 +161,7 @@ func (s *Service) Start(ctx context.Context) {
 	if s == nil {
 		return
 	}
+	s.startCleanupWorkers()
 	if s.st.db != nil {
 		if err := s.Reload(ctx); err != nil {
 			s.log.Error("gatex qos: initial snapshot load failed; defaulting to off until reload", "error", err)
@@ -145,7 +177,7 @@ func (s *Service) Start(ctx context.Context) {
 	go s.loop(bg)
 }
 
-// Stop halts background loops, closes Pub/Sub, and closes owned Redis client.
+// Stop halts background loops, closes Pub/Sub, drains bounded cleanup retries, and closes owned Redis client.
 func (s *Service) Stop(ctx context.Context) {
 	if s == nil {
 		return
@@ -158,6 +190,18 @@ func (s *Service) Stop(ctx context.Context) {
 		}
 	}
 	s.wakeup.Stop(ctx)
+	if s.cleanupStop != nil {
+		s.cleanupStop()
+		cleanupDone := make(chan struct{})
+		go func() {
+			s.cleanupWg.Wait()
+			close(cleanupDone)
+		}()
+		select {
+		case <-cleanupDone:
+		case <-ctx.Done():
+		}
+	}
 	if s.ownHot != nil {
 		_ = s.ownHot.Close()
 	}
@@ -243,15 +287,43 @@ func (s *Service) reconcileCapacities(ctx context.Context) {
 	}
 	snap := s.Snapshot()
 	now := s.opt.Now()
+	codes := make([]string, 0, len(snap.Models))
+	anyChanged := false
 	for _, ms := range snap.Models {
 		if !ms.isPublished() {
 			continue
 		}
+		codes = append(codes, ms.Code)
 		rawCM, rawPT, _ := ms.ComputeRawCapacity(now)
 		res := s.capTracker.Evaluate(ms.Code, rawCM, rawPT)
 		if res.Changed {
+			anyChanged = true
 			s.metrics.recordCMChange(ms.Code)
 			_, _ = s.SyncModelMeta(ctx, ms.Code)
+		}
+	}
+	if anyChanged {
+		s.invalidateLiveCache()
+	}
+	if s.hot != nil && len(codes) > 0 && len(snap.EnabledQueues) > 0 {
+		qids := make([]int64, 0, len(snap.EnabledQueues))
+		for _, q := range snap.EnabledQueues {
+			if q != nil {
+				qids = append(qids, q.ID)
+			}
+		}
+		if len(qids) > 0 {
+			live := s.RedisLiveCountsBatch(ctx, codes, qids)
+			for _, code := range codes {
+				ml := live[canonicalModelKeyPart(code)]
+				var waiting int64
+				for _, pair := range ml.byQ {
+					waiting += pair[1]
+				}
+				if waiting > 0 {
+					s.SweepExpiredWaiters(ctx, code, qids)
+				}
+			}
 		}
 	}
 }
@@ -275,6 +347,7 @@ func (s *Service) syncSnapshotModelsLocked(ctx context.Context, snap *Snapshot) 
 		_, _ = s.syncModelMetaWithSnap(ctx, snap, ms.Code, res.EffectiveCM, res.Passthrough)
 	}
 	s.capTracker.Prune(activeCodes)
+	s.invalidateLiveCache()
 }
 
 // Changed notifies cluster instances of config/model/provider updates and reloads locally.
@@ -565,6 +638,7 @@ func (s *Service) GetModelCapacityDetail(ctx context.Context, modelID int64) (*M
 		EffectiveCM:        effCM,
 		Passthrough:        effPT,
 		QoSMode:            ms.QoSMode,
+		GlobalMode:         snap.GlobalMode,
 		EffectiveMode:      snap.EffectiveMode(ms.Code),
 		QoSOverrideEnabled: ms.QoSOverrideEnabled,
 		RowVersion:         ms.RowVersion,
@@ -597,6 +671,129 @@ func (s *Service) HasOverflowFallbackQueue(ctx context.Context) (bool, error) {
 	return s.st.hasOverflowFallbackQueue(ctx)
 }
 
+func (s *Service) invalidateLiveCache() {
+	if s == nil {
+		return
+	}
+	s.liveCacheMu.Lock()
+	s.liveCacheVer++
+	key := s.liveCacheKey
+	s.liveCacheData = nil
+	s.liveCacheAt = time.Time{}
+	s.liveCacheMu.Unlock()
+	if key != "" {
+		s.liveSF.Forget(key)
+	}
+}
+
+func formatQIDCacheKey(snapLoaded time.Time, codes []string, qids []int64) string {
+	var b strings.Builder
+	b.Grow(32 + len(qids)*4)
+	b.WriteString(strconv.FormatInt(snapLoaded.UnixNano(), 10))
+	b.WriteByte('|')
+	b.WriteString(strconv.Itoa(len(codes)))
+	for _, id := range qids {
+		b.WriteByte(',')
+		b.WriteString(strconv.FormatInt(id, 10))
+	}
+	return b.String()
+}
+
+func (s *Service) liveCountsForModels(ctx context.Context, snapLoaded time.Time, codes []string, qids []int64) map[string]modelLiveCounts {
+	if len(codes) == 0 {
+		return map[string]modelLiveCounts{}
+	}
+	ttl := s.opt.MetricsCacheTTL
+	now := s.opt.Now()
+	keySig := formatQIDCacheKey(snapLoaded, codes, qids)
+
+	if ttl > 0 {
+		s.liveCacheMu.RLock()
+		if s.liveCacheData != nil && s.liveCacheKey == keySig && now.Sub(s.liveCacheAt) < ttl {
+			cached := s.liveCacheData
+			s.liveCacheMu.RUnlock()
+			return cached
+		}
+		s.liveCacheMu.RUnlock()
+	}
+
+	sfKey := keySig
+	if ttl <= 0 {
+		// Bypass shared result caching across requests while still coalescing exact concurrent bursts.
+		sfKey = keySig + "|nocache"
+	}
+
+	val, _, _ := s.liveSF.Do(sfKey, func() (any, error) {
+		var verBefore int64
+		if ttl > 0 {
+			s.liveCacheMu.RLock()
+			if s.liveCacheData != nil && s.liveCacheKey == keySig && s.opt.Now().Sub(s.liveCacheAt) < ttl {
+				cached := s.liveCacheData
+				s.liveCacheMu.RUnlock()
+				return cached, nil
+			}
+			verBefore = s.liveCacheVer
+			s.liveCacheMu.RUnlock()
+		}
+
+		loadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+
+		res := s.RedisLiveCountsBatch(loadCtx, codes, qids)
+		if s.hot != nil && len(qids) > 0 {
+			wallNowMs := time.Now().UnixMilli()
+			var sweptModels []string
+			for _, code := range codes {
+				canon := canonicalModelKeyPart(code)
+				ml, ok := res[canon]
+				if !ok {
+					continue
+				}
+				var waiting int64
+				for _, pair := range ml.byQ {
+					waiting += pair[1]
+				}
+				if waiting <= 0 {
+					continue
+				}
+				shouldSweep := false
+				s.sweepMu.Lock()
+				if wallNowMs-s.lastSweepMs[canon] >= 3000 {
+					s.lastSweepMs[canon] = wallNowMs
+					shouldSweep = true
+				}
+				s.sweepMu.Unlock()
+				if shouldSweep && s.SweepExpiredWaiters(loadCtx, canon, qids) > 0 {
+					sweptModels = append(sweptModels, canon)
+				}
+			}
+			if len(sweptModels) > 0 {
+				refreshed := s.RedisLiveCountsBatch(loadCtx, sweptModels, qids)
+				for _, canon := range sweptModels {
+					if ml, ok := refreshed[canon]; ok {
+						res[canon] = ml
+					}
+				}
+			}
+		}
+
+		if ttl > 0 {
+			s.liveCacheMu.Lock()
+			if s.liveCacheVer == verBefore {
+				s.liveCacheKey = keySig
+				s.liveCacheData = res
+				s.liveCacheAt = s.opt.Now()
+			}
+			s.liveCacheMu.Unlock()
+		}
+		return res, nil
+	})
+	if m, ok := val.(map[string]modelLiveCounts); ok && m != nil {
+		return m
+	}
+	return map[string]modelLiveCounts{}
+}
+
 // Metrics collects cumulative counters and live Redis concurrency across published models.
 func (s *Service) Metrics(ctx context.Context) MetricsSnapshot {
 	snap := s.Snapshot()
@@ -609,24 +806,26 @@ func (s *Service) Metrics(ctx context.Context) MetricsSnapshot {
 	}
 
 	codes := make([]string, 0, len(snap.Models))
-	for c := range snap.Models {
-		codes = append(codes, c)
+	for c, ms := range snap.Models {
+		if ms.isPublished() {
+			codes = append(codes, c)
+		}
 	}
 	sort.Strings(codes)
+
+	liveAll := s.liveCountsForModels(ctx, snap.LoadedAt, codes, qids)
 
 	models := make([]ModelMetrics, 0, len(codes))
 	for _, code := range codes {
 		ms := snap.Models[code]
-		if !ms.isPublished() {
-			continue
-		}
 		rawCM, rawPT, _ := ms.ComputeRawCapacity(now)
 		effCM, effPT, pending, ok := s.capTracker.Peek(code)
 		if !ok {
 			effCM, effPT = rawCM, rawPT
 		}
 		alloc := AllocateSlots(effCM, snap.SlotSpecsForModel(ms))
-		totalInf, liveByQ := s.RedisLiveCounts(ctx, code, qids)
+		ml := liveAll[canonicalModelKeyPart(code)]
+		totalInf, liveByQ := ml.totalInflight, ml.byQ
 
 		qMetrics := make([]QueueMetrics, 0, len(snap.EnabledQueues))
 		var totalWait int64
@@ -709,23 +908,25 @@ func (s *Service) TeamSummary(ctx context.Context, teamID int64) (TeamQoSSummary
 		}
 	}
 	codes := make([]string, 0, len(snap.Models))
-	for c := range snap.Models {
-		codes = append(codes, c)
+	for c, ms := range snap.Models {
+		if ms.isPublished() {
+			codes = append(codes, c)
+		}
 	}
 	sort.Strings(codes)
+
+	liveAll := s.liveCountsForModels(ctx, snap.LoadedAt, codes, qids)
 
 	models := make([]TeamModelWaterline, 0, len(codes))
 	for _, code := range codes {
 		ms := snap.Models[code]
-		if !ms.isPublished() {
-			continue
-		}
 		rawCM, rawPT, _ := ms.ComputeRawCapacity(now)
 		effCM, effPT, _, ok := s.capTracker.Peek(code)
 		if !ok {
 			effCM, effPT = rawCM, rawPT
 		}
-		totalInf, byQ := s.RedisLiveCounts(ctx, code, qids)
+		ml := liveAll[canonicalModelKeyPart(code)]
+		totalInf, byQ := ml.totalInflight, ml.byQ
 		var totalWait int64
 		for _, pair := range byQ {
 			totalWait += pair[1]

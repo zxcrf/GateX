@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,32 +20,42 @@ type waitEntry struct {
 	ch          chan struct{}
 }
 
-// wakeupHub maintains a single process-wide Redis Pub/Sub connection for
-// qos:wakeup:* and qos:config:reload and dispatches wakeups per queue to the
-// earliest-deadline local waiters (up to maxWakePerQueue per queue, avoiding
-// both thundering herds and cross-queue wakeup starvation).
-type wakeupHub struct {
-	rdb      *redis.Client
-	log      *slog.Logger
-	onReload func(context.Context)
+type keyWaitEntry struct {
+	id uint64
+	ch chan struct{}
+}
 
-	mu      sync.Mutex
-	nextSeq atomic.Uint64
-	waiters map[string][]*waitEntry
+// wakeupHub maintains a single process-wide Redis Pub/Sub connection for
+// qos:wakeup:*, qos:keywake:*, and qos:config:reload and dispatches wakeups per queue
+// to the earliest-deadline local waiters (or FIFO per-key waiters).
+type wakeupHub struct {
+	rdb        *redis.Client
+	instanceID string
+	log        *slog.Logger
+	onReload   func(context.Context)
+
+	mu           sync.Mutex
+	nextSeq      atomic.Uint64
+	waiters      map[string][]*waitEntry
+	keyWaiters   map[int64][]*keyWaitEntry
+	lastChainPub map[string]int64
 
 	cancel context.CancelFunc
 	done   chan struct{}
 }
 
-func newWakeupHub(rdb *redis.Client, log *slog.Logger, onReload func(context.Context)) *wakeupHub {
+func newWakeupHub(rdb *redis.Client, instanceID string, log *slog.Logger, onReload func(context.Context)) *wakeupHub {
 	if log == nil {
 		log = slog.Default()
 	}
 	return &wakeupHub{
-		rdb:      rdb,
-		log:      log,
-		onReload: onReload,
-		waiters:  make(map[string][]*waitEntry),
+		rdb:          rdb,
+		instanceID:   instanceID,
+		log:          log,
+		onReload:     onReload,
+		waiters:      make(map[string][]*waitEntry),
+		keyWaiters:   make(map[int64][]*keyWaitEntry),
+		lastChainPub: make(map[string]int64),
 	}
 }
 
@@ -73,7 +84,7 @@ func (h *wakeupHub) loop(ctx context.Context) {
 	defer close(h.done)
 	backoff := 100 * time.Millisecond
 	for ctx.Err() == nil {
-		ps := h.rdb.PSubscribe(ctx, "qos:wakeup:*", configReloadChannel)
+		ps := h.rdb.PSubscribe(ctx, "qos:wakeup:*", "qos:keywake:*", configReloadChannel)
 		ch := ps.Channel()
 		closed := false
 		for !closed {
@@ -96,9 +107,18 @@ func (h *wakeupHub) loop(ctx context.Context) {
 					}
 					continue
 				}
+				sender, count, hasSender := parseWakePayload(msg.Payload)
+				if hasSender && h.instanceID != "" && sender == h.instanceID {
+					continue
+				}
 				if strings.HasPrefix(msg.Channel, "qos:wakeup:") {
 					model := strings.TrimPrefix(msg.Channel, "qos:wakeup:")
-					h.WakeLocal(model, 2)
+					h.WakeLocal(model, count)
+				} else if strings.HasPrefix(msg.Channel, "qos:keywake:") {
+					rawID := strings.TrimPrefix(msg.Channel, "qos:keywake:")
+					if apiKeyID, err := strconv.ParseInt(rawID, 10, 64); err == nil && apiKeyID > 0 {
+						h.WakeKeyLocal(apiKeyID, count)
+					}
 				}
 			}
 		}
@@ -189,12 +209,151 @@ func (h *wakeupHub) WakeLocal(model string, maxPerQueue int) {
 // PublishWakeup emits a wakeup signal on Redis Pub/Sub and also wakes locally
 // so single-instance operation has zero Pub/Sub lag.
 func (h *wakeupHub) PublishWakeup(ctx context.Context, model string) {
+	h.PublishWakeupN(ctx, model, 2)
+}
+
+// PublishWakeupN wakes up to count earliest-deadline waiters per queue locally and on peers.
+func (h *wakeupHub) PublishWakeupN(ctx context.Context, model string, count int) {
 	if h == nil {
 		return
 	}
-	m := canonicalModelKeyPart(model)
-	h.WakeLocal(m, 2)
-	if h.rdb != nil {
-		_ = h.rdb.Publish(ctx, wakeupChannel(m), "1").Err()
+	if count < 1 {
+		count = 1
+	} else if count > 32 {
+		count = 32
 	}
+	m := canonicalModelKeyPart(model)
+	h.WakeLocal(m, count)
+	if h.rdb != nil {
+		payload := h.instanceID + ":" + strconv.Itoa(count)
+		_ = h.rdb.Publish(ctx, wakeupChannel(m), payload).Err()
+	}
+}
+
+// PublishChainWakeup signals local waiters immediately after an admission leaves free slots
+// and rate-limits remote Redis Pub/Sub fanout to at most once every 5ms per model.
+func (h *wakeupHub) PublishChainWakeup(ctx context.Context, model string, availAfter int) {
+	if h == nil || availAfter <= 0 {
+		return
+	}
+	wakeCount := availAfter
+	if wakeCount > 16 {
+		wakeCount = 16
+	}
+	m := canonicalModelKeyPart(model)
+	h.WakeLocal(m, wakeCount)
+	if h.rdb == nil {
+		return
+	}
+	nowMs := time.Now().UnixMilli()
+	h.mu.Lock()
+	shouldPub := nowMs-h.lastChainPub[m] >= 5
+	if shouldPub {
+		h.lastChainPub[m] = nowMs
+	}
+	h.mu.Unlock()
+	if shouldPub {
+		payload := h.instanceID + ":" + strconv.Itoa(wakeCount)
+		_ = h.rdb.Publish(ctx, wakeupChannel(m), payload).Err()
+	}
+}
+
+// RegisterKey adds a local per-API-key waiter if local queue depth < maxWaiters.
+func (h *wakeupHub) RegisterKey(apiKeyID int64, maxWaiters int) (<-chan struct{}, func(), bool) {
+	if h == nil {
+		ch := make(chan struct{})
+		return ch, func() {}, true
+	}
+	entry := &keyWaitEntry{
+		id: h.nextSeq.Add(1),
+		ch: make(chan struct{}, 1),
+	}
+	h.mu.Lock()
+	cur := h.keyWaiters[apiKeyID]
+	if maxWaiters > 0 && len(cur) >= maxWaiters {
+		h.mu.Unlock()
+		return nil, nil, false
+	}
+	h.keyWaiters[apiKeyID] = append(cur, entry)
+	h.mu.Unlock()
+
+	var once sync.Once
+	return entry.ch, func() {
+		once.Do(func() {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			list := h.keyWaiters[apiKeyID]
+			for i, w := range list {
+				if w.id == entry.id {
+					list = append(list[:i], list[i+1:]...)
+					break
+				}
+			}
+			if len(list) == 0 {
+				delete(h.keyWaiters, apiKeyID)
+			} else {
+				h.keyWaiters[apiKeyID] = list
+			}
+		})
+	}, true
+}
+
+// WakeKeyLocal wakes up to maxWake oldest local waiters for apiKeyID.
+func (h *wakeupHub) WakeKeyLocal(apiKeyID int64, maxWake int) {
+	if h == nil || apiKeyID <= 0 || maxWake <= 0 {
+		return
+	}
+	h.mu.Lock()
+	cur := h.keyWaiters[apiKeyID]
+	if len(cur) == 0 {
+		h.mu.Unlock()
+		return
+	}
+	woken := 0
+	for _, w := range cur {
+		if woken >= maxWake {
+			break
+		}
+		select {
+		case w.ch <- struct{}{}:
+			woken++
+		default:
+		}
+	}
+	h.mu.Unlock()
+}
+
+// PublishKeyWakeup notifies local and peer per-key waiters that a key slot was released.
+func (h *wakeupHub) PublishKeyWakeup(ctx context.Context, apiKeyID int64) {
+	if h == nil || apiKeyID <= 0 {
+		return
+	}
+	h.WakeKeyLocal(apiKeyID, 2)
+	if h.rdb != nil {
+		payload := h.instanceID + ":2"
+		_ = h.rdb.Publish(ctx, keyWakeupChannel(apiKeyID), payload).Err()
+	}
+}
+
+func parseWakePayload(payload string) (senderID string, count int, hasSender bool) {
+	count = 2
+	if payload == "" {
+		return "", count, false
+	}
+	if idx := strings.LastIndexByte(payload, ':'); idx >= 0 {
+		sender := payload[:idx]
+		if n, err := strconv.Atoi(payload[idx+1:]); err == nil && n > 0 {
+			if n > 32 {
+				n = 32
+			}
+			return sender, n, sender != ""
+		}
+	}
+	if n, err := strconv.Atoi(payload); err == nil && n > 0 {
+		if n > 32 {
+			n = 32
+		}
+		return "", n, false
+	}
+	return "", count, false
 }

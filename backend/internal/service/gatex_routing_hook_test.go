@@ -639,3 +639,44 @@ func TestGatexAccountSlotFailOpen_StallTimeoutAndCallerDeadline(t *testing.T) {
 		require.Equal(t, int64(9), gatexAccountSlotFailOpenWarnSkip.Load())
 	})
 }
+
+type recheckDBErrStubRepo struct {
+	AccountRepository
+	acc *Account
+	err error
+}
+
+func (r recheckDBErrStubRepo) GetByID(_ context.Context, _ int64) (*Account, error) {
+	return r.acc, r.err
+}
+
+func TestOpenAIGatewayService_RecheckDBTransientErrorKeepsSnapshot(t *testing.T) {
+	acc := &Account{
+		ID:          501,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		Concurrency: 10,
+	}
+	cfg := &config.Config{RunMode: config.RunModeStandard}
+	snapSvc := &SchedulerSnapshotService{cache: &openAISnapshotCacheStub{}}
+
+	// 1. Deleted / missing account (ErrAccountNotFound) must drop the candidate.
+	svcNotFound := &OpenAIGatewayService{
+		accountRepo:       recheckDBErrStubRepo{err: ErrAccountNotFound},
+		cfg:               cfg,
+		schedulerSnapshot: snapSvc,
+	}
+	require.Nil(t, svcNotFound.recheckSelectedOpenAIAccountFromDBBeforeProfit(context.Background(), acc, nil, PlatformOpenAI, "gpt-5.1", false, ""))
+
+	// 2. Transient DB error (pool exhaustion / timeout) preserves validated L1 snapshot.
+	svcTransient := &OpenAIGatewayService{
+		accountRepo:       recheckDBErrStubRepo{err: errors.New("pq: sorry, too many clients already")},
+		cfg:               cfg,
+		schedulerSnapshot: snapSvc,
+	}
+	got := svcTransient.recheckSelectedOpenAIAccountFromDBBeforeProfit(context.Background(), acc, nil, PlatformOpenAI, "gpt-5.1", false, "")
+	require.NotNil(t, got)
+	require.Equal(t, acc.ID, got.ID)
+}

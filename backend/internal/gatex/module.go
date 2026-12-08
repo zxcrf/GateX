@@ -269,6 +269,10 @@ type Module struct {
 	// QoS manages tiered scenario concurrency queues, VIP fast-track, and model C_m slots.
 	QoS *qos.Service
 
+	// ctxRedis is a single shared context-timeout-enabled Redis client reused across
+	// GateX hot subsystems (rate limits, routing, health store, QoS) to avoid 4x idle pool bloat.
+	ctxRedis *redis.Client
+
 	// unavailable is set when the backfill found no usable admin: every GateX
 	// route then answers 503 while the rest of the server runs.
 	unavailable atomic.Pointer[error]
@@ -341,12 +345,25 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		return nil, fmt.Errorf("gatex: team service: %w", err)
 	}
 
+	redisHot := d.Redis
+	var ctxRedis *redis.Client
+	if d.Redis != nil && !d.Redis.Options().ContextTimeoutEnabled {
+		o := *d.Redis.Options()
+		o.ContextTimeoutEnabled = true
+		if o.MinIdleConns > 16 {
+			o.MinIdleConns = 16
+		}
+		ctxRedis = redis.NewClient(&o)
+		redisHot = ctxRedis
+	}
+
 	m := &Module{cfg: d.Config, opt: o, log: o.Logger, deps: d, Store: st, Auth: auth, Team: team,
 		Usage: usage.New(st, d.Dashboard), done: make(chan struct{}),
-		RateLimits: ratelimit.New(d.DB, d.Redis, o.RateLimits.withLogger(o.Logger)),
-		Routing:    routing.New(d.DB, d.Redis, o.Routing.withLogger(o.Logger)),
-		QoS:        qos.New(d.DB, d.Redis, o.QoS.withLogger(o.Logger))}
-	m.RoutingHealth = routing.NewHealthStore(d.Redis, nil, o.Logger)
+		ctxRedis:   ctxRedis,
+		RateLimits: ratelimit.New(d.DB, redisHot, o.RateLimits.withLogger(o.Logger)),
+		Routing:    routing.New(d.DB, redisHot, o.Routing.withLogger(o.Logger)),
+		QoS:        qos.New(d.DB, redisHot, o.QoS.withLogger(o.Logger))}
+	m.RoutingHealth = routing.NewHealthStore(redisHot, nil, o.Logger)
 	m.RoutingEngine = routing.NewEngine(m.Routing, m.RoutingHealth)
 	m.Routing.SetReferenceChecker(m.QoS.RoutingPolicyRefs)
 	// Whether ops_error_logs can be trusted (the south-bound provider statistics).
@@ -676,6 +693,9 @@ func (m *Module) Stop(ctx context.Context) {
 		m.Grants.Stop(ctx)
 		m.stopQoS(ctx)
 		m.stopRouting(ctx)
+		if m.ctxRedis != nil {
+			_ = m.ctxRedis.Close()
+		}
 	})
 	select {
 	case <-m.done:

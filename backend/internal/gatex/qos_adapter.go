@@ -65,6 +65,7 @@ func toServiceQoSResult(res qos.AdmitResult) service.GatexQoSAdmitResult {
 	}
 	return service.GatexQoSAdmitResult{
 		Action:         action,
+		Degraded:       res.Degraded,
 		Release:        res.Release,
 		Effective:      toServiceQoSEffective(res.Effective),
 		MaxWaitSeconds: res.MaxWaitS,

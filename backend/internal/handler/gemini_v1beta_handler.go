@@ -437,7 +437,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 	streamStarted := false
 	userReleaseFunc, err := geminiConcurrency.AcquireUserSlotWithWait(c, authSubject.UserID, authSubject.Concurrency, stream, &streamStarted)
 	if err != nil {
-		reqLog.Warn("gemini.user_slot_acquire_failed", zap.Error(err))
+		gatexLogUserSlotAcquireFailed(reqLog, "gemini.user_slot_acquire_failed", err) // GATEX-HOOK
 		googleConcurrencyError(c, err, "user")
 		return
 	}

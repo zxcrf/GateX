@@ -70,6 +70,9 @@ func New(db *sql.DB, rdb *redis.Client, opt Options) *Service {
 	if rdb != nil && !rdb.Options().ContextTimeoutEnabled {
 		o := *rdb.Options()
 		o.ContextTimeoutEnabled = true
+		if o.MinIdleConns > 16 {
+			o.MinIdleConns = 16
+		}
 		own = redis.NewClient(&o)
 		hot = own
 	}

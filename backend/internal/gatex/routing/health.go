@@ -177,6 +177,9 @@ func NewHealthStore(rdb *redis.Client, now func() time.Time, log *slog.Logger) *
 	if rdb != nil && !rdb.Options().ContextTimeoutEnabled {
 		o := *rdb.Options()
 		o.ContextTimeoutEnabled = true
+		if o.MinIdleConns > 16 {
+			o.MinIdleConns = 16
+		}
 		own = redis.NewClient(&o)
 		hot = own
 	}

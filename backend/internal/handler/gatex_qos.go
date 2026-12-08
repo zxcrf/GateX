@@ -9,11 +9,28 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
+
+func gatexLogUserSlotAcquireFailed(reqLog *zap.Logger, msg string, err error) {
+	if reqLog == nil {
+		return
+	}
+	if errors.Is(err, context.Canceled) {
+		reqLog.Info(msg, zap.Error(err), zap.Bool(logger.OpsSystemLogSkipField, true))
+		return
+	}
+	if status, _, _, _, _, ok := service.GatexQoSErrorDetails(err); ok && status == http.StatusTooManyRequests {
+		reqLog.Info(msg, zap.Error(err), zap.Bool(logger.OpsSystemLogSkipField, true))
+		return
+	}
+	reqLog.Warn(msg, zap.Error(err))
+}
 
 type gatexQoSSkipInnerKey struct{}
 
@@ -144,7 +161,7 @@ func gatexAcquireUserSlotWithWait(h *ConcurrencyHelper, c *gin.Context, userID i
 		return nil, nil, false
 	case service.GatexQoSActionAdmitted:
 		st.SetQoSExecution(true)
-		st.SetQoSEnforced(true)
+		st.SetQoSEnforced(!res.Degraded)
 		c.Request = c.Request.WithContext(service.WithGatexQoSExecutionRelease(c.Request.Context(), true))
 		return res.Release, nil, true
 	case service.GatexQoSActionOverflowFallback:
@@ -197,7 +214,7 @@ func gatexTryAcquireUserSlot(ctx context.Context, userID, apiKeyID int64) (func(
 	case service.GatexQoSActionAdmitted:
 		if st != nil {
 			st.SetQoSExecution(true)
-			st.SetQoSEnforced(true)
+			st.SetQoSEnforced(!res.Degraded)
 		}
 		return res.Release, true, nil, true
 	case service.GatexQoSActionOverflowFallback:
@@ -326,7 +343,7 @@ func gatexTrySwitchCrossModelFallback(
 					*userReleaseFunc = nil
 				}
 				st.SetQoSExecution(true)
-				st.SetQoSEnforced(true)
+				st.SetQoSEnforced(!res.Degraded)
 				st.SetOverflowFallback(false)
 				ctx = service.WithGatexQoSExecutionRelease(ctx, true)
 				ctx = service.ClearGatexQoSOverflowFallback(ctx)

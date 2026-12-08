@@ -371,3 +371,33 @@ func TestEngine_LatencyModeNoSampleDoesNotMonopolizeAndSingleFlightStaleProbe(t 
 	require.Equal(t, int64(3), third.OrderedIDs[0])
 	require.Equal(t, []int64{3}, third.ProbeClaimedIDs)
 }
+
+func TestEngine_ModeTTFT_EqualLatencyBreaksTiesRandomly(t *testing.T) {
+	svc, hs, eng, _ := newTestRoutingFixture(t)
+	now := time.Now()
+	ctx := context.Background()
+
+	snap := newEmptySnapshot()
+	snap.DefaultPolicyID = 1
+	snap.Policies[1] = &Policy{ID: 1, Code: "ttft", SelectionMode: ModeTTFT, Enabled: true, IsDefault: true}
+	svc.ReplaceSnapshotForTest(snap)
+
+	for _, id := range []int64{1, 2, 3} {
+		require.NoError(t, hs.RecordSync(ctx, id, true, 100, 20))
+	}
+	cands := []Candidate{
+		{AccountID: 1, Priority: 1, Concurrency: 10, LoadRate: 0},
+		{AccountID: 2, Priority: 1, Concurrency: 10, LoadRate: 0},
+		{AccountID: 3, Priority: 1, Concurrency: 10, LoadRate: 0},
+	}
+
+	counts := map[int64]int{}
+	for i := 0; i < 60; i++ {
+		out := eng.RankCandidates(ctx, RankInput{ModelCode: "m1", PolicyID: 1, Candidates: cands, Now: now})
+		require.Len(t, out.OrderedIDs, 3)
+		counts[out.OrderedIDs[0]]++
+	}
+	require.Greater(t, counts[1], 0, "account 1 should receive first choices")
+	require.Greater(t, counts[2], 0, "account 2 should receive first choices under random tie-break")
+	require.Greater(t, counts[3], 0, "account 3 should receive first choices under random tie-break")
+}

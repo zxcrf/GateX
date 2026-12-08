@@ -48,7 +48,9 @@ const (
 	StreamPingDelay                  = 12 * time.Second
 	DefaultLeaseTTL                  = 60 * time.Second
 	DefaultHeartbeatInterval         = 20 * time.Second
-	DefaultAdmitTimeout              = 200 * time.Millisecond
+	DefaultAdmitTimeout              = 350 * time.Millisecond
+	DefaultWaitLivenessTTL           = 3 * time.Second
+	DefaultMetricsCacheTTL           = 1 * time.Second
 	DefaultWakeupPoll                = 100 * time.Millisecond
 	DefaultPollInterval              = 2 * time.Second
 	DefaultRefreshInterval           = 10 * time.Second
@@ -262,6 +264,7 @@ type ModelCapacityDetail struct {
 	EffectiveCM        int                          `json:"effective_cm"`
 	Passthrough        bool                         `json:"passthrough"`
 	QoSMode            string                       `json:"qos_mode"`
+	GlobalMode         string                       `json:"global_mode"`
 	EffectiveMode      string                       `json:"effective_mode"`
 	QoSOverrideEnabled bool                         `json:"qos_override_enabled"`
 	RowVersion         int64                        `json:"row_version"`

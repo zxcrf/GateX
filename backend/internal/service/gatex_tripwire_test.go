@@ -449,22 +449,26 @@ func TestGatexTripwire_HookMarkerTable(t *testing.T) {
 		// billing (repo and legacy paths), the 429 rendering, an OpenAI WebSocket session's first-turn
 		// close and later turns, and the ops error log's "local business limit" classification.
 		"internal/service/billing_cache_service.go":   1,
-		"internal/service/gateway_usage_billing.go":   3, // + routing health telemetry decoupled from billing (recordGatexRoutingUsageSuccess)
-		"internal/handler/gateway_handler.go":         4, // + preserve QoS error messages after classifyNoAccountErrorFromGin
-		"internal/handler/no_account_error.go":        1, // gatexClassifyNoAccountError override for fallback/zero-capacity errors
-		"internal/handler/openai_gateway_handler.go":  7, // + member model grants on WS later turns + WS exact-case allowlist check + image slot + cross-model fallback on Responses & Messages
-		"internal/handler/openai_chat_completions.go": 1, // cross-model fallback on ChatCompletions
-		"internal/handler/ops_error_logger.go":        2,
+		"internal/service/gateway_usage_billing.go":          3, // + routing health telemetry decoupled from billing (recordGatexRoutingUsageSuccess)
+		"internal/handler/gateway_handler.go":                  5, // + preserve QoS error messages after classifyNoAccountErrorFromGin + QoS 429 system log skip
+		"internal/handler/gateway_handler_chat_completions.go": 1, // QoS 429 system log skip
+		"internal/handler/gateway_handler_responses.go":        1, // QoS 429 system log skip
+		"internal/handler/gateway_systemone.go":                1, // QoS 429 system log skip
+		"internal/handler/no_account_error.go":                 1, // gatexClassifyNoAccountError override for fallback/zero-capacity errors
+		"internal/handler/openai_gateway_handler.go":           9, // + member model grants on WS later turns + WS exact-case allowlist check + image slot + cross-model fallback + QoS 429 system log skip
+		"internal/handler/openai_chat_completions.go":          1, // cross-model fallback on ChatCompletions
+		"internal/handler/ops_error_logger.go":                 4, // + worker cap + QoS 429 folding
 		// QoS concurrency bridge, execution release guard, slot acquisition order, and error rendering.
-		"internal/handler/gateway_helper.go":             4,
-		"internal/handler/openai_images.go":              1,
-		"internal/handler/grok_media.go":                 1,
-		"internal/handler/gemini_v1beta_handler.go":      1,
-		"internal/handler/concurrency_error_response.go": 1,
+		"internal/handler/gateway_helper.go":               4,
+		"internal/handler/openai_images.go":                1,
+		"internal/handler/grok_media.go":                   1,
+		"internal/handler/gemini_v1beta_handler.go":        2, // + QoS 429 system log skip
+		"internal/handler/gemini_cached_contents_handler.go": 1, // + QoS 429 system log skip
+		"internal/handler/concurrency_error_response.go":   1,
 		// Unified routing engine & full-protocol execution telemetry across OpenAI and Gateway pipelines.
 		"internal/service/openai_account_scheduler.go":  7, // + GateX engine forces the advanced scheduler; soft sticky no longer short-circuits
 		"internal/service/gateway_scheduling.go":        4, // + engine bypass of layer 1.5 legacy sticky, Gatex routing invocation, skip account wait, fail-open account slot acquire
-		"internal/service/openai_gateway_scheduling.go": 1, // fail-open account slot acquire
+		"internal/service/openai_gateway_scheduling.go": 2, // fail-open account slot acquire + transient DB recheck snapshot fallback
 		"internal/service/openai_gateway_usage.go":      1, // routing health telemetry before the simple-mode early return
 		"internal/service/ops_upstream_context.go":      1,
 		// Gateway chains: the request-log tap and the member model grants around the group allowlist.

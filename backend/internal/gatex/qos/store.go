@@ -1001,7 +1001,7 @@ func (s *pgStore) listBindableKeys(ctx context.Context, f KeyQuery) ([]BindableK
 		addArg(`m.team_id = $`, f.TeamID)
 	}
 	if f.Unbound {
-		where += ` AND (b.queue_id IS NULL OR q.id IS NULL)`
+		where += ` AND (b.queue_id IS NULL OR q.id IS NULL OR q.is_default)`
 	} else if f.QueueID != nil && *f.QueueID > 0 {
 		addArg(`b.queue_id = $`, *f.QueueID)
 	}
@@ -1009,7 +1009,7 @@ func (s *pgStore) listBindableKeys(ctx context.Context, f KeyQuery) ([]BindableK
 		like := "%" + escapeLike(q) + "%"
 		args = append(args, like)
 		p := strconv.Itoa(len(args))
-		where += ` AND (k.name ILIKE $` + p + ` ESCAPE '\' OR u.email ILIKE $` + p + ` ESCAPE '\' OR t.name ILIKE $` + p + ` ESCAPE '\')`
+		where += ` AND (k.name ILIKE $` + p + ` ESCAPE '\' OR u.email ILIKE $` + p + ` ESCAPE '\' OR u.display_name ILIKE $` + p + ` ESCAPE '\' OR t.name ILIKE $` + p + ` ESCAPE '\')`
 	}
 
 	var total int

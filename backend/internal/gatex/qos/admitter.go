@@ -2,7 +2,9 @@ package qos
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"math/rand/v2"
 	"strconv"
 	"strings"
 	"sync"
@@ -55,6 +57,7 @@ type AdmitRequest struct {
 // AdmitResult holds the admission decision and reverse-order release closure.
 type AdmitResult struct {
 	Action    AdmitAction
+	Degraded  bool
 	Release   func()
 	Effective EffectiveContext
 	QueueID   int64
@@ -130,14 +133,19 @@ func (s *Service) Admit(ctx context.Context, req AdmitRequest) (AdmitResult, err
 	}
 
 	// Level 1: API key concurrency lease + per_key_max enforcement.
-	keyRelease, ok, err := s.acquireKeySlot(ctx, req.APIKeyID, eff.PerKeyMax, reqID, req.NonBlocking, deadline, nextPingIn, maybePing)
+	keyRelease, ok, keyDegraded, err := s.acquireKeySlot(ctx, req.APIKeyID, eff.PerKeyMax, reqID, req.NonBlocking, deadline, nextPingIn, maybePing)
 	if err != nil {
 		if ctx != nil && ctx.Err() != nil {
 			return AdmitResult{}, ctx.Err()
 		}
-		// Timeout waiting for own per_key_max: reject with 429 (do not overflow external paid fallback for runaway key).
+		// Timeout or wait queue full waiting for own per_key_max: reject with 429 (do not overflow external paid fallback for runaway key).
 		if q != nil {
-			s.metrics.counter(canonModel, q.ID).timeout.Add(1)
+			var ae *AdmitError
+			if errors.As(err, &ae) && ae != nil && ae.Kind == ErrKindQueueFull {
+				s.metrics.counter(canonModel, q.ID).queueFull.Add(1)
+			} else {
+				s.metrics.counter(canonModel, q.ID).timeout.Add(1)
+			}
 			s.metrics.counter(canonModel, q.ID).rejected.Add(1)
 		}
 		return AdmitResult{}, err
@@ -164,7 +172,7 @@ func (s *Service) Admit(ctx context.Context, req AdmitRequest) (AdmitResult, err
 			hb.Stop()
 			keyRelease()
 		}
-		return AdmitResult{Action: ActionAdmitted, Release: rel, Effective: eff, QueueID: eff.QueueID, MaxWaitS: maxWaitS}, nil
+		return AdmitResult{Action: ActionAdmitted, Degraded: keyDegraded, Release: rel, Effective: eff, QueueID: eff.QueueID, MaxWaitS: maxWaitS}, nil
 	}
 
 	// Level 2: Model queue admission.
@@ -173,6 +181,9 @@ func (s *Service) Admit(ctx context.Context, req AdmitRequest) (AdmitResult, err
 		hb.Stop()
 		keyRelease()
 		return AdmitResult{}, err
+	}
+	if keyDegraded && res.Action == ActionAdmitted {
+		res.Degraded = true
 	}
 	return res, nil
 }
@@ -240,6 +251,18 @@ func (s *Service) evaluateShadow(ctx context.Context, snap *Snapshot, eff Effect
 	}
 }
 
+func jitterDuration(d time.Duration) time.Duration {
+	if d <= 0 {
+		return time.Millisecond
+	}
+	factor := 0.75 + 0.5*rand.Float64()
+	out := time.Duration(float64(d) * factor)
+	if out < time.Millisecond {
+		return time.Millisecond
+	}
+	return out
+}
+
 func (s *Service) acquireKeySlot(
 	ctx context.Context,
 	apiKeyID int64,
@@ -249,9 +272,12 @@ func (s *Service) acquireKeySlot(
 	deadline time.Time,
 	pingDelay time.Duration,
 	maybePing func() error,
-) (release func(), ok bool, err error) {
-	if s.hot == nil || apiKeyID <= 0 {
-		return func() {}, true, nil
+) (release func(), ok bool, degraded bool, err error) {
+	if apiKeyID <= 0 {
+		return func() {}, true, false, nil
+	}
+	if s.hot == nil {
+		return func() {}, true, true, nil
 	}
 	ttlSec := int(s.opt.LeaseTTL.Seconds())
 	if ttlSec < 1 {
@@ -270,25 +296,47 @@ func (s *Service) acquireKeySlot(
 
 	relFn := func() {
 		rctx, cancel := context.WithTimeout(context.Background(), s.opt.AdmitTimeout)
-		defer cancel()
-		_ = releaseKeySlotScript.Run(rctx, s.hot, []string{apiKeySlotKey(apiKeyID)}, reqID).Err()
+		removed, err := releaseKeySlotScript.Run(rctx, s.hot, []string{apiKeySlotKey(apiKeyID)}, reqID).Int64()
+		if err != nil {
+			s.enqueueCleanup(cleanupTask{kind: cleanupReleaseKey, apiKeyID: apiKeyID, reqID: reqID})
+		} else if removed > 0 {
+			s.wakeup.PublishKeyWakeup(rctx, apiKeyID)
+		}
+		cancel()
+	}
+	uncertainKeyRelFn := func() {
+		s.enqueueCleanup(cleanupTask{kind: cleanupReleaseKey, apiKeyID: apiKeyID, reqID: reqID})
 	}
 
 	acquired, err := tryOnce()
 	if err != nil {
 		s.warnFailOpen("acquire_key_slot", strconv.FormatInt(apiKeyID, 10), err)
-		return func() {}, true, nil
+		return uncertainKeyRelFn, true, true, nil
 	}
 	if acquired {
-		return relFn, true, nil
+		return relFn, true, false, nil
 	}
 	if nonBlocking {
-		return nil, false, nil
+		return nil, false, false, nil
 	}
+
+	keyWaitCap := 2 * perKeyMax
+	if keyWaitCap < 16 {
+		keyWaitCap = 16
+	}
+	keyWakeCh, keyUnreg, regOK := s.wakeup.RegisterKey(apiKeyID, keyWaitCap)
+	if !regOK {
+		return nil, false, false, &AdmitError{
+			Kind:       ErrKindQueueFull,
+			Message:    "qos concurrency limit exceeded: per-key wait queue is full",
+			RetryAfter: 1,
+		}
+	}
+	defer keyUnreg()
 
 	rem := time.Until(deadline)
 	if rem <= 0 {
-		return nil, false, &AdmitError{
+		return nil, false, false, &AdmitError{
 			Kind:       ErrKindQueueTimeout,
 			Message:    "qos concurrency limit exceeded: per-key concurrency wait timeout",
 			RetryAfter: 1,
@@ -296,8 +344,9 @@ func (s *Service) acquireKeySlot(
 	}
 	waitTimer := time.NewTimer(rem)
 	defer waitTimer.Stop()
-	pollTicker := time.NewTicker(40 * time.Millisecond)
-	defer pollTicker.Stop()
+	pollDelay := 50 * time.Millisecond
+	pollTimer := time.NewTimer(jitterDuration(pollDelay))
+	defer pollTimer.Stop()
 
 	var pingCh <-chan time.Time
 	var pingTicker *time.Ticker
@@ -310,26 +359,40 @@ func (s *Service) acquireKeySlot(
 	for {
 		select {
 		case <-ctx.Done():
-			return nil, false, ctx.Err()
+			return nil, false, false, ctx.Err()
 		case <-pingCh:
 			if perr := maybePing(); perr != nil {
-				return nil, false, perr
+				return nil, false, false, perr
 			}
 		case <-waitTimer.C:
-			return nil, false, &AdmitError{
+			return nil, false, false, &AdmitError{
 				Kind:       ErrKindQueueTimeout,
 				Message:    "qos concurrency limit exceeded: per-key concurrency wait timeout",
 				RetryAfter: 1,
 			}
-		case <-pollTicker.C:
+		case <-keyWakeCh:
+			acquired, err := tryOnce()
+			if err != nil {
+				s.warnFailOpen("acquire_key_slot_wakeup", strconv.FormatInt(apiKeyID, 10), err)
+				return uncertainKeyRelFn, true, true, nil
+			}
+			if acquired {
+				return relFn, true, false, nil
+			}
+		case <-pollTimer.C:
 			acquired, err := tryOnce()
 			if err != nil {
 				s.warnFailOpen("acquire_key_slot_wait", strconv.FormatInt(apiKeyID, 10), err)
-				return func() {}, true, nil
+				return uncertainKeyRelFn, true, true, nil
 			}
 			if acquired {
-				return relFn, true, nil
+				return relFn, true, false, nil
 			}
+			pollDelay *= 2
+			if pollDelay > 300*time.Millisecond {
+				pollDelay = 300 * time.Millisecond
+			}
+			pollTimer.Reset(jitterDuration(pollDelay))
 		}
 	}
 }
@@ -360,7 +423,15 @@ func (s *Service) knownQueueIDsFor(model string, snap *Snapshot, extraID int64) 
 	return out
 }
 
-func (s *Service) runAdmitLua(ctx context.Context, model string, targetQID int64, reqID string, ageDelayMs, waitExpOffsetMs int64, mode int) (status string, dyedQID int64, err error) {
+type admitLuaRes struct {
+	status         string
+	dyedQID        int64
+	wakeHint       int
+	totalWaitAfter int
+	rank           int
+}
+
+func (s *Service) runAdmitLuaEx(ctx context.Context, model string, targetQID int64, reqID string, ageDelayMs, waitExpOffsetMs int64, mode int) (admitLuaRes, error) {
 	canon := canonicalModelKeyPart(model)
 	snap := s.Snapshot()
 	qids := s.knownQueueIDsFor(canon, snap, targetQID)
@@ -385,16 +456,225 @@ func (s *Service) runAdmitLua(ctx context.Context, model string, targetQID int64
 	defer cancel()
 	raw, err := admitOrEnqueueScript.Run(rctx, s.hot, keys, args...).StringSlice()
 	if err != nil {
-		return "", 0, err
+		return admitLuaRes{}, err
 	}
 	if len(raw) == 0 {
-		return "", 0, fmt.Errorf("empty lua reply")
+		return admitLuaRes{}, fmt.Errorf("empty lua reply")
 	}
-	status = raw[0]
-	if len(raw) >= 2 && (status == "admitted" || status == "passthrough") {
-		dyedQID, _ = strconv.ParseInt(raw[1], 10, 64)
+	out := admitLuaRes{status: raw[0], rank: -1}
+	switch out.status {
+	case "admitted", "passthrough":
+		if len(raw) >= 2 {
+			out.dyedQID, _ = strconv.ParseInt(raw[1], 10, 64)
+		}
+		if len(raw) >= 3 {
+			out.wakeHint, _ = strconv.Atoi(raw[2])
+		}
+		if len(raw) >= 4 {
+			out.totalWaitAfter, _ = strconv.Atoi(raw[3])
+		}
+	case "enqueued":
+		if len(raw) >= 3 {
+			if r, perr := strconv.Atoi(raw[2]); perr == nil {
+				out.rank = r
+			}
+		}
+	case "wait":
+		if len(raw) >= 2 {
+			if r, perr := strconv.Atoi(raw[1]); perr == nil {
+				out.rank = r
+			}
+		}
 	}
-	return status, dyedQID, nil
+	return out, nil
+}
+
+func (s *Service) runAdmitLua(ctx context.Context, model string, targetQID int64, reqID string, ageDelayMs, waitExpOffsetMs int64, mode int) (status string, dyedQID int64, err error) {
+	res, err := s.runAdmitLuaEx(ctx, model, targetQID, reqID, ageDelayMs, waitExpOffsetMs, mode)
+	if err != nil {
+		return "", 0, err
+	}
+	return res.status, res.dyedQID, nil
+}
+
+func (s *Service) triggerChainWakeup(model string, res admitLuaRes) {
+	if s == nil || s.wakeup == nil || res.status != "admitted" || res.wakeHint <= 0 || res.totalWaitAfter <= 0 {
+		return
+	}
+	pubTimeout := s.opt.AdmitTimeout
+	if pubTimeout > 100*time.Millisecond {
+		pubTimeout = 100 * time.Millisecond
+	}
+	wctx, wcancel := context.WithTimeout(context.Background(), pubTimeout)
+	s.wakeup.PublishChainWakeup(wctx, model, res.wakeHint)
+	wcancel()
+}
+
+type cleanupKind uint8
+
+const (
+	cleanupCancelWait cleanupKind = iota
+	cleanupReleaseModel
+	cleanupReleaseKey
+)
+
+type cleanupTask struct {
+	kind     cleanupKind
+	model    string
+	qid      int64
+	apiKeyID int64
+	reqID    string
+}
+
+func (s *Service) waitLivenessMs() int64 {
+	if s == nil {
+		return DefaultWaitLivenessTTL.Milliseconds()
+	}
+	ttlMs := s.opt.WaitLivenessTTL.Milliseconds()
+	if ttlMs <= 0 {
+		ttlMs = DefaultWaitLivenessTTL.Milliseconds()
+	}
+	pollMs := s.opt.WakeupPollInterval.Milliseconds()
+	if pollMs <= 0 {
+		pollMs = DefaultWakeupPoll.Milliseconds()
+	}
+	mult := int64(3)
+	if s.opt.WaitLivenessTTL >= DefaultWaitLivenessTTL {
+		mult = 6
+	}
+	if minMs := pollMs * mult; ttlMs < minMs {
+		ttlMs = minMs
+	}
+	return ttlMs
+}
+
+func (s *Service) startCleanupWorkers() {
+	if s == nil || s.cleanupCh == nil || s.cleanupCtx == nil {
+		return
+	}
+	s.cleanupOnce.Do(func() {
+		const workerCount = 2
+		s.cleanupWg.Add(workerCount)
+		for i := 0; i < workerCount; i++ {
+			go s.runCleanupWorker()
+		}
+	})
+}
+
+func (s *Service) runCleanupWorker() {
+	defer s.cleanupWg.Done()
+	for {
+		select {
+		case <-s.cleanupCtx.Done():
+			for {
+				select {
+				case task := <-s.cleanupCh:
+					s.runCleanupTask(task, true)
+				default:
+					return
+				}
+			}
+		case task := <-s.cleanupCh:
+			s.runCleanupTask(task, false)
+		}
+	}
+}
+
+func (s *Service) enqueueCleanup(task cleanupTask) {
+	if s == nil || s.hot == nil || s.cleanupCh == nil || s.cleanupCtx == nil {
+		return
+	}
+	select {
+	case <-s.cleanupCtx.Done():
+		return
+	default:
+	}
+	s.startCleanupWorkers()
+	select {
+	case s.cleanupCh <- task:
+	default:
+	}
+}
+
+func (s *Service) runCleanupTask(task cleanupTask, draining bool) {
+	if s == nil || s.hot == nil {
+		return
+	}
+	if draining {
+		rctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+		s.execCleanupOnce(rctx, task)
+		cancel()
+		return
+	}
+	backoffs := []time.Duration{200 * time.Millisecond, 500 * time.Millisecond, 1000 * time.Millisecond}
+	for _, d := range backoffs {
+		t := time.NewTimer(d)
+		select {
+		case <-s.cleanupCtx.Done():
+			t.Stop()
+			return
+		case <-t.C:
+		}
+		rctx, cancel := context.WithTimeout(s.cleanupCtx, 1500*time.Millisecond)
+		ok := s.execCleanupOnce(rctx, task)
+		cancel()
+		if ok {
+			return
+		}
+	}
+}
+
+func (s *Service) execCleanupOnce(ctx context.Context, task cleanupTask) bool {
+	switch task.kind {
+	case cleanupCancelWait:
+		if task.qid <= 0 {
+			return true
+		}
+		canon := canonicalModelKeyPart(task.model)
+		res, err := cancelWaitScript.Run(ctx, s.hot,
+			[]string{queueWaitKey(canon, task.qid), waitExpKey(canon), inflightKey(canon), metaKey(canon)},
+			task.reqID).Slice()
+		if err != nil {
+			return false
+		}
+		if len(res) >= 2 {
+			if needWake, ok := res[1].(int64); ok && needWake == 1 {
+				s.wakeup.PublishWakeup(ctx, canon)
+			}
+		}
+		return true
+	case cleanupReleaseModel:
+		if task.qid <= 0 {
+			return true
+		}
+		canon := canonicalModelKeyPart(task.model)
+		removed, err := releaseSlotScript.Run(ctx, s.hot,
+			[]string{inflightKey(canon), queueInflightKey(canon, task.qid)},
+			strconv.FormatInt(task.qid, 10)+":"+task.reqID,
+			task.reqID,
+		).Int64()
+		if err != nil {
+			return false
+		}
+		if removed > 0 {
+			s.wakeup.PublishWakeup(ctx, canon)
+		}
+		return true
+	case cleanupReleaseKey:
+		if task.apiKeyID <= 0 {
+			return true
+		}
+		removed, err := releaseKeySlotScript.Run(ctx, s.hot, []string{apiKeySlotKey(task.apiKeyID)}, task.reqID).Int64()
+		if err != nil {
+			return false
+		}
+		if removed > 0 {
+			s.wakeup.PublishKeyWakeup(ctx, task.apiKeyID)
+		}
+		return true
+	default:
+		return true
+	}
 }
 
 func (s *Service) cancelWait(model string, qid int64, reqID string) {
@@ -407,7 +687,11 @@ func (s *Service) cancelWait(model string, qid int64, reqID string) {
 	res, err := cancelWaitScript.Run(rctx, s.hot,
 		[]string{queueWaitKey(canon, qid), waitExpKey(canon), inflightKey(canon), metaKey(canon)},
 		reqID).Slice()
-	if err == nil && len(res) >= 2 {
+	if err != nil {
+		s.enqueueCleanup(cleanupTask{kind: cleanupCancelWait, model: canon, qid: qid, reqID: reqID})
+		return
+	}
+	if len(res) >= 2 {
 		if needWake, ok := res[1].(int64); ok && needWake == 1 {
 			s.wakeup.PublishWakeup(rctx, canon)
 		}
@@ -432,13 +716,13 @@ func (s *Service) admitModel(
 			hb.Stop()
 			keyRelease()
 		}
-		return AdmitResult{Action: ActionAdmitted, Release: rel, Effective: eff, QueueID: q.ID, MaxWaitS: q.MaxWaitSeconds}, nil
+		return AdmitResult{Action: ActionAdmitted, Degraded: true, Release: rel, Effective: eff, QueueID: q.ID, MaxWaitS: q.MaxWaitSeconds}, nil
 	}
 
 	canon := canonicalModelKeyPart(ms.Code)
 	targetQID := q.ID
 	ageDelayMs := AgeDelayMs(q.MaxWaitSeconds, eff.IsVIP)
-	waitExpOffsetMs := int64(q.MaxWaitSeconds)*1000 + 2000
+	waitExpOffsetMs := s.waitLivenessMs()
 	ctr := s.metrics.counter(canon, targetQID)
 
 	buildModelRelease := func(dyedQID int64, passthrough bool) func() {
@@ -448,12 +732,14 @@ func (s *Service) admitModel(
 			once.Do(func() {
 				hb.Stop()
 				relCtx, cancel := context.WithTimeout(context.Background(), s.opt.AdmitTimeout)
-				_ = releaseSlotScript.Run(relCtx, s.hot,
+				err := releaseSlotScript.Run(relCtx, s.hot,
 					[]string{inflightKey(canon), queueInflightKey(canon, dyedQID)},
 					strconv.FormatInt(dyedQID, 10)+":"+reqID,
 					reqID,
 				).Err()
-				if !passthrough {
+				if err != nil {
+					s.enqueueCleanup(cleanupTask{kind: cleanupReleaseModel, model: canon, qid: dyedQID, reqID: reqID})
+				} else if !passthrough {
 					s.wakeup.PublishWakeup(relCtx, canon)
 				}
 				cancel()
@@ -467,9 +753,9 @@ func (s *Service) admitModel(
 		mode = 0
 	}
 
-	execAdmit := func(m int) (string, int64, error) {
-		st, dq, err := s.runAdmitLua(ctx, canon, targetQID, reqID, ageDelayMs, waitExpOffsetMs, m)
-		if err == nil && st == "need_sync" {
+	execAdmit := func(m int) (admitLuaRes, error) {
+		res, err := s.runAdmitLuaEx(ctx, canon, targetQID, reqID, ageDelayMs, waitExpOffsetMs, m)
+		if err == nil && res.status == "need_sync" {
 			if _, serr := s.SyncModelMeta(ctx, canon); serr == nil {
 				// Reload target queue if it was just disabled/reassigned in snapshot.
 				curSnap := s.Snapshot()
@@ -479,34 +765,43 @@ func (s *Service) admitModel(
 					q = curQ
 					eff = curEff
 					ageDelayMs = AgeDelayMs(q.MaxWaitSeconds, eff.IsVIP)
-					waitExpOffsetMs = int64(q.MaxWaitSeconds)*1000 + 2000
+					waitExpOffsetMs = s.waitLivenessMs()
 					ctr = s.metrics.counter(canon, targetQID)
 				}
-				st, dq, err = s.runAdmitLua(ctx, canon, targetQID, reqID, ageDelayMs, waitExpOffsetMs, m)
+				res, err = s.runAdmitLuaEx(ctx, canon, targetQID, reqID, ageDelayMs, waitExpOffsetMs, m)
 			}
 		}
-		return st, dq, err
+		return res, err
 	}
 
-	st, dq, err := execAdmit(mode)
+	enqueueUncertainRelease := func(qid int64) {
+		if qid > 0 {
+			s.enqueueCleanup(cleanupTask{kind: cleanupReleaseModel, model: canon, qid: qid, reqID: reqID})
+		}
+	}
+
+	initRes, err := execAdmit(mode)
 	if err != nil {
 		s.warnFailOpen("admit_model", canon, err)
 		rel := func() {
 			hb.Stop()
+			enqueueUncertainRelease(targetQID)
 			keyRelease()
 		}
-		return AdmitResult{Action: ActionAdmitted, Release: rel, Effective: eff, QueueID: targetQID, MaxWaitS: q.MaxWaitSeconds}, nil
+		return AdmitResult{Action: ActionAdmitted, Degraded: true, Release: rel, Effective: eff, QueueID: targetQID, MaxWaitS: q.MaxWaitSeconds}, nil
 	}
 
-	switch st {
+	switch initRes.status {
 	case "admitted", "passthrough":
 		ctr.admitted.Add(1)
+		dq := initRes.dyedQID
 		if dq <= 0 {
 			dq = targetQID
 		}
+		s.triggerChainWakeup(canon, initRes)
 		return AdmitResult{
 			Action:    ActionAdmitted,
-			Release:   buildModelRelease(dq, st == "passthrough"),
+			Release:   buildModelRelease(dq, initRes.status == "passthrough"),
 			Effective: eff,
 			QueueID:   targetQID,
 			MaxWaitS:  q.MaxWaitSeconds,
@@ -572,7 +867,7 @@ func (s *Service) admitModel(
 			hb.Stop()
 			keyRelease()
 		}
-		return AdmitResult{Action: ActionAdmitted, Release: rel, Effective: eff, QueueID: targetQID, MaxWaitS: q.MaxWaitSeconds}, nil
+		return AdmitResult{Action: ActionAdmitted, Degraded: true, Release: rel, Effective: eff, QueueID: targetQID, MaxWaitS: q.MaxWaitSeconds}, nil
 	}
 
 	enqueuedAt := time.Now()
@@ -603,10 +898,38 @@ func (s *Service) admitModel(
 		}
 	}
 
+	nextModelPollDelay := func(rank int) time.Duration {
+		base := s.opt.WakeupPollInterval
+		if base <= 0 {
+			base = DefaultWakeupPoll
+		}
+		var d time.Duration
+		switch {
+		case rank >= 32:
+			d = base * 5
+		case rank >= 8:
+			d = (base * 5) / 2
+		default:
+			d = base
+		}
+		maxPoll := time.Duration(s.waitLivenessMs()/4) * time.Millisecond
+		if maxPoll < base {
+			maxPoll = base
+		}
+		if maxPoll > 600*time.Millisecond {
+			maxPoll = 600 * time.Millisecond
+		}
+		if d > maxPoll {
+			d = maxPoll
+		}
+		return jitterDuration(d)
+	}
+
+	curRank := initRes.rank
 	waitTimer := time.NewTimer(rem)
 	defer waitTimer.Stop()
-	pollTicker := time.NewTicker(s.opt.WakeupPollInterval)
-	defer pollTicker.Stop()
+	pollTimer := time.NewTimer(nextModelPollDelay(curRank))
+	defer pollTimer.Stop()
 
 	var pingCh <-chan time.Time
 	if req.IsStream && q.MaxWaitSeconds > 12 && req.OnStreamPing != nil {
@@ -615,30 +938,50 @@ func (s *Service) admitModel(
 		pingCh = pt.C
 	}
 
+	consecErrs := 0
+	uncertainAdmit := false
 	tryPollAdmit := func(op string) (done bool, res AdmitResult, err error) {
-		st, dq, aerr := execAdmit(0)
+		luaRes, aerr := execAdmit(0)
 		if aerr != nil {
+			uncertainAdmit = true
+			consecErrs++
+			if consecErrs < 3 && time.Until(deadline) > s.opt.AdmitTimeout {
+				return false, AdmitResult{}, nil
+			}
 			s.cancelWait(canon, dyedWaitQID, reqID)
 			s.warnFailOpen(op, canon, aerr)
-			rel := func() { hb.Stop(); keyRelease() }
-			return true, AdmitResult{Action: ActionAdmitted, Release: rel, Effective: eff, QueueID: targetQID, MaxWaitS: q.MaxWaitSeconds}, nil
+			rel := func() {
+				hb.Stop()
+				enqueueUncertainRelease(dyedWaitQID)
+				keyRelease()
+			}
+			return true, AdmitResult{Action: ActionAdmitted, Degraded: true, Release: rel, Effective: eff, QueueID: targetQID, MaxWaitS: q.MaxWaitSeconds}, nil
 		}
-		if st == "admitted" || st == "passthrough" {
+		consecErrs = 0
+		if luaRes.status == "wait" && luaRes.rank >= 0 {
+			curRank = luaRes.rank
+		}
+		if luaRes.status == "admitted" || luaRes.status == "passthrough" {
 			ctr.observeWait(time.Since(enqueuedAt).Milliseconds())
 			ctr.admitted.Add(1)
+			dq := luaRes.dyedQID
 			if dq <= 0 {
 				dq = dyedWaitQID
 			}
+			s.triggerChainWakeup(canon, luaRes)
 			return true, AdmitResult{
 				Action:    ActionAdmitted,
-				Release:   buildModelRelease(dq, st == "passthrough"),
+				Release:   buildModelRelease(dq, luaRes.status == "passthrough"),
 				Effective: eff,
 				QueueID:   dq,
 				MaxWaitS:  q.MaxWaitSeconds,
 			}, nil
 		}
-		if st == "zero_capacity" {
+		if luaRes.status == "zero_capacity" {
 			s.cancelWait(canon, dyedWaitQID, reqID)
+			if uncertainAdmit {
+				enqueueUncertainRelease(dyedWaitQID)
+			}
 			if canOverflowFallback(q, req) || req.AllowZeroCapacityFallback {
 				ctr.overflow.Add(1)
 				return true, AdmitResult{
@@ -663,31 +1006,45 @@ func (s *Service) admitModel(
 		select {
 		case <-ctx.Done():
 			s.cancelWait(canon, dyedWaitQID, reqID)
+			if uncertainAdmit {
+				enqueueUncertainRelease(dyedWaitQID)
+			}
 			return AdmitResult{}, ctx.Err()
 
 		case <-pingCh:
 			if perr := maybePing(); perr != nil {
 				s.cancelWait(canon, dyedWaitQID, reqID)
+				if uncertainAdmit {
+					enqueueUncertainRelease(dyedWaitQID)
+				}
 				return AdmitResult{}, perr
 			}
 
 		case <-waitTimer.C:
-			st, dq, err := execAdmit(0)
-			if err == nil && (st == "admitted" || st == "passthrough") {
+			luaRes, err := execAdmit(0)
+			if err == nil && (luaRes.status == "admitted" || luaRes.status == "passthrough") {
 				ctr.observeWait(time.Since(enqueuedAt).Milliseconds())
 				ctr.admitted.Add(1)
+				dq := luaRes.dyedQID
 				if dq <= 0 {
 					dq = dyedWaitQID
 				}
+				s.triggerChainWakeup(canon, luaRes)
 				return AdmitResult{
 					Action:    ActionAdmitted,
-					Release:   buildModelRelease(dq, st == "passthrough"),
+					Release:   buildModelRelease(dq, luaRes.status == "passthrough"),
 					Effective: eff,
 					QueueID:   dq,
 					MaxWaitS:  q.MaxWaitSeconds,
 				}, nil
 			}
+			if err != nil {
+				uncertainAdmit = true
+			}
 			s.cancelWait(canon, dyedWaitQID, reqID)
+			if uncertainAdmit {
+				enqueueUncertainRelease(dyedWaitQID)
+			}
 			ctr.timeout.Add(1)
 			if canOverflowFallback(q, req) {
 				ctr.overflow.Add(1)
@@ -711,10 +1068,11 @@ func (s *Service) admitModel(
 				return res, rerr
 			}
 
-		case <-pollTicker.C:
+		case <-pollTimer.C:
 			if done, res, rerr := tryPollAdmit("admit_poll"); done {
 				return res, rerr
 			}
+			pollTimer.Reset(nextModelPollDelay(curRank))
 		}
 	}
 }
@@ -804,43 +1162,112 @@ func (hb *leaseHeartbeat) run(ctx context.Context) {
 	}
 }
 
-// WaitQueueKey returns a read-only count helper used in unit tests and metrics.
-func (s *Service) RedisLiveCounts(ctx context.Context, model string, qids []int64) (totalInflight int64, byQ map[int64][2]int64) {
-	byQ = make(map[int64][2]int64, len(qids))
-	if s.hot == nil {
-		return 0, byQ
+type modelLiveCounts struct {
+	totalInflight int64
+	byQ           map[int64][2]int64
+}
+
+// SweepExpiredWaiters scans front queue wait entries and removes expired ghost waiters.
+func (s *Service) SweepExpiredWaiters(ctx context.Context, model string, qids []int64) int64 {
+	if s == nil || s.hot == nil || len(qids) == 0 {
+		return 0
 	}
 	canon := canonicalModelKeyPart(model)
+	keys := make([]string, 0, 1+len(qids))
+	keys = append(keys, waitExpKey(canon))
+	for _, qid := range qids {
+		if qid > 0 {
+			keys = append(keys, queueWaitKey(canon, qid))
+		}
+	}
+	if len(keys) <= 1 {
+		return 0
+	}
+	t := s.opt.AdmitTimeout
+	if t < 200*time.Millisecond {
+		t = 200 * time.Millisecond
+	}
+	if t > 500*time.Millisecond {
+		t = 500 * time.Millisecond
+	}
+	rctx, cancel := context.WithTimeout(ctx, t)
+	defer cancel()
+	removed, err := sweepExpiredWaitersScript.Run(rctx, s.hot, keys, 256).Int64()
+	if err != nil {
+		return 0
+	}
+	return removed
+}
+
+// RedisLiveCountsBatch collects inflight and wait ZSET counts across all models in one Redis pipeline.
+func (s *Service) RedisLiveCountsBatch(ctx context.Context, models []string, qids []int64) map[string]modelLiveCounts {
+	out := make(map[string]modelLiveCounts, len(models))
+	if len(models) == 0 {
+		return out
+	}
+	if s == nil || s.hot == nil {
+		for _, m := range models {
+			out[canonicalModelKeyPart(m)] = modelLiveCounts{byQ: make(map[int64][2]int64, len(qids))}
+		}
+		return out
+	}
 	nowMs := time.Now().UnixMilli()
 	minScore := "(" + strconv.FormatInt(nowMs, 10)
 	pipe := s.hot.Pipeline()
-	totCmd := pipe.ZCount(ctx, inflightKey(canon), minScore, "+inf")
 	type qCmds struct {
 		inf  *redis.IntCmd
 		wait *redis.IntCmd
 	}
-	cmds := make(map[int64]qCmds, len(qids))
-	for _, qid := range qids {
-		cmds[qid] = qCmds{
-			inf:  pipe.ZCount(ctx, queueInflightKey(canon, qid), minScore, "+inf"),
-			wait: pipe.ZCard(ctx, queueWaitKey(canon, qid)),
+	type modelCmds struct {
+		tot  *redis.IntCmd
+		byQ  map[int64]qCmds
+	}
+	cmds := make(map[string]modelCmds, len(models))
+	for _, m := range models {
+		canon := canonicalModelKeyPart(m)
+		if _, exists := cmds[canon]; exists {
+			continue
 		}
+		qc := make(map[int64]qCmds, len(qids))
+		totCmd := pipe.ZCount(ctx, inflightKey(canon), minScore, "+inf")
+		for _, qid := range qids {
+			qc[qid] = qCmds{
+				inf:  pipe.ZCount(ctx, queueInflightKey(canon, qid), minScore, "+inf"),
+				wait: pipe.ZCard(ctx, queueWaitKey(canon, qid)),
+			}
+		}
+		cmds[canon] = modelCmds{tot: totCmd, byQ: qc}
 	}
 	_, _ = pipe.Exec(ctx)
-	if v, err := totCmd.Result(); err == nil {
-		totalInflight = v
-	}
-	for qid, qc := range cmds {
-		var infV, waitV int64
-		if v, err := qc.inf.Result(); err == nil {
-			infV = v
+	for canon, mc := range cmds {
+		var tot int64
+		if v, err := mc.tot.Result(); err == nil {
+			tot = v
 		}
-		if v, err := qc.wait.Result(); err == nil {
-			waitV = v
+		byQ := make(map[int64][2]int64, len(qids))
+		for qid, qc := range mc.byQ {
+			var infV, waitV int64
+			if v, err := qc.inf.Result(); err == nil {
+				infV = v
+			}
+			if v, err := qc.wait.Result(); err == nil {
+				waitV = v
+			}
+			byQ[qid] = [2]int64{infV, waitV}
 		}
-		byQ[qid] = [2]int64{infV, waitV}
+		out[canon] = modelLiveCounts{totalInflight: tot, byQ: byQ}
 	}
-	_ = strings.Builder{}
-	_ = atomic.Bool{}
-	return totalInflight, byQ
+	return out
+}
+
+// RedisLiveCounts returns a read-only count helper used in unit tests and metrics.
+func (s *Service) RedisLiveCounts(ctx context.Context, model string, qids []int64) (totalInflight int64, byQ map[int64][2]int64) {
+	canon := canonicalModelKeyPart(model)
+	batch := s.RedisLiveCountsBatch(ctx, []string{canon}, qids)
+	if res, ok := batch[canon]; ok {
+		_ = strings.Builder{}
+		_ = atomic.Bool{}
+		return res.totalInflight, res.byQ
+	}
+	return 0, make(map[int64][2]int64, len(qids))
 }

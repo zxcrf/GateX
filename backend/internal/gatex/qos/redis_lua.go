@@ -47,6 +47,10 @@ func wakeupChannel(model string) string {
 	return "qos:wakeup:" + canonicalModelKeyPart(model)
 }
 
+func keyWakeupChannel(apiKeyID int64) string {
+	return "qos:keywake:" + strconv.FormatInt(apiKeyID, 10)
+}
+
 func apiKeySlotKey(apiKeyID int64) string {
 	return fmt.Sprintf("concurrency:api_key:%d", apiKeyID)
 }
@@ -60,6 +64,9 @@ func cloneContextRedisClient(rdb *redis.Client) (hot *redis.Client, owned *redis
 	}
 	o := *rdb.Options()
 	o.ContextTimeoutEnabled = true
+	if o.MinIdleConns > 16 {
+		o.MinIdleConns = 16
+	}
 	own := redis.NewClient(&o)
 	return own, own
 }
@@ -381,18 +388,29 @@ local function hardReserveDeficitExcept(skipQID)
   return need
 end
 
-local canRunTarget = (uTotal < cm) and (tq.u < tq.maxSlots) and ((uTotal + 1 + hardReserveDeficitExcept(targetQID)) <= cm)
+local globalAvail = cm - uTotal - hardReserveDeficitExcept(targetQID)
+local queueAvail = tq.maxSlots - tq.u
+local availForTarget = math.min(globalAvail, queueAvail)
+if availForTarget < 0 then
+  availForTarget = 0
+end
+local canRunTarget = availForTarget >= 1
 
--- Check own queue anti-steal / Tier 3 head position
+-- Check own queue anti-steal / Tier 3 head position (allow front rank < availForTarget to drain in parallel)
 local ownHeadOK = false
+local myRank = -1
 local myEffectiveScore = nowMs + ageDelayMs
 if myWaitScore ~= false then
   myEffectiveScore = tonumber(myWaitScore)
-  if tq.headID == reqID then
-    ownHeadOK = true
+  local r = redis.call('ZRANK', tq.waitKey, reqID)
+  if r ~= false then
+    myRank = tonumber(r)
+    if canRunTarget and myRank < availForTarget then
+      ownHeadOK = true
+    end
   end
 else
-  if tq.waitLen == 0 then
+  if tq.waitLen == 0 or (canRunTarget and availForTarget > tq.waitLen) then
     ownHeadOK = true
   end
 end
@@ -469,16 +487,42 @@ if canRunTarget and ownHeadOK and not higherWaiterExists then
     return {'shadow_pass'}
   end
   local expMs = nowMs + leaseTtlMs
+  local tqRemWait = tq.waitLen
   if myWaitScore ~= false then
     redis.call('ZREM', tq.waitKey, reqID)
     redis.call('HDEL', waitExpKey, reqID)
+    if tqRemWait > 0 then
+      tqRemWait = tqRemWait - 1
+    end
+  end
+  local totalWaitAfter = 0
+  for _, q in pairs(queues) do
+    if q.id == targetQID then
+      totalWaitAfter = totalWaitAfter + tqRemWait
+    else
+      totalWaitAfter = totalWaitAfter + q.waitLen
+    end
   end
   redis.call('ZADD', inflightKey, expMs, targetQID .. ':' .. reqID)
   redis.call('ZADD', tq.infKey, expMs, reqID)
   local keyTTL = math.max(math.ceil(leaseTtlMs / 1000) * 3, 180)
   redis.call('EXPIRE', inflightKey, keyTTL)
   redis.call('EXPIRE', tq.infKey, keyTTL)
-  return {'admitted', targetQID}
+  local availAfter = availForTarget - 1
+  if availAfter < 0 then
+    availAfter = 0
+  end
+  local wakeHint = 0
+  if totalWaitAfter > 0 then
+    if availAfter > 0 and tqRemWait > 0 then
+      wakeHint = math.min(availAfter, tqRemWait)
+    elseif (globalAvail - 1) > 0 and totalWaitAfter > tqRemWait then
+      wakeHint = math.min(globalAvail - 1, totalWaitAfter - tqRemWait)
+    elseif availAfter > 0 then
+      wakeHint = math.min(availAfter, totalWaitAfter)
+    end
+  end
+  return {'admitted', targetQID, tostring(wakeHint), tostring(totalWaitAfter)}
 end
 
 local waitDepth = math.max(32, 2 * tq.maxSlots)
@@ -497,13 +541,25 @@ if mode == 1 and myWaitScore == false then
   local waitExp = nowMs + waitExpOffsetMs
   redis.call('ZADD', tq.waitKey, vDeadline, reqID)
   redis.call('HSET', waitExpKey, reqID, waitExp)
+  local r = redis.call('ZRANK', tq.waitKey, reqID)
+  local myNewRank = tq.waitLen
+  if r ~= false then
+    myNewRank = tonumber(r)
+  end
   local wTTL = math.max(math.ceil(waitExpOffsetMs / 1000) * 3, 180)
   redis.call('EXPIRE', tq.waitKey, wTTL)
   redis.call('EXPIRE', waitExpKey, wTTL)
-  return {'enqueued', tostring(nowMs)}
+  return {'enqueued', tostring(nowMs), tostring(myNewRank)}
 end
 
-return {'wait'}
+if myWaitScore ~= false then
+  local waitExp = nowMs + waitExpOffsetMs
+  redis.call('HSET', waitExpKey, reqID, waitExp)
+  local wTTL = math.max(math.ceil(waitExpOffsetMs / 1000) * 3, 180)
+  redis.call('EXPIRE', tq.waitKey, wTTL)
+  redis.call('EXPIRE', waitExpKey, wTTL)
+end
+return {'wait', tostring(myRank)}
 `)
 
 // releaseSlotScript removes only the caller's dyed inflight entry without transferring slots.
@@ -560,6 +616,41 @@ if removed > 0 and pt == 0 and cm > 0 and u < cm then
   needWakeup = 1
 end
 return {removed, needWakeup}
+`)
+
+// sweepExpiredWaitersScript scans front members of wait ZSETs for one model and
+// removes expired waiters (ghost waiters whose client disconnected during jitter
+// or crash). Zero dynamic key construction inside Lua (Redis Cluster safe).
+// KEYS[1] = qos:{m}:wait_exp
+// KEYS[2..] = qos:{m}:q:{qid}:wait
+// ARGV[1] = maxPerQueue (default 256)
+var sweepExpiredWaitersScript = redis.NewScript(`
+redis.replicate_commands()
+local waitExpKey = KEYS[1]
+local maxPerQ = tonumber(ARGV[1] or '256')
+if maxPerQ <= 0 then
+  maxPerQ = 256
+end
+local t = redis.call('TIME')
+local nowMs = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+local removed = 0
+for i = 2, #KEYS do
+  local wk = KEYS[i]
+  if redis.call('ZCARD', wk) > 0 then
+    local items = redis.call('ZRANGE', wk, 0, maxPerQ - 1, 'WITHSCORES')
+    for j = 1, #items, 2 do
+      local member = items[j]
+      local score = tonumber(items[j + 1])
+      local expRaw = redis.call('HGET', waitExpKey, member)
+      if (expRaw ~= false and tonumber(expRaw) <= nowMs) or (expRaw == false and score ~= nil and score <= (nowMs - 60000)) then
+        redis.call('ZREM', wk, member)
+        redis.call('HDEL', waitExpKey, member)
+        removed = removed + 1
+      end
+    end
+  end
+end
+return removed
 `)
 
 type modelRedisSyncResult struct {

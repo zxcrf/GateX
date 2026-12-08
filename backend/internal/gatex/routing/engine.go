@@ -428,10 +428,18 @@ func (e *Engine) rankSingleTier(
 		return extractIDs(sorted), nil
 
 	case ModeTTFT:
-		return rankByLatencyMetric(members, healthMap, params, stickyID, in.IsStrongSticky, e.Probes(), now, true)
+		var randFn func() float64
+		if e != nil {
+			randFn = e.randFn
+		}
+		return rankByLatencyMetric(members, healthMap, params, stickyID, in.IsStrongSticky, e.Probes(), now, true, randFn)
 
 	case ModeTPOT:
-		return rankByLatencyMetric(members, healthMap, params, stickyID, in.IsStrongSticky, e.Probes(), now, false)
+		var randFn func() float64
+		if e != nil {
+			randFn = e.randFn
+		}
+		return rankByLatencyMetric(members, healthMap, params, stickyID, in.IsStrongSticky, e.Probes(), now, false, randFn)
 
 	default: // ModeDefault: sticky affinity (if not overloaded, or strong sticky) -> load_rate ASC -> error_rate ASC -> random tie-break
 		sorted := append([]Candidate(nil), members...)
@@ -473,7 +481,11 @@ func rankByLatencyMetric(
 	probes *ProbeLeaseManager,
 	now time.Time,
 	isTTFT bool,
+	randFn func() float64,
 ) ([]int64, []int64) {
+	if randFn == nil {
+		randFn = rand.Float64
+	}
 	staleCutoffMs := int64(params.StaleProbeSec) * 1000
 	nowMs := now.UnixMilli()
 
@@ -483,6 +495,7 @@ func rankByLatencyMetric(
 		noMetric bool
 		val      float64
 		err      float64
+		tie      float64
 	}
 	items := make([]scored, len(members))
 	var claimed []int64
@@ -521,7 +534,7 @@ func rankByLatencyMetric(
 				noMetric = true
 			}
 		}
-		items[i] = scored{c: c, probe: probe, noMetric: noMetric, val: val, err: errorRateOf(healthMap, c.AccountID)}
+		items[i] = scored{c: c, probe: probe, noMetric: noMetric, val: val, err: errorRateOf(healthMap, c.AccountID), tie: randFn()}
 	}
 	bandWidth := minPositive * params.TieEpsilonRatio
 	bandOf := func(val float64) int {
@@ -554,6 +567,9 @@ func rankByLatencyMetric(
 		}
 		if math.Abs(a.err-b.err) > 1e-6 {
 			return a.err < b.err
+		}
+		if a.tie != b.tie {
+			return a.tie < b.tie
 		}
 		return a.c.AccountID < b.c.AccountID
 	})
