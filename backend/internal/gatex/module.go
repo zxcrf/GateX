@@ -568,7 +568,7 @@ func (m *Module) run(ctx context.Context, startupDone chan<- struct{}) {
 			defer watchers.Done()
 			// A publication left unapplied (a failure, a stop mid-way) converges
 			// at startup; drift is only ever reported. So does a gateway made
-			// before the subscription group existed (gatex_0027): the run
+			// before the subscription group existed (gatex_0028): the run
 			// makes it and serves the catalog there too.
 			if st, err := m.Catalog.Gateway(ctx); err == nil && (st.PendingModels > 0 || st.DesiredRev > st.AppliedRev ||
 				(st.GroupID != nil && st.SubGroupID == nil)) {

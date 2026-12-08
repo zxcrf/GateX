@@ -104,7 +104,7 @@ const (
 	// SubscriptionGroupName is the subscription public group (订阅): the
 	// same catalog as the public group, of upstream's subscription type, so a
 	// key bound to it is billed against the member's subscription quota
-	// instead of the balance (migration gatex_0027).
+	// instead of the balance (migration gatex_0028).
 	SubscriptionGroupName = "gatex-public-sub"
 	PublicChannelName     = "gatex-public"
 	PublicMarker          = "[gatex:public-gateway]"

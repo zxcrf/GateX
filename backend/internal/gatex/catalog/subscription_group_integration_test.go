@@ -103,7 +103,7 @@ func TestSubscriptionGroupServesTheSameCatalog(t *testing.T) {
 	require.Contains(t, e.up.account(1).GroupIDs, sid)
 }
 
-// A gateway made before the subscription group existed (gatex_0027): the next
+// A gateway made before the subscription group existed (gatex_0028): the next
 // run makes it and serves the published catalog there, the public group
 // untouched; a group under its name that GateX did not make is not taken.
 func TestSubscriptionGroupAddedToAnExistingGateway(t *testing.T) {
