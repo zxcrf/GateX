@@ -74,26 +74,27 @@ func loadGatexModelGrantSource() GatexModelGrantSource {
 // never turn the public group into an unprojected one.
 const GatexPublicGroupName = "gatex-public"
 
-// GatexSubscriptionGroupName is the name of the subscription public group
-// (catalog.SubscriptionGroupName): the same catalog, of upstream's
-// subscription type (订阅). It is projected exactly like the public group.
+// GatexSubscriptionGroupName starts the name of every subscription plan's
+// group (catalog.SubscriptionGroupName, SubscriptionGroupNameFor: the first
+// plan's is exactly it): the same catalog, of upstream's subscription type
+// (订阅). They are projected exactly like the public group.
 const GatexSubscriptionGroupName = "gatex-public-sub"
 
 // GatexSubscriptionGroupSource is implemented by a source that also knows
-// the subscription public group's id (0 while none exists; known=false while
-// it could not be read yet, when the group is recognised by its name).
+// the subscription plans' group ids (known=false while they could not be read
+// yet, when the groups are recognised by their names).
 type GatexSubscriptionGroupSource interface {
-	SubscriptionGroup() (id int64, known bool)
+	SubscriptionGroups() (ids []int64, known bool)
 }
 
 // gatexIsPublicGroup reports whether g is one of the public groups (the
-// public group or the subscription one): its id, or its name (fail closed
+// public group or a subscription plan's): its id, or its name (fail closed
 // while the id is unknown or out of date). src may be nil.
 func gatexIsPublicGroup(src GatexModelGrantSource, g *service.Group) bool {
 	if g == nil {
 		return false
 	}
-	if g.Name == GatexPublicGroupName || g.Name == GatexSubscriptionGroupName {
+	if g.Name == GatexPublicGroupName || strings.HasPrefix(g.Name, GatexSubscriptionGroupName) {
 		return true
 	}
 	if src == nil {
@@ -104,10 +105,11 @@ func gatexIsPublicGroup(src GatexModelGrantSource, g *service.Group) bool {
 		return true
 	}
 	if sub, ok := src.(GatexSubscriptionGroupSource); ok {
-		if sid, known := sub.SubscriptionGroup(); known && sid > 0 && g.ID == sid {
+		if ids, known := sub.SubscriptionGroups(); known && slices.Contains(ids, g.ID) {
 			return true
 		}
 	}
+
 	return name != "" && g.Name == name
 }
 

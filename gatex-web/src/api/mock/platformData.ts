@@ -121,6 +121,7 @@ export function setMockPlaza(next: ModelPlaza): void {
 const defaultModelAliases = (): OwnModelAliases => ({
   group_id: 2,
   subscription_group_id: null,
+  subscription_group_ids: [],
   items: [
     { alias: 'GPT-5', model: 'gpt-5' },
     { alias: 'gpt5-legacy', model: 'gpt-5' }

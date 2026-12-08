@@ -216,21 +216,24 @@ func TestGatexPublicGroupNameMatchesTheCatalog(t *testing.T) {
 	require.Equal(t, "gatex-public-sub", GatexSubscriptionGroupName)
 }
 
-// subGrantSource also knows the subscription group's id.
+// subGrantSource also knows the subscription plans' group ids.
 type subGrantSource struct {
 	*fakeGrantSource
-	sub   int64
+	subs  []int64
 	known bool
 }
 
-func (s subGrantSource) SubscriptionGroup() (int64, bool) { return s.sub, s.known }
+func (s subGrantSource) SubscriptionGroups() ([]int64, bool) { return s.subs, s.known }
 
-// 订阅: the subscription public group serves the same catalog and is projected
-// like the public group, recognised by its id or, while that is not known, by
-// its name.
+// 订阅: every subscription plan's group serves the same catalog and is
+// projected like the public group, recognised by its id or, while that is not
+// known, by its name (each starts with gatex-public-sub).
 func TestGatexSubscriptionGroupIsProjectedLikeThePublicGroup(t *testing.T) {
 	base := &fakeGrantSource{group: 8, known: true, ready: true, users: map[int64][]string{1: {"pub-a"}}}
-	installGrantSource(t, subGrantSource{fakeGrantSource: base, sub: 9, known: true})
+	installGrantSource(t, subGrantSource{fakeGrantSource: base, subs: []int64{9, 12}, known: true})
+	for _, id := range []int64{9, 12} {
+		require.True(t, GatexIsPublicGroup(&service.Group{ID: id, Name: "renamed"}), "plan group %d by its id", id)
+	}
 	key := publicKey(9, 1)
 	key.Group.Name = "renamed"
 	var seen grantSeen
@@ -247,6 +250,7 @@ func TestGatexSubscriptionGroupIsProjectedLikeThePublicGroup(t *testing.T) {
 	require.True(t, GatexIsPublicGroup(&service.Group{ID: 9, Name: GatexSubscriptionGroupName}))
 	installGrantSource(t, base)
 	require.True(t, GatexIsPublicGroup(&service.Group{ID: 11, Name: GatexSubscriptionGroupName}))
+	require.True(t, GatexIsPublicGroup(&service.Group{ID: 13, Name: GatexSubscriptionGroupName + "-4"}), "a later plan's group, by its name")
 	require.False(t, GatexIsPublicGroup(&service.Group{ID: 9, Name: "other"}))
 }
 

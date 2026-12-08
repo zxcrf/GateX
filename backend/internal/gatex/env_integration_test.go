@@ -174,6 +174,9 @@ type envOpts struct {
 	// catalogUpstream wires publication to upstream's real admin and channel
 	// services over the test database (catalog.UpstreamServices).
 	catalogUpstream bool
+	// plans wires the subscription plans to upstream's real admin service
+	// (group quota, key group) and subscription service.
+	plans bool
 }
 
 type env struct {
@@ -191,8 +194,10 @@ type env struct {
 	module     *gatex.Module
 	upUsers    *failingUsers
 	settingSvc *service.SettingService
-	router     *gin.Engine
-	deps       gatex.ModuleDeps
+	// subs is upstream's subscription service (envOpts.plans).
+	subs   *service.SubscriptionService
+	router *gin.Engine
+	deps   gatex.ModuleDeps
 }
 
 func newEnv(t *testing.T, eo envOpts) *env {
@@ -294,8 +299,18 @@ func newEnv(t *testing.T, eo envOpts) *env {
 	if eo.catalogUpstream {
 		e.deps.CatalogUpstream = newCatalogUpstream(cfg, ent, svcDB, users, apiKeys, redeem, cache)
 	}
+	if eo.plans {
+		userSubs := repository.NewUserSubscriptionRepository(ent)
+		e.deps.PlanAdmin = service.NewAdminService(cfg, users, repository.NewAdminGroupRepository(ent, svcDB), nil, nil, apiKeys, redeem, nil, nil, nil, nil, nil,
+			cache, ent, nil, nil, userSubs, nil, nil, nil, nil, nil, nil, nil)
+		e.subs = service.NewSubscriptionService(repository.NewGroupRepository(ent, svcDB), userSubs, nil, ent, cfg)
+	}
 	e.module, err = gatex.New(context.Background(), e.deps, eo.opt)
 	require.NoError(t, err)
+	if e.subs != nil {
+		e.module.UseSubscriptions(e.subs)
+	}
+
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()

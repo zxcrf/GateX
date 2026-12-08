@@ -10,9 +10,17 @@
  * does not apply again; the same key with another payload is 409 IDEMPOTENCY_KEY_CONFLICT; a key is optional
  * (the server's default is observe-only; enforcing it answers 400 IDEMPOTENCY_KEY_REQUIRED, not mocked).
  * `mockExtendBackoff(n)` makes the next n extends answer 409 IDEMPOTENCY_RETRY_BACKOFF with a Retry-After.
+ *
+ * GateX's subscription plans (订阅套餐, `/gatex/admin/subscription-plans/*`, `/gatex/admin/subscription-changes`,
+ * `/gatex/admin/subscriptions/:id/restore`, `/gatex/team/subscription-plans`, `/gatex/team/me/subscription-change`)
+ * mirror backend/internal/gatex/subplans: a plan is one upstream subscription group (Plus 42 `gatex-public-sub`,
+ * Pro 43 `gatex-public-sub-2`) whose limits are the plan's; an assignment opens, extends, upgrades now (the old
+ * subscription is revoked) or schedules a downgrade for the end of the current one (`mockRunDue` applies the due
+ * ones, as the backend's runner does every 15 seconds).
  */
 import type { PaginatedResponse } from '../types'
 import type { AdminGroup, AdminSubscription, BulkAssignResult } from '../subscriptions'
+import type { PlanAssignResult, PlanChange, SubscriptionPlan } from '../subscriptionPlans'
 import { GROUPS } from './userData'
 import { mockAllUsageMembers } from './teamData'
 
@@ -25,6 +33,8 @@ interface Req {
 
 export interface SubscriptionCtx {
   platform: (config: Req) => boolean
+  /** The caller's upstream user id (any signed-in team identity). */
+  native: (config: Req) => number
   fail: (status: number, reason: string, message: string, extra?: Record<string, unknown>) => never
 }
 
@@ -33,21 +43,47 @@ const MAX_DAYS = 36500
 /** upstream's MaxExpiresAt (year 2099). */
 const MAX_EXPIRES = Date.parse('2099-12-31T23:59:59Z')
 
-/** The catalog's subscription group (backend catalog.SubscriptionGroupName), next to the public group 41. */
+/** The first plan's group (backend catalog.SubscriptionGroupName), next to the public group 41. */
 export const MOCK_SUBSCRIPTION_GROUP_ID = 42
+/** The second plan's group. */
+export const MOCK_PRO_GROUP_ID = 43
+
+/** Plus (tier 1) and Pro (tier 2): the same catalog, different quotas. */
+const seedPlans = (): SubscriptionPlan[] => {
+  const at = new Date(Date.now() - 60 * DAY).toISOString()
+  return [
+    { id: 1, name: 'Plus', tier: 1, daily_limit: null, weekly_limit: null, monthly_limit: 150, group_name: 'gatex-public-sub', group_id: MOCK_SUBSCRIPTION_GROUP_ID, disabled: false, created_at: at, updated_at: at, active_subscriptions: 0, pending_downgrades: 0 },
+    { id: 2, name: 'Pro', tier: 2, daily_limit: 20, weekly_limit: 100, monthly_limit: 300, group_name: 'gatex-public-sub-2', group_id: MOCK_PRO_GROUP_ID, disabled: false, created_at: at, updated_at: at, active_subscriptions: 0, pending_downgrades: 0 }
+  ]
+}
+let plans = seedPlans()
+let planSeq = 3
+/** Test hook: the plans as the server holds them. */
+export const mockPlans = (): SubscriptionPlan[] => plans
+/** Test hook: whether a new plan gets its group at once (false: the catalog was never published). */
+let published = true
+export const mockCatalogPublished = (on: boolean): void => {
+  published = on
+}
+
 /**
- * The groups of `/admin/groups/all`: the ordinary ones of the member API plus three subscription groups, the
- * catalog's among them. Their limits change with PUT /admin/groups/:id (mockPatchGroupLimits).
+ * The groups of `/admin/groups/all`: the ordinary ones of the member API, two subscription groups made in the
+ * console (their limits change with PUT /admin/groups/:id, mockPatchGroupLimits) and the plans' groups (their
+ * limits are the plans').
  */
 const seedSubscriptionGroups = (): AdminGroup[] => [
   { id: 4, name: 'Claude 订阅', platform: 'anthropic', status: 'active', subscription_type: 'subscription', daily_limit_usd: 20, weekly_limit_usd: 100, monthly_limit_usd: 300 },
-  { id: 5, name: 'OpenAI 订阅', platform: 'openai', status: 'active', subscription_type: 'subscription', daily_limit_usd: null, weekly_limit_usd: null, monthly_limit_usd: 150 },
-  { id: MOCK_SUBSCRIPTION_GROUP_ID, name: 'gatex-public-sub', platform: 'composite', status: 'active', subscription_type: 'subscription', daily_limit_usd: 50, weekly_limit_usd: 200, monthly_limit_usd: null }
+  { id: 5, name: 'OpenAI 订阅', platform: 'openai', status: 'active', subscription_type: 'subscription', daily_limit_usd: null, weekly_limit_usd: null, monthly_limit_usd: 150 }
 ]
 let subscriptionGroups = seedSubscriptionGroups()
+const planGroups = (): AdminGroup[] =>
+  plans
+    .filter((p) => p.group_id !== null)
+    .map((p) => ({ id: p.group_id!, name: p.group_name, platform: 'composite', status: 'active', subscription_type: 'subscription', daily_limit_usd: p.daily_limit, weekly_limit_usd: p.weekly_limit, monthly_limit_usd: p.monthly_limit }))
 export const MOCK_ADMIN_GROUPS = (): AdminGroup[] => [
   ...GROUPS.map((g) => ({ id: g.id, name: g.name, platform: g.platform, status: g.status, subscription_type: g.subscription_type, daily_limit_usd: null, weekly_limit_usd: null, monthly_limit_usd: null })),
-  ...subscriptionGroups.map((g) => ({ ...g }))
+  ...subscriptionGroups.map((g) => ({ ...g })),
+  ...planGroups()
 ]
 
 const LIMIT_KEYS = ['daily_limit_usd', 'weekly_limit_usd', 'monthly_limit_usd'] as const
@@ -80,6 +116,15 @@ interface Row extends Omit<AdminSubscription, 'status' | 'group'> {
 
 let rows: Row[] = []
 let seq = 1
+
+interface ChangeRow extends Omit<PlanChange, 'effective_at' | 'status'> {
+  status: 'pending' | 'applied' | 'canceled'
+  cancel_reason: string
+}
+let changes: ChangeRow[] = []
+let changeSeq = 1
+/** Test hook: the plan changes as the server holds them. */
+export const mockPlanChanges = (): ChangeRow[] => changes
 /** Extend answers by Idempotency-Key: the payload it was made with and the answer. */
 let replays = new Map<string, { payload: string; answer: unknown }>()
 let backoff = 0
@@ -115,23 +160,56 @@ function seed(): Row[] {
     ...over
   })
   // Native ids are 1000 + member id: 1003 alice (platform 组), 1010 carol, 1011 dave, 1002 alice (研发中心), 1012 erin (disabled).
+  // Pro is group 43, Plus group 42.
   return [
-    mk(1003, 4, { daily_usage_usd: 4.5, weekly_usage_usd: 31.2, monthly_usage_usd: 88.8, notes: '研发月度', daily_window_start: iso(now - 3 * 3600000), weekly_window_start: iso(now - 2 * DAY), monthly_window_start: iso(now - 10 * DAY) }),
-    mk(1010, 4, { starts_at: iso(now - 40 * DAY), expires_at: iso(now - 10 * DAY), status: 'expired', created_at: iso(now - 40 * DAY), assigned_at: iso(now - 40 * DAY), monthly_usage_usd: 120 }),
-    mk(1010, 5, { monthly_usage_usd: 20.25, monthly_window_start: iso(now - 5 * DAY), expires_at: iso(now + 3 * DAY) }),
-    mk(1011, 4, { deleted_at: iso(now - 2 * DAY), monthly_usage_usd: 9, notes: '误分配' }),
-    mk(1002, 5, { status: 'suspended', monthly_usage_usd: 1.5 })
+    mk(1003, MOCK_PRO_GROUP_ID, { daily_usage_usd: 4.5, weekly_usage_usd: 31.2, monthly_usage_usd: 88.8, notes: '研发月度', daily_window_start: iso(now - 3 * 3600000), weekly_window_start: iso(now - 2 * DAY), monthly_window_start: iso(now - 10 * DAY) }),
+    mk(1010, MOCK_PRO_GROUP_ID, { starts_at: iso(now - 40 * DAY), expires_at: iso(now - 10 * DAY), status: 'expired', created_at: iso(now - 40 * DAY), assigned_at: iso(now - 40 * DAY), monthly_usage_usd: 120 }),
+    mk(1010, MOCK_SUBSCRIPTION_GROUP_ID, { monthly_usage_usd: 20.25, monthly_window_start: iso(now - 5 * DAY), expires_at: iso(now + 3 * DAY) }),
+    mk(1011, MOCK_PRO_GROUP_ID, { deleted_at: iso(now - 2 * DAY), monthly_usage_usd: 9, notes: '误分配' }),
+    mk(1002, MOCK_SUBSCRIPTION_GROUP_ID, { status: 'suspended', monthly_usage_usd: 1.5 })
   ]
 }
 
 export function resetSubscriptionData(): void {
   subscriptionGroups = seedSubscriptionGroups()
+  plans = seedPlans()
+  planSeq = 3
+  published = true
+  changes = []
+  changeSeq = 1
   replays = new Map()
   backoff = 0
   seq = 1
   rows = seed()
 }
 resetSubscriptionData()
+
+/**
+ * Test hook: the backend's downgrade runner. Due changes (the subscription ends within 30 s, or is gone) are
+ * applied (the lower plan for its days) or canceled (`revoked`). Returns how many were applied.
+ */
+export function mockRunDue(): number {
+  let applied = 0
+  const now = nowMs()
+  for (const c of changes) {
+    if (c.status !== 'pending') continue
+    const from = rows.find((r) => r.id === c.from_subscription_id)
+    if (from && !from.deleted_at && from.status === 'active' && Date.parse(from.expires_at) > now + 30000) continue
+    if (!from || from.deleted_at) {
+      c.status = 'canceled'
+      c.cancel_reason = 'revoked'
+      continue
+    }
+    const plan = plans.find((p) => p.id === c.to_plan_id)
+    if (!plan?.group_id) continue
+    const row = mockAddSubscription({ user_id: c.user_id, group_id: plan.group_id, expires_at: iso(now + c.validity_days * DAY), notes: c.notes })
+    c.status = 'applied'
+    c.to_subscription_id = row.id
+    c.applied_at = iso(now)
+    applied++
+  }
+  return applied
+}
 
 /** Test hook: the rows as the server holds them. */
 export const mockSubscriptionRows = (): Row[] => rows
@@ -274,7 +352,201 @@ export function subscriptionRoutes(ctx: SubscriptionCtx): Record<string, Handler
     return [row, false]
   }
 
+  /* ---------------- plans (subplans) ---------------- */
+  const planFail = (status: number, reason: string, message: string): never => ctx.fail(status, reason, message)
+  const planOf = (id: number): SubscriptionPlan => plans.find((p) => p.id === id) ?? planFail(404, 'GATEX_NOT_FOUND', 'subscription plan not found')
+  const planIdOf = (c: Req): number => Number(/subscription-plans\/(\d+)/.exec(String(c.url ?? ''))?.[1] ?? 0)
+  const activeNow = (r: Row): boolean => !r.deleted_at && r.status === 'active' && Date.parse(r.expires_at) > nowMs()
+  /** The plan a user holds now: their active subscription on a plan's group, the highest tier. */
+  const current = (uid: number): { row: Row; plan: SubscriptionPlan } | null => {
+    let best: { row: Row; plan: SubscriptionPlan } | null = null
+    for (const r of rows) {
+      if (r.user_id !== uid || !activeNow(r)) continue
+      const p = plans.find((x) => x.group_id === r.group_id)
+      if (p && (!best || p.tier > best.plan.tier)) best = { row: r, plan: p }
+    }
+    return best
+  }
+  const withCounts = (p: SubscriptionPlan): SubscriptionPlan => ({
+    ...p,
+    active_subscriptions: rows.filter((r) => activeNow(r) && r.group_id === p.group_id).length,
+    pending_downgrades: changes.filter((c) => c.status === 'pending' && c.to_plan_id === p.id).length
+  })
+  const byTier = () => [...plans].sort((a, b) => a.tier - b.tier || a.id - b.id)
+  /** validateLimits: null, or more than 0, at most 1e8, two decimals. */
+  const limitsOf = (b: Record<string, unknown>): Pick<SubscriptionPlan, 'daily_limit' | 'weekly_limit' | 'monthly_limit'> => {
+    const out = { daily_limit: null, weekly_limit: null, monthly_limit: null } as Pick<SubscriptionPlan, 'daily_limit' | 'weekly_limit' | 'monthly_limit'>
+    for (const k of ['daily_limit', 'weekly_limit', 'monthly_limit'] as const) {
+      const v = b[k]
+      if (v === null || v === undefined) continue
+      if (typeof v !== 'number' || !(v > 0) || v > 1e8 || Math.round(v * 100) !== v * 100) planFail(400, 'GATEX_INVALID_REQUEST', `${k} must be empty or more than 0 (at most 2 decimals)`)
+      out[k] = v as number
+    }
+    return out
+  }
+  const nameOk = (raw: unknown, except = 0): string => {
+    const name = String(raw ?? '').trim()
+    if (!name || [...name].length > 32) planFail(400, 'GATEX_INVALID_REQUEST', 'name must be 1 to 32 characters')
+    if (plans.some((p) => p.id !== except && p.name.toLowerCase() === name.toLowerCase())) planFail(409, 'GATEX_PLAN_NAME_TAKEN', 'a plan with this name exists')
+    return name
+  }
+  const isMember = (uid: number): boolean => mockAllUsageMembers().some((m) => m.native_user_id === uid && m.status !== 'removed')
+  const cancelPending = (uid: number, reason: string): boolean => {
+    let any = false
+    for (const c of changes) if (c.user_id === uid && c.status === 'pending') {
+      c.status = 'canceled'
+      c.cancel_reason = reason
+      any = true
+    }
+    return any
+  }
+  /** upstream AssignSubscription (an expired row of the group is renewed; a suspended one conflicts). */
+  const newRow = (uid: number, groupId: number, days: number, notes: string): Row => assignOne(uid, groupId, days, notes)[0]
+  /** subplans.assignOne */
+  function assignPlanOne(plan: SubscriptionPlan, uid: number, days: number, notes: string): PlanAssignResult {
+    const cur = current(uid)
+    const gid = plan.group_id!
+    const now = nowMs()
+    if (!cur) {
+      const row = newRow(uid, gid, days, notes)
+      const canceled = cancelPending(uid, 'replaced')
+      return { user_id: uid, action: 'assigned', subscription_id: row.id, expires_at: row.expires_at, ...(canceled ? { canceled_change: true } : {}) }
+    }
+    if (cur.plan.id === plan.id) {
+      cur.row.expires_at = iso(cap(Date.parse(cur.row.expires_at) + days * DAY))
+      cur.row.updated_at = iso(now)
+      const canceled = cancelPending(uid, 'renewed')
+      return { user_id: uid, action: 'extended', subscription_id: cur.row.id, expires_at: cur.row.expires_at, ...(canceled ? { canceled_change: true } : {}) }
+    }
+    if (plan.tier > cur.plan.tier) {
+      const row = newRow(uid, gid, days, notes)
+      const canceled = cancelPending(uid, 'upgraded')
+      changes.push({ id: changeSeq++, user_id: uid, kind: 'upgrade', status: 'applied', cancel_reason: '', from_subscription_id: cur.row.id, from_plan_id: cur.plan.id, to_plan_id: plan.id, to_subscription_id: row.id, validity_days: days, notes, applied_at: iso(now), last_error: '', created_at: iso(now) })
+      cur.row.deleted_at = iso(now)
+      return { user_id: uid, action: 'upgraded', subscription_id: row.id, expires_at: row.expires_at, from_plan_id: cur.plan.id, ...(canceled ? { canceled_change: true } : {}) }
+    }
+    cancelPending(uid, 'replaced')
+    changes.push({ id: changeSeq++, user_id: uid, kind: 'downgrade', status: 'pending', cancel_reason: '', from_subscription_id: cur.row.id, from_plan_id: cur.plan.id, to_plan_id: plan.id, to_subscription_id: null, validity_days: days, notes, applied_at: null, last_error: '', created_at: iso(now) })
+    return { user_id: uid, action: 'scheduled', from_plan_id: cur.plan.id, effective_at: cur.row.expires_at }
+  }
+  const changeView = (c: ChangeRow): PlanChange => {
+    const { cancel_reason: _r, ...rest } = c
+    void _r
+    const from = rows.find((r) => r.id === c.from_subscription_id)
+    return { ...rest, status: c.status as 'pending' | 'applied', effective_at: c.status === 'pending' ? (from?.expires_at ?? null) : null }
+  }
+
   return {
+    'GET /gatex/admin/subscription-plans': (c) => {
+      admin(c)
+      return { items: byTier().map(withCounts) }
+    },
+    'POST /gatex/admin/subscription-plans': (c, raw) => {
+      admin(c)
+      const b = (raw ?? {}) as Record<string, unknown>
+      const name = nameOk(b.name)
+      const limits = limitsOf(b)
+      const id = planSeq++
+      const first = !plans.some((p) => p.group_name === 'gatex-public-sub')
+      const groupId = published ? Math.max(MOCK_PRO_GROUP_ID, ...plans.map((p) => p.group_id ?? 0)) + 1 : null
+      const at = iso(nowMs())
+      const plan: SubscriptionPlan = { id, name, tier: Math.max(0, ...plans.map((p) => p.tier)) + 1, ...limits, group_name: first ? 'gatex-public-sub' : `gatex-public-sub-${id}`, group_id: groupId, disabled: false, created_at: at, updated_at: at, active_subscriptions: 0, pending_downgrades: 0 }
+      plans.push(plan)
+      return { plan: withCounts(plan) }
+    },
+    'POST /gatex/admin/subscription-plans/reorder': (c, raw) => {
+      admin(c)
+      const ids = ((raw ?? {}) as { ids?: number[] }).ids ?? []
+      if (ids.length !== plans.length || new Set(ids).size !== ids.length || ids.some((id) => !plans.some((p) => p.id === id))) planFail(400, 'GATEX_INVALID_REQUEST', 'ids must list every plan once')
+      ids.forEach((id, i) => (planOf(id).tier = i + 1))
+      return { items: byTier().map(withCounts) }
+    },
+    'PATCH /gatex/admin/subscription-plans/:id': (c, raw) => {
+      admin(c)
+      const p = planOf(planIdOf(c))
+      const b = (raw ?? {}) as { name?: unknown; limits?: Record<string, unknown> | null; disabled?: unknown }
+      const name = b.name !== undefined ? nameOk(b.name, p.id) : p.name
+      const limits = b.limits ? limitsOf(b.limits) : null
+      p.name = name
+      if (limits) Object.assign(p, limits)
+      if (typeof b.disabled === 'boolean') p.disabled = b.disabled
+      p.updated_at = iso(nowMs())
+      return withCounts(p)
+    },
+    'DELETE /gatex/admin/subscription-plans/:id': (c) => {
+      admin(c)
+      const p = planOf(planIdOf(c))
+      if (p.group_id !== null || changes.some((x) => x.to_plan_id === p.id || x.from_plan_id === p.id)) planFail(409, 'GATEX_PLAN_IN_USE', 'the plan has a group: disable it instead')
+      plans = plans.filter((x) => x.id !== p.id)
+      return { deleted: true }
+    },
+    'POST /gatex/admin/subscription-plans/:id/assign': (c, raw) => {
+      admin(c)
+      const b = (raw ?? {}) as { user_ids?: number[]; validity_days?: number; notes?: string }
+      const days = b.validity_days
+      if (typeof days !== 'number' || !Number.isInteger(days) || days < 1 || days > MAX_DAYS) planFail(400, 'GATEX_INVALID_REQUEST', `validity_days must be 1 to ${MAX_DAYS}`)
+      const ids = [...new Set(b.user_ids ?? [])]
+      if (ids.length < 1 || ids.length > 1000 || ids.some((id) => !(id > 0))) planFail(400, 'GATEX_INVALID_REQUEST', 'user_ids must list 1 to 1000 members')
+      const p = planOf(planIdOf(c))
+      if (p.disabled) planFail(409, 'GATEX_PLAN_DISABLED', 'the plan is disabled')
+      if (p.group_id === null) planFail(409, 'GATEX_PLAN_NOT_READY', 'the plan has no group yet: publish a model first')
+      const notes = String(b.notes ?? '').trim()
+      const items = ids.map((uid): PlanAssignResult => {
+        if (!isMember(uid)) return { user_id: uid, action: 'failed', error: 'not a GateX member' }
+        try {
+          return assignPlanOne(p, uid, days!, notes)
+        } catch (e) {
+          // One member's upstream failure does not stop the others.
+          return { user_id: uid, action: 'failed', error: (e as Error).message }
+        }
+      })
+      const counts: Record<string, number> = {}
+      for (const r of items) counts[r.action] = (counts[r.action] ?? 0) + 1
+      return { items, counts }
+    },
+    'GET /gatex/admin/subscription-changes': (c) => {
+      admin(c)
+      const raw = String(q(c).subscription_ids ?? '').trim()
+      const ids = raw ? raw.split(',').map((x) => Number(x.trim())) : []
+      if (ids.some((x) => !Number.isInteger(x) || x <= 0)) planFail(400, 'GATEX_INVALID_REQUEST', 'subscription_ids must be positive integers')
+      if (ids.length > 200) planFail(400, 'GATEX_INVALID_REQUEST', 'at most 200 subscription_ids')
+      return { items: changes.filter((x) => ids.includes(x.from_subscription_id) && x.status !== 'canceled').map(changeView) }
+    },
+    'DELETE /gatex/admin/subscription-changes/:id': (c) => {
+      admin(c)
+      const id = Number(/subscription-changes\/(\d+)/.exec(String(c.url ?? ''))?.[1] ?? 0)
+      const ch = changes.find((x) => x.id === id && x.status === 'pending')
+      if (!ch) planFail(404, 'GATEX_NOT_FOUND', 'no pending plan change')
+      ch!.status = 'canceled'
+      ch!.cancel_reason = 'admin'
+      return { canceled: true }
+    },
+    'POST /gatex/admin/subscriptions/:id/restore': (c) => {
+      admin(c)
+      const id = Number(/subscriptions\/(\d+)/.exec(String(c.url ?? ''))?.[1] ?? 0)
+      const r = byId(id, true)
+      const onPlan = plans.find((p) => p.group_id === r.group_id)
+      if (onPlan) {
+        if (changes.some((x) => x.from_subscription_id === r.id && x.status === 'applied')) planFail(409, 'GATEX_SUBSCRIPTION_REPLACED', 'a plan change replaced this subscription')
+        const cur = current(r.user_id)
+        if (cur && cur.row.group_id !== r.group_id) planFail(409, 'GATEX_PLAN_HELD', 'the member holds another plan')
+      }
+      if (!r.deleted_at) ctx.fail(409, 'SUBSCRIPTION_NOT_REVOKED', 'subscription is not revoked')
+      if (rows.some((x) => x.id !== r.id && !x.deleted_at && x.user_id === r.user_id && x.group_id === r.group_id)) ctx.fail(409, 'SUBSCRIPTION_RESTORE_CONFLICT', 'subscription already exists for this user and group')
+      r.deleted_at = null
+      if (r.status === 'active' && Date.parse(r.expires_at) <= nowMs()) r.status = 'expired'
+      r.updated_at = iso(nowMs())
+      return { id: r.id, status: r.status, expires_at: r.expires_at }
+    },
+    'GET /gatex/team/subscription-plans': (c) => {
+      ctx.native(c)
+      return { items: byTier().map((p) => ({ ...p, active_subscriptions: 0, pending_downgrades: 0 })) }
+    },
+    'GET /gatex/team/me/subscription-change': (c) => {
+      const uid = ctx.native(c)
+      const ch = changes.find((x) => x.user_id === uid && x.status === 'pending')
+      return { change: ch ? changeView(ch) : null }
+    },
     'GET /admin/groups/all': (c) => {
       admin(c)
       return MOCK_ADMIN_GROUPS()

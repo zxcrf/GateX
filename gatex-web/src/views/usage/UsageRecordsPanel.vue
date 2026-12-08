@@ -98,6 +98,10 @@ import UsageRecordsTable from './UsageRecordsTable.vue'
 import { collectUsageRows, downloadText, EXPORT_ROW_CAP, usageCsv } from './usageExport'
 import { durationLabel, totalCost } from './usageLabels'
 import type { UsageSource, UsageSummary } from './usageSource'
+import { ensurePlanNames } from '@/composables/planNames'
+
+// A key or a call on a plan's group is named by its plan (订阅计费 · Pro).
+void ensurePlanNames()
 
 /**
  * A call list: the totals (four cards), table (the scope's columns, with 列设置), paging, CSV export and the detail drawer over

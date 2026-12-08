@@ -228,7 +228,7 @@ describe('ModelCatalogView: aliases (兼容名称) in two layers', () => {
     expect($$('[data-test=model-aliases]')).toHaveLength(0)
   })
 
-  it('the catalog subscription group lists the same models: folded into the public group, which says so; both are 模型目录', async () => {
+  it('the catalog subscription groups (one per plan) list the same models: folded into the public group, which says so; all are 模型目录', async () => {
     const model = (name: string) => ({ name, platform: 'openai', pricing: { billing_mode: 'token', input_price: 1e-6, output_price: 2e-6, cache_write_price: null, cache_read_price: null, per_request_price: null, intervals: [] }, official_pricing: null })
     const group = (id: number, name: string, subscription_type: string) => ({
       id,
@@ -275,6 +275,25 @@ describe('ModelCatalogView: aliases (兼容名称) in two layers', () => {
     expect($('[data-test=catalog-group-42] h2')!.textContent).toBe('模型目录')
     expect($('[data-test=group-subscription-too]')).toBeNull()
     expect(aliasTags(rows(42)[0])).toEqual(['legacy-ds'])
+    cleanup()
+    cap.stop()
+
+    // One group per plan (Plus, Pro): all of them fold into the public group, by the ids the alias list gives…
+    const tiers = { description: '', groups: [group(41, 'gatex-public', 'standard'), group(42, 'gatex-public-sub', 'subscription'), group(43, 'gatex-public-sub-2', 'subscription')] } as never
+    await mount('bob@gatex.dev', () => {
+      setMockPlaza(tiers)
+      setMockModelAliases({ group_id: 41, subscription_group_id: 42, subscription_group_ids: [42, 43], items: [{ alias: 'legacy-ds', model: 'deepseek-v4' }] })
+    })
+    expect($$('[data-test^=catalog-group-]').map((g) => g.getAttribute('data-test'))).toEqual(['catalog-group-41'])
+    expect($('[data-test=catalog-count]')!.textContent).toBe('1 个模型，1 个分组')
+    cleanup()
+    cap.stop()
+    // …and by name when the alias list is unread
+    await mount('bob@gatex.dev', () => {
+      setMockPlaza(tiers)
+      setMockFault({ method: 'GET', path: '/gatex/team/me/model-aliases', status: 500, body: { code: 500, message: 'boom' }, times: 1 })
+    })
+    expect($$('[data-test^=catalog-group-]').map((g) => g.getAttribute('data-test'))).toEqual(['catalog-group-41'])
   })
 
   it('no alias: 兼容 says so', async () => {

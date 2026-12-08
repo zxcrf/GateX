@@ -1,4 +1,5 @@
-import type { AdminGroup, AdminSubscription } from '@/api/subscriptions'
+import type { AdminSubscription } from '@/api/subscriptions'
+import { MAX_PLAN_LIMIT, type PlanLimits, type SubscriptionPlan } from '@/api/subscriptionPlans'
 import { formatMoney } from '@/components/house'
 
 const DAY = 86400000
@@ -6,10 +7,35 @@ const DAY = 86400000
 /** `$20.00` for a limit, the word for no limit. */
 export const limitText = (limit: number | null | undefined, unlimited: string): string => (typeof limit === 'number' && limit > 0 ? formatMoney(limit, 2) : unlimited)
 
-/** The limits of a group as one line: `日 $20.00 · 周 $100.00 · 月 不限`. */
-export function groupLimitsParts(g: Pick<AdminGroup, 'daily_limit_usd' | 'weekly_limit_usd' | 'monthly_limit_usd'>, unlimited: string): { daily: string; weekly: string; monthly: string } {
-  return { daily: limitText(g.daily_limit_usd, unlimited), weekly: limitText(g.weekly_limit_usd, unlimited), monthly: limitText(g.monthly_limit_usd, unlimited) }
+/** The limits of a plan, for `日 {daily} · 周 {weekly} · 月 {monthly}`. */
+export function planLimitsParts(p: PlanLimits, unlimited: string): { daily: string; weekly: string; monthly: string } {
+  return { daily: limitText(p.daily_limit, unlimited), weekly: limitText(p.weekly_limit, unlimited), monthly: limitText(p.monthly_limit, unlimited) }
 }
+
+/**
+ * A limit typed in yuan: '' is no limit (null); otherwise more than 0, at most MAX_PLAN_LIMIT, at most two
+ * decimals (0 is not a limit: upstream reads it as none, so the backend refuses it). undefined when it is not one.
+ */
+export function parseLimit(s: string): number | null | undefined {
+  const v = s.trim()
+  if (v === '') return null
+  if (!/^\d+(\.\d{1,2})?$/.test(v)) return undefined
+  const n = Number(v)
+  return n > 0 && n <= MAX_PLAN_LIMIT ? n : undefined
+}
+
+/**
+ * Why one member got nothing, in words: the backend's own reasons (subplans.Assign) are known; anything else is
+ * upstream's message as it came.
+ */
+export function assignErrorText(err: string | undefined, t: (key: string) => string): string {
+  if (!err) return t('billing.subs.assignFailed')
+  if (err === 'not a GateX member') return t('billing.subs.notMember')
+  return err
+}
+
+/** A plan can be given to members: enabled, and its group made (the catalog published once). */
+export const assignable = (p: Pick<SubscriptionPlan, 'disabled' | 'group_id'>): boolean => !p.disabled && p.group_id !== null
 
 /** A subscription's expiry has passed (whatever the stored status says). */
 export const isLapsed = (s: Pick<AdminSubscription, 'expires_at'>, now = Date.now()): boolean => Date.parse(s.expires_at) <= now
@@ -26,16 +52,6 @@ export function shownStatus(s: Pick<AdminSubscription, 'status' | 'expires_at' |
 export function adjustedExpiry(expiresAt: string, days: number, now = Date.now()): Date {
   const from = Date.parse(expiresAt) <= now ? now : Date.parse(expiresAt)
   return new Date(from + days * DAY)
-}
-
-/**
- * What an assignment did, told by comparing the answer with the subscription the member had BEFORE the call
- * (both are the server's own rows, so no clock is involved): none before = created; the same row with a newer
- * `updated_at` = renewed (an expired one starts a fresh term); the same row as it was = unchanged.
- */
-export function assignOutcome(before: Pick<AdminSubscription, 'id' | 'updated_at'> | null, after: Pick<AdminSubscription, 'id' | 'updated_at'>): 'created' | 'renewed' | 'unchanged' {
-  if (!before || before.id !== after.id) return 'created'
-  return before.updated_at === after.updated_at ? 'unchanged' : 'renewed'
 }
 
 /** An id for one submission, kept for a retry of the same one. */

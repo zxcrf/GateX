@@ -175,7 +175,17 @@ func copyGroup(g *service.Group) *service.Group {
 	cp := *g
 	cp.ModelAllowlist.Models = append([]string{}, g.ModelAllowlist.Models...)
 	cp.ModelPricing = append([]service.ChannelModelPricing{}, g.ModelPricing...)
+	cp.DailyLimitUSD, cp.WeeklyLimitUSD, cp.MonthlyLimitUSD = fakeLimit(g.DailyLimitUSD), fakeLimit(g.WeeklyLimitUSD), fakeLimit(g.MonthlyLimitUSD)
 	return &cp
+}
+
+// fakeLimit is upstream's normalizeLimit: nil or negative = no limit (a copy).
+func fakeLimit(x *float64) *float64 {
+	if x == nil || *x < 0 {
+		return nil
+	}
+	v := *x
+	return &v
 }
 
 func (u *fakeUpstream) GetGroup(_ context.Context, id int64) (*service.Group, error) {
@@ -229,7 +239,8 @@ func (u *fakeUpstream) CreateGroup(_ context.Context, in *service.CreateGroupInp
 		}
 	}
 	g := &service.Group{ID: u.id(), Name: in.Name, Description: in.Description, Platform: in.Platform, RateMultiplier: in.RateMultiplier, IsExclusive: in.IsExclusive,
-		Status: service.StatusActive, AllowMessagesDispatch: in.AllowMessagesDispatch, ModelAllowlist: in.ModelAllowlist, SubscriptionType: in.SubscriptionType}
+		Status: service.StatusActive, AllowMessagesDispatch: in.AllowMessagesDispatch, ModelAllowlist: in.ModelAllowlist, SubscriptionType: in.SubscriptionType,
+		DailyLimitUSD: fakeLimit(in.DailyLimitUSD), WeeklyLimitUSD: fakeLimit(in.WeeklyLimitUSD), MonthlyLimitUSD: fakeLimit(in.MonthlyLimitUSD)}
 	u.groups[g.ID] = g
 	return copyGroup(g), nil
 }
@@ -267,7 +278,17 @@ func (u *fakeUpstream) UpdateGroup(_ context.Context, id int64, in *service.Upda
 	if in.SubscriptionType != "" {
 		g.SubscriptionType = in.SubscriptionType
 	}
+	if in.DailyLimitUSD != nil {
+		g.DailyLimitUSD = fakeLimit(in.DailyLimitUSD)
+	}
+	if in.WeeklyLimitUSD != nil {
+		g.WeeklyLimitUSD = fakeLimit(in.WeeklyLimitUSD)
+	}
+	if in.MonthlyLimitUSD != nil {
+		g.MonthlyLimitUSD = fakeLimit(in.MonthlyLimitUSD)
+	}
 	return copyGroup(g), nil
+
 }
 
 func (u *fakeUpstream) ListCompositeRoutes(_ context.Context, groupID int64) ([]service.CompositeModelRoute, error) {

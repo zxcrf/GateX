@@ -17,7 +17,7 @@
         </template>
       </QueryField>
       <template #extra>
-        <GxButton :disabled="groupsFailed || groups.length === 0" :title="groupsFailed ? t('http.requestFailed') : undefined" data-test="quota-open" @click="quotaOpen = true">{{ t('billing.subs.quota') }}</GxButton>
+        <GxButton data-test="plans-open" @click="plansOpen = true">{{ t('billing.plans.open') }}</GxButton>
         <GxButton :disabled="!canAssign" :title="assignBlocked || undefined" data-test="assign-team-open" @click="teamOpen = true">{{ t('billing.subs.assignTeam') }}</GxButton>
         <GxButton variant="primary" :disabled="!canAssign" :title="assignBlocked || undefined" data-test="assign-open" @click="assignOpen = true">{{ t('billing.subs.assign') }}</GxButton>
       </template>
@@ -37,6 +37,14 @@
         </template>
         <template #cell-group="{ row }">
           <p class="truncate text-fg" data-test="sub-group">{{ groupName(row as AdminSubscription) }}</p>
+          <template v-for="c in changesOf(row as AdminSubscription)" :key="c.id">
+            <p v-if="c.status === 'pending'" class="flex items-center gap-2 text-caption text-warning-700" data-test="sub-change-pending">
+              <span>{{ t('billing.subs.change.pending', { date: formatDateTime(c.effective_at), plan: planName(c.to_plan_id) }) }}</span>
+              <GxButton variant="link" size="sm" :disabled="busy !== 0" data-test="sub-change-cancel" @click="cancelRow = { sub: row as AdminSubscription, change: c }">{{ t('billing.subs.change.cancel') }}</GxButton>
+            </p>
+            <p v-if="c.status === 'pending' && c.last_error" class="max-w-[240px] truncate text-caption text-danger-500" :title="c.last_error" data-test="sub-change-error">{{ t('billing.subs.change.failed', { error: c.last_error }) }}</p>
+            <p v-if="c.status === 'applied'" class="text-caption text-fg-muted" data-test="sub-change-applied">{{ t(c.kind === 'upgrade' ? 'billing.subs.change.upgraded' : 'billing.subs.change.downgraded', { plan: planName(c.to_plan_id) }) }}</p>
+          </template>
           <p v-if="(row as AdminSubscription).notes" class="max-w-[200px] truncate text-caption text-fg-muted" :title="(row as AdminSubscription).notes" data-test="sub-notes">{{ (row as AdminSubscription).notes }}</p>
         </template>
         <template #cell-status="{ row }">
@@ -97,10 +105,10 @@
     </div>
 
     <!-- A dialog closed after a submission that failed may have been applied by the server: the list is read again. -->
-    <SubscriptionAssignDialog :show="assignOpen" :root-id="rootId" :groups="groups" @close="(dirty) => closed(() => (assignOpen = false), dirty)" @done="afterWrite(() => (assignOpen = false))" />
-    <SubscriptionTeamAssignDialog :show="teamOpen" :groups="groups" :teams="scope.teams.value" @close="(dirty) => closed(() => (teamOpen = false), dirty)" @done="afterWrite(() => (teamOpen = false))" />
+    <SubscriptionAssignDialog :show="assignOpen" :root-id="rootId" :plans="plans" @close="(dirty) => closed(() => (assignOpen = false), dirty)" @done="afterWrite(() => (assignOpen = false))" />
+    <SubscriptionTeamAssignDialog :show="teamOpen" :plans="plans" :teams="scope.teams.value" @close="(dirty) => closed(() => (teamOpen = false), dirty)" @done="afterWrite(() => (teamOpen = false))" />
+    <SubscriptionPlansDialog :show="plansOpen" @close="plansOpen = false" @changed="plansChanged" />
     <SubscriptionExtendDialog :show="!!extendRow" :sub="extendRow" :name="nameOf(extendRow)" @close="(dirty) => closed(() => (extendRow = null), dirty)" @done="afterWrite(() => (extendRow = null))" />
-    <SubscriptionQuotaDialog :show="quotaOpen" :groups="groups" @close="(dirty) => closed(() => (quotaOpen = false), dirty)" @done="afterQuota" />
     <SubscriptionResetDialog :show="!!resetRow" :sub="resetRow" :name="nameOf(resetRow)" @close="(dirty) => closed(() => (resetRow = null), dirty)" @done="afterWrite(() => (resetRow = null))" />
     <GxConfirmDialog
       :show="!!revokeRow"
@@ -121,6 +129,15 @@
       @confirm="restore"
       @cancel="restoreRow = null"
     />
+    <GxConfirmDialog
+      :show="!!cancelRow"
+      :title="t('billing.subs.change.cancelTitle')"
+      :message="cancelRow ? t('billing.subs.change.cancelMessage', { name: nameOf(cancelRow.sub), date: formatDateTime(cancelRow.change.effective_at), plan: planName(cancelRow.change.to_plan_id) }) : ''"
+      :confirm-text="t('billing.subs.change.cancel')"
+      :cancel-text="t('common.cancel')"
+      @confirm="cancelChange"
+      @cancel="cancelRow = null"
+    />
   </div>
 </template>
 
@@ -129,7 +146,8 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ResolvedNativeUser } from '@/api/admin'
 import { errorMessage } from '@/api/errors'
-import { listSubscriptionGroups, listSubscriptions, restoreSubscription, revokeSubscription, SUBSCRIPTION_STATUSES, type AdminGroup, type AdminSubscription } from '@/api/subscriptions'
+import { listSubscriptions, revokeSubscription, SUBSCRIPTION_STATUSES, type AdminSubscription } from '@/api/subscriptions'
+import { cancelPlanChange, listPlanChanges, listPlans, restorePlanSubscription, type PlanChange, type SubscriptionPlan } from '@/api/subscriptionPlans'
 import { GxButton, GxConfirmDialog, GxDataTable, GxDropdown, GxDropdownItem, GxPagination, GxSelect, GxStatusBadge, useToast, type Column } from '@/components/base'
 import { GxIcon } from '@/components/icons'
 import { formatDateTime, formatMoney, QueryField, QueryFilter, TableEmpty } from '@/components/house'
@@ -140,18 +158,21 @@ import { useTeamScope } from '@/composables/useTeamScope'
 import MemberSelect from './MemberSelect.vue'
 import SubscriptionAssignDialog from './SubscriptionAssignDialog.vue'
 import SubscriptionExtendDialog from './SubscriptionExtendDialog.vue'
-import SubscriptionQuotaDialog from './SubscriptionQuotaDialog.vue'
+import SubscriptionPlansDialog from './SubscriptionPlansDialog.vue'
 import SubscriptionResetDialog from './SubscriptionResetDialog.vue'
 import SubscriptionTeamAssignDialog from './SubscriptionTeamAssignDialog.vue'
-import { isLapsed, shownStatus } from './subscriptionHelpers'
+import { assignable, isLapsed, shownStatus } from './subscriptionHelpers'
+import { sharePlanNames } from '@/composables/planNames'
 import { subscriptionGroupLabel } from '@/utils/groupLabel'
 
 /**
  * 订阅: the subscriptions of the whole platform (upstream `/admin/subscriptions`), newest first, each hung on
- * a member row (one person in one team) that the native-user resolver names. A subscription is assigned to a
- * member row, extended, reset, revoked and restored here; subscription groups, redeem codes, payment orders and
- * plans stay in the console. The list filters by member, group and status on the server; the team is not a
- * filter of the upstream list (it only narrows the member search).
+ * a member row (one person in one team) that the native-user resolver names, and named by its plan (套餐:
+ * Plus, Pro …, managed in the 套餐 dialog). A plan is assigned to a member row (upgrade now, downgrade at the end
+ * of the term), extended, reset, revoked and restored here; a scheduled downgrade is shown on the subscription it
+ * replaces and can be canceled. Redeem codes and payment orders stay in the console. The list filters by member,
+ * plan and status on the server; the team is not a filter of the upstream list (it only narrows the member
+ * search).
  */
 const { t } = useI18n()
 const toast = useToast()
@@ -179,37 +200,80 @@ const list = useListPage({
   fetch: async ({ page, pageSize, filters, signal }) => {
     const res = await listSubscriptions({ page, page_size: pageSize, status: filters.status, user_id: filters.user, group_id: filters.group }, signal)
     void lookUp(res.items.map((r) => r.user_id))
+    void loadChanges(res.items.map((r) => r.id))
     return { items: res.items, total: res.total }
   }
 })
 const initialLoading = computed(() => list.loading.value && list.items.value.length === 0)
 const refreshing = computed(() => list.loading.value && list.items.value.length > 0)
 
-/* ---- the subscription groups (the only ones an assignment can name) ---- */
-const groups = ref<AdminGroup[]>([])
-const groupsFailed = ref(false)
-let groupsController: AbortController | null = null
+/* ---- the plans (what an assignment names, and the names of the subscriptions' groups) ---- */
+const plans = ref<SubscriptionPlan[]>([])
+const plansFailed = ref(false)
+const plansLoaded = ref(false)
+let plansController: AbortController | null = null
+function tookPlans(list: SubscriptionPlan[]): void {
+  plans.value = [...list].sort((a, b) => a.tier - b.tier)
+  plansLoaded.value = true
+  plansFailed.value = false
+  sharePlanNames(plans.value)
+}
 onMounted(async () => {
-  groupsController = new AbortController()
+  plansController = new AbortController()
   try {
-    groups.value = await listSubscriptionGroups(groupsController.signal)
+    tookPlans(await listPlans(plansController.signal))
   } catch {
-    groupsFailed.value = true
+    plansFailed.value = true
   }
   // A filter set by the URL names a member: say who (the member search does not know it yet).
   if (list.filters.user !== null) void lookUp([list.filters.user])
 })
-onBeforeUnmount(() => groupsController?.abort())
+onBeforeUnmount(() => {
+  plansController?.abort()
+  changesController?.abort()
+})
+const planByGroup = computed(() => new Map(plans.value.filter((p) => p.group_id !== null).map((p) => [p.group_id!, p])))
+const planName = (id: number): string => plans.value.find((p) => p.id === id)?.name ?? `#${id}`
+
+/** A plan was created, edited, reordered, disabled or deleted: the plans and the list (its bars) are read again. */
+function plansChanged(next: SubscriptionPlan[]): void {
+  tookPlans(next)
+  void list.reload()
+}
+
+/* ---- plan changes of the rows on the page: a scheduled downgrade, or what replaced the subscription ---- */
+const changes = ref(new Map<number, PlanChange[]>())
+let changesController: AbortController | null = null
+async function loadChanges(ids: number[]): Promise<void> {
+  changesController?.abort()
+  const mine = (changesController = new AbortController())
+  try {
+    const found = await listPlanChanges(ids, mine.signal)
+    if (mine !== changesController) return
+    const next = new Map<number, PlanChange[]>()
+    for (const c of found) next.set(c.from_subscription_id, [...(next.get(c.from_subscription_id) ?? []), c])
+    changes.value = next
+  } catch {
+    // Best effort: the rows stand without their changes.
+    if (mine === changesController) changes.value = new Map()
+  }
+}
+const changesOf = (s: AdminSubscription): PlanChange[] => changes.value.get(s.id) ?? []
 
 const rootId = computed(() => {
   const all = scope.teams.value
   return all.length ? all.reduce((a, b) => (b.depth < a.depth ? b : a)).id : null
 })
-const canAssign = computed(() => rootId.value !== null && !groupsFailed.value)
-/** Why the assign buttons are off: the teams or the groups are not there (yet), and which. */
-const assignBlocked = computed(() => (groupsFailed.value ? t('http.requestFailed') : rootId.value !== null ? '' : scope.loading.value ? t('billing.subs.membersLoading') : t('http.requestFailed')))
+const canAssign = computed(() => rootId.value !== null && plansLoaded.value && plans.value.some(assignable))
+/** Why the assign buttons are off: the plans or the teams are not there (yet), and which. */
+const assignBlocked = computed(() => {
+  if (plansFailed.value) return t('billing.subs.plansFailed')
+  if (plansLoaded.value && !plans.value.some(assignable)) return t('billing.subs.planNone')
+  if (rootId.value !== null) return ''
+  return scope.loading.value ? t('billing.subs.membersLoading') : t('http.requestFailed')
+})
 
-const groupFilterOptions = computed(() => [{ value: '', label: t('billing.subs.allGroups') }, ...groups.value.map((g) => ({ value: g.id, label: subscriptionGroupLabel(g.name) }))])
+const groupFilterOptions = computed(() => [{ value: '', label: t('billing.subs.allGroups') }, ...plans.value.filter((p) => p.group_id !== null).map((p) => ({ value: p.group_id!, label: p.name }))])
 const statusOptions = computed(() => [{ value: '', label: t('billing.subs.allStatus') }, ...SUBSCRIPTION_STATUSES.map((s) => ({ value: s, label: t(`billing.subs.status.${s}`) }))])
 const filterLabel = computed(() => {
   const w = list.filters.user === null ? undefined : who.value.get(list.filters.user)
@@ -242,16 +306,17 @@ const nameOf = (s: AdminSubscription | null): string => {
   const w = who.value.get(s.user_id)
   return w ? `${resolvedName(w)} · ${w.team.name}` : t('billing.subs.memberUnknown', { id: s.user_id })
 }
-const groupName = (s: AdminSubscription): string => (s.group?.name ? subscriptionGroupLabel(s.group.name) : `#${s.group_id}`)
+const groupName = (s: AdminSubscription): string => planByGroup.value.get(s.group_id)?.name ?? (s.group?.name ? subscriptionGroupLabel(s.group.name) : `#${s.group_id}`)
 
 /* ---- writes ---- */
 const assignOpen = ref(false)
 const teamOpen = ref(false)
-const quotaOpen = ref(false)
+const plansOpen = ref(false)
 const extendRow = ref<AdminSubscription | null>(null)
 const resetRow = ref<AdminSubscription | null>(null)
 const revokeRow = ref<AdminSubscription | null>(null)
 const restoreRow = ref<AdminSubscription | null>(null)
+const cancelRow = ref<{ sub: AdminSubscription; change: PlanChange } | null>(null)
 /** The subscription being revoked or restored (0 = none); the other rows wait for the list that follows. */
 const busy = ref(0)
 
@@ -265,18 +330,6 @@ function closed(close: () => void, dirty: boolean): void {
 function afterWrite(close: () => void): void {
   close()
   void list.reload()
-}
-
-/** A quota was saved: the group and the subscriptions (their bars embed its limits) are read again. */
-async function afterQuota(saved: AdminGroup): Promise<void> {
-  quotaOpen.value = false
-  groups.value = groups.value.map((g) => (g.id === saved.id ? { ...g, daily_limit_usd: saved.daily_limit_usd, weekly_limit_usd: saved.weekly_limit_usd, monthly_limit_usd: saved.monthly_limit_usd } : g))
-  void list.reload()
-  try {
-    groups.value = await listSubscriptionGroups()
-  } catch {
-    // The saved answer above stands.
-  }
 }
 
 async function revoke(): Promise<void> {
@@ -301,8 +354,24 @@ async function restore(): Promise<void> {
   if (!row || busy.value) return
   busy.value = row.id
   try {
-    await restoreSubscription(row.id)
+    await restorePlanSubscription(row.id)
     toast.success(t('billing.subs.restored'))
+  } catch (e) {
+    toast.error(errorMessage(e))
+  } finally {
+    await list.reload()
+    busy.value = 0
+  }
+}
+
+async function cancelChange(): Promise<void> {
+  const row = cancelRow.value
+  cancelRow.value = null
+  if (!row || busy.value) return
+  busy.value = row.sub.id
+  try {
+    await cancelPlanChange(row.change.id)
+    toast.success(t('billing.subs.change.canceled'))
   } catch (e) {
     toast.error(errorMessage(e))
   } finally {

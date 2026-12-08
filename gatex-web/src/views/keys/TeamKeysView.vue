@@ -140,6 +140,10 @@ import { useSessionStore } from '@/stores/session'
 import { groupNameLabel } from '@/utils/groupLabel'
 import MemberFilter from '@/views/team/MemberFilter.vue'
 import KeyTabs from './KeyTabs.vue'
+import { ensurePlanNames } from '@/composables/planNames'
+
+// A key or a call on a plan's group is named by its plan (订阅计费 · Pro).
+void ensurePlanNames()
 
 /**
  * API 密钥 · 团队 (team administrators; the platform administrator at any team): the keys of the members of a
