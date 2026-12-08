@@ -768,6 +768,12 @@ type ServerConfig struct {
 	TrustedProxiesConfigured bool      `mapstructure:"-" json:"-" yaml:"-"`   // 是否显式配置了可信代理列表
 	MaxRequestBodySize       int64     `mapstructure:"max_request_body_size"` // 全局最大请求体限制
 	H2C                      H2CConfig `mapstructure:"h2c"`                   // HTTP/2 Cleartext 配置
+	// 优雅停机（SIGTERM）：先就绪探针 /ready 返回 503 并照常服务 drain_delay_seconds 秒，
+	// 让 endpoints / kube-proxy / 前置代理收敛；再停止接新连接，最多等 shutdown_timeout_seconds 秒
+	// 让进行中的请求（含流式、WebSocket）自然结束；到时仍未结束的流按协议发错误事件结束。
+	// Kubernetes 的 terminationGracePeriodSeconds 要不小于两者之和再加约 30 秒。
+	DrainDelaySeconds      int `mapstructure:"drain_delay_seconds"`
+	ShutdownTimeoutSeconds int `mapstructure:"shutdown_timeout_seconds"`
 }
 
 // H2CConfig HTTP/2 Cleartext 配置
@@ -2144,6 +2150,8 @@ func setDefaults() {
 	viper.SetDefault("server.max_header_bytes", 64*1024)
 	viper.SetDefault("server.idle_timeout", 120) // 120秒空闲超时
 	viper.SetDefault("server.max_request_body_size", int64(256*1024*1024))
+	viper.SetDefault("server.drain_delay_seconds", 10)       // SIGTERM 后先摘流量 10 秒
+	viper.SetDefault("server.shutdown_timeout_seconds", 600) // 等进行中的流式请求最长 10 分钟
 	// H2C 默认配置
 	viper.SetDefault("server.h2c.enabled", false)
 	viper.SetDefault("server.h2c.max_concurrent_streams", uint32(50))      // 50 个并发流
@@ -2848,6 +2856,12 @@ func (c *Config) Validate() error {
 	}
 	if c.Server.MaxRequestBodySize < 0 {
 		return fmt.Errorf("server.max_request_body_size must be non-negative")
+	}
+	if c.Server.DrainDelaySeconds < 0 || c.Server.DrainDelaySeconds > 300 {
+		return fmt.Errorf("server.drain_delay_seconds must be between 0 and 300")
+	}
+	if c.Server.ShutdownTimeoutSeconds < 1 || c.Server.ShutdownTimeoutSeconds > 3600 {
+		return fmt.Errorf("server.shutdown_timeout_seconds must be between 1 and 3600")
 	}
 	if c.Server.H2C.Enabled {
 		if c.Server.H2C.MaxConcurrentStreams == 0 {

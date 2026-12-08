@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/server/lifecycle"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -245,6 +246,9 @@ func sanitizeStreamError(err error) string {
 		return ""
 	}
 	switch {
+	case errors.Is(err, lifecycle.ErrShuttingDown):
+		// Graceful shutdown deadline (internal/server/lifecycle): a fixed text.
+		return lifecycle.ErrShuttingDown.Error()
 	case errors.Is(err, io.ErrUnexpectedEOF):
 		return "unexpected EOF"
 	case errors.Is(err, io.EOF):
