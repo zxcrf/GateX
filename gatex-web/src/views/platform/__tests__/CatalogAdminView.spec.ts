@@ -592,23 +592,30 @@ describe('the drawer: create', () => {
     expect($$('[role=option]').every((o) => !o.textContent!.includes('openai'))).toBe(true)
   })
 
-  it('supports fallback source role warning and ordered cross-model fallback saving', async () => {
+  it('supports same-model fallback sources, no-primary warning, and ordered cross-model fallback saving', async () => {
     await mount()
     await openEdit('gpt-4o')
 
-    // Switch both sources to fallback -> shows no-primary warning alert.
-    for (const li of $$('[data-test=cf-source-list] li')) {
-      click(li.querySelector('[data-test=cf-source-role] button'))
-      await waitFor(() => $$('[role=option]').some((o) => o.textContent!.trim() === '兜底备源'))
-      click($$('[role=option]').find((o) => o.textContent!.trim() === '兜底备源'))
-    }
+    // Fallback section starts collapsed when no fallback sources or cross-model fallbacks exist.
+    expect($('[data-test=cf-fallback-body]')).toBeNull()
+    expect($('[data-test=cf-fallback-toggle]')!.getAttribute('aria-expanded')).toBe('false')
+    click($('[data-test=cf-fallback-toggle]'))
+    await waitFor(() => !!$('[data-test=cf-fallback-body]'))
+
+    // Wait for candidates load, remove openai-main from primary, move it to same-model fallback, and disable remaining primary -> warning appears.
+    await answered()
+    click($$('[data-test=cf-source-remove]')[0])
+    await waitFor(() => $$('[data-test=cf-source-list] li').length === 1)
+    click($('[data-test=cf-source-list] button[role=switch]'))
+    await waitFor(() => !($('[data-test=cf-fallback-source-add] button') as HTMLButtonElement).disabled)
+    click($('[data-test=cf-fallback-source-add] button'))
+    await waitFor(() => $$('[role=option]').some((o) => o.textContent!.trim() === 'openai-main'))
+    click($$('[role=option]').find((o) => o.textContent!.trim() === 'openai-main'))
+    await waitFor(() => $$('[data-test=cf-fallback-source-list] li').length === 1)
     await waitFor(() => !!$('[data-test=cf-no-primary-warning]'))
 
-    // Switch first source back to primary -> warning disappears; keep second as fallback with priority 5.
-    const firstLi = $$('[data-test=cf-source-list] li')[0]
-    click(firstLi.querySelector('[data-test=cf-source-role] button'))
-    await waitFor(() => $$('[role=option]').some((o) => o.textContent!.trim() === '主用'))
-    click($$('[role=option]').find((o) => o.textContent!.trim() === '主用'))
+    // Re-enable primary source -> warning clears; configure fallback priority 5.
+    click($('[data-test=cf-source-list] button[role=switch]'))
     await waitFor(() => !$('[data-test=cf-no-primary-warning]'))
     setInput($$('[data-test=cf-source-priority]')[0] as HTMLInputElement, '5')
 
@@ -623,19 +630,90 @@ describe('the drawer: create', () => {
     const putDraft = cap.where('PUT', '/gatex/admin/catalog/models/2').filter((c) => !c.url.endsWith('/fallback-models'))
     expect(putDraft[0].body).toMatchObject({
       sources: [
-        { account_id: 1, source_role: 'primary', fallback_priority: 0 },
-        { account_id: 6, source_role: 'fallback', fallback_priority: 5 }
+        { account_id: 6, source_role: 'primary', fallback_priority: 0 },
+        { account_id: 1, source_role: 'fallback', fallback_priority: 5 }
       ]
     })
     const putFallback = cap.where('PUT', '/gatex/admin/catalog/models/2/fallback-models')
     expect(putFallback).toHaveLength(1)
     expect(putFallback[0].body).toMatchObject({ fallback_model_ids: [1] })
     await waitFor(() => !!rowOf('gpt-4o').querySelector('[data-test=row-fallback-summary]') && cell('gpt-4o', 'row-fallback-summary').includes('1 个跨模型回退'))
-    // Published list row shows published version sources (1 primary) + fallback_models summary from the model record.
+    // Published list row keeps published summary + cross-model fallback count.
     expect(cell('gpt-4o', 'row-fallback-summary')).toBe('1 个跨模型回退')
-    // Re-opening the edit drawer shows both the draft's fallback source priority and the cross-model fallback list.
+    // Re-opening auto-expands fallback section and shows saved priority and cross-model fallback list.
     await openEdit('gpt-4o')
+    await waitFor(() => !!$('[data-test=cf-fallback-body]'))
     expect($$('[data-test=cf-fallback-list] li')).toHaveLength(1)
     expect(($$('[data-test=cf-source-priority]')[0] as HTMLInputElement).value).toBe('5')
+  })
+
+  it('hides role jargon, starts fallback section collapsed on create, avoids unmapped upstream free-text, and allows both fallback tiers on create', async () => {
+    await mount()
+    await openCreate()
+    expect($('[data-test=cf-source-role]')).toBeNull()
+    expect($('form#catalog-form')!.textContent).not.toContain('来源角色')
+    expect($('[data-test=cf-fallback-body]')).toBeNull()
+    expect($('[data-test=cf-fallback-toggle]')!.getAttribute('aria-expanded')).toBe('false')
+
+    // Unmapped model code on a multi-model account leaves upstream empty rather than seeding invalid free-text.
+    setInput($('#cf-code') as HTMLInputElement, 'gpt-new-model')
+    await addSource('openai-main')
+    const unmappedRow = $$('[data-test=cf-source-list] li')[0]
+    expect(unmappedRow.textContent).toContain('上游模型')
+    expect(unmappedRow.textContent).toContain('请选择供应商已配置的模型')
+
+    // Switch to Anthropic where both accounts have explicit model mappings.
+    const candidateReads = () => cap.calls.filter((c) => c.method === 'GET' && c.url.includes('/catalog/source-candidates'))
+    click($('#cf-platform'))
+    await waitFor(() => $$('[role=option]').some((o) => o.textContent!.trim() === 'Anthropic'))
+    click($$('[role=option]').find((o) => o.textContent!.trim() === 'Anthropic'))
+    await waitFor(() => candidateReads().length === 2)
+    await waitFor(() => $$('[role=option]').length === 0)
+    setInput($('#cf-code') as HTMLInputElement, 'claude-new-model')
+
+    await addSource('anthropic-pool')
+    const primaryRow = $$('[data-test=cf-source-list] li')[0]
+    expect(primaryRow.textContent).toContain('claude-sonnet-5-5')
+
+    // Expand collapsible fallback section -> displays same-model & cross-model fallback tiers.
+    click($('[data-test=cf-fallback-toggle]'))
+    await waitFor(() => !!$('[data-test=cf-fallback-body]'))
+    const fbText = $('[data-test=cf-fallback-body]')!.textContent!
+    expect(fbText).toContain('1. 同模型弹性兜底')
+    expect(fbText).toContain('2. 跨模型降级兜底')
+
+    // Add same-model fallback source with priority (single-model account auto-fills claude-opus-5-5).
+    await waitFor(() => !($('[data-test=cf-fallback-source-add] button') as HTMLButtonElement).disabled)
+    click($('[data-test=cf-fallback-source-add] button'))
+    await waitFor(() => $$('[role=option]').some((o) => o.textContent!.trim() === 'anthropic-broken'))
+    click($$('[role=option]').find((o) => o.textContent!.trim() === 'anthropic-broken'))
+    await waitFor(() => $$('[data-test=cf-fallback-source-list] li').length === 1)
+    const fbRow = $$('[data-test=cf-fallback-source-list] li')[0]
+    expect(fbRow.textContent).toContain('兜底顺序')
+    expect(fbRow.textContent).toContain('数字越小越优先')
+    expect(fbRow.textContent).toContain('claude-opus-5-5')
+    setInput($$('[data-test=cf-source-priority]')[0] as HTMLInputElement, '3')
+
+    // Pick a cross-model fallback target right in create mode.
+    click($('[data-test=cf-fallback-add] button'))
+    await waitFor(() => $$('[role=option]').some((o) => o.textContent!.includes('gpt-5')))
+    click($$('[role=option]').find((o) => o.textContent!.includes('gpt-5')))
+    await waitFor(() => $$('[data-test=cf-fallback-list] li').length === 1)
+
+    save()
+    await drawerGone()
+    const postCreate = cap.where('POST', '/catalog/models').filter((c) => /\/models$/.test(c.url))
+    expect(postCreate).toHaveLength(1)
+    expect(postCreate[0].body).toMatchObject({
+      code: 'claude-new-model',
+      sources: [
+        { account_id: 2, upstream_model: 'claude-sonnet-5-5', source_role: 'primary', fallback_priority: 0 },
+        { account_id: 7, upstream_model: 'claude-opus-5-5', source_role: 'fallback', fallback_priority: 3 }
+      ]
+    })
+    const putFallback = cap.where('PUT', '/fallback-models')
+    expect(putFallback).toHaveLength(1)
+    expect(putFallback[0].body).toMatchObject({ fallback_model_ids: [1] })
+    expect(toasts()).toContain('已创建')
   })
 })

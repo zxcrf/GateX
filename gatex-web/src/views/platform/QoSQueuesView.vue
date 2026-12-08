@@ -186,7 +186,14 @@
             </template>
 
             <template #cell-keys="{ row }">
-              <span class="tabular-nums text-fg" data-test="qos-row-keys">{{ row.bound_key_count }}</span>
+              <button
+                type="button"
+                class="gx-link tabular-nums font-medium"
+                data-test="qos-row-keys"
+                @click="openKeysDrawer(row as QoSQueue)"
+              >
+                {{ row.bound_key_count }}
+              </button>
             </template>
 
             <template #cell-enabled="{ row }">
@@ -212,10 +219,7 @@
       </RowActionsProvider>
     </template>
 
-    <!-- Tab 2: VIP Priority Roster -->
-    <QoSVIPPanel v-else-if="activeTab === 'vips'" :vips="vips.data.value" :loading="vips.loading.value" :error="vips.error.value" @reload="vips.reload" />
-
-    <!-- Tab 3: Preset Templates & Rules Guide -->
+    <!-- Tab 2: Preset Templates & Rules Guide -->
     <QoSTemplatesPanel
       v-else
       :templates="templates.data.value ?? []"
@@ -233,6 +237,13 @@
       :policies="policies.data.value ?? []"
       @close="queueDrawer.open = false"
       @saved="onQueueSaved"
+    />
+
+    <QoSQueueKeysDrawer
+      :show="keysDrawer.open"
+      :queue="keysDrawer.target"
+      @close="keysDrawer.open = false"
+      @changed="onKeysChanged"
     />
 
     <GxConfirmDialog
@@ -257,7 +268,6 @@ import {
   getQoSSettings,
   listQoSQueues,
   listQoSTemplates,
-  listQoSVIPs,
   setQoSQueueStatus,
   updateQoSSettings,
   type QoSGlobalMode,
@@ -271,10 +281,10 @@ import { GxIcon } from '@/components/icons'
 import { useAsyncResource } from '@/composables/useAsyncResource'
 import { buildPanoramaData, fetchAllProviders, fetchAllPublishedCatalogModels } from './qos/panoramaModel'
 import QoSQueueDrawer from './qos/QoSQueueDrawer.vue'
+import QoSQueueKeysDrawer from './qos/QoSQueueKeysDrawer.vue'
 import QoSTemplatesPanel from './qos/QoSTemplatesPanel.vue'
-import QoSVIPPanel from './qos/QoSVIPPanel.vue'
 
-type QoSTab = 'queues' | 'vips' | 'templates'
+type QoSTab = 'queues' | 'templates'
 const SEG_TONES = ['bg-brand-600', 'bg-success-500', 'bg-warning-500', 'bg-info-500'] as const
 
 const { t } = useI18n()
@@ -285,7 +295,6 @@ const settings = useAsyncResource((signal) => getQoSSettings(signal))
 const metrics = useAsyncResource((signal) => getQoSMetrics(signal))
 const queues = useAsyncResource((signal) => listQoSQueues(signal))
 const templates = useAsyncResource((signal) => listQoSTemplates(signal))
-const vips = useAsyncResource((signal) => listQoSVIPs(signal))
 const policies = useAsyncResource((signal) => listRoutingPolicies(signal))
 const supply = useAsyncResource(async (signal) => {
   const [catalogModels, providers] = await Promise.all([
@@ -300,6 +309,7 @@ const pendingMode = ref<'off' | 'enforce' | null>(null)
 const savingMode = ref(false)
 const busyIds = reactive(new Set<number>())
 const queueDrawer = reactive<{ open: boolean; target: QoSQueue | null }>({ open: false, target: null })
+const keysDrawer = reactive<{ open: boolean; target: QoSQueue | null }>({ open: false, target: null })
 
 const currentMode = computed<QoSGlobalMode>(() => settings.data.value?.global_mode ?? 'off')
 const isQueueEnabled = computed(() => currentMode.value === 'enforce')
@@ -321,7 +331,6 @@ const modelList = computed<QoSModelMetrics[]>(() => metrics.data.value?.models ?
 
 const tabOptions = computed(() => [
   { value: 'queues' as const, label: t('qos.tabs.queues'), count: queueRows.value.length },
-  { value: 'vips' as const, label: t('qos.tabs.vips'), count: (vips.data.value?.users.length ?? 0) + (vips.data.value?.keys.length ?? 0) },
   { value: 'templates' as const, label: t('qos.tabs.templates'), count: (templates.data.value ?? []).length }
 ])
 
@@ -497,8 +506,15 @@ function openQueueForm(q: QoSQueue | null): void {
   queueDrawer.open = true
 }
 
+function openKeysDrawer(q: QoSQueue): void {
+  keysDrawer.target = q
+  keysDrawer.open = true
+}
+
 function menuItems(q: QoSQueue): RowMenuItem[] {
   return [
+    { key: 'bind-keys', label: t('qos.bindKeys'), icon: 'chain' },
+    { key: 'sep', label: '', divider: true },
     {
       key: 'delete',
       label: t('qos.delete'),
@@ -530,11 +546,15 @@ async function onAction(key: string, q: QoSQueue): Promise<void> {
     openQueueForm(q)
     return
   }
+  if (key === 'bind-keys') {
+    openKeysDrawer(q)
+    return
+  }
   if (key !== 'delete') return
   try {
     await deleteQoSQueue(q.id)
     toast.success(t('qos.toast.queueDeleted'))
-    await Promise.all([queues.reload(), metrics.reload(), vips.reload()])
+    await Promise.all([queues.reload(), metrics.reload()])
   } catch (err) {
     toast.error(errorMessage(err))
   }
@@ -542,7 +562,11 @@ async function onAction(key: string, q: QoSQueue): Promise<void> {
 
 function onQueueSaved(): void {
   queueDrawer.open = false
-  void Promise.all([queues.reload(), metrics.reload(), vips.reload()])
+  void Promise.all([queues.reload(), metrics.reload()])
+}
+
+function onKeysChanged(): void {
+  void Promise.all([queues.reload(), metrics.reload()])
 }
 
 function onTemplatesReload(): void {

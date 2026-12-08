@@ -77,7 +77,7 @@ describe('visibleMenu (docs/gatex/v1-plan.md section 2)', () => {
     expect(visibleMenu(items, ['platform_admin'], { model_plaza_enabled: true })).toHaveLength(1)
   })
 
-  it('模型目录 is one entry per role: the platform administrator gets the managed catalog, after 模型供应商 and before 并发队列', () => {
+  it('模型目录 is one entry per role: the platform administrator gets the managed catalog, after 模型供应商 and before 资源队列', () => {
     const models = (roles: Role[]) => visibleMenu(menu, roles).find((s) => s.key === 'models')!.children!.map((c) => c.key)
     expect(models(['platform_admin', 'team_admin'])).toEqual(['p-accounts', 'p-models', 'p-qos-queues', 'p-routing-policies', 'limits'])
     expect(models(['team_admin'])).toEqual(['catalog'])
@@ -112,7 +112,7 @@ describe('visibleMenu (docs/gatex/v1-plan.md section 2)', () => {
     expect(all.find((i) => i.key === 'keys')!.activeFor).toEqual(['/keys'])
   })
 
-  it('并发队列与调度策略 are native for the platform administrator; 废弃路由策略 is hidden from sidebar menu', () => {
+  it('资源队列与调度策略 are native for the platform administrator; 废弃路由策略 is hidden from sidebar menu', () => {
     expect(flat(menu).find((i) => i.key === 'p-qos-queues')).toMatchObject({ to: '/platform/qos-queues', activeFor: ['/platform/qos-queues'], roles: ['platform_admin'] })
     expect(flat(menu).find((i) => i.key === 'p-routing-policies')).toMatchObject({ to: '/platform/routing-policies', roles: ['platform_admin'] })
     expect(flat(menu).find((i) => i.key === 'p-routing')).toBeUndefined()

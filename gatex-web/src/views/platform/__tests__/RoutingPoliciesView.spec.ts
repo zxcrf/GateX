@@ -60,11 +60,11 @@ describe('RoutingPoliciesView', () => {
     await flushPromises()
     expect(cap.where('POST', '/gatex/admin/routing-policies')).toHaveLength(0)
 
-    // Initial create defaults: top isolation collapsed, VIP filter off, fallback collapsed.
+    // Initial create defaults: top isolation collapsed, VIP fast-tier collapsed, fallback collapsed.
     expect($('[data-test=rp-sensitive-desc]')).toBeNull()
+    expect($('[data-test=rp-vip-section]')).not.toBeNull()
+    expect($('[data-test=rp-vip-desc]')).toBeNull()
     expect($('[data-test=rp-vip-action]')).toBeNull()
-    expect($('[data-test=rp-vip-inactive]')?.textContent?.trim()).toBe('未启用')
-    expect($('[data-test=rp-filter-count]')?.textContent).toContain('0')
     expect($('[data-test=rp-fallback-panel]')).toBeNull()
     expect($('[data-test=rp-isolation-note]')).toBeNull()
 
@@ -75,10 +75,10 @@ describe('RoutingPoliciesView', () => {
     click($('[data-test=rp-sensitive-hard]'))
     await waitFor(() => !!$('[data-test=rp-sensitive-desc]') && !!$('[data-test=rp-isolation-note]'))
 
-    // Enable VIP fast-tier filter and switch from prefer_only to hard_filter.
+    // Enable VIP fast-tier filter -> expands linked description and action selector, switch prefer_only -> hard_filter.
     click($('[data-test=rp-vip-fast]'))
-    await waitFor(() => !!$('[data-test=rp-vip-action]'))
-    expect($('[data-test=rp-filter-count]')?.textContent).toContain('1')
+    await waitFor(() => !!$('[data-test=rp-vip-desc]') && !!$('[data-test=rp-vip-action]'))
+    expect($('[data-test=rp-vip-desc]')?.textContent).toContain('资源队列')
     expect($('[data-test=rp-vip-effect]')?.textContent).toContain('优先使用高速供应商')
     click($('[data-test=rp-vip-action] [data-value=hard_filter]'))
     await waitFor(() => $('[data-test=rp-vip-effect]')?.textContent?.includes('直接排除') === true)

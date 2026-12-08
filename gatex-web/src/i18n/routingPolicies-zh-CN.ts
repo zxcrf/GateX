@@ -3,7 +3,7 @@ export const routingPolicyApiErrors = {
   GATEX_ROUTING_POLICY_NOT_FOUND: '调度策略不存在或已被删除',
   GATEX_ROUTING_POLICY_CODE_TAKEN: '已有相同编码的调度策略',
   GATEX_ROUTING_POLICY_NAME_TAKEN: '已有相同名称的调度策略',
-  GATEX_ROUTING_POLICY_IN_USE: '策略正被场景并发队列或预设模板引用，无法停用或删除',
+  GATEX_ROUTING_POLICY_IN_USE: '策略正被资源队列或预设模板引用，无法停用或删除',
   GATEX_ROUTING_POLICY_BUILTIN_LOCKED: '内置策略模板不可更改编码或删除',
   GATEX_ROUTING_DEFAULT_CANNOT_DISABLE: '全局默认策略不可停用或删除'
 }
@@ -67,7 +67,7 @@ export default {
   deleteMessage: '调度策略「{name}」将被永久删除。确定继续吗？',
   deleteBlockedBuiltin: '内置模板不可删除',
   deleteBlockedDefault: '默认策略不可删除，请先将其他策略设为默认',
-  deleteBlockedInUse: '该策略仍被场景并发队列或模板引用，无法删除',
+  deleteBlockedInUse: '该策略仍被资源队列或模板引用，无法删除',
   disableBlockedDefault: '默认策略不可停用，请先将其他策略设为默认',
   setDefaultTitle: '设为全局默认策略',
   setDefaultMessage: '「{name}」将成为未指定策略的队列与请求的默认调度策略（若未启用将同时启用）。确定继续吗？',
@@ -95,13 +95,10 @@ export default {
     sensitiveSectionHelp: '开启后，本策略下所有调度、慢响应溢出及故障兜底均强制限制在「内网」节点执行。',
     sensitiveHardFilter: '开启内网隔离',
     sensitiveHardDesc: '开启后，本策略下的常规调度、慢响应溢出与故障兜底均严格限制在「内网」部署的模型供应商，绝不向外部节点转发（后续接入敏感内容识别服务后可按命中条件精细控制）。',
-    filterSection: '供应商筛选',
-    filterSectionHelp: '决定哪些模型供应商有资格参与选机排序。默认全部关闭；开启后可选择「优先匹配」或「严格排除」。',
     enabledCount: '已开启 {n} 项',
-    notEnabled: '未启用',
     vipFastTitle: 'VIP 高速节点',
-    vipFastHelp: '针对已标记为 VIP 的用户或 API Key，匹配在供应商中标为「高速」的专用节点。',
-    vipFastDesc: '仅对 VIP 用户或 VIP API Key 生效，匹配供应商中标为「高速」的节点。',
+    vipFastHelp: '开启后，在「资源队列 → 绑定 API Key」中标为 VIP 的密钥，将优先或限定路由至「模型供应商」中性能档位标为「高速」的节点（普通密钥不受影响）。',
+    vipFastDesc: '仅对在「资源队列 → 绑定 API Key」中开启 VIP 的 API Key 生效，需先在「模型供应商」中将高端/低延迟节点的性能档位设为「高速」。普通请求不受影响。',
     vipFastTier: '启用 VIP 高速节点筛选',
     vipActionLabel: 'VIP 高速节点执行方式',
     vipAction: {
@@ -129,7 +126,7 @@ export default {
     modelFallbackHelp: '开启后，当所有主用节点不可用、可重试错误耗尽或未启用排队时满载，将按序切入模型目录配置的同模型备源或跨模型回退。',
     modelFallbackDesc: '主用节点不可用、报错耗尽或未开排队时满载，按序尝试同模型备源或跨模型回退。',
     ttftP99Title: '慢响应自动溢出',
-    ttftP99Help: '开启后，持续监测各主用节点的首字响应耗时：单台变慢先避开；主用全部变慢超阈值时自动溢流到「模型目录 → 编辑模型 → 来源」中设为「兜底备源」的同模型节点，冷却后自动探测恢复（与并发队列的「排队超时切备源」互补，无需满并发也会提前防慢）。',
+    ttftP99Help: '开启后，持续监测各主力渠道的首字响应耗时：单台变慢先避开；主力全部变慢超阈值时自动溢流到「模型目录 → 编辑模型 → 兜底策略」中配置的同模型弹性兜底渠道，冷却后自动探测恢复（与资源队列的「排队超时切备源」互补，无需满并发也会提前防慢）。',
     ttftP99Desc: '主用节点首字变慢超阈值时自动避开；全部变慢时自动溢流至模型目录配置的同模型「兜底备源」，冷却后探测恢复。',
     ttftP99CatalogLink: '去模型目录配置同模型兜底备源'
   },

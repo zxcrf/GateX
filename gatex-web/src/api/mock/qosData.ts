@@ -419,6 +419,7 @@ function buildModelDetail(modelId: number, fail: QoSCtx['fail']): QoSModelCapaci
     effective_cm: m.effective_cm,
     passthrough: m.passthrough,
     qos_mode: m.qos_mode,
+    global_mode: settings.global_mode,
     effective_mode: m.qos_mode === 'inherit' ? settings.global_mode : m.qos_mode,
     qos_override_enabled: m.qos_override_enabled,
     row_version: m.row_version,
@@ -768,12 +769,12 @@ export function qosRoutes(ctx: QoSCtx): Record<string, Handler> {
       const queueId = p.queue_id !== undefined && p.queue_id !== '' ? Number(p.queue_id) : null
       let items = allBindableKeys()
       if (teamId > 0) items = items.filter((k) => k.team_id === teamId)
-      if (unbound) items = items.filter((k) => k.queue_id === null)
+      if (unbound) items = items.filter((k) => k.queue_id === null || k.queue_code === 'default')
       else if (queueId === 0) items = items.filter((k) => k.queue_id === null)
       else if (queueId !== null && queueId > 0) items = items.filter((k) => k.queue_id === queueId)
       if (search) {
         items = items.filter((k) =>
-          [k.key_name, k.masked_key, k.user_email, k.team_name].some((s) => s.toLowerCase().includes(search))
+          [k.key_name, k.masked_key, k.user_display_name, k.user_email, k.team_name].some((s) => s.toLowerCase().includes(search))
         )
       }
       const page = Math.max(1, Number(p.page) || 1)

@@ -7,32 +7,36 @@
     @close="requestClose"
   >
     <form id="qos-queue-form" class="space-y-4" novalidate autocomplete="off" @submit.prevent="submit">
-      <!-- Card 1: Identity, preset templates, priority & routing -->
+      <!-- Card 1: Identity, preset quick-fill dropdown, priority & routing -->
       <DrawerSection :title="t('qos.drawer.basicSection')">
-        <div class="space-y-4">
-          <div v-if="!editing && templates.length > 0" class="space-y-2">
-            <span class="block text-caption text-fg-muted">{{ t('qos.drawer.presetsLabel') }}</span>
-            <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
-              <button
+        <template v-if="!editing && templates.length > 0" #extra>
+          <GxDropdown align="right" :min-width="240">
+            <template #trigger="{ open, triggerAttrs }">
+              <GxButton size="sm" data-test="qos-preset-trigger" v-bind="triggerAttrs">
+                {{ t('qos.drawer.applyPreset') }}
+                <GxIcon name="chevronDown" size="14px" :class="['ml-1 transition-transform', open && 'rotate-180']" />
+              </GxButton>
+            </template>
+            <div class="max-h-72 overflow-y-auto">
+              <GxDropdownItem
                 v-for="tpl in templates"
                 :key="tpl.id"
-                type="button"
-                :aria-pressed="form.template_id === tpl.id"
                 :data-test="`qos-preset-${tpl.code}`"
-                :class="[
-                  'flex flex-col items-start gap-0.5 rounded-lg border px-3 py-2 text-left transition',
-                  form.template_id === tpl.id ? 'border-brand-600 bg-surface-2 ring-1 ring-brand-600' : 'border-border bg-surface hover:border-ink-300'
-                ]"
                 @click="applyTemplate(tpl)"
               >
-                <span class="w-full truncate text-caption font-medium text-fg">{{ tpl.name }}</span>
-                <span class="text-caption tabular-nums text-fg-muted">
-                  {{ t('qos.priorityLabel', { n: tpl.default_priority }) }} · {{ tpl.default_min_pct }}%
-                </span>
-              </button>
+                {{ tpl.name }}
+                <template #hint>
+                  {{ t('qos.drawer.presetItemHint', { p: tpl.default_priority, min: tpl.default_min_pct, wait: tpl.default_max_wait_seconds }) }}
+                </template>
+              </GxDropdownItem>
             </div>
-          </div>
-
+            <div v-if="form.template_id !== null" class="my-1 h-px bg-border" role="separator"></div>
+            <GxDropdownItem v-if="form.template_id !== null" data-test="qos-preset-reset" @click="resetToDefaults">
+              {{ t('qos.drawer.resetDefaults') }}
+            </GxDropdownItem>
+          </GxDropdown>
+        </template>
+        <div class="space-y-4">
           <div class="grid grid-cols-1 gap-x-4 gap-y-4 sm:grid-cols-2">
             <GxInput
               id="qos-name"
@@ -160,63 +164,7 @@
         </div>
       </DrawerSection>
 
-      <!-- Card 3: Batch API key binding -->
-      <DrawerSection :title="t('qos.drawer.keysSection')">
-        <template #extra>
-          <GxTag v-if="!keysLocked" tone="neutral" data-test="qos-selected-keys-count">
-            {{ t('qos.drawer.selectedKeysCount', { n: selectedKeyIds.length }) }}
-          </GxTag>
-        </template>
-
-        <div class="space-y-3">
-          <p v-if="keysLocked" class="text-caption text-fg-muted">{{ t('qos.drawer.keysDisabledNote') }}</p>
-          <template v-else>
-            <p class="text-caption text-fg-muted">{{ t('qos.drawer.keysHint') }}</p>
-            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div>
-                <label for="qos-key-team" class="gx-form-label">{{ t('qos.drawer.teamFilter') }}</label>
-                <GxSelect id="qos-key-team" v-model="teamFilter" :options="teamOptions" data-test="qos-key-team" />
-              </div>
-              <GxInput
-                id="qos-key-search"
-                v-model="keySearch"
-                :label="t('catalogAdmin.filter.search')"
-                :placeholder="t('qos.drawer.keySearchPlaceholder')"
-                data-test="qos-key-search"
-              />
-            </div>
-
-            <GxSkeleton v-if="keysLoading" class="h-24 w-full" />
-            <div v-else-if="filteredKeys.length === 0" class="rounded-lg border border-border p-4 text-center text-caption text-fg-muted">
-              {{ t('qos.drawer.noKeysMatch') }}
-            </div>
-            <div v-else class="max-h-56 divide-y divide-border overflow-y-auto rounded-lg border border-border" data-test="qos-key-list">
-              <label
-                v-for="k in filteredKeys"
-                :key="k.api_key_id"
-                class="gx-check-label flex cursor-pointer items-center justify-between gap-3 px-3 py-2 hover:bg-surface-2"
-              >
-                <span class="flex min-w-0 items-center gap-2.5">
-                  <input
-                    type="checkbox"
-                    class="gx-checkbox"
-                    :checked="selectedSet.has(k.api_key_id)"
-                    :data-test="`qos-key-chk-${k.api_key_id}`"
-                    @change="toggleKey(k.api_key_id)"
-                  />
-                  <span class="min-w-0">
-                    <span class="block truncate font-medium text-fg">{{ k.key_name }}</span>
-                    <span class="block truncate font-mono text-caption text-fg-muted">{{ k.masked_key }} · {{ k.team_name }} · {{ k.user_email }}</span>
-                  </span>
-                </span>
-                <GxTag v-if="k.queue_name" tone="neutral">{{ k.queue_name }}</GxTag>
-              </label>
-            </div>
-          </template>
-        </div>
-      </DrawerSection>
-
-      <!-- Card 4: Collapsible advanced & reference settings -->
+      <!-- Card 3: Collapsible advanced & reference settings -->
       <DrawerSection :title="t('qos.drawer.advancedSection')" :collapsed="!advancedOpen">
         <template #extra>
           <GxButton size="sm" variant="text" data-test="qos-advanced-toggle" @click="advancedOpen = !advancedOpen">
@@ -297,19 +245,17 @@ import {
   QOS_LIMITS,
   QOS_OVERFLOW_MODES,
   QOS_PRIORITIES,
-  bindQoSQueueKeys,
   createQoSQueue,
-  listQoSKeys,
   updateQoSQueue,
-  type QoSBindableKey,
   type QoSOverflowMode,
   type QoSQueue,
   type QoSTemplate
 } from '@/api/qos'
 import type { RoutingPolicy } from '@/api/routingPolicies'
 import type { ApiError } from '@/api/types'
-import { GxAlert, GxButton, GxConfirmDialog, GxDrawer, GxInput, GxSelect, GxSkeleton, GxTag, GxTextArea, GxToggle, useToast } from '@/components/base'
+import { GxAlert, GxButton, GxConfirmDialog, GxDrawer, GxDropdown, GxDropdownItem, GxInput, GxSelect, GxTextArea, GxToggle, useToast } from '@/components/base'
 import { DrawerSection } from '@/components/house'
+import { GxIcon } from '@/components/icons'
 
 interface Props {
   show: boolean
@@ -385,21 +331,11 @@ const formFrom = (q: QoSQueue): QueueForm => ({
 })
 
 const form = reactive<QueueForm>(blankForm())
-const allKeys = ref<QoSBindableKey[]>([])
-const keysLoading = ref(false)
-const teamFilter = ref<number>(0)
-const keySearch = ref('')
-const selectedKeyIds = ref<number[]>([])
-let initialKeyIds: number[] = []
 let initialForm = ''
-let loadGen = 0
 const errors = ref<Record<string, string>>({})
 const submitting = ref(false)
 const confirmDiscard = ref(false)
 const advancedOpen = ref(false)
-
-const keysLocked = computed(() => !!props.editing?.is_default || (props.editing ? !props.editing.enabled : false))
-const selectedSet = computed(() => new Set(selectedKeyIds.value))
 
 const priorityOptions = computed(() => QOS_PRIORITIES.map((p) => ({ value: p, label: t('qos.priorityLabel', { n: p }) })))
 const overflowOptions = computed(() => QOS_OVERFLOW_MODES.map((m) => ({ value: m, label: t(`qos.overflow.${m}`) })))
@@ -452,56 +388,15 @@ const balanceSegments = computed(() => {
   return segs
 })
 
-const teamOptions = computed(() => {
-  const map = new Map<number, string>()
-  for (const k of allKeys.value) map.set(k.team_id, k.team_name)
-  return [{ value: 0, label: t('qos.drawer.allTeams') }, ...[...map.entries()].map(([id, name]) => ({ value: id, label: name }))]
-})
-
-const filteredKeys = computed(() => {
-  const q = keySearch.value.trim().toLowerCase()
-  return allKeys.value.filter((k) => {
-    if (teamFilter.value > 0 && k.team_id !== teamFilter.value) return false
-    if (!q) return true
-    return [k.key_name, k.masked_key, k.user_email, k.team_name].some((s) => s.toLowerCase().includes(q))
-  })
-})
-
-const formSnapshot = () => JSON.stringify(form)
-const keysSnapshot = () => JSON.stringify([...selectedKeyIds.value].sort((a, b) => a - b))
-const snapshot = () => `${formSnapshot()}|${keysSnapshot()}`
-const isDirty = () => formSnapshot() !== initialForm || keysSnapshot() !== JSON.stringify(initialKeyIds)
+const snapshot = () => JSON.stringify(form)
+const isDirty = () => snapshot() !== initialForm
 
 function reset(next: QueueForm): void {
   Object.assign(form, next)
-  teamFilter.value = 0
-  keySearch.value = ''
-  selectedKeyIds.value = []
-  initialKeyIds = []
-  initialForm = formSnapshot()
+  initialForm = snapshot()
   errors.value = {}
   confirmDiscard.value = false
   advancedOpen.value = Boolean(props.editing && props.editing.per_key_max > 0)
-}
-
-async function loadBindableKeys(): Promise<void> {
-  if (keysLocked.value) return
-  const gen = ++loadGen
-  keysLoading.value = true
-  try {
-    const res = await listQoSKeys({ page: 1, page_size: 100 })
-    if (gen !== loadGen || !props.show) return
-    allKeys.value = res.items
-    if (props.editing) {
-      const bound = res.items.filter((k) => k.queue_id === props.editing!.id).map((k) => k.api_key_id)
-      selectedKeyIds.value = bound
-      initialKeyIds = [...bound].sort((a, b) => a - b)
-    }
-  } catch {
-    if (gen === loadGen) allKeys.value = []
-  } finally {
-    if (gen === loadGen) keysLoading.value = false
-  }
 }
 
 watch(
@@ -509,7 +404,6 @@ watch(
   ([open]) => {
     if (!open) return
     reset(props.editing ? formFrom(props.editing) : blankForm(remainingMinPct.value))
-    void loadBindableKeys()
   },
   { immediate: true }
 )
@@ -522,6 +416,22 @@ watch(
   { flush: 'sync' }
 )
 
+function resetToDefaults(): void {
+  if (form.template_id === null) return
+  const defaults = blankForm(remainingMinPct.value)
+  form.template_id = null
+  form.priority = defaults.priority
+  form.max_wait_seconds = defaults.max_wait_seconds
+  form.overflow_mode = defaults.overflow_mode
+  form.routing_policy_id = defaults.routing_policy_id
+  form.profile_isl = defaults.profile_isl
+  form.profile_osl = defaults.profile_osl
+  form.profile_cache_hit_pct = defaults.profile_cache_hit_pct
+  form.min_pct = defaults.min_pct
+  form.max_pct = defaults.max_pct
+  toast.info(t('qos.drawer.resetDefaultsToast'))
+}
+
 function applyTemplate(tpl: QoSTemplate): void {
   form.template_id = tpl.id
   form.priority = tpl.default_priority
@@ -533,11 +443,7 @@ function applyTemplate(tpl: QoSTemplate): void {
   form.profile_cache_hit_pct = String(tpl.default_profile_cache_hit_pct)
   form.min_pct = String(Math.min(tpl.default_min_pct, remainingMinPct.value))
   form.max_pct = String(Math.max(tpl.default_max_pct, Number(form.min_pct)))
-}
-
-function toggleKey(keyId: number): void {
-  if (selectedSet.value.has(keyId)) selectedKeyIds.value = selectedKeyIds.value.filter((id) => id !== keyId)
-  else selectedKeyIds.value = [...selectedKeyIds.value, keyId]
+  toast.info(t('qos.drawer.presetAppliedToast', { name: tpl.name }))
 }
 
 const msg = (field: string): string | undefined => {
@@ -609,17 +515,12 @@ async function submit(): Promise<void> {
         ...(props.editing.is_default ? {} : { code: form.code.trim().toLowerCase(), min_pct: Number(form.min_pct.trim()) }),
         ...base
       })
-      const sortedNow = [...selectedKeyIds.value].sort((a, b) => a - b)
-      if (!keysLocked.value && JSON.stringify(sortedNow) !== JSON.stringify(initialKeyIds)) {
-        await bindQoSQueueKeys(saved.id, sortedNow, 'replace')
-      }
       toast.success(t('qos.toast.queueSaved'))
     } else {
       saved = await createQoSQueue({
         code: form.code.trim().toLowerCase(),
         min_pct: Number(form.min_pct.trim()),
         enabled: true,
-        ...(selectedKeyIds.value.length ? { api_key_ids: selectedKeyIds.value } : {}),
         ...base
       })
       toast.success(t('qos.toast.queueCreated'))

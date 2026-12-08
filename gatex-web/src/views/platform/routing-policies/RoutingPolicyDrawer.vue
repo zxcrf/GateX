@@ -68,68 +68,44 @@
       </DrawerSection>
 
       <DrawerSection
-        :title="t('routingPolicies.form.filterSection')"
-        :help="t('routingPolicies.form.filterSectionHelp')"
-        data-test="rp-filter-section"
+        :title="t('routingPolicies.form.vipFastTitle')"
+        :help="t('routingPolicies.form.vipFastHelp')"
+        :collapsed="!form.vip_fast_tier_enabled"
+        data-test="rp-vip-section"
       >
         <template #extra>
-          <GxTag :tone="filterEnabledCount > 0 ? 'brand' : 'neutral'" data-test="rp-filter-count">
-            {{ t('routingPolicies.form.enabledCount', { n: filterEnabledCount }) }}
-          </GxTag>
+          <GxToggle
+            v-model="form.vip_fast_tier_enabled"
+            :aria-label="t('routingPolicies.form.vipFastTier')"
+            data-test="rp-vip-fast"
+          />
         </template>
-        <div class="divide-y divide-border overflow-hidden rounded-lg border border-border bg-surface">
-          <div :class="['px-3.5 py-3 transition-colors', form.vip_fast_tier_enabled && 'bg-surface-2']">
-            <div class="flex flex-wrap items-start justify-between gap-3">
-              <div class="flex min-w-0 flex-1 items-start gap-2.5">
-                <div class="pt-0.5">
-                  <GxToggle
-                    v-model="form.vip_fast_tier_enabled"
-                    :aria-label="t('routingPolicies.form.vipFastTier')"
-                    data-test="rp-vip-fast"
-                  />
-                </div>
-                <div class="min-w-0 flex-1">
-                  <div class="inline-flex items-center gap-1.5 text-body font-semibold text-fg">
-                    <span>{{ t('routingPolicies.form.vipFastTitle') }}</span>
-                    <GxTooltip :content="t('routingPolicies.form.vipFastHelp')">
-                      <template #trigger>
-                        <GxIcon name="question" size="14px" class="cursor-help text-tertiary transition-colors hover:text-brand-500" />
-                      </template>
-                    </GxTooltip>
-                  </div>
-                  <p class="mt-0.5 mb-0 text-caption leading-5 text-fg-muted">
-                    {{ t('routingPolicies.form.vipFastDesc') }}
-                  </p>
-                  <p
-                    v-if="form.vip_fast_tier_enabled"
-                    :class="[
-                      'mt-0.5 mb-0 text-caption leading-5',
-                      form.vip_fast_tier_action === 'hard_filter' ? 'text-warning-600' : 'text-info-600'
-                    ]"
-                    data-test="rp-vip-effect"
-                  >
-                    {{
-                      form.vip_fast_tier_action === 'hard_filter'
-                        ? t('routingPolicies.form.vipHardEffect')
-                        : t('routingPolicies.form.vipPreferEffect')
-                    }}
-                  </p>
-                </div>
-              </div>
-              <div class="shrink-0 pt-0.5">
-                <Segmented
-                  v-if="form.vip_fast_tier_enabled"
-                  v-model="form.vip_fast_tier_action"
-                  :options="vipActionOptions"
-                  :label="t('routingPolicies.form.vipActionLabel')"
-                  data-test="rp-vip-action"
-                />
-                <span v-else class="text-caption text-fg-muted" data-test="rp-vip-inactive">
-                  {{ t('routingPolicies.form.notEnabled') }}
-                </span>
-              </div>
-            </div>
+        <div class="space-y-3">
+          <div class="rounded-md border border-border bg-surface-2 px-3 py-2.5 text-caption leading-5 text-fg-muted" data-test="rp-vip-desc">
+            {{ t('routingPolicies.form.vipFastDesc') }}
           </div>
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <span class="text-body font-medium text-fg">{{ t('routingPolicies.form.vipActionLabel') }}</span>
+            <Segmented
+              v-model="form.vip_fast_tier_action"
+              :options="vipActionOptions"
+              :label="t('routingPolicies.form.vipActionLabel')"
+              data-test="rp-vip-action"
+            />
+          </div>
+          <p
+            :class="[
+              'm-0 text-caption leading-5',
+              form.vip_fast_tier_action === 'hard_filter' ? 'text-warning-600' : 'text-info-600'
+            ]"
+            data-test="rp-vip-effect"
+          >
+            {{
+              form.vip_fast_tier_action === 'hard_filter'
+                ? t('routingPolicies.form.vipHardEffect')
+                : t('routingPolicies.form.vipPreferEffect')
+            }}
+          </p>
         </div>
       </DrawerSection>
 
@@ -393,7 +369,6 @@ const vipActionOptions = computed(() =>
   }))
 )
 
-const filterEnabledCount = computed(() => (form.vip_fast_tier_enabled ? 1 : 0))
 const fallbackEnabledCount = computed(
   () => (form.model_fallback_enabled ? 1 : 0) + (form.ttft_p99_fallback_enabled ? 1 : 0)
 )

@@ -9,95 +9,117 @@
     <GxSkeleton v-if="loading && !detail" class="h-48 w-full" />
 
     <form v-else-if="detail" id="catalog-qos-form" class="space-y-5" novalidate autocomplete="off" @submit.prevent="submit">
-      <GxAlert v-if="effectivePassthrough" type="info" data-test="catalog-qos-passthrough">
-        {{ t('catalogAdmin.qosDrawer.passthroughBanner') }}
-      </GxAlert>
-
-      <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <GxInput
-          id="cq-capped-cm"
-          v-model="form.capped_cm"
-          :label="t('catalogAdmin.qosDrawer.cappedCm')"
-          :hint="t('catalogAdmin.qosDrawer.cappedCmHint')"
-          :error="cappedError"
-          inputmode="numeric"
-          data-test="cq-capped-cm"
-        />
-        <div>
-          <label for="cq-mode" class="gx-form-label">{{ t('catalogAdmin.qosDrawer.modeLabel') }}</label>
-          <GxSelect id="cq-mode" v-model="form.qos_mode" :options="modeOptions" data-test="cq-mode" />
-        </div>
+      <div class="space-y-1.5">
+        <label for="cq-mode" class="gx-form-label">{{ t('catalogAdmin.qosDrawer.modeLabel') }}</label>
+        <GxSelect id="cq-mode" v-model="form.qos_mode" :options="modeOptions" :searchable="false" data-test="cq-mode" />
+        <p class="text-caption text-fg-muted">{{ t('catalogAdmin.qosDrawer.modeHint') }}</p>
       </div>
 
-      <!-- Healthy primary sources summary -->
-      <section class="space-y-2 border-t border-border pt-4" data-test="cq-sources">
-        <div class="text-body font-medium text-fg">
-          {{ t('catalogAdmin.qosDrawer.sourcesTitle', { sum: healthySourceSum, raw: detail.raw_cm, effective: previewCm }) }}
-        </div>
-        <div v-if="detail.primary_sources.length" class="flex flex-wrap gap-2">
-          <GxTag v-for="s in detail.primary_sources" :key="s.account_id" :tone="s.counted ? 'success' : 'neutral'">
-            {{ s.account_name }} · {{ s.concurrency === 0 ? '∞' : s.concurrency }} ({{ t(`catalogAdmin.health.${s.health}`) }})
-          </GxTag>
-        </div>
-        <p v-else class="text-caption text-fg-muted">{{ t('catalogAdmin.noSources') }}</p>
-      </section>
+      <GxAlert v-if="!isQueueActive" type="info" data-test="cq-queue-disabled-banner">
+        {{ t('catalogAdmin.qosDrawer.queueDisabledBanner') }}
+      </GxAlert>
 
-      <!-- Per-model override toggle & live integer slot preview -->
-      <section class="space-y-3 border-t border-border pt-4">
-        <div class="flex items-start justify-between gap-3 rounded-lg border border-border p-3">
-          <div>
-            <div class="text-body font-medium text-fg">{{ t('catalogAdmin.qosDrawer.overrideToggle') }}</div>
-            <p class="text-caption text-fg-muted">{{ t('catalogAdmin.qosDrawer.overrideHint') }}</p>
+      <div :class="['space-y-5', !isQueueActive && 'opacity-60']" :data-queue-active="isQueueActive ? 'true' : 'false'">
+        <GxAlert v-if="effectivePassthrough" type="info" data-test="catalog-qos-passthrough">
+          {{ t('catalogAdmin.qosDrawer.passthroughBanner') }}
+        </GxAlert>
+
+        <div class="space-y-2 border-t border-border pt-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="gx-form-label !mb-0">{{ t('catalogAdmin.qosDrawer.cappedCm') }}</span>
+            <Segmented
+              :model-value="form.cap_mode"
+              :label="t('catalogAdmin.qosDrawer.cappedCm')"
+              :options="capModeOptions"
+              data-test="cq-cap-mode"
+              @update:model-value="onCapModeChange"
+            />
           </div>
-          <GxToggle v-model="form.qos_override_enabled" data-test="cq-override-toggle" />
+          <p v-if="form.cap_mode === 'auto'" class="text-caption text-fg-muted" data-test="cq-cap-auto-hint">
+            {{ t('catalogAdmin.qosDrawer.capAutoHint', { sum: healthySourceSum }) }}
+          </p>
+          <GxInput
+            v-else
+            id="cq-capped-cm"
+            v-model="form.capped_cm"
+            :placeholder="t('catalogAdmin.qosDrawer.capManualPlaceholder', { example: healthySourceSum > 0 ? healthySourceSum : 10 })"
+            :hint="t('catalogAdmin.qosDrawer.cappedCmHint', { sum: healthySourceSum })"
+            :error="cappedError"
+            inputmode="numeric"
+            data-test="cq-capped-cm"
+          />
         </div>
 
-        <p v-if="overrideError" class="gx-form-error" data-test="cq-override-error">{{ overrideError }}</p>
+        <!-- Healthy primary sources summary -->
+        <section class="space-y-2 border-t border-border pt-4" data-test="cq-sources">
+          <div class="text-body font-medium text-fg">
+            {{ t('catalogAdmin.qosDrawer.sourcesTitle', { sum: healthySourceSum, raw: detail.raw_cm, effective: previewCm }) }}
+          </div>
+          <div v-if="detail.primary_sources.length" class="flex flex-wrap gap-2">
+            <GxTag v-for="s in detail.primary_sources" :key="s.account_id" :tone="s.counted ? 'success' : 'neutral'">
+              {{ s.account_name }} · {{ s.concurrency === 0 ? '∞' : s.concurrency }} ({{ t(`catalogAdmin.health.${s.health}`) }})
+            </GxTag>
+          </div>
+          <p v-else class="text-caption text-fg-muted">{{ t('catalogAdmin.noSources') }}</p>
+        </section>
 
-        <div class="overflow-hidden rounded-lg border border-border bg-surface" data-test="cq-alloc-table">
-          <GxDataTable :columns="allocColumns" :data="previewRows" row-key="queue_id">
-            <template #cell-queue="{ row }">
-              <div class="flex items-center gap-2">
-                <span class="font-medium text-fg">{{ row.queue_name }}</span>
-                <GxTag tone="brand">{{ t('qos.priorityLabel', { n: row.priority }) }}</GxTag>
-                <GxTag v-if="row.is_default" tone="neutral">{{ t('qos.defaultTag') }}</GxTag>
-              </div>
-              <span class="block font-mono text-caption text-fg-muted">{{ row.queue_code }}</span>
-            </template>
+        <!-- Per-model override toggle & live integer slot preview -->
+        <section class="space-y-3 border-t border-border pt-4">
+          <div class="flex items-start justify-between gap-3 rounded-lg border border-border p-3">
+            <div>
+              <div class="text-body font-medium text-fg">{{ t('catalogAdmin.qosDrawer.overrideToggle') }}</div>
+              <p class="text-caption text-fg-muted">{{ t('catalogAdmin.qosDrawer.overrideHint') }}</p>
+            </div>
+            <GxToggle v-model="form.qos_override_enabled" data-test="cq-override-toggle" />
+          </div>
 
-            <template #cell-min_pct="{ row }">
-              <div v-if="form.qos_override_enabled && !row.is_default" class="w-24">
-                <GxInput
-                  :model-value="editableMin(row.queue_id)"
-                  inputmode="numeric"
-                  :data-test="`cq-min-${row.queue_id}`"
-                  @update:model-value="(v) => setMinPct(row.queue_id, v)"
-                />
-              </div>
-              <span v-else class="tabular-nums text-fg">{{ row.effective_min_pct }}%</span>
-            </template>
+          <p v-if="overrideError" class="gx-form-error" data-test="cq-override-error">{{ overrideError }}</p>
 
-            <template #cell-max_pct="{ row }">
-              <div v-if="form.qos_override_enabled" class="w-24">
-                <GxInput
-                  :model-value="editableMax(row.queue_id)"
-                  inputmode="numeric"
-                  :data-test="`cq-max-${row.queue_id}`"
-                  @update:model-value="(v) => setMaxPct(row.queue_id, v)"
-                />
-              </div>
-              <span v-else class="tabular-nums text-fg">{{ row.effective_max_pct }}%</span>
-            </template>
+          <div class="overflow-hidden rounded-lg border border-border bg-surface" data-test="cq-alloc-table">
+            <GxDataTable :columns="allocColumns" :data="previewRows" row-key="queue_id">
+              <template #cell-queue="{ row }">
+                <div class="flex items-center gap-2">
+                  <span class="font-medium text-fg">{{ row.queue_name }}</span>
+                  <GxTag tone="brand">{{ t('qos.priorityLabel', { n: row.priority }) }}</GxTag>
+                  <GxTag v-if="row.is_default" tone="neutral">{{ t('qos.defaultTag') }}</GxTag>
+                </div>
+                <span class="block font-mono text-caption text-fg-muted">{{ row.queue_code }}</span>
+              </template>
 
-            <template #cell-preview="{ row }">
-              <span v-if="effectivePassthrough" class="text-caption text-fg-muted">{{ t('catalogAdmin.passthrough') }}</span>
-              <span v-else class="tabular-nums font-medium text-fg" :data-test="`cq-preview-${row.queue_id}`">
-                {{ row.preview_min_slots }} ~ {{ row.preview_max_slots }}
-              </span>
-            </template>
-          </GxDataTable>
-        </div>
-      </section>
+              <template #cell-min_pct="{ row }">
+                <div v-if="form.qos_override_enabled && !row.is_default" class="w-24">
+                  <GxInput
+                    :model-value="editableMin(row.queue_id)"
+                    inputmode="numeric"
+                    :data-test="`cq-min-${row.queue_id}`"
+                    @update:model-value="(v) => setMinPct(row.queue_id, v)"
+                  />
+                </div>
+                <span v-else class="tabular-nums text-fg">{{ row.effective_min_pct }}%</span>
+              </template>
+
+              <template #cell-max_pct="{ row }">
+                <div v-if="form.qos_override_enabled" class="w-24">
+                  <GxInput
+                    :model-value="editableMax(row.queue_id)"
+                    inputmode="numeric"
+                    :data-test="`cq-max-${row.queue_id}`"
+                    @update:model-value="(v) => setMaxPct(row.queue_id, v)"
+                  />
+                </div>
+                <span v-else class="tabular-nums text-fg">{{ row.effective_max_pct }}%</span>
+              </template>
+
+              <template #cell-preview="{ row }">
+                <span v-if="effectivePassthrough" class="text-caption text-fg-muted">{{ t('catalogAdmin.passthrough') }}</span>
+                <span v-else class="tabular-nums font-medium text-fg" :data-test="`cq-preview-${row.queue_id}`">
+                  {{ row.preview_min_slots }} ~ {{ row.preview_max_slots }}
+                </span>
+              </template>
+            </GxDataTable>
+          </div>
+        </section>
+      </div>
     </form>
 
     <template #footer>
@@ -128,10 +150,12 @@ import {
   allocateSlotsPreview,
   getQoSModelOverrides,
   updateQoSModelOverrides,
+  type QoSGlobalMode,
   type QoSModelCapacityDetail,
   type QoSOverrideEntry
 } from '@/api/qos'
 import { GxAlert, GxButton, GxConfirmDialog, GxDataTable, GxDrawer, GxInput, GxSelect, GxSkeleton, GxTag, GxToggle, useToast, type Column } from '@/components/base'
+import { Segmented } from '@/components/house'
 
 interface Props {
   show: boolean
@@ -151,13 +175,17 @@ const confirmDiscard = ref(false)
 const cappedError = ref('')
 const overrideError = ref('')
 
+type CapMode = 'auto' | 'manual'
+
 const form = reactive<{
+  cap_mode: CapMode
   capped_cm: string
   qos_mode: ModelQoSMode
   qos_override_enabled: boolean
   overrides: Record<number, { min_pct: string; max_pct: string }>
 }>({
-  capped_cm: '0',
+  cap_mode: 'auto',
+  capped_cm: '',
   qos_mode: 'inherit',
   qos_override_enabled: false,
   overrides: {}
@@ -168,15 +196,62 @@ let initialOverrideEnabled = false
 
 const snapshot = () => JSON.stringify(form)
 
-const modeOptions = computed(() => {
-  const visible: ModelQoSMode[] = form.qos_mode === 'shadow' ? ['inherit', 'enforce', 'off', 'shadow'] : ['inherit', 'enforce', 'off']
-  return visible.map((m) => ({ value: m, label: t(`catalogAdmin.qosMode.${m}`) }))
+const globalMode = computed<QoSGlobalMode>(() => {
+  if (detail.value?.global_mode) return detail.value.global_mode
+  if (detail.value?.qos_mode === 'inherit') return detail.value.effective_mode
+  return 'enforce'
 })
 
+const effectiveMode = computed<QoSGlobalMode>(() => (form.qos_mode === 'inherit' ? globalMode.value : form.qos_mode))
+const isQueueActive = computed(() => effectiveMode.value !== 'off')
+
+const inheritModeLabel = computed(() => {
+  if (globalMode.value === 'off') return t('catalogAdmin.qosDrawer.modeInheritOff')
+  if (globalMode.value === 'shadow') return t('catalogAdmin.qosDrawer.modeInheritShadow')
+  return t('catalogAdmin.qosDrawer.modeInheritEnforce')
+})
+
+const modeOptions = computed(() => {
+  const labelFor = (m: ModelQoSMode): string => {
+    switch (m) {
+      case 'inherit':
+        return inheritModeLabel.value
+      case 'enforce':
+        return t('catalogAdmin.qosDrawer.modeEnforce')
+      case 'off':
+        return t('catalogAdmin.qosDrawer.modeOff')
+      case 'shadow':
+        return t('catalogAdmin.qosDrawer.modeShadow')
+    }
+  }
+  const visible: ModelQoSMode[] = form.qos_mode === 'shadow' ? ['inherit', 'enforce', 'off', 'shadow'] : ['inherit', 'enforce', 'off']
+  return visible.map((m) => ({ value: m, label: labelFor(m) }))
+})
+
+const capModeOptions = computed<Array<{ value: CapMode; label: string }>>(() => [
+  { value: 'auto', label: t('catalogAdmin.qosDrawer.capModeAuto') },
+  { value: 'manual', label: t('catalogAdmin.qosDrawer.capModeManual') }
+])
+
+function onCapModeChange(next: CapMode): void {
+  if (next === form.cap_mode) return
+  form.cap_mode = next
+  if (next === 'manual') {
+    const cur = form.capped_cm.trim()
+    if (!cur || cur === '0') {
+      form.capped_cm = healthySourceSum.value > 0 ? String(healthySourceSum.value) : ''
+    }
+  } else if (detail.value && detail.value.capped_cm <= 0) {
+    form.capped_cm = ''
+  }
+}
+
 const parsedCapped = computed(() => {
+  if (form.cap_mode === 'auto') return 0
   const s = form.capped_cm.trim()
   if (!/^\d+$/.test(s)) return null
-  return Number(s)
+  const n = Number(s)
+  return n > 0 ? n : null
 })
 
 const healthySourceSum = computed(() =>
@@ -191,14 +266,14 @@ const hasHealthyUnlimited = computed(() =>
 
 const effectivePassthrough = computed(() => {
   if (!detail.value) return false
-  const cap = parsedCapped.value ?? detail.value.capped_cm
+  const cap = form.cap_mode === 'auto' ? 0 : (parsedCapped.value ?? detail.value.capped_cm)
   if (cap > 0) return false
   return hasHealthyUnlimited.value
 })
 
 const previewCm = computed(() => {
   if (!detail.value || effectivePassthrough.value) return 0
-  const cap = parsedCapped.value ?? detail.value.capped_cm
+  const cap = form.cap_mode === 'auto' ? 0 : (parsedCapped.value ?? detail.value.capped_cm)
   if (cap > 0) {
     if (hasHealthyUnlimited.value) return cap
     if (healthySourceSum.value <= 0) return 0
@@ -269,7 +344,8 @@ function setMaxPct(queueId: number, v: string | number | null | undefined): void
 
 function hydrate(d: QoSModelCapacityDetail): void {
   detail.value = d
-  form.capped_cm = String(d.capped_cm)
+  form.cap_mode = d.capped_cm > 0 ? 'manual' : 'auto'
+  form.capped_cm = d.capped_cm > 0 ? String(d.capped_cm) : ''
   form.qos_mode = d.qos_mode
   form.qos_override_enabled = d.qos_override_enabled
   initialOverrideEnabled = d.qos_override_enabled

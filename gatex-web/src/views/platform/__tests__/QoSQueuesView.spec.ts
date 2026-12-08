@@ -3,7 +3,7 @@ import { flushPromises } from '@vue/test-utils'
 import { cleanup } from '@/components/base/__tests__/real'
 import { useToast } from '@/components/base'
 import QoSQueuesView from '../QoSQueuesView.vue'
-import { $, $$, btn, captureRequests, click, mountView, setInput, spyConsole, waitFor } from '../../team/__tests__/helpers'
+import { $, $$, btn, captureRequests, click, menuItem, mountView, setInput, spyConsole, waitFor } from '../../team/__tests__/helpers'
 
 vi.setConfig({ testTimeout: 15000 })
 
@@ -53,12 +53,13 @@ describe('QoSQueuesView', () => {
     expect($('[data-test=qos-balance-bar]')!.textContent).toContain('45%')
     expect($('[data-test=qos-balance-bar]')!.textContent).toContain('55%')
     expect(codes()).toEqual(['realtime', 'default', 'batch'])
-    expect($('[data-test=qos-tabs]')!.textContent).toContain('场景队列(3)')
-    expect($('[data-test=qos-tabs]')!.textContent).toContain('VIP 优先名单(2)')
+    expect($('[data-test=qos-tabs]')!.textContent).toContain('资源队列(3)')
+    expect($('[data-test=qos-tabs]')!.textContent).not.toContain('VIP 优先名单')
     expect($('[data-test=qos-tabs]')!.textContent).toContain('预设模板(4)')
     expect(rowOf('realtime').querySelector('[data-test=qos-row-live]')!.textContent).toContain('/')
     expect((rowOf('default').querySelector('[data-test=qos-enabled]') as HTMLButtonElement).disabled).toBe(true)
-    expect(rowAction('default', 'delete')?.disabled).toBe(true)
+    const defaultDelete = await menuItem(rowOf('default').querySelector('[data-test=row-more]')!, '删除')
+    expect((defaultDelete as HTMLButtonElement).disabled).toBe(true)
   })
 
   it('toggles global QoS between off and enforce after confirmation (PUT /gatex/admin/qos/settings)', async () => {
@@ -88,16 +89,34 @@ describe('QoSQueuesView', () => {
     click($('[data-test=qos-create-queue]'))
     await waitFor(() => !!$('#qos-name'))
     expect($('#qos-per-key')).toBeNull()
+    expect($('[data-test=qos-preset-trigger]')).not.toBeNull()
+    expect($('[data-test=qos-preset-custom]')).toBeNull()
 
+    click($('[data-test=qos-preset-trigger]'))
+    await waitFor(() => !!$('[data-test=qos-preset-agent]'))
     click($('[data-test=qos-preset-agent]'))
     await waitFor(() => !!$('[data-test=qos-cache-warning]'))
     expect($('#qos-per-key')).toBeNull()
 
+    setInput($<HTMLInputElement>('#qos-name')!, '智能体规划')
+    setInput($<HTMLInputElement>('#qos-code')!, 'agent-plan')
+
+    // Resetting to defaults via the dropdown restores parameter defaults while preserving typed identity fields.
+    click($('[data-test=qos-preset-trigger]'))
+    await waitFor(() => !!$('[data-test=qos-preset-reset]'))
+    click($('[data-test=qos-preset-reset]'))
+    await waitFor(() => !$('[data-test=qos-cache-warning]'))
+    expect($<HTMLInputElement>('#qos-name')!.value).toBe('智能体规划')
+    expect($<HTMLInputElement>('#qos-code')!.value).toBe('agent-plan')
+
+    click($('[data-test=qos-preset-trigger]'))
+    await waitFor(() => !!$('[data-test=qos-preset-agent]'))
+    click($('[data-test=qos-preset-agent]'))
+    await waitFor(() => !!$('[data-test=qos-cache-warning]'))
+
     click($('[data-test=qos-advanced-toggle]'))
     await waitFor(() => !!$('#qos-per-key') && !!$('#qos-isl'))
 
-    setInput($<HTMLInputElement>('#qos-name')!, '智能体规划')
-    setInput($<HTMLInputElement>('#qos-code')!, 'agent-plan')
     setInput($<HTMLInputElement>('#qos-min-pct')!, '10')
     setInput($<HTMLInputElement>('#qos-max-pct')!, '50')
 
@@ -119,8 +138,11 @@ describe('QoSQueuesView', () => {
     click(rowAction('batch', 'edit'))
     await waitFor(() => !!$('#qos-name'))
     expect($<HTMLInputElement>('#qos-code')!.value).toBe('batch')
+    expect($('[data-test=qos-preset-trigger]')).toBeNull()
     // Batch has per_key_max=6, so advanced settings auto-expand on edit.
     expect($('#qos-per-key')).not.toBeNull()
+    // Key binding has moved to the dedicated 绑定 API Key drawer, not inside queue edit drawer.
+    expect($('[data-test=qos-key-list]')).toBeNull()
     click(btn('取消', $('.drawer-panel')!))
     await waitFor(() => !$('#qos-name'))
 
@@ -128,7 +150,7 @@ describe('QoSQueuesView', () => {
     await waitFor(() => cap.where('PATCH', '/gatex/admin/qos/queues/3/status').length === 1)
     expect(cap.where('PATCH', '/gatex/admin/qos/queues/3/status')[0].body).toEqual({ enabled: false })
 
-    click(rowAction('batch', 'delete'))
+    click(await menuItem(rowOf('batch').querySelector('[data-test=row-more]')!, '删除'))
     await waitFor(() => !!$('[data-test=confirm-ok]'))
     click($('[data-test=confirm-ok]'))
     await waitFor(() => cap.where('DELETE', '/gatex/admin/qos/queues/3').length === 1)
@@ -145,19 +167,74 @@ describe('QoSQueuesView', () => {
     expect($('[data-test=panorama-route-ok]')).not.toBeNull()
   })
 
-  it('manages VIP users and keys on the VIP tab', async () => {
+  it('shows only queue-bound keys with toggleable VIP, adds unbound keys via modal search, and unbinds cleanly', async () => {
     await mount()
-    click($('[data-test=qos-tabs] [data-value=vips]'))
-    await waitFor(() => !!$('[data-test=vip-users-table]') && $('[data-test=vip-users-table]')!.textContent!.includes('alice@gatex.dev'))
-    expect($('[data-test=vip-keys-table]')!.textContent).toContain('生产环境 1')
+    click(await menuItem(rowOf('realtime').querySelector('[data-test=row-more]')!, '绑定 API Key'))
+    await waitFor(() => $$('[data-test=qos-bound-keys-table] tbody tr[data-row-id]').length === 1)
 
-    click($('[data-test=vip-revoke-user]'))
-    await waitFor(() => cap.where('PATCH', '/vip').length === 1)
-    expect(cap.where('PATCH', '/vip')[0].body).toEqual({ is_vip: false })
+    // Only key 1001 (bound to realtime) is shown; batch/default keys are excluded.
+    expect($('[data-test=qos-keys-vip-note]')!.textContent).toContain('VIP 优先')
+    expect($('[data-test=qos-keys-vip-note]')!.textContent).toContain('VIP 高速节点')
+    expect($('[data-test=qos-bound-keys-table] thead [data-test=qos-keys-vip-help]')).not.toBeNull()
+    expect($('[data-test=qos-bound-keys-table] tbody tr[data-row-id]')!.getAttribute('data-row-id')).toBe('1001')
+    expect($('[data-test=qos-key-vip-1001]')!.getAttribute('aria-checked')).toBe('true')
+    expect($('[data-test=qos-bound-keys-table] [data-test=qos-key-vip-badge]')).not.toBeNull()
 
-    click($('[data-test=vip-revoke-key]'))
-    await waitFor(() => cap.where('PUT', '/api-keys/').length === 1)
-    expect(cap.where('PUT', '/api-keys/')[0].body).toEqual({ is_vip: false })
+    // Toggling VIP off updates immediately via PUT and removes the crown badge.
+    click($('[data-test=qos-key-vip-1001]'))
+    await waitFor(() => cap.where('PUT', '/gatex/admin/api-keys/1001/qos').length === 1)
+    expect(cap.where('PUT', '/gatex/admin/api-keys/1001/qos')[0].body).toEqual({ is_vip: false })
+    await waitFor(() => !$('[data-test=qos-bound-keys-table] [data-test=qos-key-vip-badge]'))
+
+    // Open Add modal -> queries ONLY unbound=1 keys (never realtime's 1001 or batch's 1003).
+    click($('[data-test=qos-keys-open-add]'))
+    await waitFor(() => !!$('[data-test=qos-add-keys-table]') && $$('[data-test=qos-add-keys-table] tbody tr[data-row-id]').length > 0)
+    const addKeyGets = cap.where('GET', '/gatex/admin/qos/keys').filter((c) => c.params?.unbound === '1')
+    expect(addKeyGets.length).toBeGreaterThanOrEqual(1)
+
+    // Search Alice -> only her 5 unbound keys appear (key 1003 in batch is excluded).
+    setInput($<HTMLInputElement>('#qos-add-keys-search')!, 'Alice')
+    await waitFor(() => {
+      const visible = $$('[data-test=qos-add-keys-table] tbody tr[data-row-id]')
+      return visible.length === 5 && visible.every((el) => el.textContent!.includes('Alice'))
+    })
+    const firstAliceRow = $$('[data-test=qos-add-keys-table] tbody tr[data-row-id]')[0]
+    const addedKeyId = Number(firstAliceRow.getAttribute('data-row-id'))
+    expect(addedKeyId).not.toBe(1003)
+
+    click(firstAliceRow.querySelector('[data-test=select-row]'))
+    await waitFor(() => $('[data-test=qos-add-selected-count]')!.textContent!.includes('已选 1 个'))
+    click($('[data-test=qos-add-keys-confirm]'))
+
+    await waitFor(() => cap.where('POST', '/gatex/admin/qos/queues/2/keys').length === 1)
+    expect(cap.where('POST', '/gatex/admin/qos/queues/2/keys')[0].body).toEqual({
+      mode: 'add',
+      api_key_ids: [addedKeyId]
+    })
+    await waitFor(() => !$('[data-test=qos-add-keys-table]'))
+    await waitFor(() => $$('[data-test=qos-bound-keys-table] tbody tr[data-row-id]').length === 2)
+
+    // Unbind the newly added key via chainOff button + GxConfirmDialog confirmation.
+    click($(`[data-test=qos-key-unbind-${addedKeyId}]`))
+    await waitFor(() => !!$('.modal-content') && $('.modal-content')!.textContent!.includes('确定将'))
+    click(btn('移出队列', $('.modal-content')!))
+    await waitFor(() => cap.where('DELETE', `/gatex/admin/qos/queues/2/keys/${addedKeyId}`).length === 1)
+    await waitFor(() => $$('[data-test=qos-bound-keys-table] tbody tr[data-row-id]').length === 1)
+  })
+
+  it('opens default queue paginated table read-only for membership while allowing per-key VIP toggle', async () => {
+    await mount()
+    click(rowOf('default').querySelector('[data-test=qos-row-keys]'))
+    await waitFor(() => !!$('[data-test=qos-keys-default-banner]') && $$('[data-test=qos-bound-keys-table] tbody tr[data-row-id]').length === 10)
+    expect($('[data-test=qos-keys-open-add]')).toBeNull()
+    expect($$('[data-test=qos-bound-keys-table] [data-test^=qos-key-unbind-]')).toHaveLength(0)
+    expect($('[data-test=qos-bound-keys-table] [data-test=pagination-total]')!.textContent).toContain('41')
+
+    const defaultKeyId = Number($$('[data-test=qos-bound-keys-table] tbody tr[data-row-id]')[0].getAttribute('data-row-id'))
+    click($(`[data-test=qos-key-vip-${defaultKeyId}]`))
+    await waitFor(() => cap.where('PUT', `/gatex/admin/api-keys/${defaultKeyId}/qos`).length === 1)
+    expect(cap.where('PUT', `/gatex/admin/api-keys/${defaultKeyId}/qos`)[0].body).toEqual({ is_vip: true })
+    await waitFor(() => !!$('[data-test=qos-bound-keys-table] [data-test=qos-key-vip-badge]'))
   })
 
   it('renders templates, rule cards, and creates a custom template on the Templates tab', async () => {

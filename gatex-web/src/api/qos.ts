@@ -178,6 +178,7 @@ export interface QoSModelCapacityDetail {
   effective_cm: number
   passthrough: boolean
   qos_mode: ModelQoSMode
+  global_mode?: QoSGlobalMode
   effective_mode: QoSGlobalMode
   qos_override_enabled: boolean
   row_version: number
