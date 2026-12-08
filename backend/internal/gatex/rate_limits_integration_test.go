@@ -28,6 +28,10 @@ type ratePolicy struct {
 	KeyCount     int    `json:"key_count"`
 	RequestRules []rule `json:"request_rules"`
 	TokenRules   []rule `json:"token_rules"`
+	// Scheduled periods (rate_schedules_integration_test.go).
+	Schedules      []schedule `json:"schedules"`
+	Timezone       string     `json:"timezone"`
+	ActiveSchedule *int       `json:"active_schedule"`
 }
 
 type rule struct {

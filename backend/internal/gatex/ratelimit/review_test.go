@@ -23,7 +23,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
-var policyColumns = []string{"id", "name", "description", "request_rules", "token_rules", "is_default", "created_at", "updated_at"}
+var policyColumns = []string{"id", "name", "description", "request_rules", "token_rules", "schedules", "timezone", "is_default", "created_at", "updated_at"}
 
 // newMockService: a Service on sqlmock and miniredis, logging into buf.
 func newMockService(t *testing.T) (*Service, sqlmock.Sqlmock, *miniredis.Miniredis, *bytes.Buffer) {
@@ -57,9 +57,9 @@ func TestReloadSkipsUnusablePolicyRules(t *testing.T) {
 	at := time.Unix(1_700_000_000, 0)
 	rows := func() *sqlmock.Rows {
 		return sqlmock.NewRows(policyColumns).
-			AddRow(1, "good", "", []byte(`[{"limit":5,"window_seconds":60}]`), []byte(`[]`), true, at, at).
-			AddRow(2, "broken json", "", []byte(`not json`), []byte(`[]`), false, at, at).
-			AddRow(3, "invalid", "", []byte(`[{"limit":0,"window_seconds":60}]`), []byte(`[]`), false, at, at)
+			AddRow(1, "good", "", []byte(`[{"limit":5,"window_seconds":60}]`), []byte(`[]`), []byte(`[]`), "", true, at, at).
+			AddRow(2, "broken json", "", []byte(`not json`), []byte(`[]`), []byte(`[]`), "", false, at, at).
+			AddRow(3, "invalid", "", []byte(`[{"limit":0,"window_seconds":60}]`), []byte(`[]`), []byte(`[]`), "", false, at, at)
 	}
 	expectSnapshot(mock, rows(), 7)
 	expectSnapshot(mock, rows(), 7)
@@ -82,7 +82,7 @@ func TestReloadSkipsUnusablePolicyRules(t *testing.T) {
 func TestChangedSurvivesCancelledRequestContext(t *testing.T) {
 	s, mock, mr, _ := newMockService(t)
 	at := time.Unix(1_700_000_000, 0)
-	expectSnapshot(mock, sqlmock.NewRows(policyColumns).AddRow(4, "new", "", []byte(`[{"limit":1,"window_seconds":1}]`), []byte(`[]`), false, at, at))
+	expectSnapshot(mock, sqlmock.NewRows(policyColumns).AddRow(4, "new", "", []byte(`[{"limit":1,"window_seconds":1}]`), []byte(`[]`), []byte(`[]`), "", false, at, at))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
