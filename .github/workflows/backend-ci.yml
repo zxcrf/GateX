@@ -97,8 +97,15 @@ jobs:
           export SHA=$sha REGISTRY=registry.example/gatex
           PREV_SHA=$sha bash deploy/k8s/ci/render.sh "$RUNNER_TEMP/none" "$RUNNER_TEMP/image.tar.gz" amd64
           grep -qx '无。' "$RUNNER_TEMP/none/$notes"
-          added=$(git log -1 --format=%H --diff-filter=A -- 'backend/migrations/*.sql')
-          name=$(git show --format= --name-only --diff-filter=A "$added" -- 'backend/migrations/*.sql' | head -1)
+          # The newest commit that added a migration still in the tree under that name (a migration renumbered
+          # later, to make room for one merged first, leaves its old name behind in that commit).
+          added= name=
+          for c in $(git log --format=%H --diff-filter=A -- 'backend/migrations/*.sql'); do
+            for f in $(git show --format= --name-only --diff-filter=A "$c" -- 'backend/migrations/*.sql'); do
+              if [ -e "$f" ]; then added=$c name=$f; break 2; fi
+            done
+          done
+          [ -n "$added" ]
           PREV_SHA=$added^ bash deploy/k8s/ci/render.sh "$RUNNER_TEMP/some" "$RUNNER_TEMP/image.tar.gz" amd64
           grep -qxF -- "- \`${name##*/}\`" "$RUNNER_TEMP/some/$notes"
       - name: upgrade-doc.sh reads a release's upgrade guide from main and refuses a missing one
