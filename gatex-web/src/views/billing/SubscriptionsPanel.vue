@@ -17,6 +17,7 @@
         </template>
       </QueryField>
       <template #extra>
+        <GxButton :disabled="groupsFailed || groups.length === 0" :title="groupsFailed ? t('http.requestFailed') : undefined" data-test="quota-open" @click="quotaOpen = true">{{ t('billing.subs.quota') }}</GxButton>
         <GxButton :disabled="!canAssign" :title="assignBlocked || undefined" data-test="assign-team-open" @click="teamOpen = true">{{ t('billing.subs.assignTeam') }}</GxButton>
         <GxButton variant="primary" :disabled="!canAssign" :title="assignBlocked || undefined" data-test="assign-open" @click="assignOpen = true">{{ t('billing.subs.assign') }}</GxButton>
       </template>
@@ -35,7 +36,7 @@
           <span v-else class="text-fg-muted" data-test="sub-member">{{ t('billing.subs.memberUnknown', { id: (row as AdminSubscription).user_id }) }}</span>
         </template>
         <template #cell-group="{ row }">
-          <p class="truncate text-fg" data-test="sub-group">{{ (row as AdminSubscription).group?.name ?? `#${(row as AdminSubscription).group_id}` }}</p>
+          <p class="truncate text-fg" data-test="sub-group">{{ groupName(row as AdminSubscription) }}</p>
           <p v-if="(row as AdminSubscription).notes" class="max-w-[200px] truncate text-caption text-fg-muted" :title="(row as AdminSubscription).notes" data-test="sub-notes">{{ (row as AdminSubscription).notes }}</p>
         </template>
         <template #cell-status="{ row }">
@@ -99,6 +100,7 @@
     <SubscriptionAssignDialog :show="assignOpen" :root-id="rootId" :groups="groups" @close="(dirty) => closed(() => (assignOpen = false), dirty)" @done="afterWrite(() => (assignOpen = false))" />
     <SubscriptionTeamAssignDialog :show="teamOpen" :groups="groups" :teams="scope.teams.value" @close="(dirty) => closed(() => (teamOpen = false), dirty)" @done="afterWrite(() => (teamOpen = false))" />
     <SubscriptionExtendDialog :show="!!extendRow" :sub="extendRow" :name="nameOf(extendRow)" @close="(dirty) => closed(() => (extendRow = null), dirty)" @done="afterWrite(() => (extendRow = null))" />
+    <SubscriptionQuotaDialog :show="quotaOpen" :groups="groups" @close="(dirty) => closed(() => (quotaOpen = false), dirty)" @done="afterQuota" />
     <SubscriptionResetDialog :show="!!resetRow" :sub="resetRow" :name="nameOf(resetRow)" @close="(dirty) => closed(() => (resetRow = null), dirty)" @done="afterWrite(() => (resetRow = null))" />
     <GxConfirmDialog
       :show="!!revokeRow"
@@ -138,9 +140,11 @@ import { useTeamScope } from '@/composables/useTeamScope'
 import MemberSelect from './MemberSelect.vue'
 import SubscriptionAssignDialog from './SubscriptionAssignDialog.vue'
 import SubscriptionExtendDialog from './SubscriptionExtendDialog.vue'
+import SubscriptionQuotaDialog from './SubscriptionQuotaDialog.vue'
 import SubscriptionResetDialog from './SubscriptionResetDialog.vue'
 import SubscriptionTeamAssignDialog from './SubscriptionTeamAssignDialog.vue'
 import { isLapsed, shownStatus } from './subscriptionHelpers'
+import { subscriptionGroupLabel } from '@/utils/groupLabel'
 
 /**
  * 订阅: the subscriptions of the whole platform (upstream `/admin/subscriptions`), newest first, each hung on
@@ -205,7 +209,7 @@ const canAssign = computed(() => rootId.value !== null && !groupsFailed.value)
 /** Why the assign buttons are off: the teams or the groups are not there (yet), and which. */
 const assignBlocked = computed(() => (groupsFailed.value ? t('http.requestFailed') : rootId.value !== null ? '' : scope.loading.value ? t('billing.subs.membersLoading') : t('http.requestFailed')))
 
-const groupFilterOptions = computed(() => [{ value: '', label: t('billing.subs.allGroups') }, ...groups.value.map((g) => ({ value: g.id, label: g.name }))])
+const groupFilterOptions = computed(() => [{ value: '', label: t('billing.subs.allGroups') }, ...groups.value.map((g) => ({ value: g.id, label: subscriptionGroupLabel(g.name) }))])
 const statusOptions = computed(() => [{ value: '', label: t('billing.subs.allStatus') }, ...SUBSCRIPTION_STATUSES.map((s) => ({ value: s, label: t(`billing.subs.status.${s}`) }))])
 const filterLabel = computed(() => {
   const w = list.filters.user === null ? undefined : who.value.get(list.filters.user)
@@ -238,11 +242,12 @@ const nameOf = (s: AdminSubscription | null): string => {
   const w = who.value.get(s.user_id)
   return w ? `${resolvedName(w)} · ${w.team.name}` : t('billing.subs.memberUnknown', { id: s.user_id })
 }
-const groupName = (s: AdminSubscription): string => s.group?.name ?? `#${s.group_id}`
+const groupName = (s: AdminSubscription): string => (s.group?.name ? subscriptionGroupLabel(s.group.name) : `#${s.group_id}`)
 
 /* ---- writes ---- */
 const assignOpen = ref(false)
 const teamOpen = ref(false)
+const quotaOpen = ref(false)
 const extendRow = ref<AdminSubscription | null>(null)
 const resetRow = ref<AdminSubscription | null>(null)
 const revokeRow = ref<AdminSubscription | null>(null)
@@ -260,6 +265,18 @@ function closed(close: () => void, dirty: boolean): void {
 function afterWrite(close: () => void): void {
   close()
   void list.reload()
+}
+
+/** A quota was saved: the group and the subscriptions (their bars embed its limits) are read again. */
+async function afterQuota(saved: AdminGroup): Promise<void> {
+  quotaOpen.value = false
+  groups.value = groups.value.map((g) => (g.id === saved.id ? { ...g, daily_limit_usd: saved.daily_limit_usd, weekly_limit_usd: saved.weekly_limit_usd, monthly_limit_usd: saved.monthly_limit_usd } : g))
+  void list.reload()
+  try {
+    groups.value = await listSubscriptionGroups()
+  } catch {
+    // The saved answer above stands.
+  }
 }
 
 async function revoke(): Promise<void> {

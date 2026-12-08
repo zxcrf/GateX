@@ -46,9 +46,9 @@ describe('BalanceDialog · deduct', () => {
 
   it('the preview follows the amount and stays "-" while it is not a valid one', async () => {
     await open({ mode: 'deduct', memberId: 4, memberBalance: 50 })
-    expect($('[data-test=balance-current]')!.textContent).toContain('$50.0000')
+    expect($('[data-test=balance-current]')!.textContent).toContain('¥50.0000')
     expect($('[data-test=balance-after]')!.textContent).toContain('-')
-    for (const [typed, after] of [['abc', '-'], ['1.123456789', '-'], ['12.25', '$37.7500'], ['0', '-']]) {
+    for (const [typed, after] of [['abc', '-'], ['1.123456789', '-'], ['12.25', '¥37.7500'], ['0', '-']]) {
       setInput($<HTMLInputElement>('#balance-amount'), typed)
       await flushPromises()
       expect($('[data-test=balance-after]')!.textContent!.replace('操作后余额', '').trim(), typed).toBe(after)

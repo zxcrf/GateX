@@ -10,8 +10,12 @@
  * - tiers: a token tier gives absolute prices or multipliers of the base price; for a non-token model only the
  *   tiers that carry a per-request price count, and when there are any they replace the base price;
  * - the official price is a reference and is never multiplied.
+ *
+ * The prices the platform charges are in yuan (¥, CNY); the official price is the provider's list price in US
+ * dollars (upstream's price catalogue), so it keeps the dollar sign.
  */
 import type { PlazaGroup, PlazaModel, PlazaPricingInterval } from '@/api/modelPlaza'
+import { CURRENCY_SYMBOL } from '@/components/house/format'
 
 export type BillingMode = 'token' | 'per_request' | 'image' | 'video'
 
@@ -34,12 +38,12 @@ export function requestRate(m: PlazaModel, g: PlazaGroup): number {
 }
 
 /**
- * `$3`, `$0.0125`, `-` for no price (upstream `formatScaled`): ten significant digits, so binary noise goes
- * and a small price keeps every digit it has.
+ * `¥3`, `¥0.0125`, `-` for no price (upstream `formatScaled`): ten significant digits, so binary noise goes
+ * and a small price keeps every digit it has. `symbol` is the platform's currency unless said otherwise.
  */
-export function formatScaled(value: number | null | undefined, scale: number): string {
+export function formatScaled(value: number | null | undefined, scale: number, symbol = CURRENCY_SYMBOL): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return '-'
-  return `$${Number((value * scale).toPrecision(10)).toString()}`
+  return `${symbol}${Number((value * scale).toPrecision(10)).toString()}`
 }
 
 /** A token price at the group's effective rate, per million tokens. */
@@ -48,8 +52,8 @@ export const paidPerMillion = (price: number | null | undefined, g: PlazaGroup):
 /** A per-request / per-image price at the model's request rate (not per million). */
 export const paidRequestPrice = (m: PlazaModel, g: PlazaGroup, price: number | null | undefined): string => (price === null || price === undefined ? '-' : formatScaled(price * requestRate(m, g), 1))
 
-/** The provider's list price per million tokens; never multiplied. */
-export const officialPerMillion = (price: number | null | undefined): string => formatScaled(price, PER_MILLION)
+/** The provider's list price per million tokens, in US dollars (upstream's catalogue); never multiplied. */
+export const officialPerMillion = (price: number | null | undefined): string => formatScaled(price, PER_MILLION, '$')
 
 const byContext = (list: PlazaPricingInterval[]): PlazaPricingInterval[] => [...list].sort((a, b) => a.min_tokens - b.min_tokens)
 

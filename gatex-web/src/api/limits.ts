@@ -36,7 +36,7 @@ export const platformLabel = (id: string): string => QUOTA_PLATFORMS.find((p) =>
 export const QUOTA_WINDOWS = ['daily', 'weekly', 'monthly'] as const
 export type QuotaWindow = (typeof QUOTA_WINDOWS)[number]
 
-/** One platform's cost quota as upstream renders it: USD; a null limit = no limit for that window, 0 = nothing allowed. */
+/** One platform's cost quota as upstream renders it: yuan (GateX bills in CNY); a null limit = no limit for that window, 0 = nothing allowed. */
 export interface PlatformQuota {
   platform: string
   daily_limit_usd: number | null

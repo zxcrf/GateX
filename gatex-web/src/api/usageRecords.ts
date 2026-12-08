@@ -6,7 +6,7 @@
 import { http } from './http'
 import type { PaginatedResponse } from './types'
 
-/** dto.UsageLog: the fields the pages use. Costs are USD. */
+/** dto.UsageLog: the fields the pages use. Costs are yuan (GateX bills in CNY). */
 export interface UsageRecord {
   id: number
   request_id: string
@@ -98,6 +98,19 @@ export interface UsageStats {
   total_cost: number
   total_actual_cost: number
   average_duration_ms: number
+}
+
+/**
+ * usage.RecordSummary: the totals of the records a 调用明细 query matches (GET /gatex/team/teams/:id/usage-records/summary,
+ * GET /gatex/admin/usage-records/summary), the same rows the list returns for the same parameters.
+ */
+export interface UsageRecordSummary {
+  requests: number
+  /** All the input (cache read and written included) plus the output. */
+  total_tokens: number
+  actual_cost: number
+  /** Over the rows that have a duration; null when none has. */
+  average_duration_ms: number | null
 }
 
 /** service.UserErrorRequest (GET /usage/errors) */
@@ -336,9 +349,25 @@ export function fromTeamRecord(r: TeamUsageRecordRaw): UsageRecord {
 
 const flag = (v: boolean | undefined): 1 | 0 | undefined => (v === undefined ? undefined : v ? 1 : 0)
 
+/** A list's parameters without its paging (cursor, order, page size, count): what its summary reads. */
+function withoutPaging<P extends { cursor?: string; sort_order?: 'asc' | 'desc'; page_size?: number; with_total?: boolean }>(p: P): P {
+  const out = { ...p }
+  delete out.cursor
+  delete out.sort_order
+  delete out.page_size
+  delete out.with_total
+  return out
+}
+
 export async function listTeamUsageRecords(teamId: number, p: TeamUsageRecordParams, signal?: AbortSignal): Promise<TeamUsagePage> {
   const params = clean({ ...p, subtree: p.subtree ? 1 : undefined, stream: flag(p.stream), with_total: p.with_total ? 1 : undefined })
   return (await http.get<TeamUsagePage>(`/gatex/team/teams/${teamId}/usage-records`, { params, signal })).data
+}
+
+/** The totals of what listTeamUsageRecords returns for the same filters (cursor, order and page size do not matter). */
+export async function getTeamUsageSummary(teamId: number, p: TeamUsageRecordParams, signal?: AbortSignal): Promise<UsageRecordSummary> {
+  const params = clean({ ...withoutPaging(p), subtree: p.subtree ? 1 : undefined, stream: flag(p.stream) })
+  return (await http.get<UsageRecordSummary>(`/gatex/team/teams/${teamId}/usage-records/summary`, { params, signal })).data
 }
 
 export async function getTeamUsageRecord(id: number, signal?: AbortSignal): Promise<UsageRecord> {
@@ -528,6 +557,17 @@ export async function listPlatformUsageRecords(p: PlatformUsageParams, signal?: 
     upstream_model_mismatch: p.upstream_model_mismatch === undefined ? undefined : p.upstream_model_mismatch ? 'true' : 'false'
   })
   return (await http.get<PlatformUsagePage>('/gatex/admin/usage-records', { params, signal })).data
+}
+
+/** The totals of what listPlatformUsageRecords returns for the same filters (cursor, order and page size do not matter). */
+export async function getPlatformUsageSummary(p: PlatformUsageParams, signal?: AbortSignal): Promise<UsageRecordSummary> {
+  const params = clean({
+    ...withoutPaging(p),
+    subtree: p.subtree ? 1 : undefined,
+    stream: p.stream === undefined ? undefined : p.stream ? 'true' : 'false',
+    upstream_model_mismatch: p.upstream_model_mismatch === undefined ? undefined : p.upstream_model_mismatch ? 'true' : 'false'
+  })
+  return (await http.get<UsageRecordSummary>('/gatex/admin/usage-records/summary', { params, signal })).data
 }
 
 /* ------------------------------------------------------------------------------------------------

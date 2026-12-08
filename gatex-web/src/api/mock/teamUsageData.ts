@@ -28,7 +28,7 @@
  * Every request body carries `<img src=x onerror=...>` in the user message, so a view that rendered HTML would show it.
  */
 import type { PaginatedResponse } from '../types'
-import { USAGE_EXTRAS_MAX, type AdminUsageRecord, type CallBody, type PlatformUsagePage, type PlatformUsageRecordRaw, type TeamUsagePage, type TeamUsageRecordRaw, type UsageExtras, type UsageRecord, type UsageStats } from '../usageRecords'
+import { USAGE_EXTRAS_MAX, type AdminUsageRecord, type CallBody, type PlatformUsagePage, type PlatformUsageRecordRaw, type TeamUsagePage, type TeamUsageRecordRaw, type UsageExtras, type UsageRecord, type UsageRecordSummary, type UsageStats } from '../usageRecords'
 import type { ModelUsage, TeamModels, TeamTrend, TrendBucket, UsageTotals } from '../team'
 import { mockAllUsageMembers, mockScopePath, mockUsageMember, mockUsageScope, type MockUsageMember, type TeamActor } from './teamData'
 import { mockOpsErrorRow } from './platformData'
@@ -518,25 +518,76 @@ export function teamUsageRoutes(ctx: TeamUsageCtx): Record<string, Handler> {
     })
   }
 
-  return {
-    'GET /gatex/team/teams/:id/usage-records': (c): TeamUsagePage => {
-      const { rows: scope } = scoped(c)
-      const p = q(c)
-      const { start, end } = range(c, true)
-      const asc = str(p.sort_order) === 'asc'
-      if (!['', 'asc', 'desc'].includes(str(p.sort_order))) bad('invalid sort_order')
-      for (const k of ['member_id', 'api_key_id', 'group_id', 'page_size'] as const) {
-        if (p[k] !== undefined && !/^[1-9]\d*$/.test(str(p[k]))) bad(`invalid ${k}`)
-      }
-      if (p.stream !== undefined && !['0', '1', 'true', 'false'].includes(str(p.stream))) bad('invalid stream')
-      idLengths(p)
-      const size = Math.min(p.page_size ? Number(p.page_size) : 20, 100)
-      const cur = p.cursor ? decodeCursor(str(p.cursor), asc) : null
-      if (p.cursor && !cur) fail(400, 'GATEX_INVALID_CURSOR', 'invalid cursor')
+  /** The rows GET /gatex/admin/usage-records (and its summary) matches: platform administrator only; range and filters, no paging. */
+  const platformMatches = (c: Req): PlatformUsageRecordRaw[] => {
+    const a = ctx.actor(c)
+    if (!a.platform) fail(403, 'GATEX_FORBIDDEN', 'platform administrator required')
+    const p = q(c)
+    const { start, end } = range(c, true)
+    for (const k of ['team_id', 'user_id', 'api_key_id', 'account_id', 'group_id', 'page_size', 'billing_type'] as const) {
+      if (p[k] !== undefined && !/^\d+$/.test(str(p[k]))) bad(`invalid ${k}`)
+    }
+    const bounds = ['duration', 'first_token', 'tokens'].map((n) => {
+      const lo = p[`${n}_min`] === undefined ? null : Number(p[`${n}_min`])
+      const hi = p[`${n}_max`] === undefined ? null : Number(p[`${n}_max`])
+      if ((lo !== null && !(lo >= 0)) || (hi !== null && !(hi >= 0)) || (lo !== null && hi !== null && lo > hi)) bad(`invalid ${n} range`)
+      return { n, lo, hi }
+    })
+    if (p.request_type !== undefined && !['unknown', 'sync', 'stream', 'ws_v2', 'cyber', 'live'].includes(str(p.request_type))) bad('invalid request_type')
+    if (p.stream !== undefined && !['0', '1', 'true', 'false'].includes(str(p.stream))) bad('invalid stream')
+    if (p.billing_mode !== undefined && !['token', 'per_request', 'image', 'video'].includes(str(p.billing_mode))) bad('invalid filter')
+    if (p.audit_verdict !== undefined && !['farming', 'suspicious', 'flagged'].includes(str(p.audit_verdict))) bad('invalid filter')
+    idLengths(p)
+    const ip = str(p.client_ip).trim()
+    if (ip && !/^(\d{1,3}(\.\d{1,3}){3}|[0-9a-fA-F:]+:[0-9a-fA-F:.]*)$/.test(ip)) bad('invalid client_ip')
 
-      const members = p.member_id ? scope.filter((m) => m.member_id === Number(p.member_id)) : scope
-      let rows = members.flatMap((m) => mockRecordsOf(m.member_id).map((r) => teamRow(r, m)))
-      rows = rows.filter((r) => {
+    let members: Set<number> | null = null
+    if (p.team_id !== undefined) {
+      const scope = mockUsageScope(a, Number(p.team_id), truthy(p.subtree))
+      if (!scope) fail(404, 'GATEX_NOT_FOUND', 'not found')
+      members = new Set((scope as MockUsageMember[]).map((m) => m.member_id))
+    }
+    const value = { duration: (r: PlatformUsageRecordRaw) => r.duration_ms, first_token: (r: PlatformUsageRecordRaw) => r.first_token_ms, tokens: tokensOf } as Record<string, (r: PlatformUsageRecordRaw) => number | null>
+    return platformRows().filter((r) => {
+      const at = Date.parse(r.created_at)
+      if (at < start || at >= end) return false
+      if (members && !members.has(r.member_id)) return false
+      if (p.user_id !== undefined && r.user_id !== Number(p.user_id)) return false
+      if (p.api_key_id !== undefined && r.api_key_id !== Number(p.api_key_id)) return false
+      if (p.account_id !== undefined && r.account_id !== Number(p.account_id)) return false
+      if (p.group_id !== undefined && r.group_id !== Number(p.group_id)) return false
+      if (p.model && r.model !== str(p.model).trim()) return false
+      if (!requestMatches(r, p.request_id)) return false
+      if (!responseMatches(r, p.response_id)) return false
+      if (ip && r.ip_address !== ip) return false
+      if (p.stream !== undefined && effectiveStream(r) !== truthy(p.stream)) return false
+      if (p.request_type !== undefined && r.request_type !== str(p.request_type)) return false
+      if (p.billing_type !== undefined && r.billing_type !== Number(p.billing_type)) return false
+      if (p.billing_mode !== undefined && (r.billing_mode || 'token') !== str(p.billing_mode)) return false
+      if (p.upstream_model_mismatch !== undefined && !mismatchIs(r, truthy(p.upstream_model_mismatch))) return false
+      if (p.audit_verdict !== undefined && !auditIs(r, str(p.audit_verdict))) return false
+      for (const b of bounds) {
+        if (b.lo === null && b.hi === null) continue
+        const v = value[b.n](r)
+        if (v === null || (b.lo !== null && v < b.lo) || (b.hi !== null && v > b.hi)) return false
+      }
+      return true
+    })
+  }
+  /** The rows GET /teams/:id/usage-records (and its summary) matches: the scope, range and filters, no paging. */
+  const teamMatches = (c: Req): TeamUsageRecordRaw[] => {
+    const { rows: scope } = scoped(c)
+    const p = q(c)
+    const { start, end } = range(c, true)
+    for (const k of ['member_id', 'api_key_id', 'group_id', 'page_size'] as const) {
+      if (p[k] !== undefined && !/^[1-9]\d*$/.test(str(p[k]))) bad(`invalid ${k}`)
+    }
+    if (p.stream !== undefined && !['0', '1', 'true', 'false'].includes(str(p.stream))) bad('invalid stream')
+    idLengths(p)
+    const members = p.member_id ? scope.filter((m) => m.member_id === Number(p.member_id)) : scope
+    return members
+      .flatMap((m) => mockRecordsOf(m.member_id).map((r) => teamRow(r, m)))
+      .filter((r) => {
         const at = Date.parse(r.created_at)
         if (at < start || at >= end) return false
         if (p.api_key_id && r.api_key_id !== Number(p.api_key_id)) return false
@@ -548,6 +599,29 @@ export function teamUsageRoutes(ctx: TeamUsageCtx): Record<string, Handler> {
         if (p.billing_type !== undefined && r.billing_type !== Number(p.billing_type)) return false
         return true
       })
+  }
+  /** usage.RecordSummary of matched rows: the input with the cache, the output; the average over rows with a duration. */
+  const summaryOf = (rows: TeamUsageRecordRaw[]): UsageRecordSummary => {
+    const timed = rows.filter((r) => (r.duration_ms ?? 0) > 0)
+    return {
+      requests: rows.length,
+      total_tokens: rows.reduce((n, r) => n + r.input_tokens + r.output_tokens + r.cache_creation_tokens + r.cache_read_tokens, 0),
+      actual_cost: Number(rows.reduce((n, r) => n + r.actual_cost, 0).toFixed(10)),
+      average_duration_ms: timed.length ? timed.reduce((n, r) => n + (r.duration_ms ?? 0), 0) / timed.length : null
+    }
+  }
+
+  return {
+    'GET /gatex/team/teams/:id/usage-records/summary': (c): UsageRecordSummary => summaryOf(teamMatches(c)),
+    'GET /gatex/admin/usage-records/summary': (c): UsageRecordSummary => summaryOf(platformMatches(c)),
+    'GET /gatex/team/teams/:id/usage-records': (c): TeamUsagePage => {
+      const p = q(c)
+      let rows = teamMatches(c)
+      const asc = str(p.sort_order) === 'asc'
+      if (!['', 'asc', 'desc'].includes(str(p.sort_order))) bad('invalid sort_order')
+      const size = Math.min(p.page_size ? Number(p.page_size) : 20, 100)
+      const cur = p.cursor ? decodeCursor(str(p.cursor), asc) : null
+      if (p.cursor && !cur) fail(400, 'GATEX_INVALID_CURSOR', 'invalid cursor')
       // Newest first, ties by id (the keyset order); `asc` reverses both.
       rows.sort((x, y) => (Date.parse(y.created_at) - Date.parse(x.created_at) || y.id - x.id) * (asc ? -1 : 1))
       const total = rows.length
@@ -674,64 +748,13 @@ export function teamUsageRoutes(ctx: TeamUsageCtx): Record<string, Handler> {
 
     /** handlers_usage.go adminUsageRecords: the platform records, keyset cursor, platform administrator only. */
     'GET /gatex/admin/usage-records': (c): PlatformUsagePage => {
-      const a = ctx.actor(c)
-      if (!a.platform) fail(403, 'GATEX_FORBIDDEN', 'platform administrator required')
       const p = q(c)
-      const { start, end } = range(c, true)
+      let rows = platformMatches(c)
       const asc = str(p.sort_order) === 'asc'
       if (!['', 'asc', 'desc'].includes(str(p.sort_order))) bad('invalid sort_order')
-      for (const k of ['team_id', 'user_id', 'api_key_id', 'account_id', 'group_id', 'page_size', 'billing_type'] as const) {
-        if (p[k] !== undefined && !/^\d+$/.test(str(p[k]))) bad(`invalid ${k}`)
-      }
-      const bounds = ['duration', 'first_token', 'tokens'].map((n) => {
-        const lo = p[`${n}_min`] === undefined ? null : Number(p[`${n}_min`])
-        const hi = p[`${n}_max`] === undefined ? null : Number(p[`${n}_max`])
-        if ((lo !== null && !(lo >= 0)) || (hi !== null && !(hi >= 0)) || (lo !== null && hi !== null && lo > hi)) bad(`invalid ${n} range`)
-        return { n, lo, hi }
-      })
-      if (p.request_type !== undefined && !['unknown', 'sync', 'stream', 'ws_v2', 'cyber', 'live'].includes(str(p.request_type))) bad('invalid request_type')
-      if (p.stream !== undefined && !['0', '1', 'true', 'false'].includes(str(p.stream))) bad('invalid stream')
-      if (p.billing_mode !== undefined && !['token', 'per_request', 'image', 'video'].includes(str(p.billing_mode))) bad('invalid filter')
-      if (p.audit_verdict !== undefined && !['farming', 'suspicious', 'flagged'].includes(str(p.audit_verdict))) bad('invalid filter')
-      idLengths(p)
-      const ip = str(p.client_ip).trim()
-      if (ip && !/^(\d{1,3}(\.\d{1,3}){3}|[0-9a-fA-F:]+:[0-9a-fA-F:.]*)$/.test(ip)) bad('invalid client_ip')
       const size = Math.min(p.page_size ? Number(p.page_size) || 20 : 20, 100)
       const cur = p.cursor ? decodeCursor(str(p.cursor), asc) : null
       if (p.cursor && !cur) fail(400, 'GATEX_INVALID_CURSOR', 'invalid cursor')
-
-      let members: Set<number> | null = null
-      if (p.team_id !== undefined) {
-        const scope = mockUsageScope(a, Number(p.team_id), truthy(p.subtree))
-        if (!scope) fail(404, 'GATEX_NOT_FOUND', 'not found')
-        members = new Set((scope as MockUsageMember[]).map((m) => m.member_id))
-      }
-      const value = { duration: (r: PlatformUsageRecordRaw) => r.duration_ms, first_token: (r: PlatformUsageRecordRaw) => r.first_token_ms, tokens: tokensOf } as Record<string, (r: PlatformUsageRecordRaw) => number | null>
-      let rows = platformRows().filter((r) => {
-        const at = Date.parse(r.created_at)
-        if (at < start || at >= end) return false
-        if (members && !members.has(r.member_id)) return false
-        if (p.user_id !== undefined && r.user_id !== Number(p.user_id)) return false
-        if (p.api_key_id !== undefined && r.api_key_id !== Number(p.api_key_id)) return false
-        if (p.account_id !== undefined && r.account_id !== Number(p.account_id)) return false
-        if (p.group_id !== undefined && r.group_id !== Number(p.group_id)) return false
-        if (p.model && r.model !== str(p.model).trim()) return false
-        if (!requestMatches(r, p.request_id)) return false
-        if (!responseMatches(r, p.response_id)) return false
-        if (ip && r.ip_address !== ip) return false
-        if (p.stream !== undefined && effectiveStream(r) !== truthy(p.stream)) return false
-        if (p.request_type !== undefined && r.request_type !== str(p.request_type)) return false
-        if (p.billing_type !== undefined && r.billing_type !== Number(p.billing_type)) return false
-        if (p.billing_mode !== undefined && (r.billing_mode || 'token') !== str(p.billing_mode)) return false
-        if (p.upstream_model_mismatch !== undefined && !mismatchIs(r, truthy(p.upstream_model_mismatch))) return false
-        if (p.audit_verdict !== undefined && !auditIs(r, str(p.audit_verdict))) return false
-        for (const b of bounds) {
-          if (b.lo === null && b.hi === null) continue
-          const v = value[b.n](r)
-          if (v === null || (b.lo !== null && v < b.lo) || (b.hi !== null && v > b.hi)) return false
-        }
-        return true
-      })
       rows.sort((x, y) => (Date.parse(y.created_at) - Date.parse(x.created_at) || y.id - x.id) * (asc ? -1 : 1))
       const total = rows.length
       if (cur) {

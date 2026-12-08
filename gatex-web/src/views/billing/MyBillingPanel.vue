@@ -27,7 +27,7 @@
       <p v-else-if="!subs.data.value?.subscriptions.length" class="text-body text-fg-muted" data-test="subscriptions-empty">{{ t('billing.subscriptionsEmpty') }}</p>
       <ul v-else class="divide-y divide-border">
         <li v-for="s in subs.data.value.subscriptions" :key="s.id" class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2 text-body" data-test="subscription-row">
-          <span class="font-medium text-fg">{{ s.group_name }}</span>
+          <span class="font-medium text-fg">{{ subscriptionGroupLabel(s.group_name) }}</span>
           <span class="flex flex-wrap gap-x-4 gap-y-1 tabular-nums text-fg-muted">
             <span v-for="w in windows(s)" :key="w.key">{{ w.label }} {{ formatMoney(w.used) }} / {{ formatMoney(w.limit) }}</span>
             <span v-if="s.expires_at">{{ t('billing.expires', { date: formatDay(s.expires_at) }) }}</span>
@@ -71,6 +71,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { subscriptionGroupLabel } from '@/utils/groupLabel'
 import { RouterLink } from 'vue-router'
 import type { ResolvedNativeUser } from '@/api/admin'
 import { ownAccount, ownTransfers, subscriptionSummary, type OwnTransfer, type SubscriptionItem } from '@/api/billing'

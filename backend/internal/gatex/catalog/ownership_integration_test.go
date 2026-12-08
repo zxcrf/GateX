@@ -48,7 +48,7 @@ func TestOrphanedGroupAndChannelAreAdopted(t *testing.T) {
 	require.Equal(t, g.ID, *st.GroupID, "the orphaned group is adopted, not duplicated")
 	require.Equal(t, ch.ID, *st.ChannelID)
 	require.Equal(t, 1.0, e.up.group(g.ID).RateMultiplier, "and its settings restored")
-	require.Equal(t, []int64{g.ID}, e.up.channel(ch.ID).GroupIDs)
+	require.Equal(t, []int64{g.ID, *st.SubGroupID}, e.up.channel(ch.ID).GroupIDs, "and the subscription group made next to it")
 	e.noDrift()
 
 	// A group under the public name that GateX did not make is not taken.

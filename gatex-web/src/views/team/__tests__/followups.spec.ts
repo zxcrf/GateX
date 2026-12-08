@@ -71,8 +71,8 @@ describe('transfer history parties are native user ids (review 1)', () => {
     await waitFor(() => rows('.drawer-panel tbody tr').length === 2)
     const text = rows('.drawer-panel tbody tr').map((r) => [...r.querySelectorAll('td')].map((c) => c.textContent!.trim()).slice(1, 5))
     expect(text).toEqual([
-      ['收回', '$1.00', 'bob@gatex.dev', 'alice@gatex.dev'],
-      ['调拨', '$2.00', 'alice@gatex.dev', 'bob@gatex.dev']
+      ['收回', '¥1.00', 'bob@gatex.dev', 'alice@gatex.dev'],
+      ['调拨', '¥2.00', 'alice@gatex.dev', 'bob@gatex.dev']
     ])
     expect($$('.drawer-panel [role=tab]').map((t) => t.textContent!.trim())).toEqual(['该成员', '平台组'])
   })

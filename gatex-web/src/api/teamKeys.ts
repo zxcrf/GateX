@@ -29,12 +29,12 @@ export interface TeamKey {
   created_at: string
   updated_at: string
   expires_at: string | null
-  /** USD; 0 = unlimited. */
+  /** Yuan; 0 = unlimited. */
   quota: number
   quota_used: number
   ip_whitelist: string[]
   ip_blacklist: string[]
-  /** Cost limits per rolling window, USD; 0 = unlimited. Usage is of the running window (0 once it expired). */
+  /** Cost limits per rolling window, yuan; 0 = unlimited. Usage is of the running window (0 once it expired). */
   rate_limit_5h: number
   rate_limit_1d: number
   rate_limit_7d: number

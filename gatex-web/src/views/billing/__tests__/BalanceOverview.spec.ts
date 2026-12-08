@@ -43,22 +43,22 @@ afterEach(() => {
 
 describe('余额总览 · 团队', () => {
   it('a team administrator sees their own team (one row) and the totals; 含下级 adds the teams below and asks with subtree', async () => {
-    // alice administers 研发中心 (team 2, member 2): alice $500 and dave $0; 平台组 (3) below it: alice $200, bob $50, newbie $0, carol $12.50
+    // alice administers 研发中心 (team 2, member 2): alice ¥500 and dave ¥0; 平台组 (3) below it: alice ¥200, bob ¥50, newbie ¥0, carol ¥12.50
     await open('alice@gatex.dev', '/billing/team')
     expect(calls()[0].url).toContain('/teams/2/balances')
     expect(calls()[0].params.subtree).toBeUndefined()
-    expect(tableRows('balance-table').map((r) => cellsOf(r).slice(0, 4))).toEqual([['研发中心rd', '2', '$500.00', '$0.00']])
-    expect(totals().balance).toContain('$500.00')
+    expect(tableRows('balance-table').map((r) => cellsOf(r).slice(0, 4))).toEqual([['研发中心rd', '2', '¥500.00', '¥0.00']])
+    expect(totals().balance).toContain('¥500.00')
     expect(totals().members).toContain('2')
 
     click($('[data-test=subtree]'))
     await waitFor(() => calls().some((c) => c.params.subtree === 1))
     await waitFor(() => tableRows('balance-table').length === 2)
     expect(tableRows('balance-table').map((r) => cellsOf(r).slice(0, 4))).toEqual([
-      ['研发中心rd', '2', '$500.00', '$0.00'],
-      ['平台组platform', '4', '$262.50', '$0.00']
+      ['研发中心rd', '2', '¥500.00', '¥0.00'],
+      ['平台组platform', '4', '¥262.50', '¥0.00']
     ])
-    expect(totals().balance).toContain('$762.50')
+    expect(totals().balance).toContain('¥762.50')
     expect(totals().members).toContain('6')
     expect(page.router.currentRoute.value.query.subtree).toBe('1')
   })
@@ -66,14 +66,14 @@ describe('余额总览 · 团队', () => {
   it('frozen holds, debts and removed members that still hold a balance are told apart', async () => {
     await open('alice@gatex.dev', '/billing/team?subtree=1', 0, () => {
       setMockBalance(4, -8) // bob owes
-      setMockFrozen(3, 5) // alice's other row holds $5
-      setMockBalance(13, 20) // frank, removed, still holds $20
+      setMockFrozen(3, 5) // alice's other row holds ¥5
+      setMockBalance(13, 20) // frank, removed, still holds ¥20
     })
     await waitFor(() => tableRows('balance-table').length === 2)
     const byTeam = Object.fromEntries(tableRows('balance-table').map((r) => [cellsOf(r)[0], cellsOf(r)]))
-    // 平台组: alice(3) $200 with $5 held, bob -$8 (a debt), newbie $0, carol $12.50; frank is removed and still holds $20 (in no total)
-    expect(byTeam['平台组platform'].slice(1, 6)).toEqual(['4', '$204.50', '$5.00', '1', '1'])
-    expect(totals()).toMatchObject({ negative: expect.stringContaining('1'), removed: expect.stringContaining('1'), frozen: expect.stringContaining('$5.00') })
+    // 平台组: alice(3) ¥200 with ¥5 held, bob -¥8 (a debt), newbie ¥0, carol ¥12.50; frank is removed and still holds ¥20 (in no total)
+    expect(byTeam['平台组platform'].slice(1, 6)).toEqual(['4', '¥204.50', '¥5.00', '1', '1'])
+    expect(totals()).toMatchObject({ negative: expect.stringContaining('1'), removed: expect.stringContaining('1'), frozen: expect.stringContaining('¥5.00') })
     expect($$('[data-test=row-negative]').some((e) => e.className.includes('text-danger'))).toBe(true)
     expect($$('[data-test=row-removed]').some((e) => e.className.includes('text-warning'))).toBe(true)
   })
@@ -84,7 +84,7 @@ describe('余额总览 · 团队', () => {
     })
     await waitFor(() => tableRows('balance-table').length === 10)
     const first = totals()
-    expect(first.balance).not.toContain('$0.00')
+    expect(first.balance).not.toContain('¥0.00')
     // 18 teams at ten a page: the second page has the other eight, the figures above the table are the same
     click($$('[data-test=balance-table] button').find((b) => b.textContent!.trim() === '2')!)
     await waitFor(() => calls().some((c) => c.params.page === 2))
@@ -112,7 +112,7 @@ describe('余额总览 · 团队', () => {
   })
 
   it('the team ledger covers the teams below and says so; a party that is outside the team but inside the viewer\'s scope is named', async () => {
-    // alice (研发中心 admin) gives bob (平台组, below it) $5; her own row is not a member of 平台组
+    // alice (研发中心 admin) gives bob (平台组, below it) ¥5; her own row is not a member of 平台组
     await open('alice@gatex.dev', '/billing/team?subtree=1', 0, async () => {
       await transferBalance(4, 5, 'd1', '奖励')
     })
@@ -144,7 +144,7 @@ describe('余额总览 · 团队', () => {
     expect($('[data-test=balance-totals]')).toBeNull()
     click($('[data-test=list-error] button'))
     await waitFor(() => tableRows('balance-table').length === 1)
-    expect(totals().balance).toContain('$500.00')
+    expect(totals().balance).toContain('¥500.00')
   })
 
   it('a member is refused by the server; their own page never asks for the overview', async () => {

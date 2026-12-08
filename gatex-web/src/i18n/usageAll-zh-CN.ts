@@ -104,14 +104,14 @@ export default {
   /** The title of a header whose name alone does not say what it measures. */
   columnHelp: {
     latency:
-      '首字：网关开始处理请求到返回第一个 Token 的时间，没有首 Token 时显示 -。总耗时：到响应结束为止，流式请求算到最后一个 Token 返回。输出速率：输出 Token ÷ 总耗时（含首字等待），单位 tok/s，输出可能含推理 Token。左侧色条上端随首字、下端随总耗时变色：首字 10 秒内正常，超过 10 / 30 / 60 秒依次偏慢、缓慢、严重；总耗时的界限是 1 / 3 / 5 分钟。'
+      '首字：网关开始处理请求到返回第一个 Token 的时间，没有首 Token 时显示 -。总耗时：到响应结束为止，流式请求算到最后一个 Token 返回。输出速率：输出 Token ÷（总耗时 − 首字），即不含首字等待的生成速度，单位 tok/s，输出可能含推理 Token；没有首字的请求（非流式）无法扣除首字，显示 —。左侧色条上端随首字、下端随总耗时变色：首字 10 秒内正常，超过 10 / 30 / 60 秒依次偏慢、缓慢、严重；总耗时的界限是 1 / 3 / 5 分钟。'
   },
   /** The 耗时 cell's three figures. */
   latency: {
     firstToken: '首字',
     duration: '总耗时',
     rate: '输出速率',
-    rateHint: '输出 Token ÷ 总耗时（包含首字等待），单位 tok/s。输出 Token 可能包含推理 Token。'
+    rateHint: '输出 Token ÷（总耗时 − 首字），不含首字等待，单位 tok/s。输出 Token 可能包含推理 Token；没有首字的请求（非流式）显示 —。'
   },
   copy: { request: '复制请求 ID', response: '复制响应 ID' },
   billingType: { balance: '余额计费', subscription: '订阅计费' },

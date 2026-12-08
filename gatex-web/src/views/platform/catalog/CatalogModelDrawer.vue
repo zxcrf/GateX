@@ -40,6 +40,60 @@
         <div v-if="form.billing_mode === 'token'" class="grid grid-cols-2 gap-x-3 gap-y-6">
           <GxInput v-for="k in TOKEN_PRICE_KEYS" :id="`cf-${k}`" :key="k" v-model="form.token[k]" :label="t(`catalogAdmin.form.${k}`)" :error="msg(k)" required inputmode="decimal" placeholder="0" autocomplete="off" :data-test="`cf-${k}`" />
         </div>
+
+        <!-- 峰谷定价: the prices above are the off-peak ones; a call within a period is billed at its multiplier. -->
+        <div v-if="form.billing_mode === 'token'" class="space-y-3 rounded border border-border p-3" data-test="cf-peak">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="flex items-center gap-2">
+              <GxToggle :model-value="form.peak.enabled" :aria-label="t('catalogAdmin.form.peak.title')" data-test="cf-peak-toggle" @update:model-value="setPeak" />
+              <span class="text-body font-medium text-fg">{{ t('catalogAdmin.form.peak.title') }}</span>
+            </span>
+            <GxButton size="sm" data-test="cf-peak-deepseek" @click="form.peak = deepSeekPeak()">{{ t('catalogAdmin.form.peak.deepseek') }}</GxButton>
+          </div>
+          <p class="text-caption text-fg-muted">{{ t('catalogAdmin.form.peak.hint') }}</p>
+          <template v-if="form.peak.enabled">
+            <div class="grid grid-cols-1 gap-x-3 gap-y-3 sm:grid-cols-2">
+              <div>
+                <label for="cf-peak-tz" class="gx-form-label">{{ t('catalogAdmin.form.peak.timezone') }}</label>
+                <GxSelect
+                  id="cf-peak-tz"
+                  :model-value="form.peak.timezone"
+                  :options="timezoneOptions"
+                  :error="!!msg('peak.timezone')"
+                  searchable
+                  creatable
+                  data-test="cf-peak-tz"
+                  @update:model-value="(v) => (form.peak.timezone = String(v ?? ''))"
+                />
+                <p v-if="msg('peak.timezone')" class="gx-form-error" data-test="cf-peak-tz-error">{{ msg('peak.timezone') }}</p>
+              </div>
+              <label class="flex items-center gap-2 self-end pb-1.5 text-body text-fg">
+                <input v-model="form.peak.weekdays_only" type="checkbox" class="gx-checkbox" data-test="cf-peak-weekdays" />
+                {{ t('catalogAdmin.form.peak.weekdaysOnly') }}
+              </label>
+            </div>
+            <ul v-if="form.peak.periods.length" class="space-y-2" data-test="cf-peak-periods">
+              <li v-for="(p, i) in form.peak.periods" :key="i" class="space-y-1" data-test="cf-peak-period">
+                <div class="flex items-center gap-2">
+                  <GxInput v-model="p.start_time" class="w-24" :aria-label="t('catalogAdmin.form.peak.start', { n: i + 1 })" placeholder="09:00" maxlength="5" autocomplete="off" data-test="cf-peak-start" />
+                  <span class="text-fg-muted" aria-hidden="true">–</span>
+                  <GxInput v-model="p.end_time" class="w-24" :aria-label="t('catalogAdmin.form.peak.end', { n: i + 1 })" placeholder="12:00" maxlength="5" autocomplete="off" data-test="cf-peak-end" />
+                  <span class="text-fg-muted" aria-hidden="true">×</span>
+                  <GxInput v-model="p.multiplier" class="w-20" :aria-label="t('catalogAdmin.form.peak.multiplier', { n: i + 1 })" inputmode="decimal" placeholder="2" autocomplete="off" data-test="cf-peak-multiplier" />
+                  <button type="button" class="gx-btn gx-btn-text gx-btn-sm gx-btn-icon-only text-tertiary hover:text-fg" :aria-label="t('catalogAdmin.form.peak.remove', { n: i + 1 })" data-test="cf-peak-remove" @click="form.peak.periods.splice(i, 1)">×</button>
+                </div>
+                <p v-if="msg(`peak.${i}`)" class="gx-form-error" data-test="cf-peak-error">{{ msg(`peak.${i}`) }}</p>
+              </li>
+            </ul>
+            <p v-if="msg('peak.periods')" class="gx-form-error" data-test="cf-peak-periods-error">{{ msg('peak.periods') }}</p>
+            <GxButton size="sm" :disabled="form.peak.periods.length >= MAX_PEAK_PERIODS" data-test="cf-peak-add" @click="addPeriod">{{ t('catalogAdmin.form.peak.add') }}</GxButton>
+            <p v-if="peakRate > 1" class="text-body text-fg" data-test="cf-peak-prices">
+              {{ t('catalogAdmin.form.peak.prices', { rate: peakRate }) }}
+              <span v-for="k in TOKEN_PRICE_KEYS" :key="k" class="mr-3 inline-block">{{ t(`catalogAdmin.form.${k}`) }} {{ peakPriceOf(k) }}</span>
+            </p>
+          </template>
+          <p v-if="msg('time_pricing')" class="gx-form-error" data-test="cf-peak-server-error">{{ msg('time_pricing') }}</p>
+        </div>
         <GxInput v-else id="cf-per-request" v-model="form.per_request" :label="t('catalogAdmin.form.per_request_price')" :error="msg('per_request_price')" required inputmode="decimal" placeholder="0" autocomplete="off" data-test="cf-per-request" />
       </section>
 
@@ -119,9 +173,28 @@ import { useI18n } from 'vue-i18n'
 import { BILLING_MODES, createCatalogModel, getCatalogModel, listSourceCandidates, MODEL_TYPES, updateCatalogModel, type CatalogCandidate, type CatalogDetail, type ModelType, type SourceHealth } from '@/api/catalog'
 import { aliasErrorMessage, errorKey, errorMessage } from '@/api/errors'
 import { GxAlert, GxButton, GxConfirmDialog, GxDrawer, GxInput, GxSelect, GxSkeleton, GxTag, GxTextArea, GxToggle, useToast } from '@/components/base'
-import { Segmented } from '@/components/house'
+import { CURRENCY_SYMBOL, Segmented } from '@/components/house'
 import { PLATFORMS, platformName } from '../providers/labels'
-import { blankForm, createBody, defaultUpstream, editedVersion, formFromDetail, isDirty, TOKEN_PRICE_KEYS, updateBody, upstreamOptions, validateForm, type CatalogForm, type FormErrors } from './catalogForm'
+import {
+  blankForm,
+  createBody,
+  deepSeekPeak,
+  defaultUpstream,
+  editedVersion,
+  formFromDetail,
+  isDirty,
+  MAX_PEAK_PERIODS,
+  PEAK_TIMEZONES,
+  peakMultiplier,
+  scaledPrice,
+  TOKEN_PRICE_KEYS,
+  updateBody,
+  upstreamOptions,
+  validateForm,
+  type CatalogForm,
+  type FormErrors,
+  type TokenPriceKey
+} from './catalogForm'
 
 /** Create a draft model, or edit the draft of one (a published model's edit becomes its next draft). */
 const props = defineProps<{ show: boolean; editingId: number | null }>()
@@ -182,6 +255,29 @@ const platformOptions = computed(() => {
 })
 const typeOptions = computed(() => MODEL_TYPES.map((m) => ({ value: m, label: t(`catalogAdmin.modelType.${m}`) })))
 const billingOptions = computed(() => BILLING_MODES.map((b) => ({ value: b, label: t(`catalogAdmin.billing.${b}`) })))
+
+/** 峰谷定价 */
+const timezoneOptions = computed(() => {
+  const list: string[] = [...PEAK_TIMEZONES]
+  if (form.peak.timezone && !list.includes(form.peak.timezone)) list.push(form.peak.timezone)
+  return list.map((z) => ({ value: z, label: z === 'Asia/Shanghai' ? t('catalogAdmin.form.peak.beijing') : z }))
+})
+const peakRate = computed(() => peakMultiplier(form.peak))
+const peakPriceOf = (k: TokenPriceKey): string => {
+  const v = scaledPrice(form.token[k], peakRate.value)
+  return v ? `${CURRENCY_SYMBOL}${v}` : '-'
+}
+
+/** On with no periods yet: DeepSeek's official ones, the usual reason to turn it on. */
+function setPeak(on: boolean): void {
+  if (on && form.peak.periods.length === 0) form.peak = deepSeekPeak()
+  else form.peak.enabled = on
+}
+
+function addPeriod(): void {
+  if (form.peak.periods.length >= MAX_PEAK_PERIODS) return
+  form.peak.periods.push({ start_time: '', end_time: '', multiplier: '2' })
+}
 
 const candidateOf = (accountId: number) => candidates.data.value?.find((x) => x.account_id === accountId)
 const addOptions = computed(() =>
@@ -315,6 +411,7 @@ function fieldError(e: unknown): FormErrors | null {
     if (i >= 0) return { [`source.${i}`]: SOURCE_ERRORS[reason] }
   }
   if (reason === 'GATEX_MODEL_INVALID' && data.field === 'code') return { code: 'codeInvalid' }
+  if (reason === 'GATEX_MODEL_INVALID' && data.field?.startsWith('prices.time_pricing')) return { time_pricing: 'peakInvalid' }
   if (reason === 'GATEX_MODEL_INVALID' && data.field?.startsWith('prices.')) {
     const k = data.field.slice('prices.'.length)
     return { [form.billing_mode === 'token' ? k : 'per_request_price']: 'priceInvalid' }

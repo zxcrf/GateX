@@ -30,6 +30,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
 // Model statuses.
@@ -77,10 +78,14 @@ const (
 	MaxUpstreamLen    = 200
 	MaxContextWindow  = 100_000_000
 	MaxSources        = 50
-	// MaxTokenPrice is USD per token (1000 USD per million tokens).
+	// MaxTokenPrice is yuan per token (1000 yuan per million tokens).
 	MaxTokenPrice = 0.001
-	// MaxRequestPrice is USD per request.
+	// MaxRequestPrice is yuan per request.
 	MaxRequestPrice = 1000
+	// MaxTimePeriods bounds the periods of a time pricing (a day has few).
+	MaxTimePeriods = 8
+	// MaxTimeMultiplier bounds a period's multiplier (DeepSeek's peak is 2).
+	MaxTimeMultiplier = 10
 )
 
 var (
@@ -152,19 +157,110 @@ func sourceErr(accountID int64, err error) error { return &SourceError{AccountID
 
 // Prices of one version. Keys and units are those of upstream's channel model
 // pricing (service/channel.go:90-113, model_pricing_resolver.go: InputPrice ->
-// InputPricePerToken): token prices in USD per token, PerRequestPrice in USD per
-// request. Nil = not set.
+// InputPricePerToken): token prices in yuan per token, PerRequestPrice in yuan
+// per request (GateX bills in CNY since 2026-12; upstream's fields carry no
+// currency). Nil = not set.
 type Prices struct {
 	InputPrice      *float64 `json:"input_price,omitempty"`
 	OutputPrice     *float64 `json:"output_price,omitempty"`
 	CacheWritePrice *float64 `json:"cache_write_price,omitempty"`
 	CacheReadPrice  *float64 `json:"cache_read_price,omitempty"`
 	PerRequestPrice *float64 `json:"per_request_price,omitempty"`
+	// TimePricing: peak / off-peak (峰谷) periods, token billing only. The
+	// token prices are the off-peak ones.
+	TimePricing *TimePricing `json:"time_pricing,omitempty"`
+}
+
+// TimePricing is upstream's channel time pricing (service.ChannelTimePricing,
+// custom_channel_time_pricing.go): a call made within a period is billed at
+// Multiplier times the prices, every token kind (billing_service.go
+// resolvedChannelTimeMultiplier); outside every period at the prices. Periods
+// are [start, end) in Timezone, HH:mm, end "00:00" = midnight, sorted by
+// start, never overlapping. WeekdaysOnly: Monday to Friday in Timezone only.
+// DeepSeek's official peak (deepseekPeakMultiplierAt) is DeepSeekPeak.
+type TimePricing struct {
+	Timezone     string              `json:"timezone"`
+	WeekdaysOnly bool                `json:"weekdays_only,omitempty"`
+	Periods      []TimePricingPeriod `json:"periods"`
+}
+
+// TimePricingPeriod is one period of a TimePricing.
+type TimePricingPeriod struct {
+	StartTime  string  `json:"start_time"`
+	EndTime    string  `json:"end_time"`
+	Multiplier float64 `json:"multiplier"`
+}
+
+// DeepSeekPeak is DeepSeek's official peak pricing (2026-08-23 on): 2x the
+// off-peak prices 09:00-12:00 and 14:00-18:00 Beijing time (01:00-04:00 and
+// 06:00-10:00 UTC), weekdays only.
+func DeepSeekPeak() *TimePricing {
+	return &TimePricing{Timezone: "Asia/Shanghai", WeekdaysOnly: true, Periods: []TimePricingPeriod{
+		{StartTime: "09:00", EndTime: "12:00", Multiplier: 2},
+		{StartTime: "14:00", EndTime: "18:00", Multiplier: 2},
+	}}
+}
+
+// PeakMultiplier is the highest multiplier a call can be billed at: 1 when
+// every period discounts (or there is no time pricing).
+func (t *TimePricing) PeakMultiplier() float64 {
+	m := 1.0
+	if t == nil {
+		return m
+	}
+	for _, p := range t.Periods {
+		m = math.Max(m, p.Multiplier)
+	}
+	return m
+}
+
+// Equal reports whether two time pricings are the same (nil = none).
+func (t *TimePricing) Equal(o *TimePricing) bool {
+	if t == nil || o == nil {
+		return t == nil && o == nil
+	}
+	if t.Timezone != o.Timezone || t.WeekdaysOnly != o.WeekdaysOnly || len(t.Periods) != len(o.Periods) {
+		return false
+	}
+	for i := range t.Periods {
+		if t.Periods[i] != o.Periods[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// Clone is a deep copy (nil stays nil).
+func (t *TimePricing) Clone() *TimePricing {
+	if t == nil {
+		return nil
+	}
+	c := *t
+	c.Periods = append([]TimePricingPeriod(nil), t.Periods...)
+	return &c
 }
 
 // priceKeys are the keys Prices knows; anything else in a request is refused.
 var priceKeys = map[string]bool{"input_price": true, "output_price": true, "cache_write_price": true,
-	"cache_read_price": true, "per_request_price": true}
+	"cache_read_price": true, "per_request_price": true, "time_pricing": true}
+
+// parseTimePricing reads the time_pricing object strictly (unknown keys are
+// refused); no periods = none. Periods are sorted by start; validTimePricing
+// checks the rest.
+func parseTimePricing(raw json.RawMessage) (*TimePricing, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	var t TimePricing
+	if err := dec.Decode(&t); err != nil || dec.More() {
+		return nil, invalid("prices.time_pricing", "must be {timezone, weekdays_only, periods: [{start_time, end_time, multiplier}]}")
+	}
+	if len(t.Periods) == 0 {
+		return nil, nil
+	}
+	t.Timezone = strings.TrimSpace(t.Timezone)
+	sort.SliceStable(t.Periods, func(i, j int) bool { return t.Periods[i].StartTime < t.Periods[j].StartTime })
+	return &t, nil
+}
 
 // ParsePrices reads a request's prices object: absent or null = none set,
 // unknown keys and non-numbers are an InputError naming the key.
@@ -189,6 +285,14 @@ func ParsePrices(raw json.RawMessage) (Prices, error) {
 		}
 		v := bytes.TrimSpace(m[k])
 		if bytes.Equal(v, []byte("null")) {
+			continue
+		}
+		if k == "time_pricing" {
+			t, err := parseTimePricing(v)
+			if err != nil {
+				return p, err
+			}
+			p.TimePricing = t
 			continue
 		}
 		var f float64
@@ -222,7 +326,7 @@ func samePrice(a, b *float64) bool {
 func (p Prices) Equal(o Prices) bool {
 	return samePrice(p.InputPrice, o.InputPrice) && samePrice(p.OutputPrice, o.OutputPrice) &&
 		samePrice(p.CacheWritePrice, o.CacheWritePrice) && samePrice(p.CacheReadPrice, o.CacheReadPrice) &&
-		samePrice(p.PerRequestPrice, o.PerRequestPrice)
+		samePrice(p.PerRequestPrice, o.PerRequestPrice) && p.TimePricing.Equal(o.TimePricing)
 }
 
 // Model is one catalog entry.
@@ -507,17 +611,100 @@ func validPrices(mode string, p Prices) error {
 				return err
 			}
 		}
+		return validTimePricing(p.TimePricing)
 	case BillingPerRequest, BillingImage, BillingVideo:
 		for _, t := range token {
 			if t.v != nil {
 				return invalid("prices."+t.key, "not used in per-request billing")
 			}
 		}
+		if p.TimePricing != nil {
+			// Upstream refuses it (TIME_PRICING_UNSUPPORTED_MODE).
+			return invalid("prices.time_pricing", "token billing only")
+		}
 		return validPrice("prices.per_request_price", p.PerRequestPrice, MaxRequestPrice)
 	default:
 		return invalid("billing_mode", "must be token, per_request, image or video")
 	}
+}
+
+// hhmmRe: a time of day, HH:mm (upstream also reads HH:mm:ss; the catalog
+// writes minutes only).
+var hhmmRe = regexp.MustCompile(`^([01][0-9]|2[0-3]):[0-5][0-9]$`)
+
+// minuteOf is an HH:mm time in minutes; an end of "00:00" is midnight (1440).
+func minuteOf(s string, end bool) int {
+	if end && s == "00:00" {
+		return 24 * 60
+	}
+	return int(s[0]-'0')*600 + int(s[1]-'0')*60 + int(s[3]-'0')*10 + int(s[4]-'0')
+}
+
+// validTimePricing checks a time pricing (periods sorted, parseTimePricing)
+// as upstream will (service.GatexValidateTimePricing), and the catalog's own
+// bounds: HH:mm only, at most MaxTimePeriods, multipliers 0.01-MaxTimeMultiplier
+// with at most two decimals.
+func validTimePricing(t *TimePricing) error {
+	if t == nil {
+		return nil
+	}
+	const field = "prices.time_pricing"
+	if t.Timezone == "" || t.Timezone == "Local" || len(t.Timezone) > 64 || hasControl(t.Timezone) {
+		return invalid(field+".timezone", "an IANA time zone such as Asia/Shanghai")
+	}
+	if _, err := time.LoadLocation(t.Timezone); err != nil {
+		return invalid(field+".timezone", "an IANA time zone such as Asia/Shanghai")
+	}
+	if len(t.Periods) == 0 || len(t.Periods) > MaxTimePeriods {
+		return invalid(field+".periods", fmt.Sprintf("1 to %d periods", MaxTimePeriods))
+	}
+	prevEnd := 0
+	for _, p := range t.Periods {
+		if !hhmmRe.MatchString(p.StartTime) || !hhmmRe.MatchString(p.EndTime) {
+			return invalid(field+".periods", "times are HH:mm")
+		}
+		start, end := minuteOf(p.StartTime, false), minuteOf(p.EndTime, true)
+		if start >= end {
+			return invalid(field+".periods", "a period starts before it ends (end 00:00 = midnight)")
+		}
+		if start < prevEnd {
+			return invalid(field+".periods", "periods overlap")
+		}
+		prevEnd = end
+		m := p.Multiplier
+		if math.IsNaN(m) || math.IsInf(m, 0) || m < 0.01 || m > MaxTimeMultiplier || math.Abs(m*100-math.Round(m*100)) > 1e-9 {
+			return invalid(field+".periods", fmt.Sprintf("a multiplier is 0.01 to %d, at most two decimals", MaxTimeMultiplier))
+		}
+	}
+	if err := service.GatexValidateTimePricing(t.channel()); err != nil {
+		return invalid(field, err.Error())
+	}
 	return nil
+}
+
+// channel is the time pricing as upstream's channel pricing holds it.
+func (t *TimePricing) channel() *service.ChannelTimePricing {
+	if t == nil {
+		return nil
+	}
+	out := &service.ChannelTimePricing{Timezone: t.Timezone, WeekdaysOnly: t.WeekdaysOnly,
+		Periods: make([]service.ChannelTimePricingPeriod, 0, len(t.Periods))}
+	for _, p := range t.Periods {
+		out.Periods = append(out.Periods, service.ChannelTimePricingPeriod{StartTime: p.StartTime, EndTime: p.EndTime, Multiplier: p.Multiplier})
+	}
+	return out
+}
+
+// timePricingOf reads a channel pricing's time pricing back (no periods = none).
+func timePricingOf(c *service.ChannelTimePricing) *TimePricing {
+	if c == nil || len(c.Periods) == 0 {
+		return nil
+	}
+	out := &TimePricing{Timezone: c.Timezone, WeekdaysOnly: c.WeekdaysOnly, Periods: make([]TimePricingPeriod, 0, len(c.Periods))}
+	for _, p := range c.Periods {
+		out.Periods = append(out.Periods, TimePricingPeriod{StartTime: p.StartTime, EndTime: p.EndTime, Multiplier: p.Multiplier})
+	}
+	return out
 }
 
 func validPrice(field string, v *float64, max float64) error {

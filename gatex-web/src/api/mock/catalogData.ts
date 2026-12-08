@@ -29,6 +29,7 @@ import type {
   CatalogPrices,
   CatalogRow,
   CatalogSource,
+  CatalogTimePricing,
   CatalogVersion,
   ReconcileResult,
   SourceHealth
@@ -239,7 +240,7 @@ const CODE_RE = /^[a-z0-9][a-z0-9._/-]{0,127}$/
 const MODEL_TYPES = ['chat', 'embedding', 'rerank', 'image', 'audio', 'video']
 const BILLING_MODES = ['token', 'per_request', 'image', 'video']
 const TOKEN_KEYS = ['input_price', 'output_price', 'cache_write_price', 'cache_read_price'] as const
-const PRICE_KEYS: readonly string[] = [...TOKEN_KEYS, 'per_request_price']
+const PRICE_KEYS: readonly string[] = [...TOKEN_KEYS, 'per_request_price', 'time_pricing']
 
 type Content = Omit<StoredVersion, 'id' | 'version_no' | 'frozen' | 'updated_at'>
 
@@ -247,7 +248,7 @@ type Content = Omit<StoredVersion, 'id' | 'version_no' | 'frozen' | 'updated_at'
 function sameContent(a: Content, b: Content): boolean {
   const fields = ['display_name', 'vendor', 'model_type', 'context_window', 'description', 'billing_mode'] as const
   if (fields.some((k) => a[k] !== b[k])) return false
-  if (PRICE_KEYS.some((k) => (a.prices as Record<string, unknown>)[k] !== (b.prices as Record<string, unknown>)[k])) return false
+  if (PRICE_KEYS.some((k) => JSON.stringify((a.prices as Record<string, unknown>)[k]) !== JSON.stringify((b.prices as Record<string, unknown>)[k]))) return false
   if (a.sources.length !== b.sources.length) return false
   return a.sources.every((s) => b.sources.some((x) => x.account_id === s.account_id && x.upstream_model === s.upstream_model && x.enabled === s.enabled))
 }
@@ -403,6 +404,33 @@ export function catalogRoutes(ctx: CatalogCtx): Record<string, Handler> {
     })
   }
 
+  /** catalog.parseTimePricing + validTimePricing, in short: no periods = none; periods sorted by start. */
+  function readTimePricing(raw: unknown): CatalogTimePricing | undefined {
+    if (raw === undefined || raw === null) return undefined
+    if (!isObject(raw) || !Array.isArray(raw.periods)) invalid('prices.time_pricing', 'must be {timezone, weekdays_only, periods}')
+    const o = raw as Record<string, unknown>
+    const list = o.periods as unknown[]
+    if (list.length === 0) return undefined
+    const tz = String(o.timezone ?? '').trim()
+    if (!tz || tz === 'Local') invalid('prices.time_pricing.timezone', 'an IANA time zone such as Asia/Shanghai')
+    const hhmm = /^([01]\d|2[0-3]):[0-5]\d$/
+    const minute = (s: string, end: boolean) => (end && s === '00:00' ? 1440 : Number(s.slice(0, 2)) * 60 + Number(s.slice(3)))
+    const periods = list.map((x) => {
+      const p = isObject(x) ? x : {}
+      const start = String(p.start_time ?? '')
+      const end = String(p.end_time ?? '')
+      const mult = Number(p.multiplier)
+      if (!hhmm.test(start) || !hhmm.test(end) || minute(start, false) >= minute(end, true)) invalid('prices.time_pricing.periods', 'times are HH:mm, start before end')
+      if (!(mult >= 0.01 && mult <= 10)) invalid('prices.time_pricing.periods', 'a multiplier is 0.01 to 10')
+      return { start_time: start, end_time: end, multiplier: mult }
+    })
+    periods.sort((a, b) => a.start_time.localeCompare(b.start_time))
+    for (let i = 1; i < periods.length; i++) {
+      if (minute(periods[i].start_time, false) < minute(periods[i - 1].end_time, true)) invalid('prices.time_pricing.periods', 'periods overlap')
+    }
+    return { timezone: tz, weekdays_only: o.weekdays_only === true, periods }
+  }
+
   function readVersion(b: Record<string, unknown>): Omit<Content, 'sources'> {
     const billing = String(b.billing_mode || 'token') as StoredVersion['billing_mode']
     const type = String(b.model_type || 'chat') as StoredVersion['model_type']
@@ -423,6 +451,12 @@ export function catalogRoutes(ctx: CatalogCtx): Record<string, Handler> {
       const isToken = k !== 'per_request_price'
       if (isToken !== (billing === 'token')) invalid(`prices.${k}`, billing === 'token' ? 'not used in token billing' : 'not used in per-request billing')
       if (!Number.isFinite(v) || v < 0 || v > (isToken ? 0.001 : 1000)) invalid(`prices.${k}`, 'out of range')
+    }
+    const tp = readTimePricing(raw.time_pricing)
+    if (tp) {
+      // Upstream refuses time pricing outside token billing (TIME_PRICING_UNSUPPORTED_MODE).
+      if (billing !== 'token') invalid('prices.time_pricing', 'token billing only')
+      prices.time_pricing = tp
     }
     const cw = Number(b.context_window ?? 0)
     if (!Number.isInteger(cw) || cw < 0 || cw > 100_000_000) invalid('context_window', 'out of range')

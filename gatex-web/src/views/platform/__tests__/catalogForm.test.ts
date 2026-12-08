@@ -1,6 +1,24 @@
 import { describe, expect, it } from 'vitest'
 import type { CatalogCandidate, CatalogDetail, CatalogVersion } from '@/api/catalog'
-import { blankForm, createBody, defaultUpstream, formFromDetail, isDirty, mTokToPerToken, perTokenToMTok, priceSummary, updateBody, upstreamOptions, validateForm } from '../catalog/catalogForm'
+import {
+  blankForm,
+  createBody,
+  DEEPSEEK_PEAK,
+  deepSeekPeak,
+  defaultUpstream,
+  formFromDetail,
+  isDirty,
+  mTokToPerToken,
+  peakMultiplier,
+  peakRows,
+  perTokenToMTok,
+  priceSummary,
+  scaledPrice,
+  updateBody,
+  upstreamOptions,
+  validateForm,
+  validatePeak
+} from '../catalog/catalogForm'
 
 const version = (over: Partial<CatalogVersion> = {}): CatalogVersion => ({
   id: 11,
@@ -66,7 +84,7 @@ describe('prices: the form types per million tokens, the server stores per token
     for (const v of samples) expect(mTokToPerToken(perTokenToMTok(v)), String(v)).toBe(v)
   })
 
-  it('per-request prices are USD per request, not scaled (per request, image, video)', () => {
+  it('per-request prices are yuan per request, not scaled (per request, image, video)', () => {
     const f = blankForm()
     f.code = 'gpt-image-1'
     f.billing_mode = 'per_request'
@@ -259,5 +277,102 @@ describe('the upstream model picker', () => {
     const two = cand([...c.models, { name: 'gpt-5', upstream: 'gpt-5' }])
     expect(defaultUpstream(two, 'my-gpt')).toBe('my-gpt')
     expect(defaultUpstream(undefined, 'my-gpt')).toBe('my-gpt')
+  })
+})
+
+describe('峰谷定价 (time pricing, catalog.TimePricing)', () => {
+  const peakVersion = version({
+    prices: {
+      input_price: 0.000001,
+      output_price: 0.000004,
+      cache_write_price: 0.000001,
+      cache_read_price: 0.0000001,
+      time_pricing: DEEPSEEK_PEAK
+    }
+  })
+
+  it("DeepSeek's preset: 2× 09:00–12:00 and 14:00–18:00 Beijing time, weekdays only", () => {
+    expect(DEEPSEEK_PEAK).toEqual({
+      timezone: 'Asia/Shanghai',
+      weekdays_only: true,
+      periods: [
+        { start_time: '09:00', end_time: '12:00', multiplier: 2 },
+        { start_time: '14:00', end_time: '18:00', multiplier: 2 }
+      ]
+    })
+    expect(deepSeekPeak()).toEqual({ enabled: true, timezone: 'Asia/Shanghai', weekdays_only: true, periods: peakRows(DEEPSEEK_PEAK) })
+  })
+
+  it('off by default; opened from a version that has periods; sent only when on and token-billed', () => {
+    expect(blankForm().peak.enabled).toBe(false)
+    expect(formFromDetail(detail()).peak.enabled).toBe(false)
+    const f = formFromDetail(detail({ draft: peakVersion }))
+    expect(f.peak).toEqual({ enabled: true, timezone: 'Asia/Shanghai', weekdays_only: true, periods: [
+      { start_time: '09:00', end_time: '12:00', multiplier: '2' },
+      { start_time: '14:00', end_time: '18:00', multiplier: '2' }
+    ] })
+    expect(updateBody(f, 7).prices.time_pricing).toEqual(DEEPSEEK_PEAK)
+    // Untouched: exactly what it was opened with.
+    expect(updateBody(f, 7).prices).toEqual(peakVersion.prices)
+    f.peak.enabled = false
+    expect(updateBody(f, 7).prices.time_pricing).toBeUndefined()
+    f.peak.enabled = true
+    f.billing_mode = 'per_request'
+    f.per_request = '0.1'
+    expect(updateBody(f, 7).prices).toEqual({ per_request_price: 0.1 })
+  })
+
+  it('periods are sent sorted by start, trimmed, multipliers as numbers', () => {
+    const f = blankForm()
+    f.code = 'deepseek-v4'
+    f.peak = { enabled: true, timezone: ' UTC ', weekdays_only: false, periods: [
+      { start_time: '22:00', end_time: '00:00', multiplier: '1.5' },
+      { start_time: ' 01:00', end_time: '04:00 ', multiplier: '0.5' }
+    ] }
+    expect(validateForm(f)).toEqual({})
+    expect(createBody(f).prices.time_pricing).toEqual({ timezone: 'UTC', weekdays_only: false, periods: [
+      { start_time: '01:00', end_time: '04:00', multiplier: 0.5 },
+      { start_time: '22:00', end_time: '00:00', multiplier: 1.5 }
+    ] })
+  })
+
+  it('validatePeak: the checks of catalog.validTimePricing', () => {
+    const p = (...periods: [string, string, string][]) => ({ enabled: true, timezone: 'Asia/Shanghai', weekdays_only: true, periods: periods.map(([s, e, m]) => ({ start_time: s, end_time: e, multiplier: m })) })
+    expect(validatePeak(deepSeekPeak())).toEqual({})
+    expect(validatePeak(p(['00:00', '00:00', '0.5']))).toEqual({}) // the whole day
+    expect(validatePeak({ ...p(['09:00', '12:00', '2']), timezone: 'Mars/Olympus' })).toEqual({ 'peak.timezone': 'timezoneInvalid' })
+    expect(validatePeak({ ...p(['09:00', '12:00', '2']), timezone: 'Local' })).toEqual({ 'peak.timezone': 'timezoneInvalid' })
+    expect(validatePeak(p())).toEqual({ 'peak.periods': 'peakPeriodsRequired' })
+    expect(validatePeak(p(['9:00', '12:00', '2']))).toEqual({ 'peak.0': 'peakTimeInvalid' })
+    expect(validatePeak(p(['24:00', '12:00', '2']))).toEqual({ 'peak.0': 'peakTimeInvalid' })
+    expect(validatePeak(p(['12:00', '09:00', '2']))).toEqual({ 'peak.0': 'peakOrder' })
+    expect(validatePeak(p(['09:00', '12:00', '0']))).toEqual({ 'peak.0': 'peakMultiplierInvalid' })
+    expect(validatePeak(p(['09:00', '12:00', '1.005']))).toEqual({ 'peak.0': 'peakMultiplierInvalid' })
+    expect(validatePeak(p(['09:00', '12:00', '11']))).toEqual({ 'peak.0': 'peakMultiplierInvalid' })
+    expect(validatePeak(p(['14:00', '18:00', '2'], ['09:00', '14:30', '2']))).toEqual({ 'peak.0': 'peakOverlap' })
+    const many = p(...Array.from({ length: 9 }, (_, i) => [`0${i}:00`, `0${i}:30`, '2'] as [string, string, string]))
+    expect(validatePeak(many)).toEqual({ 'peak.periods': 'peakTooMany' })
+    // Part of validateForm only when on and token-billed.
+    const f = blankForm()
+    f.code = 'x'
+    f.peak = p(['12:00', '09:00', '2'])
+    expect(validateForm(f)).toEqual({ 'peak.0': 'peakOrder' })
+    f.peak.enabled = false
+    expect(validateForm(f)).toEqual({})
+  })
+
+  it('peak prices: the highest multiplier times the off-peak price', () => {
+    expect(peakMultiplier(deepSeekPeak())).toBe(2)
+    expect(peakMultiplier({ ...deepSeekPeak(), periods: [{ start_time: '00:00', end_time: '06:00', multiplier: '0.5' }] })).toBe(1)
+    expect(peakMultiplier({ ...deepSeekPeak(), periods: [{ start_time: '00:00', end_time: '06:00', multiplier: '' }] })).toBe(1)
+    expect(scaledPrice('0.15', 2)).toBe('0.3')
+    expect(scaledPrice('1.1', 3)).toBe('3.3')
+    expect(scaledPrice('', 2)).toBe('')
+    expect(scaledPrice('x', 2)).toBe('')
+  })
+
+  it('the list says a price has peak periods (the prices shown are off-peak)', () => {
+    expect(priceSummary(peakVersion)).toEqual({ kind: 'token', input: '1', output: '4', peak: 2 })
+    expect(priceSummary(version())).not.toHaveProperty('peak')
   })
 })

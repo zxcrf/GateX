@@ -60,10 +60,10 @@ afterEach(() => {
 describe('用户管理 · 余额 column', () => {
   it('shows the sum of the live memberships\' balances, four decimals, right-aligned like the count', async () => {
     await mount()
-    expect(balanceOf('alice@gatex.dev')).toBe('$700.0000') // 研发中心 500 + 平台组 200
-    expect(balanceOf('admin@gatex.dev')).toBe('$1,000.0000')
-    expect(balanceOf('bob@gatex.dev')).toBe('$50.0000')
-    expect(balanceOf('frank@gatex.dev')).toBe('$0.0000') // removed: not counted
+    expect(balanceOf('alice@gatex.dev')).toBe('¥700.0000') // 研发中心 500 + 平台组 200
+    expect(balanceOf('admin@gatex.dev')).toBe('¥1,000.0000')
+    expect(balanceOf('bob@gatex.dev')).toBe('¥50.0000')
+    expect(balanceOf('frank@gatex.dev')).toBe('¥0.0000') // removed: not counted
     const th = $$('[data-test=users-table] thead th').find((x) => x.textContent!.trim() === '余额')!
     expect(th.className).toContain('text-right')
   })
@@ -111,15 +111,15 @@ describe('用户管理 · 充值', () => {
 
     click(document.getElementById('balance-account'))
     await waitFor(() => $$('[role=option]').length > 0)
-    expect(accountOptions()).toEqual(['研发中心（rd）$500.0000', '平台组（platform）$200.0000'])
+    expect(accountOptions()).toEqual(['研发中心（rd）¥500.0000', '平台组（platform）¥200.0000'])
     click($$('[role=option]').find((o) => o.textContent!.includes('平台组')))
     await flushPromises()
     expect($('[data-test=balance-account-error]')).toBeNull()
-    expect($('[data-test=balance-current]')!.textContent).toContain('$200.0000')
-    expect($('[data-test=balance-after]')!.textContent).toContain('$225.0000')
+    expect($('[data-test=balance-current]')!.textContent).toContain('¥200.0000')
+    expect($('[data-test=balance-after]')!.textContent).toContain('¥225.0000')
     setInput($<HTMLInputElement>('#balance-amount'), '0.5')
     await flushPromises()
-    expect($('[data-test=balance-after]')!.textContent).toContain('$200.5000')
+    expect($('[data-test=balance-after]')!.textContent).toContain('¥200.5000')
     setInput($<HTMLInputElement>('#balance-notes'), ' 季度 ')
     save()
     await waitFor(() => !modal())
@@ -128,7 +128,7 @@ describe('用户管理 · 充值', () => {
     expect(mints()[0].body).toEqual({ amount: 0.5, notes: '季度' })
     expect(mints()[0].headers['Idempotency-Key']).toMatch(/^[\w-]{8,}$/)
     expect(toasts()).toContain('已充值')
-    await waitFor(() => balanceOf('alice@gatex.dev') === '$700.5000')
+    await waitFor(() => balanceOf('alice@gatex.dev') === '¥700.5000')
   })
 
   it('a single live membership is preselected; only active memberships are offered', async () => {
@@ -139,10 +139,10 @@ describe('用户管理 · 充值', () => {
     })
     await openDialog('bob@gatex.dev', '充值')
     expect($('#balance-account')!.textContent).toContain('平台组（platform）')
-    expect($('[data-test=balance-current]')!.textContent).toContain('$50.0000')
+    expect($('[data-test=balance-current]')!.textContent).toContain('¥50.0000')
     click(document.getElementById('balance-account'))
     await waitFor(() => $$('[role=option]').length > 0)
-    expect(accountOptions()).toEqual(['平台组（platform）$50.0000'])
+    expect(accountOptions()).toEqual(['平台组（platform）¥50.0000'])
   })
 
   it('a person whose memberships are all disabled gets the reason and no confirm', async () => {
@@ -173,7 +173,7 @@ describe('用户管理 · 扣减余额', () => {
     click($('[data-test=balance-all]'))
     await flushPromises()
     expect($<HTMLInputElement>('#balance-amount')!.value).toBe('50')
-    expect($('[data-test=balance-after]')!.textContent).toContain('$0.0000')
+    expect($('[data-test=balance-after]')!.textContent).toContain('¥0.0000')
     save()
     await waitFor(() => !modal())
     expect(deducts()).toHaveLength(1)
@@ -181,7 +181,7 @@ describe('用户管理 · 扣减余额', () => {
     expect(deducts()[0].body).toEqual({ amount: 50 })
     expect(deducts()[0].headers['Idempotency-Key']).toBeTruthy()
     expect(toasts()).toContain('已扣减余额')
-    await waitFor(() => balanceOf('bob@gatex.dev') === '$0.0000')
+    await waitFor(() => balanceOf('bob@gatex.dev') === '¥0.0000')
   })
 
   it('全部 keeps the 8 decimals of the balance, never rounding above it', async () => {
@@ -200,7 +200,7 @@ describe('用户管理 · 扣减余额', () => {
     await flushPromises()
     expect($('#balance-amount-desc')!.textContent).toBe('超过该账号当前余额')
     expect($('[data-test=balance-after]')!.className).not.toContain('text-danger')
-    expect($('[data-test=balance-after] .text-danger-500')!.textContent).toBe('-$10.0000')
+    expect($('[data-test=balance-after] .text-danger-500')!.textContent).toBe('-¥10.0000')
     save()
     await flushPromises()
     expect(deducts()).toHaveLength(0)
@@ -275,8 +275,8 @@ describe('用户管理 · 余额记录', () => {
     const cells = ledgerRows().map((r) => [...r.querySelectorAll('td')].map((c) => c.textContent!.trim()))
     // newest first: the deduct (from alice's 平台组 account, to nobody), then the mint (from nobody)
     expect(cells.map((c) => c.slice(1, 5))).toEqual([
-      ['扣减', '$3.00', 'alice@gatex.dev（平台组）', '-'],
-      ['发放', '$8.00', '-', 'alice@gatex.dev（平台组）']
+      ['扣减', '¥3.00', 'alice@gatex.dev（平台组）', '-'],
+      ['发放', '¥8.00', '-', 'alice@gatex.dev（平台组）']
     ])
     expect(cells[1][5]).toBe('补贴')
   })
@@ -309,15 +309,15 @@ describe('成员关系 drawer · 充值 / 扣减余额', () => {
     await waitFor(() => !!$('#balance-amount'))
     expect(title()).toBe('充值：alice@gatex.dev（平台组）')
     expect($('#balance-account')).toBeNull()
-    expect($('[data-test=balance-current]')!.textContent).toContain('$200.0000')
+    expect($('[data-test=balance-current]')!.textContent).toContain('¥200.0000')
     const before = cap.where('GET', '/gatex/admin/users').filter((r) => !r.url.includes('/memberships')).length
     setInput($<HTMLInputElement>('#balance-amount'), '10')
     save()
     await waitFor(() => !modal())
     expect(mints()[0].url).toContain('/gatex/admin/members/3/mint')
-    await waitFor(() => drawerRow('平台组').querySelector('[data-test=membership-balance]')!.textContent === '$210.0000')
+    await waitFor(() => drawerRow('平台组').querySelector('[data-test=membership-balance]')!.textContent === '¥210.0000')
     await waitFor(() => cap.where('GET', '/gatex/admin/users').filter((r) => !r.url.includes('/memberships')).length === before + 1)
-    await waitFor(() => balanceOf('alice@gatex.dev') === '$710.0000')
+    await waitFor(() => balanceOf('alice@gatex.dev') === '¥710.0000')
   })
 
   it('扣减余额 from the drawer debits that membership', async () => {
@@ -332,8 +332,8 @@ describe('成员关系 drawer · 充值 / 扣减余额', () => {
     save()
     await waitFor(() => !modal())
     expect(deducts()[0].url).toContain('/gatex/admin/members/2/deduct')
-    await waitFor(() => drawerRow('研发中心').querySelector('[data-test=membership-balance]')!.textContent === '$0.0000')
-    await waitFor(() => balanceOf('alice@gatex.dev') === '$200.0000')
+    await waitFor(() => drawerRow('研发中心').querySelector('[data-test=membership-balance]')!.textContent === '¥0.0000')
+    await waitFor(() => balanceOf('alice@gatex.dev') === '¥200.0000')
   })
 
   it('a disabled membership cannot be topped up or debited, with the reason visible', async () => {

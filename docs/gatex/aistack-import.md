@@ -18,7 +18,7 @@
 1. GateX 先部署带 `POST /api/v1/gatex/admin/members/:id/keys` 的版本。这是平台管理员专用的「用指定明文建 Key」接口，内部走上游自己的建 Key 流程。
 2. 在 GateX 建好目标团队，记下团队 ID。
 3. 选好 Key 的分组：一般用公共分组 `gatex-public`（每个成员都能绑），其他分组要先授权给团队。
-4. 定好换算比例 `-balance-rate`：1 元人民币对应多少 GateX 余额单位。
+4. 定好换算比例 `-balance-rate`：1 元人民币对应多少 GateX 余额单位。GateX 自 2026-12 起以人民币计价（界面显示 ¥），一般填 `1`。
 5. 能写下面文件的目录，用来放报告和临时密码。
 
 GateX 管理员令牌：平台管理员在网页登录、选定团队后，从浏览器取 access token；也可以在关闭登录验证码的环境里调 `/api/v1/gatex/auth/login` 和 `/auth/select-team` 拿。令牌默认 15 分钟有效，导入几十人用时远少于这个时间。

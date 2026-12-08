@@ -159,17 +159,18 @@ ORDER BY m.native_user_id, gm.code`)
 	return snap, tx.Commit()
 }
 
-// loadPublicGroup reads the public group id (0 while none exists).
-func loadPublicGroup(ctx context.Context, db *sql.DB) (int64, error) {
-	var id sql.NullInt64
-	err := db.QueryRowContext(ctx, `SELECT group_id FROM gatex_public_gateway WHERE id = 1`).Scan(&id)
+// loadPublicGroups reads the public group id and the subscription group id
+// (0 while none exists).
+func loadPublicGroups(ctx context.Context, db *sql.DB) (int64, int64, error) {
+	var id, sub sql.NullInt64
+	err := db.QueryRowContext(ctx, `SELECT group_id, sub_group_id FROM gatex_public_gateway WHERE id = 1`).Scan(&id, &sub)
 	switch {
 	case err == sql.ErrNoRows:
-		return 0, nil
+		return 0, 0, nil
 	case err != nil:
-		return 0, fmt.Errorf("gatex grants: public group: %w", err)
+		return 0, 0, fmt.Errorf("gatex grants: public group: %w", err)
 	}
-	return id.Int64, nil
+	return id.Int64, sub.Int64, nil
 }
 
 // fingerprint summarises what the snapshot is built from: the number and the
@@ -185,7 +186,7 @@ func fingerprint(ctx context.Context, db *sql.DB) (string, error) {
 	var fp string
 	err := db.QueryRowContext(ctx, `SELECT concat_ws('|',
   (SELECT count(*) || ':' || COALESCE(max(id), 0) FROM gatex_grant_changes),
-  (SELECT COALESCE(group_id::text, '') FROM gatex_public_gateway WHERE id = 1))`).Scan(&fp)
+  (SELECT COALESCE(group_id::text, '') || '/' || COALESCE(sub_group_id::text, '') FROM gatex_public_gateway WHERE id = 1))`).Scan(&fp)
 	if err != nil {
 		return "", fmt.Errorf("gatex grants: fingerprint: %w", err)
 	}

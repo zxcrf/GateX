@@ -71,8 +71,8 @@ describe('团队管理 → 成员限额: the overview', () => {
     expect(bob.querySelector('[data-test=limit-rpm]')!.textContent).toBe('60')
     expect(bob.querySelector('[data-test=limit-rate-policy]')!.textContent!.replace(/\s+/g, ' ').trim()).toBe('高频')
     expect([...bob.querySelectorAll('[data-test=limit-quotas] li')].map((li) => [...li.children].map((s) => s.textContent!.replace(/\s+/g, ' ').trim()))).toEqual([
-      ['Anthropic', '日 $2.50 / $10.00', '月 $40.00 / $100.00'],
-      ['OpenAI', '月 $5.25 / $50.00']
+      ['Anthropic', '日 ¥2.50 / ¥10.00', '月 ¥40.00 / ¥100.00'],
+      ['OpenAI', '月 ¥5.25 / ¥50.00']
     ])
     const carol = rowOf('carol@gatex.dev')
     expect(carol.querySelector('[data-test=limit-rpm]')!.textContent).toBe('不限')
@@ -82,7 +82,7 @@ describe('团队管理 → 成员限额: the overview', () => {
 
   it('a usage below one cent keeps four decimals; active members carry no status tag', async () => {
     await mount('/team/member-limits?subtree=1', 'alice@gatex.dev', () => mockOtherAdminSetsLimits(4, { quotas: [quota('anthropic', 100, 0.001)] }))
-    expect(rowOf('bob@gatex.dev').querySelector('[data-test=limit-quotas]')!.textContent!.replace(/\s+/g, ' ')).toContain('月 $0.0010 / $100.00')
+    expect(rowOf('bob@gatex.dev').querySelector('[data-test=limit-quotas]')!.textContent!.replace(/\s+/g, ' ')).toContain('月 ¥0.0010 / ¥100.00')
     expect(rowOf('bob@gatex.dev').querySelector('[data-test=limit-member-status]')).toBeNull()
   })
 

@@ -72,16 +72,24 @@ export function formatDuration(ms: number | null | undefined): string {
 const RATE_TYPES = ['sync', 'stream', 'ws_v2', 'cyber']
 
 /**
- * Output tokens per second over the whole duration (the first-token wait included; the output may include reasoning
- * tokens): output_tokens × 1000 ÷ duration_ms. Null for an image call, another request type, no output, or no duration.
+ * Output tokens per second of the generation, the first-token wait left out: output_tokens × 1000 ÷ (duration_ms −
+ * first_token_ms), the 口径 of the dashboards' 输出速率 (usage/dashboard.go latencySample: a stream with a first token
+ * and a duration past it). The output may include reasoning tokens. Null for a call without a first token (a
+ * non-streamed call: its wait cannot be taken out), an image call, another request type, no output, or a duration
+ * not past the first token.
  */
-export function outputRate(r: Pick<UsageRecord, 'output_tokens' | 'duration_ms' | 'image_count' | 'image_output_tokens' | 'billing_mode' | 'request_type'>): number | null {
+export function outputRate(
+  r: Pick<UsageRecord, 'output_tokens' | 'duration_ms' | 'first_token_ms' | 'image_count' | 'image_output_tokens' | 'billing_mode' | 'request_type'>
+): number | null {
   const out = r.output_tokens
   const ms = r.duration_ms
+  const first = r.first_token_ms
   if ((r.image_count ?? 0) > 0 || (r.image_output_tokens ?? 0) > 0 || r.billing_mode === 'image') return null
   if (r.request_type && !RATE_TYPES.includes(r.request_type)) return null
-  if (!Number.isFinite(out) || out <= 0 || ms == null || !Number.isFinite(ms) || ms <= 0) return null
-  return (out * 1000) / ms
+  if (!Number.isFinite(out) || out <= 0 || ms == null || !Number.isFinite(ms) || first == null || !Number.isFinite(first) || first <= 0) return null
+  const generation = ms - first
+  if (generation <= 0) return null
+  return (out * 1000) / generation
 }
 
 /** `45.2 tok/s`, or — when there is no rate. */
