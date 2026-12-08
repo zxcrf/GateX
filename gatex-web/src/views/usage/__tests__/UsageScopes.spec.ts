@@ -54,17 +54,17 @@ describe('调用明细: the scope switch per role', () => {
     expect(adminCalls()).toHaveLength(0)
   })
 
-  it('a team admin: 我的 / 团队', async () => {
+  it('a team admin: 团队 / 我的', async () => {
     const { router } = await open('alice@gatex.dev', '/usage')
     expect(scopeLinks()).toEqual([
-      ['我的', '/usage', 'page'],
-      ['团队', '/usage/team', null]
+      ['团队', '/usage/team', null],
+      ['我的', '/usage', 'page']
     ])
     expect(ownCalls()).toHaveLength(1)
     click($('[data-test=scope-team]'))
     await waitFor(() => recordCalls().length === 1)
     expect(router.currentRoute.value.path).toBe('/usage/team')
-    expect(scopeLinks().map((s) => s[2])).toEqual([null, 'page'])
+    expect(scopeLinks().map((s) => s[2])).toEqual(['page', null])
     expect(adminCalls()).toHaveLength(0)
     // and back: the own list is asked again, with its own filters
     await waitFor(() => tableRows().length > 0)
@@ -74,12 +74,12 @@ describe('调用明细: the scope switch per role', () => {
     expect($$('[data-test=page-tabs] [role=tab]').map((b) => b.textContent!.trim())).toEqual(['调用明细', '错误请求'])
   })
 
-  it('the platform admin: 我的 / 团队 / 全平台', async () => {
+  it('the platform admin: 全平台 / 团队 / 我的', async () => {
     const { router } = await open('admin@gatex.dev', '/usage')
     expect(scopeLinks().map((s) => s.slice(0, 2))).toEqual([
-      ['我的', '/usage'],
+      ['全平台', '/usage/all'],
       ['团队', '/usage/team'],
-      ['全平台', '/usage/all']
+      ['我的', '/usage']
     ])
     // AIStack's 120px items from sm up; below it each takes its content's width, so a phone holds all three
     const items = $$('[data-test=usage-scope] [data-test=scope-item]').map((i) => i.className.split(/\s+/))

@@ -7,6 +7,36 @@
       <template #field-q>
         <GxInput v-model="draft.q" :placeholder="t('usageAll.filter.keyword')" :aria-label="t('usageAll.filter.keyword')" autocomplete="off" data-test="errors-q" />
       </template>
+      <template #field-user>
+        <GxSelect
+          :model-value="draft.user"
+          :options="withPicked(users, draft.user, 'userId')"
+          :placeholder="t('usageAll.filter.userAll')"
+          :search-placeholder="t('usageAll.filter.userSearch')"
+          :empty-text="t('usageAll.filter.userSearch')"
+          :aria-label="t('usageAll.filter.user')"
+          :loading="users.loading"
+          remote
+          clearable
+          data-test="errors-user"
+          @search="searchUsers"
+          @update:model-value="(v) => Object.assign(draft, { user: num(v), key: null })"
+        />
+      </template>
+      <template #field-key>
+        <GxSelect
+          :model-value="draft.key"
+          :options="withPicked(keys, draft.key, 'keyId')"
+          :placeholder="t('usageAll.filter.keyAll')"
+          :aria-label="t('usageAll.filter.key')"
+          :loading="keys.loading"
+          remote
+          clearable
+          data-test="errors-key"
+          @search="(q: string) => searchKeys(draft.user, q)"
+          @update:model-value="(v) => (draft.key = num(v))"
+        />
+      </template>
       <template #field-status>
         <GxSelect :model-value="draft.status" :options="statusOptions" :placeholder="t('usageAll.filter.status')" :aria-label="t('usageAll.filter.status')" :searchable="false" clearable data-test="errors-status" @update:model-value="(v) => (draft.status = typeof v === 'number' ? v : null)" />
       </template>
@@ -66,7 +96,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { errorKey } from '@/api/errors'
 import { listOpsErrors } from '@/api/ops'
@@ -81,13 +111,15 @@ import { useOpsPeople } from '@/views/platform/ops/people'
 import FitFilterBar from './FitFilterBar.vue'
 import type { FitField } from './fitFilter'
 import InstantRangePicker from './InstantRangePicker.vue'
+import { usePlatformLookups } from './platformLookup'
 import { OPS_OWNERS, OPS_PHASES, platformErrorFields, type PlatformErrorFilterValues } from './usageFilters'
 import { checkedWindow } from './usageSource'
 
 /**
  * 错误请求 of the whole platform: the failed requests of the ops error log (GET /admin/ops/request-errors, the list
- * the ops page reads), with the call list's filter bar and window (the last 24 hours by default). The filters, the
- * page and the sort are in the URL like the call list's. The person behind each upstream user is resolved per page;
+ * the ops page reads), with the call list's filter bar and window (the last 24 hours by default). One user (found by
+ * the person's e-mail or name) and one API key narrow it like the call list's. The filters, the page and the sort
+ * are in the URL like the call list's. The person behind each upstream user is resolved per page;
  * a row opens the ops error detail.
  */
 const { t } = useI18n()
@@ -96,6 +128,7 @@ const people = useOpsPeople()
 type F = PlatformErrorFilterValues
 const USUAL_CODES = [400, 401, 403, 404, 409, 413, 422, 429, 500, 502, 503, 504, 529]
 const choice = <T extends string>(v: unknown): T => (v === null || v === undefined ? '' : String(v)) as T
+const num = (v: unknown): number | null => (typeof v === 'number' ? v : null)
 
 /** The ops log is off (OPS_DISABLED), from the list or from the detail. */
 const disabled = ref(false)
@@ -124,6 +157,8 @@ const list = useListPage({
           end_time: w.to.toISOString(),
           group_id: f.group ?? undefined,
           q: f.q.trim() || undefined,
+          user_id: f.user ?? undefined,
+          api_key_id: f.key ?? undefined,
           status_codes: f.status === null ? undefined : String(f.status),
           phase: f.phase || undefined,
           error_owner: f.owner || undefined,
@@ -162,6 +197,8 @@ const fields = computed<FitField[]>(() => {
   return [
     { key: 'time', span: 2, active: !!(a.time.from || a.time.to) },
     { key: 'q', active: a.q.trim() !== '' },
+    { key: 'user', active: a.user !== null },
+    { key: 'key', active: a.key !== null },
     { key: 'status', active: a.status !== null },
     { key: 'phase', active: a.phase !== '' },
     { key: 'owner', active: a.owner !== '' },
@@ -169,6 +206,10 @@ const fields = computed<FitField[]>(() => {
     { key: 'view', active: a.view !== '' }
   ]
 })
+
+// The user is looked up by the person's e-mail or name; a picked user narrows the keys offered (anyone's while none is).
+const { withPicked, users, keys, searchUsers, searchKeys } = usePlatformLookups()
+watch(() => draft.user, (u) => void searchKeys(u, ''), { immediate: true })
 
 const groups = useAsyncResource((signal) => listAllGroups(signal))
 const groupOptions = computed(() => (groups.data.value ?? []).map((g) => ({ value: g.id, label: g.name })))

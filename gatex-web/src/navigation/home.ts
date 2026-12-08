@@ -12,6 +12,17 @@ export const DASHBOARD_HOME: Array<{ roles: Role[]; to: string }> = [
 
 export const MY_DASHBOARD = '/dashboard'
 
+/**
+ * 调用明细 opens the same way: 全平台 (/usage/all) for the platform administrator, 团队 (/usage/team) for a team
+ * administrator, 我的 (/usage) for a member. Its menu entry uses this; a link to a given view still goes there.
+ */
+export const USAGE_HOME: Array<{ roles: Role[]; to: string }> = [
+  { roles: ['platform_admin'], to: '/usage/all' },
+  { roles: ['team_admin'], to: '/usage/team' }
+]
+
+export const MY_USAGE = '/usage'
+
 /** The dashboard view a person with these roles lands on. */
 export function dashboardHome(roles: readonly Role[]): string {
   return DASHBOARD_HOME.find((h) => h.roles.some((r) => roles.includes(r)))?.to ?? MY_DASHBOARD
