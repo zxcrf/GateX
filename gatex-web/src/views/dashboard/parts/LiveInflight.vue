@@ -143,15 +143,10 @@
           <table v-else-if="current === 'models'" class="gx-table gx-table-compact gx-table-sticky min-w-[880px]" data-test="live-models">
             <thead>
               <tr>
-                <th class="text-left">{{ t('dash.live.modelAccount') }}</th>
-                <th class="text-right">{{ t('dash.live.inFlight') }}</th>
-                <th class="text-right">{{ t('dash.live.queued') }}</th>
-                <th class="text-right">{{ t('dash.live.waiting') }}</th>
-                <th class="text-right">{{ t('dash.live.streaming') }}</th>
-                <th class="text-right">{{ t('dash.live.stalled') }}</th>
-                <th class="text-right">{{ t('dash.live.over5m') }}</th>
-                <th class="text-right">{{ t('dash.live.oldestNoOutput') }}</th>
-                <th class="text-right">{{ t('dash.live.concurrency') }}</th>
+                <th v-for="c in modelCols" :key="c.key" :class="c.right ? 'text-right' : 'text-left'">
+                  <span v-if="c.help" tabindex="0" :class="HELP_HEAD" :title="c.help" :data-gx-tooltip="c.help" :data-test="`live-head-${c.key}`">{{ c.label }}</span>
+                  <template v-else>{{ c.label }}</template>
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -173,15 +168,10 @@
           <table v-else class="gx-table gx-table-compact gx-table-sticky min-w-[1080px]" data-test="live-oldest">
             <thead>
               <tr>
-                <th class="text-left">{{ t('dash.live.model') }}</th>
-                <th class="text-left">{{ t('dash.live.account') }}</th>
-                <th class="text-left">{{ t('dash.live.key') }}</th>
-                <th class="text-left">{{ t('dash.live.phase') }}</th>
-                <th class="text-right">{{ t('dash.live.age') }}</th>
-                <th class="text-right">TTFT</th>
-                <th class="text-right">{{ t('dash.live.sinceOutput') }}</th>
-                <th class="text-right">{{ t('dash.live.frames') }}</th>
-                <th class="text-left">{{ t('dash.live.instance') }}</th>
+                <th v-for="c in oldestCols" :key="c.key" :class="c.right ? 'text-right' : 'text-left'">
+                  <span v-if="c.help" tabindex="0" :class="HELP_HEAD" :title="c.help" :data-gx-tooltip="c.help" :data-test="`live-head-${c.key}`">{{ c.label }}</span>
+                  <template v-else>{{ c.label }}</template>
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -333,6 +323,37 @@ async function onTabKey(e: KeyboardEvent): Promise<void> {
 }
 /** The stall time in seconds (`60s`): how the gateway's threshold is said. */
 const stallText = computed(() => `${Math.round(stallMs.value / 1000)}s`)
+/** A column of the two tables; one with `help` says what its figure means. */
+interface DetailCol {
+  key: string
+  label: string
+  right?: boolean
+  help?: string
+}
+/** A heading with a help: underlined dotted, the help in a bubble on hover or keyboard focus (iconTooltip) and as its title. */
+const HELP_HEAD = 'cursor-help underline decoration-dotted decoration-border-strong underline-offset-4 outline-none focus-visible:text-brand-500'
+const modelCols = computed<DetailCol[]>(() => [
+  { key: 'model-account', label: t('dash.live.modelAccount') },
+  { key: 'in-flight', label: t('dash.live.inFlight'), right: true, help: t('dash.live.inFlightHelp') },
+  { key: 'queued', label: t('dash.live.queued'), right: true, help: t('dash.live.queuedHelp') },
+  { key: 'waiting', label: t('dash.live.waiting'), right: true, help: t('dash.live.waitingHelp') },
+  { key: 'streaming', label: t('dash.live.streaming'), right: true, help: t('dash.live.streamingHelp') },
+  { key: 'stalled', label: t('dash.live.stalled'), right: true, help: t('dash.live.stalledHelp', { stall: stallText.value }) },
+  { key: 'over-5m', label: t('dash.live.over5m'), right: true, help: t('dash.live.overHelp') },
+  { key: 'oldest-no-output', label: t('dash.live.oldestNoOutput'), right: true, help: t('dash.live.oldestNoOutputHelp') },
+  { key: 'concurrency', label: t('dash.live.concurrency'), right: true, help: t('dash.live.concurrencyHelp') }
+])
+const oldestCols = computed<DetailCol[]>(() => [
+  { key: 'model', label: t('dash.live.model') },
+  { key: 'account', label: t('dash.live.account'), help: t('dash.live.accountHelp') },
+  { key: 'key', label: t('dash.live.key') },
+  { key: 'phase', label: t('dash.live.phase'), help: t('dash.live.phaseHelp', { stall: stallText.value }) },
+  { key: 'age', label: t('dash.live.age'), right: true, help: t('dash.live.ageHelp') },
+  { key: 'ttft', label: 'TTFT', right: true, help: t('dash.live.ttftHelp') },
+  { key: 'since-output', label: t('dash.live.sinceOutput'), right: true, help: t('dash.live.sinceOutputHelp', { stall: stallText.value }) },
+  { key: 'frames', label: t('dash.live.frames'), right: true, help: t('dash.live.framesHelp') },
+  { key: 'instance', label: t('dash.live.instance'), help: t('dash.live.instanceHelp') }
+])
 /** The wait for a first output so far: amber from half the stall time, red from the stall time (the rule of the verdict). */
 const waitTone = (ms: number | null): string => (ms === null ? QUIET : ms >= stallMs.value ? TONE_TEXT.bad : ms >= slowAfter(stallMs.value) ? TONE_TEXT.warn : TONE_TEXT.ok)
 const samples = (n: number): string => t('dash.live.samples', { n: formatNumber(n) })

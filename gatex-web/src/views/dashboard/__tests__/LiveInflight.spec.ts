@@ -280,6 +280,28 @@ describe('实时在途: one box for per model and the longest-running requests',
     expect($('[data-test=live-oldest-count]')!.className).not.toContain('text-danger-500')
   })
 
+  it('a heading whose figure needs saying says it: underlined dotted, reachable from the keyboard, the plain names left alone', async () => {
+    mount(dash({ totals: counts({ in_flight: 1, streaming: 1 }), models: [model('m', 1)], oldest: [req(0)] }))
+    const help = (key: string) => {
+      const el = $(`[data-test=live-head-${key}]`)!
+      expect(el.getAttribute('tabindex')).toBe('0')
+      expect(el.className).toContain('decoration-dotted')
+      expect(el.getAttribute('title')).toBe(el.getAttribute('data-gx-tooltip'))
+      return el.getAttribute('data-gx-tooltip')
+    }
+    expect(help('stalled')).toBe('已有输出，但超过 60s 没有新输出。')
+    expect(help('concurrency')).toBe('该账号此刻占用的并发数，所有模型合计。')
+    expect($('[data-test=live-head-model-account]')).toBeNull()
+    ;($('[data-test=live-tab-oldest]') as HTMLButtonElement).click()
+    await nextTick()
+    expect($$('[data-test=live-oldest] thead th').map((th) => th.textContent!.trim())).toEqual(['模型', '上游账号', 'API Key', '阶段', '已持续', 'TTFT', '距上次输出', '输出帧', '实例'])
+    expect(help('since-output')).toBe('离最近一次输出过了多久；超过 60s 记为停滞。')
+    expect(help('frames')).toBe('流式回复是分段发出的，这是已发出的段数，不等于 Token 数；非流式为 0。')
+    expect(['account', 'phase', 'age', 'ttft', 'instance'].map((k) => !!help(k))).toEqual([true, true, true, true, true])
+    expect($('[data-test=live-head-model]')).toBeNull()
+    expect($('[data-test=live-head-key]')).toBeNull()
+  })
+
   it('without the per-model table (a page of one model): the longest-running requests alone, in a box of the same height', () => {
     mountReal(LiveInflight, { props: { state: state(dash({ oldest: [req(0)] })), model: 'm' } })
     expect(tabs()).toEqual([{ key: 'live-tab-oldest', selected: 'true' }])

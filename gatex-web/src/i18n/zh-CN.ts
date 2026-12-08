@@ -407,6 +407,14 @@ export default {
       sinceOutput: '距上次输出',
       frames: '输出帧',
       instance: '实例',
+      accountHelp: '请求转发到的上游账号；「未分配账号」表示还在排队。',
+      phaseHelp: '排队 → 等待首 Token → 输出中 → 收尾；超过 {stall} 没有新输出记为停滞。',
+      ageHelp: '从网关收到请求到现在。',
+      ttftHelp: '首字耗时：从收到请求到发出第一段输出。「≥」表示还没出字。',
+      sinceOutputHelp: '离最近一次输出过了多久；超过 {stall} 记为停滞。',
+      framesHelp: '流式回复是分段发出的，这是已发出的段数，不等于 Token 数；非流式为 0。',
+      instanceHelp: '处理这条请求的网关节点。',
+      concurrencyHelp: '该账号此刻占用的并发数，所有模型合计。',
       gone: '客户端已断开',
       phases: { queued: '排队', waiting: '等待首 Token', streaming: '输出中', stalled: '停滞', finishing: '收尾' }
     }
