@@ -3,6 +3,10 @@
  * API key (backend/internal/gatex/httpapi/handlers_rate.go, ratelimit/). Member and key are enforced together;
  * the first window that is full refuses. A policy marked `is_default` applies to every member row without a
  * binding; keys never fall back to it.
+ *
+ * 时段调度 (潮汐): a policy may carry up to 8 weekly periods whose rules replace its base rules while the clock,
+ * read in the policy's stored `timezone`, is inside one (ratelimit/schedule.go). Every gateway replica resolves
+ * the period per request; nothing switches the policy.
  */
 import { http } from './http'
 import type { PaginatedResponse } from './types'
@@ -16,10 +20,30 @@ export const MAX_REQUEST_LIMIT = 2147483647
 export const MAX_TOKEN_LIMIT = 2 ** 53 - 1
 export const POLICY_NAME_MAX = 100
 export const POLICY_DESCRIPTION_MAX = 500
+/** ratelimit/schedule.go bounds. */
+export const MAX_SCHEDULES = 8
+export const SCHEDULE_NAME_MAX = 50
+export const TIMEZONE_MAX = 64
 
 export interface RateRule {
   limit: number
   window_seconds: number
+}
+
+/** ISO weekday: 1 = 周一 … 7 = 周日. */
+export type Weekday = 1 | 2 | 3 | 4 | 5 | 6 | 7
+
+/**
+ * One scheduled period: on each of `days`, from `start` to `end` ("HH:MM"; end ≤ start runs into the next day,
+ * 00:00–00:00 is the whole day), its rules replace the base rules whole. The first period that covers the moment wins.
+ */
+export interface RateSchedule {
+  name: string
+  days: Weekday[]
+  start: string
+  end: string
+  request_rules: RateRule[]
+  token_rules: RateRule[]
 }
 
 export interface RatePolicy {
@@ -29,6 +53,11 @@ export interface RatePolicy {
   /** Sorted by window (the server stores them so). */
   request_rules: RateRule[]
   token_rules: RateRule[]
+  schedules: RateSchedule[]
+  /** The IANA zone the periods are read in (stored with the policy, so every replica agrees). */
+  timezone: string
+  /** The period in force now on the server; null while the base rules apply. */
+  active_schedule: number | null
   is_default: boolean
   member_count: number
   key_count: number
@@ -41,6 +70,10 @@ export interface RatePolicyInput {
   description: string
   request_rules: RateRule[]
   token_rules: RateRule[]
+  /** Left out, an update keeps the stored periods and zone; [] removes them. */
+  schedules?: RateSchedule[]
+  /** '' = the server's zone (stored by name). */
+  timezone?: string
   is_default: boolean
 }
 
@@ -92,7 +125,15 @@ export interface RateEffective {
   api_key: RateSubject | null
 }
 
-const normal = (p: RatePolicy): RatePolicy => ({ ...p, request_rules: p.request_rules ?? [], token_rules: p.token_rules ?? [] })
+const normalSchedule = (s: RateSchedule): RateSchedule => ({ ...s, days: s.days ?? [], request_rules: s.request_rules ?? [], token_rules: s.token_rules ?? [] })
+const normal = (p: RatePolicy): RatePolicy => ({
+  ...p,
+  request_rules: p.request_rules ?? [],
+  token_rules: p.token_rules ?? [],
+  schedules: (p.schedules ?? []).map(normalSchedule),
+  timezone: p.timezone ?? '',
+  active_schedule: p.active_schedule ?? null
+})
 
 export async function listRatePolicies(signal?: AbortSignal): Promise<RatePolicy[]> {
   return ((await http.get<RatePolicy[]>(`${A}/rate-policies`, { signal })).data ?? []).map(normal)
@@ -144,7 +185,9 @@ export async function deleteRateBinding(id: number): Promise<void> {
 
 export async function effectiveRateLimits(target: { type: RateTargetType; id: number }, signal?: AbortSignal): Promise<RateEffective> {
   const params = target.type === 'member' ? { member_id: target.id } : { api_key_id: target.id }
-  return (await http.get<RateEffective>(`${A}/rate-limits/effective`, { params, signal })).data
+  const data = (await http.get<RateEffective>(`${A}/rate-limits/effective`, { params, signal })).data
+  const subject = (v: RateSubject | null): RateSubject | null => (v && v.policy ? { ...v, policy: normal(v.policy) } : v)
+  return { member: subject(data.member), api_key: subject(data.api_key) }
 }
 
 /* ---- display ---- */

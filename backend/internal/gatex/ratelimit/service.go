@@ -17,6 +17,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -32,8 +33,14 @@ type Options struct {
 	// request through like a failed one (default 200ms).
 	AdmitTimeout time.Duration
 	// Now is the clock of the windows (default time.Now).
-	Now    func() time.Time
-	Logger *slog.Logger
+	Now func() time.Time
+	// Location is the zone a new policy's periods are stored with when the
+	// administrator names none (default: the server's configured zone,
+	// pkg/timezone). Enforcement reads each policy's stored zone, so replicas
+	// with different TZ settings still agree; this is only the fallback for a
+	// row stored without one (a hand edit: every API write stores a zone).
+	Location *time.Location
+	Logger   *slog.Logger
 }
 
 func (o *Options) defaults() {
@@ -200,7 +207,7 @@ func (s *Service) logBadPolicy(p *Policy, err error) {
 		return
 	}
 	s.badLogged[p.ID] = p.UpdatedAt
-	s.log.Error("gatex: rate-limit policy has unusable stored rules; it applies no limits until it is saved again", "policy_id", p.ID, "name", p.Name, "error", err)
+	s.log.Error("gatex: rate-limit policy has unusable stored rules or scheduled periods; the unusable part applies no limits until the policy is saved again", "policy_id", p.ID, "name", p.Name, "error", err)
 }
 
 // changeTimeout bounds publishing a change once the write has committed.
@@ -223,13 +230,43 @@ func (s *Service) changed(ctx context.Context) {
 // ---------------------------------------------------------------------------
 // Enforcement (service.GatexRateLimiter)
 
+// Location is this replica's configured zone: the default a policy's periods
+// are stored with, and the fallback for a policy stored without a zone.
+func (s *Service) Location() *time.Location {
+	if s.opt.Location != nil {
+		return s.opt.Location
+	}
+	return timezone.Location()
+}
+
+// DefaultZone is the zone name a policy is stored with when none is given.
+func (s *Service) DefaultZone() string { return zoneName(s.Location()) }
+
+// ZoneOf is the zone name p's periods are read in.
+func (s *Service) ZoneOf(p *Policy) string {
+	if p != nil && p.Timezone != "" {
+		return p.Timezone
+	}
+	return s.DefaultZone()
+}
+
+// ActiveSchedule is the index of p's scheduled period in force now, -1 when
+// its base rules apply.
+func (s *Service) ActiveSchedule(p *Policy) int {
+	if p == nil {
+		return -1
+	}
+	_, i := p.RulesAt(s.opt.Now(), s.Location())
+	return i
+}
+
 // Admit counts one request of the member row userID through key apiKeyID
 // against both subjects' request windows, after checking that no request or
 // token window is spent. A refusal is a 429 service.ErrGatexRateLimited.
 // Redis failures, and a Redis slower than Options.AdmitTimeout, let the
 // request through.
 func (s *Service) Admit(ctx context.Context, userID, apiKeyID int64) error {
-	subs := s.snap.Load().subjects(userID, apiKeyID)
+	subs := s.snap.Load().subjects(userID, apiKeyID, s.opt.Now(), s.Location())
 	if len(subs) == 0 {
 		return nil
 	}
@@ -247,12 +284,13 @@ func (s *Service) Admit(ctx context.Context, userID, apiKeyID int64) error {
 }
 
 // AddTokens adds the tokens of a billed request to both subjects' token
-// windows. Failures are logged and dropped.
+// windows (those of the rules in force when the request is billed). Failures
+// are logged and dropped.
 func (s *Service) AddTokens(ctx context.Context, userID, apiKeyID, tokens int64) {
 	if tokens <= 0 {
 		return
 	}
-	subs := s.snap.Load().subjects(userID, apiKeyID)
+	subs := s.snap.Load().subjects(userID, apiKeyID, s.opt.Now(), s.Location())
 	if len(subs) == 0 {
 		return
 	}
@@ -301,7 +339,7 @@ const (
 	maxDescLen = 500
 )
 
-func (in PolicyInput) normalize() (PolicyInput, error) {
+func (in PolicyInput) normalize(defaultZone string) (PolicyInput, error) {
 	in.Name = strings.TrimSpace(in.Name)
 	in.Description = strings.TrimSpace(in.Description)
 	if in.Name == "" || utf8.RuneCountInString(in.Name) > maxNameLen {
@@ -315,6 +353,22 @@ func (in PolicyInput) normalize() (PolicyInput, error) {
 		return in, err
 	}
 	in.Rules = r
+	if in.KeepSchedules {
+		in.Schedules, in.Timezone = nil, ""
+		return in, nil
+	}
+	sc, err := NormalizeSchedules(in.Schedules)
+	if err != nil {
+		return in, err
+	}
+	in.Schedules = sc
+	// The zone is stored explicitly, never left to each replica's TZ.
+	if in.Timezone = strings.TrimSpace(in.Timezone); in.Timezone == "" {
+		in.Timezone = defaultZone
+	}
+	if _, err := LoadZone(in.Timezone); err != nil {
+		return in, err
+	}
 	return in, nil
 }
 
@@ -329,8 +383,10 @@ func (s *Service) GetPolicy(ctx context.Context, id int64) (*PolicyUse, error) {
 }
 
 // CreatePolicy adds a policy. IsDefault moves the default flag to it.
+//
+// Its periods' zone is stored with it (the server's zone when none is given).
 func (s *Service) CreatePolicy(ctx context.Context, in PolicyInput) (*PolicyUse, error) {
-	in, err := in.normalize()
+	in, err := in.normalize(s.DefaultZone())
 	if err != nil {
 		return nil, err
 	}
@@ -342,13 +398,14 @@ func (s *Service) CreatePolicy(ctx context.Context, in PolicyInput) (*PolicyUse,
 	return s.st.getPolicy(ctx, id)
 }
 
-// UpdatePolicy replaces a policy's fields. The counters of its subjects are
-// kept: a lowered limit applies at once to the running windows.
+// UpdatePolicy replaces a policy's fields (its scheduled periods too, unless
+// KeepSchedules). The counters of its subjects are kept: a lowered limit
+// applies at once to the running windows.
 func (s *Service) UpdatePolicy(ctx context.Context, id int64, in PolicyInput) (*PolicyUse, error) {
 	if id <= 0 {
 		return nil, ErrPolicyNotFound
 	}
-	in, err := in.normalize()
+	in, err := in.normalize(s.DefaultZone())
 	if err != nil {
 		return nil, err
 	}
@@ -418,7 +475,8 @@ func (s *Service) PolicyOfUser(nativeUserID int64) Effective {
 }
 
 // SubjectView is the effective policy of one subject as the gateway applies it
-// (this instance's snapshot), with the usage of its running windows.
+// (this instance's snapshot), with the usage of the running windows of the
+// rules in force now.
 type SubjectView struct {
 	Type         string // TargetMember or TargetAPIKey
 	ID           int64  // GateX member id (0 for an upstream row without one) or API key id
@@ -426,8 +484,11 @@ type SubjectView struct {
 	Policy       *Policy
 	Source       Source
 	BindingID    int64
-	Request      []RuleUsage
-	Token        []RuleUsage
+	// ActiveSchedule is the index of the policy's scheduled period in force
+	// now; -1 when its base rules apply (or no policy applies).
+	ActiveSchedule int
+	Request        []RuleUsage
+	Token          []RuleUsage
 	// UsageUnavailable: Redis could not be read; the rules are shown without usage.
 	UsageUnavailable bool
 }
@@ -471,7 +532,7 @@ func (s *Service) Effective(ctx context.Context, targetType string, id int64) (*
 
 func (s *Service) subjectView(ctx context.Context, typ string, id, native int64, e Effective, b *Binding) *SubjectView {
 	v := &SubjectView{Type: typ, ID: id, NativeUserID: native, Policy: e.Policy, Source: e.Source,
-		Request: []RuleUsage{}, Token: []RuleUsage{}}
+		ActiveSchedule: -1, Request: []RuleUsage{}, Token: []RuleUsage{}}
 	if b != nil {
 		v.BindingID = b.ID
 	}
@@ -482,7 +543,9 @@ func (s *Service) subjectView(ctx context.Context, typ string, id, native int64,
 	if typ == TargetAPIKey {
 		kind, sid = subjectKey, id
 	}
-	req, tok, err := s.ctr.usage(ctx, subject{kind: kind, id: sid, rules: e.Policy.Rules})
+	rules, active := e.Policy.RulesAt(s.opt.Now(), s.Location())
+	v.ActiveSchedule = active
+	req, tok, err := s.ctr.usage(ctx, subject{kind: kind, id: sid, rules: rules})
 	v.Request, v.Token = req, tok
 	if err != nil {
 		v.UsageUnavailable = true

@@ -16,7 +16,8 @@ const cells = (r: Element) => [...r.querySelectorAll('td')].map((c) => c.textCon
 const policyRows = () => bodyRows('[data-test=rate-policies]')
 const bindingRows = () => bodyRows('[data-test=rate-bindings]')
 const policyRow = (name: string) => policyRows().find((r) => cells(r)[0].startsWith(name))!
-const bound = (name: string) => cells(policyRow(name))[3]
+const bound = (name: string) => cells(policyRow(name))[4]
+const scheduleCell = (name: string) => cells(policyRow(name))[3]
 const toasts = () => useToast().toasts.value.map((x) => x.message)
 const dialog = () => $('[role=dialog]')!
 /** Pick the option whose label contains `text` (labels carry the team, the e-mail or 默认 too). */
@@ -26,9 +27,16 @@ async function choose(triggerId: string, text: string) {
   click($$('[role=option]').find((o) => o.textContent!.includes(text)))
   await flushPromises()
 }
-async function addRule(kind: 'request' | 'token') {
-  click($(`[data-test=rules-${kind}-add]`))
+async function addRule(kind: 'request' | 'token', prefix = '') {
+  click($(`[data-test=${prefix}rules-${kind}-add]`))
   await flushPromises()
+}
+/** Pin the clock (Date only: the async helpers keep real timers). 15:30Z is 23:30 in Shanghai, 04:00Z is 12:00. */
+const NIGHT = new Date('2026-12-08T15:30:00Z')
+const NOON = new Date('2026-12-08T04:00:00Z')
+function pinClock(at: Date) {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(at)
 }
 
 async function mount(url = '/team/limits') {
@@ -44,6 +52,7 @@ beforeEach(() => {
   con = spyConsole()
 })
 afterEach(() => {
+  vi.useRealTimers()
   cap?.stop()
   con.restore()
   cleanup()
@@ -53,11 +62,12 @@ describe('RatePoliciesView: policies', () => {
   it('lists every policy with its rules, the default marked, and the binding counts', async () => {
     await mount()
     // The description is read with the cell (sr-only) but is not a visible second line.
-    expect(policyRows().map((r) => cells(r).slice(0, 4))).toEqual([
+    expect(policyRows().map((r) => [0, 1, 2, 4].map((i) => cells(r)[i]))).toEqual([
       ['标准未单独绑定的成员默认', '60 次 / 1 分钟1,000 次 / 1 小时', '200,000 Token / 1 分钟', '成员 0 · 密钥 0'],
       ['豁免不受默认策略限制', '不限', '不限', '成员 1 · 密钥 0'],
       ['高频批量任务与评测', '300 次 / 1 分钟', '1,000,000 Token / 1 分钟20,000,000 Token / 1 天', '成员 1 · 密钥 1']
     ])
+    expect(scheduleCell('标准')).toBe('—')
   })
 
   it('a policy is one line: its description shows on hover over the name', async () => {
@@ -99,7 +109,9 @@ describe('RatePoliciesView: policies', () => {
         { limit: 10, window_seconds: 60 },
         { limit: 600, window_seconds: 3600 }
       ],
-      token_rules: []
+      token_rules: [],
+      schedules: [],
+      timezone: expect.any(String)
     })
     await waitFor(() => toasts().includes('策略已创建') && policyRows().length === 4)
   })
@@ -293,5 +305,154 @@ describe('RatePoliciesView: one page, no tabs; the policy detail holds the bindi
     await waitFor(() => !!$('[data-test=rate-bindings] [data-test=list-error]'))
     click(btn('重试', $('[data-test=rate-bindings]')!))
     await waitFor(() => drawerRows().length === 1)
+  })
+})
+
+describe('RatePoliciesView: 时段调度 (tidal periods)', () => {
+  const card = (i: number) => $$('[data-test=schedule]')[i]
+  const input = (id: string) => document.getElementById(id) as HTMLInputElement
+  async function openCreate(name: string) {
+    click($('[data-test=rate-create]'))
+    await waitFor(() => !!document.getElementById('rate-name'))
+    setInput(input('rate-name'), name)
+  }
+  async function addSchedule() {
+    click($('[data-test=schedules-add]'))
+    await flushPromises()
+  }
+
+  it('the column lists each period on one line; the one in force on the server is marked', async () => {
+    pinClock(NIGHT)
+    await mount()
+    expect(scheduleCell('高频')).toContain('夜间低谷 · 每天 22:00–次日 08:00')
+    expect(policyRow('高频').querySelector('[data-test=rate-schedule-active]')!.textContent).toBe('生效中')
+    // The rules of the period are read with the cell and shown on hover.
+    expect(scheduleCell('高频')).toContain('请求限制：1,500 次 / 1 分钟')
+    expect(scheduleCell('豁免')).toBe('—')
+  })
+
+  it('outside every period the base rules apply: nothing is marked', async () => {
+    pinClock(NOON)
+    await mount()
+    expect(scheduleCell('高频')).toContain('夜间低谷 · 每天 22:00–次日 08:00')
+    expect(policyRow('高频').querySelector('[data-test=rate-schedule-active]')).toBeNull()
+  })
+
+  it('the detail shows the base rules and each period with its rules, in the stored zone', async () => {
+    pinClock(NIGHT)
+    await mount()
+    await openDetail('高频')
+    const sec = $('[data-test=rate-detail-schedules]')!
+    expect(sec.textContent).toContain('按 Asia/Shanghai 时间')
+    const period = sec.querySelector('[data-test=rate-detail-schedule]')!
+    expect(period.textContent).toContain('夜间低谷 · 每天 22:00–次日 08:00')
+    expect(period.textContent).toContain('生效中')
+    expect(period.querySelector('[data-test=rate-rules-request]')!.textContent).toContain('1,500 次 / 1 分钟')
+    expect($('[data-test=rate-detail-base]')!.textContent).not.toContain('生效中')
+  })
+
+  it('a new period copies the base rules, runs every night by default, and is sent with the zone', async () => {
+    await mount()
+    await openCreate('TokenGo')
+    await addRule('request')
+    setInput(input('rule-request-0-limit'), '200')
+    await addRule('token')
+    setInput(input('rule-token-0-limit'), '5000000')
+    expect($('[data-test=schedules-empty]')).not.toBeNull()
+    await addSchedule()
+    expect($('[data-test=schedules-empty]')).toBeNull()
+    expect(input('schedule-0-start').value).toBe('22:00')
+    expect(input('schedule-0-end').value).toBe('08:00')
+    expect(card(0).textContent).toContain('22:00–次日 08:00')
+    expect(input('schedule-0-rule-request-0-limit').value).toBe('200')
+    expect(input('rate-timezone').value).not.toBe('')
+    setInput(input('schedule-0-name'), ' 夜间低谷 ')
+    setInput(input('schedule-0-rule-request-0-limit'), '5000')
+    setInput(input('schedule-0-rule-token-0-limit'), '10000000')
+    setInput(input('rate-timezone'), 'Asia/Shanghai')
+    click($('[data-test=rate-save]'))
+    await waitFor(() => cap.where('POST', '/rate-policies').length === 1)
+    expect(cap.where('POST', '/rate-policies')[0].body).toMatchObject({
+      name: 'TokenGo',
+      request_rules: [{ limit: 200, window_seconds: 60 }],
+      token_rules: [{ limit: 5000000, window_seconds: 60 }],
+      timezone: 'Asia/Shanghai',
+      schedules: [
+        {
+          name: '夜间低谷',
+          days: [1, 2, 3, 4, 5, 6, 7],
+          start: '22:00',
+          end: '08:00',
+          request_rules: [{ limit: 5000, window_seconds: 60 }],
+          token_rules: [{ limit: 10000000, window_seconds: 60 }]
+        }
+      ]
+    })
+    await waitFor(() => toasts().includes('策略已创建') && policyRows().length === 4)
+    expect(scheduleCell('TokenGo')).toContain('夜间低谷 · 每天 22:00–次日 08:00')
+  })
+
+  it('days, presets and order are edited in place; the order is the priority', async () => {
+    await mount()
+    await openCreate('潮汐')
+    await addSchedule()
+    await addSchedule()
+    click($('[data-test=schedule-1-preset-weekend]'))
+    await flushPromises()
+    setInput(input('schedule-1-start'), '00:00')
+    setInput(input('schedule-1-end'), '00:00')
+    setInput(input('schedule-1-name'), '周末全天')
+    await flushPromises()
+    expect(card(1).textContent).toContain('全天')
+    // Weekdays only for the first: switch Saturday and Sunday off.
+    click($('[data-test=schedule-0-day-6]'))
+    click($('[data-test=schedule-0-day-7]'))
+    await flushPromises()
+    expect($('[data-test=schedule-0-day-6]')!.getAttribute('aria-pressed')).toBe('false')
+    // The weekend period goes first.
+    click(card(1).querySelector('[data-test=schedule-up]'))
+    await flushPromises()
+    expect(input('schedule-0-name').value).toBe('周末全天')
+    expect(card(0).querySelector('[data-test=schedule-up]')!.hasAttribute('disabled')).toBe(true)
+    click($('[data-test=rate-save]'))
+    await waitFor(() => cap.where('POST', '/rate-policies').length === 1)
+    const body = cap.where('POST', '/rate-policies')[0].body as { schedules: { name: string; days: number[]; start: string; end: string }[] }
+    expect(body.schedules.map((x) => [x.name, x.days, x.start, x.end])).toEqual([
+      ['周末全天', [6, 7], '00:00', '00:00'],
+      ['', [1, 2, 3, 4, 5], '22:00', '08:00']
+    ])
+  })
+
+  it('a period without days, a bad time or an unknown zone is refused before sending', async () => {
+    await mount()
+    await openCreate('不全')
+    await addSchedule()
+    for (const d of [1, 2, 3, 4, 5, 6, 7]) click($(`[data-test=schedule-0-day-${d}]`))
+    setInput(input('schedule-0-start'), '')
+    setInput(input('rate-timezone'), 'Mars/Olympus')
+    click($('[data-test=rate-save]'))
+    await flushPromises()
+    expect(dialog().textContent).toContain('请至少选择一天')
+    expect(dialog().textContent).toContain('请输入 00:00 至 23:59')
+    expect(dialog().textContent).toContain('请填写 IANA 时区，如 Asia/Shanghai')
+    expect(cap.where('POST', '/rate-policies')).toHaveLength(0)
+  })
+
+  it('edit starts from the stored periods; removing the last one sends an empty list', async () => {
+    await mount()
+    click(policyRow('高频').querySelector('[data-test=row-inline]')!)
+    await waitFor(() => !!document.getElementById('rate-name'))
+    expect($$('[data-test=schedule]')).toHaveLength(1)
+    expect(input('schedule-0-name').value).toBe('夜间低谷')
+    expect(input('schedule-0-rule-request-0-limit').value).toBe('1500')
+    expect(input('rate-timezone').value).toBe('Asia/Shanghai')
+    click($('[data-test=schedule-remove]'))
+    await flushPromises()
+    expect($('[data-test=schedules-empty]')).not.toBeNull()
+    click($('[data-test=rate-save]'))
+    await waitFor(() => cap.where('PUT', '/rate-policies/2').length === 1)
+    expect(cap.where('PUT', '/rate-policies/2')[0].body).toMatchObject({ name: '高频', schedules: [] })
+    await waitFor(() => toasts().includes('策略已保存'))
+    await waitFor(() => scheduleCell('高频') === '—')
   })
 })
