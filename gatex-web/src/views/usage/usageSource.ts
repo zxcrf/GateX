@@ -12,6 +12,7 @@ import {
   listUsageRecords,
   USAGE_EXTRAS_MAX,
   type PlatformUsageParams,
+  type TeamUsageErrorParams,
   type TeamUsageRecordParams,
   type UsageExtras,
   type UsageRecord,
@@ -30,6 +31,7 @@ import {
   windowProblem,
   type InstantRange,
   type PlatformUsageFilterValues,
+  type TeamErrorFilterValues,
   type TeamUsageFilterValues,
   type UsageFilterValues
 } from './usageFilters'
@@ -164,11 +166,27 @@ const streamOf = (v: '1' | '0' | ''): boolean | undefined => (v === '' ? undefin
 const billingOf = (v: '0' | '1' | ''): number | undefined => (v === '' ? undefined : Number(v))
 
 /** The range of a team request, refused here when the server would refuse it (a deep link can carry any range). */
-function teamRange(filters: TeamUsageFilterValues): { from: string; to: string } {
+function teamRange(filters: Pick<TeamUsageFilterValues, 'range'>): { from: string; to: string } {
   const r = effectiveRange(filters.range)
   if (r.from > r.to) throw { message: i18n.global.t('team.usage.rangeInverted') }
   if (rangeDays(r.from, r.to) > TEAM_RANGE_MAX_DAYS) throw { message: i18n.global.t('team.usage.rangeTooLarge', { max: TEAM_RANGE_MAX_DAYS }) }
   return r
+}
+
+/** The query of GET /teams/:id/usage-errors for the applied filters (paging aside); the range as the team call list's. */
+export function toTeamErrorParams(f: TeamErrorFilterValues): TeamUsageErrorParams {
+  const { from, to } = teamRange(f)
+  return {
+    start: from,
+    end: to,
+    timezone: browserTimezone(),
+    subtree: f.subtree || undefined,
+    member_id: f.member ?? undefined,
+    api_key_id: f.key ?? undefined,
+    model: f.model.trim() || undefined,
+    request_id: f.request.trim() || undefined,
+    status_code: f.status ?? undefined
+  }
 }
 
 export function toTeamRecordParams(f: TeamUsageFilterValues): TeamUsageRecordParams {

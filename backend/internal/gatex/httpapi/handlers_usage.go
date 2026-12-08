@@ -402,6 +402,79 @@ func (a *API) usageRecord(c *gin.Context) {
 	response.Success(c, res)
 }
 
+// teamUsageErrors is GET /team/teams/:id/usage-errors: the failed requests of
+// the members of a team (含下级 with subtree) in [start, end), newest first,
+// paged by page / page_size. The same team, range and membership rules as
+// GET /teams/:id/usage-records; filters member_id, api_key_id, model (exact),
+// status_code (the status the client got) and request_id (the client request
+// id, exact). Not subject to 成员查看错误请求 (allow_user_view_error_requests):
+// that switch is about a member's own failures.
+func (a *API) teamUsageErrors(c *gin.Context) {
+	id, ok := pathID(c, "id")
+	if !ok {
+		return
+	}
+	var q usage.TeamErrorQuery
+	if q.Subtree, ok = queryBool(c, "subtree"); !ok {
+		return
+	}
+	loc, ok := strictLocation(c)
+	if !ok {
+		return
+	}
+	if q.Start, q.End, ok = usageRange(c, true, loc); !ok {
+		return
+	}
+	if q.Filter.MemberID, ok = queryID(c, "member_id"); !ok {
+		return
+	}
+	if q.Filter.APIKeyID, ok = queryID(c, "api_key_id"); !ok {
+		return
+	}
+	if q.Filter.Model, ok = queryText(c, "model", 200); !ok {
+		return
+	}
+	if q.Filter.RequestID, ok = queryText(c, "request_id", 64); !ok {
+		return
+	}
+	if raw := strings.TrimSpace(c.Query("status_code")); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 100 || v > 599 {
+			failReason(c, http.StatusBadRequest, ReasonInvalidRequest, "invalid status_code")
+			return
+		}
+		q.Filter.StatusCode = v
+	}
+	p, ok := parsePage(c)
+	if !ok {
+		return
+	}
+	q.Page, q.PageSize = p.Page, min(p.Size, usage.MaxRecordPageSize)
+	sc := scopeOf(c)
+	res, err := a.d.Usage.TeamErrors(c.Request.Context(), sc.Actor.Scope(), sc.Platform, id, q)
+	if err != nil {
+		fail(c, err, nil)
+		return
+	}
+	response.Success(c, res)
+}
+
+// teamUsageError is GET /team/usage-errors/:id: one failed request of a member
+// in the caller's scope, with the fields of the listing; anything else is 404.
+func (a *API) teamUsageError(c *gin.Context) {
+	id, ok := pathID(c, "id")
+	if !ok {
+		return
+	}
+	sc := scopeOf(c)
+	res, err := a.d.Usage.TeamError(c.Request.Context(), sc.Actor.Scope(), sc.Platform, id)
+	if err != nil {
+		fail(c, err, nil)
+		return
+	}
+	response.Success(c, res)
+}
+
 func (a *API) usageTrend(c *gin.Context) {
 	id, ok := pathID(c, "id")
 	if !ok {

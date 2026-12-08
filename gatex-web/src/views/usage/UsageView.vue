@@ -7,7 +7,10 @@
     </PageHeader>
 
     <!-- Keyed by scope: each list has its own filters and URL keys, so nothing carries over. -->
-    <TeamUsagePanel v-if="scope === 'team'" key="team" />
+    <template v-if="scope === 'team'">
+      <TeamUsagePanel v-if="tab === 'calls'" key="team" />
+      <TeamErrorsPanel v-else key="team-errors" />
+    </template>
     <template v-else-if="scope === 'all'">
       <PlatformUsagePanel v-if="tab === 'calls'" key="all" />
       <PlatformErrorsPanel v-else key="all-errors" />
@@ -38,6 +41,7 @@ import { useFeaturesStore } from '@/stores/features'
 import { useSessionStore } from '@/stores/session'
 import PlatformErrorsPanel from './PlatformErrorsPanel.vue'
 import PlatformUsagePanel from './PlatformUsagePanel.vue'
+import TeamErrorsPanel from './TeamErrorsPanel.vue'
 import TeamUsagePanel from './TeamUsagePanel.vue'
 import UsageErrorsPanel from './UsageErrorsPanel.vue'
 import UsageFilterBar from './UsageFilterBar.vue'
@@ -66,12 +70,13 @@ const scopes = computed(() => {
 })
 
 /**
- * 错误请求 (own calls only) is offered unless the public settings say the administrator switched it off
+ * 错误请求 of the own calls is offered unless the public settings say the administrator switched it off
  * (allow_user_view_error_requests). While that is unknown the tab stays, and the panel's own 403 handling
  * says so. Without it there is one list and no tab strip.
  */
-// 全平台 always has it: the failed requests of the ops error log (the platform administrator's own switch is the ops page's).
-const errorsOffered = computed(() => props.scope === 'all' || (props.scope === 'mine' && features.userErrorView !== false))
+// 团队 and 全平台 always have it: the failed requests of the ops error log. That switch is about a member's own
+// failures; a team administrator already sees the members' calls (the ops log's own switch is the ops page's).
+const errorsOffered = computed(() => props.scope === 'all' || props.scope === 'team' || (props.scope === 'mine' && features.userErrorView !== false))
 const tabs = computed<PageTab[] | undefined>(() =>
   errorsOffered.value
     ? [

@@ -375,6 +375,87 @@ export async function getTeamUsageRecord(id: number, signal?: AbortSignal): Prom
 }
 
 /* ------------------------------------------------------------------------------------------------
+ * Team failed requests (GateX): handlers_usage.go teamUsageErrors / teamUsageError, usage/team_errors.go.
+ * GET /gatex/team/teams/:id/usage-errors (page / page_size), GET /gatex/team/usage-errors/:id.
+ * Errors: 400 GATEX_INVALID_REQUEST / GATEX_INVALID_RANGE / GATEX_RANGE_TOO_LARGE / GATEX_PAGE_TOO_DEEP,
+ * 404 GATEX_NOT_FOUND (team or row outside the scope), 503 GATEX_USAGE_QUERY_TIMEOUT.
+ * ---------------------------------------------------------------------------------------------- */
+
+/**
+ * usage.TeamError: one failed request of a member as a team administrator may see it. A whitelist: nothing about
+ * the serving account, the upstream's own status or error text, or the platform's attribution of the error.
+ */
+export interface TeamUsageError {
+  id: number
+  created_at: string
+  /** The client request id (X-Client-Request-ID); '' when none was recorded. */
+  request_id: string
+  model: string
+  api_key_id: number
+  api_key_name: string
+  /** The HTTP status the client got. */
+  status_code: number
+  /** One of USAGE_ERROR_CATEGORIES (the member-facing class, as in 我的 → 错误请求). */
+  category: string
+  message: string
+  stream: boolean
+  client_ip: string | null
+  /** The membership the request belongs to; member_id 0 when the member row has vanished. */
+  member_id: number
+  member_email: string
+  member_display_name: string
+  member_status: string
+  team_id: number
+  team_code: string
+  team_name: string
+}
+
+/**
+ * usage.ErrorsInfo: whether the ops error log holds the whole range. It is written only while 运维监控 is on
+ * (`ops_disabled`), and its cleanup removes rows older than the retention (`before_retention`).
+ */
+export interface ErrorLogInfo {
+  available: boolean
+  reason: '' | 'ops_disabled' | 'before_retention'
+  retention_days: number | null
+}
+
+/** usage.TeamErrorPage. */
+export interface TeamUsageErrorPage {
+  items: TeamUsageError[]
+  /** Every row the filters match. */
+  total: number
+  page: number
+  page_size: number
+  error_log: ErrorLogInfo
+}
+
+/** Query of GET /teams/:id/usage-errors. The range as GET /teams/:id/usage-records takes it. */
+export interface TeamUsageErrorParams {
+  start: string
+  end: string
+  timezone?: string
+  subtree?: boolean
+  member_id?: number
+  api_key_id?: number
+  model?: string
+  status_code?: number
+  request_id?: string
+  page?: number
+  /** at most 100 */
+  page_size?: number
+}
+
+export async function listTeamUsageErrors(teamId: number, p: TeamUsageErrorParams, signal?: AbortSignal): Promise<TeamUsageErrorPage> {
+  const { subtree, ...rest } = p
+  return (await http.get<TeamUsageErrorPage>(`/gatex/team/teams/${teamId}/usage-errors`, { params: clean({ ...rest, subtree: subtree ? 1 : undefined }), signal })).data
+}
+
+export async function getTeamUsageError(id: number, signal?: AbortSignal): Promise<TeamUsageError> {
+  return (await http.get<TeamUsageError>(`/gatex/team/usage-errors/${id}`, { signal })).data
+}
+
+/* ------------------------------------------------------------------------------------------------
  * Stored request / response of one call (the request log, kept in Elasticsearch in AIStack's format):
  * GET /gatex/team/usage-records/:id/body (`:id` = the usage record id) and
  * GET /gatex/team/error-records/:id/body (`:id` = the ops_error_logs id: a row of /usage/errors or of

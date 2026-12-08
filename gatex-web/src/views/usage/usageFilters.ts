@@ -77,6 +77,22 @@ export const teamUsageFields = {
 }
 export type TeamUsageFilterValues = FilterValues<typeof teamUsageFields>
 
+/**
+ * The filters of the team 错误请求 list (GET /gatex/team/teams/:id/usage-errors): the team list's whose-calls fields,
+ * and the status the client got. `model` and `request` (the client request id) are exact matches on the server.
+ */
+export const teamErrorFields = {
+  team: idField(),
+  subtree: boolField(),
+  range: dateRangeField(),
+  member: idField(),
+  key: idField(),
+  model: textField('', { maxLength: 200 }),
+  request: textField('', { maxLength: 64 }),
+  status: numberField({ min: 100, max: 599, int: true })
+}
+export type TeamErrorFilterValues = FilterValues<typeof teamErrorFields>
+
 /** A local wall time to the second, `YYYY-MM-DDTHH:mm:ss` (the browser's zone); '' = open. */
 export interface InstantRange {
   from: string

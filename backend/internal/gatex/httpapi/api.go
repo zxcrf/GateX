@@ -204,6 +204,9 @@ func (a *API) Register(r gin.IRouter) {
 	mgr.GET("/teams/:id/usage-records", a.d.Heavy, a.usageRecords)
 	mgr.GET("/teams/:id/usage-records/summary", a.d.Heavy, a.usageRecordsSummary)
 	mgr.GET("/usage-records/:id", a.usageRecord)
+	// The members' failed requests (ops_error_logs); their bodies are GET /error-records/:id/body above.
+	mgr.GET("/teams/:id/usage-errors", a.d.Heavy, a.teamUsageErrors)
+	mgr.GET("/usage-errors/:id", a.teamUsageError)
 	mgr.GET("/teams/:id/counts", a.teamCounts)
 	mgr.GET("/teams/:id/keys", a.teamKeys)
 	mgr.PATCH("/keys/:id", a.patchKey)

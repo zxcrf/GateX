@@ -17,9 +17,15 @@
         <GxInput :id="id" :model-value="filters.request" :placeholder="t('usageAll.filter.request')" autocomplete="off" data-test="request-filter" @update:model-value="(v) => emit('draft', { request: String(v) })" />
       </template>
     </QueryField>
-    <QueryField :label="t('usageAll.filter.response')">
+    <QueryField v-if="mode === 'calls'" :label="t('usageAll.filter.response')">
       <template #default="{ id }">
-        <GxInput :id="id" :model-value="filters.response" :placeholder="t('usageAll.filter.responseHint')" :maxlength="RESPONSE_ID_MAX" autocomplete="off" data-test="response-filter" @update:model-value="(v) => emit('draft', { response: String(v) })" />
+        <GxInput :id="id" :model-value="filters.response ?? ''" :placeholder="t('usageAll.filter.responseHint')" :maxlength="RESPONSE_ID_MAX" autocomplete="off" data-test="response-filter" @update:model-value="(v) => emit('draft', { response: String(v) })" />
+      </template>
+    </QueryField>
+    <!-- 错误请求: the status the client got, in place of the response id (a failed request has none). -->
+    <QueryField v-else :label="t('usageAll.filter.status')">
+      <template #default="{ id }">
+        <GxSelect :id="id" :aria-label="t('usageAll.filter.status')" :model-value="filters.status ?? null" :options="statusOptions" :placeholder="t('usageAll.filter.status')" :searchable="false" clearable data-test="status-filter" @update:model-value="(v) => emit('apply', { status: typeof v === 'number' ? v : null })" />
       </template>
     </QueryField>
     <template #more>
@@ -70,16 +76,18 @@
           <GxInput :id="id" :model-value="filters.model" :placeholder="t('usage.filter.modelExact')" autocomplete="off" @update:model-value="(v) => emit('draft', { model: String(v) })" />
         </template>
       </QueryField>
-      <QueryField :label="t('usage.filter.kind')" :active="filters.stream !== ''">
-        <template #default="{ id }">
-          <GxSelect :id="id" :aria-label="t('usage.filter.kind')" :model-value="filters.stream" :options="streamChoices" :searchable="false" @update:model-value="(v) => emit('apply', { stream: v })" />
-        </template>
-      </QueryField>
-      <QueryField :label="t('usage.filter.billing')" :active="filters.billing !== ''">
-        <template #default="{ id }">
-          <GxSelect :id="id" :aria-label="t('usage.filter.billing')" :model-value="filters.billing" :options="billingChoices" :searchable="false" @update:model-value="(v) => emit('apply', { billing: v })" />
-        </template>
-      </QueryField>
+      <template v-if="mode === 'calls'">
+        <QueryField :label="t('usage.filter.kind')" :active="!!filters.stream">
+          <template #default="{ id }">
+            <GxSelect :id="id" :aria-label="t('usage.filter.kind')" :model-value="filters.stream ?? ''" :options="streamChoices" :searchable="false" @update:model-value="(v) => emit('apply', { stream: v })" />
+          </template>
+        </QueryField>
+        <QueryField :label="t('usage.filter.billing')" :active="!!filters.billing">
+          <template #default="{ id }">
+            <GxSelect :id="id" :aria-label="t('usage.filter.billing')" :model-value="filters.billing ?? ''" :options="billingChoices" :searchable="false" @update:model-value="(v) => emit('apply', { billing: v })" />
+          </template>
+        </QueryField>
+      </template>
     </template>
     <template v-if="$slots.extra" #extra><slot name="extra" /></template>
   </QueryFilter>
@@ -92,20 +100,27 @@ import { listMembers, memberKeys } from '@/api/team'
 import type { TeamListItem } from '@/api/types'
 import { GxDateRangePicker, GxInput, GxSelect } from '@/components/base'
 import { decodeEntities, QueryField, QueryFilter, TeamPicker } from '@/components/house'
-import { effectiveRange, rangeDays, RESPONSE_ID_MAX, TEAM_RANGE_MAX_DAYS, type TeamUsageFilterValues } from './usageFilters'
+import { effectiveRange, rangeDays, RESPONSE_ID_MAX, TEAM_RANGE_MAX_DAYS, type TeamErrorFilterValues, type TeamUsageFilterValues } from './usageFilters'
+
+/** What both team lists filter on, and what only one of them does (calls: response, stream, billing; errors: status). */
+type TeamFilterDraft = Pick<TeamUsageFilterValues, 'team' | 'subtree' | 'range' | 'member' | 'key' | 'model' | 'request'> &
+  Partial<Pick<TeamUsageFilterValues, 'response' | 'stream' | 'billing'>> &
+  Partial<Pick<TeamErrorFilterValues, 'status'>>
 
 /**
- * The filter bar of the team call list. Team, range, 含下级 and member apply at once; the request id and the
- * model (both exact matches on the server) and the response id (a part of it) are typed and applied by 搜索.
+ * The filter bar of the team call list (`calls`) and of the team's failed requests (`errors`). Team, range, 含下级,
+ * member and status apply at once; the request id and the model (both exact matches on the server) and the response
+ * id (a part of it) are typed and applied by 搜索.
  */
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   /** The draft of the list page (useListPage `filters`). */
-  filters: TeamUsageFilterValues
+  filters: TeamFilterDraft
   /** The teams of the actor's scope. */
   teams: TeamListItem[]
   /** The team in use while the filter names none. */
   ownTeamId: number
-}>()
+  mode?: 'calls' | 'errors'
+}>(), { mode: 'calls' })
 const emit = defineEmits<{
   (e: 'search'): void
   /** 重置: everything but the picked team. */
@@ -208,4 +223,7 @@ const keyOptions = computed(() => {
 const all = { value: '', label: t('usage.filter.all') }
 const streamChoices = computed(() => [all, { value: '1', label: t('usage.kind.stream') }, { value: '0', label: t('usage.filter.notStream') }])
 const billingChoices = computed(() => [all, { value: '0', label: t('usage.billing.balance') }, { value: '1', label: t('usage.billing.subscription') }])
+/** The usual statuses of a failed request, as the platform 错误请求 list offers them. */
+const USUAL_CODES = [400, 401, 403, 404, 409, 413, 422, 429, 500, 502, 503, 504, 529]
+const statusOptions = computed(() => USUAL_CODES.map((c) => ({ value: c, label: String(c) })))
 </script>

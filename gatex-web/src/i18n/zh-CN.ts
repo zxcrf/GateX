@@ -1274,6 +1274,13 @@ export default {
     empty: '所选范围内没有调用记录',
     errorsEmpty: '所选范围内没有错误请求',
     errorsDisabled: '管理员已关闭错误请求的查看。',
+    teamErrors: {
+      opsDisabled: '运维监控未开启，没有记录失败的请求',
+      opsDisabledHint: '失败的请求只在“运维监控”开启时记录，可请平台管理员在系统设置中开启。列表里只有开启期间记录下的请求。',
+      beforeRetention: '所选范围早于错误日志的保留期（{days} 天），更早的失败请求已被清理。',
+      beforeRetentionNoDays: '所选范围早于错误日志的保留期，更早的失败请求已被清理。',
+      scopeHint: '只含用成员的 API 密钥发出的请求；密钥无效等无法归属到成员的失败请求不在团队范围内。'
+    },
     detailFailed: '详情加载失败',
     field: {
       requestId: '请求 ID',
@@ -1323,7 +1330,8 @@ export default {
       category: '分类',
       platform: '平台',
       message: '信息',
-      errorBody: '错误内容'
+      errorBody: '错误内容',
+      stream: '流式'
     },
     export: {
       button: '导出 CSV',

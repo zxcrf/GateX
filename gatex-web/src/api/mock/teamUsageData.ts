@@ -26,11 +26,14 @@
  * have a body unless n - 1 is a multiple of 5 (NOT_RECORDED); of the ops rows (platformData.ts), the request errors
  * have one except #55 (NOT_RECORDED), the upstream errors only #80 and #79 (the others: NO_DETAIL, no client request).
  * Every request body carries `<img src=x onerror=...>` in the user message, so a view that rendered HTML would show it.
+ * The team's failed requests (GET /teams/:id/usage-errors) are the members' own failed requests, with the fields
+ * usage.TeamError has; while 运维监控 is off the answer says so (error_log.reason ops_disabled), the rows stay.
  */
 import type { PaginatedResponse } from '../types'
-import { USAGE_EXTRAS_MAX, type AdminUsageRecord, type CallBody, type PlatformUsagePage, type PlatformUsageRecordRaw, type TeamUsagePage, type TeamUsageRecordRaw, type UsageExtras, type UsageRecord, type UsageRecordSummary, type UsageStats } from '../usageRecords'
+import { USAGE_EXTRAS_MAX, type AdminUsageRecord, type CallBody, type PlatformUsagePage, type PlatformUsageRecordRaw, type TeamUsageError, type TeamUsageErrorPage, type TeamUsagePage, type TeamUsageRecordRaw, type UsageExtras, type UsageRecord, type UsageRecordSummary, type UsageStats } from '../usageRecords'
 import type { ModelUsage, TeamModels, TeamTrend, TrendBucket, UsageTotals } from '../team'
 import { mockAllUsageMembers, mockScopePath, mockUsageMember, mockUsageScope, type MockUsageMember, type TeamActor } from './teamData'
+import { mockFlags } from './adminData'
 import { mockOpsErrorRow } from './platformData'
 import { mockErrorsOf, mockRecordsOf } from './usageRecordsData'
 import { keysOf } from './userData'
@@ -391,6 +394,35 @@ function errorBodyOf(row: { id: number; created_at: string; model: string; statu
   )
 }
 
+/**
+ * usage.TeamError of a member's generated failed request: the whitelist only (no account, no upstream status or
+ * error body, no platform). The key is the one the error was made with (keysOf, as mockErrorsOf picks it).
+ */
+function teamErrorRow(e: ReturnType<typeof mockErrorsOf>[number], m: MockUsageMember): TeamUsageError {
+  const keys = keysOf(m.member_id)
+  const key = keys.length ? keys[(e.id - m.member_id * 1000 - 1) % keys.length] : null
+  return {
+    id: e.id,
+    created_at: e.created_at,
+    request_id: `err-${e.id}`,
+    model: e.model,
+    api_key_id: key?.id ?? 0,
+    api_key_name: key?.name ?? '',
+    status_code: e.status_code,
+    category: e.category,
+    message: e.message,
+    stream: e.stream,
+    client_ip: e.client_ip ?? null,
+    member_id: m.member_id,
+    member_email: m.email,
+    member_display_name: m.display_name,
+    member_status: m.status,
+    team_id: m.team.id,
+    team_code: m.team.code,
+    team_name: m.team.name
+  }
+}
+
 export function teamUsageRoutes(ctx: TeamUsageCtx): Record<string, Handler> {
   const fail = ctx.fail
   const bad = (m: string): never => fail(400, 'GATEX_INVALID_REQUEST', m)
@@ -708,6 +740,50 @@ export function teamUsageRoutes(ctx: TeamUsageCtx): Record<string, Handler> {
       if (row.kind === 'upstream' && id !== 80 && id !== 79) fail(404, 'GATEX_REQUEST_LOG_NO_DETAIL', 'this error has no client request')
       if (id === 55) fail(404, 'GATEX_REQUEST_LOG_NOT_RECORDED', 'no detail was recorded for this request')
       return errorBodyOf({ ...row, stream: true, path: '/v1/messages' })
+    },
+    /** handlers_usage.go teamUsageErrors: the members' failed requests, newest first, page / page_size. */
+    'GET /gatex/team/teams/:id/usage-errors': (c): TeamUsageErrorPage => {
+      const { rows: scope } = scoped(c)
+      const p = q(c)
+      const { start, end } = range(c, true)
+      for (const k of ['member_id', 'api_key_id', 'page', 'page_size'] as const) {
+        if (p[k] !== undefined && !/^[1-9]\d*$/.test(str(p[k]))) bad(`invalid ${k}`)
+      }
+      if (p.status_code !== undefined && !/^[1-5]\d\d$/.test(str(p.status_code))) bad('invalid status_code')
+      if (str(p.request_id).length > 64) bad('invalid request_id')
+      const page = p.page ? Number(p.page) : 1
+      const size = Math.min(p.page_size ? Number(p.page_size) : 20, 100)
+      if ((page - 1) * size > 10000) fail(400, 'GATEX_PAGE_TOO_DEEP', 'the page is too deep; narrow the time range or the filters')
+      const members = p.member_id ? scope.filter((m) => m.member_id === Number(p.member_id)) : scope
+      const rows = members
+        .flatMap((m) => mockErrorsOf(m.member_id).map((e) => teamErrorRow(e, m)))
+        .filter((r) => {
+          const at = Date.parse(r.created_at)
+          if (at < start || at >= end) return false
+          if (p.api_key_id && r.api_key_id !== Number(p.api_key_id)) return false
+          if (p.model && r.model !== str(p.model).trim()) return false
+          if (p.status_code && r.status_code !== Number(p.status_code)) return false
+          if (p.request_id && r.request_id !== str(p.request_id).trim()) return false
+          return true
+        })
+        .sort((x, y) => Date.parse(y.created_at) - Date.parse(x.created_at) || y.id - x.id)
+      const on = mockFlags().ops_monitoring_enabled
+      return {
+        items: rows.slice((page - 1) * size, page * size),
+        total: rows.length,
+        page,
+        page_size: size,
+        error_log: { available: on, reason: on ? '' : 'ops_disabled', retention_days: 30 }
+      }
+    },
+    /** handlers_usage.go teamUsageError: one failed request of a member in the caller's scope, else the 404 of a missing row. */
+    'GET /gatex/team/usage-errors/:id': (c): TeamUsageError => {
+      const a = admin(c)
+      const id = idIn(c, 'usage-errors')
+      const m = mockUsageMember(Math.floor((id - 1) / 1000))
+      const e = m ? mockErrorsOf(m.member_id).find((x) => x.id === id) : undefined
+      if (!m || !e || !visible(a, m)) fail(404, 'GATEX_NOT_FOUND', 'not found')
+      return teamErrorRow(e as NonNullable<typeof e>, m as MockUsageMember)
     },
     'GET /gatex/team/teams/:id/usage/trend': (c): TeamTrend => {
       const { rows } = scoped(c)
