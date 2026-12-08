@@ -33,15 +33,44 @@ const MAX_DAYS = 36500
 /** upstream's MaxExpiresAt (year 2099). */
 const MAX_EXPIRES = Date.parse('2099-12-31T23:59:59Z')
 
-/** The groups of `/admin/groups/all`: the ordinary ones of the member API plus two subscription groups. */
-const SUBSCRIPTION_GROUPS: AdminGroup[] = [
+/** The catalog's subscription group (backend catalog.SubscriptionGroupName), next to the public group 41. */
+export const MOCK_SUBSCRIPTION_GROUP_ID = 42
+/**
+ * The groups of `/admin/groups/all`: the ordinary ones of the member API plus three subscription groups, the
+ * catalog's among them. Their limits change with PUT /admin/groups/:id (mockPatchGroupLimits).
+ */
+const seedSubscriptionGroups = (): AdminGroup[] => [
   { id: 4, name: 'Claude 订阅', platform: 'anthropic', status: 'active', subscription_type: 'subscription', daily_limit_usd: 20, weekly_limit_usd: 100, monthly_limit_usd: 300 },
-  { id: 5, name: 'OpenAI 订阅', platform: 'openai', status: 'active', subscription_type: 'subscription', daily_limit_usd: null, weekly_limit_usd: null, monthly_limit_usd: 150 }
+  { id: 5, name: 'OpenAI 订阅', platform: 'openai', status: 'active', subscription_type: 'subscription', daily_limit_usd: null, weekly_limit_usd: null, monthly_limit_usd: 150 },
+  { id: MOCK_SUBSCRIPTION_GROUP_ID, name: 'gatex-public-sub', platform: 'composite', status: 'active', subscription_type: 'subscription', daily_limit_usd: 50, weekly_limit_usd: 200, monthly_limit_usd: null }
 ]
+let subscriptionGroups = seedSubscriptionGroups()
 export const MOCK_ADMIN_GROUPS = (): AdminGroup[] => [
   ...GROUPS.map((g) => ({ id: g.id, name: g.name, platform: g.platform, status: g.status, subscription_type: g.subscription_type, daily_limit_usd: null, weekly_limit_usd: null, monthly_limit_usd: null })),
-  ...SUBSCRIPTION_GROUPS
+  ...subscriptionGroups.map((g) => ({ ...g }))
 ]
+
+const LIMIT_KEYS = ['daily_limit_usd', 'weekly_limit_usd', 'monthly_limit_usd'] as const
+/**
+ * PUT /admin/groups/:id with limits, for a subscription group of this mock (the routing mock owns the route and
+ * asks here first): upstream's optionalLimitField, a missing key is left alone, `null` / '' / a negative number is
+ * unlimited (null), any other number is the limit (0 allows nothing); anything else is 400. undefined for a group
+ * this mock does not hold or a body without limits.
+ */
+export function mockPatchGroupLimits(id: number, body: Record<string, unknown>, fail: (status: number, reason: string, message: string) => never): AdminGroup | undefined {
+  const g = subscriptionGroups.find((x) => x.id === id)
+  if (!g || !LIMIT_KEYS.some((k) => k in body)) return undefined
+  const next = { ...g }
+  for (const k of LIMIT_KEYS) {
+    if (!(k in body)) continue
+    const v = body[k]
+    const n = v === null || v === '' ? null : typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : NaN
+    if (n !== null && !Number.isFinite(n)) fail(400, '', `Invalid request: ${k}`)
+    next[k] = n === null || n < 0 ? null : n
+  }
+  Object.assign(g, next)
+  return { ...g }
+}
 
 interface Row extends Omit<AdminSubscription, 'status' | 'group'> {
   /** The persisted status (active | expired | suspended); revoked is `deleted_at`. */
@@ -96,6 +125,7 @@ function seed(): Row[] {
 }
 
 export function resetSubscriptionData(): void {
+  subscriptionGroups = seedSubscriptionGroups()
   replays = new Map()
   backoff = 0
   seq = 1

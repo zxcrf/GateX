@@ -13,7 +13,11 @@ import (
 // id never unprojects it): the two constants must stay one.
 func TestPublicGroupNameIsTheCatalogs(t *testing.T) {
 	require.Equal(t, catalog.PublicGroupName, middleware.GatexPublicGroupName)
+	require.Equal(t, catalog.SubscriptionGroupName, middleware.GatexSubscriptionGroupName)
 }
 
-// The service is the middleware's source.
-var _ middleware.GatexModelGrantSource = (*Service)(nil)
+// The service is the middleware's source, the subscription group's too.
+var (
+	_ middleware.GatexModelGrantSource        = (*Service)(nil)
+	_ middleware.GatexSubscriptionGroupSource = (*Service)(nil)
+)

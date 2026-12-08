@@ -146,6 +146,7 @@ import { useAsyncResource } from '@/composables/useAsyncResource'
 import { enumField, idField, textField } from '@/composables/listFields'
 import { useListPage } from '@/composables/useListPage'
 import { useSessionStore } from '@/stores/session'
+import { groupLabel } from '@/utils/groupLabel'
 import GroupTag from './GroupTag.vue'
 import KeyFormDrawer from './KeyFormDrawer.vue'
 import KeyTabs from './KeyTabs.vue'
@@ -214,7 +215,7 @@ const statusOptions = computed(() => [
 const groupFilterOptions = computed(() => [
   { value: null, label: t('keys.filter.all') },
   { value: 0, label: t('keys.noGroup') },
-  ...(groups.data.value ?? []).map((g) => ({ value: g.id, label: g.name }))
+  ...(groups.data.value ?? []).map((g) => ({ value: g.id, label: groupLabel(g) }))
 ])
 
 const BADGE: Record<ApiKeyStatus, string> = { active: 'active', inactive: 'inactive', quota_exhausted: 'warning', expired: 'error' }
@@ -286,7 +287,7 @@ function onSaved(key: ApiKey, wasCreated: boolean) {
 
 const createdItems = computed<KeyValueItem[]>(() => [
   { key: 'name', label: t('keys.col.name'), value: created.value ? decodeEntities(created.value.name) : '' },
-  { key: 'group', label: t('keys.col.group'), value: created.value?.group?.name ?? t('keys.noGroup') },
+  { key: 'group', label: t('keys.col.group'), value: created.value?.group ? groupLabel(created.value.group) : t('keys.noGroup') },
   { key: 'key', label: t('keys.col.key') }
 ])
 

@@ -213,6 +213,41 @@ func TestGatexGrantsWithoutSourceRefusesThePublicGroup(t *testing.T) {
 
 func TestGatexPublicGroupNameMatchesTheCatalog(t *testing.T) {
 	require.Equal(t, "gatex-public", GatexPublicGroupName)
+	require.Equal(t, "gatex-public-sub", GatexSubscriptionGroupName)
+}
+
+// subGrantSource also knows the subscription group's id.
+type subGrantSource struct {
+	*fakeGrantSource
+	sub   int64
+	known bool
+}
+
+func (s subGrantSource) SubscriptionGroup() (int64, bool) { return s.sub, s.known }
+
+// 订阅: the subscription public group serves the same catalog and is projected
+// like the public group, recognised by its id or, while that is not known, by
+// its name.
+func TestGatexSubscriptionGroupIsProjectedLikeThePublicGroup(t *testing.T) {
+	base := &fakeGrantSource{group: 8, known: true, ready: true, users: map[int64][]string{1: {"pub-a"}}}
+	installGrantSource(t, subGrantSource{fakeGrantSource: base, sub: 9, known: true})
+	key := publicKey(9, 1)
+	key.Group.Name = "renamed"
+	var seen grantSeen
+	w := doJSON(t, grantRouter(key, &seen), http.MethodPost, "/v1/chat/completions", `{"model":"granted-y"}`)
+	require.Equal(t, http.StatusNotFound, w.Code, "projected by its id: granted-y is not the member's")
+	w = doJSON(t, grantRouter(key, &seen), http.MethodPost, "/v1/chat/completions", `{"model":"pub-a"}`)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.NotSame(t, key.Group, seen.key.Group, "a projected copy")
+	require.Equal(t, []string{"pub-a"}, seen.key.Group.ModelAllowlist.Models)
+
+	// The id not known yet (or a source without it): the name still projects.
+	installGrantSource(t, subGrantSource{fakeGrantSource: base})
+	require.False(t, GatexIsPublicGroup(&service.Group{ID: 9, Name: "renamed"}))
+	require.True(t, GatexIsPublicGroup(&service.Group{ID: 9, Name: GatexSubscriptionGroupName}))
+	installGrantSource(t, base)
+	require.True(t, GatexIsPublicGroup(&service.Group{ID: 11, Name: GatexSubscriptionGroupName}))
+	require.False(t, GatexIsPublicGroup(&service.Group{ID: 9, Name: "other"}))
 }
 
 func TestGatexProjectGroupFollowsTheSnapshot(t *testing.T) {

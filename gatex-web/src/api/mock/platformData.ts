@@ -120,6 +120,7 @@ export function setMockPlaza(next: ModelPlaza): void {
 /** GateX's GET /gatex/team/me/model-aliases: gpt-5's aliases on group 2, one differing only in case (not in the plaza). */
 const defaultModelAliases = (): OwnModelAliases => ({
   group_id: 2,
+  subscription_group_id: null,
   items: [
     { alias: 'GPT-5', model: 'gpt-5' },
     { alias: 'gpt5-legacy', model: 'gpt-5' }

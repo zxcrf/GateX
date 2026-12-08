@@ -28,7 +28,7 @@ import { cacheUsage, hitRateText } from './cacheUsage'
 import { useCallBody } from './callBody'
 import CallBodySections from './CallBodySections.vue'
 import { callRequestModel } from './callStreamReply'
-import { billingLabel, durationLabel, imageParts, keyLabel, kindLabel, memberLabel, rowCost, traceId } from './usageLabels'
+import { billingLabel, durationLabel, groupLabel, imageParts, keyLabel, kindLabel, memberLabel, rowCost, traceId } from './usageLabels'
 import { outputRate, outputRateLabel } from './usageLatency'
 
 const props = defineProps<{
@@ -128,7 +128,7 @@ const basic = computed<Item[]>(() => {
     ...(props.showUpstream && r.who && !r.member ? [field('who', r.who.name === r.who.email ? r.who.email : `${r.who.name}（${r.who.email}）`)] : []),
     ...(props.showUpstream && r.user ? [field('user', r.user.email)] : []),
     field('key', keyLabel(r)),
-    field('group', r.group?.name),
+    field('group', r.group?.name ? groupLabel(r) : undefined),
     field('kind', kindLabel(r)),
     field('billing', billingLabel(r)),
     ...(props.showUpstream ? [field('upstreamEndpoint', r.upstream_endpoint)] : []),

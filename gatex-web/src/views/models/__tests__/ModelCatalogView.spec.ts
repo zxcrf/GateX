@@ -228,6 +228,55 @@ describe('ModelCatalogView: aliases (兼容名称) in two layers', () => {
     expect($$('[data-test=model-aliases]')).toHaveLength(0)
   })
 
+  it('the catalog subscription group lists the same models: folded into the public group, which says so; both are 模型目录', async () => {
+    const model = (name: string) => ({ name, platform: 'openai', pricing: { billing_mode: 'token', input_price: 1e-6, output_price: 2e-6, cache_write_price: null, cache_read_price: null, per_request_price: null, intervals: [] }, official_pricing: null })
+    const group = (id: number, name: string, subscription_type: string) => ({
+      id,
+      name,
+      description: '',
+      platform: 'composite',
+      subscription_type,
+      rate_multiplier: 1,
+      peak_rate_enabled: false,
+      peak_start: '',
+      peak_end: '',
+      peak_rate_multiplier: 1,
+      is_exclusive: true,
+      models: [model('deepseek-v4'), model('legacy-ds')]
+    })
+    const plaza = { description: '', groups: [group(41, 'gatex-public', 'standard'), group(42, 'gatex-public-sub', 'subscription')] } as never
+    await mount('bob@gatex.dev', () => {
+      setMockPlaza(plaza)
+      setMockModelAliases({ group_id: 41, subscription_group_id: 42, items: [{ alias: 'legacy-ds', model: 'deepseek-v4' }] })
+    })
+    expect($$('[data-test^=catalog-group-]').map((g) => g.getAttribute('data-test'))).toEqual(['catalog-group-41'])
+    expect($('[data-test=catalog-group-41] h2')!.textContent).toBe('模型目录')
+    expect($('[data-test=group-subscription-too]')!.textContent).toBe('可用订阅额度')
+    expect($('[data-test=group-subscription-too]')!.getAttribute('title')).toContain('订阅计费')
+    expect($('[data-test=catalog-count]')!.textContent).toBe('1 个模型，1 个分组')
+    expect(aliasTags(rows(41)[0])).toEqual(['legacy-ds'])
+    cleanup()
+    cap.stop()
+
+    // The alias list unread: the two are told apart by name.
+    await mount('bob@gatex.dev', () => {
+      setMockPlaza(plaza)
+      setMockFault({ method: 'GET', path: '/gatex/team/me/model-aliases', status: 500, body: { code: 500, message: 'boom' }, times: 1 })
+    })
+    expect($$('[data-test^=catalog-group-]').map((g) => g.getAttribute('data-test'))).toEqual(['catalog-group-41'])
+    cleanup()
+    cap.stop()
+
+    // The subscription group alone (no public group to fold it into): shown, with its aliases.
+    await mount('bob@gatex.dev', () => {
+      setMockPlaza({ description: '', groups: [group(42, 'gatex-public-sub', 'subscription')] } as never)
+      setMockModelAliases({ group_id: 41, subscription_group_id: 42, items: [{ alias: 'legacy-ds', model: 'deepseek-v4' }] })
+    })
+    expect($('[data-test=catalog-group-42] h2')!.textContent).toBe('模型目录')
+    expect($('[data-test=group-subscription-too]')).toBeNull()
+    expect(aliasTags(rows(42)[0])).toEqual(['legacy-ds'])
+  })
+
   it('no alias: 兼容 says so', async () => {
     await mount('bob@gatex.dev', () => setMockModelAliases({ group_id: 2, items: [] }))
     expect($('[data-test=catalog-alias-error]')).toBeNull()

@@ -74,13 +74,26 @@ func loadGatexModelGrantSource() GatexModelGrantSource {
 // never turn the public group into an unprojected one.
 const GatexPublicGroupName = "gatex-public"
 
-// gatexIsPublicGroup reports whether g is the public group: its id, or its
-// name (fail closed while the id is unknown or out of date). src may be nil.
+// GatexSubscriptionGroupName is the name of the subscription public group
+// (catalog.SubscriptionGroupName): the same catalog, of upstream's
+// subscription type (订阅). It is projected exactly like the public group.
+const GatexSubscriptionGroupName = "gatex-public-sub"
+
+// GatexSubscriptionGroupSource is implemented by a source that also knows
+// the subscription public group's id (0 while none exists; known=false while
+// it could not be read yet, when the group is recognised by its name).
+type GatexSubscriptionGroupSource interface {
+	SubscriptionGroup() (id int64, known bool)
+}
+
+// gatexIsPublicGroup reports whether g is one of the public groups (the
+// public group or the subscription one): its id, or its name (fail closed
+// while the id is unknown or out of date). src may be nil.
 func gatexIsPublicGroup(src GatexModelGrantSource, g *service.Group) bool {
 	if g == nil {
 		return false
 	}
-	if g.Name == GatexPublicGroupName {
+	if g.Name == GatexPublicGroupName || g.Name == GatexSubscriptionGroupName {
 		return true
 	}
 	if src == nil {
@@ -89,6 +102,11 @@ func gatexIsPublicGroup(src GatexModelGrantSource, g *service.Group) bool {
 	id, name, known := src.PublicGroup()
 	if known && id > 0 && g.ID == id {
 		return true
+	}
+	if sub, ok := src.(GatexSubscriptionGroupSource); ok {
+		if sid, known := sub.SubscriptionGroup(); known && sid > 0 && g.ID == sid {
+			return true
+		}
 	}
 	return name != "" && g.Name == name
 }

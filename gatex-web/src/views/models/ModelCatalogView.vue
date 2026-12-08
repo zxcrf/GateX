@@ -49,9 +49,10 @@
 
       <section v-for="g in aliasesFailed ? [] : shown" :key="g.id" class="overflow-hidden rounded-lg border border-border bg-surface" :data-test="`catalog-group-${g.id}`">
         <header class="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-4 py-3">
-          <h2 class="gx-card-title">{{ g.name }}</h2>
+          <h2 class="gx-card-title">{{ titleOf(g) }}</h2>
           <GxTag tone="neutral">{{ g.platform }}</GxTag>
           <GxTag v-if="g.subscription_type === 'subscription'" tone="brand">{{ t('usage.billing.subscription') }}</GxTag>
+          <GxTag v-else-if="folded && isPublic(g)" tone="brand" :title="t('models.subscriptionTooHint')" data-test="group-subscription-too">{{ t('models.subscriptionToo') }}</GxTag>
           <span class="text-body text-fg-muted tabular-nums" data-test="group-rate">{{ t('models.rate', { rate: rateOf(g) }) }}</span>
           <span v-if="g.peak_rate_enabled" class="text-body text-fg-muted tabular-nums" data-test="group-peak">{{ t('models.peak', { start: g.peak_start, end: g.peak_end, rate: g.peak_rate_multiplier }) }}</span>
           <p v-if="g.description && !isCatalogOwnedNote(g.description)" class="w-full text-body text-fg-muted" data-test="group-desc">{{ g.description }}</p>
@@ -88,6 +89,7 @@ import { MarkdownLite, Page, TableEmpty } from '@/components/house'
 import { useAsyncResource } from '@/composables/useAsyncResource'
 import { useFeaturesStore } from '@/stores/features'
 import { useSessionStore } from '@/stores/session'
+import { isCatalogGroup, PUBLIC_GROUP_NAME, SUBSCRIPTION_GROUP_NAME } from '@/utils/groupLabel'
 import { billingMode, effectiveRate, officialPerMillion, paidPerMillion, requestPrices, requestRate, tierLabel, tokenIntervals, usesIndependentMediaRate } from './plazaPricing'
 
 /**
@@ -119,7 +121,7 @@ const kind = ref<Kind>('standard')
 const kindOptions = computed(() => (['standard', 'alias'] as const).map((k) => ({ value: k, label: t(`models.kind.${k}`) })))
 
 /** No alias known: every model is listed as it comes (also when the alias list could not be read). */
-const NO_ALIASES: OwnModelAliases = { group_id: null, items: [] }
+const NO_ALIASES: OwnModelAliases = { group_id: null, subscription_group_id: null, items: [] }
 
 const notEnabled = ref(false)
 const plaza = useAsyncResource(async (signal) => {
@@ -148,7 +150,18 @@ const plaza = useAsyncResource(async (signal) => {
 /** Off by the public setting `model_plaza_enabled`, or by the endpoint's 404. */
 const disabled = computed(() => notEnabled.value || (features.loaded && features.flags.model_plaza_enabled === false))
 
-const groups = computed(() => plaza.data.value?.groups ?? [])
+const allGroups = computed(() => plaza.data.value?.groups ?? [])
+/** The catalog's two groups: by the ids the alias list gives, else (that list not read) by their names. */
+const isPublicGroup = (g: PlazaGroup) => (aliasList.value.group_id !== null ? g.id === aliasList.value.group_id : g.name === PUBLIC_GROUP_NAME)
+const isSubscriptionGroup = (g: PlazaGroup) => (aliasList.value.subscription_group_id ? g.id === aliasList.value.subscription_group_id : g.name === SUBSCRIPTION_GROUP_NAME)
+/**
+ * The subscription group lists the public group's models at the same prices (only the billing differs), so with
+ * both in the plaza it is folded into the public group, which says so.
+ */
+const folded = computed(() => allGroups.value.some(isPublicGroup) && allGroups.value.some(isSubscriptionGroup))
+const groups = computed(() => (folded.value ? allGroups.value.filter((g) => !isSubscriptionGroup(g)) : allGroups.value))
+/** The catalog's groups (by name) are 模型目录; any other by its own name. */
+const titleOf = (g: PlazaGroup) => (isCatalogGroup(g.name) ? t('groupLabel.catalog') : g.name)
 const keyword = ref('')
 /** Why the alias list could not be read (null: it was, or the page is not loaded). */
 const aliasError = computed(() => plaza.data.value?.aliasError ?? null)
@@ -168,8 +181,8 @@ const aliasesOf = computed(() => {
   for (const names of out.values()) names.sort(byName)
   return out
 })
-/** Aliases exist on the public group only. */
-const isPublic = (g: PlazaGroup) => aliasList.value.group_id !== null && g.id === aliasList.value.group_id
+/** Aliases exist on the catalog's groups only (the public group, and the subscription group shown alone). */
+const isPublic = (g: PlazaGroup) => (aliasList.value.group_id !== null && g.id === aliasList.value.group_id) || (!!aliasList.value.subscription_group_id && g.id === aliasList.value.subscription_group_id)
 
 /**
  * One table row. The arithmetic is plazaPricing.ts (upstream's rule): a token model's four prices are per

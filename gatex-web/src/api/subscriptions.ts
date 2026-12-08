@@ -158,3 +158,19 @@ export async function listSubscriptionGroups(signal?: AbortSignal): Promise<Admi
   const { data } = await http.get<AdminGroup[]>('/admin/groups/all', { signal })
   return data.filter((g) => g.subscription_type === 'subscription' && g.status === 'active')
 }
+
+/** A subscription group's quota per period, in the platform's currency (yuan): `null` = unlimited, 0 = none. */
+export interface GroupLimits {
+  daily_limit_usd: number | null
+  weekly_limit_usd: number | null
+  monthly_limit_usd: number | null
+}
+
+/**
+ * Sets a subscription group's quota: upstream PUT /admin/groups/:id with the three limits only (a missing field is
+ * left alone, `null` clears a limit: unlimited). Each subscription of the group counts against it on its own.
+ * GateX's catalog keeps the subscription group's models and routes but never writes its quota.
+ */
+export async function updateGroupLimits(id: number, limits: Partial<GroupLimits>): Promise<AdminGroup> {
+  return (await http.put<AdminGroup>(`/admin/groups/${id}`, limits)).data
+}

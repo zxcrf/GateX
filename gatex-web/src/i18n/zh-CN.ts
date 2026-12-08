@@ -136,6 +136,8 @@ export default {
     aliases: '兼容名称',
     aliasOf: '指向 {model}',
     aliasCount: '{models} 个兼容名称',
+    subscriptionToo: '可用订阅额度',
+    subscriptionTooHint: '这些模型也可以用订阅额度调用：在 API 密钥里选择「订阅计费」，价格相同，从订阅额度中扣除。',
     aliasEmpty: '暂无兼容名称',
     aliasLoadFailed: '兼容名称加载失败',
     aliasLoadFailedDetail: '兼容名称加载失败：{message}',
@@ -2270,6 +2272,12 @@ export default {
     emptyMembers: '还没有绑定成员',
     emptyKeys: '还没有绑定密钥'
   },
+  groupLabel: {
+    balance: '余额计费',
+    subscription: '订阅计费',
+    subscriptionOf: '{name}（订阅）',
+    catalog: '模型目录'
+  },
   keys: {
     scope: '管理当前团队身份下的 API 密钥',
     create: '新建密钥',
@@ -2289,7 +2297,7 @@ export default {
     col: {
       name: '名称',
       key: '密钥',
-      group: '分组',
+      group: '计费方式',
       status: '状态',
       usage: '用量 / 额度',
       expiresAt: '过期时间',
@@ -2301,7 +2309,7 @@ export default {
       search: '搜索',
       searchPlaceholder: '名称或密钥',
       status: '状态',
-      group: '分组',
+      group: '计费方式',
       all: '全部'
     },
     status: {
@@ -2339,9 +2347,12 @@ export default {
       customKeyTooLong: '密钥不能超过 128 个字符',
       customKeyInvalidChars: '密钥只能包含英文字母、数字、下划线和连字符',
       nameTooLong: '名称不能超过 100 个字符（& < > " \' 在服务端按多个字符计算）',
-      group: '分组',
-      groupPlaceholder: '选择分组',
-      groupRequired: '请选择分组',
+      group: '计费方式',
+      groupPlaceholder: '选择计费方式',
+      groupRequired: '请选择计费方式',
+      billingBalance: '按量计费：调用费用从你的余额中扣除。',
+      billingSubscription: '订阅计费：调用消耗你的订阅额度（按日、周、月计），不扣余额；额度用完或订阅到期后，这把密钥暂停可用。',
+      billingNoSubscription: '如需订阅计费，请联系平台管理员为你分配订阅。',
       quota: '额度（元）',
       quotaHint: '留空或 0 表示不限额',
       numberInvalid: '请输入不小于 0 的数字',
@@ -2671,7 +2682,18 @@ export default {
       restoreTitle: '恢复订阅',
       restoreMessage: '恢复「{name}」的订阅「{group}」？按原到期时间生效（原到期已过的，恢复后显示为已过期）；若该成员已另有此分组的订阅，会恢复失败。',
       restored: '已恢复订阅',
-      membersLoading: '正在读取团队'
+      membersLoading: '正在读取团队',
+      quota: '订阅额度',
+      quotaTitle: '订阅额度',
+      quotaIntro: '每份订阅按这里的额度分别计算：成员在一个周期内用满后，绑定该分组的密钥暂停，到下个周期恢复。',
+      quotaDaily: '日额度（元）',
+      quotaWeekly: '周额度（元）',
+      quotaMonthly: '月额度（元）',
+      quotaHint: '留空表示不限；填 0 表示该周期不允许使用。',
+      quotaInvalid: '请输入不小于 0 的金额',
+      quotaSaved: '已保存订阅额度',
+      quotaUnchanged: '额度没有变化',
+      quotaSave: '保存'
     }
   }
 }
