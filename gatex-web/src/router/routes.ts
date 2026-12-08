@@ -267,6 +267,12 @@ export const routes: RouteRecordRaw[] = [
     meta: { titleKey: 'nav.platformSettings', access: 'member', roles: PLATFORM_ROLES, layout: 'app' }
   },
   {
+    path: '/platform/higress-import',
+    name: 'platform-higress-import',
+    component: () => import('@/views/platform/higress/HigressImportView.vue'),
+    meta: { titleKey: 'nav.higressImport', access: 'member', roles: PLATFORM_ROLES, layout: 'app' }
+  },
+  {
     // Reached through the 423 handler (http.ts); platform administrators only, never in the menu.
     path: '/platform/compliance',
     name: 'compliance',

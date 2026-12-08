@@ -41,8 +41,8 @@ type gatexFixedPassthroughRoute struct {
 const gatexFixedPassthroughKey = "gatex.fixed_passthrough"
 
 // gatexFixedPassthroughDefaultRoutes are the customer's private small models
-// (飞书表格「小模型汇总」, 16 models, read 2026-12-05): each served at its own
-// upstream path under its catalog code.
+// (飞书表格「小模型汇总」, 16 models, read 2026-12-05, plus ocr-base64 added
+// 2026-12-08): each served at its own upstream path under its catalog code.
 var gatexFixedPassthroughDefaultRoutes = []gatexFixedPassthroughRoute{
 	{Path: "/v1/asr", Model: "funasr-audio"},
 	{Path: "/tuling/asr/v21/ist/async/process", Model: "asr-async-process"},
@@ -60,6 +60,7 @@ var gatexFixedPassthroughDefaultRoutes = []gatexFixedPassthroughRoute{
 	{Path: "/image_feature", Model: "pg-image-feature"},
 	{Path: "/qwen3/v1/embeddings", Model: "qwen3-embedding-0.6b"},
 	{Path: "/qwen3/v1/rerank", Model: "qwen3-reranker-0.6b"},
+	{Path: "/ocr/ocr_base64", Model: "ocr-base64"},
 }
 
 // loadGatexFixedPassthroughConfig reads gatex.fixed_passthrough (enabled also

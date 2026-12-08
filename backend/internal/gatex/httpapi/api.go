@@ -89,6 +89,9 @@ type Deps struct {
 	// LogMirror backs GET/PUT/DELETE /admin/log-mirror and POST
 	// /admin/log-mirror/test. Optional: without it the routes are not mounted.
 	LogMirror LogMirror
+	// HigressImport backs /admin/higress-import (carrying a Higress gateway's
+	// consumers over). Optional: without it the routes are not mounted.
+	HigressImport HigressImport
 	// SystemSettings backs GET/PATCH /admin/settings. Optional: without it the
 	// routes are not mounted.
 	SystemSettings SystemSettings
@@ -252,6 +255,7 @@ func (a *API) Register(r gin.IRouter) {
 		ad.DELETE("/log-mirror", a.deleteLogMirror)
 		ad.POST("/log-mirror/test", a.testLogMirror)
 	}
+	a.registerHigressImport(ad)
 	if a.d.SystemSettings != nil {
 		ad.GET("/settings", a.getSystemSettings)
 		ad.PATCH("/settings", a.patchSystemSettings)

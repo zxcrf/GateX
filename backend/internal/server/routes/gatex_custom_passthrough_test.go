@@ -52,13 +52,13 @@ func TestGatexFixedPassthroughConfigValidation(t *testing.T) {
 	require.Equal(t, []gatexFixedPassthroughRoute{{Path: "/gc_tele/asr", Model: "whisper-asr"}}, cfg.Routes, "a routes list replaces the built-in one")
 }
 
-// Without a routes list the built-in 16 paths are used, switched off unless
+// Without a routes list the built-in 17 paths are used, switched off unless
 // the switch says otherwise (the configuration file or the environment).
 func TestGatexFixedPassthroughDefaults(t *testing.T) {
 	cfg, err := loadGatexFixedPassthroughConfig(viper.New())
 	require.NoError(t, err)
 	require.False(t, cfg.Enabled, "off by default")
-	require.Len(t, cfg.Routes, 16)
+	require.Len(t, cfg.Routes, 17)
 	require.Contains(t, cfg.Routes, gatexFixedPassthroughRoute{Path: "/gc_tele/asr", Model: "whisper-asr"})
 
 	v := viper.New()
@@ -76,7 +76,7 @@ func TestGatexFixedPassthroughDefaults(t *testing.T) {
 	cfg, err = loadGatexFixedPassthroughConfig(v)
 	require.NoError(t, err)
 	require.True(t, cfg.Enabled, "the environment switches it on")
-	require.Len(t, cfg.Routes, 16)
+	require.Len(t, cfg.Routes, 17)
 }
 
 // The configured paths are served as they are: the model comes from the
@@ -117,7 +117,7 @@ func TestGatexFixedPassthroughRoutes(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, send(http.MethodPost, "/gc_tele/asr/extra", `{}`).Code, "only the configured paths")
 }
 
-// The built-in 16 paths (the customer's small models) register next to every
+// The built-in 17 paths (the customer's small models) register next to every
 // gateway route without a collision.
 func TestGatexFixedPassthroughDefaultsRegister(t *testing.T) {
 	routes := make([]map[string]any, 0, len(gatexFixedPassthroughDefaultRoutes))

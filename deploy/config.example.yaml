@@ -1363,7 +1363,7 @@ image_storage:
 # 「模型供应商」里配置的账号（协议选「私有协议透传」，Base URL 填完整服务地址），
 # 每次调用记一条零费用记录。带有效 GateX Key 的调用记在该 Key 名下；不带 Key 或
 # 带的不是 GateX Key 时放行，记在 GateX 自动创建的系统账号「小模型固定入口」名下。
-# 客户的 16 条路径已内置，现场只需打开开关（或环境变量 GATEX_FIXED_PASSTHROUGH_ENABLED=true）。
+# 客户的 17 条路径已内置，现场只需打开开关（或环境变量 GATEX_FIXED_PASSTHROUGH_ENABLED=true）。
 # 需要增删路径时再写 routes（整体替换内置列表），例如：
 #   routes:
 #     - { path: /gc_tele/asr, model: whisper-asr }

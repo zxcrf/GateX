@@ -26,6 +26,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/catalog"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/domain"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/grants"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/higressimport"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/httpapi"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/live"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/logincaptcha"
@@ -427,7 +428,11 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		m.probeStore = pauseprobe.NewStore(d.Redis)
 		probes = m.probeStore
 	}
-	m.api, err = httpapi.New(httpapi.Deps{Live: m.liveCluster, LogMirror: m.logMirror, Auth: auth, Team: team, Usage: m.Usage, RateLimits: m.RateLimits, Store: st, Users: d.Users,
+	var higress httpapi.HigressImport
+	if d.DB != nil {
+		higress = higressimport.New(d.DB, team, m.Grants)
+	}
+	m.api, err = httpapi.New(httpapi.Deps{Live: m.liveCluster, LogMirror: m.logMirror, HigressImport: higress, Auth: auth, Team: team, Usage: m.Usage, RateLimits: m.RateLimits, Store: st, Users: d.Users,
 		Captcha: captcha, MathCaptcha: math, Ready: m.ready, Preflight: m.preflight,
 		JWTAuth: d.JWTAuth, AdminAuth: d.AdminAuth, AuditLog: d.AuditLog, LoginLimit: d.LoginLimit, Heavy: d.Heavy,
 		Global: d.Global, BackendModeGuard: d.BackendModeGuard, AdminCompliance: d.AdminCompliance,

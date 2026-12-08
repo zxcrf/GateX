@@ -47,7 +47,8 @@ describe('visibleMenu (docs/gatex/v1-plan.md section 2)', () => {
 
   it('the 系统 section holds the six native pages, 用量审计 after 审计日志, 系统设置 last (where AIStack has it)', () => {
     const system = visibleMenu(menu, ['platform_admin']).find((s) => s.key === 'system')!.children!
-    expect(system.map((c) => c.key)).toEqual(['p-people', 'p-announcements', 'p-audit', 'p-usage-audit', 'p-system', 'p-settings'])
+    expect(system.map((c) => c.key)).toEqual(['p-people', 'p-announcements', 'p-audit', 'p-usage-audit', 'p-system', 'p-settings', 'p-higress-import'])
+    expect(system.find((c) => c.key === 'p-higress-import')).toMatchObject({ to: '/platform/higress-import', labelKey: 'nav.higressImport', roles: ['platform_admin'] })
     expect(system.find((c) => c.key === 'p-usage-audit')).toMatchObject({ to: '/platform/usage-audit', labelKey: 'nav.usageAudit', roles: ['platform_admin'] })
     expect(system.every((c) => typeof c.to === 'string' && c.to.startsWith('/platform/'))).toBe(true)
     expect(system.find((c) => c.key === 'p-settings')).toMatchObject({ to: '/platform/settings', labelKey: 'nav.platformSettings', roles: ['platform_admin'] })

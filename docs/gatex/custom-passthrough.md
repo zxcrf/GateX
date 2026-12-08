@@ -1,10 +1,10 @@
 # 私有协议小模型固定入口
 
-客户「小模型汇总」表（飞书表格 小模型汇总，2026-12-05 读取，16 个模型）全部经此入口接入。调用方按上游原路径调用，请求不用做任何修改，只是把地址指向 GateX。
+客户「小模型汇总」表（飞书表格 小模型汇总，2026-12-05 读取，16 个模型）加上 2026-12-08 补充的 ocr-base64，共 17 个模型，全部经此入口接入。调用方按上游原路径调用，请求不用做任何修改，只是把地址指向 GateX。
 
 ## 语义
 
-- 入口：下表 16 条路径已内置在代码里（如 `POST /gc_tele/asr`），接受任意方法，每条路径对应一个模型编码。全局开关 `gatex.fixed_passthrough.enabled` 默认关闭，关闭时这些路径不注册，访问返回 404。
+- 入口：下表 17 条路径已内置在代码里（如 `POST /gc_tele/asr`），接受任意方法，每条路径对应一个模型编码。全局开关 `gatex.fixed_passthrough.enabled` 默认关闭，关闭时这些路径不注册，访问返回 404。
 - 谁调的：
   - 带了有效的 GateX Key（`Authorization: Bearer`、`x-api-key` 或 `x-goog-api-key`），这条调用就算这个 Key 的。GateX Key 照常校验：已禁用或已过期就拒绝，不会被替换成系统 Key 放行。
   - 没带 Key，或者带的不是 GateX Key（Higress 的旧 Key、上游自己的 Key），就放行，记在系统账号「小模型固定入口」名下，同时记下客户端 IP。
@@ -35,7 +35,7 @@ gatex:
 
 或者设环境变量 `GATEX_FIXED_PASSTHROUGH_ENABLED=true`（环境变量优先）。实例按顺序找第一个存在的配置文件：`CONFIG_FILE` 指定的文件；没设时依次找 `$DATA_DIR/config.yaml`、`/app/data/config.yaml`、`./config.yaml`、`./config/config.yaml`、`/etc/sub2api/config.yaml`。
 
-- 要增删路径时才写 `routes`，它整体替换内置列表：`routes: [{ path: /gc_tele/asr, model: whisper-asr }, ...]`。路径必须是不带通配符、query、`..` 的静态绝对路径，不能重复。与网关已有路由冲突时进程启动失败，日志会指出是哪一条。内置的 16 条已有测试确认和全部网关路由不冲突。
+- 要增删路径时才写 `routes`，它整体替换内置列表：`routes: [{ path: /gc_tele/asr, model: whisper-asr }, ...]`。路径必须是不带通配符、query、`..` 的静态绝对路径，不能重复。与网关已有路由冲突时进程启动失败，日志会指出是哪一条。内置的 17 条已有测试确认和全部网关路由不冲突。
 - 旧 Higress Key 想按原调用方区分时，可以把旧 Key 以原值（`custom_key`）建成 GateX Key，挂在对应成员名下，调用方不用改，调用会记到各自名下（这时按成员校验模型授权）。
 
 ## 管理员接入一个模型
@@ -62,6 +62,7 @@ gatex:
 | /image_feature | pg-image-feature | embedding | — |
 | /qwen3/v1/embeddings | qwen3-embedding-0.6b | embedding | 需要 |
 | /qwen3/v1/rerank | qwen3-reranker-0.6b | rerank | 需要 |
+| /ocr/ocr_base64 | ocr-base64 | image | — |
 
 向量和重排也走这条路：请求体里的 `model`（如 `qwen3-embedding-0.6B`）原样发给上游，不需要和编码一致。
 

@@ -71,7 +71,7 @@ describe('AppSidebar menu per role (v1-plan section 2)', () => {
       '模型供应商', '模型目录', '路由策略', '限流策略',
       '调用明细', '账单 & 充值',
       '团队管理', '模型授权',
-      '用户管理', '公告管理', '审计日志', '用量审计', '系统状态', '系统设置'
+      '用户管理', '公告管理', '审计日志', '用量审计', '系统状态', '系统设置', 'Higress 迁移'
     ])
     const href = (label: string) => $$('nav a').find((a) => a.textContent!.trim() === label)!.getAttribute('href')
     expect(href('仪表盘')).toBe('/platform/dashboard')
@@ -88,6 +88,7 @@ describe('AppSidebar menu per role (v1-plan section 2)', () => {
     expect(href('用户管理')).toBe('/platform/users')
     expect(href('系统状态')).toBe('/platform/system')
     expect(href('系统设置')).toBe('/platform/settings')
+    expect(href('Higress 迁移')).toBe('/platform/higress-import')
     expect($$('nav a').some((a) => a.getAttribute('href')!.startsWith('/console'))).toBe(false)
     expect($$('[data-test=external-mark]')).toHaveLength(0)
     expect(cap.where('GET', '/settings/public')).toHaveLength(1)
@@ -98,7 +99,7 @@ describe('AppSidebar menu per role (v1-plan section 2)', () => {
     const { answered } = await open('admin@gatex.dev', 0, '/dashboard', () => setMockFlags({ model_plaza_enabled: false, ops_monitoring_enabled: false }))
     await answered()
     await settled()
-    expect(labels()).toHaveLength(17)
+    expect(labels()).toHaveLength(18)
     expect(labels()).toEqual(expect.arrayContaining(['运维监控', '模型目录', '系统设置']))
   })
 })

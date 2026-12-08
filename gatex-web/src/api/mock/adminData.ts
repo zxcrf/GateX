@@ -6,6 +6,7 @@
  * `setMockComplianceRequired(true)` makes every `/gatex/admin/*` route answer 423
  * ADMIN_COMPLIANCE_ACK_REQUIRED until POST /admin/compliance/accept succeeds with the expected phrase.
  */
+import { higressRoutes, resetHigressData } from './higressData'
 import { mockSchedulerSettings } from './routingData'
 import { mockMembershipsOf, mockPersons } from './teamData'
 import { mockUserErrorViewAllowed, setMockUserErrorView } from './usageRecordsData'
@@ -190,6 +191,7 @@ export function resetAdminData(): void {
   smtpPassword = ''
   sentTestMails = []
   logMirror = defaultLogMirror()
+  resetHigressData()
   retention = defaultRetention()
   complianceRequired = false
   queue = { count: 3, oldest: 125 }
@@ -234,6 +236,7 @@ export function adminRoutes(ctx: AdminCtx): Record<string, Handler> {
   }
 
   return {
+    ...higressRoutes(admin, ctx.fail),
     'GET /admin/compliance': (c) => {
       if (!ctx.platform(c)) ctx.fail(403, 'FORBIDDEN', 'Admin access required')
       return status()
