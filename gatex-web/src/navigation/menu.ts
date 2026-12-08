@@ -1,7 +1,7 @@
 import type { RouteLocationRaw } from 'vue-router'
 import type { Role } from '@/api/types'
 import type { GxIconName } from '@/components/icons'
-import { DASHBOARD_HOME, MY_DASHBOARD, MY_USAGE, USAGE_HOME } from './home'
+import { BILLING_HOME, DASHBOARD_HOME, MY_BILLING, MY_DASHBOARD, MY_USAGE, USAGE_HOME } from './home'
 
 /**
  * Upstream feature flags a menu entry can depend on: `model_plaza_enabled` from GET /settings/public, and
@@ -74,8 +74,9 @@ export const menu: MenuItem[] = [
       // One entry for the own, the team and the platform-wide list (/usage, /usage/team, /usage/all), opening on the
       // widest view the role has, like 仪表盘 (navigation/home.ts).
       { key: 'usage', labelKey: 'nav.usage', icon: 'history', to: MY_USAGE, toFor: USAGE_HOME, activeFor: ['/usage'] },
-      // One entry for the own, the team and the platform-wide figures (/billing, /billing/team, /billing/all).
-      { key: 'bills', labelKey: 'nav.billing', icon: 'creditCard', to: '/billing', activeFor: ['/billing'] }
+      // One entry for the own, the team and the platform-wide figures (/billing, /billing/team, /billing/all), opening
+      // on the widest view the role has, like 调用明细.
+      { key: 'bills', labelKey: 'nav.billing', icon: 'creditCard', to: MY_BILLING, toFor: BILLING_HOME, activeFor: ['/billing'] }
     ]
   },
   {

@@ -174,18 +174,18 @@ describe('账单 & 充值 · 我的账单', () => {
     expect(tableRows('own-transfers').map((r) => cellsOf(r)[3])).toEqual(['团队管理员'])
   })
 
-  it('every scope link is offered by role: the platform administrator gets 我的 / 团队 / 全平台, and no console link', async () => {
+  it('every scope link is offered by role, widest first: the platform administrator gets 全平台 / 团队 / 我的, and no console link', async () => {
     await open('admin@gatex.dev', '/billing')
     expect($$('[data-test=billing-scope] a').map((a) => [a.textContent!.trim(), a.getAttribute('href')])).toEqual([
-      ['我的', '/billing'],
+      ['全平台', '/billing/all'],
       ['团队', '/billing/team'],
-      ['全平台', '/billing/all']
+      ['我的', '/billing']
     ])
     expect($('[data-test=billing-console-link]')).toBeNull()
     expect($$('a').some((a) => a.getAttribute('href')?.startsWith('/console'))).toBe(false)
     cleanup()
     await open('alice@gatex.dev', '/billing')
-    expect($$('[data-test=billing-scope] a').map((a) => a.textContent!.trim())).toEqual(['我的', '团队'])
+    expect($$('[data-test=billing-scope] a').map((a) => a.textContent!.trim())).toEqual(['团队', '我的'])
     expect($('[data-test=billing-console-link]')).toBeNull()
   })
 })
