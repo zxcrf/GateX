@@ -16,15 +16,22 @@ const (
 	SourceNone Source = "none"
 )
 
-// Policy is a named set of rules.
+// Policy is a named set of rules: the base rules, and the scheduled periods
+// whose rules replace them while the clock is inside one (schedule.go).
 type Policy struct {
 	ID          int64
 	Name        string
 	Description string
 	Rules       Rules
-	IsDefault   bool
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	Schedules   []Schedule
+	// Timezone is the stored IANA zone the periods are read in ("" for a row
+	// written before periods existed).
+	Timezone  string
+	IsDefault bool
+	CreatedAt time.Time
+	UpdatedAt time.Time
+	// loc is Timezone resolved (nil when empty or unknown).
+	loc *time.Location
 }
 
 // Effective is the policy that applies to one subject.
@@ -83,14 +90,20 @@ func (s *snapshot) forKey(keyID int64) Effective {
 }
 
 // subjects lists the counters a request of (userID, keyID) is checked
-// against: the member row and the key, each only when its policy has rules.
-func (s *snapshot) subjects(userID, keyID int64) []subject {
+// against at now: the member row and the key, each only when the rules its
+// policy has in force then are not empty. fallback is the zone of a policy
+// without a stored one.
+func (s *snapshot) subjects(userID, keyID int64, now time.Time, fallback *time.Location) []subject {
 	out := make([]subject, 0, 2)
-	if e := s.forUser(userID); e.Policy != nil && !e.Policy.Rules.Empty() && userID > 0 {
-		out = append(out, subject{kind: subjectMember, id: userID, rules: e.Policy.Rules})
+	if e := s.forUser(userID); e.Policy != nil && userID > 0 {
+		if r, _ := e.Policy.RulesAt(now, fallback); !r.Empty() {
+			out = append(out, subject{kind: subjectMember, id: userID, rules: r})
+		}
 	}
-	if e := s.forKey(keyID); e.Policy != nil && !e.Policy.Rules.Empty() {
-		out = append(out, subject{kind: subjectKey, id: keyID, rules: e.Policy.Rules})
+	if e := s.forKey(keyID); e.Policy != nil {
+		if r, _ := e.Policy.RulesAt(now, fallback); !r.Empty() {
+			out = append(out, subject{kind: subjectKey, id: keyID, rules: r})
+		}
 	}
 	return out
 }

@@ -49,19 +49,19 @@ func TestNormalizeSortsAndValidates(t *testing.T) {
 }
 
 func TestPolicyInputNormalize(t *testing.T) {
-	in, err := PolicyInput{Name: "  标准  ", Description: " d "}.normalize()
+	in, err := PolicyInput{Name: "  标准  ", Description: " d "}.normalize("UTC")
 	require.NoError(t, err)
 	require.Equal(t, "标准", in.Name)
 	require.Equal(t, "d", in.Description)
-	_, err = PolicyInput{Name: "   "}.normalize()
+	_, err = PolicyInput{Name: "   "}.normalize("UTC")
 	require.ErrorIs(t, err, ErrInvalidPolicy)
 	long := make([]rune, maxNameLen+1)
 	for i := range long {
 		long[i] = '名'
 	}
-	_, err = PolicyInput{Name: string(long)}.normalize()
+	_, err = PolicyInput{Name: string(long)}.normalize("UTC")
 	require.ErrorIs(t, err, ErrInvalidPolicy)
-	_, err = PolicyInput{Name: string(long[:maxNameLen])}.normalize()
+	_, err = PolicyInput{Name: string(long[:maxNameLen])}.normalize("UTC")
 	require.NoError(t, err, "the bound counts characters, not bytes")
 }
 
@@ -117,15 +117,15 @@ func TestResolver(t *testing.T) {
 	require.Equal(t, SourceNone, s.forKey(501).Source, "keys never fall back to the default")
 
 	// subjects: both member row and key, empty policies skipped.
-	subs := s.subjects(100, 500)
+	subs := s.subjects(100, 500, time.Unix(0, 0), time.UTC)
 	require.Len(t, subs, 2)
 	require.Equal(t, subjectMember, subs[0].kind)
 	require.Equal(t, int64(100), subs[0].id)
 	require.Equal(t, subjectKey, subs[1].kind)
 	require.Equal(t, int64(500), subs[1].id)
-	require.Empty(t, s.subjects(101, 0), "exempt member, no key")
-	require.Len(t, s.subjects(102, 0), 1, "default applies")
-	require.Empty(t, s.subjects(0, 0))
+	require.Empty(t, s.subjects(101, 0, time.Unix(0, 0), time.UTC), "exempt member, no key")
+	require.Len(t, s.subjects(102, 0, time.Unix(0, 0), time.UTC), 1, "default applies")
+	require.Empty(t, s.subjects(0, 0, time.Unix(0, 0), time.UTC))
 
 	// A binding to a policy that vanished resolves like no binding.
 	s.members[103] = 99
@@ -134,7 +134,7 @@ func TestResolver(t *testing.T) {
 	// The default never applies to an upstream user without a live GateX
 	// member row (an account GateX does not manage).
 	require.Equal(t, SourceNone, s.forUser(999).Source)
-	require.Empty(t, s.subjects(999, 0))
+	require.Empty(t, s.subjects(999, 0, time.Unix(0, 0), time.UTC))
 	// A binding still applies (it only exists for a member row).
 	s.members[998] = 1
 	require.Equal(t, SourceBinding, s.forUser(998).Source)

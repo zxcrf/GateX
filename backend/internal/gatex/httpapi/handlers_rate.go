@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -21,17 +22,35 @@ type rateRuleDTO struct {
 	WindowSeconds int   `json:"window_seconds"`
 }
 
-type ratePolicyDTO struct {
-	ID           int64         `json:"id"`
+// rateScheduleDTO is one scheduled period (潮汐时段): on the listed ISO
+// weekdays (1 = Monday … 7 = Sunday) from start to end ("HH:MM"; end <= start
+// ends the next day), its rules replace the policy's base rules.
+type rateScheduleDTO struct {
 	Name         string        `json:"name"`
-	Description  string        `json:"description"`
+	Days         []int         `json:"days"`
+	Start        string        `json:"start"`
+	End          string        `json:"end"`
 	RequestRules []rateRuleDTO `json:"request_rules"`
 	TokenRules   []rateRuleDTO `json:"token_rules"`
-	IsDefault    bool          `json:"is_default"`
-	MemberCount  int           `json:"member_count"`
-	KeyCount     int           `json:"key_count"`
-	CreatedAt    time.Time     `json:"created_at"`
-	UpdatedAt    time.Time     `json:"updated_at"`
+}
+
+type ratePolicyDTO struct {
+	ID           int64             `json:"id"`
+	Name         string            `json:"name"`
+	Description  string            `json:"description"`
+	RequestRules []rateRuleDTO     `json:"request_rules"`
+	TokenRules   []rateRuleDTO     `json:"token_rules"`
+	Schedules    []rateScheduleDTO `json:"schedules"`
+	// Timezone: the IANA zone the periods are read in (stored with the policy).
+	Timezone string `json:"timezone"`
+	// ActiveSchedule: the index of the period in force now on the server, null
+	// when the base rules apply.
+	ActiveSchedule *int      `json:"active_schedule"`
+	IsDefault      bool      `json:"is_default"`
+	MemberCount    int       `json:"member_count"`
+	KeyCount       int       `json:"key_count"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 func toRules(rs []ratelimit.Rule) []rateRuleDTO {
@@ -50,14 +69,42 @@ func fromRules(rs []rateRuleDTO) []ratelimit.Rule {
 	return out
 }
 
-func toRatePolicy(p ratelimit.Policy, members, keys int) ratePolicyDTO {
-	return ratePolicyDTO{ID: p.ID, Name: p.Name, Description: p.Description, RequestRules: toRules(p.Rules.Request),
-		TokenRules: toRules(p.Rules.Token), IsDefault: p.IsDefault, MemberCount: members, KeyCount: keys,
-		CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt}
+func toSchedules(ss []ratelimit.Schedule) []rateScheduleDTO {
+	out := make([]rateScheduleDTO, 0, len(ss))
+	for _, s := range ss {
+		days := s.Days
+		if days == nil {
+			days = []int{}
+		}
+		out = append(out, rateScheduleDTO{Name: s.Name, Days: days, Start: ratelimit.FormatClock(s.Start), End: ratelimit.FormatClock(s.End),
+			RequestRules: toRules(s.Rules.Request), TokenRules: toRules(s.Rules.Token)})
+	}
+	return out
 }
 
-func toRatePolicyUse(u ratelimit.PolicyUse) ratePolicyDTO {
-	return toRatePolicy(u.Policy, u.Members, u.Keys)
+// toRatePolicy renders a policy with the period in force now (active < 0:
+// the base rules).
+func (a *API) toRatePolicy(p ratelimit.Policy, members, keys, active int) ratePolicyDTO {
+	d := ratePolicyDTO{ID: p.ID, Name: p.Name, Description: p.Description, RequestRules: toRules(p.Rules.Request),
+		TokenRules: toRules(p.Rules.Token), Schedules: toSchedules(p.Schedules), Timezone: a.d.RateLimits.ZoneOf(&p),
+		IsDefault: p.IsDefault, MemberCount: members, KeyCount: keys, CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt}
+	if active >= 0 {
+		d.ActiveSchedule = &active
+	}
+	return d
+}
+
+func (a *API) toRatePolicyUse(u ratelimit.PolicyUse) ratePolicyDTO {
+	return a.toRatePolicy(u.Policy, u.Members, u.Keys, a.d.RateLimits.ActiveSchedule(&u.Policy))
+}
+
+type rateScheduleReq struct {
+	Name         string        `json:"name" binding:"max=200"`
+	Days         []int         `json:"days" binding:"max=7"`
+	Start        string        `json:"start" binding:"max=5"`
+	End          string        `json:"end" binding:"max=5"`
+	RequestRules []rateRuleDTO `json:"request_rules" binding:"max=5"`
+	TokenRules   []rateRuleDTO `json:"token_rules" binding:"max=5"`
 }
 
 type ratePolicyReq struct {
@@ -65,13 +112,36 @@ type ratePolicyReq struct {
 	Description  string        `json:"description" binding:"max=2000"`
 	RequestRules []rateRuleDTO `json:"request_rules" binding:"max=5"`
 	TokenRules   []rateRuleDTO `json:"token_rules" binding:"max=5"`
+	// Schedules omitted (null): none on create, the periods and their zone
+	// unchanged on update. An empty array removes them all.
+	Schedules *[]rateScheduleReq `json:"schedules" binding:"omitempty,max=8,dive"`
+	// Timezone: the IANA zone of the periods; empty = the server's zone.
+	Timezone string `json:"timezone" binding:"max=64"`
 	// IsDefault omitted: false on create, the flag unchanged on update.
 	IsDefault *bool `json:"is_default"`
 }
 
-func (r ratePolicyReq) input() ratelimit.PolicyInput {
-	return ratelimit.PolicyInput{Name: r.Name, Description: r.Description, IsDefault: r.IsDefault != nil && *r.IsDefault,
-		KeepDefault: r.IsDefault == nil, Rules: ratelimit.Rules{Request: fromRules(r.RequestRules), Token: fromRules(r.TokenRules)}}
+func (r ratePolicyReq) input() (ratelimit.PolicyInput, error) {
+	in := ratelimit.PolicyInput{Name: r.Name, Description: r.Description, IsDefault: r.IsDefault != nil && *r.IsDefault,
+		KeepDefault: r.IsDefault == nil, Rules: ratelimit.Rules{Request: fromRules(r.RequestRules), Token: fromRules(r.TokenRules)},
+		KeepSchedules: r.Schedules == nil, Timezone: r.Timezone}
+	if r.Schedules == nil {
+		return in, nil
+	}
+	in.Schedules = make([]ratelimit.Schedule, 0, len(*r.Schedules))
+	for i, s := range *r.Schedules {
+		start, err := ratelimit.ParseClock(s.Start)
+		if err == nil {
+			var end int
+			if end, err = ratelimit.ParseClock(s.End); err == nil {
+				in.Schedules = append(in.Schedules, ratelimit.Schedule{Name: s.Name, Days: s.Days, Start: start, End: end,
+					Rules: ratelimit.Rules{Request: fromRules(s.RequestRules), Token: fromRules(s.TokenRules)}})
+				continue
+			}
+		}
+		return in, fmt.Errorf("%w: period %d: %s", ratelimit.ErrInvalidPolicy, i+1, strings.TrimPrefix(err.Error(), ratelimit.ErrInvalidPolicy.Error()+": "))
+	}
+	return in, nil
 }
 
 // failRate shows the validation detail of a policy (which rule is wrong); the
@@ -91,7 +161,7 @@ func (a *API) listRatePolicies(c *gin.Context) {
 		fail(c, err, nil)
 		return
 	}
-	response.Success(c, mapSlice(ps, toRatePolicyUse))
+	response.Success(c, mapSlice(ps, a.toRatePolicyUse))
 }
 
 func (a *API) getRatePolicy(c *gin.Context) {
@@ -104,7 +174,7 @@ func (a *API) getRatePolicy(c *gin.Context) {
 		fail(c, err, nil)
 		return
 	}
-	response.Success(c, toRatePolicyUse(*p))
+	response.Success(c, a.toRatePolicyUse(*p))
 }
 
 func (a *API) createRatePolicy(c *gin.Context) {
@@ -112,12 +182,17 @@ func (a *API) createRatePolicy(c *gin.Context) {
 	if !bindJSON(c, &req) {
 		return
 	}
-	p, err := a.d.RateLimits.CreatePolicy(c.Request.Context(), req.input())
+	in, err := req.input()
 	if err != nil {
 		failRate(c, err)
 		return
 	}
-	response.Created(c, toRatePolicyUse(*p))
+	p, err := a.d.RateLimits.CreatePolicy(c.Request.Context(), in)
+	if err != nil {
+		failRate(c, err)
+		return
+	}
+	response.Created(c, a.toRatePolicyUse(*p))
 }
 
 func (a *API) updateRatePolicy(c *gin.Context) {
@@ -129,12 +204,17 @@ func (a *API) updateRatePolicy(c *gin.Context) {
 	if !bindJSON(c, &req) {
 		return
 	}
-	p, err := a.d.RateLimits.UpdatePolicy(c.Request.Context(), id, req.input())
+	in, err := req.input()
 	if err != nil {
 		failRate(c, err)
 		return
 	}
-	response.Success(c, toRatePolicyUse(*p))
+	p, err := a.d.RateLimits.UpdatePolicy(c.Request.Context(), id, in)
+	if err != nil {
+		failRate(c, err)
+		return
+	}
+	response.Success(c, a.toRatePolicyUse(*p))
 }
 
 func (a *API) deleteRatePolicy(c *gin.Context) {
@@ -258,14 +338,16 @@ func toRateUsage(us []ratelimit.RuleUsage) []rateUsageDTO {
 	return out
 }
 
-func toRateSubject(v *ratelimit.SubjectView) *rateSubjectDTO {
+// toRateSubject: the usage lists are those of the rules in force now (the
+// policy's active_schedule, or its base rules).
+func (a *API) toRateSubject(v *ratelimit.SubjectView) *rateSubjectDTO {
 	if v == nil {
 		return nil
 	}
 	out := &rateSubjectDTO{Type: v.Type, ID: v.ID, NativeUserID: v.NativeUserID, Source: string(v.Source), BindingID: v.BindingID,
 		RequestUsage: toRateUsage(v.Request), TokenUsage: toRateUsage(v.Token), UsageUnavailable: v.UsageUnavailable}
 	if v.Policy != nil {
-		p := toRatePolicy(*v.Policy, 0, 0)
+		p := a.toRatePolicy(*v.Policy, 0, 0, v.ActiveSchedule)
 		out.Policy = &p
 	}
 	return out
@@ -291,5 +373,5 @@ func (a *API) effectiveRateLimits(c *gin.Context) {
 		fail(c, err, nil)
 		return
 	}
-	response.Success(c, gin.H{"member": toRateSubject(v.Member), "api_key": toRateSubject(v.APIKey)})
+	response.Success(c, gin.H{"member": a.toRateSubject(v.Member), "api_key": a.toRateSubject(v.APIKey)})
 }

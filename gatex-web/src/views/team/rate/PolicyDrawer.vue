@@ -6,6 +6,11 @@
           <GxTag v-if="policy.is_default" tone="brand">{{ t('rate.defaultTag') }}</GxTag>
           <p v-if="policy.description" class="break-all text-body text-fg-muted" data-test="rate-detail-desc">{{ policy.description }}</p>
         </div>
+        <div v-if="policy.schedules.length" class="flex flex-wrap items-center gap-2" data-test="rate-detail-base">
+          <span class="text-body font-medium text-fg">{{ t('rate.schedule.base') }}</span>
+          <span class="text-caption text-fg-muted">{{ t('rate.schedule.baseHint') }}</span>
+          <GxTag v-if="policy.active_schedule === null" tone="success">{{ t('rate.schedule.active') }}</GxTag>
+        </div>
         <div class="grid gap-3 text-body sm:grid-cols-2">
           <div>
             <p class="mb-1 text-caption text-fg-muted">{{ t('rate.col.request') }}</p>
@@ -14,6 +19,29 @@
           <div>
             <p class="mb-1 text-caption text-fg-muted">{{ t('rate.col.token') }}</p>
             <RuleList :rules="policy.token_rules" kind="token" />
+          </div>
+        </div>
+      </section>
+
+      <section v-if="policy.schedules.length" class="space-y-3 border-b border-border pb-4" data-test="rate-detail-schedules">
+        <div class="flex flex-wrap items-baseline gap-2">
+          <h4 class="gx-card-title">{{ t('rate.schedule.title') }}</h4>
+          <span class="text-caption text-fg-muted">{{ t('rate.schedule.inZone', { zone: policy.timezone }) }}</span>
+        </div>
+        <div v-for="(s, i) in policy.schedules" :key="i" class="space-y-2 rounded border border-border p-3" data-test="rate-detail-schedule">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-body font-medium text-fg">{{ scheduleText(t, s) }}</span>
+            <GxTag v-if="policy.active_schedule === i" tone="success">{{ t('rate.schedule.active') }}</GxTag>
+          </div>
+          <div class="grid gap-3 text-body sm:grid-cols-2">
+            <div>
+              <p class="mb-1 text-caption text-fg-muted">{{ t('rate.col.request') }}</p>
+              <RuleList :rules="s.request_rules" kind="request" />
+            </div>
+            <div>
+              <p class="mb-1 text-caption text-fg-muted">{{ t('rate.col.token') }}</p>
+              <RuleList :rules="s.token_rules" kind="token" />
+            </div>
           </div>
         </div>
       </section>
@@ -82,10 +110,12 @@ import { GxButton, GxConfirmDialog, GxDataTable, GxDrawer, GxPagination, GxSearc
 import { formatDateTime, Segmented, TableEmpty } from '@/components/house'
 import { GxIcon } from '@/components/icons'
 import RuleList from './RuleList.vue'
+import { scheduleText } from './schedules'
 import { targetName } from './target'
 
 /**
- * A policy's detail: its rules and the members and API keys bound to it, one tab each, with 解绑. `changed` is
+ * A policy's detail: its base rules, its scheduled periods (the one in force now marked), and the members and API
+ * keys bound to it, one tab each, with 解绑. `changed` is
  * emitted after an unbind so the page reads the counts again; the page calls `reload` after a bind.
  */
 const props = defineProps<{ show: boolean; policy: RatePolicy | null; defaultPolicy: RatePolicy | null; initialTab: RateTargetType }>()
