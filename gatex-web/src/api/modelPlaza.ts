@@ -6,7 +6,7 @@
  */
 import { http } from './http'
 
-/** One long-context tier. Prices are USD per token; a tier gives absolute prices or multipliers of the base price. */
+/** One long-context tier. Prices are yuan (CNY) per token; a tier gives absolute prices or multipliers of the base price. */
 export interface PlazaPricingInterval {
   min_tokens: number
   max_tokens: number | null
@@ -22,7 +22,7 @@ export interface PlazaPricingInterval {
   per_request_price: number | null
 }
 
-/** The price the group charges before its rate multiplier (standard hours). USD per token. */
+/** The price the group charges before its rate multiplier (standard hours). Yuan (CNY) per token. */
 export interface PlazaPricing {
   /** 'token' | 'per_request' | 'image' | 'video'; empty counts as 'token'. */
   billing_mode: string

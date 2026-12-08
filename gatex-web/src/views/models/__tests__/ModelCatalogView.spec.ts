@@ -38,10 +38,10 @@ describe('ModelCatalogView: the groups, their models and what a call costs', () 
     await mount('bob@gatex.dev')
     expect(cap.where('GET', '/model-plaza')).toHaveLength(1)
     expect($('[data-test=catalog-count]')!.textContent).toBe('4 个模型，2 个分组')
-    expect(cells(rows(1)[0])).toEqual(['claude-sonnet-4-5', '$3', '$15', '$3.75', '$0.3', '$3 / $15'])
+    expect(cells(rows(1)[0])).toEqual(['claude-sonnet-4-5', '¥3', '¥15', '¥3.75', '¥0.3', '$3 / $15'])
     // rate 1.5: 1.25 -> 1.875, 10 -> 15, no cache-write price, 0.125 -> 0.1875; the official price is not multiplied
     const gpt = cells(rows(2)[0])
-    expect(gpt.slice(1)).toEqual(['$1.875', '$15', '-', '$0.1875', '$1.25 / $10'])
+    expect(gpt.slice(1)).toEqual(['¥1.875', '¥15', '-', '¥0.1875', '$1.25 / $10'])
     expect($('[data-test=catalog-group-2] [data-test=group-rate]')!.textContent).toBe('倍率 ×1.5')
   })
 
@@ -51,7 +51,7 @@ describe('ModelCatalogView: the groups, their models and what a call costs', () 
     expect($('[data-test=catalog-group-1] [data-test=group-peak]')).toBeNull()
     expect(rows(2)[0].querySelector('[data-test=model-note]')!.textContent).toBe('工作日 00:00–08:00（Asia/Shanghai）×0.5')
     // 0.04 per request at rate 1.5
-    expect(rows(2)[1].querySelector('[data-test=model-note]')!.textContent).toBe('按次计费 $0.06 / 次')
+    expect(rows(2)[1].querySelector('[data-test=model-note]')!.textContent).toBe('按次计费 ¥0.06 / 次')
     expect(cells(rows(2)[1]).slice(1)).toEqual(['-', '-', '-', '-', '-'])
   })
 
@@ -88,11 +88,11 @@ describe('ModelCatalogView: the groups, their models and what a call costs', () 
     )
     const notes = (i: number) => [...rows(7)[i].querySelectorAll('[data-test=model-note]')].map((n) => n.textContent)
     // image, independent rate 1.0: 0.04 × 1.0 (the group rate 1.5 would give 0.06)
-    expect(notes(0)).toEqual(['按张计费 $0.04 / 张', '生图独立倍率 ×1'])
+    expect(notes(0)).toEqual(['按张计费 ¥0.04 / 张', '生图独立倍率 ×1'])
     // tiers stand in for the missing base price
-    expect(notes(1)).toEqual(['按张计费 1K $0.02 / 张', '按张计费 2K $0.05 / 张', '生图独立倍率 ×1'])
+    expect(notes(1)).toEqual(['按张计费 1K ¥0.02 / 张', '按张计费 2K ¥0.05 / 张', '生图独立倍率 ×1'])
     // per request: the group rate, 0.04 × 1.5
-    expect(notes(2)).toEqual(['按次计费 $0.06 / 次'])
+    expect(notes(2)).toEqual(['按次计费 ¥0.06 / 次'])
     expect(notes(3)).toEqual(['按次计费 - / 次'])
     // no token price is shown for them, even when the channel carries one
     for (let i = 0; i < 4; i++) expect(cells(rows(7)[i]).slice(1, 5)).toEqual(['-', '-', '-', '-'])
@@ -182,7 +182,7 @@ describe('ModelCatalogView: aliases (兼容名称) in two layers', () => {
     for (const r of rows(2)) {
       expect(r.querySelector('[data-test=alias-target]')!.textContent).toBe('指向 gpt-5')
       // gpt-5's price at the group rate 1.5 and its official price, also for the case-only alias the plaza does not list
-      expect(cells(r).slice(1)).toEqual(['$1.875', '$15', '-', '$0.1875', '$1.25 / $10'])
+      expect(cells(r).slice(1)).toEqual(['¥1.875', '¥15', '-', '¥0.1875', '$1.25 / $10'])
       expect(r.querySelector('[data-test=model-note]')!.textContent).toBe('工作日 00:00–08:00（Asia/Shanghai）×0.5')
     }
     expect($('[data-test=catalog-count]')!.textContent).toBe('2 个兼容名称')

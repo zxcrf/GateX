@@ -453,12 +453,12 @@ describe('helpers', () => {
     expect(decodeEntities('plain &copy;')).toBe('plain &copy;')
   })
 
-  it('formatMoney: thousands separators, negatives, no -$0.00', () => {
-    expect(formatMoney(1234567.891)).toBe('$1,234,567.89')
-    expect(formatMoney(-3.2)).toBe('-$3.20')
-    expect(formatMoney(-0.001)).toBe('$0.00')
-    expect(formatMoney(0)).toBe('$0.00')
-    expect(formatMoney(NaN)).toBe('$0.00')
+  it('formatMoney: thousands separators, negatives, no -¥0.00', () => {
+    expect(formatMoney(1234567.891)).toBe('¥1,234,567.89')
+    expect(formatMoney(-3.2)).toBe('-¥3.20')
+    expect(formatMoney(-0.001)).toBe('¥0.00')
+    expect(formatMoney(0)).toBe('¥0.00')
+    expect(formatMoney(NaN)).toBe('¥0.00')
   })
 
   it('formatCompact: consistent thresholds', () => {

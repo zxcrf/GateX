@@ -155,9 +155,9 @@ describe('MembersView list', () => {
     expect($$('thead th').map((th) => th.textContent!.trim())).toContain('余额')
     const bal = (email: string) => rowOf(email).querySelector('[data-test=member-balance]')!.textContent
     // four decimals: the removal confirmation states the same amount to the same precision
-    expect(bal('bob@gatex.dev')).toBe('$50.0000')
-    expect(bal('alice@gatex.dev')).toBe('$200.0000')
-    expect(bal('carol@gatex.dev')).toBe('$12.5000')
+    expect(bal('bob@gatex.dev')).toBe('¥50.0000')
+    expect(bal('alice@gatex.dev')).toBe('¥200.0000')
+    expect(bal('carol@gatex.dev')).toBe('¥12.5000')
   })
 
   it('重置 clears the filters but keeps the picked team', async () => {
@@ -319,9 +319,9 @@ describe('MembersView member actions', () => {
     expect(document.body.innerHTML).not.toMatch(/sk-[a-z0-9]{20}/)
     expect($('.drawer-panel')!.textContent).toContain('共 35 条')
     expect($$('.drawer-panel button').some((b) => ['删除', '编辑'].includes(b.textContent!.trim()))).toBe(false)
-    // usage of a key without a quota is not counted upstream: 未统计, never $0
+    // usage of a key without a quota is not counted upstream: 未统计, never ¥0
     expect($('.drawer-panel')!.textContent).toContain('未统计 / 不限额')
-    expect($('.drawer-panel')!.textContent).not.toMatch(/\$\d+\.\d{2} \/ 不限额/)
+    expect($('.drawer-panel')!.textContent).not.toMatch(/¥\d+\.\d{2} \/ 不限额/)
   })
 })
 
@@ -335,7 +335,7 @@ describe('MembersView balance', () => {
   it('shows the actor\'s own available balance and validates the amount (>0, <= 8 decimals, <= 1e9) before sending', async () => {
     await mount('alice@gatex.dev', 1) // 平台组, balance 200
     await open('bob@gatex.dev')
-    await waitFor(() => $('[data-test=own-balance]')!.textContent!.includes('$200.00'))
+    await waitFor(() => $('[data-test=own-balance]')!.textContent!.includes('¥200.00'))
     for (const bad of ['', 'abc', '1.123456789', '-5']) {
       setInput($<HTMLInputElement>('#balance-amount'), bad)
       submit()
@@ -394,7 +394,7 @@ describe('MembersView balance', () => {
   it('reclaim: shows the member\'s balance, refuses more than that client-side, then sends direction reclaim', async () => {
     await mount('alice@gatex.dev', 1)
     await open('bob@gatex.dev')
-    await waitFor(() => $('[data-test=dialog-member-balance]')!.textContent!.includes('$50.00'))
+    await waitFor(() => $('[data-test=dialog-member-balance]')!.textContent!.includes('¥50.00'))
     click($$('[data-test=direction] input')[1])
     await flushPromises()
     setInput($<HTMLInputElement>('#balance-amount'), '60')
@@ -406,7 +406,7 @@ describe('MembersView balance', () => {
     submit()
     await waitFor(() => !$('.modal-content'))
     expect(cap.where('POST', '/balance')[0].body).toMatchObject({ direction: 'reclaim', amount: 20 })
-    await waitFor(() => rowOf('bob@gatex.dev').querySelector('[data-test=member-balance]')!.textContent === '$30.0000')
+    await waitFor(() => rowOf('bob@gatex.dev').querySelector('[data-test=member-balance]')!.textContent === '¥30.0000')
   })
 
   it('a grant above the actor\'s own balance is refused by the server and shown inline; the dialog stays open', async () => {
@@ -440,11 +440,11 @@ describe('MembersView balance', () => {
     expect($('[data-test=own-balance]')).toBeNull()
     expect($('[data-test=direction]')).toBeNull()
     expect($('#balance-account')).toBeNull() // one member row: nothing to pick
-    expect($('[data-test=balance-current]')!.textContent).toContain('$50.0000')
+    expect($('[data-test=balance-current]')!.textContent).toContain('¥50.0000')
     expect($('[data-test=balance-save]')!.className).toContain('gx-btn-danger')
     setInput($<HTMLInputElement>('#balance-amount'), '20')
     await flushPromises()
-    expect($('[data-test=balance-after]')!.textContent).toContain('$30.0000')
+    expect($('[data-test=balance-after]')!.textContent).toContain('¥30.0000')
     submit()
     await waitFor(() => !$('.modal-content'))
     const call = cap.where('POST', '/deduct')[0]
@@ -452,7 +452,7 @@ describe('MembersView balance', () => {
     expect(call.body).toEqual({ amount: 20 })
     expect(call.headers['Idempotency-Key']).toBeTruthy()
     expect(useToast().toasts.value.some((x) => x.message === '已扣减余额')).toBe(true)
-    await waitFor(() => rowOf('bob@gatex.dev').querySelector('[data-test=member-balance]')!.textContent === '$30.0000')
+    await waitFor(() => rowOf('bob@gatex.dev').querySelector('[data-test=member-balance]')!.textContent === '¥30.0000')
   })
 
   it('mint shows the balance before and after, with 发放额度 wording', async () => {
@@ -462,8 +462,8 @@ describe('MembersView balance', () => {
     expect($('[data-test=balance-all]')).toBeNull() // 全部 is a deduct thing
     setInput($<HTMLInputElement>('#balance-amount'), '12.5')
     await flushPromises()
-    expect($('[data-test=balance-current]')!.textContent).toContain('$50.0000')
-    expect($('[data-test=balance-after]')!.textContent).toContain('$62.5000')
+    expect($('[data-test=balance-current]')!.textContent).toContain('¥50.0000')
+    expect($('[data-test=balance-after]')!.textContent).toContain('¥62.5000')
     expect($('[data-test=balance-save]')!.className).toContain('gx-btn-primary')
   })
 

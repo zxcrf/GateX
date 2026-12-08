@@ -37,14 +37,14 @@ afterEach(() => {
 describe('账单 & 充值 · 我的账单', () => {
   it('a member sees the own balance, hold, spending and subscription; no scope switch, no top-up, nothing of the team or the platform', async () => {
     await open('bob@gatex.dev', '/billing', 0, () => setMockFrozen(4, 3))
-    await waitFor(() => text('[data-test=own-frozen]').includes('$3.00') && !!$('[data-test=subscription-row]') && text('[data-test=own-consumption]').includes('$'))
+    await waitFor(() => text('[data-test=own-frozen]').includes('¥3.00') && !!$('[data-test=subscription-row]') && text('[data-test=own-consumption]').includes('¥'))
     expect($('[data-test=billing-scope]')).toBeNull()
     expect($('[data-test=billing-console-link]')).toBeNull()
-    expect(text('[data-test=own-balance]')).toContain('$50.00')
-    expect(text('[data-test=own-frozen]')).toContain('$3.00')
+    expect(text('[data-test=own-balance]')).toContain('¥50.00')
+    expect(text('[data-test=own-frozen]')).toContain('¥3.00')
     expect($('[data-test=to-usage]')!.getAttribute('href')).toBe('/usage')
     expect(text('[data-test=subscription-row]')).toContain('Claude 标准')
-    expect(text('[data-test=subscription-row]')).toContain('月 $18.50 / $100.00')
+    expect(text('[data-test=subscription-row]')).toContain('月 ¥18.50 / ¥100.00')
     expect(document.body.textContent).not.toContain('充值')
     expect(document.body.textContent).not.toContain('全平台')
     // the upstream user endpoints only: nothing of the team or the platform is asked
@@ -58,11 +58,11 @@ describe('账单 & 充值 · 我的账单', () => {
     expect(days).toBe(29) // 30 days counting both ends
   })
 
-  it('a figure the server did not send is "-", not $0.00', async () => {
+  it('a figure the server did not send is "-", not ¥0.00', async () => {
     await open('bob@gatex.dev', '/billing', 0, () => setMockFault({ method: 'GET', path: '/auth/me', status: 200, body: { code: 0, message: 'success', data: { id: 3 } }, times: 1 }))
     await waitFor(() => text('[data-test=own-balance]').includes('-'))
-    expect(text('[data-test=own-balance]')).not.toContain('$')
-    expect(text('[data-test=own-frozen]')).not.toContain('$')
+    expect(text('[data-test=own-balance]')).not.toContain('¥')
+    expect(text('[data-test=own-frozen]')).not.toContain('¥')
   })
 
   it('an empty ledger and no subscription say so', async () => {
@@ -80,7 +80,7 @@ describe('账单 & 充值 · 我的账单', () => {
     await waitFor(() => !!$('[data-test=subscriptions-error]'))
     expect(text('[data-test=subscriptions-error]')).toContain('订阅服务暂不可用')
     expect(text('[data-test=list-error]')).toContain('流水暂不可用')
-    expect(text('[data-test=own-balance]')).toContain('$50.00')
+    expect(text('[data-test=own-balance]')).toContain('¥50.00')
     click($('[data-test=subscriptions-retry]'))
     await waitFor(() => !!$('[data-test=subscription-row]'))
     click($('[data-test=list-error] button'))
@@ -92,7 +92,7 @@ describe('账单 & 充值 · 我的账单', () => {
     await open('bob@gatex.dev', '/billing', 0, () => setMockSubscriptions(4, [{ id: 9, group_id: 2, group_name: 'OpenAI 包月', status: 'active', monthly_used_usd: 4, monthly_limit_usd: 20 }]))
     await waitFor(() => !!$('[data-test=subscription-row]'))
     const row = text('[data-test=subscription-row]')
-    expect(row).toContain('月 $4.00 / $20.00')
+    expect(row).toContain('月 ¥4.00 / ¥20.00')
     expect(row).not.toContain('日')
     expect(row).not.toContain('周')
   })
@@ -107,9 +107,9 @@ describe('账单 & 充值 · 我的账单', () => {
     const rows = tableRows('own-transfers').map(cellsOf)
     // newest first: the mint (in), the reclaim (in), the transfer (out)
     expect(rows.map((r) => [r[1], r[2]])).toEqual([
-      ['发放', '+$7.0000'],
-      ['收回', '+$4.0000'],
-      ['调拨', '-$10.0000']
+      ['发放', '+¥7.0000'],
+      ['收回', '+¥4.0000'],
+      ['调拨', '-¥10.0000']
     ])
     expect(rows[0][4]).toBe('补发')
     // no sender for a mint; the administrator's lookup names bob (a member would only get "账号 #id", see the next test)
@@ -128,7 +128,7 @@ describe('账单 & 充值 · 我的账单', () => {
     await open('bob@gatex.dev', '/billing', 0, () => mockSeedTransfer({ from: 4, to: null, actorMemberId: 1, amount: 5, kind: 'deduct' }))
     expect(tableRows('own-transfers')).toHaveLength(1)
     const [row] = tableRows('own-transfers').map(cellsOf)
-    expect([row[1], row[2], row[3]]).toEqual(['扣减', '-$5.0000', '-'])
+    expect([row[1], row[2], row[3]]).toEqual(['扣减', '-¥5.0000', '-'])
     await pickOption($$('label').find((l) => l.textContent!.trim() === '类型')!.getAttribute('for')!, '扣减')
     await waitFor(() => ownCalls().some((c) => c.params.kind === 'deduct'))
     await waitFor(() => page.router.currentRoute.value.query.kind === 'deduct')

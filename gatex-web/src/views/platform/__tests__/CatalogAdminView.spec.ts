@@ -96,7 +96,7 @@ describe('list (GET /gatex/admin/catalog/models)', () => {
     await mount()
     expect(lists()).toHaveLength(1)
     expect(lists()[0].params).toMatchObject({ page: 1, page_size: 20 })
-    expect($$('thead th').map((th) => th.textContent!.trim())).toEqual(['模型', '类型', '平台', '价格（$ / 百万 Token）', '来源', '状态', '更新时间', '操作'])
+    expect($$('thead th').map((th) => th.textContent!.trim())).toEqual(['模型', '类型', '平台', '价格（¥ / 百万 Token）', '来源', '状态', '更新时间', '操作'])
     // Standard models and 映射 (by their old name) in one list.
     expect(codes()).toEqual([
       'GPT-5',
@@ -117,9 +117,9 @@ describe('list (GET /gatex/admin/catalog/models)', () => {
 
   it('prices per million tokens (the unit is the column’s) or per request; sources usable out of all; tags', async () => {
     await mount()
-    // The row shows the published version when there is one: gpt-4o's draft ($2 / $8) is not live yet.
-    expect(cell('gpt-4o', 'row-price')).toBe('$2.5 / $10')
-    expect(cell('gpt-image-1', 'row-price')).toBe('$0.04 / 次')
+    // The row shows the published version when there is one: gpt-4o's draft (¥2 / ¥8) is not live yet.
+    expect(cell('gpt-4o', 'row-price')).toBe('¥2.5 / ¥10')
+    expect(cell('gpt-image-1', 'row-price')).toBe('¥0.04 / 次')
     expect($('[data-test=catalog-table] tbody')!.textContent).not.toContain('百万')
     expect(cell('kimi-k2', 'row-price')).toBe('未定价')
     expect(cell('gpt-4o', 'row-sources')).toBe('1 / 1 可用')
@@ -560,11 +560,11 @@ describe('the drawer: edit the draft', () => {
     await mount()
     await openEdit('gpt-4o')
     const prices = () => $('[data-test=cf-prices]')!.textContent!
-    expect($('[data-test=cf-prices-title]')!.textContent!.trim()).toBe('价格（$ / 百万 Token）')
+    expect($('[data-test=cf-prices-title]')!.textContent!.trim()).toBe('价格（¥ / 百万 Token）')
     expect(prices().split('百万 Token')).toHaveLength(2)
     click(btn('按视频'))
     await waitFor(() => !!$('#cf-per-request'))
-    expect($('[data-test=cf-prices-title]')!.textContent!.trim()).toBe('价格（$ / 次）')
+    expect($('[data-test=cf-prices-title]')!.textContent!.trim()).toBe('价格（¥ / 次）')
     expect(prices().split('/ 次')).toHaveLength(2)
   })
 
@@ -594,7 +594,7 @@ describe('the drawer: edit the draft', () => {
     expect(put[0].body).toMatchObject({ row_version: 5, code: 'gpt-4o', platform: 'openai', prices: { input_price: 0.0000022, output_price: 0.000008, cache_read_price: 0.000001 }, sources: [{ account_id: 1, upstream_model: 'gpt-4o-2024-08-06', enabled: true }] })
     expect(toasts()).toContain('已保存')
     expect(mockCatalogModel(2)!.draft!.prices.input_price).toBe(0.0000022)
-    expect(cell('gpt-4o', 'row-price')).toBe('$2.5 / $10')
+    expect(cell('gpt-4o', 'row-price')).toBe('¥2.5 / ¥10')
   })
 
   it('someone saved first: the form keeps what was typed, says so, and saving again applies it on their version', async () => {
@@ -741,7 +741,7 @@ describe('the drawer: create', () => {
     })
     await waitFor(() => codes()[0] === 'gpt-4o-mini')
     expect(cell('gpt-4o-mini', 'row-status')).toBe('草稿')
-    expect(cell('gpt-4o-mini', 'row-price')).toBe('$0.15 / $0.6')
+    expect(cell('gpt-4o-mini', 'row-price')).toBe('¥0.15 / ¥0.6')
   })
 
   it('checks the form before sending', async () => {
@@ -767,7 +767,7 @@ describe('the drawer: create', () => {
     await drawerGone()
     expect(cap.where('POST', '/catalog/models')[0].body).toMatchObject({ billing_mode: 'image', prices: { per_request_price: 0.08 } })
     await waitFor(() => codes().includes('dall-e-3'))
-    expect(cell('dall-e-3', 'row-price')).toBe('$0.08 / 次')
+    expect(cell('dall-e-3', 'row-price')).toBe('¥0.08 / 次')
   })
 
   it('only accounts of the chosen platform are offered, read for that platform', async () => {

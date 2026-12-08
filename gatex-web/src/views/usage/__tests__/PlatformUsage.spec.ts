@@ -75,7 +75,7 @@ afterEach(() => {
 })
 
 describe('调用明细 · 全平台 (GET /gatex/admin/usage-records)', () => {
-  it('opens on the last 24 hours, newest first, with the count on the first page; no stats strip', async () => {
+  it('opens on the last 24 hours, newest first, with the count on the first page; the cards total the same window', async () => {
     await open()
     expect(calls()).toHaveLength(1)
     const p = last()
@@ -83,7 +83,13 @@ describe('调用明细 · 全平台 (GET /gatex/admin/usage-records)', () => {
     expect(Date.parse(String(p.end)) - Date.parse(String(p.start))).toBe(24 * 3600 * 1000)
     expect(Math.abs(Date.parse(String(p.end)) - Date.now())).toBeLessThan(5000)
     for (const k of ['team_id', 'user_id', 'account_id', 'group_id', 'client_ip', 'request_type', 'billing_mode', 'upstream_model_mismatch', 'cursor']) expect(p).not.toHaveProperty(k)
-    expect($('[data-test=usage-stats]')).toBeNull()
+    // the cards: the summary of the same filters and the same (frozen) window, without the paging
+    await waitFor(() => page.get(/^\/gatex\/admin\/usage-records\/summary$/).length === 1 && $('[data-test=usage-stats]')!.textContent!.includes('平均耗时'))
+    const sp = page.get(/^\/gatex\/admin\/usage-records\/summary$/)[0].params
+    expect(sp).toMatchObject({ start: p.start, end: p.end })
+    for (const k of ['cursor', 'sort_order', 'page_size', 'with_total']) expect(sp).not.toHaveProperty(k)
+    const shown = $('[data-test=usage-pagination] [data-test=pagination-total]')!.textContent!.match(/\d[\d,]*/)![0]
+    expect($('[data-test=stat-requests] [data-test=stat-value]')!.textContent!.trim()).toBe(shown)
     expect(page.get(/^\/admin\/usage(\/stats)?$/)).toHaveLength(0)
     expect(page.get(/native-users\/resolve/)).toHaveLength(0) // the server names member and team
   })
@@ -93,7 +99,7 @@ describe('调用明细 · 全平台 (GET /gatex/admin/usage-records)', () => {
     expect(headers()).toEqual(DEFAULT_HEADERS)
     // the timing header says what its three figures are on hover; the other headers need no help
     const help = $('[data-test=head-latency]')!.title
-    for (const part of ['首字：网关开始处理请求到返回第一个 Token', '总耗时：到响应结束为止', '输出速率：输出 Token ÷ 总耗时', 'tok/s']) expect(help).toContain(part)
+    for (const part of ['首字：网关开始处理请求到返回第一个 Token', '总耗时：到响应结束为止', '输出速率：输出 Token ÷（总耗时 − 首字）', 'tok/s']) expect(help).toContain(part)
     expect($('[data-test=head-model]')!.hasAttribute('title')).toBe(false)
     // the table scrolls sideways (AIStack's scroll x); 时间 and 操作 stay in place
     expect(field('usage-table').querySelector('.table-wrapper')).not.toBeNull()
@@ -123,7 +129,7 @@ describe('调用明细 · 全平台 (GET /gatex/admin/usage-records)', () => {
     expect(tableRows().every((r) => r.querySelector('[data-test=latency-bar]') !== null)).toBe(true)
     // ↑ all the input ↓ the output, then 缓存 x% (· 写入 n) when the call used the cache
     expect(rows.every((c) => /^↑[\d,]+ ?↓[\d,]+( ?缓存 [\d.]+%( · 写入 [\d,]+)?)?$/.test(c[col('Tokens')]))).toBe(true)
-    expect(rows.every((c) => /^\$\d+\.\d+$/.test(c[col('费用')]))).toBe(true)
+    expect(rows.every((c) => /^¥\d+\.\d+$/.test(c[col('费用')]))).toBe(true)
     // 模型 is plain text (AIStack), not a tag
     expect(tableRows().every((r) => r.querySelector('[data-col=model] > span > span')!.children.length === 0)).toBe(true)
     expect(tableRows().every((r) => !/rounded-full|bg-brand/.test(r.querySelector('[data-col=model]')!.innerHTML))).toBe(true)
@@ -240,7 +246,7 @@ describe('调用明细 · 全平台 (GET /gatex/admin/usage-records)', () => {
     expect(tokens).toMatch(/^未缓存输入[\d,]+缓存命中[\d,]+(缓存写入[\d,]+)?总输入[\d,]+输出[\d,]+命中率[\d.]+%\([\d,]+\/[\d,]+\)(图片输入[\d,]+)?(图片输出[\d,]+)?$/)
     const cost = $('[data-test=cost-breakdown]')!.textContent!.replace(/\s+/g, '')
     // the input price is of the part outside the cache; the cache read is 缓存命中, as in the Token split
-    expect(cost).toMatch(/^未缓存输入\$[\d.]+(图片输入\$[\d.]+)?输出\$[\d.]+(图片输出\$[\d.]+)?缓存写入\$[\d.]+缓存命中\$[\d.]+标准费用\$[\d.]+倍率×[\d.]+实际费用\$[\d.]+$/)
+    expect(cost).toMatch(/^未缓存输入¥[\d.]+(图片输入¥[\d.]+)?输出¥[\d.]+(图片输出¥[\d.]+)?缓存写入¥[\d.]+缓存命中¥[\d.]+标准费用¥[\d.]+倍率×[\d.]+实际费用¥[\d.]+$/)
   })
 
   it('a filter edits the draft only: 搜索 applies it, and 更多筛选 counts the applied filters it hides', async () => {
@@ -1060,14 +1066,29 @@ describe('pure helpers', () => {
     expect(Object.values(COLUMNS_STORAGE_KEYS)).toEqual(['gatex.usage.platform.columns.v4', 'gatex.usage.team.columns.v2', 'gatex.usage.mine.columns.v2'])
   })
 
-  it('the output rate is upstream\'s: output tokens over the whole duration; none for an image call, another request type, no output or no duration', () => {
-    const base = { output_tokens: 450, duration_ms: 10_000, image_count: 0, image_output_tokens: 0, billing_mode: 'token', request_type: 'stream' }
+  it('the output rate leaves the first-token wait out: output tokens over (duration − first token); none without a first token, for an image call, another request type, no output or no time past the first token', () => {
+    const base = { output_tokens: 450, duration_ms: 12_000, first_token_ms: 2_000, image_count: 0, image_output_tokens: 0, billing_mode: 'token', request_type: 'stream' }
+    // 450 tokens in the 10 s after the first token, not in the 12 s of the whole call
     expect(outputRate(base)).toBe(45)
     expect(outputRateLabel(base)).toBe('45.0 tok/s')
-    expect(outputRateLabel({ ...base, output_tokens: 1000, duration_ms: 3000 })).toBe('333.3 tok/s')
+    expect(outputRateLabel({ ...base, output_tokens: 1000, duration_ms: 3500, first_token_ms: 500 })).toBe('333.3 tok/s')
     expect(outputRateCsv(base)).toBe('45.0')
-    expect(outputRateLabel({ ...base, request_type: 'sync' })).toBe('45.0 tok/s')
-    for (const gone of [{ image_count: 1 }, { image_output_tokens: 5 }, { billing_mode: 'image' }, { request_type: 'embeddings' }, { output_tokens: 0 }, { output_tokens: NaN }, { duration_ms: 0 }, { duration_ms: null }]) {
+    expect(outputRateLabel({ ...base, request_type: 'ws_v2' })).toBe('45.0 tok/s')
+    for (const gone of [
+      { first_token_ms: null },
+      { first_token_ms: 0 },
+      { request_type: 'sync', first_token_ms: null },
+      { first_token_ms: 12_000 },
+      { first_token_ms: 13_000 },
+      { image_count: 1 },
+      { image_output_tokens: 5 },
+      { billing_mode: 'image' },
+      { request_type: 'embeddings' },
+      { output_tokens: 0 },
+      { output_tokens: NaN },
+      { duration_ms: 0 },
+      { duration_ms: null }
+    ]) {
       expect(outputRateLabel({ ...base, ...gone } as typeof base)).toBe('—')
       expect(outputRateCsv({ ...base, ...gone } as typeof base)).toBe('')
     }

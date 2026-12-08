@@ -143,19 +143,19 @@ describe('TeamKeysView: switching a member\'s key off and on', () => {
     expect($$('[data-test=key-toggle]').every((b) => b.getAttribute('aria-label') === '停用')).toBe(true)
   })
 
-  it('usage that upstream does not count is 未统计, never $0: a key without a quota, and a key without any window limit', async () => {
+  it('usage that upstream does not count is 未统计, never ¥0: a key without a quota, and a key without any window limit', async () => {
     await mount('/keys/team?subtree=1&member=4')
     const quotaCells = $$('[data-test=key-quota]').map((c) => c.textContent!.trim())
     expect(quotaCells.length).toBeGreaterThan(5)
     expect(quotaCells.some((x) => x === '未统计 / 不限额')).toBe(true)
-    expect(quotaCells.some((x) => /^\$\d+\.\d{2} \/ \$\d+\.\d{2}$/.test(x))).toBe(true)
-    expect(quotaCells.every((x) => x === '未统计 / 不限额' || /^\$\d+\.\d{2} \/ \$\d+\.\d{2}$/.test(x))).toBe(true)
+    expect(quotaCells.some((x) => /^¥\d+\.\d{2} \/ ¥\d+\.\d{2}$/.test(x))).toBe(true)
+    expect(quotaCells.every((x) => x === '未统计 / 不限额' || /^¥\d+\.\d{2} \/ ¥\d+\.\d{2}$/.test(x))).toBe(true)
     // the seeded keys have no window limit at all
     expect($$('[data-test=key-windows-none]').length).toBe(rows().length)
     expect($$('[data-test=key-windows-none]').every((c) => c.textContent === '未统计')).toBe(true)
   })
 
-  it('a key with one window limit lists that window\'s usage only; the windows without a limit are not shown as $0', async () => {
+  it('a key with one window limit lists that window\'s usage only; the windows without a limit are not shown as ¥0', async () => {
     await mount('/keys/team?subtree=1&member=4', 'alice@gatex.dev', () => {
       // the newest key: the list is newest first, so it is on the first page
       const k = keysOf(4).reduce((a, b) => (b.id > a.id ? b : a))
@@ -164,7 +164,7 @@ describe('TeamKeysView: switching a member\'s key off and on', () => {
     })
     const lists = $$('[data-test=key-windows]')
     expect(lists).toHaveLength(1)
-    expect([...lists[0].querySelectorAll('li')].map((li) => li.textContent!.replace(/\s+/g, ' ').trim())).toEqual(['1 天 $3.50 / $20.00'])
+    expect([...lists[0].querySelectorAll('li')].map((li) => li.textContent!.replace(/\s+/g, ' ').trim())).toEqual(['1 天 ¥3.50 / ¥20.00'])
     expect($$('[data-test=key-windows-none]')).toHaveLength(rows().length - 1)
   })
 
@@ -209,7 +209,7 @@ describe('TeamKeysView: switching a member\'s key off and on', () => {
     expect($$('[data-test=key-toggle]')).toHaveLength(0)
     expect($$('[data-test=admin-locked]')).toHaveLength(1)
     // the windows with a limit: usage against it; the one without is not listed
-    expect([...rows()[0].querySelectorAll('[data-test=key-windows] li')].map((li) => li.textContent!.replace(/\s+/g, ' ').trim())).toEqual(['5 小时 $1.50 / $5.00', '7 天 $4.00 / $20.00'])
+    expect([...rows()[0].querySelectorAll('[data-test=key-windows] li')].map((li) => li.textContent!.replace(/\s+/g, ' ').trim())).toEqual(['5 小时 ¥1.50 / ¥5.00', '7 天 ¥4.00 / ¥20.00'])
   })
 
   it.each([
@@ -265,7 +265,7 @@ describe('the member\'s own keys: a key an administrator switched off', () => {
     expect(noQuota).toBeGreaterThan(0)
     const text = $('[data-test=keys-table]')!.textContent!
     expect(text).toContain('未统计 / 不限额')
-    expect(text).not.toMatch(/\$\d+\.\d{2} \/ 不限额/)
+    expect(text).not.toMatch(/¥\d+\.\d{2} \/ 不限额/)
   })
 
   it('enable and delete are refused with 403 GATEX_KEY_ADMIN_LOCKED, said as "contact your administrator"; the key stays', async () => {

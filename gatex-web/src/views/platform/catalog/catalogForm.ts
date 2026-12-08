@@ -34,7 +34,7 @@ export interface CatalogForm {
   billing_mode: BillingMode
   /** Per million tokens, as typed. */
   token: Record<TokenPriceKey, string>
-  /** USD per request, as typed. */
+  /** Yuan (the platform's currency) per request, as typed. */
   per_request: string
   sources: SourceRow[]
 }

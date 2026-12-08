@@ -930,7 +930,7 @@ describe('PlatformDashboardView: what is shown', () => {
     const inputHead = $$('[data-test=ranking-table] thead th').find((h) => h.textContent!.trim() === '输入 Token')!
     expect(inputHead.querySelector('[title]')!.getAttribute('title')).toContain('缓存')
     expect(rankCol('输出 Token')[0]).toBe(compact(top.output_tokens))
-    expect(rankCol('费用')[0]).toMatch(/^\$\d/)
+    expect(rankCol('费用')[0]).toMatch(/^¥\d/)
     expect(rankCol('首 Token P90')[0]).toBe(msText(top.latency.ttft_p90_ms))
     expect(rankCol('TPOT P90')[0]).toBe(tpotText(top.latency.tpot_p90_ms))
     // the samples behind a latency are in its title

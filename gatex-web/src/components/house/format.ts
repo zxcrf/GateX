@@ -25,12 +25,18 @@ export function formatNumber(n: number): string {
   return (Number.isFinite(n) ? n : 0).toLocaleString('en-US', { maximumFractionDigits: 0 })
 }
 
-/** `$1,234.50`, `-$3.20`. Never prints `-$0.00`. */
+/**
+ * The platform's currency: every balance, price, cost and limit is in yuan (CNY). The stored figures carry no unit;
+ * the pages name it with this sign.
+ */
+export const CURRENCY_SYMBOL = '¥'
+
+/** `¥1,234.50`, `-¥3.20`. Never prints `-¥0.00`. */
 export function formatMoney(n: number, digits = 2): string {
   const v = Number.isFinite(n) ? n : 0
   const text = Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })
   const negative = v < 0 && Number(text.replace(/,/g, '')) !== 0
-  return `${negative ? '-' : ''}$${text}`
+  return `${negative ? '-' : ''}${CURRENCY_SYMBOL}${text}`
 }
 
 /** `45 秒`, `12 分钟`, `3 小时 5 分钟`, `2 天 4 小时`: an age in seconds, rounded down to the two largest units (strings: `duration.*`). */

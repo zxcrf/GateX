@@ -68,7 +68,7 @@ const axis = computed(() => niceTicks(dataMax(props.items.map((i) => i.value))))
 const max = computed(() => axis.value.max)
 const tickText = (n: number): string => (!Number.isFinite(n) ? '-' : (props.formatTick ?? props.formatValue)?.(n) ?? String(n))
 const ticks = computed(() => axis.value.ticks.map((v) => ({ v, f: v / axis.value.max, text: tickText(v) })))
-/** The gutter of the labels is as wide as the widest of them ($1,400.0000, 1,200,000), with a floor of 48px. */
+/** The gutter of the labels is as wide as the widest of them (¥1,400.0000, 1,200,000), with a floor of 48px. */
 const GUTTER = computed(() => Math.max(48, Math.ceil(Math.max(...ticks.value.map((tk) => tk.text.length)) * 7) + 12))
 /** 0..1 of the track; a negative or non-finite value draws nothing. */
 const share = (n: number): number => (Number.isFinite(n) && n > 0 ? Math.min(n / max.value, 1) : 0)

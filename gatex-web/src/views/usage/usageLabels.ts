@@ -88,6 +88,8 @@ export const imageParts = (r: UsageRecord) => ({
   outputTokens: part(r.image_output_tokens),
   outputCost: part(r.image_output_cost)
 })
+/** A cost summed over a range (the totals above the list): 4 decimals are enough for a total. */
+export const totalCost = (n: number): string => formatMoney(n, 4)
 
 /** `1.23 秒` / `850 毫秒`; empty duration shows `-`. */
 export function durationLabel(ms: number | null | undefined): string {

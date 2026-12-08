@@ -63,7 +63,7 @@ export default {
   empty: '目录里还没有模型',
   filter: { search: '搜索', searchPlaceholder: '模型编码、名称或厂商', platform: '平台', status: '状态', kind: '类型' },
   // The column carries the unit of token prices once; a per-request row says its own unit.
-  col: { model: '模型', kind: '类型', platform: '平台', price: '价格（$ / 百万 Token）', sources: '来源', status: '状态', updated: '更新时间', actions: '操作' },
+  col: { model: '模型', kind: '类型', platform: '平台', price: '价格（¥ / 百万 Token）', sources: '来源', status: '状态', updated: '更新时间', actions: '操作' },
   kind: { standard: '标准', alias: '映射' },
   // 映射: an old gateway's name for a standard model, served while the model is.
   alias: {
@@ -98,7 +98,7 @@ export default {
   },
   status: { draft: '草稿', published: '已发布', delisted: '已下架' },
   pending: '待发布',
-  price: { token: '${input} / ${output}', request: '${price} / 次', none: '未定价' },
+  price: { token: '¥{input} / ¥{output}', request: '¥{price} / 次', none: '未定价' },
   sourcesTitle: '{healthy} / {total} 可用',
   noSources: '无',
   sourceOff: '未启用',
@@ -149,7 +149,7 @@ export default {
     description: '描述',
     billing: '计费方式',
     // The section header carries the unit once, for the billing mode chosen.
-    prices: { token: '价格（$ / 百万 Token）', request: '价格（$ / 次）' },
+    prices: { token: '价格（¥ / 百万 Token）', request: '价格（¥ / 次）' },
     input_price: '输入',
     output_price: '输出',
     cache_write_price: '缓存写入',

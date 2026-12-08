@@ -150,7 +150,7 @@ export default {
     tokenTier: '{tier}：输入 {input} · 输出 {output}',
     time: '{start}–{end}（{tz}）×{rate}',
     timeWeekdays: '工作日 {start}–{end}（{tz}）×{rate}',
-    col: { model: '模型', input: '输入 $/百万', output: '输出 $/百万', cacheWrite: '缓存写入 $/百万', cacheRead: '缓存读取 $/百万', official: '官方价 输入 / 输出' }
+    col: { model: '模型', input: '输入 ¥/百万', output: '输出 ¥/百万', cacheWrite: '缓存写入 ¥/百万', cacheRead: '缓存读取 ¥/百万', official: '官方价 输入 / 输出（美元）' }
   },
   dash: {
     window: '时间范围',
@@ -1229,6 +1229,14 @@ export default {
       cyber: '安全拦截',
       other: '其他'
     },
+    stat: {
+      requests: '请求数',
+      tokens: 'Token 总数',
+      tokensHelp: '输入（含缓存命中与缓存写入）+ 输出',
+      cost: '实际费用',
+      duration: '平均耗时',
+      failed: '汇总没有加载出来：{message}'
+    },
     col: {
       time: '时间',
       member: '成员',
@@ -2164,7 +2172,7 @@ export default {
     edit: '编辑',
     editTitle: '「{name}」的限额',
     blocked: { self: '自己的限额由上级管理员设置' },
-    window: { daily: '每日限额（美元）', weekly: '每周限额（美元）', monthly: '每月限额（美元）' },
+    window: { daily: '每日限额（元）', weekly: '每周限额（元）', monthly: '每月限额（元）' },
     windowShort: { daily: '日', weekly: '周', monthly: '月' },
     windowName: { daily: '每日', weekly: '每周', monthly: '每月' },
     used: '已用 {amount}',
@@ -2334,7 +2342,7 @@ export default {
       group: '分组',
       groupPlaceholder: '选择分组',
       groupRequired: '请选择分组',
-      quota: '额度（USD）',
+      quota: '额度（元）',
       quotaHint: '留空或 0 表示不限额',
       numberInvalid: '请输入不小于 0 的数字',
       expires: '过期日期',
@@ -2347,9 +2355,9 @@ export default {
       ipWhitelist: 'IP 白名单',
       ipBlacklist: 'IP 黑名单',
       ipHint: '每行一个 IP 或 CIDR，留空表示不限制',
-      rate5h: '5 小时限额（USD）',
-      rate1d: '每日限额（USD）',
-      rate7d: '7 天限额（USD）',
+      rate5h: '5 小时限额（元）',
+      rate1d: '每日限额（元）',
+      rate7d: '7 天限额（元）',
       rateHint: '速率限制为 0 表示不限制',
       save: '保存'
     },
@@ -2499,7 +2507,7 @@ export default {
       unknown: '没有收到结果，操作可能已经生效。请先到调拨记录确认；确认未生效再点击确认重试，重试沿用同一个操作编号，不会重复调拨。',
       grant: '调拨给成员',
       reclaim: '从成员收回',
-      amount: '金额（USD）',
+      amount: '金额（元）',
       amountHint: '大于 0，最多 8 位小数',
       amountInvalid: '请输入金额，最多 8 位小数',
       amountPositive: '金额需大于 0',

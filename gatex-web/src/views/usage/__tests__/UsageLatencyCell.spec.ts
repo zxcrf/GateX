@@ -27,7 +27,7 @@ const part = (cell: HTMLElement, name: 'first' | 'duration' | 'rate' | 'bar') =>
 describe('the 耗时 cell', () => {
   it('a call with a first token has a gradient bar from the first token\'s tier to the total time\'s; both figures are tiered', async () => {
     // first token 12s (warn), total 200s (slow)
-    const [cell] = await mountRows([row(1, { first_token_ms: 12_000, duration_ms: 200_000 })])
+    const [cell] = await mountRows([row(1, { first_token_ms: 12_000, duration_ms: 200_000, output_tokens: 1000 })])
     const bar = part(cell, 'bar').className
     expect(bar).toContain('bg-gradient-to-b')
     expect(bar).toContain('from-warning-400')
@@ -36,6 +36,8 @@ describe('the 耗时 cell', () => {
     expect(part(cell, 'first').className).toContain('text-warning-700')
     expect(part(cell, 'duration').textContent).toBe('3m 20s')
     expect(part(cell, 'duration').className).toContain('text-danger-700')
+    // the rate counts the time after the first token only: 1000 tokens in 188 s (not 200 s: 5.0)
+    expect(part(cell, 'rate').textContent).toBe('5.3 tok/s')
   })
 
   it('a call without a first token has a solid bar of the total time\'s tier alone, and - for the first token', async () => {
@@ -45,7 +47,8 @@ describe('the 耗时 cell', () => {
     expect(bar).toContain('bg-danger-500')
     expect(part(cell, 'first').textContent).toBe('-')
     expect(part(cell, 'duration').className).toContain('text-danger-500')
-    expect(part(cell, 'rate').textContent).toBe('0.3 tok/s')
+    // no first token to take out: no rate
+    expect(part(cell, 'rate').textContent).toBe('—')
   })
 
   it('every tier has its own text and bar classes, from good to critical', async () => {

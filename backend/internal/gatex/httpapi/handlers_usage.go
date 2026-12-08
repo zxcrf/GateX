@@ -111,26 +111,52 @@ func recordFilter(c *gin.Context) (f usage.RecordFilter, ok bool) {
 	return f, true
 }
 
-func (a *API) usageRecords(c *gin.Context) {
-	id, ok := pathID(c, "id")
-	if !ok {
-		return
+// teamRecordQuery reads what a team's records and their summary share: the
+// team, 含下级, the range (in `timezone`) and the filters.
+func teamRecordQuery(c *gin.Context) (id int64, q usage.RecordQuery, ok bool) {
+	if id, ok = pathID(c, "id"); !ok {
+		return id, q, false
 	}
-	q := usage.RecordQuery{Cursor: c.Query("cursor")}
 	if q.Subtree, ok = queryBool(c, "subtree"); !ok {
-		return
-	}
-	if q.WithTotal, ok = queryBool(c, "with_total"); !ok {
-		return
+		return id, q, false
 	}
 	loc, ok := strictLocation(c)
 	if !ok {
-		return
+		return id, q, false
 	}
 	if q.Start, q.End, ok = usageRange(c, true, loc); !ok {
-		return
+		return id, q, false
 	}
 	if q.Filter, ok = recordFilter(c); !ok {
+		return id, q, false
+	}
+	return id, q, true
+}
+
+// usageRecordsSummary is GET /team/teams/:id/usage-records/summary: the totals
+// (requests, tokens, actual cost, average duration) of the records
+// GET /teams/:id/usage-records lists for the same parameters.
+func (a *API) usageRecordsSummary(c *gin.Context) {
+	id, q, ok := teamRecordQuery(c)
+	if !ok {
+		return
+	}
+	sc := scopeOf(c)
+	res, err := a.d.Usage.RecordsSummary(c.Request.Context(), sc.Actor.Scope(), sc.Platform, id, q)
+	if err != nil {
+		fail(c, err, nil)
+		return
+	}
+	response.Success(c, res)
+}
+
+func (a *API) usageRecords(c *gin.Context) {
+	id, q, ok := teamRecordQuery(c)
+	if !ok {
+		return
+	}
+	q.Cursor = c.Query("cursor")
+	if q.WithTotal, ok = queryBool(c, "with_total"); !ok {
 		return
 	}
 	switch c.Query("sort_order") {
@@ -296,22 +322,46 @@ func platformRecordFilter(c *gin.Context) (f usage.PlatformRecordFilter, ok bool
 	return f, true
 }
 
-// adminUsageRecords is GET /admin/usage-records: every usage record of the
-// platform, keyset-paged like the team records (platform administrator only).
-func (a *API) adminUsageRecords(c *gin.Context) {
-	q := usage.PlatformRecordQuery{Cursor: c.Query("cursor")}
-	var ok bool
-	if q.WithTotal, ok = queryBool(c, "with_total"); !ok {
-		return
-	}
+// platformRecordQuery reads what the platform's records and their summary
+// share: the range (in `timezone`) and the filters.
+func platformRecordQuery(c *gin.Context) (q usage.PlatformRecordQuery, ok bool) {
 	loc, ok := strictLocation(c)
+	if !ok {
+		return q, false
+	}
+	if q.Start, q.End, ok = usageRange(c, true, loc); !ok {
+		return q, false
+	}
+	if q.Filter, ok = platformRecordFilter(c); !ok {
+		return q, false
+	}
+	return q, true
+}
+
+// adminUsageRecordsSummary is GET /admin/usage-records/summary: the totals of
+// the records GET /admin/usage-records lists for the same parameters.
+func (a *API) adminUsageRecordsSummary(c *gin.Context) {
+	q, ok := platformRecordQuery(c)
 	if !ok {
 		return
 	}
-	if q.Start, q.End, ok = usageRange(c, true, loc); !ok {
+	res, err := a.d.Usage.PlatformRecordsSummary(c.Request.Context(), scopeOf(c).Actor.Scope(), q)
+	if err != nil {
+		fail(c, err, nil)
 		return
 	}
-	if q.Filter, ok = platformRecordFilter(c); !ok {
+	response.Success(c, res)
+}
+
+// adminUsageRecords is GET /admin/usage-records: every usage record of the
+// platform, keyset-paged like the team records (platform administrator only).
+func (a *API) adminUsageRecords(c *gin.Context) {
+	q, ok := platformRecordQuery(c)
+	if !ok {
+		return
+	}
+	q.Cursor = c.Query("cursor")
+	if q.WithTotal, ok = queryBool(c, "with_total"); !ok {
 		return
 	}
 	switch c.Query("sort_order") {

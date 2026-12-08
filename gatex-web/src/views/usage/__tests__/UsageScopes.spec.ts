@@ -17,8 +17,10 @@ let con: ReturnType<typeof spyConsole>
 
 const RECORDS = /\/teams\/\d+\/usage-records$/
 const TOTALS = /\/teams\/\d+\/usage$/
+const SUMMARY = /\/teams\/\d+\/usage-records\/summary$/
 const recordCalls = () => page.get(RECORDS)
 const totalCalls = () => page.get(TOTALS)
+const summaryCalls = () => page.get(SUMMARY)
 const adminCalls = () => page.get(/^\/admin\/usage$/)
 const platformCalls = () => page.get(/^\/gatex\/admin\/usage-records$/)
 const ownCalls = () => page.get(/^\/usage$/)
@@ -106,7 +108,7 @@ describe('调用明细: the scope switch per role', () => {
 })
 
 describe('调用明细 · 团队 (GET /gatex/team/teams/:id/usage-records)', () => {
-  it('asks the own team for the last seven days, newest first, with the count; AIStack\'s columns but the upstream side; no stats strip (the totals are on the team dashboard)', async () => {
+  it('asks the own team for the last seven days, newest first, with the count; AIStack\'s columns but the upstream side; the four cards total the same records', async () => {
     await open('alice@gatex.dev', '/usage/team')
     expect(recordCalls()).toHaveLength(1)
     expect(recordCalls()[0].url).toBe('/gatex/team/teams/2/usage-records')
@@ -126,8 +128,30 @@ describe('调用明细 · 团队 (GET /gatex/team/teams/:id/usage-records)', () 
     // AIStack's footer: the count and the pages
     expect($('[data-test=usage-pagination] [data-test=pagination-total]')!.textContent).toMatch(/^共 \d+ 条$/)
 
-    expect($('[data-test=usage-stats]')).toBeNull()
+    // the cards: the records summary of the same team, range and filters (not the dashboard's team totals)
+    await waitFor(() => summaryCalls().length === 1 && $('[data-test=usage-stats]')!.textContent!.includes('平均耗时'))
+    expect(summaryCalls()[0].url).toBe('/gatex/team/teams/2/usage-records/summary')
+    expect(summaryCalls()[0].params).toMatchObject({ start: range().from, end: range().to })
+    for (const k of ['cursor', 'sort_order', 'page_size', 'with_total', 'subtree']) expect(summaryCalls()[0].params).not.toHaveProperty(k)
+    const strip = $('[data-test=usage-stats]')!.textContent!
+    for (const s of ['请求数', 'Token 总数', '实际费用', '平均耗时']) expect(strip).toContain(s)
+    // the count of the cards is the count of the list
+    const shown = $('[data-test=usage-pagination] [data-test=pagination-total]')!.textContent!.match(/\d[\d,]*/)![0]
+    expect($('[data-test=stat-requests] [data-test=stat-value]')!.textContent!.trim()).toBe(shown)
     expect(totalCalls()).toHaveLength(0)
+  })
+
+  it('every filter of the list reaches the cards too, the member and model included', async () => {
+    await open('alice@gatex.dev', '/usage/team')
+    await waitFor(() => summaryCalls().length === 1)
+    await pickOption(labelFor('成员'), 'Dave（dave@gatex.dev）')
+    await waitFor(() => summaryCalls().length === 2)
+    expect(summaryCalls()[1].params).toMatchObject({ member_id: recordCalls()[recordCalls().length - 1].params.member_id })
+    cleanup()
+    await open('alice@gatex.dev', '/usage/team?team=3&subtree=1&model=gpt-4o&stream=1&billing=0&range_from=2026-11-01&range_to=2026-11-20')
+    await waitFor(() => summaryCalls().length === 1)
+    expect(summaryCalls()[0].url).toBe('/gatex/team/teams/3/usage-records/summary')
+    expect(summaryCalls()[0].params).toMatchObject({ subtree: 1, model: 'gpt-4o', stream: 1, billing_type: 0, start: '2026-11-01', end: '2026-11-20' })
   })
 
   it('every filter of a deep link reaches the request', async () => {
@@ -266,7 +290,8 @@ describe('调用明细 · 团队 (GET /gatex/team/teams/:id/usage-records)', () 
     expect(recordCalls()[4].params).not.toHaveProperty('cursor')
     await waitFor(() => tableRows().map((r) => cellsOf(r).slice(1).join('|')).join() === first.join())
     expect(router.currentRoute.value.query).toEqual({})
-    expect(totalCalls()).toHaveLength(0) // the list asks for no totals
+    expect(totalCalls()).toHaveLength(0) // the list asks for no dashboard totals
+    expect(summaryCalls()).toHaveLength(1) // paging does not change the cards
   })
 
   it('the count is asked once per query: the way back to page 1, a sort and a page size keep it; 搜索 and a filter change count again', async () => {
@@ -352,6 +377,7 @@ describe('调用明细 · 团队 (GET /gatex/team/teams/:id/usage-records)', () 
     expect($('[data-test=list-error]')!.textContent).toContain('时间范围不能超过 93 天')
     expect(recordCalls()).toHaveLength(0)
     expect(totalCalls()).toHaveLength(0)
+    expect(summaryCalls()).toHaveLength(0)
   })
 
   it('a team outside the scope is the 404 text of the list', async () => {
