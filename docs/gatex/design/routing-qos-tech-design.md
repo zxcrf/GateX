@@ -10,7 +10,7 @@
 
 1. **GateX 架构隔离原则**：
    - 新增后端能力全部收口在 `backend/internal/gatex/{routing,qos}/`（仅使用原生 `database/sql` + 内存 `atomic.Pointer` 快照），**不新增或修改上游 Ent Schema**；
-   - 数据库迁移全部使用 `backend/migrations/gatex_NNNN_*.sql`（`gatex_0017`、`gatex_0018`），首行强制 `SET LOCAL lock_timeout = '5s';`，外键仅指向 `gatex_*` 表，**不给上游 `users` / `api_keys` / `accounts` / `groups` 表加列**；
+   - 数据库迁移全部使用 `backend/migrations/gatex_NNNN_*.sql`（`gatex_0028`、`gatex_0029`），首行强制 `SET LOCAL lock_timeout = '5s';`，外键仅指向 `gatex_*` 表，**不给上游 `users` / `api_keys` / `accounts` / `groups` 表加列**；
    - 上游文件仅允许极简 `// GATEX-HOOK` 标记，全部登记在 `backend/internal/service/gatex_tripwire_test.go`；
    - 不改动 `backend/cmd/server/wire.go` / `wire_gen.go`（复用 `internal/gatex/wire.go` 现有依赖）；
    - 上游 `frontend/`（`/console/`）保持零改动；新页面全部在 `gatex-web/` 使用 Vue 3 + Tailwind + `Gx*` 组件实现，并通过 `styleGate.spec.ts` 令牌门禁。
@@ -89,14 +89,14 @@ API 请求入站（OpenAI / 国产 / Anthropic / Gemini / WS / Live）
 
 ## 四、数据库表结构（DDL 概要）
 
-### 4.1 `gatex_0017_routing_and_catalog_sources.sql`（Stage 1）
+### 4.1 `gatex_0028_routing_and_catalog_sources.sql`（Stage 1）
 - `gatex_routing_policies`：模板表（`code`, `name`, `selection_mode IN ('default','ttft','tpot','weight')`, `strategy_params`, `ttft_p99_fallback_enabled`, `model_fallback_enabled`, `vip_fast_tier_enabled`, `sensitive_hard_filter_enabled`, `enabled`, `is_default`, `is_builtin`），预置 4 套内置模板（`default-affinity` 默认、`fast-ttft`、`throughput-tpot`、`smooth-weight`）。
 - `gatex_providers` 扩展：`region ('internal'|'external')`、`performance_tier ('normal'|'fast')`、`ttft_p99_threshold_ms`、`max_data_level`。
 - `gatex_model_sources` 扩展：`source_role ('primary'|'fallback')`、`fallback_priority`。
 - `gatex_models` 扩展：`capped_cm`、`qos_mode ('inherit'|'off'|'shadow'|'enforce')`、`qos_override_enabled`。
 - `gatex_model_fallback_models`：跨模型回退顺序表 `(model_id, priority, fallback_model_id)`。
 
-### 4.2 `gatex_0018_qos_queues.sql`（Stage 2）
+### 4.2 `gatex_0029_qos_queues.sql`（Stage 2）
 - `gatex_qos_settings`：全局开关单行表（`global_mode IN ('off','shadow','enforce')`，默认 `'off'`）。
 - `gatex_users` 扩展：`is_vip`、`vip_granted_at`（按自然人跨团队生效）。
 - `gatex_qos_templates`：场景预设模板表，预置 `realtime` / `agent` / `general` / `batch` 4 套。
@@ -142,7 +142,7 @@ API 请求入站（OpenAI / 国产 / Anthropic / Gemini / WS / Live）
 
 1. **L1 纯算法与状态机单测** (`-tags=unit -race`)：三步整数平账（`C_m=0..1000`）、4 模板排序与平滑权重收敛、TTFT P99 溢出/半开/救援、主备源隔离与安全预留滤网。
 2. **L2 Redis 同槽 Lua 压测** (`miniredis` + 真实 Redis `-race`)：200 协程防超卖、唤醒间隙防偷槽、Tier 1→2→3 抢占、VIP 插队与 `T_age` 无锁老化、硬预留、`per_key_max` 两级锁、`wait_exp` 剔孤儿、染色快照在线迁 Key、停用队列 `draining`、直通记账切换、Redis 200ms Fail-Open。
-3. **L3 PostgreSQL 迁移与并发锁集成测试** (`-tags=integration -p 1`)：`gatex_0017` + `gatex_0018` 全量迁移、20 协程 Advisory Lock 100% 平账、策略引用 409 拦截、备源 `concurrency>0` 成本闸门、RBAC 与多团队隔离。
+3. **L3 PostgreSQL 迁移与并发锁集成测试** (`-tags=integration -p 1`)：`gatex_0028` + `gatex_0029` 全量迁移、20 协程 Advisory Lock 100% 平账、策略引用 409 拦截、备源 `concurrency>0` 成本闸门、RBAC 与多团队隔离。
 4. **L4 全协议网关端到端测试** (Mock Upstream HTTP/WS)：客户端断连不提前退槽、OpenAI/Anthropic/Gemini 统一调度与粘性软漂移、12s SSE `: ping` 与 `fallback`/`429`/SSE `error`、生图锁顺序、WS `BeforeTurn`、跨模型回退先释槽与权限校验、`off/shadow/enforce` 一键回退。
 5. **L5 上游安全门禁**：`go build ./...`、`go vet`、`TestGatexTripwire_*`、`git diff -- frontend/` 为空。
 6. **L6 `gatex-web` 前端测试**：`vue-tsc --noEmit`、`lint:check`、`vitest`（含 `styleGate.spec.ts`、新增各视图/抽屉单测及 `AppSidebar.spec.ts`/`menu.test.ts`）、`pnpm build`。
