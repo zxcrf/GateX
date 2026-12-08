@@ -237,9 +237,16 @@ func (t Target) RetargetsFrom(prev Summary) Retarget {
 
 // higherPrice is an entry no lower than either: same platform and billing
 // mode, each price the larger. ok=false when the modes or platforms differ.
+// When the two time pricings differ, each side is taken at its peak (prices x
+// its highest multiplier) and the hold has no periods: no lower than either at
+// any hour, for the moments the hold lasts.
 func higherPrice(a, b PricingSummary) (PricingSummary, bool) {
 	if a.Platform != b.Platform || a.BillingMode != b.BillingMode {
 		return PricingSummary{}, false
+	}
+	tp := a.Prices.TimePricing.Clone()
+	if !a.Prices.TimePricing.Equal(b.Prices.TimePricing) {
+		a.Prices, b.Prices, tp = a.Prices.atPeak(), b.Prices.atPeak(), nil
 	}
 	hi := func(x, y *float64) *float64 {
 		switch {
@@ -255,7 +262,22 @@ func higherPrice(a, b PricingSummary) (PricingSummary, bool) {
 		CacheWritePrice: hi(a.Prices.CacheWritePrice, b.Prices.CacheWritePrice),
 		CacheReadPrice:  hi(a.Prices.CacheReadPrice, b.Prices.CacheReadPrice),
 		PerRequestPrice: hi(a.Prices.PerRequestPrice, b.Prices.PerRequestPrice),
+		TimePricing:     tp,
 	}}, true
+}
+
+// atPeak is the prices times their peak multiplier, without time pricing.
+func (p Prices) atPeak() Prices {
+	m := p.TimePricing.PeakMultiplier()
+	scale := func(v *float64) *float64 {
+		if v == nil {
+			return nil
+		}
+		x := *v * m
+		return &x
+	}
+	return Prices{InputPrice: scale(p.InputPrice), OutputPrice: scale(p.OutputPrice), CacheWritePrice: scale(p.CacheWritePrice),
+		CacheReadPrice: scale(p.CacheReadPrice), PerRequestPrice: scale(p.PerRequestPrice)}
 }
 
 // Pricing is the channel model pricing of the target: one entry per priced
@@ -278,6 +300,7 @@ func pricingList(want map[string]PricingSummary) []service.ChannelModelPricing {
 			CacheWritePrice: p.Prices.CacheWritePrice,
 			CacheReadPrice:  p.Prices.CacheReadPrice,
 			PerRequestPrice: p.Prices.PerRequestPrice,
+			TimePricing:     p.Prices.TimePricing.channel(),
 		})
 	}
 	return out

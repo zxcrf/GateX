@@ -55,7 +55,7 @@ func TestUsageRecordsSummaryOverHTTP(t *testing.T) {
 
 	// Every filter of the list narrows the summary the same way.
 	for query, want := range map[string]int64{
-		"subtree=1&model=gpt-y": 2,
+		"subtree=1&model=gpt-y":                                 2,
 		fmt.Sprintf("subtree=1&member_id=%d", u.bob.MemberID):   2,
 		fmt.Sprintf("subtree=1&member_id=%d", u.carol.MemberID): 0,
 		"subtree=1&billing_type=1":                              0,

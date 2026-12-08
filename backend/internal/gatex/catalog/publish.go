@@ -1326,7 +1326,8 @@ func pricingDiff(have []service.ChannelModelPricing, want map[string]PricingSumm
 		p, ok := got[code]
 		if !ok || p.Platform != w.Platform || string(p.BillingMode) != w.BillingMode || len(p.Intervals) > 0 ||
 			!(Prices{InputPrice: p.InputPrice, OutputPrice: p.OutputPrice, CacheWritePrice: p.CacheWritePrice,
-				CacheReadPrice: p.CacheReadPrice, PerRequestPrice: p.PerRequestPrice}).Equal(w.Prices) {
+				CacheReadPrice: p.CacheReadPrice, PerRequestPrice: p.PerRequestPrice,
+				TimePricing: timePricingOf(p.TimePricing)}).Equal(w.Prices) {
 			out = append(out, code)
 		}
 	}

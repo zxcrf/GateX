@@ -6,7 +6,7 @@
 import { http } from './http'
 import type { PaginatedResponse } from './types'
 
-/** dto.UsageLog: the fields the pages use. Costs are USD. */
+/** dto.UsageLog: the fields the pages use. Costs are yuan (GateX bills in CNY). */
 export interface UsageRecord {
   id: number
   request_id: string

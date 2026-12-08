@@ -744,6 +744,64 @@ describe('the drawer: create', () => {
     expect(cell('gpt-4o-mini', 'row-price')).toBe('¥0.15 / ¥0.6')
   })
 
+  it('峰谷定价: turned on with DeepSeek\'s official periods, peak prices shown, sent with the prices', async () => {
+    await mount()
+    await openCreate()
+    setInput($('#cf-code') as HTMLInputElement, 'deepseek-v4-flash')
+    setInput($('#cf-input_price') as HTMLInputElement, '1')
+    setInput($('#cf-output_price') as HTMLInputElement, '4')
+    expect($('[data-test=cf-peak-periods]')).toBeNull()
+    click($('[data-test=cf-peak-toggle]'))
+    await waitFor(() => $$('[data-test=cf-peak-period]').length === 2)
+    const periods = () => $$('[data-test=cf-peak-period]').map((li) => Array.from(li.querySelectorAll('input')).map((i) => (i as HTMLInputElement).value))
+    expect(periods()).toEqual([['09:00', '12:00', '2'], ['14:00', '18:00', '2']])
+    expect(($('[data-test=cf-peak-weekdays]') as HTMLInputElement).checked).toBe(true)
+    const peakPrices = () => $('[data-test=cf-peak-prices]')!.textContent!.replace(/\s+/g, ' ').trim()
+    expect(peakPrices()).toMatch(/^高峰价（×2，¥ \/ 百万 Token）：/)
+    expect($$('[data-test=cf-peak-prices] span').map((e) => e.textContent!.trim())).toEqual(['输入 ¥2', '输出 ¥8', '缓存写入 -', '缓存读取 -'])
+    // A third period that overlaps: said on its row, nothing sent.
+    click($('[data-test=cf-peak-add]'))
+    await waitFor(() => $$('[data-test=cf-peak-period]').length === 3)
+    setInput($$('[data-test=cf-peak-start]')[2] as HTMLInputElement, '11:00')
+    setInput($$('[data-test=cf-peak-end]')[2] as HTMLInputElement, '13:00')
+    setInput($$('[data-test=cf-peak-multiplier]')[2] as HTMLInputElement, '3')
+    await waitFor(() => peakPrices().startsWith('高峰价（×3'))
+    save()
+    await waitFor(() => $$('[data-test=cf-peak-error]').some((e) => e.textContent!.includes('与其他时段重叠')))
+    expect(cap.where('POST', '/catalog/models')).toHaveLength(0)
+    click($$('[data-test=cf-peak-remove]')[2])
+    await waitFor(() => $$('[data-test=cf-peak-error]').length === 0)
+    save()
+    await drawerGone()
+    expect(cap.where('POST', '/catalog/models')[0].body).toMatchObject({
+      billing_mode: 'token',
+      prices: {
+        input_price: 0.000001,
+        output_price: 0.000004,
+        time_pricing: {
+          timezone: 'Asia/Shanghai',
+          weekdays_only: true,
+          periods: [
+            { start_time: '09:00', end_time: '12:00', multiplier: 2 },
+            { start_time: '14:00', end_time: '18:00', multiplier: 2 }
+          ]
+        }
+      }
+    })
+    await waitFor(() => codes().includes('deepseek-v4-flash'))
+    expect(cell('deepseek-v4-flash', 'row-price')).toBe('¥1 / ¥4 峰谷 ×2')
+    // Opened again: the periods are there; turned off, the next save drops them.
+    await openEdit('deepseek-v4-flash')
+    await waitFor(() => $$('[data-test=cf-peak-period]').length === 2)
+    click($('[data-test=cf-peak-toggle]'))
+    await waitFor(() => !$('[data-test=cf-peak-periods]'))
+    save()
+    await drawerGone()
+    const put = cap.calls.filter((c) => c.method === 'PUT' && /\/catalog\/models\/\d+$/.test(c.url)).at(-1)!
+    expect((put.body as { prices: Record<string, unknown> }).prices).toEqual({ input_price: 0.000001, output_price: 0.000004 })
+    await waitFor(() => cell('deepseek-v4-flash', 'row-price') === '¥1 / ¥4')
+  })
+
   it('checks the form before sending', async () => {
     await mount()
     await openCreate()
@@ -756,7 +814,7 @@ describe('the drawer: create', () => {
     expect(cap.where('POST', '/catalog/models')).toHaveLength(0)
   })
 
-  it('per-request billing sends USD per request', async () => {
+  it('per-request billing sends yuan per request', async () => {
     await mount()
     await openCreate()
     setInput($('#cf-code') as HTMLInputElement, 'dall-e-3')
