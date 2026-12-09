@@ -55,14 +55,24 @@ const (
 
 // Limits.
 const (
-	MaxNameLen       = 100
-	MaxVendorNameLen = 64
-	MaxURLLen        = 500
-	MaxAPIKeyLen     = 2000
-	MaxModels        = 100
-	MaxConcurrency   = 10000
-	MaxLoadFactor    = 10000
-	MaxPriority      = 10000
+	MaxNameLen            = 100
+	MaxVendorNameLen      = 64
+	MaxURLLen             = 500
+	MaxAPIKeyLen          = 2000
+	MaxModels             = 100
+	MaxConcurrency        = 10000
+	MaxLoadFactor         = 10000
+	MaxPriority           = 10000
+	MaxTTFTP99ThresholdMs = 600000
+	MaxDataLevel          = 100
+)
+
+// Provider routing attribute values.
+const (
+	RegionInternal = "internal"
+	RegionExternal = "external"
+	TierNormal     = "normal"
+	TierFast       = "fast"
 )
 
 // SelfHostedPlatforms are the protocols a private deployment can speak.
@@ -181,14 +191,18 @@ type ModelMeta struct {
 
 // Row is a gatex_providers row.
 type Row struct {
-	AccountID  int64
-	Kind       string
-	Vendor     string
-	VendorName string
-	Models     []ModelMeta
-	MetricsURL string
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
+	AccountID          int64
+	Kind               string
+	Vendor             string
+	VendorName         string
+	Models             []ModelMeta
+	MetricsURL         string
+	Region             string
+	PerformanceTier    string
+	TTFTP99ThresholdMs int
+	MaxDataLevel       int
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
 }
 
 // Model is one model of a provider as shown: the mapping key, what it is sent
@@ -231,14 +245,18 @@ type CreateInput struct {
 	// message is sent with an empty one (service.AccountExtraFillMissingUser),
 	// for upstreams whose chat template refuses a system-only conversation
 	// (Qwen 3.5 and later). A passthrough account never takes it.
-	FillMissingUser bool
-	Vendor          string
-	VendorName      string
-	BaseURL         string
-	APIKey          string
-	MetricsURL      string
-	Models          []ModelInput
-	Schedule        Schedule
+	FillMissingUser    bool
+	Vendor             string
+	VendorName         string
+	BaseURL            string
+	APIKey             string
+	MetricsURL         string
+	Region             string
+	PerformanceTier    string
+	TTFTP99ThresholdMs int
+	MaxDataLevel       int
+	Models             []ModelInput
+	Schedule           Schedule
 	// CreateDrafts also creates one catalog draft per model code, with the new
 	// account as its source.
 	CreateDrafts bool
@@ -249,22 +267,26 @@ type CreateInput struct {
 // nil keeps the stored switch.
 type UpdateInput struct {
 	// Credentials says the body carries the credential and model fields below
-	// (false: a scheduling-only edit).
+	// (false: a scheduling/routing-attribute-only edit).
 	Credentials bool
 	// Version is the provider's version as read (Provider.Version); a full edit
 	// needs it and fails with ErrChanged when it is not the current one.
-	Version         string
-	Name            string
-	AccountMode     string
-	OpenAIProtocol  string
-	FillMissingUser *bool
-	Vendor          string
-	VendorName      string
-	BaseURL         string
-	APIKey          string
-	MetricsURL      string
-	Models          []ModelInput
-	Schedule        Schedule
+	Version            string
+	Name               string
+	AccountMode        string
+	OpenAIProtocol     string
+	FillMissingUser    *bool
+	Vendor             string
+	VendorName         string
+	BaseURL            string
+	APIKey             string
+	MetricsURL         string
+	Region             *string
+	PerformanceTier    *string
+	TTFTP99ThresholdMs *int
+	MaxDataLevel       *int
+	Models             []ModelInput
+	Schedule           Schedule
 }
 
 // DraftResult is the outcome of one catalog draft (CreateDrafts).
@@ -395,6 +417,22 @@ func validSchedule(s Schedule) error {
 	return nil
 }
 
+func validRoutingAttrs(region, tier string, ttftMs, dataLevel int) error {
+	if region != RegionInternal && region != RegionExternal {
+		return invalid("region", "internal or external")
+	}
+	if tier != TierNormal && tier != TierFast {
+		return invalid("performance_tier", "normal or fast")
+	}
+	if ttftMs < 0 || ttftMs > MaxTTFTP99ThresholdMs {
+		return invalid("ttft_p99_threshold_ms", "0 to 600000")
+	}
+	if dataLevel < 0 || dataLevel > MaxDataLevel {
+		return invalid("max_data_level", "0 to 100")
+	}
+	return nil
+}
+
 // validProtocol checks the OpenAI protocol against the platform ("" = the
 // default, or on an edit the stored one).
 func validProtocol(platform, p string) error {
@@ -470,6 +508,14 @@ func (in *CreateInput) normalize() (string, error) {
 	in.APIKey = strings.TrimSpace(in.APIKey)
 	in.MetricsURL = strings.TrimSpace(in.MetricsURL)
 	in.OpenAIProtocol = strings.TrimSpace(in.OpenAIProtocol)
+	in.Region = strings.TrimSpace(in.Region)
+	if in.Region == "" {
+		in.Region = RegionInternal
+	}
+	in.PerformanceTier = strings.TrimSpace(in.PerformanceTier)
+	if in.PerformanceTier == "" {
+		in.PerformanceTier = TierNormal
+	}
 	switch in.Kind {
 	case KindSelfHosted:
 		if !contains(SelfHostedPlatforms, in.Platform) {
@@ -488,7 +534,7 @@ func (in *CreateInput) normalize() (string, error) {
 	}
 	if err := firstErr(validProtocol(in.Platform, in.OpenAIProtocol), validFillMissingUser(in.Platform, in.FillMissingUser), validName(in.Name), validVendor(in.Kind, in.Vendor, in.VendorName),
 		validURL("base_url", in.BaseURL, true), validAPIKey(in.APIKey, in.OpenAIProtocol != ProtocolPassthrough), validURL("metrics_url", in.MetricsURL, false),
-		validSchedule(in.Schedule)); err != nil {
+		validSchedule(in.Schedule), validRoutingAttrs(in.Region, in.PerformanceTier, in.TTFTP99ThresholdMs, in.MaxDataLevel)); err != nil {
 		return "", err
 	}
 	models, err := normalizeModels(in.Kind, in.Platform, in.Models)

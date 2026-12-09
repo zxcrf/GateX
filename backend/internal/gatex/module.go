@@ -33,8 +33,10 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/logmirror"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/pauseprobe"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/providers"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/qos"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/ratelimit"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/reqlog"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/routing"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/session"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/store"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/syssettings"
@@ -168,7 +170,33 @@ type Options struct {
 	// Grants tunes the model grants snapshot refresh (zero value = defaults:
 	// poll 2s, full reload 30s).
 	Grants grants.Options
+	// Routing tunes the scheduling policy snapshot refresh.
+	Routing RoutingOptions
+	// QoS tunes scenario concurrency queue snapshot refresh and admission bounds.
+	QoS    QoSOptions
 	Logger *slog.Logger
+}
+
+// QoSOptions are qos.Options without the logger (the module's).
+type QoSOptions qos.Options
+
+func (o QoSOptions) withLogger(l *slog.Logger) qos.Options {
+	opt := qos.Options(o)
+	if opt.Logger == nil {
+		opt.Logger = l
+	}
+	return opt
+}
+
+// RoutingOptions are routing.Options without the logger (the module's).
+type RoutingOptions routing.Options
+
+func (o RoutingOptions) withLogger(l *slog.Logger) routing.Options {
+	opt := routing.Options(o)
+	if opt.Logger == nil {
+		opt.Logger = l
+	}
+	return opt
 }
 
 // RateLimitOptions are ratelimit.Options without the logger (the module's).
@@ -272,6 +300,19 @@ type Module struct {
 	// model grant source (server/middleware/gatex_model_grants.go).
 	Grants *grants.Service
 
+	// Routing manages routing policy templates, account health metrics, and
+	// unified candidate ranking across all protocols.
+	Routing       *routing.Service
+	RoutingHealth *routing.HealthStore
+	RoutingEngine *routing.Engine
+
+	// QoS manages tiered scenario concurrency queues, VIP fast-track, and model C_m slots.
+	QoS *qos.Service
+
+	// ctxRedis is a single shared context-timeout-enabled Redis client reused across
+	// GateX hot subsystems (rate limits, routing, health store, QoS) to avoid 4x idle pool bloat.
+	ctxRedis *redis.Client
+
 	// unavailable is set when the backfill found no usable admin: every GateX
 	// route then answers 503 while the rest of the server runs.
 	unavailable atomic.Pointer[error]
@@ -344,9 +385,27 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		return nil, fmt.Errorf("gatex: team service: %w", err)
 	}
 
+	redisHot := d.Redis
+	var ctxRedis *redis.Client
+	if d.Redis != nil && !d.Redis.Options().ContextTimeoutEnabled {
+		o := *d.Redis.Options()
+		o.ContextTimeoutEnabled = true
+		if o.MinIdleConns > 16 {
+			o.MinIdleConns = 16
+		}
+		ctxRedis = redis.NewClient(&o)
+		redisHot = ctxRedis
+	}
+
 	m := &Module{cfg: d.Config, opt: o, log: o.Logger, deps: d, Store: st, Auth: auth, Team: team,
 		Usage: usage.New(st, d.Dashboard), done: make(chan struct{}),
-		RateLimits: ratelimit.New(d.DB, d.Redis, o.RateLimits.withLogger(o.Logger))}
+		ctxRedis:   ctxRedis,
+		RateLimits: ratelimit.New(d.DB, redisHot, o.RateLimits.withLogger(o.Logger)),
+		Routing:    routing.New(d.DB, redisHot, o.Routing.withLogger(o.Logger)),
+		QoS:        qos.New(d.DB, redisHot, o.QoS.withLogger(o.Logger))}
+	m.RoutingHealth = routing.NewHealthStore(redisHot, nil, o.Logger)
+	m.RoutingEngine = routing.NewEngine(m.Routing, m.RoutingHealth)
+	m.Routing.SetReferenceChecker(m.QoS.RoutingPolicyRefs)
 	// Whether ops_error_logs can be trusted (the south-bound provider statistics).
 	m.Usage.SetOpsPolicy(usage.OpsPolicy{HardEnabled: d.Config.Ops.Enabled, CleanupEnabled: d.Config.Ops.Cleanup.Enabled,
 		RetentionDays: d.Config.Ops.Cleanup.ErrorLogRetentionDays})
@@ -383,7 +442,10 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		if m.Catalog, err = catalog.New(d.DB, d.Accounts, d.CatalogUpstream, o.Logger); err != nil {
 			return nil, fmt.Errorf("gatex: catalog: %w", err)
 		}
-		m.Catalog.SetChangeHook(m.Grants.Changed)
+		m.Catalog.AddChangeHook(m.Grants.Changed)
+		m.Catalog.AddChangeHook(m.Routing.Changed)
+		m.Catalog.AddChangeHook(m.QoS.Changed)
+		m.Catalog.SetOverflowFallbackChecker(m.QoS.HasOverflowFallbackQueue)
 	}
 	if d.Providers != nil {
 		var drafts providers.Drafts
@@ -400,6 +462,8 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		if d.ModelFetcher != nil {
 			m.Providers.SetModelFetcher(d.ModelFetcher)
 		}
+		m.Providers.SetChangeHook(m.Routing.Changed)
+		m.Providers.AddChangeHook(m.QoS.Changed)
 	}
 	if d.DB != nil {
 		m.retentionStore = reqlog.NewRetentionStore(d.DB)
@@ -438,7 +502,8 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		Global: d.Global, BackendModeGuard: d.BackendModeGuard, AdminCompliance: d.AdminCompliance,
 		BodyLimit: o.BodyLimit, Audit: st, RequestLogStats: m.RequestLogStats, RequestLogEnabled: m.requestLogEnabled,
 		RequestLogRetention: m.retentionStore, SystemSettings: sys, SMTP: smtp, UsageAudit: usageAudit, Catalog: m.Catalog,
-		Providers: m.Providers, AccountLoad: d.AccountLoad, PauseProbes: probes, Grants: m.Grants})
+		Providers: m.Providers, AccountLoad: d.AccountLoad, PauseProbes: probes, Grants: m.Grants,
+		Routing: m.Routing, RoutingHealthDropped: m.RoutingHealth.DroppedSamples, QoS: m.QoS})
 	if err != nil {
 		return nil, fmt.Errorf("gatex: http api: %w", err)
 	}
@@ -458,6 +523,8 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 	}
 	m.startRateLimits(ctx)
 	m.startGrants(ctx)
+	m.startRouting(ctx)
+	m.startQoS(ctx)
 	m.startFixedPassthrough()
 	m.startPauseProbe()
 
@@ -707,6 +774,11 @@ func (m *Module) Stop(ctx context.Context) {
 		m.liveCluster.Stop(ctx)
 		m.stopRateLimits(ctx)
 		m.Grants.Stop(ctx)
+		m.stopQoS(ctx)
+		m.stopRouting(ctx)
+		if m.ctxRedis != nil {
+			_ = m.ctxRedis.Close()
+		}
 		m.stopPauseProbe(ctx)
 	})
 	select {
@@ -838,6 +910,28 @@ func (m *Module) startRateLimits(ctx context.Context) {
 func (m *Module) startGrants(ctx context.Context) {
 	m.Grants.Start(ctx)
 	servermiddleware.SetGatexModelGrantSource(m.Grants)
+}
+
+func (m *Module) startRouting(ctx context.Context) {
+	m.Routing.Start(ctx)
+	m.RoutingHealth.Start()
+	service.SetGatexRoutingEngine(newRoutingEngineAdapter(m.RoutingEngine))
+}
+
+func (m *Module) stopRouting(ctx context.Context) {
+	service.SetGatexRoutingEngine(nil)
+	m.Routing.Stop(ctx)
+	m.RoutingHealth.Stop(ctx)
+}
+
+func (m *Module) startQoS(ctx context.Context) {
+	m.QoS.Start(ctx)
+	service.SetGatexQoSAdmitter(newQoSAdmitterAdapter(m.QoS, m.Routing))
+}
+
+func (m *Module) stopQoS(ctx context.Context) {
+	service.SetGatexQoSAdmitter(nil)
+	m.QoS.Stop(ctx)
 }
 
 func (m *Module) stopRateLimits(ctx context.Context) {

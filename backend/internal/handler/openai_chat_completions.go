@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai_compat"
@@ -131,9 +132,11 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 	if !acquired {
 		return
 	}
-	if userReleaseFunc != nil {
-		defer userReleaseFunc()
-	}
+	defer func() {
+		if userReleaseFunc != nil {
+			userReleaseFunc()
+		}
+	}()
 
 	if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKey)); err != nil {
 		reqLog.Info("openai_chat_completions.billing_eligibility_check_failed", zap.Error(err))
@@ -173,6 +176,32 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 	ccPricingCtx, pricingAt := h.gatewayService.WithOpenAIRequestPricingContext(c.Request.Context(), apiKey.GroupID)
 	c.Request = c.Request.WithContext(ccPricingCtx)
 
+	originModel := reqModel
+	var gatexFallbackState gatexCrossModelFallbackState
+	var resolveComposite func(context.Context, int64, string, string) (service.CompositeRouteDecision, error)
+	if h.compositeResolver != nil {
+		resolveComposite = h.compositeResolver.Resolve
+	}
+	tryCrossModelFallback := func() bool {
+		sw, ok := gatexTrySwitchCrossModelFallback(c, &gatexFallbackState, apiKey, subject.UserID, originModel, reqStream, service.CompositeRouteEndpointChatCompletions, domain.UsesOpenAIGateway, resolveComposite, &userReleaseFunc) // GATEX-HOOK
+		if !ok {
+			return false
+		}
+		reqModel = sw.Model
+		body = h.gatewayService.ReplaceModelInBody(body, sw.BodyModel)
+		channelMapping, _ = h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
+		forwardModel = openAIChannelForwardModel(channelMapping, reqModel)
+		requestPlatform = openAICompatibleRequestPlatform(c.Request.Context(), apiKey)
+		failedAccountIDs = make(map[int64]struct{})
+		sameAccountRetryCount = make(map[int64]int)
+		switchCount = 0
+		profitVetoCount = 0
+		lastFailoverErr = nil
+		oauth429FailoverState = service.OpenAIOAuth429FailoverState{}
+		reqLog = reqLog.With(zap.String("model", reqModel))
+		return true
+	}
+
 	for {
 		if failoverClientGone(c) {
 			return
@@ -197,6 +226,9 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 				reqLog.Info("openai_chat_completions.account_select_aborted_client_disconnected", zap.Error(err))
 				return
 			}
+			if tryCrossModelFallback() {
+				continue
+			}
 			reqLog.Warn("openai_chat_completions.account_select_failed",
 				zap.Error(openAICompatibleSelectionErrorForLog(err, requestPlatform)),
 				zap.Int("excluded_account_count", len(failedAccountIDs)),
@@ -219,6 +251,9 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 			}
 		}
 		if selection == nil || selection.Account == nil {
+			if tryCrossModelFallback() {
+				continue
+			}
 			cls := classifyOpenAICompatibleNoAccountErrorFromGin(c, h.gatewayService, apiKey, reqModel, reqModel)
 			if !cls.ModelNotFound {
 				markOpsRoutingCapacityLimited(c)

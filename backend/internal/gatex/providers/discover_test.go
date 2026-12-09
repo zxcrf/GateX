@@ -115,7 +115,7 @@ func TestDiscoverNotAProvider(t *testing.T) {
 	_, err := f.svc.DiscoverModels(context.Background(), DiscoverInput{AccountID: 7})
 	require.ErrorIs(t, err, ErrNotFound)
 
-	f.mock.ExpectQuery(selectRow).WithArgs(int64(9)).WillReturnRows(sqlmock.NewRows(rowColumns).AddRow(int64(9), KindVendor, "v", "V", []byte(`[]`), "", f.version, f.version))
+	f.mock.ExpectQuery(selectRow).WithArgs(int64(9)).WillReturnRows(sqlmock.NewRows(rowColumns).AddRow(int64(9), KindVendor, "v", "V", []byte(`[]`), "", RegionInternal, TierNormal, 0, 0, f.version, f.version))
 	_, err = f.svc.DiscoverModels(context.Background(), DiscoverInput{AccountID: 9}) // a row, but the account is gone
 	require.ErrorIs(t, err, ErrNotFound)
 	require.Empty(t, ff.seen)
@@ -125,7 +125,7 @@ func TestDiscoverNotAProvider(t *testing.T) {
 // A private deployment is refused by field, and nobody asks its upstream.
 func TestDiscoverRefusesSelfHosted(t *testing.T) {
 	f, ff := newDiscoverFixture(t, "m")
-	f.mock.ExpectQuery(selectRow).WithArgs(int64(7)).WillReturnRows(sqlmock.NewRows(rowColumns).AddRow(int64(7), KindSelfHosted, "", "", []byte(`[]`), "", f.version, f.version))
+	f.mock.ExpectQuery(selectRow).WithArgs(int64(7)).WillReturnRows(sqlmock.NewRows(rowColumns).AddRow(int64(7), KindSelfHosted, "", "", []byte(`[]`), "", RegionInternal, TierNormal, 0, 0, f.version, f.version))
 	_, err := f.svc.DiscoverModels(context.Background(), DiscoverInput{AccountID: 7})
 	var ie *InputError
 	require.ErrorAs(t, err, &ie)

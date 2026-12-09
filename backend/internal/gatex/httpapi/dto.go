@@ -67,6 +67,8 @@ type personDTO struct {
 	DisabledReason     string     `json:"disabled_reason,omitempty"`
 	MustChangePassword bool       `json:"must_change_password"`
 	LastLoginAt        *time.Time `json:"last_login_at,omitempty"`
+	IsVIP              bool       `json:"is_vip"`
+	VIPGrantedAt       *time.Time `json:"vip_granted_at,omitempty"`
 }
 
 func toPerson(p teamsvc.PersonInfo) personDTO {

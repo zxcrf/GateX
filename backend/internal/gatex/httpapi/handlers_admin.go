@@ -39,7 +39,25 @@ func (a *API) listUsers(c *gin.Context) {
 		fail(c, err, nil)
 		return
 	}
-	response.Paginated(c, mapSlice(ps, toPersonListItem), int64(total), pg.Page, pg.Size)
+	items := mapSlice(ps, toPersonListItem)
+	if a.d.QoS != nil && len(items) > 0 {
+		userIDs := make([]int64, len(items))
+		for i := range items {
+			userIDs[i] = items[i].ID
+		}
+		vips, err := a.d.QoS.UserVIPMap(c.Request.Context(), userIDs)
+		if err != nil {
+			fail(c, err, nil)
+			return
+		}
+		for i := range items {
+			if st, ok := vips[items[i].ID]; ok {
+				items[i].IsVIP = st.IsVIP
+				items[i].VIPGrantedAt = st.VIPGrantedAt
+			}
+		}
+	}
+	response.Paginated(c, items, int64(total), pg.Page, pg.Size)
 }
 
 func (a *API) userMemberships(c *gin.Context) {

@@ -30,27 +30,98 @@ type Service struct {
 	db       *sql.DB
 	accounts Accounts
 	// up writes the public gateway (nil: publication unavailable, ErrNoUpstream).
-	up      Upstream
-	log     *slog.Logger
-	reconMu sync.Mutex
-	// onChange runs after a change of what the public group serves or who may
-	// use it (a reconciliation, an access change): the member grants snapshot.
-	onChange atomic.Pointer[func(context.Context)]
+	up                    Upstream
+	log                   *slog.Logger
+	reconMu               sync.Mutex
+	hookMu                sync.RWMutex
+	onChange              []func(context.Context)
+	fallbackCheck         atomic.Pointer[func(context.Context, int64, []int64) error]
+	overflowFallbackCheck atomic.Pointer[func(context.Context) (bool, error)]
 }
 
-// SetChangeHook installs the hook run after every reconciliation and access
-// change (nil removes it). It runs synchronously, detached from the request.
+// SetChangeHook replaces the change hooks with fn (nil removes all hooks).
+// Hooks run synchronously, detached from the request.
 func (s *Service) SetChangeHook(fn func(context.Context)) {
+	s.hookMu.Lock()
+	defer s.hookMu.Unlock()
 	if fn == nil {
-		s.onChange.Store(nil)
+		s.onChange = nil
 		return
 	}
-	s.onChange.Store(&fn)
+	s.onChange = []func(context.Context){fn}
+}
+
+// AddChangeHook registers an additional change hook without clearing existing ones.
+func (s *Service) AddChangeHook(fn func(context.Context)) {
+	if fn == nil {
+		return
+	}
+	s.hookMu.Lock()
+	defer s.hookMu.Unlock()
+	s.onChange = append(s.onChange, fn)
+}
+
+// SetFallbackCheck registers an optional validator invoked during publishable
+// when the model defines enabled fallback accounts.
+func (s *Service) SetFallbackCheck(fn func(ctx context.Context, modelID int64, fallbackAccountIDs []int64) error) {
+	if fn == nil {
+		s.fallbackCheck.Store(nil)
+		return
+	}
+	s.fallbackCheck.Store(&fn)
+}
+
+// SetOverflowFallbackChecker registers an optional predicate reporting whether
+// any enabled QoS queue configures overflow_mode = 'fallback'.
+func (s *Service) SetOverflowFallbackChecker(fn func(ctx context.Context) (bool, error)) {
+	if fn == nil {
+		s.overflowFallbackCheck.Store(nil)
+		return
+	}
+	s.overflowFallbackCheck.Store(&fn)
+}
+
+func (s *Service) checkOverflowFallbackSources(ctx context.Context, accs *accountSet, srcs []SourceInput) error {
+	fn := s.overflowFallbackCheck.Load()
+	if fn == nil {
+		return nil
+	}
+	var unlimitedFB bool
+	for _, x := range srcs {
+		if x.Enabled && normalizeSourceRole(x.SourceRole) == RoleFallback {
+			acc := accs.byID[x.AccountID]
+			if acc == nil || acc.Concurrency <= 0 {
+				unlimitedFB = true
+				break
+			}
+		}
+	}
+	if !unlimitedFB {
+		return nil
+	}
+	hasQueue, err := (*fn)(ctx)
+	if err != nil {
+		return err
+	}
+	if hasQueue {
+		return invalid("sources", "fallback_concurrency_required")
+	}
+	return nil
 }
 
 func (s *Service) notifyChange(ctx context.Context) {
-	if fn := s.onChange.Load(); fn != nil {
-		(*fn)(context.WithoutCancel(ctx))
+	s.hookMu.RLock()
+	hooks := make([]func(context.Context), len(s.onChange))
+	copy(hooks, s.onChange)
+	s.hookMu.RUnlock()
+	if len(hooks) == 0 {
+		return
+	}
+	detached := context.WithoutCancel(ctx)
+	for _, fn := range hooks {
+		if fn != nil {
+			fn(detached)
+		}
 	}
 }
 
@@ -69,7 +140,8 @@ func New(db *sql.DB, accounts Accounts, up Upstream, log *slog.Logger) (*Service
 /* ---------------- reads ---------------- */
 
 const modelCols = `m.id, m.code, m.platform, m.status, m.access, m.draft_version_id, m.published_version_id,
-  m.last_publish_error, m.row_version, m.created_at, m.updated_at, m.pending_action, m.pending_version_id, m.published_at`
+  m.last_publish_error, m.row_version, m.created_at, m.updated_at, m.pending_action, m.pending_version_id, m.published_at,
+  m.capped_cm, m.qos_mode, m.qos_override_enabled`
 
 const versionCols = `v.id, v.model_id, v.version_no, v.display_name, v.vendor, v.model_type, v.context_window,
   v.description, v.billing_mode, v.prices, v.frozen_at, v.created_at, v.updated_at`
@@ -81,8 +153,12 @@ func scanModel(r scanner, m *Model) error {
 	var action sql.NullString
 	var at sql.NullTime
 	if err := r.Scan(&m.ID, &m.Code, &m.Platform, &m.Status, &m.Access, &draft, &pub,
-		&m.LastPublishError, &m.RowVersion, &m.CreatedAt, &m.UpdatedAt, &action, &pv, &at); err != nil {
+		&m.LastPublishError, &m.RowVersion, &m.CreatedAt, &m.UpdatedAt, &action, &pv, &at,
+		&m.CappedCM, &m.QoSMode, &m.QoSOverrideEnabled); err != nil {
 		return err
+	}
+	if m.QoSMode == "" {
+		m.QoSMode = QoSModeInherit
 	}
 	m.DraftVersionID = nullID(draft)
 	m.PublishedVersionID = nullID(pub)
@@ -277,16 +353,22 @@ func (s *Service) listModels(ctx context.Context, ids []int64) (map[int64]*ListI
 	if err != nil {
 		return nil, err
 	}
+	fallbacks, err := s.loadFallbackModels(ctx, s.db, ids)
+	if err != nil {
+		return nil, err
+	}
 	names, err := aliasNames(ctx, s.db, ids)
 	if err != nil {
 		return nil, err
 	}
 	for id, it := range out {
 		it.GrantCount = counts[id]
+		it.FallbackModels = fallbacks[id]
 		it.Aliases = names[id]
 		if v := shownVersion(&it.Model); v != nil {
 			it.Version = versions[*v]
 		}
+		computeCapacity(&it.Model, it.Version)
 	}
 	return out, nil
 }
@@ -325,13 +407,78 @@ func (s *Service) Get(ctx context.Context, id int64) (*Detail, error) {
 	if err != nil {
 		return nil, err
 	}
+	fallbacks, err := s.loadFallbackModels(ctx, s.db, []int64{id})
+	if err != nil {
+		return nil, err
+	}
 	d.GrantCount = counts[id]
+	d.FallbackModels = fallbacks[id]
+	capVer := d.Published
+	if capVer == nil {
+		capVer = d.Draft
+	}
+	computeCapacity(&d.Model, capVer)
 	names, err := aliasNames(ctx, s.db, []int64{id})
 	if err != nil {
 		return nil, err
 	}
 	d.Aliases = names[id]
 	return &d, nil
+}
+
+// loadFallbackModels loads configured cross-model fallback targets ordered by priority.
+func (s *Service) loadFallbackModels(ctx context.Context, q querier, modelIDs []int64) (map[int64][]FallbackModelRef, error) {
+	out := make(map[int64][]FallbackModelRef, len(modelIDs))
+	if len(modelIDs) == 0 {
+		return out, nil
+	}
+	rows, err := q.QueryContext(ctx, `SELECT f.model_id, f.fallback_model_id, m.code, COALESCE(v.display_name, m.code), m.platform, m.status, f.priority
+FROM gatex_model_fallback_models f
+JOIN gatex_models m ON m.id = f.fallback_model_id
+LEFT JOIN gatex_model_versions v ON v.id = COALESCE(m.published_version_id, m.draft_version_id)
+WHERE f.model_id = ANY($1)
+ORDER BY f.model_id, f.priority ASC, f.fallback_model_id ASC`, pq.Array(modelIDs))
+	if err != nil {
+		return nil, fmt.Errorf("gatex catalog: fallback models: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var mid int64
+		var ref FallbackModelRef
+		if err := rows.Scan(&mid, &ref.ModelID, &ref.Code, &ref.DisplayName, &ref.Platform, &ref.Status, &ref.Priority); err != nil {
+			return nil, fmt.Errorf("gatex catalog: scan fallback model: %w", err)
+		}
+		out[mid] = append(out[mid], ref)
+	}
+	return out, rows.Err()
+}
+
+// computeCapacity computes PrimaryCM (sum of finite concurrency across enabled
+// healthy primary sources) and Passthrough (true only when CappedCM == 0 and
+// at least one enabled healthy primary source has unlimited concurrency).
+func computeCapacity(m *Model, v *Version) {
+	if m == nil {
+		return
+	}
+	sum := 0
+	hasUnlimited := false
+	if v != nil {
+		for _, src := range v.Sources {
+			if !src.Enabled || normalizeSourceRole(src.SourceRole) != RolePrimary {
+				continue
+			}
+			if src.Health != "" && src.Health != HealthHealthy {
+				continue
+			}
+			if src.Concurrency > 0 {
+				sum += src.Concurrency
+			} else {
+				hasUnlimited = true
+			}
+		}
+	}
+	m.PrimaryCM = sum
+	m.Passthrough = m.CappedCM == 0 && hasUnlimited
 }
 
 // grantCounts reads how many member grants each model holds.
@@ -387,8 +534,9 @@ func loadVersions(ctx context.Context, q querier, ids []int64) (map[int64]*Versi
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	rows, err = q.QueryContext(ctx, `SELECT version_id, account_id, upstream_model, enabled, created_at
-FROM gatex_model_sources WHERE version_id = ANY($1) ORDER BY version_id, id`, pq.Array(ids))
+	rows, err = q.QueryContext(ctx, `SELECT version_id, account_id, upstream_model, enabled, source_role, fallback_priority, created_at
+FROM gatex_model_sources WHERE version_id = ANY($1)
+ORDER BY version_id, CASE WHEN source_role = 'fallback' THEN 1 ELSE 0 END, fallback_priority, id`, pq.Array(ids))
 	if err != nil {
 		return nil, fmt.Errorf("gatex catalog: sources: %w", err)
 	}
@@ -396,9 +544,10 @@ FROM gatex_model_sources WHERE version_id = ANY($1) ORDER BY version_id, id`, pq
 	for rows.Next() {
 		var vid int64
 		var src Source
-		if err := rows.Scan(&vid, &src.AccountID, &src.UpstreamModel, &src.Enabled, &src.CreatedAt); err != nil {
+		if err := rows.Scan(&vid, &src.AccountID, &src.UpstreamModel, &src.Enabled, &src.SourceRole, &src.FallbackPriority, &src.CreatedAt); err != nil {
 			return nil, err
 		}
+		src.SourceRole = normalizeSourceRole(src.SourceRole)
 		if v := out[vid]; v != nil {
 			v.Sources = append(v.Sources, src)
 		}
@@ -449,7 +598,7 @@ func (s *Service) decorate(ctx context.Context, versions map[int64]*Version) err
 			a := byID[src.AccountID]
 			src.Health = HealthOf(a)
 			if a != nil {
-				src.AccountName, src.AccountPlatform, src.AccountStatus = a.Name, a.Platform, a.Status
+				src.AccountName, src.AccountPlatform, src.AccountStatus, src.Concurrency = a.Name, a.Platform, a.Status, a.Concurrency
 			}
 		}
 	}
@@ -615,7 +764,11 @@ func (s *Service) Create(ctx context.Context, actorMemberID int64, in CreateInpu
 	if err != nil {
 		return nil, err
 	}
-	if err := newAccountSet(s.accounts, s.db).check(ctx, in.Platform, srcs); err != nil {
+	accs := newAccountSet(s.accounts, s.db)
+	if err := accs.check(ctx, in.Platform, srcs); err != nil {
+		return nil, err
+	}
+	if err := s.checkOverflowFallbackSources(ctx, accs, srcs); err != nil {
 		return nil, err
 	}
 	var id int64
@@ -695,6 +848,9 @@ func (s *Service) Update(ctx context.Context, actorMemberID, id int64, in Update
 			check = newSources(want, curSrcs)
 		}
 		if err := accs.check(ctx, in.Platform, check); err != nil {
+			return false, err
+		}
+		if err := s.checkOverflowFallbackSources(ctx, accs, want); err != nil {
 			return false, err
 		}
 		if codeChanged {
@@ -792,9 +948,104 @@ func (s *Service) SetAccess(ctx context.Context, actorMemberID, id, rowVersion i
 	return s.Get(ctx, id)
 }
 
+// UpdateQoS updates per-model concurrency QoS settings (capped_cm, qos_mode,
+// qos_override_enabled) on gatex_models using optimistic rowVersion locking.
+func (s *Service) UpdateQoS(ctx context.Context, actorMemberID, id int64, in UpdateQoSInput) (*Detail, error) {
+	if in.CappedCM != nil && *in.CappedCM < 0 {
+		return nil, invalid("capped_cm", "must be non-negative")
+	}
+	var mode string
+	if in.QoSMode != nil {
+		mode = strings.ToLower(strings.TrimSpace(*in.QoSMode))
+		if !validQoSMode(mode) {
+			return nil, invalid("qos_mode", "inherit, off, shadow or enforce")
+		}
+	}
+	changed := false
+	err := s.write(ctx, id, in.RowVersion, actorMemberID, func(tx *sql.Tx, m *Model) (bool, error) {
+		nextCap := m.CappedCM
+		if in.CappedCM != nil {
+			nextCap = *in.CappedCM
+		}
+		nextMode := m.QoSMode
+		if in.QoSMode != nil {
+			nextMode = mode
+		}
+		nextOverride := m.QoSOverrideEnabled
+		if in.QoSOverrideEnabled != nil {
+			nextOverride = *in.QoSOverrideEnabled
+		}
+		if nextCap == m.CappedCM && nextMode == m.QoSMode && nextOverride == m.QoSOverrideEnabled {
+			return false, nil
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE gatex_models SET capped_cm = $2, qos_mode = $3, qos_override_enabled = $4 WHERE id = $1`,
+			m.ID, nextCap, nextMode, nextOverride); err != nil {
+			return false, mapPG(err)
+		}
+		changed = true
+		return true, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if changed {
+		s.notifyChange(ctx)
+	}
+	return s.Get(ctx, id)
+}
+
+// SetFallbackModels replaces a model's ordered cross-model fallback target chain.
+func (s *Service) SetFallbackModels(ctx context.Context, actorMemberID, id, rowVersion int64, fallbackModelIDs []int64) (*Detail, error) {
+	seen := make(map[int64]bool, len(fallbackModelIDs))
+	for _, fid := range fallbackModelIDs {
+		if fid <= 0 {
+			return nil, invalid("fallback_model_ids", "target model id must be positive")
+		}
+		if fid == id {
+			return nil, fmt.Errorf("%w: %w", ErrFallbackTargetInvalid, invalid("fallback_model_ids", "cannot target self"))
+		}
+		if seen[fid] {
+			return nil, invalid("fallback_model_ids", "duplicate fallback model id")
+		}
+		seen[fid] = true
+	}
+
+	changed := false
+	err := s.write(ctx, id, rowVersion, actorMemberID, func(tx *sql.Tx, m *Model) (bool, error) {
+		if len(fallbackModelIDs) > 0 {
+			var found int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM gatex_models WHERE id = ANY($1)`, pq.Array(fallbackModelIDs)).Scan(&found); err != nil {
+				return false, mapPG(err)
+			}
+			if found != len(fallbackModelIDs) {
+				return false, ErrFallbackTargetInvalid
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM gatex_model_fallback_models WHERE model_id = $1`, m.ID); err != nil {
+			return false, mapPG(err)
+		}
+		for idx, fid := range fallbackModelIDs {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO gatex_model_fallback_models (model_id, priority, fallback_model_id) VALUES ($1, $2, $3)`,
+				m.ID, idx, fid); err != nil {
+				return false, mapPG(err)
+			}
+		}
+		changed = true
+		return true, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if changed {
+		s.notifyChange(ctx)
+	}
+	return s.Get(ctx, id)
+}
+
 // AddSource adds one source to the draft.
 func (s *Service) AddSource(ctx context.Context, actorMemberID, id, rowVersion int64, src SourceInput) (*Detail, error) {
 	src.UpstreamModel = strings.TrimSpace(src.UpstreamModel)
+	src.SourceRole = normalizeSourceRole(src.SourceRole)
 	if err := validSource(src); err != nil {
 		if src.AccountID > 0 {
 			return nil, sourceErr(src.AccountID, err)
@@ -807,6 +1058,9 @@ func (s *Service) AddSource(ctx context.Context, actorMemberID, id, rowVersion i
 	}
 	err := s.write(ctx, id, rowVersion, actorMemberID, func(tx *sql.Tx, m *Model) (bool, error) {
 		if err := accs.check(ctx, m.Platform, []SourceInput{src}); err != nil {
+			return false, err
+		}
+		if err := s.checkOverflowFallbackSources(ctx, accs, []SourceInput{src}); err != nil {
 			return false, err
 		}
 		vid, err := ensureDraft(ctx, tx, m, actorMemberID)
@@ -951,8 +1205,8 @@ FROM gatex_model_versions WHERE id = $1 RETURNING id`, *base, m.ID, nullable(act
 	if err != nil {
 		return 0, mapPG(err)
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO gatex_model_sources (version_id, account_id, upstream_model, enabled)
-SELECT $2, account_id, upstream_model, enabled FROM gatex_model_sources WHERE version_id = $1 ORDER BY id`, *base, vid); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO gatex_model_sources (version_id, account_id, upstream_model, enabled, source_role, fallback_priority)
+SELECT $2, account_id, upstream_model, enabled, source_role, fallback_priority FROM gatex_model_sources WHERE version_id = $1 ORDER BY id`, *base, vid); err != nil {
 		return 0, mapPG(err)
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE gatex_models SET draft_version_id = $2 WHERE id = $1`, m.ID, vid); err != nil {
@@ -1032,8 +1286,9 @@ func updateVersion(ctx context.Context, tx *sql.Tx, vid int64, v VersionInput) e
 
 func insertSources(ctx context.Context, tx *sql.Tx, vid int64, srcs []SourceInput) error {
 	for _, x := range srcs {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO gatex_model_sources (version_id, account_id, upstream_model, enabled)
-VALUES ($1, $2, $3, $4)`, vid, x.AccountID, x.UpstreamModel, x.Enabled); err != nil {
+		role := normalizeSourceRole(x.SourceRole)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO gatex_model_sources (version_id, account_id, upstream_model, enabled, source_role, fallback_priority)
+VALUES ($1, $2, $3, $4, $5, $6)`, vid, x.AccountID, x.UpstreamModel, x.Enabled, role, x.FallbackPriority); err != nil {
 			if err = mapPG(err); errors.Is(err, ErrSourceExists) {
 				return sourceErr(x.AccountID, err)
 			}

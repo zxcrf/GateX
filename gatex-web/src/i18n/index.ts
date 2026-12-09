@@ -2,7 +2,9 @@ import { createI18n } from 'vue-i18n'
 import catalogAdmin, { catalogApiErrors } from './catalog-zh-CN'
 import higress from './higress-zh-CN'
 import modelGrants from './modelGrants-zh-CN'
+import qos, { qosApiErrors } from './qos-zh-CN'
 import routing from './routing-zh-CN'
+import routingPolicies, { routingPolicyApiErrors } from './routingPolicies-zh-CN'
 import usageAll from './usageAll-zh-CN'
 import zhCN from './zh-CN'
 
@@ -11,6 +13,16 @@ export const i18n = createI18n({
   locale: 'zh-CN',
   fallbackLocale: 'zh-CN',
   messages: {
-    'zh-CN': { ...zhCN, apiError: { ...zhCN.apiError, ...catalogApiErrors }, routing, catalogAdmin, modelGrants, usageAll, higress }
+    'zh-CN': {
+      ...zhCN,
+      apiError: { ...zhCN.apiError, ...catalogApiErrors, ...routingPolicyApiErrors, ...qosApiErrors },
+      routing,
+      routingPolicies,
+      qos,
+      catalogAdmin,
+      modelGrants,
+      usageAll,
+      higress
+    }
   }
 })

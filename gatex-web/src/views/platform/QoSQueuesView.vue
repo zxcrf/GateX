@@ -1,0 +1,591 @@
+<template>
+  <Page>
+    <!-- Top action bar with compact QoS switch & panorama entry -->
+    <PageHeader>
+      <template #scope>
+        <div class="flex flex-wrap items-center gap-2" data-test="qos-mode-control">
+          <span class="text-body font-medium text-fg">{{ t('qos.modeBar.label') }}</span>
+          <GxToggle
+            :model-value="isQueueEnabled"
+            :disabled="savingMode"
+            :aria-label="t('qos.modeBar.label')"
+            data-test="qos-mode-toggle"
+            @update:model-value="requestToggleMode"
+          />
+          <GxTag :tone="modeTagTone" data-test="qos-mode-tag">{{ modeTagLabel }}</GxTag>
+        </div>
+      </template>
+      <template #actions>
+        <button
+          type="button"
+          class="gx-btn gx-btn-md qos-topo-btn text-brand-600"
+          data-test="qos-open-panorama"
+          @click="openPanorama(null)"
+        >
+          <span class="gx-btn-icon inline-flex"><GxIcon name="serverNode" /></span>
+          <span>{{ t('qos.actions.panorama') }}</span>
+        </button>
+        <GxButton
+          variant="filled"
+          :loading="metrics.loading.value"
+          :title="t('qos.actions.refresh')"
+          :aria-label="t('qos.actions.refresh')"
+          data-test="qos-refresh-metrics"
+          @click="refreshAll"
+        >
+          <template #icon><GxIcon name="refresh" /></template>
+        </GxButton>
+      </template>
+    </PageHeader>
+
+    <!-- Status banner shown only when global QoS is disabled or in legacy shadow mode -->
+    <GxAlert v-if="currentMode === 'off'" type="info" data-test="qos-disabled-banner">
+      {{ t('qos.modeBar.disabledBanner') }}
+    </GxAlert>
+    <GxAlert v-else-if="currentMode === 'shadow'" type="warning" data-test="qos-legacy-shadow-banner">
+      {{ t('qos.modeBar.legacyShadowBanner') }}
+    </GxAlert>
+
+    <!-- Summary KPI cards -->
+    <div class="grid grid-cols-2 gap-3 sm:grid-cols-4" data-test="qos-summary-cards">
+      <MetricCard
+        :title="t('qos.summary.capacityOccupancy')"
+        :value="capacityValue"
+        :sub="capacitySub"
+        icon="lightning"
+      />
+      <MetricCard
+        :title="t('qos.summary.waitingNow')"
+        :value="String(totalWaiting)"
+        :sub="t('qos.summary.waitingSub', { n: enabledQueueCount })"
+        icon="clock"
+      />
+      <MetricCard
+        :title="t('qos.summary.queuedOverflow')"
+        :value="`${queueTotals.enqueued} / ${queueTotals.overflow}`"
+        :sub="t('qos.summary.queuedOverflowSub')"
+        icon="cluster"
+      />
+      <MetricCard
+        :title="t('qos.summary.blockedTotal')"
+        :value="String(queueTotals.rejected)"
+        :sub="t('qos.summary.blockedSub', { timeout: queueTotals.timeout, queueFull: queueTotals.queueFull })"
+        icon="warning"
+      />
+    </div>
+
+    <!-- On-demand hotspot banner (only appears when any model >= 80% load or waiting) -->
+    <GxAlert v-if="hotModels.length > 0" type="warning" data-test="qos-hotspot-banner">
+      <span>{{ t('qos.hotspot.prefix') }}{{ hotModels.slice(0, 3).map(formatHotModel).join('、') }}</span>
+      <template #action>
+        <GxButton size="sm" data-test="qos-hotspot-open" @click="openPanorama(hotModels[0].model_id)">
+          {{ t('qos.hotspot.viewAll') }}
+        </GxButton>
+      </template>
+    </GxAlert>
+
+    <!-- Navigation tabs + contextual primary action -->
+    <div class="flex flex-wrap items-end justify-between gap-3 border-b border-border">
+      <div role="tablist" class="gx-tabs !border-b-0" :aria-label="t('nav.qosQueues')" data-test="qos-tabs">
+        <button
+          v-for="tab in tabOptions"
+          :key="tab.value"
+          type="button"
+          role="tab"
+          :aria-selected="activeTab === tab.value"
+          :data-value="tab.value"
+          :class="['gx-tab inline-flex items-center gap-1.5 transition-colors', activeTab === tab.value && 'is-selected']"
+          @click="activeTab = tab.value"
+        >
+          <span>{{ tab.label }}</span>
+          <span class="text-caption tabular-nums text-fg-muted">({{ tab.count }})</span>
+        </button>
+      </div>
+      <GxButton v-if="activeTab === 'queues'" variant="primary" class="mb-2" data-test="qos-create-queue" @click="openQueueForm(null)">
+        <template #icon><GxIcon name="plus" /></template>
+        {{ t('qos.createQueue') }}
+      </GxButton>
+    </div>
+
+    <!-- Tab 1: Scenario Queues -->
+    <template v-if="activeTab === 'queues'">
+      <!-- 100% minimum concurrency allocation balance bar -->
+      <section class="gx-card space-y-2.5 p-4" data-test="qos-balance-bar">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-body font-medium text-fg">{{ t('qos.balance.title') }}</span>
+            <span class="text-caption tabular-nums text-fg-muted">{{ t('qos.balance.allocated', { n: allocatedNonDefaultPct, def: defaultQueuePct, defaultName: defaultQueueName }) }}</span>
+          </div>
+          <RouterLink to="/platform/models" class="gx-link text-caption">{{ t('qos.balance.modelLink') }}</RouterLink>
+        </div>
+        <div class="flex h-3 w-full overflow-hidden rounded-full bg-surface-2">
+          <div
+            v-for="seg in balanceSegments"
+            :key="seg.id"
+            :class="seg.color"
+            :style="{ width: `${seg.pct}%` }"
+            :title="`${seg.name}: ${seg.pct}%`"
+          />
+        </div>
+        <div class="flex flex-wrap gap-x-4 gap-y-1 text-caption text-fg-muted">
+          <span v-for="seg in balanceSegments" :key="seg.id" class="inline-flex items-center gap-1.5">
+            <span class="inline-block h-2 w-2 rounded-full" :class="seg.color" />
+            <span>{{ seg.name }} {{ seg.pct }}%</span>
+            <span v-if="seg.isDefault" class="text-tertiary">({{ t('qos.balance.defaultTag') }})</span>
+          </span>
+        </div>
+      </section>
+
+      <RowActionsProvider>
+        <div class="overflow-hidden rounded-lg border border-border bg-surface" :aria-busy="queues.loading.value" data-test="qos-queues-table">
+          <GxDataTable :columns="columns" :data="queueRows" :loading="queues.loading.value && queueRows.length === 0" row-key="id">
+            <template #cell-queue="{ row }">
+              <div class="flex max-w-[180px] min-w-0 items-center gap-2">
+                <GxTooltip v-if="row.description" width-class="w-64" class="!ml-0 min-w-0">
+                  <template #trigger>
+                    <button type="button" class="cursor-help truncate font-medium text-fg underline decoration-ink-300 decoration-dotted underline-offset-4 hover:text-brand-600" data-test="qos-open" @click="openQueueForm(row as QoSQueue)">{{ row.name }}</button>
+                  </template>
+                  {{ row.description }}
+                </GxTooltip>
+                <button v-else type="button" class="truncate font-medium text-fg hover:text-brand-600" data-test="qos-open" @click="openQueueForm(row as QoSQueue)">{{ row.name }}</button>
+                <GxTag v-if="row.is_default" tone="brand" data-test="qos-default-tag">{{ t('qos.defaultTag') }}</GxTag>
+              </div>
+              <span class="block max-w-[180px] truncate font-mono text-caption text-fg-muted" data-test="qos-row-code">{{ row.code }}</span>
+            </template>
+
+            <template #cell-priority="{ row }">
+              <GxTag tone="brand" data-test="qos-row-priority">{{ t('qos.priorityLabel', { n: row.priority }) }}</GxTag>
+            </template>
+
+            <template #cell-quota="{ row }">
+              <div class="space-y-0.5" data-test="qos-row-quota">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="tabular-nums font-medium text-fg">{{ row.min_pct }}% ~ {{ row.max_pct }}%</span>
+                  <GxTag :tone="row.hard_reserve ? 'warning' : 'neutral'">{{ t(row.hard_reserve ? 'qos.hardReserveTag' : 'qos.softQuotaTag') }}</GxTag>
+                </div>
+                <span v-if="row.per_key_max > 0" class="block text-caption tabular-nums text-fg-muted">{{ t('qos.perKeyCap', { n: row.per_key_max }) }}</span>
+              </div>
+            </template>
+
+            <template #cell-live="{ row }">
+              <div class="flex flex-wrap items-center gap-1.5" data-test="qos-row-live">
+                <span class="tabular-nums text-fg">{{ liveOf(row.id).inflight }} / {{ liveOf(row.id).waiting }}</span>
+                <GxTag v-if="liveOf(row.id).waiting > 0" tone="warning">{{ t('qos.waitingBadge', { n: liveOf(row.id).waiting }) }}</GxTag>
+              </div>
+            </template>
+
+            <template #cell-waitOverflow="{ row }">
+              <div class="space-y-0.5">
+                <span class="block tabular-nums text-fg">{{ t('qos.waitSecondsUnit', { n: row.max_wait_seconds }) }}</span>
+                <GxTag tone="neutral">{{ t(`qos.overflow.${row.overflow_mode}`) }}</GxTag>
+              </div>
+            </template>
+
+            <template #cell-policy="{ row }">
+              <span class="block max-w-[160px] truncate text-fg" :title="policyLabel(row as QoSQueue)">{{ policyLabel(row as QoSQueue) }}</span>
+            </template>
+
+            <template #cell-keys="{ row }">
+              <button
+                type="button"
+                class="gx-link tabular-nums font-medium"
+                data-test="qos-row-keys"
+                @click="openKeysDrawer(row as QoSQueue)"
+              >
+                {{ row.bound_key_count }}
+              </button>
+            </template>
+
+            <template #cell-enabled="{ row }">
+              <GxToggle
+                :model-value="row.enabled"
+                :disabled="row.is_default || busyIds.has(row.id)"
+                :title="row.is_default ? t('qos.disableBlockedDefault') : undefined"
+                :aria-label="t('qos.statusOf', { name: row.name })"
+                data-test="qos-enabled"
+                @update:model-value="(v) => toggleEnabled(row as QoSQueue, v)"
+              />
+            </template>
+
+            <template #cell-actions="{ row }">
+              <RowActions :inline="{ key: 'edit', label: t('qos.edit'), icon: 'pencil' }" :items="menuItems(row as QoSQueue)" :handler="(k) => onAction(k, row as QoSQueue)" />
+            </template>
+
+            <template #empty>
+              <TableEmpty :error="queues.error.value" :title="t('qos.emptyQueues')" @retry="queues.reload" />
+            </template>
+          </GxDataTable>
+        </div>
+      </RowActionsProvider>
+    </template>
+
+    <!-- Tab 2: Preset Templates & Rules Guide -->
+    <QoSTemplatesPanel
+      v-else
+      :templates="templates.data.value ?? []"
+      :policies="policies.data.value ?? []"
+      :default-queue-name="defaultQueueName"
+      :loading="templates.loading.value"
+      :error="templates.error.value"
+      @reload="onTemplatesReload"
+    />
+
+    <QoSQueueDrawer
+      :show="queueDrawer.open"
+      :editing="queueDrawer.target"
+      :queues="queueRows"
+      :templates="templates.data.value ?? []"
+      :policies="policies.data.value ?? []"
+      @close="queueDrawer.open = false"
+      @saved="onQueueSaved"
+    />
+
+    <QoSQueueKeysDrawer
+      :show="keysDrawer.open"
+      :queue="keysDrawer.target"
+      :default-queue-name="defaultQueueName"
+      @close="keysDrawer.open = false"
+      @changed="onKeysChanged"
+    />
+
+    <GxConfirmDialog
+      :show="pendingMode !== null"
+      :title="pendingMode === 'enforce' ? t('qos.modeBar.enableTitle') : t('qos.modeBar.disableTitle')"
+      :message="pendingMode === 'enforce' ? t('qos.modeBar.enableMsg') : pendingMode === 'off' ? t('qos.modeBar.disableMsg') : ''"
+      data-test="qos-mode-confirm"
+      @confirm="confirmModeChange"
+      @cancel="pendingMode = null"
+    />
+  </Page>
+</template>
+
+<script setup lang="ts">
+import { computed, reactive, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { RouterLink, useRouter } from 'vue-router'
+import { errorMessage } from '@/api/errors'
+import {
+  deleteQoSQueue,
+  getQoSMetrics,
+  getQoSSettings,
+  listQoSQueues,
+  listQoSTemplates,
+  setQoSQueueStatus,
+  updateQoSSettings,
+  type QoSGlobalMode,
+  type QoSModelMetrics,
+  type QoSQueue
+} from '@/api/qos'
+import { listRoutingPolicies } from '@/api/routingPolicies'
+import { GxAlert, GxButton, GxConfirmDialog, GxDataTable, GxTag, GxToggle, GxTooltip, useToast, type Column } from '@/components/base'
+import { MetricCard, Page, PageHeader, RowActions, RowActionsProvider, TableEmpty, type RowMenuItem } from '@/components/house'
+import { GxIcon } from '@/components/icons'
+import { useAsyncResource } from '@/composables/useAsyncResource'
+import { buildPanoramaData, fetchAllProviders, fetchAllPublishedCatalogModels } from './qos/panoramaModel'
+import QoSQueueDrawer from './qos/QoSQueueDrawer.vue'
+import QoSQueueKeysDrawer from './qos/QoSQueueKeysDrawer.vue'
+import QoSTemplatesPanel from './qos/QoSTemplatesPanel.vue'
+
+type QoSTab = 'queues' | 'templates'
+const SEG_TONES = ['bg-brand-600', 'bg-success-500', 'bg-warning-500', 'bg-info-500'] as const
+
+const { t } = useI18n()
+const toast = useToast()
+const router = useRouter()
+
+const settings = useAsyncResource((signal) => getQoSSettings(signal))
+const metrics = useAsyncResource((signal) => getQoSMetrics(signal))
+const queues = useAsyncResource((signal) => listQoSQueues(signal))
+const templates = useAsyncResource((signal) => listQoSTemplates(signal))
+const policies = useAsyncResource((signal) => listRoutingPolicies(signal))
+const supply = useAsyncResource(async (signal) => {
+  const [catalogModels, providers] = await Promise.all([
+    fetchAllPublishedCatalogModels(signal).catch(() => []),
+    fetchAllProviders(signal).catch(() => [])
+  ])
+  return { catalogModels, providers }
+})
+
+const activeTab = ref<QoSTab>('queues')
+const pendingMode = ref<'off' | 'enforce' | null>(null)
+const savingMode = ref(false)
+const busyIds = reactive(new Set<number>())
+const queueDrawer = reactive<{ open: boolean; target: QoSQueue | null }>({ open: false, target: null })
+const keysDrawer = reactive<{ open: boolean; target: QoSQueue | null }>({ open: false, target: null })
+
+const currentMode = computed<QoSGlobalMode>(() => settings.data.value?.global_mode ?? 'off')
+const isQueueEnabled = computed(() => currentMode.value === 'enforce')
+const modeTagTone = computed(() => (currentMode.value === 'enforce' ? 'success' : currentMode.value === 'shadow' ? 'warning' : 'neutral'))
+const modeTagLabel = computed(() =>
+  currentMode.value === 'enforce'
+    ? t('qos.modeBar.enabledTag')
+    : currentMode.value === 'shadow'
+      ? t('qos.modeBar.legacyShadowTag')
+      : t('qos.modeBar.disabledTag')
+)
+
+const queueRows = computed<QoSQueue[]>(() =>
+  (queues.data.value ?? [])
+    .slice()
+    .sort((a, b) => a.priority - b.priority || Number(a.is_default) - Number(b.is_default) || a.id - b.id)
+)
+const modelList = computed<QoSModelMetrics[]>(() => metrics.data.value?.models ?? [])
+
+const tabOptions = computed(() => [
+  { value: 'queues' as const, label: t('qos.tabs.queues'), count: queueRows.value.length },
+  { value: 'templates' as const, label: t('qos.tabs.templates'), count: (templates.data.value ?? []).length }
+])
+
+const panoramaSummary = computed(() =>
+  buildPanoramaData({
+    metrics: modelList.value,
+    queues: queueRows.value,
+    catalogModels: supply.data.value?.catalogModels ?? [],
+    providers: supply.data.value?.providers ?? []
+  }).summary
+)
+
+const totalInflight = computed(() => modelList.value.reduce((s, m) => s + m.inflight_total, 0))
+const totalCapacity = computed(() => modelList.value.reduce((s, m) => s + (!m.passthrough && m.effective_cm > 0 ? m.effective_cm : 0), 0))
+const capacityValue = computed(() => {
+  const s = panoramaSummary.value
+  if (s.totalProviderCount > 0) {
+    if (s.physicalCapacity > 0) {
+      return s.unlimitedProviderCount > 0 ? `${s.physicalInflight} / ${s.physicalCapacity}+` : `${s.physicalInflight} / ${s.physicalCapacity}`
+    }
+    return t('qos.panorama.card.inflightInline', { n: s.physicalInflight })
+  }
+  return totalCapacity.value > 0 ? `${totalInflight.value} / ${totalCapacity.value}` : String(totalInflight.value)
+})
+const capacitySub = computed(() => {
+  const s = panoramaSummary.value
+  const models = modelList.value.length
+  if (s.totalProviderCount > 0) {
+    return s.unlimitedProviderCount > 0
+      ? t('qos.summary.capacitySubWithUnlimited', { healthy: s.healthyProviderCount, total: s.totalProviderCount, unlimited: s.unlimitedProviderCount, models })
+      : t('qos.summary.capacitySub', { healthy: s.healthyProviderCount, total: s.totalProviderCount, models })
+  }
+  return t('qos.summary.capacitySubFallback', { models })
+})
+const totalWaiting = computed(() => modelList.value.reduce((s, m) => s + m.waiting_total, 0))
+const enabledQueueCount = computed(() => queueRows.value.filter((q) => q.enabled).length)
+
+const queueTotals = computed(() => {
+  let enqueued = 0
+  let overflow = 0
+  let timeout = 0
+  let queueFull = 0
+  let rejected = 0
+  for (const m of modelList.value) {
+    for (const q of m.queues ?? []) {
+      enqueued += q.enqueued_total
+      overflow += q.overflow_total
+      timeout += q.timeout_total
+      queueFull += q.queue_full_total
+      rejected += q.rejected_total
+    }
+  }
+  return { enqueued, overflow, timeout, queueFull, rejected }
+})
+
+const liveByQueue = computed(() => {
+  const map = new Map<number, { inflight: number; waiting: number }>()
+  for (const m of modelList.value) {
+    for (const q of m.queues ?? []) {
+      const prev = map.get(q.queue_id) ?? { inflight: 0, waiting: 0 }
+      prev.inflight += q.inflight
+      prev.waiting += q.waiting
+      map.set(q.queue_id, prev)
+    }
+  }
+  return map
+})
+
+const liveOf = (queueId: number) => liveByQueue.value.get(queueId) ?? { inflight: 0, waiting: 0 }
+
+const hotModels = computed<QoSModelMetrics[]>(() =>
+  modelList.value
+    .filter((m) => m.waiting_total > 0 || (!m.passthrough && m.effective_cm > 0 && m.inflight_total / m.effective_cm >= 0.8))
+    .slice()
+    .sort((a, b) => {
+      if (b.waiting_total !== a.waiting_total) return b.waiting_total - a.waiting_total
+      const ra = !a.passthrough && a.effective_cm > 0 ? a.inflight_total / a.effective_cm : -1
+      const rb = !b.passthrough && b.effective_cm > 0 ? b.inflight_total / b.effective_cm : -1
+      if (rb !== ra) return rb - ra
+      return b.inflight_total - a.inflight_total
+    })
+)
+
+function formatHotModel(m: QoSModelMetrics): string {
+  if (m.passthrough || m.effective_cm <= 0) {
+    return t('qos.hotspot.itemUnlimitedWaiting', { code: m.model_code, inflight: m.inflight_total, waiting: m.waiting_total })
+  }
+  if (m.waiting_total > 0) {
+    return t('qos.hotspot.itemWaiting', { code: m.model_code, inflight: m.inflight_total, capacity: m.effective_cm, waiting: m.waiting_total })
+  }
+  return t('qos.hotspot.item', { code: m.model_code, inflight: m.inflight_total, capacity: m.effective_cm })
+}
+
+const allocatedNonDefaultPct = computed(() => queueRows.value.filter((q) => q.enabled && !q.is_default).reduce((s, q) => s + q.min_pct, 0))
+const defaultQueueName = computed(() => queueRows.value.find((q) => q.is_default)?.name || t('qos.defaultTag'))
+const defaultQueuePct = computed(() => {
+  const def = queueRows.value.find((q) => q.is_default)
+  return def ? def.min_pct : Math.max(0, 100 - allocatedNonDefaultPct.value)
+})
+
+const balanceSegments = computed(() => {
+  const nonDef = queueRows.value.filter((q) => q.enabled && !q.is_default && q.min_pct > 0)
+  const out: Array<{ id: number; name: string; pct: number; isDefault: boolean; color: string }> = nonDef.map((q, i) => ({
+    id: q.id,
+    name: q.name,
+    pct: q.min_pct,
+    isDefault: false,
+    color: SEG_TONES[i % SEG_TONES.length]
+  }))
+  const def = queueRows.value.find((q) => q.is_default)
+  if (def && def.min_pct > 0) {
+    out.push({ id: def.id, name: def.name, pct: def.min_pct, isDefault: true, color: 'bg-ink-300' })
+  }
+  return out
+})
+
+const columns = computed<Column[]>(() => [
+  { key: 'queue', label: t('qos.col.queue') },
+  { key: 'priority', label: t('qos.col.priority') },
+  { key: 'quota', label: t('qos.col.quota') },
+  { key: 'live', label: t('qos.col.live') },
+  { key: 'waitOverflow', label: t('qos.col.waitOverflow') },
+  { key: 'policy', label: t('qos.col.policy') },
+  { key: 'keys', label: t('qos.col.keys') },
+  { key: 'enabled', label: t('qos.col.enabled') },
+  { key: 'actions', label: t('qos.col.actions') }
+])
+
+function requestToggleMode(nextEnabled: boolean): void {
+  const target: 'off' | 'enforce' = nextEnabled ? 'enforce' : 'off'
+  if (target === currentMode.value) return
+  pendingMode.value = target
+}
+
+async function confirmModeChange(): Promise<void> {
+  if (!pendingMode.value || savingMode.value) return
+  const next = pendingMode.value
+  savingMode.value = true
+  try {
+    await updateQoSSettings(next)
+    toast.success(t(next === 'enforce' ? 'qos.modeBar.changedEnable' : 'qos.modeBar.changedDisable'))
+    pendingMode.value = null
+    await Promise.all([settings.reload(), metrics.reload()])
+  } catch (err) {
+    toast.error(errorMessage(err))
+  } finally {
+    savingMode.value = false
+  }
+}
+
+function openPanorama(modelId: number | null): void {
+  if (modelId) {
+    void router.push({ path: '/platform/qos-queues/panorama', query: { model: String(modelId) } })
+    return
+  }
+  void router.push('/platform/qos-queues/panorama')
+}
+
+function refreshAll(): void {
+  void Promise.all([settings.reload(), metrics.reload(), queues.reload(), supply.reload()])
+}
+
+function policyLabel(q: QoSQueue): string {
+  if (q.routing_policy_name) return q.routing_policy_name
+  if (q.routing_policy_id != null) {
+    const found = (policies.data.value ?? []).find((p) => p.id === q.routing_policy_id)
+    if (found) return found.name
+  }
+  return t('qos.noPolicy')
+}
+
+function openQueueForm(q: QoSQueue | null): void {
+  queueDrawer.target = q
+  queueDrawer.open = true
+}
+
+function openKeysDrawer(q: QoSQueue): void {
+  keysDrawer.target = q
+  keysDrawer.open = true
+}
+
+function menuItems(q: QoSQueue): RowMenuItem[] {
+  return [
+    { key: 'bind-keys', label: t('qos.bindKeys'), icon: 'chain' },
+    { key: 'sep', label: '', divider: true },
+    {
+      key: 'delete',
+      label: t('qos.delete'),
+      icon: 'trash',
+      danger: true,
+      disabled: q.is_default,
+      title: q.is_default ? t('qos.deleteBlockedDefault') : undefined,
+      confirm: { title: t('qos.deleteQueueTitle'), message: t('qos.deleteQueueMessage', { name: q.name, defaultName: defaultQueueName.value }) }
+    }
+  ]
+}
+
+async function toggleEnabled(q: QoSQueue, next: boolean): Promise<void> {
+  if (q.is_default || busyIds.has(q.id)) return
+  busyIds.add(q.id)
+  try {
+    await setQoSQueueStatus(q.id, next)
+    toast.success(t('qos.toast.statusUpdated'))
+    await Promise.all([queues.reload(), metrics.reload()])
+  } catch (err) {
+    toast.error(errorMessage(err))
+  } finally {
+    busyIds.delete(q.id)
+  }
+}
+
+async function onAction(key: string, q: QoSQueue): Promise<void> {
+  if (key === 'edit') {
+    openQueueForm(q)
+    return
+  }
+  if (key === 'bind-keys') {
+    openKeysDrawer(q)
+    return
+  }
+  if (key !== 'delete') return
+  try {
+    await deleteQoSQueue(q.id)
+    toast.success(t('qos.toast.queueDeleted'))
+    await Promise.all([queues.reload(), metrics.reload()])
+  } catch (err) {
+    toast.error(errorMessage(err))
+  }
+}
+
+function onQueueSaved(): void {
+  queueDrawer.open = false
+  void Promise.all([queues.reload(), metrics.reload()])
+}
+
+function onKeysChanged(): void {
+  void Promise.all([queues.reload(), metrics.reload()])
+}
+
+function onTemplatesReload(): void {
+  void Promise.all([templates.reload(), queues.reload()])
+}
+</script>
+
+<style scoped>
+.qos-topo-btn {
+  background: var(--color-primary-bg);
+  border-color: var(--color-primary-border);
+  color: var(--color-link);
+}
+
+.qos-topo-btn:hover {
+  background: var(--color-primary-bg-hover);
+  border-color: var(--color-primary-hover);
+}
+</style>

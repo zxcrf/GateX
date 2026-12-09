@@ -236,6 +236,16 @@ describe('UsersView (GET /gatex/admin/users)', () => {
     const r = rowOf('noname.person@example.com')
     expect(r.querySelector('[data-test=user-name]')!.textContent).toBe('noname.person')
   })
+
+  it('does not expose natural-person VIP badges or row-menu VIP actions (VIP is unified on API keys)', async () => {
+    await mount()
+    expect($('[data-test=user-vip-badge]')).toBeNull()
+    click(rowOf('bob@gatex.dev').querySelector('[data-test=row-more]'))
+    await waitFor(() => $$('[role=menuitem]').length > 0)
+    const labels = $$('[role=menuitem]').map((e) => (e.querySelector('.truncate')?.textContent ?? e.textContent)!.trim())
+    expect(labels).not.toContain('设为 VIP')
+    expect(labels).not.toContain('取消 VIP')
+  })
 })
 
 describe('person memberships drawer', () => {

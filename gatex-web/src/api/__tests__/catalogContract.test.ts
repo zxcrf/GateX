@@ -20,6 +20,7 @@ import {
   setCatalogAccess,
   updateCatalogAlias,
   updateCatalogModel,
+  updateCatalogModelQoS,
   type CatalogAliasRow,
   type CatalogDetail,
   type CatalogListItem
@@ -29,7 +30,29 @@ import { failNextMockPublish, mockCatalogAliases } from '../mock/catalogData'
 import { useSessionStore } from '@/stores/session'
 import { formFromDetail, updateBody } from '@/views/platform/catalog/catalogForm'
 
-const MODEL_KEYS = ['access', 'aliases', 'code', 'code_locked', 'created_at', 'grant_count', 'id', 'last_publish_error', 'pending_action', 'pending_draft', 'platform', 'published_at', 'row_version', 'status', 'updated_at']
+const MODEL_KEYS = [
+  'access',
+  'aliases',
+  'capped_cm',
+  'code',
+  'code_locked',
+  'created_at',
+  'fallback_models',
+  'grant_count',
+  'id',
+  'last_publish_error',
+  'passthrough',
+  'pending_action',
+  'pending_draft',
+  'platform',
+  'primary_cm',
+  'published_at',
+  'qos_mode',
+  'qos_override_enabled',
+  'row_version',
+  'status',
+  'updated_at'
+]
 /** TestCatalogPublishOverHTTP pins the same keys (JSONEq of the first GET /gateway). */
 const GATEWAY_KEYS = ['applied_rev', 'available', 'channel_id', 'desired_rev', 'drift', 'group_id', 'last_error', 'last_reconciled_at', 'pending_models']
 const DETAIL_KEYS = [...MODEL_KEYS, 'draft', 'published'].sort()
@@ -38,7 +61,7 @@ const LIST_KEYS = [...MODEL_KEYS, 'kind', 'version'].sort()
 const ALIAS_KEYS = ['alias', 'created_at', 'id', 'kind', 'row_version', 'state', 'target', 'updated_at']
 const ALIAS_TARGET_KEYS = ['access', 'code', 'display_name', 'id', 'pending_action', 'platform', 'status']
 const VERSION_KEYS = ['billing_mode', 'context_window', 'description', 'display_name', 'frozen', 'id', 'model_type', 'prices', 'sources', 'updated_at', 'vendor', 'version_no']
-const SOURCE_KEYS = ['account_id', 'account_name', 'account_platform', 'account_status', 'enabled', 'health', 'upstream_model']
+const SOURCE_KEYS = ['account_id', 'account_name', 'account_platform', 'account_status', 'concurrency', 'enabled', 'fallback_priority', 'health', 'source_role', 'upstream_model']
 
 const keys = (o: object | null | undefined) => Object.keys(o ?? {}).sort()
 
@@ -224,10 +247,30 @@ describe('catalog mock: drafts', () => {
   it('errors name their field or source account', async () => {
     const d = await getCatalogModel(5)
     await expect(save(d, (f) => (f.code = 'gpt-5'))).rejects.toMatchObject({ status: 409, reason: 'GATEX_MODEL_CODE_TAKEN', data: { field: 'code' } })
-    await expect(save(d, (f) => f.sources.push({ account_id: 1, upstream_model: 'gpt-4o', enabled: true }))).rejects.toMatchObject({ reason: 'GATEX_MODEL_PLATFORM_MISMATCH', data: { account_id: 1 } })
+    await expect(save(d, (f) => f.sources.push({ account_id: 1, upstream_model: 'gpt-4o', enabled: true, source_role: 'primary', fallback_priority: '' }))).rejects.toMatchObject({ reason: 'GATEX_MODEL_PLATFORM_MISMATCH', data: { account_id: 1 } })
     await expect(updateCatalogModel(5, { ...updateBody(formFromDetail(d), d.row_version), prices: { input_price: 1e-6, cache_write_1h_price: 1e-6 } as never })).rejects.toMatchObject({
       status: 400,
       data: { field: 'prices.cache_write_1h_price', reason: 'unknown price' }
     })
+  })
+
+  it('updateCatalogModelQoS updates capped_cm / qos_mode / qos_override_enabled and enforces row_version', async () => {
+    const before = await getCatalogModel(1)
+    const saved = await updateCatalogModelQoS(1, {
+      row_version: before.row_version,
+      capped_cm: 12,
+      qos_mode: 'enforce',
+      qos_override_enabled: true
+    })
+    expect(saved).toMatchObject({
+      id: 1,
+      capped_cm: 12,
+      qos_mode: 'enforce',
+      qos_override_enabled: true,
+      row_version: before.row_version + 1
+    })
+    await expect(
+      updateCatalogModelQoS(1, { row_version: before.row_version, capped_cm: 8, qos_mode: 'shadow', qos_override_enabled: false })
+    ).rejects.toMatchObject({ status: 409, reason: 'GATEX_MODEL_CHANGED' })
   })
 })

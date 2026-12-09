@@ -1,0 +1,219 @@
+//go:build integration
+
+package qos
+
+import (
+	"context"
+	"os"
+	"sync"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/Wei-Shaw/sub2api/internal/gatex/internal/testharness"
+	"github.com/Wei-Shaw/sub2api/internal/repository"
+)
+
+func TestMain(m *testing.M) { os.Exit(testharness.Run(m)) }
+
+func TestQoS_MigrationsConcurrentBalanceAndModelOverrideSync(t *testing.T) {
+	db := testharness.New(t)
+	ctx := context.Background()
+
+	// Migrations gatex_0029 and gatex_0030 must be safe to re-run idempotently,
+	// even after renaming the default queue / templates or deleting a preset template.
+	for _, fname := range []string{"gatex_0029_routing_and_catalog_sources.sql", "gatex_0030_qos_queues.sql"} {
+		_, err := db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE filename = $1`, fname)
+		require.NoError(t, err)
+	}
+	require.NoError(t, repository.ApplyMigrations(ctx, db.DB))
+
+	svc := New(db.DB, nil, Options{})
+	st, err := svc.GetSettings(ctx)
+	require.NoError(t, err)
+	require.Equal(t, ModeOff, st.GlobalMode)
+
+	// Built-in default queue starts with min=100, max=100 and 4 builtin templates exist.
+	qs, err := svc.ListQueues(ctx)
+	require.NoError(t, err)
+	require.Len(t, qs, 1)
+	require.True(t, qs[0].IsDefault)
+	require.Equal(t, 100, qs[0].MinPct)
+	require.Equal(t, 100, qs[0].MaxPct)
+	defaultID := qs[0].ID
+
+	tpls, err := svc.ListTemplates(ctx)
+	require.NoError(t, err)
+	require.Len(t, tpls, 4)
+
+	// Built-in default queue allows renaming code/name while keeping status/delete/min_pct locked.
+	renamedCode := "tier1"
+	renamedDef, err := svc.UpdateQueue(ctx, 0, defaultID, UpdateQueueInput{
+		Code:            &renamedCode,
+		Name:            "Tier 1 基础档",
+		Description:     qs[0].Description,
+		TemplateID:      qs[0].TemplateID,
+		Priority:        qs[0].Priority,
+		MaxWaitSeconds:  qs[0].MaxWaitSeconds,
+		OverflowMode:    qs[0].OverflowMode,
+		MaxPct:          qs[0].MaxPct,
+		HardReserve:     qs[0].HardReserve,
+		PerKeyMax:       qs[0].PerKeyMax,
+		RoutingPolicyID: qs[0].RoutingPolicyID,
+		ProfileISL:      qs[0].ProfileISL,
+		ProfileOSL:      qs[0].ProfileOSL,
+		ProfileCacheHit: qs[0].ProfileCacheHit,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "tier1", renamedDef.Code)
+	require.Equal(t, "Tier 1 基础档", renamedDef.Name)
+	_, err = svc.SetQueueEnabled(ctx, 0, defaultID, false)
+	require.ErrorIs(t, err, ErrDefaultQueueLocked)
+	require.ErrorIs(t, svc.DeleteQueue(ctx, defaultID), ErrDefaultQueueLocked)
+
+	// Built-in templates allow renaming code and deleting.
+	tplCode := "tier1-preset"
+	updatedTpl, err := svc.UpdateTemplate(ctx, 0, tpls[0].ID, UpdateTemplateInput{
+		Code:                   &tplCode,
+		Name:                   tpls[0].Name,
+		Description:            tpls[0].Description,
+		DefaultPriority:        tpls[0].DefaultPriority,
+		DefaultMaxWaitSeconds:  tpls[0].DefaultMaxWaitSeconds,
+		DefaultOverflowMode:    tpls[0].DefaultOverflowMode,
+		DefaultRoutingPolicyID: tpls[0].DefaultRoutingPolicyID,
+		DefaultProfileISL:      tpls[0].DefaultProfileISL,
+		DefaultProfileOSL:      tpls[0].DefaultProfileOSL,
+		DefaultProfileCacheHit: tpls[0].DefaultProfileCacheHit,
+		DefaultMinPct:          tpls[0].DefaultMinPct,
+		DefaultMaxPct:          tpls[0].DefaultMaxPct,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "tier1-preset", updatedTpl.Code)
+	require.NoError(t, svc.DeleteTemplate(ctx, tpls[len(tpls)-1].ID))
+	tplsAfterDel, err := svc.ListTemplates(ctx)
+	require.NoError(t, err)
+	require.Len(t, tplsAfterDel, 3)
+
+	// Verify routing policy ref check picks up builtin template & default queue references.
+	var defPolID int64
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT id FROM gatex_routing_policies WHERE code = 'default-affinity'`).Scan(&defPolID))
+	refs, err := svc.RoutingPolicyRefs(ctx, defPolID)
+	require.NoError(t, err)
+	require.NotEmpty(t, refs)
+
+	// Create 20 concurrent goroutines updating/creating queues totaling <= 100% under Advisory Lock.
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			code := "concurrent_q_" + itoa(idx)
+			_, _ = svc.CreateQueue(ctx, 0, CreateQueueInput{
+				Code:           code,
+				Name:           "并发队列 " + itoa(idx),
+				Priority:       2,
+				MaxWaitSeconds: 10,
+				OverflowMode:   OverflowRetryPool,
+				MinPct:         10,
+				MaxPct:         30,
+			})
+		}(i)
+	}
+	wg.Wait()
+
+	afterQs, err := svc.ListQueues(ctx)
+	require.NoError(t, err)
+	sumMin := 0
+	var defAfter Queue
+	for _, q := range afterQs {
+		if q.Enabled {
+			sumMin += q.MinPct
+		}
+		if q.IsDefault {
+			defAfter = q
+		}
+	}
+	require.Equal(t, 100, sumMin, "enabled queue min_pct must strictly conserve 100%% under concurrent writes")
+	require.GreaterOrEqual(t, defAfter.MaxPct, defAfter.MinPct, "default max_pct must never invert below min_pct")
+
+	// Model override sync test: create a model with override enabled and add/disable/delete a queue.
+	var modelID int64
+	require.NoError(t, db.QueryRowContext(ctx, `
+INSERT INTO gatex_models (code, platform, status, access, qos_override_enabled)
+VALUES ('deepseek-r1', 'openai', 'draft', 'all', TRUE)
+RETURNING id`).Scan(&modelID))
+
+	// Clear concurrent queues leaving just default.
+	for _, q := range afterQs {
+		if !q.IsDefault {
+			require.NoError(t, svc.DeleteQueue(ctx, q.ID))
+		}
+	}
+
+	qCustom, err := svc.CreateQueue(ctx, 0, CreateQueueInput{
+		Code:           "custom_rt",
+		Name:           "实时队列",
+		Priority:       1,
+		MaxWaitSeconds: 3,
+		OverflowMode:   OverflowRetryPool,
+		MinPct:         40,
+		MaxPct:         80,
+	})
+	require.NoError(t, err)
+
+	// Verify model override row auto-inserted for qCustom and default.
+	var ovCount int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM gatex_qos_model_overrides WHERE model_id = $1`, modelID).Scan(&ovCount))
+	require.Equal(t, 2, ovCount)
+
+	// Customize model overrides: qCustom=60%, default=40%.
+	_, err = svc.SetModelOverrides(ctx, modelID, SetModelOverridesInput{
+		RowVersion:         1,
+		QoSOverrideEnabled: true,
+		Overrides: []ModelOverrideInput{
+			{QueueID: qCustom.ID, MinPct: 60, MaxPct: 90},
+			{QueueID: defaultID, MinPct: 40, MaxPct: 50},
+		},
+	})
+	require.NoError(t, err)
+
+	// Disabling qCustom must atomically refund 60% back to default (=> default=100%) and push default max_pct >= 100!
+	_, err = svc.SetQueueEnabled(ctx, 0, qCustom.ID, false)
+	require.NoError(t, err)
+
+	var defMin, defMax, custMin int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT min_pct, max_pct FROM gatex_qos_model_overrides WHERE model_id = $1 AND queue_id = $2`, modelID, defaultID).Scan(&defMin, &defMax))
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT min_pct FROM gatex_qos_model_overrides WHERE model_id = $1 AND queue_id = $2`, modelID, qCustom.ID).Scan(&custMin))
+	require.Equal(t, 100, defMin)
+	require.GreaterOrEqual(t, defMax, 100)
+	require.Equal(t, 0, custMin)
+
+	// Cost gate test: insert an unlimited (concurrency=0) fallback source on a published model;
+	// creating an overflow_mode='fallback' queue must be rejected with ErrFallbackSourceUnlimited!
+	var accID, verID int64
+	require.NoError(t, db.QueryRowContext(ctx, `
+INSERT INTO accounts (name, platform, type, credentials, status, schedulable, concurrency)
+VALUES ('unlimited-fb', 'openai', 'apikey', '{}', 'active', true, 0) RETURNING id`).Scan(&accID))
+	require.NoError(t, db.QueryRowContext(ctx, `
+INSERT INTO gatex_model_versions (model_id, version_no, display_name, billing_mode, prices)
+VALUES ($1, 1, 'DeepSeek R1', 'token', '{}'::jsonb) RETURNING id`, modelID).Scan(&verID))
+	_, err = db.ExecContext(ctx, `
+INSERT INTO gatex_model_sources (version_id, account_id, upstream_model, enabled, source_role, fallback_priority)
+VALUES ($1, $2, 'deepseek-r1', true, 'fallback', 1)`, verID, accID)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `UPDATE gatex_model_versions SET frozen_at = NOW() WHERE id = $1`, verID)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `UPDATE gatex_models SET status = 'published', published_version_id = $2 WHERE id = $1`, modelID, verID)
+	require.NoError(t, err)
+
+	_, err = svc.CreateQueue(ctx, 0, CreateQueueInput{
+		Code:           "blocked_fb",
+		Name:           "拦截备源",
+		Priority:       1,
+		MaxWaitSeconds: 3,
+		OverflowMode:   OverflowFallback,
+		MinPct:         10,
+		MaxPct:         50,
+	})
+	require.ErrorIs(t, err, ErrFallbackSourceUnlimited)
+}

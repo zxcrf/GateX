@@ -48,6 +48,17 @@ export async function setUserStatus(id: number, status: 'active' | 'disabled'): 
   return (await http.patch<PersonStatusResult>(`${A}/users/${id}`, { status })).data
 }
 
+export interface UserVIPState {
+  user_id: number
+  is_vip: boolean
+  vip_granted_at?: string | null
+}
+
+/** Updates natural-person VIP fast-track privilege across all teams (PATCH /gatex/admin/users/:id/vip). */
+export async function setUserVIP(id: number, isVIP: boolean): Promise<UserVIPState> {
+  return (await http.patch<UserVIPState>(`${A}/users/${id}/vip`, { is_vip: isVIP })).data
+}
+
 /** The new temporary password is returned once (the person must change it at the next login). */
 export async function resetUserPassword(id: number): Promise<{ temp_password: string }> {
   return (await http.post<{ temp_password: string }>(`${A}/users/${id}/reset-password`, {})).data

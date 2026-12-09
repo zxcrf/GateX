@@ -98,31 +98,43 @@
       </section>
 
       <section class="space-y-3 border-t border-border pt-4" data-test="cf-sources">
-        <span class="block text-body font-medium text-fg">{{ t('catalogAdmin.form.sources') }}</span>
+        <div>
+          <span class="block text-body font-medium text-fg">{{ t('catalogAdmin.form.primarySources') }}</span>
+          <p class="mt-0.5 text-caption text-fg-muted">{{ t('catalogAdmin.form.primarySourcesHint') }}</p>
+        </div>
         <GxAlert v-if="candidates.error.value" type="warning" data-test="cf-candidates-error">
           <span>{{ t('catalogAdmin.form.candidatesFailed') }}</span>
           <template #action><GxButton size="sm" @click="candidates.reload">{{ t('house.list.retry') }}</GxButton></template>
         </GxAlert>
-        <ul v-if="form.sources.length" class="divide-y divide-border rounded border border-border" data-test="cf-source-list">
-          <li v-for="(s, i) in form.sources" :key="s.account_id" class="flex items-start gap-3 px-3 py-2" :data-account="s.account_id">
-            <div class="flex min-w-0 flex-1 flex-col gap-1.5">
-              <span class="flex items-center gap-1.5 text-body text-fg">
-                <span :class="['inline-block h-2 w-2 shrink-0 rounded-full', healthDot(healthOf(s.account_id))]" :title="t(`catalogAdmin.health.${healthOf(s.account_id)}`)"></span>
-                <span class="truncate">{{ accountLabel(s.account_id) }}</span>
+        <GxAlert v-if="form.sources.length && !hasEnabledPrimary" type="warning" data-test="cf-no-primary-warning">
+          <span>{{ t('catalogAdmin.form.noPrimaryWarning') }}</span>
+        </GxAlert>
+        <ul v-if="primarySources.length" class="divide-y divide-border rounded border border-border" data-test="cf-source-list">
+          <li v-for="entry in primarySources" :key="entry.source.account_id" class="space-y-3 px-3 py-3" :data-account="entry.source.account_id">
+            <div class="flex items-center justify-between gap-2">
+              <span class="flex min-w-0 items-center gap-1.5 text-body font-medium text-fg">
+                <span :class="['inline-block h-2 w-2 shrink-0 rounded-full', healthDot(healthOf(entry.source.account_id))]" :title="t(`catalogAdmin.health.${healthOf(entry.source.account_id)}`)"></span>
+                <span class="truncate">{{ accountLabel(entry.source.account_id) }}</span>
               </span>
-              <GxSelect
-                :model-value="s.upstream_model"
-                :options="modelOptions(s.account_id, s.upstream_model)"
-                :aria-label="t('catalogAdmin.form.upstreamModel')"
-                :error="!!msg(`source.${i}`)"
-                searchable
-                creatable
-                @update:model-value="(v) => (s.upstream_model = String(v ?? ''))"
-              />
-              <p v-if="msg(`source.${i}`)" class="gx-form-error" data-test="cf-source-error">{{ msg(`source.${i}`) }}</p>
+              <div class="flex shrink-0 items-center gap-2">
+                <GxToggle v-model="entry.source.enabled" :aria-label="t('catalogAdmin.form.enabled')" />
+                <button type="button" class="gx-btn gx-btn-text gx-btn-sm gx-btn-icon-only text-tertiary hover:text-fg" :aria-label="t('catalogAdmin.form.removeSource', { name: accountLabel(entry.source.account_id) })" data-test="cf-source-remove" @click="removeSourceAt(entry.index)">×</button>
+              </div>
             </div>
-            <GxToggle v-model="s.enabled" class="mt-0.5" :aria-label="t('catalogAdmin.form.enabled')" />
-            <button type="button" class="gx-btn gx-btn-text gx-btn-sm gx-btn-icon-only text-tertiary hover:text-fg" :aria-label="t('catalogAdmin.form.removeSource', { name: accountLabel(s.account_id) })" data-test="cf-source-remove" @click="form.sources.splice(i, 1)">×</button>
+            <div>
+              <label class="gx-form-label">{{ t('catalogAdmin.form.upstreamModel') }}</label>
+              <GxSelect
+                :model-value="entry.source.upstream_model"
+                :options="modelOptions(entry.source.account_id, entry.source.upstream_model)"
+                :placeholder="t('catalogAdmin.form.upstreamPlaceholder')"
+                :empty-text="t('catalogAdmin.form.upstreamEmpty')"
+                :aria-label="t('catalogAdmin.form.upstreamModel')"
+                :error="!!msg(`source.${entry.index}`)"
+                searchable
+                @update:model-value="(v) => (entry.source.upstream_model = String(v ?? ''))"
+              />
+            </div>
+            <p v-if="msg(`source.${entry.index}`)" class="gx-form-error" data-test="cf-source-error">{{ msg(`source.${entry.index}`) }}</p>
           </li>
         </ul>
         <p v-else class="text-body text-fg-muted" data-test="cf-no-sources">{{ t('catalogAdmin.form.noSources') }}</p>
@@ -135,8 +147,125 @@
           :aria-label="t('catalogAdmin.form.addSource')"
           searchable
           data-test="cf-source-add"
-          @update:model-value="(v) => addSource(Number(v))"
+          @update:model-value="(v) => addSource(Number(v), 'primary')"
         />
+      </section>
+
+      <section class="space-y-3 border-t border-border pt-4" data-test="cf-fallback-section">
+        <div class="flex items-start justify-between gap-3">
+          <div class="min-w-0">
+            <div class="flex items-center gap-2">
+              <span class="text-body font-medium text-fg">{{ t('catalogAdmin.form.fallbackSection') }}</span>
+              <span class="text-caption text-fg-muted" data-test="cf-fallback-status">
+                {{ fallbackConfigCount > 0 ? t('catalogAdmin.form.fallbackConfigured', { n: fallbackConfigCount }) : t('catalogAdmin.form.fallbackUnconfigured') }}
+              </span>
+            </div>
+            <p class="mt-0.5 text-caption text-fg-muted">{{ t('catalogAdmin.form.fallbackSectionHint') }}</p>
+          </div>
+          <button
+            type="button"
+            class="gx-btn gx-btn-text gx-btn-sm shrink-0"
+            :aria-expanded="fallbackExpanded"
+            data-test="cf-fallback-toggle"
+            @click="fallbackExpanded = !fallbackExpanded"
+          >
+            {{ t(fallbackExpanded ? 'catalogAdmin.form.collapseFallback' : 'catalogAdmin.form.expandFallback') }}
+          </button>
+        </div>
+
+        <div v-if="fallbackExpanded" class="space-y-4 rounded border border-border p-3.5" data-test="cf-fallback-body">
+          <div class="space-y-3" data-test="cf-fallback-sources">
+            <div>
+              <span class="block text-body font-medium text-fg">{{ t('catalogAdmin.form.sameModelFallback') }}</span>
+              <p class="mt-0.5 text-caption text-fg-muted">{{ t('catalogAdmin.form.sameModelFallbackHint') }}</p>
+            </div>
+            <ul v-if="fallbackSources.length" class="divide-y divide-border rounded border border-border" data-test="cf-fallback-source-list">
+              <li v-for="entry in fallbackSources" :key="entry.source.account_id" class="space-y-3 px-3 py-3" :data-account="entry.source.account_id">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="flex min-w-0 items-center gap-1.5 text-body font-medium text-fg">
+                    <span :class="['inline-block h-2 w-2 shrink-0 rounded-full', healthDot(healthOf(entry.source.account_id))]" :title="t(`catalogAdmin.health.${healthOf(entry.source.account_id)}`)"></span>
+                    <span class="truncate">{{ accountLabel(entry.source.account_id) }}</span>
+                  </span>
+                  <div class="flex shrink-0 items-center gap-2">
+                    <GxToggle v-model="entry.source.enabled" :aria-label="t('catalogAdmin.form.enabled')" />
+                    <button type="button" class="gx-btn gx-btn-text gx-btn-sm gx-btn-icon-only text-tertiary hover:text-fg" :aria-label="t('catalogAdmin.form.removeSource', { name: accountLabel(entry.source.account_id) })" data-test="cf-fallback-source-remove" @click="removeSourceAt(entry.index)">×</button>
+                  </div>
+                </div>
+                <div class="grid grid-cols-1 gap-3 sm:grid-cols-12">
+                  <div class="sm:col-span-9">
+                    <label class="gx-form-label">{{ t('catalogAdmin.form.upstreamModel') }}</label>
+                    <GxSelect
+                      :model-value="entry.source.upstream_model"
+                      :options="modelOptions(entry.source.account_id, entry.source.upstream_model)"
+                      :placeholder="t('catalogAdmin.form.upstreamPlaceholder')"
+                      :empty-text="t('catalogAdmin.form.upstreamEmpty')"
+                      :aria-label="t('catalogAdmin.form.upstreamModel')"
+                      :error="!!msg(`source.${entry.index}`)"
+                      searchable
+                      @update:model-value="(v) => (entry.source.upstream_model = String(v ?? ''))"
+                    />
+                  </div>
+                  <div class="sm:col-span-3">
+                    <label class="gx-form-label">{{ t('catalogAdmin.form.fallbackPriority') }}</label>
+                    <GxInput
+                      v-model="entry.source.fallback_priority"
+                      :aria-label="t('catalogAdmin.form.fallbackPriority')"
+                      :error="msg(`source.${entry.index}.priority`)"
+                      placeholder="0"
+                      inputmode="numeric"
+                      data-test="cf-source-priority"
+                    />
+                    <p v-if="!msg(`source.${entry.index}.priority`)" class="mt-1 text-caption text-fg-muted">{{ t('catalogAdmin.form.fallbackPriorityHint') }}</p>
+                  </div>
+                </div>
+                <p v-if="msg(`source.${entry.index}`)" class="gx-form-error" data-test="cf-source-error">{{ msg(`source.${entry.index}`) }}</p>
+              </li>
+            </ul>
+            <p v-else class="text-body text-fg-muted" data-test="cf-no-fallback-sources">{{ t('catalogAdmin.form.noFallbackSources') }}</p>
+            <GxSelect
+              v-if="!candidates.error.value"
+              :model-value="null"
+              :options="addOptions"
+              :placeholder="candidates.data.value?.length === 0 ? t('catalogAdmin.form.noCandidates', { platform: platformName(form.platform) }) : t('catalogAdmin.form.addFallbackSource')"
+              :disabled="addOptions.length === 0"
+              :aria-label="t('catalogAdmin.form.addFallbackSource')"
+              searchable
+              data-test="cf-fallback-source-add"
+              @update:model-value="(v) => addSource(Number(v), 'fallback')"
+            />
+          </div>
+
+          <div class="space-y-3 border-t border-border pt-4" data-test="cf-fallback-models">
+            <div>
+              <span class="block text-body font-medium text-fg">{{ t('catalogAdmin.form.fallbackModels') }}</span>
+              <p class="mt-0.5 text-caption text-fg-muted">{{ t('catalogAdmin.form.fallbackModelsHint') }}</p>
+            </div>
+            <ul v-if="fallbackIds.length" class="divide-y divide-border rounded border border-border" data-test="cf-fallback-list">
+              <li v-for="(fid, idx) in fallbackIds" :key="fid" class="flex items-center justify-between gap-2 px-3 py-2" :data-fallback-id="fid">
+                <div class="flex min-w-0 items-center gap-2">
+                  <span class="w-5 text-caption tabular-nums text-fg-muted">{{ idx + 1 }}.</span>
+                  <span class="font-medium text-fg">{{ fallbackLabel(fid) }}</span>
+                </div>
+                <div class="flex items-center gap-1">
+                  <button type="button" class="gx-btn gx-btn-text gx-btn-sm gx-btn-icon-only" :disabled="idx === 0" :aria-label="t('catalogAdmin.form.moveUp', { code: fallbackLabel(fid) })" data-test="cf-fallback-up" @click="moveFallback(idx, -1)">↑</button>
+                  <button type="button" class="gx-btn gx-btn-text gx-btn-sm gx-btn-icon-only" :disabled="idx === fallbackIds.length - 1" :aria-label="t('catalogAdmin.form.moveDown', { code: fallbackLabel(fid) })" data-test="cf-fallback-down" @click="moveFallback(idx, 1)">↓</button>
+                  <button type="button" class="gx-btn gx-btn-text gx-btn-sm gx-btn-icon-only text-tertiary hover:text-fg" :aria-label="t('catalogAdmin.form.removeFallbackModel', { code: fallbackLabel(fid) })" data-test="cf-fallback-remove" @click="fallbackIds.splice(idx, 1)">×</button>
+                </div>
+              </li>
+            </ul>
+            <p v-else class="text-body text-fg-muted" data-test="cf-no-fallbacks">{{ t('catalogAdmin.form.noFallbackModels') }}</p>
+            <GxSelect
+              :model-value="null"
+              :options="fallbackAddOptions"
+              :placeholder="t('catalogAdmin.form.addFallbackModel')"
+              :disabled="fallbackAddOptions.length === 0"
+              :aria-label="t('catalogAdmin.form.addFallbackModel')"
+              searchable
+              data-test="cf-fallback-add"
+              @update:model-value="(v) => addFallbackModel(Number(v))"
+            />
+          </div>
+        </div>
       </section>
 
       <!-- 映射 are managed from the list (新建映射); here they are only shown. -->
@@ -170,7 +299,20 @@
 import axios from 'axios'
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { BILLING_MODES, createCatalogModel, getCatalogModel, listSourceCandidates, MODEL_TYPES, updateCatalogModel, type CatalogCandidate, type CatalogDetail, type ModelType, type SourceHealth } from '@/api/catalog'
+import {
+  BILLING_MODES,
+  createCatalogModel,
+  getCatalogModel,
+  listSourceCandidates,
+  MODEL_TYPES,
+  setCatalogFallbackModels,
+  updateCatalogModel,
+  type CatalogCandidate,
+  type CatalogDetail,
+  type ModelType,
+  type SourceHealth,
+  type SourceRole
+} from '@/api/catalog'
 import { aliasErrorMessage, errorKey, errorMessage } from '@/api/errors'
 import { GxAlert, GxButton, GxConfirmDialog, GxDrawer, GxInput, GxSelect, GxSkeleton, GxTag, GxTextArea, GxToggle, useToast } from '@/components/base'
 import { CURRENCY_SYMBOL, Segmented } from '@/components/house'
@@ -196,8 +338,15 @@ import {
   type TokenPriceKey
 } from './catalogForm'
 
+export interface PublishedModelChoice {
+  id: number
+  code: string
+  display_name?: string
+  platform: string
+}
+
 /** Create a draft model, or edit the draft of one (a published model's edit becomes its next draft). */
-const props = defineProps<{ show: boolean; editingId: number | null }>()
+const props = defineProps<{ show: boolean; editingId: number | null; publishedModels?: PublishedModelChoice[] }>()
 const emit = defineEmits<{ (e: 'close'): void; (e: 'saved', detail: CatalogDetail): void }>()
 
 const { t } = useI18n()
@@ -255,6 +404,45 @@ const platformOptions = computed(() => {
 })
 const typeOptions = computed(() => MODEL_TYPES.map((m) => ({ value: m, label: t(`catalogAdmin.modelType.${m}`) })))
 const billingOptions = computed(() => BILLING_MODES.map((b) => ({ value: b, label: t(`catalogAdmin.billing.${b}`) })))
+const primarySources = computed(() =>
+  form.sources.map((source, index) => ({ source, index })).filter((entry) => entry.source.source_role !== 'fallback')
+)
+const fallbackSources = computed(() =>
+  form.sources.map((source, index) => ({ source, index })).filter((entry) => entry.source.source_role === 'fallback')
+)
+const hasEnabledPrimary = computed(() => primarySources.value.some((entry) => entry.source.enabled))
+const fallbackExpanded = ref(false)
+const fallbackConfigCount = computed(() => fallbackSources.value.length + fallbackIds.value.length)
+
+const fallbackIds = ref<number[]>([])
+const initialFallbackIds = ref<number[]>([])
+
+const fallbackAddOptions = computed(() => {
+  const selfId = detail.value?.id ?? 0
+  return (props.publishedModels ?? [])
+    .filter((m) => m.id !== selfId && !fallbackIds.value.includes(m.id))
+    .map((m) => ({ value: m.id, label: m.display_name && m.display_name !== m.code ? `${m.code} (${m.display_name})` : m.code }))
+})
+
+function fallbackLabel(id: number): string {
+  const fromDetail = detail.value?.fallback_models?.find((m) => m.model_id === id)
+  if (fromDetail) return fromDetail.code
+  const fromList = props.publishedModels?.find((m) => m.id === id)
+  return fromList ? fromList.code : `#${id}`
+}
+
+function addFallbackModel(id: number): void {
+  if (!id || fallbackIds.value.includes(id)) return
+  fallbackIds.value.push(id)
+}
+
+function moveFallback(idx: number, delta: number): void {
+  const next = idx + delta
+  if (next < 0 || next >= fallbackIds.value.length) return
+  const arr = [...fallbackIds.value]
+  ;[arr[idx], arr[next]] = [arr[next], arr[idx]]
+  fallbackIds.value = arr
+}
 
 /** 峰谷定价 */
 const timezoneOptions = computed(() => {
@@ -309,9 +497,29 @@ function modelOptions(accountId: number, current: string) {
   return opts
 }
 
-function addSource(accountId: number): void {
+function addSource(accountId: number, role: SourceRole = 'primary'): void {
   if (!accountId || form.sources.some((s) => s.account_id === accountId)) return
-  form.sources.push({ account_id: accountId, upstream_model: defaultUpstream(candidateOf(accountId), form.code.trim().toLowerCase()), enabled: true })
+  const cand = candidateOf(accountId)
+  const opts = upstreamOptions(cand)
+  const def = defaultUpstream(cand, form.code.trim().toLowerCase())
+  const upstreamModel = opts.some((o) => o.value === def) ? def : ''
+  form.sources.push({
+    account_id: accountId,
+    upstream_model: upstreamModel,
+    enabled: true,
+    source_role: role,
+    fallback_priority: ''
+  })
+  if (role === 'fallback') fallbackExpanded.value = true
+}
+
+function removeSourceAt(index: number): void {
+  if (index < 0 || index >= form.sources.length) return
+  form.sources.splice(index, 1)
+}
+
+function hasFallbackSourceError(errs: FormErrors): boolean {
+  return fallbackSources.value.some(({ index }) => Boolean(errs[`source.${index}`] || errs[`source.${index}.priority`]))
 }
 
 /** Sources are accounts of the model's platform: a new platform starts without them and lists its own accounts. */
@@ -330,9 +538,12 @@ const msg = (field: string): string | undefined => {
   return key ? t(`catalogAdmin.error.${key}`, { code: takenBy.value }) : undefined
 }
 
-function reset(next: CatalogForm): void {
+function reset(next: CatalogForm, fbIds: number[] = []): void {
   Object.assign(form, next)
   initial = JSON.parse(JSON.stringify(next)) as CatalogForm
+  fallbackIds.value = [...fbIds]
+  initialFallbackIds.value = [...fbIds]
+  fallbackExpanded.value = next.sources.some((s) => s.source_role === 'fallback') || fbIds.length > 0
   errors.value = {}
   confirmDiscard.value = false
   conflict.value = false
@@ -348,7 +559,10 @@ async function loadDetail(): Promise<void> {
     if (seq !== loadSeq) return
     const platformChanged = d.platform !== form.platform
     detail.value = d
-    reset(formFromDetail(d))
+    reset(
+      formFromDetail(d),
+      (d.fallback_models ?? []).map((f) => f.model_id)
+    )
     if (platformChanged || !candidates.data.value) void loadCandidates()
   } catch (e) {
     if (seq === loadSeq) loadError.value = errorMessage(e)
@@ -433,17 +647,30 @@ async function loadConflict(): Promise<void> {
 
 /** Drop our changes for what the other writer saved. */
 function useLatest(): void {
-  if (detail.value) reset(formFromDetail(detail.value))
+  if (detail.value) {
+    reset(
+      formFromDetail(detail.value),
+      (detail.value.fallback_models ?? []).map((f) => f.model_id)
+    )
+  }
 }
 
 async function submit(): Promise<void> {
   if (submitting.value) return
   errors.value = validateForm(form)
-  if (Object.keys(errors.value).length) return
+  if (Object.keys(errors.value).length) {
+    if (hasFallbackSourceError(errors.value)) fallbackExpanded.value = true
+    return
+  }
   submitting.value = true
+  const isEdit = Boolean(detail.value)
   try {
-    const saved = detail.value ? await updateCatalogModel(detail.value.id, updateBody(form, detail.value.row_version)) : await createCatalogModel(createBody(form))
-    toast.success(t(detail.value ? 'catalogAdmin.toast.saved' : 'catalogAdmin.toast.created'))
+    let saved = detail.value ? await updateCatalogModel(detail.value.id, updateBody(form, detail.value.row_version)) : await createCatalogModel(createBody(form))
+    if (JSON.stringify(fallbackIds.value) !== JSON.stringify(initialFallbackIds.value)) {
+      detail.value = saved
+      saved = await setCatalogFallbackModels(saved.id, saved.row_version, fallbackIds.value)
+    }
+    toast.success(t(isEdit ? 'catalogAdmin.toast.saved' : 'catalogAdmin.toast.created'))
     conflict.value = false
     emit('saved', saved)
   } catch (e) {
@@ -452,9 +679,10 @@ async function submit(): Promise<void> {
       return
     }
     const fe = fieldError(e)
-    if (fe) errors.value = { ...errors.value, ...fe }
-    // A platform change its aliases refuse (no / on gemini) names the alias.
-    else toast.error(aliasErrorMessage(e) ?? errorMessage(e))
+    if (fe) {
+      errors.value = { ...errors.value, ...fe }
+      if (hasFallbackSourceError(fe)) fallbackExpanded.value = true
+    } else toast.error(aliasErrorMessage(e) ?? errorMessage(e))
   } finally {
     submitting.value = false
   }
@@ -462,7 +690,8 @@ async function submit(): Promise<void> {
 
 function requestClose(): void {
   if (submitting.value) return
-  if (!loading.value && !loadError.value && isDirty(form, initial)) {
+  const fallbackDirty = JSON.stringify(fallbackIds.value) !== JSON.stringify(initialFallbackIds.value)
+  if (!loading.value && !loadError.value && (isDirty(form, initial) || fallbackDirty)) {
     confirmDiscard.value = true
     return
   }

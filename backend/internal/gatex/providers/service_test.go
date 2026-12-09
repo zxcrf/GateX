@@ -92,11 +92,11 @@ func (f *fakeCatalog) PublishedCodesOnAccount(_ context.Context, q catalog.Queri
 	return f.published, nil
 }
 
-var rowColumns = []string{"account_id", "kind", "vendor", "vendor_name", "models", "metrics_url", "created_at", "updated_at"}
+var rowColumns = []string{"account_id", "kind", "vendor", "vendor_name", "models", "metrics_url", "region", "performance_tier", "ttft_p99_threshold_ms", "max_data_level", "created_at", "updated_at"}
 
 const (
-	selectRow       = `SELECT account_id, kind, vendor, vendor_name, models, metrics_url, created_at, updated_at FROM gatex_providers WHERE account_id = \$1$`
-	selectRowLocked = `SELECT account_id, kind, vendor, vendor_name, models, metrics_url, created_at, updated_at FROM gatex_providers WHERE account_id = \$1 FOR UPDATE$`
+	selectRow       = `SELECT account_id, kind, vendor, vendor_name, models, metrics_url, region, performance_tier, ttft_p99_threshold_ms, max_data_level, created_at, updated_at FROM gatex_providers WHERE account_id = \$1$`
+	selectRowLocked = `SELECT account_id, kind, vendor, vendor_name, models, metrics_url, region, performance_tier, ttft_p99_threshold_ms, max_data_level, created_at, updated_at FROM gatex_providers WHERE account_id = \$1 FOR UPDATE$`
 	updateRowSQL    = `UPDATE gatex_providers SET vendor`
 )
 
@@ -124,7 +124,8 @@ func newEditFixture(t *testing.T, published map[string]string) *editFixture {
 
 func (f *editFixture) row(updated time.Time) *sqlmock.Rows {
 	return sqlmock.NewRows(rowColumns).AddRow(int64(7), KindVendor, "deepseek", "DeepSeek",
-		[]byte(`[{"code":"deepseek-chat","model_type":"chat","context_window":0}]`), "", f.version, updated)
+		[]byte(`[{"code":"deepseek-chat","model_type":"chat","context_window":0}]`), "",
+		RegionInternal, TierNormal, 0, 0, f.version, updated)
 }
 
 func (f *editFixture) input(models ...ModelInput) UpdateInput {
@@ -272,5 +273,46 @@ func TestUpdateWithoutCatalog(t *testing.T) {
 
 	_, err := f.svc.Update(context.Background(), 1, 7, f.input(reasoner))
 	require.NoError(t, err)
+	require.NoError(t, f.mock.ExpectationsWereMet())
+}
+
+func sp(v string) *string { return &v }
+
+func TestUpdateRoutingAttrsOnlyAndChangeHook(t *testing.T) {
+	f := newEditFixture(t, nil)
+	hookCalls := 0
+	f.svc.SetChangeHook(func(context.Context) { hookCalls++ })
+
+	f.mock.ExpectQuery(selectRow).WithArgs(int64(7)).WillReturnRows(f.row(f.version))
+	f.mock.ExpectExec(`UPDATE gatex_providers SET region`).
+		WithArgs(int64(7), RegionExternal, TierFast, 850, 3, int64(1)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	f.mock.ExpectQuery(selectRow).WithArgs(int64(7)).WillReturnRows(
+		sqlmock.NewRows(rowColumns).AddRow(int64(7), KindVendor, "deepseek", "DeepSeek",
+			[]byte(`[{"code":"deepseek-chat","model_type":"chat","context_window":0}]`), "",
+			RegionExternal, TierFast, 850, 3, f.version, f.version.Add(time.Second)),
+	)
+
+	p, err := f.svc.Update(context.Background(), 1, 7, UpdateInput{
+		Region:             sp(RegionExternal),
+		PerformanceTier:    sp(TierFast),
+		TTFTP99ThresholdMs: ip(850),
+		MaxDataLevel:       ip(3),
+	})
+	require.NoError(t, err)
+	require.Empty(t, f.accs.updates, "routing-only edit should not touch upstream account scheduling")
+	require.Equal(t, 1, hookCalls)
+	require.Equal(t, RegionExternal, p.Row.Region)
+	require.Equal(t, TierFast, p.Row.PerformanceTier)
+	require.Equal(t, 850, p.Row.TTFTP99ThresholdMs)
+	require.Equal(t, 3, p.Row.MaxDataLevel)
+	require.NoError(t, f.mock.ExpectationsWereMet())
+
+	// Invalid routing field returns ErrInvalidInput with field name before writing DB.
+	f.mock.ExpectQuery(selectRow).WithArgs(int64(7)).WillReturnRows(f.row(f.version))
+	_, err = f.svc.Update(context.Background(), 1, 7, UpdateInput{Region: sp("moon")})
+	var ie *InputError
+	require.ErrorAs(t, err, &ie)
+	require.Equal(t, "region", ie.Field)
 	require.NoError(t, f.mock.ExpectationsWereMet())
 }

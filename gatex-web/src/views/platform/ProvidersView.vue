@@ -91,6 +91,12 @@
             </div>
             <span v-else class="text-fg-muted" data-test="row-no-group">{{ t('platform.providers.noGroup') }}</span>
           </template>
+          <template #cell-routing="{ row }">
+            <div class="flex flex-wrap items-center gap-1 whitespace-nowrap" data-test="row-routing">
+              <GxTag :tone="(row.provider.region || 'internal') === 'external' ? 'warning' : 'neutral'">{{ t(`platform.providers.region.${row.provider.region || 'internal'}`) }}</GxTag>
+              <GxTag v-if="row.provider.performance_tier === 'fast'" tone="brand">{{ t('platform.providers.tier.fast') }}</GxTag>
+            </div>
+          </template>
           <template #cell-priority="{ row }"><span class="tabular-nums">{{ row.priority }}</span></template>
           <template #cell-concurrency="{ row }"><span class="whitespace-nowrap tabular-nums">{{ row.current_concurrency ?? 0 }} / {{ row.concurrency }}</span></template>
           <template #cell-actions="{ row }">
@@ -171,6 +177,7 @@ const columns = computed<Column[]>(() => [
   { key: 'status', label: t('platform.providers.col.status'), sortable: true },
   { key: 'schedulable', label: t('platform.providers.col.schedulable') },
   { key: 'groups', label: t('platform.providers.col.groups') },
+  { key: 'routing', label: t('platform.providers.col.routing') },
   { key: 'priority', label: t('platform.providers.col.priority'), sortable: true, class: 'text-right' },
   { key: 'concurrency', label: t('platform.providers.col.concurrency'), class: 'text-right' },
   { key: 'actions', label: t('team.col.actions') }
