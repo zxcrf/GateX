@@ -551,7 +551,6 @@ export function qosRoutes(ctx: QoSCtx): Record<string, Handler> {
       const name = str(b.name)
       const desc = str(b.description)
       if (!code || !QOS_CODE_RE.test(code)) invalid('code', 'invalid code')
-      if (code === 'default') ctx.fail(409, 'GATEX_QOS_DEFAULT_QUEUE_LOCKED', 'built-in default queue code cannot be reused')
       if (!name || name.length > QOS_LIMITS.nameMax) invalid('name', 'invalid name')
       if (queues.some((x) => x.code === code)) ctx.fail(409, 'GATEX_QOS_QUEUE_CODE_TAKEN', 'queue code taken')
       if (queues.some((x) => x.name === name)) ctx.fail(409, 'GATEX_QOS_QUEUE_NAME_TAKEN', 'queue name taken')
@@ -635,7 +634,6 @@ export function qosRoutes(ctx: QoSCtx): Record<string, Handler> {
       if (b.code !== undefined) {
         const nextCode = str(b.code).toLowerCase()
         if (!nextCode || !QOS_CODE_RE.test(nextCode)) invalid('code', 'invalid code')
-        if (qRow.is_default && nextCode !== 'default') ctx.fail(409, 'GATEX_QOS_DEFAULT_QUEUE_LOCKED', 'default queue code is locked')
         if (queues.some((x) => x.id !== qRow.id && x.code === nextCode)) ctx.fail(409, 'GATEX_QOS_QUEUE_CODE_TAKEN', 'queue code taken')
         qRow.code = nextCode
       }
@@ -769,8 +767,10 @@ export function qosRoutes(ctx: QoSCtx): Record<string, Handler> {
       const queueId = p.queue_id !== undefined && p.queue_id !== '' ? Number(p.queue_id) : null
       let items = allBindableKeys()
       if (teamId > 0) items = items.filter((k) => k.team_id === teamId)
-      if (unbound) items = items.filter((k) => k.queue_id === null || k.queue_code === 'default')
-      else if (queueId === 0) items = items.filter((k) => k.queue_id === null)
+      if (unbound) {
+        const defId = queues.find((x) => x.is_default)?.id
+        items = items.filter((k) => k.queue_id === null || (defId !== undefined && k.queue_id === defId))
+      } else if (queueId === 0) items = items.filter((k) => k.queue_id === null)
       else if (queueId !== null && queueId > 0) items = items.filter((k) => k.queue_id === queueId)
       if (search) {
         items = items.filter((k) =>
@@ -847,7 +847,6 @@ export function qosRoutes(ctx: QoSCtx): Record<string, Handler> {
       if (b.code !== undefined) {
         const nextCode = str(b.code).toLowerCase()
         if (!nextCode || !QOS_CODE_RE.test(nextCode)) invalid('code', 'invalid code')
-        if (t.is_builtin && nextCode !== t.code) ctx.fail(409, 'GATEX_QOS_TEMPLATE_BUILTIN_LOCKED', 'built-in template code cannot change')
         if (templates.some((x) => x.id !== t.id && x.code === nextCode)) ctx.fail(409, 'GATEX_QOS_TEMPLATE_CODE_TAKEN', 'template code taken')
         t.code = nextCode
       }
@@ -890,7 +889,6 @@ export function qosRoutes(ctx: QoSCtx): Record<string, Handler> {
       const id = firstId(c, 'templates')
       const tpl = templates.find((x) => x.id === id)
       if (!tpl) ctx.fail(404, 'GATEX_QOS_TEMPLATE_NOT_FOUND', 'template not found')
-      if (tpl!.is_builtin) ctx.fail(409, 'GATEX_QOS_TEMPLATE_BUILTIN_LOCKED', 'built-in template cannot be deleted')
       templates = templates.filter((x) => x.id !== id)
       queues.forEach((qRow) => {
         if (qRow.template_id === id) qRow.template_id = null

@@ -65,12 +65,11 @@ var (
 	ErrQueueNotFound           = errors.New("gatex qos: queue not found")
 	ErrQueueCodeTaken          = errors.New("gatex qos: queue code already exists")
 	ErrQueueNameTaken          = errors.New("gatex qos: queue name already exists")
-	ErrDefaultQueueLocked      = errors.New("gatex qos: built-in default queue cannot be disabled, deleted, or modified in min_pct/code")
+	ErrDefaultQueueLocked      = errors.New("gatex qos: default queue cannot be disabled, deleted, or modified in min_pct")
 	ErrMinPctExceeded          = errors.New("gatex qos: sum of enabled non-default min_pct exceeds 100")
 	ErrTemplateNotFound        = errors.New("gatex qos: template not found")
 	ErrTemplateCodeTaken       = errors.New("gatex qos: template code already exists")
 	ErrTemplateNameTaken       = errors.New("gatex qos: template name already exists")
-	ErrTemplateBuiltinLocked   = errors.New("gatex qos: built-in template cannot change code or be deleted")
 	ErrPolicyNotFound          = errors.New("gatex qos: routing policy not found")
 	ErrUserNotFound            = errors.New("gatex qos: user not found")
 	ErrAPIKeyNotFound          = errors.New("gatex qos: api key not found")
@@ -538,9 +537,6 @@ func ValidateCreateQueue(in *CreateQueueInput) error {
 	if err != nil {
 		return err
 	}
-	if c == "default" {
-		return ErrDefaultQueueLocked
-	}
 	n, err := validateName(in.Name)
 	if err != nil {
 		return err
@@ -565,9 +561,6 @@ func ValidateUpdateQueue(in *UpdateQueueInput, isDefault bool) error {
 		c, err := validateCode(*in.Code)
 		if err != nil {
 			return err
-		}
-		if isDefault && c != "default" {
-			return ErrDefaultQueueLocked
 		}
 		in.Code = &c
 	}
@@ -621,14 +614,11 @@ func ValidateCreateTemplate(in *CreateTemplateInput) error {
 	return nil
 }
 
-func ValidateUpdateTemplate(in *UpdateTemplateInput, curCode string, isBuiltin bool) error {
+func ValidateUpdateTemplate(in *UpdateTemplateInput) error {
 	if in.Code != nil {
 		c, err := validateCode(*in.Code)
 		if err != nil {
 			return err
-		}
-		if isBuiltin && c != curCode {
-			return ErrTemplateBuiltinLocked
 		}
 		in.Code = &c
 	}

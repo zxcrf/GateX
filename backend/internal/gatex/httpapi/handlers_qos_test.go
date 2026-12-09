@@ -35,7 +35,6 @@ func TestQoSErrorMappingAndInputPayload(t *testing.T) {
 		{"template not found", qos.ErrTemplateNotFound, http.StatusNotFound, "GATEX_QOS_TEMPLATE_NOT_FOUND"},
 		{"template code taken", qos.ErrTemplateCodeTaken, http.StatusConflict, "GATEX_QOS_TEMPLATE_CODE_TAKEN"},
 		{"template name taken", qos.ErrTemplateNameTaken, http.StatusConflict, "GATEX_QOS_TEMPLATE_NAME_TAKEN"},
-		{"template builtin locked", qos.ErrTemplateBuiltinLocked, http.StatusConflict, "GATEX_QOS_TEMPLATE_BUILTIN_LOCKED"},
 		{"policy not found", qos.ErrPolicyNotFound, http.StatusNotFound, "GATEX_QOS_POLICY_NOT_FOUND"},
 		{"user not found", qos.ErrUserNotFound, http.StatusNotFound, "GATEX_QOS_USER_NOT_FOUND"},
 		{"api key not found", qos.ErrAPIKeyNotFound, http.StatusNotFound, "GATEX_QOS_API_KEY_NOT_FOUND"},

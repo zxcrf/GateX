@@ -68,7 +68,7 @@
           <div class="flex items-start justify-between gap-3 rounded-lg border border-border p-3">
             <div>
               <div class="text-body font-medium text-fg">{{ t('catalogAdmin.qosDrawer.overrideToggle') }}</div>
-              <p class="text-caption text-fg-muted">{{ t('catalogAdmin.qosDrawer.overrideHint') }}</p>
+              <p class="text-caption text-fg-muted">{{ t('catalogAdmin.qosDrawer.overrideHint', { defaultName: defaultQueueName }) }}</p>
             </div>
             <GxToggle v-model="form.qos_override_enabled" data-test="cq-override-toggle" />
           </div>
@@ -204,6 +204,7 @@ const globalMode = computed<QoSGlobalMode>(() => {
 
 const effectiveMode = computed<QoSGlobalMode>(() => (form.qos_mode === 'inherit' ? globalMode.value : form.qos_mode))
 const isQueueActive = computed(() => effectiveMode.value !== 'off')
+const defaultQueueName = computed(() => detail.value?.allocations.find((a) => a.is_default)?.queue_name || t('qos.defaultTag'))
 
 const inheritModeLabel = computed(() => {
   if (globalMode.value === 'off') return t('catalogAdmin.qosDrawer.modeInheritOff')

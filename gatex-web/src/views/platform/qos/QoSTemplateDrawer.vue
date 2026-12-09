@@ -25,7 +25,6 @@
           :placeholder="t('qos.drawer.codePlaceholder')"
           :hint="t('qos.drawer.codeHint')"
           :error="msg('code')"
-          :disabled="!!editing?.is_builtin"
           required
           maxlength="64"
           data-test="tpl-code"
@@ -295,7 +294,7 @@ async function submit(): Promise<void> {
     let saved: QoSTemplate
     if (props.editing) {
       saved = await updateQoSTemplate(props.editing.id, {
-        ...(props.editing.is_builtin ? {} : { code: form.code.trim().toLowerCase() }),
+        code: form.code.trim().toLowerCase(),
         ...common
       })
       toast.success(t('qos.toast.templateSaved'))

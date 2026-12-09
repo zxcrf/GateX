@@ -55,7 +55,6 @@
               :placeholder="t('qos.drawer.codePlaceholder')"
               :hint="t('qos.drawer.codeHint')"
               :error="msg('code')"
-              :disabled="!!editing?.is_default"
               required
               maxlength="64"
               data-test="qos-code"
@@ -135,7 +134,7 @@
           <div class="space-y-1.5 rounded-lg border border-border bg-surface-2 p-3" data-test="qos-drawer-balance">
             <div class="flex flex-wrap items-center justify-between gap-2 text-caption text-fg-muted">
               <span>{{ t('qos.balance.title') }}</span>
-              <span class="tabular-nums">{{ t('qos.balance.allocated', { n: previewAllocatedPct, def: previewDefaultPct }) }}</span>
+              <span class="tabular-nums">{{ t('qos.balance.allocated', { n: previewAllocatedPct, def: previewDefaultPct, defaultName: defaultQueueName }) }}</span>
             </div>
             <div class="flex h-3 w-full overflow-hidden rounded-full bg-surface">
               <div
@@ -368,9 +367,14 @@ const previewAllocatedPct = computed(() => {
 
 const previewDefaultPct = computed(() => Math.max(0, 100 - previewAllocatedPct.value))
 
+const defaultQueueName = computed(() => {
+  if (props.editing?.is_default) return form.name.trim() || props.editing.name
+  return props.queues.find((q) => q.is_default)?.name || t('qos.defaultTag')
+})
+
 const minHint = computed(() => {
   if (props.editing?.is_default) return t('qos.drawer.defaultMinLockedHint', { n: previewDefaultPct.value })
-  return t('qos.drawer.minPctHint', { remain: remainingMinPct.value, afterDefault: previewDefaultPct.value })
+  return t('qos.drawer.minPctHint', { remain: remainingMinPct.value, afterDefault: previewDefaultPct.value, defaultName: defaultQueueName.value })
 })
 
 const balanceSegments = computed(() => {
@@ -381,9 +385,8 @@ const balanceSegments = computed(() => {
   const segs: Array<{ key: string; label: string; pct: number; color: string }> = nonDef
     .filter((s) => s.pct > 0)
     .map((s, idx) => ({ ...s, color: SEG_TONES[idx % SEG_TONES.length] }))
-  const defQ = props.queues.find((q) => q.is_default)
   if (previewDefaultPct.value > 0) {
-    segs.push({ key: 'default', label: defQ?.name ?? 'default', pct: previewDefaultPct.value, color: 'bg-ink-300' })
+    segs.push({ key: 'default', label: defaultQueueName.value, pct: previewDefaultPct.value, color: 'bg-ink-300' })
   }
   return segs
 })
@@ -512,7 +515,8 @@ async function submit(): Promise<void> {
     let saved: QoSQueue
     if (props.editing) {
       saved = await updateQoSQueue(props.editing.id, {
-        ...(props.editing.is_default ? {} : { code: form.code.trim().toLowerCase(), min_pct: Number(form.min_pct.trim()) }),
+        code: form.code.trim().toLowerCase(),
+        ...(props.editing.is_default ? {} : { min_pct: Number(form.min_pct.trim()) }),
         ...base
       })
       toast.success(t('qos.toast.queueSaved'))

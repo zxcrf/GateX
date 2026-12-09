@@ -90,7 +90,7 @@ export default {
     sourcesTitle: '可用主节点合计 {sum} · 将按 {effective} 折算各队列配额',
     passthroughBanner: '当前存在不限并发的可用主节点且未配置并发上限，请求将不经队列直接放行（仍记录实时在途数）。',
     overrideToggle: '单独设置此模型的队列配比',
-    overrideHint: '开启后可覆盖全局队列的保底与借用比例，未分配保底仍由 default 默认队列自动承接至 100%。',
+    overrideHint: '开启后可覆盖全局队列的保底与借用比例，未分配保底仍由兜底默认队列「{defaultName}」自动承接至 100%。',
     queueCol: '队列',
     minPctCol: '保底比例（%）',
     maxPctCol: '借用上限（%）',

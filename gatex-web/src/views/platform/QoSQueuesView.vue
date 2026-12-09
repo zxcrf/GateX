@@ -114,7 +114,7 @@
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex flex-wrap items-center gap-2">
             <span class="text-body font-medium text-fg">{{ t('qos.balance.title') }}</span>
-            <span class="text-caption tabular-nums text-fg-muted">{{ t('qos.balance.allocated', { n: allocatedNonDefaultPct, def: defaultQueuePct }) }}</span>
+            <span class="text-caption tabular-nums text-fg-muted">{{ t('qos.balance.allocated', { n: allocatedNonDefaultPct, def: defaultQueuePct, defaultName: defaultQueueName }) }}</span>
           </div>
           <RouterLink to="/platform/models" class="gx-link text-caption">{{ t('qos.balance.modelLink') }}</RouterLink>
         </div>
@@ -224,6 +224,7 @@
       v-else
       :templates="templates.data.value ?? []"
       :policies="policies.data.value ?? []"
+      :default-queue-name="defaultQueueName"
       :loading="templates.loading.value"
       :error="templates.error.value"
       @reload="onTemplatesReload"
@@ -242,6 +243,7 @@
     <QoSQueueKeysDrawer
       :show="keysDrawer.open"
       :queue="keysDrawer.target"
+      :default-queue-name="defaultQueueName"
       @close="keysDrawer.open = false"
       @changed="onKeysChanged"
     />
@@ -425,6 +427,7 @@ function formatHotModel(m: QoSModelMetrics): string {
 }
 
 const allocatedNonDefaultPct = computed(() => queueRows.value.filter((q) => q.enabled && !q.is_default).reduce((s, q) => s + q.min_pct, 0))
+const defaultQueueName = computed(() => queueRows.value.find((q) => q.is_default)?.name || t('qos.defaultTag'))
 const defaultQueuePct = computed(() => {
   const def = queueRows.value.find((q) => q.is_default)
   return def ? def.min_pct : Math.max(0, 100 - allocatedNonDefaultPct.value)
@@ -522,7 +525,7 @@ function menuItems(q: QoSQueue): RowMenuItem[] {
       danger: true,
       disabled: q.is_default,
       title: q.is_default ? t('qos.deleteBlockedDefault') : undefined,
-      confirm: { title: t('qos.deleteQueueTitle'), message: t('qos.deleteQueueMessage', { name: q.name }) }
+      confirm: { title: t('qos.deleteQueueTitle'), message: t('qos.deleteQueueMessage', { name: q.name, defaultName: defaultQueueName.value }) }
     }
   ]
 }

@@ -243,15 +243,14 @@ func (s *pgStore) updateTemplate(ctx context.Context, actorMemberID, id int64, i
 	defer func() { _ = tx.Rollback() }()
 
 	var curCode string
-	var isBuiltin bool
-	err = tx.QueryRowContext(ctx, `SELECT code, is_builtin FROM gatex_qos_templates WHERE id = $1 FOR UPDATE`, id).Scan(&curCode, &isBuiltin)
+	err = tx.QueryRowContext(ctx, `SELECT code FROM gatex_qos_templates WHERE id = $1 FOR UPDATE`, id).Scan(&curCode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrTemplateNotFound
 	}
 	if err != nil {
 		return nil, fmt.Errorf("gatex qos: lock template: %w", err)
 	}
-	if err := ValidateUpdateTemplate(&in, curCode, isBuiltin); err != nil {
+	if err := ValidateUpdateTemplate(&in); err != nil {
 		return nil, err
 	}
 	if err := ensurePolicyExistsTx(ctx, tx, in.DefaultRoutingPolicyID); err != nil {
@@ -289,16 +288,13 @@ func (s *pgStore) deleteTemplate(ctx context.Context, id int64) error {
 		return fmt.Errorf("gatex qos: begin deleteTemplate: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	var isBuiltin bool
-	err = tx.QueryRowContext(ctx, `SELECT is_builtin FROM gatex_qos_templates WHERE id = $1 FOR UPDATE`, id).Scan(&isBuiltin)
+	var exists int64
+	err = tx.QueryRowContext(ctx, `SELECT id FROM gatex_qos_templates WHERE id = $1 FOR UPDATE`, id).Scan(&exists)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrTemplateNotFound
 	}
 	if err != nil {
 		return fmt.Errorf("gatex qos: lock template: %w", err)
-	}
-	if isBuiltin {
-		return ErrTemplateBuiltinLocked
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM gatex_qos_templates WHERE id = $1`, id); err != nil {
 		return mapQoSPG(err)

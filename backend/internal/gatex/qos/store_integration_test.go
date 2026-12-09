@@ -45,6 +45,54 @@ func TestQoS_MigrationsConcurrentBalanceAndModelOverrideSync(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, tpls, 4)
 
+	// Built-in default queue allows renaming code/name while keeping status/delete/min_pct locked.
+	renamedCode := "tier1"
+	renamedDef, err := svc.UpdateQueue(ctx, 0, defaultID, UpdateQueueInput{
+		Code:           &renamedCode,
+		Name:           "Tier 1 基础档",
+		Description:    qs[0].Description,
+		TemplateID:     qs[0].TemplateID,
+		Priority:       qs[0].Priority,
+		MaxWaitSeconds: qs[0].MaxWaitSeconds,
+		OverflowMode:   qs[0].OverflowMode,
+		MaxPct:         qs[0].MaxPct,
+		HardReserve:    qs[0].HardReserve,
+		PerKeyMax:      qs[0].PerKeyMax,
+		RoutingPolicyID: qs[0].RoutingPolicyID,
+		ProfileISL:     qs[0].ProfileISL,
+		ProfileOSL:     qs[0].ProfileOSL,
+		ProfileCacheHit: qs[0].ProfileCacheHit,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "tier1", renamedDef.Code)
+	require.Equal(t, "Tier 1 基础档", renamedDef.Name)
+	_, err = svc.SetQueueEnabled(ctx, 0, defaultID, false)
+	require.ErrorIs(t, err, ErrDefaultQueueLocked)
+	require.ErrorIs(t, svc.DeleteQueue(ctx, defaultID), ErrDefaultQueueLocked)
+
+	// Built-in templates allow renaming code and deleting.
+	tplCode := "tier1-preset"
+	updatedTpl, err := svc.UpdateTemplate(ctx, 0, tpls[0].ID, UpdateTemplateInput{
+		Code:                   &tplCode,
+		Name:                   tpls[0].Name,
+		Description:            tpls[0].Description,
+		DefaultPriority:        tpls[0].DefaultPriority,
+		DefaultMaxWaitSeconds:  tpls[0].DefaultMaxWaitSeconds,
+		DefaultOverflowMode:    tpls[0].DefaultOverflowMode,
+		DefaultRoutingPolicyID: tpls[0].DefaultRoutingPolicyID,
+		DefaultProfileISL:      tpls[0].DefaultProfileISL,
+		DefaultProfileOSL:      tpls[0].DefaultProfileOSL,
+		DefaultProfileCacheHit: tpls[0].DefaultProfileCacheHit,
+		DefaultMinPct:          tpls[0].DefaultMinPct,
+		DefaultMaxPct:          tpls[0].DefaultMaxPct,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "tier1-preset", updatedTpl.Code)
+	require.NoError(t, svc.DeleteTemplate(ctx, tpls[len(tpls)-1].ID))
+	tplsAfterDel, err := svc.ListTemplates(ctx)
+	require.NoError(t, err)
+	require.Len(t, tplsAfterDel, 3)
+
 	// Verify routing policy ref check picks up builtin template & default queue references.
 	var defPolID int64
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT id FROM gatex_routing_policies WHERE code = 'default-affinity'`).Scan(&defPolID))

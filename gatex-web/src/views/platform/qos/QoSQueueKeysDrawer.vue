@@ -10,7 +10,7 @@
         {{ t('qos.keysDrawer.disabledBanner') }}
       </GxAlert>
       <GxAlert v-else-if="isDefault" type="info" data-test="qos-keys-default-banner">
-        {{ t('qos.keysDrawer.defaultBanner') }}
+        {{ t('qos.keysDrawer.defaultBanner', { name: queue.name }) }}
       </GxAlert>
 
       <div class="flex flex-wrap items-center justify-between gap-3">
@@ -117,7 +117,7 @@
             <TableEmpty
               :error="error"
               :filtered="!!appliedSearch"
-              :title="isDefault ? t('qos.keysDrawer.emptyDefault') : t('qos.keysDrawer.empty')"
+              :title="isDefault ? t('qos.keysDrawer.emptyDefault', { name: queue.name }) : t('qos.keysDrawer.empty')"
               @retry="loadBound"
               @reset="resetSearch"
             />
@@ -138,7 +138,7 @@
   <GxConfirmDialog
     :show="!!askingUnbind"
     :title="t('qos.keysDrawer.unbindTitle')"
-    :message="askingUnbind ? t('qos.keysDrawer.unbindMessage', { name: askingUnbind.key_name }) : ''"
+    :message="askingUnbind ? t('qos.keysDrawer.unbindMessage', { name: askingUnbind.key_name, defaultName: resolvedDefaultQueueName }) : ''"
     danger
     :confirm-text="t('qos.keysDrawer.unbind')"
     :cancel-text="t('common.cancel')"
@@ -274,6 +274,7 @@ import { GxIcon } from '@/components/icons'
 interface Props {
   show: boolean
   queue: QoSQueue | null
+  defaultQueueName?: string
 }
 
 const props = defineProps<Props>()
@@ -284,6 +285,7 @@ const toast = useToast()
 
 const isDefault = computed(() => Boolean(props.queue?.is_default))
 const isDisabled = computed(() => Boolean(props.queue && !props.queue.enabled))
+const resolvedDefaultQueueName = computed(() => props.defaultQueueName || t('qos.defaultTag'))
 
 const ownerTitle = (row: QoSBindableKey): string => row.user_display_name || row.user_email
 

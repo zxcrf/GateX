@@ -257,4 +257,72 @@ describe('QoSQueuesView', () => {
     await waitFor(() => !!$('#tpl-name'))
     expect($<HTMLInputElement>('#tpl-code')!.value).toBe('custom-infer')
   })
+
+  it('allows renaming the default queue code and name while keeping min_pct/status/delete locked and updating UI copy dynamically', async () => {
+    await mount()
+    click(rowAction('default', 'edit'))
+    await waitFor(() => !!$('#qos-name'))
+    expect($<HTMLInputElement>('#qos-code')!.disabled).toBe(false)
+    expect($<HTMLInputElement>('#qos-min-pct')!.disabled).toBe(true)
+
+    setInput($<HTMLInputElement>('#qos-name')!, 'Tier 1 基础档')
+    setInput($<HTMLInputElement>('#qos-code')!, 'tier1')
+    click($('[data-test=qos-save]'))
+    await waitFor(() => cap.where('PUT', '/gatex/admin/qos/queues/1').length === 1)
+    const putBody = cap.where('PUT', '/gatex/admin/qos/queues/1')[0].body as Record<string, unknown>
+    expect(putBody).toMatchObject({ code: 'tier1', name: 'Tier 1 基础档' })
+    expect('min_pct' in putBody).toBe(false)
+
+    await waitFor(() => codes().includes('tier1'))
+    expect((rowOf('tier1').querySelector('[data-test=qos-enabled]') as HTMLButtonElement).disabled).toBe(true)
+    const defDelete = await menuItem(rowOf('tier1').querySelector('[data-test=row-more]')!, '删除')
+    expect((defDelete as HTMLButtonElement).disabled).toBe(true)
+    expect($('[data-test=qos-balance-bar]')!.textContent).toContain('Tier 1 基础档 自动承接 55%')
+
+    click(rowOf('tier1').querySelector('[data-test=row-more]'))
+    await waitFor(() => $$('[role=menuitem]').length === 0)
+    click(await menuItem(rowOf('batch').querySelector('[data-test=row-more]')!, '删除'))
+    await waitFor(() => !!$('.modal-content'))
+    expect($('.modal-content')!.textContent).toContain('Tier 1 基础档')
+    click(btn('取消', $('.modal-content')!))
+    await waitFor(() => !$('.modal-content'))
+
+    click(rowOf('tier1').querySelector('[data-test=qos-row-keys]'))
+    await waitFor(() => !!$('[data-test=qos-keys-default-banner]') && $$('[data-test=qos-bound-keys-table] tbody tr[data-row-id]').length === 10)
+    expect($('[data-test=qos-keys-default-banner]')!.textContent).toContain('Tier 1 基础档')
+    expect($('[data-test=qos-bound-keys-table] [data-test=pagination-total]')!.textContent).toContain('41')
+    click($('.overlay-close'))
+    await waitFor(() => !$('[data-test=qos-keys-default-banner]'))
+
+    click($('[data-test=qos-tabs] [data-value=templates]'))
+    await waitFor(() => !!$('[data-test=qos-rules-cards]'))
+    expect($('[data-test=qos-rules-cards]')!.textContent).toContain('Tier 1 基础档')
+  })
+
+  it('allows editing built-in template code and deleting built-in templates', async () => {
+    await mount()
+    click($('[data-test=qos-tabs] [data-value=templates]'))
+    await waitFor(() => $$('[data-test=qos-templates-table] tbody tr').filter((r) => r.querySelector('td')).length === 4)
+
+    const tplRows = () => $$('[data-test=qos-templates-table] tbody tr').filter((r) => r.querySelector('td'))
+    const realtimeRow = tplRows().find((r) => r.textContent?.includes('realtime'))!
+    click(realtimeRow.querySelector('[data-action=edit]'))
+    await waitFor(() => !!$('#tpl-name'))
+    expect($<HTMLInputElement>('#tpl-code')!.disabled).toBe(false)
+
+    setInput($<HTMLInputElement>('#tpl-code')!, 'tier1-preset')
+    click($('[data-test=tpl-save]'))
+    await waitFor(() => cap.where('PUT', '/gatex/admin/qos/templates/1').length === 1)
+    expect(cap.where('PUT', '/gatex/admin/qos/templates/1')[0].body).toMatchObject({ code: 'tier1-preset' })
+    await waitFor(() => $('[data-test=qos-templates-table]')!.textContent!.includes('tier1-preset'))
+
+    const batchRow = tplRows().find((r) => r.textContent?.includes('batch'))!
+    const delBtn = batchRow.querySelector('[data-action=delete]') as HTMLButtonElement
+    expect(delBtn.disabled).toBe(false)
+    click(delBtn)
+    await waitFor(() => !!$('[data-test=confirm-ok]'))
+    click($('[data-test=confirm-ok]'))
+    await waitFor(() => cap.where('DELETE', '/gatex/admin/qos/templates/4').length === 1)
+    await waitFor(() => tplRows().length === 3)
+  })
 })

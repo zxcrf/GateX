@@ -64,7 +64,7 @@
       <div class="grid grid-cols-1 gap-4 md:grid-cols-3">
         <article v-for="n in [1, 2, 3]" :key="n" class="gx-card space-y-1.5 p-4">
           <h4 class="font-medium text-fg">{{ t(`qos.templates.rule${n}Title`) }}</h4>
-          <p class="text-caption leading-relaxed text-fg-muted">{{ t(`qos.templates.rule${n}Desc`) }}</p>
+          <p class="text-caption leading-relaxed text-fg-muted">{{ t(`qos.templates.rule${n}Desc`, { defaultName: resolvedDefaultQueueName }) }}</p>
         </article>
       </div>
     </section>
@@ -87,6 +87,7 @@ import QoSTemplateDrawer from './QoSTemplateDrawer.vue'
 interface Props {
   templates: QoSTemplate[]
   policies: RoutingPolicy[]
+  defaultQueueName?: string
   loading: boolean
   error: string | null
 }
@@ -96,6 +97,7 @@ const emit = defineEmits<{ (e: 'reload'): void }>()
 
 const { t } = useI18n()
 const toast = useToast()
+const resolvedDefaultQueueName = computed(() => props.defaultQueueName || t('qos.defaultTag'))
 
 const columns = computed<Column[]>(() => [
   { key: 'template', label: t('qos.templates.col.template') },
@@ -129,8 +131,6 @@ function menuItems(tpl: QoSTemplate): RowMenuItem[] {
       label: t('qos.delete'),
       icon: 'trash',
       danger: true,
-      disabled: tpl.is_builtin,
-      title: tpl.is_builtin ? t('qos.templates.deleteBlockedBuiltin') : undefined,
       confirm: { title: t('qos.delete'), message: t('qos.templates.deleteMessage', { name: tpl.name }) }
     }
   ]
