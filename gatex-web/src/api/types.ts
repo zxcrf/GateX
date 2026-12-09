@@ -442,6 +442,8 @@ export interface MemberKey {
   rate_limit_5h?: number
   rate_limit_1d?: number
   rate_limit_7d?: number
+  /** The key's model scope; null = not limited (TeamKey.models). */
+  models?: string[] | null
 }
 
 /**

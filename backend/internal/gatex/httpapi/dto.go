@@ -163,6 +163,9 @@ type keyDTO struct {
 	// AdminLocked: an administrator switched the key off; its owner cannot switch
 	// it on again until an administrator does.
 	AdminLocked bool `json:"admin_locked"`
+	// Models is the key's model scope (catalog codes); null: not limited, the
+	// key may call every model its member may.
+	Models []string `json:"models"`
 
 	// What upstream shows the key's owner (handler/dto APIKey), never the key.
 	GroupName   string    `json:"group_name"`
@@ -197,7 +200,7 @@ type keyDTO struct {
 func toKey(k teamsvc.KeyView) keyDTO {
 	return keyDTO{ID: k.ID, Name: k.Name, MaskedKey: k.MaskedKey, GroupID: k.GroupID, Status: k.Status,
 		LastUsedAt: k.LastUsedAt, CreatedAt: k.CreatedAt, ExpiresAt: k.ExpiresAt, Quota: k.Quota, QuotaUsed: k.QuotaUsed,
-		AdminLocked: k.AdminLocked, GroupName: k.GroupName, UpdatedAt: k.UpdatedAt, IPWhitelist: strs(k.IPWhitelist), IPBlacklist: strs(k.IPBlacklist),
+		AdminLocked: k.AdminLocked, Models: k.Models, GroupName: k.GroupName, UpdatedAt: k.UpdatedAt, IPWhitelist: strs(k.IPWhitelist), IPBlacklist: strs(k.IPBlacklist),
 		RateLimit5h: k.RateLimit5h, RateLimit1d: k.RateLimit1d, RateLimit7d: k.RateLimit7d,
 		Usage5h: k.Usage5h, Usage1d: k.Usage1d, Usage7d: k.Usage7d,
 		Window5hStart: k.Window5hStart, Window1dStart: k.Window1dStart, Window7dStart: k.Window7dStart,

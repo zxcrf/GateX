@@ -75,7 +75,8 @@
                 <GxTag :tone="STATUS_TONE[(row as HigressKey).status]" data-test="hg-row-status">{{ t(`higress.status.${row.status}`) }}</GxTag>
                 <!-- Once carried over, what was wrong with it is settled. -->
                 <template v-if="row.status !== 'done'">
-                  <GxTag v-for="i in (row as HigressKey).issues" :key="i" tone="warning" data-test="hg-row-issue">{{ t(`higress.issue.${i}`) }}</GxTag>
+                  <!-- A hint (模型范围不一致) holds nothing back: neutral, not a warning. -->
+                  <GxTag v-for="i in (row as HigressKey).issues" :key="i" :tone="HIGRESS_INFORMATIONAL.includes(i) ? 'neutral' : 'warning'" data-test="hg-row-issue">{{ t(`higress.issue.${i}`) }}</GxTag>
                 </template>
               </span>
               <!-- A failure says what happened and what to do, where it is seen. -->
@@ -83,7 +84,9 @@
                 <p class="break-all text-caption text-danger-600" data-test="hg-row-error">{{ row.error }}</p>
                 <p class="text-caption text-fg-muted" data-test="hg-row-fix">{{ t(`higress.failure.${failureKind(row.error)}`) }}</p>
               </template>
-              <p v-else-if="row.warning" class="text-caption text-fg-muted" data-test="hg-row-warning">{{ t('higress.list.warning', { models: row.warning.replace(/^no grant made for: /, '') }) }}</p>
+              <template v-else-if="row.warning">
+                <p v-for="w in warningParts(row.warning)" :key="w.raw" class="text-caption text-fg-muted" data-test="hg-row-warning">{{ w.key ? t(`higress.list.${w.key}`, { models: w.models }) : w.raw }}</p>
+              </template>
             </div>
           </template>
           <template #cell-source="{ row }">
@@ -157,6 +160,7 @@ import {
   extractHigress,
   getHigressImport,
   HIGRESS_BULK_ACCEPTABLE,
+  HIGRESS_INFORMATIONAL,
   HIGRESS_ISSUES,
   HIGRESS_STATUSES,
   listHigressKeys,
@@ -175,7 +179,7 @@ import { CopyButton, formatDateTime, formatNumber, Page, QueryField, QueryFilter
 import { GxIcon } from '@/components/icons'
 import { enumField, textField } from '@/composables/listFields'
 import { useListPage } from '@/composables/useListPage'
-import { failureKind } from './failure'
+import { failureKind, warningParts } from './failure'
 import HigressConnectionCard from './HigressConnectionCard.vue'
 import HigressResolveDrawer from './HigressResolveDrawer.vue'
 

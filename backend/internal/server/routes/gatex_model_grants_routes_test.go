@@ -46,6 +46,12 @@ func (s *routesGrantSource) Allowlist(userID int64) ([]string, bool) {
 	return s.users[userID], true
 }
 
+// KeyAllowlist: no key carries a model scope here (the middleware's own tests
+// cover the narrowing).
+func (s *routesGrantSource) KeyAllowlist(userID, _ int64) ([]string, bool) {
+	return s.Allowlist(userID)
+}
+
 func (s *routesGrantSource) PublicNames() ([]string, bool) { return s.Allowlist(0) }
 
 type grantsModelsUpstream struct{ service.HTTPUpstream }

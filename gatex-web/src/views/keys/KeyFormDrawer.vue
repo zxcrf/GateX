@@ -56,6 +56,56 @@
         <p v-else-if="billingHint" class="mt-1 text-caption text-fg-muted" data-test="billing-hint">{{ billingHint }}</p>
       </div>
 
+      <!-- The model scope (#58): the administrator narrows the key to some of the member's models; none = all of them. -->
+      <fieldset v-if="admin" class="gx-form-item" data-test="key-models" aria-describedby="key-models-hint">
+        <legend class="gx-form-label flex w-full items-center justify-between">
+          <span>{{ t('adminKeys.models.label') }}</span>
+          <span class="text-caption font-normal text-fg-muted" data-test="key-models-count">
+            {{ form.models.length ? t('adminKeys.models.picked', { n: form.models.length }) : t('adminKeys.models.all') }}
+          </span>
+        </legend>
+        <p id="key-models-hint" class="mb-2 text-caption text-fg-muted">{{ t('adminKeys.models.hint') }}</p>
+        <p v-if="modelChoices.length === 0" class="rounded border border-border px-3 py-3 text-body text-fg-muted" data-test="key-models-none">
+          {{ t('adminKeys.models.none') }}
+        </p>
+        <template v-else>
+          <div class="mb-2 flex items-center gap-2">
+            <GxInput
+              v-if="modelChoices.length > MODEL_FILTER_FROM"
+              id="key-models-filter"
+              v-model="modelFilter"
+              class="flex-1"
+              :aria-label="t('adminKeys.models.filter')"
+              :placeholder="t('adminKeys.models.filter')"
+              autocomplete="off"
+              data-test="key-models-filter"
+            />
+            <GxButton v-if="form.models.length" size="sm" class="ml-auto" data-test="key-models-clear" @click="form.models = []">
+              {{ t('adminKeys.models.clear') }}
+            </GxButton>
+          </div>
+          <ul class="max-h-56 divide-y divide-border overflow-y-auto rounded border border-border" data-test="key-models-list">
+            <li v-for="m in shownModels" :key="m.code">
+              <label class="flex cursor-pointer items-center gap-3 px-3 py-1.5 text-body">
+                <input
+                  type="checkbox"
+                  class="gx-checkbox"
+                  :checked="form.models.includes(m.code)"
+                  :data-model="m.code"
+                  @change="toggleModel(m.code, ($event.target as HTMLInputElement).checked)"
+                />
+                <span class="min-w-0 flex-1 truncate font-mono text-fg">{{ m.code }}</span>
+                <span v-if="m.stale" class="text-caption text-warning-700" data-test="key-model-stale">{{ t('adminKeys.models.stale') }}</span>
+              </label>
+            </li>
+            <li v-if="shownModels.length === 0" class="px-3 py-2 text-body text-fg-muted" data-test="key-models-nomatch">{{ t('adminKeys.models.noMatch') }}</li>
+          </ul>
+        </template>
+        <p v-if="staleCount" class="mt-1 text-caption text-warning-700" data-test="key-models-stale-note">{{ t('adminKeys.models.staleNote', { n: staleCount }) }}</p>
+        <p v-if="form.models.length && scopeIneffective" class="mt-1 text-caption text-warning-700" data-test="key-models-other-group">{{ t('adminKeys.models.otherGroup') }}</p>
+        <p v-if="errors.models" class="gx-form-error" data-test="err-models">{{ errors.models }}</p>
+      </fieldset>
+
       <GxInput
         id="key-quota"
         class="gx-form-item"
@@ -136,6 +186,7 @@ import { errorKey, errorMessage } from '@/api/errors'
 import { billingModeOf, groupLabel, isCatalogGroup } from '@/utils/groupLabel'
 import {
   adminCreatePayload,
+  adminUpdatePayload,
   blankForm,
   createPayload,
   customKeyProblem,
@@ -151,9 +202,17 @@ import {
 /**
  * Two modes. Without `admin` the member edits their own key through upstream's key endpoints (`saved`). With
  * `admin` the platform administrator creates a key for the member `memberId` or edits a member's key through
- * GateX's admin endpoints (`adminSaved`; a created key carries its generated value once).
+ * GateX's admin endpoints (`adminSaved`; a created key carries its generated value once). The administrator also
+ * picks the key's model scope among `modelOptions`, the models the member can call now.
  */
-const props = defineProps<{ show: boolean; editing: EditingKey | null; groups: KeyGroup[]; admin?: boolean; memberId?: number | null }>()
+const props = defineProps<{
+  show: boolean
+  editing: EditingKey | null
+  groups: KeyGroup[]
+  admin?: boolean
+  memberId?: number | null
+  modelOptions?: string[]
+}>()
 const emit = defineEmits<{
   (e: 'close'): void
   (e: 'saved', key: ApiKey, created: boolean): void
@@ -170,6 +229,11 @@ const advancedOpen = ref(false)
 const confirmDiscard = ref(false)
 /** The record as loaded (decoded); updates are diffed against it. */
 let original = blankForm()
+/** The edited key's model scope as loaded (reactive, unlike `original`: the choices list it). */
+const scopedBefore = ref<string[]>([])
+/** The model list gets a filter box once it is longer than this. */
+const MODEL_FILTER_FROM = 8
+const modelFilter = ref('')
 
 const dirty = computed(() => JSON.stringify(form) !== JSON.stringify(original))
 
@@ -209,7 +273,9 @@ watch(
     if (!open) return
     minDate.value = computeMin()
     original = props.editing ? formFromKey(props.editing) : blankForm()
-    Object.assign(form, original)
+    Object.assign(form, original, { models: [...original.models] })
+    scopedBefore.value = original.models
+    modelFilter.value = ''
     // Create: preselect the only group. With both billing modes on offer the member picks one.
     if (!props.editing && props.groups.length === 1) {
       form.group_id = props.groups[0].id
@@ -264,6 +330,34 @@ const billingHint = computed(() => {
   return canSubscribe ? t('keys.form.billingBalance') : `${t('keys.form.billingBalance')}${t('keys.form.billingNoSubscription')}`
 })
 
+/**
+ * The scope's choices: the member's callable models, then any code the key is scoped to that the member can no longer
+ * call (a revoked grant). Such a code is inert until it is granted again, and stays listed so it can be unchecked.
+ */
+const modelChoices = computed(() => {
+  const callable = new Set(props.modelOptions ?? [])
+  const out = [...callable].sort().map((code) => ({ code, stale: false }))
+  for (const code of scopedBefore.value) if (!callable.has(code)) out.push({ code, stale: true })
+  return out
+})
+const shownModels = computed(() => {
+  const q = modelFilter.value.trim().toLowerCase()
+  return q ? modelChoices.value.filter((m) => m.code.toLowerCase().includes(q)) : modelChoices.value
+})
+const staleCount = computed(() => modelChoices.value.filter((m) => m.stale && form.models.includes(m.code)).length)
+
+/** The gateway narrows by model on the catalog groups (余额计费 / 订阅计费) only: on another group a scope does nothing. */
+const scopeIneffective = computed(() => {
+  const g = props.groups.find((x) => x.id === form.group_id) ?? (currentGroup.value?.id === form.group_id ? currentGroup.value : undefined)
+  return !!g && !isCatalogGroup(g.name)
+})
+
+/** Kept sorted, so checking a box and unchecking it again leaves the form unchanged. */
+function toggleModel(code: string, on: boolean) {
+  const rest = form.models.filter((m) => m !== code)
+  form.models = on ? [...rest, code].sort() : rest
+}
+
 function requestClose() {
   if (submitting.value) return
   if (dirty.value) confirmDiscard.value = true
@@ -315,8 +409,13 @@ function validate(): boolean {
   }
   // Only a changed date is validated (an existing past expiry must not block renaming).
   if (form.expires && form.expires !== original.expires && form.expires < minDate.value) errors.expires = t(props.editing ? 'keys.form.expiresPastEdit' : 'keys.form.expiresPast')
+  // A changed scope is checked whole by the server, so a revoked model still checked would refuse it.
+  if (props.admin && staleCount.value > 0 && JSON.stringify(form.models) !== JSON.stringify(original.models)) errors.models = t('adminKeys.models.staleBlock')
   return Object.keys(errors).length === 0
 }
+
+/** The body of a save of an edited key: the administrator's also carries the model scope. */
+const editBody = () => (props.admin ? adminUpdatePayload(original, form) : updatePayload(original, form))
 
 /** Base inputs do not forward aria-invalid / aria-describedby, so mark the real controls here. */
 async function markInvalid() {
@@ -345,18 +444,15 @@ async function submit() {
     await markInvalid()
     return
   }
-  if (props.editing) {
-    const body = updatePayload(original, form)
-    if (Object.keys(body).length === 0) {
-      emit('close')
-      return
-    }
+  if (props.editing && Object.keys(editBody()).length === 0) {
+    emit('close')
+    return
   }
   submitting.value = true
   try {
     if (props.admin) {
       if (props.editing) {
-        const saved = await adminUpdateMemberKey(props.editing.id, updatePayload(original, form))
+        const saved = await adminUpdateMemberKey(props.editing.id, adminUpdatePayload(original, form))
         toast.success(t('keys.toast.updated'))
         emit('adminSaved', saved, false)
       } else if (props.memberId) {
@@ -374,6 +470,9 @@ async function submit() {
     if (!props.editing && form.key_mode === 'custom' && CUSTOM_KEY_REASONS.has(errorKey(e))) {
       errors.custom_key = errorMessage(e)
       await markInvalid()
+    } else if (props.admin && errorKey(e) === 'GATEX_KEY_MODELS_INVALID') {
+      // A grant revoked while the form was open: said under the model list, which the administrator then corrects.
+      errors.models = errorMessage(e)
     } else {
       toast.error(errorMessage(e, t('keys.toast.saveFailed')))
     }

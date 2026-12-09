@@ -1,7 +1,7 @@
 import { reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { errorMessage } from '@/api/errors'
-import { adminDeleteMemberKey, type AdminCreatedKey } from '@/api/teamKeys'
+import { adminDeleteMemberKey, adminMemberModels, type AdminCreatedKey } from '@/api/teamKeys'
 import { useToast } from '@/components/base'
 import { decodeEntities, type KeyValueItem } from '@/components/house'
 import type { EditingKey, KeyGroup } from './keyPayload'
@@ -20,6 +20,7 @@ export interface AdminKeyRow {
   rate_limit_5h?: number
   rate_limit_1d?: number
   rate_limit_7d?: number
+  models?: string[] | null
 }
 
 /** The form's view of a listed key (fields the per-member listing may leave out read as empty). */
@@ -35,7 +36,8 @@ export function editingFromRow(k: AdminKeyRow): EditingKey {
     ip_blacklist: k.ip_blacklist ?? [],
     rate_limit_5h: k.rate_limit_5h ?? 0,
     rate_limit_1d: k.rate_limit_1d ?? 0,
-    rate_limit_7d: k.rate_limit_7d ?? 0
+    rate_limit_7d: k.rate_limit_7d ?? 0,
+    models: k.models ?? null
   }
 }
 
@@ -48,24 +50,36 @@ export function useAdminKeyEditor(changed: () => unknown) {
   const { t } = useI18n()
   const toast = useToast()
 
-  const form = reactive<{ open: boolean; editing: EditingKey | null; memberId: number | null; groups: KeyGroup[] }>({
+  const form = reactive<{ open: boolean; editing: EditingKey | null; memberId: number | null; groups: KeyGroup[]; models: string[] }>({
     open: false,
     editing: null,
     memberId: null,
-    groups: []
+    groups: [],
+    /** The member's callable models: the choices of the key's model scope. */
+    models: []
   })
   /** The generated value of a key just created; it lives only here until the administrator confirms. */
   const secret = ref<{ value: string; items: KeyValueItem[] } | null>(null)
   const removing = ref<{ id: number; name: string; member: string } | null>(null)
   const busy = ref(false)
 
-  async function withGroups(teamId: number): Promise<boolean> {
+  /** The groups the member may bind and the models it may call, both needed before the form opens. */
+  async function withChoices(teamId: number, memberId: number): Promise<boolean> {
     busy.value = true
     try {
-      form.groups = await memberKeyGroups(teamId)
+      const [groups, models] = await Promise.all([
+        memberKeyGroups(teamId).catch((e: unknown) => {
+          throw new Error(t('keys.groupsFailed', { message: errorMessage(e) }))
+        }),
+        adminMemberModels(memberId).catch((e: unknown) => {
+          throw new Error(t('adminKeys.modelsFailed', { message: errorMessage(e) }))
+        })
+      ])
+      form.groups = groups
+      form.models = models
       return true
     } catch (e) {
-      toast.error(t('keys.groupsFailed', { message: errorMessage(e) }))
+      toast.error((e as Error).message)
       return false
     } finally {
       busy.value = false
@@ -73,14 +87,14 @@ export function useAdminKeyEditor(changed: () => unknown) {
   }
 
   async function openCreate(memberId: number, teamId: number): Promise<void> {
-    if (busy.value || !(await withGroups(teamId))) return
+    if (busy.value || !(await withChoices(teamId, memberId))) return
     form.editing = null
     form.memberId = memberId
     form.open = true
   }
 
-  async function openEdit(row: AdminKeyRow, teamId: number): Promise<void> {
-    if (busy.value || !(await withGroups(teamId))) return
+  async function openEdit(row: AdminKeyRow, teamId: number, memberId: number): Promise<void> {
+    if (busy.value || !(await withChoices(teamId, memberId))) return
     form.editing = editingFromRow(row)
     form.memberId = null
     form.open = true

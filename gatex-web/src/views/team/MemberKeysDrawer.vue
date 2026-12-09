@@ -15,6 +15,9 @@
           <span v-if="(row.ip_whitelist?.length ?? 0) > 0 || (row.ip_blacklist?.length ?? 0) > 0" class="tabular-nums" :title="ipTitle(row as MemberKey)" data-test="key-ip">{{ ipSummary(row as MemberKey) }}</span>
           <span v-else class="text-fg-muted">{{ t('adminKeys.ipNone') }}</span>
         </template>
+        <template #cell-models="{ row }">
+          <span :class="modelsOf(row as MemberKey).scoped ? 'text-fg' : 'text-fg-muted'" :title="modelsOf(row as MemberKey).title" data-test="key-models-cell">{{ modelsOf(row as MemberKey).text }}</span>
+        </template>
         <template #cell-usage="{ row }"><span class="tabular-nums">{{ row.quota > 0 ? formatMoney(row.quota_used) : t('keys.notCounted') }} / {{ row.quota > 0 ? formatMoney(row.quota) : t('keys.unlimited') }}</span></template>
         <template #cell-last_used_at="{ row }">{{ row.last_used_at ? formatDateTime(row.last_used_at) : t('keys.neverUsed') }}</template>
         <template #cell-expires_at="{ row }">{{ row.expires_at ? formatDay(row.expires_at) : t('keys.neverExpires') }}</template>
@@ -43,6 +46,7 @@
       :editing="editor.form.editing"
       :groups="editor.form.groups"
       :member-id="editor.form.memberId"
+      :model-options="editor.form.models"
       @close="editor.form.open = false"
       @admin-saved="editor.onSaved"
     />
@@ -80,11 +84,13 @@ import { GxIcon } from '@/components/icons'
 import { useSessionStore } from '@/stores/session'
 import { useAdminKeyEditor } from '@/views/keys/adminKeyEditor'
 import KeyFormDrawer from '@/views/keys/KeyFormDrawer.vue'
+import { keyModelsLabel } from '@/views/keys/keyModels'
 
 /**
- * A member's keys (values masked by the server). The platform administrator also creates keys for the member
- * (a generated value is shown once), edits them (name, billing, quota, expiry, IP whitelist / blacklist, rate
- * limits) and deletes them; `teamId` is the member's team, whose group grants the key form offers.
+ * A member's keys (values masked by the server), each with the models it is limited to. The platform administrator
+ * also creates keys for the member (a generated value is shown once), edits them (name, billing, quota, expiry, IP
+ * whitelist / blacklist, rate limits, model scope) and deletes them; `teamId` is the member's team, whose group
+ * grants the key form offers.
  */
 const props = defineProps<{ show: boolean; memberId: number | null; label: string; teamId?: number | null }>()
 const emit = defineEmits<{ (e: 'close'): void }>()
@@ -107,6 +113,7 @@ const columns = computed<Column[]>(() => [
   { key: 'masked_key', label: t('keys.col.key') },
   { key: 'status', label: t('keys.col.status') },
   { key: 'ip', label: t('adminKeys.col.ip') },
+  { key: 'models', label: t('adminKeys.models.label') },
   { key: 'usage', label: t('keys.col.usage') },
   { key: 'last_used_at', label: t('keys.col.lastUsedAt') },
   { key: 'expires_at', label: t('keys.col.expiresAt') },
@@ -127,11 +134,13 @@ function ipTitle(k: MemberKey): string {
   return parts.join('\n')
 }
 
+const modelsOf = (k: MemberKey) => keyModelsLabel(k.models, t)
+
 function createKey(): void {
   if (props.memberId !== null && props.teamId) void editor.openCreate(props.memberId, props.teamId)
 }
 function editKey(k: MemberKey): void {
-  if (props.teamId) void editor.openEdit(k, props.teamId)
+  if (props.memberId !== null && props.teamId) void editor.openEdit(k, props.teamId, props.memberId)
 }
 
 async function load() {

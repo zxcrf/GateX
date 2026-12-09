@@ -1992,6 +1992,7 @@ export default {
     GATEX_MEMBER_BALANCE_INSUFFICIENT: '扣减金额超过该账号的余额',
     GATEX_RECIPIENT_BALANCE_NEGATIVE: '对方余额为负，调入金额需至少补足欠额',
     GATEX_KEY_ADMIN_LOCKED: '此密钥已被管理员停用，请联系团队管理员',
+    GATEX_KEY_MODELS_INVALID: '该成员不能调用以下模型，不能加入密钥的可用模型：{models}',
     INVALID_IP_PATTERN: 'IP 白名单或黑名单中有无法识别的条目：每行一个 IP 地址或 CIDR 网段',
     GROUP_NOT_ALLOWED: '该成员无权使用所选分组：请先为其团队授权该分组，或为成员分配订阅',
     GATEX_LIMITS_CHANGED: '其他管理员已修改此成员的限额，请载入最新限额后重试',
@@ -2195,7 +2196,24 @@ export default {
     createdCarried: '密钥已创建，沿用了填写的密钥值',
     deleteMessage: '确定删除「{member}」的密钥「{name}」吗？使用该密钥的应用将立即失效，此操作不可撤销。',
     createPickMember: '先在筛选中选择一位成员，再为其新建密钥',
-    createPickTeam: '该成员不在当前团队：请切换到成员所在团队后再新建'
+    createPickTeam: '该成员不在当前团队：请切换到成员所在团队后再新建',
+    modelsFailed: '无法加载该成员可调用的模型：{message}',
+    /** A key's model scope (#58): the key reaches only the checked models of its member's. */
+    models: {
+      label: '可用模型',
+      all: '全部',
+      picked: '已选 {n} 个',
+      count: '{n} 个模型',
+      hint: '只勾选该密钥可以调用的模型，别名随其模型一起放行；不勾选表示不限（可调用该成员的全部模型）。撤销成员的模型授权后，密钥随即不能再调用该模型。只对「余额计费」「订阅计费」分组的密钥生效。',
+      otherGroup: '所选分组不按模型目录放行，可用模型对这把密钥不起作用。',
+      none: '该成员当前没有可调用的模型。不勾选即不限，授权模型后可再来限定。',
+      filter: '筛选模型',
+      noMatch: '没有匹配的模型',
+      clear: '清空',
+      stale: '已撤销授权',
+      staleNote: '有 {n} 个已勾选的模型该成员已不能调用，暂不生效；重新授权后恢复。',
+      staleBlock: '修改可用模型时，请先取消勾选已撤销授权的模型'
+    }
   },
   limits: {
     menu: '限额',

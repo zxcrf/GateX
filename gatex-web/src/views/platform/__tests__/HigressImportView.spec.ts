@@ -5,7 +5,7 @@ import { cleanup } from '@/components/base/__tests__/real'
 import { useToast } from '@/components/base'
 import { mockHigress, mockHigressExtracted, setMockHigressConfigured, setMockHigressKeys, setMockHigressSourceError, setMockHigressSyncRound } from '@/api/mock/higressData'
 import HigressImportView from '../higress/HigressImportView.vue'
-import { failureKind, formatModelMap, parseModelMap } from '../higress/failure'
+import { failureKind, formatModelMap, parseModelMap, warningParts } from '../higress/failure'
 import { $, $$, btn, captureRequests, click, mountView, setInput, spyConsole, waitFor } from '../../team/__tests__/helpers'
 
 vi.setConfig({ testTimeout: 15000 })
@@ -121,7 +121,8 @@ describe('Higress 迁移: 抽取、处理、同步', () => {
     await waitFor(() => !!row(1))
     expect([count('hold'), count('ready'), count('failed'), count('done'), count('skip')]).toEqual(['4', '2', '0', '0', '0'])
     expect(state(1)).toEqual(['待同步'])
-    expect(state(2)).toEqual(['待处理', '模型范围不一致'])
+    // held for the two user names; the model scopes differing is only said
+    expect(state(2)).toEqual(['待处理', '模型范围不一致', '用户名不一致'])
     expect(state(4)).toEqual(['待处理', '未关联用户'])
     expect(state(5)).toEqual(['待处理', 'Key 格式不符'])
     // The value itself never reaches the page.
@@ -205,17 +206,24 @@ describe('Higress 迁移: 抽取、处理、同步', () => {
     await waitFor(() => !!row(2))
     expect($('[data-test=hg-bulk-skip]')).toBeNull()
 
-    // 模型范围不一致: the two keys can go over as they are.
+    // 模型范围不一致 holds nothing: the keys waiting with it wait for something else, so 迁移 is not offered in bulk.
     click($('[aria-label="问题"]'))
     await waitFor(() => $$('[role=option]').length > 0)
     click($$('[role=option]').find((o) => o.textContent!.trim() === '模型范围不一致'))
+    await waitFor(() => text($('[data-test=hg-bulk-skip]')) === '全部不迁移（2）')
+    expect($('[data-test=hg-bulk-migrate]')).toBeNull()
+
+    // 用户名不一致: the two keys can go over as they are.
+    click($('[aria-label="问题"]'))
+    await waitFor(() => $$('[role=option]').length > 0)
+    click($$('[role=option]').find((o) => o.textContent!.trim() === '用户名不一致'))
     await waitFor(() => !!$('[data-test=hg-bulk-migrate]'))
     expect(text($('[data-test=hg-bulk-migrate]'))).toBe('全部迁移（2）')
     click(button('hg-bulk-migrate'))
-    await waitFor(() => document.body.textContent!.includes('将把「模型范围不一致」的 2 个待处理 Key 改为待同步'))
+    await waitFor(() => document.body.textContent!.includes('将把「用户名不一致」的 2 个待处理 Key 改为待同步'))
     click(btn('确认处理'))
     await waitFor(() => cap.where('POST', `${API}/keys/bulk`).length === 1)
-    expect(cap.where('POST', `${API}/keys/bulk`)[0].body).toMatchObject({ issue: 'scope_differs', status: 'ready' })
+    expect(cap.where('POST', `${API}/keys/bulk`)[0].body).toMatchObject({ issue: 'name_conflict', status: 'ready' })
     await waitFor(() => toasts().includes('已处理 2 个'))
     await waitFor(() => count('ready') === '4')
     // Nothing waits with that issue any more: the buttons are gone.
@@ -248,6 +256,37 @@ describe('Higress 迁移: 抽取、处理、同步', () => {
     await waitFor(() => count('ready') === '1')
   })
 
+  it('模型范围不一致 alone holds nothing back: the key is ready, the hint is neutral, and a sync says what its model scope left out', async () => {
+    await open(() => {
+      setMockHigressConfigured()
+      const [first] = mockHigressExtracted()
+      const base = { email: '13800000007@139.com', display_name: '孙七', user_name: '孙七', phone_number: '13800000007', issues: ['scope_differs' as const] }
+      setMockHigressKeys([
+        { ...first, ...base, id: 7, key_name: '翻译助手', models: ['deepseek-v3'] },
+        { ...first, ...base, id: 8, key_name: '摘要助手', models: ['qwen3', 'whisper-asr'] },
+        { ...first, ...base, id: 9, key_name: '语音助手', models: ['whisper-asr'] }
+      ])
+    })
+    await waitFor(() => !!row(7))
+    expect(state(7)).toEqual(['待同步', '模型范围不一致'])
+    expect(row(7)!.querySelector('[data-test=hg-row-issue]')!.className).not.toMatch(/warning/)
+    click(button('hg-open-7'))
+    await waitFor(() => !!$('[data-test=hg-fix-scope_differs]'))
+    expect(text($('[data-test=hg-fix-scope_differs]'))).toContain('仅提示，不影响迁移')
+
+    click(button('hg-sync'))
+    await waitFor(() => !!btn('开始同步'))
+    click(btn('开始同步'))
+    await waitFor(() => $$('[data-test=hg-password]').length === 1)
+    click(button('hg-passwords-close'))
+    await waitFor(() => !!btn('关闭'))
+    click(btn('关闭'))
+    await waitFor(() => count('done') === '3')
+    expect(state(7)).toEqual(['已迁移'])
+    expect(state(8)).toEqual(['已迁移', '未授权的模型：whisper-asr', '本平台不能调用，未计入 Key 的可用模型：whisper-asr'])
+    expect(state(9)).toEqual(['已迁移', '未授权的模型：whisper-asr', '它的模型本平台都不能调用，Key 未限定可用模型（可调用该成员的全部模型）'])
+  })
+
   it('the list filters by state', async () => {
     await open(staged)
     await waitFor(() => !!row(1))
@@ -266,6 +305,17 @@ describe('Higress 迁移: helpers', () => {
     expect(failureKind('key: group is not allowed')).toBe('group')
     expect(failureKind('no email: fill in the email and the display name')).toBe('noEmail')
     expect(failureKind('key: connection reset')).toBe('other')
+    expect(failureKind('model scope: not found')).toBe('scope')
+  })
+
+  it('a sync warning is read part by part', () => {
+    expect(warningParts('no grant made for: a, b; not callable here, left out of its models: b')).toEqual([
+      { key: 'warning', models: 'a, b', raw: 'no grant made for: a, b' },
+      { key: 'scopeDropped', models: 'b', raw: 'not callable here, left out of its models: b' }
+    ])
+    expect(warningParts('not limited to its models (none of them is callable here): it reaches every model of its member')[0].key).toBe('scopeUnlimited')
+    expect(warningParts('something new')).toEqual([{ key: '', models: '', raw: 'something new' }])
+    expect(warningParts('')).toEqual([])
   })
 
   it('the model map is "old=new" lines; an empty right side leaves the model out', () => {

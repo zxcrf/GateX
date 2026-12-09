@@ -79,6 +79,10 @@ type ImportKeyInput struct {
 	IPBlacklist []string
 	// Cost limits per rolling window (0 = none).
 	RateLimit5h, RateLimit1d, RateLimit7d float64
+	// Models limits the key to these catalog codes (and their aliases) within
+	// what its member may call (key_models.go). Empty: not limited. Every code
+	// must be a published model the member may call now.
+	Models []string
 }
 
 // CreatedKey is the answer of CreateMemberKey.
@@ -142,6 +146,10 @@ func (s *Service) CreateMemberKey(ctx context.Context, a Actor, in ImportKeyInpu
 	case in.ExpiresAt != nil && !in.ExpiresAt.After(time.Now()):
 		return nil, fmt.Errorf("%w: expires_at must lie in the future", ErrInvalidInput)
 	}
+	models, err := cleanKeyModels(in.Models)
+	if err != nil {
+		return nil, err
+	}
 	md, err := s.memberInScope(ctx, a, in.MemberID)
 	if err != nil {
 		return nil, err
@@ -155,6 +163,9 @@ func (s *Service) CreateMemberKey(ctx context.Context, a Actor, in ImportKeyInpu
 	if s.d.KeyImporter == nil {
 		return nil, ErrKeyImportUnavailable
 	}
+	if models, err = s.checkKeyModels(ctx, md.NativeUserID, models); err != nil {
+		return nil, err
+	}
 	ctx = withPlatformKeyWrite(ctx)
 	view := func(k *service.APIKey) (*KeyView, error) {
 		locked, err := s.st.LockedKeys(ctx, []int64{k.ID})
@@ -164,7 +175,21 @@ func (s *Service) CreateMemberKey(ctx context.Context, a Actor, in ImportKeyInpu
 		v := keyView(k)
 		v.setMember(md)
 		v.AdminLocked = locked[k.ID]
-		return &v, nil
+		views := []KeyView{v}
+		if err := s.withKeyModels(ctx, views); err != nil {
+			return nil, err
+		}
+		return &views[0], nil
+	}
+	// undo removes a key just created whose settings could not all be written
+	// (a key must never outlive, or reach beyond, what the administrator asked).
+	undo := func(k *service.APIKey, err error) error {
+		dctx, cancel := detach(ctx)
+		defer cancel()
+		if derr := s.d.KeyImporter.Delete(dctx, k.ID, md.NativeUserID); derr != nil {
+			return fmt.Errorf("finish the new key: %w (and removing the key again failed: %v)", err, derr)
+		}
+		return err
 	}
 	if in.Key != "" {
 		existing, err := s.d.KeyImporter.GetByKey(ctx, in.Key)
@@ -197,14 +222,14 @@ func (s *Service) CreateMemberKey(ctx context.Context, a Actor, in ImportKeyInpu
 		at := *in.ExpiresAt
 		updated, err := s.d.KeyImporter.Update(ctx, k.ID, md.NativeUserID, service.UpdateAPIKeyRequest{ExpiresAt: &at})
 		if err != nil {
-			dctx, cancel := detach(ctx)
-			defer cancel()
-			if derr := s.d.KeyImporter.Delete(dctx, k.ID, md.NativeUserID); derr != nil {
-				return nil, fmt.Errorf("set the expiry of the new key: %w (and removing the key again failed: %v)", err, derr)
-			}
-			return nil, err
+			return nil, undo(k, err)
 		}
 		k = updated
+	}
+	if len(models) > 0 {
+		if err := s.writeKeyModels(ctx, k.ID, models, a.ownNativeID()); err != nil {
+			return nil, undo(k, err)
+		}
 	}
 	v, err := view(k)
 	if err != nil {

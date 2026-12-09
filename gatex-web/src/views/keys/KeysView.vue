@@ -68,6 +68,9 @@
             <GroupTag v-if="row.group" :group="row.group" />
             <span v-else class="text-fg-muted">{{ t('keys.noGroup') }}</span>
           </template>
+          <template #cell-models="{ row }">
+            <span :class="modelsOf(row).scoped ? 'text-fg' : 'text-fg-muted'" :title="modelsOf(row).title" data-test="key-models-cell">{{ modelsOf(row).text }}</span>
+          </template>
           <template #cell-status="{ row }"><GxStatusBadge :status="badgeStatus(row.status)" :label="t(`keys.status.${row.status}`)" /></template>
           <template #cell-usage="{ row }">
             <!-- Upstream counts a key's usage only when the key has a quota: without one there is no number, not a zero. -->
@@ -135,6 +138,7 @@ import { useI18n } from 'vue-i18n'
 import { errorMessage } from '@/api/errors'
 import { deleteKey, listKeys, toggleKeyStatus } from '@/api/keys'
 import { getAvailableGroups } from '@/api/groups'
+import { ownKeyModels } from '@/api/teamKeys'
 import type { ApiKey, ApiKeyStatus } from '@/api/types'
 import { GxAlert, GxButton, GxDataTable, GxInput, GxModal, GxPagination, GxSelect, GxStatusBadge, useToast, type Column } from '@/components/base'
 import {
@@ -149,6 +153,7 @@ import { useSessionStore } from '@/stores/session'
 import { groupLabel } from '@/utils/groupLabel'
 import GroupTag from './GroupTag.vue'
 import KeyFormDrawer from './KeyFormDrawer.vue'
+import { keyModelsLabel } from './keyModels'
 import KeyTabs from './KeyTabs.vue'
 
 const { t } = useI18n()
@@ -167,6 +172,14 @@ const createHint = computed(() => (noGroups.value ? t('keys.noGroupHint') : grou
 const isTeamAdmin = computed(() => session.member?.role === 'team_admin' || session.isPlatformAdmin)
 const noGroupDesc = computed(() => (isTeamAdmin.value ? t('keys.noGroupDescAdmin') : t('keys.noGroupDesc')))
 
+/**
+ * The models each of the member's keys is limited to, set by the platform administrator (#58); a key not listed
+ * reaches every model the member can call. The column appears once any key is limited.
+ */
+const keyScopes = ref<Record<number, string[]>>({})
+const scoped = computed(() => Object.keys(keyScopes.value).length > 0)
+const modelsOf = (k: ApiKey) => keyModelsLabel(keyScopes.value[k.id], t)
+
 const list = useListPage({
   fields: {
     search: textField('', { maxLength: 100 }),
@@ -176,18 +189,23 @@ const list = useListPage({
   },
   sort: { allowed: SORTABLE, default: { by: 'created_at', order: 'desc' } },
   fetch: async ({ page, pageSize, filters, sort, signal }) => {
-    const res = await listKeys(
-      {
-        page,
-        page_size: pageSize,
-        ...(filters.search.trim() ? { search: filters.search.trim() } : {}),
-        ...(filters.status ? { status: filters.status } : {}),
-        ...(filters.group_id !== null ? { group_id: filters.group_id } : {}),
-        sort_by: sort.by,
-        sort_order: sort.order
-      },
-      signal
-    )
+    const [res, scopes] = await Promise.all([
+      listKeys(
+        {
+          page,
+          page_size: pageSize,
+          ...(filters.search.trim() ? { search: filters.search.trim() } : {}),
+          ...(filters.status ? { status: filters.status } : {}),
+          ...(filters.group_id !== null ? { group_id: filters.group_id } : {}),
+          sort_by: sort.by,
+          sort_order: sort.order
+        },
+        signal
+      ),
+      // Read-only and informative: the gateway enforces a scope whether or not it is shown, so a failure only hides the column.
+      ownKeyModels(signal).catch(() => ({}))
+    ])
+    keyScopes.value = scopes
     return { items: res.items, total: res.total }
   }
 })
@@ -200,6 +218,7 @@ const columns = computed<Column[]>(() => [
   { key: 'name', label: t('keys.col.name'), sortable: true },
   { key: 'key', label: t('keys.col.key') },
   { key: 'group', label: t('keys.col.group'), sortable: true },
+  ...(scoped.value ? [{ key: 'models', label: t('adminKeys.models.label') }] : []),
   { key: 'status', label: t('keys.col.status'), sortable: true },
   { key: 'usage', label: t('keys.col.usage') },
   { key: 'expires_at', label: t('keys.col.expiresAt'), sortable: true },

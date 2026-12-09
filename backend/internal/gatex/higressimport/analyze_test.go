@@ -78,7 +78,13 @@ func TestAnalyzeFlags(t *testing.T) {
 		keyG:        {IssueNameConflict},
 	} {
 		require.ElementsMatch(t, want, ks[key].Issues, key)
-		require.Equal(t, StatusHold, ks[key].Status, key)
+		// scope_differs only informs: each key keeps its own models as its
+		// model scope, so 李四's keys go over as they are.
+		wantStatus := StatusHold
+		if key == keyA || key == keyB {
+			wantStatus = StatusReady
+		}
+		require.Equal(t, wantStatus, ks[key].Status, key)
 	}
 	// What can be prefilled is: the administrator only has to decide.
 	require.Equal(t, "13800000002@139.com", ks[keyA].Email)

@@ -114,6 +114,7 @@ var methodOf = map[string]string{
 	"SetKeyStatus": "SetKeyStatus", "SetMemberLimits": "SetMemberLimits", "SetMemberQuotas": "SetMemberLimits",
 	"ResetMemberQuotaWindow": "ResetMemberQuotaWindow", "GetMemberLimits": "GetMemberLimits",
 	"CreateMemberKey": "CreateMemberKey", "UpdateMemberKey": "UpdateMemberKey", "DeleteMemberKey": "DeleteMemberKey",
+	"MemberCallableModels": "MemberCallableModels", "ScopeImportedKey": "ScopeImportedKey",
 }
 
 // authorisedWithoutImporter: this environment has no key importer, and that
@@ -316,6 +317,14 @@ SELECT $1, 'anthropic', 5 WHERE NOT EXISTS (SELECT 1 FROM user_platform_quotas W
 			_, err := e.svc.DeleteMemberKey(bg, a, e.keyOf(m.NativeUserID))
 			return authorisedWithoutImporter(err)
 		}},
+		{name: "MemberCallableModels", platformOnly: true, run: func(e *env, a teamsvc.Actor, m *domain.MemberDetail) error {
+			_, err := e.svc.MemberCallableModels(bg, a, m.ID)
+			return err
+		}},
+		{name: "ScopeImportedKey", platformOnly: true, run: func(e *env, a teamsvc.Actor, m *domain.MemberDetail) error {
+			_, _, err := e.svc.ScopeImportedKey(bg, a, e.keyOf(m.NativeUserID), []string{"some-model"})
+			return authorisedWithoutImporter(err)
+		}},
 		{name: "Deduct", platformOnly: true, run: func(e *env, a teamsvc.Actor, m *domain.MemberDetail) error {
 			_, err := e.svc.Deduct(bg, a, teamsvc.DeductInput{MemberID: m.ID, Amount: 1})
 			// The balance check runs after scope and platform checks: reaching it means authorised.
@@ -481,7 +490,7 @@ func TestAuthorizationMatrix(t *testing.T) {
 	// listed as exempt) so a new operation cannot ship without an isolation case.
 	covered := map[string]bool{"ListPeople": true, "SetPersonStatus": true, "ResetPersonPassword": true,
 		"ListPersonMemberships": true, "ForceLogoutPerson": true, "CreatePerson": true, "DeletePerson": true, "SettleMember": true, "ResolveNativeUsers": true, "SearchNativeUsers": true, "ListAllTransfers": true, "ListLeftovers": true,
-		"ListOwnTransfers": true, "Reconcile": true, "ReconcileWith": true, "Context": true, "ListTeams": true, "ListTeamSummaries": true}
+		"ListOwnTransfers": true, "OwnKeyModels": true, "Reconcile": true, "ReconcileWith": true, "Context": true, "ListTeams": true, "ListTeamSummaries": true}
 	for _, op := range teamOps() {
 		covered[methodOf[op.name]] = true
 	}

@@ -64,6 +64,9 @@
           <span v-if="row.group_name">{{ groupNameLabel(row.group_name) }}</span>
           <span v-else class="text-fg-muted">{{ t('keys.noGroup') }}</span>
         </template>
+        <template #cell-models="{ row }">
+          <span :class="modelsOf(row as TeamKey).scoped ? 'text-fg' : 'text-fg-muted'" :title="modelsOf(row as TeamKey).title" data-test="key-models-cell">{{ modelsOf(row as TeamKey).text }}</span>
+        </template>
         <template #cell-status="{ row }">
           <div class="flex flex-wrap items-center gap-2">
             <GxStatusBadge :status="badge(row.status)" :label="statusText(row.status)" />
@@ -119,7 +122,7 @@
                 :aria-label="t('keys.action.edit')"
                 :title="row.member_status === 'removed' ? `${t('keys.action.edit')}（${t('teamKeys.blocked.removedMember')}）` : t('keys.action.edit')"
                 data-test="key-edit"
-                @click="editor.openEdit(row as TeamKey, row.team_id)"
+                @click="editor.openEdit(row as TeamKey, row.team_id, row.member_id)"
               >
                 <template #icon><GxIcon name="edit" /></template>
               </GxButton>
@@ -154,6 +157,7 @@
         :editing="editor.form.editing"
         :groups="editor.form.groups"
         :member-id="editor.form.memberId"
+        :model-options="editor.form.models"
         @close="editor.form.open = false"
         @admin-saved="editor.onSaved"
       />
@@ -196,6 +200,7 @@ import { groupNameLabel } from '@/utils/groupLabel'
 import MemberFilter from '@/views/team/MemberFilter.vue'
 import { useAdminKeyEditor } from './adminKeyEditor'
 import KeyFormDrawer from './KeyFormDrawer.vue'
+import { keyModelsLabel } from './keyModels'
 import KeyTabs from './KeyTabs.vue'
 
 /**
@@ -203,7 +208,7 @@ import KeyTabs from './KeyTabs.vue'
  * team, values masked by the server. A team administrator switches a member's key off and on again; switching
  * it off locks it: the member can neither switch it on nor delete it. Only the platform administrator also
  * creates a key for a member (the member filter picks whom; a generated value is shown once), edits a member's
- * key (name, billing, quota, expiry, IP whitelist / blacklist, rate limits) and deletes it. The administrator's
+ * key (name, billing, quota, expiry, IP whitelist / blacklist, rate limits, the models it is limited to) and deletes it. The administrator's
  * own keys are managed under 我的.
  */
 const { t, te } = useI18n()
@@ -252,6 +257,7 @@ const columns = computed<Column[]>(() => [
   { key: 'member', label: t('usage.col.member') },
   ...(list.applied.value.subtree ? [{ key: 'team', label: t('team.members.team') }] : []),
   { key: 'group', label: t('keys.col.group') },
+  { key: 'models', label: t('adminKeys.models.label') },
   { key: 'status', label: t('keys.col.status') },
   { key: 'quota', label: t('keys.col.usage') },
   { key: 'windows', label: t('teamKeys.windows') },
@@ -295,6 +301,8 @@ const lockable = (k: TeamKey): boolean => k.status === 'inactive' && !k.admin_lo
 
 /** 停用 / 启用: the name of the switch button (its tooltip and accessible name). */
 const toggleLabel = (k: TeamKey): string => (k.status === 'active' ? t('keys.action.disable') : t('keys.action.enable'))
+
+const modelsOf = (k: TeamKey) => keyModelsLabel(k.models, t)
 
 /** `quota_used` is counted only for a key that has a quota; without one the cell says so instead of showing $0. */
 const keyQuotaText = (k: TeamKey): string => (k.quota > 0 ? `${formatMoney(k.quota_used)} / ${formatMoney(k.quota)}` : `${t('keys.notCounted')} / ${t('keys.unlimited')}`)

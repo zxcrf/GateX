@@ -28,6 +28,16 @@ type KeyUpdate struct {
 	RateLimit5h     *float64
 	RateLimit1d     *float64
 	RateLimit7d     *float64
+	// Models replaces the key's model scope (key_models.go); an empty list
+	// removes it (the key may call everything its member may).
+	Models *[]string
+}
+
+// upstream reports whether the update touches a field upstream's key row holds
+// (everything but the model scope, which is GateX's own).
+func (u KeyUpdate) upstream() bool {
+	return u.Name != nil || u.GroupID != nil || u.Quota != nil || u.ExpiresAt != nil || u.ClearExpiration ||
+		u.IPWhitelist != nil || u.IPBlacklist != nil || u.RateLimit5h != nil || u.RateLimit1d != nil || u.RateLimit7d != nil
 }
 
 // KeyChange describes a write to a key for the audit log: which fields the
@@ -40,6 +50,9 @@ type KeyChange struct {
 	Fields                              []string
 	IPWhitelistBefore, IPWhitelistAfter []string
 	IPBlacklistBefore, IPBlacklistAfter []string
+	// ModelsBefore and ModelsAfter are the model scope (empty: not limited),
+	// set when the request set models.
+	ModelsBefore, ModelsAfter []string
 }
 
 // Field names of KeyChange.Fields (the JSON names of the admin endpoint).
@@ -53,6 +66,7 @@ const (
 	KeyFieldRateLimit5h = "rate_limit_5h"
 	KeyFieldRateLimit1d = "rate_limit_1d"
 	KeyFieldRateLimit7d = "rate_limit_7d"
+	KeyFieldModels      = "models"
 )
 
 func (u KeyUpdate) fields() []string {
@@ -71,6 +85,7 @@ func (u KeyUpdate) fields() []string {
 	add(u.RateLimit5h != nil, KeyFieldRateLimit5h)
 	add(u.RateLimit1d != nil, KeyFieldRateLimit1d)
 	add(u.RateLimit7d != nil, KeyFieldRateLimit7d)
+	add(u.Models != nil, KeyFieldModels)
 	return out
 }
 
@@ -143,6 +158,13 @@ func (s *Service) UpdateMemberKey(ctx context.Context, a Actor, keyID int64, in 
 			return nil, nil, fmt.Errorf("%w: limits must be finite and not negative", ErrInvalidInput)
 		}
 	}
+	var models []string
+	if in.Models != nil {
+		var err error
+		if models, err = cleanKeyModels(*in.Models); err != nil {
+			return nil, nil, err
+		}
+	}
 	key, md, err := s.memberKey(ctx, a, keyID)
 	if err != nil {
 		return nil, nil, err
@@ -152,22 +174,43 @@ func (s *Service) UpdateMemberKey(ctx context.Context, a Actor, keyID int64, in 
 	}
 	change := &KeyChange{KeyID: key.ID, MemberID: md.ID, Fields: fields,
 		IPWhitelistBefore: orEmpty(key.IPWhitelist), IPBlacklistBefore: orEmpty(key.IPBlacklist)}
-	req := service.UpdateAPIKeyRequest{Name: in.Name, GroupID: in.GroupID, Quota: in.Quota,
-		ExpiresAt: in.ExpiresAt, ClearExpiration: in.ClearExpiration,
-		IPWhitelist: in.IPWhitelist, IPBlacklist: in.IPBlacklist,
-		RateLimit5h: in.RateLimit5h, RateLimit1d: in.RateLimit1d, RateLimit7d: in.RateLimit7d}
-	if _, err := s.d.KeyImporter.Update(withPlatformKeyWrite(ctx), key.ID, key.UserID, req); err != nil {
-		if errors.Is(err, service.ErrAPIKeyNotFound) {
-			return nil, nil, domain.ErrNotFound
+	if in.Models != nil {
+		// Checked before anything is written: a refused scope changes nothing.
+		if models, err = s.checkKeyModels(ctx, key.UserID, models); err != nil {
+			return nil, nil, err
 		}
-		return nil, nil, err
+		before, err := s.st.KeyModelScopes(ctx, []int64{key.ID})
+		if err != nil {
+			return nil, nil, err
+		}
+		change.ModelsBefore = orEmpty(before[key.ID])
 	}
-	s.invalidateKey(ctx, key.Key)
+	if in.upstream() {
+		req := service.UpdateAPIKeyRequest{Name: in.Name, GroupID: in.GroupID, Quota: in.Quota,
+			ExpiresAt: in.ExpiresAt, ClearExpiration: in.ClearExpiration,
+			IPWhitelist: in.IPWhitelist, IPBlacklist: in.IPBlacklist,
+			RateLimit5h: in.RateLimit5h, RateLimit1d: in.RateLimit1d, RateLimit7d: in.RateLimit7d}
+		if _, err := s.d.KeyImporter.Update(withPlatformKeyWrite(ctx), key.ID, key.UserID, req); err != nil {
+			if errors.Is(err, service.ErrAPIKeyNotFound) {
+				return nil, nil, domain.ErrNotFound
+			}
+			return nil, nil, err
+		}
+		s.invalidateKey(ctx, key.Key)
+	}
+	if in.Models != nil {
+		if err := s.writeKeyModels(ctx, key.ID, models, a.ownNativeID()); err != nil {
+			return nil, nil, err
+		}
+	}
 	v, err := s.freshKeyView(ctx, keyID, md)
 	if err != nil {
 		return nil, nil, err
 	}
 	change.IPWhitelistAfter, change.IPBlacklistAfter = slices.Clone(v.IPWhitelist), slices.Clone(v.IPBlacklist)
+	if in.Models != nil {
+		change.ModelsAfter = orEmpty(slices.Clone(v.Models))
+	}
 	return v, change, nil
 }
 
@@ -186,9 +229,12 @@ func (s *Service) DeleteMemberKey(ctx context.Context, a Actor, keyID int64) (*K
 	if err != nil {
 		return nil, err
 	}
-	v := keyView(key)
-	v.setMember(md)
-	v.AdminLocked = locked[key.ID]
+	views := []KeyView{keyView(key)}
+	views[0].setMember(md)
+	views[0].AdminLocked = locked[key.ID]
+	if err := s.withKeyModels(ctx, views); err != nil {
+		return nil, err
+	}
 	if err := s.d.KeyImporter.Delete(withPlatformKeyWrite(ctx), key.ID, key.UserID); err != nil {
 		if errors.Is(err, service.ErrAPIKeyNotFound) {
 			return nil, domain.ErrNotFound
@@ -196,7 +242,10 @@ func (s *Service) DeleteMemberKey(ctx context.Context, a Actor, keyID int64) (*K
 		return nil, err
 	}
 	s.invalidateKey(ctx, key.Key)
-	return &v, nil
+	if views[0].Models != nil {
+		s.dropKeyModels(ctx, key.ID)
+	}
+	return &views[0], nil
 }
 
 // invalidateKey drops a key's auth-cache entry even if the request is gone.
@@ -219,8 +268,11 @@ func (s *Service) freshKeyView(ctx context.Context, keyID int64, md *domain.Memb
 	if err != nil {
 		return nil, err
 	}
-	v := keyView(fresh)
-	v.setMember(md)
-	v.AdminLocked = locked[keyID]
-	return &v, nil
+	views := []KeyView{keyView(fresh)}
+	views[0].setMember(md)
+	views[0].AdminLocked = locked[keyID]
+	if err := s.withKeyModels(ctx, views); err != nil {
+		return nil, err
+	}
+	return &views[0], nil
 }

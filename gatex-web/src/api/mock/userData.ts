@@ -114,6 +114,9 @@ export function keysOf(memberId: number): ApiKey[] {
  */
 export const lockedKeys = new Set<number>()
 
+/** Key id -> the catalog codes the key is limited to (gatex_key_model_scopes, #58); a key not here is not limited. */
+export const keyScopes = new Map<number, string[]>()
+
 /** Upstream counts a member's taken custom keys (API_KEY_EXISTS) and refuses custom keys after 20 an hour. */
 let customKeyFailures = 0
 
@@ -121,6 +124,7 @@ export function resetUserData(): void {
   store = new Map()
   idCounter = 1000
   lockedKeys.clear()
+  keyScopes.clear()
   customKeyFailures = 0
 }
 
@@ -330,6 +334,7 @@ export function mockKeyOps(fail: MockCtx['fail']) {
     if (!platform && lockedKeys.has(k.id)) fail(403, 'GATEX_KEY_ADMIN_LOCKED', 'this key was disabled by an administrator')
     store.set(m, keysOf(m).filter((x) => x !== k))
     lockedKeys.delete(k.id)
+    keyScopes.delete(k.id)
     return k
   }
 

@@ -25,6 +25,11 @@ export interface TeamKey {
   status: TeamKeyStatus | string
   /** An administrator switched the key off; its owner cannot switch it on again. */
   admin_locked: boolean
+  /**
+   * The key's model scope (Key 级模型限定): catalog codes, aliases following their code. null = not limited, the
+   * key calls every model its member may. A code the member lost is kept here but no longer callable.
+   */
+  models: string[] | null
   last_used_at: string | null
   created_at: string
   updated_at: string
@@ -105,9 +110,14 @@ export interface AdminCreateKeyRequest {
   rate_limit_5h: number
   rate_limit_1d: number
   rate_limit_7d: number
+  /** Codes the member may call now (adminMemberModels); omitted or empty = not limited. */
+  models?: string[]
 }
 
-/** PATCH /admin/keys/:id: only what changed; `expires_at` '' = never expires; an empty IP list clears it. */
+/**
+ * PATCH /admin/keys/:id: only what changed; `expires_at` '' = never expires; an empty IP list clears it; `models` []
+ * removes the key's model scope.
+ */
 export interface AdminUpdateKeyRequest {
   name?: string
   group_id?: number | null
@@ -119,6 +129,26 @@ export interface AdminUpdateKeyRequest {
   rate_limit_5h?: number
   rate_limit_1d?: number
   rate_limit_7d?: number
+  models?: string[]
+}
+
+/**
+ * GET /admin/members/:id/models: the catalog codes the member may call now, sorted: the choices of a key's model
+ * scope. A code outside them is refused with 400 GATEX_KEY_MODELS_INVALID (its data names the codes).
+ */
+export async function adminMemberModels(memberId: number): Promise<string[]> {
+  return (await http.get<{ models: string[] | null }>(`/gatex/admin/members/${memberId}/models`)).data.models ?? []
+}
+
+/**
+ * GET /team/me/key-models: the model scopes of the caller's own keys, by key id; a key without one is absent (it may
+ * call every model its owner may). Any team identity.
+ */
+export async function ownKeyModels(signal?: AbortSignal): Promise<Record<number, string[]>> {
+  const { data } = await http.get<{ keys: Record<string, string[]> | null }>('/gatex/team/me/key-models', { signal })
+  const out: Record<number, string[]> = {}
+  for (const [id, codes] of Object.entries(data.keys ?? {})) out[Number(id)] = codes
+  return out
 }
 
 /** A created key: the generated value rides along once, in `key` (absent for a carried-over value). */

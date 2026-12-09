@@ -1,4 +1,4 @@
-import type { AdminCreateKeyRequest } from '@/api/teamKeys'
+import type { AdminCreateKeyRequest, AdminUpdateKeyRequest } from '@/api/teamKeys'
 import type { ApiKey, CreateApiKeyRequest, UpdateApiKeyRequest } from '@/api/types'
 import { decodeEntities, formatDate } from '@/components/house'
 
@@ -6,6 +6,8 @@ import { decodeEntities, formatDate } from '@/components/house'
 export type EditableKey = Pick<ApiKey, 'name' | 'group_id' | 'quota' | 'expires_at' | 'rate_limit_5h' | 'rate_limit_1d' | 'rate_limit_7d'> & {
   ip_whitelist: string[] | null
   ip_blacklist: string[] | null
+  /** The key's model scope (administrator's form only); null / absent = not limited. */
+  models?: string[] | null
 }
 
 /** A group a key can be bound to: upstream's Group (the member's own page) or an administrator's group option. */
@@ -37,6 +39,8 @@ export interface FormState {
   rate_limit_5h: string
   rate_limit_1d: string
   rate_limit_7d: string
+  /** The model scope (administrator's form only): catalog codes, sorted; [] = not limited. */
+  models: string[]
 }
 
 export const blankForm = (): FormState => ({
@@ -50,7 +54,8 @@ export const blankForm = (): FormState => ({
   ip_blacklist: '',
   rate_limit_5h: '',
   rate_limit_1d: '',
-  rate_limit_7d: ''
+  rate_limit_7d: '',
+  models: []
 })
 
 const numStr = (n: number): string => (n > 0 ? String(n) : '')
@@ -68,7 +73,8 @@ export function formFromKey(k: EditableKey): FormState {
     ip_blacklist: (k.ip_blacklist ?? []).join('\n'),
     rate_limit_5h: numStr(k.rate_limit_5h),
     rate_limit_1d: numStr(k.rate_limit_1d),
-    rate_limit_7d: numStr(k.rate_limit_7d)
+    rate_limit_7d: numStr(k.rate_limit_7d),
+    models: [...(k.models ?? [])].sort()
   }
 }
 
@@ -144,8 +150,18 @@ export function adminCreatePayload(f: FormState): AdminCreateKeyRequest {
     rate_limit_5h: num(f.rate_limit_5h),
     rate_limit_1d: num(f.rate_limit_1d),
     rate_limit_7d: num(f.rate_limit_7d),
-    ...(f.expires ? { expires_at: endOfDayRFC3339(f.expires) } : {})
+    ...(f.expires ? { expires_at: endOfDayRFC3339(f.expires) } : {}),
+    ...(f.models.length ? { models: [...f.models] } : {})
   }
+}
+
+const sameModels = (a: string[], b: string[]): boolean => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort())
+
+/** The administrator's update (PATCH /admin/keys/:id): updatePayload, plus the model scope when it changed ([] removes it). */
+export function adminUpdatePayload(original: FormState, f: FormState): AdminUpdateKeyRequest {
+  const out: AdminUpdateKeyRequest = updatePayload(original, f)
+  if (!sameModels(original.models, f.models)) out.models = [...f.models].sort()
+  return out
 }
 
 /**

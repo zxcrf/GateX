@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -95,6 +96,9 @@ type importKeyReq struct {
 	RateLimit5h float64    `json:"rate_limit_5h" binding:"gte=0"`
 	RateLimit1d float64    `json:"rate_limit_1d" binding:"gte=0"`
 	RateLimit7d float64    `json:"rate_limit_7d" binding:"gte=0"`
+	// Models limits the key to these catalog codes within its member's models
+	// (empty or absent: not limited).
+	Models []string `json:"models"`
 }
 
 // createdKeyDTO is a key as created: the generated value rides along once.
@@ -123,9 +127,10 @@ func (a *API) importKey(c *gin.Context) {
 	r, err := a.d.Team.CreateMemberKey(c.Request.Context(), scopeOf(c).Actor, teamsvc.ImportKeyInput{
 		MemberID: id, Name: req.Name, Key: req.Key, GroupID: req.GroupID, Quota: req.Quota,
 		ExpiresAt: req.ExpiresAt, IPWhitelist: req.IPWhitelist, IPBlacklist: req.IPBlacklist,
-		RateLimit5h: req.RateLimit5h, RateLimit1d: req.RateLimit1d, RateLimit7d: req.RateLimit7d})
+		RateLimit5h: req.RateLimit5h, RateLimit1d: req.RateLimit1d, RateLimit7d: req.RateLimit7d,
+		Models: req.Models})
 	if err != nil {
-		fail(c, err, nil)
+		fail(c, err, keyModelsData(err))
 		return
 	}
 	if !r.Created {
@@ -136,7 +141,7 @@ func (a *API) importKey(c *gin.Context) {
 	slog.Info("gatex: member key created", "audit", true, "action", AuditActionKeyCreate,
 		"actor_user_id", subject.UserID, "member_id", r.View.MemberID, "key_id", r.View.ID,
 		"generated", r.Value != "", "ip_whitelist", r.View.IPWhitelist, "ip_blacklist", r.View.IPBlacklist,
-		"request_id", requestID(c))
+		"models", strs(r.View.Models), "request_id", requestID(c))
 	response.Created(c, createdKeyDTO{keyDTO: toKey(*r.View), Key: r.Value})
 }
 
@@ -153,6 +158,8 @@ type patchMemberKeyReq struct {
 	RateLimit5h *float64  `json:"rate_limit_5h" binding:"omitempty,gte=0"`
 	RateLimit1d *float64  `json:"rate_limit_1d" binding:"omitempty,gte=0"`
 	RateLimit7d *float64  `json:"rate_limit_7d" binding:"omitempty,gte=0"`
+	// Models replaces the key's model scope; [] removes it.
+	Models *[]string `json:"models"`
 }
 
 // patchMemberKey changes a member's key (platform only); never its status
@@ -168,7 +175,8 @@ func (a *API) patchMemberKey(c *gin.Context) {
 	}
 	in := teamsvc.KeyUpdate{Name: req.Name, GroupID: req.GroupID, Quota: req.Quota,
 		IPWhitelist: req.IPWhitelist, IPBlacklist: req.IPBlacklist,
-		RateLimit5h: req.RateLimit5h, RateLimit1d: req.RateLimit1d, RateLimit7d: req.RateLimit7d}
+		RateLimit5h: req.RateLimit5h, RateLimit1d: req.RateLimit1d, RateLimit7d: req.RateLimit7d,
+		Models: req.Models}
 	if req.ExpiresAt != nil {
 		if *req.ExpiresAt == "" {
 			in.ClearExpiration = true
@@ -184,16 +192,60 @@ func (a *API) patchMemberKey(c *gin.Context) {
 	middleware.SetAuditAction(c, AuditActionKeyUpdate)
 	k, change, err := a.d.Team.UpdateMemberKey(c.Request.Context(), scopeOf(c).Actor, id, in)
 	if err != nil {
-		fail(c, err, nil)
+		fail(c, err, keyModelsData(err))
 		return
 	}
 	subject, _ := middleware.GetAuthSubjectFromContext(c)
-	slog.Info("gatex: member key updated", "audit", true, "action", AuditActionKeyUpdate,
+	attrs := []any{"audit", true, "action", AuditActionKeyUpdate,
 		"actor_user_id", subject.UserID, "member_id", change.MemberID, "key_id", change.KeyID, "fields", change.Fields,
 		"ip_whitelist_before", change.IPWhitelistBefore, "ip_whitelist_after", change.IPWhitelistAfter,
-		"ip_blacklist_before", change.IPBlacklistBefore, "ip_blacklist_after", change.IPBlacklistAfter,
-		"request_id", requestID(c))
+		"ip_blacklist_before", change.IPBlacklistBefore, "ip_blacklist_after", change.IPBlacklistAfter}
+	if req.Models != nil {
+		attrs = append(attrs, "models_before", change.ModelsBefore, "models_after", change.ModelsAfter)
+	}
+	slog.Info("gatex: member key updated", append(attrs, "request_id", requestID(c))...)
 	response.Success(c, toKey(*k))
+}
+
+// keyModelsData names the models a key scope was refused for, so the form can
+// point at them.
+func keyModelsData(err error) any {
+	var km *teamsvc.KeyModelsError
+	if errors.As(err, &km) {
+		return gin.H{"models": km.Models}
+	}
+	return nil
+}
+
+// ownKeyModels: GET /team/me/key-models, the model scopes of the caller's own
+// keys ({"<key id>": [codes]}; a key without one is absent and may call every
+// model its owner may).
+func (a *API) ownKeyModels(c *gin.Context) {
+	m, err := a.d.Team.OwnKeyModels(c.Request.Context(), scopeOf(c).Actor)
+	if err != nil {
+		fail(c, err, nil)
+		return
+	}
+	out := make(map[string][]string, len(m))
+	for id, codes := range m {
+		out[strconv.FormatInt(id, 10)] = codes
+	}
+	response.Success(c, gin.H{"keys": out})
+}
+
+// memberCallableModels: GET /admin/members/:id/models, the catalog codes the
+// member may call now (the choices of a key's model scope; platform only).
+func (a *API) memberCallableModels(c *gin.Context) {
+	id, ok := pathID(c, "id")
+	if !ok {
+		return
+	}
+	codes, err := a.d.Team.MemberCallableModels(c.Request.Context(), scopeOf(c).Actor, id)
+	if err != nil {
+		fail(c, err, nil)
+		return
+	}
+	response.Success(c, gin.H{"models": codes})
 }
 
 // deleteMemberKey deletes a member's key (platform only). The answer is the
@@ -212,7 +264,8 @@ func (a *API) deleteMemberKey(c *gin.Context) {
 	subject, _ := middleware.GetAuthSubjectFromContext(c)
 	slog.Info("gatex: member key deleted", "audit", true, "action", AuditActionKeyDelete,
 		"actor_user_id", subject.UserID, "member_id", k.MemberID, "key_id", k.ID,
-		"ip_whitelist_before", k.IPWhitelist, "ip_blacklist_before", k.IPBlacklist, "request_id", requestID(c))
+		"ip_whitelist_before", k.IPWhitelist, "ip_blacklist_before", k.IPBlacklist,
+		"models_before", strs(k.Models), "request_id", requestID(c))
 	response.Success(c, toKey(*k))
 }
 

@@ -382,9 +382,17 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 	if d.Config != nil {
 		trustForwardedIP = d.Config.TrustForwardedIPForAPIKeyACL
 	}
+	// The grants snapshot before the team service: a key's model scope written
+	// there reloads it (here and, through Redis, on the other instances).
+	gopt := o.Grants
+	if gopt.Logger == nil {
+		gopt.Logger = o.Logger
+	}
+	gr := grants.New(d.DB, d.Redis, gopt)
 	team, err := teamsvc.New(st, teamsvc.Deps{Users: d.Users, Admin: d.Admin, Sessions: d.Auth, Settings: d.Settings,
 		APIKeys: d.APIKeys, AuthCache: d.AuthCache, BillingCache: d.BillingCache, PersonSessions: auth, RedeemCodes: d.RedeemCodes,
-		Quotas: d.Quotas, QuotaCache: d.QuotaCache, KeyImporter: d.KeyImporter, TrustForwardedIP: trustForwardedIP})
+		Quotas: d.Quotas, QuotaCache: d.QuotaCache, KeyImporter: d.KeyImporter, TrustForwardedIP: trustForwardedIP,
+		GrantsChanged: gr.Changed})
 	if err != nil {
 		return nil, fmt.Errorf("gatex: team service: %w", err)
 	}
@@ -437,11 +445,7 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		sys = m.sysSettings
 		smtp = m.sysSettings
 	}
-	gopt := o.Grants
-	if gopt.Logger == nil {
-		gopt.Logger = o.Logger
-	}
-	m.Grants = grants.New(d.DB, d.Redis, gopt)
+	m.Grants = gr
 	if d.Accounts != nil {
 		if m.Catalog, err = catalog.New(d.DB, d.Accounts, d.CatalogUpstream, o.Logger); err != nil {
 			return nil, fmt.Errorf("gatex: catalog: %w", err)

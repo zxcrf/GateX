@@ -27,7 +27,8 @@ const (
 	StatusFailed = "failed" // the last sync stopped at it
 )
 
-// Issues that put a staged key on hold.
+// Issues of a staged key. Every issue but the Informational ones puts the key
+// on hold.
 const (
 	IssueNoUser       = "no_user"       // no user linked to the key at all
 	IssueNoPhone      = "no_phone"      // a user name but no phone number (no email can be made)
@@ -40,6 +41,22 @@ const (
 
 // Issues lists every issue, in the order the page shows them.
 var Issues = []string{IssueScopeDiffers, IssueNoUser, IssueNoPhone, IssueBadPhone, IssueMultiOwner, IssueNameConflict, IssueBadKey}
+
+// Informational are the issues that only inform: the key is carried over as it
+// is. scope_differs: each key keeps its own models as its model scope (Key 级
+// 模型限定), so a person whose keys reached different models is carried over
+// without merging them.
+var Informational = []string{IssueScopeDiffers}
+
+// blocking reports whether one of issues puts a key on hold.
+func blocking(issues []string) bool {
+	for _, i := range issues {
+		if !slices.Contains(Informational, i) {
+			return true
+		}
+	}
+	return false
+}
 
 const (
 	// MaxKeyNameRunes is GateX's limit of a key name.
@@ -88,9 +105,10 @@ func truncateRunes(s string, n int) string {
 // Analyze folds the rows into one staged key per distinct value and flags what
 // needs a decision. The rule it applies: one phone number is one person, one
 // person becomes one GateX member (email <phone>@<domain>, display name the
-// user name) holding all of that person's keys. GateX grants models to
-// members, not to keys, so a person whose keys reach different models cannot
-// be carried over as it is: those keys are flagged scope_differs.
+// user name) holding all of that person's keys. The member is granted the
+// models of all its keys, and each key is limited to its own models (its model
+// scope), so a person whose keys reach different models is carried over as it
+// is: those keys are flagged scope_differs, for information only.
 func Analyze(rows []Row, emailDomain string) []StagedKey {
 	if emailDomain == "" {
 		emailDomain = DefaultEmailDomain
@@ -192,7 +210,7 @@ func Analyze(rows []Row, emailDomain string) []StagedKey {
 			}
 		}
 		k.Status = StatusReady
-		if len(k.Issues) > 0 {
+		if blocking(k.Issues) {
 			k.Status = StatusHold
 		}
 	}

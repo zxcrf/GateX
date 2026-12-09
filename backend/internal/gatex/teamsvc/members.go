@@ -785,6 +785,9 @@ type KeyView struct {
 	// AdminLocked: an administrator switched the key off; its owner cannot switch
 	// it on again until an administrator does (see SetKeyStatus).
 	AdminLocked bool
+	// Models is the key's model scope (catalog codes); nil: not limited, the
+	// key may call everything its member may (key_models.go).
+	Models []string
 
 	// Cost limits per rolling window in USD (0 = unlimited). Usage is the
 	// EFFECTIVE usage: 0 once the window has expired, as upstream reports it.
@@ -886,6 +889,9 @@ func (s *Service) ListMemberKeys(ctx context.Context, a Actor, memberID int64, p
 		out[i] = keyView(&keys[i])
 		out[i].setMember(md)
 		out[i].AdminLocked = locked[keys[i].ID]
+	}
+	if err := s.withKeyModels(ctx, out); err != nil {
+		return nil, 0, err
 	}
 	total := int64(len(keys))
 	if res != nil {

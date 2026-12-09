@@ -135,6 +135,10 @@ type Deps struct {
 	// (security.trust_forwarded_ip_for_api_key_acl, live). Optional: only
 	// Preflight reads it.
 	TrustForwardedIP func() bool
+	// GrantsChanged tells the gateway's grants snapshot that a key's model
+	// scope changed, here and on the other instances (grants.Service.Changed).
+	// Optional: without it a scope change waits for the snapshot's next poll.
+	GrantsChanged func(context.Context)
 	// PasswordCost is the bcrypt cost for temporary passwords; values below
 	// bcrypt.DefaultCost (including 0) are raised to it.
 	PasswordCost int

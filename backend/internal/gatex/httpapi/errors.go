@@ -103,6 +103,7 @@ var errTable = []errEntry{
 	{err: teamsvc.ErrMemberHasFrozenBalance, status: http.StatusConflict, reason: "GATEX_MEMBER_HAS_FROZEN_BALANCE", msg: "the member has a frozen balance that has not settled yet; try again later", kind: kindWithData},
 	{err: teamsvc.ErrKeyAdminLocked, status: http.StatusForbidden, reason: teamsvc.KeyAdminLockedReason, msg: "this key was disabled by an administrator"},
 	{err: teamsvc.ErrKeyImportUnavailable, status: http.StatusServiceUnavailable, reason: "GATEX_KEY_IMPORT_UNAVAILABLE", msg: "key import is not available"},
+	{err: teamsvc.ErrKeyModelsNotCallable, status: http.StatusBadRequest, reason: "GATEX_KEY_MODELS_INVALID", msg: "the member cannot call some of these models", kind: kindWithData},
 	{err: teamsvc.ErrTeamHasBalance, status: http.StatusConflict, reason: "GATEX_TEAM_HAS_BALANCE", msg: "a member of the team still holds balance; reclaim it first", kind: kindWithData},
 	{err: teamsvc.ErrPersonHasMemberships, status: http.StatusConflict, reason: "GATEX_PERSON_HAS_MEMBERSHIPS", msg: "the person still has memberships; remove them first"},
 	{err: teamsvc.ErrQuotasUnavailable, status: http.StatusServiceUnavailable, reason: "GATEX_PLATFORM_QUOTAS_UNAVAILABLE", msg: "the platform quota service is not available"},
