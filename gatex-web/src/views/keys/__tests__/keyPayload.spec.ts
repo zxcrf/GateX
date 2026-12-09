@@ -1,8 +1,34 @@
 import { describe, expect, it } from 'vitest'
-import { blankForm, createPayload, customKeyProblem, endOfDayRFC3339, expiresInDays, formFromKey, updatePayload } from '../keyPayload'
+import { adminCreatePayload, blankForm, createPayload, customKeyProblem, endOfDayRFC3339, expiresInDays, formFromKey, updatePayload } from '../keyPayload'
 import type { ApiKey } from '@/api/types'
 
 const at = (y: number, m: number, d: number, h = 0, min = 0) => new Date(y, m - 1, d, h, min)
+
+describe('the platform administrator\'s create payload (POST /admin/members/:id/keys)', () => {
+  it('a generated key sends no `key`; the expiry is the end of the picked local day, as expires_at', () => {
+    const f = { ...blankForm(), name: ' 生产 ', group_id: 2, quota: '50', expires: '2026-12-31', ip_whitelist: ' 10.1.2.0/24 \n\n10.9.9.9 ', ip_blacklist: '10.1.2.66', rate_limit_1d: '20' }
+    expect(adminCreatePayload(f)).toEqual({
+      name: '生产',
+      group_id: 2,
+      quota: 50,
+      expires_at: endOfDayRFC3339('2026-12-31'),
+      ip_whitelist: ['10.1.2.0/24', '10.9.9.9'],
+      ip_blacklist: ['10.1.2.66'],
+      rate_limit_5h: 0,
+      rate_limit_1d: 20,
+      rate_limit_7d: 0
+    })
+  })
+
+  it('a typed-in value goes in `key` (trimmed); no date means no expires_at and never expires_in_days', () => {
+    const p = adminCreatePayload({ ...blankForm(), name: 'k', group_id: 1, key_mode: 'custom', custom_key: ' sk-carried-over-value-123 ' })
+    expect(p.key).toBe('sk-carried-over-value-123')
+    expect(p).not.toHaveProperty('custom_key')
+    expect(p).not.toHaveProperty('expires_at')
+    expect(p).not.toHaveProperty('expires_in_days')
+    expect(p).toMatchObject({ ip_whitelist: [], ip_blacklist: [] })
+  })
+})
 
 describe('expires_in_days (B1)', () => {
   it('counts calendar days from today, whatever the time of day (03:31, picking tomorrow -> 1, +2 -> 2)', () => {

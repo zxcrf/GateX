@@ -248,6 +248,17 @@ func (s *Store) lockKeyRow(ctx context.Context, keyID int64) error {
 }
 
 // LockedKeys returns which of the given keys carry an administrative lock.
+// CountKeysWithIPWhitelist counts the live (not deleted) API keys that carry a
+// non-empty IP whitelist.
+func (s *Store) CountKeysWithIPWhitelist(ctx context.Context) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `
+SELECT count(*) FROM api_keys
+ WHERE deleted_at IS NULL
+   AND jsonb_typeof(ip_whitelist) = 'array' AND jsonb_array_length(ip_whitelist) > 0`).Scan(&n)
+	return n, err
+}
+
 func (s *Store) LockedKeys(ctx context.Context, keyIDs []int64) (map[int64]bool, error) {
 	out := make(map[int64]bool, len(keyIDs))
 	if len(keyIDs) == 0 {
