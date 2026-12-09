@@ -3,8 +3,10 @@
 package gatex_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -352,4 +354,57 @@ func TestAdminKeyCreateValidation(t *testing.T) {
 	v2, _ := r2.field(t, "key").(string)
 	require.NotEmpty(t, v1)
 	require.NotEqual(t, v1, v2)
+}
+
+// TestAdminKeyAuditLines: every administrator write leaves an audit line with
+// its action, the member and key, the fields changed and the IP lists before
+// and after; no line carries a key value, generated or carried over.
+func TestAdminKeyAuditLines(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	defer slog.SetDefault(prev)
+
+	k := newKeysEnv(t)
+	k.grantGroup()
+	path := fmt.Sprintf("/admin/members/%d/keys", k.bob.MemberID)
+	r := k.call("POST", path, k.adm, map[string]any{"name": "generated", "group_id": k.group, "ip_whitelist": []string{"10.1.2.0/24"}})
+	require.Equal(t, 201, r.Status, r.raw)
+	generated, _ := r.field(t, "key").(string)
+	require.NotEmpty(t, generated)
+	id := r.id(t, "id")
+
+	carried := "sk-audit-carried-" + fmt.Sprint(time.Now().UnixNano())
+	r = k.call("POST", path, k.adm, map[string]any{"name": "carried", "key": carried, "group_id": k.group})
+	require.Equal(t, 201, r.Status, r.raw)
+
+	r = k.call("PATCH", fmt.Sprintf("/admin/keys/%d", id), k.adm, map[string]any{"name": "renamed", "ip_whitelist": []string{"10.9.0.0/16"}})
+	require.Equal(t, 200, r.Status, r.raw)
+	r = k.call("DELETE", fmt.Sprintf("/admin/keys/%d", id), k.adm, nil)
+	require.Equal(t, 200, r.Status, r.raw)
+
+	lines := map[string][]string{}
+	for _, l := range strings.Split(buf.String(), "\n") {
+		for _, action := range []string{"gatex.key.create", "gatex.key.update", "gatex.key.delete"} {
+			if strings.Contains(l, "action="+action+" ") {
+				lines[action] = append(lines[action], l)
+			}
+		}
+	}
+	require.Len(t, lines["gatex.key.create"], 2, buf.String())
+	require.Contains(t, lines["gatex.key.create"][0], "generated=true")
+	require.Contains(t, lines["gatex.key.create"][0], "ip_whitelist=[10.1.2.0/24]")
+	require.Contains(t, lines["gatex.key.create"][1], "generated=false")
+	require.Len(t, lines["gatex.key.update"], 1, buf.String())
+	update := lines["gatex.key.update"][0]
+	for _, want := range []string{fmt.Sprintf("key_id=%d", id), fmt.Sprintf("member_id=%d", k.bob.MemberID),
+		"fields=\"[name ip_whitelist]\"", "ip_whitelist_before=[10.1.2.0/24]", "ip_whitelist_after=[10.9.0.0/16]"} {
+		require.Contains(t, update, want)
+	}
+	require.Len(t, lines["gatex.key.delete"], 1, buf.String())
+	require.Contains(t, lines["gatex.key.delete"][0], "ip_whitelist_before=[10.9.0.0/16]")
+
+	out := buf.String()
+	require.NotContains(t, out, generated, "a generated key value reached the log")
+	require.NotContains(t, out, carried, "a carried-over key value reached the log")
 }
