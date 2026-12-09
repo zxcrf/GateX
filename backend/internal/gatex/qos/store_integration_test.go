@@ -136,11 +136,11 @@ func TestQoS_MigrationsConcurrentBalanceAndModelOverrideSync(t *testing.T) {
 	require.Equal(t, 100, sumMin, "enabled queue min_pct must strictly conserve 100%% under concurrent writes")
 	require.GreaterOrEqual(t, defAfter.MaxPct, defAfter.MinPct, "default max_pct must never invert below min_pct")
 
-	// Model override sync test: create a published model with override enabled and add/disable/delete a queue.
+	// Model override sync test: create a model with override enabled and add/disable/delete a queue.
 	var modelID int64
 	require.NoError(t, db.QueryRowContext(ctx, `
 INSERT INTO gatex_models (code, platform, status, access, qos_override_enabled)
-VALUES ('deepseek-r1', 'openai', 'published', 'all', TRUE)
+VALUES ('deepseek-r1', 'openai', 'draft', 'all', TRUE)
 RETURNING id`).Scan(&modelID))
 
 	// Clear concurrent queues leaving just default.
@@ -197,7 +197,7 @@ VALUES ('unlimited-fb', 'openai', 'apikey', '{}', 'active', true, 0) RETURNING i
 	require.NoError(t, db.QueryRowContext(ctx, `
 INSERT INTO gatex_model_versions (model_id, version_no, display_name, billing_mode, prices)
 VALUES ($1, 1, 'DeepSeek R1', 'token', '{}'::jsonb) RETURNING id`, modelID).Scan(&verID))
-	_, err = db.ExecContext(ctx, `UPDATE gatex_models SET published_version_id = $2 WHERE id = $1`, modelID, verID)
+	_, err = db.ExecContext(ctx, `UPDATE gatex_models SET status = 'published', published_version_id = $2 WHERE id = $1`, modelID, verID)
 	require.NoError(t, err)
 	_, err = db.ExecContext(ctx, `
 INSERT INTO gatex_model_sources (version_id, account_id, upstream_model, enabled, source_role, fallback_priority)
