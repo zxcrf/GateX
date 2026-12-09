@@ -197,11 +197,13 @@ VALUES ('unlimited-fb', 'openai', 'apikey', '{}', 'active', true, 0) RETURNING i
 	require.NoError(t, db.QueryRowContext(ctx, `
 INSERT INTO gatex_model_versions (model_id, version_no, display_name, billing_mode, prices)
 VALUES ($1, 1, 'DeepSeek R1', 'token', '{}'::jsonb) RETURNING id`, modelID).Scan(&verID))
-	_, err = db.ExecContext(ctx, `UPDATE gatex_models SET status = 'published', published_version_id = $2 WHERE id = $1`, modelID, verID)
-	require.NoError(t, err)
 	_, err = db.ExecContext(ctx, `
 INSERT INTO gatex_model_sources (version_id, account_id, upstream_model, enabled, source_role, fallback_priority)
 VALUES ($1, $2, 'deepseek-r1', true, 'fallback', 1)`, verID, accID)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `UPDATE gatex_model_versions SET frozen_at = NOW() WHERE id = $1`, verID)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `UPDATE gatex_models SET status = 'published', published_version_id = $2 WHERE id = $1`, modelID, verID)
 	require.NoError(t, err)
 
 	_, err = svc.CreateQueue(ctx, 0, CreateQueueInput{
