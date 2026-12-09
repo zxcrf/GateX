@@ -7,6 +7,7 @@
     <div class="min-w-0">
       <div class="text-xs text-ink-500" data-test="stat-title">{{ title }}</div>
       <div class="truncate text-xl font-semibold" :title="value" data-test="stat-value">{{ value }}</div>
+      <div v-if="sub" class="mt-0.5 truncate text-caption text-fg-muted" :title="sub" data-test="stat-sub">{{ sub }}</div>
     </div>
   </div>
 </template>
@@ -14,5 +15,5 @@
 <script setup lang="ts">
 import { GxIcon, type GxIconName } from '@/components/icons'
 
-defineProps<{ title: string; value: string; icon: GxIconName }>()
+defineProps<{ title: string; value: string; sub?: string; icon: GxIconName }>()
 </script>

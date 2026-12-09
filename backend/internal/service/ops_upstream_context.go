@@ -515,6 +515,7 @@ func appendOpsUpstreamError(c *gin.Context, ev OpsUpstreamErrorEvent) {
 	c.Set(OpsUpstreamErrorsKey, existing)
 
 	checkSkipMonitoringForUpstreamEvent(c, &evCopy)
+	recordGatexRoutingUpstreamError(&evCopy) // GATEX-HOOK
 }
 
 // opsUpstreamProxyAttribution derives both attribution fields from one

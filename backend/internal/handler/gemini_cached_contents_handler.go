@@ -135,7 +135,7 @@ func (h *GatewayHandler) GeminiCachedContentsCreate(c *gin.Context) {
 	streamStarted := false
 	userReleaseFunc, err := geminiConcurrency.AcquireUserSlotWithWait(c, authSubject.UserID, authSubject.Concurrency, false, &streamStarted)
 	if err != nil {
-		reqLog.Warn("gemini.cached_content.user_slot_acquire_failed", zap.Error(err))
+		gatexLogUserSlotAcquireFailed(reqLog, "gemini.cached_content.user_slot_acquire_failed", err) // GATEX-HOOK
 		googleConcurrencyError(c, err, "user")
 		return
 	}

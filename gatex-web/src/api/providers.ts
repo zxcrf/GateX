@@ -42,7 +42,25 @@ export const OPENAI_PROTOCOLS = ['chat_completions', 'responses'] as const
 export type OpenAIProtocol = (typeof OPENAI_PROTOCOLS)[number] | 'passthrough'
 
 /** providers.go limits. */
-export const PROVIDER_LIMITS = { name: 100, url: 500, apiKey: 2000, models: 100, concurrency: 10000, loadFactor: 10000, priority: 10000, upstream: 200, contextWindow: 100_000_000 } as const
+export const PROVIDER_LIMITS = {
+  name: 100,
+  url: 500,
+  apiKey: 2000,
+  models: 100,
+  concurrency: 10000,
+  loadFactor: 10000,
+  priority: 10000,
+  upstream: 200,
+  contextWindow: 100_000_000,
+  ttftP99ThresholdMs: 600_000,
+  maxDataLevel: 100
+} as const
+
+export const PROVIDER_REGIONS = ['internal', 'external'] as const
+export type ProviderRegion = (typeof PROVIDER_REGIONS)[number]
+
+export const PROVIDER_TIERS = ['normal', 'fast'] as const
+export type ProviderTier = (typeof PROVIDER_TIERS)[number]
 
 /** A model code: what the account is asked for, and a catalog code candidate (catalog.go codeRe). */
 export const CODE_RE = /^[a-z0-9][a-z0-9._/-]{0,127}$/
@@ -61,6 +79,10 @@ export interface ProviderInfo {
   vendor: string
   vendor_name: string
   metrics_url: string
+  region?: ProviderRegion
+  performance_tier?: ProviderTier
+  ttft_p99_threshold_ms?: number
+  max_data_level?: number
   models: ProviderModel[]
   /**
    * In error, or in a temporary state that is still running (rate limit, overload, temporary pause, a model rate
@@ -144,6 +166,10 @@ export interface CreateProviderBody extends ProviderSchedule {
   base_url: string
   api_key: string
   metrics_url?: string
+  region?: ProviderRegion
+  performance_tier?: ProviderTier
+  ttft_p99_threshold_ms?: number
+  max_data_level?: number
   models: ProviderModelInput[]
   /** 同时生成目录草稿: one catalog draft per model code, with the new account as its source. */
   create_drafts?: boolean
@@ -165,6 +191,10 @@ export interface UpdateProviderBody extends ProviderSchedule {
   base_url?: string
   api_key?: string
   metrics_url?: string
+  region?: ProviderRegion
+  performance_tier?: ProviderTier
+  ttft_p99_threshold_ms?: number
+  max_data_level?: number
   models?: ProviderModelInput[]
 }
 

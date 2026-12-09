@@ -571,17 +571,6 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		h.errorResponse(c, http.StatusForbidden, "permission_error", service.ImageGenerationPermissionMessage())
 		return
 	}
-	var imageReleaseFunc func()
-	if imageIntent {
-		var imageAcquired bool
-		imageReleaseFunc, imageAcquired = h.acquireImageGenerationSlot(c, streamStarted)
-		if !imageAcquired {
-			return
-		}
-		if imageReleaseFunc != nil {
-			defer imageReleaseFunc()
-		}
-	}
 
 	// 解析渠道级模型映射
 	channelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
@@ -616,8 +605,19 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		return
 	}
 	// 确保请求取消时也会释放槽位，避免长连接被动中断造成泄漏
-	if userReleaseFunc != nil {
-		defer userReleaseFunc()
+	defer func() {
+		if userReleaseFunc != nil {
+			userReleaseFunc()
+		}
+	}()
+	if imageIntent { // GATEX-HOOK
+		imageReleaseFunc, imageAcquired := h.acquireImageGenerationSlot(c, streamStarted)
+		if !imageAcquired {
+			return
+		}
+		if imageReleaseFunc != nil {
+			defer imageReleaseFunc()
+		}
 	}
 
 	// 2. Re-check billing eligibility after wait
@@ -685,6 +685,41 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	pricingCtx, pricingAt := h.gatewayService.WithOpenAIRequestPricingContext(c.Request.Context(), apiKey.GroupID)
 	c.Request = c.Request.WithContext(pricingCtx)
 
+	originModel := reqModel
+	var gatexFallbackState gatexCrossModelFallbackState
+	var resolveComposite func(context.Context, int64, string, string) (service.CompositeRouteDecision, error)
+	if h.compositeResolver != nil {
+		resolveComposite = h.compositeResolver.Resolve
+	}
+	tryCrossModelFallback := func() bool {
+		if legacyCompact || imageIntent || previousResponseID != "" {
+			return false
+		}
+		sw, ok := gatexTrySwitchCrossModelFallback(c, &gatexFallbackState, apiKey, subject.UserID, originModel, reqStream, service.CompositeRouteEndpointResponses, domain.UsesOpenAIGateway, resolveComposite, &userReleaseFunc) // GATEX-HOOK
+		if !ok {
+			return false
+		}
+		reqModel = sw.Model
+		body = h.gatewayService.ReplaceModelInBody(body, sw.BodyModel)
+		channelMapping, _ = h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
+		forwardBody = openAIModelMappedBody(body, channelMapping.Mapped, channelMapping.MappedModel, h.gatewayService.ReplaceModelInBody)
+		seedOpenAIForwardImageIntentHint(c, channelMapping.Mapped, imageIntent)
+		forwardModel = openAIChannelForwardModel(channelMapping, reqModel)
+		c.Request = c.Request.WithContext(service.WithOpenAIForwardModel(c.Request.Context(), forwardModel, legacyCompact))
+		requestPlatform = openAICompatibleRequestPlatform(c.Request.Context(), apiKey)
+		requiredCapability = openAIResponsesRequiredCapabilityForRequest(imageIntent, needsResponses, requestPlatform)
+		failedAccountIDs = make(map[int64]struct{})
+		sameAccountRetryCount = make(map[int64]int)
+		switchCount = 0
+		firstOutputTimeoutSwitchCount = 0
+		profitVetoCount = 0
+		lastFailoverErr = nil
+		oauth429FailoverState = service.OpenAIOAuth429FailoverState{}
+		passthroughFailoverState = openAIPassthroughFailoverState{}
+		reqLog = reqLog.With(zap.String("model", reqModel))
+		return true
+	}
+
 	for {
 		// Streaming Forward intentionally detaches the upstream request so usage can
 		// be drained after a disconnect. Re-check the client context before every
@@ -712,6 +747,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			if failoverClientGone(c) {
 				reqLog.Info("openai.account_select_aborted_client_disconnected", zap.Error(err))
 				return
+			}
+			if tryCrossModelFallback() {
+				continue
 			}
 			reqLog.Warn("openai.account_select_failed",
 				zap.Error(openAICompatibleSelectionErrorForLog(err, requestPlatform)),
@@ -746,6 +784,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			return
 		}
 		if selection == nil || selection.Account == nil {
+			if tryCrossModelFallback() {
+				continue
+			}
 			cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, reqModel, reqModel, requestPlatform)
 			if !cls.ModelNotFound {
 				markOpsRoutingCapacityLimited(c)
@@ -1286,9 +1327,11 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 	if !acquired {
 		return
 	}
-	if userReleaseFunc != nil {
-		defer userReleaseFunc()
-	}
+	defer func() {
+		if userReleaseFunc != nil {
+			userReleaseFunc()
+		}
+	}()
 
 	if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKey)); err != nil {
 		reqLog.Info("openai_messages.billing_eligibility_check_failed", zap.Error(err))
@@ -1332,6 +1375,44 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 	msgPricingCtx, pricingAt := h.gatewayService.WithOpenAIRequestPricingContext(c.Request.Context(), apiKey.GroupID)
 	c.Request = c.Request.WithContext(msgPricingCtx)
 
+	originModel := reqModel
+	var gatexFallbackState gatexCrossModelFallbackState
+	var resolveCompositeMsg func(context.Context, int64, string, string) (service.CompositeRouteDecision, error)
+	if h.compositeResolver != nil {
+		resolveCompositeMsg = h.compositeResolver.Resolve
+	}
+	allowMessagesPlatform := func(p string) bool {
+		if !domain.UsesOpenAIGateway(p) {
+			return false
+		}
+		if apiKey.Group != nil && apiKey.Group.Platform == service.PlatformComposite {
+			return p == service.PlatformGrok || service.IsMultiProtocolAPIKeyProvider(p) || apiKey.Group.AllowMessagesDispatch
+		}
+		return true
+	}
+	tryCrossModelFallback := func() bool {
+		sw, ok := gatexTrySwitchCrossModelFallback(c, &gatexFallbackState, apiKey, subject.UserID, originModel, reqStream, service.CompositeRouteEndpointMessages, allowMessagesPlatform, resolveCompositeMsg, &userReleaseFunc) // GATEX-HOOK
+		if !ok {
+			return false
+		}
+		reqModel = sw.Model
+		body = h.gatewayService.ReplaceModelInBody(body, sw.BodyModel)
+		preferredMappedModel = resolveOpenAIMessagesDispatchMappedModel(c, apiKey, reqModel)
+		effectiveMappedModel = preferredMappedModel
+		channelMappingMsg, _ = h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
+		mappedBodyForMessages = newOpenAIModelMappedBodyCache(body, h.gatewayService.ReplaceModelInBody)
+		routingModel = service.NormalizeOpenAICompatRequestedModel(openAIChannelForwardModel(channelMappingMsg, reqModel))
+		requestPlatform = openAICompatibleRequestPlatform(c.Request.Context(), apiKey)
+		failedAccountIDs = make(map[int64]struct{})
+		sameAccountRetryCount = make(map[int64]int)
+		switchCount = 0
+		profitVetoCount = 0
+		lastFailoverErr = nil
+		oauth429FailoverState = service.OpenAIOAuth429FailoverState{}
+		reqLog = reqLog.With(zap.String("model", reqModel))
+		return true
+	}
+
 	for {
 		if failoverClientGone(c) {
 			return
@@ -1360,6 +1441,9 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 				reqLog.Info("openai_messages.account_select_aborted_client_disconnected", zap.Error(err))
 				return
 			}
+			if tryCrossModelFallback() {
+				continue
+			}
 			reqLog.Warn("openai_messages.account_select_failed",
 				zap.Error(openAICompatibleSelectionErrorForLog(err, requestPlatform)),
 				zap.Int("excluded_account_count", len(failedAccountIDs)),
@@ -1383,6 +1467,9 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			}
 		}
 		if selection == nil || selection.Account == nil {
+			if tryCrossModelFallback() {
+				continue
+			}
 			cls := classifyOpenAICompatibleNoAccountErrorFromGin(c, h.gatewayService, apiKey, currentRoutingModel, reqModel)
 			if !cls.ModelNotFound {
 				markOpsRoutingCapacityLimited(c)
@@ -2164,7 +2251,7 @@ func (h *OpenAIGatewayHandler) acquireResponsesUserSlot(
 	ctx := c.Request.Context()
 	userReleaseFunc, err := h.concurrencyHelper.AcquireUserSlotWithWait(c, userID, userConcurrency, reqStream, streamStarted)
 	if err != nil {
-		reqLog.Warn("openai.user_slot_acquire_failed", zap.Error(err))
+		gatexLogUserSlotAcquireFailed(reqLog, "openai.user_slot_acquire_failed", err) // GATEX-HOOK
 		h.handleConcurrencyError(c, err, "user", *streamStarted)
 		return nil, false
 	}
@@ -2737,7 +2824,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 
 	userReleaseFunc, userAcquired, err := h.concurrencyHelper.TryAcquireUserSlotForAPIKey(ctx, subject.UserID, subject.Concurrency, apiKey.ID)
 	if err != nil {
-		reqLog.Warn("openai.websocket_user_slot_acquire_failed", zap.Error(err))
+		gatexLogUserSlotAcquireFailed(reqLog, "openai.websocket_user_slot_acquire_failed", err) // GATEX-HOOK
 		closeOpenAIClientWS(wsConn, coderws.StatusInternalError, "failed to acquire user concurrency slot")
 		return
 	}
@@ -4128,6 +4215,9 @@ func isOpenAIWSUpgradeRequest(r *http.Request) bool {
 func blockedModelAllowlistCandidate(group *service.Group, candidates []string) string {
 	if group == nil || !group.ModelAllowlistEnabled() {
 		return ""
+	}
+	if blocked := middleware2.GatexBlockedExactModelCandidate(group, candidates); blocked != "" { // GATEX-HOOK
+		return blocked
 	}
 	for _, candidate := range candidates {
 		if !group.ModelAllowlist.Allows(candidate) {

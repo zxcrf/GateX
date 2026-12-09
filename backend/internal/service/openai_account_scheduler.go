@@ -454,7 +454,7 @@ func (s *defaultOpenAIAccountScheduler) Select(
 		}
 	}
 
-	if !req.StickyWeighted {
+	if !req.StickyWeighted && (!gatexRoutingEngineInstalled() || req.DisableStickyEscape) { // GATEX-HOOK
 		selection, escapedSticky, err := s.selectBySessionHash(ctx, req)
 		if err != nil {
 			return nil, decision, err
@@ -482,7 +482,7 @@ func (s *defaultOpenAIAccountScheduler) Select(
 	if selection != nil && selection.Account != nil {
 		decision.SelectedAccountID = selection.Account.ID
 		decision.SelectedAccountType = selection.Account.Type
-		if req.StickyWeighted {
+		if req.StickyWeighted || gatexRoutingEngineInstalled() { // GATEX-HOOK
 			if req.StickyPreviousAccountID > 0 && selection.Account.ID == req.StickyPreviousAccountID {
 				decision.StickyPreviousHit = true
 			}
@@ -564,6 +564,12 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 		clearBinding()
 		return nil, false, nil
 	}
+	if allow, clear := gatexCheckSticky(ctx, req.RequestedModel, accountID); !allow { // GATEX-HOOK
+		if clear {
+			clearBinding()
+		}
+		return nil, !clear, nil
+	}
 	escapeCfg := s.service.openAIStickyEscapeConfig()
 	if reason, errorRate, ttft, shouldEscape := s.shouldEscapeStickyAccount(accountID, escapeCfg); shouldEscape && !req.DisableStickyEscape {
 		slog.Info("sticky_escape_triggered",
@@ -592,6 +598,9 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 	cfg := s.service.schedulingConfig()
 	// WaitPlan.MaxConcurrency 使用 Concurrency（非 EffectiveLoadFactor），因为 WaitPlan 控制的是 Redis 实际并发槽位等待。
 	if s.service.concurrencyService != nil {
+		if gatexShouldSoftDriftSticky(ctx, req.DisableStickyEscape) && acquireErr == nil && result != nil && !result.Acquired { // GATEX-HOOK
+			return nil, true, nil
+		}
 		if escapeCfg.enabled && !req.DisableStickyEscape && acquireErr == nil && result != nil && !result.Acquired {
 			errorRate, ttft, _ := s.stats.snapshot(accountID)
 			slog.Info("sticky_escape_triggered",
@@ -1561,6 +1570,9 @@ func (s *defaultOpenAIAccountScheduler) trySelectByLoadBalancePool(
 	loadMap map[int64]*AccountLoadInfo,
 	budget *openAISelectionProbeBudget,
 ) openAIAccountLoadSelectionAttempt {
+	if gatexRoutingEngineInstalled() { // GATEX-HOOK
+		return s.trySelectByLoadBalancePoolGatex(ctx, req, filtered, loadMap, budget)
+	}
 	plan := s.buildOpenAIAccountLoadPlan(ctx, req, filtered, loadMap)
 	if openAICostOverflowExpanded(req, plan) {
 		budget.enableLimit()
@@ -1676,6 +1688,10 @@ func (s *defaultOpenAIAccountScheduler) finishLoadBalanceSelectionFallback(
 
 	if len(attempt.selectionOrder) == 0 {
 		return nil, candidateCount, topK, loadSkew, noAvailableOpenAISelectionError(req.RequestedModel, attempt.compactBlocked, filterStats.summary("selection_order_empty"))
+	}
+
+	if gatexShouldSkipPerAccountWait(ctx) { // GATEX-HOOK
+		return nil, candidateCount, topK, loadSkew, noAvailableOpenAISelectionError(req.RequestedModel, attempt.compactBlocked, filterStats.summary("qos_skip_account_wait"))
 	}
 
 	if stickyFallback, stickyErr := s.tryFallbackToWeightedSticky(ctx, req); stickyErr != nil {
@@ -2079,7 +2095,7 @@ func (s *OpenAIGatewayService) getOpenAIAccountScheduler(ctx context.Context) Op
 	if s == nil {
 		return nil
 	}
-	if !s.isOpenAIAdvancedSchedulerEnabled(ctx) {
+	if !gatexRoutingEngineInstalled() && !s.isOpenAIAdvancedSchedulerEnabled(ctx) { // GATEX-HOOK
 		return nil
 	}
 	s.openaiSchedulerOnce.Do(func() {

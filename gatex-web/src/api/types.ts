@@ -369,6 +369,8 @@ export interface PersonInfo {
   disabled_reason?: string
   must_change_password: boolean
   last_login_at?: string
+  is_vip?: boolean
+  vip_granted_at?: string | null
 }
 
 /** dto.go personListItemDTO (GET /admin/users) */

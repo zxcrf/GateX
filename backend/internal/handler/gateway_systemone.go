@@ -90,7 +90,7 @@ func (h *GatewayHandler) SystemOne(c *gin.Context) {
 	streamStarted := false
 	userRelease, err := h.concurrencyHelper.AcquireUserSlotWithWait(c, subject.UserID, subject.Concurrency, false, &streamStarted)
 	if err != nil {
-		reqLog.Warn("systemone.user_slot_acquire_failed", zap.Error(err))
+		gatexLogUserSlotAcquireFailed(reqLog, "systemone.user_slot_acquire_failed", err) // GATEX-HOOK
 		h.handleConcurrencyError(c, err, "user", false)
 		return
 	}

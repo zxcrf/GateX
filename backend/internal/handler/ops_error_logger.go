@@ -67,7 +67,7 @@ const (
 	opsErrorLogBatchWindow  = 200 * time.Millisecond
 
 	opsErrorLogMinWorkerCount = 4
-	opsErrorLogMaxWorkerCount = 32
+	opsErrorLogMaxWorkerCount = 8 // GATEX-HOOK
 
 	opsErrorLogQueueSizePerWorker = 128
 	opsErrorLogMinQueueSize       = 256
@@ -1286,6 +1286,16 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 			entry.ClientIP = &clientIP
 		}
 
+		var foldKeyID int64
+		if entry.APIKeyID != nil {
+			foldKeyID = *entry.APIKeyID
+		}
+		if allow, foldedPrior := gatexFoldQoSOpsErrorLog(entry.StatusCode, foldKeyID, entry.Model, parsed.Code, entry.ErrorMessage); !allow { // GATEX-HOOK
+			return
+		} else if foldedPrior > 0 {
+			entry.ErrorMessage += " [folded +" + strconv.FormatInt(foldedPrior, 10) + " similar QoS 429s in previous 5s window]"
+		}
+
 		enqueueOpsErrorLog(ops, entry)
 	}
 }
@@ -2333,6 +2343,7 @@ func isOpsLocalBusinessLimitError(code string, msg string) bool {
 		strings.Contains(msg, "usage quota exhausted for this platform") ||
 		strings.Contains(msg, "requests-per-minute limit exceeded") ||
 		strings.Contains(msg, service.GatexRateLimitMessagePrefix) || // GATEX-HOOK
+		strings.Contains(msg, service.GatexQoSMessagePrefix) || // GATEX-HOOK
 		strings.Contains(msg, "too many pending requests") ||
 		strings.Contains(msg, "concurrency limit exceeded") ||
 		strings.Contains(msg, "image generation concurrency limit exceeded") ||

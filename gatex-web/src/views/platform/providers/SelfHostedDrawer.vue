@@ -48,6 +48,16 @@
           <GxInput id="sh-load-factor" v-model="form.load_factor" :label="t('platform.providers.form.loadFactor')" :error="msg('load_factor')" :placeholder="t('platform.providers.onboard.weightDefault')" inputmode="numeric" data-test="sh-load-factor" />
           <GxInput id="sh-concurrency" v-model="form.concurrency" :label="t('platform.providers.form.concurrency')" :error="msg('concurrency')" inputmode="numeric" required data-test="sh-concurrency" />
         </div>
+        <div>
+          <label for="sh-region" class="gx-form-label">{{ t('platform.providers.onboard.region') }}</label>
+          <GxSelect id="sh-region" v-model="form.region" :options="regionOptions" :searchable="false" data-test="sh-region" />
+        </div>
+        <div>
+          <label for="sh-tier" class="gx-form-label">{{ t('platform.providers.onboard.performanceTier') }}</label>
+          <GxSelect id="sh-tier" v-model="form.performance_tier" :options="tierOptions" :searchable="false" data-test="sh-tier" />
+        </div>
+        <GxInput id="sh-ttft-p99" v-model="form.ttft_p99_threshold_ms" :label="t('platform.providers.onboard.ttftP99ThresholdMs')" :error="msg('ttft_p99_threshold_ms')" :placeholder="t('platform.providers.onboard.ttftP99Placeholder')" inputmode="numeric" data-test="sh-ttft-p99" />
+        <GxInput id="sh-data-level" v-model="form.max_data_level" :label="t('platform.providers.onboard.maxDataLevel')" :error="msg('max_data_level')" :placeholder="t('platform.providers.onboard.maxDataLevelPlaceholder')" inputmode="numeric" data-test="sh-data-level" />
         <GxInput id="sh-metrics" v-model="form.metrics_url" class="sm:col-span-2" :label="t('platform.providers.onboard.metricsUrl')" :error="msg('metrics_url')" placeholder="http://10.0.0.5:8000/metrics" maxlength="500" data-test="sh-metrics" />
         <label v-if="takesFillMissingUser(form.platform, form.openai_protocol)" class="gx-check-label sm:col-span-2">
           <GxToggle v-model="form.fill_missing_user" data-test="sh-fill-user" />
@@ -89,7 +99,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { errorKey, errorMessage } from '@/api/errors'
-import { createProvider, getProvider, MODEL_TYPES, updateProvider, type ProviderItem } from '@/api/providers'
+import { createProvider, getProvider, MODEL_TYPES, PROVIDER_REGIONS, PROVIDER_TIERS, updateProvider, type ProviderItem } from '@/api/providers'
 import type { ApiError } from '@/api/types'
 import { GxButton, GxConfirmDialog, GxDrawer, GxInput, GxSelect, GxToggle, useToast } from '@/components/base'
 import { GxIcon } from '@/components/icons'
@@ -129,9 +139,26 @@ const protocolOptions = computed(() =>
   PROTOCOLS.map((p) => ({ value: p, label: t(`platform.providers.onboard.protocolName.${p}`), disabled: !!current.value && current.value.platform === 'openai' && !isOpenAI(p) }))
 )
 const typeOptions = computed(() => MODEL_TYPES.map((m) => ({ value: m, label: t(`catalogAdmin.modelType.${m}`) })))
+const regionOptions = computed(() => PROVIDER_REGIONS.map((r) => ({ value: r, label: t(`platform.providers.region.${r}`) })))
+const tierOptions = computed(() => PROVIDER_TIERS.map((v) => ({ value: v, label: t(`platform.providers.tier.${v}`) })))
 
 /** Fields a server refusal can be shown on; any other refusal is a toast. */
-const SHOWN = ['name', 'models.0.upstream', 'models.0.code', 'base_url', 'api_key', 'models.0.context_window', 'priority', 'load_factor', 'concurrency', 'metrics_url']
+const SHOWN = [
+  'name',
+  'models.0.upstream',
+  'models.0.code',
+  'base_url',
+  'api_key',
+  'models.0.context_window',
+  'priority',
+  'load_factor',
+  'concurrency',
+  'region',
+  'performance_tier',
+  'ttft_p99_threshold_ms',
+  'max_data_level',
+  'metrics_url'
+]
 
 const snapshot = (): string => JSON.stringify(form)
 
