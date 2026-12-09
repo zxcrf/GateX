@@ -33,6 +33,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/servertiming"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
+	"github.com/Wei-Shaw/sub2api/internal/server/lifecycle"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 )
@@ -309,6 +310,11 @@ func doUpstreamRequest(client *http.Client, req *http.Request, drainTimeouts ...
 	if len(drainTimeouts) > 0 {
 		drainTimeout = drainTimeouts[0]
 	}
+	// Past the shutdown deadline a new attempt would be cut at once: refuse it.
+	lc := lifecycle.Default()
+	if err := lc.RefuseUpstream(); err != nil {
+		return nil, err
+	}
 	ctx, cancel := pkghttputil.NewUpstreamAttemptContext(req.Context(), drainTimeout)
 	resp, err := servertiming.Do(client, req.WithContext(ctx))
 	if err != nil {
@@ -316,7 +322,10 @@ func doUpstreamRequest(client *http.Client, req *http.Request, drainTimeouts ...
 		return resp, err
 	}
 	decompressResponseBody(resp)
-	resp.Body = &cancelOnCloseBody{ReadCloser: resp.Body, cancel: cancel}
+	// At the shutdown deadline the body fails its next read with
+	// lifecycle.ErrShuttingDown, so the streaming loop ends the client response
+	// with its protocol's error event and keeps the usage seen so far.
+	resp.Body = lc.WrapUpstreamBody(&cancelOnCloseBody{ReadCloser: resp.Body, cancel: cancel}, cancel)
 	return resp, nil
 }
 

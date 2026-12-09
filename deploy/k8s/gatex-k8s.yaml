@@ -213,7 +213,9 @@ spec:
   replicas: 3
   selector:
     matchLabels: {app: gatex}
-  # Replace one pod at a time without needing a 4th node.
+  # Replace one pod at a time without needing a 4th node. A stopping pod is not counted: its replacement is
+  # created at once on the same node (one pod per node) and starts next to it when the node has room for a
+  # second GateX pod (requests below), else when the old pod has exited. See CAPACITY.md.
   strategy:
     type: RollingUpdate
     rollingUpdate: {maxSurge: 0, maxUnavailable: 1}
@@ -221,6 +223,12 @@ spec:
     metadata:
       labels: {app: gatex}
     spec:
+      # Graceful shutdown on SIGTERM: /ready answers 503 and requests are still served for
+      # server.drain_delay_seconds (10), then no new connections and in-flight requests (streams included) run
+      # to the end for up to server.shutdown_timeout_seconds (600); streams still open then get their protocol's
+      # error event (10s), then usage is flushed (<= 20s) and stores closed (<= 10s): 652s at most. No preStop
+      # hook: the drain is in the process, which also turns keep-alive off during it.
+      terminationGracePeriodSeconds: 660
       # imagePullSecrets: [{name: harbor-pull}]
       # One pod per node: with externalTrafficPolicy Local a node without a pod drops NodePort traffic.
       topologySpreadConstraints:
@@ -273,9 +281,13 @@ spec:
             httpGet: {path: /health, port: http}
             periodSeconds: 5
             failureThreshold: 120
+          # /ready turns 503 as soon as the pod starts stopping (answered before any middleware, no database);
+          # /health (liveness) stays 200 until the process exits, so a draining pod is never restarted.
           readinessProbe:
-            httpGet: {path: /health, port: http}
-            periodSeconds: 10
+            httpGet: {path: /ready, port: http}
+            periodSeconds: 2
+            timeoutSeconds: 2
+            failureThreshold: 1
           livenessProbe:
             httpGet: {path: /health, port: http}
             periodSeconds: 20

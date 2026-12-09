@@ -5,8 +5,13 @@ import (
 	"errors"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/server/lifecycle"
 	coderws "github.com/coder/websocket"
 )
+
+// openAIWSServiceRestartReason is the close reason sent with 1012 (service
+// restart) when the gateway shuts down.
+const openAIWSServiceRestartReason = "gateway restarting; please reconnect"
 
 type openAIWSClientReadResult struct {
 	messageType coderws.MessageType
@@ -52,6 +57,18 @@ func readOpenAIWSClientMessageWithTimeoutStart(
 	if controlCtx == nil {
 		controlCtx = context.Background()
 	}
+	// Graceful shutdown (internal/server/lifecycle): a session waiting for its
+	// next turn closes with 1012 so the client reconnects to another instance;
+	// a turn in progress finishes first (timeoutActive reports "between turns").
+	betweenTurns := func() bool { return timeoutActive == nil || timeoutActive() }
+	lc := lifecycle.Default()
+	if lc.IsShuttingDown() && betweenTurns() {
+		_ = conn.Close(coderws.StatusServiceRestart, openAIWSServiceRestartReason)
+		_ = conn.CloseNow()
+		return 0, nil, NewOpenAIWSClientCloseError(coderws.StatusServiceRestart, openAIWSServiceRestartReason, lifecycle.ErrShuttingDown)
+	}
+	shutdownCh := lc.ShuttingDown()
+	closeAfterTurn := false
 
 	readDone := make(chan openAIWSClientReadResult, 1)
 	go func() {
@@ -99,7 +116,16 @@ func readOpenAIWSClientMessageWithTimeoutStart(
 		case result := <-readDone:
 			return result.messageType, result.payload, result.err
 		case <-timeoutStart:
+			if closeAfterTurn {
+				return closeAndJoin(coderws.StatusServiceRestart, openAIWSServiceRestartReason, lifecycle.ErrShuttingDown)
+			}
 			startTimeout()
+		case <-shutdownCh:
+			shutdownCh = nil
+			if betweenTurns() {
+				return closeAndJoin(coderws.StatusServiceRestart, openAIWSServiceRestartReason, lifecycle.ErrShuttingDown)
+			}
+			closeAfterTurn = true
 		case <-timeoutCh:
 			return closeAndJoin(timeoutStatus, timeoutReason, context.DeadlineExceeded)
 		case <-controlCtx.Done():

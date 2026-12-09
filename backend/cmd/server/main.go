@@ -19,12 +19,14 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/server/lifecycle"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service" // GATEX-HOOK
 	"github.com/Wei-Shaw/sub2api/internal/setup"
 	"github.com/Wei-Shaw/sub2api/internal/web"
 
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 )
 
 //go:embed VERSION
@@ -154,6 +156,8 @@ func runMainServer() {
 	if err != nil {
 		log.Fatalf("Failed to initialize application: %v", err)
 	}
+	shutdownLog := logger.L().With(zap.String("component", "server.shutdown"))
+	defer shutdownLog.Info("shutdown.exit") // deferred first: runs last
 	defer app.Cleanup()
 	defer app.GateX.Close() // GATEX-HOOK: runs before Cleanup, stops the projection drain loop
 	if app.PluginManager != nil {
@@ -181,18 +185,74 @@ func runMainServer() {
 	log.Printf("Server started on %s", app.Server.Addr)
 
 	// 等待中断信号
-	quit := make(chan os.Signal, 1)
+	quit := make(chan os.Signal, 2)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
-	<-quit
+	sig := <-quit
 
-	log.Println("Shutting down server...")
+	// 优雅停机（滚动升级不打断进行中的流式请求）：摘流量 → 等收敛 → 停止接新连接 →
+	// 等在途请求结束（到时按协议结束剩余的流）→ 冲刷用量 → GateX.Close / Cleanup（defer）。
+	drainDelay := time.Duration(cfg.Server.DrainDelaySeconds) * time.Second
+	shutdownTimeout := time.Duration(cfg.Server.ShutdownTimeoutSeconds) * time.Second
+	shutdownLog.Info("shutdown.signal_received",
+		zap.String("signal", sig.String()),
+		zap.Duration("drain_delay", drainDelay),
+		zap.Duration("shutdown_timeout", shutdownTimeout),
+	)
+	// A second signal (Ctrl-C twice) ends the remaining streams at once.
+	abort := make(chan struct{})
+	go func() {
+		s := <-quit
+		shutdownLog.Warn("shutdown.second_signal", zap.String("signal", s.String()))
+		close(abort)
+	}()
+	lifecycle.Default().GracefulShutdown(app.Server, lifecycle.ShutdownOptions{
+		DrainDelay: drainDelay,
+		Timeout:    shutdownTimeout,
+		Abort:      abort,
+		Logger:     logger.L(),
+	})
+	flushUsageRecords(app.UsageRecords, shutdownLog)
+}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+// usageFlushTimeout bounds the wait for the usage records of the requests that
+// finished during the shutdown. Each task has its own timeout
+// (gateway.usage_record.task_timeout_seconds) and runs on up to
+// auto_scale_max_workers workers, so the queue normally drains in seconds.
+const usageFlushTimeout = 20 * time.Second
 
-	if err := app.Server.Shutdown(ctx); err != nil {
-		log.Printf("Server forced to shutdown: %v", err)
+// flushUsageRecords stops the usage record pool and waits for its queue, so the
+// usage of every request that finished before the server stopped is written
+// before the stores it writes through are closed (app.GateX.Close, app.Cleanup).
+func flushUsageRecords(pool *service.UsageRecordWorkerPool, log *zap.Logger) {
+	if pool == nil {
+		return
 	}
-
-	log.Println("Server exited")
+	start := time.Now()
+	before := pool.Stats()
+	done := make(chan struct{})
+	go func() {
+		pool.Stop()
+		close(done)
+	}()
+	select {
+	case <-done:
+		after := pool.Stats()
+		log.Info("shutdown.usage_flushed",
+			zap.Uint64("queued_at_start", before.WaitingTasks),
+			zap.Int64("running_at_start", before.RunningWorkers),
+			zap.Uint64("completed_tasks", after.CompletedTasks),
+			zap.Uint64("failed_tasks", after.FailedTasks),
+			zap.Uint64("dropped_pool_stopped", after.DroppedPoolStopped),
+			zap.Duration("elapsed", time.Since(start)),
+		)
+	case <-time.After(usageFlushTimeout):
+		now := pool.Stats()
+		// Cleanup stops the pool again and waits for it (same Stop); this only
+		// stops blocking the log here.
+		log.Warn("shutdown.usage_flush_slow",
+			zap.Uint64("waiting_tasks", now.WaitingTasks),
+			zap.Int64("running_workers", now.RunningWorkers),
+			zap.Duration("waited", usageFlushTimeout),
+		)
+	}
 }

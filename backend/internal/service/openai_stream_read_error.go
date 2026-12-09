@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/Wei-Shaw/sub2api/internal/server/lifecycle"
 )
 
 const (
@@ -17,6 +19,9 @@ const (
 	// no transport error, so without this classification a truncated generation is
 	// indistinguishable from a successful one.
 	OpenAIUpstreamStreamTruncatedCode = "upstream_stream_truncated"
+	// OpenAIGatewayShuttingDownCode is returned when the gateway's graceful
+	// shutdown deadline ends a stream still in flight (internal/server/lifecycle).
+	OpenAIGatewayShuttingDownCode = "gateway_shutting_down"
 )
 
 // ErrOpenAIUpstreamStreamTruncated marks an upstream SSE stream that ended at
@@ -70,6 +75,9 @@ func OpenAIUpstreamStreamReadErrorDetails(err error) (code, message string, ok b
 
 func classifyOpenAIUpstreamStreamReadError(err error) (code, message string) {
 	if err != nil {
+		if errors.Is(err, lifecycle.ErrShuttingDown) {
+			return OpenAIGatewayShuttingDownCode, lifecycle.ErrShuttingDown.Error()
+		}
 		if errors.Is(err, ErrOpenAIUpstreamStreamTruncated) {
 			return OpenAIUpstreamStreamTruncatedCode, "Upstream response stream ended before completion"
 		}

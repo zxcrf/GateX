@@ -30,6 +30,9 @@ type Application struct {
 	PluginManager *service.PluginManager
 	Cleanup       func()
 	GateX         *gatex.Module // GATEX-HOOK
+	// UsageRecords is flushed by main right after the HTTP server has stopped,
+	// before anything it writes through is stopped (graceful shutdown).
+	UsageRecords *service.UsageRecordWorkerPool
 }
 
 func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
@@ -61,7 +64,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 		provideCleanup,
 
 		// Application struct
-		wire.Struct(new(Application), "Server", "PromptAudit", "PluginManager", "Cleanup", "GateX"),
+		wire.Struct(new(Application), "Server", "PromptAudit", "PluginManager", "Cleanup", "GateX", "UsageRecords"),
 	)
 	return nil, nil
 }
@@ -330,6 +333,9 @@ func provideCleanup(
 				return nil
 			}},
 			{"UsageRecordWorkerPool", func() error {
+				// main has already flushed this pool after the HTTP server
+				// stopped (flushUsageRecords); this Stop returns at once then.
+				// It stays for the paths that skip the graceful shutdown.
 				if usageRecordWorkerPool != nil {
 					usageRecordWorkerPool.Stop()
 				}
