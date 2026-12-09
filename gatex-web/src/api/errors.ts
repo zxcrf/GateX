@@ -17,6 +17,9 @@ export function errorKey(e: unknown): string {
   return ''
 }
 
+/** 403 GATEX_MANAGED_MODE: 平台托管模式 refused a self-service write (the switch was turned on since the page read it). */
+export const isManagedRefusal = (e: unknown): boolean => errorKey(e) === 'GATEX_MANAGED_MODE'
+
 /**
  * A catalog alias error (catalog.AliasError: 409 GATEX_ALIAS_CONFLICT, 400 GATEX_ALIAS_INVALID, also on a model
  * save that its aliases refuse) names the alias and why; null for anything else.

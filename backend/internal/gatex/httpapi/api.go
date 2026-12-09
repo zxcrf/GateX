@@ -14,6 +14,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/authsvc"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/catalog"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/grants"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/managedmode"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/providers"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/qos"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/ratelimit"
@@ -118,6 +119,9 @@ type Deps struct {
 	// Grants manages the member model grants. Optional: without it the
 	// /team/model-grants routes are not mounted.
 	Grants *grants.Service
+	// ManagedMode is 平台托管模式 (#59), reported by GET /team/context.
+	// Optional: nil is always off.
+	ManagedMode *managedmode.Mode
 	// Routing manages scheduling policy templates. Optional: without it the
 	// /admin/routing-policies routes are not mounted.
 	Routing *routing.Service

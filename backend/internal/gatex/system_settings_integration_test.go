@@ -73,10 +73,15 @@ func TestSystemSettingsEndpoints(t *testing.T) {
 		return answer(e.do("GET", base+"/admin/settings", adm.jwt, nil))
 	}
 	initial := get()
-	require.Len(t, initial, 3)
+	require.Len(t, initial, 4)
 	require.Contains(t, initial, "model_plaza_enabled")
 	require.Contains(t, initial, "ops_monitoring_enabled")
 	require.Contains(t, initial, "allow_user_view_error_requests")
+	// 平台托管模式 (#59): not stored means off.
+	require.Contains(t, initial, "gatex_managed_mode")
+	require.False(t, initial["gatex_managed_mode"])
+	_, stored := e.settingValue("gatex_managed_mode")
+	require.False(t, stored)
 
 	// One key written; the answer is every switch; nothing else changes.
 	after := answer(e.do("PATCH", base+"/admin/settings", adm.jwt, gin.H{"model_plaza_enabled": !initial["model_plaza_enabled"]}))
@@ -101,6 +106,16 @@ func TestSystemSettingsEndpoints(t *testing.T) {
 	require.Equal(t, "false", v)
 	require.Equal(t, after, get())
 
+	// 平台托管模式 is stored in the same table, as upstream stores a bool; the ops
+	// snapshot is not reloaded for it.
+	after = answer(e.do("PATCH", base+"/admin/settings", adm.jwt, gin.H{"gatex_managed_mode": true}))
+	require.True(t, after["gatex_managed_mode"])
+	require.False(t, after["ops_monitoring_enabled"])
+	v, _ = e.settingValue("gatex_managed_mode")
+	require.Equal(t, "true", v)
+	require.EqualValues(t, 1, ops.n.Load())
+	require.Equal(t, after, get())
+
 	// Refused writes change nothing.
 	for _, body := range []any{
 		gin.H{},
@@ -109,6 +124,7 @@ func TestSystemSettingsEndpoints(t *testing.T) {
 		gin.H{"model_plaza_enabled": nil},
 		gin.H{"model_plaza_enabled": "true"},
 		gin.H{"model_plaza_enabled": 1},
+		gin.H{"gatex_managed_mode": "false"},
 		`[]`,
 		`not json`,
 	} {
@@ -131,7 +147,10 @@ func TestSystemSettingsPlatformAdminOnly(t *testing.T) {
 	for _, tok := range []string{as.jwt, bs.jwt} {
 		require.Equal(t, 403, e.do("GET", base+"/admin/settings", tok, nil).Status)
 		require.Equal(t, 403, e.do("PATCH", base+"/admin/settings", tok, gin.H{"model_plaza_enabled": true}).Status)
+		require.Equal(t, 403, e.do("PATCH", base+"/admin/settings", tok, gin.H{"gatex_managed_mode": true}).Status)
 	}
+	_, stored := e.settingValue("gatex_managed_mode")
+	require.False(t, stored, "a team administrator cannot turn 平台托管模式 on")
 	require.Equal(t, 401, e.do("PATCH", base+"/admin/settings", "", gin.H{"model_plaza_enabled": true}).Status)
 	// The GateX session token is not an upstream JWT.
 	require.Equal(t, 401, e.do("PATCH", base+"/admin/settings", adm.gxs, gin.H{"model_plaza_enabled": true}).Status)

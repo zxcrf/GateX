@@ -16,14 +16,22 @@ beforeEach(async () => {
 })
 
 describe('mock /gatex/admin/settings matches httpapi/handlers_settings.go', () => {
-  it('reads the three whitelisted switches and the ones the server config locks', async () => {
-    expect(await getSystemSwitches()).toEqual({ values: { model_plaza_enabled: true, ops_monitoring_enabled: true, allow_user_view_error_requests: true }, locked: [] })
+  it('reads the four whitelisted switches and the ones the server config locks', async () => {
+    expect(await getSystemSwitches()).toEqual({
+      values: { model_plaza_enabled: true, ops_monitoring_enabled: true, allow_user_view_error_requests: true, gatex_managed_mode: false },
+      locked: []
+    })
     setMockLockedSwitches(['ops_monitoring_enabled'])
     expect((await getSystemSwitches()).locked).toEqual(['ops_monitoring_enabled'])
   })
 
   it('writes only the keys sent and answers the switches after the write; the public settings follow', async () => {
-    expect((await setSystemSwitches({ model_plaza_enabled: false })).values).toEqual({ model_plaza_enabled: false, ops_monitoring_enabled: true, allow_user_view_error_requests: true })
+    expect((await setSystemSwitches({ model_plaza_enabled: false })).values).toEqual({
+      model_plaza_enabled: false,
+      ops_monitoring_enabled: true,
+      allow_user_view_error_requests: true,
+      gatex_managed_mode: false
+    })
     expect(mockFlags().payment_enabled).toBe(true)
     expect((await setSystemSwitches({ allow_user_view_error_requests: false })).values).toMatchObject({ model_plaza_enabled: false, allow_user_view_error_requests: false })
     expect(await getPublicSettings()).toMatchObject({ model_plaza_enabled: false, allow_user_view_error_requests: false })

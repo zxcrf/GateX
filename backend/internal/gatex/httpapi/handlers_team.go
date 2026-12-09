@@ -25,6 +25,9 @@ type contextResp struct {
 	ScopeRoot int64             `json:"scope_root"`
 	// RequestLog tells the UI whether stored request bodies can be read.
 	RequestLog requestLogCaps `json:"request_log"`
+	// ManagedMode is 平台托管模式 (#59): the UI hides what the server refuses
+	// (key writes, the display name). A switch that cannot be read is on.
+	ManagedMode bool `json:"managed_mode"`
 }
 
 type selectedMemberCtx struct {
@@ -48,7 +51,8 @@ func (a *API) context(c *gin.Context) {
 		fail(c, err, nil)
 		return
 	}
-	out := contextResp{Role: res.Role, Platform: res.Platform, RequestLog: a.requestLogCaps(sc)}
+	out := contextResp{Role: res.Role, Platform: res.Platform, RequestLog: a.requestLogCaps(sc),
+		ManagedMode: a.d.ManagedMode.On(c.Request.Context())}
 	if res.ScopeRoot != nil {
 		out.ScopeRoot = res.ScopeRoot.ID
 	}

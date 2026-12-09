@@ -7,6 +7,7 @@
  * ADMIN_COMPLIANCE_ACK_REQUIRED until POST /admin/compliance/accept succeeds with the expected phrase.
  */
 import { higressRoutes, resetHigressData } from './higressData'
+import { mockManagedMode, setMockManagedMode } from './managedModeData'
 import { mockSchedulerSettings } from './routingData'
 import { getMockUserVIP } from './qosData'
 import { mockMembershipsOf, mockPersons } from './teamData'
@@ -72,7 +73,7 @@ export function setMockFlags(patch: Partial<ReturnType<typeof defaultFlags>>): v
 /** The switches as they are now (other mock modules answer by them). */
 export const mockFlags = (): Readonly<ReturnType<typeof defaultFlags>> => flags
 
-const SYSTEM_SWITCH_KEYS = ['model_plaza_enabled', 'ops_monitoring_enabled', 'allow_user_view_error_requests'] as const
+const SYSTEM_SWITCH_KEYS = ['model_plaza_enabled', 'ops_monitoring_enabled', 'allow_user_view_error_requests', 'gatex_managed_mode'] as const
 let lockedSwitches: string[] = []
 
 /** Switches the (mock) server config overrides, as GET /gatex/admin/settings reports them in `locked`. */
@@ -84,7 +85,8 @@ const systemSwitches = () => ({
   values: {
     model_plaza_enabled: flags.model_plaza_enabled,
     ops_monitoring_enabled: flags.ops_monitoring_enabled,
-    allow_user_view_error_requests: mockUserErrorViewAllowed()
+    allow_user_view_error_requests: mockUserErrorViewAllowed(),
+    gatex_managed_mode: mockManagedMode()
   },
   locked: [...lockedSwitches]
 })
@@ -274,6 +276,7 @@ export function adminRoutes(ctx: AdminCtx): Record<string, Handler> {
       if ('model_plaza_enabled' in body) setMockFlags({ model_plaza_enabled: body.model_plaza_enabled as boolean })
       if ('ops_monitoring_enabled' in body) setMockFlags({ ops_monitoring_enabled: body.ops_monitoring_enabled as boolean })
       if ('allow_user_view_error_requests' in body) setMockUserErrorView(body.allow_user_view_error_requests as boolean)
+      if ('gatex_managed_mode' in body) setMockManagedMode(body.gatex_managed_mode as boolean)
       return systemSwitches()
     },
     'GET /gatex/admin/users/:id/memberships': (c): MemberView[] => {

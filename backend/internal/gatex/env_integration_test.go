@@ -259,7 +259,12 @@ func newEnv(t *testing.T, eo envOpts) *env {
 	e := &env{t: t, db: db, svcDB: svcDB, rdb: rdb, mr: mr, settings: &testSettings{},
 		totp: &testTotp{enabled: map[int64]bool{}}, captcha: &fakeCaptcha{}, stats: &fakeStats{}, users: users, auth: auth, settingSvc: e0}
 	service.SetGatexTokenGuard(nil)
-	t.Cleanup(func() { service.SetGatexTokenGuard(nil) })
+	t.Cleanup(func() {
+		service.SetGatexTokenGuard(nil)
+		// The module's 平台托管模式 guards read this test's database.
+		service.SetGatexAPIKeyWriteGuard(nil)
+		servermiddleware.SetGatexSelfServiceCheck(nil)
+	})
 
 	jwtAuth := gin.HandlerFunc(servermiddleware.NewJWTAuthMiddleware(auth, userSvc, nil, nil))
 	adminAuth := gin.HandlerFunc(servermiddleware.NewAdminAuthMiddleware(auth, userSvc, nil, nil))

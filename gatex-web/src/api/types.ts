@@ -160,6 +160,11 @@ export interface TeamContext {
   scope_root: number
   /** Absent on a server without the request log. */
   request_log?: RequestLogCaps
+  /**
+   * 平台托管模式 (`gatex_managed_mode`) is on, or could not be read: keys and the account are managed by the platform
+   * administrator. Members and team administrators only use their own keys. Absent = off (an older server).
+   */
+  managed_mode?: boolean
 }
 
 /** requestLogCaps (handlers_reqlog.go): what the caller can do with stored request / response bodies. */
@@ -183,6 +188,8 @@ export interface CurrentMember {
   scope_root: number
   /** `request_log` of /gatex/team/context (absent = off). */
   request_log?: RequestLogCaps
+  /** `managed_mode` of /gatex/team/context (absent = off). */
+  managed_mode?: boolean
 }
 
 /* ---- Upstream user-facing types (copied from frontend/src/types/index.ts and api/usage.ts) ---- */

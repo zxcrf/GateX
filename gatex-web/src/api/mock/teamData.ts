@@ -9,6 +9,7 @@
  *    both with a `failed[]` report.
  */
 import { GROUPS, keyScopes, keysOf, lockedKeys, mockKeyOps } from './userData'
+import { MANAGED_MODE_MESSAGE, MANAGED_MODE_REASON, mockManagedMode } from './managedModeData'
 import { maskKey, NO_LATENCY, rankAnswer, rankQuery, rankShape, type MockRankDirectory, type MockRankRow } from './rankingData'
 // Circular with rateData.ts (which reads members from here); both only call each other inside route handlers.
 import { mockRatePolicyOf } from './rateData'
@@ -1206,6 +1207,8 @@ export function teamRoutes(ctx: TeamCtx): Record<string, Handler> {
       if (stored === 'disabled' && !a.platform) fail(409, 'GATEX_INVALID_STATE', 'invalid state transition')
       if (stored !== 'active' && stored !== 'inactive' && stored !== 'disabled') fail(409, 'GATEX_INVALID_STATE', 'invalid state transition')
       const own = owner.id === a.memberId
+      // 平台托管模式 (teamsvc.SetKeyStatus): an administrator's own key is theirs to use only.
+      if (own && !a.platform && mockManagedMode()) fail(403, MANAGED_MODE_REASON, MANAGED_MODE_MESSAGE)
       // The owner never lifts a lock, not even as an administrator.
       if (own && next === 'active' && lockedKeys.has(key.id)) fail(403, 'GATEX_KEY_ADMIN_LOCKED', 'this key was disabled by an administrator')
       if (!own) {

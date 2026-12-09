@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/gatex/domain"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/managedmode"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/store"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -176,6 +177,10 @@ func (s *Service) SetKeyStatus(ctx context.Context, a Actor, keyID int64, status
 		return nil, fmt.Errorf("%w: the key is %s", domain.ErrInvalidState, key.Status)
 	}
 	ownKey := key.UserID == a.ownNativeID()
+	if ownKey && s.ownKeyHeld(ctx, a) {
+		// 平台托管模式: an administrator's own key is theirs to use only.
+		return nil, managedmode.Refused()
+	}
 	lockedNow, err := s.st.LockedKeys(ctx, []int64{key.ID})
 	if err != nil {
 		return nil, err

@@ -23,7 +23,7 @@ func TestSMTPReadNeverCarriesThePassword(t *testing.T) {
 		service.SettingKeySMTPFrom: "ops@corp.example", service.SettingKeySMTPFromName: "AIStack",
 		service.SettingKeySMTPUseTLS: "true",
 	}}
-	got, err := syssettings.New(store, false).GetSMTP(context.Background())
+	got, err := syssettings.New(store, store, false).GetSMTP(context.Background())
 	require.NoError(t, err)
 	require.Equal(t, syssettings.SMTP{Host: "smtp.corp.example", Port: 465, Username: "ops", From: "ops@corp.example",
 		FromName: "AIStack", UseTLS: true, PasswordSet: true}, got)
@@ -31,14 +31,15 @@ func TestSMTPReadNeverCarriesThePassword(t *testing.T) {
 	require.NotContains(t, string(raw), "s3cret")
 
 	// Never set: upstream's defaults, no password.
-	got, err = syssettings.New(&fakeStore{values: map[string]string{}}, false).GetSMTP(context.Background())
+	empty := &fakeStore{values: map[string]string{}}
+	got, err = syssettings.New(empty, empty, false).GetSMTP(context.Background())
 	require.NoError(t, err)
 	require.Equal(t, syssettings.SMTP{Port: 587}, got)
 }
 
 func TestSetSMTPWritesOnlyTheSMTPKeys(t *testing.T) {
 	store := &fakeStore{values: map[string]string{service.SettingKeySMTPPassword: "old", service.SettingKeyModelPlazaEnabled: "true"}}
-	s := syssettings.New(store, false)
+	s := syssettings.New(store, store, false)
 	got, err := s.SetSMTP(context.Background(), syssettings.SMTPUpdate{
 		Host: " smtp.corp.example ", Port: 25, Username: " ops ", From: " ops@corp.example ", FromName: " 平台告警 ", UseTLS: false,
 	})
@@ -80,7 +81,7 @@ func TestSetSMTPRefusesBadFields(t *testing.T) {
 		u := ok
 		mutate(&u)
 		store := &fakeStore{values: map[string]string{}}
-		_, err := syssettings.New(store, false).SetSMTP(context.Background(), u)
+		_, err := syssettings.New(store, store, false).SetSMTP(context.Background(), u)
 		var fe *syssettings.SMTPFieldError
 		require.True(t, errors.As(err, &fe), field)
 		require.Equal(t, field, fe.Field)

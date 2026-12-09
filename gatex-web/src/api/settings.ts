@@ -36,8 +36,11 @@ export async function getAdminSettings(signal?: AbortSignal, opts: { passive?: b
   return (await http.get<AdminSettingsLite>('/admin/settings', { signal, skipComplianceRedirect: opts.passive === true })).data
 }
 
-/** The upstream switches 系统设置 edits (backend internal/gatex/syssettings), in page order. */
-export const SYSTEM_SWITCHES = ['model_plaza_enabled', 'ops_monitoring_enabled', 'allow_user_view_error_requests'] as const
+/**
+ * The switches 系统设置 edits (backend internal/gatex/syssettings), in page order. `gatex_managed_mode` is GateX's own
+ * 平台托管模式, stored in the same upstream settings table.
+ */
+export const SYSTEM_SWITCHES = ['model_plaza_enabled', 'ops_monitoring_enabled', 'allow_user_view_error_requests', 'gatex_managed_mode'] as const
 export type SystemSwitchKey = (typeof SYSTEM_SWITCHES)[number]
 export type SystemSwitches = Record<SystemSwitchKey, boolean>
 

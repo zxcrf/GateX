@@ -288,7 +288,11 @@ function windowsOf(k: TeamKey): Array<{ key: string; label: string; usage: numbe
  * closed a quota_exhausted / expired key itself; a stored `disabled` is the platform administrator's.
  */
 function blocked(k: TeamKey): string | undefined {
-  if (k.member_id === selfMemberId.value) return k.admin_locked ? t('teamKeys.blocked.ownLocked') : t('teamKeys.blocked.own')
+  if (k.member_id === selfMemberId.value) {
+    if (k.admin_locked) return t('teamKeys.blocked.ownLocked')
+    // 平台托管模式: not under 我的 either; the platform administrator manages it.
+    return session.selfServiceHeld ? t('teamKeys.blocked.ownManaged') : t('teamKeys.blocked.own')
+  }
   if (k.member_status === 'removed') return t('teamKeys.blocked.removedMember')
   if (k.status === 'quota_exhausted' || k.status === 'expired') return t('teamKeys.blocked.closed')
   if (k.status === 'disabled' && !session.isPlatformAdmin) return t('teamKeys.blocked.upstreamDisabled')

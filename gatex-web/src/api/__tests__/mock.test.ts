@@ -106,7 +106,9 @@ describe('mock mirrors the backend contract', () => {
       platform: false,
       scope_root: 3,
       // requestLogCaps (handlers_reqlog.go): a member reads only their own bodies
-      request_log: { enabled: true, can_read_team: false }
+      request_log: { enabled: true, can_read_team: false },
+      // 平台托管模式 (gatex_managed_mode), off by default
+      managed_mode: false
     })
     expect(storage.readMember()).toMatchObject({ platform: false, scope_root: 3, native_user_id: 1004 })
   })

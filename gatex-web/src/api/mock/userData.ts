@@ -14,11 +14,14 @@ import type {
   UpdateApiKeyRequest,
   UserDashboardStats
 } from '../types'
+import { MANAGED_MODE_MESSAGE, MANAGED_MODE_REASON, mockManagedMode } from './managedModeData'
 
 export interface MockCtx {
   /** member_id behind the request's access token (throws 401 when invalid). */
   memberId: (config: MockRequest) => number
   fail: (status: number, reason: string, message: string) => never
+  /** The caller is the platform administrator (平台托管模式 does not hold them). Absent: never. */
+  platform?: (config: MockRequest) => boolean
 }
 
 export interface MockRequest {
@@ -344,14 +347,24 @@ export function mockKeyOps(fail: MockCtx['fail']) {
 export function userRoutes(ctx: MockCtx): Record<string, Handler> {
   const idOf = (config: MockRequest): number => Number(String(config.url).split('?')[0].split('/').pop())
   const ops = mockKeyOps(ctx.fail)
+  /**
+   * 平台托管模式: upstream's key service asks the managed-mode guard first (api_key_service.go GATEX-HOOK, after
+   * the ownership check on update and delete). Returns the caller's member id.
+   */
+  const writer = (c: MockRequest, id?: number): number => {
+    const m = ctx.memberId(c)
+    if (id !== undefined) ops.findKey(m, id)
+    if (mockManagedMode() && !ctx.platform?.(c)) ctx.fail(403, MANAGED_MODE_REASON, MANAGED_MODE_MESSAGE)
+    return m
+  }
 
   return {
     'GET /keys': (c) => listKeys(ctx.memberId(c), paramsOf(c)),
-    'POST /keys': (c, raw) => withGroup(ops.create(ctx.memberId(c), raw)),
+    'POST /keys': (c, raw) => withGroup(ops.create(writer(c), raw)),
     'GET /keys/:id': (c) => withGroup(ops.findKey(ctx.memberId(c), idOf(c))),
-    'PUT /keys/:id': (c, raw) => withGroup(ops.update(ctx.memberId(c), idOf(c), raw)),
+    'PUT /keys/:id': (c, raw) => withGroup(ops.update(writer(c, idOf(c)), idOf(c), raw)),
     'DELETE /keys/:id': (c) => {
-      ops.remove(ctx.memberId(c), idOf(c))
+      ops.remove(writer(c, idOf(c)), idOf(c))
       return { message: 'API key deleted successfully' }
     },
     'GET /groups/available': (c) => availableOf(ctx.memberId(c)),

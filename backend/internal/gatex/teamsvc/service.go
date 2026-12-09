@@ -16,6 +16,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/gatex/authsvc"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/domain"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/managedmode"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/store"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -139,6 +140,10 @@ type Deps struct {
 	// scope changed, here and on the other instances (grants.Service.Changed).
 	// Optional: without it a scope change waits for the snapshot's next poll.
 	GrantsChanged func(context.Context)
+	// ManagedMode is 平台托管模式 (#59): while it is on, an administrator who is
+	// not the platform administrator cannot switch their own key on or off
+	// (SetKeyStatus). Optional: nil is always off.
+	ManagedMode *managedmode.Mode
 	// PasswordCost is the bcrypt cost for temporary passwords; values below
 	// bcrypt.DefaultCost (including 0) are raised to it.
 	PasswordCost int
