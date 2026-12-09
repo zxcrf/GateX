@@ -521,7 +521,7 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 	}
 
 	// ============ Layer 1.5: 粘性会话（仅在无模型路由配置时生效） ============
-	if len(routingAccountIDs) == 0 && sessionHash != "" && stickyAccountID > 0 && !isExcluded(stickyAccountID) {
+	if !gatexRoutingEngineInstalled() && len(routingAccountIDs) == 0 && sessionHash != "" && stickyAccountID > 0 && !isExcluded(stickyAccountID) { // GATEX-HOOK
 		accountID := stickyAccountID
 		if accountID > 0 && !isExcluded(accountID) {
 			account, ok := accountByID[accountID]
@@ -714,7 +714,20 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 	}
 
 	loadMap, err := s.concurrencyService.GetAccountsLoadBatch(ctx, accountLoads)
-	if err != nil {
+	if gatexRoutingEngineInstalled() { // GATEX-HOOK
+		var lm map[int64]*AccountLoadInfo
+		if err == nil {
+			lm = loadMap
+		}
+		sel, eligible, gerr := s.selectGatewayAccountWithGatexRouting(ctx, candidates, lm, groupID, sessionHash, requestedModel, stickyAccountID)
+		if gerr != nil {
+			return nil, gerr
+		}
+		if sel != nil {
+			return sel, nil
+		}
+		candidates = eligible
+	} else if err != nil {
 		if result, ok, legacyErr := s.tryAcquireByLegacyOrder(ctx, candidates, groupID, sessionHash, preferOAuth); legacyErr != nil {
 			return nil, legacyErr
 		} else if ok {
@@ -777,6 +790,9 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 	}
 
 	// ============ Layer 3: 兜底排队 ============
+	if gatexShouldSkipPerAccountWait(ctx) || len(candidates) == 0 { // GATEX-HOOK
+		return nil, ErrNoAvailableAccounts
+	}
 	s.sortCandidatesForFallback(candidates, preferOAuth, cfg.FallbackSelectionMode)
 	for _, acc := range candidates {
 		// 会话数量限制检查（等待计划也需要占用会话配额）
@@ -1193,6 +1209,9 @@ func (s *GatewayService) isAccountInGroup(account *Account, groupID *int64) bool
 func (s *GatewayService) tryAcquireAccountSlot(ctx context.Context, accountID int64, maxConcurrency int) (*AcquireResult, error) {
 	if s.concurrencyService == nil {
 		return &AcquireResult{Acquired: true, ReleaseFunc: func() {}}, nil
+	}
+	if gatexRoutingEngineInstalled() { // GATEX-HOOK
+		return gatexAcquireAccountSlot(ctx, s.concurrencyService, accountID, maxConcurrency)
 	}
 	return s.concurrencyService.AcquireAccountSlot(ctx, accountID, maxConcurrency)
 }

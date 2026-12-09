@@ -212,6 +212,24 @@ export const routes: RouteRecordRaw[] = [
     meta: { titleKey: 'nav.platformOps', access: 'member', roles: PLATFORM_ROLES, layout: 'app' }
   },
   {
+    path: '/platform/qos-queues',
+    name: 'platform-qos-queues',
+    component: () => import('@/views/platform/QoSQueuesView.vue'),
+    meta: { titleKey: 'nav.qosQueues', access: 'member', roles: PLATFORM_ROLES, layout: 'app' }
+  },
+  {
+    path: '/platform/qos-queues/panorama',
+    name: 'platform-qos-panorama',
+    component: () => import('@/views/platform/QoSPanoramaView.vue'),
+    meta: { titleKey: 'nav.qosPanorama', access: 'member', roles: PLATFORM_ROLES, layout: 'app' }
+  },
+  {
+    path: '/platform/routing-policies',
+    name: 'platform-routing-policies',
+    component: () => import('@/views/platform/RoutingPoliciesView.vue'),
+    meta: { titleKey: 'nav.routingPolicies', access: 'member', roles: PLATFORM_ROLES, layout: 'app' }
+  },
+  {
     path: '/platform/routing',
     name: 'platform-routing',
     component: () => import('@/views/platform/RoutingView.vue'),

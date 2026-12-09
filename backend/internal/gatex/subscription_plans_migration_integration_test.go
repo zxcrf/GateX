@@ -13,12 +13,12 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/internal/testharness"
 )
 
-// gatex_0029 turns the single subscription group of gatex_0028 into the first
+// gatex_0031 turns the single subscription group of gatex_0028 into the first
 // plan (标准, tier 1) with that group's quota (upstream's 0 and negative
 // limits are "no limit": NULL), keeps sub_group_id, and makes no plan where
 // there was no subscription group. Running it again changes nothing.
-func TestMigration0029SubscriptionPlans(t *testing.T) {
-	sqlText, err := os.ReadFile("../../migrations/gatex_0029_subscription_plans.sql")
+func TestMigration0031SubscriptionPlans(t *testing.T) {
+	sqlText, err := os.ReadFile("../../migrations/gatex_0031_subscription_plans.sql")
 	require.NoError(t, err)
 	ctx := context.Background()
 	apply := func(db *testharness.DB) {

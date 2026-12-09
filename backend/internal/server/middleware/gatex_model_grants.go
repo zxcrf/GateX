@@ -26,6 +26,9 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -131,12 +134,66 @@ func gatexProjectGroup(src GatexModelGrantSource, g *service.Group, userID int64
 	return &cp, ready
 }
 
+// attachGatexRequestQoSContext seeds shared slot state (APIKeyID, resolved
+// PolicyID, IsVIP) and extracts the requested public model into ctx for all
+// requests before allowlist / composite rewrites run.
+func attachGatexRequestQoSContext(c *gin.Context, apiKey *service.APIKey) {
+	if c == nil || c.Request == nil || apiKey == nil {
+		return
+	}
+	ctx, state := service.EnsureGatexSlotState(c.Request.Context())
+	state.SetAPIKeyID(apiKey.ID)
+	if admitter := service.LoadGatexQoSAdmitter(); admitter != nil {
+		eff := admitter.ResolveContext(apiKey.UserID, apiKey.ID)
+		if eff.PolicyID > 0 {
+			state.SetPolicyID(eff.PolicyID)
+		}
+		if eff.IsVIP {
+			state.SetVIP(true)
+		}
+	}
+	if model := extractGatexRequestModelHint(c); model != "" {
+		ctx = service.WithGatexRequestedModel(ctx, model)
+	}
+	c.Request = c.Request.WithContext(ctx)
+}
+
+func extractGatexRequestModelHint(c *gin.Context) string {
+	if c == nil || c.Request == nil || isResponsesWebSocketRoute(c) {
+		return ""
+	}
+	if model := groupModelAllowlistModelFromParams(c); model != "" {
+		return model
+	}
+	if model := strings.TrimSpace(c.Query("model")); model != "" {
+		return model
+	}
+	switch c.Request.Method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch:
+		ct := strings.ToLower(c.GetHeader("Content-Type"))
+		if c.Request.Body != nil && (strings.Contains(ct, "json") || strings.Contains(ct, "multipart") || ct == "") {
+			if body, err := httputil.ReadRequestBodyWithPrealloc(c.Request); err == nil {
+				requestmodel.ResetRequestBody(c.Request, body)
+				for _, cand := range requestmodel.FromBodyCandidates(c.FullPath(), c.GetHeader("Content-Type"), body) {
+					if m := strings.TrimSpace(cand); m != "" {
+						return m
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
 // GatexModelGrants returns inner wrapped by the projection. Without an
 // installed source every request goes straight to inner.
 func GatexModelGrants(inner gin.HandlerFunc) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		src := loadGatexModelGrantSource()
 		apiKey, ok := GetAPIKeyFromContext(c)
+		if ok && apiKey != nil {
+			attachGatexRequestQoSContext(c, apiKey)
+		}
 		if !ok || apiKey == nil || apiKey.Group == nil || !gatexIsPublicGroup(src, apiKey.Group) {
 			inner(c)
 			return
@@ -169,6 +226,15 @@ func GatexModelGrants(inner gin.HandlerFunc) gin.HandlerFunc {
 		projected := *apiKey
 		projected.Group = group
 		c.Set(string(ContextKeyAPIKey), &projected)
+		if blocked, handled := gatexCheckExactModelCase(c, group.ModelAllowlist.Models); handled {
+			return
+		} else if blocked != "" {
+			service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
+			MarkIngressRejected(c, IngressRejectModelNotAllowed)
+			groupModelAllowlistErrorWriter(c)(c, http.StatusNotFound, fmt.Sprintf("Model %q is not available for this group", blocked))
+			c.Abort()
+			return
+		}
 		inner(c)
 	}
 }
@@ -184,6 +250,126 @@ func GatexModelGrants(inner gin.HandlerFunc) gin.HandlerFunc {
 //     resolves; the records only exist through that call.
 func gatexUnservedEndpoint(c *gin.Context) bool {
 	return HasForcePlatform(c) || strings.HasPrefix(c.FullPath(), "/v1beta/cachedContents")
+}
+
+func gatexCheckExactModelCase(c *gin.Context, allowed []string) (blocked string, handled bool) {
+	if c == nil || c.Request == nil || isResponsesWebSocketRoute(c) {
+		return "", false
+	}
+	var models []string
+	if model := groupModelAllowlistModelFromParams(c); model != "" {
+		models = []string{model}
+	} else {
+		switch c.Request.Method {
+		case http.MethodPost, http.MethodPut, http.MethodPatch:
+			candidates, done := groupModelAllowlistModelsFromBody(c)
+			if !done {
+				return "", true
+			}
+			models = candidates
+		}
+		if len(models) == 0 {
+			if model := strings.TrimSpace(c.Query("model")); model != "" {
+				models = []string{model}
+			}
+		}
+	}
+	for _, candidate := range models {
+		if !gatexExactAllowlistAllows(allowed, candidate) {
+			return candidate, false
+		}
+	}
+	return "", false
+}
+
+// GatexBlockedExactModelCandidate returns the first candidate rejected by strict
+// case-sensitive allowlist matching when group is the GateX public group.
+func GatexBlockedExactModelCandidate(group *service.Group, candidates []string) string {
+	src := loadGatexModelGrantSource()
+	if group == nil || !group.ModelAllowlistEnabled() || !gatexIsPublicGroup(src, group) {
+		return ""
+	}
+	for _, candidate := range candidates {
+		if !gatexExactAllowlistAllows(group.ModelAllowlist.Models, candidate) {
+			return candidate
+		}
+	}
+	return ""
+}
+
+func gatexExactAllowlistAllows(allowed []string, model string) bool {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return true
+	}
+	candidates := gatexExactAllowlistCandidates(model)
+	for _, entry := range allowed {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		for _, cand := range candidates {
+			if gatexExactPatternMatches(entry, cand) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func gatexExactAllowlistCandidates(model string) []string {
+	candidates := make([]string, 0, 4)
+	add := func(value string) {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			return
+		}
+		for _, existing := range candidates {
+			if existing == value {
+				return
+			}
+		}
+		candidates = append(candidates, value)
+	}
+
+	add(model)
+	trimmed := strings.TrimPrefix(model, "models/")
+	add(trimmed)
+	add(claude.NormalizeModelID(strings.TrimSuffix(model, "-thinking")))
+	if trimmed != model {
+		add(claude.NormalizeModelID(strings.TrimSuffix(trimmed, "-thinking")))
+	}
+	if norm := service.NormalizeOpenAICompatRequestedModel(model); norm != "" && norm != model {
+		// Only accept OpenAI compat normalization when the requested model
+		// preserves exact case of the normalized base model (never fold e.g. "GPT-5-high" -> "gpt-5").
+		baseSource := trimmed
+		if idx := strings.LastIndex(baseSource, "/"); idx >= 0 {
+			baseSource = baseSource[idx+1:]
+		}
+		if strings.HasPrefix(baseSource, norm) {
+			add(norm)
+		}
+	}
+	return candidates
+}
+
+func gatexExactPatternMatches(pattern, model string) bool {
+	parts := strings.Split(pattern, "*")
+	if len(parts) == 1 {
+		return pattern == model
+	}
+	if !strings.HasPrefix(model, parts[0]) {
+		return false
+	}
+	model = model[len(parts[0]):]
+	for _, part := range parts[1 : len(parts)-1] {
+		index := strings.Index(model, part)
+		if index < 0 {
+			return false
+		}
+		model = model[index+len(part):]
+	}
+	return strings.HasSuffix(model, parts[len(parts)-1])
 }
 
 // GatexProjectGroup re-projects g for userID from the current snapshot (the

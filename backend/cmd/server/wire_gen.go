@@ -376,6 +376,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 		PluginManager: pluginManager,
 		Cleanup:       v,
 		GateX:         module,
+		UsageRecords:  usageRecordWorkerPool,
 	}
 	return application, nil
 }
@@ -388,6 +389,9 @@ type Application struct {
 	PluginManager *service.PluginManager
 	Cleanup       func()
 	GateX         *gatex.Module // GATEX-HOOK
+	// UsageRecords is flushed by main right after the HTTP server has stopped,
+	// before anything it writes through is stopped (graceful shutdown).
+	UsageRecords *service.UsageRecordWorkerPool
 }
 
 func providePrivacyClientFactory() service.PrivacyClientFactory {

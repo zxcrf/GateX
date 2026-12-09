@@ -14,13 +14,13 @@ import (
 // its mock (gatex-web/src/api/mock/catalogData.ts) are written against these
 // keys; catalogContract.test.ts in gatex-web pins the same lists.
 var (
-	catalogModelKeys   = []string{"access", "aliases", "code", "code_locked", "created_at", "grant_count", "id", "last_publish_error", "pending_action", "pending_draft", "platform", "published_at", "row_version", "status", "updated_at"}
+	catalogModelKeys   = []string{"access", "aliases", "capped_cm", "code", "code_locked", "created_at", "fallback_models", "grant_count", "id", "last_publish_error", "passthrough", "pending_action", "pending_draft", "platform", "primary_cm", "published_at", "qos_mode", "qos_override_enabled", "row_version", "status", "updated_at"}
 	catalogDetailKeys  = append(append([]string{}, catalogModelKeys...), "draft", "published")
 	catalogListKeys    = append(append([]string{}, catalogModelKeys...), "kind", "version")
 	catalogAliasKeys   = []string{"alias", "created_at", "id", "kind", "row_version", "state", "target", "updated_at"}
 	catalogTargetKeys  = []string{"access", "code", "display_name", "id", "pending_action", "platform", "status"}
 	catalogVersionKeys = []string{"billing_mode", "context_window", "description", "display_name", "frozen", "id", "model_type", "prices", "sources", "updated_at", "vendor", "version_no"}
-	catalogSourceKeys  = []string{"account_id", "account_name", "account_platform", "account_status", "enabled", "health", "upstream_model"}
+	catalogSourceKeys  = []string{"account_id", "account_name", "account_platform", "account_status", "concurrency", "enabled", "fallback_priority", "health", "source_role", "upstream_model"}
 )
 
 func sortedKeys(keys []string) []string {

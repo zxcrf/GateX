@@ -140,7 +140,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 
 	userReleaseFunc, err := h.concurrencyHelper.AcquireUserSlotWithWait(c, subject.UserID, subject.Concurrency, reqStream, &streamStarted)
 	if err != nil {
-		reqLog.Warn("gateway.cc.user_slot_acquire_failed", zap.Error(err))
+		gatexLogUserSlotAcquireFailed(reqLog, "gateway.cc.user_slot_acquire_failed", err) // GATEX-HOOK
 		h.handleConcurrencyError(c, err, "user", streamStarted)
 		return
 	}

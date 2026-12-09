@@ -74,7 +74,7 @@ type Service struct {
 	// group: the public group id, read on its own so that a failing snapshot
 	// build never hides which group is the public one.
 	group atomic.Pointer[int64]
-	// subs: the subscription plans' group ids (gatex_0029), read with group.
+	// subs: the subscription plans' group ids (gatex_0031), read with group.
 	subs atomic.Pointer[[]int64]
 
 	reloadMu    sync.Mutex

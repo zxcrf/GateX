@@ -22,7 +22,12 @@
 #
 # Steps: compare with the cluster -> ask Elasticsearch (from inside a GateX pod) whether it answers and how many
 # data nodes it has -> back up PostgreSQL (new image only) -> patch only the keys set -> roll the pods one at
-# a time -> check pods, /health, migrations and that every pod has the request log as intended.
+# a time, each old pod finishing its in-flight requests (streams included) before it exits -> check pods,
+# /health, /ready, migrations and that every pod has the request log as intended.
+#
+# The pod spec of the graceful shutdown (terminationGracePeriodSeconds, readiness on /ready, as in
+# gatex-k8s.yaml) is written together with the image, in one revision, so `rollout undo` takes both back.
+# It needs an image of this release or later (/ready).
 set -euo pipefail
 
 D=$(cd "$(dirname "$0")" && pwd)
@@ -36,6 +41,12 @@ RELEASE_IMAGE="__GATEX_IMAGE__"
 MIGRATIONS="__NEW_MIGRATIONS__"   # migrations added since the previous release, checked after an image change
 case "$RELEASE_IMAGE" in __*__) RELEASE_IMAGE= ;; esac
 case "$MIGRATIONS" in __*__) MIGRATIONS= ;; esac
+# Graceful shutdown, kept in step with gatex-k8s.yaml: a stopping pod answers 503 on /ready and keeps serving
+# for 10 s, then waits up to 600 s for its in-flight requests, then flushes usage: 652 s at most.
+GRACE=660
+READY_PROBE='{"httpGet":{"path":"/ready","port":"http"},"periodSeconds":2,"timeoutSeconds":2,"failureThreshold":1}'
+WANT_SPEC="$GRACE /ready 2 2 1"
+STOP_MIN=$(( (GRACE + 59) / 60 ))
 
 step() { printf '\n== %s\n' "$*"; }
 die() { printf '\nERROR: %s\n' "$*" >&2; exit 1; }
@@ -139,6 +150,10 @@ step "Cluster $CTX, namespace $NS"
 "${K[@]}" get nodes -o wide
 CUR_IMAGE=$("${KN[@]}" get deployment gatex -o jsonpath='{.spec.template.spec.containers[?(@.name=="gatex")].image}') \
   || die "deployment gatex not found in namespace $NS"
+G='{.spec.template.spec.containers[?(@.name=="gatex")].readinessProbe'
+CUR_SPEC=$("${KN[@]}" get deployment gatex -o jsonpath="{.spec.template.spec.terminationGracePeriodSeconds} $G.httpGet.path} $G.periodSeconds} $G.timeoutSeconds} $G.failureThreshold}")
+CUR_GRACE=${CUR_SPEC%% *}
+REPLICAS=$("${KN[@]}" get deployment gatex -o jsonpath='{.spec.replicas}')
 "${KN[@]}" get configmap gatex-config >/dev/null || die "configmap gatex-config not found"
 "${KN[@]}" get secret gatex-secrets >/dev/null || die "secret gatex-secrets not found"
 LIST_TPL='{{range $k, $v := .data}}{{$k}}{{"\n"}}{{end}}'
@@ -232,8 +247,20 @@ for k in $UNSET; do
 done
 [ "$CHANGES" -gt 0 ] || show settings "(no change)"
 show "request log after this run" "$([ "$RL_ON" = 1 ] && echo "on -> $(eff ${RL}_ES_URL)" || echo off)"
+SPEC_CHANGE=0
+if [ "$CUR_SPEC" != "$WANT_SPEC" ]; then
+  SPEC_CHANGE=1
+  read -r cg cp _ <<< "$CUR_SPEC"
+  show "pod spec (graceful shutdown)" "terminationGracePeriodSeconds ${cg:-?} -> $GRACE, readiness ${cp:-?} -> /ready"
+fi
+if [ "${CUR_GRACE:-0}" -ge "$GRACE" ]; then
+  show "rolling update" "旧 Pod 会等进行中的流式请求结束，最长 $STOP_MIN 分钟"
+else
+  # The pods replaced now run the previous version: they stop the old way (in-flight streams are cut).
+  show "rolling update" "这次替换的旧 Pod 还是旧版本，按旧方式停止（进行中的流式请求会断）；之后的升级，旧 Pod 会等进行中的流式请求结束，最长 $STOP_MIN 分钟"
+fi
 
-if [ "$IMAGE_CHANGE" = 0 ] && [ "$CHANGES" = 0 ]; then echo; echo "Nothing to do."; exit 0; fi
+if [ "$IMAGE_CHANGE" = 0 ] && [ "$CHANGES" = 0 ] && [ "$SPEC_CHANGE" = 0 ]; then echo; echo "Nothing to do."; exit 0; fi
 if [ "${DRY_RUN:-}" = 1 ]; then echo; echo "DRY_RUN=1: nothing changed."; exit 0; fi
 if [ "${YES:-}" != 1 ]; then
   echo
@@ -321,30 +348,71 @@ if [ -n "$SEC_RM" ]; then "${KN[@]}" patch secret gatex-secrets --type merge -p 
 START=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 psql_q() { "${KN[@]}" exec gatex-postgres-0 -c postgres -- sh -c "psql -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -tAc \"$1\""; }
 DB_START=$(psql_q "SELECT now()")   # the database's own clock, for "migrations applied by this upgrade"
+# Image and graceful-shutdown pod spec in one patch: one revision, so `rollout undo` takes both back together.
+ROLL_PATCH="{\"spec\":{\"template\":{\"spec\":{\"terminationGracePeriodSeconds\":$GRACE,\"containers\":[{\"name\":\"gatex\",\"image\":$(json_str "$IMAGE"),\"readinessProbe\":$READY_PROBE}]}}}}"
 if [ "$IMAGE_CHANGE" = 1 ]; then
   step "Roll out $IMAGE (one pod at a time)"
   "${KN[@]}" annotate deployment/gatex kubernetes.io/change-cause="upgrade.sh $STAMP: $CUR_IMAGE -> $IMAGE" --overwrite >/dev/null
-  "${KN[@]}" set image deployment/gatex gatex="$IMAGE"
+  "${KN[@]}" patch deployment gatex --type strategic -p "$ROLL_PATCH"
+elif [ "$SPEC_CHANGE" = 1 ]; then
+  step "Restart the pods for the new settings and pod spec (one at a time)"
+  "${KN[@]}" annotate deployment/gatex kubernetes.io/change-cause="upgrade.sh $STAMP: settings, pod spec" --overwrite >/dev/null
+  "${KN[@]}" patch deployment gatex --type strategic -p "$ROLL_PATCH"
 else
   step "Restart the pods for the new settings (one at a time)"
   "${KN[@]}" annotate deployment/gatex kubernetes.io/change-cause="upgrade.sh $STAMP: settings" --overwrite >/dev/null
   "${KN[@]}" rollout restart deployment/gatex
 fi
-echo "$STAMP $CTX image=$CUR_IMAGE->$IMAGE settings=$CHANGES backup=${DUMP:-none}" >> "$D/upgrade-history.log"
-if [ "$IMAGE_CHANGE" = 1 ]; then
-  # An image nobody has uploaded yet would keep one node out of service for the whole timeout.
-  for _ in $(seq 1 30); do
+echo "$STAMP $CTX image=$CUR_IMAGE->$IMAGE settings=$CHANGES spec=$SPEC_CHANGE backup=${DUMP:-none}" >> "$D/upgrade-history.log"
+if [ "${CUR_GRACE:-0}" -ge "$GRACE" ]; then
+  echo "  旧 Pod 会等进行中的流式请求结束，最长 $STOP_MIN 分钟；它先摘掉流量，新 Pod 就绪后才替换下一个。"
+fi
+
+terminating() { # names of gatex pods that are stopping
+  "${KN[@]}" get pods -l app=gatex -o go-template='{{range .items}}{{if .metadata.deletionTimestamp}}{{.metadata.name}} {{end}}{{end}}'
+}
+progress() {
+  local s; s=$("${KN[@]}" get deployment gatex -o jsonpath='{.status.updatedReplicas} {.status.availableReplicas}')
+  read -r upd avail <<< "$s"
+  printf '  %s  new pods %s/%s, available %s, stopping: %s\n' "$(date +%H:%M:%S)" "${upd:-0}" "$REPLICAS" "${avail:-0}" "$(terminating | wc -w | tr -d ' ')"
+}
+# Each pod waits for its old one to stop (at most GRACE) when its node has no room for two, then starts.
+ROLL_TIMEOUT=$(( REPLICAS * (GRACE + 300) ))
+deadline=$(( $(date +%s) + ROLL_TIMEOUT )); last=0; noted=0; rolled=0
+while :; do
+  if "${KN[@]}" rollout status deployment/gatex --timeout=1s >/dev/null 2>&1; then rolled=1; break; fi
+  if [ "$IMAGE_CHANGE" = 1 ]; then
+    # An image nobody has uploaded yet would keep one node out of service for the whole timeout.
     reasons=$("${KN[@]}" get pods -l app=gatex -o jsonpath='{range .items[*]}{.status.containerStatuses[*].state.waiting.reason}{" "}{.status.initContainerStatuses[*].state.waiting.reason}{" "}{end}')
     case "$reasons" in
       *ErrImagePull*|*ImagePullBackOff*|*InvalidImageName*)
         "${KN[@]}" rollout undo deployment/gatex
         die "the cluster cannot pull $IMAGE (not uploaded yet, wrong name, or a private Harbor project without imagePullSecrets). Rolled back to $CUR_IMAGE; settings written above stay." ;;
     esac
-    if "${KN[@]}" rollout status deployment/gatex --timeout=1s >/dev/null 2>&1; then break; fi
-    sleep 3
-  done
+  fi
+  if [ "$noted" = 0 ] && "${KN[@]}" get pods -l app=gatex -o jsonpath='{range .items[*]}{.status.conditions[?(@.type=="PodScheduled")].reason}{" "}{end}' | grep -q Unschedulable; then
+    echo "  新 Pod 在等旧 Pod 退出：所在节点放不下第二个 GateX Pod，旧 Pod 处理完进行中的请求退出后它自动启动（每个 Pod 多等最长 $STOP_MIN 分钟）。"
+    noted=1
+  fi
+  now=$(date +%s)
+  if [ $((now - last)) -ge 30 ]; then progress; last=$now; fi
+  [ "$now" -lt "$deadline" ] || break
+  sleep 3
+done
+if [ "$rolled" = 1 ]; then
+  # Stopping pods are not counted by the Deployment: the rollout is done while they finish their requests.
+  old=$(terminating)
+  if [ -n "$old" ]; then
+    echo "  new pods ready; waiting for the old pods to finish their in-flight requests (at most $STOP_MIN min): $old"
+    wait_until=$(( $(date +%s) + GRACE + 60 )); last=$(date +%s)
+    while [ -n "$(terminating)" ] && [ "$(date +%s)" -lt "$wait_until" ]; do
+      if [ $(( $(date +%s) - last )) -ge 30 ]; then progress; last=$(date +%s); fi
+      sleep 3
+    done
+    [ -z "$(terminating)" ] || warn "old pods still stopping after $((GRACE + 60)) s: $(terminating)"
+  fi
 fi
-if ! "${KN[@]}" rollout status deployment/gatex --timeout=900s; then
+if [ "$rolled" != 1 ]; then
   "${KN[@]}" get pods -l app=gatex -o wide
   cat >&2 <<EOF
 
@@ -361,6 +429,7 @@ fi
 step "Check"
 "${KN[@]}" get pods -l app=gatex -o custom-columns='POD:.metadata.name,NODE:.spec.nodeName,IMAGE:.spec.containers[0].image,READY:.status.containerStatuses[0].ready,RESTARTS:.status.containerStatuses[0].restartCount'
 printf 'health: '; "${KN[@]}" exec deploy/gatex -c gatex -- wget -q -T 5 -O - http://127.0.0.1:8080/health; echo
+printf 'ready:  '; "${KN[@]}" exec deploy/gatex -c gatex -- wget -q -T 5 -O - http://127.0.0.1:8080/ready; echo
 FAIL=0
 if [ "$IMAGE_CHANGE" = 1 ]; then
   ran=$(psql_q "SELECT string_agg(filename, ' ' ORDER BY filename) FROM schema_migrations WHERE applied_at >= timestamptz '$DB_START'")
@@ -374,7 +443,7 @@ if [ "$IMAGE_CHANGE" = 1 ]; then
   fi
 fi
 echo "request log per pod (want: $([ "$RL_ON" = 1 ] && echo on || echo off)):"
-for p in $("${KN[@]}" get pods -l app=gatex -o jsonpath='{.items[*].metadata.name}'); do
+for p in $("${KN[@]}" get pods -l app=gatex -o go-template='{{range .items}}{{if not .metadata.deletionTimestamp}}{{.metadata.name}} {{end}}{{end}}'); do
   logs=$("${KN[@]}" logs "$p" -c gatex --since-time="$START" 2>/dev/null || true)
   if grep -q 'gatex: request log enabled' <<<"$logs"; then rl=on
   elif grep -q 'request log is enabled but misconfigured' <<<"$logs"; then rl=MISCONFIGURED

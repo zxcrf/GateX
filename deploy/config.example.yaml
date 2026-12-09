@@ -36,6 +36,17 @@ server:
   # Keep-alive idle timeout in seconds.
   # Keep-Alive 空闲连接超时（秒）。
   idle_timeout: 120
+  # Graceful shutdown on SIGTERM: /ready answers 503 and requests are still served for
+  # drain_delay_seconds (load balancers stop sending new requests); then no new connections
+  # and in-flight requests (streams, WebSocket sessions) get up to shutdown_timeout_seconds
+  # to finish. Streams still running then end with their protocol's error event.
+  # Give the process at least drain + timeout + ~30s before it is killed
+  # (Kubernetes terminationGracePeriodSeconds, docker stop -t / stop_grace_period).
+  # 优雅停机：收到 SIGTERM 后 /ready 返回 503、照常服务 drain_delay_seconds 秒；
+  # 之后不再接新连接，进行中的请求（流式、WebSocket）最多再等 shutdown_timeout_seconds 秒；
+  # 到时仍未结束的流按协议发错误事件结束。进程被强杀前的宽限期要不少于两者之和再加约 30 秒。
+  drain_delay_seconds: 10
+  shutdown_timeout_seconds: 600
   # Trusted proxies used when security.trust_forwarded_ip_for_api_key_acl is false.
   # List only the exact proxy addresses that connect directly to Sub2API.
   # Set [] explicitly to disable forwarded-IP trust in high-security mode.

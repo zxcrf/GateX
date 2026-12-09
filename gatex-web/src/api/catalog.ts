@@ -35,6 +35,21 @@ export type SourceHealth = 'healthy' | 'unschedulable' | 'error' | 'disabled' | 
 export const MODEL_TYPES = ['chat', 'embedding', 'rerank', 'image', 'audio', 'video'] as const
 export type ModelType = (typeof MODEL_TYPES)[number]
 
+export const SOURCE_ROLES = ['primary', 'fallback'] as const
+export type SourceRole = (typeof SOURCE_ROLES)[number]
+
+export const MODEL_QOS_MODES = ['inherit', 'off', 'shadow', 'enforce'] as const
+export type ModelQoSMode = (typeof MODEL_QOS_MODES)[number]
+
+export interface CatalogFallbackModel {
+  model_id: number
+  code: string
+  display_name: string
+  platform: string
+  status: CatalogStatus
+  priority: number
+}
+
 /** Upstream channel pricing keys; unset keys are absent. */
 export interface CatalogPrices {
   input_price?: number
@@ -71,6 +86,9 @@ export interface CatalogSource {
   account_status: string
   upstream_model: string
   enabled: boolean
+  source_role?: SourceRole
+  fallback_priority?: number
+  concurrency?: number
   health: SourceHealth
 }
 
@@ -107,6 +125,12 @@ export interface CatalogModelBase {
   /** A publication not yet applied to the gateway (only after a failed reconciliation). */
   pending_action: CatalogPendingAction
   published_at: string | null
+  capped_cm?: number
+  qos_mode?: ModelQoSMode
+  qos_override_enabled?: boolean
+  primary_cm?: number
+  passthrough?: boolean
+  fallback_models?: CatalogFallbackModel[]
   created_at: string
   updated_at: string
   /** The model's 映射 (old names), sorted. */
@@ -210,6 +234,8 @@ export interface SourceBody {
   account_id: number
   upstream_model: string
   enabled?: boolean
+  source_role?: SourceRole
+  fallback_priority?: number
 }
 
 export interface VersionBody {
@@ -310,4 +336,15 @@ export async function setCatalogAccess(id: number, rowVersion: number, access: C
 /** The API key accounts of one platform (required) that can serve a model, with their model mapping. */
 export async function listSourceCandidates(platform: string, signal?: AbortSignal): Promise<CatalogCandidate[]> {
   return (await http.get<CatalogCandidate[]>(`${C}/source-candidates`, { params: { platform }, signal })).data
+}
+
+export async function setCatalogFallbackModels(id: number, rowVersion: number, fallbackModelIds: number[]): Promise<CatalogDetail> {
+  return (await http.put<CatalogDetail>(`${C}/models/${id}/fallback-models`, { row_version: rowVersion, fallback_model_ids: fallbackModelIds })).data
+}
+
+export async function updateCatalogModelQoS(
+  id: number,
+  body: { row_version: number; capped_cm: number; qos_mode: ModelQoSMode; qos_override_enabled: boolean }
+): Promise<CatalogDetail> {
+  return (await http.patch<CatalogDetail>(`${C}/models/${id}/qos`, body)).data
 }

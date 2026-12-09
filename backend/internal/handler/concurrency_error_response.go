@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+
+	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
 const statusClientClosedRequest = 499
@@ -15,6 +17,9 @@ const (
 )
 
 func concurrencyErrorResponse(err error, slotType string) (int, string, string, string) {
+	if status, errType, code, msg, _, ok := service.GatexQoSErrorDetails(err); ok { // GATEX-HOOK
+		return status, errType, code, msg
+	}
 	var waitQueueFullErr *WaitQueueFullError
 	if errors.As(err, &waitQueueFullErr) {
 		return http.StatusTooManyRequests, "rate_limit_error", gatewayQueueFullCode,

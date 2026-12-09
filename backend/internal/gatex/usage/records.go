@@ -181,7 +181,7 @@ const modelExpr = `COALESCE(NULLIF(BTRIM(ul.requested_model), ''), ul.model)`
 
 // modelFilterExpr matches a model filter ($n): the requested name (modelExpr),
 // or a call on a GateX public group (the public group or a subscription
-// plan's, gatex_0029) served as that model. On the public groups
+// plan's, gatex_0031) served as that model. On the public groups
 // usage_logs.model is the standard model an alias (映射) rewrote the call to,
 // so a standard code also finds the calls made through its aliases, by the
 // model each call was actually served as (an alias later moved or deleted

@@ -12,7 +12,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 )
 
-// Subscription plans (订阅套餐, gatex_0029). The platform administrator
+// Subscription plans (订阅套餐, gatex_0031). The platform administrator
 // manages them and assigns them under /admin; every team identity reads the
 // plans (names for labels) and its own pending change under /team.
 const (

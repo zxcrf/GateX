@@ -15,8 +15,10 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/catalog"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/grants"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/providers"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/qos"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/ratelimit"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/reqlog"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/routing"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/subplans"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/teamsvc"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/usage"
@@ -119,6 +121,14 @@ type Deps struct {
 	Grants *grants.Service
 	// Plans is the subscription plans (订阅套餐); nil: the routes are not mounted.
 	Plans *subplans.Service
+	// Routing manages scheduling policy templates. Optional: without it the
+	// /admin/routing-policies routes are not mounted.
+	Routing *routing.Service
+	// RoutingHealthDropped reports cumulative dropped routing health samples. Optional.
+	RoutingHealthDropped func() int64
+	// QoS manages scenario concurrency queues, VIPs, and per-model quotas.
+	// Optional: without it the /admin/qos and /team/qos routes are not mounted.
+	QoS *qos.Service
 	// Live is the deployment's in-flight requests. Optional: without it
 	// /admin/dashboard/live is not mounted.
 	Live LiveSource
@@ -314,4 +324,6 @@ func (a *API) Register(r gin.IRouter) {
 	a.registerCatalog(ad)
 	a.registerProviders(ad)
 	a.registerPlansAdmin(ad)
+	a.registerRouting(ad)
+	a.registerQoS(ad, mgr)
 }

@@ -37,6 +37,8 @@ func (a *API) registerCatalog(ad gin.IRouter) {
 	g.POST("/models/:id/publish", a.publishCatalogModel(false))
 	g.POST("/models/:id/delist", a.publishCatalogModel(true))
 	g.POST("/models/:id/access", a.setCatalogAccess)
+	g.PATCH("/models/:id/qos", a.updateCatalogModelQoS)
+	g.PUT("/models/:id/fallback-models", a.setCatalogFallbackModels)
 	// Aliases (映射): other public names of a standard model; a write on a
 	// served model reconciles like a publication.
 	g.POST("/aliases", a.createCatalogAliases)
@@ -56,13 +58,25 @@ func (a *API) registerCatalog(ad gin.IRouter) {
 /* ---------------- DTOs ---------------- */
 
 type catalogSourceDTO struct {
-	AccountID       int64  `json:"account_id"`
-	AccountName     string `json:"account_name"`
-	AccountPlatform string `json:"account_platform"`
-	AccountStatus   string `json:"account_status"`
-	UpstreamModel   string `json:"upstream_model"`
-	Enabled         bool   `json:"enabled"`
-	Health          string `json:"health"`
+	AccountID        int64  `json:"account_id"`
+	AccountName      string `json:"account_name"`
+	AccountPlatform  string `json:"account_platform"`
+	AccountStatus    string `json:"account_status"`
+	UpstreamModel    string `json:"upstream_model"`
+	Enabled          bool   `json:"enabled"`
+	SourceRole       string `json:"source_role"`
+	FallbackPriority int    `json:"fallback_priority"`
+	Concurrency      int    `json:"concurrency"`
+	Health           string `json:"health"`
+}
+
+type catalogFallbackModelDTO struct {
+	ModelID     int64  `json:"model_id"`
+	Code        string `json:"code"`
+	DisplayName string `json:"display_name"`
+	Platform    string `json:"platform"`
+	Status      string `json:"status"`
+	Priority    int    `json:"priority"`
 }
 
 type catalogVersionDTO struct {
@@ -96,10 +110,16 @@ type catalogModelDTO struct {
 	GrantCount int `json:"grant_count"`
 	// PendingAction: a publication not yet applied upstream ("" none, publish,
 	// delist); last_publish_error says why when a reconciliation failed.
-	PendingAction string     `json:"pending_action"`
-	PublishedAt   *time.Time `json:"published_at"`
-	CreatedAt     time.Time  `json:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
+	PendingAction      string                    `json:"pending_action"`
+	PublishedAt        *time.Time                `json:"published_at"`
+	CappedCM           int                       `json:"capped_cm"`
+	QoSMode            string                    `json:"qos_mode"`
+	QoSOverrideEnabled bool                      `json:"qos_override_enabled"`
+	PrimaryCM          int                       `json:"primary_cm"`
+	Passthrough        bool                      `json:"passthrough"`
+	FallbackModels     []catalogFallbackModelDTO `json:"fallback_models"`
+	CreatedAt          time.Time                 `json:"created_at"`
+	UpdatedAt          time.Time                 `json:"updated_at"`
 	// Aliases: the model's other public names (映射), sorted.
 	Aliases []string `json:"aliases"`
 }
@@ -193,22 +213,43 @@ type catalogCandidateDTO struct {
 }
 
 func toCatalogModel(m *catalog.Model) catalogModelDTO {
+	fbs := make([]catalogFallbackModelDTO, 0, len(m.FallbackModels))
+	for _, fb := range m.FallbackModels {
+		fbs = append(fbs, catalogFallbackModelDTO{
+			ModelID:     fb.ModelID,
+			Code:        fb.Code,
+			DisplayName: fb.DisplayName,
+			Platform:    fb.Platform,
+			Status:      fb.Status,
+			Priority:    fb.Priority,
+		})
+	}
+	qosMode := m.QoSMode
+	if qosMode == "" {
+		qosMode = catalog.QoSModeInherit
+	}
 	return catalogModelDTO{
-		ID:               m.ID,
-		Code:             m.Code,
-		Platform:         m.Platform,
-		Status:           m.Status,
-		Access:           m.Access,
-		RowVersion:       m.RowVersion,
-		LastPublishError: m.LastPublishError,
-		CodeLocked:       m.PublishedVersionID != nil,
-		PendingDraft:     catalog.PendingDraft(m),
-		GrantCount:       m.GrantCount,
-		PendingAction:    m.PendingAction,
-		PublishedAt:      m.PublishedAt,
-		CreatedAt:        m.CreatedAt,
-		UpdatedAt:        m.UpdatedAt,
-		Aliases:          stringsOrEmpty(m.Aliases),
+		ID:                 m.ID,
+		Code:               m.Code,
+		Platform:           m.Platform,
+		Status:             m.Status,
+		Access:             m.Access,
+		RowVersion:         m.RowVersion,
+		LastPublishError:   m.LastPublishError,
+		CodeLocked:         m.PublishedVersionID != nil,
+		PendingDraft:       catalog.PendingDraft(m),
+		GrantCount:         m.GrantCount,
+		PendingAction:      m.PendingAction,
+		PublishedAt:        m.PublishedAt,
+		CappedCM:           m.CappedCM,
+		QoSMode:            qosMode,
+		QoSOverrideEnabled: m.QoSOverrideEnabled,
+		PrimaryCM:          m.PrimaryCM,
+		Passthrough:        m.Passthrough,
+		FallbackModels:     fbs,
+		CreatedAt:          m.CreatedAt,
+		UpdatedAt:          m.UpdatedAt,
+		Aliases:            stringsOrEmpty(m.Aliases),
 	}
 }
 
@@ -227,9 +268,13 @@ func toCatalogVersion(v *catalog.Version) *catalogVersionDTO {
 		ContextWindow: v.ContextWindow, Description: v.Description, BillingMode: v.BillingMode, Prices: v.Prices,
 		Frozen: v.FrozenAt != nil, UpdatedAt: v.UpdatedAt, Sources: make([]catalogSourceDTO, 0, len(v.Sources))}
 	for _, s := range v.Sources {
+		role := s.SourceRole
+		if role == "" {
+			role = catalog.RolePrimary
+		}
 		out.Sources = append(out.Sources, catalogSourceDTO{AccountID: s.AccountID, AccountName: s.AccountName,
 			AccountPlatform: s.AccountPlatform, AccountStatus: s.AccountStatus, UpstreamModel: s.UpstreamModel,
-			Enabled: s.Enabled, Health: s.Health})
+			Enabled: s.Enabled, SourceRole: role, FallbackPriority: s.FallbackPriority, Concurrency: s.Concurrency, Health: s.Health})
 	}
 	return out
 }
@@ -264,11 +309,19 @@ type catalogSourceReq struct {
 	AccountID     int64  `json:"account_id"`
 	UpstreamModel string `json:"upstream_model"`
 	// Enabled defaults to true.
-	Enabled *bool `json:"enabled"`
+	Enabled          *bool  `json:"enabled"`
+	SourceRole       string `json:"source_role"`
+	FallbackPriority int    `json:"fallback_priority"`
 }
 
 func (r catalogSourceReq) input() catalog.SourceInput {
-	return catalog.SourceInput{AccountID: r.AccountID, UpstreamModel: r.UpstreamModel, Enabled: r.Enabled == nil || *r.Enabled}
+	return catalog.SourceInput{
+		AccountID:        r.AccountID,
+		UpstreamModel:    r.UpstreamModel,
+		Enabled:          r.Enabled == nil || *r.Enabled,
+		SourceRole:       r.SourceRole,
+		FallbackPriority: r.FallbackPriority,
+	}
 }
 
 func sourceInputs(rs []catalogSourceReq) []catalog.SourceInput {
@@ -310,6 +363,18 @@ type catalogAccessReq struct {
 type catalogAddSourceReq struct {
 	RowVersion int64 `json:"row_version" binding:"required,gt=0"`
 	catalogSourceReq
+}
+
+type catalogQoSReq struct {
+	RowVersion         int64   `json:"row_version" binding:"required,gt=0"`
+	CappedCM           *int    `json:"capped_cm"`
+	QoSMode            *string `json:"qos_mode"`
+	QoSOverrideEnabled *bool   `json:"qos_override_enabled"`
+}
+
+type catalogFallbackModelsReq struct {
+	RowVersion       int64   `json:"row_version" binding:"required,gt=0"`
+	FallbackModelIDs []int64 `json:"fallback_model_ids"`
 }
 
 // catalogAliasCreateReq adds one or more old names to a standard model, all
@@ -646,6 +711,45 @@ func (a *API) setCatalogAccess(c *gin.Context) {
 	}
 	d, err := a.d.Catalog.SetAccess(c.Request.Context(), actorMemberID(c), id, req.RowVersion, strings.TrimSpace(req.Access))
 	catalogDone(c, d, err)
+}
+
+func (a *API) updateCatalogModelQoS(c *gin.Context) {
+	id, ok := pathID(c, "id")
+	if !ok {
+		return
+	}
+	var req catalogQoSReq
+	if !bindJSON(c, &req) {
+		return
+	}
+	d, err := a.d.Catalog.UpdateQoS(c.Request.Context(), actorMemberID(c), id, catalog.UpdateQoSInput{
+		RowVersion:         req.RowVersion,
+		CappedCM:           req.CappedCM,
+		QoSMode:            req.QoSMode,
+		QoSOverrideEnabled: req.QoSOverrideEnabled,
+	})
+	if err != nil {
+		catalogFail(c, err)
+		return
+	}
+	response.Success(c, toCatalogDetail(d))
+}
+
+func (a *API) setCatalogFallbackModels(c *gin.Context) {
+	id, ok := pathID(c, "id")
+	if !ok {
+		return
+	}
+	var req catalogFallbackModelsReq
+	if !bindJSON(c, &req) {
+		return
+	}
+	d, err := a.d.Catalog.SetFallbackModels(c.Request.Context(), actorMemberID(c), id, req.RowVersion, req.FallbackModelIDs)
+	if err != nil {
+		catalogFail(c, err)
+		return
+	}
+	response.Success(c, toCatalogDetail(d))
 }
 
 // reconcileCatalog (重新对账) writes the whole target state again. When some

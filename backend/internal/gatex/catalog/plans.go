@@ -12,7 +12,7 @@ import (
 )
 
 // Plan is one subscription plan (订阅套餐, gatex_subscription_plans, migration
-// gatex_0029) as the catalog serves it: an upstream group of the subscription
+// gatex_0031) as the catalog serves it: an upstream group of the subscription
 // type, kept equal to the public group (allowlist, routes, the channel
 // binding, the source accounts), whose quota is the plan's. Plans differ only
 // in their quota.

@@ -160,7 +160,7 @@ ORDER BY m.native_user_id, gm.code`)
 }
 
 // loadPublicGroups reads the public group id (0 while none exists) and the
-// group ids of the subscription plans made so far (gatex_0029), by plan id.
+// group ids of the subscription plans made so far (gatex_0031), by plan id.
 func loadPublicGroups(ctx context.Context, db *sql.DB) (int64, []int64, error) {
 	var id sql.NullInt64
 	err := db.QueryRowContext(ctx, `SELECT group_id FROM gatex_public_gateway WHERE id = 1`).Scan(&id)

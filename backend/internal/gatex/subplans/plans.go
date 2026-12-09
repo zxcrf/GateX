@@ -1,5 +1,5 @@
 // Package subplans is GateX's subscription plans (订阅套餐 / 档位: Plus, Pro,
-// Max ...), migration gatex_0029. A plan is one upstream group of the
+// Max ...), migration gatex_0031. A plan is one upstream group of the
 // subscription type that the catalog reconciliation serves like the public
 // group; plans differ only in their daily / weekly / monthly quota. A member
 // holds one plan at a time. Assigning another plan follows the large AI

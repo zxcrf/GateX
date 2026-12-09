@@ -102,7 +102,7 @@ const (
 const (
 	PublicGroupName = "gatex-public"
 	// SubscriptionGroupName is the group of the first subscription plan (订阅,
-	// migrations gatex_0028 and gatex_0029): the same catalog as the public
+	// migrations gatex_0028 and gatex_0031): the same catalog as the public
 	// group, of upstream's subscription type, so a key bound to it is billed
 	// against the member's subscription quota instead of the balance. Every
 	// plan's group name starts with it (SubscriptionGroupNameFor).
@@ -279,21 +279,45 @@ func (s *Service) publishable(ctx context.Context, m *Model, v *Version) error {
 		return fmt.Errorf("%w: %w", ErrNotPublishable, invalid("prices.per_request_price", "required to publish"))
 	}
 	var srcs []SourceInput
+	var fallbackIDs []int64
+	primaryCount := 0
 	for _, x := range v.Sources {
 		if x.Enabled {
-			srcs = append(srcs, SourceInput{AccountID: x.AccountID, UpstreamModel: x.UpstreamModel, Enabled: true})
+			role := normalizeSourceRole(x.SourceRole)
+			srcs = append(srcs, SourceInput{
+				AccountID:        x.AccountID,
+				UpstreamModel:    x.UpstreamModel,
+				Enabled:          true,
+				SourceRole:       role,
+				FallbackPriority: x.FallbackPriority,
+			})
+			if role == RoleFallback {
+				fallbackIDs = append(fallbackIDs, x.AccountID)
+			} else {
+				primaryCount++
+			}
 		}
 	}
-	if len(srcs) == 0 {
-		return fmt.Errorf("%w: %w", ErrNotPublishable, invalid("sources", "an enabled source is required to publish"))
+	if primaryCount == 0 {
+		return fmt.Errorf("%w: %w", ErrNotPublishable, invalid("sources", "at least one enabled primary source is required to publish"))
 	}
 	accs := newAccountSet(s.accounts, s.db)
 	if err := accs.check(ctx, m.Platform, srcs); err != nil {
 		return err
 	}
+	if err := s.checkOverflowFallbackSources(ctx, accs, srcs); err != nil {
+		return err
+	}
 	for _, x := range srcs {
 		if up, ok := mappingOf(accs.byID[x.AccountID].Credentials)[m.Code]; !ok || up != x.UpstreamModel {
 			return sourceErr(x.AccountID, ErrNotInProviderMapping)
+		}
+	}
+	if len(fallbackIDs) > 0 {
+		if fn := s.fallbackCheck.Load(); fn != nil {
+			if err := (*fn)(ctx, m.ID, fallbackIDs); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

@@ -13,8 +13,12 @@
 # 4. upgrade.sh again: nothing to do.
 # 5. upgrade.sh with an image nobody can pull: rolls back by itself, the cluster keeps running.
 # 6. upgrade.sh with ES_URL=off: request log off on every pod.
+# 7. Graceful shutdown: a 3-minute stream (slow mock upstream, one chunk a second) through the NodePort while
+#    `kubectl rollout restart` replaces every pod. The stream ends normally (every chunk, [DONE], no read
+#    error) and its usage is recorded; short requests sent all along all succeed.
 set -euo pipefail
 
+CI=$(cd "$(dirname "$0")" && pwd)
 BUNDLE=$(cd "$1" && pwd); NEW_TAR=$2; PREV_BUNDLE=${3:-}
 CLUSTER=${KIND_CLUSTER:-gatex}
 WORK=${WORK:-$(mktemp -d)}
@@ -89,6 +93,8 @@ printf 'ES_URL=%s\n' "$ES_URL" > upgrade.env
 "${U[@]}" | tee "$WORK/run3.log"
 grep -q 'index replicas: 0 (automatic' "$WORK/run3.log" || fail "replicas were not chosen automatically"
 [ "$("${K[@]}" get deploy gatex -o jsonpath='{.spec.template.spec.containers[0].image}')" = "gatex:$NEW_TAG" ] || fail "image not upgraded"
+graceful_spec() { "${K[@]}" get deploy gatex -o jsonpath='{.spec.template.spec.terminationGracePeriodSeconds} {.spec.template.spec.containers[0].readinessProbe.httpGet.path}'; }
+[ "$(graceful_spec)" = "660 /ready" ] || fail "graceful-shutdown pod spec not applied: $(graceful_spec)"
 docker exec gx-e2e-es curl -s 'http://127.0.0.1:9200/_index_template/gatex-body-log' | grep -q '"number_of_replicas":"0"' \
   || fail "GateX did not install its index template with 0 replicas"
 
@@ -100,11 +106,57 @@ step "5. upgrade.sh with an image nobody can pull"
 if env KUBE_CONTEXT="$CTX" IMAGE=gatex:no-such-tag YES=1 ./upgrade.sh; then fail "upgrade to a missing image succeeded"; fi
 "${K[@]}" rollout status deployment/gatex --timeout=300s
 [ "$("${K[@]}" get deploy gatex -o jsonpath='{.spec.template.spec.containers[0].image}')" = "gatex:$NEW_TAG" ] || fail "not rolled back"
+[ "$(graceful_spec)" = "660 /ready" ] || fail "rollback lost the graceful-shutdown pod spec: $(graceful_spec)"
 
 step "6. upgrade.sh: ES_URL=off"
 printf 'ES_URL=off\n' > upgrade.env
 "${U[@]}" | tee "$WORK/run6.log"
 grep -q 'request log per pod (want: off)' "$WORK/run6.log" || fail "request log was not switched off"
-
 docker rm -f gx-e2e-es >/dev/null
+
+step "7. kubectl rollout restart during a long stream"
+LONG=180   # chunks, one a second: outlasts replacing all three pods
+docker rm -f gx-e2e-slow >/dev/null 2>&1 || true
+docker run -d --name gx-e2e-slow --network kind -v "$CI:/ci:ro" python:3.12-alpine python3 /ci/slow-upstream.py 8000 >/dev/null
+SLOW_IP=$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}}' gx-e2e-slow)
+NODE_IP=$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}}' "$CLUSTER-control-plane")
+BASE=http://$NODE_IP:30080   # the NodePort, as the site's front proxy reaches it
+KEY=sk-e2e-graceful-$(openssl rand -hex 16)
+"${K[@]}" exec -i gatex-postgres-0 -c postgres -- \
+  sh -c 'psql -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v base_url="$1" -v api_key="$2"' \
+  sh "http://$SLOW_IP:8000" "$KEY" < "$CI/e2e-slow-upstream.sql" >/dev/null
+PY=(docker run --rm --network kind -v "$CI:/ci:ro" python:3.12-alpine python3 /ci/stream-client.py)
+"${PY[@]}" stream "$BASE" "$KEY" 2 || fail "a request through the slow upstream does not work"
+
+before=$("${K[@]}" get pods -l app=gatex -o jsonpath='{.items[*].metadata.name}')
+"${PY[@]}" stream "$BASE" "$KEY" "$LONG" > "$WORK/run7-long.json" 2>&1 &
+long_pid=$!
+sleep 5
+"${PY[@]}" short "$BASE" "$KEY" 100 4 > "$WORK/run7-short.json" 2>&1 &
+short_pid=$!
+"${K[@]}" rollout restart deployment/gatex
+"${K[@]}" rollout status deployment/gatex --timeout=600s || fail "rollout restart did not finish"
+kill -0 "$long_pid" 2>/dev/null || fail "the stream ended before the rollout finished: $(cat "$WORK/run7-long.json")"
+stopping=$("${K[@]}" get pods -l app=gatex -o go-template='{{range .items}}{{if .metadata.deletionTimestamp}}{{.metadata.name}} {{end}}{{end}}')
+echo "all pods replaced while the stream runs; still stopping: ${stopping:-none}"
+[ -n "$stopping" ] || fail "no old pod is waiting for the in-flight stream"
+for p in $stopping; do
+  "${K[@]}" logs "$p" -c gatex 2>/dev/null | grep -E 'shutdown\.(signal_received|drain_started|http_shutdown_started|waiting)' | cut -c1-260 || true
+done
+if wait "$long_pid"; then cat "$WORK/run7-long.json"
+else cat "$WORK/run7-long.json"; fail "the stream did not end normally across the rolling restart"; fi
+if wait "$short_pid"; then cat "$WORK/run7-short.json"
+else cat "$WORK/run7-short.json"; fail "short requests failed during the rolling restart"; fi
+for _ in $(seq 1 60); do
+  left=""
+  for p in $before; do "${K[@]}" get pod "$p" >/dev/null 2>&1 && left="$left $p"; done
+  [ -n "$left" ] || break
+  sleep 2
+done
+[ -z "$left" ] || fail "old pods did not exit after their stream ended:$left"
+used=$("${K[@]}" exec gatex-postgres-0 -c postgres -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "SELECT max(output_tokens) FROM usage_logs WHERE api_key_id = (SELECT id FROM api_keys WHERE key = '"'"'$1'"'"')"' sh "$KEY")
+echo "largest output_tokens recorded for the e2e key: $used"
+[ "$used" = "$LONG" ] || fail "usage of the long stream not recorded in full (got ${used:-none}, want $LONG)"
+docker rm -f gx-e2e-slow >/dev/null
+
 step "E2E PASSED"

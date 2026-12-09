@@ -157,7 +157,43 @@ describe('vendor edit', () => {
     const c = blankVendor()
     applyPreset(c, 'openai', false)
     expect(vendorCreate(c)).not.toHaveProperty('proxy_id')
-    expect(vendorCreate(c)).toMatchObject({ openai_protocol: 'responses', priority: 1, concurrency: 10, load_factor: 0 })
+    expect(vendorCreate(c)).toMatchObject({
+      openai_protocol: 'responses',
+      priority: 1,
+      concurrency: 10,
+      load_factor: 0,
+      region: 'internal',
+      performance_tier: 'normal',
+      ttft_p99_threshold_ms: 0,
+      max_data_level: 0
+    })
+  })
+
+  it('validates and maps routing attributes (region, performance_tier, ttft_p99_threshold_ms, max_data_level)', () => {
+    const f = {
+      ...blankVendor(),
+      preset: 'openai',
+      name: 'ext',
+      base_url: 'https://api.openai.com/v1',
+      api_key: 'k',
+      region: 'external' as const,
+      performance_tier: 'fast' as const,
+      ttft_p99_threshold_ms: '700000',
+      max_data_level: '101'
+    }
+    expect(validateVendorStep(f, 1, false, 'openai')).toEqual({
+      ttft_p99_threshold_ms: 'ttftP99Invalid',
+      max_data_level: 'maxDataLevelInvalid'
+    })
+    f.ttft_p99_threshold_ms = '2500'
+    f.max_data_level = '3'
+    expect(validateVendorStep(f, 1, false, 'openai')).toEqual({})
+    expect(vendorCreate(f)).toMatchObject({
+      region: 'external',
+      performance_tier: 'fast',
+      ttft_p99_threshold_ms: 2500,
+      max_data_level: 3
+    })
   })
 
   it('what counts as a credentials change: a new key, another address, another OpenAI protocol', () => {

@@ -14,7 +14,7 @@ import (
 
 func ptr(v float64) *float64 { return &v }
 
-// addPlan inserts a subscription plan as the plans API does (gatex_0029): the
+// addPlan inserts a subscription plan as the plans API does (gatex_0031): the
 // first plan's group is SubscriptionGroupName, the others' their own.
 func (e *env) addPlan(name string, tier int, l catalog.Limits) int64 {
 	e.t.Helper()

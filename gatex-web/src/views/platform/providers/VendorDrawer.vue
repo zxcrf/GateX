@@ -55,6 +55,16 @@
               <GxInput id="vd-load-factor" v-model="form.load_factor" :label="t('platform.providers.form.loadFactor')" :error="msg('load_factor')" :placeholder="t('platform.providers.onboard.weightDefault')" inputmode="numeric" data-test="vd-load-factor" />
               <GxInput id="vd-concurrency" v-model="form.concurrency" :label="t('platform.providers.form.concurrency')" :error="msg('concurrency')" inputmode="numeric" required data-test="vd-concurrency" />
             </div>
+            <div>
+              <label for="vd-region" class="gx-form-label">{{ t('platform.providers.onboard.region') }}</label>
+              <GxSelect id="vd-region" v-model="form.region" :options="regionOptions" :searchable="false" data-test="vd-region" />
+            </div>
+            <div>
+              <label for="vd-tier" class="gx-form-label">{{ t('platform.providers.onboard.performanceTier') }}</label>
+              <GxSelect id="vd-tier" v-model="form.performance_tier" :options="tierOptions" :searchable="false" data-test="vd-tier" />
+            </div>
+            <GxInput id="vd-ttft-p99" v-model="form.ttft_p99_threshold_ms" :label="t('platform.providers.onboard.ttftP99ThresholdMs')" :error="msg('ttft_p99_threshold_ms')" :placeholder="t('platform.providers.onboard.ttftP99Placeholder')" inputmode="numeric" data-test="vd-ttft-p99" />
+            <GxInput id="vd-data-level" v-model="form.max_data_level" :label="t('platform.providers.onboard.maxDataLevel')" :error="msg('max_data_level')" :placeholder="t('platform.providers.onboard.maxDataLevelPlaceholder')" inputmode="numeric" data-test="vd-data-level" />
           </div>
         </section>
 
@@ -152,7 +162,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { errorKey, errorMessage } from '@/api/errors'
-import { createProvider, getProvider, MODEL_TYPES, OPENAI_PROTOCOLS, updateProvider, type DiscoverModelsBody, type ProviderDraft, type ProviderItem } from '@/api/providers'
+import { createProvider, getProvider, MODEL_TYPES, OPENAI_PROTOCOLS, PROVIDER_REGIONS, PROVIDER_TIERS, updateProvider, type DiscoverModelsBody, type ProviderDraft, type ProviderItem } from '@/api/providers'
 import type { ApiError } from '@/api/types'
 import { GxButton, GxConfirmDialog, GxDrawer, GxInput, GxSelect, GxToggle, useToast } from '@/components/base'
 import { GxIcon } from '@/components/icons'
@@ -217,6 +227,8 @@ const presetOptions = computed(() => {
 })
 const typeOptions = computed(() => MODEL_TYPES.map((m) => ({ value: m, label: t(`catalogAdmin.modelType.${m}`) })))
 const protocolOptions = computed(() => OPENAI_PROTOCOLS.map((p) => ({ value: p, label: t(`platform.providers.onboard.protocolName.${p}`) })))
+const regionOptions = computed(() => PROVIDER_REGIONS.map((r) => ({ value: r, label: t(`platform.providers.region.${r}`) })))
+const tierOptions = computed(() => PROVIDER_TIERS.map((v) => ({ value: v, label: t(`platform.providers.tier.${v}`) })))
 
 /** 从上游获取: a saved account is read as stored; a new one from the connection typed so far. */
 const discoverBody = computed<DiscoverModelsBody | null>(() => {

@@ -27,7 +27,7 @@ describe('visibleMenu (docs/gatex/v1-plan.md section 2)', () => {
   it('a platform admin (who is also a team admin) sees every section; there is no 高级控制台 section', () => {
     expect(sections(['platform_admin', 'team_admin'])).toEqual(['overview', 'models', 'billing', 'team', 'system'])
     expect(keys(['platform_admin', 'team_admin'], ALL)).toEqual(
-      expect.arrayContaining(['dashboard', 'p-ops', 'keys', 'p-accounts', 'p-models', 'p-routing', 'limits', 'usage', 'bills', 'team-manage', 'model-grants', 'p-people', 'p-announcements', 'p-audit', 'p-usage-audit', 'p-system', 'p-settings'])
+      expect.arrayContaining(['dashboard', 'p-ops', 'keys', 'p-accounts', 'p-models', 'p-qos-queues', 'p-routing-policies', 'limits', 'usage', 'bills', 'team-manage', 'model-grants', 'p-people', 'p-announcements', 'p-audit', 'p-usage-audit', 'p-system', 'p-settings', 'p-higress-import'])
     )
     expect(keys(['platform_admin', 'team_admin'], ALL)).not.toContain('console')
   })
@@ -80,9 +80,9 @@ describe('visibleMenu (docs/gatex/v1-plan.md section 2)', () => {
     expect(visibleMenu(items, ['platform_admin'], { model_plaza_enabled: true })).toHaveLength(1)
   })
 
-  it('模型目录 is one entry per role: the platform administrator gets the managed catalog, after 模型供应商 and before 路由策略 (AIStack order)', () => {
+  it('模型目录 is one entry per role: the platform administrator gets the managed catalog, after 模型供应商 and before 资源队列', () => {
     const models = (roles: Role[]) => visibleMenu(menu, roles).find((s) => s.key === 'models')!.children!.map((c) => c.key)
-    expect(models(['platform_admin', 'team_admin'])).toEqual(['p-accounts', 'p-models', 'p-routing', 'limits'])
+    expect(models(['platform_admin', 'team_admin'])).toEqual(['p-accounts', 'p-models', 'p-qos-queues', 'p-routing-policies', 'limits'])
     expect(models(['team_admin'])).toEqual(['catalog'])
     expect(models(['team_member'])).toEqual(['catalog'])
     const managed = menu.flatMap((s) => s.children ?? []).find((i) => i.key === 'p-models')!
@@ -115,8 +115,10 @@ describe('visibleMenu (docs/gatex/v1-plan.md section 2)', () => {
     expect(all.find((i) => i.key === 'keys')!.activeFor).toEqual(['/keys'])
   })
 
-  it('路由策略 is native for the platform administrator', () => {
-    expect(flat(menu).find((i) => i.key === 'p-routing')).toMatchObject({ to: '/platform/routing', roles: ['platform_admin'] })
+  it('资源队列与调度策略 are native for the platform administrator; 废弃路由策略 is hidden from sidebar menu', () => {
+    expect(flat(menu).find((i) => i.key === 'p-qos-queues')).toMatchObject({ to: '/platform/qos-queues', activeFor: ['/platform/qos-queues'], roles: ['platform_admin'] })
+    expect(flat(menu).find((i) => i.key === 'p-routing-policies')).toMatchObject({ to: '/platform/routing-policies', roles: ['platform_admin'] })
+    expect(flat(menu).find((i) => i.key === 'p-routing')).toBeUndefined()
   })
 
   it('团队用量 is gone: team roles get 仪表盘 under 总览 (opening on 团队), and 调用明细 is one entry for all of its scopes', () => {
