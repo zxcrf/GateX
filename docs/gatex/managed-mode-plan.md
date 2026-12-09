@@ -20,7 +20,7 @@
 | 目标 | 按第 2 节的设计实现三个切片 S1、S2、S3，每个切片一个 PR。 |
 | 范围 | 可改：`backend/internal/gatex/**`、`backend/internal/server/middleware/gatex_*.go`、上游文件里带 `// GATEX-HOOK` 标记的单行挂钩（只新增这类挂钩行，不改上游其他逻辑）、`backend/migrations/gatex_0031_*.sql` 起的新迁移、`gatex-web/src/**`、`docs/gatex/**`。 |
 | 不做 | 不碰任何部署环境（DMZ、预览实例、客户现场）；不改 `deploy/k8s` 以外的部署脚本；不合并 PR；不改其他分支。 |
-| 执行上下文 | 仓库 `zxcrf/GateX`。每个切片从最新的 `origin/main` 拉分支：`feat/admin-key-manage`（S1）、`feat/key-model-scope`（S2）、`feat/managed-mode`（S3）。S2 在 S1 合并后开始，S3 在 S2 合并后开始；前一个还没合并时，可以基于前一个分支开发，PR 的 base 仍然是 `main`。 |
+| 执行上下文 | 仓库 `zxcrf/GateX`。对应的 issue：S1 #57、S2 #58、S3 #59，PR 描述里写 `Closes #N`。每个切片从最新的 `origin/main` 拉分支：`feat/admin-key-manage`（S1）、`feat/key-model-scope`（S2）、`feat/managed-mode`（S3）。S2 在 S1 合并后开始，S3 在 S2 合并后开始；前一个还没合并时，可以基于前一个分支开发，PR 的 base 仍然是 `main`。 |
 | 模式与模型 | 单会话顺序执行，Opus。不开子代理（递归委派：关闭）；不调用转发整段对话的审查工具（关闭）。 |
 | 输出 | 每个切片结束时在会话里回报：PR 链接、改了哪些文件、新增的迁移、测试命令和结果（原样贴失败输出）、没做完的和待决事项。 |
 | 验收 | 第 4 节逐条通过，并且 PR 的 CI 绿（`shell` 检查是已知的环境问题，失败可以不管）。 |
