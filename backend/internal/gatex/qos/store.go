@@ -492,7 +492,7 @@ WHERE o.queue_id = $1`, queueID)
 		if r.minPct > 0 {
 			if _, err := tx.ExecContext(ctx, `
 INSERT INTO gatex_qos_model_overrides (model_id, queue_id, min_pct, max_pct, updated_at)
-VALUES ($1, $2, $3, GREATEST($3, 100), NOW())
+VALUES ($1, $2, $3::smallint, GREATEST($3::smallint, 100::smallint), NOW())
 ON CONFLICT (model_id, queue_id) DO UPDATE
 SET min_pct = LEAST(100, gatex_qos_model_overrides.min_pct + EXCLUDED.min_pct),
     max_pct = GREATEST(gatex_qos_model_overrides.max_pct, LEAST(100, gatex_qos_model_overrides.min_pct + EXCLUDED.min_pct)),
