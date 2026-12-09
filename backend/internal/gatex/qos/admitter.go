@@ -1082,10 +1082,10 @@ type leaseHeartbeat struct {
 	apiKeyID int64
 	reqID    string
 
-	mu        sync.Mutex
-	model     string
-	dyedQID   int64
-	hasModel  bool
+	mu       sync.Mutex
+	model    string
+	dyedQID  int64
+	hasModel bool
 
 	stopOnce sync.Once
 	cancel   context.CancelFunc
@@ -1219,8 +1219,8 @@ func (s *Service) RedisLiveCountsBatch(ctx context.Context, models []string, qid
 		wait *redis.IntCmd
 	}
 	type modelCmds struct {
-		tot  *redis.IntCmd
-		byQ  map[int64]qCmds
+		tot *redis.IntCmd
+		byQ map[int64]qCmds
 	}
 	cmds := make(map[string]modelCmds, len(models))
 	for _, m := range models {

@@ -14,15 +14,15 @@ import (
 )
 
 const (
-	healthKeyPrefix         = "gatex:routing:health:"
-	healthRedisTTLSeconds   = 1800 // 30m idle expiry
-	healthL1TTL             = 3 * time.Second
-	healthReadTimeout       = 100 * time.Millisecond
-	healthWriteTimeout      = 500 * time.Millisecond
-	healthAsyncQueueSize    = 4096
-	healthAsyncBatchSize    = 64
-	healthAlphaError        = 0.20
-	healthAlphaLatency      = 0.25
+	healthKeyPrefix       = "gatex:routing:health:"
+	healthRedisTTLSeconds = 1800 // 30m idle expiry
+	healthL1TTL           = 3 * time.Second
+	healthReadTimeout     = 100 * time.Millisecond
+	healthWriteTimeout    = 500 * time.Millisecond
+	healthAsyncQueueSize  = 4096
+	healthAsyncBatchSize  = 64
+	healthAlphaError      = 0.20
+	healthAlphaLatency    = 0.25
 )
 
 // TTFTWindowSample is one timestamped first-token measurement in ms.

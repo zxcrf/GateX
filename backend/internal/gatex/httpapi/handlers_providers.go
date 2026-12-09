@@ -376,7 +376,7 @@ func (a *API) createProvider(c *gin.Context) {
 		Platform: req.Platform, AccountMode: req.AccountMode, OpenAIProtocol: req.OpenAIProtocol, FillMissingUser: req.FillMissingUser, Vendor: req.Vendor, VendorName: req.VendorName, BaseURL: req.BaseURL,
 		APIKey: req.APIKey, MetricsURL: req.MetricsURL, Region: req.Region, PerformanceTier: req.PerformanceTier,
 		TTFTP99ThresholdMs: req.TTFTP99ThresholdMs, MaxDataLevel: req.MaxDataLevel,
-		Models: modelInputs(req.Models), Schedule: req.providerScheduleReq.input(),
+		Models: modelInputs(req.Models), Schedule: req.input(),
 		CreateDrafts: req.CreateDrafts})
 	if err != nil {
 		providerFail(c, err)

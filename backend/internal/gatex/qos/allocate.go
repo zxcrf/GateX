@@ -19,15 +19,15 @@ type SlotSpec struct {
 // AllocatedSlot holds the computed integer concurrency bounds for a single queue
 // at a given model concurrency C_m.
 type AllocatedSlot struct {
-	QueueID        int64
-	Priority       int
-	MinSlots       int
-	MaxSlots       int
-	MaxWaitMs      int64
-	OverflowMode   string
-	HardReserve    bool
-	PerKeyMax      int
-	State          string
+	QueueID      int64
+	Priority     int
+	MinSlots     int
+	MaxSlots     int
+	MaxWaitMs    int64
+	OverflowMode string
+	HardReserve  bool
+	PerKeyMax    int
+	State        string
 }
 
 // RedisSpec returns the compact colon-delimited value stored in qos:{m}:meta.

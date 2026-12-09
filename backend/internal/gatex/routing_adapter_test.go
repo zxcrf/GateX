@@ -67,8 +67,8 @@ func TestRoutingEngineAdapter_NoTypedNilAndRoundTrip(t *testing.T) {
 
 	// ModeWeight returns a non-nil WeightSelection supporting Commit/Cancel.
 	outWt := ad.RankCandidates(ctx, service.GatexRoutingInput{
-		ModelCode: "deepseek-r1",
-		PolicyID:  2,
+		ModelCode:  "deepseek-r1",
+		PolicyID:   2,
 		InFallback: true,
 		Candidates: []service.GatexRoutingCandidate{
 			{AccountID: 1, Priority: 1, Concurrency: 5},

@@ -263,9 +263,10 @@ func (s *Service) Reload(ctx context.Context) error {
 		rctx, cancel := context.WithTimeout(ctx, time.Second)
 		got, err := s.hot.Get(rctx, versionKey).Result()
 		cancel()
-		if err == nil {
+		switch err {
+		case nil:
 			v = got
-		} else if err == redis.Nil {
+		case redis.Nil:
 			v = ""
 		}
 	}
@@ -689,12 +690,12 @@ func (s *Service) invalidateLiveCache() {
 func formatQIDCacheKey(snapLoaded time.Time, codes []string, qids []int64) string {
 	var b strings.Builder
 	b.Grow(32 + len(qids)*4)
-	b.WriteString(strconv.FormatInt(snapLoaded.UnixNano(), 10))
-	b.WriteByte('|')
-	b.WriteString(strconv.Itoa(len(codes)))
+	_, _ = b.WriteString(strconv.FormatInt(snapLoaded.UnixNano(), 10))
+	_ = b.WriteByte('|')
+	_, _ = b.WriteString(strconv.Itoa(len(codes)))
 	for _, id := range qids {
-		b.WriteByte(',')
-		b.WriteString(strconv.FormatInt(id, 10))
+		_ = b.WriteByte(',')
+		_, _ = b.WriteString(strconv.FormatInt(id, 10))
 	}
 	return b.String()
 }

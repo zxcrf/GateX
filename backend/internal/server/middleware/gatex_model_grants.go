@@ -26,6 +26,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -299,17 +300,55 @@ func gatexExactAllowlistAllows(allowed []string, model string) bool {
 	if model == "" {
 		return true
 	}
-	trimmed := strings.TrimPrefix(model, "models/")
+	candidates := gatexExactAllowlistCandidates(model)
 	for _, entry := range allowed {
 		entry = strings.TrimSpace(entry)
 		if entry == "" {
 			continue
 		}
-		if gatexExactPatternMatches(entry, model) || (trimmed != model && gatexExactPatternMatches(entry, trimmed)) {
-			return true
+		for _, cand := range candidates {
+			if gatexExactPatternMatches(entry, cand) {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+func gatexExactAllowlistCandidates(model string) []string {
+	candidates := make([]string, 0, 4)
+	add := func(value string) {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			return
+		}
+		for _, existing := range candidates {
+			if existing == value {
+				return
+			}
+		}
+		candidates = append(candidates, value)
+	}
+
+	add(model)
+	trimmed := strings.TrimPrefix(model, "models/")
+	add(trimmed)
+	add(claude.NormalizeModelID(strings.TrimSuffix(model, "-thinking")))
+	if trimmed != model {
+		add(claude.NormalizeModelID(strings.TrimSuffix(trimmed, "-thinking")))
+	}
+	if norm := service.NormalizeOpenAICompatRequestedModel(model); norm != "" && norm != model {
+		// Only accept OpenAI compat normalization when the requested model
+		// preserves exact case of the normalized base model (never fold e.g. "GPT-5-high" -> "gpt-5").
+		baseSource := trimmed
+		if idx := strings.LastIndex(baseSource, "/"); idx >= 0 {
+			baseSource = baseSource[idx+1:]
+		}
+		if strings.HasPrefix(baseSource, norm) {
+			add(norm)
+		}
+	}
+	return candidates
 }
 
 func gatexExactPatternMatches(pattern, model string) bool {

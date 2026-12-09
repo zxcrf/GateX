@@ -24,18 +24,18 @@ type Candidate struct {
 
 // RankInput describes one scheduling decision request.
 type RankInput struct {
-	GroupID           int64
-	ModelCode         string
-	PolicyID          int64
-	StickyAccountID   int64
-	IsStrongSticky    bool // e.g. OpenAI previous_response_id chain
-	QoSEnforced       bool // true when Stage 2 QoS acquired a model slot
-	InFallback        bool // true when selecting fallback sources / QoS overflow
-	IsVIP             bool // gatex_users.is_vip || api_key.is_vip
+	GroupID             int64
+	ModelCode           string
+	PolicyID            int64
+	StickyAccountID     int64
+	IsStrongSticky      bool // e.g. OpenAI previous_response_id chain
+	QoSEnforced         bool // true when Stage 2 QoS acquired a model slot
+	InFallback          bool // true when selecting fallback sources / QoS overflow
+	IsVIP               bool // gatex_users.is_vip || api_key.is_vip
 	SensitiveHardFilter bool // reserved hook for Stage-3 data security
-	RequiredDataLevel int  // reserved hook for Stage-3 data classification
-	Candidates        []Candidate
-	Now               time.Time
+	RequiredDataLevel   int  // reserved hook for Stage-3 data classification
+	Candidates          []Candidate
+	Now                 time.Time
 }
 
 // RankOutput returns the ordered account IDs along with scheduling annotations.

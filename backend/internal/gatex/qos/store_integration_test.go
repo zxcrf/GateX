@@ -49,19 +49,19 @@ func TestQoS_MigrationsConcurrentBalanceAndModelOverrideSync(t *testing.T) {
 	// Built-in default queue allows renaming code/name while keeping status/delete/min_pct locked.
 	renamedCode := "tier1"
 	renamedDef, err := svc.UpdateQueue(ctx, 0, defaultID, UpdateQueueInput{
-		Code:           &renamedCode,
-		Name:           "Tier 1 基础档",
-		Description:    qs[0].Description,
-		TemplateID:     qs[0].TemplateID,
-		Priority:       qs[0].Priority,
-		MaxWaitSeconds: qs[0].MaxWaitSeconds,
-		OverflowMode:   qs[0].OverflowMode,
-		MaxPct:         qs[0].MaxPct,
-		HardReserve:    qs[0].HardReserve,
-		PerKeyMax:      qs[0].PerKeyMax,
+		Code:            &renamedCode,
+		Name:            "Tier 1 基础档",
+		Description:     qs[0].Description,
+		TemplateID:      qs[0].TemplateID,
+		Priority:        qs[0].Priority,
+		MaxWaitSeconds:  qs[0].MaxWaitSeconds,
+		OverflowMode:    qs[0].OverflowMode,
+		MaxPct:          qs[0].MaxPct,
+		HardReserve:     qs[0].HardReserve,
+		PerKeyMax:       qs[0].PerKeyMax,
 		RoutingPolicyID: qs[0].RoutingPolicyID,
-		ProfileISL:     qs[0].ProfileISL,
-		ProfileOSL:     qs[0].ProfileOSL,
+		ProfileISL:      qs[0].ProfileISL,
+		ProfileOSL:      qs[0].ProfileOSL,
 		ProfileCacheHit: qs[0].ProfileCacheHit,
 	})
 	require.NoError(t, err)

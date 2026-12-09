@@ -49,14 +49,14 @@ const (
 
 // Validation limits and defaults.
 const (
-	MaxCodeLen                = 64
-	MaxNameLen                = 100
-	MaxDescLen                = 500
-	DefaultTieEpsilonRatio    = 0.15
-	DefaultAffinityTolerance  = 10
-	DefaultStaleProbeSec      = 300
-	MaxWeightAffinityTol      = 1000
-	MaxStaleProbeSec          = 3600
+	MaxCodeLen                        = 64
+	MaxNameLen                        = 100
+	MaxDescLen                        = 500
+	DefaultTieEpsilonRatio            = 0.15
+	DefaultAffinityTolerance          = 10
+	DefaultStaleProbeSec              = 300
+	MaxWeightAffinityTol              = 1000
+	MaxStaleProbeSec                  = 3600
 	DefaultTTFTP99WindowMs            = 900_000 // 15 minutes
 	DefaultTTFTFreshnessMs            = 120_000 // 2 minutes
 	DefaultHalfOpenLeaseSec           = 120     // 2 minutes
@@ -159,24 +159,24 @@ func (p StrategyParams) Validate() error {
 
 // Policy represents one row of gatex_routing_policies.
 type Policy struct {
-	ID                       int64
-	Code                     string
-	Name                     string
-	Description              string
-	SelectionMode            string
-	StrategyParams           StrategyParams
-	TTFTP99FallbackEnabled   bool
-	ModelFallbackEnabled     bool
-	VIPFastTierEnabled       bool
-	SensitiveHardFilter      bool
-	Enabled                  bool
-	IsDefault                bool
-	IsBuiltin                bool
-	CreatedByMemberID        int64
-	UpdatedByMemberID        int64
-	CreatedAt                time.Time
-	UpdatedAt                time.Time
-	Refs                     []PolicyRef // populated on read when ReferenceChecker is wired
+	ID                     int64
+	Code                   string
+	Name                   string
+	Description            string
+	SelectionMode          string
+	StrategyParams         StrategyParams
+	TTFTP99FallbackEnabled bool
+	ModelFallbackEnabled   bool
+	VIPFastTierEnabled     bool
+	SensitiveHardFilter    bool
+	Enabled                bool
+	IsDefault              bool
+	IsBuiltin              bool
+	CreatedByMemberID      int64
+	UpdatedByMemberID      int64
+	CreatedAt              time.Time
+	UpdatedAt              time.Time
+	Refs                   []PolicyRef // populated on read when ReferenceChecker is wired
 }
 
 // CreateInput creates a routing policy template.

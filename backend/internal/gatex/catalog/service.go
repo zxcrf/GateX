@@ -30,10 +30,10 @@ type Service struct {
 	db       *sql.DB
 	accounts Accounts
 	// up writes the public gateway (nil: publication unavailable, ErrNoUpstream).
-	up            Upstream
-	log           *slog.Logger
-	reconMu       sync.Mutex
-	hookMu        sync.RWMutex
+	up                    Upstream
+	log                   *slog.Logger
+	reconMu               sync.Mutex
+	hookMu                sync.RWMutex
 	onChange              []func(context.Context)
 	fallbackCheck         atomic.Pointer[func(context.Context, int64, []int64) error]
 	overflowFallbackCheck atomic.Pointer[func(context.Context) (bool, error)]

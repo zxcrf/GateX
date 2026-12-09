@@ -60,9 +60,9 @@ func (q *queueCounter) percentiles() (p50, p95 int64) {
 }
 
 type metricsRegistry struct {
-	mu           sync.RWMutex
-	queues       map[metricsKey]*queueCounter
-	cmChangeByM  map[string]*atomic.Int64
+	mu          sync.RWMutex
+	queues      map[metricsKey]*queueCounter
+	cmChangeByM map[string]*atomic.Int64
 }
 
 func newMetricsRegistry() *metricsRegistry {
