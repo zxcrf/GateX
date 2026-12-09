@@ -19,6 +19,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/ratelimit"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/reqlog"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/routing"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/subplans"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/teamsvc"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/usage"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -118,6 +119,8 @@ type Deps struct {
 	// Grants manages the member model grants. Optional: without it the
 	// /team/model-grants routes are not mounted.
 	Grants *grants.Service
+	// Plans is the subscription plans (订阅套餐); nil: the routes are not mounted.
+	Plans *subplans.Service
 	// Routing manages scheduling policy templates. Optional: without it the
 	// /admin/routing-policies routes are not mounted.
 	Routing *routing.Service
@@ -229,6 +232,7 @@ func (a *API) Register(r gin.IRouter) {
 	mgr.POST("/members/:id/balance", a.memberBalance)
 	mgr.GET("/members/:id/transfers", a.memberTransfers)
 	a.registerGrants(mgr)
+	a.registerPlansTeam(tm)
 
 	ad := root.Group("/admin", a.d.AdminAuth, a.d.Global)
 	if a.d.AuditLog != nil {
@@ -319,6 +323,7 @@ func (a *API) Register(r gin.IRouter) {
 	}
 	a.registerCatalog(ad)
 	a.registerProviders(ad)
+	a.registerPlansAdmin(ad)
 	a.registerRouting(ad)
 	a.registerQoS(ad, mgr)
 }

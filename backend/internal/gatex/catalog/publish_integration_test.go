@@ -90,7 +90,8 @@ func TestPublishThenReconcileIsIdempotent(t *testing.T) {
 	ch := e.up.channel(*st.ChannelID)
 	require.True(t, ch.RestrictModels)
 	require.Equal(t, service.BillingModelSourceRequested, ch.BillingModelSource)
-	require.Equal(t, []int64{*st.GroupID, *st.SubGroupID}, ch.GroupIDs, "one channel prices both groups")
+	require.Equal(t, []int64{*st.GroupID}, ch.GroupIDs, "one channel prices every group (no subscription plan yet)")
+	require.Nil(t, st.SubGroupID)
 	require.Empty(t, ch.ModelMapping)
 	require.Equal(t, []string{"anthropic/claude-sonnet-5-5", "openai/gpt-4o", "openai/gpt-fast"}, e.up.pricedCodes(*st.ChannelID))
 

@@ -105,15 +105,19 @@ export interface PlazaAlias {
  * caller may call through the public group, read from the caller's own model access, so a granted model's aliases
  * reach its holders only. Aliases that differ from their code only in case are listed too (the plaza does not list
  * them: upstream prices names without case). `group_id` is the public group, null while there is none;
- * `subscription_group_id` the subscription group (the same models billed against a subscription), null likewise.
+ * `subscription_group_ids` the subscription plans' groups (订阅套餐: the same models, billed against a
+ * subscription), by plan; `subscription_group_id` the first of them (null with none), what an older server sends.
  */
 export interface OwnModelAliases {
   group_id: number | null
   subscription_group_id?: number | null
+  subscription_group_ids?: number[]
   items: PlazaAlias[]
 }
 
 export async function getOwnModelAliases(signal?: AbortSignal): Promise<OwnModelAliases> {
   const { data } = await http.get<OwnModelAliases>('/gatex/team/me/model-aliases', { signal })
-  return { group_id: data?.group_id ?? null, subscription_group_id: data?.subscription_group_id ?? null, items: data?.items ?? [] }
+  const first = data?.subscription_group_id ?? null
+  const ids = data?.subscription_group_ids ?? (first !== null ? [first] : [])
+  return { group_id: data?.group_id ?? null, subscription_group_id: first, subscription_group_ids: ids, items: data?.items ?? [] }
 }

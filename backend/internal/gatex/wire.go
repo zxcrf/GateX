@@ -106,6 +106,7 @@ func ProvideModule(
 		Dashboard: dashboard, RedeemCodes: redeemCodes, Quotas: quotas, QuotaCache: quotaCache,
 		Accounts:        admin,
 		CatalogUpstream: catalogUp,
+		PlanAdmin:       admin,
 		Providers:       admin,
 		ModelFetcher:    accountTest,
 		// The provider list shows each account's in-flight requests, read from
@@ -153,6 +154,9 @@ func ProvideRouter(
 	redisClient *redis.Client,
 ) (*gin.Engine, error) {
 	m.UseOpsRuntime(opsService)
+	if subscriptionService != nil {
+		m.UseSubscriptions(subscriptionService)
+	}
 	r := server.ProvideRouter(cfg, handlers, jwtAuth, optionalJWTAuth, adminAuth, apiKeyAuth, auditLog, stepUpAuth,
 		apiKeyService, subscriptionService, opsService, settingService, compositeResolver, redisClient)
 	if err := m.RegisterRoutes(r); err != nil {

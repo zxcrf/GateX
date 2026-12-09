@@ -428,6 +428,8 @@ const routes: Record<string, Handler> = {
   }),
   ...subscriptionRoutes({
     platform: (c) => accessMember(c as InternalAxiosRequestConfig).p.upstream_role === 'admin',
+    native: (c) => nativeId(accessMember(c as InternalAxiosRequestConfig).m),
+
     fail: (status, reason, message, extra) => {
       throw new MockHttpError(status, reason, message, (extra ?? {}) as ErrorExtra)
     }

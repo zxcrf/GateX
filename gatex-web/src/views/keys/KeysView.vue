@@ -150,6 +150,10 @@ import { groupLabel } from '@/utils/groupLabel'
 import GroupTag from './GroupTag.vue'
 import KeyFormDrawer from './KeyFormDrawer.vue'
 import KeyTabs from './KeyTabs.vue'
+import { ensurePlanNames } from '@/composables/planNames'
+
+// A key or a call on a plan's group is named by its plan (订阅计费 · Pro).
+void ensurePlanNames()
 
 const { t } = useI18n()
 const toast = useToast()

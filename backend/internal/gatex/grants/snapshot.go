@@ -159,18 +159,33 @@ ORDER BY m.native_user_id, gm.code`)
 	return snap, tx.Commit()
 }
 
-// loadPublicGroups reads the public group id and the subscription group id
-// (0 while none exists).
-func loadPublicGroups(ctx context.Context, db *sql.DB) (int64, int64, error) {
-	var id, sub sql.NullInt64
-	err := db.QueryRowContext(ctx, `SELECT group_id, sub_group_id FROM gatex_public_gateway WHERE id = 1`).Scan(&id, &sub)
+// loadPublicGroups reads the public group id (0 while none exists) and the
+// group ids of the subscription plans made so far (gatex_0031), by plan id.
+func loadPublicGroups(ctx context.Context, db *sql.DB) (int64, []int64, error) {
+	var id sql.NullInt64
+	err := db.QueryRowContext(ctx, `SELECT group_id FROM gatex_public_gateway WHERE id = 1`).Scan(&id)
 	switch {
 	case err == sql.ErrNoRows:
-		return 0, 0, nil
 	case err != nil:
-		return 0, 0, fmt.Errorf("gatex grants: public group: %w", err)
+		return 0, nil, fmt.Errorf("gatex grants: public group: %w", err)
 	}
-	return id.Int64, sub.Int64, nil
+	rows, err := db.QueryContext(ctx, `SELECT group_id FROM gatex_subscription_plans WHERE group_id IS NOT NULL ORDER BY id`)
+	if err != nil {
+		return 0, nil, fmt.Errorf("gatex grants: plan groups: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	subs := []int64{}
+	for rows.Next() {
+		var g int64
+		if err := rows.Scan(&g); err != nil {
+			return 0, nil, fmt.Errorf("gatex grants: plan groups: %w", err)
+		}
+		subs = append(subs, g)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, nil, fmt.Errorf("gatex grants: plan groups: %w", err)
+	}
+	return id.Int64, subs, nil
 }
 
 // fingerprint summarises what the snapshot is built from: the number and the

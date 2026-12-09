@@ -26,9 +26,11 @@ func (a *API) registerGrants(mgr gin.IRoutes) {
 // aliases (映射) the caller may call through the public group, each with its
 // standard model's code, from the caller's own projection (the one the gateway
 // admits and the model plaza lists): a granted model's aliases reach its
-// holders only. group_id is the public group, subscription_group_id the
-// subscription one (订阅: the same catalog, billed against subscriptions);
-// null while it does not exist. 503 while the snapshot is not loaded.
+// holders only. group_id is the public group (null while it does not exist),
+// subscription_group_ids the subscription plans' groups (订阅套餐: the same
+// catalog, billed against subscriptions), by plan id; subscription_group_id
+// the first of them (null: none), as the page before plans read it. 503 while
+// the snapshot is not loaded.
 func (a *API) ownModelAliases(c *gin.Context) {
 	items, ready := a.d.Grants.OwnAliases(scopeOf(c).Detail.NativeUserID)
 	if !ready {
@@ -39,10 +41,15 @@ func (a *API) ownModelAliases(c *gin.Context) {
 	if id, _, known := a.d.Grants.PublicGroup(); known && id > 0 {
 		group = &id
 	}
-	if id, known := a.d.Grants.SubscriptionGroup(); known && id > 0 {
-		sub = &id
+	subs, _ := a.d.Grants.SubscriptionGroups()
+	if subs == nil {
+		subs = []int64{}
 	}
-	response.Success(c, gin.H{"group_id": group, "subscription_group_id": sub, "items": items})
+	if len(subs) > 0 {
+		sub = &subs[0]
+	}
+	response.Success(c, gin.H{"group_id": group, "subscription_group_id": sub, "subscription_group_ids": subs, "items": items})
+
 }
 
 type grantableModelDTO struct {

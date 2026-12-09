@@ -101,10 +101,11 @@ const (
 // description carries it (or the first S2 wording, legacyPublicMarker).
 const (
 	PublicGroupName = "gatex-public"
-	// SubscriptionGroupName is the subscription public group (订阅): the
-	// same catalog as the public group, of upstream's subscription type, so a
-	// key bound to it is billed against the member's subscription quota
-	// instead of the balance (migration gatex_0028).
+	// SubscriptionGroupName is the group of the first subscription plan (订阅,
+	// migrations gatex_0028 and gatex_0031): the same catalog as the public
+	// group, of upstream's subscription type, so a key bound to it is billed
+	// against the member's subscription quota instead of the balance. Every
+	// plan's group name starts with it (SubscriptionGroupNameFor).
 	SubscriptionGroupName = "gatex-public-sub"
 	PublicChannelName     = "gatex-public"
 	PublicMarker          = "[gatex:public-gateway]"
@@ -122,7 +123,8 @@ func madeByGateX(description string) bool {
 // GatewayState is the gatex_public_gateway row.
 type GatewayState struct {
 	GroupID *int64
-	// SubGroupID is the subscription public group (SubscriptionGroupName).
+	// SubGroupID is the first subscription plan's group (SubscriptionGroupName),
+	// kept for the version before plans.
 	SubGroupID       *int64
 	ChannelID        *int64
 	Summary          Summary
@@ -132,6 +134,8 @@ type GatewayState struct {
 	LastReconciledAt *time.Time
 	// PendingModels counts models with an unapplied intent.
 	PendingModels int
+	// PendingPlans counts subscription plans whose group is not made yet.
+	PendingPlans int
 }
 
 // ReconcileResult says what one reconciliation did.
@@ -452,8 +456,9 @@ func readGateway(ctx context.Context, q querier) (*GatewayState, error) {
 	var sum []byte
 	var at sql.NullTime
 	err := q.QueryRowContext(ctx, `SELECT group_id, sub_group_id, channel_id, applied_summary, desired_rev, applied_rev, last_error, last_reconciled_at,
-  (SELECT COUNT(*) FROM gatex_models WHERE pending_action IS NOT NULL)
-FROM gatex_public_gateway WHERE id = 1`).Scan(&gid, &sgid, &cid, &sum, &st.DesiredRev, &st.AppliedRev, &st.LastError, &at, &st.PendingModels)
+  (SELECT COUNT(*) FROM gatex_models WHERE pending_action IS NOT NULL),
+  (SELECT COUNT(*) FROM gatex_subscription_plans WHERE group_id IS NULL)
+FROM gatex_public_gateway WHERE id = 1`).Scan(&gid, &sgid, &cid, &sum, &st.DesiredRev, &st.AppliedRev, &st.LastError, &at, &st.PendingModels, &st.PendingPlans)
 	if err != nil {
 		return nil, fmt.Errorf("gatex catalog: read public gateway: %w", err)
 	}
@@ -617,12 +622,16 @@ func (s *Service) Reconcile(ctx context.Context) (*ReconcileResult, error) {
 	if err != nil {
 		return res, s.recordFailure(ctx, conn, nil, nil, nil, stepErr("read catalog", err))
 	}
+	plans, err := loadPlans(ctx, conn)
+	if err != nil {
+		return res, s.recordFailure(ctx, conn, nil, nil, nil, stepErr("read subscription plans", err))
+	}
 	target, conflicts := dropConflicts(target)
 	failed := map[int64]error{}
 	for id, e := range conflicts {
 		failed[id] = e
 	}
-	r := &reconciler{s: s, conn: conn, st: st, target: target, codes: codes, res: res,
+	r := &reconciler{s: s, conn: conn, st: st, target: target, codes: codes, res: res, specs: specsOf(plans),
 		accts: map[int64]*acctState{}, srcFail: map[srcKey]error{}, failed: failed,
 		next: Summary{Routes: map[string]string{}, Pricing: map[string]PricingSummary{}, Aliases: map[string]string{}, Accounts: map[string]AccountSummary{}}}
 	if rerr := r.run(ctx); rerr != nil {
@@ -789,10 +798,12 @@ type reconciler struct {
 	codes  map[int64]string
 	next   Summary
 	res    *ReconcileResult
-	// gs are the groups that serve the catalog, as last read or written:
-	// gs[0] the public group (balance), gs[1] the subscription group. They are
-	// kept equal: allowlist, routes, channel binding, source accounts.
-	gs []*service.Group
+	// specs are the groups that serve the catalog: specs[0] the public group
+	// (balance), then one per subscription plan. gs are those groups as last
+	// read or written, index for index. They are kept equal: allowlist,
+	// routes, channel binding, source accounts.
+	specs []groupSpec
+	gs    []*service.Group
 
 	ids     []int64 // the accounts to visit, sorted
 	accts   map[int64]*acctState
@@ -841,7 +852,7 @@ func (r *reconciler) run(ctx context.Context) error {
 			kept = []string{NoModelsSentinel}
 		}
 		if err := r.setAllowlist(ctx, i, kept); err != nil {
-			return stepErr(groupLabel(i)+" allowlist (close)", err)
+			return stepErr(r.groupLabel(i)+" allowlist (close)", err)
 		}
 		adds = adds || r.adds(cur, want)
 	}
@@ -884,7 +895,7 @@ func (r *reconciler) run(ctx context.Context) error {
 	// Open last.
 	for i := range r.gs {
 		if err := r.setAllowlist(ctx, i, want); err != nil {
-			return stepErr(groupLabel(i)+" allowlist (open)", err)
+			return stepErr(r.groupLabel(i)+" allowlist (open)", err)
 		}
 	}
 	r.next.Allowlist = want
@@ -892,12 +903,7 @@ func (r *reconciler) run(ctx context.Context) error {
 }
 
 // groupLabel names gs[i] in steps and changes.
-func groupLabel(i int) string {
-	if i == 0 {
-		return "group"
-	}
-	return "subscription group"
-}
+func (r *reconciler) groupLabel(i int) string { return r.specs[i].label }
 
 // groupIDs are the ids of gs, the public group first.
 func (r *reconciler) groupIDs() []int64 {
@@ -998,7 +1004,7 @@ func (r *reconciler) readAccounts(ctx context.Context) error {
 	for i, g := range r.gs {
 		ids, err := r.s.groupAccountIDs(ctx, g.ID)
 		if err != nil {
-			return stepErr("read "+groupSpecs[i].what+" accounts", err)
+			return stepErr("read "+r.specs[i].what+" accounts", err)
 		}
 		inGroup = append(inGroup, ids...)
 	}
@@ -1081,15 +1087,22 @@ func (r *reconciler) readAccounts(ctx context.Context) error {
 // adopted; a recorded one that was deleted is replaced.
 func (r *reconciler) ensureGateway(ctx context.Context) error {
 	up := r.s.up
-	r.gs = make([]*service.Group, len(groupSpecs))
-	for i := range groupSpecs {
+	r.gs = make([]*service.Group, len(r.specs))
+	for i := range r.specs {
 		g, err := r.ensureGroup(ctx, i)
 		if err != nil {
 			return err
 		}
 		r.gs[i] = g
 	}
-	r.next.GroupID, r.next.SubGroupID = r.gs[0].ID, r.gs[1].ID
+	r.next.GroupID = r.gs[0].ID
+	for i, sp := range r.specs[1:] {
+		gid := r.gs[i+1].ID
+		r.next.PlanGroupIDs = append(r.next.PlanGroupIDs, gid)
+		if sp.name == SubscriptionGroupName {
+			r.next.SubGroupID = gid
+		}
+	}
 
 	var ch *service.Channel
 	if r.st.ChannelID != nil {
@@ -1136,35 +1149,24 @@ func (r *reconciler) ensureGateway(ctx context.Context) error {
 	return nil
 }
 
-// groupSpecs are the groups that serve the catalog (reconciler.gs): what each
-// is made as and called in steps.
-var groupSpecs = []struct {
-	name, subscriptionType, what, description string
-}{
-	{PublicGroupName, service.SubscriptionTypeStandard, "public group",
-		"GateX 模型目录的公共分组，由 GateX 发布对账维护，请勿手工修改。" + PublicMarker},
-	{SubscriptionGroupName, service.SubscriptionTypeSubscription, "subscription group",
-		"GateX 模型目录的订阅分组：与公共分组相同的模型，按会员订阅的日/周/月额度计费（额度在 GateX 计费 → 订阅里设置）。由 GateX 发布对账维护，请勿手工修改模型与路由。" + PublicMarker},
-}
-
 // ensureGroup makes sure gs[i] exists with the settings publication relies
 // on: found by its stored id, else adopted by name (a run that stopped before
-// recording it), else created; its id is recorded at once. A subscription
-// group's quota (daily / weekly / monthly limits) is the administrators' and
-// is never written here.
+// recording it), else created; its id is recorded at once. A plan's group
+// enforces the plan's quota (daily / weekly / monthly limits): made with it,
+// restored when it differs.
 func (r *reconciler) ensureGroup(ctx context.Context, i int) (*service.Group, error) {
 	up := r.s.up
-	spec := groupSpecs[i]
+	spec := r.specs[i]
 	stored := r.st.GroupID
-	if i > 0 {
-		stored = r.st.SubGroupID
+	if spec.plan != nil {
+		stored = spec.plan.GroupID
 	}
 	var g *service.Group
 	if stored != nil {
 		got, err := up.GetGroup(ctx, *stored)
 		switch {
 		case errors.Is(err, service.ErrGroupNotFound):
-			r.change("%s %d is gone", groupLabel(i), *stored)
+			r.change("%s %d is gone", r.groupLabel(i), *stored)
 		case err != nil:
 			return nil, stepErr(fmt.Sprintf("read %s %d", spec.what, *stored), err)
 		default:
@@ -1181,9 +1183,9 @@ func (r *reconciler) ensureGroup(ctx context.Context, i int) (*service.Group, er
 			return nil, stepErr(fmt.Sprintf("%s %d", spec.what, found.ID), ErrForeignPublicObject)
 		case found != nil:
 			g = found
-			r.change("%s %d adopted", groupLabel(i), g.ID)
+			r.change("%s %d adopted", r.groupLabel(i), g.ID)
 		default:
-			g, err = up.CreateGroup(ctx, &service.CreateGroupInput{
+			in := &service.CreateGroupInput{
 				Name:                  spec.name,
 				Description:           spec.description,
 				Platform:              service.PlatformComposite,
@@ -1192,25 +1194,30 @@ func (r *reconciler) ensureGroup(ctx context.Context, i int) (*service.Group, er
 				SubscriptionType:      spec.subscriptionType,
 				AllowMessagesDispatch: true,
 				ModelAllowlist:        service.GroupModelAllowlist{Enabled: true, Models: []string{NoModelsSentinel}},
-			})
+			}
+			if spec.plan != nil {
+				in.DailyLimitUSD, in.WeeklyLimitUSD, in.MonthlyLimitUSD = spec.plan.Limits.Daily, spec.plan.Limits.Weekly, spec.plan.Limits.Monthly
+			}
+			g, err = up.CreateGroup(ctx, in)
 			if err != nil {
 				return nil, stepErr("create "+spec.what, err)
 			}
-			r.change("%s %d created", groupLabel(i), g.ID)
+			r.change("%s %d created", r.groupLabel(i), g.ID)
 		}
 		if err := r.storeGroup(ctx, i, g.ID); err != nil {
 			return nil, err
 		}
 		id := g.ID
-		if i == 0 {
+		if spec.plan == nil {
 			r.st.GroupID = &id
 		} else {
-			r.st.SubGroupID = &id
+			spec.plan.GroupID = &id
 		}
 	}
 	gid := g.ID
+	quota := spec.plan != nil && !spec.plan.Limits.matches(g)
 	if !g.AllowMessagesDispatch || g.RateMultiplier != 1 || g.Status != service.StatusActive || !g.ModelAllowlist.Enabled || len(g.ModelPricing) > 0 ||
-		groupType(g) != spec.subscriptionType {
+		groupType(g) != spec.subscriptionType || quota {
 		t, one := true, 1.0
 		al := g.ModelAllowlist
 		if !al.Enabled || len(al.Models) == 0 {
@@ -1223,15 +1230,18 @@ func (r *reconciler) ensureGroup(ctx context.Context, i int) (*service.Group, er
 			in.ModelPricing = &none
 		}
 		if groupType(g) != spec.subscriptionType {
-			// A key on the public group is billed by balance, on the
-			// subscription group by subscription: the type is what tells them.
+			// A key on the public group is billed by balance, on a plan's group
+			// by subscription: the type is what tells them.
 			in.SubscriptionType = spec.subscriptionType
+		}
+		if quota {
+			in.DailyLimitUSD, in.WeeklyLimitUSD, in.MonthlyLimitUSD = spec.plan.Limits.ForUpdate()
 		}
 		var err error
 		if g, err = up.UpdateGroup(ctx, gid, in); err != nil {
 			return nil, stepErr(spec.what+" settings", err)
 		}
-		r.change("%s %d settings restored", groupLabel(i), gid)
+		r.change("%s %d settings restored", r.groupLabel(i), gid)
 	}
 	return g, nil
 }
@@ -1246,15 +1256,23 @@ func groupType(g *service.Group) string {
 
 // storeGroup records gs[i]'s id on the lock connection. The public group's
 // also queues every member row, in the same transaction: projection adds it
-// to their allowed groups (models design §4 M0). The subscription group needs
-// no projection: a member binds a key to it with an active subscription.
+// to their allowed groups (models design §4 M0). A plan's group needs no
+// projection: a member binds a key to it with an active subscription. The
+// first plan's group (SubscriptionGroupName) is also the gateway's
+// sub_group_id, for the version before plans.
 func (r *reconciler) storeGroup(ctx context.Context, i int, gid int64) error {
-	if i > 0 {
-		if _, err := r.conn.ExecContext(ctx, `UPDATE gatex_public_gateway SET sub_group_id = $1, updated_at = NOW() WHERE id = 1`, gid); err != nil {
-			return stepErr(fmt.Sprintf("store %s %d", groupSpecs[i].what, gid), err)
+	if sp := r.specs[i]; sp.plan != nil {
+		if _, err := r.conn.ExecContext(ctx, `UPDATE gatex_subscription_plans SET group_id = $1, updated_at = NOW() WHERE id = $2`, gid, sp.plan.ID); err != nil {
+			return stepErr(fmt.Sprintf("store %s %d", sp.what, gid), err)
+		}
+		if sp.name == SubscriptionGroupName {
+			if _, err := r.conn.ExecContext(ctx, `UPDATE gatex_public_gateway SET sub_group_id = $1, updated_at = NOW() WHERE id = 1`, gid); err != nil {
+				return stepErr(fmt.Sprintf("store %s %d", sp.what, gid), err)
+			}
 		}
 		return nil
 	}
+
 	tx, err := r.conn.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -1280,7 +1298,7 @@ func (r *reconciler) setAllowlist(ctx context.Context, i int, models []string) e
 		return err
 	}
 	r.gs[i] = g
-	r.change("%s allowlist = %s", groupLabel(i), strings.Join(models, ","))
+	r.change("%s allowlist = %s", r.groupLabel(i), strings.Join(models, ","))
 	return nil
 }
 
@@ -1497,7 +1515,7 @@ func (r *reconciler) routesOf(ctx context.Context, i int, gid int64, want map[st
 	up := r.s.up
 	on := ""
 	if i > 0 {
-		on = " (" + groupLabel(i) + ")"
+		on = " (" + r.groupLabel(i) + ")"
 	}
 	have, err := up.ListCompositeRoutes(ctx, gid)
 	if err != nil {
@@ -1541,7 +1559,7 @@ func (r *reconciler) unroute(ctx context.Context, names map[string]bool) error {
 	for i, g := range r.gs {
 		on := ""
 		if i > 0 {
-			on = " (" + groupLabel(i) + ")"
+			on = " (" + r.groupLabel(i) + ")"
 		}
 		have, err := up.ListCompositeRoutes(ctx, g.ID)
 		if err != nil {
@@ -1606,15 +1624,23 @@ func (s *Service) Drift(ctx context.Context) ([]Drift, error) {
 	}
 	sum := st.Summary
 	out := []Drift{}
-	// Every group that serves the catalog: the public group, then the
-	// subscription group once a run made it (the startup run after the
-	// upgrade that added it does).
+	plans, err := loadPlans(ctx, s.db)
+	if err != nil {
+		return nil, err
+	}
+	// Every group that serves the catalog: the public group, then each
+	// subscription plan's once a run made it.
+	all := specsOf(plans)
 	gids := []int64{*st.GroupID}
-	if st.SubGroupID != nil {
-		gids = append(gids, *st.SubGroupID)
+	specs := []groupSpec{all[0]}
+	for _, sp := range all[1:] {
+		if sp.plan.GroupID != nil {
+			gids = append(gids, *sp.plan.GroupID)
+			specs = append(specs, sp)
+		}
 	}
 	for i, gid := range gids {
-		what := groupSpecs[i].what
+		what := specs[i].what
 		g, err := s.up.GetGroup(ctx, gid)
 		if err != nil {
 			out = append(out, driftf("group", fmt.Sprint(gid), "%s unreadable: %s", what, PublicMessage(err)))
@@ -1635,8 +1661,11 @@ func (s *Service) Drift(ctx context.Context) ([]Drift, error) {
 		if len(g.ModelPricing) > 0 {
 			out = append(out, driftf("group", fmt.Sprint(gid), "has %d model price(s) of its own, which override the catalog's", len(g.ModelPricing)))
 		}
-		if groupType(g) != groupSpecs[i].subscriptionType {
-			out = append(out, driftf("group", fmt.Sprint(gid), "subscription type is %s, the %s is %s", groupType(g), what, groupSpecs[i].subscriptionType))
+		if groupType(g) != specs[i].subscriptionType {
+			out = append(out, driftf("group", fmt.Sprint(gid), "subscription type is %s, the %s is %s", groupType(g), what, specs[i].subscriptionType))
+		}
+		if p := specs[i].plan; p != nil && !p.Limits.matches(g) {
+			out = append(out, driftf("group", fmt.Sprint(gid), "quota is %s, the plan's is %s", groupLimits(g), p.Limits))
 		}
 		if sum.Allowlist != nil && (!g.ModelAllowlist.Enabled || !sameStringSet(g.ModelAllowlist.Models, sum.Allowlist)) {
 			out = append(out, driftf("group", fmt.Sprint(gid), "allowlist is %v (enabled=%v), applied %v", g.ModelAllowlist.Models, g.ModelAllowlist.Enabled, sum.Allowlist))
@@ -1669,7 +1698,7 @@ func (s *Service) Drift(ctx context.Context) ([]Drift, error) {
 	for i, gid := range gids {
 		in := ""
 		if i > 0 {
-			in = " in the " + groupSpecs[i].what
+			in = " in the " + specs[i].what
 		}
 		routes, err := s.up.ListCompositeRoutes(ctx, gid)
 		if err != nil {
@@ -1700,7 +1729,7 @@ func (s *Service) Drift(ctx context.Context) ([]Drift, error) {
 		}
 		for _, id := range inGroup {
 			if _, ok := sum.Accounts[accountKey(id)]; !ok {
-				out = append(out, driftf("account", accountKey(id), "in the %s but not a catalog source", groupSpecs[i].what))
+				out = append(out, driftf("account", accountKey(id), "in the %s but not a catalog source", specs[i].what))
 			}
 		}
 	}
@@ -1714,7 +1743,8 @@ func (s *Service) Drift(ctx context.Context) ([]Drift, error) {
 		}
 		for i, gid := range gids {
 			if !containsID(a.GroupIDs, gid) {
-				out = append(out, driftf("account", key, "not in the %s", groupSpecs[i].what))
+				out = append(out, driftf("account", key, "not in the %s", specs[i].what))
+
 			}
 		}
 		cur := mappingOf(a.Credentials)

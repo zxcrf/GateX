@@ -74,8 +74,8 @@ type Service struct {
 	// group: the public group id, read on its own so that a failing snapshot
 	// build never hides which group is the public one.
 	group atomic.Pointer[int64]
-	// sub: the subscription public group id, read with group.
-	sub atomic.Pointer[int64]
+	// subs: the subscription plans' group ids (gatex_0031), read with group.
+	subs atomic.Pointer[[]int64]
 
 	reloadMu    sync.Mutex
 	seenVersion string
@@ -108,12 +108,13 @@ func (s *Service) PublicGroup() (int64, string, bool) {
 	return 0, catalog.PublicGroupName, false
 }
 
-// SubscriptionGroup implements middleware.GatexSubscriptionGroupSource.
-func (s *Service) SubscriptionGroup() (int64, bool) {
-	if p := s.sub.Load(); p != nil {
+// SubscriptionGroups implements middleware.GatexSubscriptionGroupSource: the
+// group of every subscription plan made so far, by plan id.
+func (s *Service) SubscriptionGroups() ([]int64, bool) {
+	if p := s.subs.Load(); p != nil {
 		return *p, true
 	}
-	return 0, false
+	return nil, false
 }
 
 // Allowlist implements middleware.GatexModelGrantSource.
@@ -268,9 +269,10 @@ func (s *Service) reloadLocked(ctx context.Context) error {
 		}
 	}
 	fp, fpErr := fingerprint(ctx, s.db)
-	if gid, sid, err := loadPublicGroups(ctx, s.db); err == nil {
+	if gid, sids, err := loadPublicGroups(ctx, s.db); err == nil {
 		s.group.Store(&gid)
-		s.sub.Store(&sid)
+		s.subs.Store(&sids)
+
 	} else {
 		s.log.Warn("gatex: public group id not read", "error", err)
 	}

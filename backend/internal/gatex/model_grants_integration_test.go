@@ -11,7 +11,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/Wei-Shaw/sub2api/internal/gatex"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/grants"
 )
 
@@ -30,9 +29,15 @@ type grantsEnv struct {
 	open, x, y int64
 }
 
-func newGrantsEnv(t *testing.T) *grantsEnv {
-	k := newKeysEnvOpts(t, envOpts{catalogUpstream: true,
-		opt: gatex.Options{Grants: grants.Options{PollInterval: 50 * time.Millisecond}}})
+func newGrantsEnv(t *testing.T) *grantsEnv { return newGrantsEnvOpts(t, envOpts{}) }
+
+// newGrantsEnvOpts is newGrantsEnv with more options (catalogUpstream and the
+// grants poll interval are always set).
+func newGrantsEnvOpts(t *testing.T, eo envOpts) *grantsEnv {
+	eo.catalogUpstream = true
+	eo.opt.Grants = grants.Options{PollInterval: 50 * time.Millisecond}
+	k := newKeysEnvOpts(t, eo)
+
 	var acct int64
 	require.NoError(t, k.db.QueryRow(`INSERT INTO accounts (name, platform, type, credentials, status, schedulable)
 VALUES ('grants-openai','openai','apikey','{"api_key":"sk-g","model_mapping":{"pub-model":"gpt-5","secret-x":"gpt-5","secret-y":"gpt-5"}}','active',true) RETURNING id`).Scan(&acct))

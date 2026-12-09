@@ -4,6 +4,7 @@ import { cleanup } from '@/components/base/__tests__/real'
 import { useToast } from '@/components/base'
 import { setMockFault, setMockSubscriptions } from '@/api/mock'
 import { mockSeedTransfer, setMockFrozen } from '@/api/mock/teamData'
+import { MOCK_PRO_GROUP_ID, mockPlanChanges, mockSubscriptionRows } from '@/api/mock/subscriptionData'
 import { mintBalance, transferBalance, reclaimBalance } from './seedLedger'
 import { $, $$, click, pickOption, spyConsole, waitFor } from '../../team/__tests__/helpers'
 import { cellsOf, openBilling, tableRows, text } from './billingHelpers'
@@ -86,6 +87,19 @@ describe('账单 & 充值 · 我的账单', () => {
     click($('[data-test=list-error] button'))
     await waitFor(() => ownCalls().length === 2)
     await waitFor(() => !$('[data-test=list-error]'))
+  })
+
+  it('a plan the member holds is named by the plan, and a downgrade scheduled for the end of its term is said on it', async () => {
+    // Alice (平台组) holds Pro; the administrator gave her Plus, which starts when Pro ends
+    await open('alice@gatex.dev', '/billing', 1, () => {
+      const pro = mockSubscriptionRows().find((r) => r.user_id === 1003 && r.group_id === MOCK_PRO_GROUP_ID)!
+      mockPlanChanges().push({ id: 77, user_id: 1003, kind: 'downgrade', status: 'pending', cancel_reason: '', from_subscription_id: pro.id, from_plan_id: 2, to_plan_id: 1, to_subscription_id: null, validity_days: 30, notes: '', applied_at: null, last_error: '', created_at: new Date().toISOString() })
+    })
+    await waitFor(() => !!$('[data-test=subscription-change]'))
+    const row = $$('[data-test=subscription-row]').find((r) => r.textContent!.includes('Pro'))!
+    expect(row.querySelector('[data-test=subscription-change]')!.textContent).toMatch(/^将于 \d{4}-\d{2}-\d{2} 降为「Plus」$/)
+    expect(page.get(/\/gatex\/team\/me\/subscription-change$/)).toHaveLength(1)
+    expect(page.get(/\/gatex\/team\/subscription-plans$/)).toHaveLength(1)
   })
 
   it('a subscription that has no limit on a window lists only the windows that have one', async () => {

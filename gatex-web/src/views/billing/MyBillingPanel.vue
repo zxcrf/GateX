@@ -32,6 +32,7 @@
             <span v-for="w in windows(s)" :key="w.key">{{ w.label }} {{ formatMoney(w.used) }} / {{ formatMoney(w.limit) }}</span>
             <span v-if="s.expires_at">{{ t('billing.expires', { date: formatDay(s.expires_at) }) }}</span>
           </span>
+          <span v-if="pendingFor(s.id)" class="w-full text-caption text-warning-700" data-test="subscription-change">{{ t('billing.planChange', { date: formatDay(pendingFor(s.id)!.effective_at), plan: planName(pendingFor(s.id)!.to_plan_id) }) }}</span>
         </li>
       </ul>
     </section>
@@ -75,6 +76,8 @@ import { subscriptionGroupLabel } from '@/utils/groupLabel'
 import { RouterLink } from 'vue-router'
 import type { ResolvedNativeUser } from '@/api/admin'
 import { ownAccount, ownTransfers, subscriptionSummary, type OwnTransfer, type SubscriptionItem } from '@/api/billing'
+import { listTeamPlans, myPlanChange, type SubscriptionPlan } from '@/api/subscriptionPlans'
+import { sharePlanNames } from '@/composables/planNames'
 import { getUsageStats } from '@/api/usageRecords'
 import { GxButton, GxDataTable, GxPagination, GxSelect, GxSkeleton, GxStatCard, type Column } from '@/components/base'
 import { formatDate, formatDateTime, formatDay, formatMoney, QueryField, QueryFilter, TableEmpty } from '@/components/house'
@@ -104,6 +107,22 @@ const usage = useAsyncResource((signal) => {
   return getUsageStats({ start_date: formatDate(from), end_date: formatDate(today) }, signal)
 })
 const subs = useAsyncResource((signal) => subscriptionSummary(signal))
+
+/**
+ * The plans (names; best effort: without them a plan's subscription reads 订阅套餐) and the member's own
+ * scheduled downgrade, shown on the subscription it replaces.
+ */
+const plans = ref<SubscriptionPlan[]>([])
+const change = useAsyncResource(async (signal) => {
+  const [list, pending] = await Promise.all([listTeamPlans(signal).catch(() => null), myPlanChange(signal).catch(() => null)])
+  if (list) {
+    plans.value = list
+    sharePlanNames(list)
+  }
+  return pending
+})
+const pendingFor = (subId: number) => (change.data.value && change.data.value.from_subscription_id === subId ? change.data.value : null)
+const planName = (id: number): string => plans.value.find((p) => p.id === id)?.name ?? `#${id}`
 const retryCards = () => {
   if (account.error.value) void account.reload()
   if (usage.error.value) void usage.reload()

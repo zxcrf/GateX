@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import { cleanup, mountReal, $, $$ } from '@/components/base/__tests__/real'
 import type { Group } from '@/api/types'
-import { billingModeOf, groupLabel, groupNameLabel, subscriptionGroupLabel } from '@/utils/groupLabel'
+import { billingModeOf, groupLabel, groupNameLabel, isCatalogGroup, setPlanNames, subscriptionGroupLabel } from '@/utils/groupLabel'
 import { groupLabel as usageGroupLabel, packageLabel } from '@/views/usage/usageLabels'
 import KeyFormDrawer from '../KeyFormDrawer.vue'
 import GroupTag from '../GroupTag.vue'
@@ -42,14 +42,36 @@ describe('the billing mode of a key', () => {
     expect(groupNameLabel('gatex-public-sub')).toBe('订阅计费')
     expect(groupLabel(null)).toBe('')
     expect([billingModeOf(PUB), billingModeOf(SUB), billingModeOf({ name: 'x', subscription_type: 'subscription' })]).toEqual(['balance', 'subscription', 'subscription'])
-    // on the subscription pages the catalog's subscription group is what it buys
-    expect(subscriptionGroupLabel('gatex-public-sub')).toBe('模型目录')
+    // on the subscription pages a plan's group is the plan (订阅套餐 while the plans are not known)
+    expect(subscriptionGroupLabel('gatex-public-sub')).toBe('订阅套餐')
+    expect(subscriptionGroupLabel('gatex-public-sub-7')).toBe('订阅套餐')
     expect(subscriptionGroupLabel('Claude 订阅')).toBe('Claude 订阅')
-    // a usage record: the group column by billing mode, the 套餐 of a subscription call by what it buys
+    // a usage record: the group column by billing mode, the 套餐 of a subscription call by its plan
     expect(usageGroupLabel({ group: { id: 42, name: 'gatex-public-sub' } })).toBe('订阅计费')
     expect(usageGroupLabel({ group: null })).toBe('—')
-    expect(packageLabel({ billing_type: 1, group: { id: 42, name: 'gatex-public-sub' }, group_id: 42 })).toBe('模型目录')
+    expect(packageLabel({ billing_type: 1, group: { id: 42, name: 'gatex-public-sub' }, group_id: 42 })).toBe('订阅套餐')
     expect(packageLabel({ billing_type: 0, group: { id: 41, name: 'gatex-public' }, group_id: 41 })).toBe('按量计费')
+  })
+
+  it('names: once the plans are known, a plan\'s group is named by its plan (every plan group, not only the first)', () => {
+    setPlanNames([
+      { group_name: 'gatex-public-sub', name: 'Plus' },
+      { group_name: 'gatex-public-sub-7', name: 'Max' }
+    ])
+    try {
+      expect(groupLabel(SUB)).toBe('订阅计费 · Plus')
+      expect(groupNameLabel('gatex-public-sub-7')).toBe('订阅计费 · Max')
+      expect(billingModeOf({ name: 'gatex-public-sub-7' })).toBe('subscription')
+      expect(isCatalogGroup('gatex-public-sub-7')).toBe(true)
+      expect(isCatalogGroup('gatex-public-subx')).toBe(false)
+      expect(subscriptionGroupLabel('gatex-public-sub-7')).toBe('Max')
+      expect(packageLabel({ billing_type: 1, group: { id: 42, name: 'gatex-public-sub' }, group_id: 42 })).toBe('Plus')
+      // a plan group whose plan is not known (yet) keeps the generic names
+      expect(groupNameLabel('gatex-public-sub-9')).toBe('订阅计费')
+      expect(subscriptionGroupLabel('gatex-public-sub-9')).toBe('订阅套餐')
+    } finally {
+      setPlanNames([])
+    }
   })
 
   it('the key list tags a subscription key apart', () => {

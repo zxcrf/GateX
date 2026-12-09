@@ -39,6 +39,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/routing"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/session"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/store"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/subplans"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/syssettings"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/teamsvc"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/usage"
@@ -84,6 +85,10 @@ type ModuleDeps struct {
 	// CatalogUpstream writes the public gateway when a model is published
 	// (catalog.UpstreamServices). Optional: without it publication answers 503.
 	CatalogUpstream catalog.Upstream
+	// PlanAdmin writes a subscription plan's quota and moves keys between
+	// plans (service.AdminService). Optional: without it the plan routes are
+	// not mounted.
+	PlanAdmin subplans.Admin
 	// Providers creates and edits upstream accounts for the 模型供应商 page
 	// (service.AdminService). Optional: without it the provider routes are not
 	// mounted.
@@ -256,6 +261,8 @@ type Module struct {
 	Usage *usage.Service
 	// Catalog is the model catalog; nil without ModuleDeps.Accounts.
 	Catalog *catalog.Service
+	// Plans is the subscription plans (订阅套餐); nil without ModuleDeps.PlanAdmin.
+	Plans *subplans.Service
 	// Providers onboards model providers; nil without ModuleDeps.Providers.
 	Providers *providers.Service
 	api       *httpapi.API
@@ -447,6 +454,13 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		m.Catalog.AddChangeHook(m.QoS.Changed)
 		m.Catalog.SetOverflowFallbackChecker(m.QoS.HasOverflowFallbackQueue)
 	}
+	if d.PlanAdmin != nil {
+		var cat subplans.Catalog
+		if m.Catalog != nil {
+			cat = m.Catalog
+		}
+		m.Plans = subplans.New(d.DB, d.PlanAdmin, cat, o.Logger)
+	}
 	if d.Providers != nil {
 		var drafts providers.Drafts
 		if m.Catalog != nil {
@@ -502,7 +516,7 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		Global: d.Global, BackendModeGuard: d.BackendModeGuard, AdminCompliance: d.AdminCompliance,
 		BodyLimit: o.BodyLimit, Audit: st, RequestLogStats: m.RequestLogStats, RequestLogEnabled: m.requestLogEnabled,
 		RequestLogRetention: m.retentionStore, SystemSettings: sys, SMTP: smtp, UsageAudit: usageAudit, Catalog: m.Catalog,
-		Providers: m.Providers, AccountLoad: d.AccountLoad, PauseProbes: probes, Grants: m.Grants,
+		Providers: m.Providers, AccountLoad: d.AccountLoad, PauseProbes: probes, Grants: m.Grants, Plans: m.Plans,
 		Routing: m.Routing, RoutingHealthDropped: m.RoutingHealth.DroppedSamples, QoS: m.QoS})
 	if err != nil {
 		return nil, fmt.Errorf("gatex: http api: %w", err)
@@ -634,16 +648,24 @@ func (m *Module) run(ctx context.Context, startupDone chan<- struct{}) {
 		go func() {
 			defer watchers.Done()
 			// A publication left unapplied (a failure, a stop mid-way) converges
-			// at startup; drift is only ever reported. So does a gateway made
-			// before the subscription group existed (gatex_0028): the run
-			// makes it and serves the catalog there too.
+			// at startup; drift is only ever reported. So does a subscription
+			// plan whose group is not made yet (gatex_0031): the run makes it
+			// and serves the catalog there too.
 			if st, err := m.Catalog.Gateway(ctx); err == nil && (st.PendingModels > 0 || st.DesiredRev > st.AppliedRev ||
-				(st.GroupID != nil && st.SubGroupID == nil)) {
+				(st.GroupID != nil && st.PendingPlans > 0)) {
+
 				if _, err := m.Catalog.Reconcile(ctx); err != nil {
 					m.log.Error("gatex: startup catalog reconcile failed", "error", err)
 				}
 			}
 			m.Catalog.WatchDrift(ctx, m.opt.DriftInterval)
+		}()
+	}
+	if m.Plans != nil {
+		watchers.Add(1)
+		go func() {
+			defer watchers.Done()
+			m.runPlanChanges(ctx)
 		}()
 	}
 	for {
@@ -747,6 +769,38 @@ func (m *Module) UseOpsRuntime(ops OpsRuntime) {
 		return
 	}
 	m.sysSettings.SetOpsRefresher(ops.RefreshRuntimeSettings)
+}
+
+// UseSubscriptions hands the subscription plans upstream's subscription
+// service, which is built after the module (ProvideRouter).
+func (m *Module) UseSubscriptions(subs subplans.Subscriptions) {
+	if m == nil || m.Plans == nil || subs == nil {
+		return
+	}
+	m.Plans.UseSubscriptions(subs)
+}
+
+// planChangeInterval is how often due plan downgrades are applied (each one
+// is due dueAhead before its subscription ends, longer than this).
+const planChangeInterval = 15 * time.Second
+
+// runPlanChanges applies the due plan downgrades until ctx ends. Every
+// replica runs it; the per-member lock keeps one change applied once.
+func (m *Module) runPlanChanges(ctx context.Context) {
+	t := time.NewTicker(planChangeInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		if n, err := m.Plans.RunDue(ctx); err != nil {
+			m.log.Error("gatex: plan changes", "error", err)
+		} else if n > 0 {
+			m.log.Info("gatex: plan downgrades applied", "count", n)
+		}
+	}
 }
 
 // closeTimeout bounds Close.

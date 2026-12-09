@@ -312,14 +312,18 @@ func pricingList(want map[string]PricingSummary) []service.ChannelModelPricing {
 // names are aliases and of which code (their route sends the code on).
 type Summary struct {
 	GroupID int64 `json:"group_id"`
-	// SubGroupID is the subscription public group, served like GroupID.
-	SubGroupID int64                     `json:"sub_group_id,omitempty"`
-	ChannelID  int64                     `json:"channel_id"`
-	Allowlist  []string                  `json:"allowlist"`
-	Routes     map[string]string         `json:"routes"`            // name -> target platform
-	Pricing    map[string]PricingSummary `json:"pricing"`           // name -> pricing
-	Aliases    map[string]string         `json:"aliases,omitempty"` // alias -> code
-	Accounts   map[string]AccountSummary `json:"accounts"`          // account id -> what the catalog relies on
+	// SubGroupID is the first subscription plan's group (SubscriptionGroupName),
+	// as the version before plans reads it; PlanGroupIDs every plan's group, by
+	// plan id. They are served like GroupID.
+	SubGroupID   int64   `json:"sub_group_id,omitempty"`
+	PlanGroupIDs []int64 `json:"plan_group_ids,omitempty"`
+
+	ChannelID int64                     `json:"channel_id"`
+	Allowlist []string                  `json:"allowlist"`
+	Routes    map[string]string         `json:"routes"`            // name -> target platform
+	Pricing   map[string]PricingSummary `json:"pricing"`           // name -> pricing
+	Aliases   map[string]string         `json:"aliases,omitempty"` // alias -> code
+	Accounts  map[string]AccountSummary `json:"accounts"`          // account id -> what the catalog relies on
 }
 
 // routeUpstream is the model a summary's route for name sends on.
