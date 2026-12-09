@@ -94,13 +94,13 @@ describe('账单 & 充值 · 订阅', () => {
     expect(cell(rows()[1], 'sub-notes')).toBe('误分配')
     expect(cell(rows()[3], 'sub-notes')).toBe('研发月度')
     const claude = rowOf('Alice平台组', 'Claude 订阅')
-    expect(cell(claude, 'sub-daily')).toBe('$4.50 / $20.00')
-    expect(cell(claude, 'sub-weekly')).toBe('$31.20 / $100.00')
-    expect(cell(claude, 'sub-monthly')).toBe('$88.80 / $300.00')
+    expect(cell(claude, 'sub-daily')).toBe('¥4.50 / ¥20.00')
+    expect(cell(claude, 'sub-weekly')).toBe('¥31.20 / ¥100.00')
+    expect(cell(claude, 'sub-monthly')).toBe('¥88.80 / ¥300.00')
     // a group with no daily or weekly limit says so; the month is limited
     const openai = rowOf('Carol平台组', 'OpenAI 订阅')
     expect(cell(openai, 'sub-daily')).toBe('不限')
-    expect(cell(openai, 'sub-monthly')).toBe('$20.25 / $150.00')
+    expect(cell(openai, 'sub-monthly')).toBe('¥20.25 / ¥150.00')
     // a lapsed subscription's expiry is flagged; a revoked one says since when
     expect(rowOf('Carol平台组', 'Claude 订阅').querySelector('[data-test=sub-expires]')!.className).toContain('text-danger-500')
     expect(cell(rows()[1], 'sub-revoked-at')).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} 撤销$/)
@@ -144,10 +144,10 @@ describe('账单 & 充值 · 订阅', () => {
     // the groups offered are the subscription groups, the ordinary ones are not
     click($('[data-test=assign-group] button'))
     await waitFor(() => $$('[role=option]').length > 0)
-    expect($$('[role=option]').map((o) => o.textContent!.trim())).toEqual(['Claude 订阅', 'OpenAI 订阅'])
+    expect($$('[role=option]').map((o) => o.textContent!.trim())).toEqual(['Claude 订阅', 'OpenAI 订阅', '模型目录'])
     click($$('[role=option]')[0])
     await waitFor(() => !!$('[data-test=assign-group-limits]'))
-    expect(text('[data-test=assign-group-limits]')).toBe('日 $20.00 · 周 $100.00 · 月 $300.00')
+    expect(text('[data-test=assign-group-limits]')).toBe('日 ¥20.00 · 周 ¥100.00 · 月 ¥300.00')
     await pickMember('[data-test=assign-member]', 'bob', 'Bob')
     setInput($('#sub-assign-days') as HTMLInputElement, '45')
     setInput($('#sub-assign-notes') as HTMLInputElement, '试用')
@@ -570,7 +570,7 @@ describe('账单 & 充值 · 订阅', () => {
     expect(row.monthly_usage_usd).toBe(0)
     expect(row.status).toBe('active')
     await waitFor(() => idle() && cell(rowOf('Carol平台组', 'Claude 订阅'), 'sub-status') === '生效中')
-    expect(cell(rowOf('Carol平台组', 'Claude 订阅'), 'sub-monthly')).toBe('$0.00 / $300.00')
+    expect(cell(rowOf('Carol平台组', 'Claude 订阅'), 'sub-monthly')).toBe('¥0.00 / ¥300.00')
     // the same again: nothing to do, and it says so (not "renewed")
     useToast().clear()
     await assignCarol()
@@ -653,6 +653,53 @@ describe('账单 & 充值 · 订阅', () => {
     expect($('[data-test=assign-open]')!.getAttribute('title')).toBeTruthy()
     click($('[data-test=list-error] button'))
     await waitFor(() => rows().length === 5)
+  })
+
+  it('订阅额度: the catalog subscription group first (模型目录), its limits in yuan; only what changed is sent, empty is unlimited; a bad amount is refused before the call', async () => {
+    await open()
+    // the catalog's subscription group is named by what it buys, in the filter and the dialogs alike
+    click($('[data-test=group-filter] button'))
+    await waitFor(() => $$('[role=option]').length > 0)
+    expect($$('[role=option]').map((o) => o.textContent!.trim())).toEqual(['全部分组', 'Claude 订阅', 'OpenAI 订阅', '模型目录'])
+    click($$('[role=option]')[0])
+
+    click($('[data-test=quota-open]'))
+    const d = await dialog()
+    expect(d.textContent).toContain('每份订阅按这里的额度分别计算')
+    expect($('[data-test=quota-group] button')!.textContent).toContain('模型目录')
+    const input = (w: string) => $(`#sub-quota-${w}`) as HTMLInputElement
+    expect([input('daily').value, input('weekly').value, input('monthly').value]).toEqual(['50', '200', ''])
+    expect(input('monthly').placeholder).toBe('不限')
+
+    // a negative amount: said under the field, nothing sent
+    setInput(input('daily'), '-1')
+    click($('[data-test=quota-save]'))
+    await waitFor(() => d.textContent!.includes('请输入不小于 0 的金额'))
+    expect(page.cap.calls.filter((c) => c.method === 'PUT')).toHaveLength(0)
+
+    // the day raised, the week cleared (unlimited), the month left alone
+    setInput(input('daily'), '80')
+    setInput(input('weekly'), '')
+    click($('[data-test=quota-save]'))
+    await dialogGone()
+    const puts = page.cap.calls.filter((c) => c.method === 'PUT')
+    expect(puts).toHaveLength(1)
+    expect(puts[0].url).toMatch(/\/admin\/groups\/42$/)
+    expect(puts[0].body).toEqual({ daily_limit_usd: 80, weekly_limit_usd: null })
+    expect(toasts()).toContain('已保存订阅额度')
+    // the groups are read again; the dialog opens with what was saved
+    await waitFor(() => page.get(/\/admin\/groups\/all$/).length === 2)
+    click($('[data-test=quota-open]'))
+    await dialog()
+    expect([input('daily').value, input('weekly').value, input('monthly').value]).toEqual(['80', '', ''])
+
+    // the other groups are offered too; nothing changed is said and nothing sent
+    await pickFrom('[data-test=quota-group]', 'Claude 订阅')
+    expect([input('daily').value, input('weekly').value, input('monthly').value]).toEqual(['20', '100', '300'])
+    click($('[data-test=quota-save]'))
+    await dialogGone()
+    expect(page.cap.calls.filter((c) => c.method === 'PUT')).toHaveLength(1)
+    expect(toasts()).toContain('额度没有变化')
   })
 
   it('only the platform administrator has the page: a team administrator does not get the tab', async () => {

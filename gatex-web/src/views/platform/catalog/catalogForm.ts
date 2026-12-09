@@ -9,6 +9,7 @@ import type {
   CatalogCandidate,
   CatalogDetail,
   CatalogPrices,
+  CatalogTimePricing,
   CatalogVersion,
   CreateCatalogBody,
   ModelType,
@@ -25,6 +26,26 @@ export type TokenPriceKey = (typeof TOKEN_PRICE_KEYS)[number]
 export const MAX_MTOK_PRICE = 1000
 export const MAX_REQUEST_PRICE = 1000
 
+/** Bounds of the server's time pricing (catalog.MaxTimePeriods, MaxTimeMultiplier). */
+export const MAX_PEAK_PERIODS = 8
+export const MAX_PEAK_MULTIPLIER = 10
+
+/**
+ * DeepSeek's official peak pricing (catalog.DeepSeekPeak, upstream deepseekPeakMultiplierAt): 2× the off-peak prices
+ * 09:00–12:00 and 14:00–18:00 Beijing time, weekdays only; weekends are off-peak all day.
+ */
+export const DEEPSEEK_PEAK: CatalogTimePricing = {
+  timezone: 'Asia/Shanghai',
+  weekdays_only: true,
+  periods: [
+    { start_time: '09:00', end_time: '12:00', multiplier: 2 },
+    { start_time: '14:00', end_time: '18:00', multiplier: 2 }
+  ]
+}
+
+/** Time zones offered by the 峰谷定价 section; any IANA name can be typed. */
+export const PEAK_TIMEZONES = ['Asia/Shanghai', 'UTC', 'Asia/Tokyo', 'Asia/Singapore', 'Europe/London', 'America/Los_Angeles', 'America/New_York'] as const
+
 /** catalog.codeRe: no ':' (Gemini's models/{model}:method); '/' is refused on gemini only (validCode). */
 export const CODE_RE = /^[a-z0-9][a-z0-9._/-]{0,127}$/
 
@@ -34,6 +55,31 @@ export interface SourceRow {
   enabled: boolean
   source_role: SourceRole
   fallback_priority: string
+}
+
+export interface PeakPeriodRow {
+  start_time: string
+  end_time: string
+  /** As typed. */
+  multiplier: string
+}
+
+/** 峰谷定价, as typed. Off = no time pricing is sent (the other fields are kept while the drawer is open). */
+export interface PeakForm {
+  enabled: boolean
+  timezone: string
+  weekdays_only: boolean
+  periods: PeakPeriodRow[]
+}
+
+/** Rows for a time pricing (DeepSeek's when none is given). */
+export function peakRows(tp: CatalogTimePricing = DEEPSEEK_PEAK): PeakPeriodRow[] {
+  return tp.periods.map((p) => ({ start_time: p.start_time, end_time: p.end_time, multiplier: String(p.multiplier) }))
+}
+
+/** The 峰谷定价 section set to DeepSeek's official periods (on). */
+export function deepSeekPeak(): PeakForm {
+  return { enabled: true, timezone: DEEPSEEK_PEAK.timezone, weekdays_only: true, periods: peakRows() }
 }
 
 export interface CatalogForm {
@@ -47,8 +93,10 @@ export interface CatalogForm {
   billing_mode: BillingMode
   /** Per million tokens, as typed. */
   token: Record<TokenPriceKey, string>
-  /** USD per request, as typed. */
+  /** Yuan (the platform's currency) per request, as typed. */
   per_request: string
+  /** Token billing only. */
+  peak: PeakForm
   sources: SourceRow[]
 }
 
@@ -64,6 +112,7 @@ export function blankForm(platform = 'openai'): CatalogForm {
     billing_mode: 'token',
     token: { input_price: '', output_price: '', cache_write_price: '', cache_read_price: '' },
     per_request: '',
+    peak: { enabled: false, timezone: DEEPSEEK_PEAK.timezone, weekdays_only: true, periods: [] },
     sources: []
   }
 }
@@ -127,6 +176,8 @@ export function formFromDetail(d: CatalogDetail): CatalogForm {
   f.billing_mode = v.billing_mode
   for (const k of TOKEN_PRICE_KEYS) f.token[k] = perTokenToMTok(v.prices[k])
   f.per_request = v.prices.per_request_price === undefined ? '' : String(v.prices.per_request_price)
+  const tp = v.prices.time_pricing
+  if (tp && tp.periods.length) f.peak = { enabled: true, timezone: tp.timezone, weekdays_only: !!tp.weekdays_only, periods: peakRows(tp) }
   f.sources = v.sources.map((s) => {
     const role: SourceRole = s.source_role === 'fallback' ? 'fallback' : 'primary'
     return {
@@ -159,6 +210,7 @@ export function validateForm(f: CatalogForm): FormErrors {
     for (const k of TOKEN_PRICE_KEYS) {
       if (!validPrice(f.token[k], MAX_MTOK_PRICE)) e[k] = 'priceInvalid'
     }
+    if (f.peak.enabled) Object.assign(e, validatePeak(f.peak))
   } else if (!validPrice(f.per_request, MAX_REQUEST_PRICE)) {
     e.per_request_price = 'priceInvalid'
   }
@@ -176,6 +228,73 @@ export function validateForm(f: CatalogForm): FormErrors {
   return e
 }
 
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/
+
+/** HH:mm in minutes; an end of 00:00 is midnight (catalog.minuteOf). */
+function minuteOf(s: string, end: boolean): number {
+  if (end && s === '00:00') return 24 * 60
+  return Number(s.slice(0, 2)) * 60 + Number(s.slice(3, 5))
+}
+
+/** A name the browser knows as a time zone ("Local" is refused by upstream). */
+export function validTimezone(tz: string): boolean {
+  const t = tz.trim()
+  if (!t || t === 'Local') return false
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: t })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** A multiplier the server takes: 0.01 to 10, at most two decimals. */
+function validMultiplier(s: string): boolean {
+  const t = s.trim()
+  if (!/^\d+(\.\d{1,2})?$/.test(t)) return false
+  const n = Number(t)
+  return n >= 0.01 && n <= MAX_PEAK_MULTIPLIER
+}
+
+/** The 峰谷定价 checks of catalog.validTimePricing, keyed peak.timezone, peak.periods and peak.{row}. */
+export function validatePeak(p: PeakForm): FormErrors {
+  const e: FormErrors = {}
+  if (!validTimezone(p.timezone)) e['peak.timezone'] = 'timezoneInvalid'
+  if (p.periods.length === 0) e['peak.periods'] = 'peakPeriodsRequired'
+  else if (p.periods.length > MAX_PEAK_PERIODS) e['peak.periods'] = 'peakTooMany'
+  const spans: { i: number; start: number; end: number }[] = []
+  p.periods.forEach((r, i) => {
+    const s = r.start_time.trim()
+    const t = r.end_time.trim()
+    if (!HHMM.test(s) || !HHMM.test(t)) e[`peak.${i}`] = 'peakTimeInvalid'
+    else if (minuteOf(s, false) >= minuteOf(t, true)) e[`peak.${i}`] = 'peakOrder'
+    else if (!validMultiplier(r.multiplier)) e[`peak.${i}`] = 'peakMultiplierInvalid'
+    else spans.push({ i, start: minuteOf(s, false), end: minuteOf(t, true) })
+  })
+  spans.sort((a, b) => a.start - b.start)
+  for (let k = 1; k < spans.length; k++) {
+    if (spans[k].start < spans[k - 1].end) e[`peak.${spans[k].i}`] = 'peakOverlap'
+  }
+  return e
+}
+
+/** The highest multiplier of the periods typed (1 when none is above it, or one is not a number yet). */
+export function peakMultiplier(p: PeakForm): number {
+  let m = 1
+  for (const r of p.periods) {
+    const n = Number(r.multiplier.trim())
+    if (r.multiplier.trim() !== '' && Number.isFinite(n)) m = Math.max(m, n)
+  }
+  return m
+}
+
+/** A typed per-million price times a multiplier, for display ("" when the price is not a number). */
+export function scaledPrice(mtok: string, multiplier: number): string {
+  const t = mtok.trim()
+  if (t === '' || !/^\d+(\.\d+)?$/.test(t)) return ''
+  return String(Number((Number(t) * multiplier).toPrecision(12)))
+}
+
 /** A plain non-negative decimal (stored prices are shown as plain decimals too, never with an exponent). */
 function validPrice(s: string, max: number): boolean {
   const t = s.trim()
@@ -191,6 +310,15 @@ function pricesOf(f: CatalogForm): CatalogPrices {
     for (const k of TOKEN_PRICE_KEYS) {
       const v = mTokToPerToken(f.token[k])
       if (v !== undefined) p[k] = v
+    }
+    if (f.peak.enabled && f.peak.periods.length) {
+      p.time_pricing = {
+        timezone: f.peak.timezone.trim(),
+        weekdays_only: f.peak.weekdays_only,
+        periods: f.peak.periods
+          .map((r) => ({ start_time: r.start_time.trim(), end_time: r.end_time.trim(), multiplier: Number(r.multiplier.trim()) }))
+          .sort((a, b) => a.start_time.localeCompare(b.start_time))
+      }
     }
   } else if (f.per_request.trim() !== '') {
     p.per_request_price = Number(f.per_request.trim())
@@ -239,12 +367,16 @@ export function isDirty(f: CatalogForm, initial: CatalogForm): boolean {
   return JSON.stringify(f) !== JSON.stringify(initial)
 }
 
-/** "$2.5 / $10" per million tokens, or a per-request price (the caller formats the unit). */
-export function priceSummary(v: CatalogVersion | null): { kind: 'token' | 'request' | 'none'; input?: string; output?: string; request?: string } {
+/**
+ * "2.5 / 10" per million tokens, or a per-request price (the caller formats the unit). `peak` is the highest
+ * multiplier of the version's 峰谷定价 when one is above 1 (the prices shown are then the off-peak ones).
+ */
+export function priceSummary(v: CatalogVersion | null): { kind: 'token' | 'request' | 'none'; input?: string; output?: string; request?: string; peak?: number } {
   if (!v) return { kind: 'none' }
   if (v.billing_mode === 'token') {
     if (v.prices.input_price === undefined && v.prices.output_price === undefined) return { kind: 'none' }
-    return { kind: 'token', input: perTokenToMTok(v.prices.input_price) || '-', output: perTokenToMTok(v.prices.output_price) || '-' }
+    const peak = Math.max(1, ...(v.prices.time_pricing?.periods ?? []).map((p) => p.multiplier))
+    return { kind: 'token', input: perTokenToMTok(v.prices.input_price) || '-', output: perTokenToMTok(v.prices.output_price) || '-', ...(peak > 1 ? { peak } : {}) }
   }
   if (v.prices.per_request_price === undefined) return { kind: 'none' }
   return { kind: 'request', request: String(v.prices.per_request_price) }

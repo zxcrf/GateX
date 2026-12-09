@@ -225,7 +225,7 @@ describe('南向 Provider 分布: the block', () => {
     expect(keys).toEqual(['south-requests', 'south-live', 'south-success', 'south-ttft', 'south-tpot', 'south-rate', 'south-duration', 'south-input', 'south-output', 'south-total', 'south-share', 'south-cache', 'south-islosl', 'south-coverage', 'south-cost'])
     const main = row('anthropic-main')
     expect(cell(main, 'share')).toMatch(/^\d+\.\d%$/)
-    expect(cell(main, 'cost')).toMatch(/^\$/)
+    expect(cell(main, 'cost')).toMatch(/^¥/)
     expect(cell(main, 'islosl')).toMatch(/ \/ /)
   })
 

@@ -54,7 +54,7 @@ describe('账单 & 充值 · 全平台', () => {
     // the platform-wide overview starts from the root WITH the teams below it: every team, the figures of the platform
     expect(page.get(/\/teams\/1\/balances$/)[0].params.subtree).toBe(1)
     expect(tableRows('balance-table').map((r) => cellsOf(r)[0])).toEqual(['总部root', '研发中心rd', '平台组platform', '市场部mkt'])
-    expect(text('[data-test=total-balance]')).toContain('$1,762.50')
+    expect(text('[data-test=total-balance]')).toContain('¥1,762.50')
     expect(text('[data-test=total-members]')).toContain('9')
     expect((document.querySelector('[data-test=subtree]') as HTMLInputElement).checked).toBe(true)
     // the tab strip and its panel belong together for assistive technology
@@ -113,7 +113,7 @@ describe('账单 & 充值 · 全平台流水', () => {
     }, 'platform-transfers-table')
     await waitFor(() => cellsOf(tableRows('platform-transfers-table')[0])[3].includes('Bob'))
     const [deduct, mint] = tableRows('platform-transfers-table').map(cellsOf)
-    expect([deduct[1], deduct[2], deduct[4], deduct[5]]).toEqual(['扣减', '$2.5000', '-', '退款'])
+    expect([deduct[1], deduct[2], deduct[4], deduct[5]]).toEqual(['扣减', '¥2.5000', '-', '退款'])
     expect([mint[1], mint[3]]).toEqual(['发放', '-'])
     await pickOption(labelFor('类型'), '扣减')
     await waitFor(() => transferCalls().some((c) => c.params.kind === 'deduct'))
@@ -135,9 +135,9 @@ describe('账单 & 充值 · 全平台流水', () => {
     await waitFor(() => cellsOf(tableRows('platform-transfers-table')[2])[4].includes('Bob'))
     const rows = tableRows('platform-transfers-table').map(cellsOf)
     expect(rows.map((r) => [r[1], r[2]])).toEqual([
-      ['发放', '$7.0000'],
-      ['收回', '$4.0000'],
-      ['调拨', '$10.0000']
+      ['发放', '¥7.0000'],
+      ['收回', '¥4.0000'],
+      ['调拨', '¥10.0000']
     ])
     expect(rows[0][3]).toBe('-')
     expect(rows[0][4]).toContain('Carol')
@@ -204,21 +204,21 @@ describe('账单 & 充值 · 余留', () => {
   const settle = (row: Element) => [...row.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === '结清')
 
   it('lists removed members that still hold a balance; settling asks first, then refreshes the list', async () => {
-    // frank (13, 平台组) holds $12.50; gone (14) is a debt of $3
+    // frank (13, 平台组) holds ¥12.50; gone (14) is a debt of ¥3
     await open('/billing/all?tab=leftovers', () => {
       setMockBalance(13, 12.5)
       setMockBalance(14, -3)
     }, 'leftovers-table')
     expect(rows().map((r) => cellsOf(r).slice(0, 5))).toEqual([
-      ['Frankfrank@gatex.dev', '平台组', '已移除', '$12.5000', '$0.0000'],
-      ['Gonegone@gatex.dev', '平台组', '已移除', '-$3.0000', '$0.0000']
+      ['Frankfrank@gatex.dev', '平台组', '已移除', '¥12.5000', '¥0.0000'],
+      ['Gonegone@gatex.dev', '平台组', '已移除', '-¥3.0000', '¥0.0000']
     ])
     click(settle(rows()[0])!)
-    expect((await dialog()).textContent).toContain('「frank@gatex.dev」剩余的 $12.5000')
+    expect((await dialog()).textContent).toContain('「frank@gatex.dev」剩余的 ¥12.5000')
     // nothing is sent before the confirmation
     expect(page.cap.calls.filter((c) => c.method === 'POST' && c.url.endsWith('/settle'))).toHaveLength(0)
     click(btn('结清', await dialog())!)
-    await waitFor(() => toasts().includes('已回收 $12.5000，转入你的余额'))
+    await waitFor(() => toasts().includes('已回收 ¥12.5000，转入你的余额'))
     await waitFor(() => rows().length === 1)
     expect(leftoverCalls()).toHaveLength(2)
     expect(cellsOf(rows()[0])[0]).toContain('Gone')
@@ -228,7 +228,7 @@ describe('账单 & 充值 · 余留', () => {
     click(settle(rows()[0])!)
     expect((await dialog()).textContent).toContain('补平欠额')
     click(btn('结清', await dialog())!)
-    await waitFor(() => toasts().includes('已发放 $3.0000 补平欠额'))
+    await waitFor(() => toasts().includes('已发放 ¥3.0000 补平欠额'))
     await waitFor(() => !!$('[data-test=list-empty]'))
     expect($('[data-test=list-empty]')!.textContent).toContain('没有需要处理的余留')
   })
@@ -249,7 +249,7 @@ describe('账单 & 充值 · 余留', () => {
     }, 'leftovers-table')
     expect(text('[data-test=settle-blocked]')).toBe('有冻结余额未结算，稍后再试')
     expect(settle(rows()[0])).toBeUndefined()
-    expect(cellsOf(rows()[0])[4]).toBe('$2.0000')
+    expect(cellsOf(rows()[0])[4]).toBe('¥2.0000')
   })
 
   it('an unfinished purge is pointed at the pages that finish it; with nothing to settle there is no settle button', async () => {
@@ -274,7 +274,7 @@ describe('账单 & 充值 · 余留', () => {
       await deleteTeam(t.id)
     }, 'leftovers-table')
     expect(rows()).toHaveLength(1)
-    expect(cellsOf(rows()[0]).slice(0, 5)).toEqual(['leaver@gatex.dev', '已删团队 团队已删除', '已移除', '$0.0000', '$0.0000'])
+    expect(cellsOf(rows()[0]).slice(0, 5)).toEqual(['leaver@gatex.dev', '已删团队 团队已删除', '已移除', '¥0.0000', '¥0.0000'])
     expect(settle(rows()[0])).toBeUndefined()
     expect($$('[data-test=claimed-hint] a').map((a) => a.getAttribute('href'))).toEqual(['/platform/users', '/platform/system'])
     // it was not claimed: no "清除未完成" tag
@@ -295,7 +295,7 @@ describe('账单 & 充值 · 余留', () => {
     await waitFor(() => page.cap.calls.some((c) => c.method === 'POST' && c.url.endsWith('/settle')))
     // in flight: the second row's button is locked
     expect((settle(rows()[1]) as HTMLButtonElement).disabled).toBe(true)
-    await waitFor(() => toasts().includes('已回收 $5.0000，转入你的余额'))
+    await waitFor(() => toasts().includes('已回收 ¥5.0000，转入你的余额'))
     // settled, the list not yet refreshed: still locked, and the old rows are still on screen
     await waitFor(() => leftoverCalls().length === 2)
     expect(rows()).toHaveLength(2)

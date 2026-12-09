@@ -17,7 +17,7 @@ const rows = () => $$('tbody tr').filter((r) => r.querySelector('td') && !r.quer
 const emailOf = (r: Element) => r.querySelector('[data-test=user-email]')!.textContent
 const rowOf = (email: string) => rows().find((r) => emailOf(r) === email)!
 const emails = () => rows().map(emailOf)
-const money = (s: string) => Number(s.replace(/[$,]/g, ''))
+const money = (s: string) => Number(s.replace(/[¥,]/g, ''))
 const statValue = (key: string) => $(`[data-test=${key}] [data-test=stat-value]`)!.textContent!.trim()
 const users = () => cap.where('GET', '/gatex/admin/users')
 const labelFor = (text: string) => $$('label').find((l) => l.textContent!.trim() === text)!.getAttribute('for')!

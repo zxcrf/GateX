@@ -38,10 +38,10 @@ describe('ModelCatalogView: the groups, their models and what a call costs', () 
     await mount('bob@gatex.dev')
     expect(cap.where('GET', '/model-plaza')).toHaveLength(1)
     expect($('[data-test=catalog-count]')!.textContent).toBe('4 个模型，2 个分组')
-    expect(cells(rows(1)[0])).toEqual(['claude-sonnet-4-5', '$3', '$15', '$3.75', '$0.3', '$3 / $15'])
+    expect(cells(rows(1)[0])).toEqual(['claude-sonnet-4-5', '¥3', '¥15', '¥3.75', '¥0.3', '$3 / $15'])
     // rate 1.5: 1.25 -> 1.875, 10 -> 15, no cache-write price, 0.125 -> 0.1875; the official price is not multiplied
     const gpt = cells(rows(2)[0])
-    expect(gpt.slice(1)).toEqual(['$1.875', '$15', '-', '$0.1875', '$1.25 / $10'])
+    expect(gpt.slice(1)).toEqual(['¥1.875', '¥15', '-', '¥0.1875', '$1.25 / $10'])
     expect($('[data-test=catalog-group-2] [data-test=group-rate]')!.textContent).toBe('倍率 ×1.5')
   })
 
@@ -51,7 +51,7 @@ describe('ModelCatalogView: the groups, their models and what a call costs', () 
     expect($('[data-test=catalog-group-1] [data-test=group-peak]')).toBeNull()
     expect(rows(2)[0].querySelector('[data-test=model-note]')!.textContent).toBe('工作日 00:00–08:00（Asia/Shanghai）×0.5')
     // 0.04 per request at rate 1.5
-    expect(rows(2)[1].querySelector('[data-test=model-note]')!.textContent).toBe('按次计费 $0.06 / 次')
+    expect(rows(2)[1].querySelector('[data-test=model-note]')!.textContent).toBe('按次计费 ¥0.06 / 次')
     expect(cells(rows(2)[1]).slice(1)).toEqual(['-', '-', '-', '-', '-'])
   })
 
@@ -88,11 +88,11 @@ describe('ModelCatalogView: the groups, their models and what a call costs', () 
     )
     const notes = (i: number) => [...rows(7)[i].querySelectorAll('[data-test=model-note]')].map((n) => n.textContent)
     // image, independent rate 1.0: 0.04 × 1.0 (the group rate 1.5 would give 0.06)
-    expect(notes(0)).toEqual(['按张计费 $0.04 / 张', '生图独立倍率 ×1'])
+    expect(notes(0)).toEqual(['按张计费 ¥0.04 / 张', '生图独立倍率 ×1'])
     // tiers stand in for the missing base price
-    expect(notes(1)).toEqual(['按张计费 1K $0.02 / 张', '按张计费 2K $0.05 / 张', '生图独立倍率 ×1'])
+    expect(notes(1)).toEqual(['按张计费 1K ¥0.02 / 张', '按张计费 2K ¥0.05 / 张', '生图独立倍率 ×1'])
     // per request: the group rate, 0.04 × 1.5
-    expect(notes(2)).toEqual(['按次计费 $0.06 / 次'])
+    expect(notes(2)).toEqual(['按次计费 ¥0.06 / 次'])
     expect(notes(3)).toEqual(['按次计费 - / 次'])
     // no token price is shown for them, even when the channel carries one
     for (let i = 0; i < 4; i++) expect(cells(rows(7)[i]).slice(1, 5)).toEqual(['-', '-', '-', '-'])
@@ -182,7 +182,7 @@ describe('ModelCatalogView: aliases (兼容名称) in two layers', () => {
     for (const r of rows(2)) {
       expect(r.querySelector('[data-test=alias-target]')!.textContent).toBe('指向 gpt-5')
       // gpt-5's price at the group rate 1.5 and its official price, also for the case-only alias the plaza does not list
-      expect(cells(r).slice(1)).toEqual(['$1.875', '$15', '-', '$0.1875', '$1.25 / $10'])
+      expect(cells(r).slice(1)).toEqual(['¥1.875', '¥15', '-', '¥0.1875', '$1.25 / $10'])
       expect(r.querySelector('[data-test=model-note]')!.textContent).toBe('工作日 00:00–08:00（Asia/Shanghai）×0.5')
     }
     expect($('[data-test=catalog-count]')!.textContent).toBe('2 个兼容名称')
@@ -226,6 +226,55 @@ describe('ModelCatalogView: aliases (兼容名称) in two layers', () => {
     await mount('bob@gatex.dev', () => setMockModelAliases({ group_id: 1, items: [{ alias: 'gpt5-legacy', model: 'gpt-5' }] }))
     expect(names(2)).toEqual(['gpt-5', 'gpt-image-1', 'gpt5-legacy'])
     expect($$('[data-test=model-aliases]')).toHaveLength(0)
+  })
+
+  it('the catalog subscription group lists the same models: folded into the public group, which says so; both are 模型目录', async () => {
+    const model = (name: string) => ({ name, platform: 'openai', pricing: { billing_mode: 'token', input_price: 1e-6, output_price: 2e-6, cache_write_price: null, cache_read_price: null, per_request_price: null, intervals: [] }, official_pricing: null })
+    const group = (id: number, name: string, subscription_type: string) => ({
+      id,
+      name,
+      description: '',
+      platform: 'composite',
+      subscription_type,
+      rate_multiplier: 1,
+      peak_rate_enabled: false,
+      peak_start: '',
+      peak_end: '',
+      peak_rate_multiplier: 1,
+      is_exclusive: true,
+      models: [model('deepseek-v4'), model('legacy-ds')]
+    })
+    const plaza = { description: '', groups: [group(41, 'gatex-public', 'standard'), group(42, 'gatex-public-sub', 'subscription')] } as never
+    await mount('bob@gatex.dev', () => {
+      setMockPlaza(plaza)
+      setMockModelAliases({ group_id: 41, subscription_group_id: 42, items: [{ alias: 'legacy-ds', model: 'deepseek-v4' }] })
+    })
+    expect($$('[data-test^=catalog-group-]').map((g) => g.getAttribute('data-test'))).toEqual(['catalog-group-41'])
+    expect($('[data-test=catalog-group-41] h2')!.textContent).toBe('模型目录')
+    expect($('[data-test=group-subscription-too]')!.textContent).toBe('可用订阅额度')
+    expect($('[data-test=group-subscription-too]')!.getAttribute('title')).toContain('订阅计费')
+    expect($('[data-test=catalog-count]')!.textContent).toBe('1 个模型，1 个分组')
+    expect(aliasTags(rows(41)[0])).toEqual(['legacy-ds'])
+    cleanup()
+    cap.stop()
+
+    // The alias list unread: the two are told apart by name.
+    await mount('bob@gatex.dev', () => {
+      setMockPlaza(plaza)
+      setMockFault({ method: 'GET', path: '/gatex/team/me/model-aliases', status: 500, body: { code: 500, message: 'boom' }, times: 1 })
+    })
+    expect($$('[data-test^=catalog-group-]').map((g) => g.getAttribute('data-test'))).toEqual(['catalog-group-41'])
+    cleanup()
+    cap.stop()
+
+    // The subscription group alone (no public group to fold it into): shown, with its aliases.
+    await mount('bob@gatex.dev', () => {
+      setMockPlaza({ description: '', groups: [group(42, 'gatex-public-sub', 'subscription')] } as never)
+      setMockModelAliases({ group_id: 41, subscription_group_id: 42, items: [{ alias: 'legacy-ds', model: 'deepseek-v4' }] })
+    })
+    expect($('[data-test=catalog-group-42] h2')!.textContent).toBe('模型目录')
+    expect($('[data-test=group-subscription-too]')).toBeNull()
+    expect(aliasTags(rows(42)[0])).toEqual(['legacy-ds'])
   })
 
   it('no alias: 兼容 says so', async () => {

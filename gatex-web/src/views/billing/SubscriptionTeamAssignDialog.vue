@@ -50,6 +50,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { subscriptionGroupLabel } from '@/utils/groupLabel'
 import { errorMessage } from '@/api/errors'
 import { bulkAssignSubscriptions, type AdminGroup } from '@/api/subscriptions'
 import { getTeamGroups, listMembers } from '@/api/team'
@@ -97,7 +98,7 @@ const membersState = ref<'idle' | 'loading' | 'failed'>('idle')
 const granted = ref<number[] | null>(null)
 const result = ref<Result | null>(null)
 
-const groupOptions = computed(() => props.groups.map((g) => ({ value: g.id, label: g.name })))
+const groupOptions = computed(() => props.groups.map((g) => ({ value: g.id, label: subscriptionGroupLabel(g.name) })))
 const selectedGroup = computed(() => props.groups.find((g) => g.id === group.value) ?? null)
 const limits = computed(() => (selectedGroup.value ? groupLimitsParts(selectedGroup.value, t('billing.subs.unlimited')) : { daily: '', weekly: '', monthly: '' }))
 const notGranted = computed(() => !!group.value && team.value !== null && granted.value !== null && !granted.value.includes(group.value))

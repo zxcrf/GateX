@@ -1,6 +1,9 @@
 import {
+  getPlatformUsageSummary,
   getTeamUsageRecord,
+  getTeamUsageSummary,
   getUsageRecord,
+  getUsageStats,
   fromPlatformRecord,
   fromTeamRecord,
   getMyUsageExtras,
@@ -11,7 +14,8 @@ import {
   type PlatformUsageParams,
   type TeamUsageRecordParams,
   type UsageExtras,
-  type UsageRecord
+  type UsageRecord,
+  type UsageRecordSummary
 } from '@/api/usageRecords'
 import { formatDate } from '@/components/house'
 import { i18n } from '@/i18n'
@@ -45,6 +49,17 @@ export interface UsageListQuery<V = UsageFilterValues> {
   fresh?: boolean
 }
 
+/** The four cards above the list (请求数, Token 总数, 实际费用, 平均耗时), for the filters applied. */
+export interface UsageSummary {
+  requests: number
+  /** All the input (the cache included) plus the output. */
+  tokens: number
+  /** What was charged. */
+  cost: number
+  /** Average duration; null when no call had one. */
+  durationMs: number | null
+}
+
 /**
  * What a list adds to the export (and the detail) beyond the common fields: whose call it was (member / team /
  * user), the serving account, and the response id with the status code (GateX's lists carry it; the own list has
@@ -74,6 +89,11 @@ export interface UsageSource<V = UsageFilterValues> {
    * the wait, and only the rest is asked.
    */
   enrich?(items: UsageRecord[], signal: AbortSignal, answered?: Map<string, unknown>): Promise<UsageRecord[]>
+  /**
+   * The totals of the records the filters match: the same rows the list pages through (any page, any order). Every
+   * list has one; absent = no cards (a list made up for a test).
+   */
+  stats?(filters: V, signal: AbortSignal): Promise<UsageSummary>
   /** One record by id (the detail drawer refreshes from it). */
   detail?(id: number, signal: AbortSignal): Promise<UsageRecord>
   /** Every row is a call of the signed-in member (the own list). */
@@ -129,9 +149,16 @@ export const ownUsageSource: UsageSource<UsageFilterValues> = {
     return { items: res.items, total: res.total }
   },
   enrich: withUsageExtras,
+  /** Upstream's GET /usage/stats over the same filters as GET /usage. */
+  async stats(filters, signal) {
+    const s = await getUsageStats(toUsageParams(filters), signal)
+    return { requests: s.total_requests, tokens: s.total_tokens, cost: s.total_actual_cost, durationMs: s.total_requests > 0 ? s.average_duration_ms : null }
+  },
   detail: (id, signal) => getUsageRecord(id, signal),
   range: (filters) => effectiveRange(filters.range)
 }
+
+const fromSummary = (s: UsageRecordSummary): UsageSummary => ({ requests: s.requests, tokens: s.total_tokens, cost: s.actual_cost, durationMs: s.average_duration_ms })
 
 const streamOf = (v: '1' | '0' | ''): boolean | undefined => (v === '' ? undefined : v === '1')
 const billingOf = (v: '0' | '1' | ''): number | undefined => (v === '' ? undefined : Number(v))
@@ -197,6 +224,10 @@ export function teamUsageSource(ownTeamId: () => number): UsageSource<TeamUsageF
       if (recount) counted = { query, total: res.total }
       const total = counted?.query === query ? counted.total : undefined
       return { items: res.items.map(fromTeamRecord), nextCursor: res.has_more && res.next_cursor ? res.next_cursor : null, ...(total === undefined ? {} : { total }) }
+    },
+    /** GET /teams/:id/usage-records/summary: every filter of the list, so the cards total its rows. */
+    async stats(f, signal) {
+      return fromSummary(await getTeamUsageSummary(teamOf(f), toTeamRecordParams(f), signal))
     },
     detail: (id, signal) => getTeamUsageRecord(id, signal),
     range: (f) => effectiveRange(f.range)
@@ -265,6 +296,8 @@ export function toPlatformParams(f: PlatformUsageFilterValues, now = new Date())
  */
 export function platformUsageSource(): UsageSource<PlatformUsageFilterValues> {
   let frozen: { query: string; now: Date; total: number | undefined } | null = null
+  /** The instant the list's last query took its window from, set before it asks: the cards read the same window. */
+  let latest: { query: string; now: Date } | null = null
   return {
     scope: 'all',
     paging: 'cursor',
@@ -277,6 +310,7 @@ export function platformUsageSource(): UsageSource<PlatformUsageFilterValues> {
       const query = JSON.stringify(q.filters)
       const first = q.cursor === null
       const now = (first && q.fresh) || frozen?.query !== query ? new Date() : frozen!.now
+      latest = { query, now }
       const filters = toPlatformParams(q.filters, now)
       const res = await listPlatformUsageRecords(
         { ...filters, sort_order: q.sort.order, cursor: q.cursor ?? undefined, page_size: Math.min(q.pageSize, 100), with_total: first || undefined },
@@ -285,6 +319,12 @@ export function platformUsageSource(): UsageSource<PlatformUsageFilterValues> {
       if (first || frozen?.query !== query) frozen = { query, now, total: res.total }
       const total = frozen.total
       return { items: res.items.map(fromPlatformRecord), nextCursor: res.has_more && res.next_cursor ? res.next_cursor : null, ...(total === undefined ? {} : { total }) }
+    },
+    /** GET /gatex/admin/usage-records/summary over the list's window (its frozen instant) and filters. */
+    async stats(f, signal) {
+      const query = JSON.stringify(f)
+      const now = latest?.query === query ? latest.now : frozen?.query === query ? frozen.now : new Date()
+      return fromSummary(await getPlatformUsageSummary(toPlatformParams(f, now), signal))
     },
     range: (f) => {
       const w = effectiveInstants(f.time, frozen?.now ?? new Date())

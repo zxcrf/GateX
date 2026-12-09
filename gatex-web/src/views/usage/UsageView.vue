@@ -33,6 +33,7 @@ import { useRoute } from 'vue-router'
 import { listKeys } from '@/api/keys'
 import { Page, PageHeader, type PageTab, ScopeTabs } from '@/components/house'
 import { decodeEntities } from '@/components/house'
+import { MY_USAGE } from '@/navigation/home'
 import { useFeaturesStore } from '@/stores/features'
 import { useSessionStore } from '@/stores/session'
 import PlatformErrorsPanel from './PlatformErrorsPanel.vue'
@@ -47,7 +48,8 @@ import { ownUsageSource } from './usageSource'
 /**
  * 调用明细. Whose calls is the route: /usage (我的: upstream's own usage endpoints), /usage/team (团队) and
  * /usage/all (全平台). The routes carry the roles, so the guard answers a typed address the same way the
- * switch decides what to offer: a member has only 我的 and no switch at all.
+ * switch decides what to offer: a member has only 我的 and no switch at all. The switch reads widest first (全平台,
+ * 团队, 我的), and the menu entry opens on the first the role has (navigation/home.ts USAGE_HOME).
  */
 const props = withDefaults(defineProps<{ scope?: 'mine' | 'team' | 'all' }>(), { scope: 'mine' })
 const { t } = useI18n()
@@ -56,9 +58,10 @@ const session = useSessionStore()
 const features = useFeaturesStore()
 
 const scopes = computed(() => {
-  const out: Array<{ key: ScopeKey; label: string; to: string }> = [{ key: 'mine', label: t('usage.scope.mine'), to: '/usage' }]
-  if (session.roles.includes('team_admin') || session.isPlatformAdmin) out.push({ key: 'team', label: t('usage.scope.team'), to: '/usage/team' })
+  const out: Array<{ key: ScopeKey; label: string; to: string }> = []
   if (session.isPlatformAdmin) out.push({ key: 'all', label: t('usage.scope.all'), to: '/usage/all' })
+  if (session.roles.includes('team_admin') || session.isPlatformAdmin) out.push({ key: 'team', label: t('usage.scope.team'), to: '/usage/team' })
+  out.push({ key: 'mine', label: t('usage.scope.mine'), to: MY_USAGE })
   return out
 })
 

@@ -100,10 +100,15 @@ const (
 // their descriptions: an object found by name is adopted only when its
 // description carries it (or the first S2 wording, legacyPublicMarker).
 const (
-	PublicGroupName    = "gatex-public"
-	PublicChannelName  = "gatex-public"
-	PublicMarker       = "[gatex:public-gateway]"
-	legacyPublicMarker = "由 GateX 发布对账维护"
+	PublicGroupName = "gatex-public"
+	// SubscriptionGroupName is the subscription public group (订阅): the
+	// same catalog as the public group, of upstream's subscription type, so a
+	// key bound to it is billed against the member's subscription quota
+	// instead of the balance (migration gatex_0028).
+	SubscriptionGroupName = "gatex-public-sub"
+	PublicChannelName     = "gatex-public"
+	PublicMarker          = "[gatex:public-gateway]"
+	legacyPublicMarker    = "由 GateX 发布对账维护"
 )
 
 // ReconcileTimeout bounds one reconciliation, which runs detached from the
@@ -116,7 +121,9 @@ func madeByGateX(description string) bool {
 
 // GatewayState is the gatex_public_gateway row.
 type GatewayState struct {
-	GroupID          *int64
+	GroupID *int64
+	// SubGroupID is the subscription public group (SubscriptionGroupName).
+	SubGroupID       *int64
 	ChannelID        *int64
 	Summary          Summary
 	DesiredRev       int64
@@ -441,16 +448,16 @@ func (s *Service) Gateway(ctx context.Context) (*GatewayState, error) {
 
 func readGateway(ctx context.Context, q querier) (*GatewayState, error) {
 	var st GatewayState
-	var gid, cid sql.NullInt64
+	var gid, sgid, cid sql.NullInt64
 	var sum []byte
 	var at sql.NullTime
-	err := q.QueryRowContext(ctx, `SELECT group_id, channel_id, applied_summary, desired_rev, applied_rev, last_error, last_reconciled_at,
+	err := q.QueryRowContext(ctx, `SELECT group_id, sub_group_id, channel_id, applied_summary, desired_rev, applied_rev, last_error, last_reconciled_at,
   (SELECT COUNT(*) FROM gatex_models WHERE pending_action IS NOT NULL)
-FROM gatex_public_gateway WHERE id = 1`).Scan(&gid, &cid, &sum, &st.DesiredRev, &st.AppliedRev, &st.LastError, &at, &st.PendingModels)
+FROM gatex_public_gateway WHERE id = 1`).Scan(&gid, &sgid, &cid, &sum, &st.DesiredRev, &st.AppliedRev, &st.LastError, &at, &st.PendingModels)
 	if err != nil {
 		return nil, fmt.Errorf("gatex catalog: read public gateway: %w", err)
 	}
-	st.GroupID, st.ChannelID = nullID(gid), nullID(cid)
+	st.GroupID, st.SubGroupID, st.ChannelID = nullID(gid), nullID(sgid), nullID(cid)
 	if at.Valid {
 		t := at.Time
 		st.LastReconciledAt = &t
@@ -782,7 +789,10 @@ type reconciler struct {
 	codes  map[int64]string
 	next   Summary
 	res    *ReconcileResult
-	group  *service.Group
+	// gs are the groups that serve the catalog, as last read or written:
+	// gs[0] the public group (balance), gs[1] the subscription group. They are
+	// kept equal: allowlist, routes, channel binding, source accounts.
+	gs []*service.Group
 
 	ids     []int64 // the accounts to visit, sorted
 	accts   map[int64]*acctState
@@ -820,17 +830,22 @@ func (r *reconciler) run(ctx context.Context) error {
 		return err
 	}
 	want := r.eff.Allowlist()
-	cur := r.group.ModelAllowlist.Models
 	// Close first: codes that must leave the allowlist leave before anything
-	// they depend on is removed.
-	kept := intersect(cur, want)
-	if len(kept) == 0 {
-		kept = []string{NoModelsSentinel}
+	// they depend on is removed. A group the run just made starts closed (the
+	// sentinel) and opens last like the other.
+	adds := false
+	for i, g := range r.gs {
+		cur := g.ModelAllowlist.Models
+		kept := intersect(cur, want)
+		if len(kept) == 0 {
+			kept = []string{NoModelsSentinel}
+		}
+		if err := r.setAllowlist(ctx, i, kept); err != nil {
+			return stepErr(groupLabel(i)+" allowlist (close)", err)
+		}
+		adds = adds || r.adds(cur, want)
 	}
-	if err := r.setAllowlist(ctx, kept); err != nil {
-		return stepErr("group allowlist (close)", err)
-	}
-	if r.adds(cur, want) {
+	if adds {
 		r.accounts(ctx)
 		// An account that could not be written leaves its queued models out
 		// (or on their published version) for the rest of the run.
@@ -867,11 +882,30 @@ func (r *reconciler) run(ctx context.Context) error {
 		r.accounts(ctx)
 	}
 	// Open last.
-	if err := r.setAllowlist(ctx, want); err != nil {
-		return stepErr("group allowlist (open)", err)
+	for i := range r.gs {
+		if err := r.setAllowlist(ctx, i, want); err != nil {
+			return stepErr(groupLabel(i)+" allowlist (open)", err)
+		}
 	}
 	r.next.Allowlist = want
 	return nil
+}
+
+// groupLabel names gs[i] in steps and changes.
+func groupLabel(i int) string {
+	if i == 0 {
+		return "group"
+	}
+	return "subscription group"
+}
+
+// groupIDs are the ids of gs, the public group first.
+func (r *reconciler) groupIDs() []int64 {
+	out := make([]int64, 0, len(r.gs))
+	for _, g := range r.gs {
+		out = append(out, g.ID)
+	}
+	return out
 }
 
 // adds reports whether the target adds anything: a name to the allowlist, or
@@ -960,9 +994,13 @@ func (r *reconciler) settle() {
 // a source that cannot be served is dropped (settle), which changes what the
 // other accounts are asked for. Nothing is written here.
 func (r *reconciler) readAccounts(ctx context.Context) error {
-	inGroup, err := r.s.groupAccountIDs(ctx, r.group.ID)
-	if err != nil {
-		return stepErr("read public group accounts", err)
+	var inGroup []int64
+	for i, g := range r.gs {
+		ids, err := r.s.groupAccountIDs(ctx, g.ID)
+		if err != nil {
+			return stepErr("read "+groupSpecs[i].what+" accounts", err)
+		}
+		inGroup = append(inGroup, ids...)
 	}
 	idset := map[int64]bool{}
 	for _, m := range r.target.Models {
@@ -1043,71 +1081,15 @@ func (r *reconciler) readAccounts(ctx context.Context) error {
 // adopted; a recorded one that was deleted is replaced.
 func (r *reconciler) ensureGateway(ctx context.Context) error {
 	up := r.s.up
-	var g *service.Group
-	if r.st.GroupID != nil {
-		got, err := up.GetGroup(ctx, *r.st.GroupID)
-		switch {
-		case errors.Is(err, service.ErrGroupNotFound):
-			r.change("group %d is gone", *r.st.GroupID)
-		case err != nil:
-			return stepErr(fmt.Sprintf("read public group %d", *r.st.GroupID), err)
-		default:
-			g = got
-		}
-	}
-	if g == nil {
-		found, err := up.FindGroupByName(ctx, PublicGroupName)
+	r.gs = make([]*service.Group, len(groupSpecs))
+	for i := range groupSpecs {
+		g, err := r.ensureGroup(ctx, i)
 		if err != nil {
-			return stepErr("find public group", err)
-		}
-		switch {
-		case found != nil && (!madeByGateX(found.Description) || found.Platform != service.PlatformComposite):
-			return stepErr(fmt.Sprintf("public group %d", found.ID), ErrForeignPublicObject)
-		case found != nil:
-			g = found
-			r.change("group %d adopted", g.ID)
-		default:
-			g, err = up.CreateGroup(ctx, &service.CreateGroupInput{
-				Name:                  PublicGroupName,
-				Description:           "GateX 模型目录的公共分组，由 GateX 发布对账维护，请勿手工修改。" + PublicMarker,
-				Platform:              service.PlatformComposite,
-				RateMultiplier:        1,
-				IsExclusive:           true,
-				SubscriptionType:      service.SubscriptionTypeStandard,
-				AllowMessagesDispatch: true,
-				ModelAllowlist:        service.GroupModelAllowlist{Enabled: true, Models: []string{NoModelsSentinel}},
-			})
-			if err != nil {
-				return stepErr("create public group", err)
-			}
-			r.change("group %d created", g.ID)
-		}
-		if err := r.storeGroup(ctx, g.ID); err != nil {
 			return err
 		}
-		r.st.GroupID = &g.ID
+		r.gs[i] = g
 	}
-	gid := g.ID
-	if !g.AllowMessagesDispatch || g.RateMultiplier != 1 || g.Status != service.StatusActive || !g.ModelAllowlist.Enabled || len(g.ModelPricing) > 0 {
-		t, one := true, 1.0
-		al := g.ModelAllowlist
-		if !al.Enabled || len(al.Models) == 0 {
-			al = service.GroupModelAllowlist{Enabled: true, Models: []string{NoModelsSentinel}}
-		}
-		in := &service.UpdateGroupInput{AllowMessagesDispatch: &t, RateMultiplier: &one, Status: service.StatusActive, ModelAllowlist: &al}
-		if len(g.ModelPricing) > 0 {
-			// The group's own prices override the channel's (the catalog's).
-			none := []service.ChannelModelPricing{}
-			in.ModelPricing = &none
-		}
-		var err error
-		if g, err = up.UpdateGroup(ctx, gid, in); err != nil {
-			return stepErr("public group settings", err)
-		}
-		r.change("group %d settings restored", gid)
-	}
-	r.group = g
-	r.next.GroupID = gid
+	r.next.GroupID, r.next.SubGroupID = r.gs[0].ID, r.gs[1].ID
 
 	var ch *service.Channel
 	if r.st.ChannelID != nil {
@@ -1136,7 +1118,7 @@ func (r *reconciler) ensureGateway(ctx context.Context) error {
 			ch, err = up.CreateChannel(ctx, &service.CreateChannelInput{
 				Name:               PublicChannelName,
 				Description:        "GateX 模型目录的定价渠道，由 GateX 发布对账维护，请勿手工修改。" + PublicMarker,
-				GroupIDs:           []int64{gid},
+				GroupIDs:           r.groupIDs(),
 				BillingModelSource: service.BillingModelSourceRequested,
 				RestrictModels:     true,
 			})
@@ -1154,9 +1136,125 @@ func (r *reconciler) ensureGateway(ctx context.Context) error {
 	return nil
 }
 
-// storeGroup records the group and queues every member row, in one
-// transaction on the lock connection.
-func (r *reconciler) storeGroup(ctx context.Context, gid int64) error {
+// groupSpecs are the groups that serve the catalog (reconciler.gs): what each
+// is made as and called in steps.
+var groupSpecs = []struct {
+	name, subscriptionType, what, description string
+}{
+	{PublicGroupName, service.SubscriptionTypeStandard, "public group",
+		"GateX 模型目录的公共分组，由 GateX 发布对账维护，请勿手工修改。" + PublicMarker},
+	{SubscriptionGroupName, service.SubscriptionTypeSubscription, "subscription group",
+		"GateX 模型目录的订阅分组：与公共分组相同的模型，按会员订阅的日/周/月额度计费（额度在 GateX 计费 → 订阅里设置）。由 GateX 发布对账维护，请勿手工修改模型与路由。" + PublicMarker},
+}
+
+// ensureGroup makes sure gs[i] exists with the settings publication relies
+// on: found by its stored id, else adopted by name (a run that stopped before
+// recording it), else created; its id is recorded at once. A subscription
+// group's quota (daily / weekly / monthly limits) is the administrators' and
+// is never written here.
+func (r *reconciler) ensureGroup(ctx context.Context, i int) (*service.Group, error) {
+	up := r.s.up
+	spec := groupSpecs[i]
+	stored := r.st.GroupID
+	if i > 0 {
+		stored = r.st.SubGroupID
+	}
+	var g *service.Group
+	if stored != nil {
+		got, err := up.GetGroup(ctx, *stored)
+		switch {
+		case errors.Is(err, service.ErrGroupNotFound):
+			r.change("%s %d is gone", groupLabel(i), *stored)
+		case err != nil:
+			return nil, stepErr(fmt.Sprintf("read %s %d", spec.what, *stored), err)
+		default:
+			g = got
+		}
+	}
+	if g == nil {
+		found, err := up.FindGroupByName(ctx, spec.name)
+		if err != nil {
+			return nil, stepErr("find "+spec.what, err)
+		}
+		switch {
+		case found != nil && (!madeByGateX(found.Description) || found.Platform != service.PlatformComposite):
+			return nil, stepErr(fmt.Sprintf("%s %d", spec.what, found.ID), ErrForeignPublicObject)
+		case found != nil:
+			g = found
+			r.change("%s %d adopted", groupLabel(i), g.ID)
+		default:
+			g, err = up.CreateGroup(ctx, &service.CreateGroupInput{
+				Name:                  spec.name,
+				Description:           spec.description,
+				Platform:              service.PlatformComposite,
+				RateMultiplier:        1,
+				IsExclusive:           true,
+				SubscriptionType:      spec.subscriptionType,
+				AllowMessagesDispatch: true,
+				ModelAllowlist:        service.GroupModelAllowlist{Enabled: true, Models: []string{NoModelsSentinel}},
+			})
+			if err != nil {
+				return nil, stepErr("create "+spec.what, err)
+			}
+			r.change("%s %d created", groupLabel(i), g.ID)
+		}
+		if err := r.storeGroup(ctx, i, g.ID); err != nil {
+			return nil, err
+		}
+		id := g.ID
+		if i == 0 {
+			r.st.GroupID = &id
+		} else {
+			r.st.SubGroupID = &id
+		}
+	}
+	gid := g.ID
+	if !g.AllowMessagesDispatch || g.RateMultiplier != 1 || g.Status != service.StatusActive || !g.ModelAllowlist.Enabled || len(g.ModelPricing) > 0 ||
+		groupType(g) != spec.subscriptionType {
+		t, one := true, 1.0
+		al := g.ModelAllowlist
+		if !al.Enabled || len(al.Models) == 0 {
+			al = service.GroupModelAllowlist{Enabled: true, Models: []string{NoModelsSentinel}}
+		}
+		in := &service.UpdateGroupInput{AllowMessagesDispatch: &t, RateMultiplier: &one, Status: service.StatusActive, ModelAllowlist: &al}
+		if len(g.ModelPricing) > 0 {
+			// The group's own prices override the channel's (the catalog's).
+			none := []service.ChannelModelPricing{}
+			in.ModelPricing = &none
+		}
+		if groupType(g) != spec.subscriptionType {
+			// A key on the public group is billed by balance, on the
+			// subscription group by subscription: the type is what tells them.
+			in.SubscriptionType = spec.subscriptionType
+		}
+		var err error
+		if g, err = up.UpdateGroup(ctx, gid, in); err != nil {
+			return nil, stepErr(spec.what+" settings", err)
+		}
+		r.change("%s %d settings restored", groupLabel(i), gid)
+	}
+	return g, nil
+}
+
+// groupType is a group's subscription type (upstream reads "" as standard).
+func groupType(g *service.Group) string {
+	if g.SubscriptionType == "" {
+		return service.SubscriptionTypeStandard
+	}
+	return g.SubscriptionType
+}
+
+// storeGroup records gs[i]'s id on the lock connection. The public group's
+// also queues every member row, in the same transaction: projection adds it
+// to their allowed groups (models design §4 M0). The subscription group needs
+// no projection: a member binds a key to it with an active subscription.
+func (r *reconciler) storeGroup(ctx context.Context, i int, gid int64) error {
+	if i > 0 {
+		if _, err := r.conn.ExecContext(ctx, `UPDATE gatex_public_gateway SET sub_group_id = $1, updated_at = NOW() WHERE id = 1`, gid); err != nil {
+			return stepErr(fmt.Sprintf("store %s %d", groupSpecs[i].what, gid), err)
+		}
+		return nil
+	}
 	tx, err := r.conn.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -1171,22 +1269,23 @@ func (r *reconciler) storeGroup(ctx context.Context, gid int64) error {
 	return tx.Commit()
 }
 
-func (r *reconciler) setAllowlist(ctx context.Context, models []string) error {
-	if sameStringSet(r.group.ModelAllowlist.Models, models) && r.group.ModelAllowlist.Enabled {
+func (r *reconciler) setAllowlist(ctx context.Context, i int, models []string) error {
+	cur := r.gs[i]
+	if sameStringSet(cur.ModelAllowlist.Models, models) && cur.ModelAllowlist.Enabled {
 		return nil
 	}
 	al := service.GroupModelAllowlist{Enabled: true, Models: append([]string{}, models...)}
-	g, err := r.s.up.UpdateGroup(ctx, r.group.ID, &service.UpdateGroupInput{ModelAllowlist: &al})
+	g, err := r.s.up.UpdateGroup(ctx, cur.ID, &service.UpdateGroupInput{ModelAllowlist: &al})
 	if err != nil {
 		return err
 	}
-	r.group = g
-	r.change("group allowlist = %s", strings.Join(models, ","))
+	r.gs[i] = g
+	r.change("%s allowlist = %s", groupLabel(i), strings.Join(models, ","))
 	return nil
 }
 
 // accounts writes every account as planned: a source account is in the
-// public group; every other account leaves the group. An account that cannot be written fails the
+// public groups (gs); every other account leaves them. An account that cannot be written fails the
 // models on it (accountFailed) and the others go on.
 func (r *reconciler) accounts(ctx context.Context) {
 	wants := r.eff.AccountWants()
@@ -1237,16 +1336,23 @@ func (r *reconciler) accountFailed(id int64, st *acctState, want map[string]stri
 // record (including the Responses WebSocket flags).
 func (r *reconciler) writeAccount(ctx context.Context, id int64, st *acctState, want map[string]string) error {
 	up := r.s.up
-	gid := r.group.ID
+	gids := r.groupIDs()
 	needs := len(want) > 0
-	if containsID(st.a.GroupIDs, gid) != needs {
+	differs := false
+	for _, gid := range gids {
+		differs = differs || containsID(st.a.GroupIDs, gid) != needs
+	}
+	if differs {
 		fresh, err := up.GetAccount(ctx, id)
 		if err != nil {
 			return sourceErr(id, stepErr("read account", err))
 		}
-		groups := withoutID(fresh.GroupIDs, gid)
+		groups := fresh.GroupIDs
+		for _, gid := range gids {
+			groups = withoutID(groups, gid)
+		}
 		if needs {
-			groups = append(groups, gid)
+			groups = append(groups, gids...)
 		}
 		if _, err := up.UpdateAccount(ctx, id, &service.UpdateAccountInput{GroupIDs: &groups, SkipMixedChannelCheck: true}); err != nil {
 			return sourceErr(id, stepErr("update account groups", err))
@@ -1302,11 +1408,11 @@ func (r *reconciler) channel(ctx context.Context, hold map[string]PricingSummary
 	for name, p := range prices {
 		r.next.Pricing[name] = p
 	}
-	if channelMatches(ch, r.group.ID, r.next.Pricing) {
+	groups := r.groupIDs()
+	if channelMatches(ch, groups, r.next.Pricing) {
 		return nil
 	}
 	t := true
-	groups := []int64{r.group.ID}
 	if _, err := up.UpdateChannel(ctx, cid, &service.UpdateChannelInput{
 		Status: service.StatusActive, GroupIDs: &groups, RestrictModels: &t,
 		BillingModelSource: service.BillingModelSourceRequested, ModelPricing: &want,
@@ -1319,11 +1425,11 @@ func (r *reconciler) channel(ctx context.Context, hold map[string]PricingSummary
 }
 
 // channelMatches compares a channel with the wanted settings and pricing.
-func channelMatches(ch *service.Channel, gid int64, pricing map[string]PricingSummary) bool {
+func channelMatches(ch *service.Channel, gids []int64, pricing map[string]PricingSummary) bool {
 	if ch.Status != service.StatusActive || !ch.RestrictModels || ch.BillingModelSource != service.BillingModelSourceRequested {
 		return false
 	}
-	if len(ch.GroupIDs) != 1 || ch.GroupIDs[0] != gid {
+	if !sameIDSet(ch.GroupIDs, gids) {
 		return false
 	}
 	for _, m := range ch.ModelMapping {
@@ -1350,7 +1456,8 @@ func pricingDiff(have []service.ChannelModelPricing, want map[string]PricingSumm
 		p, ok := got[code]
 		if !ok || p.Platform != w.Platform || string(p.BillingMode) != w.BillingMode || len(p.Intervals) > 0 ||
 			!(Prices{InputPrice: p.InputPrice, OutputPrice: p.OutputPrice, CacheWritePrice: p.CacheWritePrice,
-				CacheReadPrice: p.CacheReadPrice, PerRequestPrice: p.PerRequestPrice}).Equal(w.Prices) {
+				CacheReadPrice: p.CacheReadPrice, PerRequestPrice: p.PerRequestPrice,
+				TimePricing: timePricingOf(p.TimePricing)}).Equal(w.Prices) {
 			out = append(out, code)
 		}
 	}
@@ -1369,40 +1476,11 @@ func pricingDiff(have []service.ChannelModelPricing, want map[string]PricingSumm
 // (upstream's composite middleware does it before any handler reads the
 // body). Nothing else.
 func (r *reconciler) routes(ctx context.Context) error {
-	up := r.s.up
-	gid := r.group.ID
-	have, err := up.ListCompositeRoutes(ctx, gid)
-	if err != nil {
-		return stepErr("list routes", err)
-	}
 	want := r.eff.RouteWants()
-	done := map[string]bool{}
-	for _, rt := range have {
-		w, ok := want[rt.PublicModel]
-		switch {
-		case ok && !done[rt.PublicModel] && routeMatches(rt, w.Platform, w.Upstream):
-			done[rt.PublicModel] = true
-		case ok && !done[rt.PublicModel]:
-			if _, err := up.UpdateCompositeRoute(ctx, gid, rt.ID, routeInput(rt.PublicModel, w)); err != nil {
-				return stepErr("update route "+rt.PublicModel, err)
-			}
-			done[rt.PublicModel] = true
-			r.change("route %s updated", rt.PublicModel)
-		default:
-			if err := up.DeleteCompositeRoute(ctx, gid, rt.ID); err != nil {
-				return stepErr("delete route "+rt.PublicModel, err)
-			}
-			r.change("route %s deleted", rt.PublicModel)
+	for i, g := range r.gs {
+		if err := r.routesOf(ctx, i, g.ID, want); err != nil {
+			return err
 		}
-	}
-	for _, name := range sortedKeys(want) {
-		if done[name] {
-			continue
-		}
-		if _, err := up.CreateCompositeRoute(ctx, gid, routeInput(name, want[name])); err != nil {
-			return stepErr("create route "+name, err)
-		}
-		r.change("route %s created", name)
 	}
 	for name, w := range want {
 		r.next.Routes[name] = w.Platform
@@ -1413,23 +1491,71 @@ func (r *reconciler) routes(ctx context.Context) error {
 	return nil
 }
 
+// routesOf makes one group's routes the wanted ones. The subscription
+// group's steps and changes say so; the public group's keep their words.
+func (r *reconciler) routesOf(ctx context.Context, i int, gid int64, want map[string]RouteWant) error {
+	up := r.s.up
+	on := ""
+	if i > 0 {
+		on = " (" + groupLabel(i) + ")"
+	}
+	have, err := up.ListCompositeRoutes(ctx, gid)
+	if err != nil {
+		return stepErr("list routes"+on, err)
+	}
+	done := map[string]bool{}
+	for _, rt := range have {
+		w, ok := want[rt.PublicModel]
+		switch {
+		case ok && !done[rt.PublicModel] && routeMatches(rt, w.Platform, w.Upstream):
+			done[rt.PublicModel] = true
+		case ok && !done[rt.PublicModel]:
+			if _, err := up.UpdateCompositeRoute(ctx, gid, rt.ID, routeInput(rt.PublicModel, w)); err != nil {
+				return stepErr("update route "+rt.PublicModel+on, err)
+			}
+			done[rt.PublicModel] = true
+			r.change("route %s updated%s", rt.PublicModel, on)
+		default:
+			if err := up.DeleteCompositeRoute(ctx, gid, rt.ID); err != nil {
+				return stepErr("delete route "+rt.PublicModel+on, err)
+			}
+			r.change("route %s deleted%s", rt.PublicModel, on)
+		}
+	}
+	for _, name := range sortedKeys(want) {
+		if done[name] {
+			continue
+		}
+		if _, err := up.CreateCompositeRoute(ctx, gid, routeInput(name, want[name])); err != nil {
+			return stepErr("create route "+name+on, err)
+		}
+		r.change("route %s created%s", name, on)
+	}
+	return nil
+}
+
 // unroute deletes the routes of names (Retarget.Unroute), nothing else: the
 // composite group refuses a name without a route.
 func (r *reconciler) unroute(ctx context.Context, names map[string]bool) error {
 	up := r.s.up
-	gid := r.group.ID
-	have, err := up.ListCompositeRoutes(ctx, gid)
-	if err != nil {
-		return stepErr("list routes", err)
-	}
-	for _, rt := range have {
-		if !names[rt.PublicModel] {
-			continue
+	for i, g := range r.gs {
+		on := ""
+		if i > 0 {
+			on = " (" + groupLabel(i) + ")"
 		}
-		if err := up.DeleteCompositeRoute(ctx, gid, rt.ID); err != nil {
-			return stepErr("delete route "+rt.PublicModel, err)
+		have, err := up.ListCompositeRoutes(ctx, g.ID)
+		if err != nil {
+			return stepErr("list routes"+on, err)
 		}
-		r.change("route %s deleted while %s moves to another billing mode", rt.PublicModel, rt.PublicModel)
+		for _, rt := range have {
+			if !names[rt.PublicModel] {
+				continue
+			}
+			if err := up.DeleteCompositeRoute(ctx, g.ID, rt.ID); err != nil {
+				return stepErr("delete route "+rt.PublicModel+on, err)
+			}
+			r.change("route %s deleted while %s moves to another billing mode%s", rt.PublicModel, rt.PublicModel, on)
+		}
 	}
 	return nil
 }
@@ -1480,25 +1606,41 @@ func (s *Service) Drift(ctx context.Context) ([]Drift, error) {
 	}
 	sum := st.Summary
 	out := []Drift{}
-	gid := *st.GroupID
-	g, err := s.up.GetGroup(ctx, gid)
-	if err != nil {
-		return append(out, driftf("group", fmt.Sprint(gid), "public group unreadable: %s", PublicMessage(err))), nil
+	// Every group that serves the catalog: the public group, then the
+	// subscription group once a run made it (the startup run after the
+	// upgrade that added it does).
+	gids := []int64{*st.GroupID}
+	if st.SubGroupID != nil {
+		gids = append(gids, *st.SubGroupID)
 	}
-	if g.Status != service.StatusActive {
-		out = append(out, driftf("group", fmt.Sprint(gid), "status is %s", g.Status))
-	}
-	if !g.AllowMessagesDispatch {
-		out = append(out, driftf("group", fmt.Sprint(gid), "allow_messages_dispatch is off"))
-	}
-	if g.RateMultiplier != 1 {
-		out = append(out, driftf("group", fmt.Sprint(gid), "rate_multiplier is %v", g.RateMultiplier))
-	}
-	if len(g.ModelPricing) > 0 {
-		out = append(out, driftf("group", fmt.Sprint(gid), "has %d model price(s) of its own, which override the catalog's", len(g.ModelPricing)))
-	}
-	if sum.Allowlist != nil && (!g.ModelAllowlist.Enabled || !sameStringSet(g.ModelAllowlist.Models, sum.Allowlist)) {
-		out = append(out, driftf("group", fmt.Sprint(gid), "allowlist is %v (enabled=%v), applied %v", g.ModelAllowlist.Models, g.ModelAllowlist.Enabled, sum.Allowlist))
+	for i, gid := range gids {
+		what := groupSpecs[i].what
+		g, err := s.up.GetGroup(ctx, gid)
+		if err != nil {
+			out = append(out, driftf("group", fmt.Sprint(gid), "%s unreadable: %s", what, PublicMessage(err)))
+			if i == 0 {
+				return out, nil
+			}
+			continue
+		}
+		if g.Status != service.StatusActive {
+			out = append(out, driftf("group", fmt.Sprint(gid), "status is %s", g.Status))
+		}
+		if !g.AllowMessagesDispatch {
+			out = append(out, driftf("group", fmt.Sprint(gid), "allow_messages_dispatch is off"))
+		}
+		if g.RateMultiplier != 1 {
+			out = append(out, driftf("group", fmt.Sprint(gid), "rate_multiplier is %v", g.RateMultiplier))
+		}
+		if len(g.ModelPricing) > 0 {
+			out = append(out, driftf("group", fmt.Sprint(gid), "has %d model price(s) of its own, which override the catalog's", len(g.ModelPricing)))
+		}
+		if groupType(g) != groupSpecs[i].subscriptionType {
+			out = append(out, driftf("group", fmt.Sprint(gid), "subscription type is %s, the %s is %s", groupType(g), what, groupSpecs[i].subscriptionType))
+		}
+		if sum.Allowlist != nil && (!g.ModelAllowlist.Enabled || !sameStringSet(g.ModelAllowlist.Models, sum.Allowlist)) {
+			out = append(out, driftf("group", fmt.Sprint(gid), "allowlist is %v (enabled=%v), applied %v", g.ModelAllowlist.Models, g.ModelAllowlist.Enabled, sum.Allowlist))
+		}
 	}
 	if st.ChannelID != nil {
 		ch, err := s.up.GetChannel(ctx, *st.ChannelID)
@@ -1509,7 +1651,7 @@ func (s *Service) Drift(ctx context.Context) ([]Drift, error) {
 			if ch.Status != service.StatusActive || !ch.RestrictModels || ch.BillingModelSource != service.BillingModelSourceRequested {
 				out = append(out, driftf("channel", fmt.Sprint(ch.ID), "settings changed (status %s, restrict %v, billing source %s)", ch.Status, ch.RestrictModels, ch.BillingModelSource))
 			}
-			if len(ch.GroupIDs) != 1 || ch.GroupIDs[0] != gid {
+			if !sameIDSet(ch.GroupIDs, gids) {
 				out = append(out, driftf("channel", fmt.Sprint(ch.ID), "bound to groups %v", ch.GroupIDs))
 			}
 			for p, m := range ch.ModelMapping {
@@ -1524,33 +1666,42 @@ func (s *Service) Drift(ctx context.Context) ([]Drift, error) {
 			}
 		}
 	}
-	if routes, err := s.up.ListCompositeRoutes(ctx, gid); err != nil {
-		out = append(out, driftf("route", fmt.Sprint(gid), "routes unreadable: %s", PublicMessage(err)))
-	} else {
+	for i, gid := range gids {
+		in := ""
+		if i > 0 {
+			in = " in the " + groupSpecs[i].what
+		}
+		routes, err := s.up.ListCompositeRoutes(ctx, gid)
+		if err != nil {
+			out = append(out, driftf("route", fmt.Sprint(gid), "routes unreadable: %s", PublicMessage(err)))
+			continue
+		}
 		seen := map[string]bool{}
 		for _, rt := range routes {
 			p, ok := sum.Routes[rt.PublicModel]
 			switch {
 			case !ok:
-				out = append(out, driftf("route", rt.PublicModel, "route not made by GateX"))
+				out = append(out, driftf("route", rt.PublicModel, "route not made by GateX%s", in))
 			case !routeMatches(rt, p, sum.routeUpstream(rt.PublicModel)) || seen[rt.PublicModel]:
-				out = append(out, driftf("route", rt.PublicModel, "route changed"))
+				out = append(out, driftf("route", rt.PublicModel, "route changed%s", in))
 			}
 			seen[rt.PublicModel] = true
 		}
 		for code := range sum.Routes {
 			if !seen[code] {
-				out = append(out, driftf("route", code, "route missing"))
+				out = append(out, driftf("route", code, "route missing%s", in))
 			}
 		}
 	}
-	inGroup, err := s.groupAccountIDs(ctx, gid)
-	if err != nil {
-		return nil, err
-	}
-	for _, id := range inGroup {
-		if _, ok := sum.Accounts[accountKey(id)]; !ok {
-			out = append(out, driftf("account", accountKey(id), "in the public group but not a catalog source"))
+	for i, gid := range gids {
+		inGroup, err := s.groupAccountIDs(ctx, gid)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range inGroup {
+			if _, ok := sum.Accounts[accountKey(id)]; !ok {
+				out = append(out, driftf("account", accountKey(id), "in the %s but not a catalog source", groupSpecs[i].what))
+			}
 		}
 	}
 	for key, as := range sum.Accounts {
@@ -1561,8 +1712,10 @@ func (s *Service) Drift(ctx context.Context) ([]Drift, error) {
 			out = append(out, driftf("account", key, "unreadable: %s", PublicMessage(err)))
 			continue
 		}
-		if !containsID(a.GroupIDs, gid) {
-			out = append(out, driftf("account", key, "not in the public group"))
+		for i, gid := range gids {
+			if !containsID(a.GroupIDs, gid) {
+				out = append(out, driftf("account", key, "not in the %s", groupSpecs[i].what))
+			}
 		}
 		cur := mappingOf(a.Credentials)
 		for code, upm := range as.Uses {
@@ -1677,6 +1830,19 @@ func sameStringSet(a, b []string) bool {
 		return false
 	}
 	return len(minus(a, b)) == 0 && len(minus(b, a)) == 0
+}
+
+// sameIDSet reports whether two id lists hold the same ids (each once).
+func sameIDSet(a, b []int64) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for _, id := range b {
+		if !containsID(a, id) {
+			return false
+		}
+	}
+	return true
 }
 
 func containsID(ids []int64, id int64) bool {

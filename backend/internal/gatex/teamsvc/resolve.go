@@ -3,6 +3,8 @@ package teamsvc
 import (
 	"context"
 	"fmt"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/gatex/store"
 )
@@ -62,4 +64,38 @@ func (s *Service) ResolveNativeUsers(ctx context.Context, a Actor, ids []int64) 
 		}
 	}
 	return out, nil
+}
+
+// MaxNativeUserSearch bounds the answer of SearchNativeUsers, and
+// MaxNativeUserQuery the length of its query (characters).
+const (
+	MaxNativeUserSearch = 30
+	MaxNativeUserQuery  = 100
+)
+
+// SearchNativeUsers finds the upstream users a platform-wide filter (调用明细,
+// 错误请求) can narrow to by what the platform admin knows of a person: the
+// e-mail or the display name, or the upstream address and username for users
+// GateX does not manage. Each membership is its own upstream user, so a person
+// in two teams is found twice, each with its team.
+//
+// Platform only, like ResolveNativeUsers. Surrounding spaces are ignored; an
+// empty query finds nothing; a query longer than MaxNativeUserQuery characters
+// is ErrInvalidInput.
+func (s *Service) SearchNativeUsers(ctx context.Context, a Actor, q string) ([]store.NativeUserMatch, error) {
+	if err := a.requirePlatform(); err != nil {
+		return nil, err
+	}
+	q = strings.TrimSpace(q)
+	if utf8.RuneCountInString(q) > MaxNativeUserQuery {
+		return nil, fmt.Errorf("%w: the query is longer than %d characters", ErrInvalidInput, MaxNativeUserQuery)
+	}
+	rows, err := s.st.SearchNativeUsers(ctx, q, MaxNativeUserSearch)
+	if err != nil {
+		return nil, err
+	}
+	if rows == nil {
+		rows = []store.NativeUserMatch{}
+	}
+	return rows, nil
 }

@@ -201,16 +201,29 @@ describe('AppSidebar: a failed read of the public settings is retried, with a ba
 })
 
 describe('AppSidebar highlight', () => {
-  it('调用明细 is highlighted on its team and platform lists too', async () => {
-    await open('admin@gatex.dev', 0, '/usage/all')
+  it('调用明细 opens on the widest view of the role and is highlighted on all of them', async () => {
     const link = () => $$('nav a').find((a) => a.textContent!.trim() === '调用明细')!
+    await open('admin@gatex.dev', 0, '/usage/all')
     expect(link().className).toContain('nav-link-active')
+    expect(link().getAttribute('href')).toBe('/usage/all')
+    for (const path of ['/usage', '/usage/team']) {
+      cleanup()
+      await open('admin@gatex.dev', 0, path)
+      expect(link().className, path).toContain('nav-link-active')
+    }
     cleanup()
     await open('alice@gatex.dev', 0, '/usage/team')
+    expect(link().className).toContain('nav-link-active')
+    expect(link().getAttribute('href')).toBe('/usage/team')
+    cleanup()
+    await open('alice@gatex.dev', 0, '/usage')
     expect(link().className).toContain('nav-link-active')
     cleanup()
     await open('alice@gatex.dev', 0, '/keys')
     expect(link().className).not.toContain('nav-link-active')
+    cleanup()
+    await open('bob@gatex.dev', 0, '/keys')
+    expect(link().getAttribute('href')).toBe('/usage')
   })
 
   it('账单 & 充值 is one entry for every role and highlighted on its team and platform views; the console subscriptions link is not in the menu', async () => {

@@ -93,12 +93,14 @@ describe('usage detail: AIStack 调用详情 (基本信息, then the stored requ
       expect.arrayContaining(['请求 ID', '时间', '密钥', '分组', '请求类型', '计费', '总输入 Token', '未缓存输入 Token', '输出 Token', '缓存写入 Token', '缓存命中 Token', '缓存命中率', '首 Token 延迟', '总耗时', '输出速率', '未缓存输入费用', '缓存命中费用', '标准费用', '费率倍数', '实际费用', 'User-Agent', '会话 ID'])
     )
     expect(items).toContain('请求 ID：req_4_0001')
-    // 输出速率 = 120 output tokens over the 总耗时 shown (毫秒 or 秒, rounded there): the value, not just the label
-    const dur = items.find((i) => i.startsWith('总耗时：'))!.slice('总耗时：'.length)
-    const ms = dur.endsWith('毫秒') ? parseFloat(dur) : parseFloat(dur) * 1000
+    // 输出速率 = 120 output tokens over 总耗时 − 首 Token 延迟 (each shown in 毫秒 or 秒, rounded there): the value, not just the label
+    const msOf = (label: string): number => {
+      const v = items.find((i) => i.startsWith(`${label}：`))!.slice(label.length + 1)
+      return v.endsWith('毫秒') ? parseFloat(v) : parseFloat(v) * 1000
+    }
     const rate = items.find((i) => i.startsWith('输出速率：'))!.slice('输出速率：'.length)
     expect(rate).toMatch(/^\d+\.\d tok\/s$/)
-    expect(Math.abs(parseFloat(rate) - (120 * 1000) / ms) / parseFloat(rate)).toBeLessThan(0.01)
+    expect(Math.abs(parseFloat(rate) - (120 * 1000) / (msOf('总耗时') - msOf('首 Token 延迟'))) / parseFloat(rate)).toBeLessThan(0.02)
     // the stored input is the part outside the cache: 800 + 400 read + 256 written
     expect(items).toEqual(expect.arrayContaining(['总输入 Token：1,456', '未缓存输入 Token：800', '缓存命中 Token：400', '缓存写入 Token：256', '缓存命中率：27.5%（400 / 1,456）', '输出 Token：120']))
     // the input: its total, its parts, the rate; then the output
@@ -126,7 +128,7 @@ describe('usage detail: AIStack 调用详情 (基本信息, then the stored requ
     // an image call has no output rate: - like every other field without a value
     expect(items).toContain('输出速率：-')
     const value = (label: string) => items.find((i) => i.startsWith(`${label}：`))?.slice(label.length + 1)
-    const money = (label: string) => Number(value(label)!.replace(/^\$/, ''))
+    const money = (label: string) => Number(value(label)!.replace(/^¥/, ''))
     const labels = basicLabels()
     expect(labels.slice(labels.indexOf('未缓存输入费用'), labels.indexOf('标准费用') + 1)).toEqual(['未缓存输入费用', '图片输入费用', '输出费用', '图片输出费用', '缓存写入费用', '缓存命中费用', '标准费用'])
     const parts = ['未缓存输入费用', '图片输入费用', '输出费用', '图片输出费用', '缓存写入费用', '缓存命中费用'].map(money)
@@ -158,9 +160,9 @@ describe('usage detail: AIStack 调用详情 (基本信息, then the stored requ
     const flatText = (e: Element) => e.textContent!.replace(/\s+/g, '')
     await open$(4, 'cost-cell')
     const cost = flatText(shown('cost-breakdown')[0])
-    expect(cost).toMatch(/^未缓存输入\$[\d.]+图片输入\$[\d.]+输出\$[\d.]+图片输出\$[\d.]+缓存写入\$[\d.]+缓存命中\$[\d.]+标准费用/)
-    const sum = [...cost.matchAll(/(?:未缓存输入|图片输入|输出|图片输出|缓存写入|缓存命中)\$([\d.]+)/g)].reduce((a, m) => a + Number(m[1]), 0)
-    expect(sum).toBeCloseTo(Number(/标准费用\$([\d.]+)/.exec(cost)![1]), 6)
+    expect(cost).toMatch(/^未缓存输入¥[\d.]+图片输入¥[\d.]+输出¥[\d.]+图片输出¥[\d.]+缓存写入¥[\d.]+缓存命中¥[\d.]+标准费用/)
+    const sum = [...cost.matchAll(/(?:未缓存输入|图片输入|输出|图片输出|缓存写入|缓存命中)¥([\d.]+)/g)].reduce((a, m) => a + Number(m[1]), 0)
+    expect(sum).toBeCloseTo(Number(/标准费用¥([\d.]+)/.exec(cost)![1]), 6)
     await open$(4, 'tokens-info')
     expect(flatText(shown('tokens-breakdown')[0])).toMatch(/命中率[^图]+图片输入1,375图片输出482$/)
     // row 0 has no image

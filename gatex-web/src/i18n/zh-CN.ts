@@ -142,6 +142,8 @@ export default {
     aliases: '兼容名称',
     aliasOf: '指向 {model}',
     aliasCount: '{models} 个兼容名称',
+    subscriptionToo: '可用订阅额度',
+    subscriptionTooHint: '这些模型也可以用订阅额度调用：在 API 密钥里选择「订阅计费」，价格相同，从订阅额度中扣除。',
     aliasEmpty: '暂无兼容名称',
     aliasLoadFailed: '兼容名称加载失败',
     aliasLoadFailedDetail: '兼容名称加载失败：{message}',
@@ -156,7 +158,7 @@ export default {
     tokenTier: '{tier}：输入 {input} · 输出 {output}',
     time: '{start}–{end}（{tz}）×{rate}',
     timeWeekdays: '工作日 {start}–{end}（{tz}）×{rate}',
-    col: { model: '模型', input: '输入 $/百万', output: '输出 $/百万', cacheWrite: '缓存写入 $/百万', cacheRead: '缓存读取 $/百万', official: '官方价 输入 / 输出' }
+    col: { model: '模型', input: '输入 ¥/百万', output: '输出 ¥/百万', cacheWrite: '缓存写入 ¥/百万', cacheRead: '缓存读取 ¥/百万', official: '官方价 输入 / 输出（美元）' }
   },
   dash: {
     window: '时间范围',
@@ -1235,6 +1237,14 @@ export default {
       cyber: '安全拦截',
       other: '其他'
     },
+    stat: {
+      requests: '请求数',
+      tokens: 'Token 总数',
+      tokensHelp: '输入（含缓存命中与缓存写入）+ 输出',
+      cost: '实际费用',
+      duration: '平均耗时',
+      failed: '汇总没有加载出来：{message}'
+    },
     col: {
       time: '时间',
       member: '成员',
@@ -2187,7 +2197,7 @@ export default {
     edit: '编辑',
     editTitle: '「{name}」的限额',
     blocked: { self: '自己的限额由上级管理员设置' },
-    window: { daily: '每日限额（美元）', weekly: '每周限额（美元）', monthly: '每月限额（美元）' },
+    window: { daily: '每日限额（元）', weekly: '每周限额（元）', monthly: '每月限额（元）' },
     windowShort: { daily: '日', weekly: '周', monthly: '月' },
     windowName: { daily: '每日', weekly: '每周', monthly: '每月' },
     used: '已用 {amount}',
@@ -2322,6 +2332,12 @@ export default {
     emptyMembers: '还没有绑定成员',
     emptyKeys: '还没有绑定密钥'
   },
+  groupLabel: {
+    balance: '余额计费',
+    subscription: '订阅计费',
+    subscriptionOf: '{name}（订阅）',
+    catalog: '模型目录'
+  },
   keys: {
     scope: '管理当前团队身份下的 API 密钥',
     create: '新建密钥',
@@ -2341,7 +2357,7 @@ export default {
     col: {
       name: '名称',
       key: '密钥',
-      group: '分组',
+      group: '计费方式',
       status: '状态',
       usage: '用量 / 额度',
       expiresAt: '过期时间',
@@ -2353,7 +2369,7 @@ export default {
       search: '搜索',
       searchPlaceholder: '名称或密钥',
       status: '状态',
-      group: '分组',
+      group: '计费方式',
       all: '全部'
     },
     status: {
@@ -2391,10 +2407,13 @@ export default {
       customKeyTooLong: '密钥不能超过 128 个字符',
       customKeyInvalidChars: '密钥只能包含英文字母、数字、下划线和连字符',
       nameTooLong: '名称不能超过 100 个字符（& < > " \' 在服务端按多个字符计算）',
-      group: '分组',
-      groupPlaceholder: '选择分组',
-      groupRequired: '请选择分组',
-      quota: '额度（USD）',
+      group: '计费方式',
+      groupPlaceholder: '选择计费方式',
+      groupRequired: '请选择计费方式',
+      billingBalance: '按量计费：调用费用从你的余额中扣除。',
+      billingSubscription: '订阅计费：调用消耗你的订阅额度（按日、周、月计），不扣余额；额度用完或订阅到期后，这把密钥暂停可用。',
+      billingNoSubscription: '如需订阅计费，请联系平台管理员为你分配订阅。',
+      quota: '额度（元）',
       quotaHint: '留空或 0 表示不限额',
       numberInvalid: '请输入不小于 0 的数字',
       expires: '过期日期',
@@ -2407,9 +2426,9 @@ export default {
       ipWhitelist: 'IP 白名单',
       ipBlacklist: 'IP 黑名单',
       ipHint: '每行一个 IP 或 CIDR，留空表示不限制',
-      rate5h: '5 小时限额（USD）',
-      rate1d: '每日限额（USD）',
-      rate7d: '7 天限额（USD）',
+      rate5h: '5 小时限额（元）',
+      rate1d: '每日限额（元）',
+      rate7d: '7 天限额（元）',
       rateHint: '速率限制为 0 表示不限制',
       save: '保存'
     },
@@ -2559,7 +2578,7 @@ export default {
       unknown: '没有收到结果，操作可能已经生效。请先到调拨记录确认；确认未生效再点击确认重试，重试沿用同一个操作编号，不会重复调拨。',
       grant: '调拨给成员',
       reclaim: '从成员收回',
-      amount: '金额（USD）',
+      amount: '金额（元）',
       amountHint: '大于 0，最多 8 位小数',
       amountInvalid: '请输入金额，最多 8 位小数',
       amountPositive: '金额需大于 0',
@@ -2723,7 +2742,18 @@ export default {
       restoreTitle: '恢复订阅',
       restoreMessage: '恢复「{name}」的订阅「{group}」？按原到期时间生效（原到期已过的，恢复后显示为已过期）；若该成员已另有此分组的订阅，会恢复失败。',
       restored: '已恢复订阅',
-      membersLoading: '正在读取团队'
+      membersLoading: '正在读取团队',
+      quota: '订阅额度',
+      quotaTitle: '订阅额度',
+      quotaIntro: '每份订阅按这里的额度分别计算：成员在一个周期内用满后，绑定该分组的密钥暂停，到下个周期恢复。',
+      quotaDaily: '日额度（元）',
+      quotaWeekly: '周额度（元）',
+      quotaMonthly: '月额度（元）',
+      quotaHint: '留空表示不限；填 0 表示该周期不允许使用。',
+      quotaInvalid: '请输入不小于 0 的金额',
+      quotaSaved: '已保存订阅额度',
+      quotaUnchanged: '额度没有变化',
+      quotaSave: '保存'
     }
   }
 }

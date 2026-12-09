@@ -223,7 +223,7 @@ export interface ApiKey {
   ip_blacklist: string[] | null
   last_used_at: string | null
   last_used_ip: string | null
-  /** USD, 0 = unlimited */
+  /** In the platform's currency (yuan), 0 = unlimited */
   quota: number
   quota_used: number
   expires_at: string | null

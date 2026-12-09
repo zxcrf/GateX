@@ -14,6 +14,7 @@
  */
 import type { PaginatedResponse } from '../types'
 import { mockGroupAccountCount } from './accountsData'
+import { mockPatchGroupLimits } from './subscriptionData'
 
 export interface RoutingCtx {
   platform: (config: Req) => boolean
@@ -187,8 +188,11 @@ export function routingRoutes(ctx: RoutingCtx): Record<string, Handler> {
     },
     'PUT /admin/groups/:id': (c, raw) => {
       admin(c)
-      const g = findGroup(c)
       const b = (raw ?? {}) as Record<string, unknown>
+      // A subscription group's quota (订阅额度) is the subscription mock's.
+      const limited = mockPatchGroupLimits(idOf(c, 'groups'), b, ctx.fail)
+      if (limited) return limited
+      const g = findGroup(c)
       const next = clone(g)
       if (b.model_routing !== undefined && b.model_routing !== null && (typeof b.model_routing !== 'object' || Array.isArray(b.model_routing))) ctx.fail(400, '', 'Invalid request: model_routing')
       if (b.model_routing_enabled !== undefined && b.model_routing_enabled !== null && typeof b.model_routing_enabled !== 'boolean') ctx.fail(400, '', 'Invalid request: model_routing_enabled')

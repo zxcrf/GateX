@@ -70,7 +70,10 @@
           <template #cell-price="{ row }">
             <span v-if="row.kind === 'alias'" class="text-fg-muted" data-test="row-price">—</span>
             <span v-else class="whitespace-nowrap tabular-nums" data-test="row-price">
-              <template v-if="priceOf(row).kind === 'token'">{{ t('catalogAdmin.price.token', { input: priceOf(row).input, output: priceOf(row).output }) }}</template>
+              <template v-if="priceOf(row).kind === 'token'">
+                {{ t('catalogAdmin.price.token', { input: priceOf(row).input, output: priceOf(row).output }) }}
+                <GxTag v-if="priceOf(row).peak" class="ml-1" :title="t('catalogAdmin.price.peakHint')" data-test="row-peak">{{ t('catalogAdmin.price.peak', { rate: priceOf(row).peak }) }}</GxTag>
+              </template>
               <template v-else-if="priceOf(row).kind === 'request'">{{ t('catalogAdmin.price.request', { price: priceOf(row).request }) }}</template>
               <span v-else class="text-fg-muted">{{ t('catalogAdmin.price.none') }}</span>
             </span>

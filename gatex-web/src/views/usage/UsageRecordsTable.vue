@@ -77,7 +77,7 @@
 
         <span v-else-if="c.key === 'account'" :title="row.account ? `${providerLabel(row)}（ID: ${row.account.id}）` : undefined">{{ providerLabel(row) }}</span>
         <span v-else-if="c.key === 'package'" :title="packageLabel(row)">{{ packageLabel(row) }}</span>
-        <span v-else-if="c.key === 'group'" :title="row.group?.name">{{ row.group?.name ?? NONE }}</span>
+        <span v-else-if="c.key === 'group'" :title="row.group?.name">{{ groupLabel(row) }}</span>
         <span v-else-if="c.key === 'billing'">{{ billingTypeLabel(row) }}</span>
         <span v-else-if="c.key === 'mode'">{{ modeLabel(row) }}</span>
 
@@ -187,7 +187,7 @@ import { GxIcon } from '@/components/icons'
 import { cacheUsage, hitRateText, usedCache, type CacheUsage } from './cacheUsage'
 import ColumnSettingsMenu from './ColumnSettingsMenu.vue'
 import { COLUMN_MAX_WIDTH, COLUMN_MIN_WIDTH, type ColumnSettingsApi, type UsageColumnKey } from './platformColumns'
-import { billingTypeLabel, imageParts, keyLabel, kindLabel, memberLabel, modeLabel, NONE, packageLabel, providerLabel, rowCost, streamLabel, traceId } from './usageLabels'
+import { billingTypeLabel, groupLabel, imageParts, keyLabel, kindLabel, memberLabel, modeLabel, NONE, packageLabel, providerLabel, rowCost, streamLabel, traceId } from './usageLabels'
 import { durationSeverity, firstTokenSeverity, formatDuration, LATENCY_BAR, LATENCY_BAR_FROM, LATENCY_BAR_TO, LATENCY_TEXT, outputRateLabel } from './usageLatency'
 
 /**

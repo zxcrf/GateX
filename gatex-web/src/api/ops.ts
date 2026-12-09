@@ -212,6 +212,7 @@ export interface OpsRequestError {
   /** The upstream user; `user_email` is its synthetic address (`<team code>-<e-mail>`), so people are named through the resolver. */
   user_id?: number | null
   user_email: string
+  api_key_id?: number | null
   api_key_name?: string
   account_id?: number | null
   account_name: string
@@ -255,6 +256,9 @@ export type OpsErrorView = 'errors' | 'excluded' | 'all'
  */
 export interface OpsErrorsQuery extends OpsQuery {
   q?: string
+  /** One upstream user / one API key (the request-error list only: GateX's 错误请求 of 调用明细). */
+  user_id?: number
+  api_key_id?: number
   status_codes?: string
   phase?: string
   error_owner?: string

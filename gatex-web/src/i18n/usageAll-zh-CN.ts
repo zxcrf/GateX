@@ -11,7 +11,13 @@ export default {
     preset: { last24h: '近 24 小时', today: '今天', yesterday: '昨天', last7d: '近 7 天', last14d: '近 14 天', last30d: '近 30 天' },
     user: '用户名称',
     userAll: '全部用户',
-    userSearch: '输入邮箱搜索',
+    userSearch: '输入邮箱或姓名搜索',
+    /** A user found by name or e-mail (调用明细 / 错误请求): the person, and the team's code (a person in two teams is two users). */
+    userOption: '{email}（{team}）',
+    userOptionNamed: '{name} · {email}（{team}）',
+    userRemoved: '{label}（已移除）',
+    userGone: '{label}（已删除）',
+    userUpstream: '{email}（上游用户）',
     team: '团队名称',
     key: 'API Key',
     keyAll: '全部 API Key',
@@ -98,14 +104,14 @@ export default {
   /** The title of a header whose name alone does not say what it measures. */
   columnHelp: {
     latency:
-      '首字：网关开始处理请求到返回第一个 Token 的时间，没有首 Token 时显示 -。总耗时：到响应结束为止，流式请求算到最后一个 Token 返回。输出速率：输出 Token ÷ 总耗时（含首字等待），单位 tok/s，输出可能含推理 Token。左侧色条上端随首字、下端随总耗时变色：首字 10 秒内正常，超过 10 / 30 / 60 秒依次偏慢、缓慢、严重；总耗时的界限是 1 / 3 / 5 分钟。'
+      '首字：网关开始处理请求到返回第一个 Token 的时间，没有首 Token 时显示 -。总耗时：到响应结束为止，流式请求算到最后一个 Token 返回。输出速率：输出 Token ÷（总耗时 − 首字），即不含首字等待的生成速度，单位 tok/s，输出可能含推理 Token；没有首字的请求（非流式）无法扣除首字，显示 —。左侧色条上端随首字、下端随总耗时变色：首字 10 秒内正常，超过 10 / 30 / 60 秒依次偏慢、缓慢、严重；总耗时的界限是 1 / 3 / 5 分钟。'
   },
   /** The 耗时 cell's three figures. */
   latency: {
     firstToken: '首字',
     duration: '总耗时',
     rate: '输出速率',
-    rateHint: '输出 Token ÷ 总耗时（包含首字等待），单位 tok/s。输出 Token 可能包含推理 Token。'
+    rateHint: '输出 Token ÷（总耗时 − 首字），不含首字等待，单位 tok/s。输出 Token 可能包含推理 Token；没有首字的请求（非流式）显示 —。'
   },
   copy: { request: '复制请求 ID', response: '复制响应 ID' },
   billingType: { balance: '余额计费', subscription: '订阅计费' },

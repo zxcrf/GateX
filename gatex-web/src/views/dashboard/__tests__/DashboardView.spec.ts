@@ -127,7 +127,7 @@ describe('工作台: what is shown', () => {
     const hit = (s.total_cache_read_tokens / totalInput) * 100
     expect(card('cache')).toContain(`${hit.toFixed(1)}%`)
     expect(card('cache')).toMatch(/命中 .+ \/ 写入 .+/)
-    expect(card('cost')).toContain(`$${s.total_actual_cost.toFixed(2)}`)
+    expect(card('cost')).toContain(`¥${s.total_actual_cost.toFixed(2)}`)
     expect(card('cost')).toContain('标准费用')
     expect(card('duration')).toMatch(/\d(\.\d)?s|\dms/)
     expect($('[data-test=my-cards]')!.textContent).not.toMatch(/NaN|undefined/)

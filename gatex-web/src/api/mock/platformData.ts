@@ -120,6 +120,7 @@ export function setMockPlaza(next: ModelPlaza): void {
 /** GateX's GET /gatex/team/me/model-aliases: gpt-5's aliases on group 2, one differing only in case (not in the plaza). */
 const defaultModelAliases = (): OwnModelAliases => ({
   group_id: 2,
+  subscription_group_id: null,
   items: [
     { alias: 'GPT-5', model: 'gpt-5' },
     { alias: 'gpt5-legacy', model: 'gpt-5' }
@@ -214,14 +215,16 @@ export function setMockAuditLogs(rows: AuditLog[]): void {
  * The failed requests of the mock. `excluded`: a business-limited one (the SLA leaves it out), so the `errors`
  * view of the list and the `sla` column of the distribution count 5 of the 6. The user is the upstream user
  * (alice 1002, bob 1004, and 9001 that no GateX member row stands behind); `user_email` is the synthetic address.
+ * `api_key_id` is the key the request came with (alice's two keys 7001 and 7002, bob's 7003; a request refused
+ * before its key was known has none).
  */
-const ERROR_ROWS: Array<{ status_code: number; excluded: boolean; user_id: number; user_email: string }> = [
-  { status_code: 502, excluded: false, user_id: 1002, user_email: 'rd-alice@gatex.dev' },
-  { status_code: 502, excluded: false, user_id: 1004, user_email: 'platform-bob@gatex.dev' },
-  { status_code: 429, excluded: true, user_id: 1002, user_email: 'rd-alice@gatex.dev' },
-  { status_code: 502, excluded: false, user_id: 9001, user_email: 'legacy@upstream.invalid' },
-  { status_code: 500, excluded: false, user_id: 1004, user_email: 'platform-bob@gatex.dev' },
-  { status_code: 429, excluded: false, user_id: 1002, user_email: 'rd-alice@gatex.dev' }
+const ERROR_ROWS: Array<{ status_code: number; excluded: boolean; user_id: number; user_email: string; api_key_id: number | null }> = [
+  { status_code: 502, excluded: false, user_id: 1002, user_email: 'rd-alice@gatex.dev', api_key_id: 7001 },
+  { status_code: 502, excluded: false, user_id: 1004, user_email: 'platform-bob@gatex.dev', api_key_id: 7003 },
+  { status_code: 429, excluded: true, user_id: 1002, user_email: 'rd-alice@gatex.dev', api_key_id: 7002 },
+  { status_code: 502, excluded: false, user_id: 9001, user_email: 'legacy@upstream.invalid', api_key_id: null },
+  { status_code: 500, excluded: false, user_id: 1004, user_email: 'platform-bob@gatex.dev', api_key_id: 7003 },
+  { status_code: 429, excluded: false, user_id: 1002, user_email: 'rd-alice@gatex.dev', api_key_id: 7001 }
 ]
 
 const requestErrors = (): Array<OpsRequestError & { excluded: boolean }> =>
@@ -238,6 +241,7 @@ const requestErrors = (): Array<OpsRequestError & { excluded: boolean }> =>
     message: row.status_code === 429 ? 'rate limited by upstream' : 'upstream answered an error',
     user_id: row.user_id,
     user_email: row.user_email,
+    api_key_id: row.api_key_id,
     account_name: 'anthropic-main',
     group_name: 'Claude 标准',
     excluded: row.excluded
@@ -673,6 +677,8 @@ export function platformRoutes(ctx: PlatformCtx): Record<string, Handler> {
         (!readsPhaseAndOwner || !p.error_owner || e.error_owner === p.error_owner) &&
         (!p.platform || e.platform === p.platform) &&
         (!p.group_id || e.group_id === Number(p.group_id)) &&
+        (!p.user_id || e.user_id === Number(p.user_id)) &&
+        (!p.api_key_id || e.api_key_id === Number(p.api_key_id)) &&
         (!needle || e.message.toLowerCase().includes(needle) || e.request_id.toLowerCase().includes(needle)) &&
         (view === 'all' || (view === 'excluded' ? e.excluded : !e.excluded))
     )

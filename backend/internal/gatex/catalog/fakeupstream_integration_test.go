@@ -229,7 +229,7 @@ func (u *fakeUpstream) CreateGroup(_ context.Context, in *service.CreateGroupInp
 		}
 	}
 	g := &service.Group{ID: u.id(), Name: in.Name, Description: in.Description, Platform: in.Platform, RateMultiplier: in.RateMultiplier, IsExclusive: in.IsExclusive,
-		Status: service.StatusActive, AllowMessagesDispatch: in.AllowMessagesDispatch, ModelAllowlist: in.ModelAllowlist}
+		Status: service.StatusActive, AllowMessagesDispatch: in.AllowMessagesDispatch, ModelAllowlist: in.ModelAllowlist, SubscriptionType: in.SubscriptionType}
 	u.groups[g.ID] = g
 	return copyGroup(g), nil
 }
@@ -263,6 +263,9 @@ func (u *fakeUpstream) UpdateGroup(_ context.Context, id int64, in *service.Upda
 	}
 	if in.Status != "" {
 		g.Status = in.Status
+	}
+	if in.SubscriptionType != "" {
+		g.SubscriptionType = in.SubscriptionType
 	}
 	return copyGroup(g), nil
 }

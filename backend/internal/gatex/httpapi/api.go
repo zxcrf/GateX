@@ -212,6 +212,7 @@ func (a *API) Register(r gin.IRouter) {
 	mgr.GET("/teams/:id/usage/models", a.d.Heavy, a.usageModels)
 	mgr.GET("/teams/:id/usage/ranking", a.d.Heavy, a.teamRanking)
 	mgr.GET("/teams/:id/usage-records", a.d.Heavy, a.usageRecords)
+	mgr.GET("/teams/:id/usage-records/summary", a.d.Heavy, a.usageRecordsSummary)
 	mgr.GET("/usage-records/:id", a.usageRecord)
 	mgr.GET("/teams/:id/counts", a.teamCounts)
 	mgr.GET("/teams/:id/keys", a.teamKeys)
@@ -248,6 +249,7 @@ func (a *API) Register(r gin.IRouter) {
 	ad.POST("/members/:id/contain", a.contain)
 	ad.POST("/members/:id/settle", a.settleMember)
 	ad.GET("/native-users/resolve", a.resolveNativeUsers)
+	ad.GET("/native-users/search", a.searchNativeUsers)
 	ad.GET("/transfers", a.adminTransfers)
 	ad.GET("/leftovers", a.leftovers)
 	ad.POST("/reconcile", a.reconcile)
@@ -289,6 +291,7 @@ func (a *API) Register(r gin.IRouter) {
 		ad.DELETE("/usage-audit/allowlist/:fingerprint", a.deleteUsageAuditAllowlist)
 	}
 	ad.GET("/usage-records", a.d.Heavy, a.adminUsageRecords)
+	ad.GET("/usage-records/summary", a.d.Heavy, a.adminUsageRecordsSummary)
 	// Rate-limit policies and their bindings to members and API keys.
 	ad.GET("/rate-policies", a.listRatePolicies)
 	ad.POST("/rate-policies", a.createRatePolicy)

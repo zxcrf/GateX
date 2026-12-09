@@ -112,6 +112,27 @@ export async function resolveNativeUsers(ids: number[], signal?: AbortSignal): P
   return { resolved: data.resolved ?? [], unknown: data.unknown ?? [] }
 }
 
+/** One upstream user found by searchNativeUsers: its own address, and the person and team behind it (null: not a GateX member row). */
+export interface NativeUserMatch {
+  native_user_id: number
+  /** The upstream row's own address (a member row's is the synthetic `<team code>-<e-mail>`). */
+  email: string
+  /** The upstream row is deleted. */
+  deleted: boolean
+  resolved: ResolvedNativeUser | null
+}
+
+/** The longest query searchNativeUsers takes (handlers_admin.go searchNativeUsers; longer is 400). */
+export const NATIVE_USER_QUERY_MAX = 100
+
+/**
+ * GET /admin/native-users/search?q= (platform administrator): at most 30 upstream users whose person's e-mail or
+ * display name, or own address or username, contains `q`. A person in two teams is found once per team. Empty `q`: none.
+ */
+export async function searchNativeUsers(q: string, signal?: AbortSignal): Promise<NativeUserMatch[]> {
+  return (await http.get<NativeUserMatch[] | null>(`${A}/native-users/search`, { params: { q }, signal })).data ?? []
+}
+
 /* ---- system ---- */
 
 export async function pendingStats(signal?: AbortSignal): Promise<PendingStats> {

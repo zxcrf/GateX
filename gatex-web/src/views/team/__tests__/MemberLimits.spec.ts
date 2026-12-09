@@ -124,7 +124,7 @@ describe('LimitsDialog: it starts from a fresh read of the member', () => {
     expect(input('limits-concurrency').value).toBe('9')
     expect($('[data-test=quota-gemini]')).not.toBeNull()
     expect($('[data-test=quota-anthropic]')).toBeNull()
-    expect($('[data-test=quota-usage-gemini-monthly]')!.textContent).toContain('已用 $1.5000')
+    expect($('[data-test=quota-usage-gemini-monthly]')!.textContent).toContain('已用 ¥1.5000')
   })
 
   it('shows a skeleton while reading and an error with a retry when the read fails; no form, no save', async () => {
@@ -144,9 +144,9 @@ describe('LimitsDialog: it starts from a fresh read of the member', () => {
     await editBob()
     expect([input('limits-concurrency').value, input('limits-rpm').value]).toEqual(['3', '60'])
     expect([input('quota-anthropic-daily').value, input('quota-anthropic-weekly').value, input('quota-anthropic-monthly').value]).toEqual(['10', '', '100'])
-    expect($('[data-test=quota-usage-anthropic-daily]')!.textContent).toContain('已用 $2.5000')
-    expect($('[data-test=quota-usage-anthropic-monthly]')!.textContent).toContain('已用 $40.0000')
-    expect($('[data-test=quota-usage-openai-monthly]')!.textContent).toContain('已用 $5.2500')
+    expect($('[data-test=quota-usage-anthropic-daily]')!.textContent).toContain('已用 ¥2.5000')
+    expect($('[data-test=quota-usage-anthropic-monthly]')!.textContent).toContain('已用 ¥40.0000')
+    expect($('[data-test=quota-usage-openai-monthly]')!.textContent).toContain('已用 ¥5.2500')
   })
 })
 
@@ -166,7 +166,7 @@ describe('LimitsDialog: what a save sends', () => {
     await editBob()
     expect(input('limits-concurrency').value).toBe('8')
     expect($('[data-test=quota-anthropic]')).not.toBeNull()
-    expect($('[data-test=quota-usage-openai-monthly]')!.textContent).toContain('已用 $5.2500')
+    expect($('[data-test=quota-usage-openai-monthly]')!.textContent).toContain('已用 ¥5.2500')
   })
 
   it('with nothing changed, only the version and the full quota set go out', async () => {
@@ -199,7 +199,7 @@ describe('LimitsDialog: what a save sends', () => {
     const warning = $('[data-test=quota-openai] [data-test=quota-remove-warning]')!.textContent!
     expect(warning).toContain('OpenAI')
     expect(warning).toContain('丢弃其已累计的用量')
-    expect(warning).toContain('月 $5.2500')
+    expect(warning).toContain('月 ¥5.2500')
     expect(patches()).toHaveLength(0)
     expect(input('quota-openai-monthly')).toBeNull()
     await save()
@@ -301,7 +301,7 @@ describe('LimitsDialog: somebody else changed the limits in between (409 GATEX_L
     expect(panel).toContain('其他管理员已修改此成员的限额')
     expect(panel).toContain('你的修改没有保存')
     const current = [...$('[data-test=limits-conflict-current]')!.querySelectorAll('li')].map((li) => li.textContent!.replace(/\s+/g, ' ').trim())
-    expect(current).toEqual(['并发数：7', '每分钟请求数：60', 'Anthropic：月 $999.00', 'Gemini：月 $20.00'])
+    expect(current).toEqual(['并发数：7', '每分钟请求数：60', 'Anthropic：月 ¥999.00', 'Gemini：月 ¥20.00'])
 
     // our edits are still what the form shows: nothing was merged
     expect(input('limits-rpm').value).toBe('10')
@@ -388,7 +388,7 @@ describe('LimitsDialog: a row made outside GateX', () => {
     await editBob()
     const row = $('[data-test=quota-retired_platform]')!
     expect(row.querySelector('[data-test=quota-unsupported]')!.textContent).toContain('已不支持的平台，保存前请移除')
-    expect(row.querySelector('[data-test=quota-unsupported]')!.textContent).toContain('月 $30.00')
+    expect(row.querySelector('[data-test=quota-unsupported]')!.textContent).toContain('月 ¥30.00')
     expect(input('quota-retired_platform-monthly')).toBeNull()
     expect(saveButton().disabled).toBe(true)
     expect($('[data-test=limits-save-blocked]')!.textContent).toBe('有已不支持的平台，移除后才能保存')
@@ -397,7 +397,7 @@ describe('LimitsDialog: a row made outside GateX', () => {
 
     click(row.querySelector('[data-test=quota-remove]'))
     await flushPromises()
-    expect($('[data-test=quota-retired_platform] [data-test=quota-remove-warning]')!.textContent).toContain('月 $7.0000')
+    expect($('[data-test=quota-retired_platform] [data-test=quota-remove-warning]')!.textContent).toContain('月 ¥7.0000')
     // it cannot be put back: it could never be saved
     expect($('[data-test=quota-retired_platform] [data-test=quota-restore]')).toBeNull()
     expect(saveButton().disabled).toBe(false)
@@ -420,8 +420,8 @@ describe('LimitsDialog: reset the usage of one window', () => {
     await waitFor(() => resets().length === 1)
     expect(resets()[0].url).toBe('/gatex/team/members/4/limits/reset-quota')
     expect(resets()[0].body).toEqual({ platform: 'anthropic', window: 'daily' })
-    await waitFor(() => $('[data-test=quota-usage-anthropic-daily]')!.textContent!.includes('已用 $0.0000'))
-    expect($('[data-test=quota-usage-anthropic-monthly]')!.textContent).toContain('已用 $40.0000')
+    await waitFor(() => $('[data-test=quota-usage-anthropic-daily]')!.textContent!.includes('已用 ¥0.0000'))
+    expect($('[data-test=quota-usage-anthropic-monthly]')!.textContent).toContain('已用 ¥40.0000')
     await waitFor(() => toasts().includes('用量已重置'))
     expect(patches()).toHaveLength(0)
   })
@@ -438,8 +438,8 @@ describe('LimitsDialog: reset the usage of one window', () => {
     click(btn('重置用量', $$('[role=dialog]').pop()!))
     await waitFor(() => !!$('[data-test=quota-gemini]'))
     expect(input('quota-gemini-monthly').value).toBe('20')
-    expect($('[data-test=quota-usage-gemini-monthly]')!.textContent).toContain('已用 $3.0000')
-    expect($('[data-test=quota-usage-openai-monthly]')!.textContent).toContain('已用 $0.0000')
+    expect($('[data-test=quota-usage-gemini-monthly]')!.textContent).toContain('已用 ¥3.0000')
+    expect($('[data-test=quota-usage-openai-monthly]')!.textContent).toContain('已用 ¥0.0000')
     // the anthropic daily limit the other administrator dropped is gone from the form too
     expect(input('quota-anthropic-daily').value).toBe('')
 

@@ -6,7 +6,7 @@
  */
 import { http } from './http'
 
-/** One long-context tier. Prices are USD per token; a tier gives absolute prices or multipliers of the base price. */
+/** One long-context tier. Prices are yuan (CNY) per token; a tier gives absolute prices or multipliers of the base price. */
 export interface PlazaPricingInterval {
   min_tokens: number
   max_tokens: number | null
@@ -22,7 +22,7 @@ export interface PlazaPricingInterval {
   per_request_price: number | null
 }
 
-/** The price the group charges before its rate multiplier (standard hours). USD per token. */
+/** The price the group charges before its rate multiplier (standard hours). Yuan (CNY) per token. */
 export interface PlazaPricing {
   /** 'token' | 'per_request' | 'image' | 'video'; empty counts as 'token'. */
   billing_mode: string
@@ -104,14 +104,16 @@ export interface PlazaAlias {
  * GateX's GET /gatex/team/me/model-aliases (backend/internal/gatex/httpapi/handlers_grants.go): the aliases the
  * caller may call through the public group, read from the caller's own model access, so a granted model's aliases
  * reach its holders only. Aliases that differ from their code only in case are listed too (the plaza does not list
- * them: upstream prices names without case). `group_id` is the public group, null while there is none.
+ * them: upstream prices names without case). `group_id` is the public group, null while there is none;
+ * `subscription_group_id` the subscription group (the same models billed against a subscription), null likewise.
  */
 export interface OwnModelAliases {
   group_id: number | null
+  subscription_group_id?: number | null
   items: PlazaAlias[]
 }
 
 export async function getOwnModelAliases(signal?: AbortSignal): Promise<OwnModelAliases> {
   const { data } = await http.get<OwnModelAliases>('/gatex/team/me/model-aliases', { signal })
-  return { group_id: data?.group_id ?? null, items: data?.items ?? [] }
+  return { group_id: data?.group_id ?? null, subscription_group_id: data?.subscription_group_id ?? null, items: data?.items ?? [] }
 }

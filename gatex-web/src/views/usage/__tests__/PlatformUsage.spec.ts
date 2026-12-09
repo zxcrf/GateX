@@ -39,6 +39,25 @@ const search = async () => {
   click($('[data-test=qf-search]'))
   await flushPromises()
 }
+/**
+ * Types into the search of a remote select and waits for its options; returns their texts. The field's own dropdown
+ * (the trigger's aria-controls): one just closed can linger in the DOM while it fades out.
+ */
+const dropdownOf = (test: string) => document.getElementById(field(test).querySelector('.select-trigger')!.getAttribute('aria-controls') ?? '')?.parentElement ?? null
+const optionsOf = (test: string) => Array.from(dropdownOf(test)?.querySelectorAll('[role=option]') ?? [])
+const typeIn = async (test: string, query: string, until: (labels: string[]) => boolean) => {
+  if (!dropdownOf(test)) click(field(test).querySelector('.select-trigger'))
+  await waitFor(() => !!dropdownOf(test)?.querySelector('.select-search-input'))
+  setInput(dropdownOf(test)!.querySelector('.select-search-input') as HTMLInputElement, query)
+  await waitFor(() => until(optionsOf(test).map((o) => o.textContent!.trim())))
+  return optionsOf(test).map((o) => o.textContent!.trim())
+}
+const choose = async (test: string, label: string) => {
+  click(optionsOf(test).find((o) => o.textContent!.trim() === label))
+  await flushPromises()
+}
+const nameSearches = () => page.get(/^\/gatex\/admin\/native-users\/search$/)
+const keySearches = () => page.get(/^\/admin\/usage\/search-api-keys$/)
 const COLUMNS_KEY = 'gatex.usage.platform.columns.v4'
 /** The default order of the platform list's v2 settings. */
 const V2_ORDER = ['time', 'user', 'team', 'model', 'upstream', 'key', 'account', 'group', 'kind', 'billing', 'tokens', 'cost', 'ttft', 'duration', 'ip', 'actions']
@@ -75,7 +94,7 @@ afterEach(() => {
 })
 
 describe('调用明细 · 全平台 (GET /gatex/admin/usage-records)', () => {
-  it('opens on the last 24 hours, newest first, with the count on the first page; no stats strip', async () => {
+  it('opens on the last 24 hours, newest first, with the count on the first page; the cards total the same window', async () => {
     await open()
     expect(calls()).toHaveLength(1)
     const p = last()
@@ -83,7 +102,13 @@ describe('调用明细 · 全平台 (GET /gatex/admin/usage-records)', () => {
     expect(Date.parse(String(p.end)) - Date.parse(String(p.start))).toBe(24 * 3600 * 1000)
     expect(Math.abs(Date.parse(String(p.end)) - Date.now())).toBeLessThan(5000)
     for (const k of ['team_id', 'user_id', 'account_id', 'group_id', 'client_ip', 'request_type', 'billing_mode', 'upstream_model_mismatch', 'cursor']) expect(p).not.toHaveProperty(k)
-    expect($('[data-test=usage-stats]')).toBeNull()
+    // the cards: the summary of the same filters and the same (frozen) window, without the paging
+    await waitFor(() => page.get(/^\/gatex\/admin\/usage-records\/summary$/).length === 1 && $('[data-test=usage-stats]')!.textContent!.includes('平均耗时'))
+    const sp = page.get(/^\/gatex\/admin\/usage-records\/summary$/)[0].params
+    expect(sp).toMatchObject({ start: p.start, end: p.end })
+    for (const k of ['cursor', 'sort_order', 'page_size', 'with_total']) expect(sp).not.toHaveProperty(k)
+    const shown = $('[data-test=usage-pagination] [data-test=pagination-total]')!.textContent!.match(/\d[\d,]*/)![0]
+    expect($('[data-test=stat-requests] [data-test=stat-value]')!.textContent!.trim()).toBe(shown)
     expect(page.get(/^\/admin\/usage(\/stats)?$/)).toHaveLength(0)
     expect(page.get(/native-users\/resolve/)).toHaveLength(0) // the server names member and team
   })
@@ -93,7 +118,7 @@ describe('调用明细 · 全平台 (GET /gatex/admin/usage-records)', () => {
     expect(headers()).toEqual(DEFAULT_HEADERS)
     // the timing header says what its three figures are on hover; the other headers need no help
     const help = $('[data-test=head-latency]')!.title
-    for (const part of ['首字：网关开始处理请求到返回第一个 Token', '总耗时：到响应结束为止', '输出速率：输出 Token ÷ 总耗时', 'tok/s']) expect(help).toContain(part)
+    for (const part of ['首字：网关开始处理请求到返回第一个 Token', '总耗时：到响应结束为止', '输出速率：输出 Token ÷（总耗时 − 首字）', 'tok/s']) expect(help).toContain(part)
     expect($('[data-test=head-model]')!.hasAttribute('title')).toBe(false)
     // the table scrolls sideways (AIStack's scroll x); 时间 and 操作 stay in place
     expect(field('usage-table').querySelector('.table-wrapper')).not.toBeNull()
@@ -123,7 +148,7 @@ describe('调用明细 · 全平台 (GET /gatex/admin/usage-records)', () => {
     expect(tableRows().every((r) => r.querySelector('[data-test=latency-bar]') !== null)).toBe(true)
     // ↑ all the input ↓ the output, then 缓存 x% (· 写入 n) when the call used the cache
     expect(rows.every((c) => /^↑[\d,]+ ?↓[\d,]+( ?缓存 [\d.]+%( · 写入 [\d,]+)?)?$/.test(c[col('Tokens')]))).toBe(true)
-    expect(rows.every((c) => /^\$\d+\.\d+$/.test(c[col('费用')]))).toBe(true)
+    expect(rows.every((c) => /^¥\d+\.\d+$/.test(c[col('费用')]))).toBe(true)
     // 模型 is plain text (AIStack), not a tag
     expect(tableRows().every((r) => r.querySelector('[data-col=model] > span > span')!.children.length === 0)).toBe(true)
     expect(tableRows().every((r) => !/rounded-full|bg-brand/.test(r.querySelector('[data-col=model]')!.innerHTML))).toBe(true)
@@ -240,7 +265,7 @@ describe('调用明细 · 全平台 (GET /gatex/admin/usage-records)', () => {
     expect(tokens).toMatch(/^未缓存输入[\d,]+缓存命中[\d,]+(缓存写入[\d,]+)?总输入[\d,]+输出[\d,]+命中率[\d.]+%\([\d,]+\/[\d,]+\)(图片输入[\d,]+)?(图片输出[\d,]+)?$/)
     const cost = $('[data-test=cost-breakdown]')!.textContent!.replace(/\s+/g, '')
     // the input price is of the part outside the cache; the cache read is 缓存命中, as in the Token split
-    expect(cost).toMatch(/^未缓存输入\$[\d.]+(图片输入\$[\d.]+)?输出\$[\d.]+(图片输出\$[\d.]+)?缓存写入\$[\d.]+缓存命中\$[\d.]+标准费用\$[\d.]+倍率×[\d.]+实际费用\$[\d.]+$/)
+    expect(cost).toMatch(/^未缓存输入¥[\d.]+(图片输入¥[\d.]+)?输出¥[\d.]+(图片输出¥[\d.]+)?缓存写入¥[\d.]+缓存命中¥[\d.]+标准费用¥[\d.]+倍率×[\d.]+实际费用¥[\d.]+$/)
   })
 
   it('a filter edits the draft only: 搜索 applies it, and 更多筛选 counts the applied filters it hides', async () => {
@@ -280,6 +305,26 @@ describe('调用明细 · 全平台 (GET /gatex/admin/usage-records)', () => {
     expect((field('status-filter') as HTMLInputElement).value).toBe('状态码：200')
     expect(field('status-filter').getAttribute('title')).toBe('调用明细只列出成功的调用')
     expect((field('status-filter') as HTMLInputElement).disabled).toBe(true)
+  })
+
+  it('用户名称 is found by the person\'s name or e-mail, once per team, marked when removed or gone', async () => {
+    await open()
+    // by the name: alice is in two teams, so two upstream users
+    expect(await typeIn('user-filter', 'ALICE', (l) => l.length === 2 && l.every((x) => x.includes('alice@')))).toEqual(['Alice · alice@gatex.dev（rd）', 'Alice · alice@gatex.dev（platform）'])
+    expect(nameSearches().pop()!.params).toEqual({ q: 'ALICE' })
+    expect(page.get(/^\/admin\/usage\/search-users$/)).toHaveLength(0)
+    // a removed member and a gone one are still offered (their calls are listed), and say so
+    expect(await typeIn('user-filter', 'frank', (l) => l.length === 1 && l[0].includes('frank@'))).toEqual(['Frank · frank@gatex.dev（platform）（已移除）'])
+    expect(await typeIn('user-filter', 'gone@', (l) => l.length === 1 && l[0].includes('gone@'))).toEqual(['Gone · gone@gatex.dev（platform）（已删除）'])
+    // by the e-mail; picking one narrows the keys to that upstream user
+    expect(await typeIn('user-filter', 'bob@', (l) => l.length === 1 && l[0].includes('bob@'))).toEqual(['Bob · bob@gatex.dev（platform）'])
+    await choose('user-filter', 'Bob · bob@gatex.dev（platform）')
+    await waitFor(() => keySearches().some((c) => (c.params as Record<string, unknown>).user_id === 1004))
+    await search()
+    await waitFor(() => calls().length === 2)
+    expect(last()).toMatchObject({ user_id: 1004 })
+    expect(page.router.currentRoute.value.query).toMatchObject({ user: '1004' })
+    expect(field('user-filter').textContent).toContain('Bob · bob@gatex.dev（platform）')
   })
 
   it('响应 ID (a part of it), 请求 ID (as typed), 套餐 and 流式请求 reach the server', async () => {
@@ -974,6 +1019,70 @@ describe('错误请求 · 全平台 (the ops error log)', () => {
     expect(errorCalls()[0].params).toMatchObject({ status_codes: '502', phase: 'upstream', error_owner: 'provider', view: 'all', q: 'x' })
   })
 
+  it('one user (found by name or e-mail) and one API key narrow the list; picking a user starts its keys afresh', async () => {
+    page = await openUsage('admin@gatex.dev', '/usage/all?tab=errors')
+    await waitFor(() => errorCalls().length === 1 && !!$('[data-test=error-detail]'))
+    // 用户 and API Key come right after the keyword
+    const where = $$('[data-test=errors-filter] [data-field]').map((e) => e.getAttribute('data-field'))
+    expect(where).toEqual(['time', 'q', 'user', 'key', 'status', 'phase', 'owner', 'group', 'view'])
+    expect(field('errors-user').textContent).toContain('全部用户')
+    expect(field('errors-key').textContent).toContain('全部 API Key')
+    // anyone's keys while no user is picked
+    await waitFor(() => keySearches().length > 0)
+    expect(keySearches()[0].params).not.toHaveProperty('user_id')
+
+    expect(await typeIn('errors-user', 'Alice', (l) => l.length === 2 && l.every((x) => x.includes('alice@')))).toEqual(['Alice · alice@gatex.dev（rd）', 'Alice · alice@gatex.dev（platform）'])
+    await choose('errors-user', 'Alice · alice@gatex.dev（rd）')
+    await waitFor(() => keySearches().some((c) => (c.params as Record<string, unknown>).user_id === 1002))
+    expect(errorCalls()).toHaveLength(1)
+    await search()
+    await waitFor(() => errorCalls().length === 2 && field('errors-table').getAttribute('aria-busy') === 'false')
+    expect(errorCalls()[1].params).toMatchObject({ user_id: 1002, page: 1 })
+    expect(errorCalls()[1].params).not.toHaveProperty('api_key_id')
+    expect(page.router.currentRoute.value.query).toMatchObject({ tab: 'errors', user: '1002' })
+    // alice's two failures that count against the SLA (the third is business-limited)
+    expect($$('[data-test=error-detail]')).toHaveLength(2)
+    expect($$('[data-test=ops-who]').every((e) => e.textContent!.includes('Alice'))).toBe(true)
+
+    // one of her keys
+    click(field('errors-key').querySelector('.select-trigger'))
+    await waitFor(() => optionsOf('errors-key').length > 0)
+    const key = optionsOf('errors-key')[0].textContent!.trim()
+    await choose('errors-key', key)
+    await search()
+    await waitFor(() => errorCalls().length === 3)
+    const keyId = (errorCalls()[2].params as Record<string, unknown>).api_key_id
+    expect(typeof keyId).toBe('number')
+    expect(errorCalls()[2].params).toMatchObject({ user_id: 1002 })
+    expect(page.router.currentRoute.value.query).toMatchObject({ user: '1002', key: String(keyId) })
+    expect(field('errors-key').textContent).toContain(key)
+
+    // another user drops the key (the one picked stays offered on top while another is searched for)
+    expect(await typeIn('errors-user', 'bob', (l) => l.some((x) => x.includes('bob@')))).toEqual(['Alice · alice@gatex.dev（rd）', 'Bob · bob@gatex.dev（platform）'])
+    await choose('errors-user', 'Bob · bob@gatex.dev（platform）')
+    expect(field('errors-key').textContent).toContain('全部 API Key')
+    await search()
+    await waitFor(() => errorCalls().length === 4)
+    expect(errorCalls()[3].params).toMatchObject({ user_id: 1004 })
+    expect(errorCalls()[3].params).not.toHaveProperty('api_key_id')
+  })
+
+  it('a link with a user and a key opens on them; 重置 clears both', async () => {
+    page = await openUsage('admin@gatex.dev', '/usage/all?tab=errors&user=1002&key=7001')
+    await waitFor(() => errorCalls().length === 1 && !!$('[data-test=error-detail]'))
+    expect(errorCalls()[0].params).toMatchObject({ user_id: 1002, api_key_id: 7001 })
+    expect($$('[data-test=error-detail]')).toHaveLength(2)
+    // names not seen yet: by id
+    expect(field('errors-user').textContent).toContain('上游用户 #1002')
+    expect(field('errors-key').textContent).toContain('密钥 #7001')
+    click($('[data-test=qf-reset]'))
+    await waitFor(() => errorCalls().length === 2)
+    expect(errorCalls()[1].params).not.toHaveProperty('user_id')
+    expect(errorCalls()[1].params).not.toHaveProperty('api_key_id')
+    expect(page.router.currentRoute.value.query).not.toHaveProperty('user')
+    expect(page.router.currentRoute.value.query).not.toHaveProperty('key')
+  })
+
   it('the error type is on hover, the group in its own column (no second lines)', async () => {
     page = await openUsage('admin@gatex.dev', '/usage/all?tab=errors')
     await waitFor(() => !!$('[data-test=error-detail]'))
@@ -1060,14 +1169,29 @@ describe('pure helpers', () => {
     expect(Object.values(COLUMNS_STORAGE_KEYS)).toEqual(['gatex.usage.platform.columns.v4', 'gatex.usage.team.columns.v2', 'gatex.usage.mine.columns.v2'])
   })
 
-  it('the output rate is upstream\'s: output tokens over the whole duration; none for an image call, another request type, no output or no duration', () => {
-    const base = { output_tokens: 450, duration_ms: 10_000, image_count: 0, image_output_tokens: 0, billing_mode: 'token', request_type: 'stream' }
+  it('the output rate leaves the first-token wait out: output tokens over (duration − first token); none without a first token, for an image call, another request type, no output or no time past the first token', () => {
+    const base = { output_tokens: 450, duration_ms: 12_000, first_token_ms: 2_000, image_count: 0, image_output_tokens: 0, billing_mode: 'token', request_type: 'stream' }
+    // 450 tokens in the 10 s after the first token, not in the 12 s of the whole call
     expect(outputRate(base)).toBe(45)
     expect(outputRateLabel(base)).toBe('45.0 tok/s')
-    expect(outputRateLabel({ ...base, output_tokens: 1000, duration_ms: 3000 })).toBe('333.3 tok/s')
+    expect(outputRateLabel({ ...base, output_tokens: 1000, duration_ms: 3500, first_token_ms: 500 })).toBe('333.3 tok/s')
     expect(outputRateCsv(base)).toBe('45.0')
-    expect(outputRateLabel({ ...base, request_type: 'sync' })).toBe('45.0 tok/s')
-    for (const gone of [{ image_count: 1 }, { image_output_tokens: 5 }, { billing_mode: 'image' }, { request_type: 'embeddings' }, { output_tokens: 0 }, { output_tokens: NaN }, { duration_ms: 0 }, { duration_ms: null }]) {
+    expect(outputRateLabel({ ...base, request_type: 'ws_v2' })).toBe('45.0 tok/s')
+    for (const gone of [
+      { first_token_ms: null },
+      { first_token_ms: 0 },
+      { request_type: 'sync', first_token_ms: null },
+      { first_token_ms: 12_000 },
+      { first_token_ms: 13_000 },
+      { image_count: 1 },
+      { image_output_tokens: 5 },
+      { billing_mode: 'image' },
+      { request_type: 'embeddings' },
+      { output_tokens: 0 },
+      { output_tokens: NaN },
+      { duration_ms: 0 },
+      { duration_ms: null }
+    ]) {
       expect(outputRateLabel({ ...base, ...gone } as typeof base)).toBe('—')
       expect(outputRateCsv({ ...base, ...gone } as typeof base)).toBe('')
     }

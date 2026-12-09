@@ -150,12 +150,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, watch } from 'vue'
+import { computed, onMounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { listAllGroups } from '@/api/team'
-import { searchUsageAccounts, searchUsageApiKeys, searchUsageUsers } from '@/api/usageRecords'
+import { searchUsageAccounts } from '@/api/usageRecords'
 import { GxInput, GxSelect } from '@/components/base'
-import { decodeEntities } from '@/components/house'
 import { buildTeamTree, flattenTree } from '@/components/house/teamTree'
 import { useAsyncResource } from '@/composables/useAsyncResource'
 import { useTeamScope } from '@/composables/useTeamScope'
@@ -163,13 +162,14 @@ import BoundsField from './BoundsField.vue'
 import FitFilterBar from './FitFilterBar.vue'
 import type { FitField } from './fitFilter'
 import InstantRangePicker from './InstantRangePicker.vue'
+import { usePlatformLookups } from './platformLookup'
 import { AUDIT_VERDICT_VALUES, badBound, BILLING_MODE_VALUES, REQUEST_TYPE_VALUES, RESPONSE_ID_MAX, type PlatformUsageFilterValues } from './usageFilters'
 
 /**
  * The filter bar of the platform call list (AIStack's call-details filters): every field edits the draft and
  * only 搜索 applies it. The fields come in AIStack's order; the row shows as many as fit, the rest are under
- * 更多筛选; the page action (导出, slot `extra`) sits at the far right of the row. User, key and account are looked
- * up on the server as one types; a user narrows the keys offered.
+ * 更多筛选; the page action (导出, slot `extra`) sits at the far right of the row. User (by the person's e-mail or
+ * name), key and account are looked up on the server as one types; a user narrows the keys offered.
  */
 const props = defineProps<{
   /** The draft of the list page (useListPage `filters`). */
@@ -252,56 +252,14 @@ const groupOptions = computed(() => optionsOf(groups.data.value ?? [], props.fil
 const packageOptions = computed(() => optionsOf((groups.data.value ?? []).filter((g) => g.subscription_type === 'subscription'), props.filters.package))
 
 /* ---- server lookups ---- */
-type Option = { value: number; label: string }
-interface Lookup {
-  loading: boolean
-  rows: Option[]
-  /** Every name seen so far, by id. */
-  names: Record<number, string>
-  controller: AbortController | null
-}
-const lookup = (): Lookup => ({ loading: false, rows: [], names: {}, controller: null })
-const users = reactive(lookup())
-const keys = reactive(lookup())
-const accounts = reactive(lookup())
-
-/** Only the latest search of a field writes its options. */
-async function run(state: Lookup, fetch: (signal: AbortSignal) => Promise<Option[]>): Promise<void> {
-  state.controller?.abort()
-  const mine = (state.controller = new AbortController())
-  state.loading = true
-  try {
-    const rows = await fetch(mine.signal)
-    if (mine.signal.aborted) return
-    state.rows = rows
-    for (const r of rows) state.names[r.value] = r.label
-  } catch {
-    if (!mine.signal.aborted) state.rows = []
-  } finally {
-    if (!mine.signal.aborted) state.loading = false
-  }
-}
-
-// The user search answers nothing for an empty keyword (the endpoint's rule): the field says to type.
-const searchUsers = (q: string) =>
-  run(users, async (signal) => (q ? (await searchUsageUsers(q, signal)).map((u) => ({ value: u.id, label: u.deleted ? t('usage.filter.userDeleted', { email: u.email }) : u.email })) : []))
-const searchKeys = (q: string) =>
-  run(keys, async (signal) => (await searchUsageApiKeys(props.filters.user, q, signal)).map((k) => ({ value: k.id, label: decodeEntities(k.name) })))
+const { lookup, run, withPicked, users, keys, searchUsers, searchKeys: searchKeysOf } = usePlatformLookups()
+const accounts = lookup()
+const searchKeys = (q: string) => searchKeysOf(props.filters.user, q)
 const searchAccounts = (q: string) => run(accounts, async (signal) => (await searchUsageAccounts(q, signal)).map((a) => ({ value: a.id, label: a.name })))
 
 onMounted(() => void searchAccounts(''))
 // The keys offered are those of the picked user (any user's while none is picked).
 watch(() => props.filters.user, () => void searchKeys(''), { immediate: true })
-onBeforeUnmount(() => [users, keys, accounts].forEach((s) => s.controller?.abort()))
-
-/**
- * A picked id the current search result does not hold still shows as picked: by the name it had in an
- * earlier result, or by its id (a deep link).
- */
-function withPicked(state: Lookup, picked: number | null, labelKey: string): Option[] {
-  if (picked === null || state.rows.some((r) => r.value === picked)) return state.rows
-  return [{ value: picked, label: state.names[picked] ?? t(`usage.filter.${labelKey}`, { id: picked }) }, ...state.rows]
-}
 
 const streamOptions = computed(() => [
   { value: '1', label: t('usageAll.yes') },

@@ -53,6 +53,7 @@
           @update:model-value="(v) => (form.group_id = v as number | null)"
         />
         <p v-if="errors.group_id" id="err-group" class="gx-form-error" data-test="err-group">{{ errors.group_id }}</p>
+        <p v-else-if="billingHint" class="mt-1 text-caption text-fg-muted" data-test="billing-hint">{{ billingHint }}</p>
       </div>
 
       <GxInput
@@ -131,6 +132,7 @@ import { GxButton, GxConfirmDialog, GxDrawer, GxInput, GxSelect, GxTextArea, use
 import { encodeEntities, formatDate } from '@/components/house'
 import { GxIcon } from '@/components/icons'
 import { errorKey, errorMessage } from '@/api/errors'
+import { billingModeOf, groupLabel, isCatalogGroup } from '@/utils/groupLabel'
 import { blankForm, createPayload, customKeyProblem, expiresInDays, formFromKey, updatePayload, type CustomKeyProblem, type FormState } from './keyPayload'
 
 const props = defineProps<{ show: boolean; editing: ApiKey | null; groups: Group[] }>()
@@ -175,7 +177,7 @@ watch(
     minDate.value = computeMin()
     original = props.editing ? formFromKey(props.editing) : blankForm()
     Object.assign(form, original)
-    // Create: preselect the only group.
+    // Create: preselect the only group. With both billing modes on offer the member picks one.
     if (!props.editing && props.groups.length === 1) {
       form.group_id = props.groups[0].id
       original = { ...original, group_id: props.groups[0].id }
@@ -206,11 +208,25 @@ watch(
   }
 )
 
+/** Each group by how it bills (the catalog's two: 余额计费 / 订阅计费), balance first. */
 const groupOptions = computed(() => {
-  const opts = props.groups.map((g) => ({ value: g.id, label: g.name }))
+  const opts = props.groups.map((g) => ({ value: g.id, label: groupLabel(g), mode: billingModeOf(g) }))
   const cur = props.editing?.group
-  if (cur && !opts.some((o) => o.value === cur.id)) opts.push({ value: cur.id, label: cur.name })
-  return opts
+  if (cur && !opts.some((o) => o.value === cur.id)) opts.push({ value: cur.id, label: groupLabel(cur), mode: billingModeOf(cur) })
+  return opts.sort((a, b) => Number(a.mode === 'subscription') - Number(b.mode === 'subscription'))
+})
+
+/**
+ * What the chosen group's billing means. A balance group mentions the subscription mode when the member has no
+ * subscription group to pick (upstream lists one only with an active subscription).
+ */
+const billingHint = computed(() => {
+  const g = props.groups.find((x) => x.id === form.group_id) ?? (props.editing?.group?.id === form.group_id ? props.editing?.group : undefined)
+  if (!g) return ''
+  if (billingModeOf(g) === 'subscription') return t('keys.form.billingSubscription')
+  if (!isCatalogGroup(g.name)) return ''
+  const canSubscribe = props.groups.some((x) => billingModeOf(x) === 'subscription')
+  return canSubscribe ? t('keys.form.billingBalance') : `${t('keys.form.billingBalance')}${t('keys.form.billingNoSubscription')}`
 })
 
 function requestClose() {

@@ -3,7 +3,7 @@
  * platform administrator only.
  *
  * - Every write carries the model's `row_version`; another write in between answers 409 GATEX_MODEL_CHANGED.
- * - Prices use upstream's channel pricing units: token prices in USD per token, `per_request_price` in USD per
+ * - Prices use upstream's channel pricing units: token prices in yuan (CNY) per token, `per_request_price` in yuan per
  *   request. The page shows token prices per million tokens (see views/platform/catalog/catalogForm.ts).
  * - Publishing (S2) freezes the draft and reconciles the public gateway (one composite group upstream). A
  *   reconciliation that fails keeps the intent: 502 GATEX_MODEL_PUBLISH_FAILED with `data.model`, the row shows
@@ -57,6 +57,25 @@ export interface CatalogPrices {
   cache_write_price?: number
   cache_read_price?: number
   per_request_price?: number
+  /** 峰谷定价 (token billing only): the token prices above are the off-peak ones. */
+  time_pricing?: CatalogTimePricing
+}
+
+/**
+ * Upstream's channel time pricing (catalog.TimePricing): a call made within a period is billed at `multiplier` × the
+ * prices, every token kind. Periods are [start, end) in `timezone`, HH:mm, end "00:00" = midnight, sorted, never
+ * overlapping; `weekdays_only` applies them Monday to Friday only.
+ */
+export interface CatalogTimePricing {
+  timezone: string
+  weekdays_only?: boolean
+  periods: CatalogTimePeriod[]
+}
+
+export interface CatalogTimePeriod {
+  start_time: string
+  end_time: string
+  multiplier: number
 }
 
 export interface CatalogSource {

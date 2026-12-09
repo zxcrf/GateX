@@ -54,7 +54,7 @@
         </template>
         <template #cell-team="{ row }">{{ row.team_name }}</template>
         <template #cell-group="{ row }">
-          <span v-if="row.group_name">{{ row.group_name }}</span>
+          <span v-if="row.group_name">{{ groupNameLabel(row.group_name) }}</span>
           <span v-else class="text-fg-muted">{{ t('keys.noGroup') }}</span>
         </template>
         <template #cell-status="{ row }">
@@ -137,6 +137,7 @@ import { boolField, enumField, idField, textField } from '@/composables/listFiel
 import { useListPage } from '@/composables/useListPage'
 import { useTeamScope } from '@/composables/useTeamScope'
 import { useSessionStore } from '@/stores/session'
+import { groupNameLabel } from '@/utils/groupLabel'
 import MemberFilter from '@/views/team/MemberFilter.vue'
 import KeyTabs from './KeyTabs.vue'
 

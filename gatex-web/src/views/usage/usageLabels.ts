@@ -2,6 +2,7 @@ import type { UsageRecord } from '@/api/usageRecords'
 import { decodeEntities } from '@/components/house/entities'
 import { formatMoney } from '@/components/house/format'
 import { i18n } from '@/i18n'
+import { groupLabel as namedGroup, subscriptionGroupLabel } from '@/utils/groupLabel'
 
 const label = (key: string, fallback: string): string => (i18n.global.te(key) ? i18n.global.t(key) : fallback)
 
@@ -44,8 +45,13 @@ export function billingTypeLabel(r: Pick<UsageRecord, 'billing_type'>): string {
 /** 套餐 (AIStack displayPackage): 按量计费 for a balance call, else the group the subscription is for (`#id` once it is gone). */
 export function packageLabel(r: Pick<UsageRecord, 'billing_type' | 'group' | 'group_id'>): string {
   if (r.billing_type === 0) return i18n.global.t('usageAll.package.payg')
-  if (r.group?.name) return r.group.name
+  if (r.group?.name) return subscriptionGroupLabel(r.group.name)
   return r.group_id !== null && r.group_id !== undefined ? `#${r.group_id}` : NONE
+}
+
+/** 分组: GateX's catalog groups by billing mode (余额计费 / 订阅计费), any other by its name; — without one. */
+export function groupLabel(r: Pick<UsageRecord, 'group'>): string {
+  return r.group?.name ? namedGroup(r.group) : NONE
 }
 
 /** The billing mode beyond the type (按 Token / 按次 / 图片 / 视频); a row without one is token billing. */
@@ -88,6 +94,8 @@ export const imageParts = (r: UsageRecord) => ({
   outputTokens: part(r.image_output_tokens),
   outputCost: part(r.image_output_cost)
 })
+/** A cost summed over a range (the totals above the list): 4 decimals are enough for a total. */
+export const totalCost = (n: number): string => formatMoney(n, 4)
 
 /** `1.23 秒` / `850 毫秒`; empty duration shows `-`. */
 export function durationLabel(ms: number | null | undefined): string {
