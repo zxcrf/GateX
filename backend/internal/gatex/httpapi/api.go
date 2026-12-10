@@ -20,7 +20,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/ratelimit"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/reqlog"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/routing"
-	"github.com/Wei-Shaw/sub2api/internal/gatex/sso"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/sharedsession"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/subplans"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/teamsvc"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/usage"
@@ -131,12 +131,12 @@ type Deps struct {
 	// QoS manages scenario concurrency queues, VIPs, and per-model quotas.
 	// Optional: without it the /admin/qos and /team/qos routes are not mounted.
 	QoS *qos.Service
-	// SSO is the OpenID issuer for the Portal's embedded apps. Optional:
-	// without it /sso/* and /team/sso/ticket are not mounted.
-	SSO *sso.Issuer
+	// SharedSession is the sign-in shared with AIStack (the one Auth has too).
+	// Optional: without it GateX keeps sessions of its own.
+	SharedSession *sharedsession.Manager
 	// AIStack reads GPUStack deployments to add as providers. Optional: the
-	// /admin/aistack routes answer "not configured" without it (or without SSO,
-	// which signs the tickets it calls AIStack with).
+	// /admin/aistack routes answer "not configured" without it (or without
+	// SharedSession: AIStack is called as the caller).
 	AIStack *aistack.Client
 	// Live is the deployment's in-flight requests. Optional: without it
 	// /admin/dashboard/live is not mounted.
@@ -181,7 +181,10 @@ func (a *API) Register(r gin.IRouter) {
 	au.POST("/login", a.d.LoginLimit, a.login)
 	au.GET("/login-options", a.loginOptions)
 	au.POST("/captcha", a.createCaptcha)
-	authed := au.Group("", SessionAuth())
+	authed := au.Group("", a.sessionAuth())
+	if a.d.SharedSession != nil {
+		authed.POST("/refresh", a.refreshShared)
+	}
 	authed.GET("/memberships", a.memberships)
 	authed.POST("/select-team", a.selectTeam)
 	authed.POST("/logout", a.logout)
@@ -245,7 +248,6 @@ func (a *API) Register(r gin.IRouter) {
 	mgr.GET("/members/:id/transfers", a.memberTransfers)
 	a.registerGrants(mgr)
 	a.registerPlansTeam(tm)
-	a.registerSSO(r, root, tm)
 
 	ad := root.Group("/admin", a.d.AdminAuth, a.d.Global)
 	if a.d.AuditLog != nil {

@@ -274,51 +274,38 @@ example.com {
 }
 ```
 
-### 5.7 单点登录（GateX 签票，AIStack 验票）
+### 5.7 两边共用登录状态
 
-Portal 打开 AIStack 页面时，向 GateX 换一张当前团队的票（RS256 JWT，默认 5 分钟），AIStack 每个请求以 `Authorization: Bearer` 带上；AIStack 用 GateX 公开的 JWKS 验签，按票自动建或关联用户，并同步平台管理员身份。两边不共用数据库。切换团队会整页重载，之后换到的是新团队的票。目前只给 GateX 平台管理员签票。
+前提：两边共用一个库（shared-database-plan.md），并在同一个域名下。登录状态是 AIStack 原有的两个 HttpOnly cookie，GateX 用 AIStack 的密钥签发和验证，所以谁登的两边都认。Portal 只是框架，不碰鉴权。
 
-**GateX**（环境变量，或 config.yaml 的 `gatex.sso.*`）：
-
-```bash
-GATEX_SSO_ENABLED=true
-GATEX_SSO_ISSUER=https://example.com/gatex/api/v1/gatex/sso   # 必须以 /api/v1/gatex/sso 结尾；AIStack 后端要能访问
-GATEX_SSO_SIGNING_KEY="$(cat gatex-sso.pem)"                  # RSA ≥2048 位，PKCS#1 或 PKCS#8；所有副本同一把
-# GATEX_SSO_AUDIENCE=aistack   GATEX_SSO_TICKET_TTL=5m         # 默认值
-```
-
-生成私钥：`openssl genrsa -out gatex-sso.pem 2048`，放进 k8s Secret 或部署机的 env 文件，不进仓库。开关打开但配置不对时 GateX 启动失败。
-
-自检：
+**GateX**（环境变量，或 config.yaml 的 `gatex.shared_session.*`）：
 
 ```bash
-curl -s https://example.com/gatex/api/v1/gatex/sso/.well-known/openid-configuration   # issuer 与上面一致
-curl -s https://example.com/gatex/api/v1/gatex/sso/jwks                               # 一把 RS256 公钥
+GATEX_SHARED_SESSION_ENABLED=true
+GATEX_SHARED_SESSION_SIGNING_KEY=...          # AIStack 的 auth.signing_key
+# 以下与 AIStack 的 auth.* 保持一致，括号里是默认值
+# GATEX_SHARED_SESSION_ISSUER                 (token-nexus)
+# GATEX_SHARED_SESSION_ACCESS_TTL             (15m)
+# GATEX_SHARED_SESSION_REFRESH_TTL            (720h)
+# GATEX_SHARED_SESSION_COOKIE_NAME            (token_nexus_access)
+# GATEX_SHARED_SESSION_REFRESH_COOKIE_NAME    (token_nexus_refresh)
+# GATEX_SHARED_SESSION_COOKIE_SECURE          (true；只有本地 http 开发才改 false)
 ```
 
-**AIStack**：配置 `sso.federation.enabled: true`，然后由 AIStack 平台管理员登记身份源（`POST /token/api/v1/admin/identity-providers`）：
+GateX 的数据库账号要能读写 `auth_refresh_tokens`（`merge.sh` 已授权）。开关打开但配置不对时 GateX 启动失败。打开后所有人要重新登录一次。
 
-```json
-{
-  "slug": "gatex", "name": "GateX",
-  "issuer": "https://example.com/gatex/api/v1/gatex/sso",
-  "client_id": "aistack",
-  "client_secret": "unused-bearer-only",
-  "scopes": ["openid"],
-  "claim_mappings": { "email": "/email", "email_verified": "/email_verified", "name": "/name", "system_role": "/role" },
-  "enabled": true, "show_login_button": false,
-  "user_provisioning": "auto_create", "account_linking": "verified_email",
-  "team_mode": "root"
-}
+**AIStack**：登录以 GateX 为主时，没登录的人跳到 GateX 的登录页：
+
+```bash
+AUTH_LOGIN_URL=/app/gatex/login               # 本域名下的路径；空则用 AIStack 自己的登录页
+AUTH_COOKIE_SECURE=true
 ```
 
-- `client_id` 必须等于 GateX 的 `GATEX_SSO_AUDIENCE`。`client_secret` 只在网页跳转登录时用到，这里只验 Bearer 票，填占位值即可。
-- `system_role: /role`：票里 `role` 为 `platform_admin` 的用户是 AIStack 平台管理员，其他值都是普通用户；每次验票都同步，GateX 撤销管理员后，下一张票即降级。
-- `account_linking: verified_email`：已有同邮箱的 AIStack 账号会直接关联，没有就自动建。
-- 要按 GateX 团队建 AIStack 团队时，把 `team_mode` 改为 `claim`，`team_claim_mappings` 填 `{"id": "/team/id", "code": "/team/code", "name": "/team/name"}`，并按 AIStack 的要求设 `auto_create_team` 与 `team_owner_user_id`。
-- 生产环境 AIStack 只接受 https 的 issuer。
+行为：
 
-GateX 未开 `gatex.sso` 时取票接口返回 404，Portal 给 AIStack 空票，AIStack 沿用自己的登录（开发环境的自动登录就是这样工作的）。
+- 停用账号立即生效；改密码、强制下线后，已发出的访问令牌最多再用一个 `access_ttl`。
+- GateX 的两步验证改在登录时验；换 IP 自动下线（会话绑定）不再起作用。
+- 只有 GateX 的登录页有限流和两步验证，AIStack 的登录接口没有。
 
 ### 5.8 用配置让 GateX 替换 AIStack 的内置网关
 
@@ -328,8 +315,8 @@ AIStack master 已有两个开关，不改代码即可关掉网关侧；GateX �
 |---|---|---|
 | AIStack | `himeter.enabled: false`（运行时以「系统设置 → 网关」为准） | 不再连内置网关（Sub2API），不建网关账号、不同步用量 |
 | AIStack | 「系统设置 → 通用 → 产品模式」选 **GPU**（`system.system_mode=gpu`） | 只显示 GPUStack 页面，Token、Key、用量等网关页面隐藏 |
-| AIStack | `sso.federation.enabled: true` + 登记 GateX 身份源（见 5.7） | 用户与平台管理员以 GateX 为准 |
-| GateX | `GATEX_SSO_*`（见 5.7） | 签票；下面读 AIStack 也用它 |
+| AIStack | `AUTH_LOGIN_URL`（见 5.7） | 没登录时跳到 GateX 的登录页 |
+| GateX | `GATEX_SHARED_SESSION_*`（见 5.7） | 共用登录状态；下面读 AIStack 也用它 |
 | GateX | `GATEX_AISTACK_BASE_URL=http://aistack:8080/token` | GateX 后端访问 AIStack 的地址（内网直连）：带上 AIStack `external_url` 的路径前缀（一般是 `/token`），不带 `/api/v1`；空即关闭 |
 | GateX | `GATEX_AISTACK_TIMEOUT=15s` | 可选，1s–2m |
 

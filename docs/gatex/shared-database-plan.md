@@ -42,7 +42,7 @@ GateX 的账号只能读写 AIStack 那三张表的数据，不能改表结构�
 - **上游迁移**：sub2api 以后的迁移仍写旧表名，在共用库里会改到 AIStack 的表。合并上游时改成 `gatex_NNNN_*.sql` 并用新表名，测试 `TestMigrationsAfterTheRenameUseTheNewNames` 会拦住没改的。
 - **AIStack 改这三张表的字段类型**会被视图挡住，要先删视图再重建；加字段不受影响。
 - **同级团队不能重名**（AIStack 的规则）。迁移时重名的会在后面加上编码。
-- **停用成员**（`gatex_status = 'disabled'`）只在 GateX 生效，AIStack 仍视为有效成员。目前只有平台管理员进 AIStack，没有影响。
+- **停用成员**（`gatex_status = 'disabled'`）只在 GateX 生效，AIStack 仍视为有效成员。共用登录状态后普通成员也能调 AIStack 的接口（菜单不显示），所以这里会有差别。
 - 升级不能滚动进行：旧版本读旧表名，必须先停。
 
 ## 4. 进度
@@ -52,6 +52,6 @@ GateX 的账号只能读写 AIStack 那三张表的数据，不能改表结构�
 | 补字段、改表名、换身份表 | 完成 |
 | 测试环境合库 | 完成（2026-12-10，GateX `b3ba2b525`、AIStack `488b24f96`） |
 | 建人只在 GateX：AIStack 关入口、补建钱包和 GPUStack 账号 | 未做 |
-| 登录：AIStack 关掉首次访问自动建人 | 未做（现在按已验证邮箱认人，已能用） |
+| 登录：两边共用登录状态，去掉单点登录（portal-deployment.md 5.7） | 代码完成 |
 | 审计：GateX 的管理操作写进 AIStack 的 `audit_logs` | 未做 |
 | 生产（DMZ） | 等测试环境跑稳 |

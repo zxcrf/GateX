@@ -58,7 +58,10 @@ func jwtAuth(
 		}
 
 		// 验证token
-		claims, err := authService.ValidateToken(tokenString)
+		claims, shared, ok, err := gatexValidateToken(c, authService, tokenString) // GATEX-HOOK: the sign-in shared with AIStack
+		if !ok {
+			return
+		}
 		if err != nil {
 			if errors.Is(err, service.ErrTokenExpired) {
 				AbortWithError(c, 401, "TOKEN_EXPIRED", "Token has expired")
@@ -87,7 +90,7 @@ func jwtAuth(
 
 		// Security: Validate TokenVersion to ensure token hasn't been invalidated
 		// This check ensures tokens issued before a password change are rejected
-		if claims.TokenVersion != user.TokenVersion {
+		if !shared && claims.TokenVersion != user.TokenVersion { // GATEX-HOOK: !shared
 			AbortWithError(c, 401, "TOKEN_REVOKED", "Token has been revoked (password changed)")
 			return
 		}

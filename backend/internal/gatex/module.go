@@ -39,7 +39,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/reqlog"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/routing"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/session"
-	"github.com/Wei-Shaw/sub2api/internal/gatex/sso"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/sharedsession"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/store"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/subplans"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/syssettings"
@@ -166,9 +166,9 @@ type Options struct {
 	// default; the platform administrator can switch it at runtime). It is
 	// independent of RequestLog.
 	LogMirror logmirror.Config
-	// SSO is the OpenID issuer for the Portal's embedded apps (gatex.sso.*);
+	// SharedSession is the sign-in shared with AIStack (gatex.shared_session.*);
 	// nil when off.
-	SSO *sso.Issuer
+	SharedSession *sharedsession.Manager
 	// AIStack is the GPUStack source for new providers (gatex.aistack.*); nil
 	// when off.
 	AIStack *aistack.Client
@@ -389,10 +389,12 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		Settings: d.Settings, Totp: d.Totp, RefreshTokens: d.RefreshTokens, Throttle: o.Throttle,
 		// The failure-pressure challenge exists only with an upstream provider
 		// (challenge); math verifies a CAPTCHA on every login instead.
-		ChallengeDisabled: o.LoginCaptcha != LoginCaptchaChallenge})
+		ChallengeDisabled: o.LoginCaptcha != LoginCaptchaChallenge,
+		Shared:            o.SharedSession})
 	if err != nil {
 		return nil, fmt.Errorf("gatex: auth service: %w", err)
 	}
+	servermiddleware.SetGatexMemberResolver(memberResolver(auth, o.SharedSession))
 	team, err := teamsvc.New(st, teamsvc.Deps{Users: d.Users, Admin: d.Admin, Sessions: d.Auth, Settings: d.Settings,
 		APIKeys: d.APIKeys, AuthCache: d.AuthCache, BillingCache: d.BillingCache, PersonSessions: auth, RedeemCodes: d.RedeemCodes,
 		Quotas: d.Quotas, QuotaCache: d.QuotaCache, KeyImporter: d.KeyImporter})
@@ -525,7 +527,7 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		BodyLimit: o.BodyLimit, Audit: st, RequestLogStats: m.RequestLogStats, RequestLogEnabled: m.requestLogEnabled,
 		RequestLogRetention: m.retentionStore, SystemSettings: sys, SMTP: smtp, UsageAudit: usageAudit, Catalog: m.Catalog,
 		Providers: m.Providers, AccountLoad: d.AccountLoad, PauseProbes: probes, Grants: m.Grants, Plans: m.Plans,
-		Routing: m.Routing, RoutingHealthDropped: m.RoutingHealth.DroppedSamples, QoS: m.QoS, SSO: o.SSO, AIStack: o.AIStack})
+		Routing: m.Routing, RoutingHealthDropped: m.RoutingHealth.DroppedSamples, QoS: m.QoS, SharedSession: o.SharedSession, AIStack: o.AIStack})
 	if err != nil {
 		return nil, fmt.Errorf("gatex: http api: %w", err)
 	}

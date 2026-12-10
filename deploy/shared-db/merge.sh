@@ -60,6 +60,8 @@ ALTER ROLE :"role" PASSWORD :'password';
 GRANT USAGE, CREATE ON SCHEMA public TO :"role";
 SELECT format('GRANT CREATE, TEMPORARY ON DATABASE %I TO %I', current_database(), :'role') \gexec
 GRANT SELECT, INSERT, UPDATE, REFERENCES ON users, teams, team_memberships TO :"role";
+-- The sign-in both share (GATEX_SHARED_SESSION_*).
+GRANT SELECT, INSERT, UPDATE ON auth_refresh_tokens TO :"role";
 GRANT USAGE, SELECT ON SEQUENCE users_gatex_id_seq, teams_gatex_id_seq, team_memberships_gatex_id_seq TO :"role";
 SQL
 

@@ -15,8 +15,6 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { loadMicroApp, type MicroApp } from 'qiankun'
 import { resolveMicroApp, type MicroAppName } from './apps'
-import { createTicketProvider } from './ssoTicket'
-import { useSessionStore } from '@/stores/session'
 
 const props = withDefaults(defineProps<{
   app?: MicroAppName
@@ -24,10 +22,6 @@ const props = withDefaults(defineProps<{
 }>(), { app: 'gatex' })
 const registration = computed(() => resolveMicroApp(props.app))
 const { locale } = useI18n()
-const session = useSessionStore()
-const teamSelection = computed(() => session.member?.member_id)
-// AIStack signs in with a GateX ticket for the selected team (gatex.sso, handlers_sso.go).
-const getAccessToken = createTicketProvider(() => teamSelection.value)
 const container = ref<HTMLElement>()
 const loading = ref(true)
 const error = ref('')
@@ -54,7 +48,7 @@ async function start(): Promise<void> {
     props: {
       basename: config.basename,
       // AIStack follows the Portal's language instead of its own stored one (micro.tsx setHostLocale).
-      ...(props.app === 'aistack' ? { getAccessToken, locale: locale.value } : {}),
+      ...(props.app === 'aistack' ? { locale: locale.value } : {}),
       ...(props.navigate ? { navigate: props.navigate } : {})
     }
   })
@@ -82,10 +76,6 @@ async function stop(): Promise<void> {
 }
 
 watch(() => props.app, () => void start())
-// A team switch in another tab: remount AIStack so nothing of the previous identity stays cached.
-watch(teamSelection, (now, before) => {
-  if (props.app === 'aistack' && before !== undefined && now !== before) void start()
-})
 onMounted(() => {
   void start()
 })

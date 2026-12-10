@@ -214,7 +214,7 @@ GateX Vite 开发中间件在 Portal fallback 前完成 AIStack 登录并转发 
 - 触发时机：**Portal 任意 `/app/*` 整页加载**（例如 `/app/gatex/dashboard`、`/app/aistack/training`）。菜单点击是 SPA 跳转不会触发，所以开启后需要整页刷新一次 Portal 入口。
 - 行为：**每次都强制重新登录并覆盖已有 cookie**（即使浏览器里残留了其他账号——例如之前在 AIStack 独立站登录过的平台管理员）——确保 AIStack 预览身份始终等于 `AISTACK_DEV_ACCOUNT`。
 - 凭据不入库、不进 bundle。
-- 生产必须关闭；正式环境用单点登录（portal-deployment.md 5.7）。GateX 开了 `gatex.sso` 时 AIStack 以票据为准，自动登录的 Cookie 不再起作用。
+- 生产必须关闭；正式环境两边共用登录状态（portal-deployment.md 5.7）。
 
 ### 8.1 环境变量优先级陷阱
 
@@ -236,7 +236,7 @@ AISTACK_DEV_PASSWORD=<密码>
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
-| GateX 平台管理员打开 AIStack 页面全是 403 / 跳 `/forbidden` | 未开 `gatex.sso` 时 AIStack 用的是开发自动登录的账号，`AISTACK_DEV_ACCOUNT` 配成了普通用户 | `.env.local` 里换成 AIStack 平台管理员账号 → 重启 `pnpm dev` → 整页刷新一次 `/app/gatex/dashboard` |
+| GateX 平台管理员打开 AIStack 页面全是 403 / 跳 `/forbidden` | 未开 `gatex.shared_session` 时 AIStack 用的是开发自动登录的账号，`AISTACK_DEV_ACCOUNT` 配成了普通用户 | `.env.local` 里换成 AIStack 平台管理员账号 → 重启 `pnpm dev` → 整页刷新一次 `/app/gatex/dashboard` |
 | 非平台管理员登录 Portal，侧栏没有 AIStack 分组 | 按设计：普通用户只用 AI 网关，AIStack 分组只给平台管理员 | — |
 | 登录后侧栏**完全没有** AIStack 分组 | 打开的是 **GateX 独立入口**：URL 不带 `/app/` 前缀（如 `http://localhost:3001/` 或 `/dashboard`）。独立入口侧栏是 GateX 自己的菜单，不含 AIStack | 访问 `http://localhost:3001/app/gatex/dashboard` 或 `/portal`（`devFallback` 只把 `/app/*`、`/portal/*` 分发到 Portal 入口） |
 | AIStack 分组和预期角色对不上 | 菜单按 GateX 会话角色切换：普通用户=「GPU 服务」工作台组 5 项；平台管理员=管理端 4 组（GPU 服务（管理端）/推理服务/Benchmark/资源）。**互斥**，角色来自 GateX 会话（团队角色 + platform 标记），与 AIStack 用户体系无关 | 判断：侧栏有「系统」管理分组 = GateX 账号是平台管理员（工作台组按设计隐藏）；没有 = 普通用户，应看到「GPU 服务」工作台组 |
@@ -252,10 +252,9 @@ curl -b <浏览器导出的 cookie> http://localhost:3001/token/api/v1/users/me
 
 ## 9. 认证边界
 
-- GateX 与 AIStack 是两套用户体系、两个库，不共享数据库和前端 Token。
-- 身份以 GateX 为准：Portal 挂载 AIStack 时传 `getAccessToken`，取的是 GateX 按当前团队签的短期票（`POST /api/v1/gatex/team/sso/ticket`）；AIStack 以 Bearer 访问后端，按票建或关联用户，`role` 为 `platform_admin` 即 AIStack 平台管理员，每次验票同步。
-- 目前只给 GateX 平台管理员签票，AIStack 菜单也只对平台管理员可见。
-- 本地开发可不开 `gatex.sso`：取票 404 时 AIStack 沿用开发自动登录的 Cookie。
+- GateX 与 AIStack 共用用户表和登录 cookie（portal-deployment.md 5.7），Portal 不传任何凭证。
+- AIStack 菜单只对平台管理员可见。
+- 本地开发可不开 `gatex.shared_session`：AIStack 沿用开发自动登录的 Cookie。
 - Portal 只负责菜单与入口可见性，两个后端仍是最终权限边界。
 
 ## 10. 验证命令

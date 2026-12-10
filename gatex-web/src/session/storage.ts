@@ -15,6 +15,8 @@ export const UPSTREAM_KEYS = {
 } as const
 export const GATEX_SESSION_KEY = 'gatex:session'
 export const GATEX_MEMBER_KEY = 'gatex:member'
+/** `session_token` when the sign-in is the cookie shared with AIStack (backend authsvc/shared.go). */
+export const SHARED_SESSION_TOKEN = 'cookie'
 
 export type GatexSessionState = Pick<GatexLoginResponse, 'session_token' | 'expires_at' | 'user' | 'memberships'>
 
@@ -82,7 +84,14 @@ export function writeUpstreamSession(
   user: UpstreamUser
 ): void {
   set(UPSTREAM_KEYS.token, tokens.access_token)
-  set(UPSTREAM_KEYS.expiresAt, String(Date.now() + tokens.expires_in * 1000))
+  if (!tokens.refresh_token) {
+    // The sign-in shared with AIStack: it is renewed through its cookies (api/http.ts).
+    remove(UPSTREAM_KEYS.refresh)
+    remove(UPSTREAM_KEYS.expiresAt)
+    set(UPSTREAM_KEYS.user, JSON.stringify(user))
+    return
+  }
+  set(UPSTREAM_KEYS.expiresAt, String(Date.now() + (tokens.expires_in ?? 0) * 1000))
   set(UPSTREAM_KEYS.user, JSON.stringify(user))
   set(UPSTREAM_KEYS.refresh, tokens.refresh_token)
 }

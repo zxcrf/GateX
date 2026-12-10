@@ -5,20 +5,18 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/Wei-Shaw/sub2api/internal/gatex/aistack"
-	"github.com/Wei-Shaw/sub2api/internal/gatex/sso"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 )
 
 // Reasons of the AIStack GPUStack source.
 const (
-	// ReasonAIStackOff: gatex.aistack.base_url or gatex.sso is not configured.
+	// ReasonAIStackOff: gatex.aistack.base_url or gatex.shared_session is not configured.
 	ReasonAIStackOff = "GATEX_AISTACK_NOT_CONFIGURED"
-	// ReasonAIStackRefused: AIStack refused GateX's ticket for this administrator.
+	// ReasonAIStackRefused: AIStack refused this administrator.
 	ReasonAIStackRefused = "GATEX_AISTACK_REFUSED"
 	// ReasonAIStackUnavailable: AIStack could not be reached or failed.
 	ReasonAIStackUnavailable = "GATEX_AISTACK_UNAVAILABLE"
@@ -34,10 +32,10 @@ func (a *API) registerAIStack(ad gin.IRouter) {
 	g.GET("/deployments", a.aistackDeployments)
 }
 
-// aistackTicket signs a ticket for the caller, so AIStack sees the acting
-// administrator. False: the answer was written.
-func (a *API) aistackTicket(c *gin.Context) (string, bool) {
-	if a.d.AIStack == nil || a.d.SSO == nil {
+// aistackToken is the caller's own sign-in, which AIStack accepts too, so it
+// sees the acting administrator. False: the answer was written.
+func (a *API) aistackToken(c *gin.Context) (string, bool) {
+	if a.d.AIStack == nil || a.d.SharedSession == nil {
 		failReason(c, http.StatusServiceUnavailable, ReasonAIStackOff, "AIStack is not configured")
 		return "", false
 	}
@@ -46,24 +44,7 @@ func (a *API) aistackTicket(c *gin.Context) (string, bool) {
 		failReason(c, http.StatusForbidden, ReasonForbidden, "only platform administrators can read AIStack")
 		return "", false
 	}
-	token, _, err := a.d.SSO.Sign(ssoSubject(sc), time.Now())
-	if err != nil {
-		fail(c, err, nil)
-		return "", false
-	}
-	return token, true
-}
-
-// ssoSubject is the ticket subject of the caller in the selected team.
-func ssoSubject(sc Scope) sso.Subject {
-	d := sc.Detail
-	return sso.Subject{
-		UserID: d.User.ID,
-		Email:  d.User.Email,
-		Name:   d.User.DisplayName,
-		Role:   roleOf(sc),
-		Team:   sso.Team{ID: d.Team.ID, Code: d.Team.Code, Name: d.Team.Name},
-	}
+	return a.d.SharedSession.Access(c.Request), true
 }
 
 // aistackFail maps a client error to a fixed answer.
@@ -81,7 +62,7 @@ func aistackFail(c *gin.Context, err error) {
 }
 
 func (a *API) aistackConnections(c *gin.Context) {
-	token, ok := a.aistackTicket(c)
+	token, ok := a.aistackToken(c)
 	if !ok {
 		return
 	}
@@ -119,7 +100,7 @@ func (a *API) aistackDeployments(c *gin.Context) {
 		}
 		*p.dst = n
 	}
-	token, ok := a.aistackTicket(c)
+	token, ok := a.aistackToken(c)
 	if !ok {
 		return
 	}
@@ -144,7 +125,7 @@ type providerAIStackReq struct {
 // the deployment's call name. False: the answer was written.
 func (a *API) applyAIStackSource(c *gin.Context, req *providerCreateReq) bool {
 	src := req.AIStack
-	token, ok := a.aistackTicket(c)
+	token, ok := a.aistackToken(c)
 	if !ok {
 		return false
 	}

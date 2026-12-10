@@ -1,8 +1,8 @@
 // Package aistack reads GPUStack deployments from AIStack, so a platform
 // administrator can add one as a model provider (AIStack keeps GPUStack, GateX
-// is the gateway). Every call carries a ticket GateX signed for the acting
-// administrator (gatex.sso): AIStack checks it like a Portal request, and its
-// audit log names the person.
+// is the gateway). Every call carries the acting administrator's own sign-in
+// (gatex.shared_session): AIStack checks it like any other, and its audit log
+// names the person.
 package aistack
 
 import (

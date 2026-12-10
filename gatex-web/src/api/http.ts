@@ -4,7 +4,7 @@
  */
 import axios, { type AxiosError, type AxiosInstance, type AxiosResponse, type InternalAxiosRequestConfig } from 'axios'
 import { i18n } from '@/i18n'
-import { getAuthToken, getGatexSessionToken, getRefreshToken, getUpstreamUser } from '@/session/storage'
+import { getAuthToken, getGatexSessionToken, getRefreshToken, getUpstreamUser, SHARED_SESSION_TOKEN } from '@/session/storage'
 import { refreshAuthTokens } from './tokenRefresh'
 import { getAPIBaseURL } from './url'
 import type { ApiResponse, ApiWarning } from './types'
@@ -13,6 +13,8 @@ declare module 'axios' {
   interface AxiosRequestConfig {
     /** Internal: request already retried once after a 401. */
     _retry?: boolean
+    /** Internal: request already replayed once after renewing the sign-in shared with AIStack. */
+    _sharedRetried?: boolean
     /** Internal: session epoch when the request was created (see HttpHooks.getEpoch). */
     _epoch?: number
     /** Skip all 401 recovery (caller manages auth, e.g. /auth/me with a fresh token). */
@@ -200,6 +202,28 @@ export function noteComplianceRequired(status: number, body: unknown): void {
   if (status === 423 && (body as { code?: unknown } | null)?.code === COMPLIANCE_REQUIRED) hooks.onComplianceRequired?.()
 }
 
+/**
+ * Under the sign-in shared with AIStack (HttpOnly cookies, backend gatex/sharedsession) a request's token is no
+ * credential: `cookie`, or `gxm_` and the membership id. A 401 then most often means the access cookie ran out.
+ */
+const isSharedToken = (token: string | null): boolean => token === SHARED_SESSION_TOKEN || !!token?.startsWith('gxm_')
+
+let renewing: Promise<void> | null = null
+
+/** Renew the cookies once for every request waiting. Never rejects: AIStack's page may have renewed them instead. */
+function renewSharedSession(): Promise<void> {
+  renewing ??= axios
+    .post(`${getAPIBaseURL()}/gatex/auth/refresh`, {}, { headers: { Authorization: `Bearer ${SHARED_SESSION_TOKEN}` }, timeout: 30_000 })
+    .then(
+      () => undefined,
+      () => undefined
+    )
+    .finally(() => {
+      renewing = null
+    })
+  return renewing
+}
+
 async function handleUpstream401(original: InternalAxiosRequestConfig): Promise<AxiosResponse> {
   original._retry = true
   original.headers.Authorization = `Bearer ${await recoverAccessToken(original._epoch as number, bearerOf(original))}`
@@ -238,6 +262,13 @@ http.interceptors.response.use(
       const config = error.config as InternalAxiosRequestConfig
       const url = String(config?.url || '')
       const apiData = (typeof data === 'object' && data !== null ? data : {}) as Record<string, any>
+
+      if (status === 401 && config && !config._sharedRetried && isSharedToken(bearerOf(config))) {
+        config._sharedRetried = true
+        await renewSharedSession()
+        if (config._epoch !== hooks.getEpoch()) return sessionChanged()
+        return http(config)
+      }
 
       if (status === 401 && !config.skipAuthHandling) {
         if (isGatexAuthUrl(url)) {

@@ -3,10 +3,6 @@
 package gatex_test
 
 import (
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
-	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -18,7 +14,6 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/gatex"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/aistack"
-	"github.com/Wei-Shaw/sub2api/internal/gatex/sso"
 )
 
 const aistackGPUStackKey = "gpustack-gateway-secret"
@@ -56,24 +51,18 @@ func (f *fakeAIStack) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func newAIStackEnv(t *testing.T) (*keysEnv, *fakeAIStack) {
 	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	require.NoError(t, err)
-	pemKey := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
-	issuer, err := sso.New(sso.Config{Enabled: true, Issuer: ssoTestIssuer, SigningKey: pemKey,
-		Audience: sso.DefaultAudience, TicketTTL: sso.DefaultTicketTTL})
-	require.NoError(t, err)
 	fake := &fakeAIStack{}
 	srv := httptest.NewServer(fake)
 	t.Cleanup(srv.Close)
 	client, err := aistack.New(aistack.Config{BaseURL: srv.URL, Timeout: 5 * time.Second})
 	require.NoError(t, err)
-	return newKeysEnvOpts(t, envOpts{opt: gatex.Options{SSO: issuer, AIStack: client}}), fake
+	return newKeysEnvOpts(t, envOpts{shared: true, opt: gatex.Options{AIStack: client}}), fake
 }
 
 // A platform administrator lists AIStack's GPUStack connections and ready
 // deployments, then adds one as a provider: the address and key come from
 // AIStack on the server, never from (or back to) the browser, and every call
-// to AIStack carries a ticket for that administrator.
+// to AIStack carries that administrator's own sign-in.
 func TestAIStackGPUStackProvider(t *testing.T) {
 	k, fake := newAIStackEnv(t)
 
@@ -115,9 +104,7 @@ func TestAIStackGPUStackProvider(t *testing.T) {
 	require.Len(t, tickets, 4)
 	require.Equal(t, []string{"", "c-1", "c-1", "c-1"}, conns)
 	for _, tk := range tickets {
-		c := k.verifyTicket(tk)
-		require.Equal(t, "platform_admin", c.Role)
-		require.Equal(t, adminEmail, c.Email)
+		require.Equal(t, adminEmail, k.aistackUser(tk))
 	}
 
 	// Team roles never reach AIStack.

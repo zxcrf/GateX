@@ -9,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/Wei-Shaw/sub2api/internal/gatex/authsvc"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/domain"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/session"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/teamsvc"
@@ -74,6 +75,23 @@ func SessionAuth() gin.HandlerFunc {
 			return
 		}
 		c.Set(string(keySessionToken), token)
+		c.Next()
+	}
+}
+
+// sessionAuth is SessionAuth, or with the sign-in shared with AIStack its
+// counterpart: the credential is that sign-in's cookie, and the header only
+// shows that the request is the page's own (authsvc.SharedSessionToken).
+func (a *API) sessionAuth() gin.HandlerFunc {
+	if a.d.SharedSession == nil {
+		return SessionAuth()
+	}
+	return func(c *gin.Context) {
+		if token, ok := bearerToken(c.GetHeader("Authorization")); !ok || token != authsvc.SharedSessionToken {
+			failReason(c, http.StatusUnauthorized, ReasonSessionInvalid, "session is invalid or expired")
+			return
+		}
+		c.Set(string(keySessionToken), a.d.SharedSession.Access(c.Request))
 		c.Next()
 	}
 }

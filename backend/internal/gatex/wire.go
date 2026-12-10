@@ -17,7 +17,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/logmirror"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/pauseprobe"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/reqlog"
-	"github.com/Wei-Shaw/sub2api/internal/gatex/sso"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/sharedsession"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
@@ -86,13 +86,13 @@ func ProvideModule(
 	if err != nil {
 		return nil, err
 	}
-	// Switched on but misconfigured stops the server: the Portal's embedded
-	// apps would otherwise fail one sign-in at a time.
-	ssoCfg, err := sso.LoadConfig(viper.GetViper())
+	// Switched on but misconfigured stops the server: people would otherwise
+	// fail one sign-in at a time.
+	sharedCfg, err := sharedsession.LoadConfig(viper.GetViper())
 	if err != nil {
 		return nil, err
 	}
-	ssoIssuer, err := sso.New(ssoCfg)
+	shared, err := sharedsession.New(ctx, sharedCfg, db)
 	if err != nil {
 		return nil, err
 	}
@@ -150,10 +150,10 @@ func ProvideModule(
 		Global:           panel.Global(),
 		BackendModeGuard: servermiddleware.BackendModeUserGuard(settings),
 	}, Options{LoginCaptcha: mode, LoginCaptchaExpire: captchaExpire,
-		RequestLog: reqlog.LoadConfig(viper.GetViper()),
-		LogMirror:  logmirror.LoadConfig(viper.GetViper()),
-		SSO:        ssoIssuer,
-		AIStack:    aistackClient})
+		RequestLog:    reqlog.LoadConfig(viper.GetViper()),
+		LogMirror:     logmirror.LoadConfig(viper.GetViper()),
+		SharedSession: shared,
+		AIStack:       aistackClient})
 }
 
 // ProvideRouter is server.ProvideRouter plus the GateX routes. Depending on the

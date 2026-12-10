@@ -14,6 +14,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/gatex/domain"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/session"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/sharedsession"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/store"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
@@ -67,6 +68,9 @@ type Deps struct {
 	// ErrChallengeRequired. The hard blocks, the per-email delay and the
 	// in-flight cap still apply.
 	ChallengeDisabled bool
+	// Shared is the sign-in shared with AIStack. Optional: without it GateX
+	// keeps sessions of its own (Sessions).
+	Shared *sharedsession.Manager
 }
 
 // Service is the GateX authentication service.
@@ -219,6 +223,8 @@ type LoginInput struct {
 	// ChallengePassed is set by the HTTP layer after it verified a CAPTCHA for
 	// this attempt. It only matters under ErrChallengeRequired pressure.
 	ChallengePassed bool
+	// TOTPCode: see loginTOTP (shared sign-in only).
+	TOTPCode string
 }
 
 // LoginResult is a successful login. SessionToken is shown once.
@@ -227,6 +233,8 @@ type LoginResult struct {
 	ExpiresAt    time.Time        `json:"expires_at"`
 	User         PersonView       `json:"user"`
 	Memberships  []MembershipView `json:"memberships"`
+	// Shared is the sign-in to store in cookies (shared sign-in only).
+	Shared *sharedsession.Tokens `json:"-"`
 }
 
 // Login authenticates a person. Wrong password, unknown email, disabled and
@@ -291,12 +299,28 @@ func (s *Service) Login(ctx context.Context, in LoginInput) (*LoginResult, error
 		return nil, ErrInvalidCredentials
 	}
 
+	if s.Shared != nil {
+		if err := s.loginTOTP(ctx, user.ID, in.TOTPCode); err != nil {
+			return nil, err
+		}
+	}
 	if err := s.Store.SetUserLastLogin(ctx, user.ID, time.Now()); err != nil {
 		return nil, fmt.Errorf("authsvc: last login: %w", err)
 	}
 	ms, err := s.memberships(ctx, user.ID)
 	if err != nil {
 		return nil, err
+	}
+	if s.Shared != nil {
+		t, err := s.Shared.Issue(ctx, user.ID)
+		if errors.Is(err, sharedsession.ErrInvalid) { // disabled meanwhile
+			return nil, ErrInvalidCredentials
+		}
+		if err != nil {
+			return nil, err
+		}
+		s.thr.clear(ctx, limits[0].key)
+		return &LoginResult{SessionToken: SharedSessionToken, ExpiresAt: t.RefreshExpiresAt, User: personView(user), Memberships: ms, Shared: t}, nil
 	}
 	// The epoch is derived from the hash that was just verified, so a password
 	// change that lands after this point leaves the new session stale and
@@ -338,6 +362,9 @@ type Principal struct {
 // person was disabled or deleted, or whose binding no longer matches, is revoked
 // (with its upstream families) and reported as ErrSessionInvalid.
 func (s *Service) Authenticate(ctx context.Context, token string) (*Principal, error) {
+	if s.Shared != nil {
+		return s.authenticateShared(ctx, token)
+	}
 	sess, err := s.Sessions.Get(ctx, token)
 	if errors.Is(err, session.ErrNotFound) {
 		return nil, ErrSessionInvalid
@@ -459,6 +486,9 @@ func (s *Service) ForceLogout(ctx context.Context, gatexUserID int64) (ForceLogo
 		return res, err
 	}
 	errs := []error{s.revokeFamilies(ctx, fams)}
+	if s.Shared != nil {
+		errs = append(errs, s.Shared.RevokeUser(ctx, gatexUserID))
+	}
 	ms, err := s.Store.ListMembersByUser(ctx, gatexUserID, store.AllStatuses)
 	if err != nil {
 		return res, errors.Join(append(errs, fmt.Errorf("authsvc: list members: %w", err))...)

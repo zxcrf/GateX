@@ -2,6 +2,7 @@
  * The ONLY module that knows the GateX auth contract. Source of truth:
  * backend/internal/gatex/httpapi (api.go route table, handlers_auth.go, handlers_team.go, errors.go).
  */
+import { SHARED_SESSION_TOKEN } from '@/session/storage'
 import { http } from './http'
 import type {
   CaptchaProof,
@@ -87,15 +88,14 @@ export async function getTeamContext(accessToken?: string, opts: { recover?: boo
   return (await http.get<TeamContext>('/gatex/team/context', config)).data
 }
 
-/** Ticket for an app embedded in the Portal (handlers_sso.go): signed for the current team. */
-export interface SSOTicket {
-  token: string
-  expires_at: string
-}
-
-/** POST /gatex/team/sso/ticket (upstream JWT). Platform administrators only; 404 when SSO is off. */
-export async function issueSSOTicket(): Promise<SSOTicket> {
-  return (await http.post<SSOTicket>('/gatex/team/sso/ticket')).data
+/**
+ * The person the cookie shared with AIStack signs in, whichever of the two signed them in; rejects without one.
+ * Only where `login-options` says `shared_session`.
+ */
+export async function getSharedSession(): Promise<{ user: GatexUser; memberships: Membership[] }> {
+  const config = { headers: { Authorization: `Bearer ${SHARED_SESSION_TOKEN}` }, skipAuthHandling: true }
+  const user = (await http.get<GatexUser>('/gatex/auth/me', config)).data
+  return { user, memberships: (await http.get<Membership[]>('/gatex/auth/memberships', config)).data }
 }
 
 // ---- existing upstream endpoints (mirrors frontend/src/api/auth.ts) ----

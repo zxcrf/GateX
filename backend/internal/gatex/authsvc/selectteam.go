@@ -41,39 +41,15 @@ func (s *Service) SelectTeam(ctx context.Context, token string, in SelectTeamInp
 	if p.user.MustChangePassword {
 		return nil, ErrPasswordChangeRequired
 	}
-	ds, err := s.rawMemberships(ctx, p.Person.ID)
+	mv, native, platform, err := s.ownMember(ctx, p, in.MemberID)
 	if err != nil {
 		return nil, err
 	}
-	var mv *MembershipView
-	for i := range ds {
-		if ds[i].ID == in.MemberID {
-			v := membershipView(ds[i])
-			mv = &v
-			break
+	if s.Shared != nil { // the second factor was asked for at login
+		if !platform && s.Settings.IsBackendModeEnabled(ctx) {
+			return nil, ErrBackendMode
 		}
-	}
-	if mv == nil {
-		return nil, ErrMemberNotFound
-	}
-	native, err := s.Users.GetByID(ctx, mv.NativeUserID)
-	if errors.Is(err, service.ErrUserNotFound) {
-		return nil, ErrMemberNotFound
-	}
-	if err != nil {
-		return nil, fmt.Errorf("authsvc: load native row: %w", err)
-	}
-	if !native.IsActive() {
-		return nil, ErrMemberNotFound
-	}
-	platform, err := IsPlatformAdminRow(ctx, s.Store, native)
-	if err != nil {
-		return nil, fmt.Errorf("authsvc: classify native row: %w", err)
-	}
-	if native.Role == service.RoleAdmin && !platform {
-		slog.Error("gatex select-team refused: upstream row has role admin but is not a platform-admin row",
-			"member_id", mv.MemberID, "native_user_id", native.ID)
-		return nil, ErrMemberNotFound
+		return s.sharedTeam(in.MemberID, native, *mv), nil
 	}
 	if err := s.checkNativeGates(ctx, native, platform, in.TOTPCode); err != nil {
 		return nil, err
@@ -115,6 +91,45 @@ func (s *Service) SelectTeam(ctx context.Context, token string, in SelectTeamInp
 	return &SelectTeamResult{Tokens: pair, Native: native, Membership: *mv}, nil
 }
 
+// ownMember finds one effectively live membership of p and its upstream row
+// (ErrMemberNotFound otherwise); platform: the row is the platform admin's.
+func (s *Service) ownMember(ctx context.Context, p *Principal, memberID int64) (mv *MembershipView, native *service.User, platform bool, err error) {
+	ds, err := s.rawMemberships(ctx, p.Person.ID)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	for i := range ds {
+		if ds[i].ID == memberID {
+			v := membershipView(ds[i])
+			mv = &v
+			break
+		}
+	}
+	if mv == nil {
+		return nil, nil, false, ErrMemberNotFound
+	}
+	native, err = s.Users.GetByID(ctx, mv.NativeUserID)
+	if errors.Is(err, service.ErrUserNotFound) {
+		return nil, nil, false, ErrMemberNotFound
+	}
+	if err != nil {
+		return nil, nil, false, fmt.Errorf("authsvc: load native row: %w", err)
+	}
+	if !native.IsActive() {
+		return nil, nil, false, ErrMemberNotFound
+	}
+	platform, err = IsPlatformAdminRow(ctx, s.Store, native)
+	if err != nil {
+		return nil, nil, false, fmt.Errorf("authsvc: classify native row: %w", err)
+	}
+	if native.Role == service.RoleAdmin && !platform {
+		slog.Error("gatex select-team refused: upstream row has role admin but is not a platform-admin row",
+			"member_id", mv.MemberID, "native_user_id", native.ID)
+		return nil, nil, false, ErrMemberNotFound
+	}
+	return mv, native, platform, nil
+}
+
 // checkNativeGates applies backend mode and TOTP. Only a genuine platform-admin
 // row (platform) is exempt from backend mode. Any row with upstream role admin
 // needs its TOTP code when TOTP is enabled, platform row or not.
@@ -125,6 +140,10 @@ func (s *Service) checkNativeGates(ctx context.Context, native *service.User, pl
 	if native.Role != service.RoleAdmin {
 		return nil
 	}
+	return s.checkTOTP(ctx, native, code)
+}
+
+func (s *Service) checkTOTP(ctx context.Context, native *service.User, code string) error {
 	enabled, err := s.Totp.IsTotpEnabledForUser(ctx, native.ID)
 	if err != nil {
 		return fmt.Errorf("authsvc: totp status: %w", err)

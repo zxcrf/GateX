@@ -29,9 +29,11 @@ import (
 	_ "github.com/Wei-Shaw/sub2api/ent/runtime"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/gatex"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/authsvc"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/bootstrap"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/httpapi"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/internal/testharness"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/sharedsession"
 	"github.com/Wei-Shaw/sub2api/internal/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
@@ -177,6 +179,26 @@ type envOpts struct {
 	// plans wires the subscription plans to upstream's real admin service
 	// (group quota, key group) and subscription service.
 	plans bool
+	// shared turns the sign-in shared with AIStack on.
+	shared bool
+}
+
+// aistackKey is AIStack's auth.signing_key under envOpts.shared.
+const aistackKey = "aistack-signing-key-aistack-signing-key"
+
+// sharedSession makes the database look like the shared one: AIStack's
+// auth_refresh_tokens.
+func sharedSession(t *testing.T, db *sql.DB) *sharedsession.Manager {
+	t.Helper()
+	_, err := db.Exec(`CREATE TABLE IF NOT EXISTS auth_refresh_tokens (id UUID PRIMARY KEY, user_id UUID NOT NULL REFERENCES users(id),
+		token_hash BYTEA NOT NULL UNIQUE, auth_source TEXT NOT NULL, expires_at TIMESTAMPTZ NOT NULL, revoked_at TIMESTAMPTZ,
+		created_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL)`)
+	require.NoError(t, err)
+	m, err := sharedsession.New(context.Background(), sharedsession.Config{Enabled: true, SigningKey: aistackKey,
+		Issuer: sharedsession.DefaultIssuer, AccessTTL: sharedsession.DefaultAccessTTL, RefreshTTL: sharedsession.DefaultRefreshTTL,
+		AccessCookie: sharedsession.DefaultAccessCookie, RefreshCookie: sharedsession.DefaultRefreshCookie, CookieSecure: true}, db)
+	require.NoError(t, err)
+	return m
 }
 
 type env struct {
@@ -198,6 +220,9 @@ type env struct {
 	subs   *service.SubscriptionService
 	router *gin.Engine
 	deps   gatex.ModuleDeps
+	// jar holds each caller's cookies by the token it sends (envOpts.shared).
+	// All session tokens are the same word: that entry is the last login's.
+	jar map[string][]*http.Cookie
 }
 
 func newEnv(t *testing.T, eo envOpts) *env {
@@ -279,6 +304,11 @@ func newEnv(t *testing.T, eo envOpts) *env {
 	}
 
 	eo.opt.Logger = nil
+	if eo.shared {
+		eo.opt.SharedSession = sharedSession(t, svcDB)
+		e.jar = map[string][]*http.Cookie{}
+		t.Cleanup(func() { servermiddleware.SetGatexMemberResolver(nil) })
+	}
 	e.upUsers = &failingUsers{UserRepository: users}
 	// The model catalog and the providers reach accounts through upstream's
 	// admin service and account repository, as in production.
@@ -388,10 +418,24 @@ func (e *env) do(method, path, token string, body any, opts ...opt) *reply {
 	for _, o := range opts {
 		o(req)
 	}
+	for _, ck := range e.jar[token] {
+		req.AddCookie(ck)
+	}
 	w := httptest.NewRecorder()
 	e.router.ServeHTTP(w, req)
 	out := &reply{Status: w.Code, Header: w.Header(), raw: w.Body.String()}
 	_ = json.Unmarshal(w.Body.Bytes(), out)
+	if e.jar != nil {
+		if set := w.Result().Cookies(); len(set) > 0 { //nolint:bodyclose // recorder
+			e.jar[authsvc.SharedSessionToken] = set
+		}
+		var sel struct {
+			AccessToken string `json:"access_token"`
+		}
+		if json.Unmarshal(out.Data, &sel) == nil && sel.AccessToken != "" {
+			e.jar[sel.AccessToken] = e.jar[authsvc.SharedSessionToken]
+		}
+	}
 	return out
 }
 

@@ -255,6 +255,61 @@ describe('login', () => {
   })
 })
 
+describe('the sign-in shared with AIStack', () => {
+  const shared = () => {
+    storage.writeGatexSession(gatexSession({ session_token: 'cookie' }))
+    storage.writeUpstreamSession({ access_token: 'gxm_9' }, { id: 11, role: 'user' })
+    storage.writeMember(currentMember({ member_id: 9, role: 'team_member', team, native_user_id: 11 }))
+  }
+
+  it('stores no refresh token and no expiry', () => {
+    shared()
+    expect(storage.getRefreshToken()).toBeNull()
+    expect(storage.getTokenExpiresAt()).toBeNull()
+    expect(Object.values(localStorage).join()).not.toContain('undefined')
+  })
+
+  it('takes over a sign-in made in AIStack, and says when there is none', async () => {
+    handlers['GET /gatex/auth/me'] = () => ok(gatexUser())
+    handlers['GET /gatex/auth/memberships'] = () => ok([membership(9, 'team_member', team, 11)])
+    const s = useSessionStore()
+    expect(await s.adoptSharedSession()).toBe(true)
+    expect(s.isAuthenticated).toBe(true)
+    expect(s.memberships).toHaveLength(1)
+    expect(callsTo('GET /gatex/auth/me')[0].auth).toBe('Bearer cookie')
+
+    localStorage.clear()
+    setActivePinia(createPinia())
+    handlers['GET /gatex/auth/me'] = () => fail(401, { reason: 'GATEX_SESSION_INVALID' })
+    expect(await useSessionStore().adoptSharedSession()).toBe(false)
+    expect(storage.readGatexSession()).toBeNull()
+  })
+
+  it('renews the cookies once for several 401s and replays the requests', async () => {
+    shared()
+    let renewed = false
+    const refresh = 'POST /api/v1/gatex/auth/refresh'
+    handlers[refresh] = () => {
+      renewed = true
+      return ok({})
+    }
+    handlers['GET /x'] = () => (renewed ? ok({ v: 1 }) : fail(401, { code: 'INVALID_TOKEN' }))
+    handlers['GET /gatex/auth/me'] = () => (renewed ? ok(gatexUser()) : fail(401))
+    const [x] = await Promise.all([http.get('/x'), http.get('/x'), http.get('/gatex/auth/me')])
+    expect(x.data).toEqual({ v: 1 })
+    expect(callsTo(refresh)).toHaveLength(1)
+    expect(callsTo('GET /x').every((c) => c.auth === 'Bearer gxm_9')).toBe(true)
+  })
+
+  it('replays even when renewing failed: AIStack may have renewed them in the meantime', async () => {
+    shared()
+    let n = 0
+    handlers['GET /x'] = () => (++n > 1 ? ok({ v: 2 }) : fail(401))
+    expect((await http.get('/x')).data).toEqual({ v: 2 })
+    expect(callsTo('POST /api/v1/gatex/auth/refresh')).toHaveLength(1)
+  })
+})
+
 describe('profile freshness', () => {
   it('refreshProfile updates display name and memberships from the backend', async () => {
     storage.writeGatexSession(gatexSession())

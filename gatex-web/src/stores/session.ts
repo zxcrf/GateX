@@ -11,6 +11,8 @@ import type { GatexSessionState } from '@/session/storage'
 export const TOKEN_REFRESH_BUFFER_MS = 120 * 1000
 /** Upstream user poll interval (mirrors frontend/src/stores/auth.ts:22). */
 export const USER_POLL_INTERVAL_MS = 60 * 1000
+/** How long a sign-in taken over from AIStack is kept here without asking (AIStack's refresh_ttl). */
+const SHARED_SESSION_MS = 720 * 3600 * 1000
 
 function isExpired(expiresAt: string | number): boolean {
   const ms = typeof expiresAt === 'number' ? (expiresAt < 1e12 ? expiresAt * 1000 : expiresAt) : Date.parse(expiresAt)
@@ -153,19 +155,36 @@ export const useSessionStore = defineStore('session', () => {
         // best effort
       }
     }
-    epoch++
-    storage.clearUpstreamSession()
-    storage.clearMember()
-    stopRefreshTimer()
-    const next: GatexSessionState = {
+    startSession({
       session_token: resp.session_token,
       expires_at: resp.expires_at,
       user: resp.user,
       memberships: resp.memberships
-    }
+    })
+  }
+
+  function startSession(next: GatexSessionState): void {
+    epoch++
+    storage.clearUpstreamSession()
+    storage.clearMember()
+    stopRefreshTimer()
     storage.writeGatexSession(next)
     syncFromStorage()
     gatex.value = next
+  }
+
+  /** Take over the sign-in the browser already has from AIStack (one shared cookie). False: there is none. */
+  async function adoptSharedSession(): Promise<boolean> {
+    const startEpoch = epoch
+    try {
+      const found = await gatexAuth.getSharedSession()
+      if (epoch !== startEpoch) return false
+      // The cookie's own life is what counts; the server says when it is over.
+      startSession({ ...found, session_token: storage.SHARED_SESSION_TOKEN, expires_at: new Date(Date.now() + SHARED_SESSION_MS).toISOString() })
+      return true
+    } catch {
+      return false
+    }
   }
 
   async function commitSelection(memberId: number, totpCode: string | undefined, isRecovery: boolean): Promise<void> {
@@ -414,6 +433,7 @@ export const useSessionStore = defineStore('session', () => {
     prepareReload,
     clearLocal,
     login,
+    adoptSharedSession,
     selectTeam,
     recoverUpstreamSession,
     changePassword,

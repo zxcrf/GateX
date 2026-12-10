@@ -58,7 +58,7 @@ func TestGateXFrontend_PortalUnderContextPath(t *testing.T) {
 	assert.Equal(t, http.StatusTeapot, gxDo(r, http.MethodPost, "/app/x").Code)
 	assert.True(t, *reached)
 	*reached = false
-	assert.Equal(t, http.StatusTeapot, gxGet(r, "/api/v1/gatex/sso/jwks").Code)
+	assert.Equal(t, http.StatusTeapot, gxGet(r, "/api/v1/gatex/auth/me").Code)
 	assert.True(t, *reached)
 }
 

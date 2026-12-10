@@ -64,7 +64,7 @@ type captchaOptionsDTO struct {
 // attempt. Public, no side effects.
 func (a *API) loginOptions(c *gin.Context) {
 	if a.d.MathCaptcha != nil {
-		response.Success(c, gin.H{"captcha": captchaOptionsDTO{Provider: "math", Required: true, ExpireSeconds: int64(a.d.MathCaptcha.Expire().Seconds())}})
+		response.Success(c, a.loginOptionsDTO(captchaOptionsDTO{Provider: "math", Required: true, ExpireSeconds: int64(a.d.MathCaptcha.Expire().Seconds())}))
 		return
 	}
 	info := a.d.Captcha.Info(c.Request.Context())
@@ -74,7 +74,17 @@ func (a *API) loginOptions(c *gin.Context) {
 	}
 	// With a challenge provider the CAPTCHA is demanded only under failure
 	// pressure (403 GATEX_CHALLENGE_REQUIRED), never up front.
-	response.Success(c, gin.H{"captcha": captchaOptionsDTO{Provider: provider, SiteKey: info.SiteKey, Extra: info.Extra}})
+	response.Success(c, a.loginOptionsDTO(captchaOptionsDTO{Provider: provider, SiteKey: info.SiteKey, Extra: info.Extra}))
+}
+
+// loginOptionsDTO adds shared_session: the sign-in is shared with AIStack, so
+// the browser may already have one.
+func (a *API) loginOptionsDTO(captcha captchaOptionsDTO) gin.H {
+	h := gin.H{"captcha": captcha}
+	if a.d.SharedSession != nil {
+		h["shared_session"] = true
+	}
+	return h
 }
 
 type captchaDTO struct {

@@ -372,6 +372,12 @@ func (a *API) forceLogoutMember(c *gin.Context) {
 		fail(c, err, nil)
 		return
 	}
+	if a.d.SharedSession != nil {
+		if err := a.d.SharedSession.RevokeMember(c.Request.Context(), id); err != nil {
+			fail(c, err, nil)
+			return
+		}
+	}
 	response.Success(c, gin.H{})
 }
 

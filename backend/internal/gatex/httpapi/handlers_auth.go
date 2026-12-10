@@ -8,6 +8,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/Wei-Shaw/sub2api/internal/gatex/authsvc"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/sharedsession"
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -22,6 +23,8 @@ type loginReq struct {
 	// The built-in arithmetic CAPTCHA (gatex.login_captcha = math).
 	CaptchaID     string `json:"captcha_id" binding:"max=128"`
 	CaptchaAnswer string `json:"captcha_answer" binding:"max=16"`
+	// The second factor, asked for here only under the shared sign-in.
+	TOTPCode string `json:"totp_code" binding:"max=32"`
 }
 
 func (r loginReq) hasCaptcha() bool {
@@ -64,7 +67,8 @@ func (a *API) login(c *gin.Context) {
 		passed = true
 	}
 
-	res, err := a.d.Auth.Login(ctx, authsvc.LoginInput{Email: req.Email, Password: req.Password, ClientIP: ip, ChallengePassed: passed})
+	res, err := a.d.Auth.Login(ctx, authsvc.LoginInput{Email: req.Email, Password: req.Password, ClientIP: ip, ChallengePassed: passed,
+		TOTPCode: strings.TrimSpace(req.TOTPCode)})
 	if err != nil {
 		if errors.Is(err, authsvc.ErrChallengeRequired) {
 			a.challengeRequired(c, info)
@@ -75,6 +79,9 @@ func (a *API) login(c *gin.Context) {
 	}
 	if res.Memberships == nil {
 		res.Memberships = []authsvc.MembershipView{}
+	}
+	if res.Shared != nil {
+		a.d.SharedSession.SetCookies(c.Writer, res.Shared)
 	}
 	response.Success(c, res)
 }
@@ -158,10 +165,35 @@ func (a *API) selectTeam(c *gin.Context) {
 }
 
 func (a *API) logout(c *gin.Context) {
+	if m := a.d.SharedSession; m != nil {
+		if err := m.Revoke(c.Request.Context(), m.RefreshToken(c.Request)); err != nil {
+			fail(c, err, nil)
+			return
+		}
+		m.ClearCookies(c.Writer)
+		response.Success(c, gin.H{})
+		return
+	}
 	if err := a.d.Auth.Logout(c.Request.Context(), sessionToken(c)); err != nil {
 		fail(c, err, nil)
 		return
 	}
+	response.Success(c, gin.H{})
+}
+
+// refreshShared renews the sign-in shared with AIStack. A refusal leaves the
+// cookies alone: AIStack's page may just have replaced them.
+func (a *API) refreshShared(c *gin.Context) {
+	m := a.d.SharedSession
+	t, err := m.Refresh(c.Request.Context(), m.RefreshToken(c.Request))
+	if errors.Is(err, sharedsession.ErrInvalid) {
+		err = authsvc.ErrSessionInvalid
+	}
+	if err != nil {
+		fail(c, err, nil)
+		return
+	}
+	m.SetCookies(c.Writer, t)
 	response.Success(c, gin.H{})
 }
 
@@ -178,6 +210,14 @@ func (a *API) changePassword(c *gin.Context) {
 	if err := a.d.Auth.ChangePassword(c.Request.Context(), sessionToken(c), req.Old, req.New); err != nil {
 		fail(c, err, nil)
 		return
+	}
+	if a.d.SharedSession != nil { // it ended every sign-in, this one too
+		t, err := a.d.Auth.ReissueShared(c.Request.Context(), sessionToken(c))
+		if err != nil {
+			fail(c, err, nil)
+			return
+		}
+		a.d.SharedSession.SetCookies(c.Writer, t)
 	}
 	response.Success(c, gin.H{})
 }
