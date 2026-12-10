@@ -17,7 +17,7 @@ const props = withDefaults(defineProps<{
 const show = ref(false)
 const triggerRef = useTemplateRef<HTMLElement>('trigger')
 const tooltipRef = useTemplateRef<HTMLElement>('tooltip')
-const tooltipStyle = ref({ top: '0px', left: '0px' })
+const tooltipStyle = ref({ top: '0px', left: '0px', below: false })
 
 function openTooltip() {
   show.value = true
@@ -82,11 +82,23 @@ function onViewportChange() {
 
 function updatePosition() {
   const el = triggerRef.value
-  if (!el) return
+  const tip = tooltipRef.value
+  if (!el || !tip) return
   const rect = el.getBoundingClientRect()
+  const width = tip.offsetWidth
+  const height = tip.offsetHeight
+  const padding = 8
+  const viewportWidth = document.documentElement.clientWidth
+  const center = rect.left + rect.width / 2
+  const minLeft = padding + width / 2
+  const maxLeft = Math.max(minLeft, viewportWidth - padding - width / 2)
+  const left = Math.min(Math.max(center, minLeft), maxLeft)
+  const above = rect.top - 12
+  const below = above - height < padding
   tooltipStyle.value = {
-    top: `${rect.top}px`,
-    left: `${rect.left + rect.width / 2}px`,
+    top: `${below ? rect.bottom + 12 : above}px`,
+    left: `${left}px`,
+    below,
   }
 }
 
@@ -131,10 +143,17 @@ onBeforeUnmount(detach)
         v-show="show"
         role="tooltip"
         :class="[
-          'gx-tooltip fixed z-[99999] -translate-x-1/2 -translate-y-full selection:bg-brand-200 selection:text-ink-900 before:absolute before:inset-x-0 before:top-full before:h-3',
+          'gx-tooltip fixed z-[99999] -translate-x-1/2 selection:bg-brand-200 selection:text-ink-900 before:absolute before:inset-x-0 before:top-full before:h-3',
           props.widthClass,
         ]"
-        :style="{ top: `calc(${tooltipStyle.top} - 12px)`, left: tooltipStyle.left }"
+        :data-placement="tooltipStyle.below ? 'bottom' : 'top'"
+        :style="{
+          top: tooltipStyle.top,
+          left: tooltipStyle.left,
+          transform: tooltipStyle.below
+            ? 'translateX(-50%) translateY(12px)'
+            : 'translateX(-50%) translateY(-100%)'
+        }"
         @mouseleave="onTooltipLeave"
       >
         <button

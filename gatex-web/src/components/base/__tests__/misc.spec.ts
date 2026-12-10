@@ -34,8 +34,12 @@ describe('GxTooltip', () => {
     await w.trigger('mouseenter')
     await flush()
     const tip = document.querySelector<HTMLElement>('[role="tooltip"]')!
-    expect(tip.style.top).toBe('calc(88px)') // 12px above (antd: half the arrow + 4); jsdom 会折叠 calc；关键是不含 scrollY 偏移
-    expect(tip.style.left).toBe('60px')
+    Object.defineProperty(tip, 'offsetWidth', { value: 120, configurable: true })
+    Object.defineProperty(tip, 'offsetHeight', { value: 33, configurable: true })
+    window.dispatchEvent(new Event('resize'))
+    await flush()
+    expect(tip.style.top).toBe('88px') // 12px above (antd: half the arrow + 4); 关键是不含 scrollY 偏移
+    expect(tip.style.left).toBe('68px') // 视口最小边距 8px + 半宽 60px，防止 tooltip 超出屏幕
     w.unmount()
     Object.defineProperty(window, 'scrollY', { value: 0, configurable: true })
     Object.defineProperty(window, 'scrollX', { value: 0, configurable: true })
