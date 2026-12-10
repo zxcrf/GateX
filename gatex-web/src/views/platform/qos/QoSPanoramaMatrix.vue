@@ -46,8 +46,19 @@
                 {{ m.model_code }}
               </button>
               <div class="mt-1 flex flex-wrap items-center gap-2">
-                <span class="text-caption font-semibold tabular-nums text-fg">
-                  {{ m.passthrough ? t('qos.panorama.card.inflightInline', { n: m.inflight_total }) : `${m.inflight_total} / ${m.effective_cm}` }}
+                <span
+                  :class="['text-caption font-semibold tabular-nums', m.effective_mode === 'off' ? 'text-fg-muted' : 'text-fg']"
+                  :title="m.effective_mode === 'off' ? t('qos.panorama.card.offInflightHint') : undefined"
+                >
+                  {{
+                    m.effective_mode === 'off'
+                      ? m.passthrough
+                        ? '—'
+                        : `— / ${m.effective_cm}`
+                      : m.passthrough
+                        ? t('qos.panorama.card.inflightInline', { n: m.inflight_total })
+                        : `${m.inflight_total} / ${m.effective_cm}`
+                  }}
                 </span>
                 <div v-if="!m.passthrough" class="pano-progress-track w-16">
                   <div :class="['pano-progress-fill', modelBarTone(m)]" :style="{ width: `${modelBarPct(m)}%` }" />
@@ -173,12 +184,12 @@ function primarySummary(m: PanoramaModel): string {
 }
 
 function modelBarPct(m: PanoramaModel): number {
-  if (m.effective_cm <= 0) return 0
+  if (m.effective_mode === 'off' || m.effective_cm <= 0) return 0
   return Math.max(0, Math.min(100, Math.round((m.inflight_total * 100) / m.effective_cm)))
 }
 
 function modelBarTone(m: PanoramaModel): string {
-  if (m.effective_cm <= 0) return 'is-idle'
+  if (m.effective_mode === 'off' || m.effective_cm <= 0) return 'is-idle'
   const r = m.inflight_total / m.effective_cm
   if (r >= 1) return 'is-danger'
   if (r >= 0.8) return 'is-warning'

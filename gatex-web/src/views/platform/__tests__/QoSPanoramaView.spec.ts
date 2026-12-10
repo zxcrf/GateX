@@ -42,17 +42,22 @@ describe('QoSPanoramaView', () => {
     const pageText = document.body.textContent ?? ''
     expect(pageText).not.toContain('北向')
     expect(pageText).not.toContain('南向')
+    expect(pageText).not.toContain('业务队列')
     // No bottom sticky idle bar ("试看队列") or expand/collapse model truncation
     expect(pageText).not.toContain('试看队列')
+    expect($('[data-test=panorama-off-banner]')).not.toBeNull()
     expect($('[data-test=panorama-detail]')).toBeNull()
     expect($('[data-test=panorama-expand-models]')).toBeNull()
     expect($('[data-test=panorama-expand-providers]')).toBeNull()
 
     const kpiTitles = $$('[data-test=panorama-kpis] [data-test=stat-title]').map((el) => el.textContent!.trim())
-    expect(kpiTitles).toEqual(['上游物理并发', '当前排队请求', '高负载 / 排队模型', '累计溢出 / 拒载'])
+    expect(kpiTitles).toEqual(['上游物理并发（在途 / 上限）', '当前排队请求', '高负载 / 排队模型', '累计溢出 / 拒载'])
 
+    expect($('[data-test=panorama-col-queues]')!.textContent).toContain('资源队列')
+    expect($('[data-test=panorama-col-queues]')!.textContent).toContain('未接管')
     expect($('[data-test=panorama-col-queues]')!.textContent).toContain('实时在线服务')
     expect($('[data-test=panorama-col-models]')!.textContent).toContain('gpt-5')
+    expect($('[data-test=panorama-model-card-1] [data-test=panorama-model-load]')!.textContent!.trim().startsWith('—')).toBe(true)
     expect($('[data-test=panorama-col-providers]')!.textContent).toContain('共享')
     expect($('[data-test=panorama-updated-at]')!.textContent).toMatch(/\d{2}:\d{2}:\d{2}/)
 
