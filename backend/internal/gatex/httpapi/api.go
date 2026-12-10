@@ -156,6 +156,8 @@ type API struct {
 
 	// dash caches the platform dashboard answers (handlers_dashboard.go).
 	dash dashboardCache
+	// capabilities caches what AIStack has on (handlers_menu.go).
+	capabilities capabilityCache
 }
 
 // New validates the dependencies.

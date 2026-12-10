@@ -26,6 +26,16 @@ function collectLeafMenuItems(items: MenuItem[]): MenuItem[] {
   return items.flatMap((item) => (item.children ? collectLeafMenuItems(item.children) : [item]))
 }
 
+/**
+ * AIStack navigates with its own paths (/admin/models/7/metrics): they live under /app/aistack here. Without the
+ * prefix nothing matches and the whole Portal goes blank.
+ */
+function navigateFromAIStack(path: string): unknown {
+  return router.push(path.startsWith('/') && !path.startsWith('/app/') ? `/app/aistack${path}` : path)
+}
+
+const aistackProps = { app: 'aistack', navigate: navigateFromAIStack }
+
 export const portalRoutes: RouteRecordRaw[] = [
   { path: '/', redirect: '/app/gatex/dashboard' },
   { path: '/portal', redirect: '/app/gatex/dashboard' },
@@ -35,7 +45,7 @@ export const portalRoutes: RouteRecordRaw[] = [
   {
     path: '/app/aistack/:pathMatch(.*)*',
     component: microAppHost,
-    props: { app: 'aistack', navigate: (path: string) => router.push(path) },
+    props: aistackProps,
     meta: { titleKey: 'nav.aistackAdmin', app: 'aistack', roles: ['platform_admin'], layout: 'app' }
   }
 ]
@@ -56,7 +66,7 @@ export async function applyMenuRoutes(items: MenuItem[]): Promise<void> {
       router.addRoute({
         path: String(item.to),
         component: microAppHost,
-        props: { app: 'aistack', navigate: (path: string) => router.push(path) },
+        props: aistackProps,
         meta: { titleKey: item.labelKey, app: 'aistack', layout: 'app' }
       })
     )

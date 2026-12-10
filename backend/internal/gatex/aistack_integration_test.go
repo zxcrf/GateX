@@ -42,6 +42,8 @@ func (f *fakeAIStack) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"code":200,"data":[{"id":"c-1","name":"主集群","enabled":true,"base_url":"http://gpustack.internal","has_credentials":true}]}`))
 	case "GET /api/v1/gpustack/models":
 		_, _ = w.Write([]byte(`{"code":200,"data":{"items":[{"connection_id":"c-1","model_id":42,"name":"qwen3-32b","call_name":"qwen3-32b-route","replicas":2,"ready_replicas":2}],"page":1,"page_size":20,"total":1}}`))
+	case "GET /api/v1/config/public":
+		_, _ = w.Write([]byte(`{"code":200,"data":{"capabilities":{"auth":{"password_login":{"enabled":true}},"benchpilot":{"enabled":false}}}}`))
 	case "POST /api/v1/gpustack/models/42/call-target":
 		_, _ = w.Write([]byte(`{"code":200,"data":{"name":"qwen3-32b","call_name":"qwen3-32b-route","backend":"vllm","base_url":"http://gpustack-gw.internal/v1","api_key":"` + aistackGPUStackKey + `"}}`))
 	case "POST /api/v1/gpustack/models/43/call-target":

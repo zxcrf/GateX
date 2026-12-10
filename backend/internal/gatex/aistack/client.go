@@ -173,6 +173,26 @@ func (c *Client) Target(ctx context.Context, token, connectionID string, modelID
 	return &out, nil
 }
 
+// Capabilities reads which of AIStack's optional parts are on (capabilities.*
+// of its public configuration, for example "benchpilot"). It needs no ticket.
+func (c *Client) Capabilities(ctx context.Context) (map[string]bool, error) {
+	var cfg struct {
+		Capabilities map[string]struct {
+			Enabled *bool `json:"enabled"`
+		} `json:"capabilities"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/api/v1/config/public", "", "", &cfg); err != nil {
+		return nil, err
+	}
+	out := map[string]bool{}
+	for name, v := range cfg.Capabilities {
+		if v.Enabled != nil {
+			out[name] = *v.Enabled
+		}
+	}
+	return out, nil
+}
+
 // envelope is AIStack's response wrapper.
 type envelope struct {
 	Data  json.RawMessage `json:"data"`
@@ -186,7 +206,9 @@ func (c *Client) do(ctx context.Context, method, path, token, connectionID strin
 	if err != nil {
 		return ErrUnavailable
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	req.Header.Set("Accept", "application/json")
 	if connectionID != "" {
 		req.Header.Set(connectionHeader, connectionID)

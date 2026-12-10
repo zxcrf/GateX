@@ -45,6 +45,13 @@ describe('Portal AIStack routes', () => {
     const push = vi.spyOn(router, 'push').mockResolvedValue(undefined)
     await props.navigate?.('/app/gatex/dashboard')
     expect(push).toHaveBeenCalledWith('/app/gatex/dashboard')
+    // AIStack's own paths carry no prefix.
+    await props.navigate?.('/admin/models/42/metrics?tab=gpu')
+    expect(push).toHaveBeenLastCalledWith('/app/aistack/admin/models/42/metrics?tab=gpu')
+    await props.navigate?.('/app/aistack/admin/models')
+    expect(push).toHaveBeenLastCalledWith('/app/aistack/admin/models')
+    await props.navigate?.('?page=2')
+    expect(push).toHaveBeenLastCalledWith('?page=2')
     push.mockRestore()
   })
 

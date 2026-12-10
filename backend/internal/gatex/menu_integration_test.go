@@ -9,6 +9,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// Pages AIStack has switched off are not offered; AIStack is asked without a ticket.
+func TestPortalMenuFollowsAIStackCapabilities(t *testing.T) {
+	e, fake := newAIStackEnv(t)
+	r := e.do("GET", base+"/team/menu", e.admin().jwt, nil)
+	require.Equal(t, 200, r.Status, r.raw)
+	require.Contains(t, r.raw, "/app/aistack/admin/models/benchmark\"")
+	require.NotContains(t, r.raw, "/app/aistack/admin/clusters/host-checks")
+	require.Equal(t, []string{""}, fake.tickets)
+}
+
 func TestPortalMenuFollowsTheRole(t *testing.T) {
 	e := newEnv(t, envOpts{})
 	adm := e.admin()
