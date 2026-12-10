@@ -7,7 +7,7 @@ import { pageNav } from './enter'
 import * as storage from './storage'
 
 /** Wire http.ts 401 handling to the session store and router. */
-export function installHttpHooks(router: Router): void {
+export function installHttpHooks(router: Router): () => void {
   let complianceNavigating = false
   const toLogin = () => {
     useSessionStore().clearLocal()
@@ -15,7 +15,7 @@ export function installHttpHooks(router: Router): void {
       void router.replace({ name: 'login', query: redirectQuery(router.currentRoute.value.fullPath) })
     }
   }
-  setHttpHooks({
+  return setHttpHooks({
     getEpoch,
     onGatexSessionInvalid: toLogin,
     recoverUpstreamSession: () => useSessionStore().recoverUpstreamSession(),

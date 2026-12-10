@@ -1,0 +1,25 @@
+{
+  "portal": {
+    "title": "集成门户",
+    "favicon": "/logo-aistack.png"
+  },
+  "apps": {
+    "gatex": {
+      "label": "GateX",
+      "devEntry": "/",
+      "prodEntry": "/gatex/",
+      "routePrefix": "/app/gatex",
+      "apiPrefix": "/api",
+      "contextPath": "/gatex"
+    },
+    "aistack": {
+      "label": "AIStack",
+      "devEntry": "http://localhost:3002/app/aistack/micro.html",
+      "prodEntry": "/remotes/aistack/micro.html",
+      "routePrefix": "/app/aistack",
+      "apiPrefix": "/token/api",
+      "basePath": "/token",
+      "remotePath": "/remotes/aistack"
+    }
+  }
+}

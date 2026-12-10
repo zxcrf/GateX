@@ -8,6 +8,8 @@ import { setHttpHooks } from '@/api/http'
 import { getAdminSettings } from '@/api/settings'
 import { FEATURES_RETRY_BASE_MS, useFeaturesStore } from '@/stores/features'
 import AppSidebar from '../AppSidebar.vue'
+import type { MenuItem } from '@/navigation/menu'
+import { portalMenu } from '@/portal/menu'
 import { $, $$, captureRequests, loginAs, waitFor } from '../../views/team/__tests__/helpers'
 
 vi.setConfig({ testTimeout: 15000 })
@@ -18,13 +20,13 @@ afterEach(() => {
   cleanup()
 })
 
-async function open(email: string, index = 0, path = '/dashboard', setup?: () => void) {
+async function open(email: string, index = 0, path = '/dashboard', setup?: () => void, menuItems?: MenuItem[]) {
   const { pinia } = await loginAs(email, index)
   setup?.()
   const cap = captureRequests()
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:p(.*)*', component: { template: '<i/>' } }] })
   await router.push(path)
-  mountReal(AppSidebar, { props: { open: true }, global: { plugins: [router, pinia] } })
+  mountReal(AppSidebar, { props: { open: true, ...(menuItems ? { menuItems } : {}) }, global: { plugins: [router, pinia] } })
   await flushPromises()
   // Resolves once the reads the sidebar started have been answered (it sends nothing by itself then).
   const answered = () => useFeaturesStore(pinia).ensure({ admin: email === 'admin@gatex.dev' })
@@ -268,5 +270,36 @@ describe('AppSidebar highlight', () => {
     const link = $$('nav a').find((a) => a.textContent!.trim() === '团队管理')!
     expect(link.className).toContain('nav-link-active')
     expect($('nav a[href="/team/teams"]')).not.toBeNull()
+  })
+})
+
+describe('AppSidebar menu injection', () => {
+  const injected = portalMenu
+
+  it('uses only the supplied menu without changing the default navigation', async () => {
+    await open('admin@gatex.dev', 0, '/app/gatex/keys', undefined, injected)
+
+    expect(labels()).toEqual([
+      '仪表盘', '运维监控', 'API 密钥',
+      '模型供应商', '模型目录', '路由策略', '限流策略',
+      '调用明细', '账单 & 充值',
+      'GPU 实例', '实例模板', '存储', '存储类型', 'SSH 公钥',
+      '模型库', '模型部署', '推理后端', '缓存服务', '模型文件', '推理池', '参数调优',
+      '压测任务', '能力测评', '测试报告', '模型端点', '数据集', '测试方案', 'Tokenizer', '主机体检', '算子追踪',
+      '集群', '节点', 'GPU',
+      '团队管理', '模型授权',
+      '用户管理', '公告管理', '审计日志', '用量审计', '系统状态', '系统设置', 'Higress 迁移'
+    ])
+    expect($$('nav a').every((a) => a.getAttribute('href')!.startsWith('/app/'))).toBe(true)
+    expect($('nav a[href="/app/aistack/admin/model-library"]')).not.toBeNull()
+  })
+
+  it('keeps the dashboard entry active on team and platform dashboard views', async () => {
+    for (const path of ['/app/gatex/team/dashboard', '/app/gatex/platform/dashboard']) {
+      cleanup()
+      await open('admin@gatex.dev', 0, path, undefined, injected)
+      const dashboard = $$('nav a').find((a) => a.textContent!.trim() === '仪表盘')!
+      expect(dashboard.className, path).toContain('nav-link-active')
+    }
   })
 })

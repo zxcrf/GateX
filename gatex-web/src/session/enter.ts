@@ -1,4 +1,5 @@
 import type { Router } from 'vue-router'
+import type { Role } from '@/api/types'
 import { dashboardHome, MY_DASHBOARD } from '@/navigation/home'
 import { isAuthPagePath, sanitizeRedirect } from '@/router/redirect'
 import { useSessionStore } from '@/stores/session'
@@ -23,10 +24,30 @@ export function resolveRedirect(raw: unknown, fallback: string = MY_DASHBOARD): 
   return target && !isAuthPagePath(target.split(/[?#]/)[0]) ? target : fallback
 }
 
+/**
+ * A redirect target a person may actually open. `/platform/*` and other admin-only targets are
+ * resolved by the route table: if the target requires roles the person lacks, fall back to the
+ * dashboard view of their role instead of sending them to /403 after login.
+ */
+export function roleSafeRedirect(
+  router: Router,
+  rawTarget: string,
+  session: { roles: Role[]; hasMember: boolean }
+): string {
+  const fallback = dashboardHome(session.roles)
+  if (!rawTarget || isAuthPagePath(rawTarget.split(/[?#]/)[0])) return fallback
+  const resolved = router.resolve(rawTarget)
+  const meta = resolved.matched.at(-1)?.meta
+  if (!meta || (meta.access === 'member' && !session.hasMember)) return fallback
+  if (meta.roles && meta.roles.length > 0 && !meta.roles.some((role) => session.roles.includes(role))) return fallback
+  return rawTarget
+}
+
 /** Navigate to a (sanitised) redirect target, or the dashboard of the role. */
 export async function goToRedirect(router: Router, raw: unknown): Promise<void> {
   const session = useSessionStore()
-  await router.replace(resolveRedirect(raw, dashboardHome(session.roles)))
+  const target = resolveRedirect(raw, dashboardHome(session.roles))
+  await router.replace(roleSafeRedirect(router, target, session))
 }
 
 /**
@@ -44,7 +65,8 @@ export async function selectTeamAndEnter(
   await session.selectTeam(memberId, opts.totpCode)
   if (wasLive) {
     // A route path; the page URL carries the context path (router base).
-    pageNav.assign(router.resolve(resolveRedirect(opts.redirect, dashboardHome(session.roles))).href)
+    const target = roleSafeRedirect(router, resolveRedirect(opts.redirect, dashboardHome(session.roles)), session)
+    pageNav.assign(router.resolve(target).href)
     return
   }
   await goToRedirect(router, opts.redirect)

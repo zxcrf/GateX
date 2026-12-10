@@ -1,0 +1,302 @@
+# GateX × AIStack Portal 开发测试与生产部署
+
+> 2026-12-10。配套文档：`portal-configuration.md`（配置分层）、`portal-microfrontend-plan.md`（方案）。
+
+## 目录约定（机器无关）
+
+- `<GATEX_REPO>`：GateX 仓库根目录，包含 `gatex-web/`、`backend/`、`docs/gatex/`。
+- `<AISTACK_REPO>`：AIStack 仓库根目录，包含 `frontend/`。
+- 文中相对路径都以对应仓库根为基准；**不要假设两台机器上的绝对路径相同**。
+- 示例中的域名、端口、仓库名、账号都是占位/示例，使用时替换为真实值。
+
+## 1. 环境概览
+
+| 项 | 开发环境 | 生产环境 |
+|---|---|---|
+| GateX 前端 | `gatex-web` Vite dev，端口 3001 | 构建后嵌入 Go 二进制 |
+| AIStack micro | `vite preview`，端口 3002 | 独立静态产物 `/remotes/aistack` |
+| 登录 | 开发自动登录（env 开关） | 正式 SSO（待实现） |
+| 配置 | `.env.local` + `portal.config.json` | `portal.config.json` 本地覆盖 |
+
+## 2. 开发环境搭建
+
+前置：Node ≥ 20、pnpm、npm，PostgreSQL/Redis 或远端后端代理可用。
+
+### 2.1 安装依赖
+
+```bash
+cd gatex-web && pnpm install --frozen-lockfile
+cd <AISTACK_REPO>/frontend && npm ci
+```
+
+### 2.2 配置
+
+```bash
+cd gatex-web
+cp .env.example .env.local
+```
+
+编辑 `.env.local`（示例值）：
+
+```bash
+VITE_DEV_PROXY_TARGET=https://aistack.token-go.click/gatex
+VITE_AISTACK_PROXY_TARGET=https://aistack.token-go.click
+VITE_DEV_PORT=3001
+
+AISTACK_DEV_AUTO_LOGIN=1
+AISTACK_DEV_ACCOUNT=<开发账号>
+AISTACK_DEV_PASSWORD=<开发密码>
+```
+
+### 2.3 启动
+
+终端一：AIStack micro 预览（qiankun 需要 UMD）：
+
+```bash
+cd <AISTACK_REPO>/frontend
+npm run build:micro
+npx vite preview --config vite.micro.config.ts --port 3002
+```
+
+终端二：GateX Portal：
+
+```bash
+cd gatex-web
+pnpm dev
+```
+
+访问：
+
+```text
+http://localhost:3001/                → Portal（跳 GateX 仪表盘）
+http://localhost:3001/app/gatex/keys  → GateX API 密钥
+http://localhost:3001/app/aistack/admin/gpu-instances → AIStack GPU 实例
+```
+
+### 2.4 开发登录联调
+
+GateX 与 AIStack 是两套独立认证体系，开发环境分别打通：
+
+```text
+GateX 子应用
+  → 浏览器手动登录 GateX 一次
+  → 会话写入 localStorage（gatex:session、auth_token 等）
+  → Portal session.restore() 恢复
+
+AIStack 子应用
+  → 首次打开 /app/aistack/*
+  → GateX Vite 开发中间件自动登录
+  → POST /token/api/v1/auth/login
+  → 转发 HttpOnly Cookie 到 3001 同源
+  → AIStack SessionBootstrap 用 Cookie 拉取 users/me
+```
+
+AIStack micro 代码运行在 Portal 的 3001 页面里，API 请求走：
+
+```text
+http://localhost:3001/token/api/v1/...
+  ↓ GateX Vite proxy
+AIStack 后端
+```
+
+Cookie 设置在 3001，不需要把 3002 的登录状态复制过来。
+
+自动登录由 `<GATEX_REPO>/gatex-web/src/micro/devAutoLogin.ts` 实现，依赖：
+
+```env
+AISTACK_DEV_AUTO_LOGIN=1
+AISTACK_DEV_ACCOUNT=<AIStack 开发账号>
+AISTACK_DEV_PASSWORD=<AIStack 开发密码>
+```
+
+逻辑：仅拦截 GET `/app/aistack/*`，浏览器没有 `token_nexus_access` 时登录 AIStack 并转发 Set-Cookie；已有 Cookie 则跳过。
+
+GateX 目前没有自动登录中间件，开发时需手动登录一次。
+
+验证方式（浏览器 Network）：
+
+```text
+POST /token/api/v1/auth/login      200
+GET  /token/api/v1/users/me        200
+GET  /token/api/v1/config/public   200
+GET  /token/api/v1/inbox/messages  200
+```
+
+## 3. 开发环境测试清单
+
+### 3.1 自动化测试
+
+```bash
+# GateX
+cd gatex-web
+pnpm run check:i18n
+pnpm run typecheck
+pnpm run lint:check
+pnpm run test:run
+
+# AIStack
+cd <AISTACK_REPO>/frontend
+npm run test:run -- src/micro/routes.test.tsx src/micro/navigation.test.tsx src/micro/next-link.test.tsx src/micro.test.tsx
+npm run check:architecture
+npm run build:micro
+npm run build
+```
+
+### 3.2 浏览器验收清单
+
+| 项 | 期望 |
+|---|---|
+| Portal 只有一个菜单 | 无 GateX/AIStack 双菜单 |
+| GateX 独立入口 `http://localhost:3001/` | 保持 GateX 原菜单 |
+| GateX 集成页 | 头部标题/描述正确，页面对应菜单高亮 |
+| AIStack 四模块 | 推理服务、GPU、Benchmark、资源均可进入并显示数据 |
+| AIStack 深链接 | `/app/aistack/admin/gpu-instances` 直接访问不跳根 `/login` |
+| 自动登录 | 首次进入 AIStack 页面不再出现登录跳转 |
+| 页面刷新 | Portal/子应用深链接刷新可用 |
+| 布局 | 侧栏与内容不重叠，micro 容器高度铺满 |
+| 提示 | 头部 ⓘ tooltip 不超出屏幕，箭头方向正确 |
+| favicon | 标签页显示图标，站点标题正确 |
+
+## 4. 生产部署架构
+
+```text
+浏览器
+  ↓ HTTPS
+网关（Caddy / Ingress）
+  ├─ /                → GateX Go：Portal
+  ├─ /gatex/*         → GateX Go：GateX
+  ├─ /api/*           → GateX Go：GateX API
+  ├─ /token/api/*     → AIStack Go：AIStack API
+  ├─ /remotes/aistack/* → AIStack micro 静态产物
+  └─ /v1/*            → GateX Go：LLM 网关 API
+```
+
+要点：
+
+- Portal 与 GateX 构建在同一份 `gatex-web` 产物，嵌入 Go 二进制。
+- AIStack micro 静态产物独立发布，**不复制进 GateX 镜像**。
+- 同一域名、同一公网端口，无新增 Portal 服务。
+
+## 5. 生产部署步骤
+
+### 5.1 构建 GateX + Portal
+
+```bash
+cd gatex-web
+pnpm install --frozen-lockfile
+pnpm run build
+```
+
+产物：
+
+```text
+backend/internal/web/gatexdist/
+├── index.html
+├── portal/index.html
+├── portal.config.json
+└── assets/
+```
+
+### 5.2 构建 Go 后端（嵌入前端）
+
+```bash
+cd backend
+go build -tags embed -o bin/server ./cmd/server
+```
+
+### 5.3 构建 AIStack
+
+```bash
+cd <AISTACK_REPO>/frontend
+npm ci
+npm run build:micro     # micro-dist/
+npm run build           # Next standalone
+```
+
+将 `micro-dist/` 发布到：
+
+```text
+/remotes/aistack/
+├── micro.html
+├── aistack-micro.js
+└── token-ops-frontend.css
+```
+
+可通过：
+
+- Caddy 静态目录
+- AIStack 现有服务托管
+- 对象存储/CDN 并映射同域路径
+
+### 5.4 运行时配置覆盖
+
+生产修改 `portal.config.json`：
+
+```text
+backend/data/public/portal.config.json
+```
+
+加载优先级：本地覆盖 > 内嵌文件。
+
+必须保证与网关一致：
+
+- `apps.gatex.prodEntry` = `/gatex/`
+- `apps.aistack.prodEntry` = `/remotes/aistack/micro.html`
+- `apps.aistack.apiPrefix` = `/token/api`
+- `apps.aistack.basePath` = `/token`
+
+### 5.5 环境变量（生产）
+
+```bash
+AISTACK_DEV_AUTO_LOGIN=0       # 必须关闭
+GATEX_CONTEXT_PATH=/gatex      # 与网关一致
+TOKEN_OPS_API_BASE_URL=...     # AIStack 后端（按部署）
+```
+
+生产禁止设置 `AISTACK_DEV_ACCOUNT / AISTACK_DEV_PASSWORD`。
+
+### 5.6 网关路由示例（Caddy）
+
+```caddyfile
+example.com {
+    reverse_proxy /gatex/*   backend_gatex:8080
+    reverse_proxy /api/*     backend_gatex:8080
+    reverse_proxy /v1/*      backend_gatex:8080
+
+    reverse_proxy /token/api/*  backend_aistack:8080
+    handle /remotes/aistack/* {
+        root * /srv/remotes/aistack
+        file_server
+    }
+}
+```
+
+### 5.7 上线验证
+
+```bash
+curl -sS -o /dev/null -w '%{http_code}\n' https://example.com/              # 200
+curl -sS -o /dev/null -w '%{http_code}\n' https://example.com/gatex/        # 200
+curl -sS -o /dev/null -w '%{http_code}\n' https://example.com/remotes/aistack/micro.html
+curl -sS -o /dev/null -w '%{http_code}\n' https://example.com/token/api/v1/config/public
+curl -sS -o /dev/null -w '%{http_code}\n' https://example.com/portal.config.json
+```
+
+浏览器验收：
+
+- 登录后进入 GateX 与 AIStack 菜单
+- AIStack 匿名访问不再跳根 `/login`
+- 子应用故障时 Portal 显示局部错误，不白屏
+
+## 6. 回滚
+
+| 场景 | 操作 |
+|---|---|
+| 配置改错 | 恢复 `backend/data/public/portal.config.json` |
+| AIStack 升级异常 | 回退 `/remotes/aistack/*` 到上一版本 |
+| GateX/Portal 异常 | 回退 Go 镜像（旧版本已内嵌旧前端） |
+
+## 7. 生产待办
+
+- 正式 SSO / Token Exchange 尚未实现。
+- AIStack micro bundle 体积大，上线前需分包优化。
+- Portal 内部路由前缀 `/app/*` 为代码契约，动态变更需后续支持。

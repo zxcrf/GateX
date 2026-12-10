@@ -114,8 +114,8 @@ describe('the sidebar collapses to an icon rail', () => {
     expect($$('aside nav [data-test=sidebar-section-title]').every((d) => d.classList.contains('md:hidden'))).toBe(true)
     expect($$('aside nav a span.truncate').every((s) => s.classList.contains('md:hidden'))).toBe(true)
     const logo = $('[data-test=sidebar-logo]')!
-    expect(logo.querySelector('img')).not.toBeNull()
-    expect(logo.querySelector('span.truncate')!.classList.contains('md:hidden')).toBe(true)
+    expect(logo.querySelector('img')?.getAttribute('src')).toContain('logo-aistack.png')
+    expect(logo.querySelector('span.truncate')).toBeNull()
     expect(logo.contains(toggle())).toBe(true)
   })
 
