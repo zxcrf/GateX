@@ -1,85 +1,57 @@
-# GateX 与 AIStack 共用数据库方案
+# GateX 与 AIStack 共用数据库
 
 2026-12-10 决定：
 
-- **A** 用户、团队以 AIStack 的表为准，GateX 靠齐；GateX 需要而 AIStack 没有的字段，补到 AIStack 的表上。
-- **B** 同一个库、同一个 schema，GateX 的表用 `gatex_` 前缀区分。
-- **C** Portal 菜单由接口按角色提供（已完成，见 portal-configuration.md 6.1）。
+- 用户、团队、成员以 AIStack 的表为准，GateX 靠齐；缺的字段补到 AIStack 的表上。
+- 同一个库、同一个 schema，只给重名的两张表改名：`users` → `gatex_gateway_users`，`audit_logs` → `gatex_audit_logs`。
+- 建人、建团队、加成员只在 GateX 做。
+- 全部在测试环境测好后再升级生产（DMZ）。
+- Portal 菜单由接口按角色提供（见 portal-configuration.md 6.1）。
 
-## 1. 结果长什么样
+图文说明：https://claude.ai/artifact/JCXz6Ws9dXNpqWD5rE6mLr
 
-| 数据 | 合并后放哪 | 说明 |
+## 1. 结构
+
+| 数据 | 存在哪 | GateX 怎么读写 |
 |---|---|---|
-| 用户 | AIStack `users` | 替掉 `gatex_users` |
-| 团队 | AIStack `teams` | 替掉 `gatex_teams` |
-| 团队成员 | AIStack `team_memberships` | 替掉 `gatex_members` |
-| 网关账户 | GateX `gatex_gateway_users` | 就是 sub2api 原来的 `users`，改名保留 |
-| 其余 GateX 表 | 加 `gatex_` 前缀 | |
+| 用户 | AIStack `users` | 视图 `gatex_users` |
+| 团队 | AIStack `teams` | 视图 `gatex_teams` |
+| 团队成员 | AIStack `team_memberships` | 视图 `gatex_members` |
+| 网关账户 | `gatex_gateway_users`（sub2api 原来的 `users`） | 直接 |
 
-网关账户不能并进 AIStack 的 `users`：一个人在每个团队各有一个网关账户，余额、密钥、用量都记在账户上。它和人不是一对一。
+- 网关账户不能并进 `users`：一个人在每个团队各有一个，余额、密钥、用量都记在上面。
+- 三个视图是只列字段的简单视图，可直接增删改、可加行锁，所以 GateX 原有的 SQL 基本没动。
+- 两边不同的写法（uuid 与整数编号、root 与 system_root、removed 与 deleted_at 等）由表上的触发器保持一致，AIStack 现有代码不用改。
+- 字段和触发器的定义有两份，内容必须一致：AIStack 的 `*_add_gatex_identity_fields.sql`，和 GateX 的 `gatex_0033_shared_identity.sql`（GateX 单独部署时自带这三张表）。
 
-## 2. 补到 AIStack 的字段
+## 2. 合库步骤
 
-草稿：AIStack `backend/migrations/dev/20261210175454006_add_gatex_identity_fields.sql`。
+脚本在 `deploy/shared-db/`，要求两个库在同一个 PostgreSQL 15+ 上。
 
-| 表 | 字段 | 用途 |
-|---|---|---|
-| 三张表 | `gatex_id` | 整数编号。主键仍是 uuid；GateX 的接口、页面地址和业务表全按整数引用，有它就不用改。迁数据时沿用原来的 id |
-| `users` | `last_login_at`、`disabled_reason` | 最近登录、停用原因 |
-| `teams` | `path`、`depth` | 团队层级。由触发器维护，AIStack 写入时不用管 |
-| `teams` | `status` 增加 `disabled` | 可恢复的停用；AIStack 的 `dissolved`（解散）不可恢复，保留 |
-| `team_memberships` | `status` | 成员停用 |
-| `team_memberships` | `gateway_user_id` | 对应的网关账户；没用过网关的成员为空 |
-| `team_memberships` | `created_by_gatex_id` | 谁添加的 |
+1. 停掉两个应用，备份两个库。
+2. 两边升级到新版本各启动一次，跑完各自的迁移，再停掉。
+3. 在数据库管理员账号下运行 `merge.sh`。它按邮箱对人、按编码对团队，合并后逐条核对，不一致就回滚；GateX 的编号不变，所以密钥和链接都不变。
+4. GateX 的数据库连接改为 AIStack 的库和 `merge.sh` 建的账号，启动。
 
-已有、不用补：`teams.code/kind`、`users.must_change_password`、`users.status`。密码两边都是 bcrypt，直接沿用。
+`merge.sh` 不改 GateX 原来的库，回退就是把连接改回去；合库之后产生的数据会丢。
 
-## 3. 两边规则不同的地方
+GateX 的账号只能读写 AIStack 那三张表的数据，不能改表结构，也看不到 AIStack 的其他表。
 
-| 点 | AIStack | GateX | 处理 |
-|---|---|---|---|
-| 平台管理员 | `users.system_role` | 根团队成员 | 以 `system_role` 为准 |
-| 团队角色 | owner / admin / member | admin / member | owner 在 GateX 里按团队管理员处理 |
-| 默认团队 | 每个用户都在 `system_default` 里 | 没有 | GateX 不显示；只在默认团队里的人不能进 GateX |
-| 移除成员 | `deleted_at` | `status='removed'` | 用 `deleted_at` |
-| 邮箱 | 可空（手机号注册） | 必填 | 没邮箱的人不能登录 GateX |
-| 用户名 | 必填，唯一 | 没有 | GateX 建人时按 AIStack 的规则生成 `user_` + 12 位 |
-| 建用户、建团队 | 同时建默认团队成员、钱包、GPUStack 账号任务 | 同时建网关账户 | 见 4.3 |
+## 3. 要注意的
 
-## 4. 风险
+- **上游迁移**：sub2api 以后的迁移仍写旧表名，在共用库里会改到 AIStack 的表。合并上游时改成 `gatex_NNNN_*.sql` 并用新表名，测试 `TestMigrationsAfterTheRenameUseTheNewNames` 会拦住没改的。
+- **AIStack 改这三张表的字段类型**会被视图挡住，要先删视图再重建；加字段不受影响。
+- **同级团队不能重名**（AIStack 的规则）。迁移时重名的会在后面加上编码。
+- **停用成员**（`gatex_status = 'disabled'`）只在 GateX 生效，AIStack 仍视为有效成员。目前只有平台管理员进 AIStack，没有影响。
+- 升级不能滚动进行：旧版本读旧表名，必须先停。
 
-### 4.1 上游迁移会改到 AIStack 的表
+## 4. 进度
 
-GateX 启动时自动跑 sub2api 的迁移，里面写死旧表名（`users`、`audit_logs`）。在共用库里直接跑，`CREATE TABLE IF NOT EXISTS users` 会跳过，后面的 `ALTER TABLE users` 就改到 AIStack 的表上。
-
-- 共用库不跑旧迁移：先在单独的库里迁好、改名，再导入；旧迁移全部标记为已执行。
-- GateX 用单独的数据库账号，对 AIStack 的表只有读写数据的权限，没有改结构的权限。
-- 合并上游时，新迁移先改表名再入库，用测试拦住没改的。
-
-### 4.2 改名范围
-
-两个真实库对比（预览环境），重名的表只有 **`users` 和 `audit_logs`** 两张。
-
-| 方案 | 改名的表 | 代价 |
-|---|---|---|
-| 全部加前缀 | 96 张 | 约 145 个代码文件，每次合并上游都会冲突 |
-| 只改重名的 | 2 张 | 约 30 个文件，其中 15 个换身份表时本来就要改；看表名分不出其余表是谁的 |
-
-全部加前缀时还有两处撞名：`users` → `gatex_users`（改叫 `gatex_gateway_users`）、`subscription_plans` → `gatex_subscription_plans`（要另起名）。
-
-### 4.3 两个系统写同一张表
-
-AIStack 建用户时会顺带建钱包、GPUStack 账号任务；GateX 直接插表就会漏掉，反过来也一样。做法：**建人、建团队、加成员只在 GateX 做**，AIStack 的用户、团队管理入口关掉；AIStack 侧的连带动作，由 GateX 调 AIStack 的接口完成，或在首次进入 AIStack 时补建。
-
-### 4.4 已经在跑的 GateX
-
-DMZ 的 GateX 承接着正式流量，库里有真实用户和余额。身份表换掉后，它必须同样迁移，或者留在旧版本上。
-
-## 5. 步骤
-
-1. **补字段**：AIStack 迁移。草稿已写好并测试。
-2. **GateX 换身份表**：读写 `gatex_users/teams/members` 的代码（23 个文件）改到 AIStack 的表。
-3. **改表名**：按 4.2 选定的范围；重做一份共用库的建库脚本。
-4. **预览环境合库**：备份 → 导入 → 按邮箱对上同一个人 → 验证登录、调用、计费。
-5. **简化登录**：两边是同一个用户，AIStack 按用户编号直接认人，去掉首次访问建号。
-6. **审计**：GateX 的管理操作写进 AIStack 的 `audit_logs`。该表现在对 category 没有数据库约束，不用改表；调用明细、运维日志不并入。
+| 步骤 | 状态 |
+|---|---|
+| 补字段、改表名、换身份表 | 完成 |
+| 测试环境合库 | 完成（2026-12-10，GateX `b3ba2b525`、AIStack `488b24f96`） |
+| 建人只在 GateX：AIStack 关入口、补建钱包和 GPUStack 账号 | 未做 |
+| 登录：AIStack 关掉首次访问自动建人 | 未做（现在按已验证邮箱认人，已能用） |
+| 审计：GateX 的管理操作写进 AIStack 的 `audit_logs` | 未做 |
+| 生产（DMZ） | 等测试环境跑稳 |
