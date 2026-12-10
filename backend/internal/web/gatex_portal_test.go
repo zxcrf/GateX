@@ -62,6 +62,32 @@ func TestGateXFrontend_PortalUnderContextPath(t *testing.T) {
 	assert.True(t, *reached)
 }
 
+func TestGateXFrontend_PortalAllowsEvalOnlyOnPortal(t *testing.T) {
+	s, err := newGateXFrontendServer(gxConsoleFS(), gxAppWithPortal(), &mockSettingsProvider{}, t.TempDir(), false, "/gatex")
+	require.NoError(t, err)
+	r := gin.New()
+	r.Use(func(c *gin.Context) {
+		c.Header("Content-Security-Policy", "default-src 'self'; script-src 'self' 'nonce-x'; frame-ancestors 'none'")
+		c.Next()
+	})
+	r.Use(s.Middleware())
+	assert.Equal(t, "default-src 'self'; script-src 'self' 'nonce-x' 'unsafe-eval'; frame-ancestors 'none'",
+		gxGet(r, "/app/gatex/dashboard").Header().Get("Content-Security-Policy"))
+	assert.Equal(t, "default-src 'self'; script-src 'self' 'nonce-x'; frame-ancestors 'none'",
+		gxGet(r, "/gatex/dashboard").Header().Get("Content-Security-Policy"))
+}
+
+func TestAllowScriptEval(t *testing.T) {
+	for in, want := range map[string]string{
+		"script-src 'self'":                        "script-src 'self' 'unsafe-eval'",
+		"default-src 'self'; script-src 'self'":    "default-src 'self'; script-src 'self' 'unsafe-eval'",
+		"script-src 'self' 'unsafe-eval'; img-src": "script-src 'self' 'unsafe-eval'; img-src",
+		"default-src 'self'":                       "default-src 'self'",
+	} {
+		assert.Equal(t, want, allowScriptEval(in), in)
+	}
+}
+
 func TestGateXFrontend_PortalAtRootContext(t *testing.T) {
 	r, _ := gxPortalEngine(t, gxAppWithPortal(), "/")
 	// The GateX app lives at the root: "/" is its, /app/* is the Portal's.

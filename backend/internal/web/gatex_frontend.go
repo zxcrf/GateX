@@ -106,6 +106,31 @@ func newGateXFrontendServer(consoleFS, appFS fs.FS, settings PublicSettingsProvi
 
 const portalIndex = "portal/index.html"
 
+// allowScriptEval adds 'unsafe-eval' to the script-src of the Portal page's policy: qiankun runs
+// the embedded apps' scripts (fetched from this origin) through eval. Only the Portal page gets
+// it; the GateX app's own pages keep the configured policy. A policy without script-src is
+// returned as is.
+func allowScriptEval(csp string) string {
+	parts := strings.Split(csp, ";")
+	for i, p := range parts {
+		fields := strings.Fields(p)
+		if len(fields) == 0 || !strings.EqualFold(fields[0], "script-src") {
+			continue
+		}
+		for _, f := range fields[1:] {
+			if f == "'unsafe-eval'" {
+				return csp
+			}
+		}
+		parts[i] = " " + strings.Join(append(fields, "'unsafe-eval'"), " ")
+		if i == 0 {
+			parts[i] = strings.TrimPrefix(parts[i], " ")
+		}
+		return strings.Join(parts, ";")
+	}
+	return csp
+}
+
 // isPortalPath reports whether a page request belongs to the Portal: /app and below, and the site
 // root unless the GateX app itself lives there.
 func (s *GateXFrontendServer) isPortalPath(p string) bool {
@@ -220,6 +245,10 @@ func (s *GateXFrontendServer) Middleware() gin.HandlerFunc {
 		}
 
 		if m := c.Request.Method; s.portal != nil && (m == http.MethodGet || m == http.MethodHead) && s.isPortalPath(path) {
+			h := c.Writer.Header()
+			if csp := h.Get("Content-Security-Policy"); csp != "" {
+				h.Set("Content-Security-Policy", allowScriptEval(csp))
+			}
 			s.portal.serveIndexHTML(c)
 			return
 		}
