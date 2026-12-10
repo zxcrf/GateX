@@ -50,6 +50,18 @@ describe('QoSQueuesView', () => {
     const titles = cards.map((c) => c.querySelector('[data-test=stat-title]')!.textContent!.trim())
     expect(titles).toEqual(['上游物理并发（在途 / 上限）', '当前排队中', '累计排队 / 溢出', '异常拒载（本节点）'])
     expect(cards.every((c) => !!c.querySelector('[data-test=stat-sub]')?.textContent?.trim())).toBe(true)
+    const blockedSub = cards[3].querySelector('[data-test=stat-sub]')!.textContent!
+    expect(blockedSub).toContain('超时')
+    expect(blockedSub).toContain('满队')
+    expect(blockedSub).toContain('忙拒')
+    expect(blockedSub).toContain('无容量')
+
+    expect($('[data-test=qos-updated-at]')!.textContent).toMatch(/\d{2}:\d{2}:\d{2}/)
+    expect($('[data-test=qos-auto-refresh]')!.textContent).toContain('10s 自动')
+    click($('[data-test=qos-auto-refresh]'))
+    await waitFor(() => !!$('[data-test=qos-auto-refresh]')?.textContent?.includes('已暂停'))
+    click($('[data-test=qos-auto-refresh]'))
+    await waitFor(() => !!$('[data-test=qos-auto-refresh]')?.textContent?.includes('10s 自动'))
 
     expect($('[data-test=qos-balance-bar]')!.textContent).toContain('45%')
     expect($('[data-test=qos-balance-bar]')!.textContent).toContain('55%')
@@ -57,7 +69,12 @@ describe('QoSQueuesView', () => {
     expect($('[data-test=qos-tabs]')!.textContent).toContain('资源队列(3)')
     expect($('[data-test=qos-tabs]')!.textContent).not.toContain('VIP 优先名单')
     expect($('[data-test=qos-tabs]')!.textContent).toContain('预设模板(4)')
-    expect(rowOf('realtime').querySelector('[data-test=qos-row-live]')!.textContent).toContain('/')
+    const liveCellText = rowOf('realtime').querySelector('[data-test=qos-row-live]')!.textContent!
+    expect(liveCellText).toContain('在途')
+    expect(liveCellText).toContain('排队 0')
+    expect(liveCellText).not.toContain('/')
+    expect($('[data-test=qos-queues-table]')!.textContent).not.toContain('回重试池')
+    expect($('[data-test=qos-queues-table]')!.textContent).toContain('返回 429')
     expect((rowOf('default').querySelector('[data-test=qos-enabled]') as HTMLButtonElement).disabled).toBe(true)
     const defaultDelete = await menuItem(rowOf('default').querySelector('[data-test=row-more]')!, '删除')
     expect((defaultDelete as HTMLButtonElement).disabled).toBe(true)
@@ -119,6 +136,8 @@ describe('QoSQueuesView', () => {
     click($('[data-test=qos-advanced-toggle]'))
     await waitFor(() => !!$('#qos-per-key') && !!$('#qos-isl'))
 
+    expect($('label[for=qos-wait]')!.textContent).not.toContain('1–45')
+    setInput($<HTMLInputElement>('#qos-wait')!, '180')
     setInput($<HTMLInputElement>('#qos-min-pct')!, '10')
     setInput($<HTMLInputElement>('#qos-max-pct')!, '50')
 
@@ -128,6 +147,7 @@ describe('QoSQueuesView', () => {
       code: 'agent-plan',
       name: '智能体规划',
       template_id: 2,
+      max_wait_seconds: 180,
       min_pct: 10,
       max_pct: 50
     })
@@ -243,7 +263,9 @@ describe('QoSQueuesView', () => {
     await mount()
     click($('[data-test=qos-tabs] [data-value=templates]'))
     await waitFor(() => $$('[data-test=qos-templates-table] tbody tr').filter((r) => r.querySelector('td')).length === 4)
-    expect($$('[data-test=qos-rules-cards] article')).toHaveLength(3)
+    expect($$('[data-test=qos-rules-cards] article')).toHaveLength(4)
+    expect($('[data-test=qos-rules-cards]')!.textContent).toContain('跨模型回退')
+    expect($('[data-test=qos-rules-cards]')!.textContent).toContain('非阻塞')
 
     click($('[data-test=tpl-create]'))
     await waitFor(() => !!$('#tpl-name'))

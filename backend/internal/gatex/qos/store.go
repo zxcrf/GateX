@@ -1673,7 +1673,9 @@ ORDER BY id ASC`)
 		}
 		srows, err := tx.QueryContext(ctx, `
 SELECT s.version_id, a.id, a.name, a.status, a.schedulable, a.concurrency,
-  a.rate_limit_reset_at, a.overload_until, a.temp_unschedulable_until
+  a.rate_limit_reset_at, a.overload_until, a.temp_unschedulable_until,
+  s.upstream_model,
+  CASE WHEN jsonb_typeof(a.extra -> 'model_rate_limits') = 'object' THEN a.extra -> 'model_rate_limits' ELSE '{}'::jsonb END
 FROM gatex_model_sources s
 JOIN accounts a ON a.id = s.account_id
 WHERE s.version_id = ANY($1)
@@ -1688,13 +1690,15 @@ ORDER BY s.id ASC`, pq.Array(vids))
 			var vid int64
 			var ps ModelPrimarySourceState
 			var rlAt, ovAt, tuAt sql.NullTime
+			var rawModelLimits []byte
 			if err := srows.Scan(
 				&vid, &ps.AccountID, &ps.AccountName, &ps.Status, &ps.Schedulable, &ps.Concurrency,
-				&rlAt, &ovAt, &tuAt,
+				&rlAt, &ovAt, &tuAt, &ps.UpstreamModel, &rawModelLimits,
 			); err != nil {
 				_ = srows.Close()
 				return nil, err
 			}
+			ps.ModelRateLimits = parseModelRateLimits(rawModelLimits)
 			if rlAt.Valid {
 				v := rlAt.Time
 				ps.RateLimitResetAt = &v

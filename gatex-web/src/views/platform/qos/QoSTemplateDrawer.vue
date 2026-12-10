@@ -58,6 +58,7 @@
         <div>
           <label for="tpl-overflow" class="gx-form-label">{{ t('qos.drawer.overflowMode') }}</label>
           <GxSelect id="tpl-overflow" v-model="form.default_overflow_mode" :options="overflowOptions" data-test="tpl-overflow" />
+          <p class="gx-form-help">{{ t('qos.drawer.overflowHint') }}</p>
         </div>
         <div>
           <label for="tpl-policy" class="gx-form-label">{{ t('qos.drawer.routingPolicy') }}</label>

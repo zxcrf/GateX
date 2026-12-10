@@ -463,7 +463,7 @@ export function qosRoutes(ctx: QoSCtx): Record<string, Handler> {
   }
   const validateCommon = (priority: number, waitSec: number, overflow: string, minPct: number, maxPct: number, perKey: number, isl: number, osl: number, cacheHit: number): QoSOverflowMode => {
     if (!Number.isInteger(priority) || priority < 1 || priority > 4) invalid('priority', 'must be 1..4')
-    if (!Number.isInteger(waitSec) || waitSec < QOS_LIMITS.minWaitSeconds || waitSec > QOS_LIMITS.maxWaitSeconds) invalid('max_wait_seconds', 'must be 1..45')
+    if (!Number.isInteger(waitSec) || waitSec < QOS_LIMITS.minWaitSeconds || waitSec > QOS_LIMITS.maxWaitSeconds) invalid('max_wait_seconds', 'must be a positive integer (>= 1)')
     if (!(QOS_OVERFLOW_MODES as readonly string[]).includes(overflow)) invalid('overflow_mode', 'invalid overflow mode')
     if (!Number.isInteger(minPct) || minPct < 0 || minPct > 100) invalid('min_pct', 'must be 0..100')
     if (!Number.isInteger(maxPct) || maxPct < minPct || maxPct > 100) invalid('max_pct', 'must be >= min_pct and <= 100')
@@ -521,6 +521,9 @@ export function qosRoutes(ctx: QoSCtx): Record<string, Handler> {
             overflow_total: 0,
             queue_full_total: 0,
             rejected_total: 0,
+            timeout_rejected_total: 0,
+            busy_rejected_total: 0,
+            no_capacity_rejected_total: 0,
             shadow_total: d.effective_mode === 'shadow' ? 10 : 0,
             shadow_would_block_total: d.effective_mode === 'shadow' ? 1 : 0,
             shadow_would_block_rate: d.effective_mode === 'shadow' ? 0.1 : 0,

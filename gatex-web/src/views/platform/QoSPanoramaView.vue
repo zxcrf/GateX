@@ -127,10 +127,12 @@
         :title="t('qos.panorama.kpi.blockedTitle')"
         :value="`${data.summary.overflowTotal} / ${data.summary.rejectedTotal}`"
         :sub="
-          t('qos.panorama.kpi.blockedSub', {
+          t(data.summary.noCapacityRejectedTotal > 0 ? 'qos.panorama.kpi.blockedSubWithNoCap' : 'qos.panorama.kpi.blockedSub', {
             overflow: data.summary.overflowTotal,
-            timeout: data.summary.timeoutTotal,
-            queueFull: data.summary.queueFullTotal
+            timeout: data.summary.timeoutRejectedTotal,
+            queueFull: data.summary.queueFullTotal,
+            busy: data.summary.busyRejectedTotal,
+            noCap: data.summary.noCapacityRejectedTotal
           })
         "
         icon="warning"

@@ -100,8 +100,13 @@
                       <span v-if="allModelsOff" class="text-caption text-fg-muted" data-test="panorama-queue-unmanaged">
                         {{ t('qos.panorama.card.unmanagedTag') }}
                       </span>
-                      <span v-else class="text-caption font-semibold tabular-nums text-fg">
-                        {{ t('qos.panorama.card.inflightInline', { n: q.inflight }) }}
+                      <span
+                        v-else
+                        class="text-caption font-semibold tabular-nums text-fg"
+                        :title="queueInflightTitle(q)"
+                        data-test="panorama-queue-total-inflight"
+                      >
+                        {{ t('qos.panorama.card.totalInflightInline', { n: q.inflight }) }}
                       </span>
                     </div>
                   </div>
@@ -116,14 +121,21 @@
                     </span>
                   </div>
 
-                  <div v-if="pinnedModel" :class="['pano-ctx-strip', queueLoadOn(pinnedModel, q.queue.id).waiting > 0 && 'is-warn']">
+                  <div
+                    v-if="pinnedModel"
+                    :class="[
+                      'pano-ctx-strip',
+                      pinnedModel.effective_mode !== 'off' && 'is-stacked',
+                      queueLoadOn(pinnedModel, q.queue.id).waiting > 0 && 'is-warn'
+                    ]"
+                  >
                     <template v-if="pinnedModel.effective_mode === 'off'">
                       <span>{{ t('qos.panorama.card.ctxOff') }}</span>
                       <span>{{ t('qos.panorama.card.ctxMemberCap') }}</span>
                     </template>
                     <template v-else>
-                      <span class="truncate font-mono">{{ t('qos.panorama.card.ctxInModel', { code: pinnedModel.model_code }) }}</span>
-                      <span class="shrink-0 font-semibold tabular-nums">
+                      <span class="w-full truncate font-mono">{{ t('qos.panorama.card.ctxInModel', { code: pinnedModel.model_code }) }}</span>
+                      <span class="font-semibold tabular-nums">
                         {{ queueSlotsText(pinnedModel, q.queue.id, false) }}
                       </span>
                     </template>
@@ -234,10 +246,10 @@
 
                   <div
                     v-if="pinnedQueue && m.effective_mode !== 'off'"
-                    :class="['pano-ctx-strip', queueLoadOn(m, pinnedQueue.queue.id).waiting > 0 && 'is-warn']"
+                    :class="['pano-ctx-strip is-stacked', queueLoadOn(m, pinnedQueue.queue.id).waiting > 0 && 'is-warn']"
                   >
-                    <span class="truncate">{{ pinnedQueue.queue.name }}</span>
-                    <span class="shrink-0 font-semibold tabular-nums">
+                    <span class="w-full truncate">{{ pinnedQueue.queue.name }}</span>
+                    <span class="font-semibold tabular-nums">
                       {{ queueSlotsText(m, pinnedQueue.queue.id, true) }}
                     </span>
                   </div>
@@ -640,6 +652,12 @@ function queueLoadOn(model: PanoramaModel, queueId: number) {
       overflow_total: 0
     }
   )
+}
+
+function queueInflightTitle(q: PanoramaQueueSummary): string {
+  if (q.activeModels.length === 0) return t('qos.panorama.card.totalInflightZeroHint')
+  const list = q.activeModels.map((x) => `${x.model_code} ${x.inflight}`).join(' · ')
+  return t('qos.panorama.card.totalInflightHint', { list })
 }
 
 function queueSlotsText(model: PanoramaModel, queueId: number, includePct: boolean): string {
@@ -1129,6 +1147,12 @@ defineExpose({
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.pano-ctx-strip.is-stacked {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
 }
 
 .pano-ctx-strip.is-warn {

@@ -70,6 +70,16 @@
             <h4 class="m-0 text-body font-semibold text-fg">{{ t('qos.panorama.detail.chainTitle') }}</h4>
             <span class="text-caption tabular-nums text-fg-muted">
               {{ t('qos.panorama.detail.chainCounters', { enqueued: pinnedModel.enqueuedTotal, overflow: pinnedModel.overflowTotal, rejected: pinnedModel.rejectedTotal }) }}
+              <template v-if="pinnedModel.rejectedTotal > 0">
+                {{
+                  t('qos.panorama.detail.chainRejectBreakdown', {
+                    timeout: pinnedModel.timeoutRejectedTotal,
+                    queueFull: pinnedModel.queueFullTotal,
+                    busy: pinnedModel.busyRejectedTotal,
+                    noCap: pinnedModel.noCapacityRejectedTotal
+                  })
+                }}
+              </template>
             </span>
           </div>
 
@@ -131,6 +141,13 @@
                 </button>
               </div>
               <p v-else class="m-0 text-caption text-fg-muted">{{ t('qos.panorama.detail.noCrossFallbacks') }}</p>
+              <p
+                v-if="pinnedModel.crossModelFallbacks.length > 0"
+                class="mb-0 mt-1.5 text-caption text-fg-muted"
+                data-test="panorama-cross-fallback-note"
+              >
+                {{ t('qos.panorama.detail.crossFallbackNonBlockingNote') }}
+              </p>
             </div>
           </div>
         </section>
