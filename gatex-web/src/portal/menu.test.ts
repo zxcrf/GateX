@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { menu, visibleMenu, type MenuItem } from '@/navigation/menu'
 import { i18n } from '@/i18n'
-import { portalMenu } from './menu'
+import { createPortalMenu, portalMenu } from './menu'
+import { defaultPortalConfig, type PortalConfig } from './config'
 
 function flatten(items: MenuItem[]): MenuItem[] {
   return items.flatMap((item) => [item, ...(item.children ? flatten(item.children) : [])])
@@ -74,6 +75,51 @@ describe('Portal GateX menu', () => {
     expect(team.to).toBe('/app/gatex/team/teams')
     expect(team.activeFor).toEqual(['/app/gatex/team/teams', '/app/gatex/team/members', '/app/gatex/team/member-limits'])
     expect(team.roles).toEqual(['team_admin', 'platform_admin'])
+  })
+
+  it('uses non-default development prefixes for GateX and AIStack destinations', () => {
+    const routePrefix = '/workspace/gx-dev'
+    const config: PortalConfig = {
+      ...defaultPortalConfig,
+      development: {
+        portal: { contextPath: '/dev-shell' },
+        apps: {
+          gatex: {
+            name: 'qa-gx',
+            entry: '/remote-gx/dev.micro.html',
+            routePrefix,
+            apiBaseURL: '/gateway/gx-dev/api/v7'
+          },
+          aistack: {
+            name: 'qa-ai',
+            entry: '/workspace/ai-dev/micro.html',
+            routePrefix: '/workspace/ai-dev',
+            apiBaseURL: '/workspace/ai-dev/api/v1'
+          }
+        }
+      }
+    }
+
+    const configured = createPortalMenu(config, true)
+    const dashboard = configured[0]!.children!.find((item) => item.key === 'dashboard')!
+    expect(dashboard.to).toBe(`${routePrefix}/dashboard`)
+    expect(dashboard.toFor?.find((item) => item.roles.includes('platform_admin'))?.to).toBe(`${routePrefix}/platform/dashboard`)
+    expect(dashboard.activeFor).toEqual([
+      `${routePrefix}/dashboard`,
+      `${routePrefix}/team/dashboard`,
+      `${routePrefix}/platform/dashboard`
+    ])
+
+    const team = configured.find((item) => item.key === 'team')!.children!.find((item) => item.key === 'team-manage')!
+    expect(team.activeFor).toEqual([
+      `${routePrefix}/team/teams`,
+      `${routePrefix}/team/members`,
+      `${routePrefix}/team/member-limits`
+    ])
+    const aistack = flatten(configured).find((item) => item.key === 'aistack-model-library')
+    expect(aistack?.to).toBe('/workspace/ai-dev/admin/model-library')
+    expect(aistack?.activeFor).toEqual(['/workspace/ai-dev/admin/model-library'])
+    expect(portalMenu[0]!.children![0]!.to).toBe('/app/gatex/dashboard')
   })
 
   it('keeps role-based visibility on injected menus', () => {

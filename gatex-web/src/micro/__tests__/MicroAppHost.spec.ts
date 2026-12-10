@@ -13,6 +13,25 @@ vi.mock('@/api/gatexAuth', async (importOriginal) => ({
 import MicroAppHost from '../MicroAppHost.vue'
 import { useSessionStore } from '@/stores/session'
 import type { CurrentMember } from '@/api/types'
+import { defaultPortalConfig, type PortalConfig } from '@/portal/config'
+
+const development: NonNullable<PortalConfig['development']> = {
+  portal: { contextPath: '/dev-shell' },
+  apps: {
+    gatex: {
+      name: 'qa-gx',
+      entry: '/remote-gx/dev.micro.html',
+      routePrefix: '/workspace/gx-dev',
+      apiBaseURL: '/gateway/gx-dev/api/v7'
+    },
+    aistack: {
+      name: 'qa-ai',
+      entry: '/workspace/ai-dev/micro.html',
+      routePrefix: '/workspace/ai-dev',
+      apiBaseURL: '/workspace/ai-dev/api/v1'
+    }
+  }
+}
 
 function fakeApp(mountPromise: Promise<unknown> = Promise.resolve()) {
   return {
@@ -25,10 +44,15 @@ beforeEach(() => {
   setActivePinia(createPinia())
   loadMicroApp.mockReset()
   issueSSOTicket.mockReset()
+  ;(window as unknown as Record<string, unknown>).__PORTAL_CONFIG__ = {
+    ...defaultPortalConfig,
+    development
+  }
   document.body.innerHTML = ''
 })
 
 afterEach(() => {
+  delete (window as unknown as Record<string, unknown>).__PORTAL_CONFIG__
   document.body.innerHTML = ''
 })
 
@@ -42,9 +66,18 @@ describe('MicroAppHost', () => {
     expect(loadMicroApp).toHaveBeenCalledTimes(1)
     const config = loadMicroApp.mock.calls[0]![0]
     expect(config).toMatchObject({
-      name: 'gatex',
-      entry: '/',
-      props: { basename: '/app/gatex/' }
+      name: development.apps.gatex.name,
+      entry: development.apps.gatex.entry,
+      props: {
+        basename: `${development.apps.gatex.routePrefix}/`,
+        apiBaseURL: development.apps.gatex.apiBaseURL
+      }
+    })
+    expect(config.sandbox).toEqual({
+      globals: {
+        __POWERED_BY_QIANKUN__: true,
+        __GATEX_MICRO_APP_NAME__: development.apps.gatex.name
+      }
     })
     expect(config.container).toBe(wrapper.find('[data-test="micro-container"]').element)
     expect(wrapper.text()).not.toContain('正在加载')
@@ -67,9 +100,21 @@ describe('MicroAppHost', () => {
     expect(gatex.unmount).toHaveBeenCalledTimes(1)
     expect(loadMicroApp).toHaveBeenCalledTimes(2)
     expect(loadMicroApp.mock.calls[1]![0]).toMatchObject({
-      name: 'aistack',
-      entry: 'http://localhost:3002/app/aistack/micro.html',
-      props: { basename: '/app/aistack/', navigate }
+      name: development.apps.aistack.name,
+      entry: development.apps.aistack.entry,
+      props: {
+        basename: `${development.apps.aistack.routePrefix}/`,
+        contextPath: development.apps.aistack.routePrefix,
+        requestBasePath: development.apps.aistack.routePrefix,
+        apiBaseURL: development.apps.aistack.apiBaseURL,
+        navigate
+      }
+    })
+    expect(loadMicroApp.mock.calls[1]![0].sandbox).toEqual({
+      globals: {
+        __POWERED_BY_QIANKUN__: true,
+        __AISTACK_MICRO_APP_NAME__: development.apps.aistack.name
+      }
     })
     expect(vi.mocked(gatex.unmount).mock.invocationCallOrder[0]).toBeLessThan(loadMicroApp.mock.invocationCallOrder[1]!)
     wrapper.unmount()

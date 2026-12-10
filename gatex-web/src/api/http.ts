@@ -70,7 +70,6 @@ export function setHttpHooks(next: HttpHooks): () => void {
 }
 
 export const http: AxiosInstance = axios.create({
-  baseURL: getAPIBaseURL(),
   timeout: 30000,
   headers: { 'Content-Type': 'application/json' }
 })
@@ -95,6 +94,7 @@ const getUserTimezone = (): string => {
 }
 
 http.interceptors.request.use((config: InternalAxiosRequestConfig) => {
+  config.baseURL ??= getAPIBaseURL()
   const url = String(config.url || '')
   if (config._epoch === undefined) config._epoch = hooks.getEpoch()
   if (config.headers && !config.headers.Authorization && !isGatexLoginUrl(url)) {

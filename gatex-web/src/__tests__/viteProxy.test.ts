@@ -2,31 +2,91 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ConfigEnv, UserConfig } from 'vite'
 import viteConfig from '../../vite.config'
+import gatexMicroConfig from '../../vite.gatex-micro.config'
 
-function resolveConfig(): UserConfig {
+function resolveConfig(command: 'serve' | 'build' = 'serve'): UserConfig {
   const createConfig = viteConfig as (env: ConfigEnv) => UserConfig
-  return createConfig({ mode: 'test', command: 'serve' })
+  return createConfig({ mode: 'test', command })
+}
+
+function resolveMicroConfig(): UserConfig {
+  const createConfig = gatexMicroConfig as (env: ConfigEnv) => UserConfig
+  return createConfig({ mode: 'test', command: 'build' })
 }
 
 afterEach(() => vi.unstubAllEnvs())
 
-describe('Portal development proxies', () => {
-  it('proxies AIStack without stripping /token and preserves the GateX /api proxy', () => {
-    vi.stubEnv('VITE_AISTACK_PROXY_TARGET', '')
+describe('Portal development base and proxies', () => {
+  it('uses the development context as the dev base and keeps the production placeholder on build', () => {
+    expect(resolveConfig('serve').base).toBe('/portal/')
+    expect(resolveConfig('build').base).toBe('/__GATEX_BASE__/')
+  })
+
+  it('orders each micro API before its assets and keeps the legacy proxies', () => {
     vi.stubEnv('VITE_DEV_PROXY_TARGET', '')
+    vi.stubEnv('VITE_AISTACK_PROXY_TARGET', '')
+    vi.stubEnv('VITE_GATEX_MICRO_PREVIEW_PORT', '')
     const proxy = resolveConfig().server?.proxy as Record<string, { target: string; changeOrigin: boolean; rewrite?: unknown }>
 
-    expect(proxy['/token/api/']).toEqual({
+    expect(Object.keys(proxy).slice(0, 4)).toEqual([
+      '/portal/gatex/api/v1',
+      '/portal/gatex/',
+      '/portal/aistack/api/v1',
+      '/portal/aistack/'
+    ])
+    expect(proxy['/portal/gatex/api/v1']).toMatchObject({
+      target: 'http://localhost:8080',
+      changeOrigin: true
+    })
+    expect(proxy['/portal/gatex/']).toMatchObject({
+      target: 'http://localhost:3012',
+      changeOrigin: true
+    })
+    expect(proxy['/portal/gatex/']).not.toHaveProperty('ws')
+    expect(proxy['/portal/gatex/']?.rewrite).toBeUndefined()
+    expect(proxy['/portal/aistack/api/v1']).toMatchObject({
       target: 'https://aistack.token-go.click',
       changeOrigin: true
     })
-    expect(proxy['/token/api/']?.rewrite).toBeUndefined()
+    expect(proxy['/portal/aistack/']).toMatchObject({
+      target: 'http://localhost:3002',
+      changeOrigin: true
+    })
+    expect(proxy['/token/api/']).toEqual({ target: 'https://aistack.token-go.click', changeOrigin: true })
     expect(proxy['/api']).toEqual({ target: 'http://localhost:8080', changeOrigin: true })
   })
 
-  it('uses the configured AIStack proxy target', () => {
-    vi.stubEnv('VITE_AISTACK_PROXY_TARGET', 'http://aistack.internal:8080')
+  it('strips only the GateX route prefix for the backend', () => {
+    const proxy = resolveConfig().server?.proxy as Record<string, { rewrite?: (path: string) => string }>
+    const rewrite = proxy['/portal/gatex/api/v1']!.rewrite!
+    expect(rewrite('/portal/gatex/api/v1/gatex/auth/login-options')).toBe('/api/v1/gatex/auth/login-options')
+    expect(rewrite('/portal/gatex/api/v1/team/42/limits?page=1')).toBe('/api/v1/team/42/limits?page=1')
+  })
+
+  it('rewrites AIStack integration API and micro paths to their existing upstreams', () => {
+    const proxy = resolveConfig().server?.proxy as Record<string, { rewrite?: (path: string) => string }>
+    const apiRewrite = proxy['/portal/aistack/api/v1']!.rewrite!
+    const microRewrite = proxy['/portal/aistack/']!.rewrite!
+
+    expect(apiRewrite('/portal/aistack/api/v1/users/me')).toBe('/token/api/v1/users/me')
+    expect(apiRewrite('/portal/aistack/api/v1/config/public?x=1')).toBe('/token/api/v1/config/public?x=1')
+    expect(microRewrite('/portal/aistack/micro.html')).toBe('/app/aistack/micro.html')
+    expect(microRewrite('/portal/aistack/aistack-micro.js')).toBe('/app/aistack/aistack-micro.js')
+    expect(microRewrite('/portal/aistack/assets/chart.svg')).toBe('/app/aistack/assets/chart.svg')
+  })
+
+  it('uses the configured backend and micro preview targets', () => {
+    vi.stubEnv('VITE_DEV_PROXY_TARGET', 'http://gatex.internal:9090')
+    vi.stubEnv('VITE_GATEX_MICRO_PREVIEW_PORT', '3022')
     const proxy = resolveConfig().server?.proxy as Record<string, { target: string }>
-    expect(proxy['/token/api/']?.target).toBe('http://aistack.internal:8080')
+
+    expect(proxy['/portal/gatex/api/v1']?.target).toBe('http://gatex.internal:9090')
+    expect(proxy['/portal/gatex/']?.target).toBe('http://localhost:3022')
+  })
+})
+
+describe('GateX micro UMD build', () => {
+  it('defines process.env.NODE_ENV for classic browser scripts', () => {
+    expect(resolveMicroConfig().define).toMatchObject({ 'process.env.NODE_ENV': '"production"' })
   })
 })

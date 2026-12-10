@@ -3,6 +3,8 @@ import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { aliasErrorMessage, errorKey, errorMessage } from '../errors'
 import { COMPLIANCE_REQUIRED, http, setHttpHooks } from '../http'
+import { refreshAuthTokens } from '../tokenRefresh'
+import { getAPIBaseURL, setAPIBaseURL } from '../url'
 import * as storage from '@/session/storage'
 import { getEpoch, useSessionStore } from '@/stores/session'
 import { currentMember, selectTeamResp, teamContext } from './fixtures'
@@ -67,6 +69,76 @@ beforeEach(() => {
 
 afterEach(() => {
   Object.defineProperty(navigator, 'locks', { configurable: true, value: undefined })
+})
+
+describe('runtime API base URL', () => {
+  it('rebinds statically imported http, auth URL matching and token refresh', async () => {
+    const previous = getAPIBaseURL()
+    const base = 'https://micro.example.test/gatex/api/v1'
+    const seen: { baseURL?: string; authorization?: string; refreshURL?: string } = {}
+    const restore = setAPIBaseURL(`${base}/`)
+    const response = (config: InternalAxiosRequestConfig, data: unknown) => ({
+      data: { code: 0, message: 'success', data }, status: 200, statusText: '', headers: {}, config
+    })
+    http.defaults.adapter = async (config) => {
+      seen.baseURL = config.baseURL
+      seen.authorization = bearer(config)
+      return response(config, {})
+    }
+    axios.defaults.adapter = async (config) => {
+      seen.refreshURL = config.url
+      return response(config, pair('new', 'r2'))
+    }
+
+    try {
+      expect(getAPIBaseURL()).toBe(base)
+      await http.get(`${base}/gatex/auth/me`)
+      await refreshAuthTokens()
+      expect(seen).toEqual({
+        baseURL: base,
+        authorization: 'Bearer gxs_1',
+        refreshURL: `${base}/auth/refresh`
+      })
+    } finally {
+      restore()
+    }
+    expect(getAPIBaseURL()).toBe(previous)
+  })
+
+  it('preserves an explicit baseURL, including an empty string, and defaults only when absent', async () => {
+    const restore = setAPIBaseURL('https://runtime.example.test/api/v1')
+    const seen: Array<string | undefined> = []
+    http.defaults.adapter = async (config) => {
+      seen.push(config.baseURL)
+      return { data: { code: 0, message: 'success', data: {} }, status: 200, statusText: '', headers: {}, config }
+    }
+
+    try {
+      await http.get('/explicit', { baseURL: 'https://caller.example.test/custom/v1' })
+      await http.get('/empty', { baseURL: '' })
+      await http.get('/default')
+      expect(seen).toEqual([
+        'https://caller.example.test/custom/v1',
+        '',
+        'https://runtime.example.test/api/v1'
+      ])
+    } finally {
+      restore()
+    }
+  })
+
+  it('does not let an old cleanup overwrite a newer base', () => {
+    const previous = getAPIBaseURL()
+    const restoreOld = setAPIBaseURL('/old/api/v1')
+    const restoreLatest = setAPIBaseURL('/latest/api/v1')
+
+    restoreOld()
+    expect(getAPIBaseURL()).toBe('/latest/api/v1')
+    restoreLatest()
+    expect(getAPIBaseURL()).toBe('/old/api/v1')
+    restoreOld()
+    expect(getAPIBaseURL()).toBe(previous)
+  })
 })
 
 describe('http envelope', () => {

@@ -19,8 +19,9 @@ import { computed } from 'vue'
 import { RouterView, useRoute } from 'vue-router'
 import AppLayout from '@/layouts/AppLayout.vue'
 import AuthLayout from '@/layouts/AuthLayout.vue'
-import { portalMenu } from './menu'
+import { createPortalMenu } from './menu'
 
+const portalMenu = createPortalMenu()
 const route = useRoute()
 const layout = computed(() => route.meta.layout)
 </script>

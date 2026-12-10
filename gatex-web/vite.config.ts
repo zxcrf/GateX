@@ -2,15 +2,43 @@ import { defineConfig, loadEnv, type Plugin } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { resolve } from 'path'
 import { portalDevFallback } from './src/micro/devFallback'
+import {
+  aistackDevProxyRules,
+  gatexDevProxyRules,
+  loadDevelopmentPortalConfig,
+  loadPortalConfigForDevelopment,
+  type DevelopmentRouting
+} from './src/micro/devProxy'
 import { aistackDevAutoLogin } from './src/micro/devAutoLogin'
 
-function portalHistoryFallback(): Plugin {
+function withTrailingSlash(path: string): string {
+  return path.endsWith('/') ? path : `${path}/`
+}
+
+function asDevelopmentRouting(development?: ReturnType<typeof loadDevelopmentPortalConfig>): DevelopmentRouting | undefined {
+  return development
+    ? {
+        contextPath: development.portal.contextPath,
+        routePrefix: development.apps.gatex.routePrefix,
+        apiBaseURL: development.apps.gatex.apiBaseURL,
+        aistack: {
+          entry: development.apps.aistack.entry,
+          routePrefix: development.apps.aistack.routePrefix,
+          apiBaseURL: development.apps.aistack.apiBaseURL
+        }
+      }
+    : undefined
+}
+
+function portalHistoryFallback(development?: DevelopmentRouting): Plugin {
   return {
     name: 'portal-history-fallback',
     configureServer(server) {
       server.middlewares.use((req, _res, next) => {
-        if ((req.method === 'GET' || req.method === 'HEAD') && portalDevFallback(req.url)) {
-          req.url = '/portal/index.html'
+        const accept = typeof req.headers.accept === 'string' ? req.headers.accept : ''
+        const target = portalDevFallback(req.url, development, accept)
+        if ((req.method === 'GET' || req.method === 'HEAD') && target) {
+          req.url = target
         }
         next()
       })
@@ -23,25 +51,49 @@ export default defineConfig(({ mode, command }) => {
   // `pnpm dev` talks to a real backend through the proxy below (same-origin /api/v1 in the browser).
   const backendUrl = env.VITE_DEV_PROXY_TARGET || 'http://localhost:8080'
   const aistackBackendUrl = env.VITE_AISTACK_PROXY_TARGET || 'https://aistack.token-go.click'
-  const devPort = Number(env.VITE_DEV_PORT || 3000)
+  const devPort = Number(env.VITE_DEV_PORT || 3001)
+  const microPreviewPort = Number(env.VITE_GATEX_MICRO_PREVIEW_PORT || 3012)
   // The in-browser mock exists only in the dev server and only on request (VITE_GATEX_MOCK=1).
   // `vite build` always compiles the flag to `false`, so the mock is removed from production bundles.
   const mock = command === 'serve' && env.VITE_GATEX_MOCK === '1'
+  const portalConfig = command === 'serve' ? loadPortalConfigForDevelopment() : undefined
+  const development = portalConfig?.development
+  const developmentRouting = asDevelopmentRouting(development)
+  const gatexProxy = development
+    ? gatexDevProxyRules(
+        {
+          contextPath: development.portal.contextPath,
+          routePrefix: development.apps.gatex.routePrefix,
+          apiBaseURL: development.apps.gatex.apiBaseURL
+        },
+        backendUrl,
+        `http://localhost:${microPreviewPort}`
+      )
+    : {}
+  const aistackProxy = development && portalConfig
+    ? aistackDevProxyRules(
+        development.apps.aistack,
+        portalConfig.apps.aistack.devEntry,
+        portalConfig.apps.aistack.basePath ?? '/token',
+        aistackBackendUrl
+      )
+    : {}
 
   return {
     // The production build is served under a configurable context path (backend gatex.context_path, default
     // /gatex): it is built with this placeholder base, which the server replaces in the files when it starts
-    // (backend/internal/web/context_path.go). The dev server runs at the root.
-    base: command === 'build' ? '/__GATEX_BASE__/' : '/',
+    // (backend/internal/web/context_path.go). The dev server serves the Portal under the configured context.
+    base: command === 'build' ? '/__GATEX_BASE__/' : development ? withTrailingSlash(development.portal.contextPath) : '/',
     plugins: [
       vue(),
       aistackDevAutoLogin({
         enabled: env.AISTACK_DEV_AUTO_LOGIN === '1',
         account: env.AISTACK_DEV_ACCOUNT ?? '',
         password: env.AISTACK_DEV_PASSWORD ?? '',
-        backendOrigin: aistackBackendUrl
+        backendOrigin: aistackBackendUrl,
+        development: developmentRouting
       }),
-      portalHistoryFallback(),
+      portalHistoryFallback(developmentRouting),
     ],
     define: { __GATEX_MOCK__: JSON.stringify(mock) },
     resolve: {
@@ -67,8 +119,10 @@ export default defineConfig(({ mode, command }) => {
       // The compliance statement is the repository's own document (docs/legal), imported as text.
       fs: { allow: [resolve(__dirname), resolve(__dirname, '..', 'docs', 'legal')] },
       proxy: {
-        '/api': { target: backendUrl, changeOrigin: true },
+        ...gatexProxy,
+        ...aistackProxy,
         '/token/api/': { target: aistackBackendUrl, changeOrigin: true },
+        '/api': { target: backendUrl, changeOrigin: true },
         '/v1': { target: backendUrl, changeOrigin: true },
         '/setup': { target: backendUrl, changeOrigin: true }
       }

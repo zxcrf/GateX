@@ -54,6 +54,9 @@ type GateXFrontendServer struct {
 	consoleEnabled bool
 	// contextPath is "/" or "/gatex" (no trailing slash).
 	contextPath string
+	// portalContextPath is the derived Portal base prefix (e.g. "/portal") when
+	// PORTAL_CONTEXT_PATH/AISTACK_CONTEXT_PATH activate the composed-prefix scheme; "" otherwise.
+	portalContextPath string
 }
 
 // NewGateXFrontendServer builds the dual-SPA server from the embedded dist and gatexdist trees.
@@ -85,6 +88,14 @@ func newGateXFrontendServer(consoleFS, appFS fs.FS, settings PublicSettingsProvi
 	appFS, err = withContextBase(appFS, contextBase(contextPath))
 	if err != nil {
 		return nil, err
+	}
+	if portalCtx, aistackCtx, enabled := portalPathOverrides(); enabled {
+		s.portalContextPath = portalCtx
+		if base, readErr := fs.ReadFile(appFS, "portal.config.json"); readErr == nil {
+			if derived, deriveErr := derivePortalConfig(base, contextPath, portalCtx, aistackCtx); deriveErr == nil {
+				appFS = withPortalConfigOverride(appFS, derived)
+			}
+		}
 	}
 	app, err := newFrontendServerFromFS(appFS, settings, overrideRoot, nil)
 	if err != nil {
@@ -157,10 +168,15 @@ func withSources(fields []string, add ...string) []string {
 	return fields
 }
 
-// isPortalPath reports whether a page request belongs to the Portal: /app and below, and the site
+// isPortalPath reports whether a page request belongs to the Portal: the authored /app and below,
+// the derived portal context (e.g. /portal) when the composed-prefix scheme is enabled, and the site
 // root unless the GateX app itself lives there.
 func (s *GateXFrontendServer) isPortalPath(p string) bool {
 	if p == "/app" || strings.HasPrefix(p, "/app/") {
+		return true
+	}
+	if s.portalContextPath != "" && s.portalContextPath != "/" &&
+		(p == s.portalContextPath || strings.HasPrefix(p, s.portalContextPath+"/")) {
 		return true
 	}
 	return p == "/" && s.contextPath != "/" && s.contextPath != ""

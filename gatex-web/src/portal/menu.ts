@@ -1,7 +1,12 @@
 import type { MenuItem } from '@/navigation/menu'
+import {
+  defaultPortalConfig,
+  getDevelopmentPortalConfig,
+  getPortalConfig
+} from './config'
 
-export function gatexPortalPath(path: string): string {
-  return `/app/gatex${path}`
+export function gatexPortalPath(path: string, routePrefix = defaultPortalConfig.apps.gatex.routePrefix): string {
+  return `${routePrefix}${path}`
 }
 
 // Portal 独立维护菜单顺序。新增 AIStack 分区或页面时直接插入对应位置，不修改 GateX 的 navigation/menu.ts。
@@ -150,3 +155,35 @@ export const portalMenu: MenuItem[] = [
     ]
   }
 ]
+
+export function createPortalMenu(config = getPortalConfig(), dev = import.meta.env.DEV): MenuItem[] {
+  const development = dev ? getDevelopmentPortalConfig(config) : undefined
+  const replacements = [
+    [
+      defaultPortalConfig.apps.gatex.routePrefix,
+      development ? development.apps.gatex.routePrefix : config.apps.gatex.routePrefix
+    ],
+    [
+      defaultPortalConfig.apps.aistack.routePrefix,
+      development ? development.apps.aistack.routePrefix : config.apps.aistack.routePrefix
+    ]
+  ] as const
+  if (replacements.every(([source, target]) => source === target)) return portalMenu
+
+  const replacePrefix = (value: string) => {
+    for (const [source, target] of replacements) {
+      if (value === source || value.startsWith(`${source}/`)) {
+        return `${target}${value.slice(source.length)}`
+      }
+    }
+    return value
+  }
+  const mapItem = (item: MenuItem): MenuItem => ({
+    ...item,
+    ...(typeof item.to === 'string' ? { to: replacePrefix(item.to) } : {}),
+    ...(item.toFor ? { toFor: item.toFor.map((target) => ({ ...target, to: typeof target.to === 'string' ? replacePrefix(target.to) : target.to })) } : {}),
+    ...(item.activeFor ? { activeFor: item.activeFor.map(replacePrefix) } : {}),
+    ...(item.children ? { children: item.children.map(mapItem) } : {})
+  })
+  return portalMenu.map(mapItem)
+}
