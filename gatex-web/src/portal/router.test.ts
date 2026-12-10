@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import { routes as gatexRoutes } from '@/router/routes'
-import type { MenuItem } from '@/navigation/menu'
-import { portalRoutes, router } from './router'
-import { portalMenu } from './menu'
+import { menuAnswer } from './__tests__/menuFixture'
+import { applyMenuRoutes, portalRoutes, router } from './router'
+import { toMenuItems } from './menu'
 
 describe('Portal GateX routes', () => {
   it('registers every public GateX component route with its original metadata', () => {
@@ -48,18 +48,17 @@ describe('Portal AIStack routes', () => {
     push.mockRestore()
   })
 
-  it('registers every AIStack menu leaf with its own header title', () => {
-    const leaves: MenuItem[] = portalMenu.flatMap((group) => group.children ?? [group])
-    for (const leaf of leaves.filter((item) => String(item.to).startsWith('/app/aistack/'))) {
-      const match = portalRoutes.find((route) => route.path === String(leaf.to))
-      expect(match, String(leaf.to)).toBeDefined()
-      expect(match?.meta?.titleKey).toBe(leaf.labelKey)
-    }
-  })
+  it('gives the menu’s AIStack pages their own title, also the one opened before the menu was read', async () => {
+    await router.push('/app/aistack/admin/gpu-instances?page=2')
+    expect(document.title).not.toContain('GPU 实例')
 
-  it('updates the document title on direct AIStack navigation', async () => {
-    await router.push('/app/aistack/admin/gpu-instances')
-
+    await applyMenuRoutes(toMenuItems(menuAnswer('platform_admin')))
     expect(document.title).toBe('GPU 实例 · AIStack')
+    expect(router.currentRoute.value.fullPath).toBe('/app/aistack/admin/gpu-instances?page=2')
+    expect(router.resolve('/app/aistack/admin/models/benchmark').meta.titleKey).toBe('nav.aistackBenchmarkTasks')
+
+    // The next identity's menu has none of them.
+    await applyMenuRoutes(toMenuItems(menuAnswer('team_member')))
+    expect(router.resolve('/app/aistack/admin/models/benchmark').meta.titleKey).toBe('nav.aistackAdmin')
   })
 })

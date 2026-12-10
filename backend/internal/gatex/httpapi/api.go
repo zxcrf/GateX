@@ -194,6 +194,7 @@ func (a *API) Register(r gin.IRouter) {
 	}
 	tm.Use(a.scope.TeamScope())
 	tm.GET("/context", a.context)
+	tm.GET("/menu", a.portalMenuOf)
 	// Open to every team identity, members included: who may read which body is
 	// decided per record (usage.Service.RecordBody), not by role.
 	tm.GET("/usage-records/:id/body", a.d.Heavy, a.usageRecordBody)

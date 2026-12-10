@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { i18n } from '@/i18n'
-import { portalMenu } from '@/portal/menu'
+import { toMenuItems } from '@/portal/menu'
+import { menuAnswer } from '@/portal/__tests__/menuFixture'
 import type { MenuItem } from '@/navigation/menu'
 
 function leafItems(items: MenuItem[]): MenuItem[] {
@@ -9,7 +10,7 @@ function leafItems(items: MenuItem[]): MenuItem[] {
 
 describe('AIStack portal header descriptions', () => {
   it('resolves a navDesc key for every AIStack menu label', () => {
-    const leaves = leafItems(portalMenu).filter((item) => String(item.labelKey).startsWith('nav.aistack'))
+    const leaves = leafItems(toMenuItems(menuAnswer('platform_admin'))).filter((item) => String(item.labelKey).startsWith('nav.aistack'))
     expect(leaves.length).toBeGreaterThan(0)
     for (const leaf of leaves) {
       const descKey = String(leaf.labelKey).replace(/^nav\./, 'navDesc.')

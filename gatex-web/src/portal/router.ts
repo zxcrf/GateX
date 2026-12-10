@@ -1,7 +1,7 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { routes as gatexRoutes } from '@/router/routes'
 import { i18n } from '@/i18n'
-import { gatexPortalPath, portalMenu } from './menu'
+import { gatexPortalPath } from './menu'
 import type { MenuItem } from '@/navigation/menu'
 
 const microAppHost = () => import('@/micro/MicroAppHost.vue')
@@ -26,28 +26,12 @@ function collectLeafMenuItems(items: MenuItem[]): MenuItem[] {
   return items.flatMap((item) => (item.children ? collectLeafMenuItems(item.children) : [item]))
 }
 
-const aistackLeaves = collectLeafMenuItems(portalMenu).filter((item) =>
-  String(item.to).startsWith('/app/aistack/')
-)
-
-const aistackPortalRoutes: RouteRecordRaw[] = aistackLeaves.map((item) => ({
-  path: String(item.to),
-  component: microAppHost,
-  props: { app: 'aistack', navigate: (path: string) => router.push(path) },
-  meta: {
-    titleKey: item.labelKey,
-    app: 'aistack',
-    ...(item.roles ? { roles: item.roles } : {}),
-    layout: 'app'
-  }
-}))
-
 export const portalRoutes: RouteRecordRaw[] = [
   { path: '/', redirect: '/app/gatex/dashboard' },
   { path: '/portal', redirect: '/app/gatex/dashboard' },
   ...integratedGatexRoutes,
   { path: '/app/gatex/:pathMatch(.*)*', component: microAppHost, meta: { titleKey: 'nav.dashboard', app: 'gatex' } },
-  ...aistackPortalRoutes,
+  // AIStack's pages: the menu's get a route of their own for the title (applyMenuRoutes), the rest land here.
   {
     path: '/app/aistack/:pathMatch(.*)*',
     component: microAppHost,
@@ -60,6 +44,26 @@ export const router = createRouter({
   history: createWebHistory(),
   routes: portalRoutes
 })
+
+let removeMenuRoutes: Array<() => void> = []
+
+/** Routes for the AIStack pages of the menu just read, replacing the previous menu's. */
+export async function applyMenuRoutes(items: MenuItem[]): Promise<void> {
+  removeMenuRoutes.forEach((remove) => remove())
+  removeMenuRoutes = collectLeafMenuItems(items)
+    .filter((item) => String(item.to).startsWith('/app/aistack/'))
+    .map((item) =>
+      router.addRoute({
+        path: String(item.to),
+        component: microAppHost,
+        props: { app: 'aistack', navigate: (path: string) => router.push(path) },
+        meta: { titleKey: item.labelKey, app: 'aistack', layout: 'app' }
+      })
+    )
+  // A page opened before the menu was read is on the catch-all: resolve it again for its title.
+  const { path, query, hash } = router.currentRoute.value
+  if (path.startsWith('/app/aistack/')) await router.replace({ path, query, hash, force: true })
+}
 
 router.afterEach((to) => {
   document.title = to.meta.titleKey ? `${i18n.global.t(to.meta.titleKey)} · AIStack` : 'AIStack'

@@ -190,6 +190,14 @@ npm run build           # Next standalone
 /remotes/aistack/*（AIStack micro 静态）
 ```
 
+### 6.1 Portal 菜单由接口提供
+
+`GET /api/v1/gatex/team/menu` 按登录人在当前团队的角色（`platform_admin`、`team_admin`、`team_member`）返回菜单。Portal 侧栏和 AIStack 页面的标题都取自它，前端不再写死菜单。
+
+- 菜单内容在 `backend/internal/gatex/httpapi/portal_menu.json`，随后端编译。`roles` 写谁能看到（不写就是都能看到），`path_for` 写某个角色打开的是另一个地址。
+- 接口返回的是菜单名的 i18n 键（`label_key`），加菜单时在 `gatex-web/src/i18n/zh-CN.ts` 补上名称。
+- 菜单只决定显示什么，不是权限控制；每个页面的接口各自校验权限。
+
 ## 7. AIStack micro 构建说明
 
 - 产物：`micro-dist/aistack-micro.js` + `token-ops-frontend.css` + `micro.html`（build 时生成）。
