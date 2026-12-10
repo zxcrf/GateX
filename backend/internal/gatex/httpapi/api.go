@@ -19,6 +19,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/ratelimit"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/reqlog"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/routing"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/sso"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/subplans"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/teamsvc"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/usage"
@@ -129,6 +130,9 @@ type Deps struct {
 	// QoS manages scenario concurrency queues, VIPs, and per-model quotas.
 	// Optional: without it the /admin/qos and /team/qos routes are not mounted.
 	QoS *qos.Service
+	// SSO is the OpenID issuer for the Portal's embedded apps. Optional:
+	// without it /sso/* and /team/sso/ticket are not mounted.
+	SSO *sso.Issuer
 	// Live is the deployment's in-flight requests. Optional: without it
 	// /admin/dashboard/live is not mounted.
 	Live LiveSource
@@ -233,6 +237,7 @@ func (a *API) Register(r gin.IRouter) {
 	mgr.GET("/members/:id/transfers", a.memberTransfers)
 	a.registerGrants(mgr)
 	a.registerPlansTeam(tm)
+	a.registerSSO(root, tm)
 
 	ad := root.Group("/admin", a.d.AdminAuth, a.d.Global)
 	if a.d.AuditLog != nil {

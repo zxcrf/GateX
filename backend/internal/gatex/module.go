@@ -38,6 +38,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/reqlog"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/routing"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/session"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/sso"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/store"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/subplans"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/syssettings"
@@ -164,6 +165,9 @@ type Options struct {
 	// default; the platform administrator can switch it at runtime). It is
 	// independent of RequestLog.
 	LogMirror logmirror.Config
+	// SSO is the OpenID issuer for the Portal's embedded apps (gatex.sso.*);
+	// nil when off.
+	SSO *sso.Issuer
 	// LogMirrorPoll overrides how often the runtime setting is read (default
 	// logmirror.PollInterval; tests shorten it).
 	LogMirrorPoll time.Duration
@@ -517,7 +521,7 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		BodyLimit: o.BodyLimit, Audit: st, RequestLogStats: m.RequestLogStats, RequestLogEnabled: m.requestLogEnabled,
 		RequestLogRetention: m.retentionStore, SystemSettings: sys, SMTP: smtp, UsageAudit: usageAudit, Catalog: m.Catalog,
 		Providers: m.Providers, AccountLoad: d.AccountLoad, PauseProbes: probes, Grants: m.Grants, Plans: m.Plans,
-		Routing: m.Routing, RoutingHealthDropped: m.RoutingHealth.DroppedSamples, QoS: m.QoS})
+		Routing: m.Routing, RoutingHealthDropped: m.RoutingHealth.DroppedSamples, QoS: m.QoS, SSO: o.SSO})
 	if err != nil {
 		return nil, fmt.Errorf("gatex: http api: %w", err)
 	}
