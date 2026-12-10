@@ -52,6 +52,6 @@ GateX 的账号只能读写 AIStack 那三张表的数据，不能改表结构�
 | 补字段、改表名、换身份表 | 完成 |
 | 测试环境合库 | 完成（2026-12-10，GateX `b3ba2b525`、AIStack `488b24f96`） |
 | 建人只在 GateX：AIStack 关入口、补建钱包和 GPUStack 账号 | 未做 |
-| 登录：两边共用登录状态，去掉单点登录（portal-deployment.md 5.7） | 代码完成 |
+| 登录：两边共用登录状态，去掉单点登录（portal-deployment.md 5.7） | 测试环境已部署（GateX `3547216ed`、AIStack `5983b35cf`），待人工登录验证 |
 | 审计：GateX 的管理操作写进 AIStack 的 `audit_logs` | 未做 |
 | 生产（DMZ） | 等测试环境跑稳 |
