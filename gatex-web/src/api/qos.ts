@@ -25,7 +25,7 @@ export const QOS_LIMITS = {
   nameMax: 100,
   descMax: 500,
   minWaitSeconds: 1,
-  maxWaitSeconds: 45,
+  maxWaitSeconds: 2_147_483_647,
   streamPingDelaySeconds: 12
 } as const
 
@@ -205,6 +205,9 @@ export interface QoSQueueMetrics {
   overflow_total: number
   queue_full_total: number
   rejected_total: number
+  timeout_rejected_total?: number
+  busy_rejected_total?: number
+  no_capacity_rejected_total?: number
   shadow_total: number
   shadow_would_block_total: number
   shadow_would_block_rate: number

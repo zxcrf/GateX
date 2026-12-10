@@ -1,6 +1,8 @@
 package qos
 
 import (
+	"bytes"
+	"encoding/json"
 	"strings"
 	"time"
 )
@@ -24,15 +26,80 @@ type OverrideQuota struct {
 type ModelPrimarySourceState struct {
 	AccountID              int64
 	AccountName            string
+	UpstreamModel          string
 	Status                 string
 	Schedulable            bool
 	Concurrency            int
 	RateLimitResetAt       *time.Time
 	OverloadUntil          *time.Time
 	TempUnschedulableUntil *time.Time
+	ModelRateLimits        map[string]time.Time
 }
 
-// IsHealthy reports whether the upstream account is currently schedulable.
+// parseModelRateLimits parses accounts.extra["model_rate_limits"] JSON into a
+// canonical lowercased scope -> resetAt map, silently skipping malformed entries.
+func parseModelRateLimits(raw []byte) map[string]time.Time {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || bytes.Equal(trimmed, []byte("{}")) {
+		return nil
+	}
+	var entries map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &entries); err != nil || len(entries) == 0 {
+		return nil
+	}
+	var out map[string]time.Time
+	for scope, val := range entries {
+		k := strings.ToLower(strings.TrimSpace(scope))
+		if k == "" {
+			continue
+		}
+		var obj struct {
+			ResetAt string `json:"rate_limit_reset_at"`
+		}
+		var ts string
+		if err := json.Unmarshal(val, &obj); err == nil && strings.TrimSpace(obj.ResetAt) != "" {
+			ts = strings.TrimSpace(obj.ResetAt)
+		} else {
+			var bare string
+			if err := json.Unmarshal(val, &bare); err == nil {
+				ts = strings.TrimSpace(bare)
+			}
+		}
+		if ts == "" {
+			continue
+		}
+		parsed, err := time.Parse(time.RFC3339, ts)
+		if err != nil {
+			parsed, err = time.Parse(time.RFC3339Nano, ts)
+		}
+		if err != nil {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]time.Time, len(entries))
+		}
+		out[k] = parsed
+	}
+	return out
+}
+
+func normalizeModelRateScope(model string) string {
+	normalized := strings.ToLower(strings.TrimSpace(model))
+	if idx := strings.LastIndex(normalized, "/publishers/google/models/"); idx != -1 {
+		normalized = normalized[idx+len("/publishers/google/models/"):]
+	} else if idx := strings.LastIndex(normalized, "/publishers/anthropic/models/"); idx != -1 {
+		normalized = normalized[idx+len("/publishers/anthropic/models/"):]
+	} else if idx := strings.LastIndex(normalized, "/models/"); idx != -1 {
+		normalized = normalized[idx+len("/models/"):]
+	} else {
+		normalized = strings.TrimPrefix(normalized, "publishers/google/models/")
+		normalized = strings.TrimPrefix(normalized, "publishers/anthropic/models/")
+		normalized = strings.TrimPrefix(normalized, "models/")
+	}
+	return normalized
+}
+
+// IsHealthy reports whether the upstream account is currently schedulable at the account level.
 func (s ModelPrimarySourceState) IsHealthy(now time.Time) bool {
 	if s.Status != "active" || !s.Schedulable {
 		return false
@@ -45,6 +112,50 @@ func (s ModelPrimarySourceState) IsHealthy(now time.Time) bool {
 	}
 	if s.TempUnschedulableUntil != nil && now.Before(*s.TempUnschedulableUntil) {
 		return false
+	}
+	return true
+}
+
+// IsHealthyForModel reports whether the upstream source is currently schedulable
+// for modelCode, checking both account-level pauses and model-scoped rate limits.
+func (s ModelPrimarySourceState) IsHealthyForModel(modelCode string, now time.Time) bool {
+	if !s.IsHealthy(now) {
+		return false
+	}
+	if len(s.ModelRateLimits) == 0 {
+		return true
+	}
+	u := strings.ToLower(strings.TrimSpace(s.UpstreamModel))
+	c := strings.ToLower(strings.TrimSpace(modelCode))
+
+	isLimited := func(key string) bool {
+		if key == "" {
+			return false
+		}
+		resetAt, ok := s.ModelRateLimits[key]
+		return ok && now.Before(resetAt)
+	}
+
+	if isLimited(u) || isLimited(c) || isLimited("aicredits") {
+		return false
+	}
+	if (strings.Contains(u, "fable") || strings.Contains(c, "fable")) && isLimited("claude-fable-5") {
+		return false
+	}
+	for _, m := range [2]string{u, c} {
+		if m == "" {
+			continue
+		}
+		norm := normalizeModelRateScope(m)
+		if norm != m && isLimited(norm) {
+			return false
+		}
+		if strings.HasPrefix(norm, "gemini-") && !strings.Contains(norm, "-image") && isLimited("antigravity:gemini") {
+			return false
+		}
+		if (norm == "gemini-4-argon" || strings.HasPrefix(norm, "gemini-4-argon-")) && isLimited("antigravity:gemini:argon") {
+			return false
+		}
 	}
 	return true
 }
@@ -82,7 +193,7 @@ func (m *ModelSnapshot) ComputeRawCapacity(now time.Time) (rawCM int, passthroug
 	sum := 0
 	hasUnlimited := false
 	for _, ps := range m.PrimarySources {
-		healthy := ps.IsHealthy(now)
+		healthy := ps.IsHealthyForModel(m.Code, now)
 		health := "unschedulable"
 		if ps.Status == "error" || ps.Status == "disabled" {
 			health = ps.Status

@@ -52,7 +52,7 @@ export default {
     queuedOverflow: '累计排队 / 溢出',
     queuedOverflowSub: '本节点累计 · 等待 / 超时切备源',
     blockedTotal: '异常拒载（本节点）',
-    blockedSub: '含排队超时 {timeout} · 队列满 {queueFull}'
+    blockedSub: '超时 {timeout} · 满队 {queueFull} · 忙拒 {busy} · 无容量 {noCap}'
   },
   actions: {
     panorama: '并发拓扑',
@@ -94,10 +94,16 @@ export default {
   noPolicy: '沿用全局默认',
   waitSecondsUnit: '{n} 秒',
   waitingBadge: '排队 {n}',
+  liveInflight: '在途 {n}',
+  liveWaitingZero: '排队 0',
+  liveBreakdownTitle: '全平台按模型分布',
+  liveBreakdownSlots: '在途 {inflight}（保底 {min} · 上限 {max}）',
+  liveBreakdownUnlimited: '在途 {inflight}（不限槽位）',
+  liveBreakdownMore: '其余 {n} 个模型略',
   overflow: {
     fallback: '排队超时切备源',
-    retry_pool: '回重试池',
-    fail_fast: '快速失败'
+    retry_pool: '返回 429（调用方重试）',
+    fail_fast: '返回 429（快速拒载）'
   },
   deleteBlockedDefault: '兜底默认队列不可删除',
   disableBlockedDefault: '兜底默认队列不可停用',
@@ -140,10 +146,10 @@ export default {
     descriptionPlaceholder: '描述适用场景与 SLA 预期',
     priority: '队列优先级（1 最高 ~ 4 最低）',
     priorityHint: '优先级高的队列优先获得空闲共享槽位，且突发回补时排在前面',
-    maxWaitSeconds: '最大排队等待秒数（1–45s）',
-    maxWaitHint: '流式请求超过 12 秒会自动发送心跳帧防止断连；超时则按溢出动作处理',
+    maxWaitSeconds: '最大排队等待秒数（秒）',
+    maxWaitHint: '流式请求超过 12 秒会自动发心跳帧防止断连；超时按下方溢出策略处理。注：跨模型回退采用非阻塞抢槽，不进入目标模型等待队列。',
     overflowMode: '超时 / 满额溢出策略',
-    overflowHint: '仅在本队列排队超过上方最大等待时间后触发；如需在主用响应变慢时提前切备源，请在「调度策略」中开启慢响应自动溢出。',
+    overflowHint: '仅在本队列排队超过上方最大等待时间后触发：选「排队超时切备源」会切入同模型备源；其余两项均直接返回 HTTP 429（带 Retry-After: 1，由调用方决定是否重试，网关内部无异步重试队列）。如需主用变慢时提前切备源，请在「调度策略」中开启慢响应自动溢出。',
     overflowFallbackGuide: '需在「模型目录 → 编辑模型 → 兜底策略 → 1. 同模型弹性兜底」中添加备用渠道（且渠道并发上限需 > 0）后才可切入。',
     overflowCatalogLink: '去模型目录配置备源',
     routingPolicy: '关联调度策略',
@@ -233,7 +239,8 @@ export default {
       hotSubActive: '{n} 个 ≥80% 或排队 · 点击筛选',
       hotSubIdle: '均低于 80% · 无排队',
       blockedTitle: '累计溢出 / 拒载',
-      blockedSub: '切备源 {overflow} · 超时 {timeout} · 满队 {queueFull}'
+      blockedSub: '切备源 {overflow} · 超时 {timeout} · 满队 {queueFull} · 忙拒 {busy}',
+      blockedSubWithNoCap: '切备源 {overflow} · 超时 {timeout} · 满队 {queueFull} · 忙拒 {busy} · 无容量 {noCap}'
     },
     toolbar: {
       searchPlaceholder: '搜索模型编码或上游节点…',
@@ -264,6 +271,9 @@ export default {
     card: {
       priority: 'P{n}',
       inflightInline: '在途 {n}',
+      totalInflightInline: '总在途 {n}',
+      totalInflightHint: '全模型在途汇总：{list}',
+      totalInflightZeroHint: '全模型在途汇总：0',
       quotaPct: '保底 {min}% · 上限 {max}%',
       hardReserve: '独占保底',
       defaultTag: '兜底默认',
@@ -292,10 +302,10 @@ export default {
       singleModel: '{n} 个模型',
       ctxOff: '此模型未启用排队',
       ctxMemberCap: '按成员限额放行',
-      ctxInModel: '在 {code}',
+      ctxInModel: '锁定模型：{code}',
       ctxSlotsUnlimited: '在途 {inflight}（不限槽位）',
-      ctxSlotsRange: '{inflight} / {min}~{max} 槽',
-      ctxSlotsRangePct: '{inflight} / {min}~{max} 槽 ({pct}%)'
+      ctxSlotsRange: '本模型在途 {inflight} · 保底 {min} · 上限 {max} 槽',
+      ctxSlotsRangePct: '在途 {inflight} · 保底 {min} · 上限 {max} 槽 ({pct}%)'
     },
     scale: {
       emptyModels: '没有匹配的对外模型',
@@ -324,6 +334,7 @@ export default {
       noWaitSamples: '无排队',
       chainTitle: '上游供给与三级兜底链',
       chainCounters: '本节点累计：排队 {enqueued} · 溢出 {overflow} · 拒载 {rejected}',
+      chainRejectBreakdown: '（超时 {timeout} / 满队 {queueFull} / 忙拒 {busy} / 无容量 {noCap}）',
       step1Title: '1. 主用节点（决定并发上限）',
       step1Sub: '点击节点看共享情况',
       noPrimarySources: '暂无主用节点',
@@ -331,6 +342,7 @@ export default {
       noFallbackSources: '未配置同模型弹性兜底（可在「模型目录 → 编辑模型 → 兜底策略」中添加同模型备用渠道）',
       step3Title: '3. 跨模型回退（主池和备源均不可用时）',
       noCrossFallbacks: '未配置跨模型回退',
+      crossFallbackNonBlockingNote: '提示：跨模型回退采用非阻塞抢槽（不进入目标模型等待队列），目标模型满载时直接返回 429 忙拒以防雪崩。',
       switchInspect: '切换查看',
       priorityOrder: '顺序 #{n}',
       queueRulesTitle: '队列运行规则',
@@ -341,8 +353,8 @@ export default {
       ruleSoftDesc: '闲时允许高优先级队列临时借用空闲槽位',
       ruleWaitTitle: '排队与超时策略',
       ruleWaitVal: '最长等 {sec} 秒 → {overflow}',
-      ruleWaitFallbackDesc: '超时后直切「模型目录」中配置的兜底备源',
-      ruleWaitOtherDesc: '超过等待时长按配置策略处理',
+      ruleWaitFallbackDesc: '本模型排队超时后直切「模型目录」中配置的同模型兜底备源（跨模型回退走非阻塞抢槽，不进目标模型排队）',
+      ruleWaitOtherDesc: '本模型排队超时后返回 HTTP 429（带 Retry-After: 1），由调用方决定是否重试；跨模型回退走非阻塞抢槽，不进目标模型排队',
       rulePolicyTitle: '关联调度策略',
       rulePolicyDesc: '控制内网隔离、VIP 高速筛选与慢响应溢出',
       ruleKeysTitle: '绑定 API Key 与单 Key 上限',
@@ -410,6 +422,8 @@ export default {
     rule2Desc: 'VIP 请求在同一队列内可排在普通请求之前优先获得槽位；同时普通请求具备防饿死老化机制，不会被插队无限延迟。',
     rule3Title: '3. 独占保底、波谷借用与容量防抖',
     rule3Desc: '未开启硬预留的保底槽位在空闲时可被他队借用至上限，突发时按 P1→P4 立即回补；节点故障或降容立即生效，恢复时延迟 30 秒再扩容，避免频繁波动。',
+    rule4Title: '4. 跨模型回退默认不进排队（防雪崩保护）',
+    rule4Desc: '主模型不可用触发「跨模型回退」切往备模型时，按防雪崩策略采用非阻塞抢槽：备模型有空槽立即执行，满载则直接返回 429 忙拒（不进入备模型等待队列，避免大池流量瞬间拖垮小池备模型）。',
     form: {
       createTitle: '新建预设模板',
       editTitle: '编辑模板 · {name}',
@@ -424,7 +438,7 @@ export default {
     codeTaken: '编码已被占用',
     nameTaken: '名称已存在',
     priorityInvalid: '优先级必须为 1–4 整数',
-    waitInvalid: '最大等待秒数必须为 1–45 整数',
+    waitInvalid: '最大等待秒数必须为大于等于 1 的整数',
     minPctInvalid: '保底比例必须为 0–100 整数',
     minPctExceeded: '超过剩余可分配保底额度',
     maxPctInvalid: '上限必须 >= 保底比例且 <= 100',

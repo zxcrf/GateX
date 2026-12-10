@@ -52,6 +52,7 @@ describe('QoSPanoramaView', () => {
 
     const kpiTitles = $$('[data-test=panorama-kpis] [data-test=stat-title]').map((el) => el.textContent!.trim())
     expect(kpiTitles).toEqual(['上游物理并发（在途 / 上限）', '当前排队请求', '高负载 / 排队模型', '累计溢出 / 拒载'])
+    expect($$('[data-test=panorama-kpis] [data-test=stat-sub]')[3]!.textContent).toContain('忙拒')
 
     expect($('[data-test=panorama-col-queues]')!.textContent).toContain('资源队列')
     expect($('[data-test=panorama-col-queues]')!.textContent).toContain('未接管')
@@ -87,6 +88,7 @@ describe('QoSPanoramaView', () => {
     await waitFor(() => $('[data-test=panorama-detail-title]')?.textContent?.trim() === 'gpt-5')
     expect($('[data-test=panorama-detail]')!.textContent).toContain('上游供给与三级兜底链')
     expect($('[data-test=panorama-detail]')!.textContent).toContain('gpt-4o')
+    expect($('[data-test=panorama-cross-fallback-note]')!.textContent).toContain('非阻塞')
 
     // Click provider inside detail or card detail button -> shows provider shared models
     click($('[data-test=panorama-detail-close]'))

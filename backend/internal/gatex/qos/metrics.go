@@ -15,14 +15,17 @@ type metricsKey struct {
 }
 
 type queueCounter struct {
-	admitted         atomic.Int64
-	enqueued         atomic.Int64
-	timeout          atomic.Int64
-	overflow         atomic.Int64
-	queueFull        atomic.Int64
-	rejected         atomic.Int64
-	shadowTotal      atomic.Int64
-	shadowWouldBlock atomic.Int64
+	admitted           atomic.Int64
+	enqueued           atomic.Int64
+	timeout            atomic.Int64
+	timeoutRejected    atomic.Int64
+	overflow           atomic.Int64
+	queueFull          atomic.Int64
+	busyRejected       atomic.Int64
+	noCapacityRejected atomic.Int64
+	rejected           atomic.Int64
+	shadowTotal        atomic.Int64
+	shadowWouldBlock   atomic.Int64
 
 	mu      sync.Mutex
 	samples [waitSampleRingSize]int64
@@ -123,10 +126,10 @@ func (r *metricsRegistry) cmChanges(model string) int64 {
 }
 
 type queueCounterSnap struct {
-	admitted, enqueued, timeout, overflow, queueFull, rejected int64
-	shadowTotal, shadowWouldBlock                              int64
-	shadowRate                                                 float64
-	p50Ms, p95Ms                                               int64
+	admitted, enqueued, timeout, timeoutRejected, overflow, queueFull, busyRejected, noCapacityRejected, rejected int64
+	shadowTotal, shadowWouldBlock                                                                                 int64
+	shadowRate                                                                                                    float64
+	p50Ms, p95Ms                                                                                                  int64
 }
 
 func (r *metricsRegistry) readQueue(model string, queueID int64) queueCounterSnap {
@@ -146,16 +149,19 @@ func (r *metricsRegistry) readQueue(model string, queueID int64) queueCounterSna
 	}
 	p50, p95 := c.percentiles()
 	return queueCounterSnap{
-		admitted:         c.admitted.Load(),
-		enqueued:         c.enqueued.Load(),
-		timeout:          c.timeout.Load(),
-		overflow:         c.overflow.Load(),
-		queueFull:        c.queueFull.Load(),
-		rejected:         c.rejected.Load(),
-		shadowTotal:      st,
-		shadowWouldBlock: sb,
-		shadowRate:       rate,
-		p50Ms:            p50,
-		p95Ms:            p95,
+		admitted:           c.admitted.Load(),
+		enqueued:           c.enqueued.Load(),
+		timeout:            c.timeout.Load(),
+		timeoutRejected:    c.timeoutRejected.Load(),
+		overflow:           c.overflow.Load(),
+		queueFull:          c.queueFull.Load(),
+		busyRejected:       c.busyRejected.Load(),
+		noCapacityRejected: c.noCapacityRejected.Load(),
+		rejected:           c.rejected.Load(),
+		shadowTotal:        st,
+		shadowWouldBlock:   sb,
+		shadowRate:         rate,
+		p50Ms:              p50,
+		p95Ms:              p95,
 	}
 }

@@ -20,9 +20,9 @@ func TestQoS_MigrationsConcurrentBalanceAndModelOverrideSync(t *testing.T) {
 	db := testharness.New(t)
 	ctx := context.Background()
 
-	// Migrations gatex_0029 and gatex_0030 must be safe to re-run idempotently,
+	// Migrations gatex_0029, gatex_0030, and gatex_0031 must be safe to re-run idempotently,
 	// even after renaming the default queue / templates or deleting a preset template.
-	for _, fname := range []string{"gatex_0029_routing_and_catalog_sources.sql", "gatex_0030_qos_queues.sql"} {
+	for _, fname := range []string{"gatex_0029_routing_and_catalog_sources.sql", "gatex_0030_qos_queues.sql", "gatex_0031_qos_relax_max_wait.sql"} {
 		_, err := db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE filename = $1`, fname)
 		require.NoError(t, err)
 	}
@@ -54,7 +54,7 @@ func TestQoS_MigrationsConcurrentBalanceAndModelOverrideSync(t *testing.T) {
 		Description:     qs[0].Description,
 		TemplateID:      qs[0].TemplateID,
 		Priority:        qs[0].Priority,
-		MaxWaitSeconds:  qs[0].MaxWaitSeconds,
+		MaxWaitSeconds:  180,
 		OverflowMode:    qs[0].OverflowMode,
 		MaxPct:          qs[0].MaxPct,
 		HardReserve:     qs[0].HardReserve,
@@ -67,6 +67,7 @@ func TestQoS_MigrationsConcurrentBalanceAndModelOverrideSync(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "tier1", renamedDef.Code)
 	require.Equal(t, "Tier 1 基础档", renamedDef.Name)
+	require.Equal(t, 180, renamedDef.MaxWaitSeconds)
 	_, err = svc.SetQueueEnabled(ctx, 0, defaultID, false)
 	require.ErrorIs(t, err, ErrDefaultQueueLocked)
 	require.ErrorIs(t, svc.DeleteQueue(ctx, defaultID), ErrDefaultQueueLocked)
@@ -78,7 +79,7 @@ func TestQoS_MigrationsConcurrentBalanceAndModelOverrideSync(t *testing.T) {
 		Name:                   tpls[0].Name,
 		Description:            tpls[0].Description,
 		DefaultPriority:        tpls[0].DefaultPriority,
-		DefaultMaxWaitSeconds:  tpls[0].DefaultMaxWaitSeconds,
+		DefaultMaxWaitSeconds:  300,
 		DefaultOverflowMode:    tpls[0].DefaultOverflowMode,
 		DefaultRoutingPolicyID: tpls[0].DefaultRoutingPolicyID,
 		DefaultProfileISL:      tpls[0].DefaultProfileISL,
@@ -89,6 +90,7 @@ func TestQoS_MigrationsConcurrentBalanceAndModelOverrideSync(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, "tier1-preset", updatedTpl.Code)
+	require.Equal(t, 300, updatedTpl.DefaultMaxWaitSeconds)
 	require.NoError(t, svc.DeleteTemplate(ctx, tpls[len(tpls)-1].ID))
 	tplsAfterDel, err := svc.ListTemplates(ctx)
 	require.NoError(t, err)

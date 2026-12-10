@@ -596,7 +596,7 @@ func (s *Service) decorate(ctx context.Context, versions map[int64]*Version) err
 		for i := range v.Sources {
 			src := &v.Sources[i]
 			a := byID[src.AccountID]
-			src.Health = HealthOf(a)
+			src.Health = HealthOfSource(a, src.UpstreamModel)
 			if a != nil {
 				src.AccountName, src.AccountPlatform, src.AccountStatus, src.Concurrency = a.Name, a.Platform, a.Status, a.Concurrency
 			}
@@ -615,6 +615,19 @@ func HealthOf(a *service.Account) string {
 	case a.Status != service.StatusActive:
 		return HealthDisabled
 	case !a.IsSchedulable():
+		return HealthUnschedulable
+	}
+	return HealthHealthy
+}
+
+// HealthOfSource derives a source's health from its account and upstream_model,
+// marking accounts with an active model-scoped rate limit as unschedulable.
+func HealthOfSource(a *service.Account, upstreamModel string) string {
+	h := HealthOf(a)
+	if h != HealthHealthy {
+		return h
+	}
+	if m := strings.TrimSpace(upstreamModel); m != "" && !a.IsSchedulableForModel(m) {
 		return HealthUnschedulable
 	}
 	return HealthHealthy

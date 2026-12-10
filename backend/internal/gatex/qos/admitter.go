@@ -140,20 +140,24 @@ func (s *Service) Admit(ctx context.Context, req AdmitRequest) (AdmitResult, err
 		}
 		// Timeout or wait queue full waiting for own per_key_max: reject with 429 (do not overflow external paid fallback for runaway key).
 		if q != nil {
+			ctr := s.metrics.counter(canonModel, q.ID)
 			var ae *AdmitError
 			if errors.As(err, &ae) && ae != nil && ae.Kind == ErrKindQueueFull {
-				s.metrics.counter(canonModel, q.ID).queueFull.Add(1)
+				ctr.queueFull.Add(1)
 			} else {
-				s.metrics.counter(canonModel, q.ID).timeout.Add(1)
+				ctr.timeout.Add(1)
+				ctr.timeoutRejected.Add(1)
 			}
-			s.metrics.counter(canonModel, q.ID).rejected.Add(1)
+			ctr.rejected.Add(1)
 		}
 		return AdmitResult{}, err
 	}
 	if !ok {
 		// Non-blocking busy on per_key_max.
 		if q != nil {
-			s.metrics.counter(canonModel, q.ID).rejected.Add(1)
+			ctr := s.metrics.counter(canonModel, q.ID)
+			ctr.busyRejected.Add(1)
+			ctr.rejected.Add(1)
 		}
 		return AdmitResult{}, &AdmitError{
 			Kind:       ErrKindQueueTimeout,
@@ -817,6 +821,7 @@ func (s *Service) admitModel(
 				MaxWaitS:  q.MaxWaitSeconds,
 			}, nil
 		}
+		ctr.noCapacityRejected.Add(1)
 		ctr.rejected.Add(1)
 		return AdmitResult{}, &AdmitError{
 			Kind:       ErrKindNoCapacity,
@@ -853,6 +858,7 @@ func (s *Service) admitModel(
 				MaxWaitS:  q.MaxWaitSeconds,
 			}, nil
 		}
+		ctr.busyRejected.Add(1)
 		ctr.rejected.Add(1)
 		return AdmitResult{}, &AdmitError{
 			Kind:       ErrKindQueueTimeout,
@@ -890,6 +896,7 @@ func (s *Service) admitModel(
 				MaxWaitS:  q.MaxWaitSeconds,
 			}, nil
 		}
+		ctr.timeoutRejected.Add(1)
 		ctr.rejected.Add(1)
 		return AdmitResult{}, &AdmitError{
 			Kind:       ErrKindQueueTimeout,
@@ -992,6 +999,7 @@ func (s *Service) admitModel(
 					MaxWaitS:  q.MaxWaitSeconds,
 				}, nil
 			}
+			ctr.noCapacityRejected.Add(1)
 			ctr.rejected.Add(1)
 			return true, AdmitResult{}, &AdmitError{
 				Kind:       ErrKindNoCapacity,
@@ -1056,6 +1064,7 @@ func (s *Service) admitModel(
 					MaxWaitS:  q.MaxWaitSeconds,
 				}, nil
 			}
+			ctr.timeoutRejected.Add(1)
 			ctr.rejected.Add(1)
 			return AdmitResult{}, &AdmitError{
 				Kind:       ErrKindQueueTimeout,

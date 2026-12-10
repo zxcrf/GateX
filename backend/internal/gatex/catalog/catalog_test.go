@@ -176,12 +176,27 @@ func TestMappingModels(t *testing.T) {
 
 func TestHealthOf(t *testing.T) {
 	future := time.Now().Add(time.Hour)
+	past := time.Now().Add(-time.Hour)
 	require.Equal(t, HealthMissing, HealthOf(nil))
 	require.Equal(t, HealthHealthy, HealthOf(&service.Account{Status: "active", Schedulable: true}))
 	require.Equal(t, HealthUnschedulable, HealthOf(&service.Account{Status: "active", Schedulable: false}))
 	require.Equal(t, HealthUnschedulable, HealthOf(&service.Account{Status: "active", Schedulable: true, RateLimitResetAt: &future}))
 	require.Equal(t, HealthError, HealthOf(&service.Account{Status: "error", Schedulable: true}))
 	require.Equal(t, HealthDisabled, HealthOf(&service.Account{Status: "inactive", Schedulable: true}))
+
+	limited := &service.Account{
+		Status:      "active",
+		Schedulable: true,
+		Extra: map[string]any{
+			"model_rate_limits": map[string]any{
+				"deepseek-r1": map[string]any{"rate_limit_reset_at": future.UTC().Format(time.RFC3339)},
+				"glm-5.3":     map[string]any{"rate_limit_reset_at": past.UTC().Format(time.RFC3339)},
+			},
+		},
+	}
+	require.Equal(t, HealthUnschedulable, HealthOfSource(limited, "deepseek-r1"))
+	require.Equal(t, HealthHealthy, HealthOfSource(limited, "glm-5.3"))
+	require.Equal(t, HealthHealthy, HealthOfSource(limited, "other-model"))
 }
 
 func TestMapPG(t *testing.T) {

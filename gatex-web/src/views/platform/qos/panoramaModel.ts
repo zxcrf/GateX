@@ -69,10 +69,20 @@ export interface PanoramaModel {
   timeoutTotal: number
   queueFullTotal: number
   rejectedTotal: number
+  timeoutRejectedTotal: number
+  busyRejectedTotal: number
+  noCapacityRejectedTotal: number
   queues: QoSQueueMetrics[]
   primarySources: PanoramaModelSourceRef[]
   fallbackSources: PanoramaModelSourceRef[]
   crossModelFallbacks: CatalogFallbackModel[]
+}
+
+export interface PanoramaQueueModelUsage {
+  model_id: number
+  model_code: string
+  inflight: number
+  waiting: number
 }
 
 export interface PanoramaQueueSummary {
@@ -82,6 +92,7 @@ export interface PanoramaQueueSummary {
   enqueuedTotal: number
   overflowTotal: number
   rejectedTotal: number
+  activeModels: PanoramaQueueModelUsage[]
 }
 
 export interface PanoramaSummary {
@@ -101,6 +112,9 @@ export interface PanoramaSummary {
   timeoutTotal: number
   queueFullTotal: number
   rejectedTotal: number
+  timeoutRejectedTotal: number
+  busyRejectedTotal: number
+  noCapacityRejectedTotal: number
 }
 
 export interface PanoramaData {
@@ -146,6 +160,34 @@ export async function fetchAllProviders(signal?: AbortSignal): Promise<ProviderI
     page += 1
   }
   return items
+}
+
+export function resolveQueueRejectionBreakdown(qm: QoSQueueMetrics): {
+  timeoutRejected: number
+  queueFull: number
+  busyRejected: number
+  noCapacityRejected: number
+} {
+  if (
+    typeof qm.timeout_rejected_total === 'number' ||
+    typeof qm.busy_rejected_total === 'number' ||
+    typeof qm.no_capacity_rejected_total === 'number'
+  ) {
+    return {
+      timeoutRejected: qm.timeout_rejected_total ?? 0,
+      queueFull: qm.queue_full_total,
+      busyRejected: qm.busy_rejected_total ?? 0,
+      noCapacityRejected: qm.no_capacity_rejected_total ?? 0
+    }
+  }
+  const timeoutRejected = Math.min(qm.timeout_total, Math.max(0, qm.rejected_total - qm.queue_full_total))
+  const busyRejected = Math.max(0, qm.rejected_total - qm.queue_full_total - timeoutRejected)
+  return {
+    timeoutRejected,
+    queueFull: qm.queue_full_total,
+    busyRejected,
+    noCapacityRejected: 0
+  }
 }
 
 function deriveProviderHealth(prov: ProviderItem | undefined, catalogHealths: SourceHealth[]): SourceHealth {
@@ -258,12 +300,19 @@ export function buildPanoramaData(input: {
     let timeoutTotal = 0
     let queueFullTotal = 0
     let rejectedTotal = 0
+    let timeoutRejectedTotal = 0
+    let busyRejectedTotal = 0
+    let noCapacityRejectedTotal = 0
     for (const qm of m.queues ?? []) {
       enqueuedTotal += qm.enqueued_total
       overflowTotal += qm.overflow_total
       timeoutTotal += qm.timeout_total
       queueFullTotal += qm.queue_full_total
       rejectedTotal += qm.rejected_total
+      const bd = resolveQueueRejectionBreakdown(qm)
+      timeoutRejectedTotal += bd.timeoutRejected
+      busyRejectedTotal += bd.busyRejected
+      noCapacityRejectedTotal += bd.noCapacityRejected
     }
 
     const isOff = m.effective_mode === 'off'
@@ -298,6 +347,9 @@ export function buildPanoramaData(input: {
       timeoutTotal,
       queueFullTotal,
       rejectedTotal,
+      timeoutRejectedTotal,
+      busyRejectedTotal,
+      noCapacityRejectedTotal,
       queues: m.queues ?? [],
       primarySources,
       fallbackSources,
@@ -353,15 +405,33 @@ export function buildPanoramaData(input: {
   })
 
   // Aggregate per-queue real-time occupancy across models.
-  const queueStats = new Map<number, { inflight: number; waiting: number; enqueued: number; overflow: number; rejected: number }>()
+  const queueStats = new Map<
+    number,
+    { inflight: number; waiting: number; enqueued: number; overflow: number; rejected: number; activeModels: PanoramaQueueModelUsage[] }
+  >()
   for (const m of sortedModels) {
     for (const qm of m.queues) {
-      const prev = queueStats.get(qm.queue_id) ?? { inflight: 0, waiting: 0, enqueued: 0, overflow: 0, rejected: 0 }
+      const prev = queueStats.get(qm.queue_id) ?? {
+        inflight: 0,
+        waiting: 0,
+        enqueued: 0,
+        overflow: 0,
+        rejected: 0,
+        activeModels: []
+      }
       prev.inflight += qm.inflight
       prev.waiting += qm.waiting
       prev.enqueued += qm.enqueued_total
       prev.overflow += qm.overflow_total
       prev.rejected += qm.rejected_total
+      if (qm.inflight > 0 || qm.waiting > 0) {
+        prev.activeModels.push({
+          model_id: m.model_id,
+          model_code: m.model_code,
+          inflight: qm.inflight,
+          waiting: qm.waiting
+        })
+      }
       queueStats.set(qm.queue_id, prev)
     }
   }
@@ -372,14 +442,18 @@ export function buildPanoramaData(input: {
     .sort((a, b) => a.priority - b.priority || Number(a.is_default) - Number(b.is_default) || a.id - b.id)
 
   const panoQueues: PanoramaQueueSummary[] = enabledQueues.map((q) => {
-    const st = queueStats.get(q.id) ?? { inflight: 0, waiting: 0, enqueued: 0, overflow: 0, rejected: 0 }
+    const st = queueStats.get(q.id) ?? { inflight: 0, waiting: 0, enqueued: 0, overflow: 0, rejected: 0, activeModels: [] }
+    const activeModels = st.activeModels
+      .slice()
+      .sort((a, b) => b.inflight - a.inflight || b.waiting - a.waiting || a.model_code.localeCompare(b.model_code))
     return {
       queue: q,
       inflight: st.inflight,
       waiting: st.waiting,
       enqueuedTotal: st.enqueued,
       overflowTotal: st.overflow,
-      rejectedTotal: st.rejected
+      rejectedTotal: st.rejected,
+      activeModels
     }
   })
 
@@ -404,7 +478,10 @@ export function buildPanoramaData(input: {
     overflowTotal: sortedModels.reduce((s, m) => s + m.overflowTotal, 0),
     timeoutTotal: sortedModels.reduce((s, m) => s + m.timeoutTotal, 0),
     queueFullTotal: sortedModels.reduce((s, m) => s + m.queueFullTotal, 0),
-    rejectedTotal: sortedModels.reduce((s, m) => s + m.rejectedTotal, 0)
+    rejectedTotal: sortedModels.reduce((s, m) => s + m.rejectedTotal, 0),
+    timeoutRejectedTotal: sortedModels.reduce((s, m) => s + m.timeoutRejectedTotal, 0),
+    busyRejectedTotal: sortedModels.reduce((s, m) => s + m.busyRejectedTotal, 0),
+    noCapacityRejectedTotal: sortedModels.reduce((s, m) => s + m.noCapacityRejectedTotal, 0)
   }
 
   return {
