@@ -103,6 +103,7 @@ import { listOpsErrors } from '@/api/ops'
 import { listAllGroups } from '@/api/team'
 import { GxAlert, GxDataTable, GxInput, GxPagination, GxSelect, GxTag, type Column } from '@/components/base'
 import { formatDateTime, RowDetailButton, TableEmpty } from '@/components/house'
+import { ensurePlanNames } from '@/composables/planNames'
 import { useAsyncResource } from '@/composables/useAsyncResource'
 import { useListPage } from '@/composables/useListPage'
 import OpsErrorDetailDrawer from '@/views/platform/ops/OpsErrorDetailDrawer.vue'
@@ -113,6 +114,7 @@ import type { FitField } from './fitFilter'
 import InstantRangePicker from './InstantRangePicker.vue'
 import { usePlatformLookups } from './platformLookup'
 import { OPS_OWNERS, OPS_PHASES, platformErrorFields, type PlatformErrorFilterValues } from './usageFilters'
+import { groupFilterOptions } from './usageLabels'
 import { checkedWindow } from './usageSource'
 
 /**
@@ -212,7 +214,9 @@ const { withPicked, users, keys, searchUsers, searchKeys } = usePlatformLookups(
 watch(() => draft.user, (u) => void searchKeys(u, ''), { immediate: true })
 
 const groups = useAsyncResource((signal) => listAllGroups(signal))
-const groupOptions = computed(() => (groups.data.value ?? []).map((g) => ({ value: g.id, label: g.name })))
+// 分组 names a plan's group by its plan (订阅计费 · Pro), as the call list's does: the plans are read once per session.
+void ensurePlanNames()
+const groupOptions = computed(() => groupFilterOptions(groups.data.value ?? []))
 const statusOptions = computed(() => USUAL_CODES.map((c) => ({ value: c, label: String(c) })))
 const phaseOptions = computed(() => OPS_PHASES.map((p) => ({ value: p, label: t(`ops.errors.phases.${p}`) })))
 const ownerOptions = computed(() => OPS_OWNERS.map((o) => ({ value: o, label: t(`ops.errors.owners.${o}`) })))

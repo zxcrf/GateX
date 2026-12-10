@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import { cleanup } from '@/components/base/__tests__/real'
 import { setMockFault } from '@/api/mock'
+import { MOCK_ADMIN_GROUPS, mockPlans } from '@/api/mock/subscriptionData'
 import { listPlatformUsageRecords, type UsageRecord } from '@/api/usageRecords'
+import { ensurePlanNames, resetPlanNames } from '@/composables/planNames'
+import { planNameOf } from '@/utils/groupLabel'
 import { collectUsageRows } from '../usageExport'
 import { countVisible } from '../fitFilter'
 import { COLUMNS_STORAGE_KEYS, defaultSettings, defaultWidth, fromV2, moved, sanitise, SCOPE_COLUMNS, useColumnSettings, withLatency, type UsageColumnKey } from '../platformColumns'
@@ -930,6 +933,141 @@ describe('调用明细 · 全平台 (GET /gatex/admin/usage-records)', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('套餐 and 分组 of the platform filters name the plans, not the upstream groups', () => {
+  /**
+   * The plans as a live platform has them: 标准 (disabled), Plus, Pro, Max. Their groups were made in another order
+   * than the tiers, so the 套餐 list's order can only be the tiers'; Ultra is not ready (no group), so not listed.
+   */
+  const productionPlans = () => {
+    const ps = mockPlans()
+    const plan = (id: number, name: string, tier: number, group_id: number | null, disabled = false) => ({ ...ps[0], id, name, tier, group_id, disabled, group_name: id === 1 ? 'gatex-public-sub' : `gatex-public-sub-${id}` })
+    ps.splice(0, ps.length, plan(1, '标准', 1, 42, true), plan(2, 'Pro', 3, 43), plan(4, 'Max', 4, 44), plan(3, 'Plus', 2, 45), plan(5, 'Ultra', 5, null))
+  }
+  /** `/admin/groups/all` with the public group (余额计费) among the others, by id. */
+  const withPublicGroup = () =>
+    setMockFault({
+      method: 'GET',
+      path: '/admin/groups/all',
+      body: { code: 0, message: 'success', data: [...MOCK_ADMIN_GROUPS(), { id: 41, name: 'gatex-public', platform: 'composite', status: 'active', subscription_type: 'standard' }].sort((a, b) => a.id - b.id) }
+    })
+  const planReads = () => page.get(/^\/gatex\/team\/subscription-plans$/)
+  /** The page's read of the plans has arrived. */
+  const plansKnown = () => waitFor(() => planNameOf('gatex-public-sub-4') === 'Max')
+  /** Opens a select of the filter bar and returns its options' texts, in their order (the list stays open). */
+  const openList = async (test: string) => {
+    click(field(test).querySelector('.select-trigger'))
+    await waitFor(() => optionsOf(test).length > 0)
+    return optionsOf(test).map((o) => o.textContent!.trim())
+  }
+  const closeList = async (test: string) => {
+    click(field(test).querySelector('.select-trigger'))
+    await flushPromises()
+  }
+  const GROUPS_BY_BILLING = ['Claude 标准', 'OpenAI 标准', 'Gemini 实验', 'Claude 订阅（订阅）', 'OpenAI 订阅（订阅）', '余额计费', '订阅计费 · 标准', '订阅计费 · Pro', '订阅计费 · Max', '订阅计费 · Plus']
+
+  // The plans are read once per session: each test reads its own.
+  beforeEach(() => resetPlanNames())
+  afterEach(() => resetPlanNames())
+
+  it('套餐: each plan by its name, lowest tier first, a disabled one marked; a subscription group of no plan keeps its name, after them', async () => {
+    await open('/usage/all', productionPlans)
+    await plansKnown()
+    expect(await openList('package-filter')).toEqual(['标准（已停用）', 'Plus', 'Pro', 'Max', 'Claude 订阅', 'OpenAI 订阅'])
+    // the plans the page read for its rows' labels: no second read
+    expect(planReads()).toHaveLength(1)
+  })
+
+  it('a plan picked is its group id, in the URL and the request; a link with the id shows the plan, an id of no group shows #id', async () => {
+    await open('/usage/all', productionPlans)
+    await plansKnown()
+    await openList('package-filter')
+    await choose('package-filter', 'Max')
+    expect(field('package-filter').textContent).toContain('Max')
+    await search()
+    await waitFor(() => calls().length === 2)
+    expect(last()).toMatchObject({ group_id: 44 })
+    expect(page.router.currentRoute.value.query).toMatchObject({ package: '44' })
+    expect(page.router.currentRoute.value.query).not.toHaveProperty('group')
+    cleanup()
+    page.cap.stop()
+    resetPlanNames()
+
+    await open('/usage/all?package=45', productionPlans)
+    expect(last()).toMatchObject({ group_id: 45 })
+    await plansKnown()
+    await waitFor(() => field('package-filter').textContent!.includes('Plus'))
+    cleanup()
+    page.cap.stop()
+
+    // a group since deleted (or a hand-written link) is shown by its id, as before
+    await open('/usage/all?package=99', productionPlans)
+    expect(last()).toMatchObject({ group_id: 99 })
+    await waitFor(() => field('package-filter').textContent!.includes('#99'))
+    cleanup()
+    page.cap.stop()
+    await open('/usage/all?group=98', productionPlans)
+    expect(last()).toMatchObject({ group_id: 98 })
+    await waitFor(() => field('group-filter').textContent!.includes('#98'))
+  })
+
+  it('分组: each group by how it bills (余额计费, 订阅计费 · <plan>), in the order the server lists them; picked, it is its id', async () => {
+    await open('/usage/all', () => {
+      productionPlans()
+      withPublicGroup()
+    })
+    await plansKnown()
+    expect(await openList('group-filter')).toEqual(GROUPS_BY_BILLING)
+    await choose('group-filter', '订阅计费 · Pro')
+    await search()
+    await waitFor(() => calls().length === 2)
+    expect(last()).toMatchObject({ group_id: 43 })
+    expect(page.router.currentRoute.value.query).toMatchObject({ group: '43' })
+    expect(page.router.currentRoute.value.query).not.toHaveProperty('package')
+  })
+
+  it('the plans cannot be read: both lists still work and tell the groups apart by their names; once the plans are read, their names come in', async () => {
+    await open('/usage/all', () => {
+      productionPlans()
+      withPublicGroup()
+      setMockFault({ method: 'GET', path: '/gatex/team/subscription-plans', status: 500, times: 1 })
+    })
+    await waitFor(() => planReads().length === 1)
+    await flushPromises()
+    expect(planNameOf('gatex-public-sub-4')).toBe('')
+    // never one generic 订阅套餐 / 订阅计费 for every plan's group
+    const groups = await openList('group-filter')
+    expect(groups).toEqual(['Claude 标准', 'OpenAI 标准', 'Gemini 实验', 'Claude 订阅（订阅）', 'OpenAI 订阅（订阅）', '余额计费', 'gatex-public-sub', 'gatex-public-sub-2', 'gatex-public-sub-4', 'gatex-public-sub-3'])
+    await closeList('group-filter')
+    const packages = await openList('package-filter')
+    expect(packages).toEqual(['Claude 订阅', 'OpenAI 订阅', 'gatex-public-sub', 'gatex-public-sub-2', 'gatex-public-sub-4', 'gatex-public-sub-3'])
+    expect(new Set(packages).size).toBe(packages.length)
+    // and it filters as ever
+    await choose('package-filter', 'gatex-public-sub-3')
+    await search()
+    await waitFor(() => calls().length === 2)
+    expect(last()).toMatchObject({ group_id: 45 })
+    // a later read (another page's, or the retry) names the plan in the field, without a reload
+    await ensurePlanNames(true)
+    await waitFor(() => field('package-filter').textContent!.includes('Plus'))
+    expect(field('package-filter').textContent).not.toContain('gatex-public-sub')
+  })
+
+  it('错误请求 · 全平台: 分组 names each group by how it bills, like the call list', async () => {
+    page = await openUsage('admin@gatex.dev', '/usage/all?tab=errors', 0, () => {
+      productionPlans()
+      withPublicGroup()
+    })
+    await waitFor(() => errorCalls().length === 1)
+    await plansKnown()
+    expect(await openList('errors-group')).toEqual(GROUPS_BY_BILLING)
+    await choose('errors-group', '订阅计费 · Max')
+    await search()
+    await waitFor(() => errorCalls().length === 2)
+    expect(errorCalls()[1].params).toMatchObject({ group_id: 44 })
+    expect(planReads()).toHaveLength(1)
   })
 })
 

@@ -164,6 +164,7 @@ import type { FitField } from './fitFilter'
 import InstantRangePicker from './InstantRangePicker.vue'
 import { usePlatformLookups } from './platformLookup'
 import { AUDIT_VERDICT_VALUES, badBound, BILLING_MODE_VALUES, REQUEST_TYPE_VALUES, RESPONSE_ID_MAX, type PlatformUsageFilterValues } from './usageFilters'
+import { groupFilterOptions, packageFilterOptions } from './usageLabels'
 
 /**
  * The filter bar of the platform call list (AIStack's call-details filters): every field edits the draft and
@@ -242,14 +243,13 @@ const scope = useTeamScope()
 const teamOptions = computed(() => flattenTree(buildTeamTree(scope.teams.value)).map(({ team, level }) => ({ value: team.id, label: `${'　'.repeat(level)}${team.name}（${team.code}）` })))
 const plainTeam = (option: unknown): string => String((option as { label?: string } | null)?.label ?? t('usageAll.filter.team')).trim()
 const groups = useAsyncResource((signal) => listAllGroups(signal))
-/** The groups as options; a picked id the list does not hold (a deep link, a group since deleted) shows as `#id`. */
-const optionsOf = (rows: Array<{ id: number; name: string }>, picked: number | null) => {
-  const options = rows.map((g) => ({ value: g.id, label: g.name }))
-  return picked === null || options.some((r) => r.value === picked) ? options : [{ value: picked, label: `#${picked}` }, ...options]
-}
-const groupOptions = computed(() => optionsOf(groups.data.value ?? [], props.filters.group))
-/** 套餐 (AIStack's subscription packages): the subscription groups. */
-const packageOptions = computed(() => optionsOf((groups.data.value ?? []).filter((g) => g.subscription_type === 'subscription'), props.filters.package))
+/** A picked id the list does not hold (a deep link, a group since deleted) shows as `#id`. */
+const withPickedGroup = (options: Array<{ value: number; label: string }>, picked: number | null) =>
+  picked === null || options.some((r) => r.value === picked) ? options : [{ value: picked, label: `#${picked}` }, ...options]
+/** 分组: every group, by how it bills. The plans are those the list page read (UsageRecordsPanel, ensurePlanNames). */
+const groupOptions = computed(() => withPickedGroup(groupFilterOptions(groups.data.value ?? []), props.filters.group))
+/** 套餐 (AIStack's subscription packages): the subscription groups, a plan's by the plan. */
+const packageOptions = computed(() => withPickedGroup(packageFilterOptions(groups.data.value ?? []), props.filters.package))
 
 /* ---- server lookups ---- */
 const { lookup, run, withPicked, users, keys, searchUsers, searchKeys: searchKeysOf } = usePlatformLookups()
