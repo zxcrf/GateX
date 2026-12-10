@@ -14,12 +14,18 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { loadMicroApp, type MicroApp } from 'qiankun'
 import { resolveMicroApp, type MicroAppName } from './apps'
+import { createTicketProvider } from './ssoTicket'
+import { useSessionStore } from '@/stores/session'
 
 const props = withDefaults(defineProps<{
   app?: MicroAppName
   navigate?: (path: string) => unknown
 }>(), { app: 'gatex' })
 const registration = computed(() => resolveMicroApp(props.app))
+const session = useSessionStore()
+const teamSelection = computed(() => session.member?.member_id)
+// AIStack signs in with a GateX ticket for the selected team (gatex.sso, handlers_sso.go).
+const getAccessToken = createTicketProvider(() => teamSelection.value)
 const container = ref<HTMLElement>()
 const loading = ref(true)
 const error = ref('')
@@ -45,6 +51,7 @@ async function start(): Promise<void> {
     container: container.value!,
     props: {
       basename: config.basename,
+      ...(props.app === 'aistack' ? { getAccessToken } : {}),
       ...(props.navigate ? { navigate: props.navigate } : {})
     }
   })
@@ -72,6 +79,10 @@ async function stop(): Promise<void> {
 }
 
 watch(() => props.app, () => void start())
+// A team switch in another tab: remount AIStack so nothing of the previous identity stays cached.
+watch(teamSelection, (now, before) => {
+  if (props.app === 'aistack' && before !== undefined && now !== before) void start()
+})
 onMounted(() => {
   void start()
 })

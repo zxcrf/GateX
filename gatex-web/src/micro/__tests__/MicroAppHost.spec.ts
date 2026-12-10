@@ -1,10 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import type { MicroApp } from 'qiankun'
+import { createPinia, setActivePinia } from 'pinia'
 
 const loadMicroApp = vi.hoisted(() => vi.fn())
 vi.mock('qiankun', () => ({ loadMicroApp }))
+const issueSSOTicket = vi.hoisted(() => vi.fn())
+vi.mock('@/api/gatexAuth', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/api/gatexAuth')>()),
+  issueSSOTicket
+}))
 import MicroAppHost from '../MicroAppHost.vue'
+import { useSessionStore } from '@/stores/session'
+import type { CurrentMember } from '@/api/types'
 
 function fakeApp(mountPromise: Promise<unknown> = Promise.resolve()) {
   return {
@@ -14,7 +22,9 @@ function fakeApp(mountPromise: Promise<unknown> = Promise.resolve()) {
 }
 
 beforeEach(() => {
+  setActivePinia(createPinia())
   loadMicroApp.mockReset()
+  issueSSOTicket.mockReset()
   document.body.innerHTML = ''
 })
 
@@ -64,6 +74,46 @@ describe('MicroAppHost', () => {
     expect(vi.mocked(gatex.unmount).mock.invocationCallOrder[0]).toBeLessThan(loadMicroApp.mock.invocationCallOrder[1]!)
     wrapper.unmount()
     expect(aistack.unmount).toHaveBeenCalledTimes(1)
+  })
+
+  it('gives AIStack a ticket provider and GateX none', async () => {
+    loadMicroApp.mockReturnValue(fakeApp())
+    issueSSOTicket.mockResolvedValue({ token: 't-1', expires_at: new Date(Date.now() + 300_000).toISOString() })
+    const wrapper = mount(MicroAppHost, { props: { app: 'aistack' } })
+    await flushPromises()
+
+    const { getAccessToken } = loadMicroApp.mock.calls[0]![0].props
+    await expect(getAccessToken()).resolves.toBe('t-1')
+    await expect(getAccessToken()).resolves.toBe('t-1')
+    expect(issueSSOTicket).toHaveBeenCalledTimes(1)
+
+    await wrapper.setProps({ app: 'gatex' })
+    await flushPromises()
+    expect(loadMicroApp.mock.calls[1]![0].props.getAccessToken).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('remounts AIStack with a new ticket after a team switch', async () => {
+    const session = useSessionStore()
+    session.member = { member_id: 1 } as CurrentMember
+    const first = fakeApp()
+    const second = fakeApp()
+    loadMicroApp.mockReturnValueOnce(first).mockReturnValueOnce(second)
+    issueSSOTicket
+      .mockResolvedValueOnce({ token: 'team-1', expires_at: new Date(Date.now() + 300_000).toISOString() })
+      .mockResolvedValueOnce({ token: 'team-2', expires_at: new Date(Date.now() + 300_000).toISOString() })
+    const wrapper = mount(MicroAppHost, { props: { app: 'aistack' } })
+    await flushPromises()
+    const { getAccessToken } = loadMicroApp.mock.calls[0]![0].props
+    await expect(getAccessToken()).resolves.toBe('team-1')
+
+    session.member = { member_id: 2 } as CurrentMember
+    await flushPromises()
+
+    expect(first.unmount).toHaveBeenCalledTimes(1)
+    expect(loadMicroApp).toHaveBeenCalledTimes(2)
+    await expect(loadMicroApp.mock.calls[1]![0].props.getAccessToken()).resolves.toBe('team-2')
+    wrapper.unmount()
   })
 
   it('shows a failed load and retries with a fresh micro app', async () => {

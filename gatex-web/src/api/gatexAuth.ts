@@ -87,6 +87,17 @@ export async function getTeamContext(accessToken?: string, opts: { recover?: boo
   return (await http.get<TeamContext>('/gatex/team/context', config)).data
 }
 
+/** Ticket for an app embedded in the Portal (handlers_sso.go): signed for the current team. */
+export interface SSOTicket {
+  token: string
+  expires_at: string
+}
+
+/** POST /gatex/team/sso/ticket (upstream JWT). Platform administrators only; 404 when SSO is off. */
+export async function issueSSOTicket(): Promise<SSOTicket> {
+  return (await http.post<SSOTicket>('/gatex/team/sso/ticket')).data
+}
+
 // ---- existing upstream endpoints (mirrors frontend/src/api/auth.ts) ----
 
 /** GET /auth/me with an explicit access token (the new token is not stored yet). */
