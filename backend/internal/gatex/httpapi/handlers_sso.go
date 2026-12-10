@@ -7,7 +7,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/Wei-Shaw/sub2api/internal/gatex/sso"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 )
 
@@ -53,14 +52,7 @@ func (a *API) ssoTicket(c *gin.Context) {
 		failReason(c, http.StatusForbidden, ReasonForbidden, "single sign-on is only available to platform administrators")
 		return
 	}
-	d := sc.Detail
-	token, exp, err := a.d.SSO.Sign(sso.Subject{
-		UserID: d.User.ID,
-		Email:  d.User.Email,
-		Name:   d.User.DisplayName,
-		Role:   roleOf(sc),
-		Team:   sso.Team{ID: d.Team.ID, Code: d.Team.Code, Name: d.Team.Name},
-	}, time.Now())
+	token, exp, err := a.d.SSO.Sign(ssoSubject(sc), time.Now())
 	if err != nil {
 		fail(c, err, nil)
 		return

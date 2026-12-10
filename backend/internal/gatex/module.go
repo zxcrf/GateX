@@ -20,6 +20,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/aistack"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/audit"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/authsvc"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/bootstrap"
@@ -168,6 +169,9 @@ type Options struct {
 	// SSO is the OpenID issuer for the Portal's embedded apps (gatex.sso.*);
 	// nil when off.
 	SSO *sso.Issuer
+	// AIStack is the GPUStack source for new providers (gatex.aistack.*); nil
+	// when off.
+	AIStack *aistack.Client
 	// LogMirrorPoll overrides how often the runtime setting is read (default
 	// logmirror.PollInterval; tests shorten it).
 	LogMirrorPoll time.Duration
@@ -521,7 +525,7 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		BodyLimit: o.BodyLimit, Audit: st, RequestLogStats: m.RequestLogStats, RequestLogEnabled: m.requestLogEnabled,
 		RequestLogRetention: m.retentionStore, SystemSettings: sys, SMTP: smtp, UsageAudit: usageAudit, Catalog: m.Catalog,
 		Providers: m.Providers, AccountLoad: d.AccountLoad, PauseProbes: probes, Grants: m.Grants, Plans: m.Plans,
-		Routing: m.Routing, RoutingHealthDropped: m.RoutingHealth.DroppedSamples, QoS: m.QoS, SSO: o.SSO})
+		Routing: m.Routing, RoutingHealthDropped: m.RoutingHealth.DroppedSamples, QoS: m.QoS, SSO: o.SSO, AIStack: o.AIStack})
 	if err != nil {
 		return nil, fmt.Errorf("gatex: http api: %w", err)
 	}

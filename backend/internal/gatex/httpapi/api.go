@@ -11,6 +11,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/Wei-Shaw/sub2api/internal/gatex/aistack"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/authsvc"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/catalog"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/grants"
@@ -133,6 +134,10 @@ type Deps struct {
 	// SSO is the OpenID issuer for the Portal's embedded apps. Optional:
 	// without it /sso/* and /team/sso/ticket are not mounted.
 	SSO *sso.Issuer
+	// AIStack reads GPUStack deployments to add as providers. Optional: the
+	// /admin/aistack routes answer "not configured" without it (or without SSO,
+	// which signs the tickets it calls AIStack with).
+	AIStack *aistack.Client
 	// Live is the deployment's in-flight requests. Optional: without it
 	// /admin/dashboard/live is not mounted.
 	Live LiveSource
@@ -328,6 +333,7 @@ func (a *API) Register(r gin.IRouter) {
 	}
 	a.registerCatalog(ad)
 	a.registerProviders(ad)
+	a.registerAIStack(ad)
 	a.registerPlansAdmin(ad)
 	a.registerRouting(ad)
 	a.registerQoS(ad, mgr)
