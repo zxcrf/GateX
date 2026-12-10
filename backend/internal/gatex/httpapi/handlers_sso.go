@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -12,14 +13,24 @@ import (
 
 // registerSSO mounts the OpenID issuer (public) and the ticket endpoint (on
 // the /team chain). Nothing is mounted when SSO is off.
-func (a *API) registerSSO(root gin.IRouter, tm gin.IRouter) {
+//
+// The provider metadata answers at both places relying parties look for it:
+// issuer + /.well-known/openid-configuration (OpenID Connect Discovery) and
+// /.well-known/openid-configuration + issuer path at the site root (RFC 8414
+// form, which AIStack's federation module uses).
+func (a *API) registerSSO(site, root, tm gin.IRouter) {
 	if a.d.SSO == nil {
 		return
 	}
 	// Plain JSON, not the response envelope: these are read by OIDC libraries.
-	root.GET("/sso/.well-known/openid-configuration", func(c *gin.Context) {
+	discovery := func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
 		c.JSON(http.StatusOK, a.d.SSO.Discovery())
-	})
+	}
+	root.GET("/sso/.well-known/openid-configuration", discovery)
+	if u, err := url.Parse(a.d.SSO.IssuerURL()); err == nil {
+		site.GET("/.well-known/openid-configuration"+u.Path, discovery)
+	}
 	root.GET("/sso/jwks", func(c *gin.Context) {
 		c.JSON(http.StatusOK, a.d.SSO.JWKS())
 	})

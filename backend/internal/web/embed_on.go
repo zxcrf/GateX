@@ -365,6 +365,8 @@ func shouldBypassEmbeddedFrontend(path string) bool {
 		trimmed == "/.well-known/oauth-protected-resource" ||
 		trimmed == "/.well-known/oauth-protected-resource/api/v1/mcp" ||
 		trimmed == "/.well-known/oauth-authorization-server" ||
+		// GateX SSO issuer metadata in the RFC 8414 form (gatex/httpapi/handlers_sso.go).
+		strings.HasPrefix(trimmed, "/.well-known/openid-configuration/") ||
 		strings.HasPrefix(trimmed, "/v1/") ||
 		strings.HasPrefix(trimmed, "/v1beta/") ||
 		strings.HasPrefix(trimmed, "/backend-api/") ||

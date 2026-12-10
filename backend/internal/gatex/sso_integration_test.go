@@ -46,6 +46,10 @@ func (e *env) verifyTicket(raw string) sso.Claims {
 	require.NoError(e.t, json.Unmarshal([]byte(d.raw), &disc))
 	require.Equal(e.t, ssoTestIssuer, disc.Issuer)
 	require.Equal(e.t, ssoTestIssuer+"/jwks", disc.JWKSURI)
+	// RFC 8414 form (AIStack's federation module): /.well-known/openid-configuration + issuer path.
+	rfc := e.do("GET", "/.well-known/openid-configuration/gatex/api/v1/gatex/sso", "", nil)
+	require.Equal(e.t, 200, rfc.Status, rfc.raw)
+	require.JSONEq(e.t, d.raw, rfc.raw)
 
 	k := e.do("GET", base+"/sso/jwks", "", nil)
 	require.Equal(e.t, 200, k.Status, k.raw)
@@ -110,5 +114,6 @@ func TestSSORoutesAbsentWhenOff(t *testing.T) {
 	s := e.admin()
 	require.Equal(t, 404, e.do("GET", base+"/sso/jwks", "", nil).Status)
 	require.Equal(t, 404, e.do("GET", base+"/sso/.well-known/openid-configuration", "", nil).Status)
+	require.Equal(t, 404, e.do("GET", "/.well-known/openid-configuration/gatex/api/v1/gatex/sso", "", nil).Status)
 	require.Equal(t, 404, e.do("POST", base+"/team/sso/ticket", s.jwt, nil).Status)
 }

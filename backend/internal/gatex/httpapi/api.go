@@ -237,7 +237,7 @@ func (a *API) Register(r gin.IRouter) {
 	mgr.GET("/members/:id/transfers", a.memberTransfers)
 	a.registerGrants(mgr)
 	a.registerPlansTeam(tm)
-	a.registerSSO(root, tm)
+	a.registerSSO(r, root, tm)
 
 	ad := root.Group("/admin", a.d.AdminAuth, a.d.Global)
 	if a.d.AuditLog != nil {
