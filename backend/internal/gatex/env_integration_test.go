@@ -307,7 +307,10 @@ func newEnv(t *testing.T, eo envOpts) *env {
 	if eo.shared {
 		eo.opt.SharedSession = sharedSession(t, svcDB)
 		e.jar = map[string][]*http.Cookie{}
-		t.Cleanup(func() { servermiddleware.SetGatexMemberResolver(nil) })
+		t.Cleanup(func() {
+			servermiddleware.SetGatexMemberResolver(nil)
+			service.SetGatexSharedSession(false)
+		})
 	}
 	e.upUsers = &failingUsers{UserRepository: users}
 	// The model catalog and the providers reach accounts through upstream's

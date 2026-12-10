@@ -15,6 +15,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/gatex/authsvc"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/sharedsession"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
 // aistackUser reads an access token as AIStack's modules/auth does (HS256,
@@ -111,6 +112,8 @@ func TestSharedSession(t *testing.T) {
 	require.NoError(t, err)
 	st, _ = e.whoami(pair.AccessToken)
 	require.Equal(t, 401, st)
+	_, err = e.auth.RefreshTokenPair(t.Context(), pair.RefreshToken)
+	require.ErrorIs(t, err, service.ErrRefreshTokenInvalid, "or a browser signed in before the switch never gets to the sign-in page")
 }
 
 // A membership id is no secret: it only works with its owner's sign-in.
