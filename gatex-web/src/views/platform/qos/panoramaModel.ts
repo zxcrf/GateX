@@ -200,6 +200,7 @@ export function buildPanoramaData(input: {
 
     const primarySources: PanoramaModelSourceRef[] = []
     const fallbackSources: PanoramaModelSourceRef[] = []
+    let maxPrimaryProvRatio = -1
 
     for (const s of sources) {
       if (!s.enabled) continue
@@ -207,6 +208,10 @@ export function buildPanoramaData(input: {
       const prov = providerById.get(s.account_id)
       const conc = prov ? prov.concurrency : (s.concurrency ?? 0)
       const health = deriveProviderHealth(prov, [s.health])
+      if (role === 'primary' && prov && conc > 0) {
+        const ratio = (prov.current_concurrency ?? 0) / conc
+        if (ratio > maxPrimaryProvRatio) maxPrimaryProvRatio = ratio
+      }
 
       const ref: PanoramaModelSourceRef = {
         account_id: s.account_id,
@@ -261,8 +266,15 @@ export function buildPanoramaData(input: {
       rejectedTotal += qm.rejected_total
     }
 
-    const loadRatio = !m.passthrough && m.effective_cm > 0 ? m.inflight_total / m.effective_cm : -1
-    const isHot = m.waiting_total > 0 || (!m.passthrough && m.effective_cm > 0 && m.inflight_total / m.effective_cm >= 0.8)
+    const isOff = m.effective_mode === 'off'
+    const loadRatio = isOff
+      ? maxPrimaryProvRatio
+      : !m.passthrough && m.effective_cm > 0
+        ? m.inflight_total / m.effective_cm
+        : -1
+    const isHot = isOff
+      ? maxPrimaryProvRatio >= 0.8
+      : m.waiting_total > 0 || (!m.passthrough && m.effective_cm > 0 && m.inflight_total / m.effective_cm >= 0.8)
     const hasUnhealthyPrimary = primarySources.some((s) => s.health !== 'healthy')
 
     return {

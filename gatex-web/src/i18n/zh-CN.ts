@@ -113,7 +113,7 @@ export default {
     modelCatalog: '浏览已发布模型的能力、价格与服务状态',
     modelCatalogAdmin: '统一管理用户可调用的模型、来源和按量价格。模型发布成功后才会进入模型广场。',
     qosQueues: '管理全平台资源队列、保底与借用比例、VIP 优先密钥及各模型实时水位',
-    qosPanorama: '实时查看业务队列、对外模型与上游节点的并发水位、共享关系及兜底链路',
+    qosPanorama: '实时查看资源队列、对外模型与上游节点的并发水位、共享关系及兜底链路',
     routingPolicies: '管理内网隔离、VIP 高速筛选、选机方式与慢响应溢出/故障兜底策略',
     routing: '维护模型请求的调度策略',
     limits: '配置成员与 API Key 的请求和 Token 限流规则',

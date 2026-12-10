@@ -97,7 +97,10 @@
                       >
                         {{ t('qos.panorama.card.detailBtn') }}
                       </button>
-                      <span class="text-caption font-semibold tabular-nums text-fg">
+                      <span v-if="allModelsOff" class="text-caption text-fg-muted" data-test="panorama-queue-unmanaged">
+                        {{ t('qos.panorama.card.unmanagedTag') }}
+                      </span>
+                      <span v-else class="text-caption font-semibold tabular-nums text-fg">
                         {{ t('qos.panorama.card.inflightInline', { n: q.inflight }) }}
                       </span>
                     </div>
@@ -164,21 +167,10 @@
                   @mouseenter="emit('hover', { type: 'model', id: m.model_id })"
                   @mouseleave="emit('hover', null)"
                 >
-                  <div class="flex items-start justify-between gap-2">
-                    <div class="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-                      <span class="truncate font-mono text-body font-semibold text-fg">{{ m.model_code }}</span>
-                      <GxTag v-if="m.effective_mode === 'off'" tone="neutral">{{ t('qos.panorama.card.offTag') }}</GxTag>
-                      <GxTag v-if="m.capped_cm > 0" tone="neutral">{{ t('qos.panorama.card.cappedTag', { n: m.capped_cm }) }}</GxTag>
-                      <GxTag v-if="m.qos_override_enabled" tone="brand">{{ t('qos.panorama.card.overrideTag') }}</GxTag>
-                      <GxTag
-                        v-if="m.debounce_pending"
-                        tone="brand"
-                        :title="t('qos.panorama.card.debounceHint', { eff: m.effective_cm, raw: m.raw_cm })"
-                      >
-                        {{ t('qos.panorama.card.debounceTag') }}
-                      </GxTag>
-                      <GxTag v-if="isCrossFallbackTarget(m)" tone="brand">{{ t('qos.panorama.card.fallbackTargetTag') }}</GxTag>
-                    </div>
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="min-w-0 flex-1 truncate font-mono text-body font-semibold text-fg" :title="m.model_code">
+                      {{ m.model_code }}
+                    </span>
                     <div class="flex shrink-0 items-center gap-1.5">
                       <button
                         type="button"
@@ -188,8 +180,12 @@
                       >
                         {{ t('qos.panorama.card.detailBtn') }}
                       </button>
-                      <span class="text-caption font-semibold tabular-nums text-fg">
-                        {{ m.passthrough ? t('qos.panorama.card.inflightInline', { n: m.inflight_total }) : `${m.inflight_total} / ${m.effective_cm}` }}
+                      <span
+                        :class="['text-caption font-semibold tabular-nums', m.effective_mode === 'off' ? 'text-fg-muted' : 'text-fg']"
+                        :title="m.effective_mode === 'off' ? t('qos.panorama.card.offInflightHint') : undefined"
+                        data-test="panorama-model-load"
+                      >
+                        {{ modelLoadText(m) }}
                       </span>
                     </div>
                   </div>
@@ -217,6 +213,17 @@
                       </button>
                     </div>
                     <div class="flex flex-wrap items-center gap-1">
+                      <GxTag v-if="m.effective_mode === 'off'" tone="neutral">{{ t('qos.panorama.card.offTag') }}</GxTag>
+                      <GxTag v-if="m.capped_cm > 0" tone="neutral">{{ t('qos.panorama.card.cappedTag', { n: m.capped_cm }) }}</GxTag>
+                      <GxTag v-if="m.qos_override_enabled" tone="brand">{{ t('qos.panorama.card.overrideTag') }}</GxTag>
+                      <GxTag
+                        v-if="m.debounce_pending"
+                        tone="brand"
+                        :title="t('qos.panorama.card.debounceHint', { eff: m.effective_cm, raw: m.raw_cm })"
+                      >
+                        {{ t('qos.panorama.card.debounceTag') }}
+                      </GxTag>
+                      <GxTag v-if="isCrossFallbackTarget(m)" tone="brand">{{ t('qos.panorama.card.fallbackTargetTag') }}</GxTag>
                       <span v-if="m.waiting_total > 0" class="pano-wait-pill tabular-nums">
                         {{ t('qos.panorama.card.waitingPill', { n: m.waiting_total }) }}
                       </span>
@@ -565,6 +572,15 @@ const providerCountLabel = computed(() =>
     : String(visibleProviders.value.length)
 )
 
+const allModelsOff = computed(() => props.models.length > 0 && props.models.every((m) => m.effective_mode === 'off'))
+
+function modelLoadText(m: PanoramaModel): string {
+  if (m.effective_mode === 'off') {
+    return m.passthrough ? '—' : `— / ${m.effective_cm}`
+  }
+  return m.passthrough ? t('qos.panorama.card.inflightInline', { n: m.inflight_total }) : `${m.inflight_total} / ${m.effective_cm}`
+}
+
 function isPinned(type: PanoramaFocusTarget['type'], id: number): boolean {
   return !!(props.pinned && props.pinned.type === type && props.pinned.id === id)
 }
@@ -643,12 +659,12 @@ function isCrossFallbackTarget(m: PanoramaModel): boolean {
 }
 
 function modelBarPct(m: PanoramaModel): number {
-  if (m.effective_cm <= 0) return 0
+  if (m.effective_mode === 'off' || m.effective_cm <= 0) return 0
   return Math.max(0, Math.min(100, Math.round((m.inflight_total * 100) / m.effective_cm)))
 }
 
 function modelBarTone(m: PanoramaModel): string {
-  if (m.effective_cm <= 0) return 'is-idle'
+  if (m.effective_mode === 'off' || m.effective_cm <= 0) return 'is-idle'
   const r = m.inflight_total / m.effective_cm
   if (r >= 1) return 'is-danger'
   if (r >= 0.8) return 'is-warning'
@@ -852,6 +868,7 @@ function drawEdges() {
       let animated = false
       let marker = 'url(#pano-arrow-muted)'
 
+      const isActivePrimary = isPrimary && (m.inflight_total > 0 || (m.effective_mode === 'off' && prov.cur > 0))
       if (prov.health !== 'healthy') {
         stroke = 'var(--color-error)'
         marker = 'url(#pano-arrow-danger)'
@@ -860,7 +877,7 @@ function drawEdges() {
         width = 2.2
         animated = true
         marker = 'url(#pano-arrow-warn)'
-      } else if (isPrimary && (m.inflight_total > 0 || isFocusedEdge)) {
+      } else if (isActivePrimary || (isPrimary && isFocusedEdge)) {
         const provFull = prov.cap > 0 && prov.cur / prov.cap >= 1
         stroke = provFull ? 'var(--color-error)' : 'var(--color-primary)'
         width = isFocusedEdge ? 2.4 : 2.1

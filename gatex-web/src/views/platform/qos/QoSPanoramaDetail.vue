@@ -6,6 +6,7 @@
         <div class="flex flex-wrap items-center gap-2 border-b border-border pb-3">
           <GxTag tone="brand">{{ t('qos.panorama.detail.kindModel') }}</GxTag>
           <span class="font-mono text-emphasis font-semibold text-fg" data-test="panorama-detail-title">{{ pinnedModel.model_code }}</span>
+          <GxTag v-if="pinnedModel.effective_mode === 'off'" tone="neutral">{{ t('qos.panorama.card.offTag') }}</GxTag>
           <GxTag tone="neutral">{{ modelCapText(pinnedModel) }}</GxTag>
           <GxTag v-if="pinnedModel.waiting_total > 0" tone="warning">{{ t('qos.panorama.card.waitingPill', { n: pinnedModel.waiting_total }) }}</GxTag>
           <GxTag v-if="pinnedModel.debounce_pending" tone="brand">{{ t('qos.panorama.card.debounceTag') }}</GxTag>
@@ -56,7 +57,8 @@
                       : t('qos.panorama.detail.slotsFmt', { min: qm.min_slots, max: qm.max_slots, minPct: qm.min_pct, maxPct: qm.max_pct })
                   }}
                 </span>
-                <span class="font-semibold text-fg">{{ t('qos.panorama.card.inflightInline', { n: qm.inflight }) }}</span>
+                <span v-if="pinnedModel.effective_mode === 'off'" class="text-fg-muted">{{ t('qos.panorama.card.unmanagedTag') }}</span>
+                <span v-else class="font-semibold text-fg">{{ t('qos.panorama.card.inflightInline', { n: qm.inflight }) }}</span>
                 <span>{{ qm.enqueued_total > 0 || qm.wait_p95_ms > 0 ? t('qos.panorama.detail.waitP95', { n: qm.wait_p95_ms }) : t('qos.panorama.detail.noWaitSamples') }}</span>
               </div>
             </div>
@@ -226,7 +228,7 @@
                           })
                   }}
                 </span>
-                <span class="font-semibold text-fg">{{ t('qos.panorama.card.inflightInline', { n: queueMetric(m, pinnedQueue.queue.id).inflight }) }}</span>
+                <span v-if="m.effective_mode !== 'off'" class="font-semibold text-fg">{{ t('qos.panorama.card.inflightInline', { n: queueMetric(m, pinnedQueue.queue.id).inflight }) }}</span>
                 <span v-if="queueMetric(m, pinnedQueue.queue.id).overflow_total > 0" class="text-warning-700">
                   {{ t('qos.panorama.card.overflowTag', { n: queueMetric(m, pinnedQueue.queue.id).overflow_total }) }}
                 </span>
@@ -427,6 +429,9 @@ function queueMetric(m: PanoramaModel, queueId: number) {
 function modelPoolLabel(modelId: number): string {
   const m = props.models.find((x) => x.model_id === modelId)
   if (!m) return '—'
+  if (m.effective_mode === 'off') {
+    return m.passthrough ? t('qos.panorama.card.offTag') : `—/${m.effective_cm}`
+  }
   return m.passthrough ? t('qos.panorama.card.inflightInline', { n: m.inflight_total }) : `${m.inflight_total}/${m.effective_cm}`
 }
 </script>

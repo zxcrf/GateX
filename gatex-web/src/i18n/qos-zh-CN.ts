@@ -28,8 +28,8 @@ export default {
     enabledTag: '已开启',
     disabledTag: '未开启',
     legacyShadowTag: '试运行（旧）',
-    disabledBanner: '当前未开启全平台并发排队，请求将直接放行并沿用成员固定并发配额；如需按队列保底与借用并发，请在右上角开启。',
-    legacyShadowBanner: '当前处于历史试运行模式（仅统计不排队）；建议在右上角切换为「已开启」正式启用并发排队，或关闭回到成员固定并发。',
+    disabledBanner: '当前未开启全平台并发排队，请求将直接放行并沿用成员固定并发配额；如需按队列保底与借用并发，请在左上角开启。',
+    legacyShadowBanner: '当前处于历史试运行模式（仅统计不排队）；建议在左上角切换为「已开启」正式启用并发排队，或关闭回到成员固定并发。',
     enableTitle: '开启全平台并发排队',
     enableMsg: '开启后，资源队列立即生效，请求将按各队列的优先级、保底与借用比例排队调度（队列内单 Key 并发上限将替代成员固定并发）。确定开启吗？',
     disableTitle: '关闭全平台并发排队',
@@ -43,7 +43,7 @@ export default {
     changedDisable: '全平台并发排队已关闭'
   },
   summary: {
-    capacityOccupancy: '上游物理并发',
+    capacityOccupancy: '上游物理并发（在途 / 上限）',
     capacitySub: '{healthy}/{total} 健康节点 · {models} 个模型',
     capacitySubWithUnlimited: '{healthy}/{total} 健康（{unlimited} 不限）· {models} 模型',
     capacitySubFallback: '覆盖 {models} 个已发布模型',
@@ -195,10 +195,12 @@ export default {
   panorama: {
     title: '并发拓扑',
     backToQueues: '返回资源队列',
-    subtitle: '打通「业务队列 → 对外模型 → 上游节点」实时水位、共享关系与备源兜底链路',
+    subtitle: '打通「资源队列 → 对外模型 → 上游节点」实时水位、共享关系与备源兜底链路',
     modeEnabledTag: '全平台并发排队：已开启',
     modeDisabledTag: '全平台并发排队：未开启',
     modeLegacyShadowTag: '全平台并发排队：试运行（旧）',
+    offBannerAll: '当前未开启全平台并发排队，请求直接放行至上游节点；资源队列与模型并发池暂不接管流量（左侧不连线），仅右侧上游节点实时反映物理并发。',
+    offBannerPartial: '当前全平台并发排队未开启，仅单独启用排队的模型接入左侧资源队列并统计并发池；其余标为「未启用排队」的模型直接放行至上游节点。',
     providersLoadWarning: '上游节点实时并发加载失败，当前节点信息降级展示自模型目录配置。',
     viewTopology: '链路拓扑图',
     viewMatrix: '队列 × 模型矩阵',
@@ -220,7 +222,7 @@ export default {
       fitShort: '适应'
     },
     kpi: {
-      physicalTitle: '上游物理并发',
+      physicalTitle: '上游物理并发（在途 / 上限）',
       physicalSub: '{healthy}/{total} 健康节点 · {models} 个模型',
       physicalSubUnhealthy: '{healthy}/{total} 健康（{unhealthy} 异常）· {models} 模型',
       physicalSubUnlimited: '{healthy}/{total} 健康（{unlimited} 不限）· {models} 模型',
@@ -252,7 +254,7 @@ export default {
       heatDanger: '满载'
     },
     col: {
-      queues: '业务队列',
+      queues: '资源队列',
       queuesSub: '谁在发请求',
       models: '对外模型',
       modelsSub: '并发池与排队',
@@ -268,6 +270,8 @@ export default {
       waitingPill: '排队 {n}',
       waitingShort: '排 {n}',
       offTag: '未启用排队',
+      unmanagedTag: '未接管',
+      offInflightHint: '未启用排队，不统计模型并发池在途',
       cappedTag: '封顶 {n}',
       overrideTag: '自定义配比',
       fallbackTargetTag: '跨模型回退目标',
@@ -302,7 +306,7 @@ export default {
       collapse: '关闭',
       locateInTopology: '在拓扑图定位',
       debounceBanner: '容量防抖稳定中：当前有效并发上限 {eff}，健康主用总容量 {raw}，稳定满 30 秒后自动升容。',
-      kindQueue: '业务队列',
+      kindQueue: '资源队列',
       kindModel: '对外模型',
       kindProvider: '上游节点',
       modelCapUnlimited: '不限并发上限（上游含不限并发节点）',
@@ -311,7 +315,7 @@ export default {
       jumpCatalog: '去模型目录调整并发与备源',
       jumpQueues: '去资源队列编辑配置',
       jumpProviders: '去模型供应商查看节点',
-      modelQuotaTitle: '各业务队列配额分配与占用',
+      modelQuotaTitle: '各资源队列配额分配与占用',
       modelQuotaOverride: '已开启此模型自定义配比',
       modelQuotaGlobal: '沿用全局保底配比',
       slotsFmt: '{min}~{max} 槽 ({minPct}%~{maxPct}%)',
