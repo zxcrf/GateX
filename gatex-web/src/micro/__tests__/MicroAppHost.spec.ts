@@ -113,6 +113,19 @@ describe('MicroAppHost', () => {
     expect(aistack.unmount).toHaveBeenCalledTimes(1)
   })
 
+  it('tells AIStack its path prefix in production without derived prefixes too', async () => {
+    vi.stubEnv('DEV', false)
+    ;(window as unknown as Record<string, unknown>).__PORTAL_CONFIG__ = defaultPortalConfig
+    loadMicroApp.mockReturnValue(fakeApp())
+    const wrapper = mount(MicroAppHost, { props: { app: 'aistack' } })
+    await flushPromises()
+    const { props } = loadMicroApp.mock.calls[0]![0]
+    expect(props.contextPath).toBe('/app/aistack')
+    expect(props.requestBasePath).toBeUndefined()
+    wrapper.unmount()
+    vi.unstubAllEnvs()
+  })
+
   it('gives AIStack the language and no credential: both apps read the same cookie', async () => {
     loadMicroApp.mockReturnValue(fakeApp())
     const wrapper = mount(MicroAppHost, { props: { app: 'aistack' } })

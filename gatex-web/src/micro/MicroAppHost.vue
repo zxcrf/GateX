@@ -55,7 +55,9 @@ async function start(): Promise<void> {
       // AIStack follows the Portal's language instead of its own stored one (micro.tsx setHostLocale).
       ...(props.app === 'aistack' ? {
         locale: locale.value,
-        ...(config.apiBaseURL !== undefined ? { contextPath, requestBasePath: contextPath } : {})
+        // AIStack's routes are found by the path after this prefix: without it every page of its own is a 404.
+        contextPath,
+        ...(config.apiBaseURL !== undefined ? { requestBasePath: contextPath } : {})
       } : {}),
       ...(props.navigate ? { navigate: props.navigate } : {})
     }
