@@ -82,14 +82,17 @@ describe('MicroAppHost', () => {
     const wrapper = mount(MicroAppHost, { props: { app: 'aistack' } })
     await flushPromises()
 
-    const { getAccessToken } = loadMicroApp.mock.calls[0]![0].props
+    const { getAccessToken, locale } = loadMicroApp.mock.calls[0]![0].props
     await expect(getAccessToken()).resolves.toBe('t-1')
     await expect(getAccessToken()).resolves.toBe('t-1')
     expect(issueSSOTicket).toHaveBeenCalledTimes(1)
+    // AIStack shows the Portal's language, not the one it stored itself.
+    expect(locale).toBe('zh-CN')
 
     await wrapper.setProps({ app: 'gatex' })
     await flushPromises()
     expect(loadMicroApp.mock.calls[1]![0].props.getAccessToken).toBeUndefined()
+    expect(loadMicroApp.mock.calls[1]![0].props.locale).toBeUndefined()
     wrapper.unmount()
   })
 

@@ -302,4 +302,25 @@ describe('AppSidebar menu injection', () => {
       expect(dashboard.className, path).toContain('nav-link-active')
     }
   })
+
+  it('an AIStack page under another entry\'s path lights only its own entry (longest prefix wins)', async () => {
+    const active = () => $$('nav a.nav-link-active').map((a) => a.textContent!.trim())
+    const cases: [string, string][] = [
+      ['/app/aistack/admin/models', '模型部署'],
+      ['/app/aistack/admin/models/7/metrics', '模型部署'],
+      ['/app/aistack/admin/models/benchmark', '压测任务'],
+      ['/app/aistack/admin/models/benchmark/12', '压测任务'],
+      ['/app/aistack/admin/models/evaluations', '能力测评'],
+      ['/app/aistack/admin/models/benchmark-reports', '测试报告'],
+      ['/app/aistack/admin/models/benchmark-library/datasets', '数据集'],
+      ['/app/aistack/admin/clusters', '集群'],
+      ['/app/aistack/admin/clusters/host-checks', '主机体检'],
+      ['/app/aistack/admin/clusters/operator-tracing', '算子追踪']
+    ]
+    for (const [path, label] of cases) {
+      cleanup()
+      await open('admin@gatex.dev', 0, path, undefined, injected)
+      expect(active(), path).toEqual([label])
+    }
+  })
 })
