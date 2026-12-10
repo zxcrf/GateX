@@ -32,6 +32,7 @@ let destroyed = false
 async function start(): Promise<void> {
   const currentGeneration = ++generation
   const config = registration.value
+  const contextPath = config.basename.replace(/\/$/, '')
   loading.value = true
   error.value = ''
 
@@ -45,10 +46,17 @@ async function start(): Promise<void> {
     name: config.name,
     entry: config.entry,
     container: container.value!,
+    ...(props.app === 'gatex'
+      ? { sandbox: { globals: { __POWERED_BY_QIANKUN__: true, __GATEX_MICRO_APP_NAME__: config.name } } }
+      : { sandbox: { globals: { __POWERED_BY_QIANKUN__: true, __AISTACK_MICRO_APP_NAME__: config.name } } }),
     props: {
       basename: config.basename,
+      ...(config.apiBaseURL !== undefined ? { apiBaseURL: config.apiBaseURL } : {}),
       // AIStack follows the Portal's language instead of its own stored one (micro.tsx setHostLocale).
-      ...(props.app === 'aistack' ? { locale: locale.value } : {}),
+      ...(props.app === 'aistack' ? {
+        locale: locale.value,
+        ...(config.apiBaseURL !== undefined ? { contextPath, requestBasePath: contextPath } : {})
+      } : {}),
       ...(props.navigate ? { navigate: props.navigate } : {})
     }
   })

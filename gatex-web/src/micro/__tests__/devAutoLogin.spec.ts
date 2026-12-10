@@ -1,10 +1,21 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createAistackDevAutoLoginMiddleware } from '../devAutoLogin'
+import type { DevelopmentRouting } from '../devProxy'
 
 const options = { enabled: true, account: 'dev@example.com', password: 'secret', backendOrigin: 'https://aistack.example' }
+const development: DevelopmentRouting = {
+  contextPath: '/qa/shell',
+  routePrefix: '/qa/shell/work/gx',
+  apiBaseURL: '/qa/shell/work/gx/api/v1',
+  aistack: {
+    entry: '/qa/shell/ai/micro.html',
+    routePrefix: '/qa/shell/ai',
+    apiBaseURL: '/qa/shell/ai/api/v1'
+  }
+}
 
-function request(url: string, cookie?: string) {
-  return { method: 'GET', url, headers: cookie ? { cookie } : {} } as any
+function request(url: string, cookie?: string, accept = 'text/html') {
+  return { method: 'GET', url, headers: { accept, ...(cookie ? { cookie } : {}) } } as any
 }
 
 function response() {
@@ -54,6 +65,21 @@ describe('AIStack dev auto login', () => {
     await other(request('/dashboard'), response(), vi.fn())
 
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('uses configured Portal pages and never intercepts micro resources or APIs', async () => {
+    const cookies = ['token_nexus_access=access; Path=/; HttpOnly']
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, headers: { getSetCookie: () => cookies } })
+    vi.stubGlobal('fetch', fetchMock)
+    const middleware = createAistackDevAutoLoginMiddleware({ ...options, development })
+
+    await middleware(request('/qa/shell/work/gx/dashboard'), response(), vi.fn())
+    await middleware(request('/qa/shell/ai/admin/models'), response(), vi.fn())
+    await middleware(request('/qa/shell/ai/api/v1/users/me', undefined, 'application/json'), response(), vi.fn())
+    await middleware(request('/qa/shell/ai/micro.html'), response(), vi.fn())
+    await middleware(request('/qa/shell/ai/qa-ai.js', undefined, '*/*'), response(), vi.fn())
+
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
   it('logs in once on a Portal entry page load so later SPA clicks use the dev account', async () => {

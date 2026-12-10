@@ -58,7 +58,7 @@
 ├──────────────────────────┬──────────────────────────────┤
 │ GateX qiankun 子应用      │ AIStack qiankun 子应用        │
 │ Vue 3，同源码双模式        │ React 19，同源码双模式        │
-│ /app/gatex/*             │ /app/aistack/*               │
+│ /portal/gatex/*           │ /portal/aistack/*         │
 ├──────────────────────────┴──────────────────────────────┤
 │ 同域网关与认证                                            │
 │ Portal SSO / 身份映射 / Token Exchange / API 路径隔离     │
@@ -186,8 +186,8 @@ label / app / path / requiredPermission / order / icon
 
 ```text
 /                              Portal 首页
-/app/gatex/*                   GateX 集成页面
-/app/aistack/*                 AIStack 集成页面
+/portal/gatex/*                Portal 集成 GateX 页面（三值配置，未设 env 时回退 /app/gatex/*）
+/portal/aistack/*              Portal 集成 AIStack 页面（三值配置，未设 env 时回退 /app/aistack/*）
 
 /gatex/                        GateX 独立入口
 /token/                        AIStack 原独立入口（按现有部署）

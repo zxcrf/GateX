@@ -18,7 +18,7 @@
   - 普通用户：「GPU 服务」工作台 5 个菜单页（模型训练 / GPU实例 / 实例模板 / 存储 / SSH公钥）。
   - 平台管理员：4 个管理端模块（推理服务 7 页、GPU 服务（管理端）5 页、Benchmark 9 页、资源 3 页）。
 - GateX 独立入口保留，Portal 与 GateX 构建在同一份 `gatex-web` 产物中。
-- 本地预览支持开发自动登录（环境变量开关）；生产由 GateX 签票、AIStack 验票，见 [portal-deployment.md](./portal-deployment.md) 5.7。
+- 本地预览支持开发自动登录（环境变量开关）；生产两边共用登录状态，见 [portal-deployment.md](./portal-deployment.md) 5.7。
 
 ## 2. 配置分层
 
@@ -48,7 +48,7 @@ gatex-web/public/portal.config.json
 ```json
 {
   "portal": {
-    "title": "集成门户",
+    "title": "AIStack",
     "favicon": "/logo-aistack.png"
   },
   "apps": {
@@ -69,6 +69,25 @@ gatex-web/public/portal.config.json
       "basePath": "/token",
       "remotePath": "/remotes/aistack"
     }
+  },
+  "development": {
+    "portal": {
+      "contextPath": "/aistack"
+    },
+    "apps": {
+      "gatex": {
+        "name": "gatex",
+        "entry": "/portal/gatex/micro.html",
+        "routePrefix": "/portal/gatex",
+        "apiBaseURL": "/portal/gatex/api/v1"
+      },
+      "aistack": {
+        "name": "aistack",
+        "entry": "/portal/aistack/micro.html",
+        "routePrefix": "/portal/aistack",
+        "apiBaseURL": "/portal/aistack/api/v1"
+      }
+    }
   }
 }
 ```
@@ -80,12 +99,19 @@ gatex-web/public/portal.config.json
 | `portal.title` | Portal 默认文档标题 |
 | `portal.favicon` | Portal favicon 路径 |
 | `apps.*.label` | 子应用显示名（用于加载中/错误状态） |
-| `apps.*.devEntry` | 开发环境 micro 入口 |
+| `apps.*.devEntry` | 开发 micro 上游；GateX 不读此字段，AIStack 用它派生 Host 代理的 preview origin/基路径 |
 | `apps.*.prodEntry` | 生产环境 micro 入口 |
 | `apps.*.routePrefix` | Portal 内部路由前缀，例如 `/app/gatex`、`/app/aistack` |
 | `apps.*.apiPrefix` | 该应用 API 前缀 |
 | `apps.*.contextPath` / `basePath` | 对外部署路径，如 `/gatex`、`/token` |
 | `apps.*.remotePath` | AIStack micro 静态产物路径 |
+| `development.portal.contextPath` | 开发 Portal context（与生产根值一致），例如 `/portal`；也是 Host Vite dev base |
+| `development.apps.*.name` | 开发 micro 应用名（UMD 全局名/注册名） |
+| `development.apps.*.entry` | 开发集成入口：GateX `/portal/gatex/micro.html`，AIStack `/portal/aistack/micro.html` |
+| `development.apps.*.routePrefix` | 开发页面、资源与 basename 前缀：GateX `/portal/gatex`，AIStack `/portal/aistack` |
+| `development.apps.*.apiBaseURL` | 开发集成 API 同源前缀，例如 `/portal/gatex/api/v1`、`/portal/aistack/api/v1` |
+
+开发集成路径的唯一真源是上述 `development` 节，且与生产根值完全一致：Portal context `/portal`、GateX 前缀 `/portal/gatex`、AIStack 前缀 `/portal/aistack`。AIStack 现有 `apps.aistack.devEntry` 仅用于 Host 派生 `:3002` 上游，`basePath=/token` 用于 API rewrite（浏览器可见 `/portal/aistack/api/v1`，后端到 `/token/api/v1`）；浏览器不直连 `:3002`。生产 `/app` 路由与 AIStack 独立 `/token` 不变。
 
 ### 3.3 生产覆盖方式（不改代码、不重建）
 
@@ -96,6 +122,31 @@ backend/data/public/portal.config.json
 ```
 
 把改好的文件放到该路径即可，加载顺序为：本地覆盖 > 内嵌文件。
+
+### 3.4 生产可配置前缀（Go 生成）
+
+生产部署时若显式设置下面任一 env，Go 启动时会在内嵌 `portal.config.json` 基础上派生并覆盖路径字段（前端消费字段不变）：
+
+| env | 默认 | 说明 |
+|---|---|---|
+| `GATEX_CONTEXT_PATH` | `/gatex` | GateX 独立站前缀（已有） |
+| `PORTAL_CONTEXT_PATH` | `/portal` | Portal 基座前缀 |
+| `AISTACK_CONTEXT_PATH` | `/aistack` | AIStack 应用段前缀 |
+
+派生（组合，不简化 schema）：
+
+```text
+GateX 集成 routePrefix   = PORTAL + GATEX            = /portal/gatex
+GateX 集成 apiPrefix     = routePrefix + /api        = /portal/gatex/api
+AIStack 集成 routePrefix = PORTAL + AISTACK          = /portal/aistack
+AIStack 集成 apiPrefix   = routePrefix + /api        = /portal/aistack/api（不带 /token）
+AIStack basePath         = /token（保留，网关回写）
+```
+
+- 未设置 `PORTAL_CONTEXT_PATH` 与 `AISTACK_CONTEXT_PATH` 时行为与现有完全一致（继续 `/app/*`），老部署不受影响。
+- 本地覆盖 `backend/data/public/portal.config.json` 仍最高优先。
+- 前端零改动；切换前缀只改 env、重启 GateX，不需要重建前端。
+- **约束**：三个值必须互不相同且互不嵌套（例如 `PORTAL=/a`、`AIStack=/a/b` 视为非法用法）；建议使用平级独立段（`/portal`、`/gatex`、`/aistack`）。
 
 ## 4. 环境变量（.env.example）
 
@@ -109,14 +160,13 @@ cp gatex-web/.env.example .env.local
 |---|---|---|
 | `VITE_DEV_PROXY_TARGET` | GateX 开发代理目标 | `http://localhost:8080` |
 | `VITE_AISTACK_PROXY_TARGET` | AIStack 代理目标（origin，不带 `/token`） | `https://aistack.token-go.click` |
-| `VITE_DEV_PORT` | 开发端口 | `3001` |
+| `VITE_DEV_PORT` | Portal Host 开发端口（浏览器只访问该端口） | `3001` |
+| `VITE_GATEX_MICRO_PREVIEW_PORT` | GateX micro UMD preview 端口，Host 同源代理到该端口 | `3012` |
 | `AISTACK_DEV_AUTO_LOGIN` | 本地自动登录开关，`1`=开 | `0` |
 | `AISTACK_DEV_ACCOUNT` | 本地自动登录账号（仅开发） | 空 |
 | `AISTACK_DEV_PASSWORD` | 本地自动登录密码（仅开发） | 空 |
-| `VITE_GATEX_DEV_ENTRY` | 可选：覆盖 GateX 开发入口 | 默认读配置 |
-| `VITE_AISTACK_DEV_ENTRY` | 可选：覆盖 AIStack 开发入口 | 默认读配置 |
 
-注意：`AISTACK_DEV_*` 只用于本地开发，生产必须关闭，改用单点登录（portal-deployment.md 5.7）。
+注意：`AISTACK_DEV_*` 只用于本地开发，生产必须关闭，改为共用登录状态（portal-deployment.md 5.7）。
 
 ## 5. 构建与开发
 
@@ -137,6 +187,24 @@ VITE_DEV_PROXY_TARGET=https://aistack.token-go.click/gatex \
 VITE_AISTACK_PROXY_TARGET=https://aistack.token-go.click \
 pnpm dev
 ```
+
+`pnpm dev` 一次启动三项流程：先构建 GateX micro UMD，再用 `vite preview` 在 `:3012` 提供产物，最后启动 Portal Host Vite dev `:3001`。**浏览器只访问 Host `:3001`**，micro HTML/JS/CSS 与 API 都由 Host 同源代理。
+
+开发入口与请求前缀：
+
+```text
+http://localhost:3001/portal/                       → Portal landing
+http://localhost:3001/portal/gatex/dashboard        → GateX 页面
+http://localhost:3001/portal/aistack/admin/gpu-instances → AIStack 页面
+
+GateX micro API：/portal/gatex/api/v1/...
+AIStack micro API：/portal/aistack/api/v1/...（Host rewrite 到上游 /token/api/v1/...）
+Portal Host 自身 API：/portal/api/v1/...
+```
+
+- preview 端口可用 `VITE_GATEX_MICRO_PREVIEW_PORT` 修改，Host 代理使用同一变量。
+- GateX micro 是 preview 静态 UMD，**没有 HMR**：改代码后执行 `pnpm build:micro-gatex` 重新构建，再刷新浏览器。
+- AIStack 仍按下面方式独立构建/preview `:3002`；Host 将 `/portal/aistack` 的 micro 资源代理到该上游，浏览器只访问 Host。
 
 AIStack micro 静态产物预览（qiankun 需要 UMD 入口）：
 
@@ -177,7 +245,7 @@ npm run build           # Next standalone
 |---|---|---|
 | `/gatex` | GateX Go context path + 网关 | 需同时改部署层；Portal `prodEntry` 同步 |
 | `/token` | AIStack 部署 + 网关 | 需同时改部署层；Portal `basePath/apiPrefix` 同步 |
-| `/app/gatex`、`/app/aistack` | Portal 内部路由契约 | 与菜单/路由/守卫绑定，当前改需重新构建 |
+| `/portal/gatex`、`/portal/aistack` | Portal 内部路由契约（默认；未设 env 时回退 `/app/gatex`、`/app/aistack`） | 由三值 env 派生，Go 启动生成；改 env + 重启即生效，前端无需重建 |
 | `/remotes/aistack` | AIStack micro 静态产物 | 可改 `prodEntry` 与 `remotePath` |
 
 网关必须放行 Portal 会用到的路径，包括：
@@ -211,7 +279,7 @@ npm run build           # Next standalone
 GateX Vite 开发中间件在 Portal fallback 前完成 AIStack 登录并转发 cookies：
 
 - 启用条件：`AISTACK_DEV_AUTO_LOGIN=1` 且提供 `AISTACK_DEV_ACCOUNT`、`AISTACK_DEV_PASSWORD`。
-- 触发时机：**Portal 任意 `/app/*` 整页加载**（例如 `/app/gatex/dashboard`、`/app/aistack/training`）。菜单点击是 SPA 跳转不会触发，所以开启后需要整页刷新一次 Portal 入口。
+- 触发时机：配置 `development.portal.contextPath`（`/portal`）下的 Portal 页面整页加载（例如 `/portal/aistack/admin/gpu-instances`），并兼容旧 `/app/*`。micro 资源/API 不触发；SPA 跳转不经过中间件。
 - 行为：**每次都强制重新登录并覆盖已有 cookie**（即使浏览器里残留了其他账号——例如之前在 AIStack 独立站登录过的平台管理员）——确保 AIStack 预览身份始终等于 `AISTACK_DEV_ACCOUNT`。
 - 凭据不入库、不进 bundle。
 - 生产必须关闭；正式环境两边共用登录状态（portal-deployment.md 5.7）。
@@ -236,16 +304,16 @@ AISTACK_DEV_PASSWORD=<密码>
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
-| GateX 平台管理员打开 AIStack 页面全是 403 / 跳 `/forbidden` | 未开 `gatex.shared_session` 时 AIStack 用的是开发自动登录的账号，`AISTACK_DEV_ACCOUNT` 配成了普通用户 | `.env.local` 里换成 AIStack 平台管理员账号 → 重启 `pnpm dev` → 整页刷新一次 `/app/gatex/dashboard` |
+| GateX 平台管理员打开 AIStack 页面全是 403 / 跳 `/forbidden` | 未开 `gatex.shared_session` 时 AIStack 用的是开发自动登录的账号，`AISTACK_DEV_ACCOUNT` 配成了普通用户 | `.env.local` 里换成 AIStack 平台管理员账号 → 重启 `pnpm dev` → 整页刷新一次 `/portal/aistack/admin/gpu-instances`（或任一 AIStack 页面） |
 | 非平台管理员登录 Portal，侧栏没有 AIStack 分组 | 按设计：普通用户只用 AI 网关，AIStack 分组只给平台管理员 | — |
-| 登录后侧栏**完全没有** AIStack 分组 | 打开的是 **GateX 独立入口**：URL 不带 `/app/` 前缀（如 `http://localhost:3001/` 或 `/dashboard`）。独立入口侧栏是 GateX 自己的菜单，不含 AIStack | 访问 `http://localhost:3001/app/gatex/dashboard` 或 `/portal`（`devFallback` 只把 `/app/*`、`/portal/*` 分发到 Portal 入口） |
+| 登录后侧栏**完全没有** AIStack 分组 | 打开的不是 Portal 页面（例如直接打开 GateX micro 独立入口），侧栏是 GateX 自己的菜单，不含 AIStack | 访问 `http://localhost:3001/portal/` 或 `/portal/gatex/dashboard`；开发 fallback 按 `development.portal.contextPath` 与 GateX `routePrefix` 分发，并保留旧 `/app/*`、`/portal/*` |
 | AIStack 分组和预期角色对不上 | 菜单按 GateX 会话角色切换：普通用户=「GPU 服务」工作台组 5 项；平台管理员=管理端 4 组（GPU 服务（管理端）/推理服务/Benchmark/资源）。**互斥**，角色来自 GateX 会话（团队角色 + platform 标记），与 AIStack 用户体系无关 | 判断：侧栏有「系统」管理分组 = GateX 账号是平台管理员（工作台组按设计隐藏）；没有 = 普通用户，应看到「GPU 服务」工作台组 |
 | 改了 `.env.local` 但启动后还是旧账号 | shell 环境变量优先级高于 `.env.local`（见 8.1） | 去掉 shell / 启动脚本里的 `export AISTACK_DEV_ACCOUNT`、`AISTACK_DEV_PASSWORD`，统一放 `.env.local` |
 
 快速验证 AIStack 会话身份（整页打开 Portal 后，用浏览器 cookie 请求）：
 
 ```bash
-curl -b <浏览器导出的 cookie> http://localhost:3001/token/api/v1/users/me
+curl -b <浏览器导出的 cookie> http://localhost:3001/portal/aistack/api/v1/users/me
 # system_role=user → 普通用户（工作台路由可进）
 # system_role=platform_admin → 管理员（工作台路由按设计 forbidden）
 ```

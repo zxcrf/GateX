@@ -13,9 +13,9 @@
 
 | 项 | 开发环境 | 生产环境 |
 |---|---|---|
-| GateX 前端 | `gatex-web` Vite dev，端口 3001 | 构建后嵌入 Go 二进制 |
+| GateX 前端 | Portal Host Vite dev `:3001` + GateX micro UMD preview `:3012` | 构建后嵌入 Go 二进制 |
 | AIStack micro | `vite preview`，端口 3002 | 独立静态产物 `/remotes/aistack` |
-| 登录 | 开发自动登录（env 开关） | GateX 签票、AIStack 验票（5.7） |
+| 登录 | 开发自动登录（env 开关） | 两边共用登录状态（5.7） |
 | 配置 | `.env.local` + `portal.config.json` | `portal.config.json` 本地覆盖 |
 
 ## 2. 开发环境搭建
@@ -42,6 +42,7 @@ cp .env.example .env.local
 VITE_DEV_PROXY_TARGET=https://aistack.token-go.click/gatex
 VITE_AISTACK_PROXY_TARGET=https://aistack.token-go.click
 VITE_DEV_PORT=3001
+VITE_GATEX_MICRO_PREVIEW_PORT=3012
 
 AISTACK_DEV_AUTO_LOGIN=1
 AISTACK_DEV_ACCOUNT=<开发账号>
@@ -58,19 +59,30 @@ npm run build:micro
 npx vite preview --config vite.micro.config.ts --port 3002
 ```
 
-终端二：GateX Portal：
+终端二：GateX Portal + GateX micro：
 
 ```bash
 cd gatex-web
 pnpm dev
 ```
 
+`pnpm dev` 一次启动三项流程：构建 GateX micro UMD → `vite preview` 提供 micro 产物（默认 `:3012`）→ 启动 Portal Host Vite dev（默认 `:3001`）。浏览器只访问 Host。
+
+常用脚本：
+
+```bash
+pnpm build:micro-gatex   # 只重新构建 GateX micro UMD 到 micro-gatex-dist/
+pnpm dev:micro-gatex     # 只启动已有产物的 micro preview
+```
+
+需要独立启动 micro preview 时，先执行 `pnpm build:micro-gatex`，再执行 `pnpm dev:micro-gatex`；端口由 `VITE_GATEX_MICRO_PREVIEW_PORT` 配置（默认 3012）。micro preview 无 HMR，改代码后需重新构建并刷新浏览器。
+
 访问：
 
 ```text
-http://localhost:3001/                → Portal（跳 GateX 仪表盘）
-http://localhost:3001/app/gatex/keys  → GateX API 密钥
-http://localhost:3001/app/aistack/admin/gpu-instances → AIStack GPU 实例
+http://localhost:3001/portal/                → Portal landing（跳 GateX 仪表盘）
+http://localhost:3001/portal/gatex/keys      → GateX API 密钥
+http://localhost:3001/portal/aistack/admin/gpu-instances → AIStack GPU 实例
 ```
 
 ### 2.4 开发登录联调
@@ -84,19 +96,19 @@ GateX 子应用
   → Portal session.restore() 恢复
 
 AIStack 子应用
-  → 首次打开 /app/aistack/*
+  → 首次打开 /portal/aistack/*
   → GateX Vite 开发中间件自动登录
   → POST /token/api/v1/auth/login
   → 转发 HttpOnly Cookie 到 3001 同源
   → AIStack SessionBootstrap 用 Cookie 拉取 users/me
 ```
 
-AIStack micro 代码运行在 Portal 的 3001 页面里，API 请求走：
+AIStack micro 代码运行在 Portal 的 3001 页面里，集成 API 请求走：
 
 ```text
-http://localhost:3001/token/api/v1/...
-  ↓ GateX Vite proxy
-AIStack 后端
+http://localhost:3001/portal/aistack/api/v1/...
+  ↓ GateX Vite proxy（routePrefix → /token）
+AIStack 后端 /token/api/v1/...
 ```
 
 Cookie 设置在 3001，不需要把 3002 的登录状态复制过来。
@@ -109,17 +121,17 @@ AISTACK_DEV_ACCOUNT=<AIStack 开发账号>
 AISTACK_DEV_PASSWORD=<AIStack 开发密码>
 ```
 
-逻辑：仅拦截 GET `/app/aistack/*`，浏览器没有 `token_nexus_access` 时登录 AIStack 并转发 Set-Cookie；已有 Cookie 则跳过。
+逻辑：拦截配置 Portal context 下的页面 GET（兼容旧 `/app/*`），自动登录 AIStack 并转发 Set-Cookie；micro 资源与 API 不触发。
 
 GateX 目前没有自动登录中间件，开发时需手动登录一次。
 
 验证方式（浏览器 Network）：
 
 ```text
-POST /token/api/v1/auth/login      200
-GET  /token/api/v1/users/me        200
-GET  /token/api/v1/config/public   200
-GET  /token/api/v1/inbox/messages  200
+POST /portal/aistack/api/v1/auth/login      200
+GET  /portal/aistack/api/v1/users/me        200
+GET  /portal/aistack/api/v1/config/public   200
+GET  /portal/aistack/api/v1/inbox/messages  200
 ```
 
 ## 3. 开发环境测试清单
@@ -147,10 +159,10 @@ npm run build
 | 项 | 期望 |
 |---|---|
 | Portal 只有一个菜单 | 无 GateX/AIStack 双菜单 |
-| GateX 独立入口 `http://localhost:3001/` | 保持 GateX 原菜单 |
+| Portal landing `http://localhost:3001/portal/` | 跳转 `/portal/gatex/dashboard`，菜单正常 |
 | GateX 集成页 | 头部标题/描述正确，页面对应菜单高亮 |
 | AIStack 四模块 | 推理服务、GPU、Benchmark、资源均可进入并显示数据 |
-| AIStack 深链接 | `/app/aistack/admin/gpu-instances` 直接访问不跳根 `/login` |
+| AIStack 深链接 | `/portal/aistack/admin/gpu-instances` 直接访问不跳根 `/login` |
 | 自动登录 | 首次进入 AIStack 页面不再出现登录跳转 |
 | 页面刷新 | Portal/子应用深链接刷新可用 |
 | 布局 | 侧栏与内容不重叠，micro 容器高度铺满 |
@@ -238,6 +250,8 @@ backend/data/public/portal.config.json
 
 加载优先级：本地覆盖 > 内嵌文件。
 
+派生前缀模式下（设置了 `PORTAL_CONTEXT_PATH`/`AISTACK_CONTEXT_PATH`）写覆盖必须同时满足两点，否则深链接会退回 GateX 独立页或空白页：覆盖文件里要含与 env 一致的 `portal.contextPath` 与派生后的 `routePrefix/apiPrefix`；且必须设置对应的 env（前缀真源是 env，本地覆盖只做微调）。
+
 必须保证与网关一致：
 
 - `apps.gatex.prodEntry` = `/gatex/`
@@ -249,11 +263,25 @@ backend/data/public/portal.config.json
 
 ```bash
 AISTACK_DEV_AUTO_LOGIN=0       # 必须关闭
-GATEX_CONTEXT_PATH=/gatex      # 与网关一致
+GATEX_CONTEXT_PATH=/gatex      # GateX 独立站前缀，与网关一致
+PORTAL_CONTEXT_PATH=/portal    # Portal 基座前缀（设置后启用派生前缀，可省略保持旧 /app）
+AISTACK_CONTEXT_PATH=/aistack  # AIStack 应用段前缀（同上）
 TOKEN_OPS_API_BASE_URL=...     # AIStack 后端（按部署）
 ```
 
-生产禁止设置 `AISTACK_DEV_ACCOUNT / AISTACK_DEV_PASSWORD`。
+派生结果（Go 生成 portal.config.json，前端零改动）：
+
+```text
+/portal/gatex       GateX 集成路由
+/portal/gatex/api   GateX 集成 API
+/portal/aistack     AIStack 集成路由
+/portal/aistack/api AIStack 集成 API（不含 /token，网关回写 /token）
+```
+
+- 只设置其中任意一个新变量即启用派生前缀；都不设置时保持现有 `/app/*` 行为。
+- **约束**：三个值必须互不相同且互不嵌套，建议使用平级独立段（`/portal`、`/gatex`、`/aistack`）。
+- `backend/data/public/portal.config.json` 本地覆盖仍最高优先。
+- 生产禁止设置 `AISTACK_DEV_ACCOUNT / AISTACK_DEV_PASSWORD`。
 
 ### 5.6 网关路由示例（Caddy）
 
@@ -263,8 +291,20 @@ example.com {
     reverse_proxy /app       backend_gatex:8080
     reverse_proxy /app/*     backend_gatex:8080
     reverse_proxy /gatex/*   backend_gatex:8080
+    reverse_proxy /portal/*  backend_gatex:8080    # 派生前缀模式：Portal 页面与资源
     reverse_proxy /api/*     backend_gatex:8080
     reverse_proxy /v1/*      backend_gatex:8080
+
+    # 派生前缀模式：集成 API 回写各自后端
+    handle /portal/gatex/api/* {
+        uri strip_prefix /portal/gatex     # /api/v1/* → GateX 根 API
+        reverse_proxy backend_gatex:8080
+    }
+    handle /portal/aistack/api/* {
+        uri strip_prefix /portal/aistack
+        uri prepend /token                 # /token/api/v1/* → AIStack
+        reverse_proxy backend_aistack:8080
+    }
 
     reverse_proxy /token/api/*  backend_aistack:8080
     handle /remotes/aistack/* {

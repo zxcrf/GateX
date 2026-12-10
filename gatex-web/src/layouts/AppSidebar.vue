@@ -8,15 +8,22 @@
     ]"
     :data-collapsed="collapsed ? 'true' : 'false'"
   >
-    <!-- Collapsed (wide screens): the mark and the expand button only. -->
+    <!-- Collapsed (wide screens): the logo mark only, which expands the sidebar on hover-tooltip / click. -->
     <div :class="['flex h-sidebar-logo shrink-0 items-center gap-2 px-3', collapsed && 'md:flex-col md:justify-center md:gap-1 md:px-0']" data-test="sidebar-logo">
-      <RouterLink to="/" class="flex min-w-0 flex-1 items-center gap-2" :class="collapsed && 'md:flex-none'" aria-label="AIStack">
+      <RouterLink
+        to="/"
+        class="flex min-w-0 flex-1 items-center gap-2"
+        :class="collapsed && 'md:flex-none'"
+        :data-gx-tooltip="collapsed && !transitioning ? t('shell.expandSidebar') : undefined"
+        aria-label="AIStack"
+        @click="onLogoClick"
+      >
         <img v-if="collapsed" :src="logo" alt="" class="h-7 w-7 shrink-0 object-contain" />
         <img v-else :src="expandedLogo" alt="AIStack" class="h-7 w-auto max-w-full shrink-0 object-contain" />
       </RouterLink>
       <button
         type="button"
-        :class="['gx-btn gx-btn-text h-6 w-6 min-w-0 p-0 text-tertiary hover:text-fg max-md:hidden', collapsed && 'md:h-5']"
+        :class="['gx-btn gx-btn-text gx-btn-icon-only h-6 w-6 min-w-0 p-0 text-tertiary hover:text-fg max-md:hidden', collapsed && 'md:hidden']"
         :aria-label="collapsed ? t('shell.expandSidebar') : t('shell.collapseSidebar')"
         :aria-expanded="!collapsed"
         data-test="sidebar-toggle"
@@ -44,7 +51,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { menu, visibleMenu, type MenuItem } from '@/navigation/menu'
@@ -62,6 +69,26 @@ const props = defineProps<{ open?: boolean; menuItems?: MenuItem[] }>()
 
 const { t } = useI18n()
 const { collapsed, toggle } = useSidebarCollapsed()
+
+/** Collapsed, the logo is the expand affordance: clicking it opens the sidebar instead of going home. */
+function onLogoClick(e: MouseEvent) {
+  if (collapsed.value) {
+    e.preventDefault()
+    toggle()
+  }
+}
+
+// The 150 ms width transition slides the logo under a stationary pointer; the expand tooltip on the logo would
+// pop during the collapse and linger. Arm it only once the transition is over (an attribute change does not
+// fire pointerover, so a pointer already parked on the logo stays tooltip-free until it moves and re-hovers).
+const transitioning = ref(false)
+let transitionTimer: ReturnType<typeof setTimeout> | undefined
+watch(collapsed, () => {
+  transitioning.value = true
+  clearTimeout(transitionTimer)
+  transitionTimer = setTimeout(() => (transitioning.value = false), 180)
+})
+onBeforeUnmount(() => clearTimeout(transitionTimer))
 const session = useSessionStore()
 const features = useFeaturesStore()
 const items = computed(() => visibleMenu(props.menuItems ?? menu, session.roles, features.flags))

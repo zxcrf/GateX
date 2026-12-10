@@ -1,24 +1,29 @@
 import type { Plugin } from 'vite'
+import { classifyDevRequest, type DevelopmentRouting } from './devProxy'
 
 interface AutoLoginOptions {
   enabled: boolean
   account: string
   password: string
   backendOrigin: string
+  development?: DevelopmentRouting
 }
 
 export function createAistackDevAutoLoginMiddleware(options: AutoLoginOptions) {
   return async (req: any, res: any, next: () => void): Promise<void> => {
     const url = String(req.url ?? '')
     const path = url.split(/[?#]/)[0]
-    // 开发预览的身份由 AISTACK_DEV_ACCOUNT 决定。在 Portal 入口（任何 /app/* 整页加载）就登录，
-    // 而不是等 /app/aistack 页——菜单点击是 SPA 跳转，不会经过中间件；入口整页刷新才会。
+    // 在配置驱动的 Portal 页面整页加载时登录；旧 /app/* 保留兼容。micro 资源与 API 不触发。
     // 即使浏览器已有旧 cookie（例如此前在 AIStack 独立站用平台管理员登录过，Portal 与独立站
     // 共用 localhost cookie），也强制重新登录，避免残留会话把普通用户工作台路由拦到 /forbidden。
+    const configuredPortalPage = options.development
+      ? classifyDevRequest(options.development, url, String(req.headers?.accept ?? '')) === 'portal-page'
+      : false
+    const legacyPortalPage = path === '/app' || path.startsWith('/app/')
     if (
       !options.enabled ||
       req.method !== 'GET' ||
-      (path !== '/app' && !path.startsWith('/app/'))
+      (!configuredPortalPage && !legacyPortalPage)
     ) {
       next()
       return

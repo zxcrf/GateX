@@ -41,3 +41,26 @@ describe('the Portal menu the server sends', () => {
     }
   })
 })
+
+describe('the Portal menu prefixes', () => {
+  it('prepends the default GateX route prefix to a standalone path', () => {
+    expect(gatexPortalPath('/dashboard')).toBe('/app/gatex/dashboard')
+    expect(gatexPortalPath('/platform/ops')).toBe('/app/gatex/platform/ops')
+  })
+
+  it('prepends a configured non-default GateX route prefix', () => {
+    const routePrefix = '/workspace/gx-dev'
+    expect(gatexPortalPath('/dashboard', routePrefix)).toBe(`${routePrefix}/dashboard`)
+    expect(gatexPortalPath('/dashboard', routePrefix)).not.toBe('/app/gatex/dashboard')
+  })
+
+  it("passes the server's already-derived destinations through unchanged", () => {
+    // The backend rewrites portal_menu.json's /app/* prefixes before answering (handlers_menu.go).
+    const derived = toMenuItems([
+      { key: 'dashboard', label_key: 'nav.dashboard', icon: 'dashboard', path: '/workspace/gx-dev/dashboard', active_for: ['/workspace/gx-dev/dashboard'] },
+      { key: 'aistack-models', label_key: 'nav.aistackModelDeployments', icon: 'serverNode', path: '/workspace/ai-dev/admin/models', active_for: ['/workspace/ai-dev/admin/models'] }
+    ])
+    expect(derived[0]).toMatchObject({ to: '/workspace/gx-dev/dashboard', activeFor: ['/workspace/gx-dev/dashboard'] })
+    expect(derived[1]).toMatchObject({ to: '/workspace/ai-dev/admin/models', activeFor: ['/workspace/ai-dev/admin/models'] })
+  })
+})

@@ -70,3 +70,27 @@ func TestMenuFileIsConsistent(t *testing.T) {
 	}
 	check(portalMenu)
 }
+
+// The composed-prefix scheme: portal_menu.json stays the authored /app/* source, the handler rewrites the
+// prefixes it answers with. The parsed file's slices must not be mutated.
+func TestWithMenuPrefixes(t *testing.T) {
+	items := []menuItemResp{
+		{Path: "/app/gatex/dashboard", ActiveFor: []string{"/app/gatex/dashboard", "/app/gatex/team/dashboard"}},
+		{Path: "/app/aistack/admin/models", ActiveFor: []string{"/app/aistack/admin/models"}},
+		{Children: []menuItemResp{{Path: "/app/gatex/platform/ops"}}},
+	}
+
+	rewritten := withMenuPrefixes(items, "/portal/gatex", "/portal/aistack")
+	require.Equal(t, "/portal/gatex/dashboard", rewritten[0].Path)
+	require.Equal(t, []string{"/portal/gatex/dashboard", "/portal/gatex/team/dashboard"}, rewritten[0].ActiveFor)
+	require.Equal(t, "/portal/aistack/admin/models", rewritten[1].Path)
+	require.Equal(t, []string{"/portal/aistack/admin/models"}, rewritten[1].ActiveFor)
+	require.Equal(t, "/portal/gatex/platform/ops", rewritten[2].Children[0].Path)
+	require.Equal(t, "/app/gatex/dashboard", items[0].ActiveFor[0], "the parsed file's slice is not mutated")
+	require.Equal(t, "/app/aistack/admin/models", items[1].ActiveFor[0], "the parsed file's slice is not mutated")
+
+	// Unset prefixes keep the authored destinations as they are.
+	unchanged := withMenuPrefixes(items, "", "")
+	require.Equal(t, "/app/gatex/dashboard", unchanged[0].Path)
+	require.Equal(t, "/app/gatex/platform/ops", unchanged[2].Children[0].Path)
+}

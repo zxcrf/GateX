@@ -58,8 +58,11 @@ vi.mock('@/session/hooks', async (importOriginal) => ({
   installCrossTab: state.installCrossTab
 }))
 
-function loadMain(qiankun: boolean) {
+function loadMain(qiankun: boolean, appName?: string) {
   Object.defineProperty(window, '__POWERED_BY_QIANKUN__', { configurable: true, value: qiankun })
+  if (appName !== undefined) {
+    Object.defineProperty(window, '__GATEX_MICRO_APP_NAME__', { configurable: true, value: appName })
+  }
   return import('../main')
 }
 
@@ -87,6 +90,11 @@ afterEach(() => {
   vi.useRealTimers()
   vi.restoreAllMocks()
   delete (window as Window & { __POWERED_BY_QIANKUN__?: boolean }).__POWERED_BY_QIANKUN__
+  delete (window as Window & { __GATEX_MICRO_APP_NAME__?: unknown }).__GATEX_MICRO_APP_NAME__
+  const registered = window as unknown as Record<string, unknown>
+  delete registered.gatex
+  delete registered['my-gatex-app']
+  delete registered['standalone-app']
 })
 
 describe('standalone and qiankun entry lifecycles', () => {
@@ -147,6 +155,79 @@ describe('standalone and qiankun entry lifecycles', () => {
     const container = document.createElement('div')
     await main.mount({ container })
     expect(state.apps[0]?.mount).toHaveBeenCalledWith(container)
+  })
+
+  it('sets an injected API base before lifecycle setup and restores it on unmount', async () => {
+    const main = await loadMain(true)
+    const { getAPIBaseURL } = await import('@/api/url')
+    const previous = getAPIBaseURL()
+    const base = 'https://micro.example.test/gatex/api/v1'
+    let baseDuringSetup: string | undefined
+    state.installCrossTab.mockImplementationOnce(() => {
+      baseDuringSetup = getAPIBaseURL()
+      return vi.fn()
+    })
+
+    await main.mount({
+      container: document.createElement('div'),
+      apiBaseURL: `${base}/`
+    })
+    expect(baseDuringSetup).toBe(base)
+    expect(getAPIBaseURL()).toBe(base)
+    await main.unmount()
+    expect(getAPIBaseURL()).toBe(previous)
+  })
+
+  it('keeps the existing API base when the mount prop is omitted', async () => {
+    const main = await loadMain(true)
+    const { getAPIBaseURL } = await import('@/api/url')
+    const previous = getAPIBaseURL()
+
+    await main.mount({ container: document.createElement('div') })
+    expect(getAPIBaseURL()).toBe(previous)
+    await main.unmount()
+    expect(getAPIBaseURL()).toBe(previous)
+  })
+
+  it('keeps API bases in separate host and micro module graphs isolated', async () => {
+    const host = await import('@/api/url')
+    const hostBase = host.getAPIBaseURL()
+    vi.resetModules()
+    const micro = await import('@/api/url')
+    const restoreMicro = micro.setAPIBaseURL('/micro/api/v1')
+
+    expect(micro.getAPIBaseURL()).toBe('/micro/api/v1')
+    expect(host.getAPIBaseURL()).toBe(hostBase)
+    restoreMicro()
+    expect(micro.getAPIBaseURL()).toBe(hostBase)
+    expect(host.getAPIBaseURL()).toBe(hostBase)
+  })
+
+  it('bootstraps standalone without registering a lifecycle even with an injected app name', async () => {
+    await loadMain(false, 'standalone-app')
+    await flushPromises()
+    expect((window as unknown as Record<string, unknown>)['standalone-app']).toBeUndefined()
+    expect((window as unknown as Record<string, unknown>).gatex).toBeUndefined()
+    expect(state.createApp).toHaveBeenCalledTimes(1)
+  })
+
+  it('registers bootstrap, mount and unmount on window.gatex by default under qiankun', async () => {
+    const main = await loadMain(true)
+    expect((window as unknown as Record<string, unknown>).gatex).toEqual({
+      bootstrap: main.bootstrap,
+      mount: main.mount,
+      unmount: main.unmount
+    })
+  })
+
+  it('registers the lifecycle on the injected __GATEX_MICRO_APP_NAME__ under qiankun', async () => {
+    const main = await loadMain(true, 'my-gatex-app')
+    expect((window as unknown as Record<string, unknown>)['my-gatex-app']).toEqual({
+      bootstrap: main.bootstrap,
+      mount: main.mount,
+      unmount: main.unmount
+    })
+    expect((window as unknown as Record<string, unknown>).gatex).toBeUndefined()
   })
 
   it('destroys both histories and restores the same http module across two mounts', async () => {

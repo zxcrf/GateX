@@ -1,59 +1,94 @@
-import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
+import { createRouter, createWebHistory, type RouteRecordRaw, type Router } from 'vue-router'
 import { routes as gatexRoutes } from '@/router/routes'
 import { i18n } from '@/i18n'
 import { gatexPortalPath } from './menu'
+import { defaultPortalConfig, getDevelopmentPortalConfig, type PortalConfig } from './config'
 import type { MenuItem } from '@/navigation/menu'
 
 const microAppHost = () => import('@/micro/MicroAppHost.vue')
 
-function mapGatexRoute(route: RouteRecordRaw): RouteRecordRaw[] {
-  const children = route.children?.flatMap(mapGatexRoute)
+function mapGatexRoute(route: RouteRecordRaw, routePrefix: string): RouteRecordRaw[] {
+  const children = route.children?.flatMap((child) => mapGatexRoute(child, routePrefix))
   if (!route.component) return children ?? []
   return [{
     ...route,
-    path: gatexPortalPath(route.path),
+    path: gatexPortalPath(route.path, routePrefix),
     component: microAppHost,
     meta: { ...route.meta, app: 'gatex' },
     ...(children ? { children } : {})
   }]
 }
 
-const integratedGatexRoutes = gatexRoutes
-  .filter((route) => !route.path.startsWith('/_'))
-  .flatMap(mapGatexRoute)
-
 function collectLeafMenuItems(items: MenuItem[]): MenuItem[] {
   return items.flatMap((item) => (item.children ? collectLeafMenuItems(item.children) : [item]))
 }
 
+// The running Portal's router and route prefixes: the factories set them from the loaded config, and
+// navigateFromAIStack / applyMenuRoutes use the same values the routes were built with.
+let router: Router | undefined
+let gatexPrefix = defaultPortalConfig.apps.gatex.routePrefix
+let aistackPrefix = defaultPortalConfig.apps.aistack.routePrefix
+
 /**
- * AIStack navigates with its own paths (/admin/models/7/metrics): they live under /app/aistack here. Without the
- * prefix nothing matches and the whole Portal goes blank.
+ * AIStack navigates with its own paths (/admin/models/7/metrics): they live under the configured AIStack
+ * route prefix here. Without the prefix nothing matches and the whole Portal goes blank; prefixed paths
+ * (either app's, including the configured prefixes) pass through.
  */
 function navigateFromAIStack(path: string): unknown {
-  return router.push(path.startsWith('/') && !path.startsWith('/app/') ? `/app/aistack${path}` : path)
+  const prefixed = [gatexPrefix, aistackPrefix].some((p) => path === p || path.startsWith(`${p}/`))
+  return router!.push(path.startsWith('/') && !prefixed ? `${aistackPrefix}${path}` : path)
 }
 
 const aistackProps = { app: 'aistack', navigate: navigateFromAIStack }
 
-export const portalRoutes: RouteRecordRaw[] = [
-  { path: '/', redirect: '/app/gatex/dashboard' },
-  { path: '/portal', redirect: '/app/gatex/dashboard' },
-  ...integratedGatexRoutes,
-  { path: '/app/gatex/:pathMatch(.*)*', component: microAppHost, meta: { titleKey: 'nav.dashboard', app: 'gatex' } },
-  // AIStack's pages: the menu's get a route of their own for the title (applyMenuRoutes), the rest land here.
-  {
-    path: '/app/aistack/:pathMatch(.*)*',
-    component: microAppHost,
-    props: aistackProps,
-    meta: { titleKey: 'nav.aistackAdmin', app: 'aistack', roles: ['platform_admin'], layout: 'app' }
-  }
-]
+export function createPortalRoutes(config: PortalConfig, dev = import.meta.env.DEV): RouteRecordRaw[] {
+  const development = dev ? getDevelopmentPortalConfig(config) : undefined
+  const routePrefix = development ? development.apps.gatex.routePrefix : config.apps.gatex.routePrefix
+  const aistackRoutePrefix = development ? development.apps.aistack.routePrefix : config.apps.aistack.routePrefix
+  gatexPrefix = routePrefix
+  aistackPrefix = aistackRoutePrefix
 
-export const router = createRouter({
-  history: createWebHistory(),
-  routes: portalRoutes
-})
+  const integratedGatexRoutes = gatexRoutes
+    .filter((route) => !route.path.startsWith('/_'))
+    .flatMap((route) => mapGatexRoute(route, routePrefix))
+
+  const landingPaths = [...new Set([
+    '/',
+    '/portal',
+    ...(development ? [development.portal.contextPath] : [])
+  ])]
+  const landingRoutes: RouteRecordRaw[] = landingPaths.map((path) => ({
+    path,
+    redirect: `${routePrefix}/dashboard`
+  }))
+
+  return [
+    ...landingRoutes,
+    ...integratedGatexRoutes,
+    { path: `${routePrefix}/:pathMatch(.*)*`, component: microAppHost, meta: { titleKey: 'nav.dashboard', app: 'gatex' } },
+    // AIStack's pages: the menu's get a route of their own for the title (applyMenuRoutes), the rest land here.
+    {
+      path: `${aistackRoutePrefix}/:pathMatch(.*)*`,
+      component: microAppHost,
+      props: aistackProps,
+      meta: { titleKey: 'nav.aistackAdmin', app: 'aistack', roles: ['platform_admin'], layout: 'app' }
+    }
+  ]
+}
+
+export function createPortalRouter(config: PortalConfig, dev = import.meta.env.DEV): Router {
+  let created: Router
+  const routes = createPortalRoutes(config, dev)
+  created = createRouter({
+    history: createWebHistory(),
+    routes
+  })
+  router = created
+  created.afterEach((to) => {
+    document.title = to.meta.titleKey ? `${i18n.global.t(to.meta.titleKey)} · AIStack` : 'AIStack'
+  })
+  return created
+}
 
 let removeMenuRoutes: Array<() => void> = []
 
@@ -61,9 +96,9 @@ let removeMenuRoutes: Array<() => void> = []
 export async function applyMenuRoutes(items: MenuItem[]): Promise<void> {
   removeMenuRoutes.forEach((remove) => remove())
   removeMenuRoutes = collectLeafMenuItems(items)
-    .filter((item) => String(item.to).startsWith('/app/aistack/'))
+    .filter((item) => String(item.to).startsWith(`${aistackPrefix}/`))
     .map((item) =>
-      router.addRoute({
+      router!.addRoute({
         path: String(item.to),
         component: microAppHost,
         props: aistackProps,
@@ -72,11 +107,7 @@ export async function applyMenuRoutes(items: MenuItem[]): Promise<void> {
     )
   // A page opened before the menu was read is on the catch-all: resolve it again for its title. The first navigation
   // may still be under way (it resolved its route before these were added).
-  await router.isReady()
-  const { path, query, hash } = router.currentRoute.value
-  if (path.startsWith('/app/aistack/')) await router.replace({ path, query, hash, force: true })
+  await router!.isReady()
+  const { path, query, hash } = router!.currentRoute.value
+  if (path.startsWith(`${aistackPrefix}/`)) await router!.replace({ path, query, hash, force: true })
 }
-
-router.afterEach((to) => {
-  document.title = to.meta.titleKey ? `${i18n.global.t(to.meta.titleKey)} · AIStack` : 'AIStack'
-})

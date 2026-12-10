@@ -171,6 +171,7 @@ issues/
 /plugins/
 
 # GateX 新前端嵌入产物（保留 .keep 以便 //go:embed all:gatexdist 始终有匹配）
+gatex-web/micro-gatex-dist/
 backend/internal/web/gatexdist/
 !backend/internal/web/gatexdist/
 backend/internal/web/gatexdist/*

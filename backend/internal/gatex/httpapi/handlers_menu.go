@@ -7,12 +7,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
+	"github.com/Wei-Shaw/sub2api/internal/web"
 )
 
 // menuRolePlatformAdmin is the menu role of a platform admin, whose member
@@ -128,6 +130,36 @@ func menuFor(entries []menuEntry, role string, caps map[string]bool) []menuItemR
 	return out
 }
 
+// withMenuPrefixes rewrites the authored /app/gatex and /app/aistack prefixes onto the derived ones (see
+// web.MenuRoutePrefixes), wherever the composed-prefix scheme is on. An empty prefix keeps the authored one.
+func withMenuPrefixes(items []menuItemResp, gatexPrefix, aistackPrefix string) []menuItemResp {
+	replace := func(p string) string {
+		switch {
+		case gatexPrefix != "" && (p == "/app/gatex" || strings.HasPrefix(p, "/app/gatex/")):
+			return gatexPrefix + p[len("/app/gatex"):]
+		case aistackPrefix != "" && (p == "/app/aistack" || strings.HasPrefix(p, "/app/aistack/")):
+			return aistackPrefix + p[len("/app/aistack"):]
+		}
+		return p
+	}
+	out := make([]menuItemResp, 0, len(items))
+	for _, it := range items {
+		it.Path = replace(it.Path)
+		if len(it.ActiveFor) > 0 {
+			// menuItemResp.ActiveFor aliases the parsed file's slice: copy before rewriting in place.
+			it.ActiveFor = slices.Clone(it.ActiveFor)
+			for i, p := range it.ActiveFor {
+				it.ActiveFor[i] = replace(p)
+			}
+		}
+		if it.Children != nil {
+			it.Children = withMenuPrefixes(it.Children, gatexPrefix, aistackPrefix)
+		}
+		out = append(out, it)
+	}
+	return out
+}
+
 // portalMenuOf answers GET /team/menu: the Portal menu of the caller's role in
 // the team the session selected. It decides what is shown, not what is
 // allowed: every page's own API checks the caller again.
@@ -145,5 +177,9 @@ func (a *API) portalMenuOf(c *gin.Context) {
 	if sc.Platform { // the only role with AIStack pages
 		caps = a.aistackCapabilities(c.Request.Context())
 	}
-	response.Success(c, menuResp{Role: role, Items: menuFor(portalMenu, role, caps)})
+	items := menuFor(portalMenu, role, caps)
+	if gatexPrefix, aistackPrefix := web.MenuRoutePrefixes(); gatexPrefix != "" || aistackPrefix != "" {
+		items = withMenuPrefixes(items, gatexPrefix, aistackPrefix)
+	}
+	response.Success(c, menuResp{Role: role, Items: items})
 }

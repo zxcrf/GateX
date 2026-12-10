@@ -7,11 +7,13 @@ import { i18n } from './i18n'
 import { installCrossTab, installHttpHooks } from './session/hooks'
 import { useSessionStore } from './stores/session'
 import { useToast } from './components/base/useToast'
+import { setAPIBaseURL } from './api/url'
 import './styles/index.css'
 
 interface MountProps {
   container: HTMLElement
   basename?: string
+  apiBaseURL?: string
 }
 
 interface Instance {
@@ -56,6 +58,7 @@ function bestEffortCleanup(instance: Instance): void {
 async function start(props?: MountProps): Promise<void> {
   const instance: Instance = { cleanups: [] }
   try {
+    if (props?.apiBaseURL) instance.cleanups.push(setAPIBaseURL(props.apiBaseURL))
     await installMockOnce()
     let appRouter: Router
     let target: string | Element
@@ -120,12 +123,16 @@ export async function unmount(): Promise<void> {
   bestEffortCleanup(current)
 }
 
-if (!(window as Window & { __POWERED_BY_QIANKUN__?: boolean }).__POWERED_BY_QIANKUN__) {
+// A production build treats this entry only as a side effect: its exports never reach qiankun, so the
+// lifecycle is exposed through the window[appName] fallback (`window.gatex` by default) instead.
+const appName = (window as Window & { __GATEX_MICRO_APP_NAME__?: string }).__GATEX_MICRO_APP_NAME__ ?? 'gatex'
+const qiankunWindow = window as Window & { __POWERED_BY_QIANKUN__?: boolean }
+
+if (!qiankunWindow.__POWERED_BY_QIANKUN__) {
   void bootstrap()
 } else {
   // A production build loads this module from index.html for its side effects only, so the
   // exports above do not reach qiankun (they do in `pnpm dev`). qiankun then reads the
-  // lifecycles from window['<app name>'] of the sandbox: the Portal registers this app as gatex.
-  const host = window as Window & { gatex?: unknown }
-  host.gatex = { bootstrap, mount, unmount }
+  // lifecycles from window['<app name>'] of the sandbox: the Portal registers this app by name.
+  ;(window as unknown as Record<string, unknown>)[appName] = { bootstrap, mount, unmount }
 }

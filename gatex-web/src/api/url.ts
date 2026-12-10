@@ -12,8 +12,19 @@ function normalizeAPIBaseURL(value: unknown): string {
   return withoutTrailingSlash.startsWith('/') ? withoutTrailingSlash : `/${withoutTrailingSlash}`
 }
 
-const API_BASE_URL = normalizeAPIBaseURL(import.meta.env.VITE_API_BASE_URL)
+const initialAPIBaseURL = { value: normalizeAPIBaseURL(import.meta.env.VITE_API_BASE_URL) }
+let currentAPIBaseURL = initialAPIBaseURL
 
 export function getAPIBaseURL(): string {
-  return API_BASE_URL
+  return currentAPIBaseURL.value
+}
+
+/** Set the module-local base and return a cleanup that cannot undo a newer setting. */
+export function setAPIBaseURL(value: string): () => void {
+  const previous = currentAPIBaseURL
+  const next = { value: normalizeAPIBaseURL(value) }
+  currentAPIBaseURL = next
+  return () => {
+    if (currentAPIBaseURL === next) currentAPIBaseURL = previous
+  }
 }

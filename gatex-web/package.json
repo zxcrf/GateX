@@ -4,7 +4,9 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "node scripts/dev-portal.mjs",
+    "build:micro-gatex": "vite build --config vite.gatex-micro.config.ts",
+    "dev:micro-gatex": "vite preview --config vite.gatex-micro.config.ts",
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "vue-tsc --noEmit",

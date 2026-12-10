@@ -60,13 +60,33 @@ describe('icon-only buttons show the antd tooltip', () => {
   })
 
   it('no bubble while the button has its popup open, nor for a labelled button', () => {
-    const b = iconButton({ title: '更多', 'aria-expanded': 'true' })
+    const b = iconButton({ title: '更多', 'aria-haspopup': 'menu', 'aria-expanded': 'true' })
     over(b)
     vi.advanceTimersByTime(100)
     expect(shown()).toBe(false)
     cleanup()
     mountReal(GxButton, { attrs: { title: '保存' }, slots: { default: '保存' } })
     over($('button')!)
+    vi.advanceTimersByTime(100)
+    expect(shown()).toBe(false)
+  })
+
+  it('a disclosure toggle with aria-expanded (no aria-haspopup) keeps its tooltip', () => {
+    const b = iconButton({ 'aria-label': '收起侧栏', 'aria-expanded': 'true' })
+    over(b)
+    vi.advanceTimersByTime(100)
+    expect(shown()).toBe(true)
+    expect(bubble()!.textContent).toBe('收起侧栏')
+  })
+
+  it('data-gx-tooltip on any element (e.g. the collapsed-sidebar logo) shows it, and out hides it', () => {
+    mountReal({ template: '<a href="/" data-gx-tooltip="展开侧栏" aria-label="AIStack">logo</a>' })
+    const a = $('a')!
+    over(a)
+    vi.advanceTimersByTime(100)
+    expect(shown()).toBe(true)
+    expect(bubble()!.textContent).toBe('展开侧栏')
+    out(a)
     vi.advanceTimersByTime(100)
     expect(shown()).toBe(false)
   })
