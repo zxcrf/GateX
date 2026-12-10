@@ -173,6 +173,8 @@ export interface CreateProviderBody extends ProviderSchedule {
   models: ProviderModelInput[]
   /** 同时生成目录草稿: one catalog draft per model code, with the new account as its source. */
   create_drafts?: boolean
+  /** A GPUStack deployment in AIStack (api/aistack.ts): base_url and api_key are read from it on the server. */
+  aistack?: { connection_id: string; model_id: number }
 }
 
 /**

@@ -51,6 +51,8 @@ export interface SelfHostedForm extends ScheduleForm {
   api_key: string
   metrics_url: string
   model: ModelRow
+  /** Create only: a GPUStack deployment in AIStack; the server reads base_url and api_key from it. */
+  aistack?: { connection_id: string; model_id: number } | null
 }
 
 export interface VendorForm extends ScheduleForm {
@@ -81,7 +83,7 @@ const schedule = (): ScheduleForm => ({
 
 export const blankModel = (manual = true): ModelRow => ({ on: true, upstream: '', code: '', codeTouched: false, model_type: 'chat', context_window: '', manual, locked: false })
 
-export const blankSelfHosted = (): SelfHostedForm => ({ ...schedule(), concurrency: '8', name: '', platform: 'openai', openai_protocol: 'chat_completions', fill_missing_user: false, base_url: '', api_key: '', metrics_url: '', model: blankModel(false) })
+export const blankSelfHosted = (): SelfHostedForm => ({ ...schedule(), concurrency: '8', name: '', platform: 'openai', openai_protocol: 'chat_completions', fill_missing_user: false, base_url: '', api_key: '', metrics_url: '', model: blankModel(false), aistack: null })
 
 export const blankVendor = (): VendorForm => ({ ...schedule(), concurrency: '10', preset: '', name: '', openai_protocol: '', fill_missing_user: false, base_url: '', api_key: '', models: [], create_drafts: false })
 
@@ -145,7 +147,8 @@ export function selfHostedFrom(p: ProviderItem): SelfHostedForm {
     base_url: String(p.credentials?.base_url ?? ''),
     api_key: '',
     metrics_url: p.provider.metrics_url,
-    model: m ? { ...rowOf(m, publishedOf(p)), manual: false } : blankModel(false)
+    model: m ? { ...rowOf(m, publishedOf(p)), manual: false } : blankModel(false),
+    aistack: null
   }
 }
 
@@ -246,8 +249,10 @@ export function validateSelfHosted(f: SelfHostedForm, editing: boolean): FormErr
   const e: FormErrors = {}
   checkName(e, f.name)
   checkModel(e, 'models.0', f.model, f.platform, new Set())
-  checkUrl(e, 'base_url', f.base_url, true)
-  checkKey(e, f.api_key, !editing && f.openai_protocol !== 'passthrough')
+  if (!f.aistack) {
+    checkUrl(e, 'base_url', f.base_url, true)
+    checkKey(e, f.api_key, !editing && f.openai_protocol !== 'passthrough')
+  }
   checkUrl(e, 'metrics_url', f.metrics_url, false)
   checkSchedule(e, f)
   return e
@@ -309,11 +314,12 @@ export function selfHostedCreate(f: SelfHostedForm): CreateProviderBody {
     platform: f.platform,
     ...protocolBody(f.platform, f.openai_protocol),
     ...fillBody(f.platform, f.openai_protocol, f.fill_missing_user),
-    base_url: f.base_url.trim(),
-    api_key: f.api_key.trim(),
+    base_url: f.aistack ? '' : f.base_url.trim(),
+    api_key: f.aistack ? '' : f.api_key.trim(),
     metrics_url: f.metrics_url.trim(),
     models: [modelBody(f.model)],
-    ...scheduleBody(f)
+    ...scheduleBody(f),
+    ...(f.aistack ? { aistack: { ...f.aistack } } : {})
   }
 }
 

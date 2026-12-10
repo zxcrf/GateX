@@ -3,7 +3,7 @@
   <!-- `relative` here too: what is absolute in the sidebar or the top bar is laid out against the shell, never the document. -->
   <div class="relative flex h-dvh overflow-hidden bg-surface text-fg">
     <div v-if="menuOpen" class="fixed inset-0 z-20 bg-ink-900/40 md:hidden" @click="menuOpen = false"></div>
-    <AppSidebar :open="menuOpen" />
+    <AppSidebar :open="menuOpen" :menu-items="menuItems" />
     <div class="flex min-w-0 flex-1 flex-col overflow-hidden bg-surface">
       <TopBar @toggle-menu="menuOpen = !menuOpen" />
       <!-- `relative`: the scroll box is the containing block of everything absolute inside a page (`sr-only` texts, chart
@@ -21,6 +21,9 @@ import { recheckCurrentRoute } from '@/router/guards'
 import { useSessionStore } from '@/stores/session'
 import AppSidebar from './AppSidebar.vue'
 import TopBar from './TopBar.vue'
+import type { MenuItem } from '@/navigation/menu'
+
+defineProps<{ menuItems?: MenuItem[] }>()
 
 const route = useRoute()
 const router = useRouter()

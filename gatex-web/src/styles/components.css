@@ -1237,6 +1237,11 @@ input[type='radio'].gx-radio:disabled {
   bottom: 100%;
   clip-path: path('M 0 8 A 4 4 0 0 0 2.82843 6.82843 L 7.29289 2.36396 A 1 1 0 0 1 8.70711 2.36396 L 13.1716 6.82843 A 4 4 0 0 0 16 8 Z');
 }
+/* 下方模式：桥接间隙改到气泡与触发器之间（气泡上沿），而不是原来的下沿 */
+.gx-tooltip[data-placement='bottom']::before {
+  top: -12px;
+  height: 12px;
+}
 /* 图标按钮的提示（components/base/internal/iconTooltip.ts）：antd 最宽 250px，盖在浮层之上，不挡指针；zoom-big-fast 0.1s 出现 */
 .gx-icon-tooltip {
   position: fixed;

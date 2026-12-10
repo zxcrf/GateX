@@ -183,3 +183,6 @@ backend/internal/web/gatexdist/*
 scripts/*
 !scripts/gatex/
 !scripts/gatex/**
+
+# 本地 Deepwork 进度状态
+.slim/deepwork/

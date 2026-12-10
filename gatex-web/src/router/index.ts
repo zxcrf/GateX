@@ -7,5 +7,3 @@ export function createAppRouter(history: RouterHistory = createWebHistory(import
   installGuards(r)
   return r
 }
-
-export const router = createAppRouter()

@@ -1,6 +1,7 @@
 <template>
   <GxDrawer :show="show" :title="current ? t('platform.providers.form.editTitle', { name: current.name }) : t('platform.providers.onboard.selfHostedTitle')" :width="600" :close-on-click-outside="false" @close="requestClose">
     <form id="self-hosted-form" class="space-y-6" novalidate autocomplete="off" @submit.prevent="submit">
+      <AIStackSource v-if="!current" @pick="onAIStack" />
       <div class="grid grid-cols-1 gap-x-4 gap-y-6 sm:grid-cols-2">
         <GxInput id="sh-name" v-model="form.name" :label="t('platform.providers.onboard.modelName')" :error="msg('name')" required maxlength="100" data-test="sh-name" />
         <GxInput
@@ -22,10 +23,11 @@
         <GxInput id="sh-code" :model-value="form.model.code" :label="t('platform.providers.onboard.code')" :error="msg('models.0.code')" :disabled="form.model.locked" required maxlength="128" data-test="sh-code" @update:model-value="onCode" />
         <div>
           <label for="sh-platform" class="gx-form-label"><span class="mr-1 text-danger-500" aria-hidden="true">*</span>{{ t('platform.providers.onboard.protocol') }}</label>
-          <GxSelect id="sh-platform" :model-value="protocol" :options="protocolOptions" :searchable="false" :disabled="!!current && current.platform !== 'openai'" data-test="sh-platform" @update:model-value="onProtocol" />
+          <GxSelect id="sh-platform" :model-value="protocol" :options="protocolOptions" :searchable="false" :disabled="(!!current && current.platform !== 'openai') || !!form.aistack" data-test="sh-platform" @update:model-value="onProtocol" />
         </div>
-        <GxInput id="sh-base-url" v-model="form.base_url" class="sm:col-span-2" :label="t('platform.providers.onboard.baseUrl')" :error="msg('base_url')" placeholder="http://10.0.0.5:8000/v1" required maxlength="500" data-test="sh-base-url" />
+        <GxInput v-if="!form.aistack" id="sh-base-url" v-model="form.base_url" class="sm:col-span-2" :label="t('platform.providers.onboard.baseUrl')" :error="msg('base_url')" placeholder="http://10.0.0.5:8000/v1" required maxlength="500" data-test="sh-base-url" />
         <GxInput
+          v-if="!form.aistack"
           id="sh-api-key"
           v-model="form.api_key"
           class="sm:col-span-2"
@@ -103,6 +105,8 @@ import { createProvider, getProvider, MODEL_TYPES, PROVIDER_REGIONS, PROVIDER_TI
 import type { ApiError } from '@/api/types'
 import { GxButton, GxConfirmDialog, GxDrawer, GxInput, GxSelect, GxToggle, useToast } from '@/components/base'
 import { GxIcon } from '@/components/icons'
+import type { AIStackDeployment } from '@/api/aistack'
+import AIStackSource from './AIStackSource.vue'
 import ConnectionTest from './ConnectionTest.vue'
 import { blankSelfHosted, changesCredentials, groupCount, selfHostedCreate, selfHostedFrom, selfHostedUpdate, takesFillMissingUser, validateSelfHosted, type FormErrors, type SelfHostedForm } from './onboardForm'
 import { codeOf } from './presets'
@@ -199,6 +203,20 @@ function onProtocol(v: unknown): void {
     form.platform = p
     form.openai_protocol = ''
   }
+}
+
+/** A GPUStack deployment fills the model and the name (while empty); its gateway speaks Chat Completions. */
+function onAIStack(d: AIStackDeployment | null): void {
+  if (!d) {
+    form.aistack = null
+    return
+  }
+  form.aistack = { connection_id: d.connection_id, model_id: d.model_id }
+  form.platform = 'openai'
+  form.openai_protocol = 'chat_completions'
+  if (!form.name.trim()) form.name = d.name
+  form.model.codeTouched = false
+  onUpstream(d.call_name)
 }
 
 function onUpstream(v: string): void {

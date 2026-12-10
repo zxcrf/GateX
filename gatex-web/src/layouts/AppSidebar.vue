@@ -2,17 +2,17 @@
   <!-- AIStack AdminSidebar: grey rail (--bg) with no border, the logo row, then the collapsible groups. -->
   <aside
     :class="[
-      'fixed inset-y-0 left-0 z-30 flex w-sidebar shrink-0 flex-col overflow-hidden bg-canvas transition-[transform,width] duration-150 md:static md:translate-x-0',
+      'fixed inset-y-0 left-0 z-30 flex w-sidebar shrink-0 flex-col overflow-hidden bg-canvas transition-[transform,width] duration-150 md:!static md:!translate-x-0',
       collapsed && 'md:w-sidebar-rail',
       open ? 'translate-x-0' : '-translate-x-full max-md:invisible'
     ]"
     :data-collapsed="collapsed ? 'true' : 'false'"
   >
     <!-- Collapsed (wide screens): the mark and the expand button only. -->
-    <div :class="['flex h-sidebar-logo shrink-0 items-center gap-2 px-5', collapsed && 'md:flex-col md:justify-center md:gap-1 md:px-0']" data-test="sidebar-logo">
+    <div :class="['flex h-sidebar-logo shrink-0 items-center gap-2 px-3', collapsed && 'md:flex-col md:justify-center md:gap-1 md:px-0']" data-test="sidebar-logo">
       <RouterLink to="/" class="flex min-w-0 flex-1 items-center gap-2" :class="collapsed && 'md:flex-none'" aria-label="AIStack">
-        <img :src="logo" alt="" class="h-7 w-7 shrink-0 object-contain" />
-        <span :class="['min-w-0 truncate text-xl font-bold tracking-tight text-ink-900', collapsed && 'md:hidden']">AIStack</span>
+        <img v-if="collapsed" :src="logo" alt="" class="h-7 w-7 shrink-0 object-contain" />
+        <img v-else :src="expandedLogo" alt="AIStack" class="h-7 w-auto max-w-full shrink-0 object-contain" />
       </RouterLink>
       <button
         type="button"
@@ -35,9 +35,9 @@
           :path="route.path"
           :rail="collapsed"
         >
-          <SidebarLink v-for="child in item.children" :key="child.key" :item="child" :collapsed="collapsed" />
+          <SidebarLink v-for="child in item.children" :key="child.key" :item="child" :active="isActive(child)" :collapsed="collapsed" />
         </SidebarSection>
-        <SidebarLink v-else :item="item" :collapsed="collapsed" />
+        <SidebarLink v-else :item="item" :active="isActive(item)" :collapsed="collapsed" />
       </template>
     </nav>
   </aside>
@@ -56,14 +56,15 @@ import SidebarLink from './SidebarLink.vue'
 import SidebarSection from './SidebarSection.vue'
 
 const logo = `${import.meta.env.BASE_URL}logo-aistack.png`
+const expandedLogo = `${import.meta.env.BASE_URL}aistack-expanded.png`
 
-defineProps<{ open?: boolean }>()
+const props = defineProps<{ open?: boolean; menuItems?: MenuItem[] }>()
 
 const { t } = useI18n()
 const { collapsed, toggle } = useSidebarCollapsed()
 const session = useSessionStore()
 const features = useFeaturesStore()
-const items = computed(() => visibleMenu(menu, session.roles, features.flags))
+const items = computed(() => visibleMenu(props.menuItems ?? menu, session.roles, features.flags))
 
 // The public settings for everyone (the 错误请求 tab follows one of them), the admin settings for the
 // platform administrator only. Asked again on a navigation while a read is still missing (the store
@@ -76,16 +77,41 @@ watch(
   { immediate: true }
 )
 
-/** The same rule as the link's own highlight: its target, or one of its extra prefixes. */
-function isActive(item: MenuItem): boolean {
+/**
+ * How closely an entry matches the current path: its target exactly beats any prefix, and a longer prefix beats a
+ * shorter one, so /admin/models/benchmark lights 压测任务 and not 模型部署 (/admin/models). -1: no match.
+ */
+function matchScore(item: MenuItem): number {
   const p = route.path
-  const under = (prefix: string) => p === prefix || p.startsWith(`${prefix}/`)
-  if (item.activeFor?.some(under)) return true
-  if (!item.to) return false
-  try {
-    return router.resolve(item.to).path === p
-  } catch {
-    return false
+  if (item.to) {
+    try {
+      if (router.resolve(item.to).path === p) return Number.MAX_SAFE_INTEGER
+    } catch {
+      // An unresolvable target only loses its exact match.
+    }
   }
+  let best = -1
+  for (const prefix of item.activeFor ?? []) {
+    if ((p === prefix || p.startsWith(`${prefix}/`)) && prefix.length > best) best = prefix.length
+  }
+  return best
+}
+
+/** The one entry the current path belongs to: the best match over the whole visible menu. */
+const activeKey = computed(() => {
+  let key: string | undefined
+  let best = -1
+  for (const entry of items.value.flatMap((item) => item.children ?? [item])) {
+    const score = matchScore(entry)
+    if (score > best) {
+      best = score
+      key = entry.key
+    }
+  }
+  return key
+})
+
+function isActive(item: MenuItem): boolean {
+  return item.key === activeKey.value
 }
 </script>

@@ -246,6 +246,9 @@ type providerCreateReq struct {
 	Models             []providerModelReq `json:"models"`
 	providerScheduleReq
 	CreateDrafts bool `json:"create_drafts"`
+	// AIStack takes base_url and api_key from a GPUStack deployment in
+	// AIStack instead of the body (applyAIStackSource).
+	AIStack *providerAIStackReq `json:"aistack"`
 }
 
 // providerUpdateReq: the scheduling/routing fields alone are a non-credential edit; any of
@@ -370,6 +373,9 @@ func (a *API) getProvider(c *gin.Context) {
 func (a *API) createProvider(c *gin.Context) {
 	var req providerCreateReq
 	if !bindJSON(c, &req) {
+		return
+	}
+	if req.AIStack != nil && !a.applyAIStackSource(c, &req) {
 		return
 	}
 	p, drafts, err := a.d.Providers.Create(c.Request.Context(), actorMemberID(c), providers.CreateInput{Kind: req.Kind, Name: req.Name,

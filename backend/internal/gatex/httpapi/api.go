@@ -11,6 +11,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/Wei-Shaw/sub2api/internal/gatex/aistack"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/authsvc"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/catalog"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/grants"
@@ -19,6 +20,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/ratelimit"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/reqlog"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/routing"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/sso"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/subplans"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/teamsvc"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/usage"
@@ -129,6 +131,13 @@ type Deps struct {
 	// QoS manages scenario concurrency queues, VIPs, and per-model quotas.
 	// Optional: without it the /admin/qos and /team/qos routes are not mounted.
 	QoS *qos.Service
+	// SSO is the OpenID issuer for the Portal's embedded apps. Optional:
+	// without it /sso/* and /team/sso/ticket are not mounted.
+	SSO *sso.Issuer
+	// AIStack reads GPUStack deployments to add as providers. Optional: the
+	// /admin/aistack routes answer "not configured" without it (or without SSO,
+	// which signs the tickets it calls AIStack with).
+	AIStack *aistack.Client
 	// Live is the deployment's in-flight requests. Optional: without it
 	// /admin/dashboard/live is not mounted.
 	Live LiveSource
@@ -147,6 +156,8 @@ type API struct {
 
 	// dash caches the platform dashboard answers (handlers_dashboard.go).
 	dash dashboardCache
+	// capabilities caches what AIStack has on (handlers_menu.go).
+	capabilities capabilityCache
 }
 
 // New validates the dependencies.
@@ -185,6 +196,7 @@ func (a *API) Register(r gin.IRouter) {
 	}
 	tm.Use(a.scope.TeamScope())
 	tm.GET("/context", a.context)
+	tm.GET("/menu", a.portalMenuOf)
 	// Open to every team identity, members included: who may read which body is
 	// decided per record (usage.Service.RecordBody), not by role.
 	tm.GET("/usage-records/:id/body", a.d.Heavy, a.usageRecordBody)
@@ -233,6 +245,7 @@ func (a *API) Register(r gin.IRouter) {
 	mgr.GET("/members/:id/transfers", a.memberTransfers)
 	a.registerGrants(mgr)
 	a.registerPlansTeam(tm)
+	a.registerSSO(r, root, tm)
 
 	ad := root.Group("/admin", a.d.AdminAuth, a.d.Global)
 	if a.d.AuditLog != nil {
@@ -323,6 +336,7 @@ func (a *API) Register(r gin.IRouter) {
 	}
 	a.registerCatalog(ad)
 	a.registerProviders(ad)
+	a.registerAIStack(ad)
 	a.registerPlansAdmin(ad)
 	a.registerRouting(ad)
 	a.registerQoS(ad, mgr)
