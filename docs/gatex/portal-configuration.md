@@ -18,7 +18,7 @@
   - 普通用户：「GPU 服务」工作台 5 个菜单页（模型训练 / GPU实例 / 实例模板 / 存储 / SSH公钥）。
   - 平台管理员：4 个管理端模块（推理服务 7 页、GPU 服务（管理端）5 页、Benchmark 9 页、资源 3 页）。
 - GateX 独立入口保留，Portal 与 GateX 构建在同一份 `gatex-web` 产物中。
-- 本地预览支持开发自动登录（环境变量开关），生产仍需要正式 SSO。
+- 本地预览支持开发自动登录（环境变量开关）；生产由 GateX 签票、AIStack 验票，见 [portal-deployment.md](./portal-deployment.md) 5.7。
 
 ## 2. 配置分层
 
@@ -116,7 +116,7 @@ cp gatex-web/.env.example .env.local
 | `VITE_GATEX_DEV_ENTRY` | 可选：覆盖 GateX 开发入口 | 默认读配置 |
 | `VITE_AISTACK_DEV_ENTRY` | 可选：覆盖 AIStack 开发入口 | 默认读配置 |
 
-注意：`AISTACK_DEV_*` 只用于本地开发，生产必须关闭并接入正式 SSO。
+注意：`AISTACK_DEV_*` 只用于本地开发，生产必须关闭，改用单点登录（portal-deployment.md 5.7）。
 
 ## 5. 构建与开发
 
@@ -206,7 +206,7 @@ GateX Vite 开发中间件在 Portal fallback 前完成 AIStack 登录并转发 
 - 触发时机：**Portal 任意 `/app/*` 整页加载**（例如 `/app/gatex/dashboard`、`/app/aistack/training`）。菜单点击是 SPA 跳转不会触发，所以开启后需要整页刷新一次 Portal 入口。
 - 行为：**每次都强制重新登录并覆盖已有 cookie**（即使浏览器里残留了其他账号——例如之前在 AIStack 独立站登录过的平台管理员）——确保 AIStack 预览身份始终等于 `AISTACK_DEV_ACCOUNT`。
 - 凭据不入库、不进 bundle。
-- 生产必须关闭；正式环境应使用 SSO / Token Exchange。
+- 生产必须关闭；正式环境用单点登录（portal-deployment.md 5.7）。GateX 开了 `gatex.sso` 时 AIStack 以票据为准，自动登录的 Cookie 不再起作用。
 
 ### 8.1 环境变量优先级陷阱
 
@@ -228,7 +228,8 @@ AISTACK_DEV_PASSWORD=<密码>
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
-| 普通用户登录 Portal，点 AIStack 工作台菜单（模型训练/GPU实例/实例模板/存储/SSH公钥）→ 跳到 `/forbidden?from=/gpu-templates`（或 `/training`） | AIStack 会话身份是**平台管理员**。来源二选一：(a) `AISTACK_DEV_ACCOUNT` 配成了管理员账号；(b) 浏览器残留 AIStack 独立站（:3002）登录过的管理员 cookie（Portal 与独立站共用 localhost cookie）。AIStack 守卫按设计**禁止管理员访问个人工作台路由**（管理员走管理端菜单） | `.env.local` 里把 `AISTACK_DEV_ACCOUNT` 换成普通用户账号 → 重启 `pnpm dev` → 整页刷新一次 `/app/gatex/dashboard`（菜单点击是 SPA 跳转，只有整页刷新才触发中间件覆盖 cookie） |
+| GateX 平台管理员打开 AIStack 页面全是 403 / 跳 `/forbidden` | 未开 `gatex.sso` 时 AIStack 用的是开发自动登录的账号，`AISTACK_DEV_ACCOUNT` 配成了普通用户 | `.env.local` 里换成 AIStack 平台管理员账号 → 重启 `pnpm dev` → 整页刷新一次 `/app/gatex/dashboard` |
+| 非平台管理员登录 Portal，侧栏没有 AIStack 分组 | 按设计：普通用户只用 AI 网关，AIStack 分组只给平台管理员 | — |
 | 登录后侧栏**完全没有** AIStack 分组 | 打开的是 **GateX 独立入口**：URL 不带 `/app/` 前缀（如 `http://localhost:3001/` 或 `/dashboard`）。独立入口侧栏是 GateX 自己的菜单，不含 AIStack | 访问 `http://localhost:3001/app/gatex/dashboard` 或 `/portal`（`devFallback` 只把 `/app/*`、`/portal/*` 分发到 Portal 入口） |
 | AIStack 分组和预期角色对不上 | 菜单按 GateX 会话角色切换：普通用户=「GPU 服务」工作台组 5 项；平台管理员=管理端 4 组（GPU 服务（管理端）/推理服务/Benchmark/资源）。**互斥**，角色来自 GateX 会话（团队角色 + platform 标记），与 AIStack 用户体系无关 | 判断：侧栏有「系统」管理分组 = GateX 账号是平台管理员（工作台组按设计隐藏）；没有 = 普通用户，应看到「GPU 服务」工作台组 |
 | 改了 `.env.local` 但启动后还是旧账号 | shell 环境变量优先级高于 `.env.local`（见 8.1） | 去掉 shell / 启动脚本里的 `export AISTACK_DEV_ACCOUNT`、`AISTACK_DEV_PASSWORD`，统一放 `.env.local` |
@@ -243,8 +244,10 @@ curl -b <浏览器导出的 cookie> http://localhost:3001/token/api/v1/users/me
 
 ## 9. 认证边界
 
-- GateX 与 AIStack 是两套用户体系，不能共享前端 Token。
-- 当前本地通过开发自动登录打通预览；生产 SSO 尚未实现。
+- GateX 与 AIStack 是两套用户体系、两个库，不共享数据库和前端 Token。
+- 身份以 GateX 为准：Portal 挂载 AIStack 时传 `getAccessToken`，取的是 GateX 按当前团队签的短期票（`POST /api/v1/gatex/team/sso/ticket`）；AIStack 以 Bearer 访问后端，按票建或关联用户，`role` 为 `platform_admin` 即 AIStack 平台管理员，每次验票同步。
+- 目前只给 GateX 平台管理员签票，AIStack 菜单也只对平台管理员可见。
+- 本地开发可不开 `gatex.sso`：取票 404 时 AIStack 沿用开发自动登录的 Cookie。
 - Portal 只负责菜单与入口可见性，两个后端仍是最终权限边界。
 
 ## 10. 验证命令
@@ -267,7 +270,6 @@ npm run build
 
 ## 11. 已知限制与待办
 
-- 生产 SSO / Token Exchange 未实现。
 - AIStack micro bundle 体积过大，需要分包。
 - Portal 内部路由前缀（`/app/*`）目前是代码契约。
 - `ant-design-vue` 未引入；GateX 基础组件为自研 `Gx*`。

@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -44,6 +45,10 @@ var gatexFS embed.FS
 type GateXFrontendServer struct {
 	console *FrontendServer
 	app     *FrontendServer // nil in degraded mode (no gatexdist/index.html)
+	// portal is the Portal entry (gatexdist/portal/index.html, gatex-web's second entry): it
+	// answers / and /app/* at the site root whatever the context path, because the embedded apps'
+	// routes are /app/gatex/* and /app/aistack/*. nil when the build has no Portal.
+	portal *FrontendServer
 	// consoleEnabled serves /console/*; off, it answers 404. Degraded mode serves
 	// the console regardless (it is then the only UI).
 	consoleEnabled bool
@@ -86,7 +91,28 @@ func newGateXFrontendServer(consoleFS, appFS fs.FS, settings PublicSettingsProvi
 		return nil, err
 	}
 	s.app = app
+	if _, err := fs.Stat(appFS, portalIndex); err == nil {
+		portalFS, err := fs.Sub(appFS, path.Dir(portalIndex))
+		if err != nil {
+			return nil, err
+		}
+		// Only its index.html is served from here; its assets are the app's (/<context>/assets/).
+		if s.portal, err = newFrontendServerFromFS(portalFS, settings, filepath.Join(overrideRoot, "portal"), nil); err != nil {
+			return nil, err
+		}
+	}
 	return s, nil
+}
+
+const portalIndex = "portal/index.html"
+
+// isPortalPath reports whether a page request belongs to the Portal: /app and below, and the site
+// root unless the GateX app itself lives there.
+func (s *GateXFrontendServer) isPortalPath(p string) bool {
+	if p == "/app" || strings.HasPrefix(p, "/app/") {
+		return true
+	}
+	return p == "/" && s.contextPath != "/" && s.contextPath != ""
 }
 
 func newFrontendServerFromFS(distFS fs.FS, settings PublicSettingsProvider, overrideDir string, transform func([]byte) []byte) (*FrontendServer, error) {
@@ -134,6 +160,7 @@ func (s *GateXFrontendServer) InvalidateCache() {
 	}
 	s.console.InvalidateCache()
 	s.app.InvalidateCache()
+	s.portal.InvalidateCache()
 }
 
 // Middleware returns the Gin middleware handler.
@@ -190,6 +217,11 @@ func (s *GateXFrontendServer) Middleware() gin.HandlerFunc {
 				c.Abort()
 				return
 			}
+		}
+
+		if m := c.Request.Method; s.portal != nil && (m == http.MethodGet || m == http.MethodHead) && s.isPortalPath(path) {
+			s.portal.serveIndexHTML(c)
+			return
 		}
 
 		if appHandler == nil {

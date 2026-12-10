@@ -15,7 +15,7 @@
 |---|---|---|
 | GateX 前端 | `gatex-web` Vite dev，端口 3001 | 构建后嵌入 Go 二进制 |
 | AIStack micro | `vite preview`，端口 3002 | 独立静态产物 `/remotes/aistack` |
-| 登录 | 开发自动登录（env 开关） | 正式 SSO（待实现） |
+| 登录 | 开发自动登录（env 开关） | GateX 签票、AIStack 验票（5.7） |
 | 配置 | `.env.local` + `portal.config.json` | `portal.config.json` 本地覆盖 |
 
 ## 2. 开发环境搭建
@@ -163,7 +163,7 @@ npm run build
 浏览器
   ↓ HTTPS
 网关（Caddy / Ingress）
-  ├─ /                → GateX Go：Portal
+  ├─ /、/app/*        → GateX Go：Portal（不论 GATEX_CONTEXT_PATH，固定在站点根下）
   ├─ /gatex/*         → GateX Go：GateX
   ├─ /api/*           → GateX Go：GateX API
   ├─ /token/api/*     → AIStack Go：AIStack API
@@ -259,6 +259,9 @@ TOKEN_OPS_API_BASE_URL=...     # AIStack 后端（按部署）
 
 ```caddyfile
 example.com {
+    reverse_proxy /          backend_gatex:8080
+    reverse_proxy /app       backend_gatex:8080
+    reverse_proxy /app/*     backend_gatex:8080
     reverse_proxy /gatex/*   backend_gatex:8080
     reverse_proxy /api/*     backend_gatex:8080
     reverse_proxy /v1/*      backend_gatex:8080
@@ -271,7 +274,53 @@ example.com {
 }
 ```
 
-### 5.7 上线验证
+### 5.7 单点登录（GateX 签票，AIStack 验票）
+
+Portal 打开 AIStack 页面时，向 GateX 换一张当前团队的票（RS256 JWT，默认 5 分钟），AIStack 每个请求以 `Authorization: Bearer` 带上；AIStack 用 GateX 公开的 JWKS 验签，按票自动建或关联用户，并同步平台管理员身份。两边不共用数据库。切换团队会整页重载，之后换到的是新团队的票。目前只给 GateX 平台管理员签票。
+
+**GateX**（环境变量，或 config.yaml 的 `gatex.sso.*`）：
+
+```bash
+GATEX_SSO_ENABLED=true
+GATEX_SSO_ISSUER=https://example.com/gatex/api/v1/gatex/sso   # 必须以 /api/v1/gatex/sso 结尾；AIStack 后端要能访问
+GATEX_SSO_SIGNING_KEY="$(cat gatex-sso.pem)"                  # RSA ≥2048 位，PKCS#1 或 PKCS#8；所有副本同一把
+# GATEX_SSO_AUDIENCE=aistack   GATEX_SSO_TICKET_TTL=5m         # 默认值
+```
+
+生成私钥：`openssl genrsa -out gatex-sso.pem 2048`，放进 k8s Secret 或部署机的 env 文件，不进仓库。开关打开但配置不对时 GateX 启动失败。
+
+自检：
+
+```bash
+curl -s https://example.com/gatex/api/v1/gatex/sso/.well-known/openid-configuration   # issuer 与上面一致
+curl -s https://example.com/gatex/api/v1/gatex/sso/jwks                               # 一把 RS256 公钥
+```
+
+**AIStack**：配置 `sso.federation.enabled: true`，然后由 AIStack 平台管理员登记身份源（`POST /token/api/v1/admin/identity-providers`）：
+
+```json
+{
+  "slug": "gatex", "name": "GateX",
+  "issuer": "https://example.com/gatex/api/v1/gatex/sso",
+  "client_id": "aistack",
+  "client_secret": "unused-bearer-only",
+  "scopes": ["openid"],
+  "claim_mappings": { "email": "/email", "email_verified": "/email_verified", "name": "/name", "system_role": "/role" },
+  "enabled": true, "show_login_button": false,
+  "user_provisioning": "auto_create", "account_linking": "verified_email",
+  "team_mode": "root"
+}
+```
+
+- `client_id` 必须等于 GateX 的 `GATEX_SSO_AUDIENCE`。`client_secret` 只在网页跳转登录时用到，这里只验 Bearer 票，填占位值即可。
+- `system_role: /role`：票里 `role` 为 `platform_admin` 的用户是 AIStack 平台管理员，其他值都是普通用户；每次验票都同步，GateX 撤销管理员后，下一张票即降级。
+- `account_linking: verified_email`：已有同邮箱的 AIStack 账号会直接关联，没有就自动建。
+- 要按 GateX 团队建 AIStack 团队时，把 `team_mode` 改为 `claim`，`team_claim_mappings` 填 `{"id": "/team/id", "code": "/team/code", "name": "/team/name"}`，并按 AIStack 的要求设 `auto_create_team` 与 `team_owner_user_id`。
+- 生产环境 AIStack 只接受 https 的 issuer。
+
+GateX 未开 `gatex.sso` 时取票接口返回 404，Portal 给 AIStack 空票，AIStack 沿用自己的登录（开发环境的自动登录就是这样工作的）。
+
+### 5.8 上线验证
 
 ```bash
 curl -sS -o /dev/null -w '%{http_code}\n' https://example.com/              # 200
@@ -297,6 +346,5 @@ curl -sS -o /dev/null -w '%{http_code}\n' https://example.com/portal.config.json
 
 ## 7. 生产待办
 
-- 正式 SSO / Token Exchange 尚未实现。
 - AIStack micro bundle 体积大，上线前需分包优化。
 - Portal 内部路由前缀 `/app/*` 为代码契约，动态变更需后续支持。
