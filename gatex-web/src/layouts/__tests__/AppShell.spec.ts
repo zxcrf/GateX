@@ -100,7 +100,7 @@ describe('the sidebar collapses to an icon rail', () => {
     expect(toggle().classList.contains('max-md:hidden')).toBe(true)
   })
 
-  it('collapsed: the rail width on wide screens, names and group titles hidden, the logo row keeps the icon and the expand button', async () => {
+  it('collapsed: the rail width on wide screens, names and group titles hidden, the logo row keeps the icon only (the expand button is hidden)', async () => {
     await shell('admin@gatex.dev', 0)
     await waitFor(() => links().length > 8)
     click(toggle())
@@ -117,6 +117,24 @@ describe('the sidebar collapses to an icon rail', () => {
     expect(logo.querySelector('img')?.getAttribute('src')).toContain('logo-aistack.png')
     expect(logo.querySelector('span.truncate')).toBeNull()
     expect(logo.contains(toggle())).toBe(true)
+    // the button is hidden; the logo is the expand affordance, but its tooltip is armed only after the
+    // 150ms width transition (a parked pointer must not pop it during the collapse)
+    expect(toggle().classList.contains('md:hidden')).toBe(true)
+    expect(logo.querySelector('a')!.getAttribute('data-gx-tooltip')).toBeNull()
+  })
+
+  it('collapsed: after the width transition the logo shows the expand tooltip and clicking it expands, instead of navigating home', async () => {
+    await shell('admin@gatex.dev', 0)
+    await waitFor(() => links().length > 8)
+    click(toggle())
+    await flushPromises()
+    const logoLink = $('[data-test=sidebar-logo] a')!
+    await waitFor(() => logoLink.getAttribute('data-gx-tooltip') === '展开侧栏')
+    click(logoLink)
+    await flushPromises()
+    expect(sidebar().getAttribute('data-collapsed')).toBe('false')
+    // expanded again, the logo is a plain home link (no tooltip)
+    expect(logoLink.getAttribute('data-gx-tooltip')).toBeNull()
   })
 
   it('collapsed: every entry shows its name as a tooltip (title) and keeps it as its accessible name', async () => {
