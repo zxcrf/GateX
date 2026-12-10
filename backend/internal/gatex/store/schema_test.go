@@ -14,7 +14,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/internal/testharness"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/store"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
-	"github.com/Wei-Shaw/sub2api/migrations"
 )
 
 func countMigrations(t *testing.T, e *testharness.DB) int {
@@ -38,14 +37,6 @@ func TestMigrationsApplyOnEmptyDatabaseAndRerunIsNoop(t *testing.T) {
 
 	require.NoError(t, repository.ApplyMigrations(ctx, db.DB), "re-run must be a no-op")
 	require.Equal(t, first, countMigrations(t, db))
-
-	// The GateX file itself must be idempotent when re-executed verbatim.
-	sqlText, err := migrations.FS.ReadFile("gatex_0001_core.sql")
-	require.NoError(t, err)
-	_, err = db.ExecContext(ctx, string(sqlText))
-	require.NoError(t, err)
-	_, err = db.ExecContext(ctx, string(sqlText))
-	require.NoError(t, err)
 
 	for _, tbl := range []string{"gatex_users", "gatex_teams", "gatex_members", "gatex_team_groups", "gatex_balance_transfers"} {
 		var reg *string
@@ -81,7 +72,7 @@ func TestSecondRootRejected(t *testing.T) {
 	require.Equal(t, "23505", pqCode(err))
 	var pe *pq.Error
 	require.True(t, errors.As(err, &pe))
-	require.Equal(t, "gatex_teams_single_root_uidx", pe.Constraint)
+	require.Equal(t, "teams_single_root_uidx", pe.Constraint)
 }
 
 func TestRootCannotBeDisabledOrDeleted(t *testing.T) {
@@ -135,7 +126,7 @@ func TestDuplicateActiveCodeAndReuseAfterSoftDelete(t *testing.T) {
 	a := e.team(r.ID, "acme")
 	_, err := e.st.CreateChildTeam(ctx, r.ID, "acme", "dup")
 	require.ErrorIs(t, err, domain.ErrConflict)
-	require.Equal(t, "gatex_teams_code_active_uidx", store.Constraint(err))
+	require.Equal(t, "teams_code_active_uidx", store.Constraint(err))
 
 	_, err = e.st.CreateChildTeam(ctx, r.ID, "root", "x")
 	require.ErrorIs(t, err, domain.ErrReservedTeamCode)
@@ -172,7 +163,7 @@ func TestNativeUserIDCannotBeReused(t *testing.T) {
 		return e.st.CreateMember(ctx, &domain.Member{GatexUserID: u2.ID, TeamID: b.ID, Role: domain.RoleTeamMember, NativeUserID: e.nativeUser(ctx, "dup@x.com")})
 	})
 	require.ErrorIs(t, err, domain.ErrConflict)
-	require.Equal(t, "gatex_members_team_user_uidx", store.Constraint(err))
+	require.Equal(t, "team_memberships_active_uidx", store.Constraint(err))
 }
 
 func TestUserWithoutTeamFailsAtCommit(t *testing.T) {

@@ -60,7 +60,7 @@ func (s *Store) InsertAuditLog(ctx context.Context, e *AuditEntry) error {
 		actor = e.ActorUserID
 	}
 	_, err := s.ex(ctx).ExecContext(ctx, `
-INSERT INTO audit_logs (created_at, actor_user_id, actor_email, actor_role, auth_method,
+INSERT INTO gatex_audit_logs (created_at, actor_user_id, actor_email, actor_role, auth_method,
   credential_masked, action, method, path, request_id, client_ip, user_agent,
   request_body, status_code, latency_ms, extra)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'',$13,$14,$15)`,

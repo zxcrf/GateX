@@ -83,7 +83,7 @@ func TestProjectionTouchesOnlyChangedRows(t *testing.T) {
 	require.NoError(t, e.svc.SetMemberStatus(bg, e.rootAdm, m2.ID, domain.StatusDisabled))
 	mark := func(id int64) string {
 		var ts string
-		require.NoError(t, e.db.QueryRow(`SELECT updated_at::text FROM users WHERE id = $1`, id).Scan(&ts))
+		require.NoError(t, e.db.QueryRow(`SELECT updated_at::text FROM gatex_gateway_users WHERE id = $1`, id).Scan(&ts))
 		return ts
 	}
 	before := mark(m2.NativeUserID)
@@ -161,12 +161,12 @@ func TestReconcileRepairsDriftAndReportsTampering(t *testing.T) {
 	require.NoError(t, e.svc.SetMemberStatus(bg, e.rootAdm, m3.ID, domain.StatusDisabled))
 
 	// drift: someone enabled the disabled row and disabled an active one
-	_, err := e.db.Exec(`UPDATE users SET status = 'active' WHERE id = $1`, m3.NativeUserID)
+	_, err := e.db.Exec(`UPDATE gatex_gateway_users SET status = 'active' WHERE id = $1`, m3.NativeUserID)
 	require.NoError(t, err)
-	_, err = e.db.Exec(`UPDATE users SET status = 'disabled' WHERE id = $1`, m1.NativeUserID)
+	_, err = e.db.Exec(`UPDATE gatex_gateway_users SET status = 'disabled' WHERE id = $1`, m1.NativeUserID)
 	require.NoError(t, err)
 	// tampering: email and role edited, groups wiped
-	_, err = e.db.Exec(`UPDATE users SET email = 'edited@evil.com', role = 'admin' WHERE id = $1`, m2.NativeUserID)
+	_, err = e.db.Exec(`UPDATE gatex_gateway_users SET email = 'edited@evil.com', role = 'admin' WHERE id = $1`, m2.NativeUserID)
 	require.NoError(t, err)
 	_, err = e.db.Exec(`DELETE FROM user_allowed_groups WHERE user_id = $1`, m4.NativeUserID)
 	require.NoError(t, err)
@@ -242,9 +242,9 @@ func TestPurgeTeamIsResumableAfterMidwayFailure(t *testing.T) {
 	tp, err := e.st.GetTeamByIDRaw(bg, p.ID)
 	require.NoError(t, err)
 	require.NotNil(t, tp.DeletedAt)
-	require.Equal(t, 1, e.count(`SELECT COUNT(*) FROM users WHERE id = $1 AND deleted_at IS NOT NULL`, m1.NativeUserID))
+	require.Equal(t, 1, e.count(`SELECT COUNT(*) FROM gatex_gateway_users WHERE id = $1 AND deleted_at IS NOT NULL`, m1.NativeUserID))
 	require.Equal(t, 1, e.count(`SELECT COUNT(*) FROM gatex_members WHERE id = $1 AND deleted_at IS NOT NULL`, m1.ID))
-	require.Equal(t, 0, e.count(`SELECT COUNT(*) FROM users WHERE id = $1 AND deleted_at IS NOT NULL`, m2.NativeUserID))
+	require.Equal(t, 0, e.count(`SELECT COUNT(*) FROM gatex_gateway_users WHERE id = $1 AND deleted_at IS NOT NULL`, m2.NativeUserID))
 	// m2 stays claimed (it can no longer come back); its upstream row is still
 	// there, which is what marks the purge as unfinished.
 	require.Equal(t, 1, e.count(`SELECT COUNT(*) FROM gatex_members WHERE id = $1 AND deleted_at IS NOT NULL`, m2.ID))
@@ -253,7 +253,7 @@ func TestPurgeTeamIsResumableAfterMidwayFailure(t *testing.T) {
 	require.Equal(t, service.StatusDisabled, e.status(m2))
 	// the shared human keeps living in the other team
 	require.Equal(t, service.StatusActive, e.status(sharedOther))
-	require.Equal(t, 1, e.count(`SELECT COUNT(*) FROM users WHERE id = $1 AND deleted_at IS NOT NULL`, shared.NativeUserID))
+	require.Equal(t, 1, e.count(`SELECT COUNT(*) FROM gatex_gateway_users WHERE id = $1 AND deleted_at IS NOT NULL`, shared.NativeUserID))
 	u, err := e.st.GetUserByEmail(bg, "shared@x.com")
 	require.NoError(t, err)
 	require.Equal(t, domain.StatusActive, u.Status)
@@ -267,7 +267,7 @@ func TestPurgeTeamIsResumableAfterMidwayFailure(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []int64{m2.ID}, rr.Purged)
 	require.Empty(t, rr.Failed)
-	require.Equal(t, 1, e.count(`SELECT COUNT(*) FROM users WHERE id = $1 AND deleted_at IS NOT NULL`, m2.NativeUserID))
+	require.Equal(t, 1, e.count(`SELECT COUNT(*) FROM gatex_gateway_users WHERE id = $1 AND deleted_at IS NOT NULL`, m2.NativeUserID))
 	require.Equal(t, 1, e.count(`SELECT COUNT(*) FROM gatex_members WHERE id = $1 AND deleted_at IS NOT NULL`, m2.ID))
 
 	// re-running the purge on the finished team is a no-op

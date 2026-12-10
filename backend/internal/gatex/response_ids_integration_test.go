@@ -434,7 +434,7 @@ func TestResponseStoreWritesAndPrunes(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, n, "no usage rows: nothing is known to be gone")
 	var user, key, acct int64
-	require.NoError(t, e.db.QueryRow(`SELECT id FROM users ORDER BY id LIMIT 1`).Scan(&user))
+	require.NoError(t, e.db.QueryRow(`SELECT id FROM gatex_gateway_users ORDER BY id LIMIT 1`).Scan(&user))
 	require.NoError(t, e.db.QueryRow(`INSERT INTO api_keys (user_id, key, name) VALUES ($1,'sk-prune','p') RETURNING id`, user).Scan(&key))
 	require.NoError(t, e.db.QueryRow(`INSERT INTO accounts (name, platform, type) VALUES ('a','anthropic','oauth') RETURNING id`).Scan(&acct))
 	_, err = e.db.Exec(`INSERT INTO usage_logs (user_id, api_key_id, account_id, request_id, model, input_tokens, output_tokens, total_cost, actual_cost, created_at)

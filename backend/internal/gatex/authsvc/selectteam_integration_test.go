@@ -78,7 +78,7 @@ func TestSelectTeam_NotFoundCases(t *testing.T) {
 	notFound(inOff.ID, "disabled team")
 	require.NoError(t, e.st.SetTeamStatus(ctx, mid.ID, domain.StatusDisabled))
 	notFound(inLeaf.ID, "live team under a disabled ancestor")
-	e.exec(`UPDATE users SET status='disabled' WHERE id=$1`, inNativeOff.NativeUserID)
+	e.exec(`UPDATE gatex_gateway_users SET status='disabled' WHERE id=$1`, inNativeOff.NativeUserID)
 	notFound(inNativeOff.ID, "disabled upstream row")
 	require.NoError(t, e.st.SetMemberStatus(ctx, me.Member.ID, domain.StatusDisabled))
 	notFound(me.Member.ID, "disabled member")

@@ -30,7 +30,7 @@ func TestPruneNeverHoldsUpWrites(t *testing.T) {
 	}
 	// The oldest usage row is today: whatever is older than a day before it goes.
 	var user, key, acct int64
-	require.NoError(t, db.QueryRow(`INSERT INTO users (email, password_hash) VALUES ('prune@native.test','x') RETURNING id`).Scan(&user))
+	require.NoError(t, db.QueryRow(`INSERT INTO gatex_gateway_users (email, password_hash) VALUES ('prune@native.test','x') RETURNING id`).Scan(&user))
 	require.NoError(t, db.QueryRow(`INSERT INTO api_keys (user_id, key, name) VALUES ($1,'sk-prune','p') RETURNING id`, user).Scan(&key))
 	require.NoError(t, db.QueryRow(`INSERT INTO accounts (name, platform, type) VALUES ('a','anthropic','oauth') RETURNING id`).Scan(&acct))
 	_, err := db.Exec(`INSERT INTO usage_logs (user_id, api_key_id, account_id, request_id, model, input_tokens, output_tokens, total_cost, actual_cost, created_at)

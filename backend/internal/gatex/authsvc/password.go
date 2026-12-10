@@ -171,7 +171,7 @@ func (s *Service) setNativeHash(ctx context.Context, id int64, hash string) erro
 	if tx := dbent.TxFromContext(ctx); tx != nil {
 		ex = tx.Client()
 	}
-	res, err := ex.ExecContext(ctx, `UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2 AND deleted_at IS NULL`, hash, id)
+	res, err := ex.ExecContext(ctx, `UPDATE gatex_gateway_users SET password_hash = $1, updated_at = NOW() WHERE id = $2 AND deleted_at IS NULL`, hash, id)
 	if err != nil {
 		return fmt.Errorf("authsvc: sync admin hash: %w", err)
 	}

@@ -241,7 +241,7 @@ func EnsureBackfill(ctx context.Context, db *sql.DB) (res *BackfillResult, err e
 func listAdmins(ctx context.Context, tx *sql.Tx) ([]adminRow, error) {
 	rows, err := tx.QueryContext(ctx, `
 SELECT u.id, u.email, u.password_hash, EXISTS (SELECT 1 FROM gatex_members m WHERE m.native_user_id = u.id)
-FROM users u WHERE u.role = 'admin' AND u.deleted_at IS NULL ORDER BY u.id`)
+FROM gatex_gateway_users u WHERE u.role = 'admin' AND u.deleted_at IS NULL ORDER BY u.id`)
 	if err != nil {
 		return nil, fmt.Errorf("gatex bootstrap: list admins: %w", err)
 	}
@@ -271,7 +271,7 @@ func checkEmail(raw string) (string, error) {
 // as store.CreateRootTeam does.
 func insertRoot(ctx context.Context, tx DBTX, name string) (int64, error) {
 	var id int64
-	if err := tx.QueryRowContext(ctx, `SELECT nextval(pg_get_serial_sequence('gatex_teams', 'id'))`).Scan(&id); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT nextval(pg_get_serial_sequence('teams', 'gatex_id'))`).Scan(&id); err != nil {
 		return 0, fmt.Errorf("gatex bootstrap: allocate root id: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `

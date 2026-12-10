@@ -71,7 +71,7 @@ func (r *auditLogRepository) BatchInsert(ctx context.Context, logs []*service.Au
 		return 0, err
 	}
 	stmt, err := tx.PrepareContext(ctx, pq.CopyIn(
-		"audit_logs",
+		"gatex_audit_logs",
 		"created_at", "actor_user_id", "actor_email", "actor_role", "auth_method",
 		"credential_masked", "action", "method", "path", "request_id", "client_ip", "user_agent",
 		"request_body", "status_code", "latency_ms", "extra",
@@ -116,7 +116,7 @@ func (r *auditLogRepository) Insert(ctx context.Context, log *service.AuditLog) 
 	if log == nil {
 		return fmt.Errorf("nil audit log")
 	}
-	query := `INSERT INTO audit_logs (` + auditLogInsertColumns + `)
+	query := `INSERT INTO gatex_audit_logs (` + auditLogInsertColumns + `)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`
 	_, err := r.db.ExecContext(ctx, query, auditLogInsertValues(log)...)
 	return err
@@ -254,7 +254,7 @@ func (r *auditLogRepository) List(ctx context.Context, filter *service.AuditLogF
 	}
 
 	where, args := buildAuditLogsWhere(filter)
-	countSQL := "SELECT COUNT(*) FROM audit_logs l " + where
+	countSQL := "SELECT COUNT(*) FROM gatex_audit_logs l " + where
 	var total int
 	if err := r.db.QueryRowContext(ctx, countSQL, args...).Scan(&total); err != nil {
 		return nil, err
@@ -262,7 +262,7 @@ func (r *auditLogRepository) List(ctx context.Context, filter *service.AuditLogF
 
 	offset := (page - 1) * pageSize
 	argsWithLimit := append(args, pageSize, offset)
-	query := "SELECT" + auditLogSelectColumns + "\nFROM audit_logs l\n" + where + `
+	query := "SELECT" + auditLogSelectColumns + "\nFROM gatex_audit_logs l\n" + where + `
 ORDER BY l.created_at DESC, l.id DESC
 LIMIT $` + itoa(len(args)+1) + ` OFFSET $` + itoa(len(args)+2)
 
@@ -298,7 +298,7 @@ func (r *auditLogRepository) GetByID(ctx context.Context, id int64) (*service.Au
 	if r == nil || r.db == nil {
 		return nil, fmt.Errorf("nil audit log repository")
 	}
-	query := "SELECT" + auditLogSelectColumns + "\nFROM audit_logs l WHERE l.id = $1"
+	query := "SELECT" + auditLogSelectColumns + "\nFROM gatex_audit_logs l WHERE l.id = $1"
 	row := r.db.QueryRowContext(ctx, query, id)
 	item, err := scanAuditLogRow(row.Scan)
 	if err != nil {
@@ -315,7 +315,7 @@ func (r *auditLogRepository) Count(ctx context.Context) (int64, error) {
 		return 0, fmt.Errorf("nil audit log repository")
 	}
 	var total int64
-	if err := r.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM audit_logs").Scan(&total); err != nil {
+	if err := r.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM gatex_audit_logs").Scan(&total); err != nil {
 		return 0, err
 	}
 	return total, nil
@@ -325,7 +325,7 @@ func (r *auditLogRepository) TruncateAll(ctx context.Context) error {
 	if r == nil || r.db == nil {
 		return fmt.Errorf("nil audit log repository")
 	}
-	_, err := r.db.ExecContext(ctx, "TRUNCATE TABLE audit_logs")
+	_, err := r.db.ExecContext(ctx, "TRUNCATE TABLE gatex_audit_logs")
 	return err
 }
 
@@ -338,9 +338,9 @@ func (r *auditLogRepository) DeleteBefore(ctx context.Context, cutoff time.Time,
 	}
 	res, err := r.db.ExecContext(ctx, `
 WITH batch AS (
-  SELECT id FROM audit_logs WHERE created_at < $1 ORDER BY id LIMIT $2
+  SELECT id FROM gatex_audit_logs WHERE created_at < $1 ORDER BY id LIMIT $2
 )
-DELETE FROM audit_logs WHERE id IN (SELECT id FROM batch)`, cutoff.UTC(), batchSize)
+DELETE FROM gatex_audit_logs WHERE id IN (SELECT id FROM batch)`, cutoff.UTC(), batchSize)
 	if err != nil {
 		return 0, err
 	}

@@ -36,7 +36,7 @@ func TestAffiliateRebateRecordsQueryKeepsNonOrderAccruals(t *testing.T) {
 	content := string(source)
 
 	require.Contains(t, content, "LEFT JOIN payment_orders po ON po.id = ual.source_order_id")
-	require.Contains(t, content, "LEFT JOIN users invitee ON invitee.id = ual.source_user_id")
+	require.Contains(t, content, "LEFT JOIN gatex_gateway_users invitee ON invitee.id = ual.source_user_id")
 	require.NotContains(t, content, "\nJOIN payment_orders po ON po.id = ual.source_order_id")
 	require.NotContains(t, content, "\nJOIN users invitee ON invitee.id = ual.source_user_id")
 	require.NotContains(t, content, "AND ual.source_order_id IS NOT NULL")

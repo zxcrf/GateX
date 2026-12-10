@@ -59,7 +59,7 @@ SELECT m.native_user_id, m.role, m.status, m.deleted_at IS NULL,
 FROM gatex_members m
 JOIN gatex_users gu ON gu.id = m.gatex_user_id
 JOIN gatex_teams t ON t.id = m.team_id
-JOIN users nu ON nu.id = m.native_user_id
+JOIN gatex_gateway_users nu ON nu.id = m.native_user_id
 WHERE m.native_user_id = ANY($1::bigint[])
 ORDER BY m.native_user_id`, pq.Array(nativeUserIDs))
 }

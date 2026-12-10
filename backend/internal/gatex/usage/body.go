@@ -283,7 +283,7 @@ func (s *Service) errorRowInScope(ctx context.Context, scopePath string, id int6
   JOIN gatex_members m ON m.native_user_id = e.user_id
   JOIN gatex_teams t ON t.id = m.team_id
   WHERE e.id = $1 AND t.path LIKE $2 || '%'
-    AND NOT EXISTS (SELECT 1 FROM users ua WHERE ua.id = m.native_user_id AND ua.role = 'admin'))`, id, scopePath).Scan(&found)
+    AND NOT EXISTS (SELECT 1 FROM gatex_gateway_users ua WHERE ua.id = m.native_user_id AND ua.role = 'admin'))`, id, scopePath).Scan(&found)
 	})
 	if err != nil {
 		return false, fmt.Errorf("gatex usage: error body scope: %w", err)

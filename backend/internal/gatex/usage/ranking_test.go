@@ -413,7 +413,7 @@ func TestRankingScope(t *testing.T) {
 	require.Zero(t, own.Total)
 
 	// An upstream admin row is hidden from everyone but the platform.
-	_, err = f.e.db.Exec(`UPDATE users SET role = 'admin' WHERE id = $1`, f.heavy.NativeUserID)
+	_, err = f.e.db.Exec(`UPDATE gatex_gateway_users SET role = 'admin' WHERE id = $1`, f.heavy.NativeUserID)
 	require.NoError(t, err)
 	hidden := f.rank(t, q)
 	require.NotContains(t, emails(hidden), "heavy@x.co")
@@ -444,7 +444,7 @@ func TestRankingTotalsMatchTeamUsage(t *testing.T) {
 	f := newRankFixture(t)
 	ctx := context.Background()
 	// heavy is an upstream admin: counted for the platform only.
-	_, err := f.e.db.Exec(`UPDATE users SET role = 'admin' WHERE id = $1`, f.heavy.NativeUserID)
+	_, err := f.e.db.Exec(`UPDATE gatex_gateway_users SET role = 'admin' WHERE id = $1`, f.heavy.NativeUserID)
 	require.NoError(t, err)
 	check := func(name string, team int64, subtree, platform bool) {
 		t.Helper()
@@ -494,7 +494,7 @@ func TestPlatformRanking(t *testing.T) {
 	f := newRankFixture(t)
 	ctx := context.Background()
 	svc := f.e.svc
-	_, err := f.e.db.Exec(`UPDATE users SET role = 'admin' WHERE id = $1`, f.heavy.NativeUserID)
+	_, err := f.e.db.Exec(`UPDATE gatex_gateway_users SET role = 'admin' WHERE id = $1`, f.heavy.NativeUserID)
 	require.NoError(t, err)
 	const purgedEmail = "purged@x.co"
 	// An upstream account that was never a member row: its own address.
@@ -633,23 +633,23 @@ func TestMeasureRanking(t *testing.T) {
 		require.NoError(t, err)
 	}
 	seed := time.Now()
-	exec(`INSERT INTO users (email, password_hash) SELECT 'm'||g||'@n.test','x' FROM generate_series(1,10000) g`)
+	exec(`INSERT INTO gatex_gateway_users (email, password_hash) SELECT 'm'||g||'@n.test','x' FROM generate_series(1,10000) g`)
 	exec(`
 WITH gu AS (INSERT INTO gatex_users (email, password_hash) SELECT 'g'||g||'@x.test','h' FROM generate_series(1,5000) g RETURNING id, email)
 INSERT INTO gatex_members (gatex_user_id, team_id, role, native_user_id)
 SELECT gu.id, $1, 'team_member', u.id
-FROM gu JOIN users u ON u.email = 'm' || substr(gu.email, 2, length(gu.email) - 8) || '@n.test'`, root.ID)
-	exec(`INSERT INTO api_keys (user_id, key, name) SELECT id, 'sk-measure-' || id || '-abcdefghijklmnop', 'k' || id FROM users`)
+FROM gu JOIN gatex_gateway_users u ON u.email = 'm' || substr(gu.email, 2, length(gu.email) - 8) || '@n.test'`, root.ID)
+	exec(`INSERT INTO api_keys (user_id, key, name) SELECT id, 'sk-measure-' || id || '-abcdefghijklmnop', 'k' || id FROM gatex_gateway_users`)
 	exec(`
 INSERT INTO usage_logs (user_id, api_key_id, account_id, model, input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens,
   actual_cost, total_cost, stream, first_token_ms, duration_ms, created_at)
 SELECT u.id, k.id, $1, 'm', 100 + (g % 900), 10 + (g % 90), g % 7, g % 300, 0.01 + (g % 50) / 1000.0, 0.01 + (g % 50) / 1000.0,
        true, 200 + (g * 37) % 3000, 4000 + (g * 53) % 9000, NOW() - (g * 6 || ' minutes')::interval
-FROM (SELECT id FROM users ORDER BY id LIMIT 5000) u JOIN api_keys k ON k.user_id = u.id, generate_series(1, 400) g`, e.acct)
+FROM (SELECT id FROM gatex_gateway_users ORDER BY id LIMIT 5000) u JOIN api_keys k ON k.user_id = u.id, generate_series(1, 400) g`, e.acct)
 	exec(`
 INSERT INTO usage_logs (user_id, api_key_id, account_id, model, input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens, actual_cost, total_cost, created_at)
 SELECT u.id, k.id, $1, 'm', 100, 10, 0, 0, 0.02, 0.02, NOW() - (g * 11 || ' minutes')::interval
-FROM (SELECT id FROM users ORDER BY id OFFSET 5000 LIMIT 5000) u JOIN api_keys k ON k.user_id = u.id, generate_series(1, 200) g`, e.acct)
+FROM (SELECT id FROM gatex_gateway_users ORDER BY id OFFSET 5000 LIMIT 5000) u JOIN api_keys k ON k.user_id = u.id, generate_series(1, 200) g`, e.acct)
 	exec(`ANALYZE`)
 	t.Logf("seeded in %s", time.Since(seed).Round(time.Second))
 
@@ -686,7 +686,7 @@ func TestRankingRejectsBadQueries(t *testing.T) {
 	for _, q := range []usage.RankingQuery{
 		{Dim: "team"}, {Usage: "some"}, {SortBy: "bogus"}, {SortBy: "key"}, {SortBy: "group"},
 		{SortOrder: "up"}, {Page: -1}, {PageSize: -1}, {PageSize: usage.MaxRankPageSize + 1},
-		{SortBy: "total_tokens; DROP TABLE users"},
+		{SortBy: "total_tokens; DROP TABLE gatex_gateway_users"},
 	} {
 		_, err := f.e.svc.TeamRanking(context.Background(), f.root.Path, false, f.alpha.ID, false, t0, t2, q)
 		require.ErrorIs(t, err, usage.ErrInvalidRanking, "%+v", q)

@@ -266,7 +266,7 @@ func (s *Store) ListProjectionRows(ctx context.Context, scopePath string) ([]Pro
 		}
 		return p, err
 	}, `SELECT m.id, m.native_user_id, u.status FROM gatex_members m JOIN gatex_teams t ON t.id = m.team_id
-LEFT JOIN users u ON u.id = m.native_user_id AND u.deleted_at IS NULL
+LEFT JOIN gatex_gateway_users u ON u.id = m.native_user_id AND u.deleted_at IS NULL
 WHERE t.path LIKE $1 || '%' AND t.deleted_at IS NULL AND m.deleted_at IS NULL AND m.status <> 'removed'
 ORDER BY m.id`, scopePath)
 }

@@ -34,7 +34,7 @@ func (e *env) nativeUser(id int64) *service.User {
 }
 
 func (e *env) setNativePassword(id int64) {
-	e.exec(`UPDATE users SET password_hash=$1 WHERE id=$2`, e.hash(knownPW), id)
+	e.exec(`UPDATE gatex_gateway_users SET password_hash=$1 WHERE id=$2`, e.hash(knownPW), id)
 }
 
 func TestGuard_MemberRowCannotLogInUpstream(t *testing.T) {

@@ -55,15 +55,15 @@ func TestOwnTransfersNameFollowsCurrentState(t *testing.T) {
 	exec(`UPDATE gatex_users SET display_name = 'Alice A' WHERE id = $1`, k.alice.PersonID)
 
 	// A tampered row (upstream role admin, not the platform-admin row).
-	exec(`UPDATE users SET role = 'admin' WHERE id = $1`, k.alice.NativeUserID)
+	exec(`UPDATE gatex_gateway_users SET role = 'admin' WHERE id = $1`, k.alice.NativeUserID)
 	require.Equal(t, masked, from(), "a tampered admin row is never named")
-	exec(`UPDATE users SET role = 'user' WHERE id = $1`, k.alice.NativeUserID)
+	exec(`UPDATE gatex_gateway_users SET role = 'user' WHERE id = $1`, k.alice.NativeUserID)
 	require.Equal(t, named, from())
 
 	// The upstream row disabled or deleted.
-	exec(`UPDATE users SET status = 'disabled' WHERE id = $1`, k.alice.NativeUserID)
+	exec(`UPDATE gatex_gateway_users SET status = 'disabled' WHERE id = $1`, k.alice.NativeUserID)
 	require.Equal(t, masked, from(), "a disabled upstream row")
-	exec(`UPDATE users SET status = 'active' WHERE id = $1`, k.alice.NativeUserID)
+	exec(`UPDATE gatex_gateway_users SET status = 'active' WHERE id = $1`, k.alice.NativeUserID)
 	require.Equal(t, named, from())
 
 	// A team admin of the root team (the root is everyone's ancestor, and its
@@ -71,7 +71,7 @@ func TestOwnTransfersNameFollowsCurrentState(t *testing.T) {
 	tx, err := k.db.Begin()
 	require.NoError(t, err)
 	var rootNative, rootPerson int64
-	require.NoError(t, tx.QueryRow(`INSERT INTO users (email, password_hash, role) VALUES ('rootadmin@synthetic.test', 'x', 'user') RETURNING id`).Scan(&rootNative))
+	require.NoError(t, tx.QueryRow(`INSERT INTO gatex_gateway_users (email, password_hash, role) VALUES ('rootadmin@synthetic.test', 'x', 'user') RETURNING id`).Scan(&rootNative))
 	require.NoError(t, tx.QueryRow(`INSERT INTO gatex_users (email, password_hash, display_name) VALUES ('rootadmin@example.com', 'x', 'Root R') RETURNING id`).Scan(&rootPerson))
 	var rootMember int64
 	require.NoError(t, tx.QueryRow(`INSERT INTO gatex_members (gatex_user_id, team_id, role, native_user_id) VALUES ($1, $2, 'team_admin', $3) RETURNING id`,

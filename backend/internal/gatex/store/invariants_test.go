@@ -251,7 +251,8 @@ func TestMigrationFailsFastBehindOpenUsersTransaction(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
 	// Simulate a pre-GateX database: drop GateX objects and the migration record.
-	_, err = e.db.ExecContext(ctx, `DROP TABLE gatex_balance_transfers, gatex_team_groups, gatex_members, gatex_teams, gatex_users CASCADE;
+	_, err = e.db.ExecContext(ctx, `DROP TABLE gatex_balance_transfers, gatex_team_groups, team_memberships, teams, users CASCADE;
+ALTER TABLE gatex_gateway_users RENAME TO users;
 DELETE FROM schema_migrations WHERE filename = 'gatex_0001_core.sql'`)
 	require.NoError(t, err)
 
@@ -269,8 +270,9 @@ DELETE FROM schema_migrations WHERE filename = 'gatex_0001_core.sql'`)
 	require.Less(t, time.Since(start), 20*time.Second)
 	require.Zero(t, e.count(`SELECT COUNT(*) FROM schema_migrations WHERE filename = 'gatex_0001_core.sql'`))
 	require.NoError(t, blocker.Rollback())
-
-	require.NoError(t, repository.ApplyMigrations(ctx, e.db.DB), "retry after the blocker is gone succeeds")
+	// Nothing was left behind: the same file applies once the blocker is gone.
+	_, err = e.db.ExecContext(ctx, string(sqlText))
+	require.NoError(t, err)
 }
 
 // M-2.
@@ -298,17 +300,20 @@ func TestTreeConsistencyEnforcedInDatabase(t *testing.T) {
 		require.Equal(t, "23514", pqCode(err), c.name)
 	}
 
-	// Cross-row: re-parent without rewriting the path is caught at commit.
+	// Cross-row: re-parenting without rewriting the path (as AIStack does) rewrites it.
 	_, err := e.db.ExecContext(ctx, `UPDATE gatex_teams SET parent_id = $2 WHERE id = $1`, a1.ID, b.ID)
-	require.Equal(t, "gatex_teams_path_consistent", store.Constraint(err))
-	require.ErrorIs(t, store.MapErr(err), domain.ErrInvalidPath)
+	require.NoError(t, err)
+	moved, err := e.st.GetTeamByIDRaw(ctx, a1.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.ChildPath(b.Path, a1.ID), moved.Path)
+	require.NoError(t, e.st.MoveTeam(ctx, a1.ID, a.ID))
 	// Wrong depth for the parent, with a path that is self-consistent.
 	_, err = e.db.ExecContext(ctx, `UPDATE gatex_teams SET path = '/1/' || id || '/', depth = 1 WHERE id = $1`, a1.ID)
 	require.Equal(t, "gatex_teams_path_consistent", store.Constraint(err))
 	// A live child cannot hang under a soft-deleted parent.
 	require.NoError(t, e.st.SoftDeleteTeam(ctx, b.ID))
 	_, err = e.db.ExecContext(ctx, `INSERT INTO gatex_teams (id, code, name, parent_id, kind, path, depth)
-VALUES (nextval('gatex_teams_id_seq'), 'orphan', 'o', $1, 'business', $2 || currval('gatex_teams_id_seq') || '/', 2)`, b.ID, b.Path)
+VALUES (nextval('teams_gatex_id_seq'), 'orphan', 'o', $1, 'business', $2 || currval('teams_gatex_id_seq') || '/', 2)`, b.ID, b.Path)
 	require.Equal(t, "gatex_team_parent_live", store.Constraint(err))
 
 	// Moves still work (one statement, deferred cross-row check).
@@ -453,7 +458,7 @@ func TestUpstreamUserRepositoryJoinsStoreTransaction(t *testing.T) {
 	})
 	require.ErrorIs(t, err, boom)
 	require.NotZero(t, nid)
-	require.Zero(t, e.count(`SELECT COUNT(*) FROM users WHERE id = $1`, nid))
+	require.Zero(t, e.count(`SELECT COUNT(*) FROM gatex_gateway_users WHERE id = $1`, nid))
 	require.Zero(t, e.count(`SELECT COUNT(*) FROM gatex_users WHERE id = $1`, gid))
 	require.Zero(t, e.count(`SELECT COUNT(*) FROM gatex_members WHERE native_user_id = $1`, nid))
 
@@ -464,7 +469,7 @@ func TestUpstreamUserRepositoryJoinsStoreTransaction(t *testing.T) {
 		return err
 	})
 	require.NoError(t, err)
-	require.Equal(t, 1, e.count(`SELECT COUNT(*) FROM users WHERE id = $1 AND balance = 5`, nid))
+	require.Equal(t, 1, e.count(`SELECT COUNT(*) FROM gatex_gateway_users WHERE id = $1 AND balance = 5`, nid))
 	require.Equal(t, 1, e.count(`SELECT COUNT(*) FROM gatex_members WHERE native_user_id = $1 AND gatex_user_id = $2`, nid, gid))
 }
 
@@ -486,7 +491,7 @@ func TestTruncateAndRootDeleteRejected(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
 	r := e.root()
-	for _, tbl := range []string{"gatex_users", "gatex_teams", "gatex_members", "gatex_team_groups", "gatex_balance_transfers"} {
+	for _, tbl := range []string{"users", "teams", "team_memberships", "gatex_team_groups", "gatex_balance_transfers"} {
 		_, err := e.db.ExecContext(ctx, `TRUNCATE `+tbl+` CASCADE`)
 		require.Equal(t, "23001", pqCode(err), tbl)
 	}
@@ -538,11 +543,11 @@ func TestActiveScopeNegativeCases(t *testing.T) {
 			require.NoError(t, e.st.SoftDeleteUser(ctx, u.ID))
 		}},
 		{"upstream row disabled", func(_ *domain.User, m *domain.Member) {
-			_, err := e.db.ExecContext(ctx, `UPDATE users SET status = 'disabled' WHERE id = $1`, m.NativeUserID)
+			_, err := e.db.ExecContext(ctx, `UPDATE gatex_gateway_users SET status = 'disabled' WHERE id = $1`, m.NativeUserID)
 			require.NoError(t, err)
 		}},
 		{"upstream row soft-deleted", func(_ *domain.User, m *domain.Member) {
-			_, err := e.db.ExecContext(ctx, `UPDATE users SET deleted_at = NOW() WHERE id = $1`, m.NativeUserID)
+			_, err := e.db.ExecContext(ctx, `UPDATE gatex_gateway_users SET deleted_at = NOW() WHERE id = $1`, m.NativeUserID)
 			require.NoError(t, err)
 		}},
 		{"team disabled", nil},
