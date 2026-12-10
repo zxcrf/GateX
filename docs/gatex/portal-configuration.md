@@ -245,7 +245,7 @@ npm run build           # Next standalone
 |---|---|---|
 | `/gatex` | GateX Go context path + 网关 | 需同时改部署层；Portal `prodEntry` 同步 |
 | `/token` | AIStack 部署 + 网关 | 需同时改部署层；Portal `basePath/apiPrefix` 同步 |
-| `/app/gatex`、`/app/aistack` | Portal 内部路由契约 | 与菜单/路由/守卫绑定，当前改需重新构建 |
+| `/portal/gatex`、`/portal/aistack` | Portal 内部路由契约（默认；未设 env 时回退 `/app/gatex`、`/app/aistack`） | 由三值 env 派生，Go 启动生成；改 env + 重启即生效，前端无需重建 |
 | `/remotes/aistack` | AIStack micro 静态产物 | 可改 `prodEntry` 与 `remotePath` |
 
 网关必须放行 Portal 会用到的路径，包括：
