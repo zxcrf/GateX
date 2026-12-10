@@ -26,7 +26,8 @@ func TestOpenAIProxyStreamCircuitThresholdTTLAndSuccessReset(t *testing.T) {
 	require.False(t, tripped, "success must clear the previous failure observation")
 	tripped, until := circuit.recordFailure(1, base.Add(20*time.Second))
 	require.True(t, tripped)
-	require.Equal(t, base.Add(20*time.Second+10*time.Minute), until)
+	// GateX: the 10-minute quarantine TTL is capped at 5 minutes (gatex_auto_pause.go).
+	require.Equal(t, base.Add(20*time.Second+AutoPauseMaxDuration), until)
 	require.True(t, circuit.isBlocked(1, until.Add(-time.Nanosecond)))
 	require.False(t, circuit.isBlocked(1, until), "TTL expiry must re-admit the proxy")
 

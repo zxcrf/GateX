@@ -249,7 +249,7 @@ func TestPassthroughLifecycle_LaterTurnPreOutputRateLimitRequestsReconnect(t *te
 	require.Equal(t, coderws.StatusTryAgainLater, websocketCloseErr.Code)
 	require.Equal(t, "upstream rate limit exceeded; please reconnect", websocketCloseErr.Reason)
 	require.Len(t, repo.rateLimitCalls, 1)
-	require.WithinDuration(t, time.Unix(resetAt, 0), repo.rateLimitCalls[0], 2*time.Second)
+	require.WithinDuration(t, CapAutoPauseUntil(time.Now(), time.Unix(resetAt, 0)), repo.rateLimitCalls[0], 2*time.Second) // GateX: capped at 5 minutes (gatex_auto_pause.go)
 
 	select {
 	case err := <-serverErr:

@@ -105,16 +105,17 @@ func TestHandleUpstreamError_SamplesWeeklyUsageWithoutFiveHourHeaders(t *testing
 			shouldDisable := svc.HandleUpstreamError(context.Background(), account, http.StatusTooManyRequests, headers, nil)
 
 			require.False(t, shouldDisable)
+			// GateX: the weekly reset is capped at 5 minutes (gatex_auto_pause.go).
 			if scenario == "shared_no_cooldown" {
 				require.Equal(t, 1, repo.rateLimitCalls)
-				require.Equal(t, reset, repo.resetAt)
+				require.WithinDuration(t, CapAutoPauseUntil(time.Now(), reset), repo.resetAt, time.Second)
 			} else {
 				require.Zero(t, repo.rateLimitCalls, "preserve an existing cooldown and keep Fable-only limits model-scoped")
 			}
 			if scenario == "fable_only" {
 				require.Equal(t, 1, repo.modelLimitCalls)
 				require.Equal(t, anthropicFableRateLimitKey, repo.modelLimitScope)
-				require.Equal(t, reset, repo.modelLimitReset)
+				require.WithinDuration(t, CapAutoPauseUntil(time.Now(), reset), repo.modelLimitReset, time.Second)
 				require.Equal(t, []string{anthropicFableWindowReason}, repo.modelLimitReasons)
 			} else {
 				require.Zero(t, repo.modelLimitCalls)

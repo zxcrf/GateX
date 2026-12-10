@@ -366,6 +366,7 @@ func (s *OpenAIGatewayService) blockAccountSchedulingLocked(account *Account, un
 	if blockUntil.IsZero() || !blockUntil.After(now) {
 		blockUntil = now.Add(openAIStopSchedulingBridgeCooldown)
 	}
+	blockUntil = CapAutoPauseUntil(now, blockUntil) // GATEX-HOOK: gatex_auto_pause.go
 
 	for {
 		current, loaded := s.openaiAccountRuntimeBlockUntil.Load(account.ID)
@@ -385,6 +386,9 @@ func (s *OpenAIGatewayService) blockAccountSchedulingLocked(account *Account, un
 			continue
 		}
 		if !blockUntil.After(currentUntil) {
+			return generation, false
+		}
+		if !AutoPauseMayReplace(now, &currentUntil, blockUntil) { // GATEX-HOOK: a running block is not extended
 			return generation, false
 		}
 		if s.openaiAccountRuntimeBlockUntil.CompareAndSwap(account.ID, current, blockUntil) {

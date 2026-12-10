@@ -91,14 +91,15 @@ func TestHandleUpstreamError_KimiQuota403IgnoresDisabledConcurrencyCooldown(t *t
 			require.Zero(t, repo.setErrorCalls)
 			require.Len(t, blocker.accounts, 1)
 			require.Equal(t, cnQuotaExhaustedReasonPrefix, blocker.reasons[0])
+			// GateX: the 2-hour window reset and the 10-minute fallback are capped at 5 minutes (gatex_auto_pause.go).
 			if resetIn > 0 {
 				require.Equal(t, 1, repo.rateLimitedCalls)
 				require.Zero(t, repo.tempCalls)
-				require.WithinDuration(t, time.Now().Add(resetIn), repo.lastRateLimitedAt, time.Second)
+				require.WithinDuration(t, time.Now().Add(CapAutoPauseDuration(resetIn)), repo.lastRateLimitedAt, time.Second)
 			} else {
 				require.Zero(t, repo.rateLimitedCalls)
 				require.Equal(t, 1, repo.tempCalls)
-				require.WithinDuration(t, time.Now().Add(10*time.Minute), blocker.until[0], time.Second)
+				require.WithinDuration(t, time.Now().Add(AutoPauseMaxDuration), blocker.until[0], time.Second)
 			}
 		})
 	}
@@ -133,7 +134,8 @@ func TestHandleUpstreamError_KimiConcurrency403ExplicitRulesTakePriority(t *test
 				"temp_unschedulable_enabled": true,
 				"temp_unschedulable_rules": []any{map[string]any{
 					"error_code": float64(403), "keywords": []any{"concurrent request limit"},
-					"duration_minutes": float64(23),
+					"duration_minutes": float64(4), // GateX: under the 5-minute cap, so the rule's own duration shows
+
 				}},
 			},
 			wantSwitch: true, wantTemp: 1,
@@ -158,7 +160,7 @@ func TestHandleUpstreamError_KimiConcurrency403ExplicitRulesTakePriority(t *test
 			if testCase.wantTemp > 0 {
 				require.Len(t, blocker.accounts, 1)
 				require.NotEqual(t, "429_fallback", blocker.reasons[0])
-				require.WithinDuration(t, before.Add(23*time.Minute), blocker.until[0], time.Second)
+				require.WithinDuration(t, before.Add(4*time.Minute), blocker.until[0], time.Second)
 			} else if !testCase.wantSwitch {
 				require.Empty(t, blocker.accounts)
 			}

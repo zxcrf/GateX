@@ -199,6 +199,7 @@ func (s *RateLimitService) ApplyAccountSchedulingThreshold(ctx context.Context, 
 	account.TempUnschedulableReason = reason
 	s.notifyAccountSchedulingBlocked(account, *decision.Until, "account_scheduling_threshold")
 
+	ctx = WithAutoPauseExempt(ctx) // GATEX-HOOK: an administrator-configured threshold, not an automatic pause (gatex_auto_pause.go)
 	if err := s.accountRepo.SetTempUnschedulable(ctx, account.ID, *decision.Until, reason); err != nil {
 		slog.Warn("account_scheduling_threshold_set_temp_unsched_failed",
 			"account_id", account.ID,
@@ -247,7 +248,7 @@ func (s *RateLimitService) applyAnthropicFableSchedulingThreshold(ctx context.Co
 		Now:              now,
 	})
 	setAccountModelRateLimitSnapshot(account, anthropicFableRateLimitKey, *decision.Until, reason, now)
-	if err := s.accountRepo.SetModelRateLimit(ctx, account.ID, anthropicFableRateLimitKey, *decision.Until, reason); err != nil {
+	if err := s.accountRepo.SetModelRateLimit(WithAutoPauseExempt(ctx), account.ID, anthropicFableRateLimitKey, *decision.Until, reason); err != nil { // GATEX-HOOK: an administrator-configured threshold (gatex_auto_pause.go)
 		slog.Warn("anthropic_fable_scheduling_threshold_set_model_limit_failed",
 			"account_id", account.ID,
 			"threshold_percent", decision.ThresholdPercent,
@@ -530,7 +531,7 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 			if cooldownMinutes <= 0 {
 				cooldownMinutes = 10
 			}
-			until := time.Now().Add(time.Duration(cooldownMinutes) * time.Minute)
+			until := CapAutoPauseUntil(time.Now(), time.Now().Add(time.Duration(cooldownMinutes)*time.Minute)) // GATEX-HOOK: gatex_auto_pause.go
 			s.notifyAccountSchedulingBlocked(authAccount, until, "oauth_401")
 			if err := s.accountRepo.SetTempUnschedulable(ctx, authAccount.ID, until, msg); err != nil {
 				slog.Warn("oauth_401_set_temp_unschedulable_failed", "account_id", authAccount.ID, "error", err)
@@ -1105,7 +1106,7 @@ func (s *RateLimitService) handleOpenAI403(ctx context.Context, account *Account
 		return true
 	}
 
-	until := time.Now().Add(time.Duration(openAI403CooldownMinutesDefault) * time.Minute)
+	until := CapAutoPauseUntil(time.Now(), time.Now().Add(time.Duration(openAI403CooldownMinutesDefault)*time.Minute)) // GATEX-HOOK: gatex_auto_pause.go
 	reason := fmt.Sprintf("OpenAI 403 temporary cooldown (%d/%d): %s", count, openAI403DisableThreshold, msg)
 	s.notifyAccountSchedulingBlocked(account, until, "openai_403_temp")
 	if err := s.accountRepo.SetTempUnschedulable(ctx, account.ID, until, reason); err != nil {
@@ -1287,6 +1288,7 @@ func (s *RateLimitService) handle429(ctx context.Context, account *Account, head
 		s.persistOpenAICodexSnapshot(ctx, account, headers)
 		notifyOpenAIAutoReset(account.ID)
 		if resetAt := s.calculateOpenAI429ResetTime(headers); resetAt != nil {
+			*resetAt = CapAutoPauseUntil(time.Now(), *resetAt) // GATEX-HOOK: gatex_auto_pause.go
 			s.notifyAccountSchedulingBlocked(account, *resetAt, "429")
 			if err := s.accountRepo.SetRateLimited(ctx, account.ID, *resetAt); err != nil {
 				slog.Warn("rate_limit_set_failed", "account_id", account.ID, "error", err)
@@ -1299,8 +1301,9 @@ func (s *RateLimitService) handle429(ctx context.Context, account *Account, head
 
 	// 2. Anthropic 平台：尝试解析 per-window 头（5h / 7d），选择实际触发的窗口
 	if result := calculateAnthropic429ResetTime(headers); result != nil {
-		s.notifyAccountSchedulingBlocked(account, result.resetAt, "429")
-		if err := s.accountRepo.SetRateLimited(ctx, account.ID, result.resetAt); err != nil {
+		pauseUntil := CapAutoPauseUntil(time.Now(), result.resetAt) // GATEX-HOOK: gatex_auto_pause.go (the session window below keeps the real reset)
+		s.notifyAccountSchedulingBlocked(account, pauseUntil, "429")
+		if err := s.accountRepo.SetRateLimited(ctx, account.ID, pauseUntil); err != nil {
 			slog.Warn("rate_limit_set_failed", "account_id", account.ID, "error", err)
 			return
 		}
@@ -1315,7 +1318,7 @@ func (s *RateLimitService) handle429(ctx context.Context, account *Account, head
 			slog.Warn("rate_limit_update_session_window_failed", "account_id", account.ID, "error", err)
 		}
 
-		slog.Info("anthropic_account_rate_limited", "account_id", account.ID, "reset_at", result.resetAt, "reset_in", time.Until(result.resetAt).Truncate(time.Second))
+		slog.Info("anthropic_account_rate_limited", "account_id", account.ID, "reset_at", pauseUntil, "upstream_reset_at", result.resetAt, "reset_in", time.Until(pauseUntil).Truncate(time.Second)) // GATEX-HOOK
 		return
 	}
 
@@ -1328,7 +1331,7 @@ func (s *RateLimitService) handle429(ctx context.Context, account *Account, head
 		case PlatformOpenAI:
 			// 尝试解析 OpenAI 的 usage_limit_reached 错误
 			if resetAt := parseOpenAIRateLimitResetTime(responseBody); resetAt != nil {
-				resetTime := time.Unix(*resetAt, 0)
+				resetTime := CapAutoPauseUntil(time.Now(), time.Unix(*resetAt, 0)) // GATEX-HOOK: gatex_auto_pause.go
 				s.notifyAccountSchedulingBlocked(account, resetTime, "429")
 				if err := s.accountRepo.SetRateLimited(ctx, account.ID, resetTime); err != nil {
 					slog.Warn("rate_limit_set_failed", "account_id", account.ID, "error", err)
@@ -1340,7 +1343,7 @@ func (s *RateLimitService) handle429(ctx context.Context, account *Account, head
 		case PlatformGemini, PlatformAntigravity:
 			// 尝试解析 Gemini 格式（用于其他平台）
 			if resetAt := ParseGeminiRateLimitResetTime(responseBody); resetAt != nil {
-				resetTime := time.Unix(*resetAt, 0)
+				resetTime := CapAutoPauseUntil(time.Now(), time.Unix(*resetAt, 0)) // GATEX-HOOK: gatex_auto_pause.go
 				s.notifyAccountSchedulingBlocked(account, resetTime, "429")
 				if err := s.accountRepo.SetRateLimited(ctx, account.ID, resetTime); err != nil {
 					slog.Warn("rate_limit_set_failed", "account_id", account.ID, "error", err)
@@ -1378,10 +1381,11 @@ func (s *RateLimitService) handle429(ctx context.Context, account *Account, head
 	}
 
 	resetAt := time.Unix(ts, 0)
+	pauseUntil := CapAutoPauseUntil(time.Now(), resetAt) // GATEX-HOOK: gatex_auto_pause.go (the session window below keeps the real reset)
 
 	// 标记限流状态
-	s.notifyAccountSchedulingBlocked(account, resetAt, "429")
-	if err := s.accountRepo.SetRateLimited(ctx, account.ID, resetAt); err != nil {
+	s.notifyAccountSchedulingBlocked(account, pauseUntil, "429")
+	if err := s.accountRepo.SetRateLimited(ctx, account.ID, pauseUntil); err != nil {
 		slog.Warn("rate_limit_set_failed", "account_id", account.ID, "error", err)
 		return
 	}
@@ -1393,7 +1397,7 @@ func (s *RateLimitService) handle429(ctx context.Context, account *Account, head
 		slog.Warn("rate_limit_update_session_window_failed", "account_id", account.ID, "error", err)
 	}
 
-	slog.Info("account_rate_limited", "account_id", account.ID, "reset_at", resetAt)
+	slog.Info("account_rate_limited", "account_id", account.ID, "reset_at", pauseUntil, "upstream_reset_at", resetAt) // GATEX-HOOK
 }
 
 func (s *RateLimitService) apply429FallbackRateLimit(ctx context.Context, account *Account, reason string) {
@@ -1420,14 +1424,14 @@ func (s *RateLimitService) get429FallbackCooldown(ctx context.Context, account *
 				return 0, false
 			}
 			seconds := clampRateLimit429CooldownSeconds(settings.CooldownSeconds)
-			return time.Duration(seconds) * time.Second, true
+			return CapAutoPauseDuration(time.Duration(seconds) * time.Second), true // GATEX-HOOK: gatex_auto_pause.go
 		}
 		slog.Warn("rate_limit_429_settings_read_failed", "account_id", account.ID, "error", err)
 	}
 
 	seconds := defaultRateLimit429CooldownSeconds
 	seconds = clampRateLimit429CooldownSeconds(seconds)
-	return time.Duration(seconds) * time.Second, true
+	return CapAutoPauseDuration(time.Duration(seconds) * time.Second), true // GATEX-HOOK: gatex_auto_pause.go
 }
 
 func clampRateLimit429CooldownSeconds(seconds int) int {
@@ -1584,6 +1588,7 @@ func (s *RateLimitService) persistAnthropicExhaustedWindowLimit(ctx context.Cont
 		return true
 	}
 
+	limit.resetAt = CapAutoPauseUntil(now, limit.resetAt) // GATEX-HOOK: gatex_auto_pause.go
 	s.notifyAccountSchedulingBlocked(account, limit.resetAt, limit.reason)
 	if err := s.accountRepo.SetRateLimited(ctx, account.ID, limit.resetAt); err != nil {
 		slog.Warn("anthropic_window_rate_limit_set_failed",
@@ -1677,6 +1682,7 @@ func (s *RateLimitService) persistAnthropicFableCreditsRequired(ctx context.Cont
 		}
 		resetAt = now.Add(cooldown)
 	}
+	resetAt = CapAutoPauseUntil(now, resetAt) // GATEX-HOOK: gatex_auto_pause.go
 
 	if err := s.accountRepo.SetModelRateLimit(ctx, account.ID, anthropicFableRateLimitKey, resetAt, anthropicFableCreditsRequiredReason); err != nil {
 		slog.Warn("anthropic_fable_credits_required_rate_limit_set_failed",
@@ -1744,6 +1750,7 @@ func (s *RateLimitService) persistAnthropicFableWindowLimit(ctx context.Context,
 	if limit == nil {
 		return false
 	}
+	limit.resetAt = CapAutoPauseUntil(now, limit.resetAt) // GATEX-HOOK: gatex_auto_pause.go
 	if err := s.accountRepo.SetModelRateLimit(ctx, account.ID, anthropicFableRateLimitKey, limit.resetAt, limit.reason); err != nil {
 		slog.Warn("anthropic_fable_window_rate_limit_set_failed",
 			"account_id", account.ID,
@@ -2091,7 +2098,7 @@ func (s *RateLimitService) handle529(ctx context.Context, account *Account) {
 		cooldownMinutes = 10
 	}
 
-	until := time.Now().Add(time.Duration(cooldownMinutes) * time.Minute)
+	until := CapAutoPauseUntil(time.Now(), time.Now().Add(time.Duration(cooldownMinutes)*time.Minute)) // GATEX-HOOK: gatex_auto_pause.go
 	s.notifyAccountSchedulingBlocked(account, until, "529")
 	if err := s.accountRepo.SetOverloaded(ctx, account.ID, until); err != nil {
 		slog.Warn("overload_set_failed", "account_id", account.ID, "error", err)
@@ -2423,7 +2430,7 @@ func (s *RateLimitService) GetTempUnschedStatus(ctx context.Context, accountID i
 	}
 
 	if s.tempUnschedCache != nil {
-		if err := s.tempUnschedCache.SetTempUnsched(ctx, accountID, state); err != nil {
+		if err := s.tempUnschedCache.SetTempUnsched(WithAutoPauseExempt(ctx), accountID, state); err != nil { // GATEX-HOOK: mirrors the stored pause, not a new one (gatex_auto_pause.go)
 			slog.Warn("temp_unsched_cache_set_failed", "account_id", accountID, "error", err)
 		}
 	}
@@ -2460,7 +2467,7 @@ func (s *RateLimitService) HandleOpenAIImageRateLimit(ctx context.Context, accou
 		return false
 	}
 
-	resetAt := openAIImageRateLimitResetAt(headers, responseBody)
+	resetAt := CapAutoPauseUntil(time.Now(), openAIImageRateLimitResetAt(headers, responseBody)) // GATEX-HOOK: gatex_auto_pause.go
 	if err := s.accountRepo.SetModelRateLimit(ctx, account.ID, openAIImageGenerationRateLimitKey, resetAt, openAIImageRateLimitReason); err != nil {
 		slog.Warn("openai_image_rate_limit_set_model_rate_limit_failed", "account_id", account.ID, "scope", openAIImageGenerationRateLimitKey, "error", err)
 		return true
@@ -2499,6 +2506,8 @@ func (s *RateLimitService) HandleOpenAICodexSparkRateLimit(ctx context.Context, 
 		reset := now.Add(cooldown)
 		resetAt = &reset
 	}
+	capped := CapAutoPauseUntil(now, *resetAt) // GATEX-HOOK: gatex_auto_pause.go
+	resetAt = &capped
 	if err := s.accountRepo.SetModelRateLimit(ctx, account.ID, modelKey, *resetAt, openAICodexSparkRateLimitReason); err != nil {
 		slog.Warn("openai_codex_spark_model_rate_limit_set_failed", "account_id", account.ID, "model", modelKey, "error", err)
 	}
@@ -2521,7 +2530,7 @@ func (s *RateLimitService) HandleOpenAIImageCapabilityLoss(ctx context.Context, 
 		return false
 	}
 
-	resetAt := time.Now().Add(openAIImageCapabilityLossCooldown)
+	resetAt := CapAutoPauseUntil(time.Now(), time.Now().Add(openAIImageCapabilityLossCooldown)) // GATEX-HOOK: gatex_auto_pause.go
 	if err := s.accountRepo.SetModelRateLimit(ctx, account.ID, openAIImageGenerationRateLimitKey, resetAt, openAIImageCapabilityLossReason); err != nil {
 		slog.Warn("openai_image_capability_loss_set_model_rate_limit_failed", "account_id", account.ID, "scope", openAIImageGenerationRateLimitKey, "error", err)
 		return true
@@ -2665,7 +2674,7 @@ func (s *RateLimitService) HandleUpstreamModelNotFound(ctx context.Context, acco
 	if shouldSkipCodexPlanGatedImageModelCooldown(ctx, reason, requestedModel, modelKey) {
 		return true
 	}
-	resetAt := time.Now().Add(cooldown)
+	resetAt := CapAutoPauseUntil(time.Now(), time.Now().Add(cooldown)) // GATEX-HOOK: gatex_auto_pause.go (30 min asked, 5 min at most)
 	if err := s.accountRepo.SetModelRateLimit(ctx, account.ID, modelKey, resetAt, reason); err != nil {
 		slog.Warn("upstream_model_not_found_set_model_rate_limit_failed", "account_id", account.ID, "model", modelKey, "reason", reason, "error", err)
 		return true
@@ -2915,7 +2924,7 @@ func (s *RateLimitService) triggerTempUnschedulable(ctx context.Context, account
 	}
 
 	now := time.Now()
-	until := now.Add(time.Duration(rule.DurationMinutes) * time.Minute)
+	until := CapAutoPauseUntil(now, now.Add(time.Duration(rule.DurationMinutes)*time.Minute)) // GATEX-HOOK: gatex_auto_pause.go
 	modelKey := firstRequestedModel(requestedModel)
 	modelScoped := tempUnschedHitUsesModelScope(account, rule, modelKey, statusCode, responseBody)
 
@@ -3040,7 +3049,7 @@ func (s *RateLimitService) HandleStreamTimeout(ctx context.Context, account *Acc
 // triggerStreamTimeoutTempUnsched 触发流超时临时不可调度
 func (s *RateLimitService) triggerStreamTimeoutTempUnsched(ctx context.Context, account *Account, settings *StreamTimeoutSettings, model string) bool {
 	now := time.Now()
-	until := now.Add(time.Duration(settings.TempUnschedMinutes) * time.Minute)
+	until := CapAutoPauseUntil(now, now.Add(time.Duration(settings.TempUnschedMinutes)*time.Minute)) // GATEX-HOOK: gatex_auto_pause.go
 
 	state := &TempUnschedState{
 		UntilUnix:       until.Unix(),

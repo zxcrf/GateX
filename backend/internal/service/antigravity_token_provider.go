@@ -195,7 +195,7 @@ func (p *AntigravityTokenProvider) markTempUnschedulable(account *Account, refre
 		return
 	}
 	now := time.Now()
-	until := now.Add(tokenRefreshTempUnschedDuration)
+	until := CapAutoPauseUntil(now, now.Add(tokenRefreshTempUnschedDuration)) // GATEX-HOOK: gatex_auto_pause.go
 	reason := "token refresh failed on request path: " + refreshErr.Error()
 	bgCtx := context.Background()
 	if err := p.accountRepo.SetTempUnschedulable(bgCtx, account.ID, until, reason); err != nil {

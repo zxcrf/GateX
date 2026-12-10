@@ -104,13 +104,14 @@ func TestHandleOpenAIUpstreamTransportError_DNSCooldownConfig(t *testing.T) {
 					} else {
 						blockUntil, exists := svc.openaiAccountRuntimeBlockUntil.Load(account.ID)
 						require.True(t, exists)
-						require.WithinRange(t, blockUntil.(time.Time), before.Add(10*time.Minute), after.Add(10*time.Minute))
+						// GateX: the 10-minute cooldown is capped at 5 minutes (gatex_auto_pause.go).
+						require.WithinRange(t, blockUntil.(time.Time), before.Add(AutoPauseMaxDuration), after.Add(AutoPauseMaxDuration))
 					}
 					if withRepo && !testCase.disabled {
 						require.Len(t, repo.tempUnschedCalls, 1)
 						call := repo.tempUnschedCalls[0]
 						require.Equal(t, account.ID, call.accountID)
-						require.WithinRange(t, call.until, before.Add(10*time.Minute), after.Add(10*time.Minute))
+						require.WithinRange(t, call.until, before.Add(AutoPauseMaxDuration), after.Add(AutoPauseMaxDuration))
 						require.Contains(t, call.reason, "no such host")
 					} else {
 						require.Empty(t, repo.tempUnschedCalls)
@@ -201,12 +202,13 @@ func TestHandleOpenAIUpstreamTransportError_PersistentEvictsAndFailsOver(t *test
 	require.True(t, errors.As(retErr, &fo), "persistent error must return *UpstreamFailoverError")
 	require.Equal(t, http.StatusBadGateway, fo.StatusCode)
 
-	// Persistent → account temporarily unscheduled for ~10min, reason carries cause.
+	// Persistent → account temporarily unscheduled, reason carries cause.
+	// GateX: the 10-minute cooldown is capped at 5 minutes (gatex_auto_pause.go).
 	require.Len(t, repo.tempUnschedCalls, 1)
 	require.Equal(t, int64(4627), repo.tempUnschedCalls[0].accountID)
 	require.Contains(t, repo.tempUnschedCalls[0].reason, "authentication failed")
-	require.True(t, repo.tempUnschedCalls[0].until.After(before.Add(openAITransportErrorTempUnschedDuration-time.Second)))
-	require.True(t, repo.tempUnschedCalls[0].until.Before(after.Add(openAITransportErrorTempUnschedDuration+time.Second)))
+	require.True(t, repo.tempUnschedCalls[0].until.After(before.Add(AutoPauseMaxDuration-time.Second)))
+	require.True(t, repo.tempUnschedCalls[0].until.Before(after.Add(AutoPauseMaxDuration+time.Second)))
 
 	// Immediate in-memory effect so subsequent requests skip it before DB/cache catches up.
 	require.True(t, svc.isOpenAIAccountRuntimeBlocked(account))

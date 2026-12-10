@@ -71,7 +71,9 @@ func TestHandleUpstreamError_ZhipuFrequency429WithExhaustedSnapshotKeepsWindowCo
 
 	require.Equal(t, 0, repo.setErrorCalls)
 	require.Equal(t, 1, repo.rateLimitedCalls)
-	require.True(t, repo.lastRateLimitedAt.After(time.Now().Add(time.Hour)),
+	// GateX: the 2-hour window reset is capped at 5 minutes (gatex_auto_pause.go),
+	// still the window cooldown rather than the 5-second frequency one.
+	require.WithinDuration(t, time.Now().Add(AutoPauseMaxDuration), repo.lastRateLimitedAt, 30*time.Second,
 		"exhausted snapshot must keep cooling down to the window reset")
 }
 
@@ -85,7 +87,8 @@ func TestHandleUpstreamError_ZhipuQuotaWorded429KeepsWindowCooldown(t *testing.T
 	runZhipu429(service, account, body)
 
 	require.Equal(t, 1, repo.rateLimitedCalls)
-	require.True(t, repo.lastRateLimitedAt.After(time.Now().Add(time.Hour)),
+	// GateX: the 2-hour window reset is capped at 5 minutes (gatex_auto_pause.go).
+	require.WithinDuration(t, time.Now().Add(AutoPauseMaxDuration), repo.lastRateLimitedAt, 30*time.Second,
 		"quota wording must not be downgraded to the short 429 cooldown")
 }
 

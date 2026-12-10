@@ -1580,7 +1580,7 @@ func TestOpenAIGatewayService_OpenAIPassthrough_RetryableStatusesTriggerFailover
 			assertRepo: func(t *testing.T, repo *openAIPassthroughFailoverRepo, _ time.Time) {
 				require.Len(t, repo.rateLimitCalls, 1)
 				require.Empty(t, repo.overloadCalls)
-				require.True(t, time.Until(repo.rateLimitCalls[0]) > 24*time.Hour)
+				require.WithinDuration(t, time.Now().Add(AutoPauseMaxDuration), repo.rateLimitCalls[0], 5*time.Second) // GateX: the 7-day reset is capped at 5 minutes (gatex_auto_pause.go)
 			},
 		},
 		{
@@ -1592,7 +1592,7 @@ func TestOpenAIGatewayService_OpenAIPassthrough_RetryableStatusesTriggerFailover
 			assertRepo: func(t *testing.T, repo *openAIPassthroughFailoverRepo, start time.Time) {
 				require.Empty(t, repo.rateLimitCalls)
 				require.Len(t, repo.overloadCalls, 1)
-				require.WithinDuration(t, start.Add(10*time.Minute), repo.overloadCalls[0], 5*time.Second)
+				require.WithinDuration(t, start.Add(AutoPauseMaxDuration), repo.overloadCalls[0], 5*time.Second) // GateX: the 10-minute default is capped at 5 minutes (gatex_auto_pause.go)
 			},
 		},
 		{
@@ -1640,7 +1640,7 @@ func TestOpenAIGatewayService_OpenAIPassthrough_RetryableStatusesTriggerFailover
 			assertRepo: func(t *testing.T, repo *openAIPassthroughFailoverRepo, _ time.Time) {
 				require.Len(t, repo.rateLimitCalls, 1)
 				require.Empty(t, repo.overloadCalls)
-				require.True(t, time.Until(repo.rateLimitCalls[0]) > 24*time.Hour)
+				require.WithinDuration(t, time.Now().Add(AutoPauseMaxDuration), repo.rateLimitCalls[0], 5*time.Second) // GateX: the 7-day reset is capped at 5 minutes (gatex_auto_pause.go)
 			},
 		},
 		{
@@ -1652,7 +1652,7 @@ func TestOpenAIGatewayService_OpenAIPassthrough_RetryableStatusesTriggerFailover
 			assertRepo: func(t *testing.T, repo *openAIPassthroughFailoverRepo, start time.Time) {
 				require.Empty(t, repo.rateLimitCalls)
 				require.Len(t, repo.overloadCalls, 1)
-				require.WithinDuration(t, start.Add(10*time.Minute), repo.overloadCalls[0], 5*time.Second)
+				require.WithinDuration(t, start.Add(AutoPauseMaxDuration), repo.overloadCalls[0], 5*time.Second) // GateX: the 10-minute default is capped at 5 minutes (gatex_auto_pause.go)
 			},
 		},
 	}

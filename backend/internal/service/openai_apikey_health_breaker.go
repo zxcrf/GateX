@@ -77,7 +77,7 @@ func (s *RateLimitService) ObserveOpenAIAPIKeyHealthFailure(ctx context.Context,
 	}
 
 	now := time.Now()
-	until := now.Add(time.Duration(settings.CooldownMinutes) * time.Minute)
+	until := CapAutoPauseUntil(now, now.Add(time.Duration(settings.CooldownMinutes)*time.Minute)) // GATEX-HOOK: gatex_auto_pause.go
 	state := &TempUnschedState{
 		UntilUnix:            until.Unix(),
 		TriggeredAtUnix:      now.Unix(),

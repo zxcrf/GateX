@@ -130,9 +130,9 @@ func TestApplyInternal500Penalty(t *testing.T) {
 		call := repo.tempUnschedCalls[0]
 		require.Equal(t, int64(1), call.accountID)
 		require.Contains(t, call.reason, "INTERNAL 500")
-		// until 应在 [before+10m, after+10m] 范围内
-		require.True(t, call.until.After(before.Add(internal500PenaltyTier1Duration).Add(-time.Second)))
-		require.True(t, call.until.Before(after.Add(internal500PenaltyTier1Duration).Add(time.Second)))
+		// GateX: the 30-minute first round is capped at 5 minutes (gatex_auto_pause.go).
+		require.True(t, call.until.After(before.Add(AutoPauseMaxDuration).Add(-time.Second)))
+		require.True(t, call.until.Before(after.Add(AutoPauseMaxDuration).Add(time.Second)))
 	})
 
 	t.Run("count=2 → SetTempUnschedulable 10 小时", func(t *testing.T) {
@@ -150,8 +150,9 @@ func TestApplyInternal500Penalty(t *testing.T) {
 		call := repo.tempUnschedCalls[0]
 		require.Equal(t, int64(2), call.accountID)
 		require.Contains(t, call.reason, "INTERNAL 500")
-		require.True(t, call.until.After(before.Add(internal500PenaltyTier2Duration).Add(-time.Second)))
-		require.True(t, call.until.Before(after.Add(internal500PenaltyTier2Duration).Add(time.Second)))
+		// GateX: the 2-hour second round is capped at 5 minutes (gatex_auto_pause.go).
+		require.True(t, call.until.After(before.Add(AutoPauseMaxDuration).Add(-time.Second)))
+		require.True(t, call.until.Before(after.Add(AutoPauseMaxDuration).Add(time.Second)))
 	})
 
 	t.Run("count=3 → SetError 永久禁用", func(t *testing.T) {
