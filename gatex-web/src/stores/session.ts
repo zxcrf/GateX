@@ -81,9 +81,10 @@ export const useSessionStore = defineStore('session', () => {
 
   async function performRefresh(): Promise<void> {
     if (!storage.getRefreshToken()) return
+    const startEpoch = epoch
     try {
-      await refreshAuthTokens()
-      scheduleRefresh()
+      await refreshAuthTokens({ isCurrent: () => epoch === startEpoch })
+      if (epoch === startEpoch) scheduleRefresh()
     } catch {
       // Like upstream: do not clear anything here; the 401 handler in http.ts decides.
     }
@@ -125,6 +126,7 @@ export const useSessionStore = defineStore('session', () => {
   /** Before a full page reload: in-flight polls and timers of this page must not write any more. */
   function prepareReload(): void {
     epoch++
+    profileSeq++
     stopRefreshTimer()
     stopUserPolling()
   }

@@ -2,7 +2,7 @@ import axios, { AxiosError, type AxiosAdapter, type InternalAxiosRequestConfig }
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { aliasErrorMessage, errorKey, errorMessage } from '../errors'
-import { http, setHttpHooks } from '../http'
+import { COMPLIANCE_REQUIRED, http, setHttpHooks } from '../http'
 import * as storage from '@/session/storage'
 import { getEpoch, useSessionStore } from '@/stores/session'
 import { currentMember, selectTeamResp, teamContext } from './fixtures'
@@ -179,6 +179,26 @@ describe('401 handling', () => {
     await expect(http.get('/keys')).rejects.toMatchObject({ code: 'TOKEN_REFRESH_FAILED' })
     expect(count('POST /auth/refresh')).toBe(0)
     expect(hooks.onUpstreamSessionLost).toHaveBeenCalledTimes(1)
+  })
+  it('a stale GateX 401 cannot invalidate the replacement instance', async () => {
+    const replacementInvalid = vi.fn()
+    handlers['GET /gatex/auth/memberships'] = () => {
+      setHttpHooks({ ...hooks, getEpoch: () => epoch + 1, onGatexSessionInvalid: replacementInvalid })
+      return fail(401, { reason: 'GATEX_SESSION_INVALID' })
+    }
+    await expect(http.get('/gatex/auth/memberships')).rejects.toMatchObject({ code: 'AUTH_SESSION_CHANGED' })
+    expect(replacementInvalid).not.toHaveBeenCalled()
+    expect(hooks.onGatexSessionInvalid).not.toHaveBeenCalled()
+  })
+
+  it('a stale 423 cannot trigger the replacement compliance hook', async () => {
+    const replacementCompliance = vi.fn()
+    handlers['GET /platform/users'] = () => {
+      setHttpHooks({ ...hooks, getEpoch: () => epoch + 1, onComplianceRequired: replacementCompliance })
+      return fail(423, { code: COMPLIANCE_REQUIRED })
+    }
+    await expect(http.get('/platform/users')).rejects.toMatchObject({ code: 'AUTH_SESSION_CHANGED' })
+    expect(replacementCompliance).not.toHaveBeenCalled()
   })
 })
 

@@ -61,8 +61,12 @@ let hooks: HttpHooks = {
   onUpstreamSessionLost: () => {}
 }
 
-export function setHttpHooks(next: HttpHooks): void {
+export function setHttpHooks(next: HttpHooks): () => void {
+  const previous = hooks
   hooks = next
+  return () => {
+    if (hooks === next) hooks = previous
+  }
 }
 
 export const http: AxiosInstance = axios.create({
@@ -142,13 +146,19 @@ const sessionChanged = () =>
 export async function recoverAccessToken(epoch: number, failedAccessToken: string | null): Promise<string> {
   // Created under an older identity (team switched / logged out meanwhile): never replay it.
   if (epoch !== hooks.getEpoch()) return sessionChanged()
+  const installedHooks = hooks
   const refreshToken = getRefreshToken()
   const userId = getUpstreamUser()?.id ?? null
 
   let accessToken: string
   try {
     if (!refreshToken) throw new Error('No refresh token available')
-    accessToken = (await refreshAuthTokens({ failedAccessToken })).access_token
+    accessToken = (
+      await refreshAuthTokens({
+        failedAccessToken,
+        isCurrent: () => hooks === installedHooks && epoch === installedHooks.getEpoch()
+      })
+    ).access_token
   } catch (refreshError) {
     if (epoch !== hooks.getEpoch()) return sessionChanged()
     // Another tab replaced the upstream identity while the refresh was in flight.
@@ -232,7 +242,10 @@ http.interceptors.response.use(
       if (status === 401 && !config.skipAuthHandling) {
         if (isGatexAuthUrl(url)) {
           // TOTP prompts are not an expired session; login failures stay on /login.
-          if (!isGatexLoginUrl(url) && !isTotpReason(apiData.reason)) hooks.onGatexSessionInvalid()
+          if (!isGatexLoginUrl(url) && !isTotpReason(apiData.reason)) {
+            if (config._epoch !== hooks.getEpoch()) return sessionChanged()
+            hooks.onGatexSessionInvalid()
+          }
         } else if (!config._retry) {
           return handleUpstream401(config)
         }
@@ -243,7 +256,10 @@ http.interceptors.response.use(
       // 423 ADMIN_COMPLIANCE_ACK_REQUIRED (server/middleware/admin_compliance.go): the platform administrator has
       // not acknowledged the current compliance version. The app takes them to the confirmation page; the
       // request itself still fails (nothing is acknowledged on their behalf).
-      if (status === 423 && apiData.code === COMPLIANCE_REQUIRED && !config?.skipComplianceRedirect) hooks.onComplianceRequired?.()
+      if (status === 423 && apiData.code === COMPLIANCE_REQUIRED && !config?.skipComplianceRedirect) {
+        if (config._epoch !== hooks.getEpoch()) return sessionChanged()
+        hooks.onComplianceRequired?.()
+      }
 
       // 503 GATEX_RETRY (domain.ErrRetryable): a serialisation conflict. Replayed once after
       // Retry-After, but only when a replay cannot apply a change twice: GET/HEAD, or a request that
