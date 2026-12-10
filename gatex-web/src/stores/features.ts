@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { getAdminSettings, getPublicSettings, type PublicSettingsLite } from '@/api/settings'
 import type { MenuFlag } from '@/navigation/menu'
+import { useSessionStore } from './session'
 
 /** Wait after a failed read before the next navigation may try again: 5 s, doubling up to a minute. */
 export const FEATURES_RETRY_BASE_MS = 5000
@@ -44,8 +45,10 @@ function readOnce<T>(read: () => Promise<T>, done: (value: T) => void, failed: (
 /**
  * Upstream switches GateX reads. The public settings (GET /settings/public, no role needed) are read for
  * every signed-in user; the admin settings (GET /admin/settings) only for the platform administrator.
+ * GateX's own configuration switches come with the team context the session holds (no read here).
  */
 export const useFeaturesStore = defineStore('features', () => {
+  const session = useSessionStore()
   /** null until the public settings have been read. */
   const pub = ref<PublicSettingsLite | null>(null)
   /**
@@ -58,7 +61,8 @@ export const useFeaturesStore = defineStore('features', () => {
   /** Menu flags; a public flag that is not known yet counts as off. */
   const flags = computed<Partial<Record<MenuFlag, boolean>>>(() => ({
     model_plaza_enabled: pub.value?.model_plaza_enabled === true,
-    ops_monitoring_enabled: opsMonitoring.value
+    ops_monitoring_enabled: opsMonitoring.value,
+    higress_import: session.higressImport
   }))
   /** `allow_user_view_error_requests`; undefined while unknown (the endpoint's own 403 then decides). */
   const userErrorView = computed<boolean | undefined>(() => {

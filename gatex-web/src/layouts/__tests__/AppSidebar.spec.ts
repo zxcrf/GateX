@@ -4,9 +4,11 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { cleanup, mountReal } from '@/components/base/__tests__/real'
 import { setMockComplianceRequired, setMockFlags } from '@/api/mock/adminData'
 import { setMockFault } from '@/api/mock'
+import { setMockHigressImport } from '@/api/mock/higressData'
 import { setHttpHooks } from '@/api/http'
 import { getAdminSettings } from '@/api/settings'
 import { FEATURES_RETRY_BASE_MS, useFeaturesStore } from '@/stores/features'
+import { useSessionStore } from '@/stores/session'
 import AppSidebar from '../AppSidebar.vue'
 import { $, $$, captureRequests, loginAs, waitFor } from '../../views/team/__tests__/helpers'
 
@@ -61,7 +63,7 @@ describe('AppSidebar menu per role (v1-plan section 2)', () => {
     expect($$('[data-test=external-mark]')).toHaveLength(0)
   })
 
-  it('the platform admin: native pages only, no 高级控制台 section and no link into the console', async () => {
+  it('the platform admin: native pages only, no 高级控制台 section and no link into the console; Higress 迁移 is off by default', async () => {
     const { cap, answered } = await open('admin@gatex.dev', 0)
     await answered()
     await settled()
@@ -71,7 +73,7 @@ describe('AppSidebar menu per role (v1-plan section 2)', () => {
       '模型供应商', '模型目录', '资源队列', '调度策略', '限流策略',
       '调用明细', '账单 & 充值',
       '团队管理', '模型授权',
-      '用户管理', '公告管理', '审计日志', '用量审计', '系统状态', '系统设置', 'Higress 迁移'
+      '用户管理', '公告管理', '审计日志', '用量审计', '系统状态', '系统设置'
     ])
     const href = (label: string) => $$('nav a').find((a) => a.textContent!.trim() === label)!.getAttribute('href')
     expect(href('仪表盘')).toBe('/platform/dashboard')
@@ -89,7 +91,6 @@ describe('AppSidebar menu per role (v1-plan section 2)', () => {
     expect(href('用户管理')).toBe('/platform/users')
     expect(href('系统状态')).toBe('/platform/system')
     expect(href('系统设置')).toBe('/platform/settings')
-    expect(href('Higress 迁移')).toBe('/platform/higress-import')
     expect($$('nav a').some((a) => a.getAttribute('href')!.startsWith('/console'))).toBe(false)
     expect($$('[data-test=external-mark]')).toHaveLength(0)
     expect(cap.where('GET', '/settings/public')).toHaveLength(1)
@@ -100,8 +101,36 @@ describe('AppSidebar menu per role (v1-plan section 2)', () => {
     const { answered } = await open('admin@gatex.dev', 0, '/dashboard', () => setMockFlags({ model_plaza_enabled: false, ops_monitoring_enabled: false }))
     await answered()
     await settled()
-    expect(labels()).toHaveLength(19)
+    expect(labels()).toHaveLength(18)
     expect(labels()).toEqual(expect.arrayContaining(['运维监控', '模型目录', '系统设置']))
+  })
+})
+
+describe('AppSidebar: Higress 迁移 follows the server configuration (gatex.higress_import.enabled, off by default)', () => {
+  it('switched on: the entry appears once the team context says so, last in 系统, leading to its page', async () => {
+    const { answered } = await open('admin@gatex.dev')
+    await answered()
+    await settled()
+    expect(labels()).not.toContain('Higress 迁移')
+    setMockHigressImport(true)
+    await useSessionStore().refreshTeamContext()
+    await waitFor(() => labels().includes('Higress 迁移'))
+    expect(labels().slice(-2)).toEqual(['系统设置', 'Higress 迁移'])
+    expect($$('nav a').find((a) => a.textContent!.trim() === 'Higress 迁移')!.getAttribute('href')).toBe('/platform/higress-import')
+    // Switched off again: the entry goes.
+    setMockHigressImport(false)
+    await useSessionStore().refreshTeamContext()
+    await waitFor(() => !labels().includes('Higress 迁移'))
+  })
+
+  it('switched on: a team admin still does not see it', async () => {
+    const { answered } = await open('alice@gatex.dev')
+    await answered()
+    setMockHigressImport(true)
+    await useSessionStore().refreshTeamContext()
+    await settled()
+    expect(useSessionStore().higressImport).toBe(false)
+    expect(labels()).not.toContain('Higress 迁移')
   })
 })
 

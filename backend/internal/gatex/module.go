@@ -131,8 +131,8 @@ type ModuleDeps struct {
 }
 
 // Options tune the startup sequence and the background loop. The zero value
-// selects the defaults. Only LoginCaptcha, LoginCaptchaExpire and RequestLog come from
-// configuration (see ProvideModule).
+// selects the defaults. Only LoginCaptcha, LoginCaptchaExpire, RequestLog, LogMirror
+// and HigressImport come from configuration (see ProvideModule).
 type Options struct {
 	// StartupBudget bounds how long New waits for the startup drain and the
 	// reconcile; the work then continues in the background (default 30s).
@@ -178,8 +178,13 @@ type Options struct {
 	// Routing tunes the scheduling policy snapshot refresh.
 	Routing RoutingOptions
 	// QoS tunes scenario concurrency queue snapshot refresh and admission bounds.
-	QoS    QoSOptions
-	Logger *slog.Logger
+	QoS QoSOptions
+	// HigressImport turns the Higress import on (/admin/higress-import and the
+	// 「系统 → Higress 迁移」 menu; the gatex.higress_import.enabled setting,
+	// wire.go). Off by default: the routes are not mounted and the team context
+	// tells the console to hide the menu.
+	HigressImport bool
+	Logger        *slog.Logger
 }
 
 // QoSOptions are qos.Options without the logger (the module's).
@@ -507,8 +512,9 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		probes = m.probeStore
 	}
 	var higress httpapi.HigressImport
-	if d.DB != nil {
+	if o.HigressImport && d.DB != nil {
 		higress = higressimport.New(d.DB, team, m.Grants)
+		o.Logger.Info("gatex.higress_import: enabled")
 	}
 	m.api, err = httpapi.New(httpapi.Deps{Live: m.liveCluster, LogMirror: m.logMirror, HigressImport: higress, Auth: auth, Team: team, Usage: m.Usage, RateLimits: m.RateLimits, Store: st, Users: d.Users,
 		Captcha: captcha, MathCaptcha: math, Ready: m.ready, Preflight: m.preflight,
