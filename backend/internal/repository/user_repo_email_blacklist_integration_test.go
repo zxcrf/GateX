@@ -122,7 +122,7 @@ func TestBatchDisableUsers_RevokesGrantCommittedWhileWaitingForUserLock(t *testi
 	lockTx, err := integrationDB.BeginTx(ctx, nil)
 	require.NoError(t, err)
 	defer func() { _ = lockTx.Rollback() }()
-	_, err = lockTx.ExecContext(ctx, `SELECT id FROM users WHERE id=$1 FOR UPDATE`, f.userID)
+	_, err = lockTx.ExecContext(ctx, `SELECT id FROM gatex_gateway_users WHERE id=$1 FOR UPDATE`, f.userID)
 	require.NoError(t, err)
 	now := time.Now().UTC()
 	const racingGrantID = "bl-race-grant-0000000000000000"
@@ -147,7 +147,7 @@ VALUES ($1, $2, 'racing client', $3, 1, $4, 'user', TRUE, $5, $6)`,
 		var waiting int
 		err := integrationDB.QueryRowContext(ctx, `
 SELECT COUNT(*) FROM pg_stat_activity
-WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%UPDATE users SET status%'`).Scan(&waiting)
+WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%UPDATE gatex_gateway_users SET status%'`).Scan(&waiting)
 		return err == nil && waiting > 0
 	}, 10*time.Second, 10*time.Millisecond, "batch disable should wait for the user row lock")
 	require.NoError(t, lockTx.Commit())

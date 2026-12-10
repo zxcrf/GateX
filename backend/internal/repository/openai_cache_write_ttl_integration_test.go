@@ -24,7 +24,7 @@ func TestUsageLogRepositoryCacheWriteTTLRoundTrip(t *testing.T) {
 		for _, row := range []struct {
 			table string
 			id    int64
-		}{{"usage_logs", key.ID}, {"api_keys", key.ID}, {"accounts", account.ID}, {"users", user.ID}} {
+		}{{"usage_logs", key.ID}, {"api_keys", key.ID}, {"accounts", account.ID}, {"gatex_gateway_users", user.ID}} {
 			column := "id"
 			if row.table == "usage_logs" {
 				column = "api_key_id"

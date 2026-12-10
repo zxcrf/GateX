@@ -123,7 +123,7 @@ func readBatchBillingState(t *testing.T, ctx context.Context, f batchBillingFixt
 	q := func(dst any, query string, args ...any) {
 		require.NoError(t, integrationDB.QueryRowContext(ctx, query, args...).Scan(dst))
 	}
-	q(&s.balance, "SELECT balance::text FROM users WHERE id = $1", f.userID)
+	q(&s.balance, "SELECT balance::text FROM gatex_gateway_users WHERE id = $1", f.userID)
 	q(&s.keyAUsed, "SELECT quota_used::text FROM api_keys WHERE id = $1", f.keyA)
 	q(&s.keyAStatus, "SELECT status FROM api_keys WHERE id = $1", f.keyA)
 	q(&s.keyAUsage5h, "SELECT usage_5h::text FROM api_keys WHERE id = $1", f.keyA)
@@ -272,7 +272,7 @@ func TestUsageBillingRepositoryApplyBatch_RollsBackWholeBatchOnError(t *testing.
 
 	t.Run("deleted user", func(t *testing.T) {
 		f := newBatchBillingFixture(t, client, 10)
-		_, err := integrationDB.ExecContext(ctx, "UPDATE users SET deleted_at = NOW() WHERE id = $1", f.userID)
+		_, err := integrationDB.ExecContext(ctx, "UPDATE gatex_gateway_users SET deleted_at = NOW() WHERE id = $1", f.userID)
 		require.NoError(t, err)
 
 		_, err = repo.ApplyBatch(ctx, f.commands("deleted-user-"+uuid.NewString(), []batchBillingStep{
@@ -368,7 +368,7 @@ func TestUsageBillingLaneCombiner_ConcurrentRequestsOfOneUser(t *testing.T) {
 	}
 
 	var balance float64
-	require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT balance FROM users WHERE id = $1", f.userID).Scan(&balance))
+	require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT balance FROM gatex_gateway_users WHERE id = $1", f.userID).Scan(&balance))
 	require.InDelta(t, 1000-total, balance, 1e-6)
 	state := readBatchBillingState(t, ctx, f)
 	require.Equal(t, n, state.dedupRows)

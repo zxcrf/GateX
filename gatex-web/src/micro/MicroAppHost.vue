@@ -12,6 +12,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { loadMicroApp, type MicroApp } from 'qiankun'
 import { resolveMicroApp, type MicroAppName } from './apps'
 import { createTicketProvider } from './ssoTicket'
@@ -22,6 +23,7 @@ const props = withDefaults(defineProps<{
   navigate?: (path: string) => unknown
 }>(), { app: 'gatex' })
 const registration = computed(() => resolveMicroApp(props.app))
+const { locale } = useI18n()
 const session = useSessionStore()
 const teamSelection = computed(() => session.member?.member_id)
 // AIStack signs in with a GateX ticket for the selected team (gatex.sso, handlers_sso.go).
@@ -58,6 +60,7 @@ async function start(): Promise<void> {
       ...(config.apiBaseURL !== undefined ? { apiBaseURL: config.apiBaseURL } : {}),
       ...(props.app === 'aistack' ? {
         getAccessToken,
+        locale: locale.value,
         ...(config.apiBaseURL !== undefined ? { contextPath, requestBasePath: contextPath } : {})
       } : {}),
       ...(props.navigate ? { navigate: props.navigate } : {})

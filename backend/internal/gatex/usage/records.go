@@ -752,7 +752,7 @@ JOIN gatex_members m ON m.native_user_id = r.user_id
 JOIN gatex_teams t ON t.id = m.team_id
 JOIN gatex_users u ON u.id = m.gatex_user_id` + recordJoins + `
 WHERE t.path LIKE $2 || '%'
-  AND ($3 OR NOT EXISTS (SELECT 1 FROM users ua WHERE ua.id = m.native_user_id AND ua.role = 'admin'))
+  AND ($3 OR NOT EXISTS (SELECT 1 FROM gatex_gateway_users ua WHERE ua.id = m.native_user_id AND ua.role = 'admin'))
 LIMIT 1`
 
 // Record returns one usage record. It is found only when its upstream user is a

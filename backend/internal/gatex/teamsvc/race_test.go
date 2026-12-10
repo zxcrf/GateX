@@ -659,14 +659,14 @@ func newSampler(e *env) *sampler {
 }
 
 const samplerSQL = `
-SELECT m.native_user_id, 'active_under_disabled_chain' FROM gatex_members m JOIN gatex_teams t ON t.id = m.team_id JOIN users u ON u.id = m.native_user_id
+SELECT m.native_user_id, 'active_under_disabled_chain' FROM gatex_members m JOIN gatex_teams t ON t.id = m.team_id JOIN gatex_gateway_users u ON u.id = m.native_user_id
  WHERE m.deleted_at IS NULL AND u.deleted_at IS NULL AND u.status = 'active' AND u.role = 'user'
    AND EXISTS (SELECT 1 FROM gatex_teams a WHERE a.id = ANY(string_to_array(trim(both '/' from t.path), '/')::bigint[]) AND a.status <> 'active')
 UNION ALL
-SELECT m.native_user_id, 'active_but_member_or_person_off' FROM gatex_members m JOIN gatex_users p ON p.id = m.gatex_user_id JOIN users u ON u.id = m.native_user_id
+SELECT m.native_user_id, 'active_but_member_or_person_off' FROM gatex_members m JOIN gatex_users p ON p.id = m.gatex_user_id JOIN gatex_gateway_users u ON u.id = m.native_user_id
  WHERE m.deleted_at IS NULL AND u.deleted_at IS NULL AND u.status = 'active' AND u.role = 'user' AND (m.status <> 'active' OR p.status <> 'active')
 UNION ALL
-SELECT m.native_user_id, 'ungranted_group' FROM gatex_members m JOIN user_allowed_groups uag ON uag.user_id = m.native_user_id JOIN users u ON u.id = m.native_user_id
+SELECT m.native_user_id, 'ungranted_group' FROM gatex_members m JOIN user_allowed_groups uag ON uag.user_id = m.native_user_id JOIN gatex_gateway_users u ON u.id = m.native_user_id
  WHERE m.deleted_at IS NULL AND u.status = 'active' AND u.role = 'user' AND NOT EXISTS (SELECT 1 FROM gatex_team_groups tg WHERE tg.team_id = m.team_id AND tg.group_id = uag.group_id)`
 
 func (sp *sampler) locked() map[int64]bool {

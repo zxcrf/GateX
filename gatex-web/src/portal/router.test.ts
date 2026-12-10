@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { routes as gatexRoutes } from '@/router/routes'
 import type { MenuItem } from '@/navigation/menu'
-import { createPortalRouter, createPortalRoutes } from './router'
-import { createPortalMenu, portalMenu } from './menu'
+import { applyMenuRoutes, createPortalRouter, createPortalRoutes } from './router'
+import { toMenuItems } from './menu'
 import { defaultPortalConfig, type PortalConfig } from './config'
+import { menuAnswer } from './__tests__/menuFixture'
 
 const development: NonNullable<PortalConfig['development']> = {
   portal: { contextPath: '/dev-shell/nested' },
@@ -23,6 +24,19 @@ const development: NonNullable<PortalConfig['development']> = {
   }
 }
 const config: PortalConfig = { ...defaultPortalConfig, development }
+const devGatexPrefix = development.apps.gatex.routePrefix
+const devAistackPrefix = development.apps.aistack.routePrefix
+
+// The server rewrites portal_menu.json's authored /app/* prefixes onto the derived ones before answering
+// (handlers_menu.go): simulate that here so menu-driven routes are tested under the same prefixes as the routes.
+function derivedMenu(items: MenuItem[]): MenuItem[] {
+  return items.map((item) => ({
+    ...item,
+    ...(item.to ? { to: String(item.to).replace('/app/gatex', devGatexPrefix).replace('/app/aistack', devAistackPrefix) } : {}),
+    ...(item.activeFor ? { activeFor: item.activeFor.map((p) => p.replace('/app/gatex', devGatexPrefix).replace('/app/aistack', devAistackPrefix)) } : {}),
+    ...(item.children ? { children: derivedMenu(item.children) } : {})
+  }))
+}
 
 afterEach(() => {
   window.history.replaceState({}, '', '/')
@@ -30,7 +44,7 @@ afterEach(() => {
 
 describe('Portal GateX routes', () => {
   it('registers every public GateX component route with its original metadata in production', () => {
-    const portalRoutes = createPortalRoutes(config, vi.fn(), false)
+    const portalRoutes = createPortalRoutes(config, false)
     const expected = gatexRoutes.filter((route) => route.component && !route.path.startsWith('/_'))
     for (const route of expected) {
       const portalPath = `/app/gatex${route.path}`
@@ -42,34 +56,33 @@ describe('Portal GateX routes', () => {
   })
 
   it('keeps the route names used by the shared top bar', () => {
-    const portalRoutes = createPortalRoutes(config, vi.fn(), false)
+    const portalRoutes = createPortalRoutes(config, false)
     for (const name of ['login', 'select-team', 'profile']) {
       expect(portalRoutes.some((route) => route.name === name)).toBe(true)
     }
   })
 
   it('marks GateX micro routes so Portal can key their host by application', () => {
-    const portalRoutes = createPortalRoutes(config, vi.fn(), false)
+    const portalRoutes = createPortalRoutes(config, false)
     const match = portalRoutes.find((route) => route.path === '/app/gatex/dashboard')
     expect(match?.meta).toMatchObject({ app: 'gatex' })
   })
 
   it('uses the configured non-default development prefix and Portal context', () => {
-    const routePrefix = development.apps.gatex.routePrefix
-    const portalRoutes = createPortalRoutes(config, vi.fn(), true)
+    const portalRoutes = createPortalRoutes(config, true)
     const router = createPortalRouter(config, true)
 
-    expect(portalRoutes.find((route) => route.path === `${routePrefix}/dashboard`)?.meta).toMatchObject({ app: 'gatex' })
-    expect(portalRoutes.some((route) => route.path === `${routePrefix}/:pathMatch(.*)*`)).toBe(true)
+    expect(portalRoutes.find((route) => route.path === `${devGatexPrefix}/dashboard`)?.meta).toMatchObject({ app: 'gatex' })
+    expect(portalRoutes.some((route) => route.path === `${devGatexPrefix}/:pathMatch(.*)*`)).toBe(true)
     expect(portalRoutes.some((route) => route.path.startsWith('/app/gatex'))).toBe(false)
-    expect(portalRoutes[0]).toMatchObject({ path: '/', redirect: `${routePrefix}/dashboard` })
-    expect(portalRoutes.find((route) => route.path === development.portal.contextPath)?.redirect).toBe(`${routePrefix}/dashboard`)
+    expect(portalRoutes[0]).toMatchObject({ path: '/', redirect: `${devGatexPrefix}/dashboard` })
+    expect(portalRoutes.find((route) => route.path === development.portal.contextPath)?.redirect).toBe(`${devGatexPrefix}/dashboard`)
     expect(router.options.history.base).toBe('')
-    expect(router.resolve(`${routePrefix}/dashboard`).matched.at(-1)?.path).toBe(`${routePrefix}/dashboard`)
+    expect(router.resolve(`${devGatexPrefix}/dashboard`).matched.at(-1)?.path).toBe(`${devGatexPrefix}/dashboard`)
   })
 
   it('matches a real nested deep link and never doubles GateX menu or catchall URLs', async () => {
-    const routePrefix = development.apps.gatex.routePrefix
+    const routePrefix = devGatexPrefix
     const deepLink = `${routePrefix}/team/members/42?from=deep`
     window.history.replaceState({}, '', deepLink)
     const router = createPortalRouter(config, true)
@@ -78,12 +91,6 @@ describe('Portal GateX routes', () => {
     expect(router.currentRoute.value.matched.length).toBeGreaterThan(0)
     expect(router.currentRoute.value.fullPath).toBe(deepLink)
     expect(`${window.location.pathname}${window.location.search}`).toBe(deepLink)
-
-    const menu = createPortalMenu(config, true)
-    const dashboard = menu[0]!.children!.find((item) => item.key === 'dashboard')!
-    await router.push(String(dashboard.to))
-    expect(router.currentRoute.value.path).toBe(`${routePrefix}/dashboard`)
-    expect(window.location.pathname).toBe(`${routePrefix}/dashboard`)
 
     const catchallPath = `${routePrefix}/not-a-native-route/42`
     await router.push(catchallPath)
@@ -97,8 +104,8 @@ describe('Portal GateX routes', () => {
 
     await router.push(development.portal.contextPath)
 
-    expect(router.currentRoute.value.path).toBe(`${development.apps.gatex.routePrefix}/dashboard`)
-    expect(window.location.pathname).toBe(`${development.apps.gatex.routePrefix}/dashboard`)
+    expect(router.currentRoute.value.path).toBe(`${devGatexPrefix}/dashboard`)
+    expect(window.location.pathname).toBe(`${devGatexPrefix}/dashboard`)
   })
 
   it.each(['/', '/portal'])('keeps the production %s landing redirect unchanged', async (landing) => {
@@ -113,8 +120,7 @@ describe('Portal GateX routes', () => {
 
 describe('Portal AIStack routes', () => {
   it('uses one MicroAppHost catchall for deep links with Portal metadata and host navigation', async () => {
-    const navigate = vi.fn()
-    const portalRoutes = createPortalRoutes(config, navigate, false)
+    const portalRoutes = createPortalRoutes(config, false)
     const router = createPortalRouter(config, false)
     const match = portalRoutes.find((route) => route.path === '/app/aistack/:pathMatch(.*)*')
     expect(match).toBeDefined()
@@ -128,43 +134,65 @@ describe('Portal AIStack routes', () => {
 
     const props = match?.props as { app?: string; navigate?: (path: string) => unknown }
     expect(props.app).toBe('aistack')
+    const push = vi.spyOn(router, 'push').mockResolvedValue(undefined)
     await props.navigate?.('/app/gatex/dashboard')
-    expect(navigate).toHaveBeenCalledWith('/app/gatex/dashboard')
+    expect(push).toHaveBeenCalledWith('/app/gatex/dashboard')
+    // AIStack's own paths carry no prefix.
+    await props.navigate?.('/admin/models/42/metrics?tab=gpu')
+    expect(push).toHaveBeenLastCalledWith('/app/aistack/admin/models/42/metrics?tab=gpu')
+    await props.navigate?.('/app/aistack/admin/models')
+    expect(push).toHaveBeenLastCalledWith('/app/aistack/admin/models')
+    await props.navigate?.('?page=2')
+    expect(push).toHaveBeenLastCalledWith('?page=2')
+    push.mockRestore()
   })
 
-  it('uses the configured AIStack development route prefix', () => {
-    const portalRoutes = createPortalRoutes(config, vi.fn(), true)
-    const routePrefix = development.apps.aistack.routePrefix
-
-    expect(portalRoutes.some((route) => route.path === `${routePrefix}/admin/models`)).toBe(true)
-    expect(portalRoutes.some((route) => route.path === `${routePrefix}/:pathMatch(.*)*`)).toBe(true)
-    expect(portalRoutes.some((route) => route.path.startsWith('/app/aistack'))).toBe(false)
-  })
-
-  it('pushes an exact configured AIStack development URL without doubling prefixes', async () => {
+  it('uses the configured AIStack development route prefix for the catchall and host navigation', async () => {
+    const portalRoutes = createPortalRoutes(config, true)
     const router = createPortalRouter(config, true)
-    const path = `${development.apps.aistack.routePrefix}/admin/models/42/metrics`
+    const match = portalRoutes.find((route) => route.path === `${devAistackPrefix}/:pathMatch(.*)*`)
+    expect(match).toBeDefined()
+    expect(portalRoutes.some((route) => route.path.startsWith('/app/aistack'))).toBe(false)
 
-    await router.push(path)
+    const props = match?.props as { navigate?: (path: string) => unknown }
+    const push = vi.spyOn(router, 'push').mockResolvedValue(undefined)
+    await props.navigate?.('/admin/models/42/metrics')
+    expect(push).toHaveBeenLastCalledWith(`${devAistackPrefix}/admin/models/42/metrics`)
+    // Already-prefixed paths (either app's) pass through, so navigation never doubles a prefix.
+    await props.navigate?.(`${devAistackPrefix}/admin/models`)
+    expect(push).toHaveBeenLastCalledWith(`${devAistackPrefix}/admin/models`)
+    await props.navigate?.(`${devGatexPrefix}/dashboard`)
+    expect(push).toHaveBeenLastCalledWith(`${devGatexPrefix}/dashboard`)
+    push.mockRestore()
 
-    expect(router.currentRoute.value.path).toBe(path)
-    expect(window.location.pathname).toBe(path)
+    await router.push(`${devAistackPrefix}/admin/models/42/metrics`)
+    expect(router.currentRoute.value.path).toBe(`${devAistackPrefix}/admin/models/42/metrics`)
+    expect(window.location.pathname).toBe(`${devAistackPrefix}/admin/models/42/metrics`)
   })
 
-  it('registers every AIStack menu leaf with its own header title', () => {
-    const portalRoutes = createPortalRoutes(config, vi.fn(), false)
-    const leaves: MenuItem[] = portalMenu.flatMap((group) => group.children ?? [group])
-    for (const leaf of leaves.filter((item) => String(item.to).startsWith('/app/aistack/'))) {
-      const match = portalRoutes.find((route) => route.path === String(leaf.to))
-      expect(match, String(leaf.to)).toBeDefined()
-      expect(match?.meta?.titleKey).toBe(leaf.labelKey)
-    }
-  })
-
-  it('updates the document title on direct AIStack navigation', async () => {
+  it('gives the menu’s AIStack pages their own title, also the one opened before the menu was read', async () => {
+    // The menu arrives while the first navigation is under way.
     const router = createPortalRouter(config, false)
-    await router.push('/app/aistack/admin/gpu-instances')
-
+    const opened = router.push('/app/aistack/admin/gpu-instances?page=2')
+    const applied = applyMenuRoutes(toMenuItems(menuAnswer('platform_admin')))
+    await Promise.all([opened, applied])
     expect(document.title).toBe('GPU 实例 · AIStack')
+    expect(router.currentRoute.value.fullPath).toBe('/app/aistack/admin/gpu-instances?page=2')
+    expect(router.resolve('/app/aistack/admin/models/benchmark').meta.titleKey).toBe('nav.aistackBenchmarkTasks')
+
+    // The next identity's menu has none of them.
+    await applyMenuRoutes(toMenuItems(menuAnswer('team_member')))
+    expect(router.resolve('/app/aistack/admin/models/benchmark').meta.titleKey).toBe('nav.aistackAdmin')
+  })
+
+  it('applies the menu’s AIStack leaf routes under the configured development prefix', async () => {
+    const router = createPortalRouter(config, true)
+    // Starting a navigation also starts the router, as the app does on load.
+    const opened = router.push(`${devAistackPrefix}/admin/gpu-instances`)
+    // The backend has already rewritten the /app/aistack/* destinations onto the derived prefix.
+    const applied = applyMenuRoutes(derivedMenu(toMenuItems(menuAnswer('platform_admin'))))
+    await Promise.all([opened, applied])
+    expect(router.resolve(`${devAistackPrefix}/admin/models/benchmark`).meta.titleKey).toBe('nav.aistackBenchmarkTasks')
+    expect(router.resolve(`${devAistackPrefix}/admin/gpu-instances`).meta.titleKey).toBe('nav.aistackGpuInstances')
   })
 })

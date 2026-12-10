@@ -35,7 +35,7 @@ func scopedAdminKeyTestDB(t *testing.T) *sql.DB {
 		_, _ = base.Exec(`DROP SCHEMA ` + schema + ` CASCADE`)
 		_ = base.Close()
 	})
-	_, err = db.Exec(`CREATE TABLE users(id BIGINT PRIMARY KEY); INSERT INTO users(id) VALUES(9)`)
+	_, err = db.Exec(`CREATE TABLE gatex_gateway_users(id BIGINT PRIMARY KEY); INSERT INTO gatex_gateway_users(id) VALUES(9)`)
 	require.NoError(t, err)
 	migration, err := os.ReadFile(filepath.Join("..", "..", "migrations", "247_scoped_admin_api_keys.sql"))
 	require.NoError(t, err)
@@ -58,10 +58,10 @@ func TestScopedAdminKeyPostgresDeleteRecordPreservesHistory(t *testing.T) {
 	require.NoError(t, err)
 	_, err = db.Exec(string(migration))
 	require.NoError(t, err)
-	_, err = db.Exec(`INSERT INTO audit_logs(actor_user_id, auth_method, action, extra) VALUES(9, 'admin_api_key', 'admin.accounts.update', jsonb_build_object('admin_key_id', $1::text))`, item.ID)
+	_, err = db.Exec(`INSERT INTO gatex_audit_logs(actor_user_id, auth_method, action, extra) VALUES(9, 'admin_api_key', 'admin.accounts.update', jsonb_build_object('admin_key_id', $1::text))`, item.ID)
 	require.NoError(t, err)
 	var historyBefore, historyAfter string
-	require.NoError(t, db.QueryRow(`SELECT row_to_json(audit_logs)::text FROM audit_logs`).Scan(&historyBefore))
+	require.NoError(t, db.QueryRow(`SELECT row_to_json(gatex_audit_logs)::text FROM gatex_audit_logs`).Scan(&historyBefore))
 
 	// 未撤销的 Key 即使直接调用接口也不能被隐藏，停用也不能替代撤销。
 	require.ErrorIs(t, settings.DeleteScopedAdminKeyRecord(ctx, item.ID), service.ErrScopedAdminKeyNotFound)
@@ -85,7 +85,7 @@ func TestScopedAdminKeyPostgresDeleteRecordPreservesHistory(t *testing.T) {
 	require.NoError(t, err, "底层记录保留以供追溯")
 	require.NotNil(t, stored.RevokedAt)
 	require.Equal(t, item.Name, stored.Name)
-	require.NoError(t, db.QueryRow(`SELECT row_to_json(audit_logs)::text FROM audit_logs`).Scan(&historyAfter))
+	require.NoError(t, db.QueryRow(`SELECT row_to_json(gatex_audit_logs)::text FROM gatex_audit_logs`).Scan(&historyAfter))
 	require.Equal(t, historyBefore, historyAfter)
 	_, err = settings.AuthenticateScopedAdminKey(ctx, key, "192.0.2.1")
 	require.ErrorIs(t, err, service.ErrScopedAdminKeyInvalid)

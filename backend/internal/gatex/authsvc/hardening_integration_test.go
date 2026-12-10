@@ -22,7 +22,7 @@ import (
 func (e *env) rowSnapshot(id int64) string {
 	e.t.Helper()
 	var s string
-	require.NoError(e.t, e.db.QueryRow(`SELECT (to_jsonb(u.*) - 'updated_at')::text FROM users u WHERE id=$1`, id).Scan(&s))
+	require.NoError(e.t, e.db.QueryRow(`SELECT (to_jsonb(u.*) - 'updated_at')::text FROM gatex_gateway_users u WHERE id=$1`, id).Scan(&s))
 	return s
 }
 
@@ -36,12 +36,12 @@ func (e *env) count(q string, args ...any) int {
 func (e *env) nativeHash(id int64) string {
 	e.t.Helper()
 	var h string
-	require.NoError(e.t, e.db.QueryRow(`SELECT password_hash FROM users WHERE id=$1`, id).Scan(&h))
+	require.NoError(e.t, e.db.QueryRow(`SELECT password_hash FROM gatex_gateway_users WHERE id=$1`, id).Scan(&h))
 	return h
 }
 
 func (e *env) promote(id int64) {
-	e.exec(`UPDATE users SET role='admin' WHERE id=$1`, id)
+	e.exec(`UPDATE gatex_gateway_users SET role='admin' WHERE id=$1`, id)
 	e.setNativePassword(id)
 }
 
@@ -215,7 +215,7 @@ func TestH3_RequiredButUninstalledDeniesEverything(t *testing.T) {
 
 func (e *env) failAdminHashWrites(nativeID int64) {
 	e.exec(`CREATE FUNCTION gx_fail_hash() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'injected failure'; END $$ LANGUAGE plpgsql`)
-	e.exec(`CREATE TRIGGER gx_fail_hash BEFORE UPDATE OF password_hash ON users FOR EACH ROW WHEN (NEW.id = ` + itoa(nativeID) + `) EXECUTE FUNCTION gx_fail_hash()`)
+	e.exec(`CREATE TRIGGER gx_fail_hash BEFORE UPDATE OF password_hash ON gatex_gateway_users FOR EACH ROW WHEN (NEW.id = ` + itoa(nativeID) + `) EXECUTE FUNCTION gx_fail_hash()`)
 }
 
 func TestM2_ChangePasswordIsAtomicWithAdminRowSync(t *testing.T) {

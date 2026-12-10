@@ -135,7 +135,7 @@ var platformView = recordView{
   upstream_model_mismatch, upstream_response_model)`,
 	joins: recordJoins + `
 LEFT JOIN accounts a ON a.id = r.account_id
-LEFT JOIN users nu ON nu.id = r.user_id`,
+LEFT JOIN gatex_gateway_users nu ON nu.id = r.user_id`,
 	tail: `, COALESCE(a.name, ''), COALESCE(nu.email, '')`,
 }
 

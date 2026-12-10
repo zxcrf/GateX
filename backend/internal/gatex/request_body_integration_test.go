@@ -251,7 +251,7 @@ func (b *bodyEnv) body(s *session, id int64) *reply {
 }
 
 func (b *bodyEnv) audits() int {
-	return b.count(`SELECT COUNT(*) FROM audit_logs WHERE action = $1`, bodyReadAction)
+	return b.count(`SELECT COUNT(*) FROM gatex_audit_logs WHERE action = $1`, bodyReadAction)
 }
 
 type requestLogCaps struct {
@@ -282,7 +282,7 @@ func TestRequestBodyWhoMayRead(t *testing.T) {
 	bobBRow, _ := b.recorded(b.mBobB.NativeUserID)
 	// An upstream user that is no member row at all.
 	var outsider int64
-	require.NoError(t, b.db.QueryRow(`INSERT INTO users (email, password_hash, role) VALUES ('plain@upstream.test','x','user') RETURNING id`).Scan(&outsider))
+	require.NoError(t, b.db.QueryRow(`INSERT INTO gatex_gateway_users (email, password_hash, role) VALUES ('plain@upstream.test','x','user') RETURNING id`).Scan(&outsider))
 	outsiderRow, _ := b.recorded(outsider)
 
 	missing := b.body(b.alice, 999999)
@@ -340,12 +340,12 @@ func TestRequestBodyWhoMayRead(t *testing.T) {
 
 	// An upstream-admin row is hidden from team admins (as in the record list),
 	// still readable by the platform admin and by nobody else.
-	_, err := b.db.Exec(`UPDATE users SET role = 'admin' WHERE id = $1`, b.mDave.NativeUserID)
+	_, err := b.db.Exec(`UPDATE gatex_gateway_users SET role = 'admin' WHERE id = $1`, b.mDave.NativeUserID)
 	require.NoError(t, err)
 	hidden := b.body(b.alice, daveRow)
 	require.Equal(t, missing.raw, hidden.raw)
 	require.Equal(t, 200, b.body(b.adm, daveRow).Status)
-	_, err = b.db.Exec(`UPDATE users SET role = 'user' WHERE id = $1`, b.mDave.NativeUserID)
+	_, err = b.db.Exec(`UPDATE gatex_gateway_users SET role = 'user' WHERE id = $1`, b.mDave.NativeUserID)
 	require.NoError(t, err)
 	require.Equal(t, 200, b.body(b.alice, daveRow).Status)
 
@@ -440,9 +440,9 @@ func TestRequestBodyBoundaries(t *testing.T) {
 	padded := b.do("GET", fmt.Sprintf("%s/team/usage-records/00%d/body", base, bobRow), b.adm.jwt, nil)
 	require.Equal(t, 200, padded.Status, padded.raw)
 	require.Equal(t, bare(bobReq), padded.field(t, "client_request_id"))
-	require.Equal(t, 1, b.count(`SELECT COUNT(*) FROM audit_logs WHERE action = $1 AND extra->'params'->>'id' = $2`, bodyReadAction, fmt.Sprint(bobRow)),
+	require.Equal(t, 1, b.count(`SELECT COUNT(*) FROM gatex_audit_logs WHERE action = $1 AND extra->'params'->>'id' = $2`, bodyReadAction, fmt.Sprint(bobRow)),
 		"the audit entry holds the parsed id, not the path text")
-	require.Zero(t, b.count(`SELECT COUNT(*) FROM audit_logs WHERE action = $1 AND extra::text LIKE '%"00%'`, bodyReadAction))
+	require.Zero(t, b.count(`SELECT COUNT(*) FROM gatex_audit_logs WHERE action = $1 AND extra::text LIKE '%"00%'`, bodyReadAction))
 	refused("the largest int64", b.do("GET", base+"/team/usage-records/9223372036854775807/body", b.adm.jwt, nil))
 
 	// A stored document without owner fields is nobody's body.
@@ -515,7 +515,7 @@ func TestRequestBodyAuditEntry(t *testing.T) {
 		created                                          time.Time
 	)
 	require.NoError(t, b.db.QueryRow(`SELECT actor_user_id, actor_email, actor_role, method, path, credential_masked, user_agent, extra::text, request_body, status_code, created_at
-FROM audit_logs WHERE action = $1`, bodyReadAction).Scan(&actor, &email, &role, &method, &path, &cred, &ua, &extra, &body, &status, &created))
+FROM gatex_audit_logs WHERE action = $1`, bodyReadAction).Scan(&actor, &email, &role, &method, &path, &cred, &ua, &extra, &body, &status, &created))
 	require.Equal(t, b.mAlice.NativeUserID, actor, "who")
 	require.Contains(t, email, "alice@example.com")
 	require.Equal(t, []any{"user", "GET", "/api/v1/gatex/team/usage-records/:id/body", 200, "audit-test/1", ""},
@@ -538,14 +538,14 @@ FROM audit_logs WHERE action = $1`, bodyReadAction).Scan(&actor, &email, &role, 
 	// own read / platform read are labelled as such
 	require.Equal(t, 200, b.body(b.bob, bobRow).Status)
 	require.Equal(t, 200, b.body(b.adm, bobRow).Status)
-	require.Equal(t, 1, b.count(`SELECT COUNT(*) FROM audit_logs WHERE action = $1 AND extra->>'access' = 'self' AND actor_user_id = $2`, bodyReadAction, b.mBob.NativeUserID))
-	require.Equal(t, 1, b.count(`SELECT COUNT(*) FROM audit_logs WHERE action = $1 AND extra->>'access' = 'platform' AND actor_role = 'admin'`, bodyReadAction))
+	require.Equal(t, 1, b.count(`SELECT COUNT(*) FROM gatex_audit_logs WHERE action = $1 AND extra->>'access' = 'self' AND actor_user_id = $2`, bodyReadAction, b.mBob.NativeUserID))
+	require.Equal(t, 1, b.count(`SELECT COUNT(*) FROM gatex_audit_logs WHERE action = $1 AND extra->>'access' = 'platform' AND actor_role = 'admin'`, bodyReadAction))
 
 	// No audit entry, no body: when the entry cannot be written the read fails.
-	_, err := b.db.Exec(`ALTER TABLE audit_logs RENAME TO audit_logs_gone`)
+	_, err := b.db.Exec(`ALTER TABLE gatex_audit_logs RENAME TO audit_logs_gone`)
 	require.NoError(t, err)
 	failed := b.body(b.bob, bobRow)
-	_, err = b.db.Exec(`ALTER TABLE audit_logs_gone RENAME TO audit_logs`)
+	_, err = b.db.Exec(`ALTER TABLE audit_logs_gone RENAME TO gatex_audit_logs`)
 	require.NoError(t, err)
 	require.Equal(t, 503, failed.Status, failed.raw)
 	require.Equal(t, "GATEX_REQUEST_LOG_AUDIT_FAILED", failed.Reason)
@@ -794,7 +794,7 @@ func TestErrorRecordBody(t *testing.T) {
 
 	// The audit entry names the error row.
 	var extra string
-	require.NoError(t, b.db.QueryRow(`SELECT extra::text FROM audit_logs WHERE action = $1 AND path = '/api/v1/gatex/team/error-records/:id/body' ORDER BY id DESC LIMIT 1`, bodyReadAction).Scan(&extra))
+	require.NoError(t, b.db.QueryRow(`SELECT extra::text FROM gatex_audit_logs WHERE action = $1 AND path = '/api/v1/gatex/team/error-records/:id/body' ORDER BY id DESC LIMIT 1`, bodyReadAction).Scan(&extra))
 	var x map[string]any
 	require.NoError(t, json.Unmarshal([]byte(extra), &x))
 	require.Equal(t, "error_record", x["source"])

@@ -257,7 +257,7 @@ func TestMeasureTimeToDisableLargeTeam(t *testing.T) {
 				case <-time.After(10 * time.Millisecond):
 				}
 				var active int
-				if err := e.db.QueryRow(`SELECT COUNT(*) FROM users WHERE status = 'active' AND role = 'user' AND id IN (SELECT native_user_id FROM gatex_members WHERE team_id = $1)`, a.ID).Scan(&active); err == nil && active == 0 {
+				if err := e.db.QueryRow(`SELECT COUNT(*) FROM gatex_gateway_users WHERE status = 'active' AND role = 'user' AND id IN (SELECT native_user_id FROM gatex_members WHERE team_id = $1)`, a.ID).Scan(&active); err == nil && active == 0 {
 					lastRow <- time.Since(start)
 					return
 				}

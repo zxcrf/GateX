@@ -12,7 +12,7 @@ func TestAuthIdentityFoundationForeignKeyOnDeleteActions(t *testing.T) {
 	require.Equal(
 		t,
 		entschema.Cascade,
-		findForeignKeyBySymbol(t, AuthIdentitiesTable, "auth_identities_users_auth_identities").OnDelete,
+		findForeignKeyBySymbol(t, AuthIdentitiesTable, "auth_identities_gatex_gateway_users_auth_identities").OnDelete,
 	)
 	require.Equal(
 		t,
@@ -28,7 +28,7 @@ func TestAuthIdentityFoundationForeignKeyOnDeleteActions(t *testing.T) {
 	require.Equal(
 		t,
 		entschema.SetNull,
-		findForeignKeyBySymbol(t, PendingAuthSessionsTable, "pending_auth_sessions_users_pending_auth_sessions").OnDelete,
+		findForeignKeyBySymbol(t, PendingAuthSessionsTable, "pending_auth_sessions_gatex_gateway_users_pending_auth_sessions").OnDelete,
 	)
 	require.Equal(
 		t,

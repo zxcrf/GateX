@@ -9,7 +9,8 @@ import { getAdminSettings } from '@/api/settings'
 import { FEATURES_RETRY_BASE_MS, useFeaturesStore } from '@/stores/features'
 import AppSidebar from '../AppSidebar.vue'
 import type { MenuItem } from '@/navigation/menu'
-import { portalMenu } from '@/portal/menu'
+import { toMenuItems } from '@/portal/menu'
+import { menuAnswer } from '@/portal/__tests__/menuFixture'
 import { $, $$, captureRequests, loginAs, waitFor } from '../../views/team/__tests__/helpers'
 
 vi.setConfig({ testTimeout: 15000 })
@@ -274,14 +275,14 @@ describe('AppSidebar highlight', () => {
 })
 
 describe('AppSidebar menu injection', () => {
-  const injected = portalMenu
+  const injected = toMenuItems(menuAnswer('platform_admin'))
 
   it('uses only the supplied menu without changing the default navigation', async () => {
     await open('admin@gatex.dev', 0, '/app/gatex/keys', undefined, injected)
 
     expect(labels()).toEqual([
       '仪表盘', '运维监控', 'API 密钥',
-      '模型供应商', '模型目录', '路由策略', '限流策略',
+      '模型供应商', '模型目录', '资源队列', '调度策略', '限流策略',
       '调用明细', '账单 & 充值',
       'GPU 实例', '实例模板', '存储', '存储类型', 'SSH 公钥',
       '模型库', '模型部署', '推理后端', '缓存服务', '模型文件', '推理池', '参数调优',
@@ -300,6 +301,27 @@ describe('AppSidebar menu injection', () => {
       await open('admin@gatex.dev', 0, path, undefined, injected)
       const dashboard = $$('nav a').find((a) => a.textContent!.trim() === '仪表盘')!
       expect(dashboard.className, path).toContain('nav-link-active')
+    }
+  })
+
+  it('an AIStack page under another entry\'s path lights only its own entry (longest prefix wins)', async () => {
+    const active = () => $$('nav a.nav-link-active').map((a) => a.textContent!.trim())
+    const cases: [string, string][] = [
+      ['/app/aistack/admin/models', '模型部署'],
+      ['/app/aistack/admin/models/7/metrics', '模型部署'],
+      ['/app/aistack/admin/models/benchmark', '压测任务'],
+      ['/app/aistack/admin/models/benchmark/12', '压测任务'],
+      ['/app/aistack/admin/models/evaluations', '能力测评'],
+      ['/app/aistack/admin/models/benchmark-reports', '测试报告'],
+      ['/app/aistack/admin/models/benchmark-library/datasets', '数据集'],
+      ['/app/aistack/admin/clusters', '集群'],
+      ['/app/aistack/admin/clusters/host-checks', '主机体检'],
+      ['/app/aistack/admin/clusters/operator-tracing', '算子追踪']
+    ]
+    for (const [path, label] of cases) {
+      cleanup()
+      await open('admin@gatex.dev', 0, path, undefined, injected)
+      expect(active(), path).toEqual([label])
     }
   })
 })

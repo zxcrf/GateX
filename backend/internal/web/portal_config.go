@@ -81,6 +81,18 @@ func portalPathOverrides() (portalCtx, aistackCtx string, enabled bool) {
 	return portalCtx, aistackCtx, enabled
 }
 
+// MenuRoutePrefixes returns the prefixes the Portal menu paths are served under, derived from the same
+// three values that drive portal.config.json (portalPathOverrides + gatex.context_path). The Portal menu
+// (handlers_menu.go) rewrites its authored /app/gatex and /app/aistack prefixes onto these before answering;
+// when the composed scheme is off, both are empty and the menu keeps the authored prefixes.
+func MenuRoutePrefixes() (gatexPrefix, aistackPrefix string) {
+	portalCtx, aistackCtx, enabled := portalPathOverrides()
+	if !enabled {
+		return "", ""
+	}
+	return joinPrefix(portalCtx, ContextPath()), joinPrefix(portalCtx, aistackCtx)
+}
+
 // derivePortalConfig rewrites only the composed prefixes onto an authored base config.
 // Browser-visible AIStack API does not keep /token (user decision): its apiPrefix is
 // routePrefix + /api; basePath (/token) remains the upstream prefix the gateway rewrites to.

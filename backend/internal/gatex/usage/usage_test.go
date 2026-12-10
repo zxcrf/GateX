@@ -67,7 +67,7 @@ func newEnv(t *testing.T) *env {
 
 func (e *env) native(ctx context.Context, email string) int64 {
 	var id int64
-	require.NoError(e.t, e.db.QueryRowContext(ctx, `INSERT INTO users (email, password_hash) VALUES ($1,'x') RETURNING id`, email).Scan(&id))
+	require.NoError(e.t, e.db.QueryRowContext(ctx, `INSERT INTO gatex_gateway_users (email, password_hash) VALUES ($1,'x') RETURNING id`, email).Scan(&id))
 	return id
 }
 
@@ -284,7 +284,7 @@ func TestChunking1200Members(t *testing.T) {
 	var key int64
 	for i := 0; i < n; i++ {
 		var nid, gid int64
-		require.NoError(t, tx.QueryRow(`INSERT INTO users (email, password_hash) VALUES ($1,'x') RETURNING id`, fmt.Sprintf("bulk%d@native.test", i)).Scan(&nid))
+		require.NoError(t, tx.QueryRow(`INSERT INTO gatex_gateway_users (email, password_hash) VALUES ($1,'x') RETURNING id`, fmt.Sprintf("bulk%d@native.test", i)).Scan(&nid))
 		require.NoError(t, tx.QueryRow(`INSERT INTO gatex_users (email, password_hash) VALUES ($1,'h') RETURNING id`, fmt.Sprintf("bulk%d@x.co", i)).Scan(&gid))
 		_, err = tx.Exec(`INSERT INTO gatex_members (gatex_user_id, team_id, role, native_user_id) VALUES ($1,$2,'team_member',$3)`, gid, root.ID, nid)
 		require.NoError(t, err)
@@ -337,7 +337,7 @@ func TestUpstreamAdminRowHiddenFromTeamAdmin(t *testing.T) {
 	bad := e.first(child.ID, "bad@x.co")
 	e.log(ok.NativeUserID, 1, t1)
 	e.log(bad.NativeUserID, 10, t1)
-	_, err := e.db.Exec(`UPDATE users SET role='admin' WHERE id=$1`, bad.NativeUserID)
+	_, err := e.db.Exec(`UPDATE gatex_gateway_users SET role='admin' WHERE id=$1`, bad.NativeUserID)
 	require.NoError(t, err)
 
 	for _, sub := range []bool{true, false} {
@@ -502,7 +502,7 @@ func TestMetricsTamperedRowHiddenFromTeamAdmin(t *testing.T) {
 	ok, bad := e.first(a.ID, "ok@x.co"), e.first(a.ID, "bad@x.co")
 	e.logTok(ok.NativeUserID, 1, 10, 1, 0, 0, t1)
 	e.logTok(bad.NativeUserID, 9, 900, 90, 9, 9, t1)
-	_, err := e.db.Exec(`UPDATE users SET role='admin' WHERE id=$1`, bad.NativeUserID)
+	_, err := e.db.Exec(`UPDATE gatex_gateway_users SET role='admin' WHERE id=$1`, bad.NativeUserID)
 	require.NoError(t, err)
 
 	adm, err := e.svc.TeamUsage(ctx, a.Path, false, a.ID, false, t0, t2)
@@ -535,27 +535,27 @@ func TestMeasureLargeSubtree(t *testing.T) {
 	root := e.team(0, "")
 	var key int64
 	_, err := e.db.Exec(`
-WITH nu AS (INSERT INTO users (email, password_hash) SELECT 'm'||g||'@n.test','x' FROM generate_series(1,10000) g RETURNING id, email)
+WITH nu AS (INSERT INTO gatex_gateway_users (email, password_hash) SELECT 'm'||g||'@n.test','x' FROM generate_series(1,10000) g RETURNING id, email)
 SELECT 1`)
 	require.NoError(t, err)
 	_, err = e.db.Exec(`
 WITH gu AS (INSERT INTO gatex_users (email, password_hash) SELECT 'g'||g||'@x.test','h' FROM generate_series(1,5000) g RETURNING id, email)
 INSERT INTO gatex_members (gatex_user_id, team_id, role, native_user_id)
 SELECT gu.id, $1, 'team_member', u.id
-FROM gu JOIN users u ON u.email = 'm' || substr(gu.email, 2, length(gu.email) - 8) || '@n.test'`, root.ID)
+FROM gu JOIN gatex_gateway_users u ON u.email = 'm' || substr(gu.email, 2, length(gu.email) - 8) || '@n.test'`, root.ID)
 	require.NoError(t, err)
-	require.NoError(t, e.db.QueryRow(`INSERT INTO api_keys (user_id, key, name) SELECT id,'sk-measure','k' FROM users LIMIT 1 RETURNING id`).Scan(&key))
+	require.NoError(t, e.db.QueryRow(`INSERT INTO api_keys (user_id, key, name) SELECT id,'sk-measure','k' FROM gatex_gateway_users LIMIT 1 RETURNING id`).Scan(&key))
 	seed := time.Now()
 	_, err = e.db.Exec(`
 INSERT INTO usage_logs (user_id, api_key_id, account_id, model, input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens, actual_cost, total_cost, created_at)
 SELECT u.id, $1, $2, 'm', 100 + (g % 900), 10 + (g % 90), g % 7, g % 300, 0.01 + (g % 50) / 1000.0, 0.01 + (g % 50) / 1000.0,
        NOW() - (g * 6 || ' minutes')::interval
-FROM (SELECT id FROM users ORDER BY id LIMIT 5000) u, generate_series(1, 400) g`, key, e.acct)
+FROM (SELECT id FROM gatex_gateway_users ORDER BY id LIMIT 5000) u, generate_series(1, 400) g`, key, e.acct)
 	require.NoError(t, err)
 	_, err = e.db.Exec(`
 INSERT INTO usage_logs (user_id, api_key_id, account_id, model, input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens, actual_cost, total_cost, created_at)
 SELECT u.id, $1, $2, 'm', 100, 10, 0, 0, 0.02, 0.02, NOW() - (g * 11 || ' minutes')::interval
-FROM (SELECT id FROM users ORDER BY id OFFSET 5000 LIMIT 5000) u, generate_series(1, 200) g`, key, e.acct)
+FROM (SELECT id FROM gatex_gateway_users ORDER BY id OFFSET 5000 LIMIT 5000) u, generate_series(1, 200) g`, key, e.acct)
 	require.NoError(t, err)
 	_, err = e.db.Exec(`ANALYZE usage_logs`)
 	require.NoError(t, err)

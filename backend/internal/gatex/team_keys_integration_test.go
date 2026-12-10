@@ -301,7 +301,7 @@ func TestTeamKeysOverHTTP(t *testing.T) {
 
 	// Removing a member hands its balance to the acting admin, says how much, and
 	// closes its keys to further changes.
-	_, err = k.db.Exec(`UPDATE users SET balance = 2.5 WHERE id = $1`, k.dave.NativeUserID)
+	_, err = k.db.Exec(`UPDATE gatex_gateway_users SET balance = 2.5 WHERE id = $1`, k.dave.NativeUserID)
 	require.NoError(t, err)
 	rm := k.call("DELETE", fmt.Sprintf("/team/members/%d", k.dave.MemberID), k.as, nil)
 	require.Equal(t, 200, rm.Status, rm.raw)
@@ -323,7 +323,7 @@ func TestTeamDeleteRefusesWhileBalanceIsHeld(t *testing.T) {
 	rm := k.call("DELETE", fmt.Sprintf("/team/members/%d", k.dave.MemberID), k.adm, nil)
 	require.Equal(t, 200, rm.Status, rm.raw)
 	require.Equal(t, 0.0, rm.field(t, "reclaimed_amount"))
-	_, err := k.db.Exec(`UPDATE users SET balance = 4 WHERE id = $1`, k.dave.NativeUserID)
+	_, err := k.db.Exec(`UPDATE gatex_gateway_users SET balance = 4 WHERE id = $1`, k.dave.NativeUserID)
 	require.NoError(t, err)
 
 	del := k.call("DELETE", fmt.Sprintf("/team/teams/%d", k.sub), k.adm, nil)
@@ -331,7 +331,7 @@ func TestTeamDeleteRefusesWhileBalanceIsHeld(t *testing.T) {
 	require.JSONEq(t, fmt.Sprintf(`{"held":[{"member_id":%d,"native_user_id":%d,"team_id":%d,"team_code":"sub","balance":4,"frozen":0}]}`,
 		k.dave.MemberID, k.dave.NativeUserID, k.sub), string(del.Data))
 	require.Equal(t, 200, k.call("GET", fmt.Sprintf("/team/teams/%d", k.sub), k.adm, nil).Status, "the team is still there")
-	require.Equal(t, 1, k.count(`SELECT COUNT(*) FROM users WHERE id = $1 AND deleted_at IS NULL AND balance = 4`, k.dave.NativeUserID))
+	require.Equal(t, 1, k.count(`SELECT COUNT(*) FROM gatex_gateway_users WHERE id = $1 AND deleted_at IS NULL AND balance = 4`, k.dave.NativeUserID))
 
 	// Reclaiming from the removed member settles it (a grant stays refused) ...
 	bal := func(s *session, dir string, amount float64) *reply {
@@ -369,7 +369,7 @@ func TestKeyLockOwnerRuleFrozenAndSettleOverHTTP(t *testing.T) {
 	require.Equal(t, false, on.field(t, "admin_locked"))
 
 	// A frozen balance: the removal is refused and says what is held.
-	_, err := k.db.Exec(`UPDATE users SET balance = 2, frozen_balance = 1.5 WHERE id = $1`, k.bob.NativeUserID)
+	_, err := k.db.Exec(`UPDATE gatex_gateway_users SET balance = 2, frozen_balance = 1.5 WHERE id = $1`, k.bob.NativeUserID)
 	require.NoError(t, err)
 	rm := k.call("DELETE", fmt.Sprintf("/team/members/%d", k.bob.MemberID), k.as, nil)
 	require.Equal(t, []any{409, "GATEX_MEMBER_HAS_FROZEN_BALANCE"}, []any{rm.Status, rm.Reason}, rm.raw)
@@ -390,19 +390,19 @@ func TestKeyLockOwnerRuleFrozenAndSettleOverHTTP(t *testing.T) {
 	require.Equal(t, []any{409, "GATEX_INVALID_STATE"}, []any{live.Status, live.Reason}, live.raw)
 
 	require.Equal(t, 200, k.call("DELETE", fmt.Sprintf("/team/members/%d", k.dave.MemberID), k.adm, nil).Status)
-	_, err = k.db.Exec(`UPDATE users SET balance = 4, frozen_balance = 1 WHERE id = $1`, k.dave.NativeUserID)
+	_, err = k.db.Exec(`UPDATE gatex_gateway_users SET balance = 4, frozen_balance = 1 WHERE id = $1`, k.dave.NativeUserID)
 	require.NoError(t, err)
 	held := settle(k.adm, k.dave.MemberID)
 	require.Equal(t, []any{409, "GATEX_MEMBER_HAS_FROZEN_BALANCE"}, []any{held.Status, held.Reason}, held.raw)
 	require.Contains(t, string(held.Data), `"frozen":1`)
-	_, err = k.db.Exec(`UPDATE users SET frozen_balance = 0 WHERE id = $1`, k.dave.NativeUserID)
+	_, err = k.db.Exec(`UPDATE gatex_gateway_users SET frozen_balance = 0 WHERE id = $1`, k.dave.NativeUserID)
 	require.NoError(t, err)
 	before := k.balance(k.adm.native)
 	done := settle(k.adm, k.dave.MemberID)
 	require.Equal(t, 200, done.Status, done.raw)
 	require.JSONEq(t, `{"direction":"reclaimed","amount":4}`, string(done.Data))
 	require.Equal(t, before+4, k.balance(k.adm.native))
-	_, err = k.db.Exec(`UPDATE users SET balance = -1.25 WHERE id = $1`, k.dave.NativeUserID)
+	_, err = k.db.Exec(`UPDATE gatex_gateway_users SET balance = -1.25 WHERE id = $1`, k.dave.NativeUserID)
 	require.NoError(t, err)
 	require.JSONEq(t, `{"direction":"covered","amount":1.25}`, string(settle(k.adm, k.dave.MemberID).Data))
 	require.JSONEq(t, `{"direction":"none","amount":0}`, string(settle(k.adm, k.dave.MemberID).Data))
@@ -563,16 +563,16 @@ func TestAdminCreateAndDeleteUser(t *testing.T) {
 
 	// A removed membership that still holds balance refuses the deletion; the
 	// answer names the row and the amount, and nothing is purged.
-	_, err := k.db.Exec(`UPDATE users SET balance = 3.5 WHERE id = $1`, am.Member.NativeUserID)
+	_, err := k.db.Exec(`UPDATE gatex_gateway_users SET balance = 3.5 WHERE id = $1`, am.Member.NativeUserID)
 	require.NoError(t, err)
 	rich := del(k.adm, d.Person.ID)
 	require.Equal(t, []any{409, "GATEX_PERSON_HAS_BALANCE"}, []any{rich.Status, rich.Reason}, rich.raw)
 	require.JSONEq(t, fmt.Sprintf(`{"held":[{"member_id":%d,"native_user_id":%d,"team_id":%d,"team_code":"alpha","balance":3.5,"frozen":0}]}`,
 		am.Member.ID, am.Member.NativeUserID, k.alpha), string(rich.Data))
 	require.Equal(t, 1, k.count(`SELECT COUNT(*) FROM gatex_users WHERE id = $1 AND deleted_at IS NULL`, d.Person.ID))
-	require.Equal(t, 1, k.count(`SELECT COUNT(*) FROM users WHERE id = $1 AND deleted_at IS NULL AND balance = 3.5`, am.Member.NativeUserID))
+	require.Equal(t, 1, k.count(`SELECT COUNT(*) FROM gatex_gateway_users WHERE id = $1 AND deleted_at IS NULL AND balance = 3.5`, am.Member.NativeUserID))
 	require.Equal(t, 1, k.count(`SELECT COUNT(*) FROM gatex_members WHERE id = $1 AND deleted_at IS NULL`, am.Member.ID))
-	_, err = k.db.Exec(`UPDATE users SET balance = 0 WHERE id = $1`, am.Member.NativeUserID)
+	_, err = k.db.Exec(`UPDATE gatex_gateway_users SET balance = 0 WHERE id = $1`, am.Member.NativeUserID)
 	require.NoError(t, err)
 
 	gone := del(k.adm, d.Person.ID)
@@ -583,7 +583,7 @@ func TestAdminCreateAndDeleteUser(t *testing.T) {
 	require.NotContains(t, k.call("GET", "/admin/users?search=frank", k.adm, nil).raw, "frank@example.com")
 	require.Equal(t, 404, k.call("GET", fmt.Sprintf("/admin/users/%d/memberships", d.Person.ID), k.adm, nil).Status)
 	require.Equal(t, 404, del(k.adm, d.Person.ID).Status)
-	require.Equal(t, 1, k.count(`SELECT COUNT(*) FROM users WHERE id = $1 AND deleted_at IS NOT NULL`, am.Member.NativeUserID),
+	require.Equal(t, 1, k.count(`SELECT COUNT(*) FROM gatex_gateway_users WHERE id = $1 AND deleted_at IS NOT NULL`, am.Member.NativeUserID),
 		"the removed membership's upstream row is purged")
 
 	// The email is free again: as a bare person and in the very same team.
@@ -660,7 +660,7 @@ VALUES ($1, 'anthropic', 10, 4, NOW(), 200, 50, NOW() - interval '100 days')`, k
 		return k.call("PATCH", fmt.Sprintf("/team/members/%d/limits", member), s, body)
 	}
 	stored := func(native int64) (c, r int) {
-		require.NoError(t, k.db.QueryRow(`SELECT concurrency, rpm_limit FROM users WHERE id = $1`, native).Scan(&c, &r))
+		require.NoError(t, k.db.QueryRow(`SELECT concurrency, rpm_limit FROM gatex_gateway_users WHERE id = $1`, native).Scan(&c, &r))
 		return
 	}
 	ok := patch(k.as, k.bob.MemberID, gin.H{"concurrency": 9, "rpm_limit": 30})
@@ -776,7 +776,7 @@ VALUES ($1, 'anthropic', 10, 4, NOW(), 200, 50, NOW() - interval '100 days')`, k
 func TestBalancesAndGlobalLedgerOverHTTP(t *testing.T) {
 	k := newKeysEnv(t)
 	set := func(native int64, balance, frozen float64) {
-		_, err := k.db.Exec(`UPDATE users SET balance = $2, frozen_balance = $3 WHERE id = $1`, native, balance, frozen)
+		_, err := k.db.Exec(`UPDATE gatex_gateway_users SET balance = $2, frozen_balance = $3 WHERE id = $1`, native, balance, frozen)
 		require.NoError(t, err)
 	}
 	set(k.alice.NativeUserID, 20, 0)
@@ -920,7 +920,7 @@ func TestLeftoversAndLedgerKindOverHTTP(t *testing.T) {
 
 	// A removed member that got money afterwards.
 	require.Equal(t, 200, k.call("DELETE", fmt.Sprintf("/team/members/%d", k.dave.MemberID), k.adm, nil).Status)
-	_, err := k.db.Exec(`UPDATE users SET balance = 6, frozen_balance = 1 WHERE id = $1`, k.dave.NativeUserID)
+	_, err := k.db.Exec(`UPDATE gatex_gateway_users SET balance = 6, frozen_balance = 1 WHERE id = $1`, k.dave.NativeUserID)
 	require.NoError(t, err)
 	r := k.call("GET", "/admin/leftovers?page_size=5", k.adm, nil)
 	require.Equal(t, 200, r.Status, r.raw)
@@ -941,14 +941,14 @@ func TestLeftoversAndLedgerKindOverHTTP(t *testing.T) {
 	require.Equal(t, 403, k.call("GET", "/admin/leftovers", k.bs, nil).Status)
 	require.Equal(t, 401, k.call("GET", "/admin/leftovers", nil, nil).Status)
 	// With nothing left on the row it is off the list.
-	_, err = k.db.Exec(`UPDATE users SET balance = 0, frozen_balance = 0 WHERE id = $1`, k.dave.NativeUserID)
+	_, err = k.db.Exec(`UPDATE gatex_gateway_users SET balance = 0, frozen_balance = 0 WHERE id = $1`, k.dave.NativeUserID)
 	require.NoError(t, err)
 	require.Equal(t, 0.0, k.call("GET", "/admin/leftovers", k.adm, nil).field(t, "total"))
 	_, found = leftoverWarning()
 	require.False(t, found)
 
 	// kind on the team, member and own ledgers.
-	_, err = k.db.Exec(`UPDATE users SET balance = 50 WHERE id = $1`, k.alice.NativeUserID)
+	_, err = k.db.Exec(`UPDATE gatex_gateway_users SET balance = 50 WHERE id = $1`, k.alice.NativeUserID)
 	require.NoError(t, err)
 	move := func(dir string, amount float64) {
 		got := k.call("POST", fmt.Sprintf("/team/members/%d/balance", k.bob.MemberID), k.as, gin.H{"amount": amount, "direction": dir})
@@ -1044,7 +1044,7 @@ func TestLimitsVersionOverHTTP(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(stale.Data, &cur))
 	require.Equal(t, []any{8, v1, 1}, []any{cur.Concurrency, cur.LimitsVersion, len(cur.PlatformQuotas)})
-	require.Equal(t, 1, k.count(`SELECT COUNT(*) FROM users WHERE id = $1 AND concurrency = 8`, k.bob.NativeUserID))
+	require.Equal(t, 1, k.count(`SELECT COUNT(*) FROM gatex_gateway_users WHERE id = $1 AND concurrency = 8`, k.bob.NativeUserID))
 	require.Equal(t, 1, k.count(`SELECT COUNT(*) FROM user_platform_quotas WHERE user_id = $1 AND deleted_at IS NULL AND daily_limit_usd = 5`, k.bob.NativeUserID))
 	// Retrying with the version from the refusal works.
 	require.Equal(t, 200, patch(k.adm, k.bob.MemberID, gin.H{"concurrency": 2, "limits_version": cur.LimitsVersion}).Status)
@@ -1073,7 +1073,7 @@ func TestResolveNativeUsersOverHTTP(t *testing.T) {
 	}
 	require.Equal(t, 200, k.call("DELETE", fmt.Sprintf("/team/members/%d", k.dave.MemberID), k.adm, nil).Status)
 	var stranger int64
-	require.NoError(t, k.db.QueryRow(`INSERT INTO users (email, password_hash, role) VALUES ('stranger@upstream.test', 'x', 'user') RETURNING id`).Scan(&stranger))
+	require.NoError(t, k.db.QueryRow(`INSERT INTO gatex_gateway_users (email, password_hash, role) VALUES ('stranger@upstream.test', 'x', 'user') RETURNING id`).Scan(&stranger))
 
 	r := resolve(k.adm, csv(k.bob.NativeUserID, stranger, k.dave.NativeUserID, k.bob.NativeUserID, k.adm.native))
 	require.Equal(t, 200, r.Status, r.raw)
@@ -1128,7 +1128,7 @@ func TestSearchNativeUsersOverHTTP(t *testing.T) {
 	_, err := k.db.Exec(`UPDATE gatex_users SET display_name = '鲍勃' WHERE email = 'bob@example.com'`)
 	require.NoError(t, err)
 	var stranger int64
-	require.NoError(t, k.db.QueryRow(`INSERT INTO users (email, password_hash, role) VALUES ('stranger@upstream.test', 'x', 'user') RETURNING id`).Scan(&stranger))
+	require.NoError(t, k.db.QueryRow(`INSERT INTO gatex_gateway_users (email, password_hash, role) VALUES ('stranger@upstream.test', 'x', 'user') RETURNING id`).Scan(&stranger))
 
 	r := search(k.adm, "鲍勃")
 	require.Equal(t, 200, r.Status, r.raw)

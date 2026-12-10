@@ -122,6 +122,18 @@ describe('standalone and qiankun entry lifecycles', () => {
     expect(state.createApp).not.toHaveBeenCalled()
   })
 
+  it('publishes the lifecycles as window.gatex only under qiankun (production builds drop the exports)', async () => {
+    const holder = window as Window & { gatex?: { bootstrap: unknown; mount: unknown; unmount: unknown } }
+    delete holder.gatex
+    await loadMain(false)
+    expect(holder.gatex).toBeUndefined()
+
+    vi.resetModules()
+    const main = await loadMain(true)
+    expect(holder.gatex).toEqual({ bootstrap: main.bootstrap, mount: main.mount, unmount: main.unmount })
+    delete holder.gatex
+  })
+
   it('mount uses a real #app descendant, a new pinia/router and the supplied basename', async () => {
     const main = await loadMain(true)
     const container = document.createElement('div')

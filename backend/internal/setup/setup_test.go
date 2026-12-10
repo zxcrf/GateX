@@ -524,9 +524,9 @@ func TestPrepareAdminCredentialsAcceptsBcryptMaxLengthPassword(t *testing.T) {
 }
 
 func expectAdminBootstrapCounts(mock sqlmock.Sqlmock, totalUsers, adminUsers int64) {
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(1) FROM users")).
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(1) FROM gatex_gateway_users")).
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(totalUsers))
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(1) FROM users WHERE role = $1")).
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(1) FROM gatex_gateway_users WHERE role = $1")).
 		WithArgs(service.RoleAdmin).
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(adminUsers))
 }
@@ -534,14 +534,14 @@ func expectAdminBootstrapCounts(mock sqlmock.Sqlmock, totalUsers, adminUsers int
 // GATEX-HOOK: shared sqlmock expectations for the GateX admin bootstrap.
 func expectGatexAdminInserts(mock sqlmock.Sqlmock) {
 	mock.ExpectBegin()
-	mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO users")).
+	mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO gatex_gateway_users")).
 		WithArgs(
 			sqlmock.AnyArg(), sqlmock.AnyArg(), service.RoleAdmin, sqlmock.AnyArg(),
 			sqlmock.AnyArg(), service.StatusActive, sqlmock.AnyArg(), sqlmock.AnyArg(),
 		).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(1)))
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT 1 FROM gatex_users")).WillReturnRows(sqlmock.NewRows([]string{"x"}))
-	mock.ExpectQuery(regexp.QuoteMeta("nextval(pg_get_serial_sequence('gatex_teams'")).
+	mock.ExpectQuery(regexp.QuoteMeta("nextval(pg_get_serial_sequence('teams'")).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(7)))
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO gatex_teams")).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO gatex_users")).

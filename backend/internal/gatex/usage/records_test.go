@@ -96,7 +96,7 @@ func ids(p *usage.RecordPage) []int64 {
 
 func (e *env) tamper(native int64) {
 	e.t.Helper()
-	_, err := e.db.Exec(`UPDATE users SET role='admin' WHERE id=$1`, native)
+	_, err := e.db.Exec(`UPDATE gatex_gateway_users SET role='admin' WHERE id=$1`, native)
 	require.NoError(e.t, err)
 }
 
@@ -407,7 +407,7 @@ func recordsAcrossChunks(t *testing.T) {
 	n := usage.ChunkSize + 37
 	key := e.key(e.native(ctx, "keyowner@native.test"), "k")
 	_, err := e.db.Exec(`
-WITH nu AS (INSERT INTO users (email, password_hash) SELECT 'c'||g||'@n.test','x' FROM generate_series(1,$1::int) g RETURNING id, email),
+WITH nu AS (INSERT INTO gatex_gateway_users (email, password_hash) SELECT 'c'||g||'@n.test','x' FROM generate_series(1,$1::int) g RETURNING id, email),
 gu AS (INSERT INTO gatex_users (email, password_hash) SELECT 'c'||g||'@x.test','h' FROM generate_series(1,$1::int) g RETURNING id, email),
 mm AS (INSERT INTO gatex_members (gatex_user_id, team_id, role, native_user_id)
   SELECT gu.id, $2, 'team_member', nu.id FROM nu JOIN gu ON split_part(gu.email,'@',1) = split_part(nu.email,'@',1) RETURNING native_user_id)
@@ -821,19 +821,19 @@ func TestMeasureRecordPages(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
 	root := e.team(0, "")
-	_, err := e.db.Exec(`INSERT INTO users (email, password_hash) SELECT 'm'||g||'@n.test','x' FROM generate_series(1,4000) g`)
+	_, err := e.db.Exec(`INSERT INTO gatex_gateway_users (email, password_hash) SELECT 'm'||g||'@n.test','x' FROM generate_series(1,4000) g`)
 	require.NoError(t, err)
 	_, err = e.db.Exec(`
 WITH gu AS (INSERT INTO gatex_users (email, password_hash) SELECT 'm'||g||'@x.test','h' FROM generate_series(1,2000) g RETURNING id, email)
 INSERT INTO gatex_members (gatex_user_id, team_id, role, native_user_id)
-SELECT gu.id, $1, 'team_member', u.id FROM gu JOIN users u ON split_part(u.email,'@',1) = split_part(gu.email,'@',1)`, root.ID)
+SELECT gu.id, $1, 'team_member', u.id FROM gu JOIN gatex_gateway_users u ON split_part(u.email,'@',1) = split_part(gu.email,'@',1)`, root.ID)
 	require.NoError(t, err)
 	var key int64
-	require.NoError(t, e.db.QueryRow(`INSERT INTO api_keys (user_id, key, name) SELECT id,'sk-measure','k' FROM users LIMIT 1 RETURNING id`).Scan(&key))
+	require.NoError(t, e.db.QueryRow(`INSERT INTO api_keys (user_id, key, name) SELECT id,'sk-measure','k' FROM gatex_gateway_users LIMIT 1 RETURNING id`).Scan(&key))
 	_, err = e.db.Exec(`
 INSERT INTO usage_logs (user_id, api_key_id, account_id, request_id, model, input_tokens, output_tokens, actual_cost, total_cost, created_at)
 SELECT u.id, $1, $2, 'r'||u.id||'-'||g, 'm'||(g % 5), 100, 10, 0.01, 0.01, NOW() - (g * 100 + u.id % 100 || ' minutes')::interval
-FROM (SELECT id FROM users WHERE email LIKE 'm%@n.test') u, generate_series(1, 500) g`, key, e.acct)
+FROM (SELECT id FROM gatex_gateway_users WHERE email LIKE 'm%@n.test') u, generate_series(1, 500) g`, key, e.acct)
 	require.NoError(t, err)
 	_, err = e.db.Exec(`ANALYZE usage_logs`)
 	require.NoError(t, err)

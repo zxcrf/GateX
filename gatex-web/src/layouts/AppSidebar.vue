@@ -42,9 +42,9 @@
           :path="route.path"
           :rail="collapsed"
         >
-          <SidebarLink v-for="child in item.children" :key="child.key" :item="child" :collapsed="collapsed" />
+          <SidebarLink v-for="child in item.children" :key="child.key" :item="child" :active="isActive(child)" :collapsed="collapsed" />
         </SidebarSection>
-        <SidebarLink v-else :item="item" :collapsed="collapsed" />
+        <SidebarLink v-else :item="item" :active="isActive(item)" :collapsed="collapsed" />
       </template>
     </nav>
   </aside>
@@ -104,16 +104,41 @@ watch(
   { immediate: true }
 )
 
-/** The same rule as the link's own highlight: its target, or one of its extra prefixes. */
-function isActive(item: MenuItem): boolean {
+/**
+ * How closely an entry matches the current path: its target exactly beats any prefix, and a longer prefix beats a
+ * shorter one, so /admin/models/benchmark lights 压测任务 and not 模型部署 (/admin/models). -1: no match.
+ */
+function matchScore(item: MenuItem): number {
   const p = route.path
-  const under = (prefix: string) => p === prefix || p.startsWith(`${prefix}/`)
-  if (item.activeFor?.some(under)) return true
-  if (!item.to) return false
-  try {
-    return router.resolve(item.to).path === p
-  } catch {
-    return false
+  if (item.to) {
+    try {
+      if (router.resolve(item.to).path === p) return Number.MAX_SAFE_INTEGER
+    } catch {
+      // An unresolvable target only loses its exact match.
+    }
   }
+  let best = -1
+  for (const prefix of item.activeFor ?? []) {
+    if ((p === prefix || p.startsWith(`${prefix}/`)) && prefix.length > best) best = prefix.length
+  }
+  return best
+}
+
+/** The one entry the current path belongs to: the best match over the whole visible menu. */
+const activeKey = computed(() => {
+  let key: string | undefined
+  let best = -1
+  for (const entry of items.value.flatMap((item) => item.children ?? [item])) {
+    const score = matchScore(entry)
+    if (score > best) {
+      best = score
+      key = entry.key
+    }
+  }
+  return key
+})
+
+function isActive(item: MenuItem): boolean {
+  return item.key === activeKey.value
 }
 </script>

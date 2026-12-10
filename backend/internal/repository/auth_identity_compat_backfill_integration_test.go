@@ -13,7 +13,7 @@ import (
 )
 
 func TestAuthIdentityCompatBackfillMigration_AllowsLongReportTypes(t *testing.T) {
-	tx := testTx(t)
+	tx := testTxOldNames(t)
 	ctx := context.Background()
 
 	migration108Path := filepath.Join("..", "..", "migrations", "108_auth_identity_foundation_core.sql")

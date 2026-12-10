@@ -106,3 +106,20 @@ func TestPortalPathOverrides_OnlyPortalSetFillsDefaults(t *testing.T) {
 	assert.Equal(t, "/portal", portal)
 	assert.Equal(t, "/aistack", aistack)
 }
+
+func TestMenuRoutePrefixes_DisabledWhenUnset(t *testing.T) {
+	t.Setenv("PORTAL_CONTEXT_PATH", "")
+	t.Setenv("AISTACK_CONTEXT_PATH", "")
+	gatex, aistack := MenuRoutePrefixes()
+	assert.Equal(t, "", gatex)
+	assert.Equal(t, "", aistack)
+}
+
+func TestMenuRoutePrefixes_ComposedWithGateXContextPath(t *testing.T) {
+	t.Setenv("PORTAL_CONTEXT_PATH", "/portal")
+	t.Setenv("AISTACK_CONTEXT_PATH", "/aistack")
+	gatex, aistack := MenuRoutePrefixes()
+	// gatex.context_path defaults to /gatex, the same ContextPath() the GateX app is served under.
+	assert.Equal(t, "/portal/gatex", gatex)
+	assert.Equal(t, "/portal/aistack", aistack)
+}

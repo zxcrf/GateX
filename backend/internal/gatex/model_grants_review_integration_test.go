@@ -27,7 +27,7 @@ func TestGrantChangeLogOnlyMovesForWhatTheSnapshotReads(t *testing.T) {
 	g := newGrantsEnv(t)
 	base := g.changes()
 
-	_, err := g.db.Exec(`UPDATE users SET balance = balance + 1, updated_at = NOW() WHERE id = $1`, g.bob.NativeUserID)
+	_, err := g.db.Exec(`UPDATE gatex_gateway_users SET balance = balance + 1, updated_at = NOW() WHERE id = $1`, g.bob.NativeUserID)
 	require.NoError(t, err)
 	_, err = g.db.Exec(`UPDATE gatex_users SET last_login_at = NOW(), updated_at = NOW() WHERE id = (SELECT gatex_user_id FROM gatex_members WHERE id = $1)`, g.bob.MemberID)
 	require.NoError(t, err)
@@ -40,7 +40,7 @@ func TestGrantChangeLogOnlyMovesForWhatTheSnapshotReads(t *testing.T) {
 	require.Greater(t, g.changes(), n, "a deletion")
 
 	n = g.changes()
-	_, err = g.db.Exec(`UPDATE users SET status = 'disabled' WHERE id = $1`, g.bob.NativeUserID)
+	_, err = g.db.Exec(`UPDATE gatex_gateway_users SET status = 'disabled' WHERE id = $1`, g.bob.NativeUserID)
 	require.NoError(t, err)
 	require.Greater(t, g.changes(), n, "an upstream user's status")
 	n = g.changes()

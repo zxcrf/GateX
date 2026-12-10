@@ -350,7 +350,7 @@ func applyUsageBillingBatchBalance(ctx context.Context, tx *sql.Tx, userID int64
 
 	var newBalance decimal.Decimal
 	err := tx.QueryRowContext(ctx, `
-		UPDATE users
+		UPDATE gatex_gateway_users
 		SET balance = balance - $1,
 			updated_at = NOW()
 		WHERE id = $2 AND deleted_at IS NULL

@@ -271,8 +271,8 @@ SELECT
 FROM ops_error_logs e
 LEFT JOIN accounts a ON e.account_id = a.id
 LEFT JOIN groups g ON e.group_id = g.id
-LEFT JOIN users u ON e.user_id = u.id
-LEFT JOIN users u2 ON e.resolved_by_user_id = u2.id
+LEFT JOIN gatex_gateway_users u ON e.user_id = u.id
+LEFT JOIN gatex_gateway_users u2 ON e.resolved_by_user_id = u2.id
 LEFT JOIN api_keys ak ON ak.id = e.api_key_id
 ` + where + `
 ORDER BY ` + opsErrorLogsOrderBy(filter) + `
@@ -451,7 +451,7 @@ SELECT
   COALESCE(ak.name, ''),
   ak.deleted_at
 FROM ops_error_logs e
-LEFT JOIN users u ON e.user_id = u.id
+LEFT JOIN gatex_gateway_users u ON e.user_id = u.id
 LEFT JOIN accounts a ON e.account_id = a.id
 LEFT JOIN groups g ON e.group_id = g.id
 LEFT JOIN api_keys ak ON ak.id = e.api_key_id
@@ -1006,7 +1006,7 @@ func buildOpsErrorLogsWhere(filter *service.OpsErrorLogFilter) (string, []any) {
 		like := "%" + userQuery + "%"
 		args = append(args, like)
 		n := itoa(len(args))
-		clauses = append(clauses, "EXISTS (SELECT 1 FROM users u WHERE u.id = e.user_id AND u.email ILIKE $"+n+")")
+		clauses = append(clauses, "EXISTS (SELECT 1 FROM gatex_gateway_users u WHERE u.id = e.user_id AND u.email ILIKE $"+n+")")
 	}
 
 	if filter.UserID != nil && *filter.UserID > 0 {

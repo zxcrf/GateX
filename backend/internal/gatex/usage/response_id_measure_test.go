@@ -33,16 +33,16 @@ func TestMeasureResponseIDFilter(t *testing.T) {
 	for i := 0; i < 20; i++ {
 		members = append(members, e.first(team.ID, fmt.Sprintf("member%d@x.co", i)).NativeUserID)
 	}
-	_, err := e.db.Exec(`INSERT INTO users (email, password_hash) SELECT 'm'||g||'@n.test','x' FROM generate_series(1,200) g`)
+	_, err := e.db.Exec(`INSERT INTO gatex_gateway_users (email, password_hash) SELECT 'm'||g||'@n.test','x' FROM generate_series(1,200) g`)
 	require.NoError(t, err)
 	var key int64
-	require.NoError(t, e.db.QueryRow(`INSERT INTO api_keys (user_id, key, name) SELECT id,'sk-measure','k' FROM users LIMIT 1 RETURNING id`).Scan(&key))
+	require.NoError(t, e.db.QueryRow(`INSERT INTO api_keys (user_id, key, name) SELECT id,'sk-measure','k' FROM gatex_gateway_users LIMIT 1 RETURNING id`).Scan(&key))
 	const rows = 405000
 	_, err = e.db.Exec(`
 INSERT INTO usage_logs (user_id, api_key_id, account_id, request_id, model, input_tokens, output_tokens, actual_cost, total_cost, created_at)
 SELECT u.id, $1, $2, 'client:'||md5(g::text), 'm', 100, 10, 0.01, 0.01, NOW() - (g * 6.4 || ' seconds')::interval
 FROM generate_series(1, $3) g
-JOIN (SELECT id, row_number() OVER (ORDER BY id) - 1 AS n FROM users WHERE email LIKE 'm%@n.test' OR email LIKE 'n%@native.test') u
+JOIN (SELECT id, row_number() OVER (ORDER BY id) - 1 AS n FROM gatex_gateway_users WHERE email LIKE 'm%@n.test' OR email LIKE 'n%@native.test') u
   ON u.n = g % 220`, key, e.acct, rows)
 	require.NoError(t, err)
 	_, err = e.db.Exec(`

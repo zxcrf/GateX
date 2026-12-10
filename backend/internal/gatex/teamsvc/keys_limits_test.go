@@ -103,7 +103,7 @@ func TestTeamKeysListIsolationAndFilters(t *testing.T) {
 	require.NoError(t, err)
 	stray := k.keyOf(k.adminNID) // the platform admin's own key; and one of nobody's member row:
 	var outsider int64
-	require.NoError(t, k.db.QueryRow(`INSERT INTO users (email, password_hash) VALUES ('outsider@native.test','x') RETURNING id`).Scan(&outsider))
+	require.NoError(t, k.db.QueryRow(`INSERT INTO gatex_gateway_users (email, password_hash) VALUES ('outsider@native.test','x') RETURNING id`).Scan(&outsider))
 	nobody := k.keyOf(outsider)
 
 	admA, admB := k.actor(k.adm), k.actor(k.admB)
@@ -338,7 +338,7 @@ func TestSetKeyStatusInvalidatesTheAuthCache(t *testing.T) {
 	hidden := k.key(k.bad, "admin row", "active", nil)
 	k.tamper(k.bad.NativeUserID)
 	var outsider int64
-	require.NoError(t, k.db.QueryRow(`INSERT INTO users (email, password_hash) VALUES ('outsider@native.test','x') RETURNING id`).Scan(&outsider))
+	require.NoError(t, k.db.QueryRow(`INSERT INTO gatex_gateway_users (email, password_hash) VALUES ('outsider@native.test','x') RETURNING id`).Scan(&outsider))
 	nobody := k.keyOf(outsider)
 	for name, kid := range map[string]int64{"other team": other, "admin row": hidden, "non-member": nobody} {
 		_, err := k.svc.SetKeyStatus(bg, admA, kid, teamsvc.KeyStatusInactive)
@@ -565,7 +565,7 @@ func TestCreateAndDeletePerson(t *testing.T) {
 	require.Len(t, rep.Failed, 1)
 	_, _, _, deleted, _ = person(res.Person.ID)
 	require.False(t, deleted)
-	require.Equal(t, 1, k.count(`SELECT COUNT(*) FROM gatex_members m JOIN users u ON u.id = m.native_user_id
+	require.Equal(t, 1, k.count(`SELECT COUNT(*) FROM gatex_members m JOIN gatex_gateway_users u ON u.id = m.native_user_id
 WHERE m.id = $1 AND m.deleted_at IS NOT NULL AND m.status = 'removed' AND u.deleted_at IS NULL`, added.Member.ID),
 		"the member stays claimed (it cannot come back) with its upstream row still there; the next attempt finishes it")
 	k.admin.mu.Lock()
@@ -611,7 +611,7 @@ func TestMemberLimitsReadAndWrite(t *testing.T) {
 VALUES ($1, 'anthropic', 10, 200, 4, 50, NOW(), NOW()), ($1, 'openai', NULL, 0, 0, 0, NULL, NULL), ($2, 'anthropic', 1, NULL, 0, 0, NULL, NULL)`,
 		k.al.NativeUserID, k.ca.NativeUserID)
 	require.NoError(t, err)
-	_, err = k.db.Exec(`UPDATE users SET rpm_limit = 60 WHERE id = $1`, k.al.NativeUserID)
+	_, err = k.db.Exec(`UPDATE gatex_gateway_users SET rpm_limit = 60 WHERE id = $1`, k.al.NativeUserID)
 	require.NoError(t, err)
 	k.tamper(k.bad.NativeUserID)
 	_, err = k.svc.RemoveMember(bg, k.rootAdm, k.gone.ID)

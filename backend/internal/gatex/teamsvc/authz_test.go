@@ -153,7 +153,8 @@ func teamOps() []teamOp {
 			return err
 		}},
 		{name: "CreateChildTeam", run: func(e *env, a teamsvc.Actor, t *domain.Team) error {
-			_, err := e.svc.CreateTeam(bg, a, t.ID, uniq("cc"), "child")
+			code := uniq("cc") // the name too: siblings may not share one
+			_, err := e.svc.CreateTeam(bg, a, t.ID, code, code)
 			return err
 		}},
 		{name: "RenameTeam", run: func(e *env, a teamsvc.Actor, t *domain.Team) error {

@@ -246,12 +246,12 @@ func newEnv(t *testing.T, eo envOpts) *env {
 			tx, err := db.Begin()
 			require.NoError(t, err)
 			var id int64
-			require.NoError(t, tx.QueryRow(`INSERT INTO users (email, password_hash, role) VALUES ($1,$2,'admin') RETURNING id`, adminEmail, string(h)).Scan(&id))
+			require.NoError(t, tx.QueryRow(`INSERT INTO gatex_gateway_users (email, password_hash, role) VALUES ($1,$2,'admin') RETURNING id`, adminEmail, string(h)).Scan(&id))
 			_, err = bootstrap.CreateRoot(context.Background(), tx, bootstrap.RootInput{NativeUserID: id, Email: adminEmail, PasswordHash: string(h)})
 			require.NoError(t, err)
 			require.NoError(t, tx.Commit())
 		} else {
-			_, err = db.Exec(`INSERT INTO users (email, password_hash, role) VALUES ($1,$2,'admin')`, adminEmail, string(h))
+			_, err = db.Exec(`INSERT INTO gatex_gateway_users (email, password_hash, role) VALUES ($1,$2,'admin')`, adminEmail, string(h))
 			require.NoError(t, err)
 		}
 	}
@@ -540,7 +540,7 @@ func (e *env) count(q string, args ...any) int {
 func (e *env) balance(native int64) float64 {
 	e.t.Helper()
 	var b float64
-	require.NoError(e.t, e.db.QueryRow(`SELECT balance FROM users WHERE id=$1`, native).Scan(&b))
+	require.NoError(e.t, e.db.QueryRow(`SELECT balance FROM gatex_gateway_users WHERE id=$1`, native).Scan(&b))
 	return b
 }
 

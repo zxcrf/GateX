@@ -439,7 +439,7 @@ func rankingSQL(sp rankSpec, q RankingQuery, order string, start, end time.Time)
   UNION ALL
   SELECT agg.gid, false, ` + rankUnknownCols + `, ` + rankNoKeyCols + `,
          ` + lastUsed("agg.gid") + `
-  FROM agg JOIN users us ON us.id = agg.gid` + rankUnknownJoins + where(notListed("agg.gid"), search("fu.email", "fu.display_name", "us.email", "us.username"))
+  FROM agg JOIN gatex_gateway_users us ON us.id = agg.gid` + rankUnknownJoins + where(notListed("agg.gid"), search("fu.email", "fu.display_name", "us.email", "us.username"))
 		}
 		base += `
 )`
@@ -463,7 +463,7 @@ func rankingSQL(sp rankSpec, q RankingQuery, order string, start, end time.Time)
   SELECT k.id, false, ` + rankUnknownCols + `, ` + rankKeyCols + `
   FROM agg
   JOIN api_keys k ON k.id = agg.gid
-  JOIN users us ON us.id = k.user_id` + rankUnknownJoins + `
+  JOIN gatex_gateway_users us ON us.id = k.user_id` + rankUnknownJoins + `
   LEFT JOIN groups g ON g.id = k.group_id` + where(notListed("k.user_id"), search("fu.email", "fu.display_name", "us.email", "us.username", "k.name"))
 		}
 		base += `
@@ -537,7 +537,7 @@ func teamRankScope(team *domain.Team, subtree, platform bool) rankScope {
 		} else {
 			cond = `m.team_id = ` + param(team.ID)
 		}
-		return cond + ` AND (` + param(platform) + ` OR NOT EXISTS (SELECT 1 FROM users ua WHERE ua.id = m.native_user_id AND ua.role = 'admin'))`
+		return cond + ` AND (` + param(platform) + ` OR NOT EXISTS (SELECT 1 FROM gatex_gateway_users ua WHERE ua.id = m.native_user_id AND ua.role = 'admin'))`
 	}
 }
 

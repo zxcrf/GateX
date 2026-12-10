@@ -81,7 +81,7 @@ func TestChangePassword(t *testing.T) {
 	adm := e.platformAdmin("root@example.com")
 	mem := e.join(adm.User, acme.ID, domain.RoleTeamMember, "member")
 	var memHashBefore string
-	require.NoError(t, e.db.QueryRow(`SELECT password_hash FROM users WHERE id=$1`, mem.NativeUserID).Scan(&memHashBefore))
+	require.NoError(t, e.db.QueryRow(`SELECT password_hash FROM gatex_gateway_users WHERE id=$1`, mem.NativeUserID).Scan(&memHashBefore))
 
 	s1, s2 := e.login("root@example.com", "1.1.1.1"), e.login("root@example.com", "1.1.1.2")
 	admS1, admS2 := e.sel(s1.SessionToken, adm.Member.ID), e.sel(s2.SessionToken, adm.Member.ID)
@@ -129,7 +129,7 @@ func TestChangePassword(t *testing.T) {
 
 	// Non-admin row's hash is untouched.
 	var memHashAfter string
-	require.NoError(t, e.db.QueryRow(`SELECT password_hash FROM users WHERE id=$1`, mem.NativeUserID).Scan(&memHashAfter))
+	require.NoError(t, e.db.QueryRow(`SELECT password_hash FROM gatex_gateway_users WHERE id=$1`, mem.NativeUserID).Scan(&memHashAfter))
 	require.Equal(t, memHashBefore, memHashAfter)
 	_, _, err = e.auth.Login(ctx, e.nativeUser(mem.NativeUserID).Email, "brand-new-pass-1")
 	require.ErrorIs(t, err, service.ErrInvalidCredentials)

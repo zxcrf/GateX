@@ -131,5 +131,8 @@ const qiankunWindow = window as Window & { __POWERED_BY_QIANKUN__?: boolean }
 if (!qiankunWindow.__POWERED_BY_QIANKUN__) {
   void bootstrap()
 } else {
+  // A production build loads this module from index.html for its side effects only, so the
+  // exports above do not reach qiankun (they do in `pnpm dev`). qiankun then reads the
+  // lifecycles from window['<app name>'] of the sandbox: the Portal registers this app by name.
   ;(window as unknown as Record<string, unknown>)[appName] = { bootstrap, mount, unmount }
 }

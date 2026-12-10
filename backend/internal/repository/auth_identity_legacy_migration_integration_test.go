@@ -14,7 +14,7 @@ import (
 )
 
 func TestAuthIdentityLegacyExternalBackfillMigration(t *testing.T) {
-	tx := testTx(t)
+	tx := testTxOldNames(t)
 	ctx := context.Background()
 
 	migrationPath := filepath.Join("..", "..", "migrations", "115_auth_identity_legacy_external_backfill.sql")
@@ -159,7 +159,7 @@ WHERE report_type = 'wechat_openid_only_requires_remediation'
 }
 
 func TestAuthIdentityLegacyExternalBackfillMigration_IsSafeWhenLegacyTableMissing(t *testing.T) {
-	tx := testTx(t)
+	tx := testTxOldNames(t)
 	ctx := context.Background()
 
 	migrationPath := filepath.Join("..", "..", "migrations", "115_auth_identity_legacy_external_backfill.sql")
@@ -184,7 +184,7 @@ FROM auth_identity_migration_reports
 }
 
 func TestAuthIdentityLegacyExternalMigrations_ChainHandlesMalformedAndNonObjectMetadata(t *testing.T) {
-	tx := testTx(t)
+	tx := testTxOldNames(t)
 	ctx := context.Background()
 
 	migration115Path := filepath.Join("..", "..", "migrations", "115_auth_identity_legacy_external_backfill.sql")
@@ -354,7 +354,7 @@ WHERE id IN (
 }
 
 func TestAuthIdentityLegacyExternalSafetyMigration_ReportsConflictsAndDowngradesInvalidJSON(t *testing.T) {
-	tx := testTx(t)
+	tx := testTxOldNames(t)
 	ctx := context.Background()
 
 	migrationPath := filepath.Join("..", "..", "migrations", "116_auth_identity_legacy_external_safety_reports.sql")
@@ -552,7 +552,7 @@ WHERE report_type = 'wechat_openid_only_requires_remediation'
 }
 
 func TestAuthIdentityLegacyExternalSafetyMigration_IsSafeWhenLegacyTableMissing(t *testing.T) {
-	tx := testTx(t)
+	tx := testTxOldNames(t)
 	ctx := context.Background()
 
 	migrationPath := filepath.Join("..", "..", "migrations", "116_auth_identity_legacy_external_safety_reports.sql")
@@ -577,7 +577,7 @@ FROM auth_identity_migration_reports
 }
 
 func TestAuthIdentityLegacyExternalBackfillMigration_SkipsAmbiguousCanonicalSubjects(t *testing.T) {
-	tx := testTx(t)
+	tx := testTxOldNames(t)
 	ctx := context.Background()
 
 	migrationPath := filepath.Join("..", "..", "migrations", "115_auth_identity_legacy_external_backfill.sql")
@@ -699,7 +699,7 @@ WHERE provider_type = 'wechat'
 }
 
 func TestAuthIdentityLegacyExternalMigrations_ReportAmbiguousCanonicalSubjectsWithoutWinnerAttribution(t *testing.T) {
-	tx := testTx(t)
+	tx := testTxOldNames(t)
 	ctx := context.Background()
 
 	migration115Path := filepath.Join("..", "..", "migrations", "115_auth_identity_legacy_external_backfill.sql")
@@ -829,7 +829,7 @@ WHERE report_type = 'legacy_external_identity_conflict'
 }
 
 func TestAuthIdentityMigrationReportTypeWideningPreflightKeeps109And116SafeBefore121(t *testing.T) {
-	tx := testTx(t)
+	tx := testTxOldNames(t)
 	ctx := context.Background()
 
 	migration108aPath := filepath.Join("..", "..", "migrations", "108a_widen_auth_identity_migration_report_type.sql")

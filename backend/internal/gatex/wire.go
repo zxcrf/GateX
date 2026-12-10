@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/viper"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/aistack"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/catalog"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/httpapi"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/logmirror"
@@ -95,6 +96,14 @@ func ProvideModule(
 	if err != nil {
 		return nil, err
 	}
+	aistackCfg, err := aistack.LoadConfig(viper.GetViper())
+	if err != nil {
+		return nil, err
+	}
+	aistackClient, err := aistack.New(aistackCfg)
+	if err != nil {
+		return nil, err
+	}
 	panel := servermiddleware.NewPanelRateLimiter(rdb, settings)
 	// Publication writes a composite group, which upstream refuses in simple
 	// mode: there the catalog stays read/write but cannot publish.
@@ -143,7 +152,8 @@ func ProvideModule(
 	}, Options{LoginCaptcha: mode, LoginCaptchaExpire: captchaExpire,
 		RequestLog: reqlog.LoadConfig(viper.GetViper()),
 		LogMirror:  logmirror.LoadConfig(viper.GetViper()),
-		SSO:        ssoIssuer})
+		SSO:        ssoIssuer,
+		AIStack:    aistackClient})
 }
 
 // ProvideRouter is server.ProvideRouter plus the GateX routes. Depending on the

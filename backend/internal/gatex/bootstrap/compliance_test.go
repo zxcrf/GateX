@@ -76,7 +76,7 @@ func TestComplianceAckWrittenByCreateRoot(t *testing.T) {
 	tx, err := db.BeginTx(ctx, nil)
 	require.NoError(t, err)
 	var id int64
-	require.NoError(t, tx.QueryRow(`INSERT INTO users (email, password_hash, role) VALUES ('root@corp.com','h','admin') RETURNING id`).Scan(&id))
+	require.NoError(t, tx.QueryRow(`INSERT INTO gatex_gateway_users (email, password_hash, role) VALUES ('root@corp.com','h','admin') RETURNING id`).Scan(&id))
 	_, err = bootstrap.CreateRoot(ctx, tx, bootstrap.RootInput{NativeUserID: id, Email: "root@corp.com", PasswordHash: "h"})
 	require.NoError(t, err)
 	require.NoError(t, tx.Commit())
@@ -91,7 +91,7 @@ func TestComplianceAckRolledBackWithCreateRoot(t *testing.T) {
 	tx, err := db.BeginTx(ctx, nil)
 	require.NoError(t, err)
 	var id int64
-	require.NoError(t, tx.QueryRow(`INSERT INTO users (email, password_hash, role) VALUES ('root@corp.com','h','admin') RETURNING id`).Scan(&id))
+	require.NoError(t, tx.QueryRow(`INSERT INTO gatex_gateway_users (email, password_hash, role) VALUES ('root@corp.com','h','admin') RETURNING id`).Scan(&id))
 	_, err = bootstrap.CreateRoot(ctx, tx, bootstrap.RootInput{NativeUserID: id, Email: "root@corp.com", PasswordHash: "h"})
 	require.NoError(t, err)
 	require.NoError(t, tx.Rollback())

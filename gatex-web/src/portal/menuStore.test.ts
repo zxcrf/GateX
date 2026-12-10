@@ -1,0 +1,52 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
+import { getPortalMenu } from '@/api/portalMenu'
+import { menuAnswer } from './__tests__/menuFixture'
+import { MENU_RETRY_BASE_MS, usePortalMenuStore } from './menuStore'
+
+vi.mock('@/api/portalMenu', () => ({ getPortalMenu: vi.fn() }))
+const read = vi.mocked(getPortalMenu)
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  read.mockReset()
+  setActivePinia(createPinia())
+})
+afterEach(() => vi.useRealTimers())
+
+describe('the Portal menu store', () => {
+  it('holds what the server sent', async () => {
+    read.mockResolvedValue(menuAnswer('team_member'))
+    const store = usePortalMenuStore()
+    await store.load()
+    expect(store.items.flatMap((g) => g.children!.map((c) => c.key))).toEqual(['dashboard', 'keys', 'catalog', 'usage', 'bills'])
+  })
+
+  it('reads again after a failure, and stops when signed out', async () => {
+    read.mockRejectedValueOnce(new Error('503')).mockResolvedValue(menuAnswer('team_member'))
+    const store = usePortalMenuStore()
+    await store.load()
+    expect(store.items).toEqual([])
+    await vi.advanceTimersByTimeAsync(MENU_RETRY_BASE_MS)
+    expect(store.items).not.toEqual([])
+
+    read.mockRejectedValue(new Error('503'))
+    await store.load()
+    const calls = read.mock.calls.length
+    store.clear()
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    expect(read).toHaveBeenCalledTimes(calls)
+  })
+
+  it('drops an answer for the previous identity', async () => {
+    let answer!: (v: ReturnType<typeof menuAnswer>) => void
+    read.mockImplementationOnce(() => new Promise((r) => (answer = r)))
+    read.mockResolvedValueOnce(menuAnswer('team_member'))
+    const store = usePortalMenuStore()
+    const first = store.load()
+    await store.load()
+    answer(menuAnswer('platform_admin'))
+    await first
+    expect(store.items.some((g) => g.key === 'system')).toBe(false)
+  })
+})

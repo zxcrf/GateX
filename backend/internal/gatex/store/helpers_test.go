@@ -38,7 +38,7 @@ func uniq(prefix string) string { return fmt.Sprintf("%s%d", prefix, seq.Add(1))
 // nativeUser inserts an upstream users row inside ctx's transaction.
 func (e *env) nativeUser(ctx context.Context, email string) int64 {
 	e.t.Helper()
-	const q = `INSERT INTO users (email, password_hash) VALUES ($1, 'x') RETURNING id`
+	const q = `INSERT INTO gatex_gateway_users (email, password_hash) VALUES ($1, 'x') RETURNING id`
 	var rows *sql.Rows
 	var err error
 	if tx := dbent.TxFromContext(ctx); tx != nil {

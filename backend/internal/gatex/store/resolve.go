@@ -86,7 +86,7 @@ SELECT us.id, us.email, us.deleted_at IS NOT NULL,
        COALESCE(m.id, 0), COALESCE(m.status, ''), COALESCE(m.deleted_at IS NOT NULL, false),
        COALESCE(u.id, 0), COALESCE(u.email, ''), COALESCE(u.display_name, ''), COALESCE(u.deleted_at IS NOT NULL, false),
        COALESCE(t.id, 0), COALESCE(t.code, ''), COALESCE(t.name, ''), COALESCE(t.path::text, ''), COALESCE(t.deleted_at IS NOT NULL, false)
-FROM users us
+FROM gatex_gateway_users us
 LEFT JOIN gatex_members m ON m.native_user_id = us.id
 LEFT JOIN gatex_users u ON u.id = m.gatex_user_id
 LEFT JOIN gatex_teams t ON t.id = m.team_id

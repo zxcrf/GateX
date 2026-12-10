@@ -26,7 +26,7 @@ func TestGroupUsageRollupSyncDoesNotBlockUsageWritesDuringBuild(t *testing.T) {
 
 	execGroupUsageRollupSQL(t, ctx, db, `
 		INSERT INTO groups (id) VALUES (10), (20);
-		INSERT INTO users (id) VALUES (1);
+		INSERT INTO gatex_gateway_users (id) VALUES (1);
 		INSERT INTO usage_logs (id, user_id, group_id, actual_cost, created_at) VALUES
 			(1, 1, 10, 1, TIMESTAMPTZ '2026-08-10 09:00:00+08'),
 			(2, 1, 10, 2, TIMESTAMPTZ '2026-08-11 09:00:00+08'),
@@ -105,7 +105,7 @@ func TestGroupUsageRollupRetentionCleanupKeepsPublishedWatermark(t *testing.T) {
 
 	execGroupUsageRollupSQL(t, ctx, db, `
 		INSERT INTO groups (id) VALUES (10), (20);
-		INSERT INTO users (id) VALUES (1);
+		INSERT INTO gatex_gateway_users (id) VALUES (1);
 		INSERT INTO usage_logs (id, user_id, group_id, actual_cost, created_at) VALUES
 			(1, 1, 10, 1, TIMESTAMPTZ '2026-08-01 10:00:00+08'),
 			(2, 1, 10, 2, TIMESTAMPTZ '2026-08-02 05:00:00+08'),
@@ -178,7 +178,7 @@ func TestGroupUsageRollupTriggersIgnoreRowsBeforeExpiredFloor(t *testing.T) {
 
 			_, err := tx.ExecContext(ctx, `
 				INSERT INTO groups (id) VALUES (10);
-				INSERT INTO users (id) VALUES (1);
+				INSERT INTO gatex_gateway_users (id) VALUES (1);
 				INSERT INTO usage_logs (id, user_id, group_id, actual_cost, created_at) VALUES
 					(1, 1, 10, 1, TIMESTAMPTZ '2020-01-15 08:00:00+08'),
 					(2, 1, 10, 2, TIMESTAMPTZ '2020-02-05 08:00:00+08');
@@ -217,7 +217,7 @@ func TestGroupUsageRollupTriggersMarkDirtyDuringBuild(t *testing.T) {
 
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO groups (id) VALUES (10);
-		INSERT INTO users (id) VALUES (1);
+		INSERT INTO gatex_gateway_users (id) VALUES (1);
 		UPDATE usage_group_rollup_state
 		SET closed_before = DATE '2020-01-05',
 			building_until = DATE '2020-01-10'
@@ -262,7 +262,7 @@ func TestGroupUsageRollupBuildKeyShareDoesNotBlockLateWrites(t *testing.T) {
 	seedTx := beginGroupUsageRollupTriggerTestTx(t, ctx, schema)
 	_, err := seedTx.ExecContext(ctx, `
 		INSERT INTO groups (id) VALUES (10);
-		INSERT INTO users (id) VALUES (1);
+		INSERT INTO gatex_gateway_users (id) VALUES (1);
 		INSERT INTO usage_logs (id, user_id, group_id, actual_cost, created_at)
 		VALUES (1, 1, 10, 1, TIMESTAMPTZ '2020-01-08 08:00:00+08');
 		UPDATE usage_group_rollup_state
@@ -343,7 +343,7 @@ func TestGroupUsageRollupSyncRecoversFromInterruptedBuild(t *testing.T) {
 
 	execGroupUsageRollupSQL(t, ctx, db, `
 		INSERT INTO groups (id) VALUES (10);
-		INSERT INTO users (id) VALUES (1);
+		INSERT INTO gatex_gateway_users (id) VALUES (1);
 		INSERT INTO usage_logs (id, user_id, group_id, actual_cost, created_at) VALUES
 			(1, 1, 10, 1, TIMESTAMPTZ '2026-08-11 09:00:00+08'),
 			(2, 1, 10, 2, TIMESTAMPTZ '2026-08-12 09:00:00+08'),
@@ -504,7 +504,7 @@ func TestGroupUsageRollupBulkDeleteDuringBuildWritesStateOnce(t *testing.T) {
 
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO groups (id) VALUES (10);
-		INSERT INTO users (id) VALUES (1);
+		INSERT INTO gatex_gateway_users (id) VALUES (1);
 		INSERT INTO usage_logs (id, user_id, group_id, actual_cost, created_at)
 		SELECT n, 1, 10, 1, TIMESTAMPTZ '2020-01-15 08:00:00+08' + n * INTERVAL '1 second'
 		FROM generate_series(1, 2000) AS n;
@@ -573,7 +573,7 @@ func TestGroupUsageRollupSyncKeepsPreviousDayBucketAcrossMidnightDSTGap(t *testi
 
 	execGroupUsageRollupSQL(t, ctx, db, `
 		INSERT INTO groups (id) VALUES (10);
-		INSERT INTO users (id) VALUES (1);
+		INSERT INTO gatex_gateway_users (id) VALUES (1);
 		INSERT INTO usage_logs (id, user_id, group_id, actual_cost, created_at) VALUES
 			(1, 1, 10, 1, TIMESTAMPTZ '2026-09-06 02:30:00+00'),
 			(2, 1, 10, 2, TIMESTAMPTZ '2026-09-06 03:30:00+00'),
@@ -616,7 +616,7 @@ func TestGroupUsageRollupRetentionCleanupSkipsPartitionDropOnLockTimeout(t *test
 		CREATE TABLE usage_logs_202605 PARTITION OF usage_logs
 			FOR VALUES FROM ('2026-05-01') TO ('2026-06-01');
 		INSERT INTO groups (id) VALUES (10);
-		INSERT INTO users (id) VALUES (1);
+		INSERT INTO gatex_gateway_users (id) VALUES (1);
 		INSERT INTO usage_logs (id, user_id, group_id, actual_cost, created_at) VALUES
 			(1, 1, 10, 1, TIMESTAMPTZ '2026-05-10 10:00:00+08'),
 			(2, 1, 10, 2, TIMESTAMPTZ '2026-07-20 10:00:00+08'),
