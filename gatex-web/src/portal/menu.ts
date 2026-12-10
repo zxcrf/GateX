@@ -35,7 +35,8 @@ export const portalMenu: MenuItem[] = [
       { key: 'p-accounts', labelKey: 'nav.platformAccounts', icon: 'api', to: '/app/gatex/platform/providers', roles: ['platform_admin'] },
       { key: 'p-models', labelKey: 'nav.modelCatalog', icon: 'appstore', to: '/app/gatex/platform/models', roles: ['platform_admin'] },
       // AIStack-INSERT: 在“模型服务”分组内插入 AIStack 的模型、推理等页面。
-      { key: 'p-routing', labelKey: 'nav.routing', icon: 'ranking', to: '/app/gatex/platform/routing', roles: ['platform_admin'] },
+      { key: 'p-qos-queues', labelKey: 'nav.qosQueues', icon: 'cluster', to: '/app/gatex/platform/qos-queues', activeFor: ['/app/gatex/platform/qos-queues'], roles: ['platform_admin'] },
+      { key: 'p-routing-policies', labelKey: 'nav.routingPolicies', icon: 'routingTable', to: '/app/gatex/platform/routing-policies', roles: ['platform_admin'] },
       { key: 'limits', labelKey: 'nav.limits', icon: 'clock', to: '/app/gatex/team/limits', activeFor: ['/app/gatex/team/limits'], roles: ['platform_admin'] }
     ]
   },
@@ -58,19 +59,7 @@ export const portalMenu: MenuItem[] = [
       { key: 'bills', labelKey: 'nav.billing', icon: 'creditCard', to: '/app/gatex/billing', activeFor: ['/app/gatex/billing'] }
     ]
   },
-  {
-    key: 'aistack-gpu',
-    labelKey: 'nav.aistackGpuWorkspace',
-    icon: 'serverNode',
-    notRoles: ['platform_admin'],
-    children: [
-      { key: 'aistack-training', labelKey: 'nav.aistackTraining', icon: 'serverNode', to: '/app/aistack/training', activeFor: ['/app/aistack/training'] },
-      { key: 'aistack-gpu-instances', labelKey: 'nav.aistackGpuInstances', icon: 'serverNode', to: '/app/aistack/gpu-instances', activeFor: ['/app/aistack/gpu-instances'] },
-      { key: 'aistack-gpu-templates', labelKey: 'nav.aistackGpuTemplates', icon: 'appstore', to: '/app/aistack/gpu-templates', activeFor: ['/app/aistack/gpu-templates'] },
-      { key: 'aistack-gpu-storage', labelKey: 'nav.aistackGpuStorage', icon: 'databaseSeal', to: '/app/aistack/gpu-storage', activeFor: ['/app/aistack/gpu-storage'] },
-      { key: 'aistack-gpu-ssh-keys', labelKey: 'nav.aistackGpuSshKeys', icon: 'key', to: '/app/aistack/gpu-ssh-keys', activeFor: ['/app/aistack/gpu-ssh-keys'] }
-    ]
-  },
+  // 普通用户只用 AI 网关：AIStack 的分组只给平台管理员。
   {
     key: 'aistack-gpu-admin',
     labelKey: 'nav.aistackGpuAdmin',

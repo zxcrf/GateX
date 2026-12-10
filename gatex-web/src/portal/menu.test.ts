@@ -9,17 +9,6 @@ function flatten(items: MenuItem[]): MenuItem[] {
 
 const expectedAIStackGroups = [
   {
-    key: 'aistack-gpu',
-    labelKey: 'nav.aistackGpuWorkspace',
-    items: [
-      ['aistack-training', 'nav.aistackTraining', '/training'],
-      ['aistack-gpu-instances', 'nav.aistackGpuInstances', '/gpu-instances'],
-      ['aistack-gpu-templates', 'nav.aistackGpuTemplates', '/gpu-templates'],
-      ['aistack-gpu-storage', 'nav.aistackGpuStorage', '/gpu-storage'],
-      ['aistack-gpu-ssh-keys', 'nav.aistackGpuSshKeys', '/gpu-ssh-keys']
-    ]
-  },
-  {
     key: 'aistack-gpu-admin',
     labelKey: 'nav.aistackGpuAdmin',
     items: [
@@ -100,7 +89,6 @@ describe('Portal AIStack admin menu', () => {
     const groups = portalMenu.filter((item) => item.key.startsWith('aistack-'))
     // GPU 服务紧随“用量与计费”，因此排在其他 AIStack 分组之前。
     expect(groups.map((item) => item.key)).toEqual([
-      'aistack-gpu',
       'aistack-gpu-admin',
       'aistack-inference',
       'aistack-benchmark',
@@ -109,9 +97,8 @@ describe('Portal AIStack admin menu', () => {
 
     for (const expected of expectedAIStackGroups) {
       const group = groups.find((item) => item.key === expected.key)!
-      const memberGpuGroup = expected.key === 'aistack-gpu'
       expect(group.labelKey).toBe(expected.labelKey)
-      expect(group.roles ?? []).toEqual(memberGpuGroup ? [] : ['platform_admin'])
+      expect(group.roles).toEqual(['platform_admin'])
       expect(i18n.global.te(group.labelKey)).toBe(true)
       expect(group.children).toHaveLength(expected.items.length)
 
@@ -123,21 +110,17 @@ describe('Portal AIStack admin menu', () => {
           to,
           activeFor: [to]
         })
-        expect(item?.roles ?? []).toEqual(memberGpuGroup ? [] : ['platform_admin'])
+        expect(item?.roles).toEqual(['platform_admin'])
         expect(item?.to?.toString()).toMatch(/^\/app\/aistack\//)
         expect(i18n.global.te(labelKey)).toBe(true)
       }
     }
   })
 
-  it('gives members the workspace GPU menu and platform admins the admin GPU menu', () => {
-    const adminItems = flatten(visibleMenu(portalMenu, ['platform_admin']))
-    const memberItems = flatten(visibleMenu(portalMenu, ['team_member']))
+  it('shows AIStack only to platform admins', () => {
     const aistackWithTo = (items: MenuItem[]) => items.filter((item) => item.to && String(item.to).startsWith('/app/aistack/'))
-    expect(aistackWithTo(adminItems)).toHaveLength(24)
-    expect(aistackWithTo(memberItems)).toHaveLength(5)
-    expect(memberItems.some((item) => item.key === 'aistack-training')).toBe(true)
-    expect(memberItems.some((item) => item.key.startsWith('aistack-admin-gpu-'))).toBe(false)
-    expect(memberItems.some((item) => item.key === 'aistack-inference-tuning')).toBe(false)
+    expect(aistackWithTo(flatten(visibleMenu(portalMenu, ['platform_admin'])))).toHaveLength(24)
+    expect(aistackWithTo(flatten(visibleMenu(portalMenu, ['team_admin'])))).toHaveLength(0)
+    expect(aistackWithTo(flatten(visibleMenu(portalMenu, ['team_member'])))).toHaveLength(0)
   })
 })
