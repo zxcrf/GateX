@@ -106,29 +106,55 @@ func newGateXFrontendServer(consoleFS, appFS fs.FS, settings PublicSettingsProvi
 
 const portalIndex = "portal/index.html"
 
-// allowScriptEval adds 'unsafe-eval' to the script-src of the Portal page's policy: qiankun runs
-// the embedded apps' scripts (fetched from this origin) through eval. Only the Portal page gets
-// it; the GateX app's own pages keep the configured policy. A policy without script-src is
-// returned as is.
-func allowScriptEval(csp string) string {
+// portalCSP is the Portal page's policy, derived from the configured one. qiankun 3 runs the
+// embedded apps from blob: URLs and injects an inline import map without a nonce
+// (@qiankunjs/sandbox README, "Content Security Policy"), so script-src drops its nonce (a nonce
+// would make browsers ignore 'unsafe-inline') and gains 'unsafe-inline' and blob:; style-src
+// gains blob: for the isolated stylesheets. 'unsafe-eval' is not needed. Only the Portal page
+// gets this; the GateX app's own pages keep the configured policy.
+func portalCSP(csp string) string {
 	parts := strings.Split(csp, ";")
 	for i, p := range parts {
 		fields := strings.Fields(p)
-		if len(fields) == 0 || !strings.EqualFold(fields[0], "script-src") {
+		if len(fields) == 0 {
 			continue
 		}
+		switch strings.ToLower(fields[0]) {
+		case "script-src":
+			kept := []string{fields[0]}
+			for _, f := range fields[1:] {
+				if !strings.HasPrefix(f, "'nonce-") {
+					kept = append(kept, f)
+				}
+			}
+			fields = withSources(kept, "'unsafe-inline'", "blob:")
+		case "style-src":
+			fields = withSources(fields, "blob:")
+		default:
+			continue
+		}
+		parts[i] = strings.Join(fields, " ")
+		if i > 0 {
+			parts[i] = " " + parts[i]
+		}
+	}
+	return strings.Join(parts, ";")
+}
+
+func withSources(fields []string, add ...string) []string {
+	for _, a := range add {
+		present := false
 		for _, f := range fields[1:] {
-			if f == "'unsafe-eval'" {
-				return csp
+			if f == a {
+				present = true
+				break
 			}
 		}
-		parts[i] = " " + strings.Join(append(fields, "'unsafe-eval'"), " ")
-		if i == 0 {
-			parts[i] = strings.TrimPrefix(parts[i], " ")
+		if !present {
+			fields = append(fields, a)
 		}
-		return strings.Join(parts, ";")
 	}
-	return csp
+	return fields
 }
 
 // isPortalPath reports whether a page request belongs to the Portal: /app and below, and the site
@@ -247,7 +273,7 @@ func (s *GateXFrontendServer) Middleware() gin.HandlerFunc {
 		if m := c.Request.Method; s.portal != nil && (m == http.MethodGet || m == http.MethodHead) && s.isPortalPath(path) {
 			h := c.Writer.Header()
 			if csp := h.Get("Content-Security-Policy"); csp != "" {
-				h.Set("Content-Security-Policy", allowScriptEval(csp))
+				h.Set("Content-Security-Policy", portalCSP(csp))
 			}
 			s.portal.serveIndexHTML(c)
 			return

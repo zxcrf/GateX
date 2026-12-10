@@ -62,29 +62,29 @@ func TestGateXFrontend_PortalUnderContextPath(t *testing.T) {
 	assert.True(t, *reached)
 }
 
-func TestGateXFrontend_PortalAllowsEvalOnlyOnPortal(t *testing.T) {
+func TestGateXFrontend_PortalCSPOnlyOnPortal(t *testing.T) {
 	s, err := newGateXFrontendServer(gxConsoleFS(), gxAppWithPortal(), &mockSettingsProvider{}, t.TempDir(), false, "/gatex")
 	require.NoError(t, err)
+	const policy = "default-src 'self'; script-src 'self' 'nonce-x'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'"
 	r := gin.New()
 	r.Use(func(c *gin.Context) {
-		c.Header("Content-Security-Policy", "default-src 'self'; script-src 'self' 'nonce-x'; frame-ancestors 'none'")
+		c.Header("Content-Security-Policy", policy)
 		c.Next()
 	})
 	r.Use(s.Middleware())
-	assert.Equal(t, "default-src 'self'; script-src 'self' 'nonce-x' 'unsafe-eval'; frame-ancestors 'none'",
+	assert.Equal(t, "default-src 'self'; script-src 'self' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline' blob:; frame-ancestors 'none'",
 		gxGet(r, "/app/gatex/dashboard").Header().Get("Content-Security-Policy"))
-	assert.Equal(t, "default-src 'self'; script-src 'self' 'nonce-x'; frame-ancestors 'none'",
-		gxGet(r, "/gatex/dashboard").Header().Get("Content-Security-Policy"))
+	assert.Equal(t, policy, gxGet(r, "/gatex/dashboard").Header().Get("Content-Security-Policy"))
 }
 
-func TestAllowScriptEval(t *testing.T) {
+func TestPortalCSP(t *testing.T) {
 	for in, want := range map[string]string{
-		"script-src 'self'":                        "script-src 'self' 'unsafe-eval'",
-		"default-src 'self'; script-src 'self'":    "default-src 'self'; script-src 'self' 'unsafe-eval'",
-		"script-src 'self' 'unsafe-eval'; img-src": "script-src 'self' 'unsafe-eval'; img-src",
-		"default-src 'self'":                       "default-src 'self'",
+		"script-src 'self' 'nonce-a' https://x.example": "script-src 'self' https://x.example 'unsafe-inline' blob:",
+		"script-src 'self' blob: 'unsafe-inline'":       "script-src 'self' blob: 'unsafe-inline'",
+		"default-src 'self'; style-src 'self'":          "default-src 'self'; style-src 'self' blob:",
+		"default-src 'self'":                            "default-src 'self'",
 	} {
-		assert.Equal(t, want, allowScriptEval(in), in)
+		assert.Equal(t, want, portalCSP(in), in)
 	}
 }
 
