@@ -48,7 +48,7 @@ gatex-web/public/portal.config.json
 ```json
 {
   "portal": {
-    "title": "集成门户",
+    "title": "AIStack",
     "favicon": "/logo-aistack.png"
   },
   "apps": {

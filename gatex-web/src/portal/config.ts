@@ -46,7 +46,7 @@ export interface PortalConfig {
 }
 
 export const defaultPortalConfig: PortalConfig = {
-  portal: { title: '集成门户', favicon: '/logo-aistack.png' },
+  portal: { title: 'AIStack', favicon: '/logo-aistack.png' },
   apps: {
     gatex: {
       label: 'GateX',
