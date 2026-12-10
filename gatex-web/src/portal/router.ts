@@ -60,7 +60,9 @@ export async function applyMenuRoutes(items: MenuItem[]): Promise<void> {
         meta: { titleKey: item.labelKey, app: 'aistack', layout: 'app' }
       })
     )
-  // A page opened before the menu was read is on the catch-all: resolve it again for its title.
+  // A page opened before the menu was read is on the catch-all: resolve it again for its title. The first navigation
+  // may still be under way (it resolved its route before these were added).
+  await router.isReady()
   const { path, query, hash } = router.currentRoute.value
   if (path.startsWith('/app/aistack/')) await router.replace({ path, query, hash, force: true })
 }

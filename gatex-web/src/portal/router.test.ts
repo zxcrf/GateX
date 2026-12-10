@@ -49,10 +49,10 @@ describe('Portal AIStack routes', () => {
   })
 
   it('gives the menu’s AIStack pages their own title, also the one opened before the menu was read', async () => {
-    await router.push('/app/aistack/admin/gpu-instances?page=2')
-    expect(document.title).not.toContain('GPU 实例')
-
-    await applyMenuRoutes(toMenuItems(menuAnswer('platform_admin')))
+    // The menu arrives while the first navigation is under way.
+    const opened = router.push('/app/aistack/admin/gpu-instances?page=2')
+    const applied = applyMenuRoutes(toMenuItems(menuAnswer('platform_admin')))
+    await Promise.all([opened, applied])
     expect(document.title).toBe('GPU 实例 · AIStack')
     expect(router.currentRoute.value.fullPath).toBe('/app/aistack/admin/gpu-instances?page=2')
     expect(router.resolve('/app/aistack/admin/models/benchmark').meta.titleKey).toBe('nav.aistackBenchmarkTasks')
