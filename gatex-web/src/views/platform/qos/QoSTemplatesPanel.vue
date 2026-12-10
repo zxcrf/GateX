@@ -61,8 +61,8 @@
 
     <section class="space-y-3" data-test="qos-rules-cards">
       <h3 class="text-body font-medium text-fg">{{ t('qos.templates.rulesTitle') }}</h3>
-      <div class="grid grid-cols-1 gap-4 md:grid-cols-3">
-        <article v-for="n in [1, 2, 3]" :key="n" class="gx-card space-y-1.5 p-4">
+      <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+        <article v-for="n in [1, 2, 3, 4]" :key="n" class="gx-card space-y-1.5 p-4">
           <h4 class="font-medium text-fg">{{ t(`qos.templates.rule${n}Title`) }}</h4>
           <p class="text-caption leading-relaxed text-fg-muted">{{ t(`qos.templates.rule${n}Desc`, { defaultName: resolvedDefaultQueueName }) }}</p>
         </article>

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { CatalogListItem, CatalogSource } from '@/api/catalog'
 import type { ProviderItem } from '@/api/providers'
 import type { QoSModelMetrics, QoSQueue, QoSQueueMetrics } from '@/api/qos'
-import { buildPanoramaData, computePanoramaFocus } from '../qos/panoramaModel'
+import { buildPanoramaData, computePanoramaFocus, resolveQueueRejectionBreakdown } from '../qos/panoramaModel'
 
 const qItem = (id: number, code: string, name: string, priority: number, isDefault = false): QoSQueue => ({
   id,
@@ -315,5 +315,103 @@ describe('panoramaModel', () => {
     expect(idle.loadRatio).toBe(0)
     expect(idle.isHot).toBe(false)
     expect(res.summary.hotModelCount).toBe(1)
+  })
+
+  it('resolves explicit and legacy rejection breakdowns and sorts queue activeModels by inflight DESC', () => {
+    // Explicit breakdown fields (timeout_total=5 includes 2 overflows + 3 timeout rejections).
+    const explicit = resolveQueueRejectionBreakdown(
+      qMetric(1, 'rt', '实时队列', {
+        timeout_total: 5,
+        overflow_total: 2,
+        queue_full_total: 2,
+        rejected_total: 10,
+        timeout_rejected_total: 3,
+        busy_rejected_total: 4,
+        no_capacity_rejected_total: 1
+      })
+    )
+    expect(explicit).toEqual({
+      timeoutRejected: 3,
+      queueFull: 2,
+      busyRejected: 4,
+      noCapacityRejected: 1
+    })
+
+    // Legacy fallback when new breakdown fields are absent.
+    const legacy = resolveQueueRejectionBreakdown(
+      qMetric(2, 'default', '默认队列', {
+        timeout_total: 2,
+        queue_full_total: 1,
+        rejected_total: 7
+      })
+    )
+    expect(legacy).toEqual({
+      timeoutRejected: 2,
+      queueFull: 1,
+      busyRejected: 4,
+      noCapacityRejected: 0
+    })
+
+    const queues = [qItem(2, 'rt', '实时队列', 1), qItem(1, 'default', '默认队列', 3, true)]
+    const metrics: QoSModelMetrics[] = [
+      {
+        model_id: 10,
+        model_code: 'model-alpha',
+        effective_cm: 10,
+        raw_cm: 10,
+        passthrough: false,
+        debounce_pending: false,
+        effective_mode: 'enforce',
+        qos_override_enabled: false,
+        inflight_total: 3,
+        waiting_total: 0,
+        cm_changes_total: 0,
+        queues: [
+          qMetric(2, 'rt', '实时队列', {
+            inflight: 3,
+            timeout_total: 5,
+            queue_full_total: 2,
+            rejected_total: 10,
+            timeout_rejected_total: 3,
+            busy_rejected_total: 4,
+            no_capacity_rejected_total: 1
+          }),
+          qMetric(1, 'default', '默认队列')
+        ]
+      },
+      {
+        model_id: 20,
+        model_code: 'model-beta',
+        effective_cm: 10,
+        raw_cm: 10,
+        passthrough: false,
+        debounce_pending: false,
+        effective_mode: 'enforce',
+        qos_override_enabled: false,
+        inflight_total: 8,
+        waiting_total: 1,
+        cm_changes_total: 0,
+        queues: [
+          qMetric(2, 'rt', '实时队列', {
+            inflight: 8,
+            waiting: 1,
+            busy_rejected_total: 2,
+            rejected_total: 2
+          }),
+          qMetric(1, 'default', '默认队列')
+        ]
+      }
+    ]
+    const res = buildPanoramaData({ metrics, queues, catalogModels: [], providers: [] })
+    expect(res.summary.timeoutRejectedTotal).toBe(3)
+    expect(res.summary.queueFullTotal).toBe(2)
+    expect(res.summary.busyRejectedTotal).toBe(6)
+    expect(res.summary.noCapacityRejectedTotal).toBe(1)
+
+    const rtQueue = res.queues.find((q) => q.queue.id === 2)!
+    expect(rtQueue.activeModels.map((x) => [x.model_code, x.inflight])).toEqual([
+      ['model-beta', 8],
+      ['model-alpha', 3]
+    ])
   })
 })

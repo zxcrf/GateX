@@ -72,3 +72,71 @@ func TestValidateUpdateTemplate_AllowsCodeChangeAndChecksFormat(t *testing.T) {
 	inBad.Code = &badCode
 	require.ErrorIs(t, ValidateUpdateTemplate(&inBad), ErrInvalidInput)
 }
+
+func TestValidateWaitSeconds_AllowsArbitraryPositiveInt(t *testing.T) {
+	for _, wait := range []int{120, 3600} {
+		inCreate := CreateQueueInput{
+			Code:           "slow_queue",
+			Name:           "慢模型队列",
+			Priority:       2,
+			MaxWaitSeconds: wait,
+			OverflowMode:   OverflowRetryPool,
+			MinPct:         10,
+			MaxPct:         50,
+		}
+		require.NoError(t, ValidateCreateQueue(&inCreate))
+
+		inUpdate := UpdateQueueInput{
+			Name:           "慢模型队列",
+			Priority:       2,
+			MaxWaitSeconds: wait,
+			OverflowMode:   OverflowRetryPool,
+			MaxPct:         100,
+		}
+		require.NoError(t, ValidateUpdateQueue(&inUpdate, true))
+
+		inTpl := CreateTemplateInput{
+			Code:                  "slow_tpl",
+			Name:                  "慢模型模板",
+			DefaultPriority:       2,
+			DefaultMaxWaitSeconds: wait,
+			DefaultOverflowMode:   OverflowRetryPool,
+			DefaultMinPct:         10,
+			DefaultMaxPct:         50,
+		}
+		require.NoError(t, ValidateCreateTemplate(&inTpl))
+	}
+
+	for _, badWait := range []int{0, -5} {
+		badCreate := CreateQueueInput{
+			Code:           "bad_queue",
+			Name:           "无效等待",
+			Priority:       2,
+			MaxWaitSeconds: badWait,
+			OverflowMode:   OverflowRetryPool,
+			MinPct:         10,
+			MaxPct:         50,
+		}
+		require.ErrorIs(t, ValidateCreateQueue(&badCreate), ErrInvalidInput)
+
+		badUpdate := UpdateQueueInput{
+			Name:           "无效等待",
+			Priority:       2,
+			MaxWaitSeconds: badWait,
+			OverflowMode:   OverflowRetryPool,
+			MaxPct:         100,
+		}
+		require.ErrorIs(t, ValidateUpdateQueue(&badUpdate, true), ErrInvalidInput)
+
+		badTpl := CreateTemplateInput{
+			Code:                  "bad_tpl",
+			Name:                  "无效模板",
+			DefaultPriority:       2,
+			DefaultMaxWaitSeconds: badWait,
+			DefaultOverflowMode:   OverflowRetryPool,
+			DefaultMinPct:         10,
+			DefaultMaxPct:         50,
+		}
+		require.ErrorIs(t, ValidateCreateTemplate(&badTpl), ErrInvalidInput)
+	}
+}

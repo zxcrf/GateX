@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"strings"
 	"time"
@@ -42,7 +43,7 @@ const (
 	MinPriority    = 1
 	MaxPriority    = 4
 	MinWaitSeconds = 1
-	MaxWaitSeconds = 45
+	MaxWaitSeconds = math.MaxInt32
 	MaxAgeDelayMs  = int64(10_000)
 
 	StreamPingDelay                  = 12 * time.Second
@@ -273,29 +274,32 @@ type ModelCapacityDetail struct {
 
 // QueueMetrics reports real-time and cumulative QoS stats for one queue on a model.
 type QueueMetrics struct {
-	QueueID              int64   `json:"queue_id"`
-	QueueCode            string  `json:"queue_code"`
-	QueueName            string  `json:"queue_name"`
-	Priority             int     `json:"priority"`
-	IsDefault            bool    `json:"is_default"`
-	MinPct               int     `json:"min_pct"`
-	MaxPct               int     `json:"max_pct"`
-	MinSlots             int     `json:"min_slots"`
-	MaxSlots             int     `json:"max_slots"`
-	HardReserve          bool    `json:"hard_reserve"`
-	Inflight             int64   `json:"inflight"`
-	Waiting              int64   `json:"waiting"`
-	AdmittedTotal        int64   `json:"admitted_total"`
-	EnqueuedTotal        int64   `json:"enqueued_total"`
-	TimeoutTotal         int64   `json:"timeout_total"`
-	OverflowTotal        int64   `json:"overflow_total"`
-	QueueFullTotal       int64   `json:"queue_full_total"`
-	RejectedTotal        int64   `json:"rejected_total"`
-	ShadowTotal          int64   `json:"shadow_total"`
-	ShadowWouldBlock     int64   `json:"shadow_would_block_total"`
-	ShadowWouldBlockRate float64 `json:"shadow_would_block_rate"`
-	WaitP50Ms            int64   `json:"wait_p50_ms"`
-	WaitP95Ms            int64   `json:"wait_p95_ms"`
+	QueueID                 int64   `json:"queue_id"`
+	QueueCode               string  `json:"queue_code"`
+	QueueName               string  `json:"queue_name"`
+	Priority                int     `json:"priority"`
+	IsDefault               bool    `json:"is_default"`
+	MinPct                  int     `json:"min_pct"`
+	MaxPct                  int     `json:"max_pct"`
+	MinSlots                int     `json:"min_slots"`
+	MaxSlots                int     `json:"max_slots"`
+	HardReserve             bool    `json:"hard_reserve"`
+	Inflight                int64   `json:"inflight"`
+	Waiting                 int64   `json:"waiting"`
+	AdmittedTotal           int64   `json:"admitted_total"`
+	EnqueuedTotal           int64   `json:"enqueued_total"`
+	TimeoutTotal            int64   `json:"timeout_total"`
+	OverflowTotal           int64   `json:"overflow_total"`
+	QueueFullTotal          int64   `json:"queue_full_total"`
+	RejectedTotal           int64   `json:"rejected_total"`
+	TimeoutRejectedTotal    int64   `json:"timeout_rejected_total"`
+	BusyRejectedTotal       int64   `json:"busy_rejected_total"`
+	NoCapacityRejectedTotal int64   `json:"no_capacity_rejected_total"`
+	ShadowTotal             int64   `json:"shadow_total"`
+	ShadowWouldBlock        int64   `json:"shadow_would_block_total"`
+	ShadowWouldBlockRate    float64 `json:"shadow_would_block_rate"`
+	WaitP50Ms               int64   `json:"wait_p50_ms"`
+	WaitP95Ms               int64   `json:"wait_p95_ms"`
 }
 
 // ModelMetrics reports live concurrency and queue metrics for one published model.
@@ -505,7 +509,7 @@ func validateQueueCommon(prio, waitSec int, overflow string, minPct, maxPct, per
 		return "", invalid("priority", "must be between 1 and 4")
 	}
 	if waitSec < MinWaitSeconds || waitSec > MaxWaitSeconds {
-		return "", invalid("max_wait_seconds", "must be between 1 and 45")
+		return "", invalid("max_wait_seconds", "must be a positive integer (>= 1)")
 	}
 	ov := strings.ToLower(strings.TrimSpace(overflow))
 	if !ValidOverflowMode(ov) {

@@ -651,3 +651,87 @@ func TestRedisLua_ZeroCapacityOverflowAndSwitchModelSlot(t *testing.T) {
 
 	_ = strconv.Itoa(1)
 }
+
+func TestRedisLua_RejectionBreakdownCounters(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	svc, _, _ := newTestQoSRedis(t, Options{
+		WakeupPollInterval: 15 * time.Millisecond,
+		MetricsCacheTTL:    -1,
+		Now:                func() time.Time { return now },
+	})
+	qFB := &Queue{ID: 1, Code: "realtime", Priority: 1, MaxWaitSeconds: 1, OverflowMode: OverflowFallback, MinPct: 50, MaxPct: 100, Enabled: true}
+	qDef := &Queue{ID: 2, Code: "default", Priority: 3, MaxWaitSeconds: 1, OverflowMode: OverflowRetryPool, MinPct: 50, MaxPct: 100, Enabled: true, IsDefault: true}
+
+	snap := makeTestSnapshot(ModeEnforce, []*Queue{qFB, qDef}, "model-full", 1, false)
+	snap.Models["model-zero"] = &ModelSnapshot{
+		ID:        2,
+		Code:      "model-zero",
+		QoSMode:   ModeInherit,
+		Overrides: make(map[int64]OverrideQuota),
+	}
+	snap.ModelsByID[2] = snap.Models["model-zero"]
+	snap.KeyBindings[20] = APIKeyBindingSnapshot{QueueID: &qFB.ID}
+	require.NoError(t, svc.ReplaceSnapshotForTest(context.Background(), snap))
+
+	ctx := context.Background()
+
+	// 1. zero_capacity reject -> NoCapacityRejectedTotal == 1.
+	_, err := svc.Admit(ctx, AdmitRequest{NativeUserID: 1, APIKeyID: 10, ModelCode: "model-zero"})
+	var aerr *AdmitError
+	require.ErrorAs(t, err, &aerr)
+	require.Equal(t, ErrKindNoCapacity, aerr.Kind)
+
+	// Occupy the single slot on model-full using qDef.
+	holder, err := svc.Admit(ctx, AdmitRequest{NativeUserID: 1, APIKeyID: 10, ModelCode: "model-full"})
+	require.NoError(t, err)
+	defer holder.Release()
+
+	// 2. NonBlocking SwitchModelSlot onto full model-full -> BusyRejectedTotal == 1, TimeoutTotal == 0.
+	_, err = svc.SwitchModelSlot(ctx, AdmitRequest{NativeUserID: 1, APIKeyID: 11, ModelCode: "model-full"}, nil, nil)
+	require.ErrorAs(t, err, &aerr)
+	require.Equal(t, ErrKindQueueTimeout, aerr.Kind)
+
+	// 3. Blocking timeout on OverflowRetryPool queue -> TimeoutTotal == 1, TimeoutRejectedTotal == 1.
+	_, err = svc.Admit(ctx, AdmitRequest{NativeUserID: 1, APIKeyID: 12, ModelCode: "model-full"})
+	require.ErrorAs(t, err, &aerr)
+	require.Equal(t, ErrKindQueueTimeout, aerr.Kind)
+
+	// 4. Blocking timeout on OverflowFallback queue -> ActionOverflowFallback (OverflowTotal == 1, TimeoutRejectedTotal == 0).
+	fbRes, err := svc.Admit(ctx, AdmitRequest{NativeUserID: 1, APIKeyID: 20, ModelCode: "model-full"})
+	require.NoError(t, err)
+	require.Equal(t, ActionOverflowFallback, fbRes.Action)
+	fbRes.Release()
+
+	met := svc.Metrics(ctx)
+	byModel := make(map[string]map[string]QueueMetrics, len(met.Models))
+	for _, m := range met.Models {
+		qm := make(map[string]QueueMetrics, len(m.Queues))
+		for _, q := range m.Queues {
+			require.Equal(t,
+				q.TimeoutRejectedTotal+q.QueueFullTotal+q.BusyRejectedTotal+q.NoCapacityRejectedTotal,
+				q.RejectedTotal,
+				"rejected_total invariant failed for model=%s queue=%s", m.ModelCode, q.QueueCode,
+			)
+			qm[q.QueueCode] = q
+		}
+		byModel[m.ModelCode] = qm
+	}
+
+	zDef := byModel["model-zero"]["default"]
+	require.Equal(t, int64(1), zDef.NoCapacityRejectedTotal)
+	require.Equal(t, int64(1), zDef.RejectedTotal)
+
+	fDef := byModel["model-full"]["default"]
+	require.Equal(t, int64(1), fDef.BusyRejectedTotal)
+	require.Equal(t, int64(1), fDef.TimeoutTotal)
+	require.Equal(t, int64(1), fDef.TimeoutRejectedTotal)
+	require.Equal(t, int64(0), fDef.QueueFullTotal)
+	require.Equal(t, int64(0), fDef.NoCapacityRejectedTotal)
+	require.Equal(t, int64(2), fDef.RejectedTotal)
+
+	fFB := byModel["model-full"]["realtime"]
+	require.Equal(t, int64(1), fFB.TimeoutTotal)
+	require.Equal(t, int64(1), fFB.OverflowTotal)
+	require.Equal(t, int64(0), fFB.TimeoutRejectedTotal)
+	require.Equal(t, int64(0), fFB.RejectedTotal)
+}

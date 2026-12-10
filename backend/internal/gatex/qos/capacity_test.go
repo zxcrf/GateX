@@ -220,3 +220,101 @@ func TestCapacityTracker_ZeroRevivalImmediateAndStagedUpwardNoReset(t *testing.T
 	require.Equal(t, 30, res.EffectiveCM)
 	require.False(t, res.DebouncePending)
 }
+
+func TestComputeRawCapacity_ModelRateLimits(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0).UTC()
+	future := now.Add(10 * time.Minute).Format(time.RFC3339)
+	past := now.Add(-10 * time.Minute).Format(time.RFC3339)
+
+	// parseModelRateLimits handles empty, {}, malformed JSON, object entries, and bare RFC3339 strings.
+	require.Nil(t, parseModelRateLimits(nil))
+	require.Nil(t, parseModelRateLimits([]byte("{}")))
+	require.Nil(t, parseModelRateLimits([]byte("not-json")))
+	parsed := parseModelRateLimits([]byte(`{
+		"DeepSeek-R1": {"rate_limit_reset_at": "` + future + `"},
+		"Expired-Model": {"rate_limit_reset_at": "` + past + `"},
+		"Bare-Scope": "` + future + `",
+		"Bad-Entry": {"rate_limit_reset_at": "invalid-time"}
+	}`))
+	require.Len(t, parsed, 3)
+	require.True(t, now.Before(parsed["deepseek-r1"]))
+	require.False(t, now.Before(parsed["expired-model"]))
+	require.True(t, now.Before(parsed["bare-scope"]))
+
+	// Model A's upstream_model is rate-limited on Account 1, while Account 2 remains healthy.
+	modelA := &ModelSnapshot{
+		ID:   1,
+		Code: "model-a",
+		PrimarySources: []ModelPrimarySourceState{
+			{
+				AccountID:       1,
+				UpstreamModel:   "DeepSeek-R1",
+				Status:          "active",
+				Schedulable:     true,
+				Concurrency:     100,
+				ModelRateLimits: parsed,
+			},
+			{
+				AccountID:     2,
+				UpstreamModel: "DeepSeek-R1",
+				Status:        "active",
+				Schedulable:   true,
+				Concurrency:   50,
+			},
+		},
+	}
+	cm, pt, srcs := modelA.ComputeRawCapacity(now)
+	require.Equal(t, 50, cm)
+	require.False(t, pt)
+	require.Len(t, srcs, 2)
+	require.False(t, srcs[0].Counted)
+	require.Equal(t, "unschedulable", srcs[0].Health)
+	require.True(t, srcs[1].Counted)
+	require.Equal(t, "healthy", srcs[1].Health)
+
+	// Model B sharing Account 1 with a different (or expired) upstream_model stays healthy.
+	modelB := &ModelSnapshot{
+		ID:   2,
+		Code: "model-b",
+		PrimarySources: []ModelPrimarySourceState{
+			{
+				AccountID:       1,
+				UpstreamModel:   "Expired-Model",
+				Status:          "active",
+				Schedulable:     true,
+				Concurrency:     100,
+				ModelRateLimits: parsed,
+			},
+		},
+	}
+	cmB, _, srcsB := modelB.ComputeRawCapacity(now)
+	require.Equal(t, 100, cmB)
+	require.True(t, srcsB[0].Counted)
+	require.Equal(t, "healthy", srcsB[0].Health)
+
+	// Family key ("claude-fable-5") and account-wide credit key ("aicredits") also exclude matching models.
+	fableLimits := parseModelRateLimits([]byte(`{"claude-fable-5": {"rate_limit_reset_at": "` + future + `"}}`))
+	modelFable := &ModelSnapshot{
+		ID:   3,
+		Code: "claude-fable-5-1m",
+		PrimarySources: []ModelPrimarySourceState{
+			{AccountID: 3, UpstreamModel: "claude-fable-5[1m]", Status: "active", Schedulable: true, Concurrency: 40, ModelRateLimits: fableLimits},
+		},
+	}
+	cmF, _, srcsF := modelFable.ComputeRawCapacity(now)
+	require.Equal(t, 0, cmF)
+	require.False(t, srcsF[0].Counted)
+	require.Equal(t, "unschedulable", srcsF[0].Health)
+
+	creditLimits := parseModelRateLimits([]byte(`{"AICredits": {"rate_limit_reset_at": "` + future + `"}}`))
+	modelCredits := &ModelSnapshot{
+		ID:   4,
+		Code: "glm-5.3",
+		PrimarySources: []ModelPrimarySourceState{
+			{AccountID: 4, UpstreamModel: "glm-5.3", Status: "active", Schedulable: true, Concurrency: 40, ModelRateLimits: creditLimits},
+		},
+	}
+	cmC, _, srcsC := modelCredits.ComputeRawCapacity(now)
+	require.Equal(t, 0, cmC)
+	require.False(t, srcsC[0].Counted)
+}

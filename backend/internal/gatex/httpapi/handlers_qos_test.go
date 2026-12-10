@@ -57,7 +57,7 @@ func TestQoSErrorMappingAndInputPayload(t *testing.T) {
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest(http.MethodPost, "/admin/qos/queues", nil)
-	qosFail(c, &qos.InputError{Field: "max_wait_seconds", Reason: "must be between 1 and 45"})
+	qosFail(c, &qos.InputError{Field: "max_wait_seconds", Reason: "must be a positive integer (>= 1)"})
 	require.Equal(t, http.StatusBadRequest, w.Code)
 	var body response.Response
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
@@ -65,7 +65,7 @@ func TestQoSErrorMappingAndInputPayload(t *testing.T) {
 	dataMap, ok := body.Data.(map[string]any)
 	require.True(t, ok)
 	require.Equal(t, "max_wait_seconds", dataMap["field"])
-	require.Equal(t, "must be between 1 and 45", dataMap["reason"])
+	require.Equal(t, "must be a positive integer (>= 1)", dataMap["reason"])
 }
 
 func TestQoSEndpointsValidationAndTeamIsolation(t *testing.T) {

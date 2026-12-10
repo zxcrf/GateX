@@ -25,16 +25,40 @@
           <span class="gx-btn-icon inline-flex"><GxIcon name="serverNode" /></span>
           <span>{{ t('qos.actions.panorama') }}</span>
         </button>
-        <GxButton
-          variant="filled"
-          :loading="metrics.loading.value"
-          :title="t('qos.actions.refresh')"
-          :aria-label="t('qos.actions.refresh')"
-          data-test="qos-refresh-metrics"
-          @click="refreshAll"
-        >
-          <template #icon><GxIcon name="refresh" /></template>
-        </GxButton>
+        <div class="qos-refresh-pill" data-test="qos-refresh-group">
+          <button
+            type="button"
+            :aria-pressed="autoRefresh"
+            :aria-label="t('qos.panorama.autoRefresh')"
+            :title="t('qos.panorama.autoRefreshToggleHint')"
+            :class="['qos-refresh-toggle', autoRefresh && 'is-active']"
+            data-test="qos-auto-refresh"
+            @click="autoRefresh = !autoRefresh"
+          >
+            <span :class="['h-1.5 w-1.5 shrink-0 rounded-full', autoRefresh ? 'bg-success-500' : 'bg-ink-300']" aria-hidden="true" />
+            <span>{{ autoRefresh ? t('qos.panorama.autoRefreshOn') : t('qos.panorama.autoRefreshPaused') }}</span>
+            <span
+              v-if="updatedAt"
+              class="text-caption tabular-nums text-fg-muted max-sm:hidden"
+              data-test="qos-updated-at"
+            >
+              · {{ updatedAt }}
+            </span>
+          </button>
+          <span class="my-1 mx-0.5 w-px bg-border" aria-hidden="true" />
+          <button
+            type="button"
+            :disabled="manualRefreshing"
+            :title="t('qos.actions.refresh')"
+            :aria-label="t('qos.actions.refresh')"
+            class="qos-refresh-btn"
+            data-test="qos-refresh-metrics"
+            @click="manualReload"
+          >
+            <GxSpinner v-if="manualRefreshing" size="sm" color="current" />
+            <GxIcon v-else name="refresh" size="14px" />
+          </button>
+        </div>
       </template>
     </PageHeader>
 
@@ -69,7 +93,14 @@
       <MetricCard
         :title="t('qos.summary.blockedTotal')"
         :value="String(queueTotals.rejected)"
-        :sub="t('qos.summary.blockedSub', { timeout: queueTotals.timeout, queueFull: queueTotals.queueFull })"
+        :sub="
+          t('qos.summary.blockedSub', {
+            timeout: queueTotals.timeoutRejected,
+            queueFull: queueTotals.queueFull,
+            busy: queueTotals.busyRejected,
+            noCap: queueTotals.noCapacityRejected
+          })
+        "
         icon="warning"
       />
     </div>
@@ -169,8 +200,36 @@
 
             <template #cell-live="{ row }">
               <div class="flex flex-wrap items-center gap-1.5" data-test="qos-row-live">
-                <span class="tabular-nums text-fg">{{ liveOf(row.id).inflight }} / {{ liveOf(row.id).waiting }}</span>
+                <GxTooltip v-if="modelBreakdownOf(row.id).items.length > 0" width-class="w-72" class="!ml-0">
+                  <template #trigger>
+                    <span class="cursor-help font-medium tabular-nums text-fg underline decoration-ink-300 decoration-dotted underline-offset-4">
+                      {{ t('qos.liveInflight', { n: liveOf(row.id).inflight }) }}
+                    </span>
+                  </template>
+                  <div class="space-y-1 text-caption text-white">
+                    <div class="font-medium text-white/90">{{ t('qos.liveBreakdownTitle') }}</div>
+                    <div
+                      v-for="item in modelBreakdownOf(row.id).items"
+                      :key="item.modelCode"
+                      class="flex items-center justify-between gap-3 tabular-nums"
+                    >
+                      <span class="truncate font-mono text-white/90">{{ item.modelCode }}</span>
+                      <span class="shrink-0 text-white">
+                        {{
+                          item.passthrough
+                            ? t('qos.liveBreakdownUnlimited', { inflight: item.inflight })
+                            : t('qos.liveBreakdownSlots', { inflight: item.inflight, min: item.minSlots, max: item.maxSlots })
+                        }}{{ item.waiting > 0 ? ` · ${t('qos.waitingBadge', { n: item.waiting })}` : '' }}
+                      </span>
+                    </div>
+                    <div v-if="modelBreakdownOf(row.id).hiddenCount > 0" class="text-white/70">
+                      {{ t('qos.liveBreakdownMore', { n: modelBreakdownOf(row.id).hiddenCount }) }}
+                    </div>
+                  </div>
+                </GxTooltip>
+                <span v-else class="font-medium tabular-nums text-fg">{{ t('qos.liveInflight', { n: liveOf(row.id).inflight }) }}</span>
                 <GxTag v-if="liveOf(row.id).waiting > 0" tone="warning">{{ t('qos.waitingBadge', { n: liveOf(row.id).waiting }) }}</GxTag>
+                <span v-else class="text-caption tabular-nums text-fg-muted">{{ t('qos.liveWaitingZero') }}</span>
               </div>
             </template>
 
@@ -260,7 +319,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import axios from 'axios'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRouter } from 'vue-router'
 import { errorMessage } from '@/api/errors'
@@ -277,11 +337,12 @@ import {
   type QoSQueue
 } from '@/api/qos'
 import { listRoutingPolicies } from '@/api/routingPolicies'
-import { GxAlert, GxButton, GxConfirmDialog, GxDataTable, GxTag, GxToggle, GxTooltip, useToast, type Column } from '@/components/base'
+import { GxAlert, GxButton, GxConfirmDialog, GxDataTable, GxSpinner, GxTag, GxToggle, GxTooltip, useToast, type Column } from '@/components/base'
 import { MetricCard, Page, PageHeader, RowActions, RowActionsProvider, TableEmpty, type RowMenuItem } from '@/components/house'
 import { GxIcon } from '@/components/icons'
 import { useAsyncResource } from '@/composables/useAsyncResource'
-import { buildPanoramaData, fetchAllProviders, fetchAllPublishedCatalogModels } from './qos/panoramaModel'
+import { usePolling } from '@/composables/usePolling'
+import { buildPanoramaData, fetchAllProviders, fetchAllPublishedCatalogModels, resolveQueueRejectionBreakdown } from './qos/panoramaModel'
 import QoSQueueDrawer from './qos/QoSQueueDrawer.vue'
 import QoSQueueKeysDrawer from './qos/QoSQueueKeysDrawer.vue'
 import QoSTemplatesPanel from './qos/QoSTemplatesPanel.vue'
@@ -306,12 +367,36 @@ const supply = useAsyncResource(async (signal) => {
   return { catalogModels, providers }
 })
 
+const POLL_MS = 10_000
+const isCanceled = (e: unknown): boolean => axios.isCancel(e) || (e as { code?: string } | null)?.code === 'ERR_CANCELED'
+const nowClock = () =>
+  new Date().toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' })
+
 const activeTab = ref<QoSTab>('queues')
 const pendingMode = ref<'off' | 'enforce' | null>(null)
 const savingMode = ref(false)
+const autoRefresh = ref(true)
+const manualRefreshing = ref(false)
+const updatedAt = ref('')
 const busyIds = reactive(new Set<number>())
 const queueDrawer = reactive<{ open: boolean; target: QoSQueue | null }>({ open: false, target: null })
 const keysDrawer = reactive<{ open: boolean; target: QoSQueue | null }>({ open: false, target: null })
+
+let liveSeq = 0
+let liveController: AbortController | null = null
+
+watch(
+  () => metrics.data.value?.collected_at,
+  (ts) => {
+    if (ts) updatedAt.value = nowClock()
+  },
+  { immediate: true }
+)
+
+onBeforeUnmount(() => {
+  liveSeq++
+  liveController?.abort()
+})
 
 const currentMode = computed<QoSGlobalMode>(() => settings.data.value?.global_mode ?? 'off')
 const isQueueEnabled = computed(() => currentMode.value === 'enforce')
@@ -376,6 +461,9 @@ const queueTotals = computed(() => {
   let timeout = 0
   let queueFull = 0
   let rejected = 0
+  let timeoutRejected = 0
+  let busyRejected = 0
+  let noCapacityRejected = 0
   for (const m of modelList.value) {
     for (const q of m.queues ?? []) {
       enqueued += q.enqueued_total
@@ -383,9 +471,13 @@ const queueTotals = computed(() => {
       timeout += q.timeout_total
       queueFull += q.queue_full_total
       rejected += q.rejected_total
+      const bd = resolveQueueRejectionBreakdown(q)
+      timeoutRejected += bd.timeoutRejected
+      busyRejected += bd.busyRejected
+      noCapacityRejected += bd.noCapacityRejected
     }
   }
-  return { enqueued, overflow, timeout, queueFull, rejected }
+  return { enqueued, overflow, timeout, queueFull, rejected, timeoutRejected, busyRejected, noCapacityRejected }
 })
 
 const liveByQueue = computed(() => {
@@ -402,6 +494,37 @@ const liveByQueue = computed(() => {
 })
 
 const liveOf = (queueId: number) => liveByQueue.value.get(queueId) ?? { inflight: 0, waiting: 0 }
+
+interface QueueModelBreakdownItem {
+  modelCode: string
+  inflight: number
+  waiting: number
+  minSlots: number
+  maxSlots: number
+  passthrough: boolean
+}
+
+function modelBreakdownOf(queueId: number): { items: QueueModelBreakdownItem[]; hiddenCount: number } {
+  const all: QueueModelBreakdownItem[] = []
+  for (const m of modelList.value) {
+    if (m.effective_mode === 'off') continue
+    const qm = (m.queues ?? []).find((q) => q.queue_id === queueId)
+    if (!qm) continue
+    all.push({
+      modelCode: m.model_code,
+      inflight: qm.inflight,
+      waiting: qm.waiting,
+      minSlots: qm.min_slots,
+      maxSlots: qm.max_slots,
+      passthrough: m.passthrough
+    })
+  }
+  all.sort((a, b) => b.inflight - a.inflight || b.waiting - a.waiting || a.modelCode.localeCompare(b.modelCode))
+  return {
+    items: all.slice(0, 8),
+    hiddenCount: Math.max(0, all.length - 8)
+  }
+}
 
 const hotModels = computed<QoSModelMetrics[]>(() =>
   modelList.value
@@ -491,9 +614,51 @@ function openPanorama(modelId: number | null): void {
   void router.push('/platform/qos-queues/panorama')
 }
 
-function refreshAll(): void {
-  void Promise.all([settings.reload(), metrics.reload(), queues.reload(), supply.reload()])
+async function refreshLive(silent: boolean): Promise<boolean> {
+  const id = ++liveSeq
+  liveController?.abort()
+  liveController = new AbortController()
+  try {
+    const signal = liveController.signal
+    const [settingsRes, metricsRes, queuesRes, catalogModels, providers] = await Promise.all([
+      getQoSSettings(signal),
+      getQoSMetrics(signal),
+      listQoSQueues(signal),
+      fetchAllPublishedCatalogModels(signal).catch(() => []),
+      fetchAllProviders(signal).catch(() => [])
+    ])
+    if (id !== liveSeq) return true
+    settings.data.value = settingsRes
+    settings.error.value = null
+    metrics.data.value = metricsRes
+    metrics.error.value = null
+    queues.data.value = queuesRes
+    queues.error.value = null
+    supply.data.value = { catalogModels, providers }
+    supply.error.value = null
+    updatedAt.value = nowClock()
+    return true
+  } catch (err) {
+    if (id !== liveSeq || isCanceled(err)) return true
+    if (!silent) toast.error(errorMessage(err))
+    return false
+  }
 }
+
+async function manualReload(): Promise<void> {
+  if (manualRefreshing.value) return
+  manualRefreshing.value = true
+  try {
+    await refreshLive(false)
+  } finally {
+    manualRefreshing.value = false
+  }
+}
+
+usePolling(async () => {
+  if (!autoRefresh.value || queueDrawer.open || keysDrawer.open) return true
+  return await refreshLive(true)
+}, POLL_MS)
 
 function policyLabel(q: QoSQueue): string {
   if (q.routing_policy_name) return q.routing_policy_name
@@ -587,5 +752,67 @@ function onTemplatesReload(): void {
 .qos-topo-btn:hover {
   background: var(--color-primary-bg-hover);
   border-color: var(--color-primary-hover);
+}
+
+.qos-refresh-pill {
+  display: inline-flex;
+  align-items: stretch;
+  height: var(--control-height);
+  padding: 2px;
+  border-radius: var(--border-radius);
+  background: var(--segmented-track-bg);
+}
+
+.qos-refresh-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 9px;
+  border-radius: var(--border-radius-sm);
+  font-size: var(--font-size);
+  line-height: calc(var(--control-height) - 4px);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 0.14s ease,
+    color 0.14s ease,
+    box-shadow 0.14s ease;
+}
+
+.qos-refresh-toggle:hover:not(.is-active) {
+  color: var(--color-text);
+  background: var(--segmented-item-hover-bg);
+}
+
+.qos-refresh-toggle.is-active {
+  color: var(--color-text);
+  background: var(--segmented-item-selected-bg);
+  box-shadow: var(--box-shadow-tertiary);
+}
+
+.qos-refresh-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(var(--control-height) - 4px);
+  border-radius: var(--border-radius-sm);
+  color: var(--icon);
+  cursor: pointer;
+  transition:
+    background-color 0.14s ease,
+    color 0.14s ease,
+    box-shadow 0.14s ease;
+}
+
+.qos-refresh-btn:hover:not(:disabled) {
+  color: var(--color-text);
+  background: var(--segmented-item-selected-bg);
+  box-shadow: var(--box-shadow-tertiary);
+}
+
+.qos-refresh-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
 }
 </style>
