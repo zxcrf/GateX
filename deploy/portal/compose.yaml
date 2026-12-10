@@ -1,0 +1,101 @@
+# GateX and AIStack behind one address. Started by deploy.sh, which writes .env. Only `web` is published.
+name: gatex-portal
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${PG_PASSWORD:?}
+      POSTGRES_DB: aistack
+    volumes: ["pgdata:/var/lib/postgresql/data", "./out/shared-db:/shared-db:ro"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "aistack"]
+      interval: 3s
+      retries: 40
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?}", "--appendonly", "yes"]
+    volumes: ["redisdata:/data"]
+
+  gatex:
+    build: {context: out/gatex, dockerfile: ../../gatex.Dockerfile}
+    image: gatex-portal-gatex:${GATEX_VERSION:-latest}
+    restart: unless-stopped
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_started}
+    environment:
+      AUTO_SETUP: "true"
+      DATA_DIR: /data
+      DATABASE_HOST: postgres
+      DATABASE_PORT: "5432"
+      DATABASE_USER: ${GATEX_DB_USER:-gatex_app}
+      DATABASE_PASSWORD: ${GATEX_DB_PASSWORD:?}
+      DATABASE_DBNAME: ${GATEX_DB_NAME:-aistack}
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:?}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?}
+      JWT_SECRET: ${JWT_SECRET:?}
+      TOTP_ENCRYPTION_KEY: ${TOTP_KEY:?}
+      JWT_ACCESS_TOKEN_EXPIRE_MINUTES: "15"
+      SERVER_HOST: 0.0.0.0
+      SERVER_PORT: "8080"
+      TZ: Asia/Shanghai
+      PRICING_FALLBACK_FILE: /app/model_prices.json
+      PRICING_DATA_DIR: /data
+      GATEX_CONTEXT_PATH: /gatex
+      # The sign-in both share: AIStack's key, AIStack's cookies.
+      GATEX_SHARED_SESSION_ENABLED: ${GATEX_SHARED_SESSION:-true}
+      GATEX_SHARED_SESSION_SIGNING_KEY: ${SIGNING_KEY:?}
+      GATEX_SHARED_SESSION_COOKIE_SECURE: ${COOKIE_SECURE:?}
+      # Model providers can be made from AIStack's GPUStack deployments.
+      GATEX_AISTACK_BASE_URL: http://aistack:8080/token
+    volumes: ["gatexdata:/data"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
+      interval: 5s
+      retries: 60
+
+  aistack:
+    build: {context: out/aistack, dockerfile: ../../aistack.Dockerfile}
+    image: gatex-portal-aistack:${AISTACK_VERSION:-latest}
+    restart: unless-stopped
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_started}
+    # On top of config.yaml, AIStack's config.example.yaml.
+    environment:
+      APP_ENVIRONMENT: ${AISTACK_ENVIRONMENT:?}
+      APP_SETTINGS_SECRET_ENCRYPTION_KEY: ${AISTACK_SETTINGS_KEY:?}
+      HTTP_EXTERNAL_URL: ${PUBLIC_URL:?}/token
+      CORS_ALLOWED_ORIGINS: ${PUBLIC_URL:?}
+      DATABASE_URL: postgres://postgres:${PG_PASSWORD:?}@postgres:5432/aistack?sslmode=disable
+      REDIS_URL: redis://:${REDIS_PASSWORD:?}@redis:6379/5
+      AUTH_SIGNING_KEY: ${SIGNING_KEY:?}
+      AUTH_COOKIE_SECURE: ${COOKIE_SECURE:?}
+      # People sign in at GateX.
+      AUTH_LOGIN_URL: /app/gatex/login
+      VERIFICATION_HMAC_KEY: ${AISTACK_HMAC_KEY:?}
+      # GateX is the gateway; AIStack's built-in one stays off.
+      HIMETER_ENABLED: "false"
+      DATA_CLASSIFICATION_ENABLED: "false"
+      SWAGGER_ENABLED: "false"
+      TZ: Asia/Shanghai
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/token/api/v1/config/public"]
+      interval: 5s
+      retries: 60
+
+  web:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [gatex, aistack]
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "./out/micro:/srv/aistack:ro"]
+    ports: ["${HTTP_PORT:-38080}:80"]
+volumes:
+  pgdata: {}
+  redisdata: {}
+  gatexdata: {}

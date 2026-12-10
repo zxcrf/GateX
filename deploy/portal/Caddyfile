@@ -1,0 +1,27 @@
+# One address for both. HTTPS is left to whatever stands in front (a gateway, an ingress, another Caddy).
+{
+	auto_https off
+	admin off
+	servers {
+		trusted_proxies static private_ranges
+	}
+}
+
+:80 {
+	encode zstd gzip
+	handle_path /remotes/aistack/* {
+		root * /srv/aistack
+		header Cache-Control no-cache
+		file_server
+	}
+	handle /token/api/* {
+		reverse_proxy aistack:8080 {
+			flush_interval -1
+		}
+	}
+	handle {
+		reverse_proxy gatex:8080 {
+			flush_interval -1
+		}
+	}
+}

@@ -191,6 +191,25 @@ npm run build
 
 ## 5. 生产部署步骤
 
+### 5.0 一键部署
+
+`deploy/portal/` 里的脚本把本节的步骤全部做完，适合新机器或测试环境：
+
+```bash
+# 有代码的机器（go、node 22、pnpm、npm）；AIStack 在 feat/portal-micro-entry 分支
+cd <GATEX_REPO>/deploy/portal
+AISTACK_REPO=<AISTACK_REPO> ./build.sh               # ARM 服务器加 ARCH=arm64
+
+# 服务器（只要 Docker 和 compose v2）：把 deploy/portal 整个目录拷过去
+PUBLIC_URL=https://gatex.example.com ADMIN_EMAIL=admin@example.com ./deploy.sh
+```
+
+- 对外只开一个端口 `HTTP_PORT`（默认 38080），是 http；https 由前面的网关做，把整个域名转过来即可。
+- 第一次会生成 `.env`（密码和密钥都在里面），并完成合库。之后更新：重新 `build.sh`、拷过去、`./deploy.sh`，它会先停应用、备份数据库到 `backups/`。更新时保留服务器上的 `.env`。
+- 验证：`./check.sh https://gatex.example.com`。
+- 已有数据的 GateX、AIStack 不要用它，按 shared-database-plan.md 的合库步骤做。
+- 没有装 Elasticsearch，所以请求体日志是关的；要开就设 `GATEX_REQUEST_LOG_*`。
+
 ### 5.1 构建 GateX + Portal
 
 ```bash
