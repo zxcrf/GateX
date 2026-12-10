@@ -243,4 +243,77 @@ describe('panoramaModel', () => {
       [4, 'batch']
     ])
   })
+
+  it('computes off-mode loadRatio and isHot from primary providers and sorts busier off models first', () => {
+    const queues = [qItem(1, 'default', '默认队列', 3, true)]
+    const metrics: QoSModelMetrics[] = [
+      {
+        model_id: 1,
+        model_code: 'idle-off',
+        effective_cm: 10,
+        raw_cm: 10,
+        passthrough: false,
+        debounce_pending: false,
+        effective_mode: 'off',
+        qos_override_enabled: false,
+        inflight_total: 0,
+        waiting_total: 0,
+        cm_changes_total: 0,
+        queues: []
+      },
+      {
+        model_id: 2,
+        model_code: 'warm-off',
+        effective_cm: 10,
+        raw_cm: 10,
+        passthrough: false,
+        debounce_pending: false,
+        effective_mode: 'off',
+        qos_override_enabled: false,
+        inflight_total: 0,
+        waiting_total: 0,
+        cm_changes_total: 0,
+        queues: []
+      },
+      {
+        model_id: 3,
+        model_code: 'hot-off',
+        effective_cm: 10,
+        raw_cm: 10,
+        passthrough: false,
+        debounce_pending: false,
+        effective_mode: 'off',
+        qos_override_enabled: false,
+        inflight_total: 0,
+        waiting_total: 0,
+        cm_changes_total: 0,
+        queues: []
+      }
+    ]
+    const catalogModels = [
+      catModel(1, 'idle-off', [catSource(1, 'Prov Idle', 10)]),
+      catModel(2, 'warm-off', [catSource(2, 'Prov Warm', 10)]),
+      catModel(3, 'hot-off', [catSource(3, 'Prov Hot', 10)])
+    ]
+    const providers = [
+      provider(1, 'Prov Idle', 10, 0),
+      provider(2, 'Prov Warm', 10, 5),
+      provider(3, 'Prov Hot', 10, 8)
+    ]
+
+    const res = buildPanoramaData({ metrics, queues, catalogModels, providers })
+    expect(res.models.map((m) => m.model_code)).toEqual(['hot-off', 'warm-off', 'idle-off'])
+
+    const hot = res.models.find((m) => m.model_code === 'hot-off')!
+    const warm = res.models.find((m) => m.model_code === 'warm-off')!
+    const idle = res.models.find((m) => m.model_code === 'idle-off')!
+
+    expect(hot.loadRatio).toBeCloseTo(0.8)
+    expect(hot.isHot).toBe(true)
+    expect(warm.loadRatio).toBeCloseTo(0.5)
+    expect(warm.isHot).toBe(false)
+    expect(idle.loadRatio).toBe(0)
+    expect(idle.isHot).toBe(false)
+    expect(res.summary.hotModelCount).toBe(1)
+  })
 })

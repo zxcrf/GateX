@@ -79,6 +79,15 @@
       {{ t('qos.panorama.providersLoadWarning') }}
     </GxAlert>
 
+    <GxAlert
+      v-else-if="bundleData && currentMode === 'off'"
+      type="info"
+      class="shrink-0"
+      data-test="panorama-off-banner"
+    >
+      {{ allModelsOff || data.models.length === 0 ? t('qos.panorama.offBannerAll') : t('qos.panorama.offBannerPartial') }}
+    </GxAlert>
+
     <!-- 4 Compact KPI Metric Cards -->
     <section class="pano-kpis grid shrink-0 grid-cols-2 gap-3 sm:grid-cols-4" data-test="panorama-kpis">
       <MetricCard
@@ -483,6 +492,9 @@ const data = computed(() => {
     providers: b.providers ?? []
   })
 })
+
+const offModelCount = computed(() => data.value.models.filter((m) => m.effective_mode === 'off').length)
+const allModelsOff = computed(() => data.value.models.length > 0 && offModelCount.value === data.value.models.length)
 
 watch(
   () => data.value.models.length,

@@ -42,12 +42,13 @@ describe('QoSQueuesView', () => {
     expect($('[data-test=qos-mode-toggle]')!.getAttribute('aria-checked')).toBe('false')
     expect($('[data-test=qos-mode-tag]')!.textContent!.trim()).toBe('未开启')
     expect($('[data-test=qos-disabled-banner]')).not.toBeNull()
+    expect($('[data-test=qos-disabled-banner]')!.textContent).toContain('左上角')
     expect($('[data-test=qos-hotspot-banner]')).toBeNull()
 
     const cards = $$('[data-test=qos-summary-cards] .gx-card')
     expect(cards).toHaveLength(4)
     const titles = cards.map((c) => c.querySelector('[data-test=stat-title]')!.textContent!.trim())
-    expect(titles).toEqual(['上游物理并发', '当前排队中', '累计排队 / 溢出', '异常拒载（本节点）'])
+    expect(titles).toEqual(['上游物理并发（在途 / 上限）', '当前排队中', '累计排队 / 溢出', '异常拒载（本节点）'])
     expect(cards.every((c) => !!c.querySelector('[data-test=stat-sub]')?.textContent?.trim())).toBe(true)
 
     expect($('[data-test=qos-balance-bar]')!.textContent).toContain('45%')
@@ -82,6 +83,7 @@ describe('QoSQueuesView', () => {
     expect(cap.where('PUT', '/gatex/admin/qos/settings')[1].body).toEqual({ global_mode: 'off' })
     await waitFor(() => $('[data-test=qos-mode-toggle]')!.getAttribute('aria-checked') === 'false')
     expect($('[data-test=qos-disabled-banner]')).not.toBeNull()
+    expect($('[data-test=qos-disabled-banner]')!.textContent).toContain('左上角')
   })
 
   it('creates a queue from preset template with high cache hit alert visible while advanced settings stay folded', async () => {
