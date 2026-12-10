@@ -330,7 +330,7 @@ AIStack master 已有两个开关，不改代码即可关掉网关侧；GateX �
 | AIStack | 「系统设置 → 通用 → 产品模式」选 **GPU**（`system.system_mode=gpu`） | 只显示 GPUStack 页面，Token、Key、用量等网关页面隐藏 |
 | AIStack | `sso.federation.enabled: true` + 登记 GateX 身份源（见 5.7） | 用户与平台管理员以 GateX 为准 |
 | GateX | `GATEX_SSO_*`（见 5.7） | 签票；下面读 AIStack 也用它 |
-| GateX | `GATEX_AISTACK_BASE_URL=http://aistack:8080` | GateX 后端访问 AIStack 的地址（内网直连，不带 `/api/v1`）；空即关闭 |
+| GateX | `GATEX_AISTACK_BASE_URL=http://aistack:8080/token` | GateX 后端访问 AIStack 的地址（内网直连）：带上 AIStack `external_url` 的路径前缀（一般是 `/token`），不带 `/api/v1`；空即关闭 |
 | GateX | `GATEX_AISTACK_TIMEOUT=15s` | 可选，1s–2m |
 
 开了以后，GateX「模型供应商 → 私有化部署」新建时表单顶部出现「GPUStack 接入 / GPUStack 部署」，只列就绪部署。选中后模型名与调用名自动填好，Base URL 与 API Key 由 GateX 后端向 AIStack 读取（`POST /api/v1/gpustack/models/{id}/call-target`），不经过浏览器。GateX 每次调用 AIStack 都带当前管理员的票，AIStack 按本人鉴权并记审计。
@@ -340,7 +340,7 @@ AIStack master 已有两个开关，不改代码即可关掉网关侧；GateX �
 - 供应商建好后，地址与密钥存在 GateX；GPUStack 网关密钥轮换后要在 GateX 里编辑该供应商（自动同步未做）。
 - AIStack 原来「模型发布到内置网关」的流程在关掉 `himeter` 后不再可用，改在 GateX 新建供应商并发布到模型目录。
 
-自检（在 GateX 容器里）：`curl -s http://aistack:8080/api/v1/config/public` 返回 200。
+自检（在 GateX 容器里）：`curl -s http://aistack:8080/token/api/v1/config/public` 返回 200（即 `GATEX_AISTACK_BASE_URL` + `/api/v1/config/public`）。
 
 ### 5.9 上线验证
 
