@@ -56,4 +56,10 @@ describe('Portal AIStack routes', () => {
       expect(match?.meta?.titleKey).toBe(leaf.labelKey)
     }
   })
+
+  it('updates the document title on direct AIStack navigation', async () => {
+    await router.push('/app/aistack/gpu-instances')
+
+    expect(document.title).toBe('GPU 实例 · AIStack')
+  })
 })

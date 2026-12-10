@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { routes as gatexRoutes } from '@/router/routes'
+import { i18n } from '@/i18n'
 import { gatexPortalPath, portalMenu } from './menu'
 import type { MenuItem } from '@/navigation/menu'
 
@@ -58,4 +59,8 @@ export const portalRoutes: RouteRecordRaw[] = [
 export const router = createRouter({
   history: createWebHistory(),
   routes: portalRoutes
+})
+
+router.afterEach((to) => {
+  document.title = to.meta.titleKey ? `${i18n.global.t(to.meta.titleKey)} · AIStack` : 'AIStack'
 })
