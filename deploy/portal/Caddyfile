@@ -19,6 +19,19 @@
 			flush_interval -1
 		}
 	}
+	# The pages' API calls (docs/gatex/portal-deployment.md 5.6).
+	handle /portal/aistack/api/* {
+		uri replace /portal/aistack/api /token/api 1
+		reverse_proxy aistack:8080 {
+			flush_interval -1
+		}
+	}
+	handle /portal/gatex/api/* {
+		uri strip_prefix /portal/gatex
+		reverse_proxy gatex:8080 {
+			flush_interval -1
+		}
+	}
 	handle {
 		reverse_proxy gatex:8080 {
 			flush_interval -1

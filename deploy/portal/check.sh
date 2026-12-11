@@ -15,9 +15,9 @@ holds() { # name, expected text, path
 }
 
 status "GateX is up" 200 /health
-status "sign-in page" 200 /app/gatex/login
-holds "GateX uses the shared sign-in" '"shared_session":true' /gatex/api/v1/gatex/auth/login-options
-holds "AIStack sends people to GateX to sign in" '"login_url":"/app/gatex/login"' /token/api/v1/config/public
+status "sign-in page" 200 /portal/gatex/login
+holds "GateX uses the shared sign-in" '"shared_session":true' /portal/gatex/api/v1/gatex/auth/login-options
+holds "AIStack sends people to GateX to sign in" '"login_url":"/portal/gatex/login"' /portal/aistack/api/v1/config/public
 holds "AIStack's pages" 'aistack-micro.js' /remotes/aistack/micro.html
 status "AIStack's script" 200 /remotes/aistack/aistack-micro.js
 status "GateX refuses strangers" 401 /gatex/api/v1/gatex/auth/me

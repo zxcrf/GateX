@@ -77,7 +77,7 @@ services:
       AUTH_SIGNING_KEY: ${SIGNING_KEY:?}
       AUTH_COOKIE_SECURE: ${COOKIE_SECURE:?}
       # People sign in at GateX.
-      AUTH_LOGIN_URL: /app/gatex/login
+      AUTH_LOGIN_URL: /portal/gatex/login
       VERIFICATION_HMAC_KEY: ${AISTACK_HMAC_KEY:?}
       # GateX is the gateway; AIStack's built-in one stays off.
       HIMETER_ENABLED: "false"

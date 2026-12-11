@@ -74,4 +74,4 @@ fi
 
 docker compose up -d --wait
 ./check.sh "http://127.0.0.1:$(saved HTTP_PORT)"
-echo "open $(saved PUBLIC_URL)/app/gatex/login; the administrator's e-mail and password are in .env"
+echo "open $(saved PUBLIC_URL)/portal/gatex/login; the administrator's e-mail and password are in .env"
