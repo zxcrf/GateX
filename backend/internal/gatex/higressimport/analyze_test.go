@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
 
@@ -88,6 +89,17 @@ func TestAnalyzeFlags(t *testing.T) {
 	require.Empty(t, ks[keyE].Email)
 	require.Empty(t, ks[keyF].Email)
 	require.Equal(t, "13800000003,13800000004", ks[keyF].Phone)
+}
+
+// The import's key rule is the one the key creation enforces.
+func TestValidKeyMatchesCustomKeyRule(t *testing.T) {
+	svc := &service.APIKeyService{}
+	for _, v := range []string{keyA, "MM2.0123456789abcdef", "a_b-c.0123456789", "short.key", strings.Repeat("x", 128),
+		strings.Repeat("x", 129), "sk-0123456789/abcdef", "sk-0123456789abcdef=", "sk-has space-0123456789"} {
+		require.Equal(t, svc.ValidateCustomKey(v) == nil, ValidKey(v), v)
+	}
+	ready := Analyze([]Row{{Model: "qwen3", Key: "MM2.0123456789abcdef", User: "张三", Phone: "13800000001"}}, "")
+	require.Equal(t, StatusReady, ready[0].Status)
 }
 
 func TestKeyNameIsCutToGateXLimitAndDomainIsConfigurable(t *testing.T) {

@@ -47,18 +47,19 @@ func TestValidateUpdateAPIKeyRequestNumericLimits(t *testing.T) {
 	}
 }
 
-// 自定义 Key 的格式校验：16 至 MaxAPIKeyCredentialBytes 个字符，只含字母、数字、下划线和连字符。
+// 自定义 Key 的格式校验：16 至 MaxAPIKeyCredentialBytes 个字符，只含字母、数字、下划线、连字符和点。
 // 超过上限的 Key 网关鉴权直接拒绝、api_keys.key 列也存不下，必须在建 Key 时以 400 拒绝，而不是写库时报内部错误。
 func TestValidateCustomKeyBounds(t *testing.T) {
 	svc := &APIKeyService{}
 	require.NoError(t, svc.ValidateCustomKey(strings.Repeat("a", 16)))
 	require.NoError(t, svc.ValidateCustomKey("sk-"+strings.Repeat("A1_-", 31)+"z"))
 	require.NoError(t, svc.ValidateCustomKey(strings.Repeat("x", MaxAPIKeyCredentialBytes)))
+	require.NoError(t, svc.ValidateCustomKey("MM2.0123456789abcdef"))
 
 	require.ErrorIs(t, svc.ValidateCustomKey(strings.Repeat("a", 15)), ErrAPIKeyTooShort)
 	require.ErrorIs(t, svc.ValidateCustomKey(""), ErrAPIKeyTooShort)
 	require.ErrorIs(t, svc.ValidateCustomKey(strings.Repeat("x", MaxAPIKeyCredentialBytes+1)), ErrAPIKeyTooLong)
-	for _, bad := range []string{"sk-has space-0123456789", "sk-0123456789abcdef\n", "sk-0123456789.abcdef", "sk-0123456789abcdé", "sk-0123456789abcdef="} {
+	for _, bad := range []string{"sk-has space-0123456789", "sk-0123456789abcdef\n", "sk-0123456789/abcdef", "sk-0123456789abcdé", "sk-0123456789abcdef="} {
 		require.ErrorIs(t, svc.ValidateCustomKey(bad), ErrAPIKeyInvalidChars, bad)
 	}
 }
