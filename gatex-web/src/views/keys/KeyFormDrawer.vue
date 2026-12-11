@@ -127,16 +127,38 @@
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { createKey, updateKey } from '@/api/keys'
-import type { ApiKey, Group } from '@/api/types'
+import { adminCreateMemberKey, adminUpdateMemberKey, type AdminCreatedKey } from '@/api/teamKeys'
+import type { ApiKey } from '@/api/types'
 import { GxButton, GxConfirmDialog, GxDrawer, GxInput, GxSelect, GxTextArea, useToast } from '@/components/base'
 import { encodeEntities, formatDate } from '@/components/house'
 import { GxIcon } from '@/components/icons'
 import { errorKey, errorMessage } from '@/api/errors'
 import { billingModeOf, groupLabel, isCatalogGroup } from '@/utils/groupLabel'
-import { blankForm, createPayload, customKeyProblem, expiresInDays, formFromKey, updatePayload, type CustomKeyProblem, type FormState } from './keyPayload'
+import {
+  adminCreatePayload,
+  blankForm,
+  createPayload,
+  customKeyProblem,
+  expiresInDays,
+  formFromKey,
+  updatePayload,
+  type CustomKeyProblem,
+  type EditingKey,
+  type FormState,
+  type KeyGroup
+} from './keyPayload'
 
-const props = defineProps<{ show: boolean; editing: ApiKey | null; groups: Group[] }>()
-const emit = defineEmits<{ (e: 'close'): void; (e: 'saved', key: ApiKey, created: boolean): void }>()
+/**
+ * Two modes. Without `admin` the member edits their own key through upstream's key endpoints (`saved`). With
+ * `admin` the platform administrator creates a key for the member `memberId` or edits a member's key through
+ * GateX's admin endpoints (`adminSaved`; a created key carries its generated value once).
+ */
+const props = defineProps<{ show: boolean; editing: EditingKey | null; groups: KeyGroup[]; admin?: boolean; memberId?: number | null }>()
+const emit = defineEmits<{
+  (e: 'close'): void
+  (e: 'saved', key: ApiKey, created: boolean): void
+  (e: 'adminSaved', key: AdminCreatedKey, created: boolean): void
+}>()
 
 const { t } = useI18n()
 const toast = useToast()
@@ -155,15 +177,26 @@ const tomorrow = () => {
   const d = new Date()
   return new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1)
 }
-/** Create: the backend counts whole days from now, so tomorrow is the earliest. Edit: today. */
-const computeMin = () => (props.editing ? formatDate(new Date()) : formatDate(tomorrow()))
+/**
+ * Create: the backend counts whole days from now, so tomorrow is the earliest. Edit, and the administrator's create
+ * (which sends the end of the picked day): today.
+ */
+const computeMin = () => (props.editing || props.admin ? formatDate(new Date()) : formatDate(tomorrow()))
 /** Recomputed every time the drawer opens (the page may stay mounted across midnight). */
 const minDate = ref(computeMin())
 
 const expiresHint = computed(() => {
   if (!form.expires) return t('keys.form.expiresHint')
-  if (props.editing) return t('keys.form.expiresEditHint')
+  if (props.editing || props.admin) return t('keys.form.expiresEditHint')
   return t('keys.form.expiresCreateHint', { days: expiresInDays(form.expires) })
+})
+
+/** The group the edited key is bound to now, as a group (TeamKey rows carry only its id and name). */
+const currentGroup = computed<KeyGroup | null>(() => {
+  const k = props.editing
+  if (!k || k.group_id === null) return null
+  if (k.group) return k.group
+  return k.group_name ? { id: k.group_id, name: k.group_name } : null
 })
 
 const focusField = (id: string) => document.getElementById(id)?.focus()
@@ -211,17 +244,19 @@ watch(
 /** Each group by how it bills (the catalog's two: 余额计费 / 订阅计费), balance first. */
 const groupOptions = computed(() => {
   const opts = props.groups.map((g) => ({ value: g.id, label: groupLabel(g), mode: billingModeOf(g) }))
-  const cur = props.editing?.group
+  const cur = currentGroup.value
   if (cur && !opts.some((o) => o.value === cur.id)) opts.push({ value: cur.id, label: groupLabel(cur), mode: billingModeOf(cur) })
   return opts.sort((a, b) => Number(a.mode === 'subscription') - Number(b.mode === 'subscription'))
 })
 
 /**
  * What the chosen group's billing means. A balance group mentions the subscription mode when the member has no
- * subscription group to pick (upstream lists one only with an active subscription).
+ * subscription group to pick (upstream lists one only with an active subscription). Written to the member, so the
+ * administrator's form does not show it.
  */
 const billingHint = computed(() => {
-  const g = props.groups.find((x) => x.id === form.group_id) ?? (props.editing?.group?.id === form.group_id ? props.editing?.group : undefined)
+  if (props.admin) return ''
+  const g = props.groups.find((x) => x.id === form.group_id) ?? (currentGroup.value?.id === form.group_id ? currentGroup.value : undefined)
   if (!g) return ''
   if (billingModeOf(g) === 'subscription') return t('keys.form.billingSubscription')
   if (!isCatalogGroup(g.name)) return ''
@@ -319,7 +354,15 @@ async function submit() {
   }
   submitting.value = true
   try {
-    if (props.editing) {
+    if (props.admin) {
+      if (props.editing) {
+        const saved = await adminUpdateMemberKey(props.editing.id, updatePayload(original, form))
+        toast.success(t('keys.toast.updated'))
+        emit('adminSaved', saved, false)
+      } else if (props.memberId) {
+        emit('adminSaved', await adminCreateMemberKey(props.memberId, adminCreatePayload(form)), true)
+      }
+    } else if (props.editing) {
       const saved = await updateKey(props.editing.id, updatePayload(original, form))
       toast.success(t('keys.toast.updated'))
       emit('saved', saved, false)

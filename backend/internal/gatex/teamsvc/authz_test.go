@@ -113,6 +113,17 @@ var methodOf = map[string]string{
 	"ListTeamKeys": "ListTeamKeys", "ListTeamKeysSubtree": "ListTeamKeys", "ListMemberLimits": "ListMemberLimits",
 	"SetKeyStatus": "SetKeyStatus", "SetMemberLimits": "SetMemberLimits", "SetMemberQuotas": "SetMemberLimits",
 	"ResetMemberQuotaWindow": "ResetMemberQuotaWindow", "GetMemberLimits": "GetMemberLimits",
+	"CreateMemberKey": "CreateMemberKey", "UpdateMemberKey": "UpdateMemberKey", "DeleteMemberKey": "DeleteMemberKey",
+}
+
+// authorisedWithoutImporter: this environment has no key importer, and that
+// check comes after the scope and platform checks, so reaching it means the
+// call was authorised.
+func authorisedWithoutImporter(err error) error {
+	if errors.Is(err, teamsvc.ErrKeyImportUnavailable) {
+		return nil
+	}
+	return err
 }
 
 // keyOf gives the member an API key and returns its id.
@@ -290,12 +301,20 @@ SELECT $1, 'anthropic', 5 WHERE NOT EXISTS (SELECT 1 FROM user_platform_quotas W
 		}},
 		{name: "ImportKey", platformOnly: true, run: func(e *env, a teamsvc.Actor, m *domain.MemberDetail) error {
 			_, _, err := e.svc.ImportKey(bg, a, teamsvc.ImportKeyInput{MemberID: m.ID, Name: "k", Key: "sk-" + uniq("authz-import-"), GroupID: 1})
-			// This environment has no key importer; that check comes after the
-			// scope and platform checks: reaching it means authorised.
-			if errors.Is(err, teamsvc.ErrKeyImportUnavailable) {
-				return nil
-			}
-			return err
+			return authorisedWithoutImporter(err)
+		}},
+		{name: "CreateMemberKey", platformOnly: true, run: func(e *env, a teamsvc.Actor, m *domain.MemberDetail) error {
+			_, err := e.svc.CreateMemberKey(bg, a, teamsvc.ImportKeyInput{MemberID: m.ID, Name: "k", GroupID: 1})
+			return authorisedWithoutImporter(err)
+		}},
+		{name: "UpdateMemberKey", platformOnly: true, run: func(e *env, a teamsvc.Actor, m *domain.MemberDetail) error {
+			name := "renamed"
+			_, _, err := e.svc.UpdateMemberKey(bg, a, e.keyOf(m.NativeUserID), teamsvc.KeyUpdate{Name: &name})
+			return authorisedWithoutImporter(err)
+		}},
+		{name: "DeleteMemberKey", platformOnly: true, run: func(e *env, a teamsvc.Actor, m *domain.MemberDetail) error {
+			_, err := e.svc.DeleteMemberKey(bg, a, e.keyOf(m.NativeUserID))
+			return authorisedWithoutImporter(err)
 		}},
 		{name: "Deduct", platformOnly: true, run: func(e *env, a teamsvc.Actor, m *domain.MemberDetail) error {
 			_, err := e.svc.Deduct(bg, a, teamsvc.DeductInput{MemberID: m.ID, Amount: 1})

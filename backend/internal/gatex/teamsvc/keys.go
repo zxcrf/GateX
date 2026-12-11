@@ -268,8 +268,13 @@ func NewKeyStatusGuard(st *store.Store) service.GatexAPIKeyStatusGuard {
 // the same value would yield an active, unlocked key with the same secret.
 // While the locked key exists, upstream's Create refuses its value (ExistsByKey,
 // and the unique index behind it). A lookup failure refuses too (fail closed).
+// The platform administrator's own delete (DeleteMemberKey) is not held: the
+// lock binds the owner, not the platform administrator.
 func NewKeyDeleteGuard(st *store.Store) service.GatexAPIKeyDeleteGuard {
 	return func(ctx context.Context, keyID int64) error {
+		if IsPlatformKeyWrite(ctx) {
+			return nil
+		}
 		locked, err := st.LockedKeys(ctx, []int64{keyID})
 		if err != nil {
 			return infraerrors.ServiceUnavailable("GATEX_KEY_LOCK_UNAVAILABLE", "the key cannot be deleted right now")

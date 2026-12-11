@@ -108,9 +108,9 @@ type ModuleDeps struct {
 	// (syssettings). Optional: nil leaves GET/PATCH /admin/settings unmounted.
 	SystemSettings syssettings.Store
 
-	// KeyImporter is upstream's API key service, for the platform admin's key
-	// import (POST /admin/members/:id/keys). Optional: without it that route
-	// answers 503.
+	// KeyImporter is upstream's API key service, for the platform admin's writes
+	// to members' keys (POST /admin/members/:id/keys, PATCH and DELETE
+	// /admin/keys/:id). Optional: without it those routes answer 503.
 	KeyImporter teamsvc.KeyImporter
 
 	// Upstream middleware and limiters used by the routes.
@@ -378,9 +378,13 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 	if err != nil {
 		return nil, fmt.Errorf("gatex: auth service: %w", err)
 	}
+	var trustForwardedIP func() bool
+	if d.Config != nil {
+		trustForwardedIP = d.Config.TrustForwardedIPForAPIKeyACL
+	}
 	team, err := teamsvc.New(st, teamsvc.Deps{Users: d.Users, Admin: d.Admin, Sessions: d.Auth, Settings: d.Settings,
 		APIKeys: d.APIKeys, AuthCache: d.AuthCache, BillingCache: d.BillingCache, PersonSessions: auth, RedeemCodes: d.RedeemCodes,
-		Quotas: d.Quotas, QuotaCache: d.QuotaCache, KeyImporter: d.KeyImporter})
+		Quotas: d.Quotas, QuotaCache: d.QuotaCache, KeyImporter: d.KeyImporter, TrustForwardedIP: trustForwardedIP})
 	if err != nil {
 		return nil, fmt.Errorf("gatex: team service: %w", err)
 	}

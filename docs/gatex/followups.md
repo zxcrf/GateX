@@ -29,6 +29,7 @@
 ### 部署清单
 
 - 反向代理后必须配置 `server.trusted_proxies`。GateX 登录限流和验证码按可信客户端 IP 计，不配置时所有用户共用一个 IP 桶（每窗口 30 次失败）。
+- 使用 API Key 的 IP 白名单时，`SECURITY_TRUST_FORWARDED_IP_FOR_API_KEY_ACL` 必须是 `false`（程序默认 `true`，k8s 模板已设 `false`），`SERVER_TRUSTED_PROXIES` 填前置 nginx 的地址；否则调用方伪造 `X-Forwarded-For` 即可绕过白名单。详见 [key-ip-whitelist.md](key-ip-whitelist.md)，启动自检对此有告警。
 
 ### 已知限制
 

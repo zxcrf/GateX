@@ -434,6 +434,14 @@ export interface MemberKey {
   expires_at: string | null
   quota: number
   quota_used: number
+  /** The rest of keyDTO (the same answer as 团队密钥), read by the platform administrator's key form. */
+  group_name?: string
+  admin_locked?: boolean
+  ip_whitelist?: string[]
+  ip_blacklist?: string[]
+  rate_limit_5h?: number
+  rate_limit_1d?: number
+  rate_limit_7d?: number
 }
 
 /**

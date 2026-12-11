@@ -1992,6 +1992,8 @@ export default {
     GATEX_MEMBER_BALANCE_INSUFFICIENT: '扣减金额超过该账号的余额',
     GATEX_RECIPIENT_BALANCE_NEGATIVE: '对方余额为负，调入金额需至少补足欠额',
     GATEX_KEY_ADMIN_LOCKED: '此密钥已被管理员停用，请联系团队管理员',
+    INVALID_IP_PATTERN: 'IP 白名单或黑名单中有无法识别的条目：每行一个 IP 地址或 CIDR 网段',
+    GROUP_NOT_ALLOWED: '该成员无权使用所选分组：请先为其团队授权该分组，或为成员分配订阅',
     GATEX_LIMITS_CHANGED: '其他管理员已修改此成员的限额，请载入最新限额后重试',
     GATEX_RATE_INVALID_POLICY: '限流规则不合法，请检查额度和时间窗口',
     GATEX_RATE_POLICY_NAME_TAKEN: '已有同名的限流策略',
@@ -2182,6 +2184,18 @@ export default {
     enableMessage: '启用「{member}」的密钥「{name}」后，该密钥恢复可用，并解除管理员锁定（成员本人可再次自行启停）。确定启用吗？',
     disabled: '密钥已停用并锁定',
     enabled: '密钥已启用，锁定已解除'
+  },
+  /** The platform administrator's writes to members' keys (成员 → 密钥, API 密钥 → 团队). */
+  adminKeys: {
+    col: { ip: 'IP 限制' },
+    ipNone: '不限',
+    ipWhite: '白名单 {n} 条',
+    ipBlack: '黑名单 {n} 条',
+    createdWarning: '密钥值只显示这一次，请立即复制并通过安全渠道交给成员。列表中只显示末四位，请勿在聊天或代码仓库中明文分享。',
+    createdCarried: '密钥已创建，沿用了填写的密钥值',
+    deleteMessage: '确定删除「{member}」的密钥「{name}」吗？使用该密钥的应用将立即失效，此操作不可撤销。',
+    createPickMember: '先在筛选中选择一位成员，再为其新建密钥',
+    createPickTeam: '该成员不在当前团队：请切换到成员所在团队后再新建'
   },
   limits: {
     menu: '限额',
