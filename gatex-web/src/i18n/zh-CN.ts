@@ -127,7 +127,11 @@ export default {
     aistackOperatorTracing: '算子追踪',
     aistackClusters: '集群',
     aistackWorkers: '节点',
-    aistackGpus: 'GPU'
+    aistackGpus: 'GPU',
+    aistackGpuUtilization: 'GPU 利用率',
+    aistackGpuStackChat: '模型调试',
+    aistackComputeSettings: '算力配置',
+    aistackInbox: '消息中心'
   },
   // The one-line descriptions of the pages, behind the ⓘ of the top bar (as AIStack's TopBar subtitles).
   navDesc: {
@@ -185,7 +189,10 @@ export default {
     aistackOperatorTracing: 'Torch Profiler 与 Nsight Systems 算子分析',
     aistackClusters: '集群数据与生命周期操作以 GPUStack 为准',
     aistackWorkers: '节点数据、监控与维护模式以 GPUStack 为准，AIStack 不代理节点私钥',
-    aistackGpus: '直接展示 GPUStack GPU Device 清单及服务端计算的已分配显存'
+    aistackGpus: '直接展示 GPUStack GPU Device 清单及服务端计算的已分配显存',
+    aistackGpuUtilization: 'GPU 利用率的实时统计与趋势',
+    aistackGpuStackChat: 'GPUStack 模型调试与对话实验',
+    aistackComputeSettings: '算力资源配置与集群设置'
   },
   chart: { noData: '暂无数据', line: '折线图', bar: '柱状图', donut: '环形图' },
   models: {

@@ -26,6 +26,7 @@
   {"key":"aistack-inference","label_key":"nav.aistackInference","icon":"cloudServer","children":[
     {"key":"aistack-model-library","label_key":"nav.aistackModelLibrary","icon":"appstore","roles":["platform_admin"],"path":"/app/aistack/admin/model-library","active_for":["/app/aistack/admin/model-library"]},
     {"key":"aistack-model-deployments","label_key":"nav.aistackModelDeployments","icon":"serverNode","roles":["platform_admin"],"path":"/app/aistack/admin/models","active_for":["/app/aistack/admin/models"]},
+    {"key":"aistack-gpustack-chat","label_key":"nav.aistackGpuStackChat","icon":"message2","roles":["platform_admin"],"path":"/app/aistack/admin/playground/gpustack-chat","active_for":["/app/aistack/admin/playground/gpustack-chat"]},
     {"key":"aistack-inference-backends","label_key":"nav.aistackInferenceBackends","icon":"cloudServer","roles":["platform_admin"],"path":"/app/aistack/admin/inference-backends","active_for":["/app/aistack/admin/inference-backends"]},
     {"key":"aistack-cache-services","label_key":"nav.aistackCacheServices","icon":"databaseSeal","roles":["platform_admin"],"path":"/app/aistack/admin/cache-services","active_for":["/app/aistack/admin/cache-services"]},
     {"key":"aistack-model-files","label_key":"nav.aistackModelFiles","icon":"folder","roles":["platform_admin"],"path":"/app/aistack/admin/model-files","active_for":["/app/aistack/admin/model-files"]},
@@ -44,6 +45,7 @@
     {"key":"aistack-operator-tracing","label_key":"nav.aistackOperatorTracing","icon":"history","roles":["platform_admin"],"capability":"benchpilot","path":"/app/aistack/admin/clusters/operator-tracing","active_for":["/app/aistack/admin/clusters/operator-tracing"]}
   ]},
   {"key":"aistack-resources","label_key":"nav.aistackResources","icon":"cluster","children":[
+    {"key":"aistack-gpu-utilization","label_key":"nav.aistackGpuUtilization","icon":"monitorService","roles":["platform_admin"],"path":"/app/aistack/admin/gpu-utilization","active_for":["/app/aistack/admin/gpu-utilization"]},
     {"key":"aistack-clusters","label_key":"nav.aistackClusters","icon":"cluster","roles":["platform_admin"],"path":"/app/aistack/admin/clusters","active_for":["/app/aistack/admin/clusters"]},
     {"key":"aistack-workers","label_key":"nav.aistackWorkers","icon":"serverNode","roles":["platform_admin"],"path":"/app/aistack/admin/workers","active_for":["/app/aistack/admin/workers"]},
     {"key":"aistack-gpus","label_key":"nav.aistackGpus","icon":"grid","roles":["platform_admin"],"path":"/app/aistack/admin/gpus","active_for":["/app/aistack/admin/gpus"]}
@@ -59,6 +61,7 @@
     {"key":"p-usage-audit","label_key":"nav.usageAudit","icon":"shieldCheck","roles":["platform_admin"],"path":"/app/gatex/platform/usage-audit"},
     {"key":"p-system","label_key":"nav.platformSystem","icon":"serverNode","roles":["platform_admin"],"path":"/app/gatex/platform/system"},
     {"key":"p-settings","label_key":"nav.platformSettings","icon":"gear","roles":["platform_admin"],"path":"/app/gatex/platform/settings"},
+    {"key":"aistack-compute-settings","label_key":"nav.aistackComputeSettings","icon":"gear","roles":["platform_admin"],"path":"/app/aistack/admin/settings","active_for":["/app/aistack/admin/settings"]},
     {"key":"p-higress-import","label_key":"nav.higressImport","icon":"download","roles":["platform_admin"],"path":"/app/gatex/platform/higress-import"}
   ]}
 ]
