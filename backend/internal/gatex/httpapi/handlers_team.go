@@ -25,6 +25,10 @@ type contextResp struct {
 	ScopeRoot int64             `json:"scope_root"`
 	// RequestLog tells the UI whether stored request bodies can be read.
 	RequestLog requestLogCaps `json:"request_log"`
+	// HigressImport: the Higress import is switched on in the configuration
+	// (gatex.higress_import.enabled) and the caller is the platform
+	// administrator, so the console shows 「Higress 迁移」.
+	HigressImport bool `json:"higress_import"`
 }
 
 type selectedMemberCtx struct {
@@ -48,7 +52,8 @@ func (a *API) context(c *gin.Context) {
 		fail(c, err, nil)
 		return
 	}
-	out := contextResp{Role: res.Role, Platform: res.Platform, RequestLog: a.requestLogCaps(sc)}
+	out := contextResp{Role: res.Role, Platform: res.Platform, RequestLog: a.requestLogCaps(sc),
+		HigressImport: res.Platform && a.d.HigressImport != nil}
 	if res.ScopeRoot != nil {
 		out.ScopeRoot = res.ScopeRoot.ID
 	}

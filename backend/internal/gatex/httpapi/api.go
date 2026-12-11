@@ -93,7 +93,9 @@ type Deps struct {
 	// /admin/log-mirror/test. Optional: without it the routes are not mounted.
 	LogMirror LogMirror
 	// HigressImport backs /admin/higress-import (carrying a Higress gateway's
-	// consumers over). Optional: without it the routes are not mounted.
+	// consumers over). Optional: nil while the gatex.higress_import.enabled
+	// setting is off; the routes are then not mounted and the team context
+	// reports higress_import false.
 	HigressImport HigressImport
 	// SystemSettings backs GET/PATCH /admin/settings. Optional: without it the
 	// routes are not mounted.

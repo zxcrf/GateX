@@ -12,6 +12,7 @@ import {
   setMockTotpLocked,
   setMockUnavailable
 } from '../mock'
+import { setMockHigressImport } from '../mock/higressData'
 import * as storage from '@/session/storage'
 import { useSessionStore } from '@/stores/session'
 
@@ -106,7 +107,9 @@ describe('mock mirrors the backend contract', () => {
       platform: false,
       scope_root: 3,
       // requestLogCaps (handlers_reqlog.go): a member reads only their own bodies
-      request_log: { enabled: true, can_read_team: false }
+      request_log: { enabled: true, can_read_team: false },
+      // the platform administrator's only, and only while the server configuration switches it on
+      higress_import: false
     })
     expect(storage.readMember()).toMatchObject({ platform: false, scope_root: 3, native_user_id: 1004 })
   })
@@ -118,6 +121,10 @@ describe('mock mirrors the backend contract', () => {
     const { data } = await http.get('/gatex/team/context')
     expect(data).toMatchObject({ role: 'team_admin', platform: true, scope_root: 1, team: { id: 1, code: 'root' } })
     expect(data.role).not.toBe('platform_admin')
+    // 「Higress 迁移」: off by default (gatex.higress_import.enabled), on once the configuration switches it on.
+    expect(data.higress_import).toBe(false)
+    setMockHigressImport(true)
+    expect((await http.get('/gatex/team/context')).data.higress_import).toBe(true)
   })
 
   it('change-password reasons: INVALID_PASSWORD, INVALID_OLD_PASSWORD, PASSWORD_UNCHANGED (errors.go:127-129)', async () => {

@@ -9,6 +9,8 @@ import (
 
 	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
+
+	"github.com/Wei-Shaw/sub2api/internal/gatex"
 )
 
 // stageHigressKey puts a key into the staging table the way an extraction
@@ -29,10 +31,19 @@ VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`, value, status, pq.Array(issues), "k
 // (one member per email, the keys under it with their values, a grant per
 // model that needs one), says what failed and why, and can be repeated.
 func TestHigressImportOverHTTP(t *testing.T) {
-	g := newGrantsEnv(t)
+	g := newGrantsEnvOpts(t, envOpts{opt: gatex.Options{HigressImport: true}})
 	const base = "/admin/higress-import"
 	r := g.call("PUT", fmt.Sprintf("/team/teams/%d/groups", g.alpha), g.adm, map[string]any{"group_ids": []int64{g.group}})
 	require.Equal(t, 200, r.Status, r.raw)
+
+	// Switched on: the team context tells the platform administrator's console
+	// to show the menu, and nobody else's.
+	r = g.call("GET", "/team/context", g.adm, nil)
+	require.Equal(t, 200, r.Status, r.raw)
+	require.Equal(t, true, r.field(t, "higress_import"))
+	r = g.call("GET", "/team/context", g.as, nil)
+	require.Equal(t, 200, r.Status, r.raw)
+	require.Equal(t, false, r.field(t, "higress_import"))
 
 	// Platform administrators only.
 	r = g.call("GET", base, g.as, nil)
@@ -228,4 +239,25 @@ func TestHigressImportOverHTTP(t *testing.T) {
 	require.Equal(t, 3, view.Summary.ByStatus["done"])
 	require.Equal(t, 1, view.Summary.ByStatus["failed"])
 	require.Empty(t, view.Summary.ByIssue)
+}
+
+// TestHigressImportOffByDefault: without gatex.higress_import.enabled the
+// routes are not mounted and the team context hides the menu, also from the
+// platform administrator.
+func TestHigressImportOffByDefault(t *testing.T) {
+	k := newKeysEnv(t)
+	r := k.call("GET", "/team/context", k.adm, nil)
+	require.Equal(t, 200, r.Status, r.raw)
+	require.Equal(t, true, r.field(t, "platform"))
+	require.Equal(t, false, r.field(t, "higress_import"))
+	for _, c := range []struct{ method, path string }{
+		{"GET", "/admin/higress-import"},
+		{"PUT", "/admin/higress-import"},
+		{"POST", "/admin/higress-import/extract"},
+		{"GET", "/admin/higress-import/keys"},
+		{"POST", "/admin/higress-import/sync"},
+	} {
+		r = k.call(c.method, c.path, k.adm, map[string]any{})
+		require.Equal(t, 404, r.Status, "%s %s: %s", c.method, c.path, r.raw)
+	}
 }
