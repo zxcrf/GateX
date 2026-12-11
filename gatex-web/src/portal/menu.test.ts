@@ -29,7 +29,7 @@ describe('the Portal menu the server sends', () => {
   })
 
   it('AIStack pages are the platform administrator’s alone', () => {
-    expect(pages(portalMenuOf('platform_admin')).filter(isAIStack)).toHaveLength(24)
+    expect(pages(portalMenuOf('platform_admin')).filter(isAIStack)).toHaveLength(27)
     expect(pages(portalMenuOf('team_admin')).filter(isAIStack)).toHaveLength(0)
     expect(pages(portalMenuOf('team_member')).filter(isAIStack)).toHaveLength(0)
   })
