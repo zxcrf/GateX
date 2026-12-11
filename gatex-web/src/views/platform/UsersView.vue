@@ -120,7 +120,7 @@ import { computed, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { deleteUser, forceLogoutPerson, listPersonMemberships, listUsers, resetUserPassword, setUserStatus } from '@/api/admin'
 import { errorMessage } from '@/api/errors'
-import type { MemberView, PersonInfo, PersonListItem } from '@/api/types'
+import type { CreateMemberResult, MemberView, PersonInfo, PersonListItem } from '@/api/types'
 import { GxButton, GxDataTable, GxInput, GxPagination, GxSelect, GxStatusBadge, useToast, type Column } from '@/components/base'
 import {
   formatDateTime, formatMoney, MetricCard, OneTimeSecretDialog, OutcomeDialog, Page, provideOutcome, QueryField, QueryFilter, RowActions, RowActionsProvider, TableEmpty, type KeyValueItem, type RowMenuItem
@@ -236,10 +236,10 @@ function menuItems(row: PersonListItem): RowMenuItem[] {
 
 const createOpen = ref(false)
 const resolver = createNativeResolver()
-function onCreated(res: { person: PersonInfo; temp_password: string }): void {
+function onCreated(res: CreateMemberResult, pending: boolean): void {
   createOpen.value = false
-  secret.value = { value: res.temp_password, items: [{ key: 'email', label: t('team.members.email'), value: res.person.email }] }
-  toast.success(t('platform.users.created'))
+  if (res.temp_password) secret.value = { value: res.temp_password, items: [{ key: 'email', label: t('team.members.email'), value: res.person.email }] }
+  outcome.done(pending ? { warning: { reason: 'GATEX_PROJECTION_PENDING', message: '' } } : {}, t('platform.users.created'))
   void list.reload()
 }
 

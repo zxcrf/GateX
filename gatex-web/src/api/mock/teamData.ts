@@ -358,6 +358,11 @@ function resetLimitsData(): void {
 resetTeamData()
 
 /** Test hooks: the balance / frozen hold of a member's upstream row. */
+/** A person who lost their last team: disabled with the reason no_team. */
+export function mockSeedNoTeamPerson(email: string): void {
+  persons.push({ id: seq.person++, email, display_name: '', status: 'disabled', disabled_reason: 'no_team', must_change_password: true })
+}
+
 export function setMockBalance(memberId: number, amount: number): void {
   balances.set(nativeOf(memberId), amount)
 }
@@ -1272,14 +1277,20 @@ export function teamRoutes(ctx: TeamCtx): Record<string, Handler> {
     /* ---- platform: people, settle, resolve (handlers_keys.go createUser / deleteUser / settleMember, handlers_admin.go) ---- */
     'POST /gatex/admin/users': (c, raw) => {
       if (!ctx.actor(c).platform) fail(403, 'GATEX_PLATFORM_ONLY', 'platform administrator only')
-      const body = (raw ?? {}) as { email?: string; display_name?: string }
+      const body = (raw ?? {}) as { email?: string; display_name?: string; team_id?: number; role?: MemberRole }
       const email = String(body.email ?? '').trim().toLowerCase()
+      const team = teams.find((x) => x.id === body.team_id)
+      if (!team) fail(400, 'GATEX_INVALID_REQUEST', 'Invalid request: team_id')
       if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) fail(400, 'GATEX_INVALID_EMAIL', 'invalid email')
       if (persons.some((x) => x.email === email)) fail(409, 'GATEX_PERSON_EXISTS', 'a person with this email already exists')
-      // A person without a team starts disabled with the reason no_team.
-      const p: MPerson = { id: seq.person++, email, display_name: String(body.display_name ?? '').trim(), status: 'disabled', disabled_reason: 'no_team', must_change_password: true }
+      if (team.status !== 'active') fail(409, 'GATEX_TEAM_DISABLED', 'the team is disabled')
+      const p: MPerson = { id: seq.person++, email, display_name: String(body.display_name ?? '').trim(), status: 'active', must_change_password: true }
       persons.push(p)
-      return new MockReply(201, { code: 0, message: 'success', data: { person: p, temp_password: `New-${Math.random().toString(36).slice(2, 10)}A1` } })
+      const id = seq.member++
+      const m: MMember = { id, team_id: team.id, gatex_user_id: p.id, role: body.role ?? 'team_member', status: 'active', native_user_id: nativeOf(id), created_at: NOW(), updated_at: NOW() }
+      members.push(m)
+      balances.set(m.native_user_id, 0)
+      return new MockReply(201, { code: 0, message: 'success', data: { member: m, person: p, new_person: true, reactivated: false, temp_password: `New-${Math.random().toString(36).slice(2, 10)}A1` } })
     },
     'DELETE /gatex/admin/users/:id': (c) => {
       if (!ctx.actor(c).platform) fail(403, 'GATEX_PLATFORM_ONLY', 'platform administrator only')

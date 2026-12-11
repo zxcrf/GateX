@@ -483,8 +483,16 @@ func TestAdminCreateAndDeleteUser(t *testing.T) {
 	k := newKeysEnv(t)
 	create := func(s *session, body any) *reply { return k.call("POST", "/admin/users", s, body) }
 
-	r := create(k.adm, gin.H{"email": " Frank@Example.com ", "display_name": "Frank"})
+	r := create(k.adm, gin.H{"team_id": k.alpha, "email": " Frank@Example.com ", "display_name": "Frank"})
 	require.Equal(t, 201, r.Status, r.raw)
+	require.Equal(t, true, r.field(t, "new_person"))
+	var am struct {
+		Member struct {
+			ID           int64 `json:"id"`
+			NativeUserID int64 `json:"native_user_id"`
+		} `json:"member"`
+	}
+	r.into(t, &am)
 	var d struct {
 		Person struct {
 			ID                 int64  `json:"id"`
@@ -497,15 +505,12 @@ func TestAdminCreateAndDeleteUser(t *testing.T) {
 		TempPassword string `json:"temp_password"`
 	}
 	r.into(t, &d)
-	require.Equal(t, []any{"frank@example.com", "Frank", "disabled", "no_team", true}, []any{d.Person.Email, d.Person.DisplayName, d.Person.Status, d.Person.DisabledReason, d.Person.MustChangePassword})
+	require.Equal(t, []any{"frank@example.com", "Frank", "active", "", true}, []any{d.Person.Email, d.Person.DisplayName, d.Person.Status, d.Person.DisabledReason, d.Person.MustChangePassword})
 	require.Len(t, d.TempPassword, 22)
 	require.NotContains(t, r.raw, "password_hash")
 
-	// Without a team the person cannot log in yet, and shows with no memberships.
-	require.Equal(t, 401, k.login("frank@example.com", d.TempPassword).Status)
 	listed := k.call("GET", "/admin/users?search=frank", k.adm, nil)
-	require.Contains(t, listed.raw, `"membership_count":0`)
-	require.Contains(t, listed.raw, `"disabled_reason":"no_team"`)
+	require.Contains(t, listed.raw, `"membership_count":1`)
 
 	for name, c := range map[string]struct {
 		s      *session
@@ -513,13 +518,15 @@ func TestAdminCreateAndDeleteUser(t *testing.T) {
 		status int
 		reason string
 	}{
-		"taken":          {k.adm, gin.H{"email": "FRANK@example.com"}, 409, "GATEX_PERSON_EXISTS"},
-		"a member's":     {k.adm, gin.H{"email": "bob@example.com"}, 409, "GATEX_PERSON_EXISTS"},
-		"bad email":      {k.adm, gin.H{"email": "nope"}, 400, "GATEX_INVALID_EMAIL"},
-		"no email":       {k.adm, gin.H{"display_name": "x"}, 400, httpapi.ReasonInvalidRequest},
-		"short password": {k.adm, gin.H{"email": "g@example.com", "temp_password": "short"}, 400, "GATEX_INVALID_INPUT"},
-		"team admin":     {k.as, gin.H{"email": "g@example.com"}, 403, ""}, // refused by upstream's admin middleware
-		"member":         {k.bs, gin.H{"email": "g@example.com"}, 403, ""},
+		"taken":          {k.adm, gin.H{"team_id": k.alpha, "email": "FRANK@example.com"}, 409, "GATEX_PERSON_EXISTS"},
+		"a member's":     {k.adm, gin.H{"team_id": k.beta, "email": "bob@example.com"}, 409, "GATEX_PERSON_EXISTS"},
+		"bad email":      {k.adm, gin.H{"team_id": k.alpha, "email": "nope"}, 400, "GATEX_INVALID_EMAIL"},
+		"no email":       {k.adm, gin.H{"team_id": k.alpha, "display_name": "x"}, 400, httpapi.ReasonInvalidRequest},
+		"no team":        {k.adm, gin.H{"email": "g@example.com"}, 400, httpapi.ReasonInvalidRequest},
+		"unknown team":   {k.adm, gin.H{"team_id": 999999, "email": "g@example.com"}, 404, ""},
+		"short password": {k.adm, gin.H{"team_id": k.alpha, "email": "g@example.com", "temp_password": "short"}, 400, "GATEX_INVALID_INPUT"},
+		"team admin":     {k.as, gin.H{"team_id": k.alpha, "email": "g@example.com"}, 403, ""}, // refused by upstream's admin middleware
+		"member":         {k.bs, gin.H{"team_id": k.alpha, "email": "g@example.com"}, 403, ""},
 	} {
 		got := create(c.s, c.body)
 		require.Equal(t, c.status, got.Status, "%s: %s", name, got.raw)
@@ -529,17 +536,7 @@ func TestAdminCreateAndDeleteUser(t *testing.T) {
 	}
 	require.Zero(t, k.count(`SELECT COUNT(*) FROM gatex_users WHERE email = 'g@example.com'`))
 
-	// The first membership activates the person with the same temporary password.
-	add := k.call("POST", fmt.Sprintf("/team/teams/%d/members", k.alpha), k.as, gin.H{"email": "frank@example.com"})
-	require.Equal(t, 201, add.Status, add.raw)
-	require.Equal(t, false, add.field(t, "new_person"))
-	var am struct {
-		Member struct {
-			ID           int64 `json:"id"`
-			NativeUserID int64 `json:"native_user_id"`
-		} `json:"member"`
-	}
-	add.into(t, &am)
+	// Usable at once; the temporary password must be changed first.
 	frank := k.loginOK("frank@example.com", d.TempPassword)
 	sel := k.selectTeam(frank, am.Member.ID)
 	require.Equal(t, []any{403, "PASSWORD_CHANGE_REQUIRED"}, []any{sel.Status, sel.Reason})
@@ -586,12 +583,10 @@ func TestAdminCreateAndDeleteUser(t *testing.T) {
 	require.Equal(t, 1, k.count(`SELECT COUNT(*) FROM gatex_gateway_users WHERE id = $1 AND deleted_at IS NOT NULL`, am.Member.NativeUserID),
 		"the removed membership's upstream row is purged")
 
-	// The email is free again: as a bare person and in the very same team.
-	again := create(k.adm, gin.H{"email": "frank@example.com", "temp_password": "chosen-temp-pass-1"})
+	// The email is free again, in the very same team.
+	again := create(k.adm, gin.H{"team_id": k.alpha, "email": "frank@example.com", "temp_password": "chosen-temp-pass-1"})
 	require.Equal(t, 201, again.Status, again.raw)
 	require.Equal(t, "chosen-temp-pass-1", again.field(t, "temp_password"))
-	readd := k.call("POST", fmt.Sprintf("/team/teams/%d/members", k.alpha), k.as, gin.H{"email": "frank@example.com"})
-	require.Equal(t, 201, readd.Status, readd.raw)
 	fresh := k.loginOK("frank@example.com", "chosen-temp-pass-1")
 	require.NotEmpty(t, fresh.gxs)
 }

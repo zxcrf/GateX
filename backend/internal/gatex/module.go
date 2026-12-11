@@ -397,6 +397,7 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 	}
 	servermiddleware.SetGatexMemberResolver(memberResolver(auth, o.SharedSession))
 	service.SetGatexSharedSession(o.SharedSession != nil)
+	service.SetGatexRegistrationClosed(true)
 	team, err := teamsvc.New(st, teamsvc.Deps{Users: d.Users, Admin: d.Admin, Sessions: d.Auth, Settings: d.Settings,
 		APIKeys: d.APIKeys, AuthCache: d.AuthCache, BillingCache: d.BillingCache, PersonSessions: auth, RedeemCodes: d.RedeemCodes,
 		Quotas: d.Quotas, QuotaCache: d.QuotaCache, KeyImporter: d.KeyImporter})

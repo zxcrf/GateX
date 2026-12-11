@@ -481,22 +481,30 @@ func TestCreateAndDeletePerson(t *testing.T) {
 		return
 	}
 
-	// Create: no membership, so "disabled / no_team" until the first one.
-	res, err := k.svc.CreatePerson(bg, k.rootAdm, "  New.Person@Example.com ", "New Person", "")
+	// Create: in a team, usable at once.
+	create := func(team int64, email, name, pw string) (*teamsvc.CreateMemberResult, error) {
+		return k.svc.CreatePerson(bg, k.rootAdm, teamsvc.CreateMemberInput{TeamID: team, Email: email, DisplayName: name, TempPassword: pw})
+	}
+	added, err := create(k.a.ID, "  New.Person@Example.com ", "New Person", "")
 	require.NoError(t, err)
-	require.Equal(t, []any{"new.person@example.com", "New Person", domain.StatusDisabled, domain.DisabledNoTeam, true},
-		[]any{res.Person.Email, res.Person.DisplayName, res.Person.Status, res.Person.DisabledReason, res.Person.MustChangePassword})
-	require.Len(t, res.TempPassword, 22)
-	status, reason, must, deleted, hash := person(res.Person.ID)
-	require.Equal(t, []any{"disabled", "no_team", true, false}, []any{status, reason, must, deleted})
-	require.NoError(t, bcrypt.CompareHashAndPassword([]byte(hash), []byte(res.TempPassword)))
-	ms, err := k.svc.ListPersonMemberships(bg, k.rootAdm, res.Person.ID)
+	require.True(t, added.NewPerson)
+	require.Equal(t, []any{"new.person@example.com", "New Person", domain.StatusActive, true},
+		[]any{added.Person.Email, added.Person.DisplayName, added.Person.Status, added.Person.MustChangePassword})
+	require.Len(t, added.TempPassword, 22)
+	status, reason, must, deleted, hash := person(added.Person.ID)
+	require.Equal(t, []any{"active", "", true, false}, []any{status, reason, must, deleted})
+	require.NoError(t, bcrypt.CompareHashAndPassword([]byte(hash), []byte(added.TempPassword)))
+	ms, err := k.svc.ListPersonMemberships(bg, k.rootAdm, added.Person.ID)
 	require.NoError(t, err)
-	require.Empty(t, ms)
+	require.Len(t, ms, 1)
+	require.Equal(t, []any{k.a.ID, domain.RoleTeamMember}, []any{ms[0].Team.ID, ms[0].Member.Role})
 
-	chosen, err := k.svc.CreatePerson(bg, k.rootAdm, "chosen@example.com", "", "chosen-temp-pass-1")
+	chosen, err := create(k.a.ID, "chosen@example.com", "", "chosen-temp-pass-1")
 	require.NoError(t, err)
 	require.Equal(t, "chosen-temp-pass-1", chosen.TempPassword)
+	_, err = create(999999, "nobody@example.com", "", "")
+	require.ErrorIs(t, err, domain.ErrNotFound, "no such team")
+	require.Zero(t, k.count(`SELECT COUNT(*) FROM gatex_users WHERE email = 'nobody@example.com'`))
 	for name, c := range map[string]struct {
 		email, pw string
 		is        error
@@ -507,20 +515,12 @@ func TestCreateAndDeletePerson(t *testing.T) {
 		"bad email":       {"not-an-email", "", domain.ErrInvalidEmail},
 		"short password":  {"x@example.com", "short", teamsvc.ErrInvalidInput},
 	} {
-		_, err := k.svc.CreatePerson(bg, k.rootAdm, c.email, "", c.pw)
+		_, err := create(k.a.ID, c.email, "", c.pw)
 		require.ErrorIs(t, err, c.is, name)
 	}
 
-	// The first membership activates the person and keeps the temporary password.
-	added, err := k.svc.CreateMember(bg, k.rootAdm, teamsvc.CreateMemberInput{TeamID: k.a.ID, Email: "new.person@example.com"})
-	require.NoError(t, err)
-	require.False(t, added.NewPerson)
-	require.Empty(t, added.TempPassword)
-	require.Equal(t, res.Person.ID, added.Person.ID)
-	status, reason, must, _, hash2 := person(res.Person.ID)
-	require.Equal(t, []any{"active", "", true, hash}, []any{status, reason, must, hash2})
-
 	// Delete: refused while a membership is not removed, and for the platform admin.
+	res := added
 	_, err = k.svc.DeletePerson(bg, k.rootAdm, res.Person.ID)
 	require.ErrorIs(t, err, teamsvc.ErrPersonHasMemberships)
 	adm, err := k.st.GetMemberByNativeUserIDRaw(bg, k.adminNID)
@@ -587,18 +587,22 @@ WHERE m.id = $1 AND m.deleted_at IS NOT NULL AND m.status = 'removed' AND u.dele
 	require.NoError(t, err)
 	require.Empty(t, ps)
 
-	// The email is free again, for a bare person and for the very same team.
+	// The email is free again, also for the very same team.
 	again, err := k.svc.CreateMember(bg, k.rootAdm, teamsvc.CreateMemberInput{TeamID: k.a.ID, Email: "new.person@example.com"})
 	require.NoError(t, err)
 	require.True(t, again.NewPerson)
 	require.NotEqual(t, res.Person.ID, again.Person.ID)
 	require.NotEqual(t, added.Member.NativeUserID, again.Member.NativeUserID)
 
-	// A person who never had a membership is deleted directly.
+	// Losing the last team disables the person (no_team); then they can be deleted.
+	_, err = k.svc.RemoveMember(bg, k.rootAdm, chosen.Member.ID)
+	require.NoError(t, err)
+	status, reason, _, _, _ = person(chosen.Person.ID)
+	require.Equal(t, []any{"disabled", "no_team"}, []any{status, reason})
 	rep, err = k.svc.DeletePerson(bg, k.rootAdm, chosen.Person.ID)
 	require.NoError(t, err)
-	require.Empty(t, rep.Purged)
-	recreated, err := k.svc.CreatePerson(bg, k.rootAdm, "chosen@example.com", "", "")
+	require.Equal(t, []int64{chosen.Member.ID}, rep.Purged)
+	recreated, err := create(k.a.ID, "chosen@example.com", "", "")
 	require.NoError(t, err)
 	require.NotEqual(t, chosen.Person.ID, recreated.Person.ID)
 }

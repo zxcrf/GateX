@@ -277,6 +277,22 @@ func TestAuthService_Register_Disabled(t *testing.T) {
 	require.ErrorIs(t, err, ErrRegDisabled)
 }
 
+func TestAuthService_Register_ClosedByGatex(t *testing.T) {
+	SetGatexRegistrationClosed(true)
+	t.Cleanup(func() { SetGatexRegistrationClosed(false) })
+	service := newAuthService(&userRepoStub{}, map[string]string{SettingKeyRegistrationEnabled: "true"}, nil, nil)
+
+	_, _, err := service.Register(context.Background(), "user@test.com", "password")
+	require.ErrorIs(t, err, ErrRegDisabled)
+
+	dingtalk := newAuthServiceWithDingTalkCfg(map[string]string{
+		SettingKeyDingTalkConnectEnabled:               "true",
+		SettingKeyDingTalkConnectBypassRegistration:    "true",
+		SettingKeyDingTalkConnectCorpRestrictionPolicy: "internal_only",
+	}, minDingTalkURLs())
+	require.False(t, dingtalk.canBypassRegistrationDisabledForOAuth(context.Background(), "dingtalk"))
+}
+
 func TestAuthService_Register_DisabledByDefault(t *testing.T) {
 	// 当 settings 为 nil（设置项不存在）时，注册应该默认关闭
 	repo := &userRepoStub{}

@@ -31,61 +31,22 @@ var (
 	ErrQuotaNotFound = errors.New("teamsvc: the member has no quota for this platform")
 )
 
-// CreatePersonResult is the outcome of CreatePerson.
-type CreatePersonResult struct {
-	Person PersonInfo
-	// TempPassword is returned once and never stored or logged in clear.
-	TempPassword string
-}
-
-// CreatePerson creates a human WITHOUT any membership (platform only). The store
-// keeps the rule "an active person has a team", so the person starts exactly in
-// the state a person is in after losing their last team: disabled with reason
-// no_team. They cannot log in yet; the first membership (CreateMember with this
-// email) re-enables them, and the temporary password then has to be changed at
-// the first login.
-//
-// Emails follow the same rule as CreateMember: a live person's email is taken
-// (ErrPersonExists here, since there is no team to add them to); the email of a
-// soft-deleted person is free again and yields a new person.
-func (s *Service) CreatePerson(ctx context.Context, a Actor, email, displayName, tempPassword string) (*CreatePersonResult, error) {
+// CreatePerson creates a human in their first team (platform only). It is
+// CreateMember for someone new: a live person's email is refused
+// (ErrPersonExists) instead of being added to the team. A person always starts
+// with a team, because one without is disabled (no_team) and AIStack, which
+// reads the same row, can do nothing with them.
+func (s *Service) CreatePerson(ctx context.Context, a Actor, in CreateMemberInput) (*CreateMemberResult, error) {
 	if err := a.requirePlatform(); err != nil {
 		return nil, err
 	}
-	email = domain.NormalizeEmail(email)
-	if err := domain.ValidateEmail(email); err != nil {
-		return nil, err
-	}
-	if err := domain.ValidateDisplayName(displayName); err != nil {
-		return nil, err
-	}
-	if tempPassword == "" {
-		var err error
-		if tempPassword, err = newTempPassword(); err != nil {
-			return nil, err
-		}
-	} else if err := validateTempPassword(tempPassword); err != nil {
-		return nil, err
-	}
-	switch _, err := s.st.GetUserByEmail(ctx, email); {
+	switch _, err := s.st.GetUserByEmail(ctx, domain.NormalizeEmail(in.Email)); {
 	case err == nil:
 		return nil, ErrPersonExists
 	case !errors.Is(err, domain.ErrNotFound):
 		return nil, err
 	}
-	hash, err := s.hashPassword(tempPassword)
-	if err != nil {
-		return nil, err
-	}
-	u := &domain.User{Email: email, PasswordHash: hash, DisplayName: displayName, MustChangePassword: true,
-		Status: domain.StatusDisabled, DisabledReason: domain.DisabledNoTeam}
-	if err := s.st.CreateUser(ctx, u); err != nil {
-		if errors.Is(err, domain.ErrConflict) {
-			return nil, ErrPersonExists // created concurrently
-		}
-		return nil, err
-	}
-	return &CreatePersonResult{Person: personInfo(*u), TempPassword: tempPassword}, nil
+	return s.CreateMember(ctx, a, in)
 }
 
 // DeletePerson soft-deletes a human who has no membership left (platform only).

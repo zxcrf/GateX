@@ -13,6 +13,10 @@ status() { # name, expected status, path
 holds() { # name, expected text, path
   curl -s -m 20 "$url$3" | grep -q "$2" && report ok "$1" || report fail "$1: no $2 ($3)"
 }
+closed() { # name, expected reason, path
+  curl -s -m 20 -H 'Content-Type: application/json' -d '{"email":"check@example.com","password":"check-Pass-1234"}' "$url$3" |
+    grep -q "$2" && report ok "$1" || report fail "$1: no $2 ($3)"
+}
 
 status "GateX is up" 200 /health
 status "sign-in page" 200 /portal/gatex/login
@@ -23,4 +27,6 @@ status "AIStack's script" 200 /remotes/aistack/aistack-micro.js
 status "GateX refuses strangers" 401 /gatex/api/v1/gatex/auth/me
 status "AIStack refuses strangers" 401 /token/api/v1/users/me
 status "gateway refuses calls without a key" 401 /v1/models
+closed "GateX takes no sign-ups" REGISTRATION_DISABLED /gatex/api/v1/auth/register
+closed "AIStack takes no sign-ups" AUTH_REGISTRATION_DISABLED /token/api/v1/auth/register
 exit $failed

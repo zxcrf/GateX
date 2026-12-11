@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import { cleanup } from '@/components/base/__tests__/real'
 import { useToast } from '@/components/base'
-import { createUser } from '@/api/admin'
+import { mockSeedNoTeamPerson } from '@/api/mock/teamData'
 import UsersView from '../UsersView.vue'
 import { $, $$, captureRequests, click, menuItem, mountView, setInput, spyConsole, waitFor } from '../../team/__tests__/helpers'
 
@@ -72,7 +72,7 @@ describe('用户管理 · 限额', () => {
   })
 
   it('a person in no team cannot open it, and the menu says why', async () => {
-    await mount(async () => void (await createUser({ email: 'zoe@gatex.dev' })))
+    await mount(async () => mockSeedNoTeamPerson('zoe@gatex.dev'))
     const item = await menuItem(rowOf('zoe@gatex.dev').querySelector('[data-test=row-more]')!, '限额')
     expect(item.hasAttribute('disabled')).toBe(true)
     expect(item.textContent).toContain('该用户未加入团队，没有可操作的账号')

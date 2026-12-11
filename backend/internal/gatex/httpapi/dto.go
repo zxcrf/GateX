@@ -248,11 +248,6 @@ func partyFields(p *teamsvc.NamedParty) (name, role *string) {
 	return name, &p.Role
 }
 
-type createPersonResp struct {
-	Person       personDTO `json:"person"`
-	TempPassword string    `json:"temp_password"`
-}
-
 // memberLimitsDTO is a member with the request limits of its upstream row.
 // platform_quotas items carry upstream's own field names (see quotaview).
 type memberLimitsDTO struct {

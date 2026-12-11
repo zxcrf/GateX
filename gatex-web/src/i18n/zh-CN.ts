@@ -1785,7 +1785,6 @@ export default {
       resolveFailed: '无法读取用户信息',
       create: '新建用户',
       createTitle: '新建用户',
-      createNote: '新用户不属于任何团队，加入团队后才能登录。',
       emailInvalid: '请输入正确的邮箱',
       created: '用户已创建',
       delete: '删除用户',

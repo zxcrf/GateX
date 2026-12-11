@@ -1,13 +1,15 @@
 /** Platform administrator API (backend/internal/gatex/httpapi/api.go: /api/v1/gatex/admin/*, handlers_admin.go). */
 import { http } from './http'
+import type { Outcome } from './team'
 import type {
   ComplianceStatus,
   ContainResult,
+  CreateMemberResult,
   DrainResult,
   PaginatedResponse,
+  MemberRole,
   MemberView,
   PendingStats,
-  PersonInfo,
   PersonListItem,
   PurgeReport,
   PersonLogoutResult,
@@ -65,12 +67,12 @@ export async function resetUserPassword(id: number): Promise<{ temp_password: st
 }
 
 /**
- * Creates a person WITHOUT any membership. The person starts disabled with `disabled_reason: "no_team"` and
- * becomes usable when added to a team. The temporary password is returned once.
- * 409 GATEX_PERSON_EXISTS, 400 GATEX_INVALID_EMAIL.
+ * Creates a person in their first team. The temporary password is returned once.
+ * 409 GATEX_PERSON_EXISTS, 400 GATEX_INVALID_EMAIL, 409 GATEX_TEAM_DISABLED.
  */
-export async function createUser(body: { email: string; display_name?: string }): Promise<{ person: PersonInfo; temp_password: string }> {
-  return (await http.post<{ person: PersonInfo; temp_password: string }>(`${A}/users`, body)).data
+export async function createUser(body: { email: string; display_name?: string; team_id: number; role: MemberRole }): Promise<Outcome<CreateMemberResult>> {
+  const r = await http.post<CreateMemberResult>(`${A}/users`, body)
+  return { data: r.data, ...(r.warning ? { warning: r.warning } : {}) }
 }
 
 /**

@@ -262,9 +262,17 @@ func (a *API) createMember(c *gin.Context) {
 	if !bindJSON(c, &req) {
 		return
 	}
-	res, err := a.d.Team.CreateMember(c.Request.Context(), scopeOf(c).Actor, teamsvc.CreateMemberInput{
-		TeamID: id, Email: strings.TrimSpace(req.Email), DisplayName: strings.TrimSpace(req.DisplayName),
-		Role: req.Role, TempPassword: req.TempPassword})
+	res, err := a.d.Team.CreateMember(c.Request.Context(), scopeOf(c).Actor, req.input(id))
+	createdMember(c, res, err)
+}
+
+func (r createMemberReq) input(teamID int64) teamsvc.CreateMemberInput {
+	return teamsvc.CreateMemberInput{TeamID: teamID, Email: strings.TrimSpace(r.Email),
+		DisplayName: strings.TrimSpace(r.DisplayName), Role: r.Role, TempPassword: r.TempPassword}
+}
+
+// createdMember answers a member creation.
+func createdMember(c *gin.Context, res *teamsvc.CreateMemberResult, err error) {
 	if err != nil {
 		if res != nil && res.TempPassword != "" {
 			// The person exists and the password is shown only here: a retry

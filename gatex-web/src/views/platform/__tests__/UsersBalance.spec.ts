@@ -3,8 +3,7 @@ import { flushPromises } from '@vue/test-utils'
 import { cleanup } from '@/components/base/__tests__/real'
 import { useToast } from '@/components/base'
 import { setMockFault } from '@/api/mock'
-import { setMockBalance } from '@/api/mock/teamData'
-import { createUser } from '@/api/admin'
+import { mockSeedNoTeamPerson, setMockBalance } from '@/api/mock/teamData'
 import * as team from '@/api/team'
 import UsersView from '../UsersView.vue'
 import { $, $$, captureRequests, click, menuItem, mountView, setInput, spyConsole, waitFor } from '../../team/__tests__/helpers'
@@ -79,7 +78,7 @@ describe('用户管理 · 余额 column', () => {
   })
 
   it('a person in no team cannot be topped up or debited, and the menu says why', async () => {
-    await mount(async () => void (await createUser({ email: 'zoe@gatex.dev' })))
+    await mount(async () => mockSeedNoTeamPerson('zoe@gatex.dev'))
     click(rowOf('zoe@gatex.dev').querySelector('[data-test=row-more]'))
     await waitFor(() => $$('[role=menuitem]').length > 0)
     for (const label of ['充值', '扣减余额']) {

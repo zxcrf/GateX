@@ -3,7 +3,6 @@ package httpapi
 import (
 	"errors"
 	"net/http"
-	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -128,9 +127,8 @@ func (a *API) ownTransfers(c *gin.Context) {
 }
 
 type createUserReq struct {
-	Email        string `json:"email" binding:"required,max=254"`
-	DisplayName  string `json:"display_name" binding:"max=100"`
-	TempPassword string `json:"temp_password" binding:"max=200"`
+	createMemberReq
+	TeamID int64 `json:"team_id" binding:"required,min=1"`
 }
 
 func (a *API) createUser(c *gin.Context) {
@@ -138,14 +136,8 @@ func (a *API) createUser(c *gin.Context) {
 	if !bindJSON(c, &req) {
 		return
 	}
-	res, err := a.d.Team.CreatePerson(c.Request.Context(), scopeOf(c).Actor,
-		strings.TrimSpace(req.Email), strings.TrimSpace(req.DisplayName), req.TempPassword)
-	if err != nil {
-		fail(c, err, nil)
-		return
-	}
-	// Shown once; the person must change it at the first login.
-	response.Created(c, createPersonResp{Person: toPerson(res.Person), TempPassword: res.TempPassword})
+	res, err := a.d.Team.CreatePerson(c.Request.Context(), scopeOf(c).Actor, req.input(req.TeamID))
+	createdMember(c, res, err)
 }
 
 func (a *API) deleteUser(c *gin.Context) {
