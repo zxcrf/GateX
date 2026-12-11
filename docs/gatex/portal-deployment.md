@@ -44,6 +44,11 @@ VITE_AISTACK_PROXY_TARGET=https://aistack.token-go.click
 VITE_DEV_PORT=3001
 VITE_GATEX_MICRO_PREVIEW_PORT=3012
 
+# 开发态 Portal 前缀（三值派生；不设置则用 portal.config.json 的 development 节）
+GATEX_CONTEXT_PATH=/gatex
+PORTAL_CONTEXT_PATH=/portal
+AISTACK_CONTEXT_PATH=/aistack
+
 AISTACK_DEV_AUTO_LOGIN=1
 AISTACK_DEV_ACCOUNT=<开发账号>
 AISTACK_DEV_PASSWORD=<开发密码>

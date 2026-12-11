@@ -9,7 +9,8 @@ const state = vi.hoisted(() => ({
   pinia: { marker: 'pinia' },
   loadPortalConfig: vi.fn(),
   createPortalRouter: vi.fn(),
-  routerModuleLoaded: false
+  routerModuleLoaded: false,
+  setAPIBaseURL: vi.fn()
 }))
 
 const config: PortalConfig = {
@@ -54,6 +55,10 @@ vi.mock('./router', () => {
 })
 vi.mock('./App.vue', () => ({ default: { template: '<div />' } }))
 vi.mock('@/i18n', () => ({ i18n: { marker: 'i18n' } }))
+vi.mock('@/api/url', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/api/url')>()),
+  setAPIBaseURL: state.setAPIBaseURL
+}))
 
 beforeEach(() => {
   vi.resetModules()
@@ -79,6 +84,7 @@ describe('Portal startup', () => {
 
     expect(state.createPortalRouter).toHaveBeenCalledWith(config)
     expect(state.use).toHaveBeenCalledWith({ marker: 'custom-router' })
+    expect(state.setAPIBaseURL).toHaveBeenCalledWith(config.development!.apps.gatex.apiBaseURL)
     expect(state.restore).toHaveBeenCalledTimes(1)
     expect(state.mount).toHaveBeenCalledWith('#app')
     expect(document.querySelector('link[rel="icon"]')?.getAttribute('href')).toBe(

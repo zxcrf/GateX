@@ -3,9 +3,12 @@ import { describe, expect, it } from 'vitest'
 import {
   aistackDevProxyRules,
   classifyDevRequest,
+  deriveDevelopmentConfig,
+  developmentOverridesFromEnv,
   gatexDevProxyRules,
   type DevelopmentRouting
 } from '../devProxy'
+import type { PortalDevelopmentConfig } from '../../portal/config'
 
 const development: DevelopmentRouting = {
   contextPath: '/qa/shell',
@@ -106,5 +109,51 @@ describe('AIStack development proxy rules', () => {
     expect(micro.rewrite!('/qa/shell/ai/micro.html')).toBe('/upstream/ai/micro.html')
     expect(micro.rewrite!('/qa/shell/ai/qa-ai.js')).toBe('/upstream/ai/qa-ai.js')
     expect(micro.rewrite!('/qa/shell/ai/assets/chart.svg')).toBe('/upstream/ai/assets/chart.svg')
+  })
+})
+
+describe('deriveDevelopmentConfig / developmentOverridesFromEnv', () => {
+  const baseDevelopment: PortalDevelopmentConfig = {
+    portal: { contextPath: '/app' },
+    apps: {
+      gatex: { name: 'gatex', entry: '/app/gatex/micro.html', routePrefix: '/app/gatex', apiBaseURL: '/app/gatex/api/v1' },
+      aistack: { name: 'aistack', entry: '/app/aistack/micro.html', routePrefix: '/app/aistack', apiBaseURL: '/app/aistack/api/v1' }
+    }
+  }
+
+  it('derives all prefixes from the three path values', () => {
+    const overrides = developmentOverridesFromEnv(
+      { PORTAL_CONTEXT_PATH: '/portal', GATEX_CONTEXT_PATH: '/gatex', AISTACK_CONTEXT_PATH: '/aistack' },
+      baseDevelopment
+    )
+    const dev = deriveDevelopmentConfig(baseDevelopment, overrides)
+
+    expect(dev.portal.contextPath).toBe('/portal')
+    expect(dev.apps.gatex).toEqual({
+      name: 'gatex',
+      entry: '/portal/gatex/micro.html',
+      routePrefix: '/portal/gatex',
+      apiBaseURL: '/portal/gatex/api/v1'
+    })
+    expect(dev.apps.aistack).toEqual({
+      name: 'aistack',
+      entry: '/portal/aistack/micro.html',
+      routePrefix: '/portal/aistack',
+      apiBaseURL: '/portal/aistack/api/v1'
+    })
+  })
+
+  it('keeps JSON-derived segment values when only some envs are set', () => {
+    const overrides = developmentOverridesFromEnv({ PORTAL_CONTEXT_PATH: '/portal' }, baseDevelopment)
+    expect(overrides).toEqual({ portal: '/portal', gatex: '/gatex', aistack: '/aistack' })
+  })
+
+  it('normalizes trailing slashes and empty envs', () => {
+    const overrides = developmentOverridesFromEnv(
+      { PORTAL_CONTEXT_PATH: '/portal/', GATEX_CONTEXT_PATH: '', AISTACK_CONTEXT_PATH: '/aistack/' },
+      baseDevelopment
+    )
+    expect(overrides.portal).toBe('/portal')
+    expect(overrides.aistack).toBe('/aistack')
   })
 })

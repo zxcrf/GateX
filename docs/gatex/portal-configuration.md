@@ -113,6 +113,16 @@ gatex-web/public/portal.config.json
 
 开发集成路径的唯一真源是上述 `development` 节，且与生产根值完全一致：Portal context `/portal`、GateX 前缀 `/portal/gatex`、AIStack 前缀 `/portal/aistack`。AIStack 现有 `apps.aistack.devEntry` 仅用于 Host 派生 `:3002` 上游，`basePath=/token` 用于 API rewrite（浏览器可见 `/portal/aistack/api/v1`，后端到 `/token/api/v1`）；浏览器不直连 `:3002`。生产 `/app` 路由与 AIStack 独立 `/token` 不变。
 
+开发态三个值也可以用 env 覆盖，避免每次手改 JSON（`public/portal.config.json` 只留默认值）：
+
+```bash
+GATEX_CONTEXT_PATH=/gatex
+PORTAL_CONTEXT_PATH=/portal
+AISTACK_CONTEXT_PATH=/aistack
+```
+
+设置任意一个即按三者派生 `development.apps.*.entry/routePrefix/apiBaseURL`，Vite 会向浏览器下发派生后的 `portal.config.json`；不设置则用 JSON 里的 `development` 节。
+
 ### 3.3 生产覆盖方式（不改代码、不重建）
 
 构建产物会被 Go `-tags embed` 内嵌。`FrontendServer` 支持本地覆盖目录优先：

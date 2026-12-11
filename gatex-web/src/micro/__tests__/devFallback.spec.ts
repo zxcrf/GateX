@@ -63,8 +63,8 @@ describe('portalDevFallback (development config)', () => {
     expect(portalDevFallback(url, development, accept)).toBeUndefined()
   })
 
-  it('keeps the legacy AIStack /app path on Portal fallback', () => {
-    expect(portalDevFallback('/app/aistack/admin/gpu-instances', development, 'text/html')).toBe('/portal/index.html')
+  it('does not fall back legacy /app paths when a development config is present (dev base owns them)', () => {
+    expect(portalDevFallback('/app/aistack/admin/gpu-instances', development, 'text/html')).toBeUndefined()
   })
 
   it('does not swallow dev-base module URLs when the Portal context is /portal', () => {
