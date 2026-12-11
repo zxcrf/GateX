@@ -115,6 +115,34 @@ func checkGatexAPIKeyDeleteGuard(ctx context.Context, keyID int64) error {
 	return nil
 }
 
+// GatexAPIKeyWriteGuard decides whether userID may create, change or delete
+// their own API key through the user-facing key service (APIKeyService.Create,
+// Update, Delete): GateX's managed mode (平台托管模式) holds every caller but the
+// platform administrator. userID is the key's owner, which on the user-facing
+// endpoints is the caller. A non-nil error refuses the write and is returned to
+// the caller unchanged.
+type GatexAPIKeyWriteGuard func(ctx context.Context, userID int64) error
+
+var gatexAPIKeyWriteGuard atomic.Pointer[GatexAPIKeyWriteGuard]
+
+// SetGatexAPIKeyWriteGuard installs the guard once at startup (nil uninstalls).
+func SetGatexAPIKeyWriteGuard(g GatexAPIKeyWriteGuard) {
+	if g == nil {
+		gatexAPIKeyWriteGuard.Store(nil)
+		return
+	}
+	gatexAPIKeyWriteGuard.Store(&g)
+}
+
+// checkGatexAPIKeyWriteGuard runs the guard for a key write requested through
+// APIKeyService. With no guard installed it is a no-op.
+func checkGatexAPIKeyWriteGuard(ctx context.Context, userID int64) error {
+	if g := gatexAPIKeyWriteGuard.Load(); g != nil {
+		return (*g)(ctx, userID)
+	}
+	return nil
+}
+
 // GatexGuardUserID applies the guard to a user identified by id, for paths that
 // only hold an id. An unknown user is not guarded; a lookup failure denies.
 func (s *AuthService) GatexGuardUserID(ctx context.Context, id int64) error {

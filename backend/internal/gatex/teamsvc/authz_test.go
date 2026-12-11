@@ -113,6 +113,18 @@ var methodOf = map[string]string{
 	"ListTeamKeys": "ListTeamKeys", "ListTeamKeysSubtree": "ListTeamKeys", "ListMemberLimits": "ListMemberLimits",
 	"SetKeyStatus": "SetKeyStatus", "SetMemberLimits": "SetMemberLimits", "SetMemberQuotas": "SetMemberLimits",
 	"ResetMemberQuotaWindow": "ResetMemberQuotaWindow", "GetMemberLimits": "GetMemberLimits",
+	"CreateMemberKey": "CreateMemberKey", "UpdateMemberKey": "UpdateMemberKey", "DeleteMemberKey": "DeleteMemberKey",
+	"MemberCallableModels": "MemberCallableModels", "ScopeImportedKey": "ScopeImportedKey",
+}
+
+// authorisedWithoutImporter: this environment has no key importer, and that
+// check comes after the scope and platform checks, so reaching it means the
+// call was authorised.
+func authorisedWithoutImporter(err error) error {
+	if errors.Is(err, teamsvc.ErrKeyImportUnavailable) {
+		return nil
+	}
+	return err
 }
 
 // keyOf gives the member an API key and returns its id.
@@ -290,12 +302,28 @@ SELECT $1, 'anthropic', 5 WHERE NOT EXISTS (SELECT 1 FROM user_platform_quotas W
 		}},
 		{name: "ImportKey", platformOnly: true, run: func(e *env, a teamsvc.Actor, m *domain.MemberDetail) error {
 			_, _, err := e.svc.ImportKey(bg, a, teamsvc.ImportKeyInput{MemberID: m.ID, Name: "k", Key: "sk-" + uniq("authz-import-"), GroupID: 1})
-			// This environment has no key importer; that check comes after the
-			// scope and platform checks: reaching it means authorised.
-			if errors.Is(err, teamsvc.ErrKeyImportUnavailable) {
-				return nil
-			}
+			return authorisedWithoutImporter(err)
+		}},
+		{name: "CreateMemberKey", platformOnly: true, run: func(e *env, a teamsvc.Actor, m *domain.MemberDetail) error {
+			_, err := e.svc.CreateMemberKey(bg, a, teamsvc.ImportKeyInput{MemberID: m.ID, Name: "k", GroupID: 1})
+			return authorisedWithoutImporter(err)
+		}},
+		{name: "UpdateMemberKey", platformOnly: true, run: func(e *env, a teamsvc.Actor, m *domain.MemberDetail) error {
+			name := "renamed"
+			_, _, err := e.svc.UpdateMemberKey(bg, a, e.keyOf(m.NativeUserID), teamsvc.KeyUpdate{Name: &name})
+			return authorisedWithoutImporter(err)
+		}},
+		{name: "DeleteMemberKey", platformOnly: true, run: func(e *env, a teamsvc.Actor, m *domain.MemberDetail) error {
+			_, err := e.svc.DeleteMemberKey(bg, a, e.keyOf(m.NativeUserID))
+			return authorisedWithoutImporter(err)
+		}},
+		{name: "MemberCallableModels", platformOnly: true, run: func(e *env, a teamsvc.Actor, m *domain.MemberDetail) error {
+			_, err := e.svc.MemberCallableModels(bg, a, m.ID)
 			return err
+		}},
+		{name: "ScopeImportedKey", platformOnly: true, run: func(e *env, a teamsvc.Actor, m *domain.MemberDetail) error {
+			_, _, err := e.svc.ScopeImportedKey(bg, a, e.keyOf(m.NativeUserID), []string{"some-model"})
+			return authorisedWithoutImporter(err)
 		}},
 		{name: "Deduct", platformOnly: true, run: func(e *env, a teamsvc.Actor, m *domain.MemberDetail) error {
 			_, err := e.svc.Deduct(bg, a, teamsvc.DeductInput{MemberID: m.ID, Amount: 1})
@@ -462,7 +490,7 @@ func TestAuthorizationMatrix(t *testing.T) {
 	// listed as exempt) so a new operation cannot ship without an isolation case.
 	covered := map[string]bool{"ListPeople": true, "SetPersonStatus": true, "ResetPersonPassword": true,
 		"ListPersonMemberships": true, "ForceLogoutPerson": true, "CreatePerson": true, "DeletePerson": true, "SettleMember": true, "ResolveNativeUsers": true, "SearchNativeUsers": true, "ListAllTransfers": true, "ListLeftovers": true,
-		"ListOwnTransfers": true, "Reconcile": true, "ReconcileWith": true, "Context": true, "ListTeams": true, "ListTeamSummaries": true}
+		"ListOwnTransfers": true, "OwnKeyModels": true, "Reconcile": true, "ReconcileWith": true, "Context": true, "ListTeams": true, "ListTeamSummaries": true}
 	for _, op := range teamOps() {
 		covered[methodOf[op.name]] = true
 	}

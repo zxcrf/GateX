@@ -14,6 +14,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/authsvc"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/catalog"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/grants"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/managedmode"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/providers"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/qos"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/ratelimit"
@@ -118,6 +119,9 @@ type Deps struct {
 	// Grants manages the member model grants. Optional: without it the
 	// /team/model-grants routes are not mounted.
 	Grants *grants.Service
+	// ManagedMode is 平台托管模式 (#59), reported by GET /team/context.
+	// Optional: nil is always off.
+	ManagedMode *managedmode.Mode
 	// Routing manages scheduling policy templates. Optional: without it the
 	// /admin/routing-policies routes are not mounted.
 	Routing *routing.Service
@@ -194,6 +198,8 @@ func (a *API) Register(r gin.IRouter) {
 	if a.d.Grants != nil {
 		tm.GET("/me/model-aliases", a.ownModelAliases)
 	}
+	// The model scopes of the caller's own keys (API 密钥, read-only).
+	tm.GET("/me/key-models", a.ownKeyModels)
 	mgr := tm.Group("", RequireTeamAdmin())
 	mgr.GET("/teams", a.listTeams)
 	mgr.POST("/teams", a.createTeam)
@@ -245,6 +251,9 @@ func (a *API) Register(r gin.IRouter) {
 	ad.POST("/users/:id/force-logout", a.forceLogoutUser)
 	ad.POST("/members/:id/mint", a.mint)
 	ad.POST("/members/:id/keys", a.importKey)
+	ad.GET("/members/:id/models", a.memberCallableModels)
+	ad.PATCH("/keys/:id", a.patchMemberKey)
+	ad.DELETE("/keys/:id", a.deleteMemberKey)
 	ad.POST("/members/:id/deduct", a.deduct)
 	ad.POST("/members/:id/contain", a.contain)
 	ad.POST("/members/:id/settle", a.settleMember)

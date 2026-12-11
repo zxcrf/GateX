@@ -63,8 +63,9 @@ const staged = (id: number, patch: Partial<HigressKey>): HigressKey => ({
 /** What an extraction finds. */
 const extracted = (): HigressKey[] => [
   staged(1, { key_name: '质检应用', email: '13800000001@139.com', display_name: '张三', user_name: '张三', phone_number: '13800000001', models: ['deepseek-v3', 'qwen3'] }),
-  staged(2, { status: 'hold', issues: ['scope_differs'], key_name: '客服助手', email: '13800000002@139.com', display_name: '李四', user_name: '李四', phone_number: '13800000002' }),
-  staged(3, { status: 'hold', issues: ['scope_differs'], key_name: '报表助手', email: '13800000002@139.com', display_name: '李四', user_name: '李四', phone_number: '13800000002', models: ['deepseek-v3', 'qwen3'] }),
+  // 李四's two keys reach different models (a hint: each keeps its own as its model scope, #58) under two user names.
+  staged(2, { status: 'hold', issues: ['scope_differs', 'name_conflict'], key_name: '客服助手', email: '13800000002@139.com', display_name: '李四', user_name: '李四', phone_number: '13800000002' }),
+  staged(3, { status: 'hold', issues: ['scope_differs', 'name_conflict'], key_name: '报表助手', email: '13800000002@139.com', display_name: '李四', user_name: 'Li Si', phone_number: '13800000002', models: ['deepseek-v3', 'qwen3'] }),
   staged(4, { status: 'hold', issues: ['no_user'], key_name: '老系统对接' }),
   staged(5, { status: 'hold', issues: ['bad_key'], key_masked: '****', key_name: '短 Key', email: '13800000005@139.com', display_name: '王五', user_name: '王五', phone_number: '13800000005' }),
   staged(6, { key_name: 'fail-重复的 Key', email: '13800000006@139.com', display_name: '赵六', user_name: '赵六', phone_number: '13800000006' })
@@ -248,7 +249,7 @@ export function higressRoutes(admin: (c: Req) => void, fail: Fail): Record<strin
     'POST /gatex/admin/higress-import/sync': (c): HigressSyncResult => {
       admin(c)
       if (!config.configured) fail(409, 'GATEX_HIGRESS_IMPORT_NOT_CONFIGURED', 'save the connection and the target team first')
-      const res: HigressSyncResult = { people: 0, members_created: 0, keys_created: 0, keys_existing: 0, keys_failed: 0, grants: 0, passwords: [], remaining: 0 }
+      const res: HigressSyncResult = { people: 0, members_created: 0, keys_created: 0, keys_existing: 0, keys_failed: 0, keys_scoped: 0, keys_unscoped: 0, grants: 0, passwords: [], remaining: 0 }
       const now = new Date().toISOString()
       const passwords: HigressNewPassword[] = []
       const seen = new Set<string>()
@@ -269,10 +270,21 @@ export function higressRoutes(admin: (c: Req) => void, fail: Fail): Record<strin
           res.keys_failed++
           continue
         }
-        const noGrant = k.models.filter((m) => m === 'whisper-asr')
-        Object.assign(k, { status: 'done', member_id: 100 + k.id, key_id: 900 + k.id, error: '', warning: noGrant.length ? `no grant made for: ${noGrant.join(', ')}` : '', synced_at: now })
+        // whisper-asr is not in the catalogue: no grant, and it cannot be part of the key's model scope (#58).
+        const noGrant: string[] = k.models.filter((m) => m === 'whisper-asr')
+        const kept = k.models.filter((m) => !noGrant.includes(m))
+        const warnings: string[] = []
+        if (noGrant.length) warnings.push(`no grant made for: ${noGrant.join(', ')}`)
+        if (k.models.length && !kept.length) {
+          warnings.push('not limited to its models (none of them is callable here): it reaches every model of its member')
+          res.keys_unscoped++
+        } else if (kept.length) {
+          if (noGrant.length) warnings.push(`not callable here, left out of its models: ${noGrant.join(', ')}`)
+          res.keys_scoped++
+        }
+        Object.assign(k, { status: 'done', member_id: 100 + k.id, key_id: 900 + k.id, error: '', warning: warnings.join('; '), synced_at: now })
         res.keys_created++
-        res.grants += k.models.length - noGrant.length
+        res.grants += kept.length
       }
       res.passwords = passwords
       res.remaining = keys.filter((x) => x.status === 'ready').length

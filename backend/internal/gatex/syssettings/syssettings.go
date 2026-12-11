@@ -17,8 +17,11 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"strings"
+	"sync"
 	"sync/atomic"
 
+	"github.com/Wei-Shaw/sub2api/internal/gatex/managedmode"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -30,21 +33,50 @@ type Store interface {
 	GatexSetSettingValues(ctx context.Context, updates map[string]string) (*service.SystemSettings, error)
 }
 
+// RawReader reads one stored value of upstream's settings table, for the
+// switches upstream does not parse (GateX's own keys).
+type RawReader interface {
+	// SettingValue answers the stored value; found is false when the key has
+	// no row.
+	SettingValue(ctx context.Context, key string) (value string, found bool, err error)
+}
+
 // Switch is one whitelisted boolean setting.
 type Switch struct {
 	// Key is the upstream settings key (and the JSON field of the API).
 	Key string
 	// read is upstream's parsed value (absent and unparsable values included).
+	// Nil for a raw switch.
 	read func(*service.SystemSettings) bool
+	// raw: a key upstream does not parse (not in service.SystemSettings); it
+	// is read by its key (RawReader, ParseRaw) and written like the others.
+	raw bool
 	// opsRuntime: the ops service keeps its own snapshot of this key.
 	opsRuntime bool
 }
 
-// Switches is the whitelist, in page order.
+// Switches is the whitelist, in page order. The last one is 平台托管模式 (#59),
+// GateX's own key.
 var Switches = []Switch{
 	{Key: service.SettingKeyModelPlazaEnabled, read: func(s *service.SystemSettings) bool { return s.ModelPlazaEnabled }},
 	{Key: service.SettingKeyOpsMonitoringEnabled, read: func(s *service.SystemSettings) bool { return s.OpsMonitoringEnabled }, opsRuntime: true},
 	{Key: service.SettingKeyAllowUserViewErrorRequests, read: func(s *service.SystemSettings) bool { return s.AllowUserViewErrorRequests }},
+	{Key: managedmode.SettingKey, raw: true},
+}
+
+// ParseRaw is the value of a raw switch: absent is off, "true" / "false" (as
+// strconv.ParseBool reads them) are what they say, and anything else is ON.
+// Only managed mode is raw, and for it an unreadable value must hold writes,
+// not open them.
+func ParseRaw(value string, found bool) bool {
+	if !found {
+		return false
+	}
+	on, err := strconv.ParseBool(strings.TrimSpace(value))
+	if err != nil {
+		return true
+	}
+	return on
 }
 
 // Lookup returns the whitelisted switch named key.
@@ -69,6 +101,7 @@ var ErrEmpty = errors.New("syssettings: no setting given")
 // Service reads and writes the whitelisted switches.
 type Service struct {
 	store Store
+	raw   RawReader
 	// locked are the switches a server config overrides (ops.enabled=false turns
 	// ops monitoring off whatever the setting says). They are still stored when
 	// written; the page shows them disabled.
@@ -76,16 +109,36 @@ type Service struct {
 	// opsRefresh reloads the ops runtime snapshot (OpsService.RefreshRuntimeSettings);
 	// nil until set. Without it the snapshot converges on its own refresh loop.
 	opsRefresh atomic.Pointer[func(context.Context) error]
+
+	hookMu sync.Mutex
+	// writeHooks run after every write that landed, with the keys written.
+	writeHooks []func(changes map[string]bool)
 }
 
-// New returns the service over upstream's setting service. opsHardOff is
-// config ops.enabled=false (upstream's hard switch).
-func New(store Store, opsHardOff bool) *Service {
-	s := &Service{store: store, locked: []string{}}
+// New returns the service over upstream's setting service. raw reads the
+// switches upstream does not parse. opsHardOff is config ops.enabled=false
+// (upstream's hard switch).
+func New(store Store, raw RawReader, opsHardOff bool) *Service {
+	if raw == nil {
+		panic("syssettings: New needs a raw reader")
+	}
+	s := &Service{store: store, raw: raw, locked: []string{}}
 	if opsHardOff {
 		s.locked = append(s.locked, service.SettingKeyOpsMonitoringEnabled)
 	}
 	return s
+}
+
+// AddWriteHook runs f after every write that landed (the value is stored),
+// with the switches written; for a cache of a switch kept elsewhere
+// (managedmode.Mode.Forget).
+func (s *Service) AddWriteHook(f func(changes map[string]bool)) {
+	if f == nil {
+		return
+	}
+	s.hookMu.Lock()
+	defer s.hookMu.Unlock()
+	s.writeHooks = append(s.writeHooks, f)
 }
 
 // Locked lists the switches the server config overrides, in page order (never
@@ -107,13 +160,27 @@ func (s *Service) Get(ctx context.Context) (Values, error) {
 	if err != nil {
 		return nil, err
 	}
-	return valuesOf(all), nil
+	out := valuesOf(all)
+	for _, sw := range Switches {
+		if !sw.raw {
+			continue
+		}
+		v, found, err := s.raw.SettingValue(ctx, sw.Key)
+		if err != nil {
+			return nil, err
+		}
+		out[sw.Key] = ParseRaw(v, found)
+	}
+	return out, nil
 }
 
+// valuesOf is every switch upstream parses (not the raw ones).
 func valuesOf(all *service.SystemSettings) Values {
 	out := make(Values, len(Switches))
 	for _, sw := range Switches {
-		out[sw.Key] = sw.read(all)
+		if !sw.raw {
+			out[sw.Key] = sw.read(all)
+		}
 	}
 	return out
 }
@@ -154,15 +221,32 @@ func (s *Service) Set(ctx context.Context, changes map[string]bool) (before, aft
 			}
 		}
 	}
-	if stored != nil {
-		return before, valuesOf(stored), nil
-	}
+	s.runWriteHooks(changes)
+	// after: the re-read for the cache refresh where there is one (upstream's
+	// switches), else before; then the keys written, as written (a raw switch
+	// is never in that re-read).
 	after = make(Values, len(before))
 	for k, v := range before {
 		after[k] = v
 	}
+	if stored != nil {
+		for k, v := range valuesOf(stored) {
+			after[k] = v
+		}
+	}
 	for k, v := range changes {
-		after[k] = v
+		if sw, _ := Lookup(k); sw.raw || stored == nil {
+			after[k] = v
+		}
 	}
 	return before, after, nil
+}
+
+func (s *Service) runWriteHooks(changes map[string]bool) {
+	s.hookMu.Lock()
+	hooks := append([]func(map[string]bool){}, s.writeHooks...)
+	s.hookMu.Unlock()
+	for _, f := range hooks {
+		f(changes)
+	}
 }

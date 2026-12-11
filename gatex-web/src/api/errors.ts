@@ -17,6 +17,9 @@ export function errorKey(e: unknown): string {
   return ''
 }
 
+/** 403 GATEX_MANAGED_MODE: 平台托管模式 refused a self-service write (the switch was turned on since the page read it). */
+export const isManagedRefusal = (e: unknown): boolean => errorKey(e) === 'GATEX_MANAGED_MODE'
+
 /**
  * A catalog alias error (catalog.AliasError: 409 GATEX_ALIAS_CONFLICT, 400 GATEX_ALIAS_INVALID, also on a model
  * save that its aliases refuse) names the alias and why; null for anything else.
@@ -40,8 +43,10 @@ export function errorMessage(e: unknown, fallback = ''): string {
     const seconds = err.retry_after_seconds
     if (key === 'RATE_LIMITED' && typeof seconds === 'number' && seconds > 0) return t('apiError.rateLimitedRetry', { seconds })
     // A refusal that names codes (409 GATEX_PROVIDER_CODE_PUBLISHED data.codes) names them in its text.
-    const data = (err.data ?? {}) as { codes?: unknown; name?: unknown; conflict_code?: unknown }
+    const data = (err.data ?? {}) as { codes?: unknown; models?: unknown; name?: unknown; conflict_code?: unknown }
     if (Array.isArray(data.codes)) return t(`apiError.${key}`, { codes: data.codes.map(String).join('、') })
+    // A key's model scope the member cannot call (400 GATEX_KEY_MODELS_INVALID data.models) names those models.
+    if (Array.isArray(data.models)) return t(`apiError.${key}`, { models: data.models.map(String).join('、') })
     // A variant collision (409 GATEX_MODEL_ACCESS_CONFLICT) names this model's code or alias and the other name.
     if (key === 'GATEX_MODEL_ACCESS_CONFLICT' && typeof data.name === 'string' && data.name && typeof data.conflict_code === 'string' && data.conflict_code) {
       return t('apiError.GATEX_MODEL_ACCESS_CONFLICT_NAMED', { name: data.name, other: data.conflict_code })

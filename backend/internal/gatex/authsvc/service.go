@@ -13,6 +13,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/Wei-Shaw/sub2api/internal/gatex/domain"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/managedmode"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/session"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/store"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -67,6 +68,10 @@ type Deps struct {
 	// ErrChallengeRequired. The hard blocks, the per-email delay and the
 	// in-flight cap still apply.
 	ChallengeDisabled bool
+	// ManagedMode is 平台托管模式 (#59): while it is on, nobody but the platform
+	// administrator changes their display name (UpdateMe). Optional: nil is
+	// always off. Set after New (the module builds it from the store).
+	ManagedMode *managedmode.Mode
 }
 
 // Service is the GateX authentication service.
@@ -393,6 +398,14 @@ func (s *Service) UpdateMe(ctx context.Context, token, displayName string) (*Per
 	}
 	if err := domain.ValidateDisplayName(displayName); err != nil {
 		return nil, err
+	}
+	if s.ManagedMode.On(ctx) {
+		// 平台托管模式: the display name is the platform administrator's to set,
+		// except their own. A failure to tell refuses as well.
+		platform, err := s.HoldsPlatformAdminRow(ctx, p.Person.ID)
+		if err != nil || !platform {
+			return nil, managedmode.Refused()
+		}
 	}
 	if err := s.Store.SetUserDisplayName(ctx, p.Person.ID, displayName); err != nil {
 		return nil, fmt.Errorf("authsvc: update display name: %w", err)

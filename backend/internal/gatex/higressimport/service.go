@@ -24,6 +24,9 @@ type Team interface {
 	CreateMember(ctx context.Context, a teamsvc.Actor, in teamsvc.CreateMemberInput) (*teamsvc.CreateMemberResult, error)
 	ListMembers(ctx context.Context, a teamsvc.Actor, teamID int64, q teamsvc.MemberQuery) ([]teamsvc.MemberView, int, error)
 	ImportKey(ctx context.Context, a teamsvc.Actor, in teamsvc.ImportKeyInput) (*teamsvc.KeyView, bool, error)
+	// ScopeImportedKey limits a key to the codes it reached in Higress, keeping
+	// those its member may call here (Key 级模型限定).
+	ScopeImportedKey(ctx context.Context, a teamsvc.Actor, keyID int64, codes []string) (kept, dropped []string, err error)
 }
 
 // Grants is the part of the model grants the sync uses (*grants.Service).
@@ -263,13 +266,17 @@ type NewPassword struct {
 
 // SyncResult is what one sync round did.
 type SyncResult struct {
-	People         int           `json:"people"`
-	MembersCreated int           `json:"members_created"`
-	KeysCreated    int           `json:"keys_created"`
-	KeysExisting   int           `json:"keys_existing"`
-	KeysFailed     int           `json:"keys_failed"`
-	Grants         int           `json:"grants"`
-	Passwords      []NewPassword `json:"passwords"`
+	People         int `json:"people"`
+	MembersCreated int `json:"members_created"`
+	KeysCreated    int `json:"keys_created"`
+	KeysExisting   int `json:"keys_existing"`
+	KeysFailed     int `json:"keys_failed"`
+	// KeysScoped keys were limited to their own models; KeysUnscoped ones
+	// reached no model callable here and were left unlimited.
+	KeysScoped   int           `json:"keys_scoped"`
+	KeysUnscoped int           `json:"keys_unscoped"`
+	Grants       int           `json:"grants"`
+	Passwords    []NewPassword `json:"passwords"`
 	// Remaining is how many keys are still ready: call again until it is 0.
 	Remaining int `json:"remaining"`
 	// TimingMS says where the round's time went, summed over the workers (so it
@@ -296,13 +303,24 @@ type outcome struct {
 	warning  string
 	failure  string // not empty: the key failed, and why
 	models   []int64
+	// codes are the GateX codes the key reached in Higress (its model scope).
+	codes []string
+}
+
+func (o *outcome) warn(msg string) {
+	if o.warning != "" {
+		o.warning += "; "
+	}
+	o.warning += msg
 }
 
 // Sync carries the next ready keys over: per email one member, its keys under
-// it, and a grant for every model of those keys that needs one. People are
-// handled in parallel; the grants are made per model for everybody at once. A
-// key ends as done or failed (with the reason), so calling again until
-// Remaining is 0 always finishes.
+// it, a grant for every model of those keys that needs one, and on every key
+// its own models as its model scope (a person's keys keep reaching what each
+// reached in Higress, not the union). People are handled in parallel; the
+// grants are made per model for everybody at once, then the scopes. A key ends
+// as done or failed (with the reason), so calling again until Remaining is 0
+// always finishes.
 func (s *Service) Sync(ctx context.Context, a teamsvc.Actor, actorMemberID int64) (SyncResult, error) {
 	began := time.Now()
 	res := SyncResult{Passwords: []NewPassword{}, TimingMS: map[string]int64{}}
@@ -424,14 +442,38 @@ func (s *Service) Sync(ctx context.Context, a teamsvc.Actor, actorMemberID int64
 	}
 	res.TimingMS["grants"] = time.Since(t0).Milliseconds()
 
-	// Record what happened to every key, in two statements.
+	// The model scopes, once the grants are in: each key keeps what it reached
+	// in Higress, of what its member may call here.
 	t0 = time.Now()
-	var done, failed []outcome
-	for _, o := range outcomes {
+	for i := range outcomes {
+		o := &outcomes[i]
 		// The keys exist but their owner lacks a model: failed, so it shows.
 		if msg := lacking[o.memberID]; o.failure == "" && msg != "" {
 			o.failure = msg
 		}
+		if o.failure != "" || o.keyID <= 0 || len(o.codes) == 0 {
+			continue
+		}
+		kept, dropped, err := s.team.ScopeImportedKey(ctx, a, o.keyID, o.codes)
+		switch {
+		case err != nil:
+			o.failure = "model scope: " + describe(err)
+		case len(kept) == 0:
+			o.warn("not limited to its models (none of them is callable here): it reaches every model of its member")
+			res.KeysUnscoped++
+		default:
+			if len(dropped) > 0 {
+				o.warn("not callable here, left out of its models: " + strings.Join(dropped, ", "))
+			}
+			res.KeysScoped++
+		}
+	}
+	res.TimingMS["scopes"] = time.Since(t0).Milliseconds()
+
+	// Record what happened to every key, in two statements.
+	t0 = time.Now()
+	var done, failed []outcome
+	for _, o := range outcomes {
 		if o.failure != "" {
 			failed = append(failed, o)
 		} else {
@@ -546,6 +588,9 @@ func (s *Service) carryOver(ctx context.Context, a teamsvc.Actor, c Config, rows
 			if code == "" {
 				continue
 			}
+			if !slices.Contains(o.codes, code) {
+				o.codes = append(o.codes, code)
+			}
 			id, ok := byCode[strings.ToLower(code)]
 			if !ok {
 				noGrant = append(noGrant, name)
@@ -554,7 +599,7 @@ func (s *Service) carryOver(ctx context.Context, a teamsvc.Actor, c Config, rows
 			o.models = append(o.models, id)
 		}
 		if len(noGrant) > 0 {
-			o.warning = "no grant made for: " + strings.Join(noGrant, ", ")
+			o.warn("no grant made for: " + strings.Join(noGrant, ", "))
 		}
 		out = append(out, o)
 	}

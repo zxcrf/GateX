@@ -4,6 +4,7 @@ package middleware
 
 import (
 	"net/http"
+	"slices"
 	"sync"
 	"testing"
 
@@ -20,6 +21,8 @@ type fakeGrantSource struct {
 	known bool
 	ready bool
 	users map[int64][]string
+	// keys: key id -> its model scope (the user's codes are narrowed to it).
+	keys map[int64][]string
 }
 
 func (f *fakeGrantSource) PublicGroup() (int64, string, bool) {
@@ -37,6 +40,23 @@ func (f *fakeGrantSource) Allowlist(userID int64) ([]string, bool) {
 	return f.users[userID], true
 }
 
+func (f *fakeGrantSource) KeyAllowlist(userID, keyID int64) ([]string, bool) {
+	codes, ready := f.Allowlist(userID)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	scope, ok := f.keys[keyID]
+	if !ready || !ok {
+		return codes, ready
+	}
+	out := []string{}
+	for _, c := range codes {
+		if slices.Contains(scope, c) {
+			out = append(out, c)
+		}
+	}
+	return out, true
+}
+
 // PublicNames: user 0's list stands for the names open to everybody.
 func (f *fakeGrantSource) PublicNames() ([]string, bool) { return f.Allowlist(0) }
 
@@ -44,6 +64,20 @@ func (f *fakeGrantSource) set(userID int64, codes ...string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.users[userID] = codes
+}
+
+// scope limits one key to codes (none: the scope is removed).
+func (f *fakeGrantSource) scope(keyID int64, codes ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.keys == nil {
+		f.keys = map[int64][]string{}
+	}
+	if len(codes) == 0 {
+		delete(f.keys, keyID)
+		return
+	}
+	f.keys[keyID] = codes
 }
 
 func installGrantSource(t *testing.T, src GatexModelGrantSource) {
@@ -208,7 +242,7 @@ func TestGatexGrantsWithoutSourceRefusesThePublicGroup(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code)
 	require.Same(t, other, seen.key)
 	// The re-projection of a later WebSocket turn: empty without a source.
-	require.False(t, GatexProjectGroup(publicKey(8, 1).Group, 1).ModelAllowlist.Allows("granted-y"))
+	require.False(t, GatexProjectGroup(publicKey(8, 1).Group, 1, 7).ModelAllowlist.Allows("granted-y"))
 }
 
 func TestGatexPublicGroupNameMatchesTheCatalog(t *testing.T) {
@@ -254,19 +288,64 @@ func TestGatexProjectGroupFollowsTheSnapshot(t *testing.T) {
 	src := &fakeGrantSource{group: 8, known: true, ready: true, users: map[int64][]string{1: {"pub-a", "granted-x"}}}
 	installGrantSource(t, src)
 	g := publicKey(8, 1).Group
-	p := GatexProjectGroup(g, 1)
+	p := GatexProjectGroup(g, 1, 7)
 	require.NotSame(t, g, p)
 	require.True(t, p.ModelAllowlist.Allows("granted-x"))
 	// Revoked mid-session: the next turn's projection refuses it.
 	src.set(1, "pub-a")
-	require.False(t, GatexProjectGroup(g, 1).ModelAllowlist.Allows("granted-x"))
+	require.False(t, GatexProjectGroup(g, 1, 7).ModelAllowlist.Allows("granted-x"))
 	require.Equal(t, []string{"pub-a", "granted-x", "granted-y"}, g.ModelAllowlist.Models, "never written")
 	// Not ready: an empty allowlist.
 	src.ready = false
-	require.False(t, GatexProjectGroup(g, 1).ModelAllowlist.Allows("pub-a"))
+	require.False(t, GatexProjectGroup(g, 1, 7).ModelAllowlist.Allows("pub-a"))
 	// Another group is returned as it is.
 	other := &service.Group{ID: 3, Name: "x"}
-	require.Same(t, other, GatexProjectGroup(other, 1))
+	require.Same(t, other, GatexProjectGroup(other, 1, 7))
+}
+
+// Key 级模型限定 (#58): two keys of the same member, each limited to one
+// model, call and list only their own; the scope narrows, never widens, and a
+// change applies to the next request and the next WebSocket turn.
+func TestGatexGrantsKeyModelScope(t *testing.T) {
+	src := &fakeGrantSource{group: 8, known: true, ready: true, users: map[int64][]string{}}
+	src.set(1, "pub-a", "granted-x")
+	installGrantSource(t, src)
+	key1, key2 := publicKey(8, 1), publicKey(8, 1)
+	key1.ID, key2.ID = 11, 12
+	src.scope(11, "pub-a")
+	src.scope(12, "granted-x", "granted-y") // granted-y: not the member's, never added
+	var seen1, seen2 grantSeen
+	r1, r2 := grantRouter(key1, &seen1), grantRouter(key2, &seen2)
+
+	require.Equal(t, http.StatusOK, doJSON(t, r1, http.MethodPost, "/v1/chat/completions", `{"model":"pub-a"}`).Code)
+	w := doJSON(t, r1, http.MethodPost, "/v1/chat/completions", `{"model":"granted-x"}`)
+	require.Equal(t, http.StatusNotFound, w.Code, "key 1 is limited to pub-a")
+	require.Equal(t, http.StatusOK, doJSON(t, r2, http.MethodPost, "/v1/chat/completions", `{"model":"granted-x"}`).Code)
+	w = doJSON(t, r2, http.MethodPost, "/v1/messages", `{"model":"pub-a"}`)
+	require.Equal(t, http.StatusNotFound, w.Code, "key 2 is limited to granted-x")
+	require.Equal(t, http.StatusNotFound, doJSON(t, r2, http.MethodPost, "/v1/chat/completions", `{"model":"granted-y"}`).Code,
+		"a scope never widens the member's models")
+
+	doJSON(t, r1, http.MethodGet, "/v1/models", ``)
+	require.Equal(t, []string{"pub-a"}, seen1.listed)
+	doJSON(t, r2, http.MethodGet, "/v1/models", ``)
+	require.Equal(t, []string{"granted-x"}, seen2.listed)
+
+	// The member loses granted-x: key 2 is left with nothing, and so is a
+	// later WebSocket turn.
+	src.set(1, "pub-a")
+	require.Equal(t, http.StatusNotFound, doJSON(t, r2, http.MethodPost, "/v1/chat/completions", `{"model":"granted-x"}`).Code)
+	require.Empty(t, GatexProjectGroup(key2.Group, 1, 12).ModelAllowlist.Models)
+	// The scope removed: key 1 calls everything its member may again.
+	src.set(1, "pub-a", "granted-x")
+	src.scope(11)
+	require.Equal(t, http.StatusOK, doJSON(t, r1, http.MethodPost, "/v1/chat/completions", `{"model":"granted-x"}`).Code)
+	require.True(t, GatexProjectGroup(key1.Group, 1, 11).ModelAllowlist.Allows("granted-x"))
+
+	// The composite route check follows the key too.
+	d := service.CompositeRouteDecision{Matched: true, Source: service.CompositeRouteSourceExplicit, UpstreamModel: "pub-a"}
+	require.True(t, GatexResolvedAllowed(key1, d))
+	require.False(t, GatexResolvedAllowed(key2, d), "key 2 does not hold pub-a")
 }
 
 func TestGatexGrantsStrictCaseSensitiveModelMatch(t *testing.T) {

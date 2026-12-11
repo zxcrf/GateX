@@ -174,6 +174,11 @@ type envOpts struct {
 	// catalogUpstream wires publication to upstream's real admin and channel
 	// services over the test database (catalog.UpstreamServices).
 	catalogUpstream bool
+	// keyAuthCache gives upstream's key service (the KeyImporter) a live
+	// in-process auth cache and makes it the module's AuthCache too, as in
+	// production, so a test can see whether a key write reaches the gateway
+	// before the cached entry expires.
+	keyAuthCache bool
 }
 
 type env struct {
@@ -254,7 +259,12 @@ func newEnv(t *testing.T, eo envOpts) *env {
 	e := &env{t: t, db: db, svcDB: svcDB, rdb: rdb, mr: mr, settings: &testSettings{},
 		totp: &testTotp{enabled: map[int64]bool{}}, captcha: &fakeCaptcha{}, stats: &fakeStats{}, users: users, auth: auth, settingSvc: e0}
 	service.SetGatexTokenGuard(nil)
-	t.Cleanup(func() { service.SetGatexTokenGuard(nil) })
+	t.Cleanup(func() {
+		service.SetGatexTokenGuard(nil)
+		// The module's 平台托管模式 guards read this test's database.
+		service.SetGatexAPIKeyWriteGuard(nil)
+		servermiddleware.SetGatexSelfServiceCheck(nil)
+	})
 
 	jwtAuth := gin.HandlerFunc(servermiddleware.NewJWTAuthMiddleware(auth, userSvc, nil, nil))
 	adminAuth := gin.HandlerFunc(servermiddleware.NewAdminAuthMiddleware(auth, userSvc, nil, nil))
@@ -290,7 +300,16 @@ func newEnv(t *testing.T, eo envOpts) *env {
 		Providers:       accounts,
 	}
 	// The platform admin's key import goes through upstream's key creation.
-	e.deps.KeyImporter = service.NewAPIKeyService(apiKeys, users, repository.NewGroupRepository(ent, svcDB), nil, nil, nil, &config.Config{})
+	keyCfg := &config.Config{}
+	if eo.keyAuthCache {
+		keyCfg.APIKeyAuth.L1Size = 1000
+		keyCfg.APIKeyAuth.L1TTLSeconds = 3600
+	}
+	keySvc := service.NewAPIKeyService(apiKeys, users, repository.NewGroupRepository(ent, svcDB), nil, nil, nil, keyCfg)
+	e.deps.KeyImporter = keySvc
+	if eo.keyAuthCache {
+		e.deps.AuthCache = keySvc
+	}
 	if eo.catalogUpstream {
 		e.deps.CatalogUpstream = newCatalogUpstream(cfg, ent, svcDB, users, apiKeys, redeem, cache)
 	}

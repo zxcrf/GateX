@@ -498,6 +498,9 @@ func (s *APIKeyService) canUserBindGroup(ctx context.Context, user *User, group 
 
 // Create 创建API Key
 func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIKeyRequest) (*APIKey, error) {
+	if err := checkGatexAPIKeyWriteGuard(ctx, userID); err != nil { // GATEX-HOOK
+		return nil, err
+	}
 	if err := validateCreateAPIKeyRequest(req); err != nil {
 		return nil, err
 	}
@@ -810,6 +813,9 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 	if apiKey.UserID != userID {
 		return nil, ErrInsufficientPerms
 	}
+	if err := checkGatexAPIKeyWriteGuard(ctx, userID); err != nil { // GATEX-HOOK
+		return nil, err
+	}
 
 	// 验证 IP 白名单格式
 	if req.IPWhitelist != nil && len(*req.IPWhitelist) > 0 {
@@ -963,6 +969,9 @@ func (s *APIKeyService) Delete(ctx context.Context, id int64, userID int64) erro
 	// 验证当前用户是否为该 API Key 的所有者
 	if ownerID != userID {
 		return ErrInsufficientPerms
+	}
+	if err := checkGatexAPIKeyWriteGuard(ctx, userID); err != nil { // GATEX-HOOK
+		return err
 	}
 	if err := checkGatexAPIKeyDeleteGuard(ctx, id); err != nil { // GATEX-HOOK
 		return err

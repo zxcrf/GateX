@@ -14,10 +14,12 @@ import { adminRoutes, resetAdminData } from './adminData'
 import { auditRoutes, resetAuditData } from './auditData'
 import { catalogRoutes, resetCatalogData } from './catalogData'
 import { dashboardRoutes } from './dashboardData'
+import { MANAGED_MODE_MESSAGE, MANAGED_MODE_REASON, mockManagedMode, setMockManagedMode } from './managedModeData'
 import { setMockLiveScene, setMockProviderErrors } from './providersData'
 import { setMockServerTimezone } from './zone'
 
 export { setMockServerTimezone }
+export { setMockManagedMode }
 import { MockText, platformRoutes, resetPlatformData } from './platformData'
 import { modelGrantRoutes, resetModelGrantsData } from './modelGrantsData'
 import { providerOnboardRoutes, resetProviderOnboardData } from './providerOnboardData'
@@ -353,6 +355,8 @@ const routes: Record<string, Handler> = {
   'GET /gatex/auth/me': (c) => gatexUser(gxsPerson(c)),
   'PATCH /gatex/auth/me': (c, body) => {
     const p = gxsPerson(c)
+    // 平台托管模式 (authsvc.UpdateMe): only the platform administrator changes their name.
+    if (mockManagedMode() && p.upstream_role !== 'admin') throw new MockHttpError(403, MANAGED_MODE_REASON, MANAGED_MODE_MESSAGE)
     if (typeof body?.display_name === 'string' && body.display_name.trim()) s(p).name = body.display_name.trim()
     return gatexUser(p)
   },
@@ -363,7 +367,15 @@ const routes: Record<string, Handler> = {
     const { p, m } = accessMember(c)
     const team = teams[m.team_id]
     const platform = p.upstream_role === 'admin'
-    return { member: selectedMember(m), team, role: m.role, platform, scope_root: team.id, request_log: mockRequestLogCaps({ platform, role: m.role }) }
+    return {
+      member: selectedMember(m),
+      team,
+      role: m.role,
+      platform,
+      scope_root: team.id,
+      request_log: mockRequestLogCaps({ platform, role: m.role }),
+      managed_mode: mockManagedMode()
+    }
   },
   'GET /auth/me': (c) => {
     const { p, m } = accessMember(c)
@@ -388,7 +400,8 @@ const routes: Record<string, Handler> = {
     memberId: (c) => accessMember(c as InternalAxiosRequestConfig).m.member_id,
     fail: (status, reason, message) => {
       throw new MockHttpError(status, reason, message)
-    }
+    },
+    platform: (c) => accessMember(c as InternalAxiosRequestConfig).p.upstream_role === 'admin'
   }),
   ...usageRecordsRoutes({
     memberId: (c) => accessMember(c as InternalAxiosRequestConfig).m.member_id,
@@ -658,6 +671,7 @@ export function resetMockState(): void {
   setMockLiveScene('default')
   resetSubscriptionData()
   resetTeamUsageData()
+  setMockManagedMode(false)
   clearMockFaults()
   subscriptions = seedSubscriptions()
   latencyMs = DEFAULT_LATENCY_MS

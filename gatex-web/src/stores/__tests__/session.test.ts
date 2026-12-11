@@ -111,8 +111,19 @@ describe('identity verification', () => {
     const s = useSessionStore()
     s.restore()
     await s.selectTeam(9)
-    // A context without `request_log` (a server without the request log) is stored as "off".
-    expect(storage.readMember()).toEqual({ member_id: 9, role: 'team_member', team, native_user_id: 11, platform: false, scope_root: 1, request_log: { enabled: false, can_read_team: false } })
+    // A context without `request_log` (a server without the request log) is stored as "off"; so is one without
+    // `managed_mode` (a server before 平台托管模式).
+    expect(storage.readMember()).toEqual({
+      member_id: 9,
+      role: 'team_member',
+      team,
+      native_user_id: 11,
+      platform: false,
+      scope_root: 1,
+      request_log: { enabled: false, can_read_team: false },
+      managed_mode: false
+    })
+    expect(s.selfServiceHeld).toBe(false)
     expect(s.hasMember).toBe(true)
     expect(s.roles).toEqual(['team_member'])
     // Both follow-up calls carry the NEW token, which is not stored until they succeed.

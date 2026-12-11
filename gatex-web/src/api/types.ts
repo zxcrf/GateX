@@ -160,6 +160,11 @@ export interface TeamContext {
   scope_root: number
   /** Absent on a server without the request log. */
   request_log?: RequestLogCaps
+  /**
+   * 平台托管模式 (`gatex_managed_mode`) is on, or could not be read: keys and the account are managed by the platform
+   * administrator. Members and team administrators only use their own keys. Absent = off (an older server).
+   */
+  managed_mode?: boolean
 }
 
 /** requestLogCaps (handlers_reqlog.go): what the caller can do with stored request / response bodies. */
@@ -183,6 +188,8 @@ export interface CurrentMember {
   scope_root: number
   /** `request_log` of /gatex/team/context (absent = off). */
   request_log?: RequestLogCaps
+  /** `managed_mode` of /gatex/team/context (absent = off). */
+  managed_mode?: boolean
 }
 
 /* ---- Upstream user-facing types (copied from frontend/src/types/index.ts and api/usage.ts) ---- */
@@ -434,6 +441,16 @@ export interface MemberKey {
   expires_at: string | null
   quota: number
   quota_used: number
+  /** The rest of keyDTO (the same answer as 团队密钥), read by the platform administrator's key form. */
+  group_name?: string
+  admin_locked?: boolean
+  ip_whitelist?: string[]
+  ip_blacklist?: string[]
+  rate_limit_5h?: number
+  rate_limit_1d?: number
+  rate_limit_7d?: number
+  /** The key's model scope; null = not limited (TeamKey.models). */
+  models?: string[] | null
 }
 
 /**

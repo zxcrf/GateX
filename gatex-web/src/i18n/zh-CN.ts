@@ -1388,6 +1388,7 @@ export default {
     displayName: '姓名',
     nameRequired: '请输入姓名',
     nameSaved: '姓名已保存',
+    nameManaged: '姓名由平台管理员统一管理，如需调整请联系管理员',
     memberships: '我的团队',
     current: '当前',
     accountSubtitle: '登录邮箱与在平台中显示的姓名',
@@ -1681,14 +1682,16 @@ export default {
       switch: {
         model_plaza_enabled: '模型广场',
         ops_monitoring_enabled: '运维监控',
-        allow_user_view_error_requests: '成员查看错误请求'
+        allow_user_view_error_requests: '成员查看错误请求',
+        gatex_managed_mode: '平台托管模式'
       },
       title: '功能开关',
       subtitle: '切换后立即保存，对全平台生效',
       desc: {
         model_plaza_enabled: '开启后，成员可在模型目录中查看各分组的模型与价格',
         ops_monitoring_enabled: '开启后，运维监控显示吞吐、错误与延迟',
-        allow_user_view_error_requests: '开启后，成员可在调用明细中查看自己的错误请求'
+        allow_user_view_error_requests: '开启后，成员可在调用明细中查看自己的错误请求',
+        gatex_managed_mode: '开启后，密钥只由平台管理员新建、修改和删除，成员和团队管理员只能使用；显示名称、邮箱绑定、兑换码等自助修改也一并关闭。团队管理员仍可停用、启用成员的密钥'
       },
       lockedByConfig: '已被服务器配置关闭',
       saved: '已保存',
@@ -1992,6 +1995,10 @@ export default {
     GATEX_MEMBER_BALANCE_INSUFFICIENT: '扣减金额超过该账号的余额',
     GATEX_RECIPIENT_BALANCE_NEGATIVE: '对方余额为负，调入金额需至少补足欠额',
     GATEX_KEY_ADMIN_LOCKED: '此密钥已被管理员停用，请联系团队管理员',
+    GATEX_MANAGED_MODE: '密钥和账号由平台管理员统一管理，如需调整请联系管理员',
+    GATEX_KEY_MODELS_INVALID: '该成员不能调用以下模型，不能加入密钥的可用模型：{models}',
+    INVALID_IP_PATTERN: 'IP 白名单或黑名单中有无法识别的条目：每行一个 IP 地址或 CIDR 网段',
+    GROUP_NOT_ALLOWED: '该成员无权使用所选分组：请先为其团队授权该分组，或为成员分配订阅',
     GATEX_LIMITS_CHANGED: '其他管理员已修改此成员的限额，请载入最新限额后重试',
     GATEX_RATE_INVALID_POLICY: '限流规则不合法，请检查额度和时间窗口',
     GATEX_RATE_POLICY_NAME_TAKEN: '已有同名的限流策略',
@@ -2168,6 +2175,7 @@ export default {
     window: { '5h': '5 小时', '1d': '1 天', '7d': '7 天' },
     blocked: {
       own: '自己的密钥在“我的”中管理',
+      ownManaged: '密钥由平台管理员统一分配和管理，如需调整请联系管理员',
       ownLocked: '已被管理员停用，需由其他管理员启用',
       removedMember: '成员已移除，密钥已失效',
       closed: '额度用尽或已过期的密钥不能在此启停',
@@ -2182,6 +2190,35 @@ export default {
     enableMessage: '启用「{member}」的密钥「{name}」后，该密钥恢复可用，并解除管理员锁定（成员本人可再次自行启停）。确定启用吗？',
     disabled: '密钥已停用并锁定',
     enabled: '密钥已启用，锁定已解除'
+  },
+  /** The platform administrator's writes to members' keys (成员 → 密钥, API 密钥 → 团队). */
+  adminKeys: {
+    col: { ip: 'IP 限制' },
+    ipNone: '不限',
+    ipWhite: '白名单 {n} 条',
+    ipBlack: '黑名单 {n} 条',
+    createdWarning: '密钥值只显示这一次，请立即复制并通过安全渠道交给成员。列表中只显示末四位，请勿在聊天或代码仓库中明文分享。',
+    createdCarried: '密钥已创建，沿用了填写的密钥值',
+    deleteMessage: '确定删除「{member}」的密钥「{name}」吗？使用该密钥的应用将立即失效，此操作不可撤销。',
+    createPickMember: '先在筛选中选择一位成员，再为其新建密钥',
+    createPickTeam: '该成员不在当前团队：请切换到成员所在团队后再新建',
+    modelsFailed: '无法加载该成员可调用的模型：{message}',
+    /** A key's model scope (#58): the key reaches only the checked models of its member's. */
+    models: {
+      label: '可用模型',
+      all: '全部',
+      picked: '已选 {n} 个',
+      count: '{n} 个模型',
+      hint: '只勾选该密钥可以调用的模型，别名随其模型一起放行；不勾选表示不限（可调用该成员的全部模型）。撤销成员的模型授权后，密钥随即不能再调用该模型。只对「余额计费」「订阅计费」分组的密钥生效。',
+      otherGroup: '所选分组不按模型目录放行，可用模型对这把密钥不起作用。',
+      none: '该成员当前没有可调用的模型。不勾选即不限，授权模型后可再来限定。',
+      filter: '筛选模型',
+      noMatch: '没有匹配的模型',
+      clear: '清空',
+      stale: '已撤销授权',
+      staleNote: '有 {n} 个已勾选的模型该成员已不能调用，暂不生效；重新授权后恢复。',
+      staleBlock: '修改可用模型时，请先取消勾选已撤销授权的模型'
+    }
   },
   limits: {
     menu: '限额',
@@ -2350,6 +2387,8 @@ export default {
     groupsFailedHint: '分组加载失败，暂时无法新建密钥',
     emptyTitle: '还没有 API 密钥',
     emptyDesc: '创建一个密钥，即可调用模型接口',
+    managed: '密钥由平台管理员统一分配和管理，如需调整请联系管理员',
+    managedEmptyDesc: '平台管理员为你分配密钥后，会显示在这里',
     unlimited: '不限额',
     notCounted: '未统计',
     neverExpires: '永不过期',

@@ -14,11 +14,14 @@ import type {
   UpdateApiKeyRequest,
   UserDashboardStats
 } from '../types'
+import { MANAGED_MODE_MESSAGE, MANAGED_MODE_REASON, mockManagedMode } from './managedModeData'
 
 export interface MockCtx {
   /** member_id behind the request's access token (throws 401 when invalid). */
   memberId: (config: MockRequest) => number
   fail: (status: number, reason: string, message: string) => never
+  /** The caller is the platform administrator (平台托管模式 does not hold them). Absent: never. */
+  platform?: (config: MockRequest) => boolean
 }
 
 export interface MockRequest {
@@ -114,6 +117,9 @@ export function keysOf(memberId: number): ApiKey[] {
  */
 export const lockedKeys = new Set<number>()
 
+/** Key id -> the catalog codes the key is limited to (gatex_key_model_scopes, #58); a key not here is not limited. */
+export const keyScopes = new Map<number, string[]>()
+
 /** Upstream counts a member's taken custom keys (API_KEY_EXISTS) and refuses custom keys after 20 an hour. */
 let customKeyFailures = 0
 
@@ -121,6 +127,7 @@ export function resetUserData(): void {
   store = new Map()
   idCounter = 1000
   lockedKeys.clear()
+  keyScopes.clear()
   customKeyFailures = 0
 }
 
@@ -203,134 +210,161 @@ const validLimit = (v: unknown): boolean => v === undefined || v === null || (ty
 
 type Body = Record<string, unknown>
 
-export function userRoutes(ctx: MockCtx): Record<string, Handler> {
-  const idOf = (config: MockRequest): number => Number(String(config.url).split('?')[0].split('/').pop())
+/**
+ * Upstream's APIKeyService.Create / Update / Delete on a member's keys, shared by the member's own endpoints
+ * (/keys) and the platform administrator's (teamData.ts /gatex/admin/members/:id/keys, /gatex/admin/keys/:id).
+ * `platform` is teamsvc's platform key write: the admin-lock guards do not stop it.
+ */
+export function mockKeyOps(fail: MockCtx['fail']) {
   const findKey = (memberId: number, id: number): ApiKey => {
     const k = keysOf(memberId).find((x) => x.id === id)
-    if (!k) ctx.fail(404, 'API_KEY_NOT_FOUND', 'api key not found')
+    if (!k) fail(404, 'API_KEY_NOT_FOUND', 'api key not found')
     return k
   }
   const assertGroup = (memberId: number, groupId: unknown) => {
     if (typeof groupId === 'number' && !availableOf(memberId).some((g) => g.id === groupId)) {
-      ctx.fail(403, 'GROUP_NOT_ALLOWED', 'user is not allowed to bind this group')
+      fail(403, 'GROUP_NOT_ALLOWED', 'user is not allowed to bind this group')
     }
   }
   const assertIPs = (...lists: unknown[]) => {
     for (const l of lists) {
       const invalid = Array.isArray(l) ? l.filter((p) => typeof p !== 'string' || !validIPPattern(p)) : []
-      if (invalid.length) ctx.fail(400, 'INVALID_IP_PATTERN', 'invalid IP or CIDR pattern')
+      if (invalid.length) fail(400, 'INVALID_IP_PATTERN', 'invalid IP or CIDR pattern')
     }
   }
-  const badLimits = () => ctx.fail(400, '', 'Invalid request: numeric limits must be finite and non-negative')
+  const badLimits = () => fail(400, '', 'Invalid request: numeric limits must be finite and non-negative')
+
+  function create(m: number, raw: unknown): ApiKey {
+    const body = (raw ?? {}) as Body & Partial<CreateApiKeyRequest>
+    if (typeof body.name === 'string' && goEscape(body.name).length > 100) fail(400, '', 'Invalid request: name too long')
+    if (typeof body.name !== 'string' || body.name === '') fail(400, '', 'Invalid request: Key: \'CreateAPIKeyRequest.Name\' Error:Field validation for \'Name\' failed on the \'required\' tag')
+    if (![body.quota, body.rate_limit_5h, body.rate_limit_1d, body.rate_limit_7d].every(validLimit)) badLimits()
+    if (body.expires_in_days !== undefined && body.expires_in_days !== null && !(Number.isInteger(body.expires_in_days) && body.expires_in_days > 0)) badLimits()
+    assertIPs(body.ip_whitelist, body.ip_blacklist)
+    assertGroup(m, body.group_id)
+    // APIKeyService.Create / ValidateCustomKey: a typed-in value is checked as sent (no trimming), and must be
+    // unique across every user's keys.
+    const custom = typeof body.custom_key === 'string' && body.custom_key !== '' ? body.custom_key : null
+    if (custom !== null) {
+      if (customKeyFailures >= 20) fail(429, 'API_KEY_RATE_LIMITED', 'too many failed attempts, please try again later')
+      if (custom.length < 16) fail(400, 'API_KEY_TOO_SHORT', 'api key must be at least 16 characters')
+      if (custom.length > 128) fail(400, 'API_KEY_TOO_LONG', 'api key must be at most 128 characters')
+      if (!/^[A-Za-z0-9_-]+$/.test(custom)) fail(400, 'API_KEY_INVALID_CHARS', 'api key can only contain letters, numbers, underscores, and hyphens')
+      if ([...store.values()].some((l) => l.some((k) => k.key === custom))) {
+        customKeyFailures++
+        fail(409, 'API_KEY_EXISTS', 'api key already exists')
+      }
+    }
+    const list = keysOf(m)
+    const now = new Date()
+    const key = buildKey(m, list.length + 7, {
+      name: goEscape(body.name),
+      group_id: body.group_id ?? null,
+      key: custom ?? `sk-${Array.from({ length: 48 }, () => Math.floor(Math.random() * 36).toString(36)).join('')}`,
+      status: 'active',
+      ip_whitelist: body.ip_whitelist ?? null,
+      ip_blacklist: body.ip_blacklist ?? null,
+      quota: body.quota ?? 0,
+      quota_used: 0,
+      last_used_at: null,
+      // service.Create: time.Now().AddDate(0, 0, N) keeps the current time of day.
+      expires_at: body.expires_in_days ? new Date(now.getFullYear(), now.getMonth(), now.getDate() + body.expires_in_days, now.getHours(), now.getMinutes(), now.getSeconds()).toISOString() : null,
+      created_at: now.toISOString(),
+      updated_at: now.toISOString(),
+      rate_limit_5h: body.rate_limit_5h ?? 0,
+      rate_limit_1d: body.rate_limit_1d ?? 0,
+      rate_limit_7d: body.rate_limit_7d ?? 0
+    })
+    list.unshift(key)
+    return key
+  }
+
+  // Mirrors UpdateAPIKeyRequest (handler) + APIKeyService.Update (service:~800-935); unknown fields are ignored.
+  function update(m: number, id: number, raw: unknown, platform = false): ApiKey {
+    const body = (raw ?? {}) as Body & Partial<UpdateApiKeyRequest>
+    const k = findKey(m, id)
+    if (typeof body.name === 'string' && goEscape(body.name).length > 100) fail(400, '', 'Invalid request: name too long')
+    if (body.status !== undefined && (body.status as string) !== '' && body.status !== 'active' && body.status !== 'inactive') fail(400, '', 'Invalid request: status')
+    if (![body.quota, body.rate_limit_5h, body.rate_limit_1d, body.rate_limit_7d].every(validLimit)) badLimits()
+    let expiresAt: Date | null | undefined
+    if (typeof body.expires_at === 'string' && body.expires_at !== '') {
+      if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/.test(body.expires_at) || Number.isNaN(Date.parse(body.expires_at))) {
+        fail(400, '', 'Invalid expires_at format: parsing time')
+      }
+      expiresAt = new Date(body.expires_at)
+    } else if (body.expires_at === '') expiresAt = null
+    assertIPs(body.ip_whitelist, body.ip_blacklist)
+
+    // The key status guard (teamsvc.NewKeyStatusGuard): any status but "active" may be set on a locked key.
+    if (!platform && body.status === 'active' && lockedKeys.has(k.id)) fail(403, 'GATEX_KEY_ADMIN_LOCKED', 'this key was disabled by an administrator')
+    if (typeof body.name === 'string' && body.name !== '') k.name = goEscape(body.name)
+    if (typeof body.group_id === 'number') {
+      assertGroup(m, body.group_id)
+      k.group_id = body.group_id
+    }
+    if (body.status === 'active' || body.status === 'inactive') k.status = body.status
+    if (typeof body.quota === 'number') {
+      k.quota = body.quota
+      if (k.status === 'quota_exhausted' && (body.quota <= 0 || body.quota > k.quota_used)) k.status = 'active'
+    }
+    if (body.reset_quota === true) {
+      k.quota_used = 0
+      if (k.status === 'quota_exhausted') k.status = 'active'
+    }
+    if (expiresAt === null) {
+      k.expires_at = null
+      if (k.status === 'expired') k.status = 'active'
+    } else if (expiresAt) {
+      k.expires_at = expiresAt.toISOString()
+      if (k.status === 'expired' && Date.now() < expiresAt.getTime()) k.status = 'active'
+    }
+    if (Array.isArray(body.ip_whitelist)) k.ip_whitelist = body.ip_whitelist
+    if (Array.isArray(body.ip_blacklist)) k.ip_blacklist = body.ip_blacklist
+    if (typeof body.rate_limit_5h === 'number') k.rate_limit_5h = body.rate_limit_5h
+    if (typeof body.rate_limit_1d === 'number') k.rate_limit_1d = body.rate_limit_1d
+    if (typeof body.rate_limit_7d === 'number') k.rate_limit_7d = body.rate_limit_7d
+    if (body.reset_rate_limit_usage === true) {
+      k.usage_5h = k.usage_1d = k.usage_7d = 0
+      k.window_5h_start = k.window_1d_start = k.window_7d_start = null
+    }
+    k.updated_at = new Date().toISOString()
+    return k
+  }
+
+  function remove(m: number, id: number, platform = false): ApiKey {
+    const k = findKey(m, id)
+    // The key delete guard (teamsvc.NewKeyDeleteGuard); a platform key write passes it.
+    if (!platform && lockedKeys.has(k.id)) fail(403, 'GATEX_KEY_ADMIN_LOCKED', 'this key was disabled by an administrator')
+    store.set(m, keysOf(m).filter((x) => x !== k))
+    lockedKeys.delete(k.id)
+    keyScopes.delete(k.id)
+    return k
+  }
+
+  return { findKey, create, update, remove }
+}
+
+export function userRoutes(ctx: MockCtx): Record<string, Handler> {
+  const idOf = (config: MockRequest): number => Number(String(config.url).split('?')[0].split('/').pop())
+  const ops = mockKeyOps(ctx.fail)
+  /**
+   * 平台托管模式: upstream's key service asks the managed-mode guard first (api_key_service.go GATEX-HOOK, after
+   * the ownership check on update and delete). Returns the caller's member id.
+   */
+  const writer = (c: MockRequest, id?: number): number => {
+    const m = ctx.memberId(c)
+    if (id !== undefined) ops.findKey(m, id)
+    if (mockManagedMode() && !ctx.platform?.(c)) ctx.fail(403, MANAGED_MODE_REASON, MANAGED_MODE_MESSAGE)
+    return m
+  }
 
   return {
     'GET /keys': (c) => listKeys(ctx.memberId(c), paramsOf(c)),
-    'POST /keys': (c, raw) => {
-      const m = ctx.memberId(c)
-      const body = (raw ?? {}) as Body & Partial<CreateApiKeyRequest>
-      if (typeof body.name === 'string' && goEscape(body.name).length > 100) ctx.fail(400, '', 'Invalid request: name too long')
-      if (typeof body.name !== 'string' || body.name === '') ctx.fail(400, '', 'Invalid request: Key: \'CreateAPIKeyRequest.Name\' Error:Field validation for \'Name\' failed on the \'required\' tag')
-      if (![body.quota, body.rate_limit_5h, body.rate_limit_1d, body.rate_limit_7d].every(validLimit)) badLimits()
-      if (body.expires_in_days !== undefined && body.expires_in_days !== null && !(Number.isInteger(body.expires_in_days) && body.expires_in_days > 0)) badLimits()
-      assertIPs(body.ip_whitelist, body.ip_blacklist)
-      assertGroup(m, body.group_id)
-      // APIKeyService.Create / ValidateCustomKey: a typed-in value is checked as sent (no trimming), and must be
-      // unique across every user's keys.
-      const custom = typeof body.custom_key === 'string' && body.custom_key !== '' ? body.custom_key : null
-      if (custom !== null) {
-        if (customKeyFailures >= 20) ctx.fail(429, 'API_KEY_RATE_LIMITED', 'too many failed attempts, please try again later')
-        if (custom.length < 16) ctx.fail(400, 'API_KEY_TOO_SHORT', 'api key must be at least 16 characters')
-        if (custom.length > 128) ctx.fail(400, 'API_KEY_TOO_LONG', 'api key must be at most 128 characters')
-        if (!/^[A-Za-z0-9_-]+$/.test(custom)) ctx.fail(400, 'API_KEY_INVALID_CHARS', 'api key can only contain letters, numbers, underscores, and hyphens')
-        if ([...store.values()].some((l) => l.some((k) => k.key === custom))) {
-          customKeyFailures++
-          ctx.fail(409, 'API_KEY_EXISTS', 'api key already exists')
-        }
-      }
-      const list = keysOf(m)
-      const now = new Date()
-      const key = buildKey(m, list.length + 7, {
-        name: goEscape(body.name),
-        group_id: body.group_id ?? null,
-        key: custom ?? `sk-${Array.from({ length: 48 }, () => Math.floor(Math.random() * 36).toString(36)).join('')}`,
-        status: 'active',
-        ip_whitelist: body.ip_whitelist ?? null,
-        ip_blacklist: body.ip_blacklist ?? null,
-        quota: body.quota ?? 0,
-        quota_used: 0,
-        last_used_at: null,
-        // service.Create: time.Now().AddDate(0, 0, N) keeps the current time of day.
-        expires_at: body.expires_in_days ? new Date(now.getFullYear(), now.getMonth(), now.getDate() + body.expires_in_days, now.getHours(), now.getMinutes(), now.getSeconds()).toISOString() : null,
-        created_at: now.toISOString(),
-        updated_at: now.toISOString(),
-        rate_limit_5h: body.rate_limit_5h ?? 0,
-        rate_limit_1d: body.rate_limit_1d ?? 0,
-        rate_limit_7d: body.rate_limit_7d ?? 0
-      })
-      list.unshift(key)
-      return withGroup(key)
-    },
-    'GET /keys/:id': (c) => withGroup(findKey(ctx.memberId(c), idOf(c))),
-    // Mirrors UpdateAPIKeyRequest (handler) + APIKeyService.Update (service:~800-935); unknown fields are ignored.
-    'PUT /keys/:id': (c, raw) => {
-      const m = ctx.memberId(c)
-      const body = (raw ?? {}) as Body & Partial<UpdateApiKeyRequest>
-      const k = findKey(m, idOf(c))
-      if (typeof body.name === 'string' && goEscape(body.name).length > 100) ctx.fail(400, '', 'Invalid request: name too long')
-      if (body.status !== undefined && (body.status as string) !== '' && body.status !== 'active' && body.status !== 'inactive') ctx.fail(400, '', 'Invalid request: status')
-      if (![body.quota, body.rate_limit_5h, body.rate_limit_1d, body.rate_limit_7d].every(validLimit)) badLimits()
-      let expiresAt: Date | null | undefined
-      if (typeof body.expires_at === 'string' && body.expires_at !== '') {
-        if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/.test(body.expires_at) || Number.isNaN(Date.parse(body.expires_at))) {
-          ctx.fail(400, '', 'Invalid expires_at format: parsing time')
-        }
-        expiresAt = new Date(body.expires_at)
-      } else if (body.expires_at === '') expiresAt = null
-      assertIPs(body.ip_whitelist, body.ip_blacklist)
-
-      // The key status guard (teamsvc.NewKeyStatusGuard): any status but "active" may be set on a locked key.
-      if (body.status === 'active' && lockedKeys.has(k.id)) ctx.fail(403, 'GATEX_KEY_ADMIN_LOCKED', 'this key was disabled by an administrator')
-      const original = k.status
-      if (typeof body.name === 'string' && body.name !== '') k.name = goEscape(body.name)
-      if (typeof body.group_id === 'number') {
-        assertGroup(m, body.group_id)
-        k.group_id = body.group_id
-      }
-      if (body.status === 'active' || body.status === 'inactive') k.status = body.status
-      if (typeof body.quota === 'number') {
-        k.quota = body.quota
-        if (k.status === 'quota_exhausted' && (body.quota <= 0 || body.quota > k.quota_used)) k.status = 'active'
-      }
-      if (body.reset_quota === true) {
-        k.quota_used = 0
-        if (k.status === 'quota_exhausted') k.status = 'active'
-      }
-      if (expiresAt === null) {
-        k.expires_at = null
-        if (k.status === 'expired') k.status = 'active'
-      } else if (expiresAt) {
-        k.expires_at = expiresAt.toISOString()
-        if (k.status === 'expired' && Date.now() < expiresAt.getTime()) k.status = 'active'
-      }
-      if (Array.isArray(body.ip_whitelist)) k.ip_whitelist = body.ip_whitelist
-      if (Array.isArray(body.ip_blacklist)) k.ip_blacklist = body.ip_blacklist
-      if (typeof body.rate_limit_5h === 'number') k.rate_limit_5h = body.rate_limit_5h
-      if (typeof body.rate_limit_1d === 'number') k.rate_limit_1d = body.rate_limit_1d
-      if (typeof body.rate_limit_7d === 'number') k.rate_limit_7d = body.rate_limit_7d
-      if (body.reset_rate_limit_usage === true) {
-        k.usage_5h = k.usage_1d = k.usage_7d = 0
-        k.window_5h_start = k.window_1d_start = k.window_7d_start = null
-      }
-      void original
-      k.updated_at = new Date().toISOString()
-      return withGroup(k)
-    },
+    'POST /keys': (c, raw) => withGroup(ops.create(writer(c), raw)),
+    'GET /keys/:id': (c) => withGroup(ops.findKey(ctx.memberId(c), idOf(c))),
+    'PUT /keys/:id': (c, raw) => withGroup(ops.update(writer(c, idOf(c)), idOf(c), raw)),
     'DELETE /keys/:id': (c) => {
-      const m = ctx.memberId(c)
-      const k = findKey(m, idOf(c))
-      // The key delete guard (teamsvc.NewKeyDeleteGuard).
-      if (lockedKeys.has(k.id)) ctx.fail(403, 'GATEX_KEY_ADMIN_LOCKED', 'this key was disabled by an administrator')
-      store.set(m, keysOf(m).filter((x) => x !== k))
+      ops.remove(writer(c, idOf(c)), idOf(c))
       return { message: 'API key deleted successfully' }
     },
     'GET /groups/available': (c) => availableOf(ctx.memberId(c)),

@@ -8,7 +8,8 @@ package middleware
 // For a key on the GateX public group, the request's APIKey is replaced in the
 // gin keys by a shallow copy whose Group copy carries the caller's own
 // allowlist: every published code open to everybody plus the codes the member
-// was granted. Every allowlist reader (admission, the WebSocket first frame and
+// was granted, narrowed to the key's model scope when the key has one
+// (docs/gatex/key-model-scope.md). Every allowlist reader (admission, the WebSocket first frame and
 // later turns, the model listings) reads the APIKey from the gin keys and so
 // sees the projection. The request context group (ctxkey.Group: scheduling,
 // pricing) keeps the original object; none of those readers looks at the
@@ -42,6 +43,10 @@ type GatexModelGrantSource interface {
 	// public group. ready=false while the snapshot is not loaded. The slice
 	// is shared: callers must not modify it.
 	Allowlist(userID int64) (codes []string, ready bool)
+	// KeyAllowlist returns what one API key of the user may call through the
+	// public group: Allowlist narrowed to the key's model scope, when the key
+	// has one (Key 级模型限定). ready and sharing as Allowlist.
+	KeyAllowlist(userID, keyID int64) (codes []string, ready bool)
 	// PublicNames returns the names open to everybody: the published codes
 	// whose access is all and their aliases (what the model plaza shows an
 	// anonymous visitor). ready=false while the snapshot is not loaded. The
@@ -120,10 +125,11 @@ func GatexIsPublicGroup(g *service.Group) bool {
 	return gatexIsPublicGroup(loadGatexModelGrantSource(), g)
 }
 
-// gatexProjectGroup returns a copy of g whose allowlist is the user's, and
-// whether the snapshot was ready (not ready: an enabled, empty allowlist).
-func gatexProjectGroup(src GatexModelGrantSource, g *service.Group, userID int64) (*service.Group, bool) {
-	codes, ready := src.Allowlist(userID)
+// gatexProjectGroup returns a copy of g whose allowlist is what the user's key
+// may call, and whether the snapshot was ready (not ready: an enabled, empty
+// allowlist).
+func gatexProjectGroup(src GatexModelGrantSource, g *service.Group, userID, keyID int64) (*service.Group, bool) {
+	codes, ready := src.KeyAllowlist(userID, keyID)
 	cp := *g
 	cp.ModelAllowlist = service.GroupModelAllowlist{Enabled: true, Models: codes}
 	if cp.ModelAllowlist.Models == nil {
@@ -215,7 +221,7 @@ func GatexModelGrants(inner gin.HandlerFunc) gin.HandlerFunc {
 			c.Abort()
 			return
 		}
-		group, ready := gatexProjectGroup(src, apiKey.Group, apiKey.UserID)
+		group, ready := gatexProjectGroup(src, apiKey.Group, apiKey.UserID, apiKey.ID)
 		if !ready {
 			groupModelAllowlistErrorWriter(c)(c, http.StatusServiceUnavailable, "model access is not loaded yet, retry shortly")
 			c.Abort()
@@ -370,11 +376,12 @@ func gatexExactPatternMatches(pattern, model string) bool {
 	return strings.HasSuffix(model, parts[len(parts)-1])
 }
 
-// GatexProjectGroup re-projects g for userID from the current snapshot (the
-// OpenAI WebSocket handler calls it for every later turn, so a revoke applies
-// on the next turn). Groups other than the public group are returned as they
-// are; while the snapshot is not ready the allowlist is empty.
-func GatexProjectGroup(g *service.Group, userID int64) *service.Group {
+// GatexProjectGroup re-projects g for the key keyID of userID from the current
+// snapshot (the OpenAI WebSocket handler calls it for every later turn, so a
+// revoke or a change of the key's model scope applies on the next turn).
+// Groups other than the public group are returned as they are; while the
+// snapshot is not ready the allowlist is empty.
+func GatexProjectGroup(g *service.Group, userID, keyID int64) *service.Group {
 	src := loadGatexModelGrantSource()
 	if g == nil || !gatexIsPublicGroup(src, g) {
 		return g
@@ -389,7 +396,7 @@ func GatexProjectGroup(g *service.Group, userID int64) *service.Group {
 		cp.ModelAllowlist = service.GroupModelAllowlist{Enabled: true, Models: []string{}}
 		return &cp
 	}
-	out, _ := gatexProjectGroup(src, g, userID)
+	out, _ := gatexProjectGroup(src, g, userID, keyID)
 	return out
 }
 
@@ -415,7 +422,7 @@ func GatexResolvedAllowed(apiKey *service.APIKey, d service.CompositeRouteDecisi
 		return false
 	}
 	code := strings.TrimSpace(d.UpstreamModel)
-	return code != "" && slices.Contains(GatexProjectGroup(apiKey.Group, apiKey.UserID).ModelAllowlist.Models, code)
+	return code != "" && slices.Contains(GatexProjectGroup(apiKey.Group, apiKey.UserID, apiKey.ID).ModelAllowlist.Models, code)
 }
 
 // GatexRefuseRoute answers a request on the public group whose route

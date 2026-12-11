@@ -6,11 +6,24 @@
       <CardHeader :title="t('profile.account')" :subtitle="t('profile.accountSubtitle')" />
       <form novalidate @submit.prevent="saveName">
         <div class="grid grid-cols-1 gap-x-6 md:grid-cols-2 xl:grid-cols-3">
-          <GxInput id="profile-name" v-model="name" class="gx-form-item" :label="t('profile.displayName')" required :error="nameError" maxlength="100" autocomplete="name" />
+          <!-- 平台托管模式 (D3): the name is the platform administrator's to set; it is shown, not edited. -->
+          <GxInput
+            id="profile-name"
+            v-model="name"
+            class="gx-form-item"
+            :label="t('profile.displayName')"
+            :required="!held"
+            :disabled="held"
+            :hint="held ? t('profile.nameManaged') : undefined"
+            :error="nameError"
+            maxlength="100"
+            autocomplete="name"
+            data-test="profile-name"
+          />
           <GxInput id="profile-email" class="gx-form-item" :model-value="session.gatex?.user.email ?? ''" :label="t('auth.email')" disabled />
           <GxInput id="profile-last-login" class="gx-form-item" :model-value="lastLogin" :label="t('team.members.lastLogin')" disabled />
           <!-- in the grid, so every field above keeps antd's 24px item margin before the divider -->
-          <div class="col-span-full flex justify-end border-t border-border pt-4">
+          <div v-if="!held" class="col-span-full flex justify-end border-t border-border pt-4">
             <GxButton type="submit" variant="primary" :loading="savingName" :disabled="!nameChanged" data-test="profile-name-save">{{ t('common.save') }}</GxButton>
           </div>
         </div>
@@ -45,7 +58,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { errorMessage } from '@/api/errors'
+import { errorMessage, isManagedRefusal } from '@/api/errors'
 import { GxButton, GxDataTable, GxInput, GxStatusBadge, GxTag, useToast, type Column } from '@/components/base'
 import { CardHeader, formatDateTime, Page } from '@/components/house'
 import { useSessionStore } from '@/stores/session'
@@ -56,6 +69,12 @@ const toast = useToast()
 const session = useSessionStore()
 
 const name = ref(session.gatex?.user.display_name ?? '')
+/** 平台托管模式 holds this user: the server refuses a new name (403 GATEX_MANAGED_MODE). */
+const held = computed(() => session.selfServiceHeld)
+watch(held, (now) => {
+  // Switched on while a new name was being typed: show the stored one, which is what stays.
+  if (now) name.value = session.gatex?.user.display_name ?? ''
+})
 const nameError = ref('')
 const savingName = ref(false)
 // An emptied name also counts as a change: saving it is what says a name is required.
@@ -82,6 +101,7 @@ watch(
 
 async function saveName(): Promise<void> {
   nameError.value = ''
+  if (held.value) return
   const next = name.value.trim()
   if (!next) {
     nameError.value = t('profile.nameRequired')
@@ -94,6 +114,7 @@ async function saveName(): Promise<void> {
     toast.success(t('profile.nameSaved'))
   } catch (e) {
     nameError.value = errorMessage(e)
+    if (isManagedRefusal(e)) void session.refreshTeamContext()
   } finally {
     savingName.value = false
   }

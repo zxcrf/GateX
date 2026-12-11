@@ -2,12 +2,14 @@
   <GxDrawer :show="show" :title="title" size="lg" @close="emit('close')">
     <div v-if="target" class="space-y-4" data-test="hg-drawer">
       <!-- Why it waits or failed, and what to do about it. -->
-      <GxAlert v-for="i in target.issues" :key="i" type="warning" :title="t(`higress.issue.${i}`)" :data-test="`hg-fix-${i}`">{{ t(`higress.fix.${i}`) }}</GxAlert>
+      <GxAlert v-for="i in target.issues" :key="i" :type="HIGRESS_INFORMATIONAL.includes(i) ? 'info' : 'warning'" :title="t(`higress.issue.${i}`)" :data-test="`hg-fix-${i}`">{{ t(`higress.fix.${i}`) }}</GxAlert>
       <GxAlert v-if="target.status === 'failed' && target.error" type="error" :title="t('higress.drawer.lastError')" data-test="hg-fix-failed">
         <p class="break-all font-mono text-caption">{{ target.error }}</p>
         <p class="mt-1">{{ t(`higress.failure.${failureKind(target.error)}`) }}</p>
       </GxAlert>
-      <GxAlert v-if="target.warning" type="info" data-test="hg-warning">{{ t('higress.list.warning', { models: target.warning.replace(/^no grant made for: /, '') }) }}</GxAlert>
+      <GxAlert v-if="target.warning" type="info" data-test="hg-warning">
+        <p v-for="w in warningParts(target.warning)" :key="w.raw">{{ w.key ? t(`higress.list.${w.key}`, { models: w.models }) : w.raw }}</p>
+      </GxAlert>
 
       <form id="hg-resolve-form" class="space-y-4" novalidate @submit.prevent="submit('ready')">
         <GxInput id="hg-key-name" v-model="form.key_name" :label="t('higress.drawer.keyName')" :error="errors.key_name" :disabled="closed" maxlength="100" autocomplete="off" />
@@ -51,9 +53,9 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { errorKey, errorMessage } from '@/api/errors'
-import { resolveHigressKey, type HigressDecision, type HigressKey } from '@/api/higressImport'
+import { HIGRESS_INFORMATIONAL, resolveHigressKey, type HigressDecision, type HigressKey } from '@/api/higressImport'
 import { GxAlert, GxButton, GxDrawer, GxInput, GxTextArea, useToast } from '@/components/base'
-import { failureKind } from './failure'
+import { failureKind, warningParts } from './failure'
 
 /**
  * One staged key: why it waits (or failed) with what to do about it, the fields a sync uses (key name, the

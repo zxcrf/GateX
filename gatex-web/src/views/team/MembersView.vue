@@ -71,7 +71,7 @@
     </RowActionsProvider>
 
     <MemberAddDrawer :show="addOpen" :teams="scope.teams.value" :default-team-id="teamId" @close="addOpen = false" @added="onAdded" />
-    <MemberKeysDrawer :show="keys.open" :member-id="keys.row?.id ?? null" :label="keys.row?.person.email ?? ''" @close="keys.open = false" />
+    <MemberKeysDrawer :show="keys.open" :member-id="keys.row?.id ?? null" :team-id="keys.row?.team.id ?? null" :label="keys.row?.person.email ?? ''" @close="keys.open = false" />
     <MemberRoleDialog :show="role.open" :member-id="role.row?.id ?? null" :label="role.row?.person.email ?? ''" :current="role.row?.role ?? 'team_member'" @close="role.open = false" @saved="onSaved(() => (role.open = false))" />
     <BalanceDialog :show="balance.open" :mode="balance.mode" :member-id="balance.row?.id ?? null" :label="balance.row?.person.email ?? ''" :member-balance="balance.row?.balance ?? null" @close="balance.open = false" @done="onBalanceDone" />
     <LimitsDialog :show="limits.open" :member-id="limits.row?.id ?? null" :label="limits.row?.person.email ?? ''" @close="limits.open = false" @saved="limits.open = false" />

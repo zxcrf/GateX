@@ -31,6 +31,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/live"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/logincaptcha"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/logmirror"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/managedmode"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/pauseprobe"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/providers"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/qos"
@@ -108,9 +109,9 @@ type ModuleDeps struct {
 	// (syssettings). Optional: nil leaves GET/PATCH /admin/settings unmounted.
 	SystemSettings syssettings.Store
 
-	// KeyImporter is upstream's API key service, for the platform admin's key
-	// import (POST /admin/members/:id/keys). Optional: without it that route
-	// answers 503.
+	// KeyImporter is upstream's API key service, for the platform admin's writes
+	// to members' keys (POST /admin/members/:id/keys, PATCH and DELETE
+	// /admin/keys/:id). Optional: without it those routes answer 503.
 	KeyImporter teamsvc.KeyImporter
 
 	// Upstream middleware and limiters used by the routes.
@@ -365,6 +366,19 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 	authsvc.MustInstallGuard(st, authsvc.BlockPlatformAdmin())
 	// An administrator's "key off" must hold against the key's owner.
 	teamsvc.InstallKeyStatusGuard(st)
+	// 平台托管模式 (#59): the switch, read from upstream's settings table at most
+	// managedmode.CacheTTL ago (a failed read holds writes), and its guards in
+	// upstream's key service and on upstream's user routes.
+	managed := managedmode.New(func(ctx context.Context) (bool, error) {
+		v, found, err := st.SettingValue(ctx, managedmode.SettingKey)
+		if err != nil {
+			return true, err
+		}
+		return syssettings.ParseRaw(v, found), nil
+	})
+	managedGuard := managedmode.Guard{Mode: managed, Platform: teamsvc.PlatformUser(st, d.Users)}
+	teamsvc.InstallManagedModeGuards(managedGuard)
+	servermiddleware.SetGatexSelfServiceCheck(managedGuard.Check)
 
 	sessions, err := session.New(d.Redis, ttl)
 	if err != nil {
@@ -378,9 +392,22 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 	if err != nil {
 		return nil, fmt.Errorf("gatex: auth service: %w", err)
 	}
+	auth.ManagedMode = managed
+	var trustForwardedIP func() bool
+	if d.Config != nil {
+		trustForwardedIP = d.Config.TrustForwardedIPForAPIKeyACL
+	}
+	// The grants snapshot before the team service: a key's model scope written
+	// there reloads it (here and, through Redis, on the other instances).
+	gopt := o.Grants
+	if gopt.Logger == nil {
+		gopt.Logger = o.Logger
+	}
+	gr := grants.New(d.DB, d.Redis, gopt)
 	team, err := teamsvc.New(st, teamsvc.Deps{Users: d.Users, Admin: d.Admin, Sessions: d.Auth, Settings: d.Settings,
 		APIKeys: d.APIKeys, AuthCache: d.AuthCache, BillingCache: d.BillingCache, PersonSessions: auth, RedeemCodes: d.RedeemCodes,
-		Quotas: d.Quotas, QuotaCache: d.QuotaCache, KeyImporter: d.KeyImporter})
+		Quotas: d.Quotas, QuotaCache: d.QuotaCache, KeyImporter: d.KeyImporter, TrustForwardedIP: trustForwardedIP,
+		GrantsChanged: gr.Changed, ManagedMode: managed})
 	if err != nil {
 		return nil, fmt.Errorf("gatex: team service: %w", err)
 	}
@@ -429,15 +456,18 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 	var sys httpapi.SystemSettings
 	var smtp httpapi.SMTPSettings
 	if d.SystemSettings != nil {
-		m.sysSettings = syssettings.New(d.SystemSettings, !d.Config.Ops.Enabled)
+		m.sysSettings = syssettings.New(d.SystemSettings, st, !d.Config.Ops.Enabled)
+		// This instance applies its own switch at once; the others within
+		// managedmode.CacheTTL.
+		m.sysSettings.AddWriteHook(func(changes map[string]bool) {
+			if _, ok := changes[managedmode.SettingKey]; ok {
+				managed.Forget()
+			}
+		})
 		sys = m.sysSettings
 		smtp = m.sysSettings
 	}
-	gopt := o.Grants
-	if gopt.Logger == nil {
-		gopt.Logger = o.Logger
-	}
-	m.Grants = grants.New(d.DB, d.Redis, gopt)
+	m.Grants = gr
 	if d.Accounts != nil {
 		if m.Catalog, err = catalog.New(d.DB, d.Accounts, d.CatalogUpstream, o.Logger); err != nil {
 			return nil, fmt.Errorf("gatex: catalog: %w", err)
@@ -503,7 +533,7 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		BodyLimit: o.BodyLimit, Audit: st, RequestLogStats: m.RequestLogStats, RequestLogEnabled: m.requestLogEnabled,
 		RequestLogRetention: m.retentionStore, SystemSettings: sys, SMTP: smtp, UsageAudit: usageAudit, Catalog: m.Catalog,
 		Providers: m.Providers, AccountLoad: d.AccountLoad, PauseProbes: probes, Grants: m.Grants,
-		Routing: m.Routing, RoutingHealthDropped: m.RoutingHealth.DroppedSamples, QoS: m.QoS})
+		Routing: m.Routing, RoutingHealthDropped: m.RoutingHealth.DroppedSamples, QoS: m.QoS, ManagedMode: managed})
 	if err != nil {
 		return nil, fmt.Errorf("gatex: http api: %w", err)
 	}

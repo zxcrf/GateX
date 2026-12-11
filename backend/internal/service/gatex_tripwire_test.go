@@ -440,7 +440,8 @@ func TestGatexTripwire_HookMarkerTable(t *testing.T) {
 		"internal/service/auth_email_oauth_auto.go":   1,
 		"internal/service/auth_oauth_email_flow.go":   2, // ValidatePasswordCredentials, RecordSuccessfulLogin
 		"internal/service/passkey.go":                 1,
-		"internal/service/api_key_service.go":         2, // Update, Delete: the key guards (admin lock), not token-issue paths
+		"internal/service/api_key_service.go":         5, // Update, Delete: the key guards (admin lock); Create, Update, Delete: the managed-mode write guard. Not token-issue paths
+		"internal/server/routes/user.go":              1, // 平台托管模式: the self-service writes of the user routes (middleware/gatex_managed_mode.go)
 		"internal/handler/auth_handler.go":            1,
 		"internal/handler/auth_oauth_pending_flow.go": 2,
 		"internal/handler/auth_wechat_oauth.go":       1,
@@ -548,7 +549,7 @@ func TestGatexTripwire_ModelGrantHooks(t *testing.T) {
 	require.Equal(t, 1, strings.Count(string(routes), "middleware.GroupModelAllowlist()"), "the allowlist is built once, wrapped")
 	ws, err := os.ReadFile("../handler/openai_gateway_handler.go")
 	require.NoError(t, err)
-	require.Equal(t, 1, strings.Count(string(ws), "blockedModelAllowlistCandidate(middleware2.GatexProjectGroup(apiKey.Group, apiKey.UserID), candidates)"))
+	require.Equal(t, 1, strings.Count(string(ws), "blockedModelAllowlistCandidate(middleware2.GatexProjectGroup(apiKey.Group, apiKey.UserID, apiKey.ID), candidates)"))
 	require.Equal(t, 3, strings.Count(string(ws), "blockedModelAllowlistCandidate("),
 		"the definition, the first frame (gin-key copy) and later turns (re-projected)")
 	// The route a composite call is served through: checked in both composite
@@ -562,6 +563,56 @@ func TestGatexTripwire_ModelGrantHooks(t *testing.T) {
 	require.Equal(t, 1, strings.Count(string(ws), "gatexWSRouteRefusal(c, apiKey, reqModel, decision)"))
 	require.Equal(t, 1, strings.Count(string(ws), "gatexWSRouteRefusal(c, apiKey, model, gatexWSSessionRoute(ctx))"))
 	require.Equal(t, 1, strings.Count(string(ws), "h.compositeResolver.Resolve("), "the session resolves its route once")
+}
+
+// TestGatexTripwire_ManagedModeKeyGuard: 平台托管模式 holds every key write of
+// upstream's key service. The write guard must run unconditionally in Create,
+// Update and Delete, before the key is written (and, in Update and Delete,
+// after the ownership check, so another user's key keeps its own answer).
+func TestGatexTripwire_ManagedModeKeyGuard(t *testing.T) {
+	f := repoFiles(t)["internal/service/api_key_service.go"]
+	require.NotNil(t, f)
+	writes := map[string][]string{
+		"Create": {"Create"},
+		"Update": {"Update"},
+		"Delete": {"DeleteWithAudit", "checkGatexAPIKeyDeleteGuard"},
+	}
+	guard := map[string]bool{"checkGatexAPIKeyWriteGuard": true}
+	for fn, before := range writes {
+		var fd *ast.FuncDecl
+		for _, d := range f.Decls {
+			if x, ok := d.(*ast.FuncDecl); ok && x.Name.Name == fn && x.Recv != nil {
+				fd = x
+			}
+		}
+		require.NotNil(t, fd, "APIKeyService.%s not found", fn)
+		pos := topLevelGuardPos(fd.Body, guard)
+		require.NotZero(t, pos, "APIKeyService.%s lost its managed-mode write guard, or it is no longer on the unconditional path", fn)
+		ast.Inspect(fd.Body, func(n ast.Node) bool {
+			c, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			for _, w := range before {
+				if calleeName(c) == w {
+					require.Less(t, int(pos), int(c.Pos()), "APIKeyService.%s: the managed-mode guard must run before %s", fn, w)
+				}
+			}
+			return true
+		})
+	}
+}
+
+// TestGatexTripwire_ManagedModeUserRoutes: the self-service writes of the user
+// routes are held by one middleware on the authenticated group, mounted before
+// any route of it.
+func TestGatexTripwire_ManagedModeUserRoutes(t *testing.T) {
+	src, err := os.ReadFile("../server/routes/user.go")
+	require.NoError(t, err)
+	hook := "authenticated.Use(middleware.GatexManagedModeGuard(v1.BasePath())) // GATEX-HOOK"
+	require.Equal(t, 1, strings.Count(string(src), hook))
+	first := strings.Index(string(src), `user := authenticated.Group("/user")`)
+	require.True(t, first > 0 && strings.Index(string(src), hook) < first, "the guard is mounted before the routes")
 }
 
 // TestGatexTripwire_GuardPlacement checks, per upstream function, that the guard

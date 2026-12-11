@@ -125,6 +125,18 @@ func (s *Service) Allowlist(userID int64) ([]string, bool) {
 	return snap.allowlist(userID), true
 }
 
+// KeyAllowlist implements middleware.GatexModelGrantSource: what one API key
+// of userID may call through the public group. A key with a model scope (#58)
+// gets the user's allowlist narrowed to the scope's codes and their aliases;
+// any other key, the user's allowlist.
+func (s *Service) KeyAllowlist(userID, keyID int64) ([]string, bool) {
+	snap := s.snap.Load()
+	if snap == nil {
+		return nil, false
+	}
+	return snap.keyAllowlist(userID, keyID), true
+}
+
 // PublicNames implements middleware.GatexModelGrantSource: the published codes
 // open to everybody, then their aliases.
 func (s *Service) PublicNames() ([]string, bool) {

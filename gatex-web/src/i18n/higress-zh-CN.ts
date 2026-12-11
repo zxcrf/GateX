@@ -87,7 +87,7 @@ export default {
   },
   // What the flag means and what to do about it.
   fix: {
-    scope_differs: '同一手机号下的几个 Key 可访问的模型不同，而本平台按成员授权模型。接受合并（该成员的所有 Key 都能访问并集）就直接迁移；要保持区分，把其中的 Key 改成另一个邮箱，作为单独的成员。',
+    scope_differs: '仅提示，不影响迁移：同一手机号下的几个 Key 可访问的模型不同。同步时成员得到这些模型的并集授权，每个 Key 再限定为它在 Higress 上的模型（可用模型），所以各 Key 仍只能调用原来的模型。',
     no_user: 'Higress 里这个 Key 没有关联到任何用户。填写邮箱和显示名后迁移，或选择不迁移。',
     no_phone: '有用户名但没有手机号，生成不了邮箱。填写邮箱后迁移，或选择不迁移。',
     bad_phone: '号码不是 11 位手机号，生成不了邮箱。填写邮箱后迁移，或选择不迁移。',
@@ -100,6 +100,7 @@ export default {
     exists: '这个 Key 值在本平台已属于其他成员。确认归属后改成对应的邮箱，或选择不迁移。',
     removed: '该邮箱是迁入团队里已移除的成员。先在团队中恢复该成员，或改用其他邮箱。',
     grant: '成员和 Key 已创建，但模型授权没有成功。确认该模型已发布且可用范围为「指定成员」后重试。',
+    scope: '成员、Key 和模型授权已创建，但 Key 的可用模型没有写入（此时 Key 可调用该成员的全部模型）。重试即可。',
     group: '该成员不能使用所选的 Key 分组。把分组授权给迁入团队，或改用公共分组后重试。',
     noEmail: '缺少邮箱。填写邮箱和显示名后重试。',
     other: '按错误信息处理后重试。'
@@ -123,6 +124,8 @@ export default {
     consumer: '消费者 {name}',
     creator: '创建人 {name}',
     warning: '未授权的模型：{models}',
+    scopeDropped: '本平台不能调用，未计入 Key 的可用模型：{models}',
+    scopeUnlimited: '它的模型本平台都不能调用，Key 未限定可用模型（可调用该成员的全部模型）',
     edited: '已人工调整'
   },
   drawer: {

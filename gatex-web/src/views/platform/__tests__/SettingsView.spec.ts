@@ -41,10 +41,10 @@ afterEach(() => {
 })
 
 describe('SettingsView (系统设置)', () => {
-  it('shows the three switches as the server has them, labelled and described, and reads nothing else', async () => {
+  it('shows the four switches as the server has them, labelled and described, and reads nothing else', async () => {
     await mount(async () => setMockFlags({ model_plaza_enabled: false }))
     expect($('[data-test=settings-features] [data-test=card-header] h3')!.textContent!.trim()).toBe('功能开关')
-    expect($$('[data-test^=switch-] label').map((r) => r.textContent!.trim())).toEqual(['模型广场', '运维监控', '成员查看错误请求'])
+    expect($$('[data-test^=switch-] label').map((r) => r.textContent!.trim())).toEqual(['模型广场', '运维监控', '成员查看错误请求', '平台托管模式'])
     // each label names its switch, and the description under it describes it
     for (const row of $$('[data-test^=switch-]')) {
       const sw = row.querySelector<HTMLButtonElement>('[role=switch]')!
@@ -54,6 +54,7 @@ describe('SettingsView (系统设置)', () => {
     expect(on('model_plaza_enabled')).toBe(false)
     expect(on('ops_monitoring_enabled')).toBe(true)
     expect(on('allow_user_view_error_requests')).toBe(true)
+    expect(on('gatex_managed_mode')).toBe(false)
     expect(cap.where('GET', '/gatex/admin/settings')).toHaveLength(1)
     // the whole upstream settings object is neither read nor written by this page
     expect(cap.where('PUT', '/admin/settings')).toHaveLength(0)
@@ -134,6 +135,6 @@ describe('SettingsView (系统设置)', () => {
     expect($('[data-test=settings-error]')).not.toBeNull()
     expect($('[data-test^=switch-]')).toBeNull()
     click($('[data-test=settings-error] button'))
-    await waitFor(() => $$('[data-test^=switch-]').length === 3)
+    await waitFor(() => $$('[data-test^=switch-]').length === 4)
   })
 })
