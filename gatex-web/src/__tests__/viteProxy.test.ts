@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ConfigEnv, UserConfig } from 'vite'
 import viteConfig from '../../vite.config'
 import gatexMicroConfig from '../../vite.gatex-micro.config'
@@ -17,6 +17,13 @@ function resolveMicroConfig(): UserConfig {
 afterEach(() => vi.unstubAllEnvs())
 
 describe('Portal development base and proxies', () => {
+  beforeEach(() => {
+    // env 驱动派生：与 portal.config.json 里 JSON 值无关，测试对固定派生前缀断言。
+    vi.stubEnv('PORTAL_CONTEXT_PATH', '/portal')
+    vi.stubEnv('GATEX_CONTEXT_PATH', '/gatex')
+    vi.stubEnv('AISTACK_CONTEXT_PATH', '/aistack')
+  })
+
   it('uses the development context as the dev base and keeps the production placeholder on build', () => {
     expect(resolveConfig('serve').base).toBe('/portal/')
     expect(resolveConfig('build').base).toBe('/__GATEX_BASE__/')

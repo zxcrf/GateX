@@ -19,7 +19,8 @@ export function createAistackDevAutoLoginMiddleware(options: AutoLoginOptions) {
     const configuredPortalPage = options.development
       ? classifyDevRequest(options.development, url, String(req.headers?.accept ?? '')) === 'portal-page'
       : false
-    const legacyPortalPage = path === '/app' || path.startsWith('/app/')
+    // 开发态由 classify 识别 Portal 页面；旧 /app/* 只在无 development 配置（生产默认）时兼容。
+    const legacyPortalPage = !options.development && (path === '/app' || path.startsWith('/app/'))
     if (
       !options.enabled ||
       req.method !== 'GET' ||

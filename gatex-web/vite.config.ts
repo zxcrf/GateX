@@ -4,12 +4,14 @@ import { resolve } from 'path'
 import { portalDevFallback } from './src/micro/devFallback'
 import {
   aistackDevProxyRules,
+  developmentOverridesFromEnv,
   gatexDevProxyRules,
   loadDevelopmentPortalConfig,
   loadPortalConfigForDevelopment,
   type DevelopmentRouting
 } from './src/micro/devProxy'
 import { aistackDevAutoLogin } from './src/micro/devAutoLogin'
+import type { PortalConfig } from './src/portal/config'
 
 function withTrailingSlash(path: string): string {
   return path.endsWith('/') ? path : `${path}/`
@@ -28,6 +30,29 @@ function asDevelopmentRouting(development?: ReturnType<typeof loadDevelopmentPor
         }
       }
     : undefined
+}
+
+/** dev 专用：拦截 portal.config.json，返回按三个 env 派生后的版本，浏览器与 dev server 保持一致。 */
+function serveDerivedPortalConfig(baseConfig: PortalConfig, development: ReturnType<typeof loadDevelopmentPortalConfig>): Plugin {
+  const body = JSON.stringify({ ...baseConfig, development })
+  return {
+    name: 'portal-config-dev-serve',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const path = String(req.url ?? '').split(/[?#]/)[0]
+        if (req.method === 'GET' && path.endsWith('/portal.config.json')) {
+          res.setHeader('Content-Type', 'application/json; charset=utf-8')
+          res.end(body)
+          return
+        }
+        next()
+      })
+    }
+  }
+}
+
+function resolveDevelopment(env: Record<string, string | undefined>): PortalConfig['development'] {
+  return loadDevelopmentPortalConfig(developmentOverridesFromEnv(env))
 }
 
 function portalHistoryFallback(development?: DevelopmentRouting): Plugin {
@@ -57,7 +82,7 @@ export default defineConfig(({ mode, command }) => {
   // `vite build` always compiles the flag to `false`, so the mock is removed from production bundles.
   const mock = command === 'serve' && env.VITE_GATEX_MOCK === '1'
   const portalConfig = command === 'serve' ? loadPortalConfigForDevelopment() : undefined
-  const development = portalConfig?.development
+  const development = resolveDevelopment(env)
   const developmentRouting = asDevelopmentRouting(development)
   const gatexProxy = development
     ? gatexDevProxyRules(
@@ -94,6 +119,7 @@ export default defineConfig(({ mode, command }) => {
         development: developmentRouting
       }),
       portalHistoryFallback(developmentRouting),
+      ...(portalConfig && development ? [serveDerivedPortalConfig(portalConfig, development)] : []),
     ],
     define: { __GATEX_MOCK__: JSON.stringify(mock) },
     resolve: {

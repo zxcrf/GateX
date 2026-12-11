@@ -2,7 +2,7 @@ import { writeFileSync } from 'node:fs'
 import { resolve } from 'path'
 import { defineConfig, loadEnv } from 'vite'
 import vue from '@vitejs/plugin-vue'
-import { loadDevelopmentPortalConfig } from './src/micro/devProxy'
+import { developmentOverridesFromEnv, loadDevelopmentPortalConfig } from './src/micro/devProxy'
 
 function withTrailingSlash(path: string): string {
   return path.endsWith('/') ? path : `${path}/`
@@ -12,7 +12,7 @@ function withTrailingSlash(path: string): string {
 // /<routePrefix> traffic here and serves Portal page navigation itself.
 export default defineConfig(({ mode, command }) => {
   const env = loadEnv(mode, process.cwd(), '')
-  const development = loadDevelopmentPortalConfig()
+  const development = loadDevelopmentPortalConfig(developmentOverridesFromEnv(env))
   const name = development.apps.gatex.name
   const previewPort = Number(env.VITE_GATEX_MICRO_PREVIEW_PORT || 3012)
   const outDir = resolve(__dirname, 'micro-gatex-dist')

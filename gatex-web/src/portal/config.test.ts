@@ -79,11 +79,14 @@ describe('portal runtime config', () => {
     expect(getPortalConfig()).toEqual(config)
   })
 
-  it('fails fast when development config is absent', async () => {
+  it('accepts a development-free config in dev mode (paths come from env)', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => runtimeConfig }))
 
-    await expect(loadPortalConfig(true)).rejects.toThrow(/development/)
-    expect(() => parsePortalConfig(runtimeConfig, true)).toThrow(/development/)
+    const loaded = await loadPortalConfig(true)
+
+    expect(loaded).toEqual(runtimeConfig)
+    expect(getPortalConfig()).toEqual(runtimeConfig)
+    expect(parsePortalConfig(runtimeConfig, true)).toEqual(runtimeConfig)
   })
 
   it.each([
@@ -180,7 +183,7 @@ describe('portal runtime config', () => {
       ...runtimeConfig,
       apps: {
         ...runtimeConfig.apps,
-        gatex: { ...runtimeConfig.apps.gatex, routePrefix: 42 }
+        gatex: { ...runtimeConfig.apps.gatex, label: 42 }
       }
     },
     { ...runtimeConfig, apps: { gatex: runtimeConfig.apps.gatex } }

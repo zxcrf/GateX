@@ -37,10 +37,8 @@ type portalAppJSON struct {
 	RemotePath  string `json:"remotePath,omitempty"`
 }
 
-// portalPathOverrides reads PORTAL_CONTEXT_PATH / AISTACK_CONTEXT_PATH (and config.yaml
-// gatex.portal_context_path / gatex.aistack_context_path). The derived prefix scheme is only
-// activated when at least one of them is explicitly set, so existing deployments keep the
-// authored /app/* prefixes unchanged.
+// portalPathOverrides 总是启用派生前缀：未设 env 时用默认三值（/gatex、/portal、/aistack），
+// 因此 portal.config.json 不再保存任何路径字段，全部由这三个值生成。
 func portalPathOverrides() (portalCtx, aistackCtx string, enabled bool) {
 	if v := os.Getenv("PORTAL_CONTEXT_PATH"); v != "" {
 		portalCtx = v
@@ -52,33 +50,34 @@ func portalPathOverrides() (portalCtx, aistackCtx string, enabled bool) {
 	} else {
 		aistackCtx = viper.GetString("gatex.aistack_context_path")
 	}
-	// NormalizeContextPath treats "" as the default /gatex, so only normalize explicitly set values.
-	if portalCtx != "" {
-		if p, ok := NormalizeContextPath(portalCtx); ok {
-			portalCtx = p
-		} else {
-			log.Printf("Warning: gatex.portal_context_path=%q is not a usable path; falling back to /portal", portalCtx)
-			portalCtx = "/portal"
-		}
+	gatexCtx := os.Getenv("GATEX_CONTEXT_PATH")
+	if gatexCtx == "" {
+		gatexCtx = viper.GetString("gatex.context_path")
 	}
-	if aistackCtx != "" {
-		if a, ok := NormalizeContextPath(aistackCtx); ok {
-			aistackCtx = a
-		} else {
-			log.Printf("Warning: gatex.aistack_context_path=%q is not a usable path; falling back to /aistack", aistackCtx)
-			aistackCtx = "/aistack"
-		}
+	// 空值用显式默认，不能走 NormalizeContextPath（它会把 "" 当 /gatex）。
+	if portalCtx == "" {
+		portalCtx = "/portal"
+	} else if p, ok := NormalizeContextPath(portalCtx); ok {
+		portalCtx = p
+	} else {
+		log.Printf("Warning: gatex.portal_context_path=%q is not a usable path; falling back to /portal", portalCtx)
+		portalCtx = "/portal"
 	}
-	enabled = portalCtx != "" || aistackCtx != ""
-	if enabled {
-		if portalCtx == "" {
-			portalCtx = "/portal"
-		}
-		if aistackCtx == "" {
-			aistackCtx = "/aistack"
-		}
+	if aistackCtx == "" {
+		aistackCtx = "/aistack"
+	} else if a, ok := NormalizeContextPath(aistackCtx); ok {
+		aistackCtx = a
+	} else {
+		log.Printf("Warning: gatex.aistack_context_path=%q is not a usable path; falling back to /aistack", aistackCtx)
+		aistackCtx = "/aistack"
 	}
-	return portalCtx, aistackCtx, enabled
+	if g, ok := NormalizeContextPath(gatexCtx); ok {
+		gatexCtx = g
+	} else {
+		gatexCtx = "/gatex"
+	}
+	_ = gatexCtx // derivePortalConfig 通过 ContextPath() 取 GateX 段，这里只确保一致性
+	return portalCtx, aistackCtx, true
 }
 
 // MenuRoutePrefixes returns the prefixes the Portal menu paths are served under, derived from the same
