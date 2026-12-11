@@ -19,6 +19,8 @@
       </GxTooltip>
     </div>
     <div class="flex-1"></div>
+    <!-- A page's own control (TopBarSlot.vue): 仪表盘's 全平台 / 团队 / 我的. -->
+    <div :ref="setSlot" class="flex min-w-0 shrink items-center empty:hidden" data-test="topbar-slot"></div>
     <div class="flex min-w-0 shrink items-center gap-3">
       <AnnouncementBell />
       <UserMenu />
@@ -34,11 +36,16 @@ import { GxTooltip } from '@/components/base'
 import { GxIcon } from '@/components/icons'
 import AnnouncementBell from './AnnouncementBell.vue'
 import UserMenu from './UserMenu.vue'
+import { useTopBarSlot } from './topBarSlot'
 
 const emit = defineEmits<{ (e: 'toggle-menu'): void }>()
 
 const { t, te } = useI18n()
 const route = useRoute()
+const slot = useTopBarSlot()
+const setSlot = (el: unknown): void => {
+  if (slot) slot.value = el instanceof HTMLElement ? el : null
+}
 
 const title = computed(() => (route.meta.titleKey ? t(route.meta.titleKey) : ''))
 /** The page's one-line description (AIStack TITLES subtitle), shown as the ⓘ tooltip next to the title. */

@@ -756,7 +756,8 @@ describe('南向 Provider 分布: each block on its own', () => {
 describe('今日活跃成员: yesterday and the month', () => {
   it('one line under the card, from its own read', async () => {
     await mount()
-    expect(text('[data-test=dash-card-activeUsers]')).toContain('共 42 个成员')
+    expect(text('[data-test=dash-card-activeUsers]')).toContain('9 / 42')
+    expect($('[data-test=dash-users-total]')!.getAttribute('title')).toBe('共 42 个成员')
     expect(text('[data-test=dash-active-extra]')).toBe('昨日 14 · 本月 31')
     expect(gx('active-members')).toHaveLength(1)
     expect(gx('active-members')[0].params.start_time).toBeUndefined()

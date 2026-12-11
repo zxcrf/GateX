@@ -1,5 +1,6 @@
 <template>
   <Page>
+    <!-- 全平台 / 团队 / 我的: at the right of the top bar. -->
     <DashboardTabs />
 
     <!-- AIStack dashboard filter row: no card, no captions -->
@@ -24,14 +25,19 @@
     </div>
     <PanelError v-if="lookupError" :message="lookupError" data-test="my-lookup-error" @retry="loadLookups" />
 
-    <section class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5" data-test="my-cards">
-      <PanelError v-if="stats.error" class="sm:col-span-2 xl:col-span-5" :message="stats.error" data-test="my-stats-error" @retry="loadStats" />
-      <template v-else-if="!stats.data">
-        <div v-for="i in 5" :key="i" class="gx-card flex h-[108px] flex-col justify-center gap-3 px-4 py-3"><GxSkeleton height="16px" width="40%" /><GxSkeleton height="20px" width="55%" /></div>
-      </template>
-      <template v-else>
-        <GxStatCard v-for="c in cards" :key="c.key" :title="c.title" :value="c.value" :hint="c.hint" :icon="iconOf(c.icon)" :icon-variant="c.variant" :data-test="`my-card-${c.key}`" />
-      </template>
+    <!-- One card of tiles parted by hairlines, as the platform view's (KpiTile). -->
+    <PanelError v-if="stats.error" :message="stats.error" data-test="my-stats-error" @retry="loadStats" />
+    <section v-else class="gx-card min-w-0 overflow-hidden" data-test="my-cards">
+      <div class="grid grid-cols-2 gap-px bg-border lg:grid-cols-5">
+        <template v-if="!stats.data">
+          <div v-for="i in 5" :key="i" class="flex h-[96px] flex-col justify-center gap-3 bg-surface px-4"><GxSkeleton height="14px" width="45%" /><GxSkeleton height="26px" width="60%" /></div>
+        </template>
+        <template v-else>
+          <KpiTile v-for="c in cards" :key="c.key" :title="c.title" :value="c.value" :icon="c.icon" :tone="c.variant" :data-test="`my-card-${c.key}`">
+            <template v-if="c.hint" #default><p class="truncate" :title="c.hint" data-test="stat-hint">{{ c.hint }}</p></template>
+          </KpiTile>
+        </template>
+      </div>
     </section>
 
     <TokenTrend :state="trendView" :title="t('dash.trend.tokens')" test-id="my-trend" cache-write @retry="loadSnapshot" />
@@ -52,7 +58,7 @@ import { listKeys } from '@/api/keys'
 import type { Group } from '@/api/types'
 import { getMyModels, getMySnapshot, type MySnapshot } from '@/api/usageDashboard'
 import { getUsageStats, type UsageStats } from '@/api/usageRecords'
-import { GxButton, GxDateRangePicker, GxSelect, GxSkeleton, GxStatCard } from '@/components/base'
+import { GxButton, GxDateRangePicker, GxSelect, GxSkeleton } from '@/components/base'
 import { decodeEntities, formatCompact, formatHitRate, formatMoney, formatNumber, Page, Segmented } from '@/components/house'
 import { GxIcon, type GxIconName } from '@/components/icons'
 import { loaded } from '@/views/platform/ops/loaded'
@@ -64,7 +70,7 @@ import { idlePanel, runPanel, type PanelView } from './panel'
 import DashboardTabs from './DashboardTabs.vue'
 import PanelError from './PanelError.vue'
 import DistributionCard from './parts/DistributionCard.vue'
-import { iconOf } from './parts/icon'
+import KpiTile from './parts/KpiTile.vue'
 import TokenTrend from './parts/TokenTrend.vue'
 
 /**

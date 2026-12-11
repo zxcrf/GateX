@@ -8,7 +8,7 @@
  * 2026-11-30; it overrides the earlier AIStack alignment where 输入 was the uncached figure).
  */
 import type { PlatformModelStat, PlatformTrendPoint } from '@/api/adminDashboard'
-import type { LatencyBucket, LatencyStats, ThroughputStats } from '@/api/dashboardAdmin'
+import type { LatencyBucket } from '@/api/dashboardAdmin'
 import { bucketLabel, bucketLabels, type Granularity } from './dashboardRange'
 
 export interface TokenTotals {
@@ -166,13 +166,6 @@ export function rateText(v: number | null | undefined): string {
   return v >= 100 ? String(Math.round(v)) : v.toFixed(1)
 }
 
-export interface PercentileRow {
-  key: string
-  label: string
-  /** P50, P90, P95. */
-  cells: [string, string, string]
-}
-
 /**
  * Tokens per second as the reciprocal of the time per output token: `1000 / TPOT(ms)` (25ms is 40 Token/s). Every
  * rate of the range cards is derived this way from the same TPOT statistic, so the cards never disagree. Null while
@@ -203,17 +196,4 @@ export function tpotText(ms: number | null | undefined): string {
 /** The rate of a TPOT as written: 1000 / the rounded TPOT. */
 export const rateOfTpot = (ms: number | null | undefined): number | null => tokensPerSecond(tpotShown(ms))
 
-/** TTFT, TPOT, the rate (1000 / the TPOT as written, column by column) and request time, one row each; a metric without a sample has no row. */
-export function latencyRows(s: { ttft: LatencyStats; tpot: LatencyStats; duration: LatencyStats }, labels: { ttft: string; tpot: string; rate: string; duration: string }): PercentileRow[] {
-  const row = (key: 'ttft' | 'duration', g: LatencyStats): PercentileRow[] =>
-    g.sample_count > 0 ? [{ key, label: labels[key], cells: [msText(g.p50_ms), msText(g.p90_ms), msText(g.p95_ms)] }] : []
-  const t = s.tpot
-  const tpot: PercentileRow[] = t.sample_count > 0 ? [{ key: 'tpot', label: labels.tpot, cells: [tpotText(t.p50_ms), tpotText(t.p90_ms), tpotText(t.p95_ms)] }] : []
-  const rate: PercentileRow[] = t.sample_count > 0 ? [{ key: 'rate', label: labels.rate, cells: [rateText(rateOfTpot(t.p50_ms)), rateText(rateOfTpot(t.p90_ms)), rateText(rateOfTpot(t.p95_ms))] }] : []
-  return [...row('ttft', s.ttft), ...tpot, ...rate, ...row('duration', s.duration)]
-}
 
-/** The output rate row: P90 is the rate 90% of the requests reach (the percentiles run descending). */
-export function rateRow(g: ThroughputStats, label: string): PercentileRow | null {
-  return g.sample_count > 0 ? { key: 'rate', label, cells: [rateText(g.p50), rateText(g.p90), rateText(g.p95)] } : null
-}

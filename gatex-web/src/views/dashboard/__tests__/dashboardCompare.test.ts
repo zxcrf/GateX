@@ -1,13 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { createI18n } from 'vue-i18n'
-import zhCN from '@/i18n/zh-CN'
 import { formatTokens, msTick } from '../dashboardMetrics'
-import { formatPercentChange, pairChangeHint, percentChangeHint, periodOverPercentChange, rateChangeHint, type Translate } from '../dashboardCompare'
-
-const i18n = createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': zhCN } })
-const t = i18n.global.t as unknown as Translate
-const same = '较昨日同期'
-const fmt = (n: number) => String(n)
+import { deltaOf, formatPercentChange, periodOverPercentChange } from '../dashboardCompare'
 
 describe('axis labels as AIStack writes them', () => {
   it('latency ticks: ms below a second, seconds from it, trailing zeros dropped', () => {
@@ -56,30 +49,30 @@ describe('formatPercentChange', () => {
   })
 })
 
-describe('the hints', () => {
-  it('one figure: the previous value and the change; with no previous traffic only the change, which is a dash', () => {
-    expect(percentChangeHint(416, 35, same, fmt, t)).toBe('较昨日同期 35 · 环比 +1088.6%')
-    expect(percentChangeHint(10, 20, '上期', fmt, t)).toBe('上期 20 · 环比 -50.0%')
-    expect(percentChangeHint(10, 0, same, fmt, t)).toBe('环比 -')
-    expect(percentChangeHint(0, 0, same, fmt, t)).toBe('环比 -')
+describe('deltaOf: the pill of a tile', () => {
+  it('the change, the way it went, and green where that way is better, red where worse', () => {
+    expect(deltaOf(150, 100, 'up')).toEqual({ text: '+50.0%', dir: 'up', tone: 'good' })
+    expect(deltaOf(50, 100, 'up')).toEqual({ text: '-50.0%', dir: 'down', tone: 'bad' })
+    // a wait: shorter is better
+    expect(deltaOf(699, 635, 'down')).toEqual({ text: '+10.1%', dir: 'up', tone: 'bad' })
+    expect(deltaOf(635, 699, 'down')).toEqual({ text: '-9.2%', dir: 'down', tone: 'good' })
   })
 
-  it('two figures: both previous values and each change', () => {
-    expect(pairChangeHint([521, 205], [62, 52], same, fmt, t)).toBe('较昨日同期 62 / 52 · 环比 +740.3% / +294.2%')
-    expect(pairChangeHint([1, 2], [0, 4], '上期', fmt, t)).toBe('上期 0 / 4 · 环比 - / -50.0%')
-    expect(pairChangeHint([1, 2], [0, 0], '上期', fmt, t)).toBe('环比 - / -')
-    expect(pairChangeHint([Number.NaN, 2], [3, 4], '上期', [(n) => `${n}ms`, (n) => `${n}s`], t)).toBe('上期 3ms / 4s · 环比 - / -50.0%')
+  it('neither way better (ISL / OSL): grey, the arrow kept', () => {
+    expect(deltaOf(120, 100, 'none')).toEqual({ text: '+20.0%', dir: 'up', tone: 'flat' })
+    expect(deltaOf(80, 100, 'none')).toEqual({ text: '-20.0%', dir: 'down', tone: 'flat' })
   })
 
-  it('a rate: the previous rate and the change; 0 with traffic is a real value; no traffic is only the change', () => {
-    expect(rateChangeHint(99.2, 98.7, 35, same, t)).toBe('较昨日同期 98.7% · 环比 +0.5%')
-    // the previous rate is written as the card writes it: 100% only when exact, never 100.0%
-    expect(rateChangeHint(50, 99.96, 12, '上期', t)).toMatch(/^上期 99\.9% · /)
-    expect(rateChangeHint(50, 100, 12, '上期', t)).toMatch(/^上期 100% · /)
-    expect(rateChangeHint(50, 0, 12, '上期', t)).toBe('上期 0% · 环比 -')
-    expect(rateChangeHint(50, 0, 0, '上期', t)).toBe('环比 -')
-    expect(rateChangeHint(50, null, 0, '上期', t)).toBe('环比 -')
-    expect(rateChangeHint(50, undefined, 3, '上期', t)).toBe('上期 0% · 环比 -')
-    expect(rateChangeHint(0, 40, 3, '上期', t)).toBe('上期 40.0% · 环比 -100.0%')
+  it('a change that rounds to zero: grey, no arrow, whichever way is better', () => {
+    expect(deltaOf(100, 100, 'up')).toEqual({ text: '0.0%', dir: 'flat', tone: 'flat' })
+    expect(deltaOf(100.04, 100, 'down')).toEqual({ text: '0.0%', dir: 'flat', tone: 'flat' })
+  })
+
+  it('nothing to compare with (no previous above 0, a figure that is not a number): no pill', () => {
+    expect(deltaOf(5, 0, 'up')).toBeNull()
+    expect(deltaOf(0, 0, 'up')).toBeNull()
+    expect(deltaOf(5, null, 'up')).toBeNull()
+    expect(deltaOf(null, 5, 'down')).toBeNull()
+    expect(deltaOf(Number.NaN, 5, 'down')).toBeNull()
   })
 })

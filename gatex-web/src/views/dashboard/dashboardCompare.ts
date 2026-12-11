@@ -1,12 +1,8 @@
 /**
- * The comparison hints under the range cards, after AIStack's dashboard (dashboard-new/page.tsx percentChangeHint,
- * tokenPairChangeHint, rateChangeHint; lib/admin-dashboard-token-metrics.ts periodOverPercentChange, formatPercentChange):
- * `较昨日同期 35 · 环比 +1088.6%`. Pure text: the caller reads the previous window (dashboardRange.ts previousWindow).
+ * The comparison of the dashboard's tiles with the window before, after AIStack's dashboard
+ * (lib/admin-dashboard-token-metrics.ts periodOverPercentChange, formatPercentChange): the change in percent, shown as a
+ * coloured pill with an arrow (`deltaOf`). The caller reads the previous window (dashboardRange.ts previousWindow).
  */
-import { formatHitRate } from '@/components/house/format'
-
-/** Translates a key with `{name}` values (vue-i18n's `t`). */
-export type Translate = (key: string, values?: Record<string, string | number>) => string
 
 /** (current - previous) / previous * 100; null when the previous is missing, not a number or not above 0 (shown as `-`, never Infinity or NaN). */
 export function periodOverPercentChange(current: number | null | undefined, previous: number | null | undefined): number | null {
@@ -23,30 +19,26 @@ export function formatPercentChange(change: number | null): string {
   return `${rounded > 0 ? '+' : ''}${rounded.toFixed(1)}%`
 }
 
-/** One figure: `较昨日同期 35 · 环比 +1088.6%`; with no previous traffic only `环比 -`. */
-export function percentChangeHint(current: number, previous: number, label: string, format: (n: number) => string, t: Translate): string {
-  const change = formatPercentChange(periodOverPercentChange(current, previous))
-  return previous > 0 ? t('dash.cmp.withPrevious', { label, value: format(previous), change }) : t('dash.cmp.change', { change })
-}
+/** Which way a figure is better: more requests, a higher hit rate (`up`); less waiting (`down`); neither (`none`: ISL / OSL). */
+export type Better = 'up' | 'down' | 'none'
 
 /**
- * Two figures side by side (input / output, ISL / OSL, TTFT / TPOT): `较昨日同期 62.7K / 52.2K · 环比 +5.0% / -1.0%`.
- * AIStack compares the sum of the two tokens; here each has its own change, because each is its own figure.
+ * The change of a figure as the cards show it, a pill with an arrow: its text (`+12.3%`, formatPercentChange), the way it
+ * went, and whether that is good (green), bad (red) or neither (grey: no change once rounded, or a figure with no better
+ * way). Null where there is nothing to compare with (no previous figure above 0): the card then shows no pill.
  */
-export function pairChangeHint(current: [number, number], previous: [number, number], label: string, format: ((n: number) => string) | [(n: number) => string, (n: number) => string], t: Translate): string {
-  const [fa, fb] = Array.isArray(format) ? format : [format, format]
-  const changes = current.map((c, i) => formatPercentChange(periodOverPercentChange(c, previous[i]))).join(' / ')
-  if (!(previous[0] > 0 || previous[1] > 0)) return t('dash.cmp.change', { change: changes })
-  return t('dash.cmp.withPreviousPair', { label, a: fa(previous[0]), b: fb(previous[1]), change: changes })
+export interface Delta {
+  text: string
+  dir: 'up' | 'down' | 'flat'
+  tone: 'good' | 'bad' | 'flat'
 }
 
-/**
- * A rate in percent (the cache hit rate). A previous rate above 0 reads like any figure; a rate of 0 WITH traffic is a real
- * value, `上期 0% · 环比 -`; with no traffic at all only `环比 -`.
- */
-export function rateChangeHint(current: number, previous: number | null | undefined, previousRequests: number, label: string, t: Translate): string {
-  const prev = typeof previous === 'number' && Number.isFinite(previous) && previous > 0 ? previous : null
-  const change = formatPercentChange(periodOverPercentChange(current, prev))
-  if (prev === null) return previousRequests > 0 ? t('dash.cmp.previousRateNone', { label }) : t('dash.cmp.change', { change })
-  return t('dash.cmp.withPreviousRate', { label, rate: formatHitRate(prev), change })
+export function deltaOf(current: number | null | undefined, previous: number | null | undefined, better: Better): Delta | null {
+  const change = periodOverPercentChange(current, previous)
+  if (change === null) return null
+  const text = formatPercentChange(change)
+  const rounded = Number(change.toFixed(1))
+  if (rounded === 0) return { text, dir: 'flat', tone: 'flat' }
+  const dir = rounded > 0 ? 'up' : 'down'
+  return { text, dir, tone: better === 'none' ? 'flat' : dir === better ? 'good' : 'bad' }
 }

@@ -1,5 +1,6 @@
 <template>
   <Page>
+    <!-- 全平台 / 团队 / 我的: at the right of the top bar. -->
     <DashboardTabs />
 
     <QueryFilter @search="onSearch" @reset="onReset">
@@ -28,16 +29,19 @@
       <TableEmpty :error="list.error.value" @retry="list.reload" />
     </section>
     <template v-else>
-      <section class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4" data-test="usage-stats">
-        <template v-if="!result">
-          <div v-for="i in 4" :key="i" class="flex h-[74px] items-center gap-3 rounded-lg border border-border bg-surface p-4"><GxSkeleton height="20px" width="60%" /></div>
-        </template>
-        <template v-else>
-          <GxStatCard :title="t('team.usage.requests')" :value="formatNumber(result.requests)" :icon="icon('chartBar')" />
-          <GxStatCard :title="t('team.usage.tokens')" :value="formatCompact(result.total_tokens)" :icon="icon('grid')" icon-variant="success" />
-          <GxStatCard :title="t('team.usage.cost')" :value="formatMoney(result.total_cost, 4)" :icon="icon('clock')" icon-variant="warning" />
-          <GxStatCard :title="t('team.usage.members')" :value="result.member_count" :icon="icon('users')" />
-        </template>
+      <!-- One card of tiles parted by hairlines, as the platform view's (KpiTile). -->
+      <section class="gx-card min-w-0 overflow-hidden" data-test="usage-stats">
+        <div class="grid grid-cols-2 gap-px bg-border lg:grid-cols-4">
+          <template v-if="!result">
+            <div v-for="i in 4" :key="i" class="flex h-[80px] flex-col justify-center gap-3 bg-surface px-4"><GxSkeleton height="14px" width="45%" /><GxSkeleton height="26px" width="60%" /></div>
+          </template>
+          <template v-else>
+            <KpiTile :title="t('team.usage.requests')" :value="formatNumber(result.requests)" icon="lightning" tone="brand" data-test="team-card-requests" />
+            <KpiTile :title="t('team.usage.tokens')" :value="formatCompact(result.total_tokens)" icon="databaseSeal" tone="warning" data-test="team-card-tokens" />
+            <KpiTile :title="t('team.usage.cost')" :value="formatMoney(result.total_cost, 4)" icon="wallet" tone="brand" data-test="team-card-cost" />
+            <KpiTile :title="t('team.usage.members')" :value="formatNumber(result.member_count)" icon="human" tone="success" data-test="team-card-members" />
+          </template>
+        </div>
       </section>
 
       <p v-if="zeroCostHint" class="text-caption text-fg-muted" data-test="zero-cost-hint">{{ t('team.usage.zeroCostHint') }}</p>
@@ -113,22 +117,22 @@
 </template>
 
 <script setup lang="ts">
-import { computed, h, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import axios from 'axios'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { errorMessage } from '@/api/errors'
 import { teamUsage, teamUsageModels, teamUsageTrend, type TeamModels, type TeamTrend } from '@/api/team'
 import { getTeamRanking, type RankingItem, type RankingQuery, type UsageRanking as UsageRankingData } from '@/api/usageRanking'
-import { GxAlert, GxButton, GxDataTable, GxDateRangePicker, GxSkeleton, GxStatCard, type Column } from '@/components/base'
+import { GxAlert, GxButton, GxDataTable, GxDateRangePicker, GxSkeleton, type Column } from '@/components/base'
 import { BarChart, DonutChart, LineChart, METRIC_COLOURS } from '@/components/charts'
 import { formatCompact, formatDate, formatMoney, Page, QueryField, QueryFilter, Segmented, TableEmpty, TeamPicker } from '@/components/house'
-import { GxIcon, type GxIconName } from '@/components/icons'
 import { boolField, dateRangeField, idField } from '@/composables/listFields'
 import { useListPage } from '@/composables/useListPage'
 import { useTeamScope } from '@/composables/useTeamScope'
 import { useSessionStore } from '@/stores/session'
 import DashboardTabs from '@/views/dashboard/DashboardTabs.vue'
+import KpiTile from '@/views/dashboard/parts/KpiTile.vue'
 import UsageRanking from '@/views/dashboard/parts/UsageRanking.vue'
 
 /**
@@ -368,5 +372,4 @@ const teamColumns = computed<Column[]>(() => [
 const zeroCostHint = computed(() => list.items.value.some((r) => r.requests > 0 && r.cost === 0))
 
 const formatNumber = (n: number): string => (n || 0).toLocaleString('en-US')
-const icon = (name: GxIconName) => (_p: unknown, { attrs }: { attrs: Record<string, unknown> }) => h(GxIcon, { name, ...attrs })
 </script>

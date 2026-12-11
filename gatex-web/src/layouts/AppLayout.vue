@@ -15,17 +15,20 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { recheckCurrentRoute } from '@/router/guards'
 import { useSessionStore } from '@/stores/session'
 import AppSidebar from './AppSidebar.vue'
 import TopBar from './TopBar.vue'
+import { TOP_BAR_SLOT } from './topBarSlot'
 
 const route = useRoute()
 const router = useRouter()
 const session = useSessionStore()
 const menuOpen = ref(false)
+/** Where a page puts a control of its own in the top bar (TopBarSlot.vue); TopBar sets it. */
+provide(TOP_BAR_SLOT, ref<HTMLElement | null>(null))
 
 // Off-canvas sidebar (< 768px) closes on navigation.
 watch(() => route.fullPath, () => (menuOpen.value = false))

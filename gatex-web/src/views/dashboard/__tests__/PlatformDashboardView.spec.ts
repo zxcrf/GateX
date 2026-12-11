@@ -28,6 +28,8 @@ const text = (sel: string) => ($(sel)?.textContent ?? '').replace(/\s+/g, ' ').t
 /** The granularity the switch shows as picked. */
 const granularity = () => text('[data-test=dash-granularity] button[aria-pressed=true]')
 const chartTitle = (box: string, label: string) => $$(`[data-test=${box}] [data-test=chart-hover]`).find((e) => e.getAttribute('title')!.startsWith(label))?.getAttribute('title') ?? ''
+/** The pills of a tile: [text, tone, direction]. */
+const pills = (k: string) => $$(`[data-test=dash-card-${k}] [data-test=delta]`).map((e) => [e.textContent!.trim(), e.getAttribute('data-tone'), e.getAttribute('data-dir')])
 const compact = (n: number) => (n >= 1000 ? `${(Math.round(n / 100) / 10).toString().replace(/\.0$/, '')}K` : String(Math.round(n)))
 const WIN = { start_time: '2026-11-20T00:00', end_time: '2026-11-21T00:00' }
 /** The day before WIN: what the range cards are compared with (read by the same two reads). */
@@ -113,62 +115,59 @@ describe('PlatformDashboardView: what is asked, and of whom', () => {
     expect(up('trend')[0].params).toMatchObject({ start_date: '2026-11-20', end_date: '2026-11-21' })
   })
 
-  it('the Token / requests card: the total Token first, the request count beside it at the same size, the parts below, no 合计 row', async () => {
+  it('the use tiles: the request count, then the total Token with its input and output under it (they add up to it); the tiles in their order', async () => {
     await mount()
     const rows = await getModelStats(WIN)
     const s = (k: 'input_tokens' | 'output_tokens' | 'cache_read_tokens' | 'cache_creation_tokens' | 'total_tokens' | 'requests') => rows.reduce((a, m) => a + m[k], 0)
-    const card = '[data-test=dash-card-requests]'
+    expect(text('[data-test=dash-card-requests] [data-test=dash-requests]')).toBe(String(s('requests')))
+    const card = '[data-test=dash-card-tokens]'
     expect(text(`${card} [data-test=dash-total]`)).toBe(compact(s('total_tokens')))
-    expect(text(`${card} [data-test=dash-requests]`)).toBe(String(s('requests')))
-    // the order: the total Token, then the request count, then the small breakdown
-    const before = (a: string, b: string) => !!($(a)!.compareDocumentPosition($(b)!) & Node.DOCUMENT_POSITION_FOLLOWING)
-    expect(before(`${card} [data-test=dash-total]`, `${card} [data-test=dash-requests]`)).toBe(true)
-    expect(before(`${card} [data-test=dash-requests]`, `${card} [data-test=dash-token-parts]`)).toBe(true)
-    // the two figures are the same size (one wrapper sets it)
-    expect($(`${card} [data-test=dash-total]`)!.parentElement).toBe($(`${card} [data-test=dash-requests]`)!.parentElement)
-    expect($(`${card} [data-test=dash-total]`)!.parentElement!.className).toContain('gx-kpi-value')
     // the parts: all the input (the cache in it) and the output, which add up to the headline; and no 合计
     const totalInput = s('input_tokens') + s('cache_read_tokens') + s('cache_creation_tokens')
-    expect($$('[data-test=dash-token-parts] span').map((e) => e.textContent)).toEqual([`输入 ${compact(totalInput)}`, `输出 ${compact(s('output_tokens'))}`])
+    expect(text(`${card} [data-test=dash-token-parts]`)).toBe(`输入 ${compact(totalInput)} · 输出 ${compact(s('output_tokens'))}`)
     expect(totalInput).toBeGreaterThan(s('input_tokens'))
     expect(totalInput + s('output_tokens')).toBe(s('total_tokens'))
     expect(text(card)).not.toContain('合计')
-    expect(text(card)).not.toContain('含缓存')
-    expect(text(`${card} [data-test=stat-title]`)).toContain('区间 Token / 请求')
+    // the definition is behind ⓘ, not written in the tile
+    expect($(`${card} [data-test=stat-help-trigger]`)!.getAttribute('title')).toContain('输入含缓存命中与缓存写入')
+    // the use on the first row, the waiting on the second
+    expect($$('[data-test=dash-range-cards] [data-test^=dash-card-]').map((e) => e.getAttribute('data-test'))).toEqual([
+      'dash-card-requests',
+      'dash-card-tokens',
+      'dash-card-cache',
+      'dash-card-isl',
+      'dash-card-ttft',
+      'dash-card-tpot',
+      'dash-card-rate',
+      'dash-card-duration'
+    ])
   })
-
-  it('the ISL / OSL card: ISL / OSL and the average rate at the same size, no percentile table; the rate is 1000 / the average TPOT of the TTFT / TPOT card', async () => {
+  it('the output rate tile is 1000 / the average TPOT of the TPOT tile, the two rounded alike; ISL / OSL has no rate', async () => {
     await mount()
-    const card = '[data-test=dash-card-isl]'
-    expect($(`${card} [data-test=percentile-grid]`)).toBeNull()
-    expect($(`${card} [data-test=pct-rate]`)).toBeNull()
-    expect($(`${card} [data-test=dash-sequence]`)!.parentElement).toBe($(`${card} [data-test=dash-rate-avg]`)!.parentElement)
     const summary = await getLatencySummary(WIN)
     expect(summary.tpot.avg_ms).toBeGreaterThan(0)
-    expect(text(`${card} [data-test=dash-rate-avg]`)).toBe(`${rateText(rateOfTpot(summary.tpot.avg_ms))}Token/s`)
-    // the TTFT / TPOT card shows that same average TPOT, rounded the same way, as its second figure
-    expect(text('[data-test=dash-card-latency] [data-test=stat-value]')).toContain(tpotText(summary.tpot.avg_ms))
+    expect(text('[data-test=dash-rate-avg]')).toBe(rateText(rateOfTpot(summary.tpot.avg_ms)))
+    expect(text('[data-test=dash-card-rate] [data-test=stat-value]')).toBe(`${rateText(rateOfTpot(summary.tpot.avg_ms))}Token/s`)
+    expect(text('[data-test=dash-card-tpot] [data-test=stat-value]')).toBe(tpotText(summary.tpot.avg_ms))
     // and the pair reads back: the rate shown is 1000 / the TPOT shown
-    const shown = Number(/\/ ([\d.]+)ms$/.exec(text('[data-test=dash-card-latency] [data-test=stat-value]'))![1])
+    const shown = Number(text('[data-test=dash-card-tpot] [data-test=stat-value]').replace('ms', ''))
     expect(rateText(1000 / shown)).toBe(rateText(rateOfTpot(summary.tpot.avg_ms)))
+    expect(text('[data-test=dash-card-isl]')).not.toContain('Token/s')
   })
-
-  it('the TTFT / TPOT card: a Token/s row under TPOT, 1000 / TPOT for P50, P90 and P95; the rate of the ISL / OSL card is of the same statistic', async () => {
+  it('each waiting tile says its P90 and P95 under the average (P50 too in its title); the rate\'s are 1000 / those of TPOT; no P99', async () => {
     await mount()
     const summary = await getLatencySummary(WIN)
-    const grid = $('[data-test=dash-card-latency] [data-test=percentile-grid]')!
-    const spans = [...grid.children].map((e) => e.textContent!.trim())
-    // header (blank, P50, P90, P95), then TTFT, TPOT, Token/s, 请求耗时 rows of four
-    const rowOf = (label: string) => spans.slice(spans.indexOf(label), spans.indexOf(label) + 4)
-    expect(spans.filter((x) => ['TTFT', 'TPOT', 'Token/s', '请求耗时'].includes(x))).toEqual(['TTFT', 'TPOT', 'Token/s', '请求耗时'])
-    expect(rowOf('TPOT')).toEqual(['TPOT', tpotText(summary.tpot.p50_ms), tpotText(summary.tpot.p90_ms), tpotText(summary.tpot.p95_ms)])
-    expect(rowOf('Token/s')).toEqual(['Token/s', rateText(rateOfTpot(summary.tpot.p50_ms)), rateText(rateOfTpot(summary.tpot.p90_ms)), rateText(rateOfTpot(summary.tpot.p95_ms))])
+    const pct = (k: string) => text(`[data-test=dash-pct-${k}]`)
+    expect(pct('ttft')).toBe(`P90 ${msText(summary.ttft.p90_ms)} · P95 ${msText(summary.ttft.p95_ms)}`)
+    expect($('[data-test=dash-pct-ttft]')!.getAttribute('title')).toBe(`P50 ${msText(summary.ttft.p50_ms)} · P90 ${msText(summary.ttft.p90_ms)} · P95 ${msText(summary.ttft.p95_ms)}`)
+    expect(pct('tpot')).toBe(`P90 ${tpotText(summary.tpot.p90_ms)} · P95 ${tpotText(summary.tpot.p95_ms)}`)
+    expect(pct('rate')).toBe(`P90 ${rateText(rateOfTpot(summary.tpot.p90_ms))} · P95 ${rateText(rateOfTpot(summary.tpot.p95_ms))}`)
+    expect(pct('duration')).toBe(`P90 ${msText(summary.duration.p90_ms)} · P95 ${msText(summary.duration.p95_ms)}`)
     // every pair reads back as it is written: 1000 / the TPOT shown is the rate shown
-    const tpots = rowOf('TPOT').slice(1).map((s) => Number(s.replace('ms', '')))
-    expect(rowOf('Token/s').slice(1)).toEqual(tpots.map((v) => rateText(1000 / v)))
-    expect(text('[data-test=dash-card-latency]')).not.toContain('P99')
+    const [p90, p95] = [summary.tpot.p90_ms, summary.tpot.p95_ms].map((v) => Number(tpotText(v).replace('ms', '')))
+    expect(pct('rate')).toBe(`P90 ${rateText(1000 / p90)} · P95 ${rateText(1000 / p95)}`)
+    expect(text('[data-test=dash-range-cards]')).not.toContain('P99')
   })
-
   it('a TPOT that is null or 0 gives no rate: dashes, never Infinity or 0', async () => {
     const body = (tpot: Record<string, number | null>) => ({
       code: 0,
@@ -183,12 +182,11 @@ describe('PlatformDashboardView: what is asked, and of whom', () => {
     // samples, but TPOT 0 (and one column null): dashes
     await mount(DAY, () => setMockFault({ method: 'GET', path: '/gatex/admin/dashboard/latency-summary', body: body({ sample_count: 3, avg_ms: 0, p50_ms: 0, p90_ms: null, p95_ms: 25 }) }))
     expect(text('[data-test=dash-rate-avg]')).toBe('—')
-    const grid = [...$('[data-test=dash-card-latency] [data-test=percentile-grid]')!.children].map((e) => e.textContent!.trim())
-    expect(grid.slice(grid.indexOf('Token/s'), grid.indexOf('Token/s') + 4)).toEqual(['Token/s', '—', '—', '40.0'])
-    expect(text('[data-test=dash-card-latency]')).not.toMatch(/Infinity|NaN/)
-    expect(text('[data-test=dash-card-isl]')).not.toMatch(/Infinity|NaN/)
+    // P90 is null, P95 25ms: 1000 / 25
+    expect(text('[data-test=dash-pct-rate]')).toBe('P90 — · P95 40.0')
+    expect(text('[data-test=dash-range-cards]')).not.toMatch(/Infinity|NaN/)
     // the server's own tokens_per_second is not what is shown
-    expect(text('[data-test=dash-card-isl]')).not.toContain('77')
+    expect(text('[data-test=dash-card-rate]')).not.toContain('77')
   })
 
   it('no TPOT sample at all: no Token/s row, the average rate is a dash and the card says there is no stream', async () => {
@@ -202,7 +200,7 @@ describe('PlatformDashboardView: what is asked, and of whom', () => {
     )
     expect(text('[data-test=dash-rate-avg]')).toBe('—')
     expect($('[data-test=dash-rate-none]')).not.toBeNull()
-    expect($('[data-test=pct-rate]')).toBeNull()
+    expect($('[data-test=dash-pct-rate]')).toBeNull()
   })
 
   it('a drill-down is asked for the window the page is on: a rolling one stays rolling (range=24h), a fixed one is named', async () => {
@@ -265,7 +263,7 @@ describe('PlatformDashboardView: what is asked, and of whom', () => {
     const a = gx('latency-summary')[0].params
     expect(Date.parse(String(a.end_time)) - Date.parse(String(a.start_time))).toBe(86400000)
     // and its comparison is always 较上期, even when it happens to start at midnight
-    expect(text('[data-test=dash-cmp-requests]')).toMatch(/^请求 (较上期|环比)/)
+    expect(text('[data-test=dash-cmp-requests]')).toMatch(/^较上期 [\d,]+$/)
   })
 
   it('every dashboard read names the dashboard\'s zone (the server\'s), not only the browser\'s', async () => {
@@ -294,7 +292,7 @@ describe('PlatformDashboardView: what is asked, and of whom', () => {
     expect(gxw('latency-summary', PREV)).toHaveLength(1)
     expect(gxw('models')).toHaveLength(2)
     expect(gxw('models', PREV)).toHaveLength(1)
-    expect(text('[data-test=dash-cmp-requests]')).toMatch(/较上期|较前一日/)
+    expect(text('[data-test=dash-cmp-requests]')).toMatch(/^(较上期|较前一日) [\d,]+$/)
   })
 
   it('refreshing "today" moves its end to the new now (and its comparison with it)', async () => {
@@ -642,21 +640,27 @@ describe('PlatformDashboardView: the filters', () => {
 })
 
 describe('PlatformDashboardView: what is shown', () => {
-  it('the system cards: keys, providers (异常 = in error only), members active today, average response with RPM and TPM', async () => {
+  it('实时状态: RPM and TPM of the last five minutes, providers (异常 = in error only), keys, members active today of all; no all-time average', async () => {
     await mount()
+    expect(text('[data-test=dash-rpm]')).toBe('12')
+    expect(text('[data-test=dash-tpm]')).toBe('48K')
+    expect(text('[data-test=dash-system]')).toContain('近 5 分钟')
     const card = (k: string) => text(`[data-test=dash-card-${k}]`)
     expect(card('keys')).toContain('31')
     expect(card('keys')).toContain('启用 27')
     expect(card('accounts')).toContain('正常 4 · 异常 1')
+    // accounts in error are said in red
+    expect($('[data-test=dash-accounts-bad]')!.className).toContain('text-danger')
     expect(card('activeUsers')).toContain('今日活跃成员')
-    expect(card('activeUsers')).toContain('9')
-    expect(card('activeUsers')).toContain('共 42 个成员')
-    expect(card('duration')).toContain('RPM 12 · TPM 48K')
+    expect(card('activeUsers')).toContain('9 / 42')
+    expect($('[data-test=dash-users-total]')!.getAttribute('title')).toBe('共 42 个成员')
     // TPM is the one token definition of the dashboards: input (the cache in it) + output
-    expect($('[data-test=dash-card-duration] [data-test=stat-help-trigger]')!.getAttribute('title')).toContain('输入含缓存命中与缓存写入')
+    expect($('[data-test=dash-system-help] [data-test=stat-help-trigger]')!.getAttribute('title')).toContain('输入含缓存命中与缓存写入')
+    // upstream's average response time is of every request ever made: not shown (the window's own is a tile)
+    expect(text('[data-test=dash-system]')).not.toContain('平均响应')
+    expect($('[data-test=dash-open-ops]')!.getAttribute('href')).toBe('/platform/ops')
     expect($('[data-test=dash-system]')!.textContent).not.toMatch(/NaN|undefined/)
   })
-
   it('a card\'s help opens by click or Enter, not only on hover; the account help names rate-limited and overloaded', async () => {
     await mount()
     const trigger = $('[data-test=dash-card-accounts] [data-test=stat-help-trigger]') as HTMLButtonElement
@@ -669,39 +673,32 @@ describe('PlatformDashboardView: what is shown', () => {
     expect(tip()!.textContent).toContain('过载 0')
   })
 
-  it('the system cards fold away and back', async () => {
+  it('the window comes first on the page; 实时状态 and the window\'s tiles after it, side by side', async () => {
     await mount()
-    click($('[data-test=dash-system-toggle]'))
-    await flushPromises()
-    expect($('[data-test=dash-card-keys]')).toBeNull()
-    expect($('[data-test=dash-system-toggle]')!.getAttribute('aria-expanded')).toBe('false')
-    click($('[data-test=dash-system-toggle]'))
-    await flushPromises()
-    expect($('[data-test=dash-card-keys]')).not.toBeNull()
+    const after = (a: string, b: string) => !!($(a)!.compareDocumentPosition($(b)!) & Node.DOCUMENT_POSITION_FOLLOWING)
+    expect(after('[data-test=dash-filter-dock]', '[data-test=dash-system]')).toBe(true)
+    expect(after('[data-test=dash-system]', '[data-test=dash-range-cards]')).toBe(true)
+    expect($('[data-test=dash-system]')!.parentElement).toBe($('[data-test=dash-range-cards]')!.parentElement)
+    expect($('[data-test=dash-system-toggle]')).toBeNull()
   })
-
-  it('the range cards: requests and tokens, ISL / OSL with the output rate, the cache hit rate, TTFT / TPOT with P50 P90 P95 (no P99)', async () => {
+  it('the window\'s tiles: requests, Token, the cache hit rate, ISL / OSL; the averages of TTFT, TPOT, the output rate and the response time', async () => {
     await mount()
     const rows = await getModelStats(WIN)
+    const summary = await getLatencySummary(WIN)
     const sum = (k: 'requests' | 'input_tokens' | 'output_tokens' | 'cache_read_tokens' | 'cache_creation_tokens' | 'total_tokens') => rows.reduce((s, p) => s + p[k], 0)
-    expect(text('[data-test=dash-card-requests]')).toContain(String(sum('requests')))
+    const value = (k: string) => text(`[data-test=dash-card-${k}] [data-test=stat-value]`)
+    expect(value('requests')).toBe(String(sum('requests')))
     const totalInput = sum('input_tokens') + sum('cache_creation_tokens') + sum('cache_read_tokens')
     expect(totalInput + sum('output_tokens')).toBe(sum('total_tokens'))
-    const rate = ((sum('cache_read_tokens') / totalInput) * 100).toFixed(1)
-    expect(text('[data-test=dash-card-cache]')).toContain(`${rate}%`)
-    expect(text('[data-test=dash-card-cache]')).toContain(`缓存命中 ${compact(sum('cache_read_tokens'))} · 输入 ${compact(totalInput)}`)
-    expect(text('[data-test=dash-card-isl]')).toContain(`${compact(totalInput / sum('requests'))} / ${compact(sum('output_tokens') / sum('requests'))}`)
-    expect($('[data-test=dash-rate-avg]')!.textContent).toMatch(/^\d+(\.\d)?Token\/s$/)
-    const grid = text('[data-test=dash-card-latency]')
-    for (const w of ['P50', 'P90', 'P95', 'TTFT', 'TPOT', 'Token/s', '请求耗时']) expect(grid).toContain(w)
-    expect(grid).not.toContain('P99')
-    expect(grid).not.toMatch(/NaN|undefined/)
-    // the rate is on the TTFT / TPOT card only (as a table row), not as a table of the ISL / OSL card
-    expect($$('[data-test=dash-card-latency] [data-test=pct-rate]')).toHaveLength(1)
-    expect($$('[data-test=dash-card-isl] [data-test=pct-rate]')).toHaveLength(0)
+    expect(value('cache')).toBe(`${((sum('cache_read_tokens') / totalInput) * 100).toFixed(1)}%`)
+    expect(value('isl')).toBe(`${compact(totalInput / sum('requests'))} / ${compact(sum('output_tokens') / sum('requests'))}`)
+    expect(value('ttft')).toBe(msText(summary.ttft.avg_ms))
+    expect(value('tpot')).toBe(tpotText(summary.tpot.avg_ms))
+    expect(text('[data-test=dash-rate-avg]')).toMatch(/^\d+(\.\d)?$/)
+    expect(value('duration')).toBe(msText(summary.duration.avg_ms))
+    expect(text('[data-test=dash-range-cards]')).not.toMatch(/NaN|undefined/)
   })
-
-  it('each range card says how it compares with the window before (the same length straight before a window that starts at some minute), in AIStack\'s words', async () => {
+  it('each tile says its change against the window before (the same length straight before a window that starts at some minute) as a coloured arrow, and what that window read', async () => {
     const CUR = { start_time: '2026-11-20T09:30', end_time: '2026-11-20T16:00' }
     const BEFORE = { start_time: '2026-11-20T03:00', end_time: '2026-11-20T09:30' }
     await mount('/platform/dashboard?start=2026-11-20T09:30&end=2026-11-20T16:00&granularity=hour')
@@ -711,20 +708,38 @@ describe('PlatformDashboardView: what is shown', () => {
     const [curLat, prevLat] = [await getLatencySummary(CUR), await getLatencySummary(BEFORE)]
     const sum = (rows: typeof cur, k: 'requests' | 'input_tokens' | 'output_tokens' | 'cache_read_tokens' | 'cache_creation_tokens' | 'total_tokens') => rows.reduce((s, m) => s + m[k], 0)
     const chg = (a: number, b: number) => formatPercentChange(periodOverPercentChange(a, b))
+    /** The pill a change makes: its text, green where that way is better, red where worse, grey where neither. */
+    const want = (a: number, b: number, better: 'up' | 'down' | 'none') => {
+      const c = Number((((a - b) / b) * 100).toFixed(1))
+      const dir = c === 0 ? 'flat' : c > 0 ? 'up' : 'down'
+      return [chg(a, b), dir === 'flat' || better === 'none' ? 'flat' : dir === better ? 'good' : 'bad', dir]
+    }
     const isl = (rows: typeof cur) => (sum(rows, 'input_tokens') + sum(rows, 'cache_creation_tokens') + sum(rows, 'cache_read_tokens')) / sum(rows, 'requests')
     const osl = (rows: typeof cur) => sum(rows, 'output_tokens') / sum(rows, 'requests')
     const hit = (rows: typeof cur) => (sum(rows, 'cache_read_tokens') / (sum(rows, 'input_tokens') + sum(rows, 'cache_creation_tokens') + sum(rows, 'cache_read_tokens'))) * 100
-    // 10 requests against 5: two slots against one
+    // 10 requests against 5: two slots against one; more requests is green
     expect(sum(cur, 'requests')).toBe(10)
     expect(sum(prev, 'requests')).toBe(5)
-    expect(text('[data-test=dash-cmp-requests]')).toBe('请求 较上期 5 · 环比 +100.0%')
-    expect(text('[data-test=dash-cmp-tokens]')).toBe(`Token 较上期 ${compact(sum(prev, 'total_tokens'))} · 环比 ${chg(sum(cur, 'total_tokens'), sum(prev, 'total_tokens'))}`)
-    expect(text('[data-test=dash-cmp-sequence]')).toBe(`较上期 ${compact(isl(prev))} / ${compact(osl(prev))} · 环比 ${chg(isl(cur), isl(prev))} / ${chg(osl(cur), osl(prev))}`)
-    expect(text('[data-test=dash-cmp-cache]')).toBe(`较上期 ${hit(prev).toFixed(1)}% · 环比 ${chg(hit(cur), hit(prev))}`)
-    expect(text('[data-test=dash-cmp-latency]')).toBe(`较上期 ${msText(prevLat.ttft.avg_ms)} / ${tpotText(prevLat.tpot.avg_ms)} · 环比 ${chg(curLat.ttft.avg_ms!, prevLat.ttft.avg_ms!)} / ${chg(curLat.tpot.avg_ms!, prevLat.tpot.avg_ms!)}`)
-    expect(text('[data-test=dash-card-requests]')).not.toMatch(/NaN|undefined|Infinity/)
+    expect(text('[data-test=dash-cmp-requests]')).toBe('较上期 5')
+    expect(pills('requests')).toEqual([['+100.0%', 'good', 'up']])
+    expect(text('[data-test=dash-cmp-tokens]')).toBe(`较上期 ${compact(sum(prev, 'total_tokens'))}`)
+    expect(pills('tokens')).toEqual([want(sum(cur, 'total_tokens'), sum(prev, 'total_tokens'), 'up')])
+    expect(text('[data-test=dash-cmp-cache]')).toBe(`较上期 ${hit(prev).toFixed(1)}%`)
+    expect(pills('cache')).toEqual([want(hit(cur), hit(prev), 'up')])
+    // the length of the requests is neither good nor bad: grey, an arrow each
+    expect(text('[data-test=dash-cmp-isl]')).toBe(`较上期 ${compact(isl(prev))} / ${compact(osl(prev))}`)
+    expect(pills('isl')).toEqual([want(isl(cur), isl(prev), 'none'), want(osl(cur), osl(prev), 'none')])
+    // a longer wait is red
+    expect(text('[data-test=dash-cmp-ttft]')).toBe(`较上期 ${msText(prevLat.ttft.avg_ms)}`)
+    expect(pills('ttft')).toEqual([want(curLat.ttft.avg_ms!, prevLat.ttft.avg_ms!, 'down')])
+    expect(pills('ttft')[0].slice(1)).toEqual(['bad', 'up'])
+    expect(text('[data-test=dash-cmp-tpot]')).toBe(`较上期 ${tpotText(prevLat.tpot.avg_ms)}`)
+    expect(pills('tpot')).toEqual([want(curLat.tpot.avg_ms!, prevLat.tpot.avg_ms!, 'down')])
+    expect(pills('rate')).toEqual([want(rateOfTpot(curLat.tpot.avg_ms)!, rateOfTpot(prevLat.tpot.avg_ms)!, 'up')])
+    expect(text('[data-test=dash-cmp-duration]')).toBe(`较上期 ${msText(prevLat.duration.avg_ms)}`)
+    expect(pills('duration')).toEqual([want(curLat.duration.avg_ms!, prevLat.duration.avg_ms!, 'down')])
+    expect(text('[data-test=dash-range-cards]')).not.toMatch(/NaN|undefined|Infinity/)
   })
-
   it('today so far is compared with yesterday up to the same time of day: 较昨日同期', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     try {
@@ -735,10 +750,12 @@ describe('PlatformDashboardView: what is shown', () => {
       const cur = gx('latency-summary')[0].params
       const prev = gx('latency-summary')[1].params
       expect([cur.start_time, cur.end_time, prev.start_time, prev.end_time]).toEqual(['2026-11-20T00:00', '2026-11-20T23:30', '2026-11-19T00:00', '2026-11-19T23:30'])
-      // the same slots every day: no change
-      expect(text('[data-test=dash-cmp-requests]')).toMatch(/^请求 较昨日同期 \d+ · 环比 0\.0%$/)
-      expect(text('[data-test=dash-cmp-cache]')).toMatch(/^较昨日同期 \d+\.\d% · 环比 0\.0%$/)
-      expect(text('[data-test=dash-cmp-latency]')).toMatch(/^较昨日同期 .+ · 环比 0\.0% \/ 0\.0%$/)
+      // the same slots every day: no change, a grey pill without an arrow
+      expect(text('[data-test=dash-cmp-requests]')).toMatch(/^较昨日同期 \d+$/)
+      expect(text('[data-test=dash-cmp-cache]')).toMatch(/^较昨日同期 \d+\.\d%$/)
+      expect(text('[data-test=dash-cmp-ttft]')).toMatch(/^较昨日同期 \d/)
+      for (const k of ['requests', 'cache', 'ttft', 'tpot']) expect(pills(k), k).toEqual([['0.0%', 'flat', 'flat']])
+      expect($$('[data-test=dash-card-requests] [data-test=delta] svg')).toHaveLength(0)
     } finally {
       vi.useRealTimers()
     }
@@ -747,19 +764,20 @@ describe('PlatformDashboardView: what is shown', () => {
   it('a part of a past day from an old address (start and end) is 较上期, not 同期: the same 12 hours straight before, where ‹ goes', async () => {
     const { router } = await mount('/platform/dashboard?start=2026-11-20T00:00&end=2026-11-20T12:00&granularity=hour')
     expect(gxw('models', { start_time: '2026-11-19T12:00', end_time: '2026-11-20T00:00' })).toHaveLength(1)
-    expect(text('[data-test=dash-cmp-requests]')).toMatch(/^请求 较上期 [\d,]+ · 环比 /)
+    expect(text('[data-test=dash-cmp-requests]')).toMatch(/^较上期 [\d,]+$/)
     click($('[data-test=dash-prev]'))
     await waitFor(() => router.currentRoute.value.query.start === '2026-11-19T12:00')
     expect(router.currentRoute.value.query.end).toBe('2026-11-20T00:00')
   })
 
-  it('no traffic before the window: only 环比 -, the rate with no traffic too', async () => {
+  it('no traffic before the window: no pill anywhere (nothing to compare with), the requests before are 0, no hit rate before', async () => {
     // a model nothing called, in the window and before it
     await mount(`${DAY}&model=nothing-called-this`)
-    expect(text('[data-test=dash-cmp-requests]')).toBe('请求 环比 -')
-    expect(text('[data-test=dash-cmp-cache]')).toBe('环比 -')
+    expect($$('[data-test=dash-range-cards] [data-test=delta]')).toHaveLength(0)
+    expect(text('[data-test=dash-cmp-requests]')).toBe('较前一日 0')
+    expect($('[data-test=dash-cmp-cache]')).toBeNull()
+    expect($('[data-test=dash-cmp-ttft]')).toBeNull()
   })
-
   it('the first-token chart: TTFT P50 / P90 beside the mean prefill input of the same requests, by bucket; a bucket without a sample is a gap', async () => {
     await mount()
     const lat = await getLatencyTrend({ ...WIN, granularity: 'hour' })
@@ -1192,15 +1210,15 @@ describe('PlatformDashboardView: what is shown', () => {
     expect(page).not.toMatch(/场景使用|导出|GPU/)
   })
 
-  it('the skeleton of the range cards has as many blocks as there are cards', async () => {
+  it('the skeleton of the window\'s tiles has as many blocks as there are tiles', async () => {
     cap = captureRequests()
     await mountView(PlatformDashboardView, '/platform/dashboard', 'admin@gatex.dev', 0, DAY)
     await waitFor(() => !!$('[data-test=dash-range-cards]'))
-    const cards = () => $$('[data-test=dash-range-cards] > *').length
-    const first = cards()
+    const tiles = () => $$('[data-test=dash-range-cards] > div > *').length
+    const first = tiles()
     await ready()
-    expect(first).toBe(4)
-    expect(cards()).toBe(4)
+    expect(first).toBe(8)
+    expect(tiles()).toBe(8)
   })
 })
 
@@ -1215,7 +1233,7 @@ describe('PlatformDashboardView: a block fails on its own', () => {
     // the restored token and TTFT chart reads the same trend: it says so too, with its own retry
     expect($('[data-test=dash-token-ttft-trend-error]')).not.toBeNull()
     expect($('[data-test=dash-tokens-error]')).toBeNull()
-    expect($('[data-test=dash-card-latency]')).not.toBeNull()
+    expect($('[data-test=dash-card-ttft]')).not.toBeNull()
     expect(rankRows().length).toBeGreaterThan(0)
     click(btn('重试', $('[data-test=dash-token-trend-error]')!))
     await waitFor(() => !$('[data-test=dash-token-trend-error]') && !$('[data-test=dash-token-ttft-trend-error]') && up('trend').length === 2)
@@ -1225,7 +1243,7 @@ describe('PlatformDashboardView: a block fails on its own', () => {
     await mount(DAY, () => fault('/gatex/admin/dashboard/models'))
     expect($('[data-test=dash-tokens-error]')).not.toBeNull()
     expect($('[data-test=dash-models-error]')).not.toBeNull()
-    expect($('[data-test=dash-card-latency]')).not.toBeNull()
+    expect($('[data-test=dash-card-ttft]')).not.toBeNull()
     expect($$('[data-test=dash-token-trend] [data-test=chart-hover]')).toHaveLength(24)
     expect(rankRows().length).toBeGreaterThan(0)
     click(btn('重试', $('[data-test=dash-tokens-error]')!))
@@ -1247,18 +1265,19 @@ describe('PlatformDashboardView: a block fails on its own', () => {
     expect($('[data-test=dash-latency-error]')).toBeNull()
     expect($('[data-test=dash-models-error]')).toBeNull()
     expect($('[data-test=dash-total]')).not.toBeNull()
-    expect($('[data-test=dash-card-latency] [data-test=percentile-grid]')).not.toBeNull()
-    for (const id of ['dash-cmp-tokens', 'dash-cmp-requests', 'dash-cmp-sequence', 'dash-cmp-cache', 'dash-cmp-latency']) expect($(`[data-test=${id}]`), id).toBeNull()
+    expect($('[data-test=dash-pct-ttft]')).not.toBeNull()
+    for (const k of ['requests', 'tokens', 'cache', 'isl', 'ttft', 'tpot', 'rate', 'duration']) expect($(`[data-test=dash-cmp-${k}]`), k).toBeNull()
+    expect($$('[data-test=dash-range-cards] [data-test=delta]')).toHaveLength(0)
   })
 
-  it('the latency summary fails: its card and the output rate say so; the token cards stay', async () => {
+  it('the latency summary fails: its row of tiles (the output rate in it) says so; the use tiles stay', async () => {
     await mount(DAY, () => fault('/gatex/admin/dashboard/latency-summary'))
     expect($('[data-test=dash-latency-error]')).not.toBeNull()
-    expect($('[data-test=dash-rate-error]')).not.toBeNull()
+    expect($('[data-test=dash-card-rate]')).toBeNull()
     expect($('[data-test=dash-card-requests]')).not.toBeNull()
     expect($('[data-test=dash-card-cache]')).not.toBeNull()
     click(btn('重试', $('[data-test=dash-latency-error]')!))
-    await waitFor(() => !!$('[data-test=dash-card-latency]') && gx('latency-summary').length === 3)
+    await waitFor(() => !!$('[data-test=dash-card-ttft]') && gx('latency-summary').length === 3)
   })
 
   it('the latency trend fails: the first-token chart says so, with a retry; the token trend is drawn', async () => {

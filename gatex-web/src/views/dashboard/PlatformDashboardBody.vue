@@ -1,16 +1,19 @@
 <template>
   <Page>
+    <!-- 全平台 / 团队 / 我的: at the right of the top bar. -->
     <DashboardTabs />
 
-    <SystemMetrics :state="stats" :active="active" @retry="loadStats" @retry-active="loadActive" />
-
-    <!-- Above this line is "now"; everything below follows the window. The filters stay at the top of the content while it scrolls
-         (above the cards and their chart tooltips, below drawers and popovers); the line under them is the divide. -->
-    <div class="sticky top-0 z-20 -mx-5 border-b border-border bg-surface px-5 py-2" data-test="dash-filter-dock">
+    <!-- The window first, at the very top of the content, and kept there while it scrolls (above the cards and their chart
+         tooltips, below drawers and popovers). -->
+    <div class="sticky top-0 z-20 -mx-5 -mt-4 border-b border-border bg-surface px-5 py-2" data-test="dash-filter-dock">
       <DashFilterBar :range="range" :granularity="granularity" :busy="busy" @update:range="onRange" @update:granularity="(g) => (granularity = g)" @refresh="refresh" />
     </div>
 
-    <RangeMetrics :tokens="totals" :latency="summary" :previous="previous" @retry-tokens="loadModels" @retry-latency="loadSummary" />
+    <!-- 实时状态 ("now", the window does not move it) beside the figures of the window; above them where the screen is narrower. -->
+    <div class="grid grid-cols-1 gap-4 min-[1400px]:grid-cols-[minmax(300px,1fr)_minmax(0,3fr)]" data-test="dash-overview">
+      <SystemMetrics :state="stats" :active="active" @retry="loadStats" @retry-active="loadActive" />
+      <RangeMetrics :tokens="totals" :latency="summary" :previous="previous" @retry-tokens="loadModels" @retry-latency="loadSummary" />
+    </div>
 
     <!-- The errors of the window come first under its figures; the usage charts stand between them and the ops charts (the slot). -->
     <OpsPanels :range="range" :refresh-token="opsToken" :granularity="granularity" :model="model">

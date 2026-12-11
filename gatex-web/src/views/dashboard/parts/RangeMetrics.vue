@@ -1,116 +1,107 @@
 <template>
-  <!-- Four cards of one height on a wide screen: 3 + 2 + 2 + 5 of twelve columns. The last is the widest so that its
-       percentiles stand beside its figure down to 1280px; under them the neighbours would be left with empty bottoms. -->
-  <section class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-12" data-test="dash-range-cards">
-    <!-- 区间请求 / Token -->
-    <PanelError v-if="tokens.error" class="sm:col-span-2 xl:col-span-7" :message="tokens.error" data-test="dash-tokens-error" @retry="emit('retry-tokens')" />
-    <template v-else-if="!tokens.data">
-      <div v-for="i in 3" :key="i" :class="['gx-card flex h-[124px] flex-col justify-center gap-3 p-4', i === 1 ? 'xl:col-span-3' : 'xl:col-span-2']"><GxSkeleton height="14px" width="40%" /><GxSkeleton height="28px" width="55%" /></div>
-    </template>
-    <template v-else>
-      <!-- Total Token first, the request count beside it, the same size; the parts of the total below. -->
-      <GxStatCard plain class="xl:col-span-3" :title="t('dash.range.requestsTokens')" value="" :help="t('dash.range.requestsTokensHelp')" data-test="dash-card-requests">
-        <template #value>
-          <span class="tabular-nums" data-test="dash-total">{{ formatCompact(tokens.data.total) }}</span>
-          <span class="tabular-nums" data-test="dash-requests">{{ formatNumber(tokens.data.requests) }}</span>
-        </template>
-        <template #hint>
-          <div class="flex flex-wrap gap-x-3 tabular-nums" data-test="dash-token-parts">
-            <span v-for="r in tokenRows" :key="r.label">{{ r.label }} {{ formatCompact(r.value) }}</span>
-          </div>
-          <p v-if="cmp?.tokens" class="tabular-nums" data-test="dash-cmp-tokens">{{ t('dash.cmp.tokens') }} {{ cmp.tokens }}</p>
-          <p v-if="cmp?.requests" class="tabular-nums" data-test="dash-cmp-requests">{{ t('dash.cmp.requests') }} {{ cmp.requests }}</p>
-        </template>
-      </GxStatCard>
-      <!-- ISL / OSL and the average rate (1000 / the average TPOT of the TTFT / TPOT card), the same size. -->
-      <GxStatCard plain class="xl:col-span-2" :title="t('dash.range.isl')" value="" :help="t('dash.range.islHelp')" data-test="dash-card-isl">
-        <template #value>
-          <span class="tabular-nums" data-test="dash-sequence">{{ sequence }}</span>
-          <span class="tabular-nums" data-test="dash-rate-avg">{{ averageRate }}<span v-if="averageRate !== DASH" class="ml-1 text-caption font-normal tracking-normal text-fg-muted">Token/s</span></span>
-        </template>
-        <template #hint>
-          <p v-if="latency.error" class="text-danger-500" data-test="dash-rate-error">{{ latency.error }}</p>
-          <p v-else-if="latency.data && averageRate === DASH" data-test="dash-rate-none">{{ t('dash.range.noStream') }}</p>
-          <p v-if="cmp?.sequence" class="tabular-nums" data-test="dash-cmp-sequence">{{ cmp.sequence }}</p>
-        </template>
-      </GxStatCard>
-      <GxStatCard plain class="xl:col-span-2" :title="t('dash.range.cacheHit')" :value="formatHitRate(tokens.data.cacheHitRate)" :help="t('dash.range.cacheHitHelp')" data-test="dash-card-cache">
-        <template #hint>
-          <p>{{ t('dash.range.cacheDetail', { read: formatCompact(tokens.data.cacheRead), input: formatCompact(tokens.data.totalInput) }) }}</p>
-          <p v-if="cmp?.cache" class="tabular-nums" data-test="dash-cmp-cache">{{ cmp.cache }}</p>
-        </template>
-      </GxStatCard>
-    </template>
-
-    <!-- 区间 TTFT / TPOT -->
-    <PanelError v-if="latency.error" class="xl:col-span-5" :message="latency.error" data-test="dash-latency-error" @retry="emit('retry-latency')" />
-    <div v-else-if="!latency.data" class="gx-card flex h-[124px] flex-col justify-center gap-3 p-4 xl:col-span-5"><GxSkeleton height="14px" width="40%" /><GxSkeleton height="28px" width="55%" /></div>
-    <GxStatCard v-else plain class="xl:col-span-5" :title="t('dash.range.latency')" :value="latencyValue" :help="t('dash.range.latencyHelp')" data-test="dash-card-latency">
-      <template #hint>
-        <p v-if="latencyRowsList.length === 0" data-test="dash-latency-none">{{ t('dash.range.noStream') }}</p>
-        <!-- Which requests the figures cover: one line, whole in its title where the card is too narrow for it. -->
-        <p v-if="population" class="truncate" :title="population" data-test="dash-latency-population">{{ population }}</p>
-        <p v-if="cmp?.latency" data-test="dash-cmp-latency">{{ cmp.latency }}</p>
+  <!--
+    The figures of the window, one card of tiles parted by hairlines (KpiTile): the use on the first row (requests, Token,
+    the cache hit rate, ISL / OSL), the waiting on the second (TTFT, TPOT, the output rate, the response time). Each says
+    its change against the comparison window as a coloured arrow, and what that window read; the definitions are behind ⓘ.
+    The two sources fail on their own: a row is then its error and its retry.
+  -->
+  <section class="gx-card min-w-0 overflow-hidden" data-test="dash-range-cards">
+    <div class="grid grid-cols-2 gap-px bg-border lg:grid-cols-4">
+      <!-- 用量: the model split -->
+      <div v-if="tokens.error" class="col-span-2 bg-surface p-3 lg:col-span-4"><PanelError :message="tokens.error" data-test="dash-tokens-error" @retry="emit('retry-tokens')" /></div>
+      <template v-else-if="!tokens.data">
+        <div v-for="i in 4" :key="`t${i}`" class="flex h-[132px] flex-col justify-center gap-3 bg-surface px-4" data-test="dash-tile-skeleton"><GxSkeleton height="14px" width="45%" /><GxSkeleton height="26px" width="60%" /></div>
       </template>
-      <!-- The percentiles stand beside the two averages, not under them: the card stays as high as its neighbours. -->
-      <template v-if="latencyRowsList.length > 0" #aside><PercentileGrid :rows="latencyRowsList" /></template>
-    </GxStatCard>
+      <template v-else>
+        <KpiTile v-for="tile in usageTiles" :key="tile.key" v-bind="tileProps(tile)" :data-test="`dash-card-${tile.key}`">
+          <template #value>
+            <span class="truncate" :data-test="tile.valueTest">{{ tile.value }}</span>
+            <span v-if="tile.unit" class="text-caption font-normal tracking-normal text-fg-muted">{{ tile.unit }}</span>
+          </template>
+          <template v-if="tile.detail" #default>
+            <p class="truncate" :data-test="tile.detailTest">{{ tile.detail }}</p>
+          </template>
+        </KpiTile>
+      </template>
+
+      <!-- 延迟: GateX's latency summary -->
+      <div v-if="latency.error" class="col-span-2 bg-surface p-3 lg:col-span-4"><PanelError :message="latency.error" data-test="dash-latency-error" @retry="emit('retry-latency')" /></div>
+      <template v-else-if="!latency.data">
+        <div v-for="i in 4" :key="`l${i}`" class="flex h-[132px] flex-col justify-center gap-3 bg-surface px-4" data-test="dash-tile-skeleton"><GxSkeleton height="14px" width="45%" /><GxSkeleton height="26px" width="60%" /></div>
+      </template>
+      <template v-else>
+        <KpiTile v-for="tile in latencyTiles" :key="tile.key" v-bind="tileProps(tile)" :data-test="`dash-card-${tile.key}`">
+          <template #value>
+            <span class="truncate" :data-test="tile.valueTest">{{ tile.value }}</span>
+            <span v-if="tile.unit" class="text-caption font-normal tracking-normal text-fg-muted">{{ tile.unit }}</span>
+          </template>
+          <template v-if="tile.key === 'ttft' && population" #help>
+            <p>{{ tile.help }}</p>
+            <p class="mt-2 tabular-nums opacity-80" data-test="dash-latency-population">{{ population }}</p>
+          </template>
+          <template v-if="tile.detail" #default>
+            <p class="truncate" :title="tile.detailTitle" :data-test="tile.detailTest">{{ tile.detail }}</p>
+          </template>
+        </KpiTile>
+      </template>
+    </div>
   </section>
 </template>
 
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { LatencySummary } from '@/api/dashboardAdmin'
-import { GxSkeleton, GxStatCard } from '@/components/base'
+import type { LatencyStats, LatencySummary } from '@/api/dashboardAdmin'
+import { GxSkeleton } from '@/components/base'
 import { formatCompact, formatHitRate, formatNumber } from '@/components/house'
-import { pairChangeHint, percentChangeHint, rateChangeHint } from '../dashboardCompare'
-import { DASH, latencyRows, msText, rateOfTpot, rateText, tpotText, type TokenTotals } from '../dashboardMetrics'
+import type { GxIconName } from '@/components/icons'
+import { deltaOf, type Delta } from '../dashboardCompare'
+import { DASH, msText, rateOfTpot, rateText, tpotText, type TokenTotals } from '../dashboardMetrics'
 import type { PreviousWindow } from '../dashboardRange'
 import type { PanelView } from '../panel'
 import PanelError from '../PanelError.vue'
-import PercentileGrid from './PercentileGrid.vue'
+import KpiTile, { type TileTone } from './KpiTile.vue'
 
 /**
- * 区间卡: the figures of the window. Requests and tokens are summed from upstream's trend; ISL / OSL and the
- * cache hit rate are computed from those sums (AIStack's definitions); the output rate, TTFT, TPOT and request
- * time with their percentiles come from GateX's latency-summary. The two sources fail on their own.
+ * 区间指标: the figures of the window. Requests and tokens are the model split summed; ISL / OSL and the cache hit rate are
+ * computed from those sums (AIStack's definitions); TTFT, TPOT, the output rate and the response time come from GateX's
+ * latency summary. Each is compared with the window before (`previous`, read by the same reads; dashboardRange.ts
+ * previousWindow): the pill is the change in percent (dashboardCompare.ts), green where that way is better, the line under
+ * it what the window before read. The comparison fails on its own: then there is no pill and no line, never an error.
  */
 const props = defineProps<{
   tokens: PanelView<TokenTotals>
   latency: PanelView<LatencySummary>
-  /** What the previous window read (null while it reads or when it failed: no hint). `sameTime`: today so far against yesterday up to the same time. */
+  /** What the previous window read (null while it reads or when it failed). `sameTime`: today so far against yesterday up to the same time. */
   previous?: { tokens: TokenTotals | null; latency: LatencySummary | null; label: PreviousWindow['label'] } | null
 }>()
 const emit = defineEmits<{ (e: 'retry-tokens'): void; (e: 'retry-latency'): void }>()
 const { t } = useI18n()
 
-/**
- * The comparison under each card, in AIStack's words (dashboardCompare.ts). Compared: the total Token and the request count
- * (the two figures of the first card), ISL and OSL, the cache hit rate, TTFT and TPOT (the two figures of the last card).
- * The output rate is 1000 / TPOT, so its change is the TPOT's, and has no line of its own.
- */
-const cmp = computed(() => {
-  const p = props.previous
-  if (!p) return null
-  const label = t(`dash.cmp.${p.label}`)
-  const c = props.tokens.data
-  const l = props.latency.data
-  const avg = (v: number | null | undefined): number => (typeof v === 'number' && v > 0 ? v : Number.NaN)
-  return {
-    tokens: p.tokens && c ? percentChangeHint(c.total, p.tokens.total, label, formatCompact, t) : '',
-    requests: p.tokens && c ? percentChangeHint(c.requests, p.tokens.requests, label, formatNumber, t) : '',
-    sequence: p.tokens && c ? pairChangeHint(withUsage(c, l), withUsage(p.tokens, p.latency), label, formatCompact, t) : '',
-    cache: p.tokens && c ? rateChangeHint(c.cacheHitRate, p.tokens.cacheHitRate, p.tokens.requests, label, t) : '',
-    latency: p.latency && l ? pairChangeHint([avg(l.ttft.avg_ms), avg(l.tpot.avg_ms)], [avg(p.latency.ttft.avg_ms), avg(p.latency.tpot.avg_ms)], label, [msText, tpotText], t) : ''
-  }
-})
+interface Tile {
+  key: string
+  title: string
+  value: string
+  unit?: string
+  help: string
+  icon: GxIconName
+  tone: TileTone
+  /** One pill, two (a pair of figures), or null: nothing to compare with. */
+  delta: Delta | Array<Delta | null> | null
+  compare: string
+  valueTest?: string
+  detail?: string
+  detailTitle?: string
+  detailTest?: string
+}
+const tileProps = (x: Tile) => ({ title: x.title, help: x.help, icon: x.icon, tone: x.tone, delta: x.delta, compare: x.compare, compareTest: `dash-cmp-${x.key}` })
 
-const tokenRows = computed(() => {
-  const d = props.tokens.data
-  // The whole input (cache included) and the output; they add up to the total, which is the headline.
-  return d ? [{ label: t('dash.range.input'), value: d.totalInput }, { label: t('dash.range.output'), value: d.output }] : []
-})
+const label = computed(() => (props.previous ? t(`dash.cmp.${props.previous.label}`) : ''))
+const prevTokens = computed(() => props.previous?.tokens ?? null)
+const prevLatency = computed(() => props.previous?.latency ?? null)
+/** A comparison line, or none (nothing read, or nothing to say). */
+const line = (ok: boolean, text: () => string): string => (ok && label.value ? `${label.value} ${text()}` : '')
+
 /**
  * ISL / OSL per request that reported usage: the window's requests less the streams cut before their final chunk (the
  * latency summary's `incomplete`, of the same rows). Such a stream has no tokens; counting it would shrink both, and
@@ -121,13 +112,132 @@ function withUsage(d: TokenTotals, l: LatencySummary | null | undefined): [numbe
   if (n <= 0) return [d.isl ?? 0, d.osl ?? 0]
   return [d.totalInput / n, d.output / n]
 }
-const sequence = computed(() => {
+
+const usageTiles = computed<Tile[]>(() => {
   const d = props.tokens.data
-  if (d?.isl === undefined) return `${DASH} / ${DASH}`
+  if (!d) return []
+  const p = prevTokens.value
   const [isl, osl] = withUsage(d, props.latency.data)
-  return `${formatCompact(isl)} / ${formatCompact(osl)}`
+  const [pIsl, pOsl] = p ? withUsage(p, prevLatency.value) : [0, 0]
+  const pairShown = (a: number, b: number) => `${formatCompact(a)} / ${formatCompact(b)}`
+  return [
+    {
+      key: 'requests',
+      title: t('dash.range.requests'),
+      value: formatNumber(d.requests),
+      valueTest: 'dash-requests',
+      help: t('dash.range.requestsHelp'),
+      icon: 'lightning',
+      tone: 'brand',
+      delta: p ? deltaOf(d.requests, p.requests, 'up') : null,
+      compare: line(!!p, () => formatNumber(p!.requests))
+    },
+    {
+      key: 'tokens',
+      title: 'Token',
+      value: formatCompact(d.total),
+      valueTest: 'dash-total',
+      help: t('dash.range.tokensHelp'),
+      icon: 'databaseSeal',
+      tone: 'warning',
+      delta: p ? deltaOf(d.total, p.total, 'up') : null,
+      compare: line(!!p, () => formatCompact(p!.total)),
+      detail: t('dash.range.tokenParts', { input: formatCompact(d.totalInput), output: formatCompact(d.output) }),
+      detailTest: 'dash-token-parts'
+    },
+    {
+      key: 'cache',
+      title: t('dash.range.cacheHit'),
+      value: formatHitRate(d.cacheHitRate),
+      help: t('dash.range.cacheHitHelp'),
+      icon: 'databaseSeal',
+      tone: 'success',
+      // a rate of 0 WITH traffic is a real value to compare with in words, not in percent
+      delta: p && p.cacheHitRate > 0 ? deltaOf(d.cacheHitRate, p.cacheHitRate, 'up') : null,
+      compare: line(!!p && p.requests > 0, () => formatHitRate(p!.cacheHitRate))
+    },
+    {
+      key: 'isl',
+      title: 'ISL / OSL',
+      value: d.isl === undefined ? `${DASH} / ${DASH}` : pairShown(isl, osl),
+      valueTest: 'dash-sequence',
+      help: t('dash.range.islHelp'),
+      icon: 'sort',
+      tone: 'ink',
+      // the length of the requests is neither good nor bad: grey arrows
+      delta: p && p.requests > 0 && d.isl !== undefined ? [deltaOf(isl, pIsl, 'none'), deltaOf(osl, pOsl, 'none')] : null,
+      compare: line(!!p && p.requests > 0, () => pairShown(pIsl, pOsl))
+    }
+  ]
 })
-/** Which requests the latency figures cover (an older server does not say). */
+
+/** An average above 0, or nothing (a missing or zero average is not compared). */
+const avg = (v: number | null | undefined): number | null => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null)
+/** `P90 763ms · P95 802ms` under the average (P50 in its title too); nothing without a sample. */
+const tail = (g: LatencyStats, f: (v: number | null) => string) =>
+  g.sample_count > 0 ? { detail: `P90 ${f(g.p90_ms)} · P95 ${f(g.p95_ms)}`, detailTitle: `P50 ${f(g.p50_ms)} · P90 ${f(g.p90_ms)} · P95 ${f(g.p95_ms)}` } : {}
+
+const latencyTiles = computed<Tile[]>(() => {
+  const l = props.latency.data
+  if (!l) return []
+  const p = prevLatency.value
+  const noStream = l.tpot.sample_count === 0
+  const rate = (ms: number | null | undefined): number | null => avg(rateOfTpot(ms))
+  const rateTail = (v: number | null) => rateText(rateOfTpot(v))
+  return [
+    {
+      key: 'ttft',
+      title: t('dash.range.ttft'),
+      value: msText(l.ttft.avg_ms),
+      help: t('dash.range.ttftHelp'),
+      icon: 'clock',
+      tone: 'brand',
+      delta: p ? deltaOf(avg(l.ttft.avg_ms), avg(p.ttft.avg_ms), 'down') : null,
+      compare: line(!!avg(p?.ttft.avg_ms), () => msText(p!.ttft.avg_ms)),
+      ...tail(l.ttft, msText),
+      detailTest: 'dash-pct-ttft'
+    },
+    {
+      key: 'tpot',
+      title: t('dash.range.tpot'),
+      value: tpotText(l.tpot.avg_ms),
+      help: t('dash.range.tpotHelp'),
+      icon: 'history',
+      tone: 'brand',
+      delta: p ? deltaOf(avg(l.tpot.avg_ms), avg(p.tpot.avg_ms), 'down') : null,
+      compare: line(!!avg(p?.tpot.avg_ms), () => tpotText(p!.tpot.avg_ms)),
+      ...(noStream ? { detail: t('dash.range.noStream'), detailTest: 'dash-latency-none' } : { ...tail(l.tpot, tpotText), detailTest: 'dash-pct-tpot' })
+    },
+    {
+      // 1000 / the average TPOT: the rate of the TPOT shown, so the two tiles agree
+      key: 'rate',
+      title: t('dash.range.rate'),
+      value: rateText(rateOfTpot(l.tpot.avg_ms)),
+      unit: rateText(rateOfTpot(l.tpot.avg_ms)) === DASH ? '' : 'Token/s',
+      valueTest: 'dash-rate-avg',
+      help: t('dash.range.rateHelp'),
+      icon: 'rocket',
+      tone: 'success',
+      delta: p ? deltaOf(rate(l.tpot.avg_ms), rate(p.tpot.avg_ms), 'up') : null,
+      compare: line(!!rate(p?.tpot.avg_ms), () => `${rateText(rateOfTpot(p!.tpot.avg_ms))} Token/s`),
+      ...(noStream ? { detail: t('dash.range.noStream'), detailTest: 'dash-rate-none' } : { ...tail(l.tpot, rateTail), detailTest: 'dash-pct-rate' })
+    },
+    {
+      key: 'duration',
+      title: t('dash.range.duration'),
+      value: msText(l.duration.avg_ms),
+      help: t('dash.range.durationHelp'),
+      icon: 'clock',
+      tone: 'danger',
+      delta: p ? deltaOf(avg(l.duration.avg_ms), avg(p.duration.avg_ms), 'down') : null,
+      compare: line(!!avg(p?.duration.avg_ms), () => msText(p!.duration.avg_ms)),
+      ...tail(l.duration, msText),
+      detailTest: 'dash-pct-duration'
+    }
+  ]
+})
+
+/** Which requests the latency figures cover (an older server does not say): in the TTFT tile's ⓘ. */
 const population = computed(() => {
   const l = props.latency.data
   if (!l || l.requests === undefined || l.stream_requests === undefined) return ''
@@ -140,8 +250,4 @@ const population = computed(() => {
     incomplete: formatNumber(l.incomplete ?? 0)
   })
 })
-/** The average rate: 1000 / the average TPOT (the one the TTFT / TPOT card shows), so the two cards agree; a dash without a TPOT, `…` while it is read. */
-const averageRate = computed(() => (props.latency.data ? rateText(rateOfTpot(props.latency.data.tpot.avg_ms)) : props.latency.error ? DASH : '…'))
-const latencyRowsList = computed(() => (props.latency.data ? latencyRows(props.latency.data, { ttft: 'TTFT', tpot: 'TPOT', rate: 'Token/s', duration: t('dash.range.duration') }) : []))
-const latencyValue = computed(() => `${msText(props.latency.data?.ttft.avg_ms)} / ${tpotText(props.latency.data?.tpot.avg_ms)}`)
 </script>

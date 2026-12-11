@@ -1,6 +1,6 @@
 <template>
   <!-- AIStack dashboard filter row (no card, no caption): the quick ranges, the arrows and the two ends of the window (to the hour), the granularity; 刷新 at the right. -->
-  <div class="flex flex-wrap items-center gap-2" data-test="dash-filters">
+  <div class="dash-filters flex flex-wrap items-center gap-2" data-test="dash-filters">
     <Segmented :model-value="active" :options="presetOptions" :label="t('dash.window')" size="md" data-test="dash-presets" @update:model-value="pickPreset" />
     <GxButton :disabled="!earlier" :aria-label="t('dash.previousPeriod')" :title="t('dash.previousPeriod')" data-test="dash-prev" @click="shift(-1)">
       <template #icon><GxIcon name="chevronLeft" /></template>
@@ -21,9 +21,9 @@
       <Segmented :model-value="granularity" :options="granularityOptions" :label="limits ? `${t('team.dashboard.granularity')}（${limits}）` : t('team.dashboard.granularity')" size="md" data-test="dash-granularity" @update:model-value="pickGranularity" />
     </span>
     <slot />
-    <GxButton :loading="busy" class="ml-auto" data-test="dash-refresh" @click="emit('refresh')">
+    <!-- 刷新 as an icon (its name in the tooltip), so the whole row fits on a 1280px screen. -->
+    <GxButton :loading="busy" class="ml-auto" :aria-label="t('ops.refresh')" :title="t('ops.refresh')" data-test="dash-refresh" @click="emit('refresh')">
       <template #icon><GxIcon name="refresh" /></template>
-      {{ t('ops.refresh') }}
     </GxButton>
     <p v-if="issue" class="w-full text-body text-danger-500" data-test="dash-range-error">{{ issueText }}</p>
   </div>
@@ -190,6 +190,10 @@ function apply(which: Set<'start' | 'end'>): void {
 </script>
 
 <style scoped>
+/* The switches a little tighter than antd's 11px, at the controls' height: the row fits on one line from 1280px. */
+.dash-filters :deep(.gx-segmented:not(.gx-segmented-sm) .gx-segmented-item) {
+  padding: 0 8px;
+}
 .dash-range-input {
   min-width: 0;
   border: 0;
