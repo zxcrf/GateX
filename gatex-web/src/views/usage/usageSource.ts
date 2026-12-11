@@ -1,4 +1,5 @@
 import {
+  getOwnUsageSummary,
   getPlatformUsageSummary,
   getTeamUsageRecord,
   getTeamUsageSummary,
@@ -7,6 +8,7 @@ import {
   fromPlatformRecord,
   fromTeamRecord,
   getMyUsageExtras,
+  listOwnUsageRecords,
   listPlatformUsageRecords,
   listTeamUsageRecords,
   listUsageRecords,
@@ -106,6 +108,51 @@ export interface UsageSource<V = UsageFilterValues> {
   maxPageSize: number
   /** The date range the requests carry for these filters (the export names its file after it). */
   range(filters: V): { from: string; to: string }
+  /** Where the 会话 view reads a conversation of this list (absent = no 会话 view). */
+  session?: SessionSource<V>
+}
+
+/**
+ * How far back the 会话 view looks: a year. GateX takes a query with a session id over at most 370 days
+ * (usage.MaxSessionRange); a conversation's calls are found by the session index whatever the span.
+ */
+export const SESSION_LOOKBACK_DAYS = 365
+/** A conversation is read this many calls at a time (the server's largest page). */
+export const SESSION_PAGE_SIZE = 100
+
+/** The instants a 会话 view reads, RFC 3339: frozen when it opens, so its pages and its totals are of one set. */
+export interface SessionWindow {
+  start: string
+  end: string
+}
+
+/**
+ * The window of a 会话 view opened at `now`: the year up to it and a day past it, so a call made while the view is
+ * open is reached by 加载更多 (the calls come oldest first).
+ */
+export function sessionWindow(now = new Date()): SessionWindow {
+  const day = 86400000
+  return { start: new Date(now.getTime() - SESSION_LOOKBACK_DAYS * day).toISOString(), end: new Date(now.getTime() + day).toISOString() }
+}
+
+/** One page of a conversation's calls, oldest first. */
+export interface SessionPage {
+  items: UsageRecord[]
+  /** null on the last page */
+  nextCursor: string | null
+  /** The number of calls in the conversation, when the server counted them (the first page asks). */
+  total?: number
+}
+
+/**
+ * Where the 会话 view reads one conversation: the calls the client sent with one session id (session-id,
+ * X-Session-Id, X-Client-Id …), through the list's own endpoint, oldest first. Only the list's scope carries over
+ * (the team picked in the team list, with its descendants); its other filters do not: a conversation is shown whole.
+ */
+export interface SessionSource<V = unknown> {
+  turns(sessionId: string, window: SessionWindow, cursor: string | null, filters: V, signal: AbortSignal): Promise<SessionPage>
+  /** The totals of the conversation (the same calls as `turns`). */
+  summary(sessionId: string, window: SessionWindow, filters: V, signal: AbortSignal): Promise<UsageSummary>
 }
 
 /**
@@ -155,10 +202,30 @@ export const ownUsageSource: UsageSource<UsageFilterValues> = {
     return { requests: s.total_requests, tokens: s.total_tokens, cost: s.total_actual_cost, durationMs: s.total_requests > 0 ? s.average_duration_ms : null }
   },
   detail: (id, signal) => getUsageRecord(id, signal),
-  range: (filters) => effectiveRange(filters.range)
+  range: (filters) => effectiveRange(filters.range),
+  /** GateX's GET /gatex/team/me/usage-records: upstream's own list cannot filter by session. */
+  session: {
+    async turns(sessionId, w, cursor, _filters, signal) {
+      const res = await listOwnUsageRecords(
+        { start: w.start, end: w.end, timezone: browserTimezone(), session_id: sessionId, sort_order: 'asc', cursor: cursor ?? undefined, page_size: SESSION_PAGE_SIZE, with_total: cursor === null || undefined },
+        signal
+      )
+      return pageOf(res.items.map(fromTeamRecord), res)
+    },
+    async summary(sessionId, w, _filters, signal) {
+      return fromSummary(await getOwnUsageSummary({ start: w.start, end: w.end, timezone: browserTimezone(), session_id: sessionId }, signal))
+    }
+  }
 }
 
-const fromSummary = (s: UsageRecordSummary): UsageSummary => ({ requests: s.requests, tokens: s.total_tokens, cost: s.actual_cost, durationMs: s.average_duration_ms })
+/** A keyset page of a conversation as the 会话 view reads it. */
+function pageOf(items: UsageRecord[], res: { has_more: boolean; next_cursor: string; total?: number }): SessionPage {
+  return { items, nextCursor: res.has_more && res.next_cursor ? res.next_cursor : null, ...(typeof res.total === 'number' ? { total: res.total } : {}) }
+}
+
+function fromSummary(s: UsageRecordSummary): UsageSummary {
+  return { requests: s.requests, tokens: s.total_tokens, cost: s.actual_cost, durationMs: s.average_duration_ms }
+}
 
 const streamOf = (v: '1' | '0' | ''): boolean | undefined => (v === '' ? undefined : v === '1')
 const billingOf = (v: '0' | '1' | ''): number | undefined => (v === '' ? undefined : Number(v))
@@ -184,6 +251,7 @@ export function toTeamRecordParams(f: TeamUsageFilterValues): TeamUsageRecordPar
     // as typed: the server matches the stored id or `client:` + it (the list shows the bare id)
     request_id: f.request.trim() || undefined,
     response_id: f.response.trim() || undefined,
+    session_id: f.session.trim() || undefined,
     stream: streamOf(f.stream),
     billing_type: billingOf(f.billing)
   }
@@ -230,7 +298,21 @@ export function teamUsageSource(ownTeamId: () => number): UsageSource<TeamUsageF
       return fromSummary(await getTeamUsageSummary(teamOf(f), toTeamRecordParams(f), signal))
     },
     detail: (id, signal) => getTeamUsageRecord(id, signal),
-    range: (f) => effectiveRange(f.range)
+    range: (f) => effectiveRange(f.range),
+    /** The team the list shows, with its descendants: a conversation of any member in it. */
+    session: {
+      async turns(sessionId, w, cursor, f, signal) {
+        const res = await listTeamUsageRecords(
+          teamOf(f),
+          { start: w.start, end: w.end, timezone: browserTimezone(), subtree: true, session_id: sessionId, sort_order: 'asc', cursor: cursor ?? undefined, page_size: SESSION_PAGE_SIZE, with_total: cursor === null || undefined },
+          signal
+        )
+        return pageOf(res.items.map(fromTeamRecord), res)
+      },
+      async summary(sessionId, w, f, signal) {
+        return fromSummary(await getTeamUsageSummary(teamOf(f), { start: w.start, end: w.end, timezone: browserTimezone(), subtree: true, session_id: sessionId }, signal))
+      }
+    }
   }
 }
 
@@ -264,6 +346,7 @@ export function toPlatformParams(f: PlatformUsageFilterValues, now = new Date())
     model: f.model.trim() || undefined,
     request_id: f.request.trim() || undefined,
     response_id: f.response.trim() || undefined,
+    session_id: f.session.trim() || undefined,
     client_ip: f.ip.trim() || undefined,
     stream: streamOf(f.stream),
     request_type: f.type || undefined,
@@ -329,6 +412,19 @@ export function platformUsageSource(): UsageSource<PlatformUsageFilterValues> {
     range: (f) => {
       const w = effectiveInstants(f.time, frozen?.now ?? new Date())
       return { from: formatDate(w.from), to: formatDate(new Date(w.to.getTime() - 1000)) }
+    },
+    /** The whole platform: the conversation of whoever sent the session id. */
+    session: {
+      async turns(sessionId, w, cursor, _f, signal) {
+        const res = await listPlatformUsageRecords(
+          { start: w.start, end: w.end, session_id: sessionId, sort_order: 'asc', cursor: cursor ?? undefined, page_size: SESSION_PAGE_SIZE, with_total: cursor === null || undefined },
+          signal
+        )
+        return pageOf(res.items.map(fromPlatformRecord), res)
+      },
+      async summary(sessionId, w, _f, signal) {
+        return fromSummary(await getPlatformUsageSummary({ start: w.start, end: w.end, session_id: sessionId }, signal))
+      }
     }
   }
 }

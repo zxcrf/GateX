@@ -545,6 +545,10 @@ func TestGatexTripwire_HookMarkerTable(t *testing.T) {
 		"internal/repository/account_repo.go":                       15,
 		"internal/repository/temp_unsched_cache.go":                 2, // the third mention is inside the Lua script
 		"internal/repository/gatex_auto_pause.go":                   2,
+		// Session headers (gatex_session_headers.go): the headers GateX reads into usage_logs.session_id
+		// after upstream's own (调用明细's conversation view groups a session's turns by it).
+		"internal/service/session_id.go":            1,
+		"internal/service/gatex_session_headers.go": 1,
 	}
 	got := map[string]int{}
 	for rel, f := range repoFiles(t) {

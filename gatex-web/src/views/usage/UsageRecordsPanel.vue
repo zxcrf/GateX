@@ -37,13 +37,20 @@
       <p v-if="list.items.value.some((r) => r.whoFailed)" class="border-b border-border bg-canvas px-4 py-2 text-body text-fg-muted" data-test="usage-who-failed">{{ t('usage.resolveFailed') }}</p>
       <!-- The own list's response ids and status codes could not be looked up: their — is not "none". -->
       <p v-if="enrichFailed" class="border-b border-border bg-canvas px-4 py-2 text-body text-fg-muted" data-test="usage-extras-failed">{{ t('usage.extrasFailed') }}</p>
+      <!-- The list is narrowed to one conversation: offered as one, every call of it oldest first. -->
+      <p v-if="source.session && appliedSession" class="flex flex-wrap items-center gap-x-2 border-b border-border bg-canvas px-4 py-2 text-body text-fg-muted" data-test="session-filter-note">
+        <span class="min-w-0 break-all">{{ t('usage.session.filtered', { id: appliedSession }) }}</span>
+        <button type="button" class="gx-link" data-test="session-filter-open" @click="openSession(appliedSession)">{{ t('usage.session.viewConversation') }}</button>
+      </p>
       <UsageRecordsTable
         :rows="rows"
         :loading="initialLoading"
         :api="columns"
         :order="list.sort.value.order"
+        :session-view="!!source.session"
         @sort="(o) => list.setSort('created_at', o)"
         @detail="openDetail"
+        @session="openSession"
       >
         <template #empty><component :is="emptyState" /></template>
       </UsageRecordsTable>
@@ -76,7 +83,21 @@
       :load="source.detail"
       :show-upstream="source.showUpstream"
       :body-allowed="bodyAllowed()"
+      :session-view="!!source.session"
       @close="drawer.open = false"
+      @session="(id) => { drawer.open = false; openSession(id) }"
+    />
+    <UsageSessionDrawer
+      v-if="source.session"
+      :show="conversation.open"
+      :session-id="conversation.id"
+      :source="source.session"
+      :filters="list.applied.value"
+      :body-allowed="bodyAllowed()"
+      :show-who="source.scope !== 'mine'"
+      :show-upstream="source.showUpstream"
+      :load="source.detail"
+      @close="conversation.open = false"
     />
   </div>
 </template>
@@ -95,6 +116,7 @@ import { useSessionStore } from '@/stores/session'
 import { COLUMNS_STORAGE_KEYS, SCOPE_COLUMNS, useColumnSettings } from './platformColumns'
 import UsageDetailDrawer from './UsageDetailDrawer.vue'
 import UsageRecordsTable from './UsageRecordsTable.vue'
+import UsageSessionDrawer from './UsageSessionDrawer.vue'
 import { collectUsageRows, downloadText, EXPORT_ROW_CAP, usageCsv } from './usageExport'
 import { durationLabel, totalCost } from './usageLabels'
 import type { UsageSource, UsageSummary } from './usageSource'
@@ -226,6 +248,21 @@ function openDetail(row: UsageRecord): void {
 const drawerRecord = computed(() => {
   const open = drawer.row
   return open ? (rows.value.find((r) => r.id === open.id) ?? open) : null
+})
+
+/*
+ * ---- 会话: every call of one conversation (the session id the client sent), from a row, the detail or the filter ----
+ */
+const conversation = reactive<{ open: boolean; id: string }>({ open: false, id: '' })
+function openSession(id: string): void {
+  if (!id || !props.source.session) return
+  conversation.id = id
+  conversation.open = true
+}
+/** The session id the applied filters narrow the list to ('' = none; the own list has no such filter). */
+const appliedSession = computed(() => {
+  const v = (list.applied.value as Record<string, unknown>).session
+  return typeof v === 'string' ? v.trim() : ''
 })
 
 /**

@@ -165,6 +165,7 @@ var errTable = []errEntry{
 	// --- usage
 	{err: usage.ErrInvalidRange, status: http.StatusBadRequest, reason: "GATEX_INVALID_RANGE", msg: "end must be after start"},
 	{err: usage.ErrRangeTooLarge, status: http.StatusBadRequest, reason: "GATEX_RANGE_TOO_LARGE", msg: "the time range exceeds 93 days"},
+	{err: usage.ErrSessionRangeTooLarge, status: http.StatusBadRequest, reason: "GATEX_RANGE_TOO_LARGE", msg: "a session query is limited to a time range of 370 days"},
 	{err: usage.ErrHourlyRangeTooLarge, status: http.StatusBadRequest, reason: "GATEX_HOURLY_RANGE_TOO_LARGE", msg: "hourly buckets are limited to a range of 7 days"},
 	{err: usage.ErrMinuteRangeTooLarge, status: http.StatusBadRequest, reason: "GATEX_MINUTE_RANGE_TOO_LARGE", msg: "minute buckets are limited to a range of 24 hours"},
 	{err: usage.ErrInvalidGranularity, status: http.StatusBadRequest, reason: ReasonInvalidRequest, msg: "granularity must be day, hour or minute"},

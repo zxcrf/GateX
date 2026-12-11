@@ -365,7 +365,7 @@ describe('调用明细 · 团队 (GET /gatex/team/teams/:id/usage-records)', () 
   })
 
   it('an inverted range is refused before any request (the same check as the dashboard)', () => {
-    const f = { team: null, subtree: false, member: null, key: null, model: '', request: '', response: '', stream: '', billing: '' } as const
+    const f = { team: null, subtree: false, member: null, key: null, model: '', request: '', response: '', session: '', stream: '', billing: '' } as const
     expect(() => toTeamRecordParams({ ...f, range: { from: '2026-11-20', to: '2026-11-01' } })).toThrow(expect.objectContaining({ message: '开始日期不能晚于结束日期' }))
     expect(() => toTeamRecordParams({ ...f, range: { from: '2026-01-01', to: '2026-11-01' } })).toThrow(expect.objectContaining({ message: '时间范围不能超过 93 天' }))
     expect(toTeamRecordParams({ ...f, range: { from: '2026-11-01', to: '2026-11-01' } })).toMatchObject({ start: '2026-11-01', end: '2026-11-01' })
@@ -425,7 +425,7 @@ describe('调用明细 · 团队 (GET /gatex/team/teams/:id/usage-records)', () 
       expect(calls[0].params).not.toHaveProperty('cursor')
       calls.slice(1).forEach((c) => expect(typeof c.params.cursor).toBe('string'))
       const lines = (await readBlob(blobs[0])).trim().split('\r\n')
-      expect(lines[0].startsWith('时间,成员,成员邮箱,团队,请求ID,响应ID,状态码,模型,密钥')).toBe(true)
+      expect(lines[0].startsWith('时间,成员,成员邮箱,团队,请求ID,响应ID,状态码,会话ID,模型,密钥')).toBe(true)
       expect(lines.length).toBeGreaterThan(20)
       expect(lines.slice(1).every((l) => /,(alice|dave)@gatex\.dev,研发中心（rd）,req_/.test(l) && l.includes(',同步,'))).toBe(true)
       expect(new Set(lines.slice(1).map((l) => l.split(',')[4])).size).toBe(lines.length - 1) // no row twice

@@ -259,6 +259,11 @@ export interface TeamUsageRecordRaw {
   first_token_ms: number | null
   ip_address: string | null
   user_agent: string | null
+  /**
+   * The conversation id the client sent with the call (session-id / X-Session-Id / X-Client-Id and the like, see
+   * service.ExtractClientSessionID); null = it sent none. Absent in older GateX answers.
+   */
+  session_id?: string | null
   member_id: number
   member_email: string
   member_display_name: string
@@ -294,6 +299,11 @@ export interface TeamUsageRecordParams {
   request_id?: string
   /** case-insensitive substring of the response id */
   response_id?: string
+  /**
+   * exact: the calls of one conversation (the id the client sent). With it the range may span up to 370 days
+   * (SESSION_RANGE_MAX_DAYS) instead of 93.
+   */
+  session_id?: string
   stream?: boolean
   billing_type?: number
   sort_order?: 'asc' | 'desc'
@@ -339,6 +349,7 @@ export function fromTeamRecord(r: TeamUsageRecordRaw): UsageRecord {
     image_count: 0,
     user_agent: r.user_agent,
     ip_address: r.ip_address,
+    session_id: r.session_id ?? null,
     created_at: r.created_at,
     api_key: r.api_key_name ? { id: r.api_key_id, name: r.api_key_name } : null,
     group: r.group_id !== null && r.group_name ? { id: r.group_id, name: r.group_name } : null,
@@ -372,6 +383,24 @@ export async function getTeamUsageSummary(teamId: number, p: TeamUsageRecordPara
 
 export async function getTeamUsageRecord(id: number, signal?: AbortSignal): Promise<UsageRecord> {
   return fromTeamRecord((await http.get<TeamUsageRecordRaw>(`/gatex/team/usage-records/${id}`, { signal })).data)
+}
+
+/**
+ * The caller's own records in GateX's shape (GET /gatex/team/me/usage-records): the team list's query and paging,
+ * limited to the caller's upstream user (no team, 含下级 or member). 调用明细's 会话 view of the own list reads a
+ * conversation from it: upstream's GET /usage has no session filter.
+ */
+export type OwnUsageRecordParams = Omit<TeamUsageRecordParams, 'subtree' | 'member_id'>
+
+export async function listOwnUsageRecords(p: OwnUsageRecordParams, signal?: AbortSignal): Promise<TeamUsagePage> {
+  const params = clean({ ...p, stream: flag(p.stream), with_total: p.with_total ? 1 : undefined })
+  return (await http.get<TeamUsagePage>('/gatex/team/me/usage-records', { params, signal })).data
+}
+
+/** The totals of what listOwnUsageRecords returns for the same filters. */
+export async function getOwnUsageSummary(p: OwnUsageRecordParams, signal?: AbortSignal): Promise<UsageRecordSummary> {
+  const params = clean({ ...withoutPaging(p), stream: flag(p.stream) })
+  return (await http.get<UsageRecordSummary>('/gatex/team/me/usage-records/summary', { params, signal })).data
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -504,6 +533,8 @@ export interface PlatformUsageParams {
   request_id?: string
   /** case-insensitive substring of the response id */
   response_id?: string
+  /** exact: the calls of one conversation; with it the window may span up to 370 days instead of 93 */
+  session_id?: string
   /** WebSocket calls count as streams */
   stream?: boolean
   request_type?: string

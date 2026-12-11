@@ -26,6 +26,8 @@ export default {
     request: '请求 ID',
     response: '响应 ID',
     responseHint: '响应 ID（支持部分匹配）',
+    session: '会话 ID',
+    sessionHint: '会话 ID（精确匹配）',
     stream: '流式请求',
     package: '套餐',
     packageAll: '全部套餐',
@@ -82,6 +84,7 @@ export default {
     time: '时间',
     request: '请求 ID',
     response: '响应 ID',
+    session: '会话 ID',
     key: 'API Key',
     model: '模型',
     upstream: '上游模型',
@@ -103,6 +106,7 @@ export default {
   },
   /** The title of a header whose name alone does not say what it measures. */
   columnHelp: {
+    session: '客户端随请求传入的会话标识（session-id、X-Session-Id、X-Client-Id 等请求头）。同一会话的多轮调用共用一个 ID，点击可按时间顺序查看整段会话。',
     latency:
       '首字：网关开始处理请求到返回第一个 Token 的时间，没有首 Token 时显示 -。总耗时：到响应结束为止，流式请求算到最后一个 Token 返回。输出速率：输出 Token ÷（总耗时 − 首字），即不含首字等待的生成速度，单位 tok/s，输出可能含推理 Token；没有首字的请求（非流式）无法扣除首字，显示 —。左侧色条上端随首字、下端随总耗时变色：首字 10 秒内正常，超过 10 / 30 / 60 秒依次偏慢、缓慢、严重；总耗时的界限是 1 / 3 / 5 分钟。'
   },
@@ -113,7 +117,7 @@ export default {
     rate: '输出速率',
     rateHint: '输出 Token ÷（总耗时 − 首字），不含首字等待，单位 tok/s。输出 Token 可能包含推理 Token；没有首字的请求（非流式）显示 —。'
   },
-  copy: { request: '复制请求 ID', response: '复制响应 ID' },
+  copy: { request: '复制请求 ID', response: '复制响应 ID', session: '复制会话 ID' },
   billingType: { balance: '余额计费', subscription: '订阅计费' },
   package: { payg: '按量计费' },
   provider: '供应商 #{id}',

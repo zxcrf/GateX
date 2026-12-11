@@ -8,7 +8,10 @@
         <h3 class="mb-2 text-emphasis font-semibold text-fg">{{ t('usage.body.basic') }}</h3>
         <div class="grid grid-cols-2 gap-4 rounded-md bg-canvas p-4 text-body" data-test="call-basic-grid">
           <div v-for="item in basic" :key="item.key" class="min-w-0" :data-key="item.key" data-test="basic-item">
-            <span class="text-fg-muted">{{ item.label }}：</span><span class="break-words">{{ item.value }}</span>
+            <span class="text-fg-muted">{{ item.label }}：</span>
+            <!-- The conversation of the call opens from its session id (会话 view). -->
+            <button v-if="item.key === 'session' && sessionView && sessionId" type="button" class="gx-link break-all text-left" :title="t('usage.session.open', { id: sessionId })" data-test="detail-session" @click="emit('session', sessionId)">{{ item.value }}</button>
+            <span v-else class="break-words">{{ item.value }}</span>
           </div>
         </div>
       </section>
@@ -44,8 +47,10 @@ const props = defineProps<{
    * shown under 基本信息. Whether the server hands them out is its decision, per read.
    */
   bodyAllowed?: boolean
+  /** The session id opens the call's conversation (`session`); off inside the 会话 view itself. */
+  sessionView?: boolean
 }>()
-const emit = defineEmits<{ (e: 'close'): void }>()
+const emit = defineEmits<{ (e: 'close'): void; (e: 'session', sessionId: string): void }>()
 const { t } = useI18n()
 
 /* ---- the record ---- */
@@ -85,6 +90,7 @@ watch(
 onBeforeUnmount(() => controller?.abort())
 
 const shown = computed(() => (fresh.value && fresh.value.id === props.record?.id ? { ...props.record, ...fresh.value } : props.record))
+const sessionId = computed(() => (shown.value?.session_id ?? '').trim())
 
 const title = computed(() => {
   const id = traceId(shown.value?.request_id)

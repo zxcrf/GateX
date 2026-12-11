@@ -23,6 +23,12 @@
       </template>
     </QueryField>
     <template #more>
+      <!-- One conversation: the id the client sent with its calls (exact). -->
+      <QueryField :label="t('usageAll.filter.session')" :active="filters.session !== ''">
+        <template #default="{ id }">
+          <GxInput :id="id" :model-value="filters.session" :placeholder="t('usageAll.filter.sessionHint')" :maxlength="SESSION_ID_MAX" autocomplete="off" data-test="session-filter" @update:model-value="(v) => emit('draft', { session: String(v) })" />
+        </template>
+      </QueryField>
       <QueryField :label="t('usage.filter.member')" :active="filters.member !== null">
         <template #default="{ id }">
           <GxSelect
@@ -92,11 +98,11 @@ import { listMembers, memberKeys } from '@/api/team'
 import type { TeamListItem } from '@/api/types'
 import { GxDateRangePicker, GxInput, GxSelect } from '@/components/base'
 import { decodeEntities, QueryField, QueryFilter, TeamPicker } from '@/components/house'
-import { effectiveRange, rangeDays, RESPONSE_ID_MAX, TEAM_RANGE_MAX_DAYS, type TeamUsageFilterValues } from './usageFilters'
+import { effectiveRange, rangeDays, RESPONSE_ID_MAX, SESSION_ID_MAX, TEAM_RANGE_MAX_DAYS, type TeamUsageFilterValues } from './usageFilters'
 
 /**
- * The filter bar of the team call list. Team, range, 含下级 and member apply at once; the request id and the
- * model (both exact matches on the server) and the response id (a part of it) are typed and applied by 搜索.
+ * The filter bar of the team call list. Team, range, 含下级 and member apply at once; the request id, the session id
+ * and the model (exact matches on the server) and the response id (a part of it) are typed and applied by 搜索.
  */
 const props = defineProps<{
   /** The draft of the list page (useListPage `filters`). */

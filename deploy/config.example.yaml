@@ -1387,3 +1387,12 @@ gatex:
   # GATEX_HIGRESS_IMPORT_ENABLED=true）并重启，菜单只对平台管理员显示；迁完改回 false 即可收起。
   higress_import:
     enabled: false
+  # 会话标识请求头（调用明细「会话」按它串起多轮对话，docs/gatex/usage-sessions.md）：客户端没带上游已识别的
+  # 会话头（session_id、X-Session-Id、X-Conversation-ID、X-Claude-Code-Session-Id 等）时，按顺序读这里的
+  # 请求头，第一个有值的记为这次调用的会话 ID。不写时用默认列表
+  # [X-OpenWebUI-Chat-Id, X-Client-Id, Client-Id]；写了就整体替换默认列表；写 [] 表示不读额外的头。
+  # 环境变量 GATEX_SESSION_HEADERS 用逗号分隔。至多 16 个，名字不合法时进程启动失败并指出是哪个。
+  # session_headers:
+  #   - X-OpenWebUI-Chat-Id
+  #   - X-Client-Id
+  #   - Client-Id

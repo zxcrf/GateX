@@ -291,7 +291,7 @@ describe('调用明细 · 全平台 (GET /gatex/admin/usage-records)', () => {
     await open()
     // jsdom measures nothing, so the row holds the first four fields: AIStack's first row
     const where = $$('[data-test=platform-filter] [data-field]').map((e) => `${e.getAttribute('data-field')}${e.closest('[data-test=fit-filter-more]') ? '+' : ''}`)
-    expect(where).toEqual(['time', 'request', 'response', 'key', ...['user', 'team', 'ip', 'model', 'status', 'stream', 'package', 'account', 'group', 'type', 'billing', 'mode', 'mismatch', 'audit', 'duration', 'ttft', 'tokens'].map((k) => `${k}+`)])
+    expect(where).toEqual(['time', 'request', 'response', 'key', ...['user', 'team', 'ip', 'model', 'status', 'stream', 'package', 'session', 'account', 'group', 'type', 'billing', 'mode', 'mismatch', 'audit', 'duration', 'ttft', 'tokens'].map((k) => `${k}+`)])
     // the time range is one track, as wide as the others (AIStack), not a double one
     const track = (k: string) => $(`[data-test=platform-filter] [data-field=${k}]`)!.className
     expect(track('time')).toBe(track('request'))
@@ -782,7 +782,7 @@ describe('调用明细 · 全平台 (GET /gatex/admin/usage-records)', () => {
       hidden: ['upstream', 'account', 'group', 'billing', 'ttft', 'ip', 'team'],
       widths: { model: 300 }
     })
-    expect(changed.hidden).toEqual(['upstream', 'group', 'mode', 'team'])
+    expect(changed.hidden).toEqual(['session', 'upstream', 'group', 'mode', 'team'])
     // one move in v2 would carry v2's whole order (用户 / 团队 up front, IP last): v3 keeps AIStack's
     expect(changed.order).toEqual(defaultSettings().order)
     expect(changed.widths).toEqual({ model: 300 })
@@ -793,8 +793,8 @@ describe('调用明细 · 全平台 (GET /gatex/admin/usage-records)', () => {
   it('from the two-column version the merged 耗时 takes the place of the first of the two, is hidden only when both were, and the old widths go', () => {
     const order = ['time', 'request', 'response', 'key', 'model', 'account', 'package', 'billing', 'user', 'team', 'ip', 'status', 'stream', 'tokens', 'ttft', 'cost', 'duration', 'actions']
     const kept = withLatency({ order, hidden: ['ip', 'cost'], widths: { ttft: 120, duration: 90, tokens: 260 } })
-    expect(kept.order.filter((k) => !['upstream', 'group', 'mode', 'kind'].includes(k))).toEqual(['time', 'request', 'response', 'key', 'model', 'account', 'package', 'billing', 'user', 'team', 'ip', 'status', 'stream', 'tokens', 'latency', 'cost', 'actions'])
-    expect(kept.hidden).toEqual(['ip', 'cost'])
+    expect(kept.order.filter((k) => !['upstream', 'group', 'mode', 'kind', 'session'].includes(k))).toEqual(['time', 'request', 'response', 'key', 'model', 'account', 'package', 'billing', 'user', 'team', 'ip', 'status', 'stream', 'tokens', 'latency', 'cost', 'actions'])
+    expect(kept.hidden).toEqual(['ip', 'cost', 'session'])
     expect(kept.widths).toEqual({ tokens: 260 })
     // it takes the place of the one that was shown: the first when both were, the second when the first was hidden, the first of them when both were hidden
     const at = (hidden: string[]) => withLatency({ order: ['time', 'ttft', 'model', 'duration', 'tokens', 'actions'], hidden }).order.filter((k) => ['time', 'latency', 'model', 'tokens', 'actions'].includes(k))
@@ -805,7 +805,7 @@ describe('调用明细 · 全平台 (GET /gatex/admin/usage-records)', () => {
     // one of the two hidden: the merged column is shown; both: hidden
     expect(withLatency({ order, hidden: ['ttft'] }).hidden).not.toContain('latency')
     expect(withLatency({ order, hidden: ['duration'] }).hidden).not.toContain('latency')
-    expect(withLatency({ order, hidden: ['ttft', 'duration', 'ip'] }).hidden).toEqual(['ip', 'latency'])
+    expect(withLatency({ order, hidden: ['ttft', 'duration', 'ip'] }).hidden).toEqual(['ip', 'latency', 'session'])
     // nothing stored, or nothing readable: the defaults; a team list has no account column
     expect(withLatency(null)).toEqual(defaultSettings())
     expect(withLatency({ order, hidden: [] }, SCOPE_COLUMNS.team).order).not.toContain('account')
@@ -823,7 +823,8 @@ describe('调用明细 · 全平台 (GET /gatex/admin/usage-records)', () => {
     expect(headers()).toEqual(DEFAULT_HEADERS.filter((h) => !['耗时', '客户 IP'].includes(h)))
     expect(window.localStorage.getItem(PREV)).toBeNull()
     const stored = JSON.parse(window.localStorage.getItem(COLUMNS_KEY)!)
-    expect(stored.hidden).toEqual(['ip', 'upstream', 'group', 'mode', 'kind', 'latency'])
+    // 会话 ID came after these settings were stored: hidden, as by default
+    expect(stored.hidden).toEqual(['ip', 'upstream', 'group', 'mode', 'kind', 'latency', 'session'])
     expect(stored.widths).toEqual({ tokens: 250 })
     expect(stored.order).toContain('latency')
     expect(stored.order).not.toContain('ttft')
@@ -832,7 +833,7 @@ describe('调用明细 · 全平台 (GET /gatex/admin/usage-records)', () => {
       const old = `gatex.usage.${scope}.columns.v1`
       window.localStorage.setItem(old, JSON.stringify(prev))
       const kept = useColumnSettings(COLUMNS_STORAGE_KEYS[scope], SCOPE_COLUMNS[scope]).state
-      expect(kept.hidden).toEqual(['ip', 'group', 'mode', 'kind', 'latency'])
+      expect(kept.hidden).toEqual(['ip', 'group', 'mode', 'kind', 'latency', 'session'])
       expect(kept.widths).toEqual({ tokens: 250 })
       expect(window.localStorage.getItem(old)).toBeNull()
     }
@@ -1228,10 +1229,22 @@ describe('pure helpers', () => {
     expect(s.order[0]).toBe('time')
     expect(s.order[s.order.length - 1]).toBe('actions')
     expect(s.order[1]).toBe('ip')
-    expect(s.hidden).toEqual(['kind'])
+    // 会话 ID is newer than these settings: it takes its default (hidden) instead of showing at the end
+    expect(s.hidden).toEqual(['kind', 'session'])
     expect(s.widths).toEqual({ model: 640, team: 56 })
     expect(moved(s.order, 'time', 5)).toBe(s.order)
     expect(moved(defaultSettings().order, 'user', 0)[1]).toBe('user')
+  })
+
+  it('会话 ID: hidden by default, also for settings stored before it; settings that name it keep the choice', () => {
+    expect(defaultSettings().hidden).toContain('session')
+    for (const keys of Object.values(SCOPE_COLUMNS)) expect(keys).toContain('session')
+    // stored before the column existed: hidden, at the end before 操作
+    const before = sanitise({ order: defaultSettings().order.filter((k) => k !== 'session'), hidden: [] })
+    expect(before.hidden).toEqual(['session'])
+    expect(before.order.slice(-2)).toEqual(['session', 'actions'])
+    // shown by the user (its key in the order, not in hidden): stays shown
+    expect(sanitise({ order: defaultSettings().order, hidden: [] }).hidden).toEqual([])
   })
 
   it('the window of an open range is the last 24 hours; only a start runs to now', () => {

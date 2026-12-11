@@ -94,6 +94,11 @@ func ProvideModule(
 	if err != nil {
 		return nil, err
 	}
+	sessionHeaders, err := LoadSessionHeaders(viper.GetViper())
+	if err != nil {
+		return nil, err
+	}
+	service.SetGatexSessionHeaders(sessionHeaders)
 	panel := servermiddleware.NewPanelRateLimiter(rdb, settings)
 	// Publication writes a composite group, which upstream refuses in simple
 	// mode: there the catalog stays read/write but cannot publish.

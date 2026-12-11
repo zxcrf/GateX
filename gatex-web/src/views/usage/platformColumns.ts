@@ -10,6 +10,8 @@ export const USAGE_COLUMNS = [
   { key: 'time', width: 156, fixed: true },
   { key: 'request', width: 196 },
   { key: 'response', width: 196 },
+  // GateX's own: the conversation id the client sent; a click opens the conversation (会话 view).
+  { key: 'session', width: 196, hidden: true },
   { key: 'key', width: 116 },
   { key: 'model', width: 216 },
   { key: 'upstream', width: 196, hidden: true },
@@ -72,6 +74,12 @@ const LEGACY_COLUMNS: Record<string, { prev: string; v2?: string; dropped: strin
 const V2_ORDER: string[] = ['time', 'user', 'team', 'model', 'upstream', 'key', 'account', 'group', 'kind', 'billing', 'tokens', 'cost', 'ttft', 'duration', 'ip', 'actions']
 const V2_HIDDEN: string[] = ['upstream', 'account', 'group', 'kind', 'billing', 'ttft', 'ip']
 
+/**
+ * Columns added after lists had stored settings, hidden by default: settings stored before a column existed (their
+ * order does not name it) keep it hidden too, as the defaults have it, instead of showing it at the end.
+ */
+const ADDED_HIDDEN: UsageColumnKey[] = ['session']
+
 export const COLUMN_MIN_WIDTH = 56
 export const COLUMN_MAX_WIDTH = 640
 
@@ -103,7 +111,9 @@ export function sanitise(raw: unknown, keys: UsageColumnKey[] = ALL_KEYS): Colum
   for (const k of keys) if (!order.includes(k)) order.push(k)
   // The fixed columns keep their place: time first, actions last.
   const middle = order.filter((k) => !isFixed(k))
-  const hidden = Array.isArray(r.hidden) ? [...new Set(r.hidden.filter(isKey))].filter((k) => !isFixed(k)) : def.hidden
+  const stored = Array.isArray(r.order) ? r.order : []
+  const unseen = ADDED_HIDDEN.filter((k) => keys.includes(k) && !stored.includes(k))
+  const hidden = Array.isArray(r.hidden) ? [...new Set([...r.hidden.filter(isKey), ...unseen])].filter((k) => !isFixed(k)) : def.hidden
   const widths: ColumnSettings['widths'] = {}
   if (r.widths && typeof r.widths === 'object') {
     for (const [k, v] of Object.entries(r.widths as Record<string, unknown>)) {

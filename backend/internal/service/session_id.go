@@ -54,7 +54,7 @@ func ExtractClientSessionID(c *gin.Context) string {
 			return sessionID
 		}
 	}
-	return ""
+	return gatexClientSessionID(c) // GATEX-HOOK: gatex_session_headers.go
 }
 
 // sanitizeSessionID normalizes a raw client-supplied session identifier for safe

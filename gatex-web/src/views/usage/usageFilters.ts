@@ -59,6 +59,12 @@ const BILLING_VALUES = ['0', '1'] as const
 export const RESPONSE_ID_MAX = 255
 
 /**
+ * The longest session id the filter takes: what GateX stores (service.sanitizeSessionID keeps at most 255
+ * characters) and the server's limit on the filter.
+ */
+export const SESSION_ID_MAX = 255
+
+/**
  * The filters of the team list (GET /gatex/team/teams/:id/usage-records). `team` unset = the actor's own
  * team. `model` and `request` are exact matches on the server, `response` a part of the response id. `key` is one
  * API key (upstream id; the 用量排行 opens a key's calls with it).
@@ -72,6 +78,8 @@ export const teamUsageFields = {
   model: textField('', { maxLength: 200 }),
   request: textField('', { maxLength: 255 }),
   response: textField('', { maxLength: RESPONSE_ID_MAX }),
+  /** exact: one conversation's calls (the id the client sent as session-id / X-Session-Id / X-Client-Id …) */
+  session: textField('', { maxLength: SESSION_ID_MAX }),
   stream: enumField(STREAM_VALUES),
   billing: enumField(BILLING_VALUES)
 }
@@ -182,6 +190,7 @@ export const platformUsageFields = {
   model: textField('', { maxLength: 200 }),
   request: textField('', { maxLength: 255 }),
   response: textField('', { maxLength: RESPONSE_ID_MAX }),
+  session: textField('', { maxLength: SESSION_ID_MAX }),
   stream: enumField(STREAM_VALUES),
   package: idField(),
   account: idField(),

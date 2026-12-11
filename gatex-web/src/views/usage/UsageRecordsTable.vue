@@ -52,6 +52,24 @@
           <CopyButton v-if="idOf(row, c.key)" :value="idOf(row, c.key)" :label="t(`usageAll.copy.${c.key}`)" class="shrink-0" :data-test="`copy-${c.key}`" />
         </span>
 
+        <!-- The conversation the call belongs to: the id cut short (whole on hover and by copy); a click opens the
+             conversation, every call of it oldest first (UsageSessionDrawer). -->
+        <span v-else-if="c.key === 'session'" class="flex min-w-0 items-center gap-1" data-test="session-id">
+          <template v-if="sessionOf(row)">
+            <button
+              v-if="sessionView"
+              type="button"
+              class="gx-link min-w-0 flex-1 truncate text-left font-mono text-caption focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-500"
+              :title="t('usage.session.open', { id: sessionOf(row) })"
+              data-test="session-open"
+              @click="emit('session', sessionOf(row))"
+            >{{ sessionOf(row) }}</button>
+            <span v-else class="min-w-0 flex-1 truncate font-mono text-caption text-fg-muted" :title="sessionOf(row)">{{ sessionOf(row) }}</span>
+            <CopyButton :value="sessionOf(row)" :label="t('usageAll.copy.session')" class="shrink-0" data-test="copy-session" />
+          </template>
+          <span v-else class="font-mono text-caption text-fg-muted">{{ NONE }}</span>
+        </span>
+
         <span v-else-if="c.key === 'key'" :title="keyLabel(row)">{{ keyLabel(row) }}</span>
 
         <!-- The model the client asked for, as plain text (AIStack). With 上游模型 hidden, it carries the mismatch marker
@@ -197,8 +215,15 @@ import { durationSeverity, firstTokenSeverity, formatDuration, LATENCY_BAR, LATE
  * hit rate under them when the call used it, the split on hover; the cost shows its breakdown on hover. Only the time sorts
  * (the order of the server). A value the row does not have is AIStack's —.
  */
-const props = defineProps<{ rows: UsageRecord[]; loading?: boolean; api: ColumnSettingsApi; order: 'asc' | 'desc' }>()
-const emit = defineEmits<{ (e: 'detail', row: UsageRecord): void; (e: 'sort', order: 'asc' | 'desc'): void }>()
+const props = defineProps<{
+  rows: UsageRecord[]
+  loading?: boolean
+  api: ColumnSettingsApi
+  order: 'asc' | 'desc'
+  /** A session id opens its conversation (`session`); without it the id is only shown and copied. */
+  sessionView?: boolean
+}>()
+const emit = defineEmits<{ (e: 'detail', row: UsageRecord): void; (e: 'sort', order: 'asc' | 'desc'): void; (e: 'session', sessionId: string): void }>()
 const { t, te } = useI18n()
 
 const columns = computed<Array<Column & { key: UsageColumnKey }>>(() =>
@@ -212,6 +237,9 @@ const columns = computed<Array<Column & { key: UsageColumnKey }>>(() =>
 const columnHelp = (k: UsageColumnKey): string | undefined => (te(`usageAll.columnHelp.${k}`) ? t(`usageAll.columnHelp.${k}`) : undefined)
 
 const upstreamShown = computed(() => props.api.state.order.includes('upstream') && !props.api.state.hidden.includes('upstream'))
+
+/** The conversation id the client sent ('' = none). */
+const sessionOf = (r: UsageRecord): string => (r.session_id ?? '').trim()
 
 /** What the id cells show and copy: the request id without its `client:` prefix, the response id as it is. */
 const idOf = (r: UsageRecord, k: 'request' | 'response'): string => (k === 'request' ? traceId(r.request_id) : (r.response_id ?? '').trim())

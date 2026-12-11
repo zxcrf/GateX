@@ -58,6 +58,8 @@ type PlatformRecordFilter struct {
 	RequestID string
 	// ResponseID: a case-insensitive part of the response id (RecordFilter).
 	ResponseID string
+	// SessionID: exact (RecordFilter); the range may then span MaxSessionRange.
+	SessionID string
 	// Stream is the team list's effective stream flag (RecordFilter).
 	Stream      *bool
 	RequestType *service.RequestType
@@ -165,7 +167,7 @@ func (f PlatformRecordFilter) validate() error {
 // platform filters. Only fixed fragments are spliced.
 func (f PlatformRecordFilter) where(start, end time.Time) (string, []any) {
 	cond, args := RecordFilter{APIKeyID: f.APIKeyID, GroupID: f.GroupID, Model: f.Model, RequestID: f.RequestID, ResponseID: f.ResponseID,
-		Stream: f.Stream, BillingType: f.BillingType}.where(start, end)
+		SessionID: f.SessionID, Stream: f.Stream, BillingType: f.BillingType}.where(start, end)
 	next := func(v any) string {
 		args = append(args, v)
 		return `$` + strconv.Itoa(len(args))
@@ -254,7 +256,7 @@ func billingModeCond(mode service.BillingMode, next func(any) string) string {
 // actorScopePath is the platform administrator's (the root); a team filter
 // outside it is domain.ErrNotFound like an unknown team.
 func (s *Service) PlatformRecords(ctx context.Context, actorScopePath string, q PlatformRecordQuery) (*PlatformRecordPage, error) {
-	if err := checkRange(q.Start, q.End); err != nil {
+	if err := checkRecordRange(q.Start, q.End, q.Filter.SessionID); err != nil {
 		return nil, err
 	}
 	if err := q.Filter.validate(); err != nil {
@@ -295,7 +297,7 @@ func (s *Service) PlatformRecords(ctx context.Context, actorScopePath string, q 
 			return page, nil
 		}
 		form = formAny
-		if perIDForm(len(ids), RecordFilter{ResponseID: q.Filter.ResponseID}) {
+		if perIDForm(len(ids), RecordFilter{ResponseID: q.Filter.ResponseID, SessionID: q.Filter.SessionID}) {
 			form = formLateral
 		}
 	}

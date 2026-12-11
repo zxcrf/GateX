@@ -32,7 +32,7 @@ import { USAGE_EXTRAS_MAX, type AdminUsageRecord, type CallBody, type PlatformUs
 import type { ModelUsage, TeamModels, TeamTrend, TrendBucket, UsageTotals } from '../team'
 import { mockAllUsageMembers, mockScopePath, mockUsageMember, mockUsageScope, type MockUsageMember, type TeamActor } from './teamData'
 import { mockOpsErrorRow } from './platformData'
-import { mockErrorsOf, mockRecordsOf } from './usageRecordsData'
+import { mockErrorsOf, mockRecordsOf, mockSessionOf } from './usageRecordsData'
 import { keysOf } from './userData'
 
 export interface TeamUsageCtx {
@@ -125,6 +125,7 @@ function teamRow(r: UsageRecord, m: MockUsageMember): TeamUsageRecordRaw {
     first_token_ms: r.first_token_ms,
     ip_address: r.ip_address ?? null,
     user_agent: r.user_agent ?? null,
+    session_id: r.session_id ?? null,
     member_id: m.member_id,
     member_email: m.email,
     member_display_name: m.display_name,
@@ -217,6 +218,12 @@ const requestMatches = (r: { request_id: string }, raw: unknown): boolean => {
   return !want || r.request_id === want || r.request_id === `client:${want}`
 }
 
+/** The `session_id` filter of the lists: the exact id the client sent; a row without one matches no value. */
+const sessionMatches = (r: { session_id?: string | null }, raw: unknown): boolean => {
+  const want = str(raw).trim()
+  return !want || r.session_id === want
+}
+
 /** The `response_id` filter of both lists: a case-insensitive part of the id; a row without one matches no value. */
 const responseMatches = (r: { response_id?: string | null }, raw: unknown): boolean => {
   const want = str(raw).trim().toLowerCase()
@@ -279,12 +286,28 @@ const data = (v: unknown): string => `data: ${JSON.stringify(v)}`
 const named = (event: string, v: unknown): string => `event: ${event}\n${data(v)}`
 
 /** The stored document of record `id` (see the table at the top). */
+/**
+ * What a chat client sends before the new message of turn N of a conversation: the system prompt and the N - 1
+ * turns before it (question and answer). Nothing for a call outside a conversation.
+ */
+function contextOf(r: UsageRecord, i: number): Array<{ role: string; content: string }> {
+  const s = mockSessionOf(Math.floor((r.id - 1) / 1000), i)
+  if (!s) return []
+  return [
+    { role: 'system', content: '你是一个乐于助人的助手。' },
+    ...Array.from({ length: s.turn - 1 }, (_, k) => [
+      { role: 'user', content: `第 ${k + 1} 轮的问题` },
+      { role: 'assistant', content: `第 ${k + 1} 轮的回答` }
+    ]).flat()
+  ]
+}
+
 function bodyOf(r: UsageRecord, fail: TeamUsageCtx['fail']): CallBody {
   const i = (r.id - 1) % 1000
   if (r.request_type === 'ws_v2') fail(404, 'GATEX_REQUEST_LOG_NO_DETAIL', 'this kind of request has no stored detail')
   if (i % 10 === 9) fail(404, 'GATEX_REQUEST_LOG_NOT_RECORDED', 'no detail was recorded for this request')
   const stream = r.stream
-  const request = JSON.stringify({ model: r.model, stream, messages: [{ role: 'user', content: `你好 <img src=x onerror=alert(1)> #${i}` }] })
+  const request = JSON.stringify({ model: r.model, stream, messages: [...contextOf(r, i), { role: 'user', content: `你好 <img src=x onerror=alert(1)> #${i}` }] })
   const base = callBody({ id: r.request_id, createdAt: r.created_at, durationMs: r.duration_ms ?? 0, model: r.model, stream, request })
   const done = (resp: string, more: Partial<CallBody> = {}): CallBody => ({ ...base, response_body: resp, response_body_bytes: bytesOf(resp), ...more })
   if (i === 16) {
@@ -396,7 +419,7 @@ export function teamUsageRoutes(ctx: TeamUsageCtx): Record<string, Handler> {
   const bad = (m: string): never => fail(400, 'GATEX_INVALID_REQUEST', m)
   /** Both lists refuse a request id or a response id over 255 characters, as GateX does. */
   const idLengths = (p: Record<string, unknown>): void => {
-    for (const k of ['request_id', 'response_id']) if (str(p[k]).length > 255) bad(`${k} too long`)
+    for (const k of ['request_id', 'response_id', 'session_id']) if (str(p[k]).length > 255) bad(`${k} too long`)
   }
 
   /** RequireTeamAdmin. */
@@ -427,7 +450,10 @@ export function teamUsageRoutes(ctx: TeamUsageCtx): Record<string, Handler> {
     if (Number.isNaN(end)) bad('invalid end')
     if (/^\d{4}-\d{2}-\d{2}$/.test(re)) end += DAY
     if (end <= start) fail(400, 'GATEX_INVALID_RANGE', 'end must be after start')
-    if (end - start > 93 * DAY) fail(400, 'GATEX_RANGE_TOO_LARGE', 'the time range exceeds 93 days')
+    // usage.MaxSessionRange: a query for one conversation may span up to 370 days.
+    if (str(p.session_id).trim()) {
+      if (end - start > 370 * DAY) fail(400, 'GATEX_RANGE_TOO_LARGE', 'a session query is limited to a time range of 370 days')
+    } else if (end - start > 93 * DAY) fail(400, 'GATEX_RANGE_TOO_LARGE', 'the time range exceeds 93 days')
     return { start, end }
   }
 
@@ -559,6 +585,7 @@ export function teamUsageRoutes(ctx: TeamUsageCtx): Record<string, Handler> {
       if (p.model && r.model !== str(p.model).trim()) return false
       if (!requestMatches(r, p.request_id)) return false
       if (!responseMatches(r, p.response_id)) return false
+      if (!sessionMatches(r, p.session_id)) return false
       if (ip && r.ip_address !== ip) return false
       if (p.stream !== undefined && effectiveStream(r) !== truthy(p.stream)) return false
       if (p.request_type !== undefined && r.request_type !== str(p.request_type)) return false
@@ -595,10 +622,70 @@ export function teamUsageRoutes(ctx: TeamUsageCtx): Record<string, Handler> {
         if (p.model && r.model !== str(p.model).trim()) return false
         if (!requestMatches(r, p.request_id)) return false
         if (!responseMatches(r, p.response_id)) return false
+        if (!sessionMatches(r, p.session_id)) return false
         if (p.stream !== undefined && effectiveStream(r) !== truthy(p.stream)) return false
         if (p.billing_type !== undefined && r.billing_type !== Number(p.billing_type)) return false
         return true
       })
+  }
+  /**
+   * The rows GET /team/me/usage-records (and its summary) matches: the caller's own calls (any member, no team
+   * administrator needed), the team list's range and filters; `member_id` is ignored.
+   */
+  const ownMatches = (c: Req): TeamUsageRecordRaw[] => {
+    const a = ctx.actor(c)
+    const me = mockUsageMember(a.memberId)
+    if (!me) return []
+    const p = q(c)
+    const { start, end } = range(c, true)
+    for (const k of ['api_key_id', 'group_id', 'page_size'] as const) {
+      if (p[k] !== undefined && !/^[1-9]\d*$/.test(str(p[k]))) bad(`invalid ${k}`)
+    }
+    if (p.stream !== undefined && !['0', '1', 'true', 'false'].includes(str(p.stream))) bad('invalid stream')
+    idLengths(p)
+    return mockRecordsOf(me.member_id)
+      .map((r) => teamRow(r, me))
+      .filter((r) => {
+        const at = Date.parse(r.created_at)
+        if (at < start || at >= end) return false
+        if (p.api_key_id && r.api_key_id !== Number(p.api_key_id)) return false
+        if (p.group_id && r.group_id !== Number(p.group_id)) return false
+        if (p.model && r.model !== str(p.model).trim()) return false
+        if (!requestMatches(r, p.request_id)) return false
+        if (!responseMatches(r, p.response_id)) return false
+        if (!sessionMatches(r, p.session_id)) return false
+        if (p.stream !== undefined && effectiveStream(r) !== truthy(p.stream)) return false
+        if (p.billing_type !== undefined && r.billing_type !== Number(p.billing_type)) return false
+        return true
+      })
+  }
+  /** One keyset page of matched rows (usage.RecordPage): newest first, `asc` the other way, ties by id. */
+  const keysetPage = <T extends { created_at: string; id: number }>(c: Req, matched: T[]): Omit<TeamUsagePage, 'items'> & { items: T[] } => {
+    const p = q(c)
+    let rows = matched
+    const asc = str(p.sort_order) === 'asc'
+    if (!['', 'asc', 'desc'].includes(str(p.sort_order))) bad('invalid sort_order')
+    const size = Math.min(p.page_size ? Number(p.page_size) || 20 : 20, 100)
+    const cur = p.cursor ? decodeCursor(str(p.cursor), asc) : null
+    if (p.cursor && !cur) fail(400, 'GATEX_INVALID_CURSOR', 'invalid cursor')
+    rows.sort((x, y) => (Date.parse(y.created_at) - Date.parse(x.created_at) || y.id - x.id) * (asc ? -1 : 1))
+    const total = rows.length
+    if (cur) {
+      rows = rows.filter((r) => {
+        const at = Date.parse(r.created_at)
+        return asc ? at > cur.at || (at === cur.at && r.id > cur.id) : at < cur.at || (at === cur.at && r.id < cur.id)
+      })
+    }
+    const page = rows.slice(0, size)
+    const more = rows.length > size
+    const last = page[page.length - 1]
+    return {
+      items: page,
+      next_cursor: more && last ? encodeCursor(asc, Date.parse(last.created_at), last.id) : '',
+      has_more: more,
+      page_size: size,
+      ...(truthy(p.with_total) ? { total } : {})
+    }
   }
   /** usage.RecordSummary of matched rows: the input with the cache, the output; the average over rows with a duration. */
   const summaryOf = (rows: TeamUsageRecordRaw[]): UsageRecordSummary => {
@@ -614,6 +701,9 @@ export function teamUsageRoutes(ctx: TeamUsageCtx): Record<string, Handler> {
   return {
     'GET /gatex/team/teams/:id/usage-records/summary': (c): UsageRecordSummary => summaryOf(teamMatches(c)),
     'GET /gatex/admin/usage-records/summary': (c): UsageRecordSummary => summaryOf(platformMatches(c)),
+    'GET /gatex/team/me/usage-records/summary': (c): UsageRecordSummary => summaryOf(ownMatches(c)),
+    /** handlers_usage.go ownUsageRecords: the caller's own records, keyset cursor (the 会话 view of 我的调用). */
+    'GET /gatex/team/me/usage-records': (c): TeamUsagePage => keysetPage(c, ownMatches(c)),
     'GET /gatex/team/teams/:id/usage-records': (c): TeamUsagePage => {
       const p = q(c)
       let rows = teamMatches(c)

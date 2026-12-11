@@ -195,6 +195,9 @@ func (a *API) Register(r gin.IRouter) {
 	tm.GET("/me/transfers", a.ownTransfers)
 	// What GateX adds to the caller's own usage rows (upstream's GET /usage).
 	tm.GET("/me/usage-extras", a.ownUsageExtras)
+	// The caller's own usage rows as GateX lists them (调用明细's session view).
+	tm.GET("/me/usage-records", a.d.Heavy, a.ownUsageRecords)
+	tm.GET("/me/usage-records/summary", a.d.Heavy, a.ownUsageRecordsSummary)
 	// The aliases (映射) the caller may call, for the model plaza (模型目录).
 	if a.d.Grants != nil {
 		tm.GET("/me/model-aliases", a.ownModelAliases)

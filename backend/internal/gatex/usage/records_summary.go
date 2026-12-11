@@ -62,7 +62,7 @@ func (a summaryAcc) result() *RecordSummary {
 // and query (cursor, order and page size do not matter). Bounded by
 // queryTimeout: a summary that does not finish is ErrQueryTimeout.
 func (s *Service) RecordsSummary(ctx context.Context, actorScopePath string, platform bool, teamID int64, q RecordQuery) (*RecordSummary, error) {
-	if err := checkRange(q.Start, q.End); err != nil {
+	if err := checkRecordRange(q.Start, q.End, q.Filter.SessionID); err != nil {
 		return nil, err
 	}
 	ids, err := s.scopeIDs(ctx, actorScopePath, platform, teamID, q.Subtree)
@@ -74,13 +74,26 @@ func (s *Service) RecordsSummary(ctx context.Context, actorScopePath string, pla
 			return nil, err
 		}
 	}
+	return s.summarize(ctx, ids, q)
+}
+
+// OwnRecordsSummary is the totals of what OwnRecords lists for the same query.
+func (s *Service) OwnRecordsSummary(ctx context.Context, nativeUserID int64, q RecordQuery) (*RecordSummary, error) {
+	if err := checkRecordRange(q.Start, q.End, q.Filter.SessionID); err != nil {
+		return nil, err
+	}
+	return s.summarize(ctx, ownIDs(nativeUserID), q)
+}
+
+// summarize totals the rows of ids that match q (the range already checked).
+func (s *Service) summarize(ctx context.Context, ids []int64, q RecordQuery) (*RecordSummary, error) {
 	var acc summaryAcc
 	if len(ids) == 0 {
 		return acc.result(), nil
 	}
 	cond, args := q.Filter.where(q.Start, q.End)
 	query := `SELECT ` + summaryCols + ` FROM usage_logs ul WHERE ul.user_id = ANY($1::bigint[])` + cond
-	err = s.readTx(ctx, queryTimeout, func(ctx context.Context, tx *sql.Tx) error {
+	err := s.readTx(ctx, queryTimeout, func(ctx context.Context, tx *sql.Tx) error {
 		acc = summaryAcc{}
 		cargs := append([]any{}, args...)
 		for i := 0; i < len(ids); i += ChunkSize {
@@ -100,7 +113,7 @@ func (s *Service) RecordsSummary(ctx context.Context, actorScopePath string, pla
 // PlatformRecordsSummary is the totals of what PlatformRecords lists for the
 // same query (cursor, order and page size do not matter).
 func (s *Service) PlatformRecordsSummary(ctx context.Context, actorScopePath string, q PlatformRecordQuery) (*RecordSummary, error) {
-	if err := checkRange(q.Start, q.End); err != nil {
+	if err := checkRecordRange(q.Start, q.End, q.Filter.SessionID); err != nil {
 		return nil, err
 	}
 	if err := q.Filter.validate(); err != nil {

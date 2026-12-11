@@ -48,6 +48,22 @@ export function resetUsageRecords(): void {
   failingKeyStats = new Set()
 }
 
+/**
+ * The conversations of the generated calls (session_id, the id a chat client sends with every call): the newest
+ * seven calls are one chat (`chat-<member>`, turn 1 the oldest), calls 21 to 25 one coding session
+ * (`cli-<member>`); the rest carry none.
+ */
+export const MOCK_SESSIONS = [
+  { prefix: 'chat', first: 0, last: 6 },
+  { prefix: 'cli', first: 20, last: 24 }
+] as const
+
+/** The session of call `i` (0 = newest) of a member, with its turn in it (1 = the oldest); null when it has none. */
+export function mockSessionOf(memberId: number, i: number): { id: string; turn: number } | null {
+  const s = MOCK_SESSIONS.find((x) => i >= x.first && i <= x.last)
+  return s ? { id: `${s.prefix}-${memberId}`, turn: s.last - i + 1 } : null
+}
+
 const num = (v: string | undefined): number => (v !== undefined && /^\d+$/.test(v) ? Number(v) : NaN)
 const q = (c: Req) => (c.params ?? {}) as Record<string, string>
 const idOf = (c: Req): number => Number(/\/(\d+)$/.exec(String(c.url))?.[1])
@@ -105,7 +121,7 @@ function records(memberId: number): UsageRecord[] {
       image_count: 0,
       user_agent: 'mock-client/1.0',
       ip_address: '203.0.113.7',
-      session_id: null,
+      session_id: mockSessionOf(memberId, i)?.id ?? null,
       created_at: new Date(now - i * 3 * HOUR).toISOString(),
       api_key: key ? { id: key.id, name: key.name } : null,
       // The real endpoint embeds the caller's own upstream user in every row.

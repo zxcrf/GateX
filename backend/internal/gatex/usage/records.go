@@ -41,6 +41,11 @@ const (
 	MaxHourlyRange = 7 * 24 * time.Hour
 	// MaxMinuteRange is the longest range served with minute buckets (1440 of them).
 	MaxMinuteRange = 24 * time.Hour
+	// MaxSessionRange is the longest range of a record query that names a
+	// session (RecordFilter.SessionID) instead of MaxRange: the session index
+	// (migration gatex_0033) bounds its cost however long the range, and the
+	// session view reads a conversation from its first turn.
+	MaxSessionRange = 370 * 24 * time.Hour
 )
 
 // Every usage read of this file and of trend.go runs through readTx. They are
@@ -62,6 +67,9 @@ var (
 	ErrHourlyRangeTooLarge = errors.New("gatex usage: hourly buckets are limited to 7 days")
 	// ErrMinuteRangeTooLarge: minute buckets were asked for more than MaxMinuteRange.
 	ErrMinuteRangeTooLarge = errors.New("gatex usage: minute buckets are limited to 24 hours")
+	// ErrSessionRangeTooLarge: a record query naming a session spans more than
+	// MaxSessionRange.
+	ErrSessionRangeTooLarge = errors.New("gatex usage: a session query is limited to 370 days")
 )
 
 // RecordFilter narrows a record listing; zero values match everything.
@@ -76,7 +84,11 @@ type RecordFilter struct {
 	RequestID string
 	// ResponseID matches a case-insensitive part of the recorded response id
 	// (gatex_response_ids).
-	ResponseID  string
+	ResponseID string
+	// SessionID matches usage_logs.session_id exactly: the conversation
+	// identifier the client sent (service.ExtractClientSessionID). A query
+	// that names one may span MaxSessionRange.
+	SessionID   string
 	Stream      *bool
 	BillingType *int8
 }
@@ -147,6 +159,11 @@ type Record struct {
 	ResponseID *string `json:"response_id"`
 	StatusCode *int    `json:"status_code"`
 
+	// SessionID is the conversation identifier the client sent with the call
+	// (a session or client id header, usage_logs.session_id); nil when it sent
+	// none. The calls of one session are the turns of one conversation.
+	SessionID *string `json:"session_id"`
+
 	// The membership the row belongs to. MemberID is 0 only if the member row
 	// vanished between the two reads.
 	MemberID          int64  `json:"member_id"`
@@ -208,7 +225,7 @@ COALESCE(ul.input_cost, 0), COALESCE(ul.output_cost, 0), COALESCE(ul.cache_creat
 COALESCE(ul.image_input_tokens, 0), COALESCE(ul.image_input_cost, 0), COALESCE(ul.image_output_tokens, 0), COALESCE(ul.image_output_cost, 0),
 COALESCE(ul.total_cost, 0), COALESCE(ul.actual_cost, 0), COALESCE(ul.rate_multiplier, 1),
 COALESCE(ul.billing_type, 0), ul.billing_mode, COALESCE(ul.request_type, 0), COALESCE(ul.stream, FALSE), COALESCE(ul.openai_ws_mode, FALSE),
-ul.duration_ms, ul.first_token_ms, ul.ip_address, ul.user_agent`
+ul.duration_ms, ul.first_token_ms, ul.ip_address, ul.user_agent, ul.session_id`
 
 // recordJoins: the key and group names, and the response the call got (one
 // primary-key lookup per row; the api_key_id must agree as well).
@@ -230,6 +247,7 @@ func scanRecord(rows *sql.Rows, r *Record, extra ...any) error {
 func scanRecordView(rows *sql.Rows, r *Record, mid []any, extra ...any) error {
 	var (
 		tier, endpoint, mode, ip, ua     sql.NullString
+		session                          sql.NullString
 		group, dur, first                sql.NullInt64
 		reqType                          int16
 		stream, ws                       bool
@@ -244,7 +262,7 @@ func scanRecordView(rows *sql.Rows, r *Record, mid []any, extra ...any) error {
 		&r.InputCost, &r.OutputCost, &r.CacheCreationCost, &r.CacheReadCost,
 		&r.ImageInputTokens, &r.ImageInputCost, &r.ImageOutputTokens, &r.ImageOutputCost,
 		&r.TotalCost, &r.ActualCost, &r.RateMultiplier,
-		&billing, &mode, &reqType, &stream, &ws, &dur, &first, &ip, &ua}, mid...)
+		&billing, &mode, &reqType, &stream, &ws, &dur, &first, &ip, &ua, &session}, mid...)
 	dst = append(append(dst, &keyName, &groupName, &respID, &status), extra...)
 	if err := rows.Scan(dst...); err != nil {
 		return err
@@ -262,6 +280,7 @@ func scanRecordView(rows *sql.Rows, r *Record, mid []any, extra ...any) error {
 		return &v.Int64
 	}
 	r.ServiceTier, r.InboundEndpoint, r.BillingMode, r.IPAddress, r.UserAgent = str(tier), str(endpoint), str(mode), str(ip), str(ua)
+	r.SessionID = str(session)
 	r.GroupID, r.DurationMs, r.FirstTokenMs = num(group), num(dur), num(first)
 	r.APIKeyName, r.GroupName = keyName, groupName
 	r.ResponseID = str(respID)
@@ -328,10 +347,27 @@ func parseCursor(raw string, asc bool) (*cursor, error) {
 }
 
 func checkRange(start, end time.Time) error {
+	return checkRangeOf(start, end, MaxRange)
+}
+
+// checkRecordRange is checkRange for a record query: one that names a session
+// may span MaxSessionRange.
+func checkRecordRange(start, end time.Time, sessionID string) error {
+	if sessionID == "" {
+		return checkRange(start, end)
+	}
+	err := checkRangeOf(start, end, MaxSessionRange)
+	if errors.Is(err, ErrRangeTooLarge) {
+		return ErrSessionRangeTooLarge
+	}
+	return err
+}
+
+func checkRangeOf(start, end time.Time, longest time.Duration) error {
 	if start.IsZero() || end.IsZero() || !end.After(start) {
 		return ErrInvalidRange
 	}
-	if end.Sub(start) > MaxRange {
+	if end.Sub(start) > longest {
 		return ErrRangeTooLarge
 	}
 	return nil
@@ -389,6 +425,10 @@ func (f RecordFilter) where(start, end time.Time) (string, []any) {
 		cond += ` AND (ul.request_id, ul.api_key_id) IN (SELECT x.request_id, x.api_key_id FROM gatex_response_ids x
   WHERE x.response_id ILIKE $` + strconv.Itoa(len(args)) + ` AND x.created_at >= $2::timestamptz - INTERVAL '1 day' AND x.created_at < $3::timestamptz + INTERVAL '1 day')`
 	}
+	if f.SessionID != "" {
+		// idx_gatex_usage_logs_session_at (gatex_0033).
+		add(`ul.session_id`, f.SessionID)
+	}
 	if f.Stream != nil {
 		add(streamExpr, *f.Stream)
 	}
@@ -414,7 +454,7 @@ const recordAlias = `r(id, user_id, api_key_id, request_id, created_at, model, s
     input_cost, output_cost, cache_creation_cost, cache_read_cost,
     image_input_tokens, image_input_cost, image_output_tokens, image_output_cost,
     total_cost, actual_cost, rate_multiplier,
-    billing_type, billing_mode, request_type, stream, openai_ws_mode, duration_ms, first_token_ms, ip_address, user_agent)`
+    billing_type, billing_mode, request_type, stream, openai_ws_mode, duration_ms, first_token_ms, ip_address, user_agent, session_id)`
 
 // lateralMaxIDs is the largest id list read with the per-id form of pageQuery.
 // Measured (TestMeasureRecordPages, 2M rows): the per-id form costs ids x page
@@ -428,9 +468,11 @@ var lateralMaxIDs = 50
 // a response id filter: inside the per-id form its trigram search would run
 // once per id (TestMeasureResponseIDFilter, 20 ids: a whole id 430 ms against
 // 28 ms, 8 characters 40 ms against 8 ms), while the single scan finds the few
-// matching responses once and joins them to the rows by request_id.
+// matching responses once and joins them to the rows by request_id. Never with
+// a session filter either: one scan of the session index finds the session's
+// few rows, where the per-id form would walk each id's rows of the range.
 func perIDForm(n int, f RecordFilter) bool {
-	return n <= lateralMaxIDs && f.ResponseID == ""
+	return n <= lateralMaxIDs && f.ResponseID == "" && f.SessionID == ""
 }
 
 // recordView is what a page selects: the team view is recordCols and nothing
@@ -516,19 +558,12 @@ ORDER BY r.created_at ` + order + `, r.id ` + order + ` LIMIT ` + n, args
 // otherwise domain.ErrNotFound. A member filter that names a member outside the
 // selected team(s) simply matches nothing.
 func (s *Service) Records(ctx context.Context, actorScopePath string, platform bool, teamID int64, q RecordQuery) (*RecordPage, error) {
-	if err := checkRange(q.Start, q.End); err != nil {
+	if err := checkRecordRange(q.Start, q.End, q.Filter.SessionID); err != nil {
 		return nil, err
 	}
 	cur, err := parseCursor(q.Cursor, q.Asc)
 	if err != nil {
 		return nil, err
-	}
-	size := q.PageSize
-	if size <= 0 {
-		size = DefaultRecordPageSize
-	}
-	if size > MaxRecordPageSize {
-		size = MaxRecordPageSize
 	}
 	ids, err := s.scopeIDs(ctx, actorScopePath, platform, teamID, q.Subtree)
 	if err != nil {
@@ -540,13 +575,49 @@ func (s *Service) Records(ctx context.Context, actorScopePath string, platform b
 			return nil, err
 		}
 	}
+	return s.recordPage(ctx, ids, q, cur)
+}
+
+// OwnRecords lists the caller's own usage records: those of nativeUserID, the
+// caller's upstream user in the current team, in [q.Start, q.End), with the
+// team list's filters (Filter.MemberID and Subtree are ignored). It is the
+// team page over that one id, so the two agree row for row.
+func (s *Service) OwnRecords(ctx context.Context, nativeUserID int64, q RecordQuery) (*RecordPage, error) {
+	if err := checkRecordRange(q.Start, q.End, q.Filter.SessionID); err != nil {
+		return nil, err
+	}
+	cur, err := parseCursor(q.Cursor, q.Asc)
+	if err != nil {
+		return nil, err
+	}
+	return s.recordPage(ctx, ownIDs(nativeUserID), q, cur)
+}
+
+// ownIDs is the id list of the caller's own rows: none without an upstream user.
+func ownIDs(nativeUserID int64) []int64 {
+	if nativeUserID <= 0 {
+		return nil
+	}
+	return []int64{nativeUserID}
+}
+
+// recordPage reads one page of the rows of ids that match q (the range and the
+// cursor already checked).
+func (s *Service) recordPage(ctx context.Context, ids []int64, q RecordQuery, cur *cursor) (*RecordPage, error) {
+	size := q.PageSize
+	if size <= 0 {
+		size = DefaultRecordPageSize
+	}
+	if size > MaxRecordPageSize {
+		size = MaxRecordPageSize
+	}
 	page := &RecordPage{Items: []Record{}, PageSize: size}
 
 	cond, args := q.Filter.where(q.Start, q.End)
 	query, pageArgs := pageQuery(cond, args, cur, q.Asc, size+1, perIDForm(len(ids), q.Filter))
 
 	var rows []Record
-	err = s.readTx(ctx, queryTimeout, func(ctx context.Context, tx *sql.Tx) error {
+	err := s.readTx(ctx, queryTimeout, func(ctx context.Context, tx *sql.Tx) error {
 		rows = rows[:0]
 		for i := 0; i < len(ids); i += ChunkSize {
 			pageArgs[0] = pq.Array(ids[i:min(i+ChunkSize, len(ids))])

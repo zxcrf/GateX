@@ -80,10 +80,11 @@ describe('usageCsv', () => {
     const text = usageCsv([row(1), row(2, { api_key: null, api_key_id: 9, request_type: 'sync', stream: false, billing_type: 1, model: '=evil' })])
     expect(text.codePointAt(0)).toBe(0xfeff)
     // the Token columns in the drawer's order: 总输入, its parts, then the output
-    expect(text.slice(1).startsWith('时间,请求ID,模型,密钥,分组,请求类型,计费,总输入Token,未缓存输入Token,缓存写入Token,缓存命中Token,输出Token,标准费用')).toBe(true)
+    expect(text.slice(1).startsWith('时间,请求ID,会话ID,模型,密钥,分组,请求类型,计费,总输入Token,未缓存输入Token,缓存写入Token,缓存命中Token,输出Token,标准费用')).toBe(true)
     const lines = text.trim().split('\r\n')
     expect(lines).toHaveLength(3)
-    expect(lines[1]).toContain('req_1,gpt-4o,my key')
+    // no session id: an empty cell
+    expect(lines[1]).toContain('req_1,,gpt-4o,my key')
     // no cache: all the input is uncached
     expect(lines[1]).toContain('流式,余额,1000,1000,0,0,200,0.0045,0.0054,1.2,300,1500')
     // 首 Token 延迟 and 总耗时 stay two columns, the output rate (tok/s, one decimal) is a third: 200 tokens over the 1.2 s after the first token
@@ -104,11 +105,17 @@ describe('usageCsv', () => {
   it('a list that carries the response id writes it and the status after the request id; empty cells when absent', () => {
     const text = usageCsv([row(1, { response_id: 'chatcmpl-abc', status_code: 200 }), row(2, { response_id: null, status_code: null })], ['response'])
     const lines = text.trim().split('\r\n')
-    expect(lines[0].startsWith('时间,请求ID,响应ID,状态码,模型,密钥')).toBe(true) // trim() drops the BOM
-    expect(lines[1]).toContain(',req_1,chatcmpl-abc,200,gpt-4o,')
-    expect(lines[2]).toContain(',req_2,,,gpt-4o,')
+    expect(lines[0].startsWith('时间,请求ID,响应ID,状态码,会话ID,模型,密钥')).toBe(true) // trim() drops the BOM
+    expect(lines[1]).toContain(',req_1,chatcmpl-abc,200,,gpt-4o,')
+    expect(lines[2]).toContain(',req_2,,,,gpt-4o,')
     // a list that names no such column writes neither
-    expect(usageCsv([row(1, { response_id: 'x' })]).slice(1).startsWith('时间,请求ID,模型')).toBe(true)
+    expect(usageCsv([row(1, { response_id: 'x' })]).slice(1).startsWith('时间,请求ID,会话ID,模型')).toBe(true)
+  })
+
+  it('every list writes the session id (the conversation) after the ids', () => {
+    const lines = usageCsv([row(1, { session_id: 'chat-42' }), row(2, { session_id: null })], ['response']).trim().split('\r\n')
+    expect(lines[1]).toContain(',req_1,,,chat-42,gpt-4o,')
+    expect(lines[2]).toContain(',req_2,,,,gpt-4o,')
   })
 
   it('key names are written as typed (the backend stores them html-escaped), then quoted for CSV', () => {
@@ -527,8 +534,10 @@ describe('UsageRecordsPanel export (real mock backend)', () => {
     expect(exportCalls[0].params).toMatchObject({ page: 1, page_size: 1000, sort_order: 'desc' })
     const text = await readBlob(blobs[0])
     // FileReader drops the BOM; usageCsv's own test pins it. The response id and status are GateX's lookup.
-    expect(text.startsWith('时间,请求ID,响应ID,状态码,模型')).toBe(true)
+    expect(text.startsWith('时间,请求ID,响应ID,状态码,会话ID,模型')).toBe(true)
     expect(text).toMatch(/,req_4_\d{4},(chatcmpl-|msg_|resp_)\w+,200,/)
+    // the mock's own calls: the newest seven are one conversation
+    expect(text).toMatch(/,req_4_0001,(chatcmpl-|msg_|resp_)\w+,200,chat-4,/)
     // header + every record of the default range (the mock spans a little more than seven days)
     const { total } = await listUsageRecords({ ...listCalls()[0].params, page: 1, page_size: 1 })
     expect(total).toBeGreaterThan(40)

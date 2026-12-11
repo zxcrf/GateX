@@ -139,7 +139,7 @@ const EXTRA: Record<Exclude<UsageExtraColumn, 'response'>, { head: string[]; cel
 /**
  * The CSV text (UTF-8 BOM so spreadsheets read the Chinese headers), CRLF line ends. `columns` are the
  * source's extra columns: member / team / user / account written after the time, `response` (the response id and
- * the status code) after the request id.
+ * the status code) after the request id. The session id (the conversation) follows the ids in every list.
  */
 export function usageCsv(rows: UsageRecord[], columns: UsageExtraColumn[] = []): string {
   const t = (k: string) => i18n.global.t(`usage.csv.${k}`)
@@ -150,6 +150,8 @@ export function usageCsv(rows: UsageRecord[], columns: UsageExtraColumn[] = []):
     ...extra.flatMap((c) => EXTRA[c].head),
     'requestId',
     ...(response ? ['responseId', 'statusCode'] : []),
+    // the conversation the call belongs to (the id the client sent; empty when none)
+    'sessionId',
     // the Token columns in the drawer's order: the input, its parts, then the output
     'model', 'key', 'group', 'kind', 'billing', 'totalInput', 'input', 'cacheCreate', 'cacheRead', 'output', 'cost', 'actualCost', 'rate', 'firstToken', 'duration', 'outputRate'
   ].map(t)
@@ -161,6 +163,7 @@ export function usageCsv(rows: UsageRecord[], columns: UsageExtraColumn[] = []):
       ...extra.flatMap((c) => EXTRA[c].cells(r)),
       r.request_id,
       ...(response ? [r.response_id ?? '', r.status_code ?? ''] : []),
+      r.session_id ?? '',
       r.model,
       // Key names are stored html-escaped (entities.ts); the file gets the name as it was typed.
       r.api_key ? decodeEntities(r.api_key.name) : r.api_key_id,

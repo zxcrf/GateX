@@ -17,6 +17,17 @@
         @update:model-value="(v) => draft({ response: String(v) })"
       />
     </template>
+    <template #field-session>
+      <GxInput
+        :model-value="filters.session"
+        :placeholder="t('usageAll.filter.sessionHint')"
+        :aria-label="t('usageAll.filter.session')"
+        :maxlength="SESSION_ID_MAX"
+        autocomplete="off"
+        data-test="session-filter"
+        @update:model-value="(v) => draft({ session: String(v) })"
+      />
+    </template>
     <template #field-key>
       <GxSelect
         :aria-label="t('usageAll.filter.key')"
@@ -163,7 +174,7 @@ import FitFilterBar from './FitFilterBar.vue'
 import type { FitField } from './fitFilter'
 import InstantRangePicker from './InstantRangePicker.vue'
 import { usePlatformLookups } from './platformLookup'
-import { AUDIT_VERDICT_VALUES, badBound, BILLING_MODE_VALUES, REQUEST_TYPE_VALUES, RESPONSE_ID_MAX, type PlatformUsageFilterValues } from './usageFilters'
+import { AUDIT_VERDICT_VALUES, badBound, BILLING_MODE_VALUES, REQUEST_TYPE_VALUES, RESPONSE_ID_MAX, SESSION_ID_MAX, type PlatformUsageFilterValues } from './usageFilters'
 
 /**
  * The filter bar of the platform call list (AIStack's call-details filters): every field edits the draft and
@@ -225,6 +236,8 @@ const fields = computed<FitField[]>(() => [
   { key: 'status', active: false },
   { key: 'stream', active: f.value.stream !== '' },
   { key: 'package', active: f.value.package !== null },
+  // GateX's own, first: one conversation (the session id the client sent)
+  { key: 'session', active: f.value.session.trim() !== '' },
   { key: 'account', active: f.value.account !== null },
   { key: 'group', active: f.value.group !== null && f.value.package === null },
   { key: 'type', active: f.value.type !== '' },

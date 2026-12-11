@@ -92,6 +92,9 @@ func recordFilter(c *gin.Context) (f usage.RecordFilter, ok bool) {
 	if f.ResponseID, ok = queryText(c, "response_id", 255); !ok {
 		return f, false
 	}
+	if f.SessionID, ok = queryText(c, "session_id", maxSessionIDLength); !ok {
+		return f, false
+	}
 	if c.Query("stream") != "" {
 		v, ok := queryBool(c, "stream")
 		if !ok {
@@ -109,6 +112,36 @@ func recordFilter(c *gin.Context) (f usage.RecordFilter, ok bool) {
 		f.BillingType = &bt
 	}
 	return f, true
+}
+
+// maxSessionIDLength is the longest session id a filter takes: the width of
+// usage_logs.session_id (VARCHAR(255)); a longer one names no row.
+const maxSessionIDLength = 255
+
+// recordPaging reads the paging of a record listing: the cursor, the optional
+// total, the order (newest first by default) and the page size.
+func recordPaging(c *gin.Context) (cursor string, withTotal, asc bool, size int, ok bool) {
+	cursor = c.Query("cursor")
+	if withTotal, ok = queryBool(c, "with_total"); !ok {
+		return cursor, withTotal, asc, size, false
+	}
+	switch c.Query("sort_order") {
+	case "", "desc":
+	case "asc":
+		asc = true
+	default:
+		failReason(c, http.StatusBadRequest, ReasonInvalidRequest, "invalid sort_order")
+		return cursor, withTotal, asc, size, false
+	}
+	if raw := c.Query("page_size"); raw != "" {
+		v, ok := parseID(raw)
+		if !ok {
+			failReason(c, http.StatusBadRequest, ReasonInvalidRequest, "invalid page_size")
+			return cursor, withTotal, asc, size, false
+		}
+		size = int(min(v, usage.MaxRecordPageSize))
+	}
+	return cursor, withTotal, asc, size, true
 }
 
 // teamRecordQuery reads what a team's records and their summary share: the
@@ -155,28 +188,64 @@ func (a *API) usageRecords(c *gin.Context) {
 	if !ok {
 		return
 	}
-	q.Cursor = c.Query("cursor")
-	if q.WithTotal, ok = queryBool(c, "with_total"); !ok {
+	if q.Cursor, q.WithTotal, q.Asc, q.PageSize, ok = recordPaging(c); !ok {
 		return
-	}
-	switch c.Query("sort_order") {
-	case "", "desc":
-	case "asc":
-		q.Asc = true
-	default:
-		failReason(c, http.StatusBadRequest, ReasonInvalidRequest, "invalid sort_order")
-		return
-	}
-	if raw := c.Query("page_size"); raw != "" {
-		v, ok := parseID(raw)
-		if !ok {
-			failReason(c, http.StatusBadRequest, ReasonInvalidRequest, "invalid page_size")
-			return
-		}
-		q.PageSize = int(min(v, usage.MaxRecordPageSize))
 	}
 	sc := scopeOf(c)
 	res, err := a.d.Usage.Records(c.Request.Context(), sc.Actor.Scope(), sc.Platform, id, q)
+	if err != nil {
+		fail(c, err, nil)
+		return
+	}
+	response.Success(c, res)
+}
+
+// ownRecordQuery reads the query of the caller's own records: the team list's
+// range (in `timezone`) and filters; a member filter does not apply (the rows
+// are the caller's).
+func ownRecordQuery(c *gin.Context) (q usage.RecordQuery, ok bool) {
+	loc, ok := strictLocation(c)
+	if !ok {
+		return q, false
+	}
+	if q.Start, q.End, ok = usageRange(c, true, loc); !ok {
+		return q, false
+	}
+	if q.Filter, ok = recordFilter(c); !ok {
+		return q, false
+	}
+	q.Filter.MemberID = 0
+	return q, true
+}
+
+// ownUsageRecords is GET /team/me/usage-records: the caller's own usage
+// records (their upstream user in the current team), keyset-paged like the
+// team records, with the team list's filters. 调用明细's session view reads a
+// conversation of the caller's from it (session_id).
+func (a *API) ownUsageRecords(c *gin.Context) {
+	q, ok := ownRecordQuery(c)
+	if !ok {
+		return
+	}
+	if q.Cursor, q.WithTotal, q.Asc, q.PageSize, ok = recordPaging(c); !ok {
+		return
+	}
+	res, err := a.d.Usage.OwnRecords(c.Request.Context(), scopeOf(c).Detail.NativeUserID, q)
+	if err != nil {
+		fail(c, err, nil)
+		return
+	}
+	response.Success(c, res)
+}
+
+// ownUsageRecordsSummary is GET /team/me/usage-records/summary: the totals of
+// what GET /team/me/usage-records lists for the same parameters.
+func (a *API) ownUsageRecordsSummary(c *gin.Context) {
+	q, ok := ownRecordQuery(c)
+	if !ok {
+		return
+	}
+	res, err := a.d.Usage.OwnRecordsSummary(c.Request.Context(), scopeOf(c).Detail.NativeUserID, q)
 	if err != nil {
 		fail(c, err, nil)
 		return
@@ -261,6 +330,9 @@ func platformRecordFilter(c *gin.Context) (f usage.PlatformRecordFilter, ok bool
 		return f, false
 	}
 	if f.ResponseID, ok = queryText(c, "response_id", 255); !ok {
+		return f, false
+	}
+	if f.SessionID, ok = queryText(c, "session_id", maxSessionIDLength); !ok {
 		return f, false
 	}
 	if f.ClientIP, ok = queryText(c, "client_ip", 64); !ok {
@@ -360,25 +432,8 @@ func (a *API) adminUsageRecords(c *gin.Context) {
 	if !ok {
 		return
 	}
-	q.Cursor = c.Query("cursor")
-	if q.WithTotal, ok = queryBool(c, "with_total"); !ok {
+	if q.Cursor, q.WithTotal, q.Asc, q.PageSize, ok = recordPaging(c); !ok {
 		return
-	}
-	switch c.Query("sort_order") {
-	case "", "desc":
-	case "asc":
-		q.Asc = true
-	default:
-		failReason(c, http.StatusBadRequest, ReasonInvalidRequest, "invalid sort_order")
-		return
-	}
-	if raw := c.Query("page_size"); raw != "" {
-		v, ok := parseID(raw)
-		if !ok {
-			failReason(c, http.StatusBadRequest, ReasonInvalidRequest, "invalid page_size")
-			return
-		}
-		q.PageSize = int(min(v, usage.MaxRecordPageSize))
 	}
 	res, err := a.d.Usage.PlatformRecords(c.Request.Context(), scopeOf(c).Actor.Scope(), q)
 	if err != nil {
