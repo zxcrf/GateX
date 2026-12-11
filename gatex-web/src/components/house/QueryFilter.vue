@@ -2,8 +2,8 @@
   <!-- AIStack QueryFilter: one row of fields (200-240px each), the actions right after them: 重置 (a brush), 更多/收起, 搜索;
        the page-level actions (the `extra` slot: 新建…) sit in the same row at the far right (AIStack DataTable `extra`). -->
   <!-- `isolate z-10`: the inner z-40 / z-30 only order the row against the 更多 panel; the whole form stays below the sidebar mask. -->
-  <!-- 折叠（对齐 AIStack QueryFilter.tsx）：ResizeObserver 量出放得下的字段数，放不下的 Teleport 进 更多 面板；
-       展开时主行与面板成为同一个网格（auto-fill/auto-fit 同模板，列对齐），actions 移到面板底部一行，extra 隐藏；
+  <!-- 折叠（对齐 AIStack QueryFilter.tsx）：ResizeObserver 量出放得下的默认字段数，其余默认字段和 more 字段留在面板；
+       展开时默认字段与 more 字段合成一个序列，按同一组显式列轨排满首行，actions 移到面板底部，extra 隐藏；
        全部放得下时按钮/面板不出现；折叠下限 1 个字段。未量到宽度（无布局环境）时全部显示。 -->
   <form ref="root" class="relative isolate z-10" data-test="query-filter" @submit.prevent="emit('search')" @keydown.enter="onEnter" @keydown.esc="expanded = false">
     <div
@@ -14,30 +14,30 @@
       <div class="flex min-w-0 flex-1 flex-wrap items-start gap-2 max-sm:basis-full">
         <!-- `flex-1 min-w-0`: the zone grows to the real available width so clientWidth reflects it — a
              content-sized zone would measure the fields' natural width and collapse/overflow wrongly.
-             折叠时单行不换、尾字段裁掉；展开时切到共享网格（轨道 auto-fill，与面板 auto-fit 同模板、列对齐） -->
+             折叠时单行不换、尾字段裁掉；展开时与面板共用显式列轨，保证列边缘对齐。 -->
         <div
           ref="zoneRef"
+          data-test="query-filter-zone"
+          :style="gridStyle"
           :class="[
             'min-w-0 flex-1 max-sm:w-full',
             expanded
-              ? expandedFlex
-                ? 'flex items-start gap-2 sm:flex-nowrap sm:overflow-x-hidden'
-                : 'grid grid-cols-1 gap-2 py-1 -my-1 sm:grid-cols-[repeat(auto-fill,minmax(200px,1fr))]'
-              : 'flex flex-wrap items-start gap-2'
+              ? 'grid grid-cols-1 gap-2 py-1 -my-1 sm:grid-cols-[repeat(var(--qf-grid-columns),minmax(0,1fr))]'
+              : 'flex flex-nowrap items-start gap-2 overflow-hidden'
           ]"
         >
-          <template v-for="(vnode, index) in rowFields" :key="fieldKey(vnode, index)">
-            <Teleport :to="morePanelRef" :disabled="index < primaryCount">
-              <template v-if="expanded && !expandedFlex">
-                <!-- 展开网格里每个字段是带轨道跨度的网格项；折叠/内容自适应时直接渲染 -->
-                <div :class="['min-w-0', gridSpanClass(hintOf(vnode))]"><VNodeHost :node="vnode" /></div>
-              </template>
-              <VNodeHost v-else :node="vnode" />
+          <template v-for="(field, index) in fields" :key="field.key">
+            <Teleport :to="morePanelRef" :disabled="!teleportReady || index < primaryCount">
+              <!-- Stable wrapper/provider: Teleport and expansion must not remount a field or lose its active registration. -->
+              <div :class="expanded ? ['min-w-0', gridSpanClass(hintOf(field.vnode))] : 'contents'">
+                <QueryFilterMore v-if="field.more"><VNodeHost :node="field.vnode" /></QueryFilterMore>
+                <VNodeHost v-else :node="field.vnode" />
+              </div>
             </Teleport>
           </template>
         </div>
         <!-- 折叠态：actions 紧跟字段末尾（sticky 右缘，窄屏仍可点） -->
-        <div v-if="!expanded" ref="actionsRef" class="flex shrink-0 items-center gap-2 max-sm:basis-full" data-test="query-filter-actions">
+        <div v-if="!expanded" class="flex shrink-0 items-center gap-2 max-sm:basis-full" data-test="query-filter-actions">
           <button type="button" class="gx-btn gx-btn-md gx-btn-icon-only gx-btn-filled" :aria-label="t('house.filter.reset')" :title="t('house.filter.reset')" data-test="qf-reset" @click="emit('reset')">
             <GxIcon name="brush" class="rotate-[135deg] text-icon" />
           </button>
@@ -70,18 +70,18 @@
       </div>
     </div>
     <!-- 常驻 DOM（不折叠时 invisible opacity-0）：Teleport 目标必须永远存在，否则折叠触发的那次 patch 里
-         Teleport 会往 null 目标上 insertBefore 而崩溃。展开时是盖在首行上的共享网格（z-30 低于主行 z-40，
-         首行字段仍在网格面上可交互）；visibility 进 transition，收起才有淡出动画。 -->
+         Teleport 会往 null 目标上 insertBefore 而崩溃。top-0 覆盖首行，pt-[54px] 为平移后的首行和行距留位。 -->
     <div
       ref="morePanelRef"
-      class="gx-popover rounded-none absolute inset-x-0 top-0 z-30 grid grid-flow-dense grid-cols-[repeat(auto-fit,minmax(200px,1fr))] gap-2 px-3 pt-[54px] pb-3 transition-[opacity,transform,visibility] motion-reduce:transition-none"
+      :style="gridStyle"
+      class="gx-popover rounded-none absolute inset-x-0 top-0 z-30 grid grid-cols-1 gap-2 px-3 pt-[54px] pb-3 transition-[opacity,transform,visibility] motion-reduce:transition-none sm:grid-cols-[repeat(var(--qf-grid-columns),minmax(0,1fr))]"
       :class="expanded ? 'visible translate-y-0 opacity-100 duration-200 ease-out' : 'pointer-events-none invisible -translate-y-1 opacity-0 duration-[160ms] ease-in'"
       :data-state="expanded ? 'open' : 'closed'"
       data-test="query-filter-more"
     >
-      <QueryFilterMore v-if="$slots.more" class="col-span-full"><slot name="more" /></QueryFilterMore>
-      <!-- 展开态：actions 搬到面板底部一行（跨全列、右对齐）；与折叠态同内容，故复用 actionsRef 测量 -->
-      <div v-if="expanded" ref="actionsRef" class="col-span-full flex items-center justify-end gap-2 max-sm:flex-wrap max-sm:gap-y-2" data-test="query-filter-actions">
+      <!-- more 字段已在上方合并序列中渲染；这里只保留展开态操作按钮。 -->
+      <!-- 展开态：actions 搬到面板底部一行（跨全列、右对齐） -->
+      <div v-if="expanded" class="order-last col-span-full flex items-center justify-end gap-2 max-sm:flex-wrap max-sm:gap-y-2" data-test="query-filter-actions">
         <button type="button" class="gx-btn gx-btn-md gx-btn-icon-only gx-btn-filled" :aria-label="t('house.filter.reset')" :title="t('house.filter.reset')" data-test="qf-reset" @click="emit('reset')">
           <GxIcon name="brush" class="rotate-[135deg] text-icon" />
         </button>
@@ -112,7 +112,7 @@
 </template>
 
 <script setup lang="ts">
-import { Comment, computed, defineComponent, h, onBeforeUnmount, onMounted, provide, ref, Text, useTemplateRef, watch, type PropType, type Ref, type VNode } from 'vue'
+import { Comment, computed, defineComponent, Fragment, onBeforeUnmount, onMounted, provide, ref, Text, useTemplateRef, watch, type PropType, type Ref, type VNode } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { GxButton } from '@/components/base'
 import { GxIcon } from '@/components/icons'
@@ -123,7 +123,6 @@ import {
   countVisibleFields,
   effectiveGridSpan,
   sliceByColumnUnits,
-  TOGGLE_RESERVE,
   type QueryFilterFieldHint
 } from './queryFilterMath'
 
@@ -144,16 +143,27 @@ const { t } = useI18n()
 
 const root = useTemplateRef<HTMLElement>('root')
 const zoneRef = useTemplateRef<HTMLElement>('zoneRef')
-const actionsRef = useTemplateRef<HTMLElement>('actionsRef')
 const morePanelRef = useTemplateRef<HTMLElement>('morePanelRef')
 const expanded = ref(false)
+const teleportReady = ref(false)
 
-/** The default-slot fields (whitespace / comments ignored), in page order. */
-const rowFields = computed<VNode[]>(() => {
-  const children = slots.default?.() ?? []
-  return children.filter((n) => n.type !== Comment && !(n.type === Text && !String(n.children).trim()))
-})
-const fieldKey = (vnode: VNode, index: number): string | number => (vnode.key ?? index) as string | number
+/** Slot fields in page order: fragments are flattened, comments and whitespace ignored. */
+function flattenFields(nodes: VNode[]): VNode[] {
+  const fields: VNode[] = []
+  for (const node of nodes) {
+    if (node.type === Comment || (node.type === Text && !String(node.children).trim())) continue
+    if (node.type === Fragment) fields.push(...flattenFields((node.children ?? []) as VNode[]))
+    else fields.push(node)
+  }
+  return fields
+}
+const rowFields = computed(() => flattenFields((slots.default?.() ?? []) as VNode[]))
+const moreFields = computed(() => flattenFields((slots.more?.() ?? []) as VNode[]))
+/** One render sequence; source-prefixed keys stay stable as fields Teleport between the row and panel. */
+const fields = computed(() => [
+  ...rowFields.value.map((vnode, index) => ({ vnode, more: false, key: `row:${String(vnode.key ?? index)}` })),
+  ...moreFields.value.map((vnode, index) => ({ vnode, more: true, key: `more:${String(vnode.key ?? index)}` }))
+])
 
 /** A field's width hints, read off its vnode props (QueryField declares them; see queryFilterMath.ts). */
 function hintOf(vnode: VNode): QueryFilterFieldHint {
@@ -174,23 +184,20 @@ function gridSpanClass(hint: QueryFilterFieldHint): string {
   return ''
 }
 
-// --- collapse measurement (AIStack QueryFilter: zone + actions widths, reserved toggle, floor 1) ---
+// --- collapse measurement (the zone's flex layout already excludes the actions) ---
 const measured = ref(false)
 const zoneWidth = ref(0)
-const actionsWidth = ref(0)
 const rootWidth = ref(0)
 let ro: ResizeObserver | undefined
 onMounted(() => {
   if (typeof ResizeObserver === 'undefined') return
   ro = new ResizeObserver(() => {
     const zone = zoneRef.value
-    const actions = actionsRef.value
     if (!zone) return
     // clientWidth stays 0 in layout-less environments (jsdom): the fallback shows every field instead of collapsing.
     if (zone.clientWidth > 0) {
       measured.value = true
       zoneWidth.value = zone.clientWidth
-      actionsWidth.value = actions?.offsetWidth ?? 0
       rootWidth.value = root.value?.clientWidth ?? 0
     }
   })
@@ -204,28 +211,22 @@ onBeforeUnmount(() => {
 /** How many fields stay in the main row while collapsed (the rest overflow into the 更多 panel). */
 const visibleCount = computed(() => {
   if (!measured.value) return rowFields.value.length
-  // The toggle's width is always reserved: the math does not depend on the toggle being rendered, so it cannot oscillate.
-  return countVisibleFields(rowFields.value.map(hintOf), zoneWidth.value, actionsWidth.value + TOGGLE_RESERVE)
+  return countVisibleFields(rowFields.value.map(hintOf), zoneWidth.value)
 })
 
 /** Manual 更多 fields (the `more` slot) or measured overflow make the collapse affordance real. */
 const hasManualMore = computed(() => !!slots.more)
 const canCollapse = computed(() => hasManualMore.value || visibleCount.value < rowFields.value.length)
 
-// --- expanded grid (AIStack QueryFilter: main row + panel become one shared grid, column edges align) ---
+// --- expanded grid (default + more fields fill the first row in slot order) ---
 const gridColumns = computed(() => countGridColumns(rootWidth.value - 24))
-const gridSplit = computed(() => sliceByColumnUnits(rowFields.value.map(hintOf), gridColumns.value))
-/** A content-fit primary field falls back to a natural flex row (back to the old behavior for that case). */
-const expandedFlex = computed(() => expanded.value && rowFields.value.slice(0, gridSplit.value).some((f) => hintOf(f).fit === 'content'))
-const splitCount = computed(() =>
-  expandedFlex.value ? countVisibleFields(rowFields.value.map(hintOf), Math.max(rootWidth.value - 24, 0), 0) : gridSplit.value
-)
-/** How many fields stay in the main row right now (collapsed: measured; expanded: grid slice). */
-const primaryCount = computed(() => (expanded.value ? splitCount.value : visibleCount.value))
+const gridStyle = computed(() => ({ '--qf-grid-columns': String(gridColumns.value) }))
+const gridSplit = computed(() => sliceByColumnUnits(fields.value.map((field) => hintOf(field.vnode)), gridColumns.value))
+/** Collapsed: only default fields can lead; expanded: the combined sequence fills the first row. */
+const primaryCount = computed(() => (expanded.value ? gridSplit.value : visibleCount.value))
 
 // Hidden fields' active flags: manual 更多 fields register theirs, overflow fields carry `active` on the vnode.
 const registered = ref<Array<Ref<boolean | undefined>>>([])
-const gridMode = computed(() => expanded.value && !expandedFlex.value)
 provide(queryFilterKey, {
   register(active) {
     registered.value.push(active)
@@ -233,12 +234,13 @@ provide(queryFilterKey, {
       registered.value = registered.value.filter((r) => r !== active)
     }
   },
-  grid: gridMode
+  grid: expanded
 })
 const overflowActives = computed(() => rowFields.value.slice(primaryCount.value).filter((v) => !!v.props?.active).length)
 const activeCount = computed(() => registered.value.filter((r) => r.value).length + overflowActives.value)
 
 onMounted(() => {
+  teleportReady.value = true
   if (props.autoOpen && activeCount.value > 0) expanded.value = true
 })
 // A hidden filter becoming active (also from a later URL change) opens the panel.

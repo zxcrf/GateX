@@ -4,8 +4,7 @@ import {
   countVisibleFields,
   effectiveGridSpan,
   estimateFieldWidth,
-  sliceByColumnUnits,
-  TOGGLE_RESERVE
+  sliceByColumnUnits
 } from '../queryFilterMath'
 
 describe('estimateFieldWidth (AIStack QueryFilter collapse math)', () => {
@@ -27,34 +26,23 @@ describe('estimateFieldWidth (AIStack QueryFilter collapse math)', () => {
 describe('countVisibleFields', () => {
   const F = () => ({}) // 200px each, 8px gap
 
-  it('counts as many fields as fit before the available width, reserving the trailing gap', () => {
+  it('counts as many fields as fit the measured zone, which already excludes the actions', () => {
     // 3 fields = 200 + 8 + 200 + 8 + 200 = 616; the available width is already minus the trailing gap,
     // so zone 600 fits 2, and 3 need zone 624 (616 + the reserved 8).
-    expect(countVisibleFields([F(), F(), F()], 600, 0)).toBe(2)
-    expect(countVisibleFields([F(), F(), F()], 616, 0)).toBe(2)
-    expect(countVisibleFields([F(), F(), F()], 624, 0)).toBe(3)
-  })
-
-  it('subtracts the actions cluster width from the zone', () => {
-    // actions 120 leaves 600-120=480 available minus trailing gap 8 → 472 → 2 fields (200+8+200)
-    expect(countVisibleFields([F(), F(), F()], 600, 120)).toBe(2)
+    expect(countVisibleFields([F(), F(), F()], 600)).toBe(2)
+    expect(countVisibleFields([F(), F(), F()], 616)).toBe(2)
+    expect(countVisibleFields([F(), F(), F()], 624)).toBe(3)
   })
 
   it('floors at 1: a narrow row keeps one field + 更多筛选, never stacks rows', () => {
-    expect(countVisibleFields([F(), F(), F()], 50, 0)).toBe(1)
-    expect(countVisibleFields([], 50, 0)).toBe(1)
+    expect(countVisibleFields([F(), F(), F()], 50)).toBe(1)
+    expect(countVisibleFields([], 50)).toBe(1)
   })
 
   it('a span:2 field consumes two tracks', () => {
     // 408 + 8 + 200 = 616 fits in zone 632 (available 624); a third 200 would need 824
-    expect(countVisibleFields([{ span: 2 }, F(), F()], 632, 0)).toBe(2)
-    expect(countVisibleFields([{ span: 2 }, F()], 616, 0)).toBe(1)
-  })
-
-  it('the toggle reserve is a constant the measurement always keeps', () => {
-    expect(TOGGLE_RESERVE).toBe(38)
-    // same as the actions width subtracted: reserving the toggle eats one more field when tight
-    expect(countVisibleFields([F(), F(), F()], 616, TOGGLE_RESERVE)).toBe(2)
+    expect(countVisibleFields([{ span: 2 }, F(), F()], 632)).toBe(2)
+    expect(countVisibleFields([{ span: 2 }, F()], 616)).toBe(1)
   })
 })
 

@@ -21,8 +21,6 @@ export interface QueryFilterFieldHint {
 const TRACK = 200
 const DOUBLE_TRACK = 408
 const GAP = 8
-/** The collapse toggle's own width, always reserved so the measurement cannot feed back into itself. */
-export const TOGGLE_RESERVE = 38
 
 /** The width the collapse math assumes for a field (over-estimates deliberately — "宁少勿溢出"). */
 export function estimateFieldWidth(hint: QueryFilterFieldHint): number {
@@ -33,11 +31,11 @@ export function estimateFieldWidth(hint: QueryFilterFieldHint): number {
 }
 
 /**
- * How many of `fields` fit the main row. `zoneWidth` is the fields zone, `actionsWidth` the actions
- * cluster (both measured). Floored at 1: a narrow row always keeps one field + 更多筛选, never stacks rows.
+ * How many of `fields` fit the measured fields zone. The zone already excludes the actions cluster.
+ * Floored at 1: a narrow row always keeps one field + 更多筛选, never stacks rows.
  */
-export function countVisibleFields(fields: QueryFilterFieldHint[], zoneWidth: number, actionsWidth: number): number {
-  const available = zoneWidth - actionsWidth - GAP
+export function countVisibleFields(fields: QueryFilterFieldHint[], zoneWidth: number): number {
+  const available = zoneWidth - GAP
   let used = 0
   let count = 0
   for (const field of fields) {
@@ -51,7 +49,7 @@ export function countVisibleFields(fields: QueryFilterFieldHint[], zoneWidth: nu
 
 // --- expanded grid (AIStack QueryFilter.tsx: main row and panel become one shared grid) ---
 
-/** How many columns the shared expanded grid holds (`auto-fill minmax(200px,1fr)` track math). */
+/** How many columns the shared expanded grid holds (200px minimum tracks with an 8px gap). */
 export function countGridColumns(contentWidth: number, minColumn = 200, gap = 8): number {
   return Math.max(1, Math.floor((contentWidth + gap) / (minColumn + gap)))
 }

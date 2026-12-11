@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, h, nextTick, ref } from 'vue'
+import { createCommentVNode, defineComponent, Fragment, h, nextTick, ref } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { flushPromises } from '@vue/test-utils'
 import { cleanup, flush, mountReal, $, $$ } from '@/components/base/__tests__/real'
@@ -112,6 +112,86 @@ describe('QueryFilter (AIStack QueryFilter.tsx / DataTable.tsx DataTableFilterAc
     $('[data-test=qf-more]')!.click()
     await nextTick()
     expect(panel.getAttribute('data-state')).toBe('closed')
+  })
+
+  it('keeps the collapsed row single-line and aligns expanded fields with explicit, non-dense grid tracks', async () => {
+    host({ more: true })
+    const zone = $('[data-test=query-filter-zone]')!
+    const panel = $('[data-test=query-filter-more]')!
+    expect(zone.className).toContain('flex-nowrap')
+    expect(zone.className).toContain('overflow-hidden')
+
+    $('[data-test=qf-more]')!.click()
+    await nextTick()
+
+    const tracks = 'sm:grid-cols-[repeat(var(--qf-grid-columns),minmax(0,1fr))]'
+    expect(zone.className).toContain('grid')
+    expect(zone.className).toContain(tracks)
+    expect(panel.className).toContain(tracks)
+    expect(zone.style.getPropertyValue('--qf-grid-columns')).toBe(panel.style.getPropertyValue('--qf-grid-columns'))
+    expect(panel.className).not.toContain('grid-flow-dense')
+    expect(panel.className).toContain('top-0')
+    expect(panel.className).toContain('pt-[54px]')
+  })
+
+  it('fills 5 columns with 4 default + 3 more fields in order, then Teleports them back on collapse', async () => {
+    let notifyResize = () => {}
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: ResizeObserverCallback) {
+        notifyResize = () => callback([], {} as ResizeObserver)
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    })
+
+    try {
+      const field = (name: string, active = false) =>
+        h(QueryField, { key: name, label: name, active }, { default: ({ id }: { id: string }) => h('input', { id }) })
+      mountReal(
+        defineComponent({
+          setup: () => () =>
+            h(
+              QueryFilter,
+              { autoOpen: false },
+              {
+                default: () => h(Fragment, null, [createCommentVNode(), ...['D1', 'D2', 'D3', 'D4'].map((name) => field(name))]),
+                more: () => h(Fragment, null, [createCommentVNode(), field('M1', true), field('M2'), field('M3')])
+              }
+            )
+        })
+      )
+      const root = $('[data-test=query-filter]')!
+      const zone = $('[data-test=query-filter-zone]')!
+      const panel = $('[data-test=query-filter-more]')!
+      Object.defineProperty(root, 'clientWidth', { configurable: true, value: 1056 })
+      Object.defineProperty(zone, 'clientWidth', { configurable: true, value: 800 })
+      notifyResize()
+      await nextTick()
+
+      const labelsIn = (el: Element) => Array.from(el.querySelectorAll('label')).map((label) => label.textContent)
+      expect(labelsIn(zone)).toEqual(['D1', 'D2', 'D3'])
+      expect(labelsIn(panel)).toEqual(['D4', 'M1', 'M2', 'M3'])
+      expect($('[data-test=qf-badge]')!.textContent!.trim()).toBe('1')
+      expect($$('[data-test=query-field]')).toHaveLength(7)
+
+      $('[data-test=qf-more]')!.click()
+      await nextTick()
+      expect(zone.style.getPropertyValue('--qf-grid-columns')).toBe('5')
+      expect(labelsIn(zone)).toEqual(['D1', 'D2', 'D3', 'D4', 'M1'])
+      expect(labelsIn(panel)).toEqual(['M2', 'M3'])
+      expect($('[data-test=query-filter-actions]')!.className).toContain('order-last')
+      expect($$('[data-test=query-field]')).toHaveLength(7)
+
+      $('[data-test=qf-more]')!.click()
+      await nextTick()
+      expect(labelsIn(zone)).toEqual(['D1', 'D2', 'D3'])
+      expect(labelsIn(panel)).toEqual(['D4', 'M1', 'M2', 'M3'])
+      expect($('[data-test=qf-badge]')!.textContent!.trim()).toBe('1')
+      expect($$('[data-test=query-field]')).toHaveLength(7)
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('click outside and Escape close the panel; the Select listbox counts as inside', async () => {

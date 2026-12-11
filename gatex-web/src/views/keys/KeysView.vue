@@ -27,19 +27,17 @@
           />
         </template>
       </QueryField>
-      <template #more>
-        <QueryField :label="t('keys.filter.group')" :active="list.applied.value.group_id !== null">
-          <template #default="{ id }">
-            <GxSelect
-              :id="id"
-              :model-value="list.filters.group_id"
-              :options="groupFilterOptions"
-              :searchable="false"
-              @update:model-value="(v) => list.apply({ group_id: v === null || v === '' ? null : Number(v) })"
-            />
-          </template>
-        </QueryField>
-      </template>
+      <QueryField :label="t('keys.filter.group')" :active="list.applied.value.group_id !== null">
+        <template #default="{ id }">
+          <GxSelect
+            :id="id"
+            :model-value="list.filters.group_id"
+            :options="groupFilterOptions"
+            :searchable="false"
+            @update:model-value="(v) => list.apply({ group_id: v === null || v === '' ? null : Number(v) })"
+          />
+        </template>
+      </QueryField>
       <template #extra>
         <GxButton variant="primary" :disabled="!canCreate" :title="createHint" data-test="create-key" @click="openCreate">
           <template #icon><GxIcon name="plus" /></template>
