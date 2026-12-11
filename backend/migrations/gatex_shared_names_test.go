@@ -37,7 +37,8 @@ func TestMigrationsAfterTheRenameUseTheNewNames(t *testing.T) {
 		} else if m := gatexNumber.FindStringSubmatch(name); m != nil {
 			n, err := strconv.Atoi(m[1])
 			require.NoError(t, err)
-			if n <= 33 {
+			// 0033 and 0034 are the ones that move GateX into AIStack's tables.
+			if n <= 34 {
 				continue
 			}
 		}

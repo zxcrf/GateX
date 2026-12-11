@@ -5,7 +5,7 @@
 #
 # Both databases on one PostgreSQL 15+; connect as its administrator through the usual PG* variables. Before:
 #   - both applications are stopped, and both databases backed up;
-#   - GateX's database has run its own migrations up to gatex_0033, AIStack's the one that adds GateX's fields.
+#   - GateX's database has run its own migrations up to gatex_0034, AIStack's the two that add GateX's fields.
 # After: GateX connects to AISTACK_DB as GATEX_ROLE, which owns GateX's tables and may only read and write (not
 # alter) AIStack's. GATEX_DB is left as it was: going back is pointing GateX at it again.
 #
@@ -21,21 +21,24 @@ echo "working in $work"
 g() { psql -X -q -v ON_ERROR_STOP=1 -At -d "$GATEX_DB" "$@"; }
 a() { psql -X -q -v ON_ERROR_STOP=1 -At -d "$AISTACK_DB" "$@"; }
 
-[ "$(g -c "SELECT count(*) FROM schema_migrations WHERE filename = 'gatex_0033_shared_identity.sql'")" = 1 ] ||
-  { echo "$GATEX_DB has not run gatex_0033_shared_identity.sql" >&2; exit 1; }
-[ "$(a -c "SELECT count(*) FROM information_schema.columns WHERE table_name = 'team_memberships' AND column_name = 'gateway_user_id'")" = 1 ] ||
-  { echo "$AISTACK_DB has not run AIStack's add_gatex_identity_fields migration" >&2; exit 1; }
+[ "$(g -c "SELECT count(*) FROM schema_migrations WHERE filename = 'gatex_0034_shared_audit.sql'")" = 1 ] ||
+  { echo "$GATEX_DB has not run gatex_0034_shared_audit.sql" >&2; exit 1; }
+[ "$(a -c "SELECT count(*) FROM information_schema.columns WHERE table_name IN ('team_memberships', 'audit_logs') AND column_name = 'gateway_user_id'")" = 2 ] ||
+  { echo "$AISTACK_DB has not run AIStack's add_gatex_identity_fields and add_gatex_audit_fields migrations" >&2; exit 1; }
 [ "$(a -c "SELECT count(*) FROM pg_class WHERE relname = 'gatex_gateway_users'")" = 0 ] ||
   { echo "$AISTACK_DB already has GateX's tables" >&2; exit 1; }
 same=$( (g -c "SELECT relname FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r','p','v','m','S')" | sort
   a -c "SELECT relname FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r','p','v','m','S')" | sort) |
-  sort | uniq -d | grep -vxE 'users|teams|team_memberships|(users|teams|team_memberships)_gatex_id_seq' || true)
+  sort | uniq -d | grep -vxE '(users|teams|team_memberships|audit_logs)(_gatex_id_seq)?' || true)
 [ -z "$same" ] || { echo "both databases have: $same" >&2; exit 1; }
 
-echo "1/5 reading people, teams and memberships"
+echo "1/5 reading people, teams, memberships and the audit log"
 users="gatex_id,username,email,display_name,password_hash,system_role,status,disabled_reason,must_change_password,last_login_at,is_vip,vip_granted_at,created_at,updated_at,deleted_at"
 teams="gatex_id,code,name,gatex_parent_id,gatex_kind,status,path,depth,created_at,updated_at,deleted_at"
 members="gatex_id,gatex_user_id,gatex_team_id,gatex_role,gatex_status,gateway_user_id,created_by_gatex_id,created_at,updated_at,deleted_at,purged_at"
+# What GateX wrote; the table's trigger works out the rest again, with AIStack's people and teams.
+audit="source,occurred_at,gateway_user_id,actor_email,actor_role,auth_method,credential_masked,action,method,path,request_id,client_ip,user_agent,request_body,http_status,latency_ms,metadata"
+g -c "\\copy (SELECT $audit FROM audit_logs WHERE source = 'gatex' ORDER BY gatex_id) TO '$work/audit'"
 g -c "\\copy (SELECT $users FROM users) TO '$work/users'"
 g -c "\\copy (SELECT $teams FROM teams) TO '$work/teams'"
 g -c "\\copy (SELECT $members FROM team_memberships WHERE gateway_user_id IS NOT NULL) TO '$work/members'"
@@ -43,13 +46,14 @@ next() { g -c "SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value EN
 
 echo "2/5 merging them into AIStack's tables"
 {
-  for x in "users $users" "teams $teams" "members $members"; do
+  for x in "users $users" "teams $teams" "members $members" "audit $audit"; do
     set -- $x
-    table=$1; [ "$table" = members ] && table=team_memberships
+    case $1 in members) table=team_memberships ;; audit) table=audit_logs ;; *) table=$1 ;; esac
     echo "CREATE TEMP TABLE gx_$1 AS SELECT $2 FROM public.$table LIMIT 0;"
     echo "\\copy gx_$1 FROM '$work/$1'"
   done
   cat "$here/identity.sql"
+  echo "INSERT INTO audit_logs ($audit) SELECT $audit FROM gx_audit;"
 } >"$work/merge.sql"
 a -1 -v users_next="$(next users)" -v teams_next="$(next teams)" -v members_next="$(next team_memberships)" -f "$work/merge.sql" >/dev/null
 
@@ -62,13 +66,14 @@ SELECT format('GRANT CREATE, TEMPORARY ON DATABASE %I TO %I', current_database()
 GRANT SELECT, INSERT, UPDATE, REFERENCES ON users, teams, team_memberships TO :"role";
 -- The sign-in both share (GATEX_SHARED_SESSION_*).
 GRANT SELECT, INSERT, UPDATE ON auth_refresh_tokens TO :"role";
-GRANT USAGE, SELECT ON SEQUENCE users_gatex_id_seq, teams_gatex_id_seq, team_memberships_gatex_id_seq TO :"role";
+GRANT SELECT, INSERT, DELETE ON audit_logs TO :"role";
+GRANT USAGE, SELECT ON SEQUENCE users_gatex_id_seq, teams_gatex_id_seq, team_memberships_gatex_id_seq, audit_logs_gatex_id_seq TO :"role";
 SQL
 
 echo "4/5 copying GateX's other tables"
-pg_dump -Fc -O -x -T public.users -T public.teams -T public.team_memberships -f "$work/gatex.dump" "$GATEX_DB"
+pg_dump -Fc -O -x -T public.users -T public.teams -T public.team_memberships -T public.audit_logs -f "$work/gatex.dump" "$GATEX_DB"
 pg_restore -l "$work/gatex.dump" |
-  grep -vE 'FUNCTION public (sync_gatex_(user|team|membership)|move_team_descendants)\(|SCHEMA - public|COMMENT - SCHEMA public' >"$work/list"
+  grep -vE 'FUNCTION public (sync_gatex_(user|team|membership|audit)|move_team_descendants)\(|SCHEMA - public|COMMENT - SCHEMA public' >"$work/list"
 pg_restore -d "$AISTACK_DB" -O -x --role="$GATEX_ROLE" --exit-on-error -L "$work/list" "$work/gatex.dump"
 
 echo "5/5 GateX's rules on AIStack's tables"

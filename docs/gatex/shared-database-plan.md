@@ -3,7 +3,8 @@
 2026-12-10 决定：
 
 - 用户、团队、成员以 AIStack 的表为准，GateX 靠齐；缺的字段补到 AIStack 的表上。
-- 同一个库、同一个 schema，只给重名的两张表改名：`users` → `gatex_gateway_users`，`audit_logs` → `gatex_audit_logs`。
+- 同一个库、同一个 schema。
+- **两边有的同一种数据只有一张表**（12-11）：字段不够就加，两边都能读写。现在 GateX 是入口，GateX 写、AIStack 读；以后 AIStack 是入口就反过来。审计日志因此合成一张；网关账户 AIStack 没有，仍单独一张（`gatex_gateway_users`）。
 - 建人、建团队、加成员只在 GateX 做。
 - 全部在测试环境测好后再升级生产（DMZ）。
 - Portal 菜单由接口按角色提供（见 portal-configuration.md 6.1）。
@@ -17,12 +18,14 @@
 | 用户 | AIStack `users` | 视图 `gatex_users` |
 | 团队 | AIStack `teams` | 视图 `gatex_teams` |
 | 团队成员 | AIStack `team_memberships` | 视图 `gatex_members` |
-| 网关账户 | `gatex_gateway_users`（sub2api 原来的 `users`） | 直接 |
+| 审计日志 | AIStack `audit_logs` | 直接 |
+| 网关账户 | `gatex_gateway_users`（sub2api 原来的 `users`），GateX 专用 | 直接 |
 
-- 网关账户不能并进 `users`：一个人在每个团队各有一个，余额、密钥、用量都记在上面。
+- 网关账户不是用户名单：一个人在每个团队各有一个，余额、密钥、用量都记在上面，和成员一一对应（`team_memberships.gateway_user_id`）。
+- 审计：GateX 写的行 `source = 'gatex'`，AIStack 要的人、团队、类别、结果由触发器 `sync_gatex_audit` 补。两边的审计页都列出全部记录。GateX 按保留期清理和「清空」只删自己写的；AIStack 按它的保留期（默认 180 天）清理全部。
 - 三个视图是只列字段的简单视图，可直接增删改、可加行锁，所以 GateX 原有的 SQL 基本没动。
 - 两边不同的写法（uuid 与整数编号、root 与 system_root、removed 与 deleted_at 等）由表上的触发器保持一致，AIStack 现有代码不用改。
-- 字段和触发器的定义有两份，内容必须一致：AIStack 的 `*_add_gatex_identity_fields.sql`，和 GateX 的 `gatex_0033_shared_identity.sql`（GateX 单独部署时自带这三张表）。
+- 字段和触发器的定义有两份，内容必须一致：AIStack 的 `*_add_gatex_identity_fields.sql`，和 GateX 的 `gatex_0033_shared_identity.sql`（GateX 单独部署时自带这三张表）；审计同理，是 `*_add_gatex_audit_fields.sql` 和 `gatex_0034_shared_audit.sql`。
 
 ## 2. 合库步骤
 
@@ -35,7 +38,9 @@
 
 `merge.sh` 不改 GateX 原来的库，回退就是把连接改回去；合库之后产生的数据会丢。
 
-GateX 的账号只能读写 AIStack 那三张表的数据，不能改表结构，也看不到 AIStack 的其他表。
+GateX 的账号只能读写上面共用的表，不能改表结构，也看不到 AIStack 的其他表（除了共用登录的 `auth_refresh_tokens`）。
+
+已经合过库的环境升级到 `gatex_0034`：两边停机、备份，先启动新版 AIStack（补字段），再用数据库管理员账号执行该文件开头的两条 `GRANT`，最后启动 GateX（把 `gatex_audit_logs` 并进去再删掉）。
 
 ## 3. 要注意的
 
@@ -53,5 +58,5 @@ GateX 的账号只能读写 AIStack 那三张表的数据，不能改表结构�
 | 测试环境合库 | 完成（2026-12-10，GateX `b3ba2b525`、AIStack `488b24f96`） |
 | 建人只在 GateX：AIStack 关入口、补建钱包和 GPUStack 账号 | 未做 |
 | 登录：两边共用登录状态，去掉单点登录（portal-deployment.md 5.7） | 测试环境已部署（GateX `3547216ed`、AIStack `5983b35cf`），待人工登录验证 |
-| 审计：GateX 的管理操作写进 AIStack 的 `audit_logs` | 未做 |
+| 审计：两边用同一张 `audit_logs` | 完成 |
 | 生产（DMZ） | 等测试环境跑稳 |

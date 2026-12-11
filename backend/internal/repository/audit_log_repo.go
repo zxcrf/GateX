@@ -8,12 +8,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/gatex/auditlog"
 	"github.com/Wei-Shaw/sub2api/internal/service"
-	"github.com/lib/pq"
 )
 
 // auditLogRepository 审计日志仓储（raw SQL，append-only）。
 // 刻意不实现单条删除：审计日志只允许追加、按保留期批量清理、以及带 2FA 的全量清空。
+//
+// 审计表 audit_logs 与 AIStack 共用：查询看到两边的记录，清理和清空只动 GateX 写的。
 type auditLogRepository struct {
 	db *sql.DB
 }
@@ -23,39 +25,17 @@ func NewAuditLogRepository(db *sql.DB) service.AuditLogRepository {
 	return &auditLogRepository{db: db}
 }
 
-const auditLogInsertColumns = `created_at, actor_user_id, actor_email, actor_role, auth_method,
-credential_masked, action, method, path, request_id, client_ip, user_agent,
-request_body, status_code, latency_ms, extra`
-
-func auditLogInsertValues(log *service.AuditLog) []any {
-	createdAt := log.CreatedAt
-	if createdAt.IsZero() {
-		createdAt = time.Now().UTC()
+func auditLogEntry(log *service.AuditLog) *auditlog.Entry {
+	e := &auditlog.Entry{
+		CreatedAt: log.CreatedAt, ActorEmail: log.ActorEmail, ActorRole: log.ActorRole, AuthMethod: log.AuthMethod,
+		CredentialMasked: log.CredentialMasked, Action: log.Action, Method: log.Method, Path: log.Path,
+		RequestID: log.RequestID, ClientIP: log.ClientIP, UserAgent: log.UserAgent, RequestBody: log.RequestBody,
+		StatusCode: log.StatusCode, LatencyMs: log.LatencyMs, Extra: log.Extra,
 	}
-	extraJSON := "{}"
-	if len(log.Extra) > 0 {
-		if encoded, err := json.Marshal(log.Extra); err == nil {
-			extraJSON = string(encoded)
-		}
+	if log.ActorUserID != nil {
+		e.ActorUserID = *log.ActorUserID
 	}
-	return []any{
-		createdAt.UTC(),
-		nullInt64Ptr(log.ActorUserID),
-		truncateString(log.ActorEmail, 255),
-		truncateString(log.ActorRole, 32),
-		truncateString(log.AuthMethod, 32),
-		truncateString(log.CredentialMasked, 160),
-		truncateString(log.Action, 128),
-		truncateString(log.Method, 16),
-		truncateString(log.Path, 512),
-		truncateString(log.RequestID, 64),
-		truncateString(log.ClientIP, 64),
-		truncateString(log.UserAgent, 512),
-		log.RequestBody,
-		log.StatusCode,
-		log.LatencyMs,
-		extraJSON,
-	}
+	return e
 }
 
 func (r *auditLogRepository) BatchInsert(ctx context.Context, logs []*service.AuditLog) (int64, error) {
@@ -70,41 +50,19 @@ func (r *auditLogRepository) BatchInsert(ctx context.Context, logs []*service.Au
 	if err != nil {
 		return 0, err
 	}
-	stmt, err := tx.PrepareContext(ctx, pq.CopyIn(
-		"gatex_audit_logs",
-		"created_at", "actor_user_id", "actor_email", "actor_role", "auth_method",
-		"credential_masked", "action", "method", "path", "request_id", "client_ip", "user_agent",
-		"request_body", "status_code", "latency_ms", "extra",
-	))
-	if err != nil {
-		_ = tx.Rollback()
-		return 0, err
-	}
-
 	var inserted int64
 	for _, log := range logs {
 		if log == nil {
 			continue
 		}
-		if _, err := stmt.ExecContext(ctx, auditLogInsertValues(log)...); err != nil {
-			_ = stmt.Close()
+		if err := auditlog.Insert(ctx, tx, auditLogEntry(log)); err != nil {
 			_ = tx.Rollback()
-			return inserted, err
+			return 0, err
 		}
 		inserted++
 	}
-
-	if _, err := stmt.ExecContext(ctx); err != nil {
-		_ = stmt.Close()
-		_ = tx.Rollback()
-		return inserted, err
-	}
-	if err := stmt.Close(); err != nil {
-		_ = tx.Rollback()
-		return inserted, err
-	}
 	if err := tx.Commit(); err != nil {
-		return inserted, err
+		return 0, err
 	}
 	return inserted, nil
 }
@@ -116,11 +74,14 @@ func (r *auditLogRepository) Insert(ctx context.Context, log *service.AuditLog) 
 	if log == nil {
 		return fmt.Errorf("nil audit log")
 	}
-	query := `INSERT INTO gatex_audit_logs (` + auditLogInsertColumns + `)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`
-	_, err := r.db.ExecContext(ctx, query, auditLogInsertValues(log)...)
-	return err
+	return auditlog.Insert(ctx, r.db, auditLogEntry(log))
 }
+
+// AIStack 的记录没有邮箱，取操作者的。
+const (
+	auditLogFrom  = "audit_logs l LEFT JOIN users u ON u.id = l.actor_user_id"
+	auditLogEmail = "COALESCE(NULLIF(l.actor_email, ''), u.email, l.actor_username)"
+)
 
 func buildAuditLogsWhere(filter *service.AuditLogFilter) (string, []any) {
 	clauses := make([]string, 0, 10)
@@ -129,19 +90,19 @@ func buildAuditLogsWhere(filter *service.AuditLogFilter) (string, []any) {
 
 	if filter.StartTime != nil {
 		args = append(args, filter.StartTime.UTC())
-		clauses = append(clauses, "l.created_at >= $"+itoa(len(args)))
+		clauses = append(clauses, "l.occurred_at >= $"+itoa(len(args)))
 	}
 	if filter.EndTime != nil {
 		args = append(args, filter.EndTime.UTC())
-		clauses = append(clauses, "l.created_at <= $"+itoa(len(args)))
+		clauses = append(clauses, "l.occurred_at <= $"+itoa(len(args)))
 	}
 	if filter.ActorUserID != nil {
 		args = append(args, *filter.ActorUserID)
-		clauses = append(clauses, "l.actor_user_id = $"+itoa(len(args)))
+		clauses = append(clauses, "l.gateway_user_id = $"+itoa(len(args)))
 	}
 	if v := strings.TrimSpace(filter.ActorEmail); v != "" {
 		args = append(args, "%"+escapeLikePattern(v)+"%")
-		clauses = append(clauses, "l.actor_email ILIKE $"+itoa(len(args)))
+		clauses = append(clauses, auditLogEmail+" ILIKE $"+itoa(len(args)))
 	}
 	if v := strings.TrimSpace(filter.AuthMethod); v != "" {
 		args = append(args, v)
@@ -157,42 +118,42 @@ func buildAuditLogsWhere(filter *service.AuditLogFilter) (string, []any) {
 	}
 	if v := strings.TrimSpace(filter.ClientIP); v != "" {
 		args = append(args, v)
-		clauses = append(clauses, "l.client_ip = $"+itoa(len(args)))
+		clauses = append(clauses, "host(l.client_ip) = $"+itoa(len(args)))
 	}
 	if filter.Success != nil {
 		if *filter.Success {
-			clauses = append(clauses, "l.status_code < 400")
+			clauses = append(clauses, "l.http_status < 400")
 		} else {
-			clauses = append(clauses, "l.status_code >= 400")
+			clauses = append(clauses, "l.http_status >= 400")
 		}
 	}
 	if v := strings.TrimSpace(filter.Query); v != "" {
 		args = append(args, "%"+escapeLikePattern(v)+"%")
 		idx := itoa(len(args))
-		clauses = append(clauses, "(l.path ILIKE $"+idx+" OR l.action ILIKE $"+idx+" OR l.actor_email ILIKE $"+idx+")")
+		clauses = append(clauses, "(l.path ILIKE $"+idx+" OR l.action ILIKE $"+idx+" OR "+auditLogEmail+" ILIKE $"+idx+")")
 	}
 
 	return "WHERE " + strings.Join(clauses, " AND "), args
 }
 
 const auditLogSelectColumns = `
-  l.id,
-  l.created_at,
-  l.actor_user_id,
-  COALESCE(l.actor_email, ''),
-  COALESCE(l.actor_role, ''),
-  COALESCE(l.auth_method, ''),
-  COALESCE(l.credential_masked, ''),
-  COALESCE(l.action, ''),
-  COALESCE(l.method, ''),
-  COALESCE(l.path, ''),
-  COALESCE(l.request_id, ''),
-  COALESCE(l.client_ip, ''),
-  COALESCE(l.user_agent, ''),
-  COALESCE(l.request_body, ''),
-  l.status_code,
+  l.gatex_id,
+  l.occurred_at,
+  l.gateway_user_id,
+  ` + auditLogEmail + `,
+  l.actor_role,
+  l.auth_method,
+  l.credential_masked,
+  l.action,
+  l.method,
+  l.path,
+  l.request_id,
+  COALESCE(host(l.client_ip), ''),
+  l.user_agent,
+  l.request_body,
+  l.http_status,
   l.latency_ms,
-  COALESCE(l.extra::text, '{}')`
+  l.metadata::text`
 
 func scanAuditLogRow(scan func(dest ...any) error) (*service.AuditLog, error) {
 	item := &service.AuditLog{}
@@ -254,7 +215,7 @@ func (r *auditLogRepository) List(ctx context.Context, filter *service.AuditLogF
 	}
 
 	where, args := buildAuditLogsWhere(filter)
-	countSQL := "SELECT COUNT(*) FROM gatex_audit_logs l " + where
+	countSQL := "SELECT COUNT(*) FROM " + auditLogFrom + " " + where
 	var total int
 	if err := r.db.QueryRowContext(ctx, countSQL, args...).Scan(&total); err != nil {
 		return nil, err
@@ -262,8 +223,8 @@ func (r *auditLogRepository) List(ctx context.Context, filter *service.AuditLogF
 
 	offset := (page - 1) * pageSize
 	argsWithLimit := append(args, pageSize, offset)
-	query := "SELECT" + auditLogSelectColumns + "\nFROM gatex_audit_logs l\n" + where + `
-ORDER BY l.created_at DESC, l.id DESC
+	query := "SELECT" + auditLogSelectColumns + "\nFROM " + auditLogFrom + "\n" + where + `
+ORDER BY l.occurred_at DESC, l.gatex_id DESC
 LIMIT $` + itoa(len(args)+1) + ` OFFSET $` + itoa(len(args)+2)
 
 	rows, err := r.db.QueryContext(ctx, query, argsWithLimit...)
@@ -298,7 +259,7 @@ func (r *auditLogRepository) GetByID(ctx context.Context, id int64) (*service.Au
 	if r == nil || r.db == nil {
 		return nil, fmt.Errorf("nil audit log repository")
 	}
-	query := "SELECT" + auditLogSelectColumns + "\nFROM gatex_audit_logs l WHERE l.id = $1"
+	query := "SELECT" + auditLogSelectColumns + "\nFROM " + auditLogFrom + " WHERE l.gatex_id = $1"
 	row := r.db.QueryRowContext(ctx, query, id)
 	item, err := scanAuditLogRow(row.Scan)
 	if err != nil {
@@ -315,7 +276,7 @@ func (r *auditLogRepository) Count(ctx context.Context) (int64, error) {
 		return 0, fmt.Errorf("nil audit log repository")
 	}
 	var total int64
-	if err := r.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM gatex_audit_logs").Scan(&total); err != nil {
+	if err := r.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM audit_logs WHERE source = $1", auditlog.Source).Scan(&total); err != nil {
 		return 0, err
 	}
 	return total, nil
@@ -325,7 +286,7 @@ func (r *auditLogRepository) TruncateAll(ctx context.Context) error {
 	if r == nil || r.db == nil {
 		return fmt.Errorf("nil audit log repository")
 	}
-	_, err := r.db.ExecContext(ctx, "TRUNCATE TABLE gatex_audit_logs")
+	_, err := r.db.ExecContext(ctx, "DELETE FROM audit_logs WHERE source = $1", auditlog.Source)
 	return err
 }
 
@@ -338,31 +299,11 @@ func (r *auditLogRepository) DeleteBefore(ctx context.Context, cutoff time.Time,
 	}
 	res, err := r.db.ExecContext(ctx, `
 WITH batch AS (
-  SELECT id FROM gatex_audit_logs WHERE created_at < $1 ORDER BY id LIMIT $2
+  SELECT id FROM audit_logs WHERE occurred_at < $1 AND source = $3 ORDER BY occurred_at LIMIT $2
 )
-DELETE FROM gatex_audit_logs WHERE id IN (SELECT id FROM batch)`, cutoff.UTC(), batchSize)
+DELETE FROM audit_logs WHERE id IN (SELECT id FROM batch)`, cutoff.UTC(), batchSize, auditlog.Source)
 	if err != nil {
 		return 0, err
 	}
 	return res.RowsAffected()
-}
-
-func nullInt64Ptr(v *int64) any {
-	if v == nil || *v <= 0 {
-		return nil
-	}
-	return *v
-}
-
-func truncateString(s string, max int) string {
-	s = strings.TrimSpace(s)
-	if len(s) <= max {
-		return s
-	}
-	// 按字节截断可能切断多字节字符，按 rune 处理。
-	runes := []rune(s)
-	for len(string(runes)) > max && len(runes) > 0 {
-		runes = runes[:len(runes)-1]
-	}
-	return string(runes)
 }
