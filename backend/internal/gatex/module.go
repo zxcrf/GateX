@@ -108,9 +108,9 @@ type ModuleDeps struct {
 	// (syssettings). Optional: nil leaves GET/PATCH /admin/settings unmounted.
 	SystemSettings syssettings.Store
 
-	// KeyImporter is upstream's API key service, for the platform admin's key
-	// import (POST /admin/members/:id/keys). Optional: without it that route
-	// answers 503.
+	// KeyImporter is upstream's API key service, for the platform admin's writes
+	// to members' keys (POST /admin/members/:id/keys, PATCH and DELETE
+	// /admin/keys/:id). Optional: without it those routes answer 503.
 	KeyImporter teamsvc.KeyImporter
 
 	// Upstream middleware and limiters used by the routes.
@@ -378,9 +378,21 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 	if err != nil {
 		return nil, fmt.Errorf("gatex: auth service: %w", err)
 	}
+	var trustForwardedIP func() bool
+	if d.Config != nil {
+		trustForwardedIP = d.Config.TrustForwardedIPForAPIKeyACL
+	}
+	// The grants snapshot before the team service: a key's model scope written
+	// there reloads it (here and, through Redis, on the other instances).
+	gopt := o.Grants
+	if gopt.Logger == nil {
+		gopt.Logger = o.Logger
+	}
+	gr := grants.New(d.DB, d.Redis, gopt)
 	team, err := teamsvc.New(st, teamsvc.Deps{Users: d.Users, Admin: d.Admin, Sessions: d.Auth, Settings: d.Settings,
 		APIKeys: d.APIKeys, AuthCache: d.AuthCache, BillingCache: d.BillingCache, PersonSessions: auth, RedeemCodes: d.RedeemCodes,
-		Quotas: d.Quotas, QuotaCache: d.QuotaCache, KeyImporter: d.KeyImporter})
+		Quotas: d.Quotas, QuotaCache: d.QuotaCache, KeyImporter: d.KeyImporter, TrustForwardedIP: trustForwardedIP,
+		GrantsChanged: gr.Changed})
 	if err != nil {
 		return nil, fmt.Errorf("gatex: team service: %w", err)
 	}
@@ -433,11 +445,7 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		sys = m.sysSettings
 		smtp = m.sysSettings
 	}
-	gopt := o.Grants
-	if gopt.Logger == nil {
-		gopt.Logger = o.Logger
-	}
-	m.Grants = grants.New(d.DB, d.Redis, gopt)
+	m.Grants = gr
 	if d.Accounts != nil {
 		if m.Catalog, err = catalog.New(d.DB, d.Accounts, d.CatalogUpstream, o.Logger); err != nil {
 			return nil, fmt.Errorf("gatex: catalog: %w", err)

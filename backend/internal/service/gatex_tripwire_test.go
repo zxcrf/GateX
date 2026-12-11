@@ -548,7 +548,7 @@ func TestGatexTripwire_ModelGrantHooks(t *testing.T) {
 	require.Equal(t, 1, strings.Count(string(routes), "middleware.GroupModelAllowlist()"), "the allowlist is built once, wrapped")
 	ws, err := os.ReadFile("../handler/openai_gateway_handler.go")
 	require.NoError(t, err)
-	require.Equal(t, 1, strings.Count(string(ws), "blockedModelAllowlistCandidate(middleware2.GatexProjectGroup(apiKey.Group, apiKey.UserID), candidates)"))
+	require.Equal(t, 1, strings.Count(string(ws), "blockedModelAllowlistCandidate(middleware2.GatexProjectGroup(apiKey.Group, apiKey.UserID, apiKey.ID), candidates)"))
 	require.Equal(t, 3, strings.Count(string(ws), "blockedModelAllowlistCandidate("),
 		"the definition, the first frame (gin-key copy) and later turns (re-projected)")
 	// The route a composite call is served through: checked in both composite

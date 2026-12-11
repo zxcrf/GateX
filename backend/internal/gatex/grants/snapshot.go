@@ -8,6 +8,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/lib/pq"
+
 	"github.com/Wei-Shaw/sub2api/internal/gatex/store"
 )
 
@@ -28,8 +30,18 @@ type snapshot struct {
 	own map[int64][]string
 	// aliases: every alias as the last reconciliation applied it -> the code
 	// its route rewrites a call to (gatex_public_gateway.applied_summary).
-	aliases  map[string]string
+	aliases map[string]string
+	// keys: the model scopes of live keys (gatex_key_model_scopes, #58).
+	keys     map[int64]keyScope
 	loadedAt time.Time
+}
+
+// keyScope is one key's model scope: the codes it is limited to, and its
+// owner's allowlist narrowed to them (computed at load).
+type keyScope struct {
+	user  int64
+	codes map[string]struct{}
+	allow []string
 }
 
 // allowlist returns the codes of one user (shared, read-only).
@@ -43,6 +55,59 @@ func (s *snapshot) allowlist(userID int64) []string {
 	return s.public
 }
 
+// keyAllowlist returns what one key of userID may call (shared, read-only):
+// the user's allowlist, narrowed to the key's scope when it has one. A key
+// presented with another user than its owner is narrowed all the same.
+func (s *snapshot) keyAllowlist(userID, keyID int64) []string {
+	ks, ok := s.keys[keyID]
+	if !ok {
+		return s.allowlist(userID)
+	}
+	if ks.user == userID {
+		return ks.allow
+	}
+	return s.narrow(s.allowlist(userID), ks.codes)
+}
+
+// narrow keeps the names of names that are one of codes or an alias of one.
+func (s *snapshot) narrow(names []string, codes map[string]struct{}) []string {
+	out := make([]string, 0, len(codes))
+	for _, n := range names {
+		if _, ok := codes[n]; ok {
+			out = append(out, n)
+		} else if code, alias := s.aliases[n]; alias {
+			if _, ok := codes[code]; ok {
+				out = append(out, n)
+			}
+		}
+	}
+	return slices.Clip(out)
+}
+
+// loadKeyScopes reads the scopes of live keys and narrows each to its owner's
+// allowlist (after the allowlists are built).
+func (s *snapshot) loadKeyScopes(ctx context.Context, tx *sql.Tx) error {
+	rows, err := tx.QueryContext(ctx, `SELECT s.key_id, k.user_id, s.models FROM gatex_key_model_scopes s
+JOIN api_keys k ON k.id = s.key_id AND k.deleted_at IS NULL`)
+	if err != nil {
+		return fmt.Errorf("gatex grants: key scopes: %w", err)
+	}
+	for rows.Next() {
+		var keyID, userID int64
+		var models []string
+		if err := rows.Scan(&keyID, &userID, pq.Array(&models)); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		codes := make(map[string]struct{}, len(models))
+		for _, m := range models {
+			codes[m] = struct{}{}
+		}
+		s.keys[keyID] = keyScope{user: userID, codes: codes, allow: s.narrow(s.allowlist(userID), codes)}
+	}
+	return closeRows(rows)
+}
+
 // loadSnapshot reads one consistent view (a read-only repeatable-read
 // transaction).
 func loadSnapshot(ctx context.Context, db *sql.DB) (*snapshot, error) {
@@ -51,7 +116,7 @@ func loadSnapshot(ctx context.Context, db *sql.DB) (*snapshot, error) {
 		return nil, fmt.Errorf("gatex grants: snapshot: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	snap := &snapshot{public: []string{}, active: map[int64]struct{}{}, own: map[int64][]string{}, aliases: map[string]string{}}
+	snap := &snapshot{public: []string{}, active: map[int64]struct{}{}, own: map[int64][]string{}, aliases: map[string]string{}, keys: map[int64]keyScope{}}
 	// The aliases as the last reconciliation applied them (alias -> code):
 	// what their routes rewrite a call to. Written by the same run that writes
 	// the routes, after them; a change of it is logged (gatex_0024).
@@ -156,6 +221,9 @@ ORDER BY m.native_user_id, gm.code`)
 	for id, codes := range snap.own {
 		snap.own[id] = slices.Clip(codes)
 	}
+	if err := snap.loadKeyScopes(ctx, tx); err != nil {
+		return nil, err
+	}
 	return snap, tx.Commit()
 }
 
@@ -177,7 +245,10 @@ func loadPublicGroups(ctx context.Context, db *sql.DB) (int64, int64, error) {
 // highest id of the rows of gatex_grant_changes, an append-only log that
 // statement triggers (migration gatex_0013) write whenever a column the
 // snapshot reads changes (grants, members, teams, GateX and upstream users'
-// status, models' access/status/code, the public group id). It reads no hot
+// status, models' access/status/code, the public group id, the keys' model
+// scopes of gatex_0031). A key deleted upstream leaves its scope in the
+// snapshot until the next refresh, which is harmless: a deleted key does not
+// authenticate, and a key never changes owner. It reads no hot
 // column (balances, login times), and a deletion or a transaction that began
 // before an already visible change still moves it: the count grows when the
 // transaction commits, whatever its ids. Another instance's writes change it,

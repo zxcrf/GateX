@@ -11,7 +11,7 @@
  */
 import type { GrantableModel, GrantHolder } from '../modelGrants'
 import { mockCatalogGrantView, setMockGrantCounter, setMockGrantDropper } from './catalogData'
-import { mockGrantMember, mockScopePath, type TeamActor } from './teamData'
+import { mockGrantMember, mockScopePath, setMockCallableModels, type TeamActor } from './teamData'
 
 interface Req {
   url?: string
@@ -55,6 +55,13 @@ setMockGrantDropper((modelId) => {
 
 /** Test hook: the grants the mock holds. */
 export const mockModelGrants = (): StoredGrant[] => grants.map((g) => ({ ...g }))
+
+/** store.CallableModelCodes: the published models open to everybody, and the granted ones the member holds. */
+setMockCallableModels((memberId) =>
+  mockCatalogGrantView()
+    .filter((m) => m.status === 'published' && (m.access === 'all' || grants.some((g) => g.model_id === m.id && g.member_id === memberId)))
+    .map((m) => m.code)
+)
 
 export function modelGrantRoutes(ctx: GrantsCtx): Record<string, Handler> {
   const fail = ctx.fail

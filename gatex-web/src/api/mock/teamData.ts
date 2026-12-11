@@ -8,7 +8,7 @@
  *  - `failing`: group changes answer 500 GATEX_REVOCATION_OPEN, deletion 500 GATEX_PURGE_INCOMPLETE,
  *    both with a `failed[]` report.
  */
-import { GROUPS, keysOf, lockedKeys } from './userData'
+import { GROUPS, keyScopes, keysOf, lockedKeys, mockKeyOps } from './userData'
 import { maskKey, NO_LATENCY, rankAnswer, rankQuery, rankShape, type MockRankDirectory, type MockRankRow } from './rankingData'
 // Circular with rateData.ts (which reads members from here); both only call each other inside route handlers.
 import { mockRatePolicyOf } from './rateData'
@@ -274,8 +274,40 @@ function keyView(k: ApiKey, m: MMember): TeamKey {
     member_status: m.status,
     team_id: t.id,
     team_code: t.code,
-    team_name: t.name
+    team_name: t.name,
+    models: keyScopes.has(k.id) ? [...keyScopes.get(k.id)!] : null
   }
+}
+
+/**
+ * The models a member can call now (store.CallableModelCodes): set by modelGrantsData.ts, which holds the grants and
+ * reads the catalogue (a setter, as the two import each other).
+ */
+let callableOf: (memberId: number) => string[] = () => []
+export function setMockCallableModels(fn: (memberId: number) => string[]): void {
+  callableOf = fn
+}
+
+/**
+ * teamsvc checkKeyModels: a key's model scope, cleaned (trimmed, deduplicated, at most 500), every code one the member
+ * can call now (matched case-insensitively, kept as the catalogue spells it); else 400 GATEX_KEY_MODELS_INVALID naming
+ * the codes refused. null: the field was not sent.
+ */
+function checkKeyModels(fail: TeamCtx['fail'], memberId: number, raw: unknown): string[] | null {
+  if (raw === undefined || raw === null) return null
+  if (!Array.isArray(raw) || raw.some((x) => typeof x !== 'string')) fail(400, 'GATEX_INVALID_INPUT', 'invalid input')
+  const codes = [...new Set((raw as string[]).map((x) => x.trim()).filter(Boolean))]
+  if (codes.length > 500) fail(400, 'GATEX_INVALID_INPUT', 'invalid input')
+  const callable = new Map(callableOf(memberId).map((c) => [c.toLowerCase(), c]))
+  const refused = codes.filter((c) => !callable.has(c.toLowerCase()))
+  if (refused.length) fail(400, 'GATEX_KEY_MODELS_INVALID', 'the member cannot call some of these models', { models: refused.sort() })
+  return [...new Set(codes.map((c) => callable.get(c.toLowerCase())!))].sort()
+}
+
+/** store.SetKeyModelScope: an empty scope removes it. */
+function setKeyScope(keyId: number, codes: string[]): void {
+  if (codes.length) keyScopes.set(keyId, codes)
+  else keyScopes.delete(keyId)
 }
 
 type MockQuota = Omit<PlatformQuota, 'daily_window_resets_at' | 'weekly_window_resets_at' | 'monthly_window_resets_at'>
@@ -505,6 +537,15 @@ export function teamRoutes(ctx: TeamCtx): Record<string, Handler> {
     const r = scopedMember(c, id)
     if (r.a.memberId === r.m.id && !r.a.platform) fail(403, 'GATEX_SELF_TARGET', 'you cannot target yourself')
     return r
+  }
+  const keyOps = mockKeyOps(fail)
+  /** A key with the membership that owns it, in the actor's scope (out of scope is a 404, as a key that does not exist). */
+  const adminKey = (c: Req) => {
+    const keyId = idOf(c, 'keys')
+    const owner = members.find((x) => !x.purged && keysOf(x.id).some((k) => k.id === keyId))
+    if (!owner) fail(404, 'GATEX_NOT_FOUND', 'not found')
+    const { a, m } = scopedMember(c, owner.id)
+    return { a, m, k: keysOf(m.id).find((k) => k.id === keyId)! }
   }
   const isUpstreamAdmin = (m: MMember) => people.some((p) => p.upstream_role === 'admin' && p.members.some((x) => x.member_id === m.id))
   const holder = (m: MMember) => isUpstreamAdmin(m) && isPlatformRow(m)
@@ -888,18 +929,8 @@ export function teamRoutes(ctx: TeamCtx): Record<string, Handler> {
     },
     'GET /gatex/team/members/:id/keys': (c) => {
       const { m } = scopedMember(c, idOf(c, 'members'))
-      const rows: MemberKey[] = keysOf(m.id).map((k) => ({
-        id: k.id,
-        name: k.name,
-        masked_key: `${k.key.slice(0, 7)}…${k.key.slice(-4)}`,
-        group_id: k.group_id,
-        status: k.status,
-        last_used_at: k.last_used_at,
-        created_at: k.created_at,
-        expires_at: k.expires_at,
-        quota: k.quota,
-        quota_used: k.quota_used
-      }))
+      // handlers_team.go memberKeys answers keyDTO, the same rows as 团队密钥.
+      const rows: MemberKey[] = keysOf(m.id).map((k) => keyView(k, m))
       return paginate(rows, q(c))
     },
     'POST /gatex/team/members/:id/balance': (c, raw) => {
@@ -1184,6 +1215,83 @@ export function teamRoutes(ctx: TeamCtx): Record<string, Handler> {
       key.status = next
       key.updated_at = NOW()
       return keyView(key, owner)
+    },
+
+    /*
+     * The platform administrator's writes to a member's key (handlers_keys.go importKey / patchMemberKey /
+     * deleteMemberKey, teamsvc/key_import.go CreateMemberKey, teamsvc/key_admin.go): upstream's own create /
+     * update / delete on the owner's behalf, past the admin-lock guards. Out of scope is a 404 before the 403.
+     */
+    'POST /gatex/admin/members/:id/keys': (c, raw) => {
+      const { a, m } = scopedMember(c, idOf(c, 'members'))
+      if (!a.platform) fail(403, 'GATEX_PLATFORM_ONLY', 'platform administrator only')
+      const body = (raw ?? {}) as Record<string, unknown>
+      const name = typeof body.name === 'string' ? body.name.trim() : ''
+      if (!name) fail(400, 'GATEX_INVALID_REQUEST', 'Invalid request: name')
+      if (typeof body.group_id !== 'number' || body.group_id <= 0) fail(400, 'GATEX_INVALID_REQUEST', 'Invalid request: group_id')
+      const value = typeof body.key === 'string' ? body.key : ''
+      const expires = typeof body.expires_at === 'string' ? body.expires_at : ''
+      if (expires && !(Date.parse(expires) > Date.now())) fail(400, 'GATEX_INVALID_INPUT', 'invalid input')
+      if (m.status === 'removed') fail(409, 'GATEX_INVALID_STATE', 'invalid state transition')
+      // A value this member already holds is answered as it is (200, nothing created): a repeated import.
+      const held = value ? keysOf(m.id).find((k) => k.key === value) : undefined
+      if (held) return keyView(held, m)
+      // Checked before anything is created: a refused scope creates no key.
+      const models = checkKeyModels(fail, m.id, body.models)
+      const k = keyOps.create(m.id, {
+        name,
+        ...(value ? { custom_key: value } : {}),
+        group_id: body.group_id,
+        quota: body.quota,
+        ip_whitelist: body.ip_whitelist,
+        ip_blacklist: body.ip_blacklist,
+        rate_limit_5h: body.rate_limit_5h,
+        rate_limit_1d: body.rate_limit_1d,
+        rate_limit_7d: body.rate_limit_7d
+      })
+      if (expires) keyOps.update(m.id, k.id, { expires_at: expires }, true)
+      if (models) setKeyScope(k.id, models)
+      // The generated value rides along once; a carried-over value is never echoed.
+      return value ? keyView(k, m) : { ...keyView(k, m), key: k.key }
+    },
+    'PATCH /gatex/admin/keys/:id': (c, raw) => {
+      const { a, m, k } = adminKey(c)
+      if (!a.platform) fail(403, 'GATEX_PLATFORM_ONLY', 'platform administrator only')
+      const body = (raw ?? {}) as Record<string, unknown>
+      // null is "no change", as an absent field; status and the resets are not part of this request.
+      const fields = ['name', 'group_id', 'quota', 'expires_at', 'ip_whitelist', 'ip_blacklist', 'rate_limit_5h', 'rate_limit_1d', 'rate_limit_7d']
+      const change = Object.fromEntries(fields.filter((f) => body[f] !== undefined && body[f] !== null).map((f) => [f, body[f]]))
+      // `models`: [] removes the scope, a list replaces it (teamsvc KeyUpdate.Models).
+      if (Object.keys(change).length === 0 && body.models == null) fail(400, 'GATEX_INVALID_INPUT', 'invalid input')
+      if (typeof change.name === 'string' && change.name.trim() === '') fail(400, 'GATEX_INVALID_INPUT', 'invalid input')
+      if (typeof change.expires_at === 'string' && change.expires_at !== '' && !(Date.parse(change.expires_at) > Date.now())) fail(400, 'GATEX_INVALID_INPUT', 'invalid input')
+      if (m.status === 'removed') fail(409, 'GATEX_INVALID_STATE', 'invalid state transition')
+      // Checked before any write; only the scope changing skips upstream's update.
+      const models = checkKeyModels(fail, m.id, body.models)
+      const saved = Object.keys(change).length ? keyOps.update(m.id, k.id, change, true) : k
+      if (models) setKeyScope(k.id, models)
+      return keyView(saved, m)
+    },
+    'DELETE /gatex/admin/keys/:id': (c) => {
+      const { a, m, k } = adminKey(c)
+      if (!a.platform) fail(403, 'GATEX_PLATFORM_ONLY', 'platform administrator only')
+      // The key as it was.
+      const view = keyView(k, m)
+      keyOps.remove(m.id, k.id, true)
+      return view
+    },
+    /* The choices of a key's model scope (handlers_keys.go memberCallableModels): the models the member can call now. */
+    'GET /gatex/admin/members/:id/models': (c) => {
+      const { a, m } = scopedMember(c, idOf(c, 'members'))
+      if (!a.platform) fail(403, 'GATEX_PLATFORM_ONLY', 'platform administrator only')
+      return { models: [...callableOf(m.id)].sort() }
+    },
+    /* The model scopes of the caller's own keys (handlers_keys.go ownKeyModels), by key id: any team identity. */
+    'GET /gatex/team/me/key-models': (c) => {
+      const a = ctx.actor(c)
+      const keys: Record<string, string[]> = {}
+      for (const k of keysOf(a.memberId)) if (keyScopes.has(k.id)) keys[String(k.id)] = [...keyScopes.get(k.id)!]
+      return { keys }
     },
 
     /* ---- member limits (handlers_keys.go teamLimits / patchMemberLimits / resetMemberQuota) ---- */

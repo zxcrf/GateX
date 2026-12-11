@@ -4,8 +4,10 @@ package gatex_test
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
@@ -184,6 +186,24 @@ func TestHigressImportOverHTTP(t *testing.T) {
 	r = g.call("GET", fmt.Sprintf("/team/model-grants/%d/members", g.x), g.adm, nil)
 	require.Equal(t, 200, r.Status, r.raw)
 	require.Contains(t, r.raw, "13800000001@139.com")
+
+	// Each key keeps what it reached in Higress (Key 级模型限定): k1 the
+	// mapped secret-x and the open pub-model, k2 secret-y only, although 张三
+	// holds both.
+	keyID := func(v string) int64 {
+		t.Helper()
+		var id int64
+		require.NoError(t, g.db.QueryRow(`SELECT id FROM api_keys WHERE key = $1`, v).Scan(&id))
+		return id
+	}
+	kid1, kid2 := keyID(k1), keyID(k2)
+	require.Equal(t, []string{"pub-model", "secret-x"}, g.storedScope(kid1))
+	require.Equal(t, []string{"secret-y"}, g.storedScope(kid2))
+	require.Eventually(t, func() bool {
+		a, _ := g.module.Grants.KeyAllowlist(owner1, kid1)
+		b, _ := g.module.Grants.KeyAllowlist(owner1, kid2)
+		return slices.Equal(a, []string{"pub-model", "secret-x"}) && slices.Equal(b, []string{"secret-y"})
+	}, 5*time.Second, 20*time.Millisecond)
 
 	// Deciding about the key on hold: an owner is required, then it joins 张三.
 	path := fmt.Sprintf("%s/keys/%d", base, id4)

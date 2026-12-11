@@ -232,9 +232,10 @@ func TestAliasesCountUnderTheirStandardModel(t *testing.T) {
 // publicGroupSource names the public group's id; it grants nothing.
 type publicGroupSource struct{ id int64 }
 
-func (s publicGroupSource) PublicGroup() (int64, string, bool) { return s.id, "", true }
-func (s publicGroupSource) Allowlist(int64) ([]string, bool)   { return nil, false }
-func (s publicGroupSource) PublicNames() ([]string, bool)      { return nil, false }
+func (s publicGroupSource) PublicGroup() (int64, string, bool)         { return s.id, "", true }
+func (s publicGroupSource) Allowlist(int64) ([]string, bool)           { return nil, false }
+func (s publicGroupSource) KeyAllowlist(int64, int64) ([]string, bool) { return nil, false }
+func (s publicGroupSource) PublicNames() ([]string, bool)              { return nil, false }
 
 // holdWith is hold with the request context prepared by each of with.
 func holdWith(t *testing.T, tr *Tracker, model string, with ...func(*gin.Context)) func() {

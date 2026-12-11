@@ -92,6 +92,9 @@ func (s *Service) ListTeamKeys(ctx context.Context, a Actor, teamID int64, q Key
 		v.TeamID, v.TeamCode, v.TeamName = r.TeamID, r.TeamCode, r.TeamName
 		out[i] = v
 	}
+	if err := s.withKeyModels(ctx, out); err != nil {
+		return nil, 0, err
+	}
 	return out, total, nil
 }
 
@@ -228,10 +231,13 @@ func (s *Service) SetKeyStatus(ctx context.Context, a Actor, keyID int64, status
 	if err != nil {
 		return nil, err
 	}
-	v := keyView(fresh)
-	v.setMember(md)
-	v.AdminLocked = lockedNow[keyID]
-	return &v, nil
+	views := []KeyView{keyView(fresh)}
+	views[0].setMember(md)
+	views[0].AdminLocked = lockedNow[keyID]
+	if err := s.withKeyModels(ctx, views); err != nil {
+		return nil, err
+	}
+	return &views[0], nil
 }
 
 // ErrKeyAdminLocked: the key carries an administrative lock and the actor is its
@@ -268,8 +274,13 @@ func NewKeyStatusGuard(st *store.Store) service.GatexAPIKeyStatusGuard {
 // the same value would yield an active, unlocked key with the same secret.
 // While the locked key exists, upstream's Create refuses its value (ExistsByKey,
 // and the unique index behind it). A lookup failure refuses too (fail closed).
+// The platform administrator's own delete (DeleteMemberKey) is not held: the
+// lock binds the owner, not the platform administrator.
 func NewKeyDeleteGuard(st *store.Store) service.GatexAPIKeyDeleteGuard {
 	return func(ctx context.Context, keyID int64) error {
+		if IsPlatformKeyWrite(ctx) {
+			return nil
+		}
 		locked, err := st.LockedKeys(ctx, []int64{keyID})
 		if err != nil {
 			return infraerrors.ServiceUnavailable("GATEX_KEY_LOCK_UNAVAILABLE", "the key cannot be deleted right now")

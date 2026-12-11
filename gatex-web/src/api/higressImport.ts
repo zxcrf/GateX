@@ -93,6 +93,10 @@ export interface HigressSyncResult {
   keys_created: number
   keys_existing: number
   keys_failed: number
+  /** Keys limited to their own Higress models (the key model scope, #58). */
+  keys_scoped: number
+  /** Keys none of whose models is callable here: left unlimited (they reach every model of their member). */
+  keys_unscoped: number
   grants: number
   /** Shown once: the temporary passwords of the people this round created. */
   passwords: HigressNewPassword[]
@@ -142,8 +146,18 @@ export async function resolveHigressKey(id: number, body: HigressDecision): Prom
   return (await http.patch<HigressKey>(`${H}/keys/${id}`, body)).data
 }
 
-/** The issues a key can be carried over with as it is (only a confirmation is missing): bulk 迁移 is offered for these. */
-export const HIGRESS_BULK_ACCEPTABLE: readonly HigressIssue[] = ['scope_differs', 'name_conflict']
+/**
+ * The issues a key can be carried over with as it is (only a confirmation is missing): bulk 迁移 is offered for these.
+ * The server also accepts scope_differs (higressimport.BulkAcceptable), which holds a key no more since #58: a key
+ * waiting with it waits for another issue too, so 迁移 in bulk would carry nothing over and is not offered.
+ */
+export const HIGRESS_BULK_ACCEPTABLE: readonly HigressIssue[] = ['name_conflict']
+
+/**
+ * Issues that only inform and hold nothing (higressimport.Informational): scope_differs, since each key keeps its own
+ * models as its model scope (#58).
+ */
+export const HIGRESS_INFORMATIONAL: readonly HigressIssue[] = ['scope_differs']
 
 /** One decision for every key on hold with the issue. `ready` is refused for the issues that need a correction per key. */
 export async function resolveHigressBulk(body: { issue: HigressIssue; status: 'ready' | 'skip'; decision: string }): Promise<{ updated: number }> {

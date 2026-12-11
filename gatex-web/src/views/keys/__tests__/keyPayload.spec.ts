@@ -1,8 +1,67 @@
 import { describe, expect, it } from 'vitest'
-import { blankForm, createPayload, customKeyProblem, endOfDayRFC3339, expiresInDays, formFromKey, updatePayload } from '../keyPayload'
+import { adminCreatePayload, adminUpdatePayload, blankForm, createPayload, customKeyProblem, endOfDayRFC3339, expiresInDays, formFromKey, updatePayload } from '../keyPayload'
+import { keyModelsLabel } from '../keyModels'
 import type { ApiKey } from '@/api/types'
 
 const at = (y: number, m: number, d: number, h = 0, min = 0) => new Date(y, m - 1, d, h, min)
+
+describe('a key\'s model scope in the administrator\'s payloads (#58)', () => {
+  const scoped = (models: string[] | null) => formFromKey({ name: 'k', group_id: 1, quota: 0, expires_at: null, rate_limit_5h: 0, rate_limit_1d: 0, rate_limit_7d: 0, ip_whitelist: [], ip_blacklist: [], models })
+
+  it('create sends `models` only when some are checked', () => {
+    expect(adminCreatePayload({ ...blankForm(), name: 'k', group_id: 1 })).not.toHaveProperty('models')
+    expect(adminCreatePayload({ ...blankForm(), name: 'k', group_id: 1, models: ['gpt-5', 'gpt-4o'] }).models).toEqual(['gpt-5', 'gpt-4o'])
+  })
+
+  it('the form loads the scope sorted; null and absent read as not limited', () => {
+    expect(scoped(['gpt-5', 'claude-sonnet-5-5']).models).toEqual(['claude-sonnet-5-5', 'gpt-5'])
+    expect(scoped(null).models).toEqual([])
+  })
+
+  it('update sends `models` only when the set changed (order does not count); [] removes the scope', () => {
+    const before = scoped(['gpt-4o', 'gpt-5'])
+    expect(adminUpdatePayload(before, { ...before, models: ['gpt-5', 'gpt-4o'] })).toEqual({})
+    expect(adminUpdatePayload(before, { ...before, models: ['gpt-5'] })).toEqual({ models: ['gpt-5'] })
+    expect(adminUpdatePayload(before, { ...before, models: [] })).toEqual({ models: [] })
+    expect(adminUpdatePayload(before, { ...before, name: 'n' })).toEqual({ name: 'n' })
+    // the member's own update never carries a scope
+    expect(updatePayload(before, { ...before, models: [] })).toEqual({})
+  })
+
+  it('a list cell: 全部 when not limited, up to two codes spelled out, else counted with every code in the tooltip', () => {
+    const t = (key: string, named?: Record<string, unknown>) => (key === 'adminKeys.models.all' ? '全部' : `${named?.n} 个模型`)
+    expect(keyModelsLabel(null, t)).toEqual({ scoped: false, text: '全部', title: '' })
+    expect(keyModelsLabel([], t)).toEqual({ scoped: false, text: '全部', title: '' })
+    expect(keyModelsLabel(['gpt-5', 'gpt-4o'], t)).toEqual({ scoped: true, text: 'gpt-4o, gpt-5', title: 'gpt-4o\ngpt-5' })
+    expect(keyModelsLabel(['gpt-5', 'gpt-4o', 'claude-sonnet-5-5'], t)).toEqual({ scoped: true, text: '3 个模型', title: 'claude-sonnet-5-5\ngpt-4o\ngpt-5' })
+  })
+})
+
+describe('the platform administrator\'s create payload (POST /admin/members/:id/keys)', () => {
+  it('a generated key sends no `key`; the expiry is the end of the picked local day, as expires_at', () => {
+    const f = { ...blankForm(), name: ' 生产 ', group_id: 2, quota: '50', expires: '2026-12-31', ip_whitelist: ' 10.1.2.0/24 \n\n10.9.9.9 ', ip_blacklist: '10.1.2.66', rate_limit_1d: '20' }
+    expect(adminCreatePayload(f)).toEqual({
+      name: '生产',
+      group_id: 2,
+      quota: 50,
+      expires_at: endOfDayRFC3339('2026-12-31'),
+      ip_whitelist: ['10.1.2.0/24', '10.9.9.9'],
+      ip_blacklist: ['10.1.2.66'],
+      rate_limit_5h: 0,
+      rate_limit_1d: 20,
+      rate_limit_7d: 0
+    })
+  })
+
+  it('a typed-in value goes in `key` (trimmed); no date means no expires_at and never expires_in_days', () => {
+    const p = adminCreatePayload({ ...blankForm(), name: 'k', group_id: 1, key_mode: 'custom', custom_key: ' sk-carried-over-value-123 ' })
+    expect(p.key).toBe('sk-carried-over-value-123')
+    expect(p).not.toHaveProperty('custom_key')
+    expect(p).not.toHaveProperty('expires_at')
+    expect(p).not.toHaveProperty('expires_in_days')
+    expect(p).toMatchObject({ ip_whitelist: [], ip_blacklist: [] })
+  })
+})
 
 describe('expires_in_days (B1)', () => {
   it('counts calendar days from today, whatever the time of day (03:31, picking tomorrow -> 1, +2 -> 2)', () => {

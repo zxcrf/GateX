@@ -130,6 +130,15 @@ type Deps struct {
 	// KeyImporter creates keys with a given value (ImportKey). Optional: without
 	// it ImportKey answers ErrKeyImportUnavailable.
 	KeyImporter KeyImporter
+	// TrustForwardedIP reports whether the gateway takes the client address of
+	// an API key's IP rules from raw forwarding headers
+	// (security.trust_forwarded_ip_for_api_key_acl, live). Optional: only
+	// Preflight reads it.
+	TrustForwardedIP func() bool
+	// GrantsChanged tells the gateway's grants snapshot that a key's model
+	// scope changed, here and on the other instances (grants.Service.Changed).
+	// Optional: without it a scope change waits for the snapshot's next poll.
+	GrantsChanged func(context.Context)
 	// PasswordCost is the bcrypt cost for temporary passwords; values below
 	// bcrypt.DefaultCost (including 0) are raised to it.
 	PasswordCost int
@@ -525,7 +534,29 @@ func (s *Service) Preflight(ctx context.Context) []Warning {
 	if s.d.Settings.IsBackendModeEnabled(ctx) {
 		out = append(out, Warning{Code: "backend_mode", Message: "backend mode is ON: it blocks every non-admin user, so team member rows cannot work; turn it off"})
 	}
+	out = append(out, s.forwardedIPWarning(ctx)...)
 	return append(out, s.leftoversWarning(ctx)...)
+}
+
+// WarningForwardedIPWithWhitelist: the gateway trusts raw forwarding headers
+// for the client address while API keys carry an IP whitelist.
+const WarningForwardedIPWithWhitelist = "forwarded_ip_trusted_with_ip_whitelist"
+
+// forwardedIPWarning: with security.trust_forwarded_ip_for_api_key_acl on, the
+// gateway takes the client address of a key's IP rules from X-Forwarded-For,
+// X-Real-IP or CF-Connecting-IP as sent, so a caller outside a key's whitelist
+// passes it by sending one of those headers. Only a problem once a key carries a
+// whitelist. A count that cannot be read is no warning (Preflight is advice).
+func (s *Service) forwardedIPWarning(ctx context.Context) []Warning {
+	if s.d.TrustForwardedIP == nil || !s.d.TrustForwardedIP() {
+		return nil
+	}
+	n, err := s.st.CountKeysWithIPWhitelist(ctx)
+	if err != nil || n == 0 {
+		return nil
+	}
+	return []Warning{{Code: WarningForwardedIPWithWhitelist, Count: n, Message: fmt.Sprintf(
+		"%d API key(s) carry an IP whitelist while security.trust_forwarded_ip_for_api_key_acl is ON: a caller can pass a whitelist by sending X-Forwarded-For / X-Real-IP / CF-Connecting-IP; set SECURITY_TRUST_FORWARDED_IP_FOR_API_KEY_ACL=false and list the front proxy in SERVER_TRUSTED_PROXIES", n)}}
 }
 
 func projectionErr(failed int) error {

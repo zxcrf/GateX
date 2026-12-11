@@ -194,6 +194,8 @@ func (a *API) Register(r gin.IRouter) {
 	if a.d.Grants != nil {
 		tm.GET("/me/model-aliases", a.ownModelAliases)
 	}
+	// The model scopes of the caller's own keys (API 密钥, read-only).
+	tm.GET("/me/key-models", a.ownKeyModels)
 	mgr := tm.Group("", RequireTeamAdmin())
 	mgr.GET("/teams", a.listTeams)
 	mgr.POST("/teams", a.createTeam)
@@ -245,6 +247,9 @@ func (a *API) Register(r gin.IRouter) {
 	ad.POST("/users/:id/force-logout", a.forceLogoutUser)
 	ad.POST("/members/:id/mint", a.mint)
 	ad.POST("/members/:id/keys", a.importKey)
+	ad.GET("/members/:id/models", a.memberCallableModels)
+	ad.PATCH("/keys/:id", a.patchMemberKey)
+	ad.DELETE("/keys/:id", a.deleteMemberKey)
 	ad.POST("/members/:id/deduct", a.deduct)
 	ad.POST("/members/:id/contain", a.contain)
 	ad.POST("/members/:id/settle", a.settleMember)

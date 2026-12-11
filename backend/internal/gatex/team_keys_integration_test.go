@@ -147,11 +147,13 @@ func TestTeamKeysOverHTTP(t *testing.T) {
 	item := p.Items[1]
 	require.Equal(t, []string{
 		"admin_locked", "created_at", "expires_at", "group_id", "group_name", "id", "ip_blacklist", "ip_whitelist", "last_used_at", "masked_key",
-		"member_display_name", "member_email", "member_id", "member_status", "name", "quota", "quota_used",
+		"member_display_name", "member_email", "member_id", "member_status", "models", "name", "quota", "quota_used",
 		"rate_limit_1d", "rate_limit_5h", "rate_limit_7d", "reset_1d_at", "reset_5h_at", "reset_7d_at", "status",
 		"team_code", "team_id", "team_name", "updated_at", "usage_1d", "usage_5h", "usage_7d",
 		"window_1d_start", "window_5h_start", "window_7d_start",
 	}, jsonKeys(item))
+	// A key without a model scope (#58) is not limited: null.
+	require.Nil(t, item["models"])
 	raw := k.raw[k.bobKey]
 	require.Equal(t, []any{"bob laptop", raw[:4] + "****" + raw[len(raw)-4:], "g-main", "active", 50.0, 12.5, 5.0, 1.25,
 		[]any{"10.0.0.0/8"}, []any{}, "bob@example.com", float64(k.bob.MemberID), "active", "alpha"},
