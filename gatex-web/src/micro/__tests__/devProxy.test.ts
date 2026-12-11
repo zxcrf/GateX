@@ -123,8 +123,7 @@ describe('deriveDevelopmentConfig / developmentOverridesFromEnv', () => {
 
   it('derives all prefixes from the three path values', () => {
     const overrides = developmentOverridesFromEnv(
-      { PORTAL_CONTEXT_PATH: '/portal', GATEX_CONTEXT_PATH: '/gatex', AISTACK_CONTEXT_PATH: '/aistack' },
-      baseDevelopment
+      { PORTAL_CONTEXT_PATH: '/portal', GATEX_CONTEXT_PATH: '/gatex', AISTACK_CONTEXT_PATH: '/aistack' }
     )
     const dev = deriveDevelopmentConfig(baseDevelopment, overrides)
 
@@ -143,15 +142,14 @@ describe('deriveDevelopmentConfig / developmentOverridesFromEnv', () => {
     })
   })
 
-  it('keeps JSON-derived segment values when only some envs are set', () => {
-    const overrides = developmentOverridesFromEnv({ PORTAL_CONTEXT_PATH: '/portal' }, baseDevelopment)
+  it('falls back to default segments when envs are unset', () => {
+    const overrides = developmentOverridesFromEnv({})
     expect(overrides).toEqual({ portal: '/portal', gatex: '/gatex', aistack: '/aistack' })
   })
 
   it('normalizes trailing slashes and empty envs', () => {
     const overrides = developmentOverridesFromEnv(
-      { PORTAL_CONTEXT_PATH: '/portal/', GATEX_CONTEXT_PATH: '', AISTACK_CONTEXT_PATH: '/aistack/' },
-      baseDevelopment
+      { PORTAL_CONTEXT_PATH: '/portal/', GATEX_CONTEXT_PATH: '', AISTACK_CONTEXT_PATH: '/aistack/' }
     )
     expect(overrides.portal).toBe('/portal')
     expect(overrides.aistack).toBe('/aistack')

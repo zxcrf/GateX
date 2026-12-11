@@ -45,6 +45,8 @@ gatex-web/public/portal.config.json
 
 ### 3.1 schema
 
+`portal.config.json` 只保存**非路径的部署信息**；所有路径（Portal context、应用前缀、API 前缀）都不写在这里，统一由三个 env 派生：
+
 ```json
 {
   "portal": {
@@ -55,38 +57,14 @@ gatex-web/public/portal.config.json
     "gatex": {
       "label": "GateX",
       "devEntry": "/",
-      "prodEntry": "/gatex/",
-      "routePrefix": "/app/gatex",
-      "apiPrefix": "/api",
-      "contextPath": "/gatex"
+      "prodEntry": "/gatex/"
     },
     "aistack": {
       "label": "AIStack",
       "devEntry": "http://localhost:3002/app/aistack/micro.html",
       "prodEntry": "/remotes/aistack/micro.html",
-      "routePrefix": "/app/aistack",
-      "apiPrefix": "/token/api",
       "basePath": "/token",
       "remotePath": "/remotes/aistack"
-    }
-  },
-  "development": {
-    "portal": {
-      "contextPath": "/aistack"
-    },
-    "apps": {
-      "gatex": {
-        "name": "gatex",
-        "entry": "/portal/gatex/micro.html",
-        "routePrefix": "/portal/gatex",
-        "apiBaseURL": "/portal/gatex/api/v1"
-      },
-      "aistack": {
-        "name": "aistack",
-        "entry": "/portal/aistack/micro.html",
-        "routePrefix": "/portal/aistack",
-        "apiBaseURL": "/portal/aistack/api/v1"
-      }
     }
   }
 }
@@ -101,19 +79,25 @@ gatex-web/public/portal.config.json
 | `apps.*.label` | 子应用显示名（用于加载中/错误状态） |
 | `apps.*.devEntry` | 开发 micro 上游；GateX 不读此字段，AIStack 用它派生 Host 代理的 preview origin/基路径 |
 | `apps.*.prodEntry` | 生产环境 micro 入口 |
-| `apps.*.routePrefix` | Portal 内部路由前缀，例如 `/app/gatex`、`/app/aistack` |
-| `apps.*.apiPrefix` | 该应用 API 前缀 |
-| `apps.*.contextPath` / `basePath` | 对外部署路径，如 `/gatex`、`/token` |
-| `apps.*.remotePath` | AIStack micro 静态产物路径 |
-| `development.portal.contextPath` | 开发 Portal context（与生产根值一致），例如 `/portal`；也是 Host Vite dev base |
-| `development.apps.*.name` | 开发 micro 应用名（UMD 全局名/注册名） |
-| `development.apps.*.entry` | 开发集成入口：GateX `/portal/gatex/micro.html`，AIStack `/portal/aistack/micro.html` |
-| `development.apps.*.routePrefix` | 开发页面、资源与 basename 前缀：GateX `/portal/gatex`，AIStack `/portal/aistack` |
-| `development.apps.*.apiBaseURL` | 开发集成 API 同源前缀，例如 `/portal/gatex/api/v1`、`/portal/aistack/api/v1` |
+| `apps.aistack.basePath` | AIStack 独立部署前缀（`/token`），集成 API 由网关回写 |
+| `apps.aistack.remotePath` | AIStack micro 静态产物路径 |
 
-开发集成路径的唯一真源是上述 `development` 节，且与生产根值完全一致：Portal context `/portal`、GateX 前缀 `/portal/gatex`、AIStack 前缀 `/portal/aistack`。AIStack 现有 `apps.aistack.devEntry` 仅用于 Host 派生 `:3002` 上游，`basePath=/token` 用于 API rewrite（浏览器可见 `/portal/aistack/api/v1`，后端到 `/token/api/v1`）；浏览器不直连 `:3002`。生产 `/app` 路由与 AIStack 独立 `/token` 不变。
+路径字段（`routePrefix`、`apiPrefix`、`contextPath`、`development`）**不在 JSON 里**，全部由三个 env 派生：
 
-开发态三个值也可以用 env 覆盖，避免每次手改 JSON（`public/portal.config.json` 只留默认值）：
+- 开发：`GATEX_CONTEXT_PATH` / `PORTAL_CONTEXT_PATH` / `AISTACK_CONTEXT_PATH`（缺省 `/gatex`、`/portal`、`/aistack`）。
+- 生产：Go 启动时按同一组 env 生成完整 `portal.config.json` 下发。
+
+派生前缀固定为：
+
+```text
+Portal   = /portal
+GateX    = /portal/gatex     API /portal/gatex/api/v1
+AIStack  = /portal/aistack   API /portal/aistack/api/v1（不带 /token，网关回写 /token）
+```
+
+AIStack 现有 `apps.aistack.devEntry` 仅用于 Host 派生 `:3002` 上游，`basePath=/token` 用于 API rewrite；浏览器不直连 `:3002`。
+
+开发态三个值用 env 覆盖（缺省即 `/gatex`、`/portal`、`/aistack`）：
 
 ```bash
 GATEX_CONTEXT_PATH=/gatex
@@ -153,9 +137,9 @@ AIStack 集成 apiPrefix   = routePrefix + /api        = /portal/aistack/api（�
 AIStack basePath         = /token（保留，网关回写）
 ```
 
-- 未设置 `PORTAL_CONTEXT_PATH` 与 `AISTACK_CONTEXT_PATH` 时行为与现有完全一致（继续 `/app/*`），老部署不受影响。
-- 本地覆盖 `backend/data/public/portal.config.json` 仍最高优先。
-- 前端零改动；切换前缀只改 env、重启 GateX，不需要重建前端。
+- 三个 env 是路径唯一真源：未设置时使用默认值 `/gatex`、`/portal`、`/aistack`，派生结果仍为 `/portal/gatex`、`/portal/aistack`（不再有 `/app/*` 路径）。
+- 本地覆盖 `backend/data/public/portal.config.json` 仍最高优先（覆盖里仍需含派生后的 routePrefix/apiPrefix）。
+- 切换前缀只改 env、重启 GateX（或 `pnpm dev`），不需要重建前端。
 - **约束**：三个值必须互不相同且互不嵌套（例如 `PORTAL=/a`、`AIStack=/a/b` 视为非法用法）；建议使用平级独立段（`/portal`、`/gatex`、`/aistack`）。
 
 ## 4. 环境变量（.env.example）
@@ -255,7 +239,7 @@ npm run build           # Next standalone
 |---|---|---|
 | `/gatex` | GateX Go context path + 网关 | 需同时改部署层；Portal `prodEntry` 同步 |
 | `/token` | AIStack 部署 + 网关 | 需同时改部署层；Portal `basePath/apiPrefix` 同步 |
-| `/portal/gatex`、`/portal/aistack` | Portal 内部路由契约（默认；未设 env 时回退 `/app/gatex`、`/app/aistack`） | 由三值 env 派生，Go 启动生成；改 env + 重启即生效，前端无需重建 |
+| `/portal/gatex`、`/portal/aistack` | Portal 内部路由契约 | 由三值 env 派生（缺省 `/gatex`、`/portal`、`/aistack`），Go/Vite 生成；改 env + 重启即生效，前端无需重建 |
 | `/remotes/aistack` | AIStack micro 静态产物 | 可改 `prodEntry` 与 `remotePath` |
 
 网关必须放行 Portal 会用到的路径，包括：

@@ -35,24 +35,35 @@ export function loadPortalConfigForDevelopment(): PortalConfig {
   return parsePortalConfig(JSON.parse(raw), true)
 }
 
-// 开发态路径真源：三个 env 派生，避免每次手改 JSON 里的 entry/routePrefix/apiBaseURL。
-// 未设置的 env 继承 JSON development 里对应的段值，因此想改哪个就只设哪个。
+// 开发态路径真源：三个 env 派生（缺省 /gatex、/portal、/aistack），不再依赖 portal.config.json 的 development。
+const DEFAULT_DEV_OVERRIDES: DevPathOverrides = {
+  gatex: '/gatex',
+  portal: '/portal',
+  aistack: '/aistack'
+}
+
 export function developmentOverridesFromEnv(
-  env: Record<string, string | undefined>,
-  base: PortalDevelopmentConfig
+  env: Record<string, string | undefined>
 ): DevPathOverrides {
-  const strip = (full: string, portal: string) =>
-    full === portal || full.startsWith(`${portal}/`) ? full.slice(portal.length) : full
-  const portal = normalizePathOverride(env.PORTAL_CONTEXT_PATH, base.portal.contextPath)
-  const gatex = normalizePathOverride(env.GATEX_CONTEXT_PATH, strip(base.apps.gatex.routePrefix, base.portal.contextPath))
-  const aistack = normalizePathOverride(env.AISTACK_CONTEXT_PATH, strip(base.apps.aistack.routePrefix, base.portal.contextPath))
-  return { gatex, portal, aistack }
+  return {
+    portal: normalizePathOverride(env.PORTAL_CONTEXT_PATH, DEFAULT_DEV_OVERRIDES.portal),
+    gatex: normalizePathOverride(env.GATEX_CONTEXT_PATH, DEFAULT_DEV_OVERRIDES.gatex),
+    aistack: normalizePathOverride(env.AISTACK_CONTEXT_PATH, DEFAULT_DEV_OVERRIDES.aistack)
+  }
 }
 
 function normalizePathOverride(value: string | undefined, fallback: string): string {
   const v = (value ?? '').trim()
   if (!v) return fallback
   return v.startsWith('/') ? v.replace(/\/+$/, '') || '/' : `/${v.replace(/\/+$/, '')}`
+}
+
+const DEFAULT_DEV_BASE: PortalDevelopmentConfig = {
+  portal: { contextPath: '/portal' },
+  apps: {
+    gatex: { name: 'gatex', entry: '/portal/gatex/micro.html', routePrefix: '/portal/gatex', apiBaseURL: '/portal/gatex/api/v1' },
+    aistack: { name: 'aistack', entry: '/portal/aistack/micro.html', routePrefix: '/portal/aistack', apiBaseURL: '/portal/aistack/api/v1' }
+  }
 }
 
 export function deriveDevelopmentConfig(
@@ -83,8 +94,7 @@ export function deriveDevelopmentConfig(
 export function loadDevelopmentPortalConfig(
   overrides?: DevPathOverrides
 ): PortalDevelopmentConfig {
-  const base = loadPortalConfigForDevelopment().development!
-  return overrides ? deriveDevelopmentConfig(base, overrides) : base
+  return deriveDevelopmentConfig(DEFAULT_DEV_BASE, overrides ?? DEFAULT_DEV_OVERRIDES)
 }
 
 export function classifyDevRequest(routing: DevelopmentRouting, url?: string, accept = ''): DevRequestTarget {

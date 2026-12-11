@@ -82,11 +82,14 @@ func TestDerivePortalConfig_PreservesDevelopmentSection(t *testing.T) {
 	assert.Contains(t, string(out), `"development":{"apps":{"gatex":{"entry":"/dev/micro.html"}}}`)
 }
 
-func TestPortalPathOverrides_DisabledWhenUnset(t *testing.T) {
+func TestPortalPathOverrides_DefaultsWhenUnset(t *testing.T) {
 	t.Setenv("PORTAL_CONTEXT_PATH", "")
 	t.Setenv("AISTACK_CONTEXT_PATH", "")
-	_, _, enabled := portalPathOverrides()
-	assert.False(t, enabled)
+	t.Setenv("GATEX_CONTEXT_PATH", "")
+	portal, aistack, enabled := portalPathOverrides()
+	assert.True(t, enabled)
+	assert.Equal(t, "/portal", portal)
+	assert.Equal(t, "/aistack", aistack)
 }
 
 func TestPortalPathOverrides_EnabledAndNormalized(t *testing.T) {
@@ -107,12 +110,12 @@ func TestPortalPathOverrides_OnlyPortalSetFillsDefaults(t *testing.T) {
 	assert.Equal(t, "/aistack", aistack)
 }
 
-func TestMenuRoutePrefixes_DisabledWhenUnset(t *testing.T) {
+func TestMenuRoutePrefixes_DefaultsWhenUnset(t *testing.T) {
 	t.Setenv("PORTAL_CONTEXT_PATH", "")
 	t.Setenv("AISTACK_CONTEXT_PATH", "")
 	gatex, aistack := MenuRoutePrefixes()
-	assert.Equal(t, "", gatex)
-	assert.Equal(t, "", aistack)
+	assert.Equal(t, "/portal/gatex", gatex)
+	assert.Equal(t, "/portal/aistack", aistack)
 }
 
 func TestMenuRoutePrefixes_ComposedWithGateXContextPath(t *testing.T) {

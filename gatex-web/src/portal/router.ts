@@ -43,8 +43,8 @@ const aistackProps = { app: 'aistack', navigate: navigateFromAIStack }
 
 export function createPortalRoutes(config: PortalConfig, dev = import.meta.env.DEV): RouteRecordRaw[] {
   const development = dev ? getDevelopmentPortalConfig(config) : undefined
-  const routePrefix = development ? development.apps.gatex.routePrefix : config.apps.gatex.routePrefix
-  const aistackRoutePrefix = development ? development.apps.aistack.routePrefix : config.apps.aistack.routePrefix
+  const routePrefix = development ? development.apps.gatex.routePrefix : (config.apps.gatex.routePrefix ?? defaultPortalConfig.apps.gatex.routePrefix!)
+  const aistackRoutePrefix = development ? development.apps.aistack.routePrefix : (config.apps.aistack.routePrefix ?? defaultPortalConfig.apps.aistack.routePrefix!)
   gatexPrefix = routePrefix
   aistackPrefix = aistackRoutePrefix
 

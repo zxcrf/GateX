@@ -7,38 +7,14 @@
     "gatex": {
       "label": "GateX",
       "devEntry": "/",
-      "prodEntry": "/gatex/",
-      "routePrefix": "/app/gatex",
-      "apiPrefix": "/api",
-      "contextPath": "/gatex"
+      "prodEntry": "/gatex/"
     },
     "aistack": {
       "label": "AIStack",
       "devEntry": "http://localhost:3002/app/aistack/micro.html",
       "prodEntry": "/remotes/aistack/micro.html",
-      "routePrefix": "/app/aistack",
-      "apiPrefix": "/token/api",
       "basePath": "/token",
       "remotePath": "/remotes/aistack"
-    }
-  },
-  "development": {
-    "portal": {
-      "contextPath": "/app"
-    },
-    "apps": {
-      "gatex": {
-        "name": "gatex",
-        "entry": "/app/gatex/micro.html",
-        "routePrefix": "/app/gatex",
-        "apiBaseURL": "/app/gatex/api/v1"
-      },
-      "aistack": {
-        "name": "aistack",
-        "entry": "/app/aistack/micro.html",
-        "routePrefix": "/app/aistack",
-        "apiBaseURL": "/app/aistack/api/v1"
-      }
     }
   }
 }

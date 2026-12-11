@@ -4,7 +4,6 @@ import { resolve } from 'path'
 import { portalDevFallback } from './src/micro/devFallback'
 import {
   aistackDevProxyRules,
-  deriveDevelopmentConfig,
   developmentOverridesFromEnv,
   gatexDevProxyRules,
   loadDevelopmentPortalConfig,
@@ -52,15 +51,8 @@ function serveDerivedPortalConfig(baseConfig: PortalConfig, development: ReturnT
   }
 }
 
-function hasPathOverrides(env: Record<string, string | undefined>): boolean {
-  return Boolean(env.PORTAL_CONTEXT_PATH || env.GATEX_CONTEXT_PATH || env.AISTACK_CONTEXT_PATH)
-}
-
-function resolveDevelopment(portalConfig: PortalConfig | undefined, env: Record<string, string | undefined>): PortalConfig['development'] {
-  const base = portalConfig?.development
-  if (!base) return undefined
-  const overrides = developmentOverridesFromEnv(env, base)
-  return hasPathOverrides(env) ? deriveDevelopmentConfig(base, overrides) : base
+function resolveDevelopment(env: Record<string, string | undefined>): PortalConfig['development'] {
+  return loadDevelopmentPortalConfig(developmentOverridesFromEnv(env))
 }
 
 function portalHistoryFallback(development?: DevelopmentRouting): Plugin {
@@ -90,7 +82,7 @@ export default defineConfig(({ mode, command }) => {
   // `vite build` always compiles the flag to `false`, so the mock is removed from production bundles.
   const mock = command === 'serve' && env.VITE_GATEX_MOCK === '1'
   const portalConfig = command === 'serve' ? loadPortalConfigForDevelopment() : undefined
-  const development = resolveDevelopment(portalConfig, env)
+  const development = resolveDevelopment(env)
   const developmentRouting = asDevelopmentRouting(development)
   const gatexProxy = development
     ? gatexDevProxyRules(

@@ -288,8 +288,8 @@ backend/data/public/portal.config.json
 ```bash
 AISTACK_DEV_AUTO_LOGIN=0       # 必须关闭
 GATEX_CONTEXT_PATH=/gatex      # GateX 独立站前缀，与网关一致
-PORTAL_CONTEXT_PATH=/portal    # Portal 基座前缀（设置后启用派生前缀，可省略保持旧 /app）
-AISTACK_CONTEXT_PATH=/aistack  # AIStack 应用段前缀（同上）
+PORTAL_CONTEXT_PATH=/portal    # Portal 基座前缀（缺省 /portal，始终派生）
+AISTACK_CONTEXT_PATH=/aistack  # AIStack 应用段前缀（缺省 /aistack）
 TOKEN_OPS_API_BASE_URL=...     # AIStack 后端（按部署）
 ```
 
@@ -302,7 +302,8 @@ TOKEN_OPS_API_BASE_URL=...     # AIStack 后端（按部署）
 /portal/aistack/api AIStack 集成 API（不含 /token，网关回写 /token）
 ```
 
-- 只设置其中任意一个新变量即启用派生前缀；都不设置时保持现有 `/app/*` 行为。
+- 三个 env 是路径唯一真源：不设置时用默认值 `/gatex`、`/portal`、`/aistack`，派生结果固定为 `/portal/gatex`、`/portal/aistack`（不再有 `/app/*` 路径）。
+- `backend/data/public/portal.config.json` 本地覆盖仍最高优先（覆盖里需含派生后的 routePrefix/apiPrefix）。
 - **约束**：三个值必须互不相同且互不嵌套，建议使用平级独立段（`/portal`、`/gatex`、`/aistack`）。
 - `backend/data/public/portal.config.json` 本地覆盖仍最高优先。
 - 生产禁止设置 `AISTACK_DEV_ACCOUNT / AISTACK_DEV_PASSWORD`。

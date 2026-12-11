@@ -4,10 +4,10 @@ export interface PortalAppConfig {
   label: string
   devEntry: string
   prodEntry: string
-  /** Portal 内部路由前缀，例如 /app/gatex。变更属于路由契约，修改后需重新构建。 */
-  routePrefix: string
-  /** 该应用的 API 前缀，例如 /api、/token/api。 */
-  apiPrefix: string
+  /** 派生前缀字段：不再保存在 portal.config.json，由 env（开发）或 Go 生成（生产）补充；缺省回退默认值。 */
+  routePrefix?: string
+  /** 同上：API 前缀由 env/Go 生成。 */
+  apiPrefix?: string
   /** 生产部署路径，例如 GateX /gatex、AIStack /token。 */
   contextPath?: string
   basePath?: string
@@ -79,8 +79,7 @@ function isPortalAppConfig(value: unknown): boolean {
     && typeof value.label === 'string'
     && typeof value.devEntry === 'string'
     && typeof value.prodEntry === 'string'
-    && typeof value.routePrefix === 'string'
-    && typeof value.apiPrefix === 'string'
+    // routePrefix/apiPrefix 由 env（开发）或 Go 生成（生产）补充，静态 JSON 不再要求。
 }
 
 function hasPortalConfigShape(value: unknown): value is PortalConfig {
@@ -121,9 +120,10 @@ export function getDevelopmentPortalConfig(config: PortalConfig): PortalDevelopm
   return development
 }
 
-export function parsePortalConfig(value: unknown, dev = import.meta.env.DEV): PortalConfig {
+export function parsePortalConfig(value: unknown, _dev = import.meta.env.DEV): PortalConfig {
   if (!hasPortalConfigShape(value)) throw new Error('Invalid Portal config shape')
-  if (dev || value.development !== undefined) getDevelopmentPortalConfig(value)
+  // development 只在出现时校验；开发态路径由 env 派生，不再要求 JSON 写 development。
+  if (value.development !== undefined) getDevelopmentPortalConfig(value)
   return value
 }
 
