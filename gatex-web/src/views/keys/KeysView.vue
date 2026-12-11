@@ -1,5 +1,5 @@
 <template>
-  <Page>
+  <Page fill>
     <KeyTabs />
     <PageHeader :scope="t('keys.scope')" />
 
@@ -48,8 +48,9 @@
       </template>
     </QueryFilter>
 
-    <RowActionsProvider>
-      <div class="overflow-hidden rounded-lg border border-border bg-surface outline-none" :class="refreshing && 'opacity-60'" data-focus-fallback tabindex="-1" :aria-busy="list.loading.value" data-test="keys-table">
+    <Pane>
+      <RowActionsProvider>
+        <div class="flex min-h-0 max-h-full flex-col overflow-hidden rounded-lg border border-border bg-surface outline-none" :class="refreshing && 'opacity-60'" data-focus-fallback tabindex="-1" :aria-busy="list.loading.value" data-test="keys-table">
         <GxDataTable
           :columns="columns"
           :data="list.items.value"
@@ -98,6 +99,7 @@
         </GxDataTable>
         <GxPagination
           v-if="list.total.value > 0"
+          class="shrink-0"
           :total="list.total.value"
           :page="list.page.value"
           :page-size="list.pageSize.value"
@@ -105,7 +107,8 @@
           @update:page-size="list.setPageSize"
         />
       </div>
-    </RowActionsProvider>
+      </RowActionsProvider>
+    </Pane>
 
     <KeyFormDrawer :show="drawerOpen" :editing="editing" :groups="groups.data.value ?? []" @close="drawerOpen = false" @saved="onSaved" />
 
@@ -138,7 +141,7 @@ import { getAvailableGroups } from '@/api/groups'
 import type { ApiKey, ApiKeyStatus } from '@/api/types'
 import { GxAlert, GxButton, GxDataTable, GxInput, GxModal, GxPagination, GxSelect, GxStatusBadge, useToast, type Column } from '@/components/base'
 import {
-  copyText, decodeEntities, formatDateTime, formatDay, formatMoney, KeyValue, MaskedSecret, Page, PageHeader, QueryField, QueryFilter, RowActions,
+  copyText, decodeEntities, formatDateTime, formatDay, formatMoney, KeyValue, MaskedSecret, Page, Pane, PageHeader, QueryField, QueryFilter, RowActions,
   RowActionsProvider, TableEmpty, type KeyValueItem, type RowMenuItem
 } from '@/components/house'
 import { GxIcon } from '@/components/icons'

@@ -10,6 +10,8 @@ import RowActions from '../RowActions.vue'
 import RowActionsProvider from '../RowActionsProvider.vue'
 import MaskedSecret from '../MaskedSecret.vue'
 import PageHeader from '../PageHeader.vue'
+import Page from '../Page.vue'
+import Pane from '../Pane.vue'
 import KeyValue from '../KeyValue.vue'
 import { maskSecret } from '../secret'
 import { decodeEntities } from '../entities'
@@ -101,15 +103,15 @@ describe('QueryFilter (AIStack QueryFilter.tsx / DataTable.tsx DataTableFilterAc
   it('the extra fields live in a floating panel (absolute, not in flow) that 更多筛选 toggles', async () => {
     host({ more: true })
     const panel = $('[data-test=query-filter-more]')!
-    expect(panel.style.display).toBe('none')
+    expect(panel.getAttribute('data-state')).toBe('closed')
     expect(panel.className).toContain('absolute')
     $('[data-test=qf-more]')!.click()
     await nextTick()
-    expect(panel.style.display).not.toBe('none')
+    expect(panel.getAttribute('data-state')).toBe('open')
     expect($('[data-test=qf-more]')!.getAttribute('aria-label')).toBe('收起筛选')
     $('[data-test=qf-more]')!.click()
     await nextTick()
-    expect(panel.style.display).toBe('none')
+    expect(panel.getAttribute('data-state')).toBe('closed')
   })
 
   it('click outside and Escape close the panel; the Select listbox counts as inside', async () => {
@@ -122,26 +124,26 @@ describe('QueryFilter (AIStack QueryFilter.tsx / DataTable.tsx DataTableFilterAc
     document.body.appendChild(lb)
     lb.dispatchEvent(new Event('pointerdown', { bubbles: true }))
     await nextTick()
-    expect(panel.style.display).not.toBe('none')
+    expect(panel.getAttribute('data-state')).toBe('open')
     document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
     await nextTick()
-    expect(panel.style.display).toBe('none')
+    expect(panel.getAttribute('data-state')).toBe('closed')
     $('[data-test=qf-more]')!.click()
     await nextTick()
     $('[data-test=query-filter]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     await nextTick()
-    expect(panel.style.display).toBe('none')
+    expect(panel.getAttribute('data-state')).toBe('closed')
   })
 
   it('counts active hidden fields itself, shows the badge when collapsed, opens at mount and when one becomes active later', async () => {
     const active = ref(false)
     host({ more: true, active: () => active.value })
     expect($('[data-test=qf-badge]')).toBeNull()
-    expect($('[data-test=query-filter-more]')!.style.display).toBe('none')
+    expect($('[data-test=query-filter-more]')!.getAttribute('data-state')).toBe('closed')
     active.value = true // e.g. a later URL change
     await nextTick()
     await nextTick()
-    expect($('[data-test=query-filter-more]')!.style.display).not.toBe('none')
+    expect($('[data-test=query-filter-more]')!.getAttribute('data-state')).toBe('open')
     $('[data-test=qf-more]')!.click() // collapse: the badge now shows the count
     await nextTick()
     expect($('[data-test=qf-badge]')!.textContent!.trim()).toBe('1')
@@ -150,14 +152,14 @@ describe('QueryFilter (AIStack QueryFilter.tsx / DataTable.tsx DataTableFilterAc
   it('starts open when a hidden filter is already active at mount', async () => {
     host({ more: true, active: () => true })
     await nextTick()
-    expect($('[data-test=query-filter-more]')!.style.display).not.toBe('none')
+    expect($('[data-test=query-filter-more]')!.getAttribute('data-state')).toBe('open')
   })
 
   it('autoOpen off: an active hidden filter, at mount or later, leaves the panel closed and is counted on the button', async () => {
     const active = ref(true)
     host({ more: true, active: () => active.value, autoOpen: false })
     await nextTick()
-    expect($('[data-test=query-filter-more]')!.style.display).toBe('none')
+    expect($('[data-test=query-filter-more]')!.getAttribute('data-state')).toBe('closed')
     expect($('[data-test=qf-badge]')!.textContent!.trim()).toBe('1')
     active.value = false
     await nextTick()
@@ -165,12 +167,12 @@ describe('QueryFilter (AIStack QueryFilter.tsx / DataTable.tsx DataTableFilterAc
     active.value = true
     await nextTick()
     await nextTick()
-    expect($('[data-test=query-filter-more]')!.style.display).toBe('none')
+    expect($('[data-test=query-filter-more]')!.getAttribute('data-state')).toBe('closed')
     expect($('[data-test=qf-badge]')!.textContent!.trim()).toBe('1')
     // the button still opens it
     $('[data-test=qf-more]')!.click()
     await nextTick()
-    expect($('[data-test=query-filter-more]')!.style.display).not.toBe('none')
+    expect($('[data-test=query-filter-more]')!.getAttribute('data-state')).toBe('open')
   })
 
   it('QueryField renders a <label for> bound to the control', () => {
@@ -465,5 +467,28 @@ describe('helpers', () => {
     expect([0, 999, 1000, 1234, 9999, 12345, 999949, 999950, 1e6, 2.5e6, 1e9, -1500].map(formatCompact)).toEqual([
       '0', '999', '1K', '1.2K', '10K', '12.3K', '999.9K', '1M', '1M', '2.5M', '1B', '-1.5K'
     ])
+  })
+})
+
+describe('Page fill and Pane (the one-screen layout primitives)', () => {
+  it('Page is a fluid page by default; `fill` turns it into a one-screen flex column', () => {
+    mountReal(Page, { slots: { default: 'hi' } })
+    expect($('div.flex')!.className).not.toContain('h-full')
+    expect($('div.flex')!.className).toContain('flex-col')
+    cleanup()
+    mountReal(Page, { props: { fill: true }, slots: { default: 'hi' } })
+    expect($('div.flex')!.className).toContain('h-full')
+    expect($('div.flex')!.className).toContain('min-h-0')
+  })
+
+  it('Pane fills the remaining height; scrolls internally only when asked', () => {
+    mountReal(Pane, { slots: { default: 'x' } })
+    const c = $('div.flex-1')!.className
+    expect(c).toContain('flex-1')
+    expect(c).toContain('min-h-0')
+    expect(c).not.toContain('overflow-y-auto')
+    cleanup()
+    mountReal(Pane, { props: { scroll: true }, slots: { default: 'x' } })
+    expect($('div.flex-1')!.className).toContain('overflow-y-auto')
   })
 })

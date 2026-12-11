@@ -1,5 +1,5 @@
 <template>
-  <Page>
+  <Page fill>
     <GxAlert v-if="gatewayError" type="warning" class="mb-4" role="alert" data-test="catalog-gateway-error">
       <p class="min-w-0 font-medium">{{ t('catalogAdmin.gateway.loadFailed') }}</p>
       <template #action><GxButton size="sm" data-test="catalog-gateway-retry" @click="loadGateway">{{ t('house.list.retry') }}</GxButton></template>
@@ -47,8 +47,9 @@
       </template>
     </QueryFilter>
 
-    <RowActionsProvider>
-      <div class="overflow-hidden rounded-lg border border-border bg-surface" :class="refreshing && 'opacity-60'" :aria-busy="list.loading.value" data-focus-fallback tabindex="-1" data-test="catalog-table">
+    <Pane>
+      <RowActionsProvider>
+        <div class="flex min-h-0 max-h-full flex-col overflow-hidden rounded-lg border border-border bg-surface" :class="refreshing && 'opacity-60'" :aria-busy="list.loading.value" data-focus-fallback tabindex="-1" data-test="catalog-table">
         <GxDataTable :columns="columns" :data="list.items.value" :loading="initialLoading" :row-key="rowKey">
           <template #cell-model="{ row }">
             <span v-if="row.kind === 'alias'" class="flex max-w-[280px] items-center gap-1.5" data-test="row-alias">
@@ -130,9 +131,10 @@
             <TableEmpty :error="list.error.value" :filtered="list.filtered.value" :title="t('catalogAdmin.empty')" @retry="list.reload" @reset="list.reset()" />
           </template>
         </GxDataTable>
-        <GxPagination v-if="list.total.value > 0" :total="list.total.value" :page="list.page.value" :page-size="list.pageSize.value" @update:page="list.setPage" @update:page-size="list.setPageSize" />
+        <GxPagination v-if="list.total.value > 0" class="shrink-0" :total="list.total.value" :page="list.page.value" :page-size="list.pageSize.value" @update:page="list.setPage" @update:page-size="list.setPageSize" />
       </div>
-    </RowActionsProvider>
+      </RowActionsProvider>
+    </Pane>
 
     <CatalogModelDrawer :show="drawerOpen" :editing-id="editingId" :published-models="publishedModelChoices" @close="drawerOpen = false" @saved="onSaved" />
     <CatalogQoSDrawer :show="qosDrawerOpen" :model="qosTarget" @close="qosDrawerOpen = false" @saved="onQoSSaved" />
@@ -164,7 +166,7 @@ import {
 } from '@/api/catalog'
 import { errorKey, errorMessage } from '@/api/errors'
 import { GxAlert, GxButton, GxDataTable, GxInput, GxPagination, GxSelect, GxStatusBadge, GxTag, useToast, type Column } from '@/components/base'
-import { formatDateTime, Page, QueryField, QueryFilter, RowActions, RowActionsProvider, TableEmpty, type RowMenuItem } from '@/components/house'
+import { formatDateTime, Page, Pane, QueryField, QueryFilter, RowActions, RowActionsProvider, TableEmpty, type RowMenuItem } from '@/components/house'
 import { GxIcon } from '@/components/icons'
 import { enumField, textField } from '@/composables/listFields'
 import { useListPage } from '@/composables/useListPage'

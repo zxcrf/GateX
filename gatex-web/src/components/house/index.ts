@@ -1,4 +1,5 @@
 export { default as Page } from './Page.vue'
+export { default as Pane } from './Pane.vue'
 export { default as PageHeader } from './PageHeader.vue'
 export { default as CardHeader } from './CardHeader.vue'
 export { default as DrawerSection } from './DrawerSection.vue'
