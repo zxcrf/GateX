@@ -145,6 +145,18 @@
     <template #field-tokens>
       <BoundsField :name="t('usageAll.filter.tokens')" :min="filters.tok_min" :max="filters.tok_max" data-test="tokens-filter" @update:min="(v) => draft({ tok_min: v })" @update:max="(v) => draft({ tok_max: v })" />
     </template>
+    <template #field-cache>
+      <BoundsField
+        :name="t('usageAll.filter.cacheHit')"
+        :min="filters.hit_min"
+        :max="filters.hit_max"
+        :limit="MAX_HIT_RATE"
+        :unit="t('usageAll.filter.percent')"
+        data-test="cache-filter"
+        @update:min="(v) => draft({ hit_min: v })"
+        @update:max="(v) => draft({ hit_max: v })"
+      />
+    </template>
     <template v-if="$slots.extra" #extra><slot name="extra" /></template>
   </FitFilterBar>
 </template>
@@ -163,7 +175,7 @@ import FitFilterBar from './FitFilterBar.vue'
 import type { FitField } from './fitFilter'
 import InstantRangePicker from './InstantRangePicker.vue'
 import { usePlatformLookups } from './platformLookup'
-import { AUDIT_VERDICT_VALUES, badBound, BILLING_MODE_VALUES, REQUEST_TYPE_VALUES, RESPONSE_ID_MAX, type PlatformUsageFilterValues } from './usageFilters'
+import { AUDIT_VERDICT_VALUES, badBound, BILLING_MODE_VALUES, MAX_BOUND, MAX_HIT_RATE, REQUEST_TYPE_VALUES, RESPONSE_ID_MAX, type PlatformUsageFilterValues } from './usageFilters'
 
 /**
  * The filter bar of the platform call list (AIStack's call-details filters): every field edits the draft and
@@ -194,10 +206,11 @@ const choice = <T extends string>(v: unknown): T => (v === null || v === undefin
 const IP = /^(\d{1,3}(\.\d{1,3}){3}|[0-9a-fA-F]{0,4}(:[0-9a-fA-F]{0,4}){2,7}(:\d{1,3}(\.\d{1,3}){3})?)$/
 const ipInvalid = computed(() => props.filters.ip.trim() !== '' && !IP.test(props.filters.ip.trim()))
 const boundsInvalid = computed(() =>
-  (['dur', 'ttft', 'tok'] as const).some((k) => {
+  (['dur', 'ttft', 'tok', 'hit'] as const).some((k) => {
     const lo = props.filters[`${k}_min`]
     const hi = props.filters[`${k}_max`]
-    return badBound(lo) || badBound(hi) || (lo !== null && hi !== null && lo > hi)
+    const limit = k === 'hit' ? MAX_HIT_RATE : MAX_BOUND
+    return badBound(lo, limit) || badBound(hi, limit) || (lo !== null && hi !== null && lo > hi)
   })
 )
 /** A malformed address or a bad range stays in the draft, outlined red, instead of a 400 from the server. */
@@ -234,7 +247,8 @@ const fields = computed<FitField[]>(() => [
   { key: 'audit', active: f.value.audit !== '' },
   { key: 'duration', active: f.value.dur_min !== null || f.value.dur_max !== null },
   { key: 'ttft', active: f.value.ttft_min !== null || f.value.ttft_max !== null },
-  { key: 'tokens', active: f.value.tok_min !== null || f.value.tok_max !== null }
+  { key: 'tokens', active: f.value.tok_min !== null || f.value.tok_max !== null },
+  { key: 'cache', active: f.value.hit_min !== null || f.value.hit_max !== null }
 ])
 
 /* ---- teams and groups: read once ---- */

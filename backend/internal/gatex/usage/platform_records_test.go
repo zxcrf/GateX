@@ -255,6 +255,57 @@ func TestPlatformRecordFilters(t *testing.T) {
 	}
 }
 
+func TestPlatformRecordCacheHitRate(t *testing.T) {
+	e := newEnv(t)
+	root := e.team(0, "")
+	a := e.team(root.ID, "alpha")
+	n := e.first(a.ID, "alice@x.co").NativeUserID
+	at := func(i int) time.Time { return t1.Add(time.Duration(i) * time.Second) }
+
+	// The rate is cache_read / (input + cache_read + cache_creation), the stored input excluding the cache.
+	none := e.pput(prec{native: n, at: at(0), out: 7})                        // no input: no rate
+	cold := e.pput(prec{native: n, at: at(1), in: 100, out: 1})               // 0%
+	half := e.pput(prec{native: n, at: at(2), in: 40, cc: 10, cr: 50})        // 50% exactly
+	hot := e.pput(prec{native: n, at: at(3), in: 1, cr: 999})                 // 99.9%
+	all := e.pput(prec{native: n, at: at(4), cr: 500})                        // 100%
+	big := e.pput(prec{native: n, at: at(5), in: 30_000_000, cr: 30_000_000}) // 50%: times 100 is past an int
+	list := func(f usage.PlatformRecordFilter) []int64 { return pids(e.ppage(usage.PlatformRecordQuery{Filter: f})) }
+	for name, c := range map[string]struct {
+		f    usage.PlatformRecordFilter
+		want []int64
+	}{
+		"none":             {usage.PlatformRecordFilter{}, []int64{big, all, hot, half, cold, none}},
+		"from 0: any rate": {usage.PlatformRecordFilter{CacheHitMin: ms(0)}, []int64{big, all, hot, half, cold}},
+		"up to 0":          {usage.PlatformRecordFilter{CacheHitMax: ms(0)}, []int64{cold}},
+		"exactly 50":       {usage.PlatformRecordFilter{CacheHitMin: ms(50), CacheHitMax: ms(50)}, []int64{big, half}},
+		"from 50":          {usage.PlatformRecordFilter{CacheHitMin: ms(50)}, []int64{big, all, hot, half}},
+		"from 51":          {usage.PlatformRecordFilter{CacheHitMin: ms(51)}, []int64{all, hot}},
+		"up to 99":         {usage.PlatformRecordFilter{CacheHitMax: ms(99)}, []int64{big, half, cold}},
+		"100: all cached":  {usage.PlatformRecordFilter{CacheHitMin: ms(100)}, []int64{all}},
+		"0 to 100":         {usage.PlatformRecordFilter{CacheHitMin: ms(0), CacheHitMax: ms(100)}, []int64{big, all, hot, half, cold}},
+		"with tokens":      {usage.PlatformRecordFilter{CacheHitMin: ms(50), TokensMax: ms(1000)}, []int64{all, hot, half}},
+	} {
+		require.Equal(t, c.want, list(c.f), name)
+	}
+
+	// The summary (the cards) counts the same rows.
+	sum, err := e.svc.PlatformRecordsSummary(context.Background(), root.Path, usage.PlatformRecordQuery{Start: t0, End: t2, Filter: usage.PlatformRecordFilter{CacheHitMin: ms(51)}})
+	require.NoError(t, err)
+	require.Equal(t, int64(2), sum.Requests)
+
+	for name, f := range map[string]usage.PlatformRecordFilter{
+		"over 100":     {CacheHitMin: ms(101)},
+		"max over 100": {CacheHitMax: ms(101)},
+		"negative":     {CacheHitMax: ms(-1)},
+		"inverted":     {CacheHitMin: ms(60), CacheHitMax: ms(40)},
+	} {
+		_, err := e.svc.PlatformRecords(context.Background(), root.Path, usage.PlatformRecordQuery{Start: t0, End: t2, Filter: f})
+		require.ErrorIs(t, err, usage.ErrInvalidFilter, name)
+		_, err = e.svc.PlatformRecordsSummary(context.Background(), root.Path, usage.PlatformRecordQuery{Start: t0, End: t2, Filter: f})
+		require.ErrorIs(t, err, usage.ErrInvalidFilter, name)
+	}
+}
+
 func platformRecordsPaging(t *testing.T) {
 	e := newEnv(t)
 	root := e.team(0, "")

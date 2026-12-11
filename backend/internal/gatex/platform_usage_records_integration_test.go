@@ -48,7 +48,8 @@ func TestPlatformUsageRecordsOverHTTP(t *testing.T) {
 	b1 := u.seed(u.bob.NativeUserID, "gpt-y", 200, 0.5, 2*time.Hour)
 	d1 := u.seed(u.dave.NativeUserID, "gpt-y", 30, 0.25, 30*time.Minute)
 	c1 := u.seed(u.carol.NativeUserID, "gpt-y", 1000, 9, 10*time.Minute)
-	_, err := u.db.Exec(`UPDATE usage_logs SET ip_address = '198.51.100.7', duration_ms = 4000, first_token_ms = 900 WHERE id = $1`, b1)
+	// b1 read 600 of its 800 input tokens from the cache: a 75% hit rate (the others read none: 0%).
+	_, err := u.db.Exec(`UPDATE usage_logs SET ip_address = '198.51.100.7', duration_ms = 4000, first_token_ms = 900, cache_read_tokens = 600 WHERE id = $1`, b1)
 	require.NoError(t, err)
 
 	path := base + "/admin/usage-records?" + u.rng
@@ -99,6 +100,9 @@ func TestPlatformUsageRecordsOverHTTP(t *testing.T) {
 		"first_token_min=100&first_token_max=1000":                          {b1},
 		"tokens_min=1000":                                                   {c1},
 		"tokens_max=110":                                                    {d1, a1},
+		"cache_hit_rate_min=50":                                             {b1},
+		"cache_hit_rate_min=75&cache_hit_rate_max=75":                       {b1},
+		"cache_hit_rate_max=0":                                              {c1, d1, a1},
 		"request_type=stream":                                               {c1, d1, b1, a1},
 		"request_type=sync":                                                 {},
 		"billing_mode=token":                                                {c1, d1, b1, a1},
@@ -172,7 +176,8 @@ INSERT INTO gatex_audit_requests (request_id, source_id) SELECT ul.request_id, s
 	bad(httpapi.ReasonInvalidRequest, "", u.rng+"&client_ip=10.0.0", u.rng+"&client_ip=abc", u.rng+"&duration_min=-1",
 		u.rng+"&duration_min=x", u.rng+"&duration_min=5&duration_max=4", u.rng+"&tokens_max=99999999999999999",
 		u.rng+"&request_type=bogus", u.rng+"&billing_mode=free", u.rng+"&upstream_model_mismatch=maybe", u.rng+"&team_id=0", u.rng+"&audit_verdict=legit",
-		u.rng+"&user_id=x", u.rng+"&page_size=0", u.rng+"&sort_order=up", u.rng+"&subtree=2")
+		u.rng+"&user_id=x", u.rng+"&page_size=0", u.rng+"&sort_order=up", u.rng+"&subtree=2",
+		u.rng+"&cache_hit_rate_min=101", u.rng+"&cache_hit_rate_max=-1", u.rng+"&cache_hit_rate_min=1.5", u.rng+"&cache_hit_rate_min=60&cache_hit_rate_max=40")
 	bad("GATEX_INVALID_CURSOR", u.rng+"&cursor=garbage")
 	bad("GATEX_INVALID_RANGE", "start=2026-01-02T00:00:00Z&end=2026-01-01T00:00:00Z")
 	bad("GATEX_RANGE_TOO_LARGE", "start=2026-01-01T00:00:00Z&end=2026-05-01T00:00:00Z")
