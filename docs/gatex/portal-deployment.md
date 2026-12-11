@@ -44,7 +44,7 @@ VITE_AISTACK_PROXY_TARGET=https://aistack.token-go.click
 VITE_DEV_PORT=3001
 VITE_GATEX_MICRO_PREVIEW_PORT=3012
 
-# 开发态 Portal 前缀（三值派生；不设置则用 portal.config.json 的 development 节）
+# 开发态 Portal 前缀（路径唯一真源；缺省 /gatex /portal /aistack）
 GATEX_CONTEXT_PATH=/gatex
 PORTAL_CONTEXT_PATH=/portal
 AISTACK_CONTEXT_PATH=/aistack
@@ -126,7 +126,7 @@ AISTACK_DEV_ACCOUNT=<AIStack 开发账号>
 AISTACK_DEV_PASSWORD=<AIStack 开发密码>
 ```
 
-逻辑：拦截配置 Portal context 下的页面 GET（兼容旧 `/app/*`），自动登录 AIStack 并转发 Set-Cookie；micro 资源与 API 不触发。
+逻辑：拦截配置 Portal context 下的页面 GET，自动登录 AIStack 并转发 Set-Cookie；micro 资源与 API 不触发。
 
 GateX 目前没有自动登录中间件，开发时需手动登录一次。
 
@@ -180,7 +180,7 @@ npm run build
 浏览器
   ↓ HTTPS
 网关（Caddy / Ingress）
-  ├─ /、/app/*        → GateX Go：Portal（不论 GATEX_CONTEXT_PATH，固定在站点根下）
+  ├─ /、/portal/*      → GateX Go：Portal（前缀由三个 env 派生）
   ├─ /gatex/*         → GateX Go：GateX
   ├─ /api/*           → GateX Go：GateX API
   ├─ /token/api/*     → AIStack Go：AIStack API
@@ -274,14 +274,13 @@ backend/data/public/portal.config.json
 
 加载优先级：本地覆盖 > 内嵌文件。
 
-派生前缀模式下（设置了 `PORTAL_CONTEXT_PATH`/`AISTACK_CONTEXT_PATH`）写覆盖必须同时满足两点，否则深链接会退回 GateX 独立页或空白页：覆盖文件里要含与 env 一致的 `portal.contextPath` 与派生后的 `routePrefix/apiPrefix`；且必须设置对应的 env（前缀真源是 env，本地覆盖只做微调）。
+派生前缀始终生效（三个 env 缺省 `/gatex`、`/portal`、`/aistack`）。写覆盖时覆盖文件里必须含与 env 一致的 `portal.contextPath` 与派生后的 `routePrefix/apiPrefix`，否则深链接会退回 GateX 独立页或空白页（前缀真源是 env，本地覆盖只做微调）。
 
 必须保证与网关一致：
 
 - `apps.gatex.prodEntry` = `/gatex/`
 - `apps.aistack.prodEntry` = `/remotes/aistack/micro.html`
-- `apps.aistack.apiPrefix` = `/token/api`
-- `apps.aistack.basePath` = `/token`
+- `apps.aistack.basePath` = `/token`（上游；集成 API 由网关回写 `/token`）
 
 ### 5.5 环境变量（生产）
 
@@ -313,14 +312,12 @@ TOKEN_OPS_API_BASE_URL=...     # AIStack 后端（按部署）
 ```caddyfile
 example.com {
     reverse_proxy /          backend_gatex:8080
-    reverse_proxy /app       backend_gatex:8080
-    reverse_proxy /app/*     backend_gatex:8080
     reverse_proxy /gatex/*   backend_gatex:8080
-    reverse_proxy /portal/*  backend_gatex:8080    # 派生前缀模式：Portal 页面与资源
+    reverse_proxy /portal/*  backend_gatex:8080    # Portal 页面与资源
     reverse_proxy /api/*     backend_gatex:8080
     reverse_proxy /v1/*      backend_gatex:8080
 
-    # 派生前缀模式：集成 API 回写各自后端
+    # 集成 API 回写各自后端
     handle /portal/gatex/api/* {
         uri strip_prefix /portal/gatex     # /api/v1/* → GateX 根 API
         reverse_proxy backend_gatex:8080
@@ -362,7 +359,7 @@ GateX 的数据库账号要能读写 `auth_refresh_tokens`（`merge.sh` 已授�
 **AIStack**：登录以 GateX 为主时，没登录的人跳到 GateX 的登录页：
 
 ```bash
-AUTH_LOGIN_URL=/app/gatex/login               # 本域名下的路径；空则用 AIStack 自己的登录页
+AUTH_LOGIN_URL=/portal/gatex/login             # 本域名下的路径；空则用 AIStack 自己的登录页
 AUTH_COOKIE_SECURE=true
 ```
 
@@ -421,4 +418,4 @@ curl -sS -o /dev/null -w '%{http_code}\n' https://example.com/portal.config.json
 ## 7. 生产待办
 
 - AIStack micro bundle 体积大，上线前需分包优化。
-- Portal 内部路由前缀 `/app/*` 为代码契约，动态变更需后续支持。
+- Portal 内部路由前缀 `/portal/*` 由三个 env 派生，部署时改 env 即生效，无需重建前端。
