@@ -39,7 +39,7 @@ describe('typed-in key value (migration of existing keys)', () => {
     expect(createPayload({ ...f, key_mode: 'custom', custom_key: ' sk-legacy-0123456789abcdef\n' })).toMatchObject({ custom_key: 'sk-legacy-0123456789abcdef' })
   })
 
-  it('mirrors upstream ValidateCustomKey: 16..128 of [A-Za-z0-9_-]; white space only around the value is ignored', () => {
+  it('mirrors upstream ValidateCustomKey: 16..128 of [A-Za-z0-9_.-]; white space only around the value is ignored', () => {
     expect(customKeyProblem('')).toBe('required')
     expect(customKeyProblem(' \n\t')).toBe('required')
     expect(customKeyProblem('a'.repeat(15))).toBe('tooShort')
@@ -47,7 +47,8 @@ describe('typed-in key value (migration of existing keys)', () => {
     expect(customKeyProblem(`  ${'a'.repeat(16)}  `)).toBeNull()
     expect(customKeyProblem('Aa0_-'.repeat(25) + 'xyz')).toBeNull() // 128
     expect(customKeyProblem('a'.repeat(129))).toBe('tooLong')
-    for (const bad of ['sk-has space-0123456789', 'sk-0123456789.abcdef', 'sk-0123456789abcdef=', 'sk-密钥0123456789abcdef', 'sk-0123456789abcdé', 'sk-0123\n456789abcdef']) {
+    expect(customKeyProblem('MM2.0123456789abcdef')).toBeNull()
+    for (const bad of ['sk-has space-0123456789', 'sk-0123456789/abcdef', 'sk-0123456789abcdef=', 'sk-密钥0123456789abcdef', 'sk-0123456789abcdé', 'sk-0123\n456789abcdef']) {
       expect(customKeyProblem(bad), bad).toBe('invalidChars')
     }
   })
