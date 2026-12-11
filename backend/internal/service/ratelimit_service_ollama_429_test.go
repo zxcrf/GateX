@@ -358,11 +358,12 @@ func TestOllamaProbeCallback_ValidUpdatesDBAndMemory(t *testing.T) {
 	require.Zero(t, repo.casSkipped)
 	reset := repo.currentReset(acct.ID)
 	require.NotNil(t, reset)
-	require.True(t, reset.Equal(probeReset), "DB reset = %v, want %v", reset, probeReset)
+	// GateX: the 2-hour usage reset runs as 5 minutes from the 429 (gatex_auto_pause.go).
+	require.WithinDuration(t, time.Now().Add(AutoPauseMaxDuration), *reset, 2*time.Second, "DB reset = %v", reset)
 	rec, ok := blocker.last()
 	require.True(t, ok)
 	require.Equal(t, "ollama_cloud_usage_429_probe", rec.reason)
-	require.True(t, rec.until.Equal(probeReset))
+	require.True(t, rec.until.Equal(*reset), "the runtime block carries the stored deadline")
 }
 
 func TestOllamaProbeCallback_DuplicateNoDoubleUpdate(t *testing.T) {
@@ -375,6 +376,8 @@ func TestOllamaProbeCallback_DuplicateNoDoubleUpdate(t *testing.T) {
 	probeReset := time.Now().Add(2 * time.Hour)
 	scheduler.fire(acct.ID, probeReset)
 	require.Equal(t, 1, repo.casUpdated)
+	first := repo.currentReset(acct.ID) // GateX: capped at 5 minutes (gatex_auto_pause.go)
+	require.NotNil(t, first)
 
 	// Same generation fired again (a duplicate/out-of-order delivery): the CAS
 	// generation has moved on, so no second update and no second notification.
@@ -382,7 +385,7 @@ func TestOllamaProbeCallback_DuplicateNoDoubleUpdate(t *testing.T) {
 	require.Equal(t, 1, repo.casUpdated)
 	rec, _ := blocker.last()
 	require.Equal(t, "ollama_cloud_usage_429_probe", rec.reason)
-	require.True(t, rec.until.Equal(probeReset))
+	require.True(t, rec.until.Equal(*first))
 }
 
 func TestOllamaProbeCallback_StaleLongDoesNotOverrideNewShort(t *testing.T) {
@@ -494,7 +497,8 @@ func TestOllamaProbeCallback_SnapshotPersistBumpStillApplies(t *testing.T) {
 	require.Zero(t, repo.casSkipped)
 	reset := repo.currentReset(acct.ID)
 	require.NotNil(t, reset)
-	require.True(t, reset.Equal(probeReset), "DB reset = %v, want %v", reset, probeReset)
+	// GateX: the 2-hour usage reset runs as 5 minutes from the 429 (gatex_auto_pause.go).
+	require.WithinDuration(t, time.Now().Add(AutoPauseMaxDuration), *reset, 2*time.Second, "DB reset = %v", reset)
 	rec, ok := blocker.last()
 	require.True(t, ok)
 	require.Equal(t, "ollama_cloud_usage_429_probe", rec.reason)

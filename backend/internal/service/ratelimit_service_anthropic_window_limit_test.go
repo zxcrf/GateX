@@ -86,7 +86,7 @@ func TestHandleUpstreamError_AnthropicWindowLimitPreemptsTempUnschedRule(t *test
 
 	require.Zero(t, repo.tempUnschedCalls, "official Anthropic window limits should not be shortened by local temp-unsched rules")
 	require.Equal(t, 1, repo.rateLimitCalls)
-	require.Equal(t, resetAt, repo.lastRateLimitReset)
+	require.WithinDuration(t, CapAutoPauseUntil(time.Now(), resetAt), repo.lastRateLimitReset, time.Second) // GateX: capped at 5 minutes (gatex_auto_pause.go)
 }
 
 // fable429Headers 构造 7d_oi（Fable 专属 7d 窗口）触发 429 的完整响应头，
@@ -151,7 +151,7 @@ func TestHandleUpstreamError_Anthropic7dOiOnlyMarksModelRateLimit(t *testing.T) 
 	require.Zero(t, repo.sessionWindowCalls, "7d_oi window must not rewrite the 5h session window as rejected")
 	require.Equal(t, 1, repo.modelRateLimitCalls)
 	require.Equal(t, anthropicFableRateLimitKey, repo.lastModelRateLimitScope)
-	require.Equal(t, resetOI, repo.lastModelRateLimitReset)
+	require.WithinDuration(t, CapAutoPauseUntil(time.Now(), resetOI), repo.lastModelRateLimitReset, time.Second) // GateX: capped at 5 minutes (gatex_auto_pause.go)
 
 	// 429 响应头也要被动采样，避免 7d F 进度条在限流期内冻结在旧值
 	require.NotNil(t, repo.lastExtraUpdates)
@@ -177,7 +177,7 @@ func TestHandleUpstreamError_AnthropicFableCreditsRequiredOnlyMarksModelRateLimi
 	require.Zero(t, repo.sessionWindowCalls, "Fable entitlement failure must not rewrite the shared session window")
 	require.Equal(t, 1, repo.modelRateLimitCalls)
 	require.Equal(t, anthropicFableRateLimitKey, repo.lastModelRateLimitScope)
-	require.Equal(t, resetAt, repo.lastModelRateLimitReset)
+	require.WithinDuration(t, CapAutoPauseUntil(time.Now(), resetAt), repo.lastModelRateLimitReset, time.Second) // GateX: capped at 5 minutes (gatex_auto_pause.go)
 }
 
 func TestHandleUpstreamError_AnthropicFableCreditsRequiredFallsBackToRequestedModel(t *testing.T) {
@@ -209,7 +209,7 @@ func TestHandleUpstreamError_AnthropicNonFableCreditsRequiredKeepsLegacyBehavior
 
 	require.Zero(t, repo.modelRateLimitCalls)
 	require.Equal(t, 1, repo.rateLimitCalls)
-	require.Equal(t, resetAt, repo.lastRateLimitReset)
+	require.WithinDuration(t, CapAutoPauseUntil(time.Now(), resetAt), repo.lastRateLimitReset, time.Second) // GateX: capped at 5 minutes (gatex_auto_pause.go)
 }
 
 func TestHandleUpstreamError_AnthropicSharedWindowStillWinsWithFableCreditsRequired(t *testing.T) {
@@ -233,7 +233,7 @@ func TestHandleUpstreamError_AnthropicSharedWindowStillWinsWithFableCreditsRequi
 
 	require.Equal(t, 1, repo.modelRateLimitCalls, "Fable-specific failure should still be recorded")
 	require.Equal(t, 1, repo.rateLimitCalls, "an explicitly rejected shared window must still rate limit the account")
-	require.Equal(t, reset5h, repo.lastRateLimitReset)
+	require.WithinDuration(t, CapAutoPauseUntil(time.Now(), reset5h), repo.lastRateLimitReset, time.Second) // GateX: capped at 5 minutes (gatex_auto_pause.go)
 }
 
 func TestHandleUpstreamError_Anthropic5hWindowStillWinsOver7dOi(t *testing.T) {
@@ -252,7 +252,7 @@ func TestHandleUpstreamError_Anthropic5hWindowStillWinsOver7dOi(t *testing.T) {
 	svc.HandleUpstreamError(context.Background(), account, http.StatusTooManyRequests, headers, nil, "claude-fable-5")
 
 	require.Equal(t, 1, repo.rateLimitCalls, "exhausted 5h window must still rate limit the account")
-	require.Equal(t, reset5h, repo.lastRateLimitReset)
+	require.WithinDuration(t, CapAutoPauseUntil(time.Now(), reset5h), repo.lastRateLimitReset, time.Second) // GateX: capped at 5 minutes (gatex_auto_pause.go)
 	require.Equal(t, 1, repo.modelRateLimitCalls)
 	require.Equal(t, anthropicFableRateLimitKey, repo.lastModelRateLimitScope)
 }
@@ -273,15 +273,16 @@ func TestHandleUpstreamError_AnthropicAccountWindowStillWinsOver7dOi(t *testing.
 	svc.HandleUpstreamError(context.Background(), account, http.StatusTooManyRequests, headers, nil, "claude-fable-5")
 
 	require.Equal(t, 1, repo.rateLimitCalls, "exhausted 7d window must still rate limit the account")
-	require.Equal(t, resetOI, repo.lastRateLimitReset)
+	require.WithinDuration(t, CapAutoPauseUntil(time.Now(), resetOI), repo.lastRateLimitReset, time.Second) // GateX: capped at 5 minutes (gatex_auto_pause.go)
 	require.Equal(t, 1, repo.modelRateLimitCalls, "Fable model rate limit should also be recorded")
 	require.Equal(t, anthropicFableRateLimitKey, repo.lastModelRateLimitScope)
 }
 
 func TestHandleUpstreamError_Anthropic429Without7dOiKeepsLegacyBehavior(t *testing.T) {
 	// 无 7d_oi 头、5h/7d 均未超限的 429：保持旧行为（按较早 reset 标记账号限流）。
+	// GateX: the sooner reset is under the 5-minute cap (gatex_auto_pause.go), so the choice still shows.
 	now := time.Now()
-	reset5h := now.Add(2 * time.Hour).Truncate(time.Second)
+	reset5h := now.Add(3 * time.Minute).Truncate(time.Second)
 	reset7d := now.Add(80 * time.Hour).Truncate(time.Second)
 
 	headers := http.Header{}

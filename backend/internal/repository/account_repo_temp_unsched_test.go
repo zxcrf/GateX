@@ -230,9 +230,15 @@ func TestAccountRepository_SetGrokOAuthRefreshTempUnschedulableIfCredentialsUnch
 	normalized := normalizeSQLWhitespace(exec.execQueries[0])
 	require.Contains(t, normalized, "credentials = $7::jsonb")
 	require.Contains(t, normalized, "proxy_id IS NOT DISTINCT FROM $8")
-	require.Contains(t, normalized, "a.temp_unschedulable_until IS NULL OR a.temp_unschedulable_until < $1")
-	require.Len(t, exec.execArgs[0], 9)
+	// GateX (gatex_auto_pause.go): an automatic write never extends a running
+	// pause ($10 guard, $11 now) and its deadline is capped at 5 minutes.
+	require.Contains(t, normalized, "a.temp_unschedulable_until IS NULL OR CASE WHEN $10::boolean THEN a.temp_unschedulable_until <= $11 ELSE a.temp_unschedulable_until < $1 END")
+	require.Len(t, exec.execArgs[0], 11)
 	require.Equal(t, &proxyID, exec.execArgs[0][7])
+	require.Equal(t, true, exec.execArgs[0][9])
+	until, ok := exec.execArgs[0][0].(time.Time)
+	require.True(t, ok)
+	require.False(t, until.After(time.Now().Add(service.AutoPauseMaxDuration)))
 	require.Contains(t, normalized, "INSERT INTO scheduler_outbox")
 }
 

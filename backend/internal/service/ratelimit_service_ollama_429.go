@@ -58,7 +58,7 @@ func (s *RateLimitService) handleOllamaCloudUsage429(ctx context.Context, accoun
 	var shortReset time.Time
 	now := time.Now()
 	if d := retryAfter(headers, now); d > 0 {
-		shortReset = now.Add(d)
+		shortReset = CapAutoPauseUntil(now, now.Add(d)) // GATEX-HOOK: gatex_auto_pause.go
 	} else if cooldown, enabled := s.get429FallbackCooldown(ctx, account); enabled {
 		shortReset = now.Add(cooldown)
 	} else {
@@ -164,6 +164,10 @@ func (s *RateLimitService) applyOllamaCloudUsageProbeReset(
 	if s == nil || accountID <= 0 || s.accountRepo == nil || !resetAt.After(now) {
 		return
 	}
+	// GATEX-HOOK: gatex_auto_pause.go — the probed usage reset is capped at
+	// 5 minutes; the short pause still running runs on at most until 5 minutes
+	// after it started (the repository applies the same bound).
+	resetAt = BoundRunningAutoPause(now, expectedLimitedAt, expectedResetAt, CapAutoPauseUntil(now, resetAt))
 	// Never write an earlier reset than the trigger floor captured at schedule.
 	if expectedResetAt != nil && !resetAt.After(*expectedResetAt) {
 		return

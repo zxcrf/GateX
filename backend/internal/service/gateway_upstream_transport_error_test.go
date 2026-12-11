@@ -150,7 +150,7 @@ func TestHandleUpstreamTransportError_PersistentEvictsAccount(t *testing.T) {
 	if repo.lastID != account.ID {
 		t.Fatalf("unscheduled account = %d, want %d", repo.lastID, account.ID)
 	}
-	wantUntil := before.Add(gatewayTransportErrorTempUnschedDuration)
+	wantUntil := before.Add(AutoPauseMaxDuration) // GateX: the 10-minute cooldown is capped at 5 minutes (gatex_auto_pause.go)
 	if repo.lastUntil.Before(wantUntil.Add(-time.Minute)) || repo.lastUntil.After(wantUntil.Add(time.Minute)) {
 		t.Fatalf("until = %v, want ~%v", repo.lastUntil, wantUntil)
 	}

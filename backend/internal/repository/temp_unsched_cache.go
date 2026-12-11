@@ -41,6 +41,9 @@ var tempUnschedSetScript = redis.NewScript(`
 	local new_until = tonumber(ARGV[1])
 	local new_value = ARGV[2]
 	local new_ttl = tonumber(ARGV[3])
+	-- GATEX-HOOK: ARGV[4] > 0 is "now" for an automatic pause, which never
+	-- replaces a running one (gatex_auto_pause.go); 0 keeps extend-only.
+	local guard_now = tonumber(ARGV[4] or '0') or 0
 
 	local existing = redis.call('GET', key)
 	if existing then
@@ -48,6 +51,9 @@ var tempUnschedSetScript = redis.NewScript(`
 		if ok and existing_data and existing_data.until_unix then
 			local existing_until = tonumber(existing_data.until_unix)
 			if existing_until and new_until <= existing_until then
+				return 0
+			end
+			if existing_until and guard_now > 0 and existing_until > guard_now then
 				return 0
 			end
 		end
@@ -69,6 +75,16 @@ func NewTempUnschedCache(rdb *redis.Client) service.TempUnschedCache {
 func (c *tempUnschedCache) SetTempUnsched(ctx context.Context, accountID int64, state *service.TempUnschedState) error {
 	key := fmt.Sprintf("%s%d", tempUnschedPrefix, accountID)
 
+	// GATEX-HOOK: gatex_auto_pause.go. The same bound as the stored pause.
+	var guardNow int64
+	if state != nil && !service.AutoPauseExempt(ctx) {
+		now := time.Now()
+		capped := *state
+		capped.UntilUnix = service.CapAutoPauseUntil(now, time.Unix(state.UntilUnix, 0)).Unix()
+		state = &capped
+		guardNow = now.Unix()
+	}
+
 	stateJSON, err := json.Marshal(state)
 	if err != nil {
 		return fmt.Errorf("marshal state: %w", err)
@@ -84,7 +100,7 @@ func (c *tempUnschedCache) SetTempUnsched(ctx context.Context, accountID int64, 
 		ttlSeconds = 1
 	}
 
-	_, err = tempUnschedSetScript.Run(ctx, c.rdb, []string{key}, state.UntilUnix, string(stateJSON), ttlSeconds).Result()
+	_, err = tempUnschedSetScript.Run(ctx, c.rdb, []string{key}, state.UntilUnix, string(stateJSON), ttlSeconds, guardNow).Result() // GATEX-HOOK: guardNow
 	return err
 }
 

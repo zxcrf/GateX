@@ -200,7 +200,8 @@ func TestHandleGrokAccountUpstreamError_FreeUsageBodyCoolsAccount(t *testing.T) 
 	require.Equal(t, "grok free usage exhausted", repo.lastTempUnschedReason)
 	// Rolling-window exhaustion must use a short probe cooldown when no
 	// upstream absolute reset is available; it must not start a 24h lock here.
-	require.Greater(t, repo.lastTempUnschedUntil, before.Add(grokFreeUsageProbeCooldown-time.Second))
+	// GateX: the 10-minute probe cooldown is capped at 5 minutes (gatex_auto_pause.go).
+	require.Greater(t, repo.lastTempUnschedUntil, before.Add(CapAutoPauseDuration(grokFreeUsageProbeCooldown)-time.Second))
 	require.Less(t, repo.lastTempUnschedUntil, before.Add(grokFreeUsageProbeCooldown+time.Second))
 }
 
@@ -214,7 +215,8 @@ func TestHandleGrokAccountUpstreamError_FreeUsageUsesUpstreamReset(t *testing.T)
 		http.Header{"Retry-After": []string{"3600"}}, body)
 
 	require.Zero(t, repo.tempUnschedCalls)
-	require.WithinDuration(t, time.Now().Add(time.Hour), repo.lastRateLimitResetAt, 2*time.Second)
+	// GateX: the 1-hour Retry-After is capped at 5 minutes (gatex_auto_pause.go).
+	require.WithinDuration(t, time.Now().Add(AutoPauseMaxDuration), repo.lastRateLimitResetAt, 2*time.Second)
 }
 
 func TestHandleGrokAccountUpstreamError_EmptyOutputCoolsAccount(t *testing.T) {
@@ -305,6 +307,7 @@ func TestHandleGrokAccountUpstreamError_Entitlement403Unchanged(t *testing.T) {
 
 	require.Equal(t, 1, repo.tempUnschedCalls)
 	require.Equal(t, "grok access or entitlement denied", repo.lastTempUnschedReason)
-	require.Greater(t, repo.lastTempUnschedUntil, before.Add(29*time.Minute))
+	// GateX: the 30-minute cooldown is capped at 5 minutes (gatex_auto_pause.go).
+	require.WithinDuration(t, before.Add(AutoPauseMaxDuration), repo.lastTempUnschedUntil, 2*time.Second)
 	require.Less(t, repo.lastTempUnschedUntil, before.Add(31*time.Minute))
 }

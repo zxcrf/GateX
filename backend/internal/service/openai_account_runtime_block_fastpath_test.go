@@ -132,7 +132,7 @@ func TestOpenAI429FastPath_BlocksOAuthImmediatelyWhenSevenDayQuotaIsExhausted(t 
 	require.False(t, shouldDisable)
 	require.True(t, svc.isOpenAIAccountRuntimeBlocked(account))
 	require.Equal(t, 1, repo.setRateLimitedCalls)
-	require.Greater(t, time.Until(repo.lastRateLimitedUntil), 6*24*time.Hour)
+	require.WithinDuration(t, time.Now().Add(AutoPauseMaxDuration), repo.lastRateLimitedUntil, 2*time.Second) // GateX: the 7-day reset is capped at 5 minutes (gatex_auto_pause.go)
 	require.False(t, svc.ShouldRetryOpenAIOAuth429(account, headers, nil))
 }
 
@@ -161,7 +161,7 @@ func TestOpenAI429FastPath_SparkQuotaOnlyBlocksSparkModel(t *testing.T) {
 	require.Equal(t, 0, repo.setRateLimitedCalls, "Spark quota must not persist account-level rate limit")
 	require.Equal(t, 1, repo.setModelRateLimitCalls)
 	require.Equal(t, "gpt-5.3-codex-spark", repo.lastModelRateLimitKey)
-	require.Greater(t, time.Until(repo.lastModelRateLimitedUntil), 6*24*time.Hour)
+	require.WithinDuration(t, time.Now().Add(AutoPauseMaxDuration), repo.lastModelRateLimitedUntil, 2*time.Second) // GateX: the 7-day reset is capped at 5 minutes (gatex_auto_pause.go)
 }
 
 func TestOpenAI429FastPath_SparkTransient429UsesShortFallback(t *testing.T) {
@@ -213,7 +213,7 @@ func TestOpenAIStream429_SparkQuotaUsesQuotaHeaders(t *testing.T) {
 	require.False(t, shouldDisable)
 	require.Equal(t, 1, repo.setModelRateLimitCalls)
 	require.Equal(t, "gpt-5.3-codex-spark", repo.lastModelRateLimitKey)
-	require.Greater(t, time.Until(repo.lastModelRateLimitedUntil), 6*24*time.Hour)
+	require.WithinDuration(t, time.Now().Add(AutoPauseMaxDuration), repo.lastModelRateLimitedUntil, 2*time.Second) // GateX: the 7-day reset is capped at 5 minutes (gatex_auto_pause.go)
 	require.False(t, svc.isOpenAIAccountRuntimeBlocked(account))
 }
 
@@ -277,7 +277,7 @@ func TestOpenAIWSErrorEvent_SparkQuotaUsesHandshakeQuotaHeaders(t *testing.T) {
 
 	require.Equal(t, 1, repo.setModelRateLimitCalls)
 	require.Equal(t, "gpt-5.3-codex-spark", repo.lastModelRateLimitKey)
-	require.Greater(t, time.Until(repo.lastModelRateLimitedUntil), 6*24*time.Hour)
+	require.WithinDuration(t, time.Now().Add(AutoPauseMaxDuration), repo.lastModelRateLimitedUntil, 2*time.Second) // GateX: the 7-day reset is capped at 5 minutes (gatex_auto_pause.go)
 	require.False(t, svc.isOpenAIAccountRuntimeBlocked(account))
 }
 
@@ -358,7 +358,8 @@ func TestOpenAIHTTP429StillUsesQuotaResetHeaders(t *testing.T) {
 	require.True(t, ok)
 	blockedUntil, ok := value.(time.Time)
 	require.True(t, ok)
-	require.Greater(t, time.Until(blockedUntil), 6*24*time.Hour, "real HTTP 429 must retain the upstream quota reset")
+	// GateX: the 7-day quota reset is capped at 5 minutes (gatex_auto_pause.go).
+	require.WithinDuration(t, time.Now().Add(AutoPauseMaxDuration), blockedUntil, 2*time.Second, "real HTTP 429 blocks until the (capped) upstream quota reset")
 }
 
 func TestOpenAI429RetryDelayHonorsBoundedRetryAfter(t *testing.T) {
@@ -388,7 +389,7 @@ func TestOpenAI429FastPath_OpenCodeGoUsageLimitUsesMessageResetDuration(t *testi
 	require.False(t, shouldDisable)
 	require.Equal(t, 1, repo.rateLimitCalls)
 	require.Equal(t, account.ID, repo.lastRateLimitID)
-	expectedResetAfter := 4*time.Hour + 59*time.Minute
+	expectedResetAfter := CapAutoPauseDuration(4*time.Hour + 59*time.Minute) // GateX: capped at 5 minutes (gatex_auto_pause.go)
 	require.False(t, repo.lastRateLimitReset.Before(before.Add(expectedResetAfter-time.Second)))
 	require.False(t, repo.lastRateLimitReset.After(after.Add(expectedResetAfter)))
 	require.True(t, svc.isOpenAIAccountRuntimeBlocked(account))
@@ -743,7 +744,7 @@ func TestOpenAITempUnschedulable_UnknownModelKeepsAccountRuntimeBlock(t *testing
 func TestOpenAIRuntimeBlock_DoesNotShortenExistingBlock(t *testing.T) {
 	svc := &OpenAIGatewayService{}
 	account := &Account{ID: 46, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
-	longUntil := time.Now().Add(10 * time.Minute)
+	longUntil := time.Now().Add(4 * time.Minute) // GateX: under the 5-minute cap (gatex_auto_pause.go)
 
 	svc.BlockAccountScheduling(account, longUntil, "oauth_401")
 	svc.BlockAccountScheduling(account, time.Time{}, "upstream_disable")
