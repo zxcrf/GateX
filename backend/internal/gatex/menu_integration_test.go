@@ -3,10 +3,13 @@
 package gatex_test
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/Wei-Shaw/sub2api/internal/gatex/portalmenu"
 )
 
 // Pages AIStack has switched off are not offered; AIStack is asked without a ticket.
@@ -17,6 +20,41 @@ func TestPortalMenuFollowsAIStackCapabilities(t *testing.T) {
 	require.Contains(t, r.raw, "/app/aistack/admin/models/benchmark\"")
 	require.NotContains(t, r.raw, "/app/aistack/admin/clusters/host-checks")
 	require.Equal(t, []string{""}, fake.tickets)
+}
+
+type publicMenuItem struct {
+	Key       string            `json:"key"`
+	Icon      string            `json:"icon"`
+	Labels    map[string]string `json:"labels"`
+	Path      string            `json:"path"`
+	ActiveFor []string          `json:"active_for"`
+	Children  []publicMenuItem  `json:"children"`
+}
+
+type publicMenuResponse struct {
+	Role  string           `json:"role"`
+	Items []publicMenuItem `json:"items"`
+}
+
+func publicMenu(t *testing.T, e *env, token string) publicMenuResponse {
+	t.Helper()
+	r := e.do("GET", base+"/team/menu", token, nil)
+	require.Equal(t, 200, r.Status, r.raw)
+	var out publicMenuResponse
+	r.into(t, &out)
+	return out
+}
+
+func findPublicMenu(items []publicMenuItem, key string) *publicMenuItem {
+	for i := range items {
+		if items[i].Key == key {
+			return &items[i]
+		}
+		if found := findPublicMenu(items[i].Children, key); found != nil {
+			return found
+		}
+	}
+	return nil
 }
 
 func TestPortalMenuFollowsTheRole(t *testing.T) {
@@ -60,4 +98,117 @@ func TestPortalMenuFollowsTheRole(t *testing.T) {
 		require.Equal(t, want == "team_admin", strings.Contains(strings.Join(paths, " "), "/app/gatex/team/teams"))
 	}
 	require.Equal(t, 401, e.do("GET", base+"/team/menu", "", nil).Status)
+}
+
+func TestPortalMenuAdminCRUDAndVisibility(t *testing.T) {
+	e := newEnv(t, envOpts{})
+	adm := e.admin()
+	require.Equal(t, 401, e.do("GET", base+"/admin/portal-menus", "", nil).Status)
+	team := e.createTeam(adm, adm.teamID, "menu-admin-auth")
+	member := e.firstLogin(e.createMember(adm, team, "menu-admin-auth@example.com", "team_member"))
+	require.Equal(t, 403, e.do("GET", base+"/admin/portal-menus", member.jwt, nil).Status)
+
+	r := e.do("GET", base+"/admin/portal-menus", adm.jwt, nil)
+	require.Equal(t, 200, r.Status, r.raw)
+	var listed struct {
+		Items []portalmenu.Item `json:"items"`
+	}
+	r.into(t, &listed)
+	require.NotEmpty(t, listed.Items)
+	var overview *portalmenu.Item
+	for i := range listed.Items {
+		if listed.Items[i].Key == "overview" {
+			overview = &listed.Items[i]
+		}
+	}
+	require.NotNil(t, overview)
+	require.NotEmpty(t, overview.Children)
+
+	groupBody := map[string]any{"parent_id": nil, "key": "managed-group",
+		"labels": map[string]string{"zh-CN": "管理分组", "en": "Managed"}, "icon": "customGroup", "app": "", "path": nil,
+		"roles": []string{"platform_admin"}, "path_for": map[string]string{}, "active_for": []string{},
+		"capability": "", "sort_order": 90, "enabled": true}
+	r = e.do("POST", base+"/admin/portal-menus", adm.jwt, groupBody)
+	require.Equal(t, 200, r.Status, r.raw)
+	var created struct {
+		Data portalmenu.Item `json:"data"`
+	}
+	r.into(t, &created)
+	group := created.Data
+	require.NotZero(t, group.ID)
+	require.NotZero(t, group.CreatedAt)
+
+	pageBody := map[string]any{"parent_id": group.ID, "key": "managed-page",
+		"labels": map[string]string{"zh-CN": "管理页面"}, "icon": "customIcon", "app": "gatex", "path": "/managed",
+		"roles": []string{"platform_admin"}, "path_for": map[string]string{"platform_admin": "/managed-admin"},
+		"active_for": []string{"/managed"}, "capability": "", "sort_order": 0, "enabled": true}
+	r = e.do("POST", base+"/admin/portal-menus", adm.jwt, pageBody)
+	require.Equal(t, 200, r.Status, r.raw)
+	r.into(t, &created)
+	page := created.Data
+
+	r = e.do("GET", base+"/team/menu", adm.jwt, nil)
+	require.Equal(t, 200, r.Status, r.raw)
+	require.NotContains(t, r.raw, `"roles"`)
+	require.NotContains(t, r.raw, `"path_for"`)
+	require.NotContains(t, r.raw, `"capability"`)
+	menu := publicMenu(t, e, adm.jwt)
+	managed := findPublicMenu(menu.Items, "managed-page")
+	require.NotNil(t, managed)
+	require.Equal(t, "Managed", managed.Labels["en"])
+	require.Equal(t, "customIcon", managed.Icon)
+	require.True(t, strings.HasSuffix(managed.Path, "/managed-admin"), managed.Path)
+
+	pageBody["enabled"] = false
+	pageBody["roles"] = []string{}
+	pageBody["sort_order"] = 7
+	r = e.do("PUT", base+"/admin/portal-menus/"+strconv.FormatInt(page.ID, 10), adm.jwt, pageBody)
+	require.Equal(t, 200, r.Status, r.raw)
+	require.Nil(t, findPublicMenu(publicMenu(t, e, adm.jwt).Items, "managed-page"))
+
+	r = e.do("DELETE", base+"/admin/portal-menus/"+strconv.FormatInt(group.ID, 10), adm.jwt, nil)
+	require.Equal(t, 409, r.Status, r.raw)
+	require.Equal(t, "GATEX_PORTAL_MENU_HAS_CHILDREN", r.Reason)
+	require.Equal(t, 200, e.do("DELETE", base+"/admin/portal-menus/"+strconv.FormatInt(page.ID, 10), adm.jwt, nil).Status)
+	require.Equal(t, 200, e.do("DELETE", base+"/admin/portal-menus/"+strconv.FormatInt(group.ID, 10), adm.jwt, nil).Status)
+}
+
+func TestPortalMenuDisabledGroupHidesDescendants(t *testing.T) {
+	e := newEnv(t, envOpts{})
+	adm := e.admin()
+	r := e.do("GET", base+"/admin/portal-menus", adm.jwt, nil)
+	require.Equal(t, 200, r.Status, r.raw)
+	var listed struct {
+		Items []portalmenu.Item `json:"items"`
+	}
+	r.into(t, &listed)
+	var overview portalmenu.Item
+	for _, item := range listed.Items {
+		if item.Key == "overview" {
+			overview = item
+		}
+	}
+	body := map[string]any{"parent_id": nil, "key": overview.Key, "labels": overview.Labels,
+		"icon": overview.Icon, "app": "", "path": nil, "roles": overview.Roles, "path_for": overview.PathFor, "active_for": overview.ActiveFor,
+		"capability": overview.Capability, "sort_order": overview.SortOrder, "enabled": false}
+	r = e.do("PUT", base+"/admin/portal-menus/"+strconv.FormatInt(overview.ID, 10), adm.jwt, body)
+	require.Equal(t, 200, r.Status, r.raw)
+	require.Nil(t, findPublicMenu(publicMenu(t, e, adm.jwt).Items, "dashboard"))
+}
+
+func TestPortalMenuUsesCustomRoutePrefixesEverywhere(t *testing.T) {
+	t.Setenv("PORTAL_CONTEXT_PATH", "/custom-portal")
+	t.Setenv("AISTACK_CONTEXT_PATH", "/custom-ai")
+	t.Setenv("GATEX_CONTEXT_PATH", "/custom-gx")
+	e := newEnv(t, envOpts{})
+	menu := publicMenu(t, e, e.admin().jwt)
+	dashboard := findPublicMenu(menu.Items, "dashboard")
+	require.NotNil(t, dashboard)
+	require.Equal(t, "/custom-portal/custom-gx/platform/dashboard", dashboard.Path)
+	require.Equal(t, []string{"/custom-portal/custom-gx/dashboard", "/custom-portal/custom-gx/team/dashboard",
+		"/custom-portal/custom-gx/platform/dashboard"}, dashboard.ActiveFor)
+	benchmark := findPublicMenu(menu.Items, "aistack-benchmark-tasks")
+	require.NotNil(t, benchmark)
+	require.Equal(t, "/custom-portal/custom-ai/admin/models/benchmark", benchmark.Path)
+	require.Equal(t, []string{"/custom-portal/custom-ai/admin/models/benchmark"}, benchmark.ActiveFor)
 }

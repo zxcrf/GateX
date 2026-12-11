@@ -1,0 +1,77 @@
+package migrations
+
+import (
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestPortalMenuMigrationSeedsEverything(t *testing.T) {
+	raw, err := FS.ReadFile("gatex_0034_portal_menu_items.sql")
+	require.NoError(t, err)
+	sql := string(raw)
+	for _, fragment := range []string{
+		"CREATE TABLE IF NOT EXISTS portal_menu_items",
+		"parent_id BIGINT",
+		"icon VARCHAR(64) NOT NULL",
+		"description TEXT NOT NULL DEFAULT ''",
+		"ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT ''",
+		"DROP COLUMN IF EXISTS label_key",
+		"(parent_id,key,labels,icon,description,app,path,roles,path_for,active_for,capability,sort_order,enabled)",
+		"ON DELETE RESTRICT",
+		"jsonb_typeof(labels) = 'object'",
+		"jsonb_typeof(path_for) = 'object'",
+		"jsonb_typeof(roles) = 'array'",
+		"jsonb_typeof(active_for) = 'array'",
+		"ON CONFLICT (key) DO NOTHING",
+		"'p-portal-menus'",
+		`"菜单管理"`,
+		`"Menu Management"`,
+	} {
+		require.Contains(t, sql, fragment)
+	}
+	// The consolidated migration must not keep the legacy i18n column or deployment prefixes.
+	require.NotContains(t, sql, "label_key,")
+	require.NotContains(t, sql, "/app/gatex/")
+	require.NotContains(t, sql, "/app/aistack/")
+
+	legacy, err := os.ReadFile("../internal/gatex/httpapi/portal_menu.json")
+	require.NoError(t, err)
+	var entries []struct {
+		Key      string `json:"key"`
+		Icon     string `json:"icon"`
+		Children []struct {
+			Key  string `json:"key"`
+			Icon string `json:"icon"`
+		} `json:"children"`
+	}
+	require.NoError(t, json.Unmarshal(legacy, &entries))
+
+	statements := strings.Split(sql, "ON CONFLICT (key) DO NOTHING")
+	requireSeed := func(key, icon string) {
+		t.Helper()
+		for _, statement := range statements {
+			if strings.Contains(statement, ",'"+key+"',") {
+				require.Contains(t, statement, ",'"+icon+"',", key)
+				require.Contains(t, statement, `"en"`, key)
+				require.Contains(t, statement, `"zh-CN"`, key)
+				return
+			}
+		}
+		t.Fatalf("missing seed %s", key)
+	}
+	count := 1 // the menu-management page
+	requireSeed("p-portal-menus", "gear")
+	for _, group := range entries {
+		count++
+		requireSeed(group.Key, group.Icon)
+		for _, page := range group.Children {
+			count++
+			requireSeed(page.Key, page.Icon)
+		}
+	}
+	require.Equal(t, count, strings.Count(sql, "ON CONFLICT (key) DO NOTHING"))
+}

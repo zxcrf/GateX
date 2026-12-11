@@ -277,6 +277,19 @@ describe('AppSidebar highlight', () => {
 describe('AppSidebar menu injection', () => {
   const injected = toMenuItems(menuAnswer('platform_admin'))
 
+  it('uses resolved Portal labels while standalone entries keep using their translation keys', async () => {
+    await open('admin@gatex.dev', 0, '/dashboard', undefined, [
+      {
+        key: 'dynamic', labelKey: 'nav.notFound', label: '动态分组', icon: 'grid', children: [
+          { key: 'resolved', labelKey: 'nav.notFound', label: '服务器名称', icon: 'home', to: '/resolved' },
+          { key: 'standalone', labelKey: 'nav.keys', icon: 'key', to: '/standalone' }
+        ]
+      }
+    ])
+    expect(sections()).toEqual(['动态分组'])
+    expect(labels()).toEqual(['服务器名称', 'API 密钥'])
+  })
+
   it('uses only the supplied menu without changing the default navigation', async () => {
     await open('admin@gatex.dev', 0, '/app/gatex/keys', undefined, injected)
 

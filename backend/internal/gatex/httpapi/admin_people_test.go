@@ -38,7 +38,7 @@ func TestAdminPeopleRoutesShareTheAdminChain(t *testing.T) {
 	pass := func(c *gin.Context) { c.Next() }
 	api, err := New(Deps{
 		Auth: &authsvc.Service{}, Team: &teamsvc.Service{}, Usage: &usage.Service{}, RateLimits: &ratelimit.Service{},
-		Store: &fakeScopeStore{}, Users: fakeUsers{}, Captcha: noCaptcha{}, Catalog: &catalog.Service{},
+		PortalMenus: &fakePortalMenus{}, Store: &fakeScopeStore{}, Users: fakeUsers{}, Captcha: noCaptcha{}, Catalog: &catalog.Service{},
 		Ready:     func() error { return nil },
 		Preflight: func(context.Context) []WarningDTO { return nil },
 		JWTAuth:   pass, LoginLimit: pass, Heavy: pass, BackendModeGuard: pass,
@@ -53,6 +53,10 @@ func TestAdminPeopleRoutesShareTheAdminChain(t *testing.T) {
 	api.Register(r)
 
 	for _, rt := range []struct{ method, path, full string }{
+		{"GET", "/admin/portal-menus", "/admin/portal-menus"},
+		{"POST", "/admin/portal-menus", "/admin/portal-menus"},
+		{"PUT", "/admin/portal-menus/7", "/admin/portal-menus/:id"},
+		{"DELETE", "/admin/portal-menus/7", "/admin/portal-menus/:id"},
 		{"POST", "/admin/users/7/reset-password", "/admin/users/:id/reset-password"},
 		{"POST", "/admin/users/7/force-logout", "/admin/users/:id/force-logout"},
 		{"GET", "/admin/users/7/memberships", "/admin/users/:id/memberships"},
@@ -93,7 +97,7 @@ func TestTeamMutationsAreAudited(t *testing.T) {
 	pass := func(c *gin.Context) { c.Next() }
 	api, err := New(Deps{
 		Auth: &authsvc.Service{}, Team: &teamsvc.Service{}, Usage: &usage.Service{}, RateLimits: &ratelimit.Service{},
-		Store: &fakeScopeStore{}, Users: fakeUsers{}, Captcha: noCaptcha{},
+		PortalMenus: &fakePortalMenus{}, Store: &fakeScopeStore{}, Users: fakeUsers{}, Captcha: noCaptcha{},
 		Ready:     func() error { return nil },
 		Preflight: func(context.Context) []WarningDTO { return nil },
 		AdminAuth: pass, LoginLimit: pass, Heavy: pass, AdminCompliance: pass,

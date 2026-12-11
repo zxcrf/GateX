@@ -97,6 +97,8 @@ const props = defineProps<{
   inline?: RowAction
   /** The other actions: inline when there are at most two actions in all, otherwise behind ⋮. */
   items: RowMenuItem[]
+  /** Force exactly one inline action: the rest always live behind ⋮ (a two-action row would otherwise show both). */
+  singleInline?: boolean
   /**
    * Awaited action handler. Confirmed items keep the dialog open with a spinner until it settles.
    * `action` is emitted as well.
@@ -115,7 +117,9 @@ const actions = computed<Entry[]>(() => [
   ...(props.inline ? [{ ...props.inline, fromMenu: false }] : []),
   ...props.items.filter((i) => !i.divider).map((i) => ({ ...i, fromMenu: true }))
 ])
-const inlineCount = computed(() => (actions.value.length === VISIBLE_ACTION_COUNT + 1 ? actions.value.length : VISIBLE_ACTION_COUNT))
+const inlineCount = computed(() =>
+  props.singleInline || actions.value.length !== VISIBLE_ACTION_COUNT + 1 ? VISIBLE_ACTION_COUNT : actions.value.length
+)
 const inlineEntries = computed(() => actions.value.slice(0, inlineCount.value))
 
 /** The items left for ⋮, their dividers kept between groups (none leading, trailing or doubled). */

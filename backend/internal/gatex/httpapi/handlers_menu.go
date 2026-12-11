@@ -1,11 +1,7 @@
 package httpapi
 
 import (
-	"bytes"
 	"context"
-	_ "embed"
-	"encoding/json"
-	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -13,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/Wei-Shaw/sub2api/internal/gatex/portalmenu"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/web"
 )
@@ -21,18 +18,15 @@ import (
 // role is team_admin (of the root team). The other two are the member roles.
 const menuRolePlatformAdmin = "platform_admin"
 
-// portal_menu.json is the Portal's whole menu, in display order: groups and
-// the pages under them. `roles` lists who sees a page (absent = everybody) and
-// `path_for` the page a role lands on instead of `path`.
-//
-//go:embed portal_menu.json
-var portalMenuJSON []byte
-
 type menuEntry struct {
-	Key      string   `json:"key"`
-	LabelKey string   `json:"label_key"`
-	Icon     string   `json:"icon"`
-	Roles    []string `json:"roles"`
+	Key         string            `json:"key"`
+	LabelKey    string            `json:"label_key"`
+	Labels      map[string]string `json:"labels"`
+	Icon        string            `json:"icon"`
+	Description string            `json:"description"`
+	Roles       []string          `json:"roles"`
+	Enabled     bool              `json:"enabled"`
+	App         string            `json:"app"`
 	// Capability is the AIStack part the page needs; AIStack redirects away
 	// from the page while it is off, so the entry is hidden then.
 	Capability string            `json:"capability"`
@@ -45,12 +39,13 @@ type menuEntry struct {
 
 // menuItemResp is an entry as one caller sees it: the roles are already applied.
 type menuItemResp struct {
-	Key       string         `json:"key"`
-	LabelKey  string         `json:"label_key"`
-	Icon      string         `json:"icon"`
-	Path      string         `json:"path,omitempty"`
-	ActiveFor []string       `json:"active_for,omitempty"`
-	Children  []menuItemResp `json:"children,omitempty"`
+	Key         string            `json:"key"`
+	Icon        string            `json:"icon"`
+	Labels      map[string]string `json:"labels"`
+	Description string            `json:"description,omitempty"`
+	Path        string            `json:"path,omitempty"`
+	ActiveFor   []string          `json:"active_for,omitempty"`
+	Children    []menuItemResp    `json:"children,omitempty"`
 }
 
 type menuResp struct {
@@ -58,14 +53,16 @@ type menuResp struct {
 	Items []menuItemResp `json:"items"`
 }
 
-var portalMenu = mustParseMenu(portalMenuJSON)
-
-func mustParseMenu(raw []byte) []menuEntry {
-	var out []menuEntry
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&out); err != nil {
-		panic(fmt.Sprintf("httpapi: portal_menu.json: %v", err))
+func menuEntries(items []portalmenu.Item) []menuEntry {
+	out := make([]menuEntry, 0, len(items))
+	for _, item := range items {
+		entry := menuEntry{Key: item.Key, LabelKey: "", Labels: item.Labels, Icon: item.Icon,
+			Description: item.Description, Roles: item.Roles, Enabled: item.Enabled, App: item.App, Capability: item.Capability,
+			PathFor: item.PathFor, ActiveFor: item.ActiveFor, Children: menuEntries(item.Children)}
+		if item.Path != nil {
+			entry.Path = *item.Path
+		}
+		out = append(out, entry)
 	}
 	return out
 }
@@ -105,25 +102,39 @@ func (a *API) aistackCapabilities(ctx context.Context) map[string]bool {
 	return cc.caps
 }
 
+func menuPath(app, path string) string {
+	if path == "" {
+		return ""
+	}
+	prefix := "/app/gatex"
+	if app == "aistack" {
+		prefix = "/app/aistack"
+	}
+	return prefix + path
+}
+
 // menuFor returns the entries a role sees; groups without any are dropped. An
 // entry whose capability is known to be off is hidden, an unknown one shown.
 func menuFor(entries []menuEntry, role string, caps map[string]bool) []menuItemResp {
 	out := make([]menuItemResp, 0, len(entries))
 	for _, e := range entries {
-		if len(e.Roles) > 0 && !slices.Contains(e.Roles, role) {
+		if !e.Enabled || !slices.Contains(e.Roles, role) {
 			continue
 		}
 		if on, known := caps[e.Capability]; known && !on {
 			continue
 		}
-		item := menuItemResp{Key: e.Key, LabelKey: e.LabelKey, Icon: e.Icon, Path: e.Path, ActiveFor: e.ActiveFor}
+		item := menuItemResp{Key: e.Key, Labels: e.Labels, Icon: e.Icon,
+			Description: e.Description, Path: menuPath(e.App, e.Path), ActiveFor: slices.Clone(e.ActiveFor)}
 		if p, ok := e.PathFor[role]; ok {
-			item.Path = p
+			item.Path = menuPath(e.App, p)
 		}
-		if len(e.Children) > 0 {
-			if item.Children = menuFor(e.Children, role, caps); len(item.Children) == 0 {
-				continue
-			}
+		for i, path := range item.ActiveFor {
+			item.ActiveFor[i] = menuPath(e.App, path)
+		}
+		item.Children = menuFor(e.Children, role, caps)
+		if e.App == "" && len(item.Children) == 0 {
+			continue
 		}
 		out = append(out, item)
 	}
@@ -177,7 +188,12 @@ func (a *API) portalMenuOf(c *gin.Context) {
 	if sc.Platform { // the only role with AIStack pages
 		caps = a.aistackCapabilities(c.Request.Context())
 	}
-	items := menuFor(portalMenu, role, caps)
+	stored, err := a.d.PortalMenus.List(c.Request.Context())
+	if err != nil {
+		fail(c, err, nil)
+		return
+	}
+	items := menuFor(menuEntries(stored), role, caps)
 	if gatexPrefix, aistackPrefix := web.MenuRoutePrefixes(); gatexPrefix != "" || aistackPrefix != "" {
 		items = withMenuPrefixes(items, gatexPrefix, aistackPrefix)
 	}

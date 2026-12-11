@@ -77,15 +77,15 @@ export function createPortalRoutes(config: PortalConfig, dev = import.meta.env.D
 }
 
 export function createPortalRouter(config: PortalConfig, dev = import.meta.env.DEV): Router {
-  let created: Router
   const routes = createPortalRoutes(config, dev)
-  created = createRouter({
+  const created = createRouter({
     history: createWebHistory(),
     routes
   })
   router = created
   created.afterEach((to) => {
-    document.title = to.meta.titleKey ? `${i18n.global.t(to.meta.titleKey)} · AIStack` : 'AIStack'
+    const title = to.meta.title ?? (to.meta.titleKey ? i18n.global.t(to.meta.titleKey) : '')
+    document.title = title ? `${title} · AIStack` : 'AIStack'
   })
   return created
 }
@@ -102,7 +102,7 @@ export async function applyMenuRoutes(items: MenuItem[]): Promise<void> {
         path: String(item.to),
         component: microAppHost,
         props: aistackProps,
-        meta: { titleKey: item.labelKey, app: 'aistack', layout: 'app' }
+        meta: { titleKey: item.labelKey, title: item.label, app: 'aistack', layout: 'app' }
       })
     )
   // A page opened before the menu was read is on the catch-all: resolve it again for its title. The first navigation

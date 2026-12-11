@@ -50,6 +50,25 @@ describe('the top bar and the logo row (AIStack: a 48px bar over the content, a 
   })
 })
 
+describe('the page title', () => {
+  it('uses a resolved Portal title and keeps standalone title-key translation', async () => {
+    const { pinia } = await loginAs('alice@gatex.dev', 0)
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/portal', component: { template: '<i/>' }, meta: { titleKey: 'nav.notFound', title: '服务器标题' } },
+        { path: '/standalone', component: { template: '<i/>' }, meta: { titleKey: 'nav.keys' } }
+      ]
+    })
+    await router.push('/portal')
+    mountReal(TopBar, { global: { plugins: [router, pinia] } })
+    await flushPromises()
+    expect($('header h1')!.textContent).toBe('服务器标题')
+    await router.push('/standalone')
+    expect($('header h1')!.textContent).toBe('API 密钥')
+  })
+})
+
 describe('the top right is one menu: the person, with the teams in it', () => {
   it('the old team switcher is gone (top bar and sidebar); the bell and the user menu are the two things there', async () => {
     await shell('alice@gatex.dev', 0)

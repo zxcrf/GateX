@@ -15,6 +15,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/authsvc"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/catalog"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/grants"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/portalmenu"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/providers"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/qos"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/ratelimit"
@@ -44,16 +45,25 @@ type Captcha interface {
 	Verify(ctx context.Context, proof service.CaptchaProof, clientIP string) error
 }
 
+// PortalMenus reads and edits the database-backed Portal menu.
+type PortalMenus interface {
+	List(context.Context) ([]portalmenu.Item, error)
+	Create(context.Context, portalmenu.Item) (portalmenu.Item, error)
+	Update(context.Context, int64, portalmenu.Item) (portalmenu.Item, error)
+	Delete(context.Context, int64) error
+}
+
 // Deps are the collaborators of the API. Every field except AuditLog is required.
 type Deps struct {
 	Auth  *authsvc.Service
 	Team  *teamsvc.Service
 	Usage *usage.Service
 	// RateLimits manages the rate-limit policies (admin routes).
-	RateLimits *ratelimit.Service
-	Store      ScopeStore
-	Users      NativeUsers
-	Captcha    Captcha
+	RateLimits  *ratelimit.Service
+	PortalMenus PortalMenus
+	Store       ScopeStore
+	Users       NativeUsers
+	Captcha     Captcha
 	// MathCaptcha is the built-in arithmetic login CAPTCHA. Optional: set (the
 	// math mode), every login must carry a solved challenge and Captcha is not
 	// asked for proofs; nil, login CAPTCHAs are Captcha's business.
@@ -163,7 +173,7 @@ type API struct {
 // New validates the dependencies.
 func New(d Deps) (*API, error) {
 	switch {
-	case d.Auth == nil, d.Team == nil, d.Usage == nil, d.RateLimits == nil, d.Store == nil, d.Users == nil,
+	case d.Auth == nil, d.Team == nil, d.Usage == nil, d.RateLimits == nil, d.PortalMenus == nil, d.Store == nil, d.Users == nil,
 		d.Captcha == nil, d.Ready == nil, d.Preflight == nil,
 		d.JWTAuth == nil, d.AdminAuth == nil, d.LoginLimit == nil, d.Heavy == nil,
 		d.Global == nil, d.BackendModeGuard == nil, d.AdminCompliance == nil:
@@ -255,6 +265,10 @@ func (a *API) Register(r gin.IRouter) {
 	}
 	ad.Use(a.d.AdminCompliance)
 	ad.Use(a.scope.AdminScope())
+	ad.GET("/portal-menus", a.listPortalMenus)
+	ad.POST("/portal-menus", a.createPortalMenu)
+	ad.PUT("/portal-menus/:id", a.updatePortalMenu)
+	ad.DELETE("/portal-menus/:id", a.deletePortalMenu)
 	ad.GET("/users", a.listUsers)
 	ad.POST("/users", a.createUser)
 	ad.PATCH("/users/:id", a.patchUser)

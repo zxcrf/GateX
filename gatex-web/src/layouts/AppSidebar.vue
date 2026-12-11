@@ -36,7 +36,8 @@
       <template v-for="item in items" :key="item.key">
         <SidebarSection
           v-if="item.children"
-          :title="t(item.labelKey)"
+          :title="item.label ?? t(item.labelKey)"
+          :description="item.description"
           :section-key="item.key"
           :contains-active="item.children.some(isActive)"
           :path="route.path"

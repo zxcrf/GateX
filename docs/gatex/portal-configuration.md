@@ -252,13 +252,33 @@ npm run build           # Next standalone
 /remotes/aistack/*（AIStack micro 静态）
 ```
 
-### 6.1 Portal 菜单由接口提供
+### 6.1 Portal 菜单由数据库提供
 
-`GET /api/v1/gatex/team/menu` 按登录人在当前团队的角色（`platform_admin`、`team_admin`、`team_member`）返回菜单。Portal 侧栏和 AIStack 页面的标题都取自它，前端不再写死菜单。
+`GET /api/v1/gatex/team/menu` 按登录人在当前团队的角色（`platform_admin`、`team_admin`、`team_member`）返回数据库中配置的菜单。Portal 侧栏和 AIStack 页面的标题都取自它，前端不再写死菜单。
 
-- 菜单内容在 `backend/internal/gatex/httpapi/portal_menu.json`，随后端编译。`roles` 写谁能看到（不写就是都能看到），`path_for` 写某个角色打开的是另一个地址。
-- 接口返回的是菜单名的 i18n 键（`label_key`），加菜单时在 `gatex-web/src/i18n/zh-CN.ts` 补上名称。
+- 菜单保存在 `portal_menu_items`，运行时不再读取 `portal_menu.json`（该文件仅作为迁移种子来源）。
+- 菜单名称来自 `labels`（JSONB，如 `{"zh-CN":"仪表盘","en":"Dashboard"}`）；接口返回全部已配置语言，前端切换语言时使用当前 locale，缺失时回退 `zh-CN`。
+- `description` 是页面/分组的一句话简介，Portal TopBar 的 ⓘ tooltip 与侧栏分组 tooltip 使用它。
+- 页面通过 `app`（`gatex` 或 `aistack`）和应用内 `path` 定位；部署前缀由后端按本文件第 6 节的路径配置拼接，不写入菜单数据。
 - 菜单只决定显示什么，不是权限控制；每个页面的接口各自校验权限。
+
+#### 初始化数据与迁移
+
+菜单表与内置菜单由一个幂等迁移初始化：
+
+| 迁移 | 作用 |
+|---|---|
+| `gatex_0034_portal_menu_items.sql` | 建表（含 `description`、无 `label_key`）+ 导入原 `portal_menu.json` 全部菜单（zh-CN/en 名称、描述、图标、角色、排序、`p-portal-menus` 管理入口） |
+
+初始化完成后：57 个内置菜单均有 `zh-CN` + `en` 名称；55 个有简介。
+
+#### 管理页面与接口
+
+- 平台管理员在 **系统 → 菜单管理**（`/platform/portal-menus`）维护两级菜单：新增分组/页面（分组行可“在该组新增菜单”）、编辑、删除、排序、启用/停用、角色可见性、应用与路径、图标、多语言名称与描述。
+- 管理接口（`/api/v1/gatex/admin/portal-menus`）：
+  - `GET` 返回完整两级树（含停用项）
+  - `POST` / `PUT /:id` / `DELETE /:id` 增删改
+- 菜单内容可被平台管理员修改；如需恢复出厂数据，可重新执行上述迁移（只回填缺失值，不覆盖管理员修改）。
 
 ## 7. AIStack micro 构建说明
 

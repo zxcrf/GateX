@@ -27,7 +27,7 @@ const config: PortalConfig = { ...defaultPortalConfig, development }
 const devGatexPrefix = development.apps.gatex.routePrefix
 const devAistackPrefix = development.apps.aistack.routePrefix
 
-// The server rewrites portal_menu.json's authored /app/* prefixes onto the derived ones before answering
+// The server composes application-local menu paths with the configured deployment prefixes before answering
 // (handlers_menu.go): simulate that here so menu-driven routes are tested under the same prefixes as the routes.
 function derivedMenu(items: MenuItem[]): MenuItem[] {
   return items.map((item) => ({
@@ -183,6 +183,17 @@ describe('Portal AIStack routes', () => {
     // The next identity's menu has none of them.
     await applyMenuRoutes(toMenuItems(menuAnswer('team_member')))
     expect(router.resolve('/app/aistack/admin/models/benchmark').meta.titleKey).toBe('nav.aistackAdmin')
+  })
+
+  it('uses resolved menu labels for AIStack document titles and updates them on a locale change', async () => {
+    const router = createPortalRouter(config, false)
+    await router.push('/app/aistack/admin/models')
+    await applyMenuRoutes([{ key: 'models', labelKey: 'nav.notFound', label: '模型部署', icon: 'serverNode', to: '/app/aistack/admin/models' }])
+    expect(document.title).toBe('模型部署 · AIStack')
+    expect(router.currentRoute.value.meta.title).toBe('模型部署')
+
+    await applyMenuRoutes([{ key: 'models', labelKey: 'nav.notFound', label: 'Model deployments', icon: 'serverNode', to: '/app/aistack/admin/models' }])
+    expect(document.title).toBe('Model deployments · AIStack')
   })
 
   it('applies the menu’s AIStack leaf routes under the configured development prefix', async () => {

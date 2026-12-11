@@ -3,9 +3,8 @@ import { mount } from '@vue/test-utils'
 import type { Role } from '@/api/types'
 import { GxIcon } from '@/components/icons'
 import { menu, visibleMenu, type MenuItem } from '@/navigation/menu'
-import { i18n } from '@/i18n'
 import { menuAnswer } from './__tests__/menuFixture'
-import { gatexPortalPath, toMenuItems } from './menu'
+import { gatexPortalPath, menuDescriptionFor, toMenuItems } from './menu'
 
 const flatten = (items: MenuItem[]): MenuItem[] => items.flatMap((item) => [item, ...flatten(item.children ?? [])])
 const portalMenuOf = (role: Role) => toMenuItems(menuAnswer(role))
@@ -24,7 +23,7 @@ describe('the Portal menu the server sends', () => {
     const own = pages(visibleMenu(menu, roles, { model_plaza_enabled: true, ops_monitoring_enabled: true }))
     const sent = pages(portalMenuOf(role)).filter((item) => !isAIStack(item))
     expect(sent.map((item) => [item.key, item.labelKey, item.icon, item.to])).toEqual(
-      own.map((item) => [item.key, item.labelKey, item.icon, gatexPortalPath(String(item.to))])
+      own.map((item) => [item.key, item.key, item.icon, gatexPortalPath(String(item.to))])
     )
   })
 
@@ -36,9 +35,55 @@ describe('the Portal menu the server sends', () => {
 
   it('every entry has a name and an icon here', () => {
     for (const item of flatten(portalMenuOf('platform_admin')).concat(flatten(portalMenuOf('team_member')))) {
-      expect(i18n.global.te(item.labelKey), item.labelKey).toBe(true)
+      expect(item.label).toBeTruthy()
       expect(mount(GxIcon, { props: { name: item.icon } }).html(), item.icon).toContain('<path')
     }
+  })
+})
+
+describe('Portal menu labels', () => {
+  const entry = (key: string, labels: Record<string, string>) => ({ key, labels, icon: 'home' })
+
+  it('uses the current locale, then simplified Chinese, then the stable key', () => {
+    expect(toMenuItems([
+      entry('current', { 'zh-CN': '当前中文', 'en': 'Current English' }),
+      entry('chinese', { 'en': 'English only' }),
+      { ...entry('zh-fallback', { 'zh-CN': '中文回退' }) },
+      entry('key-fallback', {})
+    ], 'en').map((item) => item.label)).toEqual(['Current English', 'English only', '中文回退', 'key-fallback'])
+
+    expect(toMenuItems([
+      entry('current', { 'zh-CN': '当前中文', 'en': 'Current English' }),
+      entry('chinese', { 'en': 'English only' })
+    ], 'zh-CN').map((item) => item.label)).toEqual(['当前中文', 'chinese'])
+  })
+
+  it('never falls back to an i18n key as the Portal display label', () => {
+    expect(toMenuItems([entry('stable-key', {})], 'zh-CN')[0].label).toBe('stable-key')
+  })
+})
+
+describe('menuDescriptionFor', () => {
+  it('finds a leaf description by its full path and falls back through groups', () => {
+    const entries = [
+      {
+        key: 'system',
+        labels: { 'zh-CN': '系统' },
+        icon: 'gear',
+        description: '平台配置',
+        children: [
+          {
+            key: 'p-settings',
+            labels: { 'zh-CN': '系统设置' },
+            icon: 'gear',
+            description: '平台配置与系统开关',
+            path: '/portal/gatex/platform/settings'
+          }
+        ]
+      }
+    ]
+    expect(menuDescriptionFor(entries, '/portal/gatex/platform/settings')).toBe('平台配置与系统开关')
+    expect(menuDescriptionFor(entries, '/portal/gatex/unknown')).toBe('')
   })
 })
 
@@ -55,10 +100,10 @@ describe('the Portal menu prefixes', () => {
   })
 
   it("passes the server's already-derived destinations through unchanged", () => {
-    // The backend rewrites portal_menu.json's /app/* prefixes before answering (handlers_menu.go).
+    // The backend composes application-local paths with the configured deployment prefixes.
     const derived = toMenuItems([
-      { key: 'dashboard', label_key: 'nav.dashboard', icon: 'dashboard', path: '/workspace/gx-dev/dashboard', active_for: ['/workspace/gx-dev/dashboard'] },
-      { key: 'aistack-models', label_key: 'nav.aistackModelDeployments', icon: 'serverNode', path: '/workspace/ai-dev/admin/models', active_for: ['/workspace/ai-dev/admin/models'] }
+      { key: 'dashboard', labels: { 'zh-CN': '仪表盘' }, icon: 'dashboard', path: '/workspace/gx-dev/dashboard', active_for: ['/workspace/gx-dev/dashboard'] },
+      { key: 'aistack-models', labels: { 'zh-CN': '模型部署' }, icon: 'serverNode', path: '/workspace/ai-dev/admin/models', active_for: ['/workspace/ai-dev/admin/models'] }
     ])
     expect(derived[0]).toMatchObject({ to: '/workspace/gx-dev/dashboard', activeFor: ['/workspace/gx-dev/dashboard'] })
     expect(derived[1]).toMatchObject({ to: '/workspace/ai-dev/admin/models', activeFor: ['/workspace/ai-dev/admin/models'] })

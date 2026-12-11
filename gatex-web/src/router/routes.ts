@@ -6,6 +6,8 @@ import { useSessionStore } from '@/stores/session'
 declare module 'vue-router' {
   interface RouteMeta {
     titleKey?: string
+    /** Already-resolved Portal title; standalone routes use titleKey. */
+    title?: string
     /** The description behind the ⓘ of the top bar; by default `navDesc.<key of titleKey>`. */
     descKey?: string
     access?: 'public' | 'session' | 'member'
@@ -283,6 +285,12 @@ export const routes: RouteRecordRaw[] = [
     name: 'platform-settings',
     component: () => import('@/views/platform/SettingsView.vue'),
     meta: { titleKey: 'nav.platformSettings', access: 'member', roles: PLATFORM_ROLES, layout: 'app' }
+  },
+  {
+    path: '/platform/portal-menus',
+    name: 'platform-portal-menus',
+    component: () => import('@/views/platform/PortalMenusView.vue'),
+    meta: { titleKey: 'nav.portalMenuManagement', access: 'member', roles: PLATFORM_ROLES, layout: 'app' }
   },
   {
     path: '/platform/higress-import',

@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
-import { getPortalMenu } from '@/api/portalMenu'
-import type { MenuItem } from '@/navigation/menu'
+import { computed, ref } from 'vue'
+import { getPortalMenu, type PortalMenuEntry } from '@/api/portalMenu'
+import { i18n } from '@/i18n'
 import { toMenuItems } from './menu'
 
 /** Wait after a failed read: 3 s, doubling up to a minute. */
@@ -10,16 +10,17 @@ export const MENU_RETRY_MAX_MS = 60000
 
 /** The Portal's menu, read from the server for the signed-in identity. Empty until it has answered. */
 export const usePortalMenuStore = defineStore('portalMenu', () => {
-  const items = ref<MenuItem[]>([])
+  const entries = ref<PortalMenuEntry[]>([])
+  const items = computed(() => toMenuItems(entries.value, i18n.global.locale.value))
   let generation = 0
   let failures = 0
   let timer: ReturnType<typeof setTimeout> | undefined
 
   async function read(mine: number): Promise<void> {
     try {
-      const entries = await getPortalMenu()
+      const response = await getPortalMenu()
       if (mine !== generation) return
-      items.value = toMenuItems(entries)
+      entries.value = response
     } catch {
       if (mine !== generation) return
       const wait = Math.min(MENU_RETRY_BASE_MS * 2 ** failures++, MENU_RETRY_MAX_MS)
@@ -32,7 +33,7 @@ export const usePortalMenuStore = defineStore('portalMenu', () => {
     generation++
     failures = 0
     clearTimeout(timer)
-    items.value = []
+    entries.value = []
   }
 
   /** Read the menu of the current identity (called again when it changes). */
@@ -41,5 +42,5 @@ export const usePortalMenuStore = defineStore('portalMenu', () => {
     return read(generation)
   }
 
-  return { items, load, clear }
+  return { entries, items, load, clear }
 })

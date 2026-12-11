@@ -15,6 +15,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/catalog"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/domain"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/grants"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/portalmenu"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/providers"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/qos"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/ratelimit"
@@ -116,6 +117,10 @@ var errTable = []errEntry{
 	{err: teamsvc.ErrMemberBalanceInsufficient, status: http.StatusConflict, reason: "GATEX_MEMBER_BALANCE_INSUFFICIENT", msg: "the member's balance is lower than the deduction"},
 	{err: teamsvc.ErrInvalidInput, status: http.StatusBadRequest, reason: "GATEX_INVALID_INPUT", msg: "invalid input"},
 	{err: teamsvc.ErrLockInTransaction, status: http.StatusInternalServerError, reason: reasonInternal, msg: "internal error"},
+
+	// --- Portal menu
+	{err: portalmenu.ErrInvalidInput, status: http.StatusBadRequest, reason: ReasonInvalidRequest, msg: "invalid portal menu item"},
+	{err: portalmenu.ErrHasChildren, status: http.StatusConflict, reason: "GATEX_PORTAL_MENU_HAS_CHILDREN", msg: "delete the menu group's children first"},
 
 	// --- domain
 	{err: domain.ErrNotFound, status: http.StatusNotFound, reason: ReasonNotFound, msg: "not found"},

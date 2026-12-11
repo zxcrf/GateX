@@ -30,6 +30,6 @@ import type { MenuItem } from '@/navigation/menu'
 const props = defineProps<{ item: MenuItem; collapsed?: boolean; active?: boolean }>()
 
 const { t } = useI18n()
-const label = computed(() => t(props.item.labelKey))
+const label = computed(() => props.item.label ?? t(props.item.labelKey))
 const rail = 'md:justify-center md:gap-0 md:px-0'
 </script>
