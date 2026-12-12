@@ -15,10 +15,39 @@ export type QoSGlobalMode = (typeof QOS_MODES)[number]
 export const QOS_OVERFLOW_MODES = ['fallback', 'retry_pool', 'fail_fast'] as const
 export type QoSOverflowMode = (typeof QOS_OVERFLOW_MODES)[number]
 
+/**
+ * Billing multiplier tiers of a queue: 0.5x economy, 1.0x standard (default), 1.5x premium.
+ * Demo: stored and shown with the queue; charging does not apply it yet.
+ */
+export const QOS_BILLING_MULTIPLIERS = [0.5, 1, 1.5] as const
+export type QoSBillingMultiplier = (typeof QOS_BILLING_MULTIPLIERS)[number]
+export const QOS_DEFAULT_BILLING_MULTIPLIER: QoSBillingMultiplier = 1
+
+export const isQoSBillingMultiplier = (v: unknown): v is QoSBillingMultiplier =>
+  typeof v === 'number' && (QOS_BILLING_MULTIPLIERS as readonly number[]).includes(v)
+
+/** "0.5x", "1.0x", "1.5x". */
+export const formatBillingMultiplier = (v: number): string => `${v.toFixed(1)}x`
+
+export type QoSBillingTier = 'economy' | 'standard' | 'premium'
+
+/** The tier name of a multiplier (i18n key under qos.billingTier); anything unknown reads as standard. */
+export const billingTierOf = (v: number | undefined): QoSBillingTier => (v === 0.5 ? 'economy' : v === 1.5 ? 'premium' : 'standard')
+
 export const QOS_PRIORITIES = [1, 2, 3, 4] as const
 export type QoSPriority = (typeof QOS_PRIORITIES)[number]
 
+/** Template codes: lowercase. */
 export const QOS_CODE_RE = /^[a-z][a-z0-9_-]{1,63}$/
+
+/**
+ * Queue codes are written the standard way and keep their case, e.g. "Tier 1": a letter first, then 2–64 chars
+ * of letters, digits, single spaces, _ and -. Uniqueness is case-insensitive (backend migration gatex_0034).
+ */
+export const QOS_QUEUE_CODE_RE = /^[A-Za-z][A-Za-z0-9 _-]{0,62}[A-Za-z0-9_-]$/
+
+/** Trim and turn inner runs of whitespace into one space, as the backend does ("  Tier   1 " → "Tier 1"). */
+export const normalizeQueueCode = (raw: string): string => raw.trim().split(/\s+/).filter(Boolean).join(' ')
 
 export const QOS_LIMITS = {
   codeMax: 64,
@@ -76,6 +105,8 @@ export interface QoSQueue {
   profile_isl: number
   profile_osl: number
   profile_cache_hit_pct: number
+  /** One of QOS_BILLING_MULTIPLIERS; older servers may omit it (read as 1.0x). */
+  billing_multiplier?: number
   enabled: boolean
   is_default: boolean
   bound_key_count: number
@@ -282,6 +313,7 @@ export interface CreateQoSQueueBody {
   profile_isl: number
   profile_osl: number
   profile_cache_hit_pct: number
+  billing_multiplier?: QoSBillingMultiplier
   enabled?: boolean
   api_key_ids?: number[]
 }
@@ -302,6 +334,7 @@ export interface UpdateQoSQueueBody {
   profile_isl: number
   profile_osl: number
   profile_cache_hit_pct: number
+  billing_multiplier?: QoSBillingMultiplier
 }
 
 export interface CreateQoSTemplateBody {

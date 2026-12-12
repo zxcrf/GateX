@@ -3,14 +3,15 @@
 package qos
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
 
-func TestValidateCreateQueue_AllowsDefaultCodeAndChecksFormat(t *testing.T) {
+func TestValidateCreateQueue_KeepsCodeCaseAndChecksFormat(t *testing.T) {
 	in := CreateQueueInput{
-		Code:           "  DEFAULT ",
+		Code:           "  Tier \t 1 ",
 		Name:           "基础档",
 		Priority:       3,
 		MaxWaitSeconds: 10,
@@ -19,16 +20,23 @@ func TestValidateCreateQueue_AllowsDefaultCodeAndChecksFormat(t *testing.T) {
 		MaxPct:         50,
 	}
 	require.NoError(t, ValidateCreateQueue(&in))
-	require.Equal(t, "default", in.Code)
+	require.Equal(t, "Tier 1", in.Code)
 
-	bad := in
-	bad.Code = "1invalid"
-	err := ValidateCreateQueue(&bad)
-	require.ErrorIs(t, err, ErrInvalidInput)
+	for _, ok := range []string{"default", "Tier 1", "VIP_Gold-2", "ab", "Tier 1 Premium"} {
+		good := in
+		good.Code = ok
+		require.NoError(t, ValidateCreateQueue(&good), ok)
+		require.Equal(t, ok, good.Code)
+	}
+	for _, code := range []string{"1invalid", "T", " ", "Tier 1!", "Tier_一", "-tier", strings.Repeat("a", 65)} {
+		bad := in
+		bad.Code = code
+		require.ErrorIs(t, ValidateCreateQueue(&bad), ErrInvalidInput, code)
+	}
 }
 
 func TestValidateUpdateQueue_DefaultAllowsCodeChangeLocksMinPct(t *testing.T) {
-	code := " Tier1 "
+	code := " Tier 1 "
 	in := UpdateQueueInput{
 		Code:           &code,
 		Name:           "Tier 1 基础档",
@@ -39,7 +47,7 @@ func TestValidateUpdateQueue_DefaultAllowsCodeChangeLocksMinPct(t *testing.T) {
 	}
 	require.NoError(t, ValidateUpdateQueue(&in, true))
 	require.NotNil(t, in.Code)
-	require.Equal(t, "tier1", *in.Code)
+	require.Equal(t, "Tier 1", *in.Code)
 
 	badCode := "BAD!"
 	inBadCode := in
@@ -139,4 +147,47 @@ func TestValidateWaitSeconds_AllowsArbitraryPositiveInt(t *testing.T) {
 		}
 		require.ErrorIs(t, ValidateCreateTemplate(&badTpl), ErrInvalidInput)
 	}
+}
+
+func TestValidateQueue_BillingMultiplierTiers(t *testing.T) {
+	f := func(v float64) *float64 { return &v }
+	base := CreateQueueInput{
+		Code:           "premium",
+		Name:           "高优",
+		Priority:       1,
+		MaxWaitSeconds: 10,
+		OverflowMode:   OverflowRetryPool,
+		MinPct:         10,
+		MaxPct:         50,
+	}
+
+	omitted := base
+	require.NoError(t, ValidateCreateQueue(&omitted))
+	require.NotNil(t, omitted.BillingMultiplier)
+	require.Equal(t, 1.0, *omitted.BillingMultiplier)
+
+	for _, v := range []float64{0.5, 1.0, 1.5} {
+		in := base
+		in.BillingMultiplier = f(v)
+		require.NoError(t, ValidateCreateQueue(&in), v)
+		require.Equal(t, v, *in.BillingMultiplier)
+
+		up := UpdateQueueInput{Name: "高优", Priority: 1, MaxWaitSeconds: 10, OverflowMode: OverflowRetryPool, MaxPct: 50, BillingMultiplier: f(v)}
+		require.NoError(t, ValidateUpdateQueue(&up, false), v)
+	}
+
+	for _, v := range []float64{0, -1, 0.75, 2} {
+		in := base
+		in.BillingMultiplier = f(v)
+		var ie *InputError
+		require.ErrorAs(t, ValidateCreateQueue(&in), &ie, v)
+		require.Equal(t, "billing_multiplier", ie.Field)
+
+		up := UpdateQueueInput{Name: "高优", Priority: 1, MaxWaitSeconds: 10, OverflowMode: OverflowRetryPool, MaxPct: 50, BillingMultiplier: f(v)}
+		require.ErrorIs(t, ValidateUpdateQueue(&up, false), ErrInvalidInput, v)
+	}
+
+	keep := UpdateQueueInput{Name: "高优", Priority: 1, MaxWaitSeconds: 10, OverflowMode: OverflowRetryPool, MaxPct: 50}
+	require.NoError(t, ValidateUpdateQueue(&keep, false))
+	require.Nil(t, keep.BillingMultiplier, "omitted on update keeps the stored tier")
 }
