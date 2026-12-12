@@ -291,7 +291,7 @@ describe('调用明细 · 全平台 (GET /gatex/admin/usage-records)', () => {
     await open()
     // jsdom measures nothing, so the row holds the first four fields: AIStack's first row
     const where = $$('[data-test=platform-filter] [data-field]').map((e) => `${e.getAttribute('data-field')}${e.closest('[data-test=fit-filter-more]') ? '+' : ''}`)
-    expect(where).toEqual(['time', 'request', 'response', 'key', ...['user', 'team', 'ip', 'model', 'status', 'stream', 'package', 'account', 'group', 'type', 'billing', 'mode', 'mismatch', 'audit', 'duration', 'ttft', 'tokens'].map((k) => `${k}+`)])
+    expect(where).toEqual(['time', 'request', 'response', 'key', ...['user', 'team', 'ip', 'model', 'status', 'stream', 'package', 'account', 'group', 'type', 'billing', 'mode', 'mismatch', 'audit', 'aborted', 'duration', 'ttft', 'tokens'].map((k) => `${k}+`)])
     // the time range is one track, as wide as the others (AIStack), not a double one
     const track = (k: string) => $(`[data-test=platform-filter] [data-field=${k}]`)!.className
     expect(track('time')).toBe(track('request'))
@@ -356,6 +356,29 @@ describe('调用明细 · 全平台 (GET /gatex/admin/usage-records)', () => {
     await waitFor(() => field('usage-table').getAttribute('aria-busy') === 'false' && tableRows().length > 0)
     expect(tableRows().every((r) => r.querySelector('[data-col=response]')!.textContent!.toLowerCase().includes('mock0000'))).toBe(true)
     expect(tableRows().every((r) => r.querySelector('[data-col=stream]')!.textContent!.trim() === '是')).toBe(true)
+  })
+
+  it('客户端中断: the calls recorded as aborted, or as not; the URL keeps it and a deep link sends it', async () => {
+    await open()
+    await pick('aborted-filter', '客户端中断')
+    expect(calls()).toHaveLength(1)
+    await search()
+    await waitFor(() => calls().length === 2)
+    expect(last()).toMatchObject({ client_aborted: 'true' })
+    expect(page.router.currentRoute.value.query).toMatchObject({ aborted: '1' })
+    await waitFor(() => field('usage-table').getAttribute('aria-busy') === 'false' && tableRows().length > 0)
+    expect(tableRows().every((r) => r.querySelector('[data-test=client-aborted]'))).toBe(true)
+    await pick('aborted-filter', '未中断')
+    await search()
+    await waitFor(() => calls().length === 3)
+    expect(last()).toMatchObject({ client_aborted: 'false' })
+    await waitFor(() => field('usage-table').getAttribute('aria-busy') === 'false' && tableRows().length > 0)
+    expect($$('[data-test=client-aborted]')).toHaveLength(0)
+    expect(field('aborted-filter').getAttribute('title')).toContain('WebSocket')
+    cleanup()
+    await open('/usage/all?aborted=1&stream=1')
+    expect(last()).toMatchObject({ client_aborted: 'true', stream: 'true' })
+    expect(field('aborted-filter').textContent).toContain('客户端中断')
   })
 
   it('更多筛选 floats over the table like the house QueryFilter\'s panel; a click outside closes it, a select\'s list does not', async () => {
@@ -963,6 +986,15 @@ describe('the mock follows the server contract', () => {
     const svc = 'client:5e1f0000-0000-4000-8000-000000000003'
     for (const typed of [svc, svc.slice('client:'.length)]) expect((await listPlatformUsageRecords({ ...window24(), request_id: typed })).items.map((r) => r.request_id)).toEqual([svc])
     await expect(listPlatformUsageRecords({ ...window24(), tokens_min: 5, tokens_max: 1 })).rejects.toMatchObject({ status: 400 })
+    // 客户端中断: the recorded flag; a row with none recorded is in neither list
+    const aborted = await listPlatformUsageRecords({ ...window24(), client_aborted: true, page_size: 100 })
+    const kept = await listPlatformUsageRecords({ ...window24(), client_aborted: false, page_size: 100 })
+    const every = await listPlatformUsageRecords({ ...window24(), page_size: 100 })
+    expect(aborted.items.length).toBeGreaterThan(0)
+    expect(kept.items.length).toBeGreaterThan(0)
+    expect(aborted.items.every((r) => r.client_aborted === true)).toBe(true)
+    expect(kept.items.every((r) => r.client_aborted === false)).toBe(true)
+    expect(every.items.some((r) => r.client_aborted === null)).toBe(true)
   })
 
   it('审计结论: the calls whose source the usage audit judged farming, suspicious, or either', async () => {

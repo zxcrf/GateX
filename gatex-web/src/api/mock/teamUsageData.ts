@@ -217,6 +217,9 @@ const requestMatches = (r: { request_id: string }, raw: unknown): boolean => {
   return !want || r.request_id === want || r.request_id === `client:${want}`
 }
 
+/** The `client_aborted` filter of both lists: the recorded flag; a row with none recorded matches neither value. */
+const abortedMatches = (r: { client_aborted?: boolean | null }, raw: unknown): boolean => raw === undefined || r.client_aborted === truthy(raw)
+
 /** The `response_id` filter of both lists: a case-insensitive part of the id; a row without one matches no value. */
 const responseMatches = (r: { response_id?: string | null }, raw: unknown): boolean => {
   const want = str(raw).trim().toLowerCase()
@@ -535,6 +538,7 @@ export function teamUsageRoutes(ctx: TeamUsageCtx): Record<string, Handler> {
     })
     if (p.request_type !== undefined && !['unknown', 'sync', 'stream', 'ws_v2', 'cyber', 'live'].includes(str(p.request_type))) bad('invalid request_type')
     if (p.stream !== undefined && !['0', '1', 'true', 'false'].includes(str(p.stream))) bad('invalid stream')
+    if (p.client_aborted !== undefined && !['0', '1', 'true', 'false'].includes(str(p.client_aborted))) bad('invalid client_aborted')
     if (p.billing_mode !== undefined && !['token', 'per_request', 'image', 'video'].includes(str(p.billing_mode))) bad('invalid filter')
     if (p.audit_verdict !== undefined && !['farming', 'suspicious', 'flagged'].includes(str(p.audit_verdict))) bad('invalid filter')
     idLengths(p)
@@ -566,6 +570,7 @@ export function teamUsageRoutes(ctx: TeamUsageCtx): Record<string, Handler> {
       if (p.billing_mode !== undefined && (r.billing_mode || 'token') !== str(p.billing_mode)) return false
       if (p.upstream_model_mismatch !== undefined && !mismatchIs(r, truthy(p.upstream_model_mismatch))) return false
       if (p.audit_verdict !== undefined && !auditIs(r, str(p.audit_verdict))) return false
+      if (!abortedMatches(r, p.client_aborted)) return false
       for (const b of bounds) {
         if (b.lo === null && b.hi === null) continue
         const v = value[b.n](r)
@@ -583,6 +588,7 @@ export function teamUsageRoutes(ctx: TeamUsageCtx): Record<string, Handler> {
       if (p[k] !== undefined && !/^[1-9]\d*$/.test(str(p[k]))) bad(`invalid ${k}`)
     }
     if (p.stream !== undefined && !['0', '1', 'true', 'false'].includes(str(p.stream))) bad('invalid stream')
+    if (p.client_aborted !== undefined && !['0', '1', 'true', 'false'].includes(str(p.client_aborted))) bad('invalid client_aborted')
     idLengths(p)
     const members = p.member_id ? scope.filter((m) => m.member_id === Number(p.member_id)) : scope
     return members
@@ -596,6 +602,7 @@ export function teamUsageRoutes(ctx: TeamUsageCtx): Record<string, Handler> {
         if (!requestMatches(r, p.request_id)) return false
         if (!responseMatches(r, p.response_id)) return false
         if (p.stream !== undefined && effectiveStream(r) !== truthy(p.stream)) return false
+        if (!abortedMatches(r, p.client_aborted)) return false
         if (p.billing_type !== undefined && r.billing_type !== Number(p.billing_type)) return false
         return true
       })

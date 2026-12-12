@@ -252,6 +252,126 @@ func TestCallListRequestIDAndStreamFilters(t *testing.T) {
 	}
 }
 
+// TestCallListClientAbortedFilter: on both lists client_aborted=true keeps the
+// calls recorded as aborted and false the calls recorded as not; calls with
+// nothing recorded (never observed, or before gatex_0033) match neither. The
+// count and the cursor apply it, other filters combine with it, and a record of
+// another key never counts.
+func TestCallListClientAbortedFilter(t *testing.T) {
+	u := newUsageEnv(t)
+	a1 := u.seed(u.alice.NativeUserID, "claude-x", 100, 1.25, 3*time.Hour)
+	b1 := u.seed(u.bob.NativeUserID, "gpt-y", 200, 0.5, 2*time.Hour)
+	b2 := u.seed(u.bob.NativeUserID, "claude-x", 50, 0, time.Hour)
+	d1 := u.seed(u.dave.NativeUserID, "gpt-y", 30, 0.25, 30*time.Minute)
+	c1 := u.seed(u.carol.NativeUserID, "gpt-y", 1000, 9, 10*time.Minute)
+	c2 := u.seed(u.carol.NativeUserID, "gpt-y", 10, 1, 5*time.Minute)
+	respond(t, u.env, a1, "chatcmpl-aborted", 200)
+	respond(t, u.env, b1, "msg_kept", 200)
+	respond(t, u.env, b2, "msg_aborted", 200)
+	respond(t, u.env, c1, "resp_other_key", 200)
+	respond(t, u.env, c2, nil, 200) // recorded before client_aborted existed
+	markAborted(t, u.env, a1, true)
+	markAborted(t, u.env, b1, false)
+	markAborted(t, u.env, b2, true)
+	markAborted(t, u.env, c1, true)
+	// d1 was never observed. c1's record is of another key: it never joins.
+	_, err := u.db.Exec(`UPDATE gatex_response_ids SET api_key_id = api_key_id + 1000 WHERE request_id = (SELECT request_id FROM usage_logs WHERE id = $1)`, c1)
+	require.NoError(t, err)
+
+	list := func(platform bool, query string) callPage {
+		t.Helper()
+		var r *reply
+		if platform {
+			r = u.do("GET", base+"/admin/usage-records?"+u.rng+"&"+query, u.adm.jwt, nil)
+		} else {
+			r = u.do("GET", fmt.Sprintf("%s/team/teams/%d/usage-records?%s&subtree=1&%s", base, u.alpha, u.rng, query), u.as.jwt, nil)
+		}
+		require.Equal(t, 200, r.Status, r.raw)
+		var p callPage
+		r.into(t, &p)
+		return p
+	}
+	for _, platform := range []bool{false, true} {
+		name := map[bool]string{false: "team", true: "platform"}[platform]
+		for query, want := range map[string][]int64{
+			"client_aborted=true":                                                   {b2, a1},
+			"client_aborted=1":                                                      {b2, a1},
+			"client_aborted=false":                                                  {b1},
+			"client_aborted=0":                                                      {b1},
+			"client_aborted=true&model=claude-x":                                    {b2, a1},
+			"client_aborted=true&model=gpt-y":                                       {},
+			"client_aborted=true&response_id=msg":                                   {b2},
+			"client_aborted=false&response_id=msg":                                  {b1},
+			"client_aborted=true&response_id=kept":                                  {},
+			"client_aborted=true&sort_order=asc":                                    {a1, b2},
+			"client_aborted=true&with_total=1":                                      {b2, a1},
+			"client_aborted=false&stream=true":                                      {b1},
+			"client_aborted=false&stream=false":                                     {},
+			fmt.Sprintf("client_aborted=true&request_id=%s", reqIDOf(t, u.env, a1)): {a1},
+		} {
+			require.Equal(t, want, list(platform, query).ids(), name+": "+query)
+		}
+		require.EqualValues(t, 2, *list(platform, "client_aborted=true&with_total=1").Total, name+": the count applies it")
+		require.EqualValues(t, 1, *list(platform, "client_aborted=false&with_total=1").Total, name)
+
+		// The cursor walks the filtered rows.
+		first := u.do("GET", map[bool]string{
+			false: fmt.Sprintf("%s/team/teams/%d/usage-records?%s&subtree=1&client_aborted=true&page_size=1", base, u.alpha, u.rng),
+			true:  base + "/admin/usage-records?" + u.rng + "&client_aborted=true&page_size=1",
+		}[platform], map[bool]string{false: u.as.jwt, true: u.adm.jwt}[platform], nil)
+		require.Equal(t, 200, first.Status, first.raw)
+		var p1 struct {
+			callPage
+			NextCursor string `json:"next_cursor"`
+		}
+		first.into(t, &p1)
+		require.Equal(t, []int64{b2}, p1.ids(), name)
+		require.NotEmpty(t, p1.NextCursor, name)
+		require.Equal(t, []int64{a1}, list(platform, "client_aborted=true&page_size=1&cursor="+url.QueryEscape(p1.NextCursor)).ids(), name)
+	}
+	// On the platform list without a team, carol's rows are listed too: her
+	// record of another key and her record without the flag match neither.
+	require.Equal(t, []int64{c2, c1, d1, b2, b1, a1}, list(true, "").ids())
+	require.Equal(t, []int64{b2, a1}, list(true, "client_aborted=true").ids())
+	require.Equal(t, []int64{b1}, list(true, "client_aborted=false").ids())
+	// One user (the per-id form for false, the single scan for true).
+	require.Equal(t, []int64{b2}, list(true, fmt.Sprintf("client_aborted=true&user_id=%d", u.bob.NativeUserID)).ids())
+	require.Equal(t, []int64{b1}, list(true, fmt.Sprintf("client_aborted=false&user_id=%d", u.bob.NativeUserID)).ids())
+	require.Equal(t, []int64{}, list(true, fmt.Sprintf("client_aborted=true&user_id=%d", u.carol.NativeUserID)).ids())
+	require.Equal(t, []int64{b2, a1}, list(true, fmt.Sprintf("client_aborted=true&team_id=%d&subtree=1", u.alpha)).ids())
+	// The summary cards total the same rows: a1 (1.25) and b2 (0).
+	teamSum, _ := u.summary(u.as, fmt.Sprintf("/team/teams/%d/usage-records/summary", u.alpha), "subtree=1&client_aborted=true")
+	platSum, _ := u.summary(u.adm, "/admin/usage-records/summary", "client_aborted=true")
+	for name, s := range map[string]recordSummary{"team": teamSum, "platform": platSum} {
+		require.EqualValues(t, 2, s.Requests, name)
+		require.InDelta(t, 1.25, s.ActualCost, 1e-9, name)
+	}
+	kept, _ := u.summary(u.adm, "/admin/usage-records/summary", "client_aborted=false")
+	require.EqualValues(t, 1, kept.Requests)
+	require.InDelta(t, 0.5, kept.ActualCost, 1e-9)
+
+	// Empty is no filter; anything but a boolean is refused.
+	require.Equal(t, []int64{d1, b2, b1, a1}, list(false, "client_aborted=").ids())
+	for _, path := range []string{fmt.Sprintf("%s/team/teams/%d/usage-records?%s", base, u.alpha, u.rng), base + "/admin/usage-records?" + u.rng} {
+		bad := u.do("GET", path+"&client_aborted=maybe", u.adm.jwt, nil)
+		require.Equal(t, 400, bad.Status, bad.raw)
+	}
+
+	// The aborted calls are read through the partial index of gatex_0034.
+	require.Equal(t, 1, u.count(`SELECT COUNT(*) FROM pg_indexes WHERE tablename = 'gatex_response_ids'
+  AND indexname = 'idx_gatex_response_ids_aborted' AND indexdef LIKE '%WHERE client_aborted%'`))
+	require.Equal(t, 1, u.count(`SELECT COUNT(*) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+  WHERE c.relname = 'idx_gatex_response_ids_aborted' AND i.indisvalid`))
+}
+
+// reqIDOf is the bare client request id of a usage row ("client:" dropped).
+func reqIDOf(t *testing.T, e *env, usageID int64) string {
+	t.Helper()
+	var id string
+	require.NoError(t, e.db.QueryRow(`SELECT request_id FROM usage_logs WHERE id = $1`, usageID).Scan(&id))
+	return url.QueryEscape(strings.TrimPrefix(id, "client:"))
+}
+
 // TestOwnUsageExtras: GET /team/me/usage-extras answers the response id and
 // status of the caller's own usage rows only (bare or "client:" request id),
 // null when unknown, and leaves every other value out.
