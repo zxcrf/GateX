@@ -78,6 +78,9 @@ export const menu: MenuItem[] = [
       { key: 'usage', labelKey: 'nav.usage', icon: 'history', to: MY_USAGE, toFor: USAGE_HOME, activeFor: ['/usage'] },
       // One entry for the own, the team and the platform-wide figures (/billing, /billing/team, /billing/all).
       { key: 'bills', labelKey: 'nav.billing', icon: 'creditCard', to: '/billing', activeFor: ['/billing'] },
+      // 套餐订购: who holds which plan, and the plans themselves (also the 订阅 tab of 账单 & 充值 全平台): the platform
+      // administrator's, as the upstream subscriptions are.
+      { key: 'p-subscriptions', labelKey: 'nav.planSubscriptions', icon: 'tags', to: '/platform/subscriptions', roles: PLATFORM },
       // FinOps of the GPU fleet (last month's bill, utilization, optimisation advice): the platform administrator's.
       { key: 'p-finops', labelKey: 'nav.finops', icon: 'wallet', to: '/platform/finops', roles: PLATFORM }
     ]
