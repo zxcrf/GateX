@@ -217,6 +217,7 @@ func TestTapRecordsResponseIDs(t *testing.T) {
 			require.Equal(t, "client:"+ctxID, rec.RequestID, "the usage_logs.request_id form")
 			require.Equal(t, testAPIKeyID, rec.APIKeyID)
 			require.Equal(t, rep.status, rec.StatusCode)
+			require.False(t, rec.ClientAborted)
 			require.WithinDuration(t, time.Now(), rec.At, 5*time.Second)
 			require.Equal(t, tc.want, rec.ResponseID)
 			require.Equal(t, tc.want, d.str("response_id"))

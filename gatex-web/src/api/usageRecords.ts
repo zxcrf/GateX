@@ -17,6 +17,12 @@ export interface UsageRecord {
   response_id?: string | null
   /** The HTTP status the client got; only the GateX lists carry it; null / absent = not recorded. */
   status_code?: number | null
+  /**
+   * The client left before the answer was over (客户端中断): a stream is then still read to its end and billed in
+   * full. Recorded by GateX with the status, whether or not the request log (Elasticsearch) is on; null / absent =
+   * not recorded.
+   */
+  client_aborted?: boolean | null
   api_key_id: number
   group_id: number | null
   model: string
@@ -225,6 +231,8 @@ export interface TeamUsageRecordRaw {
   response_id?: string | null
   /** The HTTP status returned to the client; null / absent = not recorded. */
   status_code?: number | null
+  /** The client left before the answer was over; null / absent = not recorded. */
+  client_aborted?: boolean | null
   created_at: string
   model: string
   service_tier: string | null
@@ -310,6 +318,7 @@ export function fromTeamRecord(r: TeamUsageRecordRaw): UsageRecord {
     request_id: r.request_id,
     response_id: r.response_id ?? null,
     status_code: r.status_code ?? null,
+    client_aborted: r.client_aborted ?? null,
     api_key_id: r.api_key_id,
     group_id: r.group_id,
     model: r.model,
@@ -428,6 +437,8 @@ export interface UsageExtras {
   request_id: string
   response_id: string | null
   status_code: number | null
+  /** Absent from servers older than the field. */
+  client_aborted?: boolean | null
 }
 
 /** The most request ids one GET /gatex/team/me/usage-extras takes. */
@@ -444,7 +455,7 @@ export const usageExtrasRequest = (requestIds: string[]) => ({
 })
 
 /**
- * The response id and status of the caller's own calls, by request id (at most USAGE_EXTRAS_MAX, each a bare uuid or
+ * The response id, status and client abort of the caller's own calls, by request id (at most USAGE_EXTRAS_MAX, each a bare uuid or
  * `client:<uuid>`, echoed as sent). An id that is not one of the caller's calls is absent; an own call GateX did not
  * observe (the request log off) comes back with nulls.
  */

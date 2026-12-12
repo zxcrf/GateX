@@ -425,7 +425,7 @@ describe('调用明细 · 团队 (GET /gatex/team/teams/:id/usage-records)', () 
       expect(calls[0].params).not.toHaveProperty('cursor')
       calls.slice(1).forEach((c) => expect(typeof c.params.cursor).toBe('string'))
       const lines = (await readBlob(blobs[0])).trim().split('\r\n')
-      expect(lines[0].startsWith('时间,成员,成员邮箱,团队,请求ID,响应ID,状态码,模型,密钥')).toBe(true)
+      expect(lines[0].startsWith('时间,成员,成员邮箱,团队,请求ID,响应ID,状态码,客户端中断,模型,密钥')).toBe(true)
       expect(lines.length).toBeGreaterThan(20)
       expect(lines.slice(1).every((l) => /,(alice|dave)@gatex\.dev,研发中心（rd）,req_/.test(l) && l.includes(',同步,'))).toBe(true)
       expect(new Set(lines.slice(1).map((l) => l.split(',')[4])).size).toBe(lines.length - 1) // no row twice

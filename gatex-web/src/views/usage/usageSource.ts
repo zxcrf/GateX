@@ -109,7 +109,7 @@ export interface UsageSource<V = UsageFilterValues> {
 }
 
 /**
- * The response id and status of own rows, which upstream's GET /usage does not carry: one GateX lookup per page read
+ * The response id, status and client abort of own rows, which upstream's GET /usage does not carry: one GateX lookup per page read
  * (the request ids of the page, de-duplicated, at most USAGE_EXTRAS_MAX a request, so an export page of 1000 is ten
  * requests one after the other; never one per row). A failed request throws its error: the rows are then not filled
  * (the table says so, the export ends as an incomplete file or waits out a 429). Every id of a request that was
@@ -127,7 +127,7 @@ export async function withUsageExtras(items: UsageRecord[], signal: AbortSignal,
   }
   return items.map((r) => {
     const x = known.get(r.request_id)
-    return x ? { ...r, response_id: x.response_id ?? null, status_code: x.status_code ?? null } : r
+    return x ? { ...r, response_id: x.response_id ?? null, status_code: x.status_code ?? null, client_aborted: x.client_aborted ?? null } : r
   })
 }
 
