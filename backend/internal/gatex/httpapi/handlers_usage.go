@@ -328,6 +328,8 @@ func platformRecordFilter(c *gin.Context) (f usage.PlatformRecordFilter, ok bool
 		{"duration_min", &f.DurationMin}, {"duration_max", &f.DurationMax},
 		{"first_token_min", &f.FirstTokenMin}, {"first_token_max", &f.FirstTokenMax},
 		{"tokens_min", &f.TokensMin}, {"tokens_max", &f.TokensMax},
+		// whole percent; above 100 is refused by the filter (usage.MaxCacheHitRate)
+		{"cache_hit_rate_min", &f.CacheHitMin}, {"cache_hit_rate_max", &f.CacheHitMax},
 	} {
 		if *p.dst, ok = queryBound(c, p.name); !ok {
 			return f, false

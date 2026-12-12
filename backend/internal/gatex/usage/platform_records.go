@@ -73,6 +73,11 @@ type PlatformRecordFilter struct {
 	DurationMin, DurationMax     *int64
 	FirstTokenMin, FirstTokenMax *int64
 	TokensMin, TokensMax         *int64
+	// CacheHitMin and CacheHitMax bound the cache hit rate in whole percent
+	// (0..MaxCacheHitRate): the share of the call's input read from the cache,
+	// cache_read / (input + cache_read + cache_creation), as the lists show it.
+	// A row without input has no rate and never matches a bound on it.
+	CacheHitMin, CacheHitMax *int64
 	// AuditVerdict: the requests of the usage audit's sources the model judged
 	// so (AuditFarming, AuditSuspicious, or AuditFlagged for either), in any
 	// run whose window meets the range; a source marked known business is
@@ -126,8 +131,8 @@ type PlatformRecordPage struct {
 	TotalTimedOut bool             `json:"total_timed_out,omitempty"`
 }
 
-// ErrInvalidFilter: a range bound is negative or a minimum exceeds its maximum,
-// or a value is not one the filter knows.
+// ErrInvalidFilter: a range bound is negative (or a cache hit rate above 100)
+// or a minimum exceeds its maximum, or a value is not one the filter knows.
 var ErrInvalidFilter = errors.New("gatex usage: invalid filter")
 
 var platformView = recordView{
@@ -144,11 +149,22 @@ LEFT JOIN users nu ON nu.id = r.user_id`,
 // tokensExpr is Record.TotalTokens.
 const tokensExpr = `(COALESCE(ul.input_tokens, 0) + COALESCE(ul.output_tokens, 0) + COALESCE(ul.cache_creation_tokens, 0) + COALESCE(ul.cache_read_tokens, 0))`
 
+// MaxCacheHitRate is the largest cache hit rate bound: 100 percent.
+const MaxCacheHitRate = 100
+
+// cacheInputExpr is all the input of a call (the stored input excludes the
+// cache): the denominator of its cache hit rate. bigint: the columns are int
+// and the rate compares them multiplied by a percentage.
+const cacheInputExpr = `(COALESCE(ul.input_tokens, 0)::bigint + COALESCE(ul.cache_read_tokens, 0) + COALESCE(ul.cache_creation_tokens, 0))`
+
 func (f PlatformRecordFilter) validate() error {
-	for _, b := range [][2]*int64{{f.DurationMin, f.DurationMax}, {f.FirstTokenMin, f.FirstTokenMax}, {f.TokensMin, f.TokensMax}} {
+	for _, b := range [][2]*int64{{f.DurationMin, f.DurationMax}, {f.FirstTokenMin, f.FirstTokenMax}, {f.TokensMin, f.TokensMax}, {f.CacheHitMin, f.CacheHitMax}} {
 		if (b[0] != nil && *b[0] < 0) || (b[1] != nil && *b[1] < 0) || (b[0] != nil && b[1] != nil && *b[0] > *b[1]) {
 			return ErrInvalidFilter
 		}
+	}
+	if (f.CacheHitMin != nil && *f.CacheHitMin > MaxCacheHitRate) || (f.CacheHitMax != nil && *f.CacheHitMax > MaxCacheHitRate) {
+		return ErrInvalidFilter
 	}
 	switch service.BillingMode(f.BillingMode) {
 	case "", service.BillingModeToken, service.BillingModePerRequest, service.BillingModeImage, service.BillingModeVideo:
@@ -202,6 +218,18 @@ func (f PlatformRecordFilter) where(start, end time.Time) (string, []any) {
 	bound(`ul.duration_ms`, f.DurationMin, f.DurationMax)
 	bound(`ul.first_token_ms`, f.FirstTokenMin, f.FirstTokenMax)
 	bound(tokensExpr, f.TokensMin, f.TokensMax)
+	if f.CacheHitMin != nil || f.CacheHitMax != nil {
+		// read / input >= lo/100 as read*100 >= lo*input: exact, no rounding at
+		// either end (100 is all input read from the cache, 0 none of it).
+		cond += ` AND ` + cacheInputExpr + ` > 0`
+		read := `COALESCE(ul.cache_read_tokens, 0)::bigint * 100`
+		if f.CacheHitMin != nil {
+			cond += ` AND ` + read + ` >= ` + next(*f.CacheHitMin) + `::bigint * ` + cacheInputExpr
+		}
+		if f.CacheHitMax != nil {
+			cond += ` AND ` + read + ` <= ` + next(*f.CacheHitMax) + `::bigint * ` + cacheInputExpr
+		}
+	}
 	if f.AuditVerdict != "" {
 		verdicts := []string{f.AuditVerdict}
 		if f.AuditVerdict == AuditFlagged {

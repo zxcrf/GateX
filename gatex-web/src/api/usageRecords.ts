@@ -534,6 +534,9 @@ export interface PlatformUsageParams {
   first_token_max?: number
   tokens_min?: number
   tokens_max?: number
+  /** whole percent, 0–100: cache_read / (input + cache_read + cache_creation); a call without input matches no bound */
+  cache_hit_rate_min?: number
+  cache_hit_rate_max?: number
   sort_order?: 'asc' | 'desc'
   cursor?: string
   /** at most 100 */

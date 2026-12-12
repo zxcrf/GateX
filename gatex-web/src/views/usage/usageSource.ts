@@ -279,7 +279,9 @@ export function toPlatformParams(f: PlatformUsageFilterValues, now = new Date())
     first_token_min: optNum(f.ttft_min),
     first_token_max: optNum(f.ttft_max),
     tokens_min: optNum(f.tok_min),
-    tokens_max: optNum(f.tok_max)
+    tokens_max: optNum(f.tok_max),
+    cache_hit_rate_min: optNum(f.hit_min),
+    cache_hit_rate_max: optNum(f.hit_max)
   }
 }
 
