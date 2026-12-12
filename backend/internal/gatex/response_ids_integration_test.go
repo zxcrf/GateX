@@ -3,6 +3,7 @@
 package gatex_test
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"io"
@@ -27,9 +28,10 @@ import (
 
 // callRow is the part of a list row these tests read.
 type callRow struct {
-	ID         int64   `json:"id"`
-	ResponseID *string `json:"response_id"`
-	StatusCode *int    `json:"status_code"`
+	ID            int64   `json:"id"`
+	ResponseID    *string `json:"response_id"`
+	StatusCode    *int    `json:"status_code"`
+	ClientAborted *bool   `json:"client_aborted"`
 }
 
 type callPage struct {
@@ -54,12 +56,24 @@ func (p callPage) byID(id int64) callRow {
 	return callRow{}
 }
 
-// respond records a response of a usage row directly (what the tap writes).
+// respond records a response of a usage row directly (what the tap writes);
+// client_aborted stays NULL, as on the rows written before it existed.
 func respond(t *testing.T, e *env, usageID int64, responseID any, status int) {
 	t.Helper()
 	_, err := e.db.Exec(`INSERT INTO gatex_response_ids (request_id, api_key_id, response_id, status_code, created_at)
 SELECT request_id, api_key_id, $2, $3, created_at FROM usage_logs WHERE id = $1`, usageID, responseID, status)
 	require.NoError(t, err)
+}
+
+// markAborted sets client_aborted on the recorded response of a usage row.
+func markAborted(t *testing.T, e *env, usageID int64, aborted bool) {
+	t.Helper()
+	res, err := e.db.Exec(`UPDATE gatex_response_ids x SET client_aborted = $2 FROM usage_logs ul
+WHERE ul.id = $1 AND x.request_id = ul.request_id AND x.api_key_id = ul.api_key_id`, usageID, aborted)
+	require.NoError(t, err)
+	n, err := res.RowsAffected()
+	require.NoError(t, err)
+	require.EqualValues(t, 1, n)
 }
 
 // TestResponseIDsOnCallLists: the team list, the platform list and the team
@@ -76,6 +90,8 @@ func TestResponseIDsOnCallLists(t *testing.T) {
 	respond(t, u.env, b1, "msg_01XyZ%done", 200)
 	respond(t, u.env, b2, nil, 200) // the answer carried no id
 	respond(t, u.env, c1, "resp_carol_abc", 200)
+	markAborted(t, u.env, a1, true) // the client left half way
+	markAborted(t, u.env, b1, false)
 	// A record of the same request id but another key never joins.
 	_, err := u.db.Exec(`UPDATE gatex_response_ids SET api_key_id = api_key_id + 1000 WHERE request_id = (SELECT request_id FROM usage_logs WHERE id = $1)`, c1)
 	require.NoError(t, err)
@@ -105,6 +121,10 @@ func TestResponseIDsOnCallLists(t *testing.T) {
 		require.Equal(t, 200, *p.byID(b2).StatusCode, name)
 		require.Nil(t, p.byID(d1).ResponseID, name)
 		require.Nil(t, p.byID(d1).StatusCode, name, "never observed: no status is made up")
+		require.True(t, *p.byID(a1).ClientAborted, name)
+		require.False(t, *p.byID(b1).ClientAborted, name)
+		require.Nil(t, p.byID(b2).ClientAborted, name, "recorded before client_aborted existed")
+		require.Nil(t, p.byID(d1).ClientAborted, name)
 	}
 	cr := platform("").byID(c1)
 	require.Nil(t, cr.ResponseID, "a record of another key is not this row's")
@@ -144,10 +164,12 @@ func TestResponseIDsOnCallLists(t *testing.T) {
 	require.Equal(t, 200, r.Status, r.raw)
 	require.Equal(t, "chatcmpl-AbcDEF_123", r.field(t, "response_id"))
 	require.EqualValues(t, 200, r.field(t, "status_code"))
+	require.Equal(t, true, r.field(t, "client_aborted"))
 	r = u.do("GET", fmt.Sprintf("%s/team/usage-records/%d", base, d1), u.as.jwt, nil)
 	require.Equal(t, 200, r.Status, r.raw)
 	require.Nil(t, r.field(t, "response_id"))
 	require.Nil(t, r.field(t, "status_code"))
+	require.Nil(t, r.field(t, "client_aborted"))
 
 	// Too long a filter is refused, like the other text filters.
 	long := strings.Repeat("x", 256)
@@ -246,6 +268,8 @@ func TestOwnUsageExtras(t *testing.T) {
 	respond(t, u.env, b1, "chatcmpl-Bob1", 200)
 	respond(t, u.env, b3, "msg_bob3", 529)
 	respond(t, u.env, c1, "resp_carol", 200)
+	markAborted(t, u.env, b3, true)
+	markAborted(t, u.env, b1, false)
 	// b2: never observed.
 	reqID := func(id int64) string {
 		var v string
@@ -253,9 +277,10 @@ func TestOwnUsageExtras(t *testing.T) {
 		return v
 	}
 	type extra struct {
-		RequestID  string  `json:"request_id"`
-		ResponseID *string `json:"response_id"`
-		StatusCode *int    `json:"status_code"`
+		RequestID     string  `json:"request_id"`
+		ResponseID    *string `json:"response_id"`
+		StatusCode    *int    `json:"status_code"`
+		ClientAborted *bool   `json:"client_aborted"`
 	}
 	ask := func(s *session, query string) (map[string]extra, *reply) {
 		t.Helper()
@@ -282,12 +307,15 @@ func TestOwnUsageExtras(t *testing.T) {
 	require.Len(t, got, 4, "bob's own rows only: %v", got)
 	require.Equal(t, "chatcmpl-Bob1", *got[reqID(b1)].ResponseID)
 	require.Equal(t, 200, *got[reqID(b1)].StatusCode)
+	require.False(t, *got[reqID(b1)].ClientAborted)
 	require.Contains(t, got, reqID(b2))
 	require.Nil(t, got[reqID(b2)].ResponseID, "never observed")
 	require.Nil(t, got[reqID(b2)].StatusCode, "no status is made up")
+	require.Nil(t, got[reqID(b2)].ClientAborted)
 	for _, v := range []string{"9b1e-bob-3", "client:9b1e-bob-3"} {
 		require.Equal(t, "msg_bob3", *got[v].ResponseID, v)
 		require.Equal(t, 529, *got[v].StatusCode, v)
+		require.True(t, *got[v].ClientAborted, v)
 	}
 	// Repeated parameters work like the comma form.
 	got, r = ask(u.bs, "request_ids="+reqID(b1)+"&request_ids=9b1e-bob-3")
@@ -398,6 +426,117 @@ VALUES ($1,$2,$3,$4,'m',1,1,0.1,0.1,2,TRUE,NOW()) RETURNING id`, b.mBob.NativeUs
 	require.EqualValues(t, 0, st.field(t, "response_ids_dropped"))
 }
 
+// TestResponseIDsWithoutRequestLog: with the request log off (no
+// Elasticsearch) the gateway still records the response id, the status and
+// whether the client left. A stream the client abandoned half way shows on the
+// lists, beside its billed usage row, as answered 200 and client_aborted.
+func TestResponseIDsWithoutRequestLog(t *testing.T) {
+	b := newBodyEnv(t, nil, nil)
+	require.True(t, servermiddleware.GatexGatewayTapInstalled(), "the response tap runs without the request log")
+	st := b.do("GET", base+"/admin/request-log/stats", b.adm.jwt, nil)
+	require.Equal(t, 200, st.Status, st.raw)
+	require.Equal(t, false, st.field(t, "enabled"), "the request log itself is off")
+	var key int64
+	require.NoError(t, b.db.QueryRow(`INSERT INTO api_keys (user_id, key, name) VALUES ($1,'sk-noes','noes') RETURNING id`, b.mBob.NativeUserID).Scan(&key))
+
+	var mu sync.Mutex
+	ids := map[string]string{} // path -> client request id
+	handlerDone := make(chan struct{})
+	gw := gin.New()
+	gw.Use(servermiddleware.GatexGatewayTap(servermiddleware.ClientRequestID()))
+	gw.Use(func(c *gin.Context) {
+		c.Set(string(servermiddleware.ContextKeyAPIKey), &service.APIKey{ID: key, UserID: b.mBob.NativeUserID})
+		c.Next()
+	})
+	gw.Use(func(c *gin.Context) {
+		id, _ := c.Request.Context().Value(ctxkey.ClientRequestID).(string)
+		mu.Lock()
+		ids[c.Request.URL.Path] = id
+		mu.Unlock()
+		c.Next()
+	})
+	gw.POST("/v1/chat/completions", func(c *gin.Context) {
+		c.Data(200, "application/json", []byte(`{"id":"chatcmpl-NoES","object":"chat.completion","choices":[]}`))
+	})
+	gw.POST("/v1/messages", func(c *gin.Context) {
+		defer close(handlerDone)
+		c.Header("Content-Type", "text/event-stream")
+		_, _ = c.Writer.WriteString("event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_left\"}}\n\n")
+		c.Writer.Flush()
+		for {
+			select {
+			case <-c.Request.Context().Done():
+				// The gateway reads the upstream on for the usage.
+				time.Sleep(20 * time.Millisecond)
+				return
+			case <-time.After(2 * time.Millisecond):
+			}
+			if _, err := c.Writer.WriteString("event: ping\ndata: {\"type\":\"ping\"}\n\n"); err != nil {
+				return
+			}
+			c.Writer.Flush()
+		}
+	})
+	srv := httptest.NewServer(gw)
+	t.Cleanup(srv.Close)
+
+	resp, err := http.Post(srv.URL+"/v1/chat/completions", "application/json", strings.NewReader(`{"model":"m"}`))
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/v1/messages", strings.NewReader(`{"model":"m","stream":true}`))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err = srv.Client().Do(req)
+	require.NoError(t, err)
+	_, err = bufio.NewReader(resp.Body).ReadString('\n')
+	require.NoError(t, err)
+	cancel() // the client walks away mid-stream
+	_ = resp.Body.Close()
+	select {
+	case <-handlerDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the handler did not notice the abort")
+	}
+
+	rows := map[string]int64{}
+	for path, id := range ids {
+		var row int64
+		require.NoError(t, b.db.QueryRow(`INSERT INTO usage_logs (user_id, api_key_id, account_id, request_id, model, input_tokens, output_tokens, total_cost, actual_cost, request_type, stream, created_at)
+VALUES ($1,$2,$3,$4,'m',1,1,0.1,0.1,2,TRUE,NOW()) RETURNING id`, b.mBob.NativeUserID, key, b.acct, "client:"+id).Scan(&row))
+		rows[path] = row
+	}
+	require.Len(t, rows, 2)
+	require.Eventually(t, func() bool { return b.count(`SELECT COUNT(*) FROM gatex_response_ids`) == 2 }, 5*time.Second, 20*time.Millisecond,
+		"the records were not written")
+
+	rng := url.Values{"start": {time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)}, "end": {time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}}.Encode()
+	r := b.do("GET", fmt.Sprintf("%s/team/teams/%d/usage-records?%s", base, b.alpha, rng), b.alice.jwt, nil)
+	require.Equal(t, 200, r.Status, r.raw)
+	var p callPage
+	r.into(t, &p)
+	done, left := p.byID(rows["/v1/chat/completions"]), p.byID(rows["/v1/messages"])
+	require.Equal(t, "chatcmpl-NoES", *done.ResponseID)
+	require.Equal(t, 200, *done.StatusCode)
+	require.False(t, *done.ClientAborted)
+	require.Equal(t, "msg_left", *left.ResponseID)
+	require.Equal(t, 200, *left.StatusCode, "the status was sent before the client left")
+	require.True(t, *left.ClientAborted)
+
+	// The caller's own list (upstream's GET /usage plus GateX's extras).
+	r = b.do("GET", base+"/team/me/usage-extras?request_ids="+ids["/v1/messages"], b.bob.jwt, nil)
+	require.Equal(t, 200, r.Status, r.raw)
+	var extras struct {
+		Items []struct {
+			ClientAborted *bool `json:"client_aborted"`
+		} `json:"items"`
+	}
+	r.into(t, &extras)
+	require.Len(t, extras.Items, 1, r.raw)
+	require.True(t, *extras.Items[0].ClientAborted)
+}
+
 // TestResponseStoreWritesAndPrunes: batches are written once per request id,
 // an empty response id is NULL, and the rows older than usage_logs are pruned.
 func TestResponseStoreWritesAndPrunes(t *testing.T) {
@@ -407,7 +546,7 @@ func TestResponseStoreWritesAndPrunes(t *testing.T) {
 	at := time.Now().UTC().Truncate(time.Millisecond)
 	st.Record(reqlog.ResponseRecord{RequestID: "client:a", APIKeyID: 1, ResponseID: "chatcmpl-a", StatusCode: 200, At: at})
 	st.Record(reqlog.ResponseRecord{RequestID: "client:a", APIKeyID: 1, ResponseID: "chatcmpl-again", StatusCode: 500, At: at})
-	st.Record(reqlog.ResponseRecord{RequestID: "client:b", APIKeyID: 2, StatusCode: 404, At: at})
+	st.Record(reqlog.ResponseRecord{RequestID: "client:b", APIKeyID: 2, StatusCode: 404, ClientAborted: true, At: at})
 	st.Record(reqlog.ResponseRecord{}) // no request id: ignored
 	require.Eventually(t, func() bool { return e.count(`SELECT COUNT(*) FROM gatex_response_ids`) == 2 }, 5*time.Second, 20*time.Millisecond)
 	var (
@@ -415,13 +554,16 @@ func TestResponseStoreWritesAndPrunes(t *testing.T) {
 		status int
 		when   time.Time
 	)
-	require.NoError(t, e.db.QueryRow(`SELECT response_id, status_code, created_at FROM gatex_response_ids WHERE request_id = 'client:a'`).Scan(&respID, &status, &when))
+	var aborted *bool
+	require.NoError(t, e.db.QueryRow(`SELECT response_id, status_code, client_aborted, created_at FROM gatex_response_ids WHERE request_id = 'client:a'`).Scan(&respID, &status, &aborted, &when))
 	require.Equal(t, "chatcmpl-a", *respID, "the first record of a request id stays")
 	require.Equal(t, 200, status)
+	require.False(t, *aborted, "written as FALSE, not left NULL")
 	require.True(t, when.Equal(at), "%v != %v", when, at)
-	require.NoError(t, e.db.QueryRow(`SELECT response_id, status_code FROM gatex_response_ids WHERE request_id = 'client:b'`).Scan(&respID, &status))
+	require.NoError(t, e.db.QueryRow(`SELECT response_id, status_code, client_aborted FROM gatex_response_ids WHERE request_id = 'client:b'`).Scan(&respID, &status, &aborted))
 	require.Nil(t, respID)
 	require.Equal(t, 404, status)
+	require.True(t, *aborted)
 	require.EqualValues(t, 3, st.Stats().Written)
 	require.Zero(t, st.Stats().Dropped)
 

@@ -13,13 +13,14 @@ import (
 const MaxOwnExtrasIDs = MaxRecordPageSize
 
 // UsageExtra is what GateX adds to one of the caller's own usage rows, which
-// upstream's GET /usage lists without it: Record.ResponseID and
-// Record.StatusCode (nil when the call was not observed). RequestID is the
-// value the caller asked for, as given.
+// upstream's GET /usage lists without it: Record.ResponseID,
+// Record.StatusCode and Record.ClientAborted (nil when the call was not
+// observed). RequestID is the value the caller asked for, as given.
 type UsageExtra struct {
-	RequestID  string  `json:"request_id"`
-	ResponseID *string `json:"response_id"`
-	StatusCode *int    `json:"status_code"`
+	RequestID     string  `json:"request_id"`
+	ResponseID    *string `json:"response_id"`
+	StatusCode    *int    `json:"status_code"`
+	ClientAborted *bool   `json:"client_aborted"`
 }
 
 // ownExtrasQuery: each asked value probes idx_usage_logs_request_id_api_key_unique
@@ -28,7 +29,7 @@ type UsageExtra struct {
 // its key. Should one value find several rows (the same id on two keys), the
 // form as given wins, then the newest row.
 const ownExtrasQuery = `
-SELECT DISTINCT ON (q.v) q.v, x.response_id, x.status_code
+SELECT DISTINCT ON (q.v) q.v, x.response_id, x.status_code, x.client_aborted
 FROM unnest($2::text[]) AS q(v)
 JOIN usage_logs ul ON ul.request_id IN (q.v, $3::text || q.v) AND ul.user_id = $1
 LEFT JOIN gatex_response_ids x ON x.request_id = ul.request_id AND x.api_key_id = ul.api_key_id
@@ -54,11 +55,12 @@ func (s *Service) OwnUsageExtras(ctx context.Context, nativeUserID int64, reques
 		defer func() { _ = rows.Close() }()
 		for rows.Next() {
 			var (
-				e      UsageExtra
-				respID sql.NullString
-				status sql.NullInt32
+				e       UsageExtra
+				respID  sql.NullString
+				status  sql.NullInt32
+				aborted sql.NullBool
 			)
-			if err := rows.Scan(&e.RequestID, &respID, &status); err != nil {
+			if err := rows.Scan(&e.RequestID, &respID, &status, &aborted); err != nil {
 				return err
 			}
 			if respID.Valid {
@@ -67,6 +69,9 @@ func (s *Service) OwnUsageExtras(ctx context.Context, nativeUserID int64, reques
 			if status.Valid {
 				v := int(status.Int32)
 				e.StatusCode = &v
+			}
+			if aborted.Valid {
+				e.ClientAborted = &aborted.Bool
 			}
 			out = append(out, e)
 		}
