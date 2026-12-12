@@ -265,7 +265,9 @@ describe('调用明细 · 全平台 (GET /gatex/admin/usage-records)', () => {
     expect(tokens).toMatch(/^未缓存输入[\d,]+缓存命中[\d,]+(缓存写入[\d,]+)?总输入[\d,]+输出[\d,]+命中率[\d.]+%\([\d,]+\/[\d,]+\)(图片输入[\d,]+)?(图片输出[\d,]+)?$/)
     const cost = $('[data-test=cost-breakdown]')!.textContent!.replace(/\s+/g, '')
     // the input price is of the part outside the cache; the cache read is 缓存命中, as in the Token split
-    expect(cost).toMatch(/^未缓存输入¥[\d.]+(图片输入¥[\d.]+)?输出¥[\d.]+(图片输出¥[\d.]+)?缓存写入¥[\d.]+缓存命中¥[\d.]+标准费用¥[\d.]+倍率×[\d.]+实际费用¥[\d.]+$/)
+    // each part: its price per million tokens when it had tokens, then its cost
+    const P = '(?:¥[\\d.]+/百万)?¥[\\d.]+'
+    expect(cost).toMatch(new RegExp(`^未缓存输入${P}(图片输入${P})?输出${P}(图片输出${P})?缓存写入${P}缓存命中${P}标准费用¥[\\d.]+倍率×[\\d.]+实际费用¥[\\d.]+$`))
   })
 
   it('a filter edits the draft only: 搜索 applies it, and 更多筛选 counts the applied filters it hides', async () => {

@@ -157,14 +157,15 @@
         </span>
 
         <span v-else-if="c.key === 'cost'" class="inline-flex items-center">
-          <GxTooltip width-class="w-56">
+          <GxTooltip width-class="w-80">
             <template #trigger>
               <span tabindex="0" class="cursor-help tabular-nums underline decoration-dotted decoration-border-strong underline-offset-4 outline-none focus-visible:text-brand-500" data-test="cost-cell">{{ rowCost(row.actual_cost) }}</span>
             </template>
-            <dl class="space-y-0.5 font-mono" data-test="cost-breakdown">
-              <div v-for="[k, v] in costRows(row)" :key="k" class="flex justify-between gap-4" :class="k === 'standard' && 'mt-1 border-t border-white/10 pt-1'">
-                <dt class="text-ink-300">{{ t(`usageAll.cost.${k}`) }}</dt>
-                <dd>{{ v }}</dd>
+            <dl class="space-y-0.5 font-mono" data-test="cost-breakdown" :title="t('usageAll.cost.unitHelp')">
+              <div v-for="[k, unit, v] in costRows(row)" :key="k" class="flex items-baseline gap-3" :class="k === 'standard' && 'mt-1 border-t border-white/10 pt-1'">
+                <dt class="whitespace-nowrap text-ink-300">{{ t(`usageAll.cost.${k}`) }}</dt>
+                <span v-if="unit" class="ml-auto whitespace-nowrap text-caption text-ink-300" data-test="cost-unit">{{ unit }}</span>
+                <dd class="whitespace-nowrap" :class="!unit && 'ml-auto'">{{ v }}</dd>
               </div>
             </dl>
           </GxTooltip>
@@ -187,7 +188,7 @@ import { GxIcon } from '@/components/icons'
 import { cacheUsage, hitRateText, usedCache, type CacheUsage } from './cacheUsage'
 import ColumnSettingsMenu from './ColumnSettingsMenu.vue'
 import { COLUMN_MAX_WIDTH, COLUMN_MIN_WIDTH, type ColumnSettingsApi, type UsageColumnKey } from './platformColumns'
-import { billingTypeLabel, groupLabel, imageParts, keyLabel, kindLabel, memberLabel, modeLabel, NONE, packageLabel, providerLabel, rowCost, streamLabel, traceId } from './usageLabels'
+import { billingTypeLabel, groupLabel, imageParts, keyLabel, kindLabel, memberLabel, modeLabel, NONE, packageLabel, providerLabel, rowCost, streamLabel, traceId, unitPrice } from './usageLabels'
 import { durationSeverity, firstTokenSeverity, formatDuration, LATENCY_BAR, LATENCY_BAR_FROM, LATENCY_BAR_TO, LATENCY_TEXT, outputRateLabel } from './usageLatency'
 
 /**
@@ -278,19 +279,31 @@ const cacheSegments = (c: CacheUsage) => [
   { key: 'write', tokens: c.write, color: 'bg-warning-400' },
   { key: 'uncached', tokens: c.uncached, color: 'bg-ink-200' }
 ]
-/** The cost by part (the image parts when there are any: billing prices them apart), then the total, the rate, the charge. */
-const costRows = (r: UsageRecord): Line[] => {
+/** A line of the cost split: what, the price it was charged at per million tokens (parts only), how much. */
+type CostLine = [string, string | null, string]
+/**
+ * The cost by part (the image parts when there are any: billing prices them apart), each with the price it was
+ * charged at (cost ÷ tokens, see unitPrice); then the total, the rate, the charge. The image tokens are inside the
+ * input and output counts, so the text parts are priced on what is left of them.
+ */
+const costRows = (r: UsageRecord): CostLine[] => {
   const img = imageParts(r)
+  const c = cacheUsage(r)
+  const price = (cost: number | null | undefined, tokens: number): string | null => {
+    const p = unitPrice(r, cost, tokens)
+    return p === null ? null : t('usageAll.cost.perMillion', { price: p })
+  }
+  const part = (on: boolean, k: string, cost: number, tokens: number): CostLine[] => (on ? [[k, price(cost, tokens), rowCost(cost)]] : [])
   return [
-    ['input', rowCost(r.input_cost)],
-    ...when(img.inputCost > 0, ['imageInput', rowCost(img.inputCost)]),
-    ['output', rowCost(r.output_cost)],
-    ...when(img.outputCost > 0, ['imageOutput', rowCost(img.outputCost)]),
-    ['cacheWrite', rowCost(r.cache_creation_cost)],
-    ['cacheRead', rowCost(r.cache_read_cost)],
-    ['standard', rowCost(r.total_cost)],
-    ['rate', `×${r.rate_multiplier}`],
-    ['actual', rowCost(r.actual_cost)]
+    ...part(true, 'input', r.input_cost, c.uncached - img.inputTokens),
+    ...part(img.inputCost > 0, 'imageInput', img.inputCost, img.inputTokens),
+    ...part(true, 'output', r.output_cost, r.output_tokens - img.outputTokens),
+    ...part(img.outputCost > 0, 'imageOutput', img.outputCost, img.outputTokens),
+    ...part(true, 'cacheWrite', r.cache_creation_cost, c.write),
+    ...part(true, 'cacheRead', r.cache_read_cost, c.read),
+    ['standard', null, rowCost(r.total_cost)],
+    ['rate', null, `×${r.rate_multiplier}`],
+    ['actual', null, rowCost(r.actual_cost)]
   ]
 }
 

@@ -144,6 +144,8 @@ export default {
     imageOutput: '图片输出',
     cacheWrite: '缓存写入',
     cacheRead: '缓存命中',
+    perMillion: '{price}/百万',
+    unitHelp: '单价 = 本行费用 ÷ Token 数，即这次实际按什么价计费（峰谷时段已计入），按每百万 Token 显示',
     standard: '标准费用',
     rate: '倍率',
     actual: '实际费用'
