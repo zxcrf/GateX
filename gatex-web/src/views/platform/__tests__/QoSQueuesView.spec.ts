@@ -185,6 +185,28 @@ describe('QoSQueuesView', () => {
     expect(tier('1.5').getAttribute('aria-pressed')).toBe('true')
   })
 
+  it('saves a queue code written the standard way ("Tier 1"), keeps its case and rejects case-only duplicates', async () => {
+    await mount()
+    click(rowAction('batch', 'edit'))
+    await waitFor(() => !!$('#qos-code'))
+    expect($<HTMLInputElement>('#qos-code')!.placeholder).toBe('例如 Tier 1')
+
+    setInput($<HTMLInputElement>('#qos-code')!, 'Tier 1!')
+    click($('[data-test=qos-save]'))
+    await waitFor(() => !!$('.drawer-panel')!.textContent!.includes('只能含字母、数字、空格'))
+    expect(cap.where('PUT', '/gatex/admin/qos/queues/3')).toHaveLength(0)
+
+    setInput($<HTMLInputElement>('#qos-code')!, 'REALTIME')
+    click($('[data-test=qos-save]'))
+    await waitFor(() => !!$('.drawer-panel')!.textContent!.includes('编码已被占用'))
+
+    setInput($<HTMLInputElement>('#qos-code')!, '  Tier   1 ')
+    click($('[data-test=qos-save]'))
+    await waitFor(() => cap.where('PUT', '/gatex/admin/qos/queues/3').length === 2)
+    expect(cap.where('PUT', '/gatex/admin/qos/queues/3')[1].body).toMatchObject({ code: 'Tier 1' })
+    await waitFor(() => codes().includes('Tier 1'))
+  })
+
   it('opens edit drawer from queue inline edit button, toggles status and deletes a custom queue', async () => {
     await mount()
     click(rowAction('batch', 'edit'))

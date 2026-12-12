@@ -20,9 +20,9 @@ func TestQoS_MigrationsConcurrentBalanceAndModelOverrideSync(t *testing.T) {
 	db := testharness.New(t)
 	ctx := context.Background()
 
-	// Migrations gatex_0029, gatex_0030, gatex_0031 and gatex_0033 must be safe to re-run idempotently,
+	// Migrations gatex_0029, gatex_0030, gatex_0031, gatex_0033 and gatex_0034 must be safe to re-run idempotently,
 	// even after renaming the default queue / templates or deleting a preset template.
-	for _, fname := range []string{"gatex_0029_routing_and_catalog_sources.sql", "gatex_0030_qos_queues.sql", "gatex_0031_qos_relax_max_wait.sql", "gatex_0033_qos_billing_multiplier.sql"} {
+	for _, fname := range []string{"gatex_0029_routing_and_catalog_sources.sql", "gatex_0030_qos_queues.sql", "gatex_0031_qos_relax_max_wait.sql", "gatex_0033_qos_billing_multiplier.sql", "gatex_0034_qos_queue_code_case.sql"} {
 		_, err := db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE filename = $1`, fname)
 		require.NoError(t, err)
 	}
@@ -271,4 +271,47 @@ func TestQoS_QueueBillingMultiplierRoundTrip(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalidInput)
 	_, err = db.ExecContext(ctx, `UPDATE gatex_qos_queues SET billing_multiplier = 0.75 WHERE id = $1`, premium.ID)
 	require.Error(t, err)
+}
+
+func TestQoS_QueueCodeKeepsCaseAndIsUniqueIgnoringCase(t *testing.T) {
+	db := testharness.New(t)
+	ctx := context.Background()
+	svc := New(db.DB, nil, Options{})
+
+	q, err := svc.CreateQueue(ctx, 0, CreateQueueInput{
+		Code: " Tier  1 ", Name: "经济", Priority: 2, MaxWaitSeconds: 10, OverflowMode: OverflowRetryPool, MinPct: 10, MaxPct: 50,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "Tier 1", q.Code)
+	got, err := svc.GetQueue(ctx, q.ID)
+	require.NoError(t, err)
+	require.Equal(t, "Tier 1", got.Code)
+
+	// "tier 1" is the same code as "Tier 1".
+	_, err = svc.CreateQueue(ctx, 0, CreateQueueInput{
+		Code: "tier 1", Name: "经济 2", Priority: 2, MaxWaitSeconds: 10, OverflowMode: OverflowRetryPool, MinPct: 0, MaxPct: 50,
+	})
+	require.ErrorIs(t, err, ErrQueueCodeTaken)
+
+	// The default queue can be renamed the same way.
+	qs, err := svc.ListQueues(ctx)
+	require.NoError(t, err)
+	var defaultID int64
+	for _, x := range qs {
+		if x.IsDefault {
+			defaultID = x.ID
+		}
+	}
+	code := "Tier 0"
+	def, err := svc.UpdateQueue(ctx, 0, defaultID, UpdateQueueInput{
+		Code: &code, Name: "Tier0", Priority: 3, MaxWaitSeconds: 10, OverflowMode: OverflowRetryPool, MaxPct: 100,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "Tier 0", def.Code)
+
+	// The column check refuses what validation refuses.
+	for _, bad := range []string{"Tier 1!", " Tier", "Tier  2", "1 Tier"} {
+		_, err = db.ExecContext(ctx, `UPDATE gatex_qos_queues SET code = $2 WHERE id = $1`, q.ID, bad)
+		require.Error(t, err, bad)
+	}
 }

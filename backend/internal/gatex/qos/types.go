@@ -69,6 +69,8 @@ const (
 
 var (
 	codeRegexp = regexp.MustCompile(`^[a-z][a-z0-9_-]{1,63}$`)
+	// queueCodeRegexp: queue codes keep their case and may hold single spaces ("Tier 1").
+	queueCodeRegexp = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9 _-]{0,62}[A-Za-z0-9_-]$`)
 
 	ErrInvalidInput            = errors.New("gatex qos: invalid input")
 	ErrQueueNotFound           = errors.New("gatex qos: queue not found")
@@ -512,6 +514,22 @@ func validateCode(code string) (string, error) {
 	return c, nil
 }
 
+// validateQueueCode checks a queue code written the standard way, e.g. "Tier 1":
+// it keeps its case, surrounding whitespace is trimmed and inner runs of
+// whitespace become one space; it starts with a letter and has 2-64 chars of
+// letters, digits, spaces, _ and -. Uniqueness is case-insensitive
+// (gatex_qos_queues_code_uidx is on lower(code), migration gatex_0034).
+func validateQueueCode(code string) (string, error) {
+	c := strings.Join(strings.Fields(code), " ")
+	if c == "" {
+		return "", invalid("code", "required")
+	}
+	if len(c) > MaxCodeLen || !queueCodeRegexp.MatchString(c) {
+		return "", invalid("code", "must start with a letter and contain 2-64 chars of letters, digits, spaces, _, -")
+	}
+	return c, nil
+}
+
 func validateName(name string) (string, error) {
 	n := strings.TrimSpace(name)
 	if n == "" {
@@ -564,7 +582,7 @@ func validateQueueCommon(prio, waitSec int, overflow string, minPct, maxPct, per
 }
 
 func ValidateCreateQueue(in *CreateQueueInput) error {
-	c, err := validateCode(in.Code)
+	c, err := validateQueueCode(in.Code)
 	if err != nil {
 		return err
 	}
@@ -596,7 +614,7 @@ func ValidateCreateQueue(in *CreateQueueInput) error {
 
 func ValidateUpdateQueue(in *UpdateQueueInput, isDefault bool) error {
 	if in.Code != nil {
-		c, err := validateCode(*in.Code)
+		c, err := validateQueueCode(*in.Code)
 		if err != nil {
 			return err
 		}

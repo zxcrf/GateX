@@ -52,8 +52,8 @@
               id="qos-code"
               v-model="form.code"
               :label="t('qos.drawer.code')"
-              :placeholder="t('qos.drawer.codePlaceholder')"
-              :hint="t('qos.drawer.codeHint')"
+              :placeholder="t('qos.drawer.queueCodePlaceholder')"
+              :hint="t('qos.drawer.queueCodeHint')"
               :error="msg('code')"
               required
               maxlength="64"
@@ -257,15 +257,16 @@ import { RouterLink } from 'vue-router'
 import { errorKey, errorMessage } from '@/api/errors'
 import {
   QOS_BILLING_MULTIPLIERS,
-  QOS_CODE_RE,
   QOS_DEFAULT_BILLING_MULTIPLIER,
   QOS_LIMITS,
   QOS_OVERFLOW_MODES,
   QOS_PRIORITIES,
+  QOS_QUEUE_CODE_RE,
   billingTierOf,
   createQoSQueue,
   formatBillingMultiplier,
   isQoSBillingMultiplier,
+  normalizeQueueCode,
   updateQoSQueue,
   type QoSBillingMultiplier,
   type QoSOverflowMode,
@@ -493,11 +494,11 @@ const isInt = (raw: string, min: number, max: number): boolean => {
 function validate(): Record<string, string> {
   const e: Record<string, string> = {}
   const name = form.name.trim()
-  const code = form.code.trim().toLowerCase()
+  const code = normalizeQueueCode(form.code)
   if (!name) e.name = 'nameRequired'
   else if (name.length > QOS_LIMITS.nameMax) e.name = 'nameTooLong'
   if (!code) e.code = 'codeRequired'
-  else if (!QOS_CODE_RE.test(code)) e.code = 'codeInvalid'
+  else if (!QOS_QUEUE_CODE_RE.test(code)) e.code = 'queueCodeInvalid'
   if (!QOS_PRIORITIES.includes(form.priority as 1 | 2 | 3 | 4)) e.priority = 'priorityInvalid'
   if (!isInt(form.max_wait_seconds, QOS_LIMITS.minWaitSeconds, QOS_LIMITS.maxWaitSeconds)) e.max_wait_seconds = 'waitInvalid'
   if (!props.editing?.is_default) {
@@ -546,14 +547,14 @@ async function submit(): Promise<void> {
     let saved: QoSQueue
     if (props.editing) {
       saved = await updateQoSQueue(props.editing.id, {
-        code: form.code.trim().toLowerCase(),
+        code: normalizeQueueCode(form.code),
         ...(props.editing.is_default ? {} : { min_pct: Number(form.min_pct.trim()) }),
         ...base
       })
       toast.success(t('qos.toast.queueSaved'))
     } else {
       saved = await createQoSQueue({
-        code: form.code.trim().toLowerCase(),
+        code: normalizeQueueCode(form.code),
         min_pct: Number(form.min_pct.trim()),
         enabled: true,
         ...base

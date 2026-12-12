@@ -37,7 +37,17 @@ export const billingTierOf = (v: number | undefined): QoSBillingTier => (v === 0
 export const QOS_PRIORITIES = [1, 2, 3, 4] as const
 export type QoSPriority = (typeof QOS_PRIORITIES)[number]
 
+/** Template codes: lowercase. */
 export const QOS_CODE_RE = /^[a-z][a-z0-9_-]{1,63}$/
+
+/**
+ * Queue codes are written the standard way and keep their case, e.g. "Tier 1": a letter first, then 2–64 chars
+ * of letters, digits, single spaces, _ and -. Uniqueness is case-insensitive (backend migration gatex_0034).
+ */
+export const QOS_QUEUE_CODE_RE = /^[A-Za-z][A-Za-z0-9 _-]{0,62}[A-Za-z0-9_-]$/
+
+/** Trim and turn inner runs of whitespace into one space, as the backend does ("  Tier   1 " → "Tier 1"). */
+export const normalizeQueueCode = (raw: string): string => raw.trim().split(/\s+/).filter(Boolean).join(' ')
 
 export const QOS_LIMITS = {
   codeMax: 64,

@@ -3,14 +3,15 @@
 package qos
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
 
-func TestValidateCreateQueue_AllowsDefaultCodeAndChecksFormat(t *testing.T) {
+func TestValidateCreateQueue_KeepsCodeCaseAndChecksFormat(t *testing.T) {
 	in := CreateQueueInput{
-		Code:           "  DEFAULT ",
+		Code:           "  Tier \t 1 ",
 		Name:           "基础档",
 		Priority:       3,
 		MaxWaitSeconds: 10,
@@ -19,16 +20,23 @@ func TestValidateCreateQueue_AllowsDefaultCodeAndChecksFormat(t *testing.T) {
 		MaxPct:         50,
 	}
 	require.NoError(t, ValidateCreateQueue(&in))
-	require.Equal(t, "default", in.Code)
+	require.Equal(t, "Tier 1", in.Code)
 
-	bad := in
-	bad.Code = "1invalid"
-	err := ValidateCreateQueue(&bad)
-	require.ErrorIs(t, err, ErrInvalidInput)
+	for _, ok := range []string{"default", "Tier 1", "VIP_Gold-2", "ab", "Tier 1 Premium"} {
+		good := in
+		good.Code = ok
+		require.NoError(t, ValidateCreateQueue(&good), ok)
+		require.Equal(t, ok, good.Code)
+	}
+	for _, code := range []string{"1invalid", "T", " ", "Tier 1!", "Tier_一", "-tier", strings.Repeat("a", 65)} {
+		bad := in
+		bad.Code = code
+		require.ErrorIs(t, ValidateCreateQueue(&bad), ErrInvalidInput, code)
+	}
 }
 
 func TestValidateUpdateQueue_DefaultAllowsCodeChangeLocksMinPct(t *testing.T) {
-	code := " Tier1 "
+	code := " Tier 1 "
 	in := UpdateQueueInput{
 		Code:           &code,
 		Name:           "Tier 1 基础档",
@@ -39,7 +47,7 @@ func TestValidateUpdateQueue_DefaultAllowsCodeChangeLocksMinPct(t *testing.T) {
 	}
 	require.NoError(t, ValidateUpdateQueue(&in, true))
 	require.NotNil(t, in.Code)
-	require.Equal(t, "tier1", *in.Code)
+	require.Equal(t, "Tier 1", *in.Code)
 
 	badCode := "BAD!"
 	inBadCode := in
