@@ -87,6 +87,7 @@ export default {
     routing: '路由策略（废弃）',
     limits: '限流策略',
     billing: '账单 & 充值',
+    planSubscriptions: '套餐订购',
     finops: 'FinOps',
     platformAccounts: '模型供应商',
     platformSettings: '系统设置',
@@ -106,6 +107,7 @@ export default {
     keys: '调用凭证管理',
     usage: '查看用量明细与错误请求',
     billing: '余额、充值与消费流水',
+    planSubscriptions: '成员的套餐订购关系，以及套餐的档位与额度维护',
     finops: '上月 GPU 算力账单、资源利用率与财务优化建议',
     teamMembers: '成员、配额与角色',
     teamTeams: '团队层级、成员与限额',
@@ -2697,6 +2699,10 @@ export default {
       goUsers: '用户管理',
       goSystem: '系统状态'
     },
+    planSubs: {
+      tab: { subscriptions: '订购关系', plans: '套餐管理' },
+      showHolders: '查看持有该套餐的成员'
+    },
     subs: {
       assign: '分配订阅',
       assignTeam: '按团队分配',
@@ -2790,9 +2796,10 @@ export default {
       intro: '套餐是同一份模型目录的不同档位，只差额度。越往下档位越高：给成员分配更高的套餐立即生效，更低的套餐在当前订阅到期时生效。',
       add: '新建套餐',
       empty: '还没有套餐。新建一个，例如 Plus、Pro、Max。',
+      emptyTitle: '暂无套餐',
       failed: '无法读取套餐',
       retry: '重试',
-      col: { name: '套餐', limits: '额度（日 · 周 · 月）', holders: '持有', actions: '操作' },
+      col: { tier: '档位', name: '套餐', limits: '额度（日 · 周 · 月）', holders: '持有', updated: '更新时间', actions: '操作' },
       holders: '{count} 人',
       pending: '另有 {count} 人待降入',
       notReady: '待就绪',

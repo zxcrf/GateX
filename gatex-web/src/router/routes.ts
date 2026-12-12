@@ -143,6 +143,13 @@ export const routes: RouteRecordRaw[] = [
     meta: { titleKey: 'nav.billing', access: 'member', roles: PLATFORM_ROLES, layout: 'app' }
   },
   {
+    // 套餐订购: the 订阅 tab of 账单 & 充值 as a page of its own (订购关系 and 套餐管理), the platform administrator's.
+    path: '/platform/subscriptions',
+    name: 'platform-subscriptions',
+    component: () => import('@/views/billing/PlanSubscriptionsView.vue'),
+    meta: { titleKey: 'nav.planSubscriptions', access: 'member', roles: PLATFORM_ROLES, layout: 'app' }
+  },
+  {
     // FinOps of the GPU fleet: a demo dataset of the platform's own hardware (views/finops/finopsModel.ts).
     path: '/platform/finops',
     name: 'platform-finops',

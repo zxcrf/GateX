@@ -154,9 +154,17 @@ describe('visibleMenu (docs/gatex/v1-plan.md section 2)', () => {
 
   it('FinOps (bill, utilisation and advice of the GPU fleet) is the last entry of 用量与计费, for the platform administrator only', () => {
     const billing = visibleMenu(menu, ['platform_admin', 'team_admin']).find((s) => s.key === 'billing')!
-    expect(billing.children!.map((c) => c.key)).toEqual(['usage', 'bills', 'p-finops'])
+    expect(billing.children!.map((c) => c.key)).toEqual(['usage', 'bills', 'p-subscriptions', 'p-finops'])
     expect(billing.children!.find((c) => c.key === 'p-finops')).toMatchObject({ to: '/platform/finops', labelKey: 'nav.finops', roles: ['platform_admin'] })
     for (const role of [['team_member'], ['team_admin'], []] as Role[][]) expect(keys(role)).not.toContain('p-finops')
+  })
+
+  it('套餐订购 (订购关系 and 套餐管理) follows 账单 & 充值, for the platform administrator only', () => {
+    const billing = visibleMenu(menu, ['platform_admin']).find((s) => s.key === 'billing')!
+    const keysOf = billing.children!.map((c) => c.key)
+    expect(keysOf.indexOf('p-subscriptions')).toBe(keysOf.indexOf('bills') + 1)
+    expect(billing.children!.find((c) => c.key === 'p-subscriptions')).toMatchObject({ to: '/platform/subscriptions', labelKey: 'nav.planSubscriptions', roles: ['platform_admin'] })
+    for (const role of [['team_member'], ['team_admin'], []] as Role[][]) expect(keys(role)).not.toContain('p-subscriptions')
   })
 
   it('模型供应商 is the native providers page for the platform administrator only', () => {

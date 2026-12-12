@@ -17,7 +17,7 @@
         </template>
       </QueryField>
       <template #extra>
-        <GxButton data-test="plans-open" @click="plansOpen = true">{{ t('billing.plans.open') }}</GxButton>
+        <GxButton data-test="plans-open" @click="openPlans">{{ t('billing.plans.open') }}</GxButton>
         <GxButton :disabled="!canAssign" :title="assignBlocked || undefined" data-test="assign-team-open" @click="teamOpen = true">{{ t('billing.subs.assignTeam') }}</GxButton>
         <GxButton variant="primary" :disabled="!canAssign" :title="assignBlocked || undefined" data-test="assign-open" @click="assignOpen = true">{{ t('billing.subs.assign') }}</GxButton>
       </template>
@@ -107,7 +107,7 @@
     <!-- A dialog closed after a submission that failed may have been applied by the server: the list is read again. -->
     <SubscriptionAssignDialog :show="assignOpen" :root-id="rootId" :plans="plans" @close="(dirty) => closed(() => (assignOpen = false), dirty)" @done="afterWrite(() => (assignOpen = false))" />
     <SubscriptionTeamAssignDialog :show="teamOpen" :plans="plans" :teams="scope.teams.value" @close="(dirty) => closed(() => (teamOpen = false), dirty)" @done="afterWrite(() => (teamOpen = false))" />
-    <SubscriptionPlansDialog :show="plansOpen" @close="plansOpen = false" @changed="plansChanged" />
+    <SubscriptionPlansDialog v-if="!plansTo" :show="plansOpen" @close="plansOpen = false" @changed="plansChanged" />
     <SubscriptionExtendDialog :show="!!extendRow" :sub="extendRow" :name="nameOf(extendRow)" @close="(dirty) => closed(() => (extendRow = null), dirty)" @done="afterWrite(() => (extendRow = null))" />
     <SubscriptionResetDialog :show="!!resetRow" :sub="resetRow" :name="nameOf(resetRow)" @close="(dirty) => closed(() => (resetRow = null), dirty)" @done="afterWrite(() => (resetRow = null))" />
     <GxConfirmDialog
@@ -144,6 +144,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRouter, type RouteLocationRaw } from 'vue-router'
 import type { ResolvedNativeUser } from '@/api/admin'
 import { errorMessage } from '@/api/errors'
 import { listSubscriptions, revokeSubscription, SUBSCRIPTION_STATUSES, type AdminSubscription } from '@/api/subscriptions'
@@ -172,9 +173,12 @@ import { subscriptionGroupLabel } from '@/utils/groupLabel'
  * of the term), extended, reset, revoked and restored here; a scheduled downgrade is shown on the subscription it
  * replaces and can be canceled. Redeem codes and payment orders stay in the console. The list filters by member,
  * plan and status on the server; the team is not a filter of the upstream list (it only narrows the member
- * search).
+ * search). The panel is the 订阅 tab of 账单 & 充值 and the 订购关系 tab of 套餐订购; there the plans have a tab of
+ * their own (`plansTo`), which the 套餐 button opens instead of the dialog.
  */
+const props = defineProps<{ plansTo?: RouteLocationRaw }>()
 const { t } = useI18n()
+const router = useRouter()
 const toast = useToast()
 const scope = useTeamScope()
 const resolver = createNativeResolver()
@@ -312,6 +316,10 @@ const groupName = (s: AdminSubscription): string => planByGroup.value.get(s.grou
 const assignOpen = ref(false)
 const teamOpen = ref(false)
 const plansOpen = ref(false)
+const openPlans = (): void => {
+  if (props.plansTo) void router.replace(props.plansTo)
+  else plansOpen.value = true
+}
 const extendRow = ref<AdminSubscription | null>(null)
 const resetRow = ref<AdminSubscription | null>(null)
 const revokeRow = ref<AdminSubscription | null>(null)
