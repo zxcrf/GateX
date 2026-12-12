@@ -248,7 +248,8 @@ func TestHandleUpstreamError_ClineCoolsDownWallet(t *testing.T) {
 		require.Equal(t, 0, repo.setErrorCalls, tc.name)
 		require.Equal(t, 0, repo.rateLimitedCalls, tc.name)
 		require.Len(t, repo.modelLimits, 1, tc.name)
-		require.WithinDuration(t, time.Now().Add(tc.wait), repo.modelLimits[tc.scope], time.Minute, tc.name)
+		// GateX: a wait above 5 minutes is capped at 5 minutes (gatex_auto_pause.go).
+		require.WithinDuration(t, time.Now().Add(CapAutoPauseDuration(tc.wait)), repo.modelLimits[tc.scope], time.Minute, tc.name)
 		require.True(t, strings.HasPrefix(repo.reasons[tc.scope], tc.reason), tc.name+": "+repo.reasons[tc.scope])
 		require.True(t, tc.account.isRateLimitActiveForKey(tc.scope), tc.name)
 	}
@@ -475,7 +476,10 @@ func TestClineUsageProbeCoolsDownExhaustedWallets(t *testing.T) {
 	_, err := NewCNProviderQuotaService(repo, nil, upstream, clineUsageTestConfig()).QueryUsage(context.Background(), account.ID)
 
 	require.NoError(t, err)
-	require.True(t, repo.modelLimits[61][clinePassRateLimitKey].Equal(resetAt))
+	// GateX: the 72-hour window reset is capped at 5 minutes (gatex_auto_pause.go);
+	// the credits-below-threshold pause keeps its cooldown (left open, see the PR).
+	require.WithinDuration(t, time.Now().Add(AutoPauseMaxDuration), repo.modelLimits[61][clinePassRateLimitKey], time.Minute)
+	require.True(t, repo.modelLimits[61][clinePassRateLimitKey].Before(resetAt))
 	require.Equal(t, clinePassLimitReason+": weekly window used up", repo.reasons[61][clinePassRateLimitKey])
 	require.WithinDuration(t, time.Now().Add(cnBalanceCheckCooldown(nil)), repo.modelLimits[61][clineCreditsRateLimitKey], time.Minute)
 	require.True(t, strings.HasPrefix(repo.reasons[61][clineCreditsRateLimitKey], clineCreditsLowReason), repo.reasons[61][clineCreditsRateLimitKey])

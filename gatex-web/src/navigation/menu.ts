@@ -4,10 +4,11 @@ import type { GxIconName } from '@/components/icons'
 import { DASHBOARD_HOME, MY_DASHBOARD, MY_USAGE, USAGE_HOME } from './home'
 
 /**
- * Upstream feature flags a menu entry can depend on: `model_plaza_enabled` from GET /settings/public, and
- * `ops_monitoring_enabled` from GET /admin/settings (platform administrator only). The features store supplies them.
+ * Feature flags a menu entry can depend on: the upstream `model_plaza_enabled` from GET /settings/public and
+ * `ops_monitoring_enabled` from GET /admin/settings (platform administrator only), and GateX's `higress_import` from
+ * GET /gatex/team/context (a server configuration switch, off by default). The features store supplies them.
  */
-export type MenuFlag = 'model_plaza_enabled' | 'ops_monitoring_enabled'
+export type MenuFlag = 'model_plaza_enabled' | 'ops_monitoring_enabled' | 'higress_import'
 
 export interface MenuItem {
   key: string
@@ -21,7 +22,7 @@ export interface MenuItem {
   roles?: Role[]
   /** Hidden from these roles (another entry covers them), whatever `roles` says. */
   notRoles?: Role[]
-  /** Shown only while the upstream flag is on (unknown counts as off). */
+  /** Shown only while the flag is on (unknown counts as off). */
   flag?: MenuFlag
   /** Children make this entry a section header. */
   children?: MenuItem[]
@@ -76,7 +77,9 @@ export const menu: MenuItem[] = [
       // widest view the role has, like 仪表盘 (navigation/home.ts).
       { key: 'usage', labelKey: 'nav.usage', icon: 'history', to: MY_USAGE, toFor: USAGE_HOME, activeFor: ['/usage'] },
       // One entry for the own, the team and the platform-wide figures (/billing, /billing/team, /billing/all).
-      { key: 'bills', labelKey: 'nav.billing', icon: 'creditCard', to: '/billing', activeFor: ['/billing'] }
+      { key: 'bills', labelKey: 'nav.billing', icon: 'creditCard', to: '/billing', activeFor: ['/billing'] },
+      // FinOps of the GPU fleet (last month's bill, utilization, optimisation advice): the platform administrator's.
+      { key: 'p-finops', labelKey: 'nav.finops', icon: 'wallet', to: '/platform/finops', roles: PLATFORM }
     ]
   },
   {
@@ -104,8 +107,9 @@ export const menu: MenuItem[] = [
       { key: 'p-system', labelKey: 'nav.platformSystem', icon: 'serverNode', to: '/platform/system', roles: PLATFORM },
       // Last in 系统, as in AIStack: the few upstream switches GateX needs now that the console is hidden.
       { key: 'p-settings', labelKey: 'nav.platformSettings', icon: 'gear', to: '/platform/settings', roles: PLATFORM },
-      // Carrying a Higress gateway's consumers over: its own page, next to the settings it belongs with.
-      { key: 'p-higress-import', labelKey: 'nav.higressImport', icon: 'download', to: '/platform/higress-import', roles: PLATFORM }
+      // Carrying a Higress gateway's consumers over: its own page, next to the settings it belongs with. Only where the
+      // server configuration switches it on (gatex.higress_import.enabled, off by default).
+      { key: 'p-higress-import', labelKey: 'nav.higressImport', icon: 'download', to: '/platform/higress-import', roles: PLATFORM, flag: 'higress_import' }
     ]
   }
 ]

@@ -875,8 +875,9 @@ func (s *AccountRepoSuite) TestSetRateLimited() {
 
 func (s *AccountRepoSuite) TestSetRateLimitedIfLaterDoesNotShortenReset() {
 	account := mustCreateAccount(s.T(), s.client, &service.Account{Name: "acc-rl-monotonic"})
-	later := time.Now().Add(30 * time.Minute).UTC().Truncate(time.Second)
-	earlier := time.Now().Add(5 * time.Minute).UTC().Truncate(time.Second)
+	// GateX: both under the 5-minute cap (gatex_auto_pause.go).
+	later := time.Now().Add(4 * time.Minute).UTC().Truncate(time.Second)
+	earlier := time.Now().Add(2 * time.Minute).UTC().Truncate(time.Second)
 	cacheRecorder := &schedulerCacheRecorder{}
 	s.repo.schedulerCache = cacheRecorder
 
@@ -969,7 +970,7 @@ func (s *AccountRepoSuite) TestResetQuotaUsedAndClearRateLimitCooldownPreservesO
 			},
 		},
 	})
-	until := time.Now().Add(1 * time.Hour)
+	until := time.Now().Add(4 * time.Minute) // GateX: under the 5-minute cap (gatex_auto_pause.go)
 	s.Require().NoError(s.repo.SetOverloaded(s.ctx, account.ID, until))
 	s.Require().NoError(s.repo.SetRateLimited(s.ctx, account.ID, until))
 	s.Require().NoError(s.repo.SetTempUnschedulable(s.ctx, account.ID, until, "preserve-me"))
@@ -1008,7 +1009,7 @@ func (s *AccountRepoSuite) TestTempUnschedulableFieldsLoadedByGetByIDAndGetByIDs
 	acc1 := mustCreateAccount(s.T(), s.client, &service.Account{Name: "acc-temp-1"})
 	acc2 := mustCreateAccount(s.T(), s.client, &service.Account{Name: "acc-temp-2"})
 
-	until := time.Now().Add(15 * time.Minute).UTC().Truncate(time.Second)
+	until := time.Now().Add(4 * time.Minute).UTC().Truncate(time.Second) // GateX: under the 5-minute cap (gatex_auto_pause.go)
 	reason := `{"rule":"429","matched_keyword":"too many requests"}`
 	s.Require().NoError(s.repo.SetTempUnschedulable(s.ctx, acc1.ID, until, reason))
 
@@ -1051,7 +1052,9 @@ func (s *AccountRepoSuite) TestSetTempUnschedulableSkipsOutboxWhenWindowDoesNotE
 	_, err := s.repo.sql.ExecContext(s.ctx, "TRUNCATE scheduler_outbox")
 	s.Require().NoError(err)
 
-	until := time.Now().Add(30 * time.Minute).UTC().Truncate(time.Second)
+	// GateX: under the 5-minute cap (gatex_auto_pause.go); the "older" write
+	// below still ends in the future, so it is not a write that ends the pause.
+	until := time.Now().Add(4 * time.Minute).UTC().Truncate(time.Second)
 	s.Require().NoError(s.repo.SetTempUnschedulable(s.ctx, account.ID, until, "first"))
 
 	var count int
@@ -1060,7 +1063,7 @@ func (s *AccountRepoSuite) TestSetTempUnschedulableSkipsOutboxWhenWindowDoesNotE
 	s.Require().Equal(1, count)
 	s.Require().Len(cacheRecorder.setAccounts, 1)
 
-	s.Require().NoError(s.repo.SetTempUnschedulable(s.ctx, account.ID, until.Add(-5*time.Minute), "older"))
+	s.Require().NoError(s.repo.SetTempUnschedulable(s.ctx, account.ID, until.Add(-2*time.Minute), "older"))
 
 	err = scanSingleRow(s.ctx, s.repo.sql, "SELECT COUNT(*) FROM scheduler_outbox", nil, &count)
 	s.Require().NoError(err)

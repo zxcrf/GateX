@@ -389,7 +389,7 @@ func (s *OpenAIGatewayService) applyGrokCredentialAccountFailure(ctx context.Con
 	}
 
 	if class.transient {
-		until := time.Now().Add(tokenRefreshTempUnschedDuration)
+		until := CapAutoPauseUntil(time.Now(), time.Now().Add(tokenRefreshTempUnschedDuration)) // GATEX-HOOK: gatex_auto_pause.go
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}

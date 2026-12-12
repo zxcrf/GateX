@@ -521,9 +521,9 @@ describe('KeysView create with a typed-in key (migration)', () => {
     }
     await save('', '请输入密钥')
     await save('   ', '请输入密钥')
-    await save('sk-has space-0123456789', '只能包含英文字母、数字、下划线和连字符')
-    await save('sk-0123456789.abcdef', '只能包含英文字母、数字、下划线和连字符')
-    await save('sk-密钥0123456789abcdef', '只能包含英文字母、数字、下划线和连字符')
+    await save('sk-has space-0123456789', '只能包含英文字母、数字、下划线、连字符和点')
+    await save('sk-0123456789/abcdef', '只能包含英文字母、数字、下划线、连字符和点')
+    await save('sk-密钥0123456789abcdef', '只能包含英文字母、数字、下划线、连字符和点')
     await save('sk-0123456789a', '至少需要 16 个字符')
     await save(`sk-${'a'.repeat(126)}`, '不能超过 128 个字符')
     expect(cap.where('POST', '/keys')).toHaveLength(0)

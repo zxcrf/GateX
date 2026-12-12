@@ -152,7 +152,7 @@ func TestUsageRecordsOverHTTP(t *testing.T) {
 		"input_cost", "output_cost", "cache_creation_cost", "cache_read_cost", "total_cost", "actual_cost", "rate_multiplier",
 		"image_input_tokens", "image_input_cost", "image_output_tokens", "image_output_cost",
 		"billing_type", "billing_mode", "request_type", "stream", "openai_ws_mode", "duration_ms", "first_token_ms", "ip_address", "user_agent",
-		"response_id", "status_code",
+		"response_id", "status_code", "client_aborted",
 		"member_id", "member_email", "member_display_name", "member_status", "team_id", "team_code", "team_name",
 	}, keys)
 	require.Equal(t, []any{"claude-x", "g-main", "stream", true, 110.0, 1.25, 1.5, "203.0.113.9", "curl/8", 1234.0, 56.0, "active"},

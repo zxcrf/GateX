@@ -241,7 +241,7 @@ export function userRoutes(ctx: MockCtx): Record<string, Handler> {
         if (customKeyFailures >= 20) ctx.fail(429, 'API_KEY_RATE_LIMITED', 'too many failed attempts, please try again later')
         if (custom.length < 16) ctx.fail(400, 'API_KEY_TOO_SHORT', 'api key must be at least 16 characters')
         if (custom.length > 128) ctx.fail(400, 'API_KEY_TOO_LONG', 'api key must be at most 128 characters')
-        if (!/^[A-Za-z0-9_-]+$/.test(custom)) ctx.fail(400, 'API_KEY_INVALID_CHARS', 'api key can only contain letters, numbers, underscores, and hyphens')
+        if (!/^[A-Za-z0-9_.-]+$/.test(custom)) ctx.fail(400, 'API_KEY_INVALID_CHARS', 'api key can only contain letters, numbers, underscores, hyphens, and periods')
         if ([...store.values()].some((l) => l.some((k) => k.key === custom))) {
           customKeyFailures++
           ctx.fail(409, 'API_KEY_EXISTS', 'api key already exists')

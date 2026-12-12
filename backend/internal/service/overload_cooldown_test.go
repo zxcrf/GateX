@@ -197,7 +197,9 @@ func TestSetOverloadCooldownSettings_AcceptsBoundaries(t *testing.T) {
 func TestHandle529_EnabledFromDB_PausesAccount(t *testing.T) {
 	accountRepo := &overloadAccountRepoStub{}
 	settingRepo := newMockSettingRepo()
-	data, _ := json.Marshal(OverloadCooldownSettings{Enabled: true, CooldownMinutes: 15})
+	// GateX: a value under the 5-minute cap (gatex_auto_pause.go) so the
+	// assertion still shows the DB setting is the one used.
+	data, _ := json.Marshal(OverloadCooldownSettings{Enabled: true, CooldownMinutes: 3})
 	settingRepo.data[SettingKeyOverloadCooldownSettings] = string(data)
 
 	settingSvc := NewSettingService(settingRepo, &config.Config{})
@@ -210,7 +212,26 @@ func TestHandle529_EnabledFromDB_PausesAccount(t *testing.T) {
 
 	require.Equal(t, 1, accountRepo.overloadCalls)
 	require.Equal(t, int64(42), accountRepo.lastOverloadID)
-	require.WithinDuration(t, before.Add(15*time.Minute), accountRepo.lastOverloadEnd, 2*time.Second)
+	require.WithinDuration(t, before.Add(3*time.Minute), accountRepo.lastOverloadEnd, 2*time.Second)
+}
+
+// GateX: a DB setting above the cap pauses for 5 minutes (gatex_auto_pause.go).
+func TestHandle529_EnabledFromDB_LongCooldownIsCapped(t *testing.T) {
+	accountRepo := &overloadAccountRepoStub{}
+	settingRepo := newMockSettingRepo()
+	data, _ := json.Marshal(OverloadCooldownSettings{Enabled: true, CooldownMinutes: 15})
+	settingRepo.data[SettingKeyOverloadCooldownSettings] = string(data)
+
+	settingSvc := NewSettingService(settingRepo, &config.Config{})
+	svc := NewRateLimitService(accountRepo, nil, &config.Config{}, nil, nil)
+	svc.SetSettingService(settingSvc)
+
+	account := &Account{ID: 42, Platform: PlatformAnthropic, Type: AccountTypeOAuth}
+	before := time.Now()
+	svc.handle529(context.Background(), account)
+
+	require.Equal(t, 1, accountRepo.overloadCalls)
+	require.WithinDuration(t, before.Add(AutoPauseMaxDuration), accountRepo.lastOverloadEnd, 2*time.Second)
 }
 
 func TestHandle529_DisabledFromDB_SkipsAccount(t *testing.T) {
@@ -232,7 +253,7 @@ func TestHandle529_DisabledFromDB_SkipsAccount(t *testing.T) {
 func TestHandle529_NilSettingService_FallsBackToConfig(t *testing.T) {
 	accountRepo := &overloadAccountRepoStub{}
 	cfg := &config.Config{}
-	cfg.RateLimit.OverloadCooldownMinutes = 20
+	cfg.RateLimit.OverloadCooldownMinutes = 4 // GateX: under the 5-minute cap, so the config value shows
 	svc := NewRateLimitService(accountRepo, nil, cfg, nil, nil)
 	// NOT calling SetSettingService — remains nil
 
@@ -241,7 +262,7 @@ func TestHandle529_NilSettingService_FallsBackToConfig(t *testing.T) {
 	svc.handle529(context.Background(), account)
 
 	require.Equal(t, 1, accountRepo.overloadCalls)
-	require.WithinDuration(t, before.Add(20*time.Minute), accountRepo.lastOverloadEnd, 2*time.Second)
+	require.WithinDuration(t, before.Add(4*time.Minute), accountRepo.lastOverloadEnd, 2*time.Second)
 }
 
 func TestHandle529_NilSettingService_ZeroConfig_DefaultsTen(t *testing.T) {
@@ -253,7 +274,8 @@ func TestHandle529_NilSettingService_ZeroConfig_DefaultsTen(t *testing.T) {
 	svc.handle529(context.Background(), account)
 
 	require.Equal(t, 1, accountRepo.overloadCalls)
-	require.WithinDuration(t, before.Add(10*time.Minute), accountRepo.lastOverloadEnd, 2*time.Second)
+	// GateX: the 10-minute default is capped at 5 minutes (gatex_auto_pause.go).
+	require.WithinDuration(t, before.Add(AutoPauseMaxDuration), accountRepo.lastOverloadEnd, 2*time.Second)
 }
 
 func TestHandle529_DBReadError_FallsBackToConfig(t *testing.T) {
@@ -262,7 +284,7 @@ func TestHandle529_DBReadError_FallsBackToConfig(t *testing.T) {
 	errRepo.data = make(map[string]string)
 
 	cfg := &config.Config{}
-	cfg.RateLimit.OverloadCooldownMinutes = 7
+	cfg.RateLimit.OverloadCooldownMinutes = 2 // GateX: under the 5-minute cap, so the config value shows
 	settingSvc := NewSettingService(errRepo, cfg)
 	svc := NewRateLimitService(accountRepo, nil, cfg, nil, nil)
 	svc.SetSettingService(settingSvc)
@@ -272,7 +294,7 @@ func TestHandle529_DBReadError_FallsBackToConfig(t *testing.T) {
 	svc.handle529(context.Background(), account)
 
 	require.Equal(t, 1, accountRepo.overloadCalls)
-	require.WithinDuration(t, before.Add(7*time.Minute), accountRepo.lastOverloadEnd, 2*time.Second)
+	require.WithinDuration(t, before.Add(2*time.Minute), accountRepo.lastOverloadEnd, 2*time.Second)
 }
 
 func TestHandleUpstreamError_529RespectsAccountPolicies(t *testing.T) {

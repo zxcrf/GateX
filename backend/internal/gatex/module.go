@@ -131,8 +131,8 @@ type ModuleDeps struct {
 }
 
 // Options tune the startup sequence and the background loop. The zero value
-// selects the defaults. Only LoginCaptcha, LoginCaptchaExpire and RequestLog come from
-// configuration (see ProvideModule).
+// selects the defaults. Only LoginCaptcha, LoginCaptchaExpire, RequestLog, LogMirror
+// and HigressImport come from configuration (see ProvideModule).
 type Options struct {
 	// StartupBudget bounds how long New waits for the startup drain and the
 	// reconcile; the work then continues in the background (default 30s).
@@ -178,8 +178,13 @@ type Options struct {
 	// Routing tunes the scheduling policy snapshot refresh.
 	Routing RoutingOptions
 	// QoS tunes scenario concurrency queue snapshot refresh and admission bounds.
-	QoS    QoSOptions
-	Logger *slog.Logger
+	QoS QoSOptions
+	// HigressImport turns the Higress import on (/admin/higress-import and the
+	// 「系统 → Higress 迁移」 menu; the gatex.higress_import.enabled setting,
+	// wire.go). Off by default: the routes are not mounted and the team context
+	// tells the console to hide the menu.
+	HigressImport bool
+	Logger        *slog.Logger
 }
 
 // QoSOptions are qos.Options without the logger (the module's).
@@ -271,9 +276,13 @@ type Module struct {
 
 	// reqlog is the gateway request-body log; nil while the feature is off.
 	reqlog *reqlog.Service
-	// responses records the response id and status of every call while the
-	// request log runs (gatex_response_ids); nil otherwise.
+	// responses records the response id, the status and whether the client
+	// left of every call (gatex_response_ids) whenever there is a database,
+	// with or without the request log; nil otherwise.
 	responses *reqlog.ResponseStore
+	// responseTap feeds responses while the request log does not run (its own
+	// tap does while it runs); nil without responses.
+	responseTap *reqlog.ResponseTap
 	// retentionStore holds the body-log retention policy and round state (nil
 	// in unit tests without a database); retention runs the daily rounds while
 	// the request log is on.
@@ -507,8 +516,9 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		probes = m.probeStore
 	}
 	var higress httpapi.HigressImport
-	if d.DB != nil {
+	if o.HigressImport && d.DB != nil {
 		higress = higressimport.New(d.DB, team, m.Grants)
+		o.Logger.Info("gatex.higress_import: enabled")
 	}
 	m.api, err = httpapi.New(httpapi.Deps{Live: m.liveCluster, LogMirror: m.logMirror, HigressImport: higress, Auth: auth, Team: team, Usage: m.Usage, RateLimits: m.RateLimits, Store: st, Users: d.Users,
 		Captcha: captcha, MathCaptcha: math, Ready: m.ready, Preflight: m.preflight,
@@ -526,9 +536,10 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		return nil, err
 	}
 	m.logPreflight(ctx)
-	// The live tracker, the request log, the log mirror and the rate limits
-	// belong to the gateway, not to the team system: they run even when the
+	// The response records, the live tracker, the request log, the log mirror
+	// and the rate limits belong to the gateway, not to the team system: they run even when the
 	// team endpoints are unavailable.
+	m.startResponses()
 	m.startLive()
 	m.startLogMirror(ctx)
 	m.startRequestLog()
@@ -825,6 +836,7 @@ func (m *Module) Stop(ctx context.Context) {
 		}
 		m.stopRequestLog(ctx)
 		m.stopLogMirror(ctx)
+		m.stopResponses(ctx)
 		m.liveCluster.Stop(ctx)
 		m.stopRateLimits(ctx)
 		m.Grants.Stop(ctx)
@@ -860,10 +872,9 @@ func (m *Module) startRequestLog() {
 		m.log.Error("gatex: the request log is enabled but misconfigured; it stays off", "error", err)
 		return
 	}
-	if m.deps.DB != nil {
-		// The response id and status of every call, for the call lists.
-		m.responses = reqlog.NewResponseStore(m.deps.DB, m.log)
-		m.responses.Start()
+	if m.responses != nil {
+		// While it runs, the request log's tap records the call lists' rows
+		// (installGatewayTap puts it in responseTap's place).
 		svc.SetResponseSink(m.responses)
 	}
 	svc.Start()
@@ -879,6 +890,34 @@ func (m *Module) startRequestLog() {
 		m.retention.Start()
 	}
 	m.log.Info("gatex: request log enabled", "index_pattern", cfg.IndexPattern, "legacy_index_patterns", cfg.LegacyIndexPatterns, "team_admin_read", cfg.TeamAdminRead)
+}
+
+// startResponses starts recording the response id, the status and whether the
+// client left of every gateway call (gatex_response_ids, the call lists), and
+// installs the bodiless tap that does it while the request log is off. It needs
+// the database, nothing else. It must run before startRequestLog (which hands
+// the store to the request log's tap) and before the gateway routes are
+// registered.
+func (m *Module) startResponses() {
+	if m.deps.DB == nil {
+		return
+	}
+	m.responses = reqlog.NewResponseStore(m.deps.DB, m.log)
+	m.responses.Start()
+	m.responseTap = reqlog.NewResponseTap(m.responses)
+	m.installGatewayTap()
+}
+
+// stopResponses stops the bodiless tap and writes what is queued (bounded by
+// ctx). It runs after stopRequestLog: a request still in flight in either tap
+// may hand over its record.
+func (m *Module) stopResponses(ctx context.Context) {
+	if m.responses == nil {
+		return
+	}
+	servermiddleware.SetGatexGatewayTap(nil)
+	m.responseTap.Stop()
+	m.responses.Stop(ctx)
 }
 
 // startLogMirror applies the log mirror's current setting, starts its poll and
@@ -906,20 +945,24 @@ func (m *Module) startLive() {
 
 // installGatewayTap installs the composition of the gateway taps that run:
 // the live tracker outermost (a request is in flight from the moment it
-// reaches the gateway), then the log mirror, the request log inside it. Each
-// tap passes the request, the answer and its flushing through unchanged, so
-// the order only decides which one starts its clock first. With none, no tap
-// is installed.
+// reaches the gateway), then the log mirror, the request log inside it, or in
+// its place, while it does not run, the bodiless response tap (the request
+// log's tap records the same rows). Each tap passes the request, the answer
+// and its flushing through unchanged, so the order only decides which one
+// starts its clock first. With none, no tap is installed.
 func (m *Module) installGatewayTap() {
-	tracker, rl, mirror := m.live, m.reqlog, m.logMirror
-	if tracker == nil && rl == nil && mirror == nil {
+	tracker, rl, mirror, ids := m.live, m.reqlog, m.logMirror, m.responseTap
+	if tracker == nil && rl == nil && mirror == nil && ids == nil {
 		servermiddleware.SetGatexGatewayTap(nil)
 		return
 	}
 	servermiddleware.SetGatexGatewayTap(func(inner gin.HandlerFunc) gin.HandlerFunc {
 		h := inner
-		if rl != nil {
+		switch {
+		case rl != nil:
 			h = rl.Tap(h)
+		case ids != nil:
+			h = ids.Tap(h)
 		}
 		if mirror != nil {
 			h = mirror.Tap(h)
@@ -1013,8 +1056,8 @@ func (m *Module) stopRequestLog(ctx context.Context) {
 	m.retention.Stop(ctx)
 	m.audit.Stop(ctx)
 	m.reqlog.Stop(ctx)
-	// After the tap: a request still in flight may hand over its record.
-	m.responses.Stop(ctx)
+	// The response store stops after it (stopResponses): a request still in
+	// flight may hand over its record.
 }
 
 // RequestLogStats returns the request-log counters; ok is false while the

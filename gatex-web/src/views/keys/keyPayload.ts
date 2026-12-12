@@ -74,11 +74,11 @@ export function endOfDayRFC3339(day: string): string {
 
 /**
  * The rules of upstream's custom keys (APIKeyService.ValidateCustomKey): 16 to 128 characters
- * (service.MaxAPIKeyCredentialBytes, the longest credential the gateway accepts), letters, digits, `_` and `-` only.
+ * (service.MaxAPIKeyCredentialBytes, the longest credential the gateway accepts), letters, digits, `_`, `-` and `.` only.
  */
 export const CUSTOM_KEY_MIN = 16
 export const CUSTOM_KEY_MAX = 128
-const CUSTOM_KEY_CHARS = /^[A-Za-z0-9_-]+$/
+const CUSTOM_KEY_CHARS = /^[A-Za-z0-9_.-]+$/
 
 export type CustomKeyProblem = 'required' | 'invalidChars' | 'tooShort' | 'tooLong'
 

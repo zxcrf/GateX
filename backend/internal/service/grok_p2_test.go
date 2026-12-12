@@ -99,5 +99,5 @@ func TestApplyGrokUpstreamFailure_SpendingLimitRemainsRecoverable(t *testing.T) 
 	require.Equal(t, 1, repo.rateLimitedCalls)
 	require.Zero(t, repo.tempUnschedCalls)
 	// Without a billing-period snapshot, use a short recoverable probe cooldown.
-	require.WithinDuration(t, time.Now().Add(grokSpendingLimitProbeCooldown), repo.lastRateLimitResetAt, 2*time.Second)
+	require.WithinDuration(t, time.Now().Add(CapAutoPauseDuration(grokSpendingLimitProbeCooldown)), repo.lastRateLimitResetAt, 2*time.Second) // GateX: capped at 5 minutes (gatex_auto_pause.go)
 }

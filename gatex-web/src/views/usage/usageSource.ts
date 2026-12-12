@@ -109,7 +109,7 @@ export interface UsageSource<V = UsageFilterValues> {
 }
 
 /**
- * The response id and status of own rows, which upstream's GET /usage does not carry: one GateX lookup per page read
+ * The response id, status and client abort of own rows, which upstream's GET /usage does not carry: one GateX lookup per page read
  * (the request ids of the page, de-duplicated, at most USAGE_EXTRAS_MAX a request, so an export page of 1000 is ten
  * requests one after the other; never one per row). A failed request throws its error: the rows are then not filled
  * (the table says so, the export ends as an incomplete file or waits out a 429). Every id of a request that was
@@ -127,7 +127,7 @@ export async function withUsageExtras(items: UsageRecord[], signal: AbortSignal,
   }
   return items.map((r) => {
     const x = known.get(r.request_id)
-    return x ? { ...r, response_id: x.response_id ?? null, status_code: x.status_code ?? null } : r
+    return x ? { ...r, response_id: x.response_id ?? null, status_code: x.status_code ?? null, client_aborted: x.client_aborted ?? null } : r
   })
 }
 
@@ -160,7 +160,8 @@ export const ownUsageSource: UsageSource<UsageFilterValues> = {
 
 const fromSummary = (s: UsageRecordSummary): UsageSummary => ({ requests: s.requests, tokens: s.total_tokens, cost: s.actual_cost, durationMs: s.average_duration_ms })
 
-const streamOf = (v: '1' | '0' | ''): boolean | undefined => (v === '' ? undefined : v === '1')
+/** A yes/no select ('1' / '0', '' = any) as the query's flag. */
+const flagOf = (v: '1' | '0' | ''): boolean | undefined => (v === '' ? undefined : v === '1')
 const billingOf = (v: '0' | '1' | ''): number | undefined => (v === '' ? undefined : Number(v))
 
 /** The range of a team request, refused here when the server would refuse it (a deep link can carry any range). */
@@ -184,7 +185,8 @@ export function toTeamRecordParams(f: TeamUsageFilterValues): TeamUsageRecordPar
     // as typed: the server matches the stored id or `client:` + it (the list shows the bare id)
     request_id: f.request.trim() || undefined,
     response_id: f.response.trim() || undefined,
-    stream: streamOf(f.stream),
+    stream: flagOf(f.stream),
+    client_aborted: flagOf(f.aborted),
     billing_type: billingOf(f.billing)
   }
 }
@@ -265,12 +267,13 @@ export function toPlatformParams(f: PlatformUsageFilterValues, now = new Date())
     request_id: f.request.trim() || undefined,
     response_id: f.response.trim() || undefined,
     client_ip: f.ip.trim() || undefined,
-    stream: streamOf(f.stream),
+    stream: flagOf(f.stream),
     request_type: f.type || undefined,
     billing_type: billingOf(f.billing),
     billing_mode: f.mode || undefined,
     upstream_model_mismatch: f.mismatch === '' ? undefined : f.mismatch === '1',
     audit_verdict: f.audit || undefined,
+    client_aborted: flagOf(f.aborted),
     duration_min: optNum(f.dur_min),
     duration_max: optNum(f.dur_max),
     first_token_min: optNum(f.ttft_min),

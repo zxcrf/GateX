@@ -99,6 +99,13 @@ func recordFilter(c *gin.Context) (f usage.RecordFilter, ok bool) {
 		}
 		f.Stream = &v
 	}
+	if c.Query("client_aborted") != "" {
+		v, ok := queryBool(c, "client_aborted")
+		if !ok {
+			return f, false
+		}
+		f.ClientAborted = &v
+	}
 	if raw := c.Query("billing_type"); raw != "" {
 		v, err := strconv.ParseInt(raw, 10, 8)
 		if err != nil || v < 0 {
@@ -284,6 +291,13 @@ func platformRecordFilter(c *gin.Context) (f usage.PlatformRecordFilter, ok bool
 			return f, false
 		}
 		f.Stream = &v
+	}
+	if c.Query("client_aborted") != "" {
+		v, ok := queryBool(c, "client_aborted")
+		if !ok {
+			return f, false
+		}
+		f.ClientAborted = &v
 	}
 	if raw := c.Query("billing_type"); raw != "" {
 		v, err := strconv.ParseInt(raw, 10, 8)

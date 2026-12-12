@@ -325,7 +325,8 @@ func TestHandleGrokAccountUpstreamErrorEntitlement403KeepsDefaultCooldown(t *tes
 
 	require.Equal(t, 1, repo.tempUnschedCalls)
 	require.Equal(t, "grok access or entitlement denied", repo.lastTempUnschedReason)
-	require.Greater(t, repo.lastTempUnschedUntil, before.Add(29*time.Minute))
+	// GateX: the 30-minute cooldown is capped at 5 minutes (gatex_auto_pause.go).
+	require.WithinDuration(t, before.Add(AutoPauseMaxDuration), repo.lastTempUnschedUntil, 2*time.Second)
 	require.Less(t, repo.lastTempUnschedUntil, before.Add(31*time.Minute))
 }
 
@@ -378,7 +379,7 @@ func TestHandleGrokAccountUpstreamErrorDefaultCooldownsRespectPoolMode(t *testin
 					map[string]any{
 						"error_code":       float64(http.StatusForbidden),
 						"keywords":         []any{"entitlement denied"},
-						"duration_minutes": float64(7),
+						"duration_minutes": float64(4), // GateX: under the 5-minute cap (gatex_auto_pause.go)
 					},
 				},
 			},
@@ -392,7 +393,7 @@ func TestHandleGrokAccountUpstreamErrorDefaultCooldownsRespectPoolMode(t *testin
 
 		require.Equal(t, 1, repo.tempUnschedCalls)
 		require.Equal(t, "grok configured forbidden rule", repo.lastTempUnschedReason)
-		require.WithinDuration(t, before.Add(7*time.Minute), repo.lastTempUnschedUntil, time.Second)
+		require.WithinDuration(t, before.Add(4*time.Minute), repo.lastTempUnschedUntil, time.Second)
 		require.True(t, svc.isOpenAIAccountRuntimeBlocked(account))
 	})
 }
@@ -410,7 +411,7 @@ func TestHandleGrokAccountUpstreamError403UsesConfiguredRule(t *testing.T) {
 				map[string]any{
 					"error_code":       float64(http.StatusForbidden),
 					"keywords":         []any{"subscription"},
-					"duration_minutes": float64(7),
+					"duration_minutes": float64(4), // GateX: under the 5-minute cap (gatex_auto_pause.go)
 				},
 			},
 		},
@@ -423,7 +424,7 @@ func TestHandleGrokAccountUpstreamError403UsesConfiguredRule(t *testing.T) {
 	)
 
 	require.Equal(t, 1, repo.tempUnschedCalls)
-	require.Greater(t, repo.lastTempUnschedUntil, before.Add(6*time.Minute))
+	require.WithinDuration(t, before.Add(4*time.Minute), repo.lastTempUnschedUntil, time.Second)
 	require.Less(t, repo.lastTempUnschedUntil, before.Add(8*time.Minute))
 }
 

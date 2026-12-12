@@ -121,6 +121,9 @@ describe('UsageView: 调用明细', () => {
       const ok = await withUsageExtras(page, new AbortController().signal)
       expect(extrasCalls().slice(before).map((c) => (c.params.request_ids as string[]).length)).toEqual([100, 100, 50])
       expect(ok.slice(0, 57).some((r) => r.response_id)).toBe(true)
+      // 客户端中断 comes with them (the mock records it for the rows it has a status for)
+      expect(ok.slice(0, 57).every((r) => (r.status_code == null) === (r.client_aborted == null))).toBe(true)
+      expect(ok.slice(0, 57).some((r) => typeof r.client_aborted === 'boolean')).toBe(true)
       const again = extrasCalls().length
       setMockFault({ method: 'GET', path: EXTRAS, times: 1 }) // the first batch passes
       setMockFault({ method: 'GET', path: EXTRAS, status: 500, body: { code: 500, message: 'boom' }, times: 1 })

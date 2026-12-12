@@ -2610,7 +2610,7 @@ func TestAccountTestServiceGrokOAuthPaymentRequiredTemporarilyUnschedulesAccount
 	require.Zero(t, repo.tempUnschedCalls)
 	require.Equal(t, 1, repo.rateLimitedCalls)
 	require.Equal(t, account.ID, repo.lastRateLimitedID)
-	require.WithinDuration(t, before.Add(grokSpendingLimitProbeCooldown), repo.lastRateLimitResetAt, time.Second)
+	require.WithinDuration(t, before.Add(CapAutoPauseDuration(grokSpendingLimitProbeCooldown)), repo.lastRateLimitResetAt, time.Second) // GateX: capped at 5 minutes (gatex_auto_pause.go)
 	require.Contains(t, recorder.Body.String(), `"type":"error"`)
 	require.Contains(t, recorder.Body.String(), "Grok Responses API returned 402")
 }
@@ -3090,11 +3090,12 @@ func TestHandleGrokAccountUpstreamErrorSpendingLimitUsesRecoverableProbeCool(t *
 	svc.handleGrokAccountUpstreamError(context.Background(), account, http.StatusForbidden, nil, body)
 
 	require.Equal(t, 1, repo.rateLimitedCalls)
-	require.WithinDuration(t, before.Add(grokSpendingLimitProbeCooldown), repo.lastRateLimitResetAt, 2*time.Second)
+	require.WithinDuration(t, before.Add(CapAutoPauseDuration(grokSpendingLimitProbeCooldown)), repo.lastRateLimitResetAt, 2*time.Second) // GateX: capped at 5 minutes (gatex_auto_pause.go)
 	require.Zero(t, repo.tempUnschedCalls)
 }
 
 func TestHandleGrokAccountUpstreamErrorTempUnschedulesNonRateLimitStates(t *testing.T) {
+	// GateX: the 10- and 30-minute cooldowns are capped at 5 minutes (gatex_auto_pause.go).
 	tests := []struct {
 		name            string
 		status          int
@@ -3107,22 +3108,22 @@ func TestHandleGrokAccountUpstreamErrorTempUnschedulesNonRateLimitStates(t *test
 			name:            "unauthorized reauth",
 			status:          http.StatusUnauthorized,
 			wantReason:      "grok credentials unauthorized",
-			wantMinCooldown: 10*time.Minute - time.Second,
-			wantMaxCooldown: 10*time.Minute + time.Second,
+			wantMinCooldown: AutoPauseMaxDuration - time.Second,
+			wantMaxCooldown: AutoPauseMaxDuration + time.Second,
 		},
 		{
 			name:            "forbidden entitlement",
 			status:          http.StatusForbidden,
 			wantReason:      "grok access or entitlement denied",
-			wantMinCooldown: 30*time.Minute - time.Second,
-			wantMaxCooldown: 30*time.Minute + time.Second,
+			wantMinCooldown: AutoPauseMaxDuration - time.Second,
+			wantMaxCooldown: AutoPauseMaxDuration + time.Second,
 		},
 		{
 			name:            "payment required",
 			status:          http.StatusPaymentRequired,
 			wantReason:      "grok payment required",
-			wantMinCooldown: 30*time.Minute - time.Second,
-			wantMaxCooldown: 30*time.Minute + time.Second,
+			wantMinCooldown: AutoPauseMaxDuration - time.Second,
+			wantMaxCooldown: AutoPauseMaxDuration + time.Second,
 		},
 		{
 			name:            "upstream temporary error",
@@ -3165,7 +3166,7 @@ func TestHandleGrokAccountUpstreamErrorSpendingLimit403RateLimits(t *testing.T) 
 	require.True(t, svc.isOpenAIAccountRuntimeBlocked(account))
 	require.Equal(t, 1, repo.rateLimitedCalls)
 	require.Equal(t, account.ID, repo.lastRateLimitedID)
-	require.WithinDuration(t, before.Add(grokSpendingLimitProbeCooldown), repo.lastRateLimitResetAt, 2*time.Second)
+	require.WithinDuration(t, before.Add(CapAutoPauseDuration(grokSpendingLimitProbeCooldown)), repo.lastRateLimitResetAt, 2*time.Second) // GateX: capped at 5 minutes (gatex_auto_pause.go)
 	require.Zero(t, repo.tempUnschedCalls)
 	require.True(t, isGrokSpendingLimitError(body))
 }
@@ -3268,8 +3269,9 @@ func TestHandleGrokAccountUpstreamError402RecoversAfterCooldownExpiry(t *testing
 
 func TestHandleGrokAccountUpstreamError429UsesLatestExhaustedWindowReset(t *testing.T) {
 	now := time.Now()
-	requestReset := now.Add(10 * time.Minute).Truncate(time.Second)
-	tokenReset := now.Add(20 * time.Minute).Truncate(time.Second)
+	// GateX: both resets under the 5-minute cap (gatex_auto_pause.go), so the later one still shows.
+	requestReset := now.Add(2 * time.Minute).Truncate(time.Second)
+	tokenReset := now.Add(4 * time.Minute).Truncate(time.Second)
 	headers := http.Header{
 		"X-Ratelimit-Limit-Requests":     []string{"10"},
 		"X-Ratelimit-Remaining-Requests": []string{"0"},
@@ -3421,7 +3423,7 @@ func TestGrokRateLimitResetAtUsesFutureWindowAfterRetryAfterExpires(t *testing.T
 }
 
 func TestHandleGrokAccountUpstreamError429DoesNotShortenExistingPause(t *testing.T) {
-	existingUntil := time.Now().Add(15 * time.Minute)
+	existingUntil := time.Now().Add(4 * time.Minute) // GateX: under the 5-minute cap (gatex_auto_pause.go)
 	account := &Account{
 		ID:                      64,
 		Platform:                PlatformGrok,
@@ -3477,7 +3479,7 @@ func TestUpdateGrokUsageSnapshotExhaustedSuccessBypassesThrottleAndSetsRateLimit
 	require.Equal(t, 2, repo.updateCalls)
 	require.Equal(t, 1, repo.rateLimitedCalls)
 	require.Equal(t, account.ID, repo.lastRateLimitedID)
-	require.WithinDuration(t, resetAt, repo.lastRateLimitResetAt, time.Second)
+	require.WithinDuration(t, CapAutoPauseUntil(time.Now(), resetAt), repo.lastRateLimitResetAt, time.Second) // GateX: capped at 5 minutes (gatex_auto_pause.go)
 	require.True(t, svc.isOpenAIAccountRuntimeBlocked(account))
 }
 
@@ -3686,7 +3688,7 @@ func TestOpenAIWSHTTPBridgeGrokExhaustedSuccessPersistsRateLimit(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.Equal(t, 1, repo.rateLimitedCalls)
-	require.WithinDuration(t, resetAt, repo.lastRateLimitResetAt, time.Second)
+	require.WithinDuration(t, CapAutoPauseUntil(time.Now(), resetAt), repo.lastRateLimitResetAt, time.Second) // GateX: capped at 5 minutes (gatex_auto_pause.go)
 	require.True(t, svc.isOpenAIAccountRuntimeBlocked(account))
 }
 

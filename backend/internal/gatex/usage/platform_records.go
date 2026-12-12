@@ -59,9 +59,11 @@ type PlatformRecordFilter struct {
 	// ResponseID: a case-insensitive part of the response id (RecordFilter).
 	ResponseID string
 	// Stream is the team list's effective stream flag (RecordFilter).
-	Stream      *bool
-	RequestType *service.RequestType
-	BillingType *int8
+	Stream *bool
+	// ClientAborted: what gatex_response_ids recorded (RecordFilter).
+	ClientAborted *bool
+	RequestType   *service.RequestType
+	BillingType   *int8
 	// BillingMode is one of service.BillingMode*.
 	BillingMode           string
 	UpstreamModelMismatch *bool
@@ -181,7 +183,7 @@ func (f PlatformRecordFilter) validate() error {
 // platform filters. Only fixed fragments are spliced.
 func (f PlatformRecordFilter) where(start, end time.Time) (string, []any) {
 	cond, args := RecordFilter{APIKeyID: f.APIKeyID, GroupID: f.GroupID, Model: f.Model, RequestID: f.RequestID, ResponseID: f.ResponseID,
-		Stream: f.Stream, BillingType: f.BillingType}.where(start, end)
+		Stream: f.Stream, BillingType: f.BillingType, ClientAborted: f.ClientAborted}.where(start, end)
 	next := func(v any) string {
 		args = append(args, v)
 		return `$` + strconv.Itoa(len(args))
@@ -323,7 +325,7 @@ func (s *Service) PlatformRecords(ctx context.Context, actorScopePath string, q 
 			return page, nil
 		}
 		form = formAny
-		if perIDForm(len(ids), RecordFilter{ResponseID: q.Filter.ResponseID}) {
+		if perIDForm(len(ids), RecordFilter{ResponseID: q.Filter.ResponseID, ClientAborted: q.Filter.ClientAborted}) {
 			form = formLateral
 		}
 	}

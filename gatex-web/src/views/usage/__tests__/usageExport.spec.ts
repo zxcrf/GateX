@@ -101,12 +101,20 @@ describe('usageCsv', () => {
     expect(lines[2]).toContain('余额,1000,100,300,600,200,')
   })
 
-  it('a list that carries the response id writes it and the status after the request id; empty cells when absent', () => {
-    const text = usageCsv([row(1, { response_id: 'chatcmpl-abc', status_code: 200 }), row(2, { response_id: null, status_code: null })], ['response'])
+  it('a list that carries the response id writes it, the status and 客户端中断 after the request id; empty cells when absent', () => {
+    const text = usageCsv(
+      [
+        row(1, { response_id: 'chatcmpl-abc', status_code: 200, client_aborted: true }),
+        row(2, { response_id: null, status_code: null, client_aborted: null }),
+        row(3, { response_id: 'msg_x', status_code: 529, client_aborted: false })
+      ],
+      ['response']
+    )
     const lines = text.trim().split('\r\n')
-    expect(lines[0].startsWith('时间,请求ID,响应ID,状态码,模型,密钥')).toBe(true) // trim() drops the BOM
-    expect(lines[1]).toContain(',req_1,chatcmpl-abc,200,gpt-4o,')
-    expect(lines[2]).toContain(',req_2,,,gpt-4o,')
+    expect(lines[0].startsWith('时间,请求ID,响应ID,状态码,客户端中断,模型,密钥')).toBe(true) // trim() drops the BOM
+    expect(lines[1]).toContain(',req_1,chatcmpl-abc,200,是,gpt-4o,')
+    expect(lines[2]).toContain(',req_2,,,,gpt-4o,')
+    expect(lines[3]).toContain(',req_3,msg_x,529,否,gpt-4o,')
     // a list that names no such column writes neither
     expect(usageCsv([row(1, { response_id: 'x' })]).slice(1).startsWith('时间,请求ID,模型')).toBe(true)
   })
@@ -527,8 +535,8 @@ describe('UsageRecordsPanel export (real mock backend)', () => {
     expect(exportCalls[0].params).toMatchObject({ page: 1, page_size: 1000, sort_order: 'desc' })
     const text = await readBlob(blobs[0])
     // FileReader drops the BOM; usageCsv's own test pins it. The response id and status are GateX's lookup.
-    expect(text.startsWith('时间,请求ID,响应ID,状态码,模型')).toBe(true)
-    expect(text).toMatch(/,req_4_\d{4},(chatcmpl-|msg_|resp_)\w+,200,/)
+    expect(text.startsWith('时间,请求ID,响应ID,状态码,客户端中断,模型')).toBe(true)
+    expect(text).toMatch(/,req_4_\d{4},(chatcmpl-|msg_|resp_)\w+,200,(是|否),/)
     // header + every record of the default range (the mock spans a little more than seven days)
     const { total } = await listUsageRecords({ ...listCalls()[0].params, page: 1, page_size: 1 })
     expect(total).toBeGreaterThan(40)

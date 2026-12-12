@@ -70,29 +70,34 @@ func TestInternal500ImageCooldownFromEnv(t *testing.T) {
 
 // The account penalty tiers default to upstream's values and can be shortened per deployment.
 func TestInternal500PenaltyTiersFromEnv(t *testing.T) {
+	// GateX: upstream's 30-minute and 2-hour rounds are capped at 5 minutes (gatex_auto_pause.go).
 	tier1, tier2, disable := internal500PenaltyTiers()
-	require.Equal(t, internal500PenaltyTier1Duration, tier1)
-	require.Equal(t, internal500PenaltyTier2Duration, tier2)
+	require.Equal(t, AutoPauseMaxDuration, tier1)
+	require.Equal(t, AutoPauseMaxDuration, tier2)
 	require.True(t, disable, "upstream disables the account on the third round")
 
 	t.Setenv(internal500Tier1Env, "120")
-	t.Setenv(internal500Tier2Env, "600")
+	t.Setenv(internal500Tier2Env, "240")
 	t.Setenv(internal500DisableEnv, "false")
 	tier1, tier2, disable = internal500PenaltyTiers()
 	require.Equal(t, 2*time.Minute, tier1)
-	require.Equal(t, 10*time.Minute, tier2)
+	require.Equal(t, 4*time.Minute, tier2)
 	require.False(t, disable)
+
+	t.Setenv(internal500Tier2Env, "600")
+	_, tier2, _ = internal500PenaltyTiers()
+	require.Equal(t, AutoPauseMaxDuration, tier2, "a configured round above 5 minutes runs as 5 minutes")
 }
 
 func TestInternal500PenaltyUsesConfiguredTiers(t *testing.T) {
 	t.Setenv(internal500Tier1Env, "120")
-	t.Setenv(internal500Tier2Env, "600")
+	t.Setenv(internal500Tier2Env, "240") // GateX: under the 5-minute cap, so the configured value shows
 	t.Setenv(internal500DisableEnv, "false")
 
 	for _, tc := range []struct {
 		count int64
 		want  time.Duration
-	}{{1, 2 * time.Minute}, {2, 10 * time.Minute}, {3, 10 * time.Minute}, {7, 10 * time.Minute}} {
+	}{{1, 2 * time.Minute}, {2, 4 * time.Minute}, {3, 4 * time.Minute}, {7, 4 * time.Minute}} {
 		repo := &internal500AccountRepoStub{}
 		svc := &AntigravityGatewayService{accountRepo: repo}
 		before := time.Now()

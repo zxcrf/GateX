@@ -222,7 +222,10 @@ func TestBedrockUpstreamErrors_DailyTokenRuleTakesPrecedenceOverThrottlingCooldo
 	require.Zero(t, repo.tempCalls)
 	require.Len(t, repo.modelRateLimitCalls, 1)
 	require.Equal(t, "claude-sonnet-4-5", repo.modelRateLimitCalls[0].scope)
-	require.WithinDuration(t, time.Now().Add(240*time.Minute), repo.modelRateLimitCalls[0].resetAt, 2*time.Second)
+	// GateX: the 240-minute rule is capped at 5 minutes (gatex_auto_pause.go),
+	// still far from the 5-second throttling cooldown it takes precedence over.
+	require.WithinDuration(t, time.Now().Add(AutoPauseMaxDuration), repo.modelRateLimitCalls[0].resetAt, 2*time.Second)
+	require.NotEqual(t, bedrockThrottlingReason, repo.modelRateLimitCalls[0].reason)
 }
 
 func TestBedrockThrottlingWithoutModelFallsBackToAccountCooldown(t *testing.T) {

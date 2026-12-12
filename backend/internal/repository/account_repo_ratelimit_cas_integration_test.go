@@ -48,7 +48,9 @@ func TestAccountRepositorySetRateLimitedIfUnchanged(t *testing.T) {
 	after, err := repo.GetByID(ctx, acct.ID)
 	require.NoError(t, err)
 	require.NotNil(t, after.RateLimitResetAt)
-	require.WithinDuration(t, newReset, *after.RateLimitResetAt, 2*time.Second)
+	// GateX (gatex_auto_pause.go): the running pause runs on only until 5 minutes after it started.
+	require.True(t, newReset.After(expLimited.Add(service.AutoPauseMaxDuration)))
+	require.WithinDuration(t, expLimited.Add(service.AutoPauseMaxDuration), *after.RateLimitResetAt, 2*time.Second)
 
 	// --- Stale UpdatedAt (row version moved by the write above) must NOT apply. ---
 	stale := time.Now().Add(3 * time.Hour)

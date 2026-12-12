@@ -1470,8 +1470,8 @@ const customKeyError = computed(() => {
   if (key.length < 16) {
     return t('keys.customKeyTooShort')
   }
-  // 检查字符：只允许字母、数字、下划线、连字符
-  if (!/^[a-zA-Z0-9_-]+$/.test(key)) {
+  // 检查字符：只允许字母、数字、下划线、连字符、点
+  if (!/^[a-zA-Z0-9_.-]+$/.test(key)) {
     return t('keys.customKeyInvalidChars')
   }
   return ''

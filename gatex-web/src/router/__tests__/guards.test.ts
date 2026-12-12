@@ -1,12 +1,14 @@
+import { AxiosError, type AxiosAdapter } from 'axios'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory } from 'vue-router'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { http } from '@/api/http'
 import type { Role } from '@/api/types'
 import * as storage from '@/session/storage'
 import { createAppRouter } from '../index'
 import { resolveAccess, type AccessState } from '../guards'
 import { routes } from '../routes'
-import { currentMember } from '@/api/__tests__/fixtures'
+import { currentMember, teamContext } from '@/api/__tests__/fixtures'
 
 const meta = (name: string) => routes.find((r) => r.name === name)!.meta!
 
@@ -45,6 +47,22 @@ describe('resolveAccess matrix', () => {
   it('platform_admin alone satisfies a platform_admin-only route', () => {
     expect(resolveAccess({ access: 'member', roles: ['platform_admin'] }, '/p', teamAdmin)).toEqual({ name: 'forbidden' })
     expect(resolveAccess({ access: 'member', roles: ['platform_admin'] }, '/p', platformAdmin)).toBe(true)
+  })
+
+  it('a page behind a configuration switch (Higress 迁移) does not exist while it is off: 404 at the same address', () => {
+    const higress = meta('platform-higress-import')
+    expect(higress.feature).toBe('higress_import')
+    expect(resolveAccess(higress, '/platform/higress-import?a=1#h', platformAdmin)).toEqual({
+      name: 'not-found',
+      params: { pathMatch: ['platform', 'higress-import'] },
+      query: { a: '1' },
+      hash: '#h'
+    })
+    expect(resolveAccess(higress, '/platform/higress-import', { ...platformAdmin, features: { higress_import: false } })).toMatchObject({ name: 'not-found' })
+    expect(resolveAccess(higress, '/platform/higress-import', { ...platformAdmin, features: { higress_import: true } })).toBe(true)
+    // The role decides first: whoever may not see it is refused as before, switch or not.
+    expect(resolveAccess(higress, '/platform/higress-import', { ...teamAdmin, features: { higress_import: true } })).toEqual({ name: 'forbidden' })
+    expect(resolveAccess(higress, '/platform/higress-import', anonymous)).toMatchObject({ name: 'login' })
   })
 })
 
@@ -151,5 +169,81 @@ describe('router integration', () => {
     expect(document.title).toBe('仪表盘 · AIStack')
     await r.push('/nope')
     expect(document.title).toBe('页面不存在 · AIStack')
+  })
+})
+
+describe('router integration: Higress 迁移 behind gatex.higress_import.enabled', () => {
+  let serverSays = false
+  let contextReads = 0
+  const adapter: AxiosAdapter = async (config) => {
+    if (String(config.url).split('?')[0] !== '/gatex/team/context') {
+      throw new AxiosError('x', '404', config, null, { data: { code: 404, message: 'x' }, status: 404, statusText: '', headers: {}, config })
+    }
+    contextReads++
+    const data = { ...teamContext({ memberId: 1, nativeUserId: 11, role: 'team_admin', platform: true }), higress_import: serverSays }
+    return { data: { code: 0, message: 'success', data }, status: 200, statusText: '', headers: {}, config }
+  }
+  const original = http.defaults.adapter
+
+  const seedAdmin = (stored: boolean | undefined) => {
+    storage.writeGatexSession({
+      session_token: 'gxs_1',
+      expires_at: new Date(Date.now() + 3600_000).toISOString(),
+      user: { id: 1, email: 'a@b', display_name: 'A', must_change_password: false },
+      memberships: []
+    })
+    storage.writeUpstreamSession({ access_token: 't', refresh_token: 'r', expires_in: 3600 }, { id: 11, role: 'admin' })
+    storage.writeMember(
+      currentMember({ member_id: 1, role: 'team_admin', team: { id: 1, code: 'c', name: 'n', path: '/1/' }, native_user_id: 11, platform: true, higress_import: stored })
+    )
+  }
+
+  beforeEach(() => {
+    localStorage.clear()
+    setActivePinia(createPinia())
+    serverSays = false
+    contextReads = 0
+    http.defaults.adapter = adapter
+  })
+  afterEach(() => {
+    http.defaults.adapter = original
+  })
+
+  it('off (stored and on the server): the address shows 404 and stays as typed', async () => {
+    seedAdmin(undefined)
+    const r = createAppRouter(createMemoryHistory())
+    await r.push('/platform/higress-import')
+    expect(r.currentRoute.value.name).toBe('not-found')
+    expect(r.currentRoute.value.fullPath).toBe('/platform/higress-import')
+    expect(contextReads).toBe(1)
+  })
+
+  it('switched on since the context was stored: the server is asked once and the page opens', async () => {
+    seedAdmin(false)
+    serverSays = true
+    const r = createAppRouter(createMemoryHistory())
+    await r.push('/platform/higress-import')
+    expect(r.currentRoute.value.name).toBe('platform-higress-import')
+    expect(contextReads).toBe(1)
+    expect(storage.readMember()?.higress_import).toBe(true)
+  })
+
+  it('on: the page opens without asking again; other pages never ask', async () => {
+    seedAdmin(true)
+    const r = createAppRouter(createMemoryHistory())
+    await r.push('/platform/settings')
+    await r.push('/platform/higress-import')
+    expect(r.currentRoute.value.name).toBe('platform-higress-import')
+    expect(contextReads).toBe(0)
+  })
+
+  it('a team admin is refused by role, without a read', async () => {
+    seedAdmin(true)
+    storage.writeMember(currentMember({ member_id: 1, role: 'team_admin', team: { id: 1, code: 'c', name: 'n', path: '/1/' }, native_user_id: 11, higress_import: true }))
+    storage.writeUpstreamSession({ access_token: 't', refresh_token: 'r', expires_in: 3600 }, { id: 11, role: 'user' })
+    const r = createAppRouter(createMemoryHistory())
+    await r.push('/platform/higress-import')
+    expect(r.currentRoute.value.name).toBe('forbidden')
+    expect(contextReads).toBe(0)
   })
 })
