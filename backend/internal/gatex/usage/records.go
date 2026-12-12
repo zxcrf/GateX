@@ -79,6 +79,11 @@ type RecordFilter struct {
 	ResponseID  string
 	Stream      *bool
 	BillingType *int8
+	// ClientAborted matches what gatex_response_ids recorded: true the calls
+	// the client left before the answer ended, false the calls it did not.
+	// Calls recorded with neither (not observed, or before gatex_0033) match
+	// no value.
+	ClientAborted *bool
 }
 
 // RecordQuery selects a page of usage records.
@@ -404,6 +409,19 @@ func (f RecordFilter) where(start, end time.Time) (string, []any) {
 	if f.BillingType != nil {
 		add(`ul.billing_type`, int64(*f.BillingType))
 	}
+	switch {
+	case f.ClientAborted == nil:
+	case *f.ClientAborted:
+		// Uncorrelated, as the response id filter: the few aborted calls of
+		// the range are read once through the partial index of gatex_0034,
+		// then joined to the rows by request_id.
+		cond += ` AND (ul.request_id, ul.api_key_id) IN (SELECT xa.request_id, xa.api_key_id FROM gatex_response_ids xa
+  WHERE xa.client_aborted AND xa.created_at >= $2::timestamptz - INTERVAL '1 day' AND xa.created_at < $3::timestamptz + INTERVAL '1 day')`
+	default:
+		// Nearly every call: probed per row through the primary key.
+		cond += ` AND EXISTS (SELECT 1 FROM gatex_response_ids xa
+  WHERE xa.request_id = ul.request_id AND xa.api_key_id = ul.api_key_id AND xa.client_aborted = FALSE)`
+	}
 	return cond, args
 }
 
@@ -437,9 +455,10 @@ var lateralMaxIDs = 50
 // a response id filter: inside the per-id form its trigram search would run
 // once per id (TestMeasureResponseIDFilter, 20 ids: a whole id 430 ms against
 // 28 ms, 8 characters 40 ms against 8 ms), while the single scan finds the few
-// matching responses once and joins them to the rows by request_id.
+// matching responses once and joins them to the rows by request_id. Nor with
+// the aborted calls only (ClientAborted true), for the same reason.
 func perIDForm(n int, f RecordFilter) bool {
-	return n <= lateralMaxIDs && f.ResponseID == ""
+	return n <= lateralMaxIDs && f.ResponseID == "" && (f.ClientAborted == nil || !*f.ClientAborted)
 }
 
 // recordView is what a page selects: the team view is recordCols and nothing

@@ -136,6 +136,19 @@
     <template #field-audit>
       <GxSelect :aria-label="t('usageAll.filter.audit')" :model-value="filters.audit || null" :options="auditOptions" :placeholder="t('usageAll.filter.audit')" :searchable="false" clearable data-test="audit-filter" @update:model-value="(v) => draft({ audit: choice<V['audit']>(v) })" />
     </template>
+    <template #field-aborted>
+      <GxSelect
+        :aria-label="t('usageAll.filter.aborted')"
+        :title="t('usage.filter.abortedHelp')"
+        :model-value="filters.aborted || null"
+        :options="abortedOptions"
+        :placeholder="t('usageAll.filter.aborted')"
+        :searchable="false"
+        clearable
+        data-test="aborted-filter"
+        @update:model-value="(v) => draft({ aborted: choice<V['aborted']>(v) })"
+      />
+    </template>
     <template #field-duration>
       <BoundsField :name="t('usageAll.filter.duration')" :min="filters.dur_min" :max="filters.dur_max" :unit="t('usageAll.filter.ms')" data-test="duration-filter" @update:min="(v) => draft({ dur_min: v })" @update:max="(v) => draft({ dur_max: v })" />
     </template>
@@ -232,6 +245,7 @@ const fields = computed<FitField[]>(() => [
   { key: 'mode', active: f.value.mode !== '' },
   { key: 'mismatch', active: f.value.mismatch !== '' },
   { key: 'audit', active: f.value.audit !== '' },
+  { key: 'aborted', active: f.value.aborted !== '' },
   { key: 'duration', active: f.value.dur_min !== null || f.value.dur_max !== null },
   { key: 'ttft', active: f.value.ttft_min !== null || f.value.ttft_max !== null },
   { key: 'tokens', active: f.value.tok_min !== null || f.value.tok_max !== null }
@@ -275,5 +289,9 @@ const auditOptions = computed(() => AUDIT_VERDICT_VALUES.map((v) => ({ value: v,
 const mismatchOptions = computed(() => [
   { value: '1', label: t('usageAll.filter.mismatchYes') },
   { value: '0', label: t('usageAll.filter.mismatchNo') }
+])
+const abortedOptions = computed(() => [
+  { value: '1', label: t('usageAll.filter.abortedYes') },
+  { value: '0', label: t('usageAll.filter.abortedNo') }
 ])
 </script>
