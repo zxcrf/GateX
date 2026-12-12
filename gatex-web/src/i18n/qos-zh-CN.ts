@@ -78,6 +78,7 @@ export default {
   col: {
     queue: '队列名称 / 编码',
     priority: '优先级',
+    billing: '计费倍率',
     quota: '保底 / 上限',
     live: '在途 / 排队',
     waitOverflow: '等待 / 溢出',
@@ -87,6 +88,11 @@ export default {
     actions: '操作'
   },
   priorityLabel: 'P{n}',
+  billingTier: {
+    economy: '经济',
+    standard: '标准',
+    premium: '高优'
+  },
   defaultTag: '兜底默认',
   hardReserveTag: '硬预留',
   softQuotaTag: '可借用',
@@ -154,6 +160,13 @@ export default {
     overflowCatalogLink: '去模型目录配置备源',
     routingPolicy: '关联调度策略',
     routingPolicyGlobalDefault: '沿用全平台默认调度策略',
+    billingMultiplier: 'QoS 计费倍率',
+    billingMultiplierHint: '本队列下请求按模型标准价 × 倍率计费：低 QoS 等级收费更低，高 QoS 等级收费更高。',
+    billingTierDesc: {
+      economy: '经济档：适合离线批处理、可容忍排队的低优先业务，按标准价 0.5 倍计费',
+      standard: '标准档：常规业务，按标准价计费',
+      premium: '高优档：适合实时交互、低延迟保障的核心业务，按标准价 1.5 倍计费'
+    },
     profileISL: '预估平均输入长度（Tokens）',
     profileOSL: '预估平均输出长度（Tokens）',
     profileCacheHit: '预期提示词缓存命中率（%）',
@@ -443,6 +456,7 @@ export default {
     minPctExceeded: '超过剩余可分配保底额度',
     maxPctInvalid: '上限必须 >= 保底比例且 <= 100',
     nonNegInt: '请输入不小于 0 的整数',
-    pctInvalid: '请输入 0–100 的整数'
+    pctInvalid: '请输入 0–100 的整数',
+    billingMultiplierInvalid: '计费倍率只能为 0.5x、1.0x 或 1.5x'
   }
 }

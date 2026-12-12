@@ -140,3 +140,46 @@ func TestValidateWaitSeconds_AllowsArbitraryPositiveInt(t *testing.T) {
 		require.ErrorIs(t, ValidateCreateTemplate(&badTpl), ErrInvalidInput)
 	}
 }
+
+func TestValidateQueue_BillingMultiplierTiers(t *testing.T) {
+	f := func(v float64) *float64 { return &v }
+	base := CreateQueueInput{
+		Code:           "premium",
+		Name:           "高优",
+		Priority:       1,
+		MaxWaitSeconds: 10,
+		OverflowMode:   OverflowRetryPool,
+		MinPct:         10,
+		MaxPct:         50,
+	}
+
+	omitted := base
+	require.NoError(t, ValidateCreateQueue(&omitted))
+	require.NotNil(t, omitted.BillingMultiplier)
+	require.Equal(t, 1.0, *omitted.BillingMultiplier)
+
+	for _, v := range []float64{0.5, 1.0, 1.5} {
+		in := base
+		in.BillingMultiplier = f(v)
+		require.NoError(t, ValidateCreateQueue(&in), v)
+		require.Equal(t, v, *in.BillingMultiplier)
+
+		up := UpdateQueueInput{Name: "高优", Priority: 1, MaxWaitSeconds: 10, OverflowMode: OverflowRetryPool, MaxPct: 50, BillingMultiplier: f(v)}
+		require.NoError(t, ValidateUpdateQueue(&up, false), v)
+	}
+
+	for _, v := range []float64{0, -1, 0.75, 2} {
+		in := base
+		in.BillingMultiplier = f(v)
+		var ie *InputError
+		require.ErrorAs(t, ValidateCreateQueue(&in), &ie, v)
+		require.Equal(t, "billing_multiplier", ie.Field)
+
+		up := UpdateQueueInput{Name: "高优", Priority: 1, MaxWaitSeconds: 10, OverflowMode: OverflowRetryPool, MaxPct: 50, BillingMultiplier: f(v)}
+		require.ErrorIs(t, ValidateUpdateQueue(&up, false), ErrInvalidInput, v)
+	}
+
+	keep := UpdateQueueInput{Name: "高优", Priority: 1, MaxWaitSeconds: 10, OverflowMode: OverflowRetryPool, MaxPct: 50}
+	require.NoError(t, ValidateUpdateQueue(&keep, false))
+	require.Nil(t, keep.BillingMultiplier, "omitted on update keeps the stored tier")
+}

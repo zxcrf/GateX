@@ -20,9 +20,9 @@ func TestQoS_MigrationsConcurrentBalanceAndModelOverrideSync(t *testing.T) {
 	db := testharness.New(t)
 	ctx := context.Background()
 
-	// Migrations gatex_0029, gatex_0030, and gatex_0031 must be safe to re-run idempotently,
+	// Migrations gatex_0029, gatex_0030, gatex_0031 and gatex_0033 must be safe to re-run idempotently,
 	// even after renaming the default queue / templates or deleting a preset template.
-	for _, fname := range []string{"gatex_0029_routing_and_catalog_sources.sql", "gatex_0030_qos_queues.sql", "gatex_0031_qos_relax_max_wait.sql"} {
+	for _, fname := range []string{"gatex_0029_routing_and_catalog_sources.sql", "gatex_0030_qos_queues.sql", "gatex_0031_qos_relax_max_wait.sql", "gatex_0033_qos_billing_multiplier.sql"} {
 		_, err := db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE filename = $1`, fname)
 		require.NoError(t, err)
 	}
@@ -218,4 +218,57 @@ VALUES ($1, $2, 'deepseek-r1', true, 'fallback', 1)`, verID, accID)
 		MaxPct:         50,
 	})
 	require.ErrorIs(t, err, ErrFallbackSourceUnlimited)
+}
+
+func TestQoS_QueueBillingMultiplierRoundTrip(t *testing.T) {
+	db := testharness.New(t)
+	ctx := context.Background()
+	svc := New(db.DB, nil, Options{})
+	f := func(v float64) *float64 { return &v }
+	minPct := 10
+
+	// Existing queues (the built-in default) read back 1.0x after the migration.
+	qs, err := svc.ListQueues(ctx)
+	require.NoError(t, err)
+	require.Len(t, qs, 1)
+	require.Equal(t, 1.0, qs[0].BillingMultiplier)
+
+	// Omitted on create means 1.0x; an explicit tier is stored as given.
+	std, err := svc.CreateQueue(ctx, 0, CreateQueueInput{
+		Code: "std", Name: "标准", Priority: 2, MaxWaitSeconds: 10, OverflowMode: OverflowRetryPool, MinPct: 10, MaxPct: 50,
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1.0, std.BillingMultiplier)
+
+	premium, err := svc.CreateQueue(ctx, 0, CreateQueueInput{
+		Code: "premium", Name: "高优", Priority: 1, MaxWaitSeconds: 10, OverflowMode: OverflowRetryPool, MinPct: 10, MaxPct: 80,
+		BillingMultiplier: f(1.5),
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1.5, premium.BillingMultiplier)
+
+	up := UpdateQueueInput{
+		Name: "高优", Priority: 1, MaxWaitSeconds: 10, OverflowMode: OverflowRetryPool, MinPct: &minPct, MaxPct: 80,
+		BillingMultiplier: f(0.5),
+	}
+	saved, err := svc.UpdateQueue(ctx, 0, premium.ID, up)
+	require.NoError(t, err)
+	require.Equal(t, 0.5, saved.BillingMultiplier)
+
+	// Omitted on update keeps the stored tier.
+	up.BillingMultiplier = nil
+	saved, err = svc.UpdateQueue(ctx, 0, premium.ID, up)
+	require.NoError(t, err)
+	require.Equal(t, 0.5, saved.BillingMultiplier)
+
+	got, err := svc.GetQueue(ctx, premium.ID)
+	require.NoError(t, err)
+	require.Equal(t, 0.5, got.BillingMultiplier)
+
+	// Off-tier values are refused by validation and by the column check.
+	up.BillingMultiplier = f(2)
+	_, err = svc.UpdateQueue(ctx, 0, premium.ID, up)
+	require.ErrorIs(t, err, ErrInvalidInput)
+	_, err = db.ExecContext(ctx, `UPDATE gatex_qos_queues SET billing_multiplier = 0.75 WHERE id = $1`, premium.ID)
+	require.Error(t, err)
 }

@@ -29,6 +29,14 @@ const (
 	OverflowFailFast  = "fail_fast"
 )
 
+// Billing multiplier tiers a queue can carry (demo: stored and shown, not yet
+// applied when charging). 0.5x economy, 1.0x standard (default), 1.5x premium.
+const (
+	BillingMultiplierEconomy  = 0.5
+	BillingMultiplierStandard = 1.0
+	BillingMultiplierPremium  = 1.5
+)
+
 // Redis queue metadata states.
 const (
 	StateActive   = "active"
@@ -147,6 +155,7 @@ type Queue struct {
 	ProfileISL        int       `json:"profile_isl"`
 	ProfileOSL        int       `json:"profile_osl"`
 	ProfileCacheHit   int       `json:"profile_cache_hit_pct"`
+	BillingMultiplier float64   `json:"billing_multiplier"`
 	Enabled           bool      `json:"enabled"`
 	IsDefault         bool      `json:"is_default"`
 	BoundKeyCount     int       `json:"bound_key_count"`
@@ -389,6 +398,9 @@ type CreateQueueInput struct {
 	ProfileCacheHit int
 	Enabled         *bool
 	APIKeyIDs       []int64
+
+	// BillingMultiplier is one of the BillingMultiplier* tiers; nil means 1.0x.
+	BillingMultiplier *float64
 }
 
 type UpdateQueueInput struct {
@@ -407,6 +419,9 @@ type UpdateQueueInput struct {
 	ProfileISL      int
 	ProfileOSL      int
 	ProfileCacheHit int
+
+	// BillingMultiplier is one of the BillingMultiplier* tiers; nil keeps the queue's current one.
+	BillingMultiplier *float64
 }
 
 type BindKeysInput struct {
@@ -472,6 +487,18 @@ func ValidGlobalMode(mode string) bool {
 
 func ValidOverflowMode(mode string) bool {
 	return mode == OverflowFallback || mode == OverflowRetryPool || mode == OverflowFailFast
+}
+
+// ValidBillingMultiplier reports whether v is one of the billing multiplier tiers.
+func ValidBillingMultiplier(v float64) bool {
+	return v == BillingMultiplierEconomy || v == BillingMultiplierStandard || v == BillingMultiplierPremium
+}
+
+func validateBillingMultiplier(v *float64) error {
+	if v != nil && !ValidBillingMultiplier(*v) {
+		return invalid("billing_multiplier", "must be 0.5, 1.0, or 1.5")
+	}
+	return nil
 }
 
 func validateCode(code string) (string, error) {
@@ -553,6 +580,13 @@ func ValidateCreateQueue(in *CreateQueueInput) error {
 	if err != nil {
 		return err
 	}
+	if err := validateBillingMultiplier(in.BillingMultiplier); err != nil {
+		return err
+	}
+	if in.BillingMultiplier == nil {
+		std := float64(BillingMultiplierStandard)
+		in.BillingMultiplier = &std
+	}
 	in.Code = c
 	in.Name = n
 	in.Description = d
@@ -585,6 +619,9 @@ func ValidateUpdateQueue(in *UpdateQueueInput, isDefault bool) error {
 	}
 	ov, err := validateQueueCommon(in.Priority, in.MaxWaitSeconds, in.OverflowMode, minCheck, in.MaxPct, in.PerKeyMax, in.ProfileISL, in.ProfileOSL, in.ProfileCacheHit)
 	if err != nil {
+		return err
+	}
+	if err := validateBillingMultiplier(in.BillingMultiplier); err != nil {
 		return err
 	}
 	in.Name = n
