@@ -173,7 +173,7 @@ func (s *Service) Tap(inner gin.HandlerFunc) gin.HandlerFunc {
 
 // identify returns the API key and the client request id of a finished
 // request; both are needed for anything to be recorded.
-func (s *Service) identify(c *gin.Context) (*service.APIKey, string, bool) {
+func identify(c *gin.Context) (*service.APIKey, string, bool) {
 	if c.Request == nil {
 		return nil, "", false
 	}
@@ -194,7 +194,7 @@ func (s *Service) loggable(c *gin.Context, status int) (*service.APIKey, string,
 	if !s.cfg.CaptureErrors && status >= http.StatusBadRequest {
 		return nil, "", false
 	}
-	return s.identify(c)
+	return identify(c)
 }
 
 // finish records the response of a completed request and builds and queues
@@ -205,19 +205,10 @@ func (s *Service) finish(c *gin.Context, tee *teeWriter, start time.Time, bodyDe
 	status := tee.Status()
 	completedAt := time.Now()
 	if s.sink != nil {
-		// The response id and the status are metadata of the call, recorded
-		// whatever becomes of the document (capture_errors included). Nothing
-		// written yet and gin's default status: no status was answered (the
-		// client is usually gone), so none is recorded. A status the chain set
-		// without a body (c.Status(204)) is what gin sends after it: kept.
-		if apiKey, id, ok := s.identify(c); ok {
-			answered := status
-			if !tee.Written() && status == http.StatusOK {
-				answered = 0
-			}
-			s.sink.Record(ResponseRecord{RequestID: requestIDPrefix + id, APIKeyID: apiKey.ID,
-				ResponseID: resp.responseID, StatusCode: answered, At: completedAt})
-		}
+		// The response id, the status and whether the client left are
+		// metadata of the call, recorded whatever becomes of the document
+		// (capture_errors included).
+		recordResponse(s.sink, c, tee, resp, completedAt)
 	}
 	apiKey, id, ok := s.loggable(c, status)
 	if !ok {
@@ -239,8 +230,8 @@ func (s *Service) finish(c *gin.Context, tee *teeWriter, start time.Time, bodyDe
 		method:      c.Request.Method,
 		status:      status,
 		responseID:  resp.responseID,
-		// A cancelled request context or a failed write means the client left.
-		clientAborted: c.Request.Context().Err() != nil || resp.writeFailed,
+		// The same answer as the record's (recordResponse).
+		clientAborted: clientLeft(c, resp.writeFailed),
 		stream:        resp.stream,
 		respBytes:     resp.total,
 		respBody:      resp.head,
@@ -389,10 +380,12 @@ func (s *Service) captureRequestBody(req *http.Request, d *document) {
 // and WriteString are observed, after the wrapped writer has taken the bytes.
 type teeWriter struct {
 	gin.ResponseWriter
+	// svc and limit serve the body capture only: a ResponseTap's writer
+	// (noBody) has neither.
 	svc   *Service
 	limit int
-	// noBody: nothing of the body is buffered (a denied route, or
-	// Elasticsearch unavailable); noID: the response id is not looked for.
+	// noBody: nothing of the body is buffered (a denied route, Elasticsearch
+	// unavailable, or a ResponseTap); noID: the response id is not looked for.
 	noBody, noID bool
 
 	mu          sync.Mutex

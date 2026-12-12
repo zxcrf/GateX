@@ -122,6 +122,10 @@ export async function collectUsageRows<V>(source: UsageSource<V>, filters: V, op
 /** The time of a record as the pages show it (to the second, local); a value that is not a time is written as it came. */
 const localTime = (iso: string): string => formatDateTime(iso) || iso
 
+/** 客户端中断 as a cell: 是 / 否, empty when GateX did not record it. */
+const abortedCell = (r: UsageRecord): string =>
+  r.client_aborted == null ? '' : i18n.global.t(r.client_aborted ? 'common.yes' : 'common.no')
+
 
 /** What an extra column writes after the time: its header key and its cell(s). (`response` goes next to the request id.) */
 const EXTRA: Record<Exclude<UsageExtraColumn, 'response'>, { head: string[]; cells: (r: UsageRecord) => Array<string | number> }> = {
@@ -138,8 +142,8 @@ const EXTRA: Record<Exclude<UsageExtraColumn, 'response'>, { head: string[]; cel
 
 /**
  * The CSV text (UTF-8 BOM so spreadsheets read the Chinese headers), CRLF line ends. `columns` are the
- * source's extra columns: member / team / user / account written after the time, `response` (the response id and
- * the status code) after the request id.
+ * source's extra columns: member / team / user / account written after the time, `response` (the response id, the
+ * status code and 客户端中断: 是 / 否, empty when not recorded) after the request id.
  */
 export function usageCsv(rows: UsageRecord[], columns: UsageExtraColumn[] = []): string {
   const t = (k: string) => i18n.global.t(`usage.csv.${k}`)
@@ -149,7 +153,7 @@ export function usageCsv(rows: UsageRecord[], columns: UsageExtraColumn[] = []):
     'time',
     ...extra.flatMap((c) => EXTRA[c].head),
     'requestId',
-    ...(response ? ['responseId', 'statusCode'] : []),
+    ...(response ? ['responseId', 'statusCode', 'clientAborted'] : []),
     // the Token columns in the drawer's order: the input, its parts, then the output
     'model', 'key', 'group', 'kind', 'billing', 'totalInput', 'input', 'cacheCreate', 'cacheRead', 'output', 'cost', 'actualCost', 'rate', 'firstToken', 'duration', 'outputRate'
   ].map(t)
@@ -160,7 +164,7 @@ export function usageCsv(rows: UsageRecord[], columns: UsageExtraColumn[] = []):
       localTime(r.created_at),
       ...extra.flatMap((c) => EXTRA[c].cells(r)),
       r.request_id,
-      ...(response ? [r.response_id ?? '', r.status_code ?? ''] : []),
+      ...(response ? [r.response_id ?? '', r.status_code ?? '', abortedCell(r)] : []),
       r.model,
       // Key names are stored html-escaped (entities.ts); the file gets the name as it was typed.
       r.api_key ? decodeEntities(r.api_key.name) : r.api_key_id,

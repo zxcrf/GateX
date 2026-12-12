@@ -28,8 +28,10 @@
 //   - Headers are an allowlist; credentials are never written.
 //   - Tokens and cost are not stored here: PostgreSQL is the source of truth.
 //   - The response id of the answer (response_id.go) is in the document, and,
-//     with the status the client was answered with, in PostgreSQL
-//     (response_store.go, gatex_response_ids) for the call lists.
+//     with the status the client was answered with and whether the client
+//     left, in PostgreSQL (response_store.go, gatex_response_ids) for the call
+//     lists. That table does not depend on this feature: with it off, the
+//     bodiless ResponseTap fills it (response_tap.go).
 //
 // Retention: the platform administrator sets it on the 系统设置 page (on by
 // default, 7 days, like AIStack); every day at 02:00 Beijing time one GateX

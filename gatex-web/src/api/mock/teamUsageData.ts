@@ -75,15 +75,15 @@ const ACCOUNTS = [
 ]
 
 /**
- * The response id and status the client got, as the server records them: the upstream's own id form per model
- * family (`msg_…` Anthropic, `resp_…` OpenAI responses, `chatcmpl-…` chat). Every seventh row is an old one
- * written before either was recorded (null).
+ * The response id, status and client abort the server records: the upstream's own id form per model family
+ * (`msg_…` Anthropic, `resp_…` OpenAI responses, `chatcmpl-…` chat). Every seventh row is an old one written before
+ * any was recorded (null); every eleventh streamed one is a stream the client left half way (200, aborted).
  */
-function responseOf(r: UsageRecord): { response_id: string | null; status_code: number | null } {
-  if (r.id % 7 === 6) return { response_id: null, status_code: null }
+function responseOf(r: UsageRecord): { response_id: string | null; status_code: number | null; client_aborted: boolean | null } {
+  if (r.id % 7 === 6) return { response_id: null, status_code: null, client_aborted: null }
   const n = String(r.id).padStart(8, '0')
   const id = r.model.startsWith('claude') ? `msg_01Mock${n}` : r.model.startsWith('gemini') ? `resp_68mock${n}` : `chatcmpl-BMock${n}`
-  return { response_id: id, status_code: 200 }
+  return { response_id: id, status_code: 200, client_aborted: r.stream && r.id % 11 === 3 }
 }
 
 /** The team shape of a generated record. */
