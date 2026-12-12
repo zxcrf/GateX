@@ -539,6 +539,53 @@ func TestWorkerLockMakesOneProbeAcrossReplicas(t *testing.T) {
 	}
 }
 
+// afterAccountRead runs then once, right after the first GetByIDs returns: what
+// another replica does between a scan's account read and its status read.
+type afterAccountRead struct {
+	Accounts
+	once sync.Once
+	then func()
+}
+
+func (h *afterAccountRead) GetByIDs(ctx context.Context, ids []int64) ([]*service.Account, error) {
+	out, err := h.Accounts.GetByIDs(ctx, ids)
+	h.once.Do(h.then)
+	return out, err
+}
+
+// A scan that read the account before another replica's probe cleared its
+// pause, and the status after that probe wrote it, must not plan a next probe
+// for the account the probe recovered (issue #50).
+func TestWorkerScanDoesNotPutBackAPauseAProbeCleared(t *testing.T) {
+	r := newRig(t)
+	a := active(9)
+	until := r.base.Add(10 * time.Minute)
+	a.OverloadUntil = &until
+	r.add(a, sonnet)
+	x := r.worker()
+	r.tick(t, x, 0) // first seen
+
+	r.clock.Set(r.base.Add(FirstProbeAfter))
+	z := New(Deps{Source: r.db, Tester: r.tester, Clearer: r.clearer, Store: r.store, Now: r.clock.Now,
+		Accounts: &afterAccountRead{Accounts: r.db, then: func() {
+			x.Tick(context.Background()) // x probes and clears the pause
+			x.Wait()
+		}}})
+	z.Tick(context.Background())
+	z.Wait()
+
+	if got := r.clearer.Calls(); len(got) != 1 || got[0] != "overload:9" {
+		t.Fatalf("clears %v, want x's one", got)
+	}
+	st := r.status(t, 9)
+	if st.LastAt == nil || !st.LastOK || len(st.Cleared) != 1 {
+		t.Fatalf("status %+v, want x's successful probe", st)
+	}
+	if st.NextAt != nil || st.Until != nil {
+		t.Fatalf("status plans a next probe at %v (pause until %v) for the recovered account", st.NextAt, st.Until)
+	}
+}
+
 func TestWorkerRunsAtMostMaxConcurrent(t *testing.T) {
 	r := newRig(t)
 	r.tester.gate = make(chan struct{})
