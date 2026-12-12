@@ -148,14 +148,14 @@ describe('调用明细 · 团队 (GET /gatex/team/teams/:id/usage-records)', () 
     await waitFor(() => summaryCalls().length === 2)
     expect(summaryCalls()[1].params).toMatchObject({ member_id: recordCalls()[recordCalls().length - 1].params.member_id })
     cleanup()
-    await open('alice@gatex.dev', '/usage/team?team=3&subtree=1&model=gpt-4o&stream=1&billing=0&range_from=2026-11-01&range_to=2026-11-20')
+    await open('alice@gatex.dev', '/usage/team?team=3&subtree=1&model=gpt-4o&stream=1&aborted=0&billing=0&range_from=2026-11-01&range_to=2026-11-20')
     await waitFor(() => summaryCalls().length === 1)
     expect(summaryCalls()[0].url).toBe('/gatex/team/teams/3/usage-records/summary')
-    expect(summaryCalls()[0].params).toMatchObject({ subtree: 1, model: 'gpt-4o', stream: 1, billing_type: 0, start: '2026-11-01', end: '2026-11-20' })
+    expect(summaryCalls()[0].params).toMatchObject({ subtree: 1, model: 'gpt-4o', stream: 1, client_aborted: 0, billing_type: 0, start: '2026-11-01', end: '2026-11-20' })
   })
 
   it('every filter of a deep link reaches the request', async () => {
-    await open('alice@gatex.dev', '/usage/team?team=3&subtree=1&member=4&model=gpt-4o&request=req_4_0001&response=CMPL&stream=0&billing=0&range_from=2026-01-01&range_to=2026-03-31')
+    await open('alice@gatex.dev', '/usage/team?team=3&subtree=1&member=4&model=gpt-4o&request=req_4_0001&response=CMPL&stream=0&aborted=1&billing=0&range_from=2026-01-01&range_to=2026-03-31')
     expect(recordCalls()[0].url).toBe('/gatex/team/teams/3/usage-records')
     expect(recordCalls()[0].params).toMatchObject({
       start: '2026-01-01',
@@ -166,6 +166,7 @@ describe('调用明细 · 团队 (GET /gatex/team/teams/:id/usage-records)', () 
       request_id: 'req_4_0001',
       response_id: 'CMPL',
       stream: 0,
+      client_aborted: 1,
       billing_type: 0
     })
   })
@@ -240,6 +241,25 @@ describe('调用明细 · 团队 (GET /gatex/team/teams/:id/usage-records)', () 
     await pickOption(labelFor('计费方式'), '订阅')
     await waitFor(() => recordCalls().length === 6)
     expect(recordCalls()[5].params).toMatchObject({ stream: 0, billing_type: 1, member_id: 4, subtree: 1 })
+    expect(recordCalls()[5].params).not.toHaveProperty('client_aborted')
+  })
+
+  it('客户端中断 applies at once: the calls recorded as aborted (each marked), or as not; 全部 drops it', async () => {
+    const { router } = await open('alice@gatex.dev', '/usage/team?team=3&subtree=1')
+    const n = recordCalls().length
+    await pickOption(labelFor('客户端中断'), '客户端中断：是')
+    await waitFor(() => recordCalls().length === n + 1)
+    expect(recordCalls()[n].params).toMatchObject({ client_aborted: 1, subtree: 1 })
+    await waitFor(() => router.currentRoute.value.query.aborted === '1')
+    await waitFor(() => tableRows().length > 0)
+    expect(tableRows().every((r) => r.querySelector('[data-test=client-aborted]'))).toBe(true)
+    await pickOption(labelFor('客户端中断'), '客户端中断：否')
+    await waitFor(() => recordCalls().length === n + 2)
+    expect(recordCalls()[n + 1].params).toMatchObject({ client_aborted: 0 })
+    await waitFor(() => tableRows().length > 0 && $$('[data-test=client-aborted]').length === 0)
+    await pickOption(labelFor('客户端中断'), '客户端中断：全部')
+    await waitFor(() => recordCalls().length === n + 3)
+    expect(recordCalls()[n + 2].params).not.toHaveProperty('client_aborted')
   })
 
   it('the team picker changes the team, drops the member filter and keeps the rest; 重置 keeps the team', async () => {
@@ -365,7 +385,7 @@ describe('调用明细 · 团队 (GET /gatex/team/teams/:id/usage-records)', () 
   })
 
   it('an inverted range is refused before any request (the same check as the dashboard)', () => {
-    const f = { team: null, subtree: false, member: null, key: null, model: '', request: '', response: '', stream: '', billing: '' } as const
+    const f = { team: null, subtree: false, member: null, key: null, model: '', request: '', response: '', stream: '', aborted: '', billing: '' } as const
     expect(() => toTeamRecordParams({ ...f, range: { from: '2026-11-20', to: '2026-11-01' } })).toThrow(expect.objectContaining({ message: '开始日期不能晚于结束日期' }))
     expect(() => toTeamRecordParams({ ...f, range: { from: '2026-01-01', to: '2026-11-01' } })).toThrow(expect.objectContaining({ message: '时间范围不能超过 93 天' }))
     expect(toTeamRecordParams({ ...f, range: { from: '2026-11-01', to: '2026-11-01' } })).toMatchObject({ start: '2026-11-01', end: '2026-11-01' })

@@ -303,6 +303,8 @@ export interface TeamUsageRecordParams {
   /** case-insensitive substring of the response id */
   response_id?: string
   stream?: boolean
+  /** true: the calls recorded as client-aborted; false: those recorded as not (unrecorded calls match neither) */
+  client_aborted?: boolean
   billing_type?: number
   sort_order?: 'asc' | 'desc'
   cursor?: string
@@ -369,13 +371,13 @@ function withoutPaging<P extends { cursor?: string; sort_order?: 'asc' | 'desc';
 }
 
 export async function listTeamUsageRecords(teamId: number, p: TeamUsageRecordParams, signal?: AbortSignal): Promise<TeamUsagePage> {
-  const params = clean({ ...p, subtree: p.subtree ? 1 : undefined, stream: flag(p.stream), with_total: p.with_total ? 1 : undefined })
+  const params = clean({ ...p, subtree: p.subtree ? 1 : undefined, stream: flag(p.stream), client_aborted: flag(p.client_aborted), with_total: p.with_total ? 1 : undefined })
   return (await http.get<TeamUsagePage>(`/gatex/team/teams/${teamId}/usage-records`, { params, signal })).data
 }
 
 /** The totals of what listTeamUsageRecords returns for the same filters (cursor, order and page size do not matter). */
 export async function getTeamUsageSummary(teamId: number, p: TeamUsageRecordParams, signal?: AbortSignal): Promise<UsageRecordSummary> {
-  const params = clean({ ...withoutPaging(p), subtree: p.subtree ? 1 : undefined, stream: flag(p.stream) })
+  const params = clean({ ...withoutPaging(p), subtree: p.subtree ? 1 : undefined, stream: flag(p.stream), client_aborted: flag(p.client_aborted) })
   return (await http.get<UsageRecordSummary>(`/gatex/team/teams/${teamId}/usage-records/summary`, { params, signal })).data
 }
 
@@ -521,6 +523,8 @@ export interface PlatformUsageParams {
   billing_type?: number
   billing_mode?: string
   upstream_model_mismatch?: boolean
+  /** true: the calls recorded as client-aborted; false: those recorded as not (unrecorded calls match neither) */
+  client_aborted?: boolean
   /** the usage audit's verdict of the call's source (gatex_audit_requests): farming, suspicious, or flagged (either) */
   audit_verdict?: 'farming' | 'suspicious' | 'flagged'
   client_ip?: string
@@ -565,7 +569,8 @@ export async function listPlatformUsageRecords(p: PlatformUsageParams, signal?: 
     subtree: p.subtree ? 1 : undefined,
     with_total: p.with_total ? 1 : undefined,
     stream: p.stream === undefined ? undefined : p.stream ? 'true' : 'false',
-    upstream_model_mismatch: p.upstream_model_mismatch === undefined ? undefined : p.upstream_model_mismatch ? 'true' : 'false'
+    upstream_model_mismatch: p.upstream_model_mismatch === undefined ? undefined : p.upstream_model_mismatch ? 'true' : 'false',
+    client_aborted: p.client_aborted === undefined ? undefined : p.client_aborted ? 'true' : 'false'
   })
   return (await http.get<PlatformUsagePage>('/gatex/admin/usage-records', { params, signal })).data
 }
@@ -576,7 +581,8 @@ export async function getPlatformUsageSummary(p: PlatformUsageParams, signal?: A
     ...withoutPaging(p),
     subtree: p.subtree ? 1 : undefined,
     stream: p.stream === undefined ? undefined : p.stream ? 'true' : 'false',
-    upstream_model_mismatch: p.upstream_model_mismatch === undefined ? undefined : p.upstream_model_mismatch ? 'true' : 'false'
+    upstream_model_mismatch: p.upstream_model_mismatch === undefined ? undefined : p.upstream_model_mismatch ? 'true' : 'false',
+    client_aborted: p.client_aborted === undefined ? undefined : p.client_aborted ? 'true' : 'false'
   })
   return (await http.get<UsageRecordSummary>('/gatex/admin/usage-records/summary', { params, signal })).data
 }

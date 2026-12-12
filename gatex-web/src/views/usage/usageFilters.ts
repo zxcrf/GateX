@@ -53,6 +53,11 @@ export function effectiveRange(r: { from: string; to: string }): { from: string;
 
 /** 流式 / 非流式 as a URL value. */
 export const STREAM_VALUES = ['1', '0'] as const
+/**
+ * 客户端中断 as a URL value: '1' the calls recorded as aborted, '0' those recorded as not. A call with nothing recorded
+ * (not observed by the gateway, a WebSocket call, or one before the flag existed) matches neither.
+ */
+export const ABORTED_VALUES = ['1', '0'] as const
 const BILLING_VALUES = ['0', '1'] as const
 
 /** The longest response id the filter takes: GateX's limit (a longer one is refused with 400, failing the list). */
@@ -73,6 +78,7 @@ export const teamUsageFields = {
   request: textField('', { maxLength: 255 }),
   response: textField('', { maxLength: RESPONSE_ID_MAX }),
   stream: enumField(STREAM_VALUES),
+  aborted: enumField(ABORTED_VALUES),
   billing: enumField(BILLING_VALUES)
 }
 export type TeamUsageFilterValues = FilterValues<typeof teamUsageFields>
@@ -192,6 +198,7 @@ export const platformUsageFields = {
   mode: enumField(BILLING_MODE_VALUES),
   mismatch: enumField(['1', '0'] as const),
   audit: enumField(AUDIT_VERDICT_VALUES),
+  aborted: enumField(ABORTED_VALUES),
   dur_min: bound(),
   dur_max: bound(),
   ttft_min: bound(),
