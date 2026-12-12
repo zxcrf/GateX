@@ -77,7 +77,9 @@ export const menu: MenuItem[] = [
       // widest view the role has, like 仪表盘 (navigation/home.ts).
       { key: 'usage', labelKey: 'nav.usage', icon: 'history', to: MY_USAGE, toFor: USAGE_HOME, activeFor: ['/usage'] },
       // One entry for the own, the team and the platform-wide figures (/billing, /billing/team, /billing/all).
-      { key: 'bills', labelKey: 'nav.billing', icon: 'creditCard', to: '/billing', activeFor: ['/billing'] }
+      { key: 'bills', labelKey: 'nav.billing', icon: 'creditCard', to: '/billing', activeFor: ['/billing'] },
+      // FinOps of the GPU fleet (last month's bill, utilization, optimisation advice): the platform administrator's.
+      { key: 'p-finops', labelKey: 'nav.finops', icon: 'wallet', to: '/platform/finops', roles: PLATFORM }
     ]
   },
   {

@@ -143,6 +143,13 @@ export const routes: RouteRecordRaw[] = [
     meta: { titleKey: 'nav.billing', access: 'member', roles: PLATFORM_ROLES, layout: 'app' }
   },
   {
+    // FinOps of the GPU fleet: a demo dataset of the platform's own hardware (views/finops/finopsModel.ts).
+    path: '/platform/finops',
+    name: 'platform-finops',
+    component: () => import('@/views/finops/FinOpsView.vue'),
+    meta: { titleKey: 'nav.finops', access: 'member', roles: PLATFORM_ROLES, layout: 'app' }
+  },
+  {
     path: '/team/members',
     name: 'team-members',
     component: () => import('@/views/team/MembersView.vue'),

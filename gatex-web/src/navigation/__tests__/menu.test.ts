@@ -152,6 +152,13 @@ describe('visibleMenu (docs/gatex/v1-plan.md section 2)', () => {
     for (const role of [['team_member'], ['team_admin'], ['platform_admin', 'team_admin']] as Role[][]) expect(keys(role)).toContain('bills')
   })
 
+  it('FinOps (bill, utilisation and advice of the GPU fleet) is the last entry of 用量与计费, for the platform administrator only', () => {
+    const billing = visibleMenu(menu, ['platform_admin', 'team_admin']).find((s) => s.key === 'billing')!
+    expect(billing.children!.map((c) => c.key)).toEqual(['usage', 'bills', 'p-finops'])
+    expect(billing.children!.find((c) => c.key === 'p-finops')).toMatchObject({ to: '/platform/finops', labelKey: 'nav.finops', roles: ['platform_admin'] })
+    for (const role of [['team_member'], ['team_admin'], []] as Role[][]) expect(keys(role)).not.toContain('p-finops')
+  })
+
   it('模型供应商 is the native providers page for the platform administrator only', () => {
     const entry = menu.flatMap((s) => s.children ?? []).find((i) => i.key === 'p-accounts')!
     expect(entry).toMatchObject({ to: '/platform/providers', roles: ['platform_admin'] })
