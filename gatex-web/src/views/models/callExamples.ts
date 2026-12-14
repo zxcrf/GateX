@@ -19,6 +19,28 @@ export function vendorGlyph(vendor: string, fallbackName = ''): string {
   return first.toUpperCase()
 }
 
+const VENDOR_BADGE_TONES = [
+  'bg-brand-50 text-brand-600 ring-1 ring-inset ring-brand-200',
+  'bg-warning-50 text-warning-700 ring-1 ring-inset ring-warning-200',
+  'bg-success-50 text-success-700 ring-1 ring-inset ring-success-200',
+  'bg-ink-100 text-fg ring-1 ring-inset ring-ink-200'
+] as const
+
+/** Deterministically maps a vendor (or fallback name) to a soft-tinted semantic badge palette. */
+export function vendorBadgeClass(vendor: string, fallback = ''): string {
+  const key = (vendor.trim() || fallback.trim() || 'model').toLowerCase()
+  if (/(?:qwen|通义|deepseek|google|gemini|glm|智谱)/.test(key)) return VENDOR_BADGE_TONES[0]
+  if (/(?:anthropic|claude|kimi|moonshot|minimax)/.test(key)) return VENDOR_BADGE_TONES[1]
+  if (/(?:bge|智源|baai|cohere|jina|mistral)/.test(key)) return VENDOR_BADGE_TONES[2]
+  if (/(?:openai|gpt|亚信|asiainfo)/.test(key)) return VENDOR_BADGE_TONES[3]
+
+  let hash = 0
+  for (let i = 0; i < key.length; i++) {
+    hash = (hash * 31 + key.charCodeAt(i)) >>> 0
+  }
+  return VENDOR_BADGE_TONES[hash % VENDOR_BADGE_TONES.length]
+}
+
 /** Playground modality supported by a catalog model, or null when only API calls are offered (audio/video). */
 export function modelPlaygroundMode(model: { model_type?: string; platform?: string }): PlaygroundMode | null {
   const mt = (model.model_type || 'chat').trim().toLowerCase()

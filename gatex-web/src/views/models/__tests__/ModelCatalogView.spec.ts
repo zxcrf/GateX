@@ -17,6 +17,8 @@ const settled = () => !!$('[data-test=catalog-grid]') || !!$('[data-test=catalog
 const card = (code: string) => $(`[data-test="catalog-card-${code}"]`)!
 const cardCodes = () => $$('[data-test^="catalog-card-"]').map((el) => el.getAttribute('data-test')!.replace('catalog-card-', ''))
 
+const EXPECTED_ORDER = ['qwen3-0-6b', 'claude-sonnet-4-5', 'gpt-image-1', 'qwen3-embedding-8b', 'qwen3-reranker-8b']
+
 async function mount(email: string, setup?: () => void) {
   const { pinia } = await loginAs(email, 0)
   setup?.()
@@ -49,31 +51,35 @@ afterEach(() => {
   cleanup()
 })
 
-describe('ModelCatalogView v2: vendor-grouped cards & in-page comparison table', () => {
-  it('loads GET /gatex/team/me/catalog even when model_plaza_enabled is false, without calling /model-plaza', async () => {
+describe('ModelCatalogView: flat 3-col cards & cards/comparison-table view switcher', () => {
+  it('loads GET /gatex/team/me/catalog without calling /model-plaza, omits anchor buttons and vendor groups, and renders flat card grid by default', async () => {
     await mount('bob@gatex.dev', () => setMockFlags({ model_plaza_enabled: false }))
     expect(cap.where('GET', '/gatex/team/me/catalog')).toHaveLength(1)
     expect(cap.where('GET', '/model-plaza')).toHaveLength(0)
 
-    const groups = $$('[data-test=vendor-group]')
-    expect(groups.length).toBe(3)
-    expect(groups[0].textContent).toContain('通义千问')
-    expect(groups[0].textContent).toContain('3 个模型')
-    expect(cardCodes()).toEqual(['qwen3-0-6b', 'qwen3-embedding-8b', 'qwen3-reranker-8b', 'claude-sonnet-4-5', 'gpt-image-1'])
+    expect($('[data-test=anchor-list]')).toBeNull()
+    expect($('[data-test=anchor-compare]')).toBeNull()
+    expect($$('[data-test=vendor-group]')).toHaveLength(0)
+
+    expect(cardCodes()).toEqual(EXPECTED_ORDER)
+    expect($('[data-test=catalog-compare-table]')).toBeNull()
     expect($('[data-test=catalog-count]')!.textContent!.trim()).toBe('共 5 个可调用模型 · 4 可用')
     expect($('[data-test=catalog-keys-link]')!.getAttribute('href')).toBe('/keys')
     expect($('[data-test=catalog-playground-link]')!.getAttribute('href')).toBe('/playground')
   })
 
-  it('renders model metadata, token prices (0 as 免费), peak multiplier badge, per-image/per-request price, aliases, and availability', async () => {
+  it('renders refined cards with vendor badge, specs, calm pricing surface, and modality-aware action buttons', async () => {
     await mount('bob@gatex.dev')
 
     const qwen = card('qwen3-0-6b')
+    expect(qwen.querySelector('[data-test=card-vendor-badge]')!.textContent!.trim()).toBe('通')
     expect(qwen.querySelector('[data-test=card-title]')!.textContent!.trim()).toBe('Qwen3 0.6B')
     expect(qwen.querySelector('[data-test=card-code]')!.textContent).toContain('qwen3-0-6b')
-    expect(qwen.querySelector('[data-test=card-aliases]')!.textContent).toContain('qwen-small')
-    expect(qwen.querySelector('[data-test=card-meta]')!.textContent).toContain('32K')
+    expect(qwen.querySelector('[data-test=card-meta]')!.textContent).toContain('通义千问')
+    expect(qwen.querySelector('[data-test=card-meta]')!.textContent).toContain('32K 上下文')
     expect(qwen.querySelector('[data-test=card-meta]')!.textContent).toContain('对话')
+    expect(qwen.querySelector('[data-test=card-aliases]')!.textContent).toContain('qwen-small')
+
     const qwenPricing = qwen.querySelector('[data-test=card-pricing]')!.textContent!
     expect(qwenPricing).toContain('¥0.1')
     expect(qwenPricing).toContain('¥0.4')
@@ -81,6 +87,9 @@ describe('ModelCatalogView v2: vendor-grouped cards & in-page comparison table',
     expect(qwenPricing).toContain('免费')
     expect(qwen.querySelector('[data-test=card-status]')!.textContent).toContain('可用')
     expect(qwen.querySelector('[data-test=card-access]')).toBeNull()
+    expect(qwen.querySelector('[data-test=card-detail-btn]')!.getAttribute('href')).toBe('/catalog/qwen3-0-6b')
+    expect(qwen.querySelector('[data-test=card-try-btn]')!.textContent!.trim()).toBe('在线体验')
+    expect(qwen.querySelector('[data-test=card-try-btn]')!.getAttribute('href')).toBe('/playground?model=qwen3-0-6b')
 
     const claude = card('claude-sonnet-4-5')
     expect(claude.querySelector('[data-test=card-peak]')!.textContent!.trim()).toBe('峰谷 ×2')
@@ -90,22 +99,45 @@ describe('ModelCatalogView v2: vendor-grouped cards & in-page comparison table',
     expect(img.querySelector('[data-test=card-pricing]')!.textContent).toContain('¥0.04')
     expect(img.querySelector('[data-test=card-pricing]')!.textContent).toContain('/ 张')
     expect(img.querySelector('[data-test=card-status]')!.textContent).toContain('暂不可用')
+    const imgTryBtn = img.querySelector('[data-test=card-try-btn]') as HTMLButtonElement
+    expect(imgTryBtn.tagName).toBe('BUTTON')
+    expect(imgTryBtn.disabled).toBe(true)
+
+    const emb = card('qwen3-embedding-8b')
+    expect(emb.querySelector('[data-test=card-try-btn]')!.textContent!.trim()).toBe('向量体验')
 
     const rerank = card('qwen3-reranker-8b')
     expect(rerank.querySelector('[data-test=card-pricing]')!.textContent).toContain('¥0.002')
     expect(rerank.querySelector('[data-test=card-pricing]')!.textContent).toContain('/ 次')
+    expect(rerank.querySelector('[data-test=card-try-btn]')!.textContent!.trim()).toBe('重排体验')
+  })
 
-    // In-page comparison table lists all filtered models and links
+  it('switches cleanly between 卡片 and 比价表 views', async () => {
+    await mount('bob@gatex.dev')
+
+    expect($('[data-test=view-switch-cards]')!.getAttribute('aria-pressed')).toBe('true')
+    expect($('[data-test=view-switch-table]')!.getAttribute('aria-pressed')).toBe('false')
+    expect($('[data-test=catalog-grid]')).not.toBeNull()
+    expect($('[data-test=catalog-compare-table]')).toBeNull()
+
+    click($('[data-test=view-switch-table]')!)
+    await waitFor(() => !!$('[data-test=catalog-compare-table]'))
+
+    expect($('[data-test=catalog-grid]')).toBeNull()
+    expect($('[data-test=view-switch-table]')!.getAttribute('aria-pressed')).toBe('true')
     const compareRows = $$('[data-test=catalog-compare-table] tbody tr')
     expect(compareRows).toHaveLength(5)
     expect($('[data-test=compare-row-qwen3-0-6b] a[href="/playground?model=qwen3-0-6b"]')).not.toBeNull()
     expect($('[data-test=compare-row-gpt-image-1]')!.textContent).toContain('暂不可用')
+
+    click($('[data-test=view-switch-cards]')!)
+    await waitFor(() => !!$('[data-test=catalog-grid]'))
+    expect($('[data-test=catalog-compare-table]')).toBeNull()
   })
 
-  it('filters by type pills, search keyword (including aliases), status, and vendor locally, and resets cleanly', async () => {
+  it('filters by category tabs, search keyword (including aliases), status, and vendor locally, and resets cleanly', async () => {
     await mount('bob@gatex.dev')
 
-    // Type pill filter
     click($('[data-test=catalog-type-image]')!)
     await waitFor(() => cardCodes().length === 1)
     expect(cardCodes()).toEqual(['gpt-image-1'])
@@ -114,12 +146,10 @@ describe('ModelCatalogView v2: vendor-grouped cards & in-page comparison table',
     click($('[data-test=catalog-type-all]')!)
     await waitFor(() => cardCodes().length === 5)
 
-    // Search by alias
     setInput($('[data-test=catalog-search] input') as HTMLInputElement, 'qwen-small')
     await waitFor(() => cardCodes().length === 1)
     expect(cardCodes()).toEqual(['qwen3-0-6b'])
 
-    // Clear search and filter by vendor + status
     setInput($('[data-test=catalog-search] input') as HTMLInputElement, '')
     await waitFor(() => cardCodes().length === 5)
     await pickOption('catalog-filter-vendor', 'Anthropic')
@@ -168,6 +198,6 @@ describe('ModelCatalogView v2: vendor-grouped cards & in-page comparison table',
     await mount('bob@gatex.dev', () =>
       setMockFault({ method: 'GET', path: '/settings/public', status: 500, body: { code: 500, message: 'down' }, times: 1 })
     )
-    expect(cardCodes()).toEqual(['qwen3-0-6b', 'qwen3-embedding-8b', 'qwen3-reranker-8b', 'claude-sonnet-4-5', 'gpt-image-1'])
+    expect(cardCodes()).toEqual(EXPECTED_ORDER)
   })
 })

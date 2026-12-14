@@ -10,6 +10,7 @@ import {
   peakMaxMultiplier,
   resolveApiBaseUrl,
   supportedEndpoints,
+  vendorBadgeClass,
   vendorGlyph
 } from '../callExamples'
 
@@ -142,6 +143,15 @@ describe('v2 plaza & detail helpers', () => {
     expect(vendorGlyph('openai')).toBe('O')
     expect(vendorGlyph('  ', 'claude-sonnet')).toBe('C')
     expect(vendorGlyph('')).toBe('M')
+  })
+
+  it('vendorBadgeClass maps known vendors and deterministic fallbacks with ring-based semantic palettes', () => {
+    expect(vendorBadgeClass('通义千问')).toContain('bg-brand-50')
+    expect(vendorBadgeClass('Anthropic')).toContain('bg-warning-50')
+    expect(vendorBadgeClass('智源研究院')).toContain('bg-success-50')
+    expect(vendorBadgeClass('OpenAI')).toContain('bg-ink-100')
+    expect(vendorBadgeClass('CustomVendor')).toBe(vendorBadgeClass('CustomVendor'))
+    expect(vendorBadgeClass('')).toContain('ring-1')
   })
 
   it('modelPlaygroundMode maps supported modalities and returns null for audio/video', () => {

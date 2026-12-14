@@ -1,35 +1,65 @@
 <template>
   <GxDrawer :show="show" :title="model ? (model.display_name || model.code) : ''" :width="680" @close="emit('close')">
     <div v-if="model" class="space-y-5" data-test="model-detail-body">
-      <!-- Header tags: model type, protocol platform, live availability, access scope -->
-      <div class="flex flex-wrap items-center gap-2">
-        <GxTag v-if="model.model_type" tone="brand">{{ modelTypeLabel(model.model_type) }}</GxTag>
-        <GxTag tone="neutral">{{ platformName(model.platform) }}</GxTag>
-        <span class="inline-flex items-center gap-1.5 text-caption text-fg-muted" data-test="model-detail-status">
-          <span :class="['h-2 w-2 rounded-full', model.available ? 'bg-success-500' : 'bg-fg-muted/40']" />
-          {{ model.available ? t('models.statusAvailable') : t('models.statusUnavailable') }}
+      <!-- Identity Strip: Vendor Badge + Status/Access Pills + Protocol Summary -->
+      <div class="flex items-start gap-3">
+        <span
+          :class="[
+            'grid h-10 w-10 shrink-0 place-items-center rounded-lg text-base font-bold',
+            vendorBadgeClass(model.vendor, model.display_name || model.code)
+          ]"
+        >
+          {{ vendorGlyph(model.vendor, model.display_name || model.code) }}
         </span>
-        <GxTag :tone="model.access === 'granted' ? 'brand' : 'neutral'" data-test="model-detail-access">
-          {{ model.access === 'granted' ? t('models.accessGrantedFull') : t('models.accessAll') }}
-        </GxTag>
+        <div class="min-w-0 flex-1">
+          <div class="flex flex-wrap items-center gap-2">
+            <span
+              :class="[
+                'inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-caption font-medium',
+                model.available ? 'bg-success-50 text-success-600' : 'bg-ink-100 text-fg-muted'
+              ]"
+              data-test="model-detail-status"
+            >
+              <span :class="['h-1.5 w-1.5 rounded-full', model.available ? 'bg-success-500' : 'bg-ink-400']" />
+              <span>{{ model.available ? t('models.statusAvailable') : t('models.statusUnavailable') }}</span>
+            </span>
+            <span
+              :class="[
+                'rounded-full px-2 py-0.5 text-caption font-medium',
+                model.access === 'granted' ? 'bg-brand-50 text-brand-600' : 'bg-ink-100 text-secondary'
+              ]"
+              data-test="model-detail-access"
+            >
+              {{ model.access === 'granted' ? t('models.accessGrantedFull') : t('models.accessAll') }}
+            </span>
+          </div>
+          <p class="mt-1 text-caption text-fg-muted">{{ headerSubtitle }}</p>
+        </div>
       </div>
 
-      <!-- Model code & aliases -->
-      <div class="space-y-2.5">
-        <div class="flex items-center justify-between gap-2 rounded-lg border border-border bg-surface-2 px-3 py-2">
-          <div class="min-w-0 flex items-center gap-2">
-            <span class="shrink-0 text-caption text-fg-muted">{{ t('models.modelCode') }}</span>
-            <code class="font-mono text-sm text-fg break-all" data-test="model-detail-code-id">{{ model.code }}</code>
+      <!-- Model Code & Aliases Card -->
+      <div class="space-y-2 rounded-lg border border-border bg-canvas px-3.5 py-3">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex min-w-0 items-center gap-2.5">
+            <span class="w-16 shrink-0 text-caption text-fg-muted">{{ t('models.modelCode') }}</span>
+            <code class="break-all font-mono text-body font-semibold text-fg" data-test="model-detail-code-id">{{ model.code }}</code>
           </div>
-          <CopyButton :value="model.code" />
+          <button
+            type="button"
+            class="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-border bg-surface px-2.5 text-caption font-medium text-ink-700 transition-colors hover:border-border-strong hover:text-fg"
+            @click="copyModelCode"
+          >
+            <GxIcon name="copy" size="12px" />
+            <span>{{ t('models.copyCodeId') }}</span>
+          </button>
         </div>
 
-        <div v-if="model.aliases.length" class="flex flex-wrap items-center gap-1.5" data-test="model-detail-aliases">
-          <span class="text-caption text-fg-muted">{{ t('models.aliases') }}</span>
+        <div v-if="model.aliases.length" class="flex flex-wrap items-center gap-1.5 border-t border-border pt-2" data-test="model-detail-aliases">
+          <span class="w-16 shrink-0 text-caption text-fg-muted">{{ t('models.aliases') }}</span>
           <span
             v-for="alias in model.aliases"
             :key="alias"
-            class="inline-flex items-center gap-1 rounded border border-border bg-surface-2 pl-2 pr-0.5 py-0.5 font-mono text-xs text-fg"
+            class="inline-flex items-center gap-1 rounded-md border border-border bg-surface py-0.5 pl-2 pr-0.5 font-mono text-caption text-ink-800"
           >
             <span>{{ alias }}</span>
             <CopyButton :value="alias" />
@@ -37,55 +67,54 @@
         </div>
       </div>
 
-      <!-- Metadata grid -->
-      <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <div class="rounded-lg border border-border bg-surface-2/60 p-2.5">
-          <p class="text-caption text-fg-muted">{{ t('models.vendor') }}</p>
-          <p class="mt-0.5 truncate text-body font-medium text-fg">{{ model.vendor || '-' }}</p>
+      <!-- 4-Tile Metadata Grid -->
+      <div class="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+        <div class="rounded-lg bg-canvas px-3 py-2.5">
+          <p class="text-caption text-fg-muted">{{ t('models.vendorLabel') }}</p>
+          <p class="mt-0.5 truncate text-emphasis font-semibold text-fg">{{ model.vendor || '-' }}</p>
         </div>
-        <div class="rounded-lg border border-border bg-surface-2/60 p-2.5">
+        <div class="rounded-lg bg-canvas px-3 py-2.5">
           <p class="text-caption text-fg-muted">{{ t('models.contextWindow') }}</p>
-          <p class="mt-0.5 tabular-nums text-body font-medium text-fg">{{ formatContextWindow(model.context_window) || '-' }}</p>
+          <p class="mt-0.5 tabular-nums text-emphasis font-semibold text-fg">{{ formatContextWindow(model.context_window) || '-' }}</p>
         </div>
-        <div class="rounded-lg border border-border bg-surface-2/60 p-2.5">
+        <div class="rounded-lg bg-canvas px-3 py-2.5">
           <p class="text-caption text-fg-muted">{{ t('models.platform') }}</p>
-          <p class="mt-0.5 truncate text-body font-medium text-fg">{{ platformName(model.platform) }}</p>
+          <p class="mt-0.5 truncate text-emphasis font-semibold text-fg">{{ platformName(model.platform) }}</p>
         </div>
-        <div class="rounded-lg border border-border bg-surface-2/60 p-2.5">
-          <p class="text-caption text-fg-muted">{{ t('models.serviceStatus') }}</p>
-          <p class="mt-0.5 text-body font-medium text-fg">{{ model.available ? t('models.statusAvailable') : t('models.statusUnavailable') }}</p>
+        <div class="rounded-lg bg-canvas px-3 py-2.5">
+          <p class="text-caption text-fg-muted">{{ t('models.compareColType') }}</p>
+          <p class="mt-0.5 truncate text-emphasis font-semibold text-fg">{{ modelTypeLabel(model.model_type) }}</p>
         </div>
       </div>
 
       <!-- Description -->
-      <div v-if="model.description" class="space-y-1">
-        <h4 class="text-caption font-medium text-fg-muted">{{ t('models.description') }}</h4>
-        <p class="whitespace-pre-line text-body text-fg-muted">{{ model.description }}</p>
-      </div>
+      <p v-if="model.description" class="whitespace-pre-line text-body leading-relaxed text-secondary">
+        {{ model.description }}
+      </p>
 
-      <!-- Pricing card -->
-      <section class="space-y-3 rounded-lg border border-border bg-surface-2/60 p-3.5" data-test="model-detail-pricing">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div class="flex items-baseline gap-2">
-            <h4 class="text-body font-medium text-fg">{{ t('models.pricingTitle') }}</h4>
-            <span v-if="isTokenBilling" class="text-caption text-fg-muted">¥ {{ t('models.perMillionUnit') }}</span>
+      <!-- 4-Cell Pricing Tray -->
+      <section class="space-y-2.5" data-test="model-detail-pricing">
+        <div class="flex flex-wrap items-baseline justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <h4 class="text-body font-semibold text-fg">{{ t('models.pricingTitle') }}</h4>
+            <GxTag v-if="model.rate_multiplier !== 1" tone="neutral" data-test="model-detail-rate">
+              {{ t('models.rate', { rate: model.rate_multiplier }) }}
+            </GxTag>
           </div>
-          <GxTag v-if="model.rate_multiplier !== 1" tone="neutral" data-test="model-detail-rate">
-            {{ t('models.rate', { rate: model.rate_multiplier }) }}
-          </GxTag>
+          <span class="text-caption text-fg-muted">{{ pricingUnitHeader }}</span>
         </div>
 
         <template v-if="isTokenBilling">
-          <div class="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+          <div class="grid grid-cols-2 gap-2 rounded-lg bg-canvas p-2 tabular-nums sm:grid-cols-4">
             <div v-for="item in tokenPriceRows" :key="item.key" class="rounded-md border border-border bg-surface p-2.5">
               <p class="text-caption text-fg-muted">{{ item.label }}</p>
-              <p class="mt-1 flex items-center gap-1.5 text-body font-medium tabular-nums text-fg">
+              <p class="mt-1 flex items-center gap-1.5 text-emphasis font-semibold text-fg">
                 <template v-if="item.formatted === '0'">
-                  <GxTag tone="success">{{ t('models.free') }}</GxTag>
-                  <span class="text-caption font-normal text-fg-muted">¥0</span>
+                  <span class="rounded bg-success-50 px-1.5 py-0.5 text-caption font-semibold text-success-600">{{ t('models.free') }}</span>
+                  <span class="text-caption font-normal text-tertiary">¥0</span>
                 </template>
-                <template v-else-if="item.formatted === '-'">-</template>
-                <template v-else>¥{{ item.formatted }}</template>
+                <span v-else-if="item.formatted === '-'" class="text-fg-muted">-</span>
+                <span v-else>¥{{ item.formatted }}</span>
               </p>
             </div>
           </div>
@@ -103,66 +132,72 @@
           </div>
         </template>
 
-        <div v-else class="flex items-center justify-between rounded-md border border-border bg-surface px-3 py-2.5">
-          <span class="text-caption text-fg-muted">{{ nonTokenPriceLabel }}</span>
-          <span class="flex items-center gap-1.5 text-body font-medium tabular-nums text-fg">
-            <template v-if="nonTokenFormatted === '0'">
-              <GxTag tone="success">{{ t('models.free') }}</GxTag>
-              <span class="text-caption font-normal text-fg-muted">¥0</span>
-            </template>
-            <template v-else-if="nonTokenFormatted === '-'">-</template>
-            <template v-else>¥{{ nonTokenFormatted }} {{ nonTokenUnit }}</template>
-          </span>
-        </div>
-      </section>
-
-      <!-- Call examples -->
-      <section class="space-y-2.5" data-test="model-detail-examples">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div class="flex flex-wrap items-center gap-2.5">
-            <h4 class="text-body font-medium text-fg">{{ t('models.callExampleTitle') }}</h4>
-            <Segmented v-model="lang" :options="langOptions" :label="t('models.callExampleTitle')" data-test="model-detail-lang" />
-          </div>
-          <GxButton size="sm" variant="default" data-test="model-detail-copy-code" @click="copySnippet">
-            {{ t('models.copyCode') }}
-          </GxButton>
-        </div>
-
-        <div class="flex flex-wrap items-center justify-between gap-2" data-test="model-detail-key-row">
-          <div class="flex flex-wrap items-center gap-2">
-            <label for="model-detail-key-select" class="gx-form-label !mb-0">{{ t('models.apiKeyLabel') }}</label>
-            <GxSelect
-              v-if="activeKeys.length > 0"
-              id="model-detail-key-select"
-              v-model="selectedKeyId"
-              class="w-full sm:w-72"
-              :options="keyOptions"
-              :searchable="activeKeys.length > 8"
-              :aria-label="t('models.apiKeyLabel')"
-              data-test="model-detail-key-select"
-            />
-            <span v-else-if="keysLoaded && !keysLoading" class="text-caption text-fg-muted" data-test="model-detail-key-empty">
-              {{ t('models.apiKeyEmpty') }} ·
-              <RouterLink to="/keys" class="gx-link" data-test="model-detail-create-key-link">{{ t('models.apiKeyCreateLink') }}</RouterLink>
+        <div v-else class="rounded-lg bg-canvas p-2 tabular-nums">
+          <div class="flex items-center justify-between rounded-md border border-border bg-surface px-3 py-2.5">
+            <span class="text-caption text-fg-muted">{{ nonTokenPriceLabel }}</span>
+            <span class="flex items-center gap-1.5 text-emphasis font-semibold text-fg">
+              <template v-if="nonTokenFormatted === '0'">
+                <span class="rounded bg-success-50 px-1.5 py-0.5 text-caption font-semibold text-success-600">{{ t('models.free') }}</span>
+                <span class="text-caption font-normal text-tertiary">¥0</span>
+              </template>
+              <span v-else-if="nonTokenFormatted === '-'" class="text-fg-muted">-</span>
+              <span v-else>¥{{ nonTokenFormatted }} <span class="text-caption font-normal text-fg-muted">{{ nonTokenUnit }}</span></span>
             </span>
           </div>
         </div>
+      </section>
 
-        <pre class="overflow-x-auto rounded-lg bg-ink-950 p-3.5 font-mono text-caption leading-relaxed text-ink-100" data-test="model-detail-code"><code>{{ currentSnippet }}</code></pre>
+      <!-- Integrated Dark Terminal Code Block (Placeholder API Key Only) -->
+      <section class="space-y-2.5" data-test="model-detail-examples">
+        <div class="flex flex-wrap items-baseline justify-between gap-2">
+          <h4 class="text-body font-semibold text-fg">{{ t('models.callExampleQuickTitle') }}</h4>
+          <span class="font-mono text-caption text-fg-muted">{{ t('models.examplesEndpointLabel', { url: apiBaseUrl }) }}</span>
+        </div>
 
-        <p class="text-caption text-fg-muted" data-test="model-detail-base-url-hint">
-          {{
-            selectedKey
-              ? t('models.apiKeySelectedHint', { url: apiBaseUrl, name: decodeEntities(selectedKey.name) })
-              : t('models.apiBaseUrlHint', { url: apiBaseUrl })
-          }}
+        <div class="overflow-hidden rounded-lg border border-ink-800 bg-ink-950 shadow-popover">
+          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-ink-800 bg-ink-900 px-3 py-2">
+            <div class="flex items-center gap-1" role="tablist" :aria-label="t('models.callExampleTitle')" data-test="model-detail-lang">
+              <button
+                v-for="opt in langOptions"
+                :key="opt.value"
+                type="button"
+                role="tab"
+                :aria-selected="lang === opt.value"
+                :class="[
+                  'rounded px-2.5 py-1 text-caption font-medium transition-colors',
+                  lang === opt.value ? 'bg-ink-800 text-white' : 'text-ink-300 hover:bg-ink-800 hover:text-white'
+                ]"
+                @click="lang = opt.value"
+              >
+                {{ opt.label }}
+              </button>
+            </div>
+
+            <button
+              type="button"
+              class="inline-flex h-7 items-center gap-1.5 rounded bg-brand-500 px-2.5 text-caption font-medium text-white transition-colors hover:bg-brand-600"
+              data-test="model-detail-copy-code"
+              @click="copySnippet"
+            >
+              <GxIcon name="copy" size="12px" />
+              <span>{{ t('models.copyCode') }}</span>
+            </button>
+          </div>
+
+          <pre class="overflow-x-auto p-3.5 font-mono text-caption leading-relaxed text-ink-100" data-test="model-detail-code"><code>{{ currentSnippet }}</code></pre>
+        </div>
+
+        <p class="flex items-center gap-1.5 text-caption text-fg-muted" data-test="model-detail-base-url-hint">
+          <GxIcon name="information" size="13px" class="shrink-0 text-brand-500" />
+          <span>{{ t('models.apiBaseUrlHint', { url: apiBaseUrl }) }}</span>
         </p>
       </section>
     </div>
 
     <template #footer>
       <RouterLink to="/keys" class="gx-btn gx-btn-md gx-btn-primary" data-test="model-detail-keys-link">
-        {{ t('models.manageKeys') }}
+        <GxIcon name="key" size="14px" />
+        <span>{{ t('models.manageKeys') }}</span>
       </RouterLink>
       <GxButton variant="default" @click="emit('close')">{{ t('models.close') }}</GxButton>
     </template>
@@ -173,13 +208,20 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
-import { listKeys } from '@/api/keys'
 import type { CallableModel } from '@/api/modelPlaza'
-import type { ApiKey } from '@/api/types'
-import { GxButton, GxDrawer, GxSelect, GxTag, useToast } from '@/components/base'
-import { CopyButton, Segmented, copyText, decodeEntities, maskSecret } from '@/components/house'
+import { GxButton, GxDrawer, GxTag, useToast } from '@/components/base'
+import { GxIcon } from '@/components/icons'
+import { CopyButton, copyText } from '@/components/house'
 import { platformName } from '../platform/providers/labels'
-import { buildCallExamples, formatContextWindow, formatYuanPerMillion, formatYuanPerRequest, type CallExampleLang } from './callExamples'
+import {
+  buildCallExamples,
+  formatContextWindow,
+  formatYuanPerMillion,
+  formatYuanPerRequest,
+  vendorBadgeClass,
+  vendorGlyph,
+  type CallExampleLang
+} from './callExamples'
 
 const props = defineProps<{
   show: boolean
@@ -193,58 +235,31 @@ const { t, te } = useI18n()
 const toast = useToast()
 const lang = ref<CallExampleLang>('curl')
 
-const activeKeys = ref<ApiKey[]>([])
-const keysLoading = ref(false)
-const keysLoaded = ref(false)
-const selectedKeyId = ref('')
-let keysReqSeq = 0
-
-async function loadActiveKeys() {
-  const seq = ++keysReqSeq
-  keysLoading.value = true
-  try {
-    const res = await listKeys({ page: 1, page_size: 50, status: 'active' })
-    if (seq !== keysReqSeq) return
-    activeKeys.value = res.items ?? []
-  } catch {
-    if (seq !== keysReqSeq) return
-    activeKeys.value = []
-  } finally {
-    if (seq === keysReqSeq) {
-      keysLoading.value = false
-      keysLoaded.value = true
-      if (selectedKeyId.value && !activeKeys.value.some((k) => String(k.id) === selectedKeyId.value)) {
-        selectedKeyId.value = ''
-      }
-    }
-  }
-}
-
 watch(
   [() => props.show, () => props.model?.code],
-  ([show], [prevShow]) => {
-    if (show) {
-      lang.value = 'curl'
-      if (!prevShow || !keysLoaded.value) void loadActiveKeys()
-    }
+  ([show]) => {
+    if (show) lang.value = 'curl'
   }
 )
 
-const selectedKey = computed(() => activeKeys.value.find((k) => String(k.id) === selectedKeyId.value) ?? null)
+const modelTypeLabel = (mt: string) => (te(`catalogAdmin.modelType.${mt}`) ? t(`catalogAdmin.modelType.${mt}`) : mt || '-')
 
-const keyOptions = computed(() => [
-  { value: '', label: t('models.apiKeyPlaceholder') },
-  ...activeKeys.value.map((k) => ({
-    value: String(k.id),
-    label: `${decodeEntities(k.name)} (${maskSecret(k.key)})`
-  }))
-])
-
-const modelTypeLabel = (mt: string) => (te(`catalogAdmin.modelType.${mt}`) ? t(`catalogAdmin.modelType.${mt}`) : mt)
+const headerSubtitle = computed(() => {
+  const m = props.model
+  if (!m) return ''
+  const parts = [m.vendor, modelTypeLabel(m.model_type), m.platform ? t('models.specPlatformCompat', { platform: platformName(m.platform) }) : '']
+  return parts.filter(Boolean).join(' · ')
+})
 
 const isTokenBilling = computed(() => {
   const mode = props.model?.billing_mode
   return !mode || mode === 'token'
+})
+
+const pricingUnitHeader = computed(() => {
+  if (isTokenBilling.value) return t('models.pricingSectionUnitToken')
+  if (props.model?.billing_mode === 'image') return t('models.pricingSectionUnitImage')
+  return t('models.pricingSectionUnitRequest')
 })
 
 const tokenPriceRows = computed(() => {
@@ -267,7 +282,6 @@ const nonTokenPriceLabel = computed(() => {
 })
 
 const nonTokenUnit = computed(() => (props.model?.billing_mode === 'image' ? t('models.perImageUnit') : t('models.perRequestUnit')))
-
 const nonTokenFormatted = computed(() => formatYuanPerRequest(props.model?.prices?.per_request_price, props.model?.rate_multiplier ?? 1))
 
 const langOptions = computed<Array<{ value: CallExampleLang; label: string }>>(() => [
@@ -276,7 +290,6 @@ const langOptions = computed<Array<{ value: CallExampleLang; label: string }>>((
   { value: 'node', label: t('models.langNode') }
 ])
 
-// Screen display always keeps selected keys masked to avoid plaintext exposure in the DOM.
 const examples = computed(() => {
   const m = props.model
   if (!m) return null
@@ -285,24 +298,26 @@ const examples = computed(() => {
     platform: m.platform,
     modelType: m.model_type,
     baseUrl: props.apiBaseUrl,
-    apiKey: selectedKey.value ? maskSecret(selectedKey.value.key) : 'YOUR_API_KEY'
+    apiKey: 'YOUR_API_KEY'
   })
 })
 
 const currentSnippet = computed(() => examples.value?.[lang.value] ?? '')
 
+async function copyModelCode() {
+  if (!props.model) return
+  if (await copyText(props.model.code)) {
+    toast.success(t('house.copy.copied'), 1500)
+  } else {
+    toast.error(t('house.copy.failed'))
+  }
+}
+
 async function copySnippet() {
-  const m = props.model
-  if (!m) return
-  const payload = buildCallExamples({
-    code: m.code,
-    platform: m.platform,
-    modelType: m.model_type,
-    baseUrl: props.apiBaseUrl,
-    apiKey: selectedKey.value ? selectedKey.value.key : 'YOUR_API_KEY'
-  })[lang.value]
+  const payload = currentSnippet.value
+  if (!payload) return
   if (await copyText(payload)) {
-    toast.success(selectedKey.value ? t('models.copiedWithKey') : t('house.copy.copied'), 1500)
+    toast.success(t('house.copy.copied'), 1500)
   } else {
     toast.error(t('house.copy.failed'))
   }

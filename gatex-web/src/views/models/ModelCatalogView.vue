@@ -5,41 +5,61 @@
     </section>
 
     <template v-else>
-      <!-- Top Utility & Anchor Strip -->
+      <!-- Top Status Pill & Real View Switcher / Quick Links -->
       <div class="flex flex-wrap items-center justify-between gap-3">
-        <div class="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            :class="[
-              'inline-flex h-7 items-center rounded border px-2.5 text-body font-medium transition-colors',
-              activeAnchor === 'list' ? 'border-border-strong bg-canvas-hover text-fg' : 'border-border bg-surface text-secondary hover:bg-canvas'
-            ]"
-            data-test="anchor-list"
-            @click="scrollToSection('list')"
+        <div class="flex flex-wrap items-center gap-2.5">
+          <span
+            v-if="catalog.data.value"
+            class="inline-flex items-center gap-2 rounded-full border border-border bg-surface px-3 py-1 text-caption tabular-nums text-secondary shadow-card"
+            data-test="catalog-count"
           >
-            {{ t('models.anchorList') }}
-          </button>
-          <button
-            type="button"
-            :class="[
-              'inline-flex h-7 items-center rounded border px-2.5 text-body font-medium transition-colors',
-              activeAnchor === 'compare' ? 'border-border-strong bg-canvas-hover text-fg' : 'border-border bg-surface text-secondary hover:bg-canvas'
-            ]"
-            data-test="anchor-compare"
-            @click="scrollToSection('compare')"
-          >
-            {{ t('models.anchorCompare') }}
-          </button>
-          <span v-if="catalog.data.value" class="ml-1 text-caption tabular-nums text-fg-muted" data-test="catalog-count">
-            {{
-              hasActiveFilters
-                ? t('models.filteredCount', { shown: filtered.length, total: items.length })
-                : t('models.summaryCounts', { total: items.length, available: availableCount })
-            }}
+            <span class="h-1.5 w-1.5 rounded-full bg-success-500" />
+            <span>
+              {{
+                hasActiveFilters
+                  ? t('models.filteredCount', { shown: filtered.length, total: items.length })
+                  : t('models.summaryCounts', { total: items.length, available: availableCount })
+              }}
+            </span>
           </span>
         </div>
 
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <!-- Segmented View Switcher: Cards | Comparison Table -->
+          <div
+            class="inline-flex items-center rounded-md border border-border bg-ink-100 p-0.5"
+            role="group"
+            :aria-label="t('models.viewModeLabel')"
+            data-test="catalog-view-switch"
+          >
+            <button
+              type="button"
+              :aria-pressed="viewMode === 'cards'"
+              :class="[
+                'inline-flex h-7 items-center gap-1.5 rounded px-2.5 text-caption font-medium transition-all',
+                viewMode === 'cards' ? 'bg-surface text-fg shadow-card' : 'text-secondary hover:text-fg'
+              ]"
+              data-test="view-switch-cards"
+              @click="viewMode = 'cards'"
+            >
+              <GxIcon name="layout" size="13px" />
+              <span>{{ t('models.viewCards') }}</span>
+            </button>
+            <button
+              type="button"
+              :aria-pressed="viewMode === 'table'"
+              :class="[
+                'inline-flex h-7 items-center gap-1.5 rounded px-2.5 text-caption font-medium transition-all',
+                viewMode === 'table' ? 'bg-surface text-fg shadow-card' : 'text-secondary hover:text-fg'
+              ]"
+              data-test="view-switch-table"
+              @click="viewMode = 'table'"
+            >
+              <GxIcon name="column" size="13px" />
+              <span>{{ t('models.viewTable') }}</span>
+            </button>
+          </div>
+
           <RouterLink to="/keys" class="gx-btn gx-btn-md gx-btn-default" data-test="catalog-keys-link">
             <GxIcon name="key" size="14px" />
             <span>{{ t('models.apiKeysBtn') }}</span>
@@ -51,9 +71,9 @@
         </div>
       </div>
 
-      <!-- Filter Strip: Type Pills + Search & Status / Vendor -->
-      <div class="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3.5">
-        <div class="flex flex-wrap items-center gap-1.5" role="tablist" :aria-label="t('models.allTypes')" data-test="catalog-type-pills">
+      <!-- Integrated Category + Search Filter Bar Card -->
+      <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-surface px-4 shadow-card">
+        <div class="flex flex-wrap items-stretch gap-5" role="tablist" :aria-label="t('models.allTypes')" data-test="catalog-type-pills">
           <button
             v-for="pill in typePills"
             :key="pill.value || 'all'"
@@ -62,19 +82,25 @@
             :aria-selected="selectedType === pill.value"
             :data-test="`catalog-type-${pill.value || 'all'}`"
             :class="[
-              'inline-flex h-7 items-center gap-1.5 rounded border px-2.5 text-body transition-colors',
-              selectedType === pill.value
-                ? 'border-brand-200 bg-brand-50 font-medium text-brand-600'
-                : 'border-transparent bg-transparent text-secondary hover:bg-canvas-hover hover:text-fg'
+              'relative inline-flex h-12 items-center gap-1.5 px-0.5 text-body transition-colors',
+              selectedType === pill.value ? 'font-semibold text-brand-600' : 'font-medium text-fg-muted hover:text-fg'
             ]"
             @click="selectedType = pill.value"
           >
             <span>{{ pill.label }}</span>
-            <span :class="['text-caption tabular-nums', selectedType === pill.value ? 'text-brand-600' : 'text-fg-muted']">{{ pill.count }}</span>
+            <span
+              :class="[
+                'rounded-full px-1.5 py-0.5 text-caption tabular-nums leading-none',
+                selectedType === pill.value ? 'bg-brand-50 text-brand-600' : 'bg-ink-100 text-fg-muted'
+              ]"
+            >
+              {{ pill.count }}
+            </span>
+            <span v-if="selectedType === pill.value" class="absolute inset-x-0 bottom-0 h-0.5 rounded-t bg-brand-500" aria-hidden="true" />
           </button>
         </div>
 
-        <div class="flex flex-wrap items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2 py-2">
           <GxSearchInput
             v-model="keyword"
             class="w-full sm:w-64"
@@ -104,17 +130,17 @@
       </div>
 
       <!-- Loading -->
-      <div v-if="catalog.loading.value && !catalog.data.value" class="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3" data-test="catalog-loading">
-        <GxSkeleton v-for="i in 6" :key="i" height="210px" />
+      <div v-if="catalog.loading.value && !catalog.data.value" class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3" data-test="catalog-loading">
+        <GxSkeleton v-for="i in 6" :key="i" height="232px" />
       </div>
 
       <!-- Empty Catalog -->
-      <section v-else-if="items.length === 0" class="rounded-lg border border-border bg-surface" data-test="catalog-empty">
+      <section v-else-if="items.length === 0" class="rounded-lg border border-border bg-surface shadow-card" data-test="catalog-empty">
         <GxEmptyState :title="t('models.emptyCatalogTitle')" :description="t('models.emptyCatalogDesc')" />
       </section>
 
       <!-- Empty Filter Match -->
-      <section v-else-if="filtered.length === 0" class="rounded-lg border border-border bg-surface" data-test="catalog-no-match">
+      <section v-else-if="filtered.length === 0" class="rounded-lg border border-border bg-surface shadow-card" data-test="catalog-no-match">
         <GxEmptyState :title="t('house.list.noResults')" :description="t('models.noMatchDesc')">
           <template #action>
             <GxButton data-test="catalog-reset-btn" @click="resetFilters">{{ t('models.resetFilter') }}</GxButton>
@@ -122,124 +148,127 @@
         </GxEmptyState>
       </section>
 
-      <template v-else>
-        <!-- Section 1: Vendor-grouped Model Cards -->
-        <div id="catalog-list" ref="listSectionRef" class="space-y-6" data-test="catalog-grid">
-          <section v-for="group in vendorGroups" :key="group.vendor" class="space-y-3" data-test="vendor-group">
-            <div class="flex items-center gap-2">
-              <span class="inline-grid h-[22px] w-[22px] shrink-0 place-items-center rounded bg-ink-900 text-caption font-semibold text-white">
-                {{ vendorGlyph(group.vendor) }}
-              </span>
-              <h2 class="text-emphasis font-semibold text-fg">{{ group.vendor }}</h2>
-              <span class="text-caption tabular-nums text-fg-muted">{{ t('models.vendorModelCount', { n: group.items.length }) }}</span>
-            </div>
+      <!-- Active View 1: Flat 3-Column Card Grid -->
+      <div v-else-if="viewMode === 'cards'" class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3" data-test="catalog-grid">
+        <ModelCard v-for="item in filtered" :key="item.id" :item="item" />
+      </div>
 
-            <div class="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
-              <ModelCard v-for="item in group.items" :key="item.id" :item="item" />
-            </div>
-          </section>
+      <!-- Active View 2: Pricing & Capabilities Comparison Table -->
+      <section v-else class="space-y-2.5" data-test="catalog-compare-section">
+        <div class="flex flex-wrap items-baseline justify-between gap-2">
+          <span class="text-caption text-fg-muted">{{ t('models.compareNote') }}</span>
         </div>
 
-        <!-- Section 2: In-page Comparison Table -->
-        <section id="catalog-compare" ref="compareSectionRef" class="space-y-3 pt-2" data-test="catalog-compare-section">
-          <div class="flex flex-wrap items-baseline justify-between gap-2">
-            <h2 class="text-base font-semibold text-fg">{{ t('models.compareTitle') }}</h2>
-            <span class="text-caption text-fg-muted">{{ t('models.compareNote') }}</span>
-          </div>
-
-          <div class="gx-table-frame overflow-x-auto bg-surface shadow-card">
-            <table class="gx-table tabular-nums" data-test="catalog-compare-table">
-              <thead>
-                <tr>
-                  <th>{{ t('models.compareColModel') }}</th>
-                  <th>{{ t('models.compareColVendor') }}</th>
-                  <th>{{ t('models.compareColType') }}</th>
-                  <th>{{ t('models.compareColPlatform') }}</th>
-                  <th>{{ t('models.compareColContext') }}</th>
-                  <th>{{ t('models.compareColInput') }}</th>
-                  <th>{{ t('models.compareColOutput') }}</th>
-                  <th>{{ t('models.compareColCache') }}</th>
-                  <th>{{ t('models.compareColStatus') }}</th>
-                  <th class="text-right">{{ t('models.compareColActions') }}</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="item in filtered" :key="item.id" :data-test="`compare-row-${item.code}`">
-                  <td>
-                    <RouterLink :to="{ name: 'model-detail', params: { code: item.code } }" class="block font-medium text-fg hover:text-brand-600">
-                      {{ item.display_name || item.code }}
-                    </RouterLink>
-                    <div class="font-mono text-caption text-fg-muted">{{ item.code }}</div>
-                  </td>
-                  <td class="whitespace-nowrap">{{ item.vendor || '-' }}</td>
-                  <td class="whitespace-nowrap">{{ modelTypeLabel(item.model_type) }}</td>
-                  <td class="whitespace-nowrap">{{ platformName(item.platform) }}</td>
-                  <td class="whitespace-nowrap">{{ formatContextWindow(item.context_window) || '-' }}</td>
-
-                  <template v-if="isTokenModel(item)">
-                    <td class="whitespace-nowrap">
-                      <span v-if="tokenCellPrice(item, 'input_price') === '0'" class="font-medium text-success-700">{{ t('models.free') }}</span>
-                      <span v-else-if="tokenCellPrice(item, 'input_price') === '-'" class="text-fg-muted">-</span>
-                      <span v-else>¥{{ tokenCellPrice(item, 'input_price') }}</span>
-                    </td>
-                    <td class="whitespace-nowrap">
-                      <span v-if="tokenCellPrice(item, 'output_price') === '0'" class="font-medium text-success-700">{{ t('models.free') }}</span>
-                      <span v-else-if="tokenCellPrice(item, 'output_price') === '-'" class="text-fg-muted">-</span>
-                      <span v-else>¥{{ tokenCellPrice(item, 'output_price') }}</span>
-                    </td>
-                    <td class="whitespace-nowrap">
-                      <template v-if="tokenCellPrice(item, 'cache_read_price') === '-' && tokenCellPrice(item, 'cache_write_price') === '-'">
-                        <span class="text-fg-muted">-</span>
-                      </template>
-                      <template v-else>
-                        <span v-if="tokenCellPrice(item, 'cache_read_price') === '0'" class="font-medium text-success-700">{{ t('models.free') }}</span>
-                        <span v-else-if="tokenCellPrice(item, 'cache_read_price') === '-'" class="text-fg-muted">-</span>
-                        <span v-else>¥{{ tokenCellPrice(item, 'cache_read_price') }}</span>
-                        <span class="mx-1 text-tertiary">/</span>
-                        <span v-if="tokenCellPrice(item, 'cache_write_price') === '0'" class="font-medium text-success-700">{{ t('models.free') }}</span>
-                        <span v-else-if="tokenCellPrice(item, 'cache_write_price') === '-'" class="text-fg-muted">-</span>
-                        <span v-else>¥{{ tokenCellPrice(item, 'cache_write_price') }}</span>
-                      </template>
-                    </td>
-                  </template>
-
-                  <template v-else>
-                    <td colspan="2" class="whitespace-nowrap">
-                      <span v-if="nonTokenCellPrice(item) === '0'" class="font-medium text-success-700">{{ t('models.free') }}</span>
-                      <span v-else-if="nonTokenCellPrice(item) === '-'" class="text-fg-muted">-</span>
-                      <span v-else>¥{{ nonTokenCellPrice(item) }} {{ nonTokenUnit(item.billing_mode) }}</span>
-                    </td>
-                    <td class="text-fg-muted">-</td>
-                  </template>
-
-                  <td class="whitespace-nowrap">
-                    <GxTag :tone="item.available ? 'success' : 'neutral'">
-                      {{ item.available ? t('models.statusAvailable') : t('models.statusUnavailable') }}
-                    </GxTag>
-                  </td>
-
-                  <td class="whitespace-nowrap text-right">
-                    <RouterLink :to="{ name: 'model-detail', params: { code: item.code } }" class="gx-link text-caption font-medium">
-                      {{ t('models.actionDetail') }}
-                    </RouterLink>
-                    <span class="mx-1.5 text-border">·</span>
-                    <RouterLink
-                      v-if="item.available && modelPlaygroundMode(item)"
-                      :to="{ path: '/playground', query: { model: item.code } }"
-                      class="gx-link text-caption font-medium"
+        <div class="gx-table-frame overflow-x-auto bg-surface shadow-card">
+          <table class="gx-table tabular-nums" data-test="catalog-compare-table">
+            <thead>
+              <tr>
+                <th>{{ t('models.compareColModel') }}</th>
+                <th>{{ t('models.compareColVendor') }}</th>
+                <th>{{ t('models.compareColType') }}</th>
+                <th>{{ t('models.compareColPlatform') }}</th>
+                <th>{{ t('models.compareColContext') }}</th>
+                <th>{{ t('models.compareColInput') }}</th>
+                <th>{{ t('models.compareColOutput') }}</th>
+                <th>{{ t('models.compareColCache') }}</th>
+                <th>{{ t('models.compareColStatus') }}</th>
+                <th class="text-right">{{ t('models.compareColActions') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="item in filtered" :key="item.id" :data-test="`compare-row-${item.code}`">
+                <td>
+                  <div class="flex items-center gap-2.5">
+                    <span
+                      :class="[
+                        'grid h-7 w-7 shrink-0 place-items-center rounded text-caption font-bold',
+                        vendorBadgeClass(item.vendor, item.display_name || item.code)
+                      ]"
                     >
-                      {{ t('models.actionTry') }}
-                    </RouterLink>
-                    <span v-else class="text-caption text-tertiary">
-                      {{ !item.available ? t('models.statusUnavailable') : t('models.apiOnly') }}
+                      {{ vendorGlyph(item.vendor, item.display_name || item.code) }}
                     </span>
+                    <div class="min-w-0">
+                      <RouterLink :to="{ name: 'model-detail', params: { code: item.code } }" class="block truncate font-medium text-fg hover:text-brand-600">
+                        {{ item.display_name || item.code }}
+                      </RouterLink>
+                      <div class="truncate font-mono text-caption text-fg-muted">{{ item.code }}</div>
+                    </div>
+                  </div>
+                </td>
+                <td class="whitespace-nowrap">{{ item.vendor || '-' }}</td>
+                <td class="whitespace-nowrap">{{ modelTypeLabel(item.model_type) }}</td>
+                <td class="whitespace-nowrap">{{ platformName(item.platform) }}</td>
+                <td class="whitespace-nowrap">{{ formatContextWindow(item.context_window) || '-' }}</td>
+
+                <template v-if="isTokenModel(item)">
+                  <td class="whitespace-nowrap">
+                    <span v-if="tokenCellPrice(item, 'input_price') === '0'" class="font-medium text-success-600">{{ t('models.free') }}</span>
+                    <span v-else-if="tokenCellPrice(item, 'input_price') === '-'" class="text-fg-muted">-</span>
+                    <span v-else>¥{{ tokenCellPrice(item, 'input_price') }}</span>
                   </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </section>
-      </template>
+                  <td class="whitespace-nowrap">
+                    <span v-if="tokenCellPrice(item, 'output_price') === '0'" class="font-medium text-success-600">{{ t('models.free') }}</span>
+                    <span v-else-if="tokenCellPrice(item, 'output_price') === '-'" class="text-fg-muted">-</span>
+                    <span v-else>¥{{ tokenCellPrice(item, 'output_price') }}</span>
+                  </td>
+                  <td class="whitespace-nowrap">
+                    <template v-if="tokenCellPrice(item, 'cache_read_price') === '-' && tokenCellPrice(item, 'cache_write_price') === '-'">
+                      <span class="text-fg-muted">-</span>
+                    </template>
+                    <template v-else>
+                      <span v-if="tokenCellPrice(item, 'cache_read_price') === '0'" class="font-medium text-success-600">{{ t('models.free') }}</span>
+                      <span v-else-if="tokenCellPrice(item, 'cache_read_price') === '-'" class="text-fg-muted">-</span>
+                      <span v-else>¥{{ tokenCellPrice(item, 'cache_read_price') }}</span>
+                      <span class="mx-1 text-tertiary">/</span>
+                      <span v-if="tokenCellPrice(item, 'cache_write_price') === '0'" class="font-medium text-success-600">{{ t('models.free') }}</span>
+                      <span v-else-if="tokenCellPrice(item, 'cache_write_price') === '-'" class="text-fg-muted">-</span>
+                      <span v-else>¥{{ tokenCellPrice(item, 'cache_write_price') }}</span>
+                    </template>
+                  </td>
+                </template>
+
+                <template v-else>
+                  <td colspan="2" class="whitespace-nowrap">
+                    <span v-if="nonTokenCellPrice(item) === '0'" class="font-medium text-success-600">{{ t('models.free') }}</span>
+                    <span v-else-if="nonTokenCellPrice(item) === '-'" class="text-fg-muted">-</span>
+                    <span v-else>¥{{ nonTokenCellPrice(item) }} {{ nonTokenUnit(item.billing_mode) }}</span>
+                  </td>
+                  <td class="text-fg-muted">-</td>
+                </template>
+
+                <td class="whitespace-nowrap">
+                  <span
+                    :class="[
+                      'inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-caption font-medium',
+                      item.available ? 'bg-success-50 text-success-600' : 'bg-ink-100 text-fg-muted'
+                    ]"
+                  >
+                    <span :class="['h-1.5 w-1.5 rounded-full', item.available ? 'bg-success-500' : 'bg-ink-400']" />
+                    <span>{{ item.available ? t('models.statusAvailable') : t('models.statusUnavailable') }}</span>
+                  </span>
+                </td>
+
+                <td class="whitespace-nowrap text-right">
+                  <RouterLink :to="{ name: 'model-detail', params: { code: item.code } }" class="gx-link text-caption font-medium">
+                    {{ t('models.actionDetail') }}
+                  </RouterLink>
+                  <span class="mx-1.5 text-border">·</span>
+                  <RouterLink
+                    v-if="item.available && modelPlaygroundMode(item)"
+                    :to="{ path: '/playground', query: { model: item.code } }"
+                    class="gx-link text-caption font-medium"
+                  >
+                    {{ t('models.actionTry') }}
+                  </RouterLink>
+                  <span v-else class="text-caption text-tertiary">
+                    {{ !item.available ? t('models.statusUnavailable') : t('models.apiOnly') }}
+                  </span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
     </template>
   </Page>
 </template>
@@ -249,7 +278,7 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
 import { getOwnCatalog, type CallableModel } from '@/api/modelPlaza'
-import { GxButton, GxEmptyState, GxSearchInput, GxSelect, GxSkeleton, GxTag } from '@/components/base'
+import { GxButton, GxEmptyState, GxSearchInput, GxSelect, GxSkeleton } from '@/components/base'
 import { GxIcon } from '@/components/icons'
 import { Page, TableEmpty } from '@/components/house'
 import { useAsyncResource } from '@/composables/useAsyncResource'
@@ -259,8 +288,8 @@ import {
   formatContextWindow,
   formatYuanPerMillion,
   formatYuanPerRequest,
-  groupModelsByVendor,
   modelPlaygroundMode,
+  vendorBadgeClass,
   vendorGlyph
 } from './callExamples'
 
@@ -270,13 +299,11 @@ const catalog = useAsyncResource((signal) => getOwnCatalog(signal))
 const items = computed(() => catalog.data.value?.items ?? [])
 const availableCount = computed(() => items.value.filter((m) => m.available).length)
 
+const viewMode = ref<'cards' | 'table'>('cards')
 const keyword = ref('')
 const selectedType = ref('')
 const selectedVendor = ref('')
 const selectedStatus = ref('')
-const activeAnchor = ref<'list' | 'compare'>('list')
-const listSectionRef = ref<HTMLElement | null>(null)
-const compareSectionRef = ref<HTMLElement | null>(null)
 
 const modelTypeLabel = (mt: string) => (te(`catalogAdmin.modelType.${mt}`) ? t(`catalogAdmin.modelType.${mt}`) : mt)
 
@@ -325,19 +352,11 @@ const filtered = computed(() => {
   })
 })
 
-const vendorGroups = computed(() => groupModelsByVendor(filtered.value, t('models.otherVendor')))
-
 function resetFilters() {
   keyword.value = ''
   selectedType.value = ''
   selectedVendor.value = ''
   selectedStatus.value = ''
-}
-
-function scrollToSection(target: 'list' | 'compare') {
-  activeAnchor.value = target
-  const el = target === 'list' ? listSectionRef.value : compareSectionRef.value
-  el?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
 }
 
 const isTokenModel = (item: CallableModel) => !item.billing_mode || item.billing_mode === 'token'
