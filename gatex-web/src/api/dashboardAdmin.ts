@@ -532,3 +532,42 @@ export async function getLiveDashboard(p: { model?: string; window_minutes?: num
   }
 }
 
+
+/**
+ * 任务类型 (GET /gatex/admin/dashboard/tasks, usage.TaskStats): the window's usage split by the task label the gateway
+ * stores with every call (backend/internal/gatex/tasktag, docs/gatex/design/task-tagging.md). Cost is `actual_cost`,
+ * tokens the dashboard's total. `unknown` counts the labelled rows only: `macro_unknown` the rows no rule recognised,
+ * `sub_unknown` the rows whose task within the category is unknown (macro_unknown included) — the share a stage 2 LLM
+ * classifier would label. `unlabelled`: rows without a label (before tagging existed, tagging off, or calls without a
+ * client request id such as WebSocket turns and batch settlements).
+ */
+export interface TaskFigures {
+  requests: number
+  total_tokens: number
+  actual_cost: number
+}
+export interface TaskModel extends TaskFigures {
+  model: string
+}
+/** `tag` is `macro:sub`, e.g. `software:debugging`; at most 5 models, by cost. */
+export interface TaskTagStat extends TaskFigures {
+  macro: string
+  tag: string
+  models: TaskModel[]
+}
+export interface TaskMacroStat extends TaskFigures {
+  macro: string
+}
+export interface TaskStats {
+  total: TaskFigures
+  labelled: TaskFigures
+  unlabelled: TaskFigures
+  unknown: { macro_unknown: TaskFigures; sub_unknown: TaskFigures }
+  macros: TaskMacroStat[]
+  tags: TaskTagStat[]
+}
+
+export async function getTaskStats(p: DashboardWindow & DashboardFilter, signal?: AbortSignal): Promise<TaskStats> {
+  const data = (await http.get<TaskStats>(`${BASE}/tasks`, { params: withZone(p), signal })).data
+  return { ...data, macros: data.macros ?? [], tags: (data.tags ?? []).map((t) => ({ ...t, models: t.models ?? [] })) }
+}

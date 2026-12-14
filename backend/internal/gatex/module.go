@@ -41,6 +41,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/store"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/subplans"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/syssettings"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/tasktag"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/teamsvc"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/usage"
 	servermiddleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -160,6 +161,10 @@ type Options struct {
 	// RequestLog configures the gateway request-body log (off by default). A
 	// misconfiguration leaves it off; it never stops the server.
 	RequestLog reqlog.Config
+	// TaskTag configures the task labels of the gateway requests
+	// (gatex_response_ids.task_*, tasktag). The zero value is off; the deployed
+	// default (wire.go) is stage 1 on, stage 2 off.
+	TaskTag tasktag.Config
 	// LogMirror is the deployment configuration of the site log mirror (off by
 	// default; the platform administrator can switch it at runtime). It is
 	// independent of RequestLog.
@@ -283,6 +288,9 @@ type Module struct {
 	// responseTap feeds responses while the request log does not run (its own
 	// tap does while it runs); nil without responses.
 	responseTap *reqlog.ResponseTap
+	// tagger labels the task of every recorded call (both taps); nil while
+	// task tagging is off.
+	tagger *tasktag.Tagger
 	// retentionStore holds the body-log retention policy and round state (nil
 	// in unit tests without a database); retention runs the daily rounds while
 	// the request log is on.
@@ -876,6 +884,7 @@ func (m *Module) startRequestLog() {
 		// While it runs, the request log's tap records the call lists' rows
 		// (installGatewayTap puts it in responseTap's place).
 		svc.SetResponseSink(m.responses)
+		svc.SetTagger(m.tagger)
 	}
 	svc.Start()
 	m.reqlog = svc
@@ -904,8 +913,30 @@ func (m *Module) startResponses() {
 	}
 	m.responses = reqlog.NewResponseStore(m.deps.DB, m.log)
 	m.responses.Start()
+	m.tagger = m.newTagger()
 	m.responseTap = reqlog.NewResponseTap(m.responses)
+	m.responseTap.SetTagger(m.tagger)
 	m.installGatewayTap()
+}
+
+// newTagger builds the task tagger of the options (nil while off). Stage 2 (an
+// LLM classifier for the requests the rules leave unknown) is configuration
+// only in this version: it is validated and reported, never run.
+func (m *Module) newTagger() *tasktag.Tagger {
+	cfg := m.opt.TaskTag
+	if !cfg.Enabled {
+		return nil
+	}
+	if cfg.LLM.Enabled {
+		if err := cfg.Validate(); err != nil {
+			m.log.Error("gatex: task tagging stage 2 (llm) is misconfigured", "error", err)
+		} else {
+			m.log.Warn("gatex: task tagging stage 2 (llm) is enabled but not available in this version; only the rules label requests",
+				"sample_rate", cfg.LLM.SampleRate)
+		}
+	}
+	m.log.Info("gatex: task tagging enabled", "rules_version", tasktag.Version)
+	return tasktag.New(cfg, nil)
 }
 
 // stopResponses stops the bodiless tap and writes what is queued (bounded by

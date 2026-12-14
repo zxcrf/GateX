@@ -25,6 +25,8 @@
       </div>
     </OpsPanels>
 
+    <TaskSplit :state="tasks" @retry="loadTasks" />
+
     <UsageRanking :load="loadRanking" :reload-key="rankKey" :export-label="rankExportLabel" :export-zone="getZone()" @open="openRanked" @busy="(b: boolean) => !b && (rankRefreshing = false)" />
 
     <SouthSection :range="range" :granularity="granularity" :refresh-token="opsToken" :models="models.data" :models-loading="models.loading" :preferred="model" :live="live.state.data" />
@@ -36,7 +38,7 @@ import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { getPlatformStats, type PlatformModelStat, type PlatformStats, type PlatformTrendPoint } from '@/api/adminDashboard'
-import { getActiveMembers, getLatencySummary, getLatencyTrend, type ActiveMembers, type LatencySummary, type LatencyTrend } from '@/api/dashboardAdmin'
+import { getActiveMembers, getLatencySummary, getLatencyTrend, getTaskStats, type ActiveMembers, type LatencySummary, type LatencyTrend, type TaskStats } from '@/api/dashboardAdmin'
 import { getPlatformRanking, type RankingItem, type RankingQuery } from '@/api/usageRanking'
 import { Page } from '@/components/house'
 import { loaded, type Loaded } from '@/views/platform/ops/loaded'
@@ -48,6 +50,7 @@ import { runPanel, type PanelView } from './panel'
 import { useLiveDashboard } from './useLiveDashboard'
 import DashFilterBar from './parts/DashFilterBar.vue'
 import ModelDistribution from './parts/ModelDistribution.vue'
+import TaskSplit from './parts/TaskSplit.vue'
 import OpsPanels from './parts/OpsPanels.vue'
 import SouthSection from './parts/SouthSection.vue'
 import RangeMetrics from './parts/RangeMetrics.vue'
@@ -96,13 +99,14 @@ const trend = reactive(loaded<PlatformTrendPoint[]>())
 const summary = reactive(loaded<LatencySummary>())
 const latTrend = reactive(loaded<LatencyTrend>())
 const models = reactive(loaded<PlatformModelStat[]>())
+const tasks = reactive(loaded<TaskStats>())
 /** Bumped to make the ops panels (which read on their own) read again with a fixed window. */
 const opsToken = ref(0)
 /** Bumped by a refresh to make the ranking (which reads on its own) read again. */
 const rankToken = ref(0)
 /** A refresh is waiting for the ranking's read (its own searches and pages do not spin the refresh button). */
 const rankRefreshing = ref(false)
-const panels = (): Array<Loaded<unknown>> => [stats, active, trend, summary, latTrend, models]
+const panels = (): Array<Loaded<unknown>> => [stats, active, trend, summary, latTrend, models, tasks]
 const busy = computed(() => rankRefreshing.value || panels().some((p) => p.loading))
 const failed = (): string => t('house.list.loadFailed')
 
@@ -137,6 +141,8 @@ const loadLatTrend = () => runPanel(latTrend, (s) => getLatencyTrend({ ...gatexW
 /** The split of every model: the window's figures, the distribution and the candidates of the model filter. */
 const loadModels = () => runPanel(models, (s) => readModels(range.value, {}, s), failed(), { cache: modelsCache, key: windowKey(range.value) })
 const loadPrevModels = () => runPanel(prevModels, (s) => readModels(prevWindow.value, {}, s), failed(), { cache: modelsCache, key: windowKey(prevWindow.value) })
+/** 任务类型: the window's task split, narrowed by the model. */
+const loadTasks = () => runPanel(tasks, (s) => getTaskStats({ ...gatexWindow(range.value), ...scope() }, s), failed())
 /** 用量排行 reads on its own (UsageRanking); the window and the model narrow it, and a change of either reads page 1 again. */
 const loadRanking = (q: RankingQuery, s: AbortSignal) => getPlatformRanking({ ...gatexWindow(range.value), ...scope(), ...q }, s)
 const rankKey = computed(() => `${windowKey(range.value)}|${model.value}|${rankToken.value}`)
@@ -153,6 +159,7 @@ function loadWindow(): void {
   void loadModels()
   void loadPrevModels()
   void loadPrevSummary()
+  void loadTasks()
 }
 
 void loadStats()
@@ -168,6 +175,7 @@ watch([range, granularity, model], ([r, g, m], [pr, pg, pm]) => {
   if (m !== pm) {
     void loadSummary()
     void loadPrevSummary()
+    void loadTasks()
   }
 })
 onBeforeUnmount(() => [...panels(), prevModels, prevSummary].forEach((p) => (p as Loaded<unknown>).controller?.abort()))

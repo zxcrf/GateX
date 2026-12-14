@@ -141,6 +141,22 @@ func (a *API) dashboardModels(c *gin.Context) {
 	})
 }
 
+// dashboardTasks answers the task split of the window (usage.TaskStats): the
+// task labels of the calls (tasktag), their models, and the unknown share.
+func (a *API) dashboardTasks(c *gin.Context) {
+	start, end, loc, ok := dashboardRange(c)
+	if !ok {
+		return
+	}
+	f, ok := dashboardFilter(c)
+	if !ok {
+		return
+	}
+	a.dashboardServe(c, dashboardKey("tasks", start, end, loc, f), func(ctx context.Context) (any, error) {
+		return a.d.Usage.TaskStats(ctx, start, end, f)
+	})
+}
+
 // queryGranularity reads the optional granularity of a trend read: day (the
 // default), hour or minute; anything else is a 400. Whether the range allows it
 // (hours at most 7 days, minutes at most 24 hours) is the service's

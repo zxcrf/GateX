@@ -123,6 +123,9 @@ export function rows(from: number, to: number, zone: string): Row[] {
 }
 
 const tokensOf = (r: Row): number => r.input + r.output + r.cacheCreation + r.cacheRead
+/** A made-up task label of a mock row (tasktag's "macro:sub"), steady per row; '' = unlabelled. */
+const MOCK_TASKS = ['software:implementation', 'software:debugging', 'software:unknown', 'software:code_review', 'writing:translation', 'data:extraction', 'unknown:unknown', 'information:summarization', 'assistance:unknown', '']
+const taskOf = (r: Row): string => MOCK_TASKS[(Math.floor(r.at / 3600000) * 7 + r.key * 3 + r.model.length + Math.floor(r.input / 100)) % MOCK_TASKS.length]
 const round2 = (v: number): number => Math.round(v * 100) / 100
 
 interface Filter {
@@ -366,6 +369,39 @@ export function dashboardRoutes(ctx: DashboardCtx): Record<string, Handler> {
         }))
         .sort((a, b) => b.total_tokens - a.total_tokens || a.model.localeCompare(b.model))
       return { models, start_date: dayText(start, zone), end_date: dayText(end - 1, zone) }
+    },
+
+    /** The task split of [start, end) (usage.TaskStats): every mock row gets a label from taskOf, some none. */
+    'GET /gatex/admin/dashboard/tasks': (c) => {
+      const { start, end, zone } = gatexWindow(c)
+      type Fig = { requests: number; total_tokens: number; actual_cost: number }
+      const fig = (list: Row[]): Fig => ({ requests: list.length, total_tokens: sum(list, tokensOf), actual_cost: round2(sum(list, (r) => r.actual)) })
+      const byCost = <T extends Fig>(a: T & { k: string }, b: T & { k: string }) => b.actual_cost - a.actual_cost || b.requests - a.requests || a.k.localeCompare(b.k)
+      const all = rows(start, end, zone).filter((x) => matches(x, filterOf(c)))
+      const labelled = all.filter((r) => taskOf(r) !== '')
+      const byTag = new Map<string, Row[]>()
+      for (const r of labelled) byTag.set(taskOf(r), [...(byTag.get(taskOf(r)) ?? []), r])
+      const macroOf = (tag: string) => tag.split(':')[0]
+      const byMacro = new Map<string, Row[]>()
+      for (const r of labelled) byMacro.set(macroOf(taskOf(r)), [...(byMacro.get(macroOf(taskOf(r))) ?? []), r])
+      const tags = [...byTag.entries()]
+        .map(([tag, list]) => {
+          const byModel = new Map<string, Row[]>()
+          for (const r of list) byModel.set(r.model, [...(byModel.get(r.model) ?? []), r])
+          const models = [...byModel.entries()].map(([model, l]) => ({ k: model, model, ...fig(l) })).sort(byCost).slice(0, 5).map(({ k: _k, ...m }) => m)
+          return { k: tag, macro: macroOf(tag), tag, ...fig(list), models }
+        })
+        .sort(byCost)
+        .map(({ k: _k, ...t }) => t)
+      const macros = [...byMacro.entries()].map(([macro, list]) => ({ k: macro, macro, ...fig(list) })).sort(byCost).map(({ k: _k, ...m }) => m)
+      return {
+        total: fig(all),
+        labelled: fig(labelled),
+        unlabelled: fig(all.filter((r) => taskOf(r) === '')),
+        unknown: { macro_unknown: fig(labelled.filter((r) => taskOf(r).startsWith('unknown:'))), sub_unknown: fig(labelled.filter((r) => taskOf(r).endsWith(':unknown'))) },
+        macros,
+        tags
+      }
     },
 
     /**

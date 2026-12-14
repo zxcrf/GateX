@@ -9,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/Wei-Shaw/sub2api/internal/gatex/tasktag"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	servermiddleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -125,6 +126,10 @@ type document struct {
 // tap is installed.
 func (s *Service) SetResponseSink(sink ResponseSink) { s.sink = sink }
 
+// SetTagger makes the tap label the task of every request it hands to the
+// sink (see tasktag). It must be called before the tap is installed.
+func (s *Service) SetTagger(t *tasktag.Tagger) { s.tagger = t }
+
 // Tap wraps the first shared middleware of a gateway chain (ClientRequestID,
 // which runs the rest of the chain through c.Next): it tees the response while
 // the chain runs and queues one document when it returns. It never changes the
@@ -208,7 +213,7 @@ func (s *Service) finish(c *gin.Context, tee *teeWriter, start time.Time, bodyDe
 		// The response id, the status and whether the client left are
 		// metadata of the call, recorded whatever becomes of the document
 		// (capture_errors included).
-		recordResponse(s.sink, c, tee, resp, completedAt)
+		recordResponse(s.sink, s.tagger, c, tee, resp, completedAt)
 	}
 	apiKey, id, ok := s.loggable(c, status)
 	if !ok {

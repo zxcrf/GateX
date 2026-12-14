@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import { cleanup } from '@/components/base/__tests__/real'
-import { getLatencySummary, getLatencyTrend, getModelStats } from '@/api/dashboardAdmin'
+import { getLatencySummary, getLatencyTrend, getModelStats, getTaskStats } from '@/api/dashboardAdmin'
 import { getPlatformRanking } from '@/api/usageRanking'
 import { getPlatformTrend } from '@/api/adminDashboard'
 import { setMockFault } from '@/api/mock'
@@ -1307,5 +1307,44 @@ describe('PlatformDashboardView: a block fails on its own', () => {
     expect($('[data-test=dash-latency-none]')).not.toBeNull()
     expect(text('[data-test=dash-card-isl]')).toContain('— / —')
     expect(document.body.textContent).not.toMatch(/NaN|undefined/)
+  })
+})
+
+describe('PlatformDashboardView: 任务类型', () => {
+  const pct = (part: number, whole: number) => `${((part / whole) * 100).toFixed(1)}%`
+
+  it('reads the window once and shows how far the rules got: the unknown shares are of the labelled calls, the coverage of every call', async () => {
+    await mount()
+    expect(gxw('tasks')).toHaveLength(1)
+    const d = await getTaskStats(WIN)
+    expect(d.labelled.requests).toBeGreaterThan(0)
+    expect(text('[data-test=dash-tasks-sub-unknown]')).toContain(pct(d.unknown.sub_unknown.requests, d.labelled.requests))
+    expect(text('[data-test=dash-tasks-sub-unknown]')).toContain(`按费用 ${pct(d.unknown.sub_unknown.actual_cost, d.labelled.actual_cost)}`)
+    expect(text('[data-test=dash-tasks-macro-unknown]')).toContain(pct(d.unknown.macro_unknown.requests, d.labelled.requests))
+    expect(text('[data-test=dash-tasks-labelled]')).toContain(pct(d.labelled.requests, d.total.requests))
+    // One row per task, by cost, named in Chinese; the unknown ones dimmed.
+    const rows = $$('[data-test=dash-tasks-row]')
+    expect(rows).toHaveLength(d.tags.length)
+    expect(rows[0]!.textContent).toContain(String(d.tags[0]!.requests))
+    // Every task named in Chinese (macro · sub), never the raw label.
+    for (const r of rows) expect(r.querySelector('td')!.textContent).toMatch(/^\s*[\u4e00-\u9fa5]+ · [\u4e00-\u9fa5]+\s*$/)
+    const unknownRow = rows.find((r) => r.textContent!.includes('细类未知'))
+    expect(unknownRow?.className).toContain('text-tertiary')
+    expect(document.body.textContent).not.toMatch(/NaN|undefined/)
+  })
+
+  it('the model narrows the task split', async () => {
+    await mount(`${DAY}&model=gpt-5`)
+    expect(gxw('tasks').map((c) => c.params.model)).toEqual(['gpt-5'])
+    const d = await getTaskStats({ ...WIN, model: 'gpt-5' })
+    expect($$('[data-test=dash-tasks-row]')).toHaveLength(d.tags.length)
+  })
+
+  it('fails alone, with a retry', async () => {
+    await mount(DAY, () => setMockFault({ method: 'GET', path: '/gatex/admin/dashboard/tasks', status: 500, body: { code: 500, message: 'boom' }, times: 1 }))
+    expect($('[data-test=dash-tasks-error]')).not.toBeNull()
+    expect($('[data-test=dash-total]')).not.toBeNull()
+    click(btn('重试', $('[data-test=dash-tasks-error]')!))
+    await waitFor(() => !!$('[data-test=dash-tasks-table]'))
   })
 })
