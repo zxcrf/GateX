@@ -1,5 +1,6 @@
 import { createI18n } from 'vue-i18n'
 import catalogAdmin, { catalogApiErrors } from './catalog-zh-CN'
+import callTrace, { callTraceApiErrors } from './callTrace-zh-CN'
 import higress from './higress-zh-CN'
 import modelGrants from './modelGrants-zh-CN'
 import qos, { qosApiErrors } from './qos-zh-CN'
@@ -15,7 +16,8 @@ export const i18n = createI18n({
   messages: {
     'zh-CN': {
       ...zhCN,
-      apiError: { ...zhCN.apiError, ...catalogApiErrors, ...routingPolicyApiErrors, ...qosApiErrors },
+      apiError: { ...zhCN.apiError, ...catalogApiErrors, ...routingPolicyApiErrors, ...qosApiErrors, ...callTraceApiErrors },
+      callTrace,
       routing,
       routingPolicies,
       qos,

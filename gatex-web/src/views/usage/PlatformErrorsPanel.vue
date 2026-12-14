@@ -83,7 +83,20 @@
           <template #cell-phase="{ row }"><span class="block truncate" :title="row.type ? `${t('usageAll.errors.type')}：${row.type}` : undefined" data-test="error-phase">{{ phaseText(row.phase) }}</span></template>
           <template #cell-message="{ row }"><span class="block max-w-[320px] truncate text-fg-muted" :title="row.message">{{ row.message }}</span></template>
           <template #cell-actions="{ row }">
-            <RowDetailButton data-test="error-detail" @click="openId = row.id" />
+            <div class="inline-flex items-center gap-0.5">
+              <RowDetailButton data-test="error-detail" @click="openId = row.id" />
+              <GxButton
+                v-if="traceRequestIdOf(row)"
+                variant="text"
+                size="sm"
+                :aria-label="t('callTrace.entry.label')"
+                :title="t('callTrace.entry.label')"
+                data-test="error-trace"
+                @click="openTrace(traceRequestIdOf(row))"
+              >
+                <template #icon><GxIcon name="branch" /></template>
+              </GxButton>
+            </div>
           </template>
           <template #empty><TableEmpty :error="list.error.value" :filtered="list.filtered.value" :title="t('usageAll.errors.empty')" @retry="list.reload" @reset="list.reset()" /></template>
         </GxDataTable>
@@ -92,22 +105,31 @@
     </template>
 
     <OpsErrorDetailDrawer :show="openId !== null" kind="request" :id="openId" @close="openId = null" @refused="onRefused" />
+
+    <CallTraceDrawer
+      :show="traceDrawer.open"
+      :request-id="traceDrawer.requestId"
+      scope="platform"
+      @close="traceDrawer.open = false"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { errorKey } from '@/api/errors'
 import { listOpsErrors } from '@/api/ops'
 import { listAllGroups } from '@/api/team'
-import { GxAlert, GxDataTable, GxInput, GxPagination, GxSelect, GxTag, type Column } from '@/components/base'
+import { GxAlert, GxButton, GxDataTable, GxInput, GxPagination, GxSelect, GxTag, type Column } from '@/components/base'
 import { formatDateTime, RowDetailButton, TableEmpty } from '@/components/house'
+import { GxIcon } from '@/components/icons'
 import { useAsyncResource } from '@/composables/useAsyncResource'
 import { useListPage } from '@/composables/useListPage'
 import OpsErrorDetailDrawer from '@/views/platform/ops/OpsErrorDetailDrawer.vue'
 import PersonCell from '@/views/platform/ops/PersonCell.vue'
 import { useOpsPeople } from '@/views/platform/ops/people'
+import CallTraceDrawer from './CallTraceDrawer.vue'
 import FitFilterBar from './FitFilterBar.vue'
 import type { FitField } from './fitFilter'
 import InstantRangePicker from './InstantRangePicker.vue'
@@ -133,6 +155,13 @@ const num = (v: unknown): number | null => (typeof v === 'number' ? v : null)
 /** The ops log is off (OPS_DISABLED), from the list or from the detail. */
 const disabled = ref(false)
 const openId = ref<number | null>(null)
+const traceDrawer = reactive<{ open: boolean; requestId: string }>({ open: false, requestId: '' })
+const traceRequestIdOf = (row: { client_request_id?: string; request_id?: string }): string => (row.client_request_id || row.request_id || '').trim()
+function openTrace(requestId: string): void {
+  if (!requestId) return
+  traceDrawer.requestId = requestId
+  traceDrawer.open = true
+}
 
 /**
  * The instant the open window ends at, frozen when the query is applied (`fresh`, or filters not seen before) and

@@ -170,7 +170,20 @@
           </GxTooltip>
         </span>
 
-        <RowDetailButton v-else-if="c.key === 'actions'" data-test="usage-detail" @click="emit('detail', row)" />
+        <div v-else-if="c.key === 'actions'" class="inline-flex items-center gap-0.5">
+          <RowDetailButton data-test="usage-detail" @click="emit('detail', row)" />
+          <GxButton
+            v-if="showTrace && traceId(row.request_id)"
+            variant="text"
+            size="sm"
+            :aria-label="t('callTrace.entry.label')"
+            :title="t('callTrace.entry.label')"
+            data-test="usage-trace"
+            @click="emit('trace', row)"
+          >
+            <template #icon><GxIcon name="branch" /></template>
+          </GxButton>
+        </div>
       </div>
     </template>
     <template #empty><slot name="empty" /></template>
@@ -181,7 +194,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { UsageRecord } from '@/api/usageRecords'
-import { GxDataTable, GxTag, GxTooltip, type Column } from '@/components/base'
+import { GxButton, GxDataTable, GxTag, GxTooltip, type Column } from '@/components/base'
 import { CopyButton, formatDateTime, formatNumber, RowDetailButton } from '@/components/house'
 import { GxIcon } from '@/components/icons'
 import { cacheUsage, hitRateText, usedCache, type CacheUsage } from './cacheUsage'
@@ -197,8 +210,8 @@ import { durationSeverity, firstTokenSeverity, formatDuration, LATENCY_BAR, LATE
  * hit rate under them when the call used it, the split on hover; the cost shows its breakdown on hover. Only the time sorts
  * (the order of the server). A value the row does not have is AIStack's —.
  */
-const props = defineProps<{ rows: UsageRecord[]; loading?: boolean; api: ColumnSettingsApi; order: 'asc' | 'desc' }>()
-const emit = defineEmits<{ (e: 'detail', row: UsageRecord): void; (e: 'sort', order: 'asc' | 'desc'): void }>()
+const props = defineProps<{ rows: UsageRecord[]; loading?: boolean; api: ColumnSettingsApi; order: 'asc' | 'desc'; showTrace?: boolean }>()
+const emit = defineEmits<{ (e: 'detail', row: UsageRecord): void; (e: 'trace', row: UsageRecord): void; (e: 'sort', order: 'asc' | 'desc'): void }>()
 const { t, te } = useI18n()
 
 /** GxDataTable's switch: a table from md up, cards below (its own media query). */
