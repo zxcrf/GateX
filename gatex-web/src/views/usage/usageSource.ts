@@ -19,6 +19,7 @@ import {
 } from '@/api/usageRecords'
 import { formatDate } from '@/components/house'
 import { i18n } from '@/i18n'
+import { CLOCK_RESYNC_THRESHOLD_MS, hasServerClock, serverNow } from '@/utils/serverClock'
 import type { UsageScope } from './platformColumns'
 import {
   browserTimezone,
@@ -249,7 +250,7 @@ export function checkedWindow(range: InstantRange, now: Date): { from: Date; to:
 const optNum = (v: number | null): number | undefined => (v === null ? undefined : v)
 
 /** The query of GET /gatex/admin/usage-records for the applied filters (no paging), the open window ending at `now`. */
-export function toPlatformParams(f: PlatformUsageFilterValues, now = new Date()): PlatformUsageParams {
+export function toPlatformParams(f: PlatformUsageFilterValues, now = serverNow()): PlatformUsageParams {
   const w = checkedWindow(f.time, now)
   return {
     start: w.from.toISOString(),
@@ -298,6 +299,18 @@ export function platformUsageSource(): UsageSource<PlatformUsageFilterValues> {
   let frozen: { query: string; now: Date; total: number | undefined } | null = null
   /** The instant the list's last query took its window from, set before it asks: the cards read the same window. */
   let latest: { query: string; now: Date } | null = null
+  let resynced: { query: string; fromMs: number; to: Date } | null = null
+
+  function reanchoredNow(query: string, oldNow: Date, openEnd: boolean, hadClock: boolean): Date | null {
+    if (!openEnd || hadClock || !hasServerClock()) return null
+    if (resynced?.query === query && resynced.fromMs === oldNow.getTime()) return resynced.to
+    const syncedNow = serverNow()
+    if (Math.abs(syncedNow.getTime() - oldNow.getTime()) <= CLOCK_RESYNC_THRESHOLD_MS) return null
+    resynced = { query, fromMs: oldNow.getTime(), to: syncedNow }
+    latest = { query, now: syncedNow }
+    return syncedNow
+  }
+
   return {
     scope: 'all',
     paging: 'cursor',
@@ -309,13 +322,27 @@ export function platformUsageSource(): UsageSource<PlatformUsageFilterValues> {
       // (neither depends on the order, so the export, always newest first, shares them with an oldest-first table).
       const query = JSON.stringify(q.filters)
       const first = q.cursor === null
-      const now = (first && q.fresh) || frozen?.query !== query ? new Date() : frozen!.now
+      const hadClock = hasServerClock()
+      const openEnd = !q.filters.time.to
+      if (hadClock && q.fresh) resynced = null
+      let now = (first && q.fresh) || frozen?.query !== query ? serverNow() : frozen!.now
       latest = { query, now }
-      const filters = toPlatformParams(q.filters, now)
-      const res = await listPlatformUsageRecords(
+      let filters = toPlatformParams(q.filters, now)
+      let res = await listPlatformUsageRecords(
         { ...filters, sort_order: q.sort.order, cursor: q.cursor ?? undefined, page_size: Math.min(q.pageSize, 100), with_total: first || undefined },
         q.signal
       )
+      if (first) {
+        const synced = reanchoredNow(query, now, openEnd, hadClock)
+        if (synced) {
+          now = synced
+          filters = toPlatformParams(q.filters, now)
+          res = await listPlatformUsageRecords(
+            { ...filters, sort_order: q.sort.order, cursor: undefined, page_size: Math.min(q.pageSize, 100), with_total: true },
+            q.signal
+          )
+        }
+      }
       if (first || frozen?.query !== query) frozen = { query, now, total: res.total }
       const total = frozen.total
       return { items: res.items.map(fromPlatformRecord), nextCursor: res.has_more && res.next_cursor ? res.next_cursor : null, ...(total === undefined ? {} : { total }) }
@@ -323,11 +350,18 @@ export function platformUsageSource(): UsageSource<PlatformUsageFilterValues> {
     /** GET /gatex/admin/usage-records/summary over the list's window (its frozen instant) and filters. */
     async stats(f, signal) {
       const query = JSON.stringify(f)
-      const now = latest?.query === query ? latest.now : frozen?.query === query ? frozen.now : new Date()
-      return fromSummary(await getPlatformUsageSummary(toPlatformParams(f, now), signal))
+      const hadClock = hasServerClock()
+      const openEnd = !f.time.to
+      const now = latest?.query === query ? latest.now : frozen?.query === query ? frozen.now : serverNow()
+      let res = await getPlatformUsageSummary(toPlatformParams(f, now), signal)
+      const synced = reanchoredNow(query, now, openEnd, hadClock)
+      if (synced) {
+        res = await getPlatformUsageSummary(toPlatformParams(f, synced), signal)
+      }
+      return fromSummary(res)
     },
     range: (f) => {
-      const w = effectiveInstants(f.time, frozen?.now ?? new Date())
+      const w = effectiveInstants(f.time, frozen?.now ?? serverNow())
       return { from: formatDate(w.from), to: formatDate(new Date(w.to.getTime() - 1000)) }
     }
   }

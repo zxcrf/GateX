@@ -7,6 +7,7 @@ import { refreshAuthTokens } from '../tokenRefresh'
 import { getAPIBaseURL, setAPIBaseURL } from '../url'
 import * as storage from '@/session/storage'
 import { getEpoch, useSessionStore } from '@/stores/session'
+import { hasServerClock, resetServerClock, serverClockOffsetMs } from '@/utils/serverClock'
 import { currentMember, selectTeamResp, teamContext } from './fixtures'
 
 type Reply = { status?: number; data?: unknown; headers?: Record<string, string> }
@@ -52,6 +53,7 @@ function seedSession() {
 
 beforeEach(() => {
   localStorage.clear()
+  resetServerClock()
   calls.length = 0
   epoch = 0
   handlers = {}
@@ -68,6 +70,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  resetServerClock()
   Object.defineProperty(navigator, 'locks', { configurable: true, value: undefined })
 })
 
@@ -546,5 +549,43 @@ describe('backend error contract', () => {
     expect(errorMessage({ status: 409, code: 409, reason: 'GATEX_SOMETHING_NEW', message: 'something new' })).toBe('something new')
     expect(errorMessage({ status: 500 }, '保存失败')).toBe('保存失败')
     expect(errorMessage(undefined)).toBe('请求失败')
+  })
+
+  describe('server clock synchronisation', () => {
+    it('syncs from X-Server-Time on success and error responses, and falls back to HTTP Date', async () => {
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1_797_252_000_000)
+      try {
+        expect(hasServerClock()).toBe(false)
+        handlers['GET /gatex/team/context'] = () => ({
+          status: 200,
+          headers: { 'x-server-time': String(1_797_252_061_000) },
+          data: { code: 0, message: 'success', data: {} }
+        })
+        await http.get('/gatex/team/context')
+        expect(hasServerClock()).toBe(true)
+        expect(serverClockOffsetMs()).toBe(61_000)
+
+        handlers['GET /gatex/auth/me'] = () => ({
+          status: 500,
+          headers: { 'X-Server-Time': String(1_797_252_015_000) },
+          data: { code: 500, message: 'boom' }
+        })
+        await http.get('/gatex/auth/me').catch(() => undefined)
+        expect(serverClockOffsetMs()).toBe(15_000)
+
+        resetServerClock()
+        const dateHeader = new Date(1_797_252_060_000).toUTCString()
+        handlers['GET /gatex/team/context'] = () => ({
+          status: 200,
+          headers: { date: dateHeader },
+          data: { code: 0, message: 'success', data: {} }
+        })
+        await http.get('/gatex/team/context')
+        expect(hasServerClock()).toBe(true)
+        expect(serverClockOffsetMs()).toBe(61_000)
+      } finally {
+        nowSpy.mockRestore()
+      }
+    })
   })
 })

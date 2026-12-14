@@ -5,6 +5,7 @@
 import axios, { type AxiosError, type AxiosInstance, type AxiosResponse, type InternalAxiosRequestConfig } from 'axios'
 import { i18n } from '@/i18n'
 import { getAuthToken, getGatexSessionToken, getRefreshToken, getUpstreamUser, SHARED_SESSION_TOKEN } from '@/session/storage'
+import { recordServerClock } from '@/utils/serverClock'
 import { refreshAuthTokens } from './tokenRefresh'
 import { getAPIBaseURL } from './url'
 import type { ApiResponse, ApiWarning } from './types'
@@ -23,6 +24,8 @@ declare module 'axios' {
     skipComplianceRedirect?: boolean
     /** Internal: request already replayed once after a 503 GATEX_RETRY. */
     _gatexRetried?: boolean
+    /** Internal: client timestamp when this request attempt was dispatched. */
+    _startedAt?: number
   }
   interface AxiosResponse {
     /** Set for 202 GATEX_PROJECTION_PENDING: success, the data is present, the change converges later. */
@@ -97,6 +100,7 @@ const getUserTimezone = (): string => {
 
 http.interceptors.request.use((config: InternalAxiosRequestConfig) => {
   config.baseURL ??= getAPIBaseURL()
+  config._startedAt = Date.now()
   const url = String(config.url || '')
   if (config._epoch === undefined) config._epoch = hooks.getEpoch()
   if (config.headers && !config.headers.Authorization && !isGatexLoginUrl(url)) {
@@ -232,6 +236,7 @@ async function handleUpstream401(original: InternalAxiosRequestConfig): Promise<
 
 http.interceptors.response.use(
   (response: AxiosResponse) => {
+    recordServerClock(response.headers, { startedAt: response.config?._startedAt })
     const body = response.data as ApiResponse<unknown>
     // A 200 that is not the {code,message,data} envelope (e.g. an HTML fallback page) is an error.
     if (!body || typeof body !== 'object' || !('code' in body)) {
@@ -260,6 +265,7 @@ http.interceptors.response.use(
     if (error.response) {
       const { status, data } = error.response
       const config = error.config as InternalAxiosRequestConfig
+      recordServerClock(error.response.headers, { startedAt: config?._startedAt })
       const url = String(config?.url || '')
       const apiData = (typeof data === 'object' && data !== null ? data : {}) as Record<string, any>
 

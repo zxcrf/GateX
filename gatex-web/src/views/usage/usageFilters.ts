@@ -136,15 +136,17 @@ export const DEFAULT_WINDOW_MS = 24 * 3600 * 1000
 
 /**
  * The window a request carries, as instants [from, to): the server's end is exclusive, a chosen end is inclusive
- * to the second, so it is sent one second later. Open on both ends: the 24 hours up to `now`. Only the start: from
- * there to `now`. Only the end: the 24 hours before it. `now` is the instant the query was applied (the caller
- * freezes it, so paging and the export do not move the window).
+ * to the second, so it is sent one second later. Open on both ends: the 24 hours up to `now` (inclusive of `now`'s
+ * second, i.e., `floor(now) + 1s`, matching an explicit `to` chosen at `now` so freshly recorded rows in the
+ * current second are never excluded). Only the start: from there to `now`'s inclusive end. Only the end: the 24
+ * hours before it. `now` is the instant the query was applied (the caller freezes it, so paging and the export do
+ * not move the window).
  */
 export function effectiveInstants(r: InstantRange, now = new Date()): { from: Date; to: Date } {
   const from = r.from ? parseWallSeconds(r.from) : null
   const to = r.to ? parseWallSeconds(r.to) : null
-  const nowSec = Math.floor(now.getTime() / 1000) * 1000
-  const end = to ? new Date(to.getTime() + 1000) : from && from.getTime() > nowSec ? new Date(from.getTime() + DEFAULT_WINDOW_MS) : new Date(nowSec)
+  const nowEnd = Math.floor(now.getTime() / 1000) * 1000 + 1000
+  const end = to ? new Date(to.getTime() + 1000) : from && from.getTime() >= nowEnd ? new Date(from.getTime() + DEFAULT_WINDOW_MS) : new Date(nowEnd)
   return { from: from ?? new Date(end.getTime() - DEFAULT_WINDOW_MS), to: end }
 }
 

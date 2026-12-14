@@ -129,6 +129,7 @@ import { GxIcon } from '@/components/icons'
 import { resolvedName } from '@/composables/nativeUsers'
 import { useAsyncResource } from '@/composables/useAsyncResource'
 import { useListPage } from '@/composables/useListPage'
+import { CLOCK_RESYNC_THRESHOLD_MS, hasServerClock, serverNow } from '@/utils/serverClock'
 import OpsErrorDetailDrawer from '@/views/platform/ops/OpsErrorDetailDrawer.vue'
 import PersonCell from '@/views/platform/ops/PersonCell.vue'
 import { useOpsPeople } from '@/views/platform/ops/people'
@@ -195,12 +196,12 @@ const list = useListPage({
   sort: { allowed: ['created_at', 'model', 'status_code'], default: { by: 'created_at', order: 'desc' } },
   fetch: async ({ page, pageSize, filters: f, sort, signal, fresh }) => {
     const key = JSON.stringify(f)
-    const now = fresh || frozen?.key !== key ? new Date() : frozen.now
+    const hadClock = hasServerClock()
+    const openEnd = !f.time.to
+    let now = fresh || frozen?.key !== key ? serverNow() : frozen!.now
     frozen = { key, now }
-    // An inverted or too long window (a hand-written URL) is refused here, before any request.
-    const w = checkedWindow(f.time, now)
-    try {
-      const res = await listOpsErrors(
+    const fetchPage = (w: { from: Date; to: Date }) =>
+      listOpsErrors(
         'request',
         {
           start_time: w.from.toISOString(),
@@ -220,6 +221,19 @@ const list = useListPage({
         },
         signal
       )
+    // An inverted or too long window (a hand-written URL) is refused here, before any request.
+    let w = checkedWindow(f.time, now)
+    try {
+      let res = await fetchPage(w)
+      if (fresh && !hadClock && openEnd && hasServerClock()) {
+        const synced = serverNow()
+        if (Math.abs(synced.getTime() - now.getTime()) > CLOCK_RESYNC_THRESHOLD_MS) {
+          now = synced
+          frozen = { key, now }
+          w = checkedWindow(f.time, now)
+          res = await fetchPage(w)
+        }
+      }
       disabled.value = false
       void people.resolve(res.items.map((r) => r.user_id), signal)
       return { items: res.items, total: Number(res.total) || 0 }

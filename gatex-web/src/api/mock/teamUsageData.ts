@@ -180,7 +180,7 @@ function platformRow(raw: TeamUsageRecordRaw, r: UsageRecord, i: number, userId:
     actual_cost: c(raw.actual_cost),
     duration_ms: raw.duration_ms === null ? null : n(raw.duration_ms),
     // ...and not all at the same instant: each row moves back by up to three hours, to the second
-    created_at: new Date(Date.parse(raw.created_at) - (((memberId * 37 + i * 11) % 170) * 60 + ((memberId * 13 + i * 7) % 60)) * 1000).toISOString()
+    created_at: new Date(Date.parse(raw.created_at) - ((((memberId * 37 + i * 11) % 170) * 60 + ((memberId * 13 + i * 7) % 60)) || 30) * 1000).toISOString()
   }
   return {
     ...raw,

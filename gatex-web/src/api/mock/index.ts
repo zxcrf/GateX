@@ -6,6 +6,7 @@
  */
 import axios, { AxiosError, CanceledError, type AxiosAdapter, type AxiosResponse, type InternalAxiosRequestConfig } from 'axios'
 import { http } from '../http'
+import { resetServerClock } from '@/utils/serverClock'
 import type { SubscriptionItem } from '../billing'
 import type { CaptchaChallenge, Membership } from '../types'
 import { MOCK_TOTP_CODE, people, teams, type SeedMember, type SeedPerson } from './seed'
@@ -511,8 +512,24 @@ const routes: Record<string, Handler> = {
   })
 }
 
+let clockOffsetMs: number | null = null
+
+/** Test hook: emit `X-Server-Time` on mock responses shifted by `ms` from `Date.now()`; null disables it. */
+export function setMockServerClockOffset(ms: number | null): void {
+  clockOffsetMs = ms
+}
+
+function hasClockHeader(headers: Record<string, string>): boolean {
+  return Object.keys(headers).some((k) => {
+    const lower = k.toLowerCase()
+    return lower === 'x-server-time' || lower === 'date'
+  })
+}
+
 function respond(config: InternalAxiosRequestConfig, status: number, data: unknown, headers: Record<string, string> = {}): AxiosResponse {
-  return { data, status, statusText: String(status), headers, config }
+  const nextHeaders =
+    clockOffsetMs !== null && !hasClockHeader(headers) ? { 'x-server-time': String(Date.now() + clockOffsetMs), ...headers } : headers
+  return { data, status, statusText: String(status), headers: nextHeaders, config }
 }
 
 export interface MockFault {
@@ -691,6 +708,8 @@ export function resetMockState(): void {
   loginFailures.clear()
   totpLocked = false
   unavailable = false
+  clockOffsetMs = null
+  resetServerClock()
 }
 
 /** Configure the CAPTCHA provider the login challenge reports (null = none configured). */
