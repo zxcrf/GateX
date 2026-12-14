@@ -94,6 +94,9 @@ func TestLoadConfigFromEnv(t *testing.T) {
 	t.Setenv("GATEX_REQUEST_LOG_FLUSH_INTERVAL", "250ms")
 	t.Setenv("GATEX_REQUEST_LOG_BULK_MAX_BYTES", "100000")
 	t.Setenv("GATEX_REQUEST_LOG_CAPTURE_ERRORS", "false")
+	t.Setenv("GATEX_REQUEST_LOG_REQUEST_HEADERS", "User-Agent, X-Trace-Id")
+	t.Setenv("GATEX_REQUEST_LOG_REQUEST_HEADER_PREFIXES", "x-app-")
+	t.Setenv("GATEX_REQUEST_LOG_BODY_SCOPE", "sampled")
 
 	c := LoadConfig(newViper())
 	require.Equal(t, Config{
@@ -103,6 +106,7 @@ func TestLoadConfigFromEnv(t *testing.T) {
 		IndexPattern: "acme-{yyyy.mm}", QueueSize: 16, MaxRequestBytes: 1000, MaxResponseBytes: 2000,
 		InflightBudgetBytes: 3000, FlushInterval: 250 * time.Millisecond, BulkMaxBytes: 100000, CaptureErrors: false,
 		TeamAdminRead: true, legacyPrefix: true,
+		RequestHeaders: []string{"user-agent", "x-trace-id"}, RequestHeaderPrefixes: []string{"x-app-"}, BodyScope: BodyScopeSampled,
 	}, c)
 	require.NoError(t, c.validate())
 	require.Equal(t, "https://es.internal:9200", c.ES.URL, "the trailing slash is dropped")
@@ -254,12 +258,12 @@ func TestRedactHeaders(t *testing.T) {
 	for k, v := range want {
 		wantSize += len(k) + len(v)
 	}
-	got, size := redactHeaders(h, requestHeaderAllowed)
+	got, size := redactHeaders(h, defaultRequestPolicy.allowed)
 	require.Equal(t, want, got)
 	require.Equal(t, wantSize, size, "the reported size is what the budget is charged")
 	got, _ = redactHeaders(h, responseHeaderAllowed)
 	require.Equal(t, map[string]string{"content-type": "application/json", "x-request-id": "r"}, got)
-	got, size = redactHeaders(http.Header{"Authorization": {"x"}}, requestHeaderAllowed)
+	got, size = redactHeaders(http.Header{"Authorization": {"x"}}, defaultRequestPolicy.allowed)
 	require.Nil(t, got)
 	require.Zero(t, size)
 
@@ -272,7 +276,7 @@ func TestRedactHeaders(t *testing.T) {
 	for i := 0; i < 100; i++ {
 		long[fmt.Sprintf("X-Stainless-K%03d", i)] = []string{strings.Repeat("v", 5000)}
 	}
-	got, size = redactHeaders(long, requestHeaderAllowed)
+	got, size = redactHeaders(long, defaultRequestPolicy.allowed)
 	require.Len(t, got, 2+maxPrefixHeaders)
 	require.Len(t, got["user-agent"], maxHeaderValueBytes)
 	require.Len(t, got["anthropic-beta"], maxHeaderValueBytes)
@@ -363,4 +367,44 @@ func TestTemplateName(t *testing.T) {
 		s := &Service{cfg: Config{IndexPattern: pattern}}
 		require.Equal(t, want, s.templateName(), pattern)
 	}
+}
+
+// The request header allowlist is configuration; the declared application
+// headers join it; a sensitive name is never kept, whatever is configured.
+func TestConfiguredRequestHeaders(t *testing.T) {
+	v := viper.New()
+	v.Set(KeyRequestHeaders, "User-Agent, X-Trace-Id, X-Api-Key, Authorization, X-Session-Id, user-agent")
+	v.Set(KeyRequestHeaderPrefixes, []string{"x-app-", "x-auth-"})
+	v.Set(KeyBodyScope, "Sampled")
+	c := LoadConfig(v)
+	require.Equal(t, []string{"user-agent", "x-trace-id", "x-api-key", "authorization", "x-session-id"}, c.RequestHeaders)
+	require.Equal(t, BodyScopeSampled, c.BodyScope)
+	require.NoError(t, c.validateCapture())
+
+	p := newHeaderPolicy(c.RequestHeaders, c.RequestHeaderPrefixes)
+	p.declared = func() []string { return []string{"X-AIStack-Title", "Referer"} }
+	h := http.Header{}
+	for k, val := range map[string]string{
+		"User-Agent": "ua", "X-Trace-Id": "t", "X-Api-Key": "secret", "Authorization": "Bearer x", "X-Session-Id": "s",
+		"X-App-Name": "a", "X-Auth-Token": "x", "X-App-Cookie": "c", "Content-Type": "application/json",
+		"X-Aistack-Title": "工单助手", "Referer": "https://tickets.example.com/a", "X-Stainless-Os": "Linux",
+	} {
+		h.Set(k, val)
+	}
+	got, _ := redactHeaders(h, p.allowed)
+	require.Equal(t, map[string]string{
+		"user-agent": "ua", "x-trace-id": "t", "x-app-name": "a",
+		"x-aistack-title": "工单助手", "referer": "https://tickets.example.com/a",
+	}, got, "configured names and prefixes, the declared headers; never a sensitive name; the defaults replaced")
+
+	for _, bad := range []Config{
+		{BodyScope: "some"},
+		{RequestHeaders: []string{"bad name"}},
+		{RequestHeaderPrefixes: []string{"x"}},
+	} {
+		require.Error(t, bad.validateCapture(), "%+v", bad)
+	}
+	d := DefaultConfig()
+	require.NoError(t, d.validateCapture())
+	require.Equal(t, BodyScopeAll, d.BodyScope)
 }

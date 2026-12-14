@@ -79,6 +79,23 @@ const (
 	KeyBulkMaxBytes        = keyPrefix + "bulk_max_bytes"
 	KeyCaptureErrors       = keyPrefix + "capture_errors"
 	KeyTeamAdminRead       = keyPrefix + "team_admin_read"
+	// KeyRequestHeaders and KeyRequestHeaderPrefixes are the request headers
+	// a document keeps (an allowlist; names containing key, token, secret,
+	// auth, cookie, password, credential or session are never kept, whatever
+	// is configured). The headers an application declares itself in
+	// (gatex.task_tag.attribution.*) are added to it.
+	KeyRequestHeaders        = keyPrefix + "request_headers"
+	KeyRequestHeaderPrefixes = keyPrefix + "request_header_prefixes"
+	// KeyBodyScope is which calls keep their bodies: all (default) or
+	// sampled (only the calls of the task sample, gatex.task_tag.sample.rate;
+	// the others keep their metadata, body_omitted_reason not_sampled).
+	KeyBodyScope = keyPrefix + "body_scope"
+)
+
+// Body scopes (KeyBodyScope).
+const (
+	BodyScopeAll     = "all"
+	BodyScopeSampled = "sampled"
 )
 
 // ESConfig is the Elasticsearch connection. APIKey wins over basic auth.
@@ -133,6 +150,12 @@ type Config struct {
 	// ReadTimeout bounds one document read (default 5s). It is not read from
 	// configuration; tests shorten it.
 	ReadTimeout time.Duration
+	// RequestHeaders and RequestHeaderPrefixes: the request headers kept
+	// (lower case). The sensitive names are dropped whatever they say.
+	RequestHeaders        []string
+	RequestHeaderPrefixes []string
+	// BodyScope: BodyScopeAll or BodyScopeSampled.
+	BodyScope string
 	// legacyPrefix: index_prefix is set (it is ignored; a warning says so).
 	legacyPrefix bool
 }
@@ -167,11 +190,14 @@ func DefaultConfig() Config {
 		// has a budget of its own (queue.go encodeBudget: at most
 		// max(bulk_max_bytes, 90 MB), so a captured document is never refused
 		// its bodies at encode time), and so have reads (reader.go readBudget).
-		InflightBudgetBytes: 256 << 20,
-		FlushInterval:       time.Second,
-		BulkMaxBytes:        4 << 20,
-		CaptureErrors:       true,
-		TeamAdminRead:       true,
+		InflightBudgetBytes:   256 << 20,
+		FlushInterval:         time.Second,
+		BulkMaxBytes:          4 << 20,
+		CaptureErrors:         true,
+		TeamAdminRead:         true,
+		RequestHeaders:        append([]string{}, DefaultRequestHeaders...),
+		RequestHeaderPrefixes: append([]string{}, DefaultRequestHeaderPrefixes...),
+		BodyScope:             BodyScopeAll,
 	}
 }
 
@@ -232,7 +258,35 @@ func LoadConfig(v *viper.Viper) Config {
 	if v.IsSet(KeyTeamAdminRead) {
 		c.TeamAdminRead = v.GetBool(KeyTeamAdminRead)
 	}
+	if v.IsSet(KeyRequestHeaders) {
+		c.RequestHeaders = stringList(v, KeyRequestHeaders)
+	}
+	if v.IsSet(KeyRequestHeaderPrefixes) {
+		c.RequestHeaderPrefixes = stringList(v, KeyRequestHeaderPrefixes)
+	}
+	if v.IsSet(KeyBodyScope) {
+		c.BodyScope = strings.ToLower(strings.TrimSpace(v.GetString(KeyBodyScope)))
+	}
 	return c
+}
+
+// stringList reads a list key: a YAML list, or a comma separated string (the
+// environment). Lower case, trimmed, without empties and duplicates.
+func stringList(v *viper.Viper, key string) []string {
+	var raw []string
+	if s, ok := v.Get(key).(string); ok {
+		raw = strings.Split(s, ",")
+	} else {
+		raw = v.GetStringSlice(key)
+	}
+	out := []string{}
+	for _, r := range raw {
+		r = strings.ToLower(strings.TrimSpace(r))
+		if r != "" && !slices.Contains(out, r) {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // Limits a misconfiguration cannot exceed.
@@ -311,7 +365,60 @@ func (c *Config) validate() error {
 	if c.ReadTimeout <= 0 {
 		c.ReadTimeout = 5 * time.Second
 	}
+	return c.validateCapture()
+}
+
+// Bounds of the header allowlist.
+const (
+	maxAllowedHeaders = 64
+	maxHeaderPrefixes = 8
+)
+
+// validateCapture checks the header allowlist and the body scope (they apply
+// to the response tap's metadata too, so they are checked even while the
+// request log is off).
+func (c *Config) validateCapture() error {
+	if c.BodyScope == "" {
+		c.BodyScope = BodyScopeAll
+	}
+	if c.BodyScope != BodyScopeAll && c.BodyScope != BodyScopeSampled {
+		return fmt.Errorf("body_scope must be %q or %q", BodyScopeAll, BodyScopeSampled)
+	}
+	if len(c.RequestHeaders) > maxAllowedHeaders {
+		return fmt.Errorf("request_headers lists more than %d names", maxAllowedHeaders)
+	}
+	for _, h := range c.RequestHeaders {
+		if !validHeaderToken(h) {
+			return fmt.Errorf("request_headers: %q is not a header name", h)
+		}
+	}
+	if len(c.RequestHeaderPrefixes) > maxHeaderPrefixes {
+		return fmt.Errorf("request_header_prefixes lists more than %d prefixes", maxHeaderPrefixes)
+	}
+	for _, p := range c.RequestHeaderPrefixes {
+		// A prefix names a family (x-stainless-): at least three characters,
+		// so that a short one ("x") cannot keep every header.
+		if len(p) < 3 || !validHeaderToken(p) {
+			return fmt.Errorf("request_header_prefixes: %q must be a header name prefix of at least 3 characters", p)
+		}
+	}
 	return nil
+}
+
+// validHeaderToken: an RFC 9110 token of at most maxHeaderNameBytes.
+func validHeaderToken(s string) bool {
+	if s == "" || len(s) > maxHeaderNameBytes {
+		return false
+	}
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case strings.ContainsRune("!#$%&'*+-.^_`|~", r):
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // validateURL accepts an http(s) URL with a host and nothing that could hold a

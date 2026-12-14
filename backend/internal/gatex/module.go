@@ -916,7 +916,11 @@ func (m *Module) startRequestLog() {
 		m.retention = svc.NewRetention(m.retentionStore)
 		m.retention.Start()
 	}
-	m.log.Info("gatex: request log enabled", "index_pattern", cfg.IndexPattern, "legacy_index_patterns", cfg.LegacyIndexPatterns, "team_admin_read", cfg.TeamAdminRead)
+	m.log.Info("gatex: request log enabled", "index_pattern", cfg.IndexPattern, "legacy_index_patterns", cfg.LegacyIndexPatterns, "team_admin_read", cfg.TeamAdminRead,
+		"body_scope", cfg.BodyScope, "request_headers", cfg.RequestHeaders, "request_header_prefixes", cfg.RequestHeaderPrefixes)
+	if cfg.BodyScope == reqlog.BodyScopeSampled && m.tagger == nil {
+		m.log.Warn("gatex: request log body_scope is sampled but task tagging has no database: no body is stored")
+	}
 }
 
 // startResponses starts recording the response id, the status and whether the
