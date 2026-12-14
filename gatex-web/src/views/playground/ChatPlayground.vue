@@ -227,7 +227,7 @@
 
       <div class="flex flex-col gap-1.5">
         <div class="flex items-center gap-1">
-          <label for="pg-system-prompt" class="gx-form-label !mb-0">{{ t('playground.chat.systemPrompt') }}</label>
+          <label for="pg-system-prompt" class="gx-form-label !pb-0">{{ t('playground.chat.systemPrompt') }}</label>
           <GxTooltip :content="t('playground.chat.systemPromptHelp')" width-class="w-60" />
         </div>
         <GxTextArea
@@ -242,7 +242,7 @@
       <div class="flex flex-col gap-1.5">
         <div class="flex items-center justify-between gap-2">
           <div class="flex items-center">
-            <label for="pg-temp-range" class="gx-form-label !mb-0">{{ t('playground.chat.temperature') }}</label>
+            <label for="pg-temp-range" class="gx-form-label !pb-0">{{ t('playground.chat.temperature') }}</label>
             <GxTooltip :content="t('playground.chat.temperatureHelp')" width-class="w-64" />
           </div>
           <span class="rounded-[5px] border border-border bg-surface px-2 py-0.5 font-mono text-caption font-semibold tabular-nums text-fg">
@@ -268,7 +268,7 @@
 
       <div class="flex flex-col gap-1.5">
         <div class="flex items-center">
-          <label for="pg-max-tokens" class="gx-form-label !mb-0">{{ t('playground.chat.maxTokens') }}</label>
+          <label for="pg-max-tokens" class="gx-form-label !pb-0">{{ t('playground.chat.maxTokens') }}</label>
           <GxTooltip :content="t('playground.chat.maxTokensHelp')" width-class="w-60" />
         </div>
         <GxInput
@@ -287,7 +287,7 @@
       <div class="flex flex-col gap-1.5" data-test="pg-param-topp">
         <div class="flex items-center justify-between gap-2">
           <div class="flex items-center">
-            <label for="pg-topp-range" class="gx-form-label !mb-0">{{ t('playground.chat.topP') }}</label>
+            <label for="pg-topp-range" class="gx-form-label !pb-0">{{ t('playground.chat.topP') }}</label>
             <GxTooltip :content="t('playground.chat.topPHelp')" width-class="w-64" />
           </div>
           <span class="rounded-[5px] border border-border bg-surface px-2 py-0.5 font-mono text-caption font-semibold tabular-nums text-fg">

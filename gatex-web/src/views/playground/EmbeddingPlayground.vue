@@ -1,6 +1,6 @@
 <template>
   <div class="min-h-0 flex-1 overflow-y-auto px-5 py-5">
-    <div class="mx-auto flex w-full max-w-[1160px] flex-col gap-4">
+    <div class="flex w-full min-w-0 flex-col gap-4">
       <div class="overflow-hidden rounded-[12px] border border-border bg-surface shadow-card">
         <!-- Studio Header Bar -->
         <div class="flex h-11 flex-wrap items-center justify-between gap-2 border-b border-border bg-surface px-4">

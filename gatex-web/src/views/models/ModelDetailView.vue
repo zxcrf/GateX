@@ -1,6 +1,6 @@
 <template>
   <Page>
-    <div class="mx-auto flex w-full max-w-[1080px] flex-col gap-5">
+    <div class="flex w-full min-w-0 flex-col gap-5">
       <!-- Breadcrumb -->
       <div>
         <RouterLink to="/catalog" class="gx-link inline-flex items-center gap-1 text-body text-fg-muted hover:text-fg" data-test="detail-back-link">
@@ -346,7 +346,7 @@
               {{ t('models.siblingsNote', { vendor: model.vendor || t('models.otherVendor'), n: siblingModels.length }) }}
             </span>
           </div>
-          <div class="grid gap-3.5 sm:grid-cols-2">
+          <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             <ModelCard v-for="sib in siblingModels" :key="sib.id" :item="sib" :show-pricing="false" :show-actions="false" />
           </div>
         </section>

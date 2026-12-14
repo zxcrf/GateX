@@ -29,7 +29,7 @@
 
         <!-- Model Picker -->
         <div class="flex items-center gap-1.5">
-          <label for="pg-model-select" class="gx-form-label !mb-0 whitespace-nowrap text-fg-muted">{{ t('playground.modelLabel') }}</label>
+          <label for="pg-model-select" class="gx-form-label !pb-0 whitespace-nowrap text-fg-muted">{{ t('playground.modelLabel') }}</label>
           <GxSelect
             id="pg-model-select"
             v-model="selectedModelCode"
@@ -45,7 +45,7 @@
 
         <!-- API Key Picker -->
         <div class="flex items-center gap-1.5">
-          <label for="pg-key-select" class="gx-form-label !mb-0 whitespace-nowrap text-fg-muted">{{ t('playground.keyLabel') }}</label>
+          <label for="pg-key-select" class="gx-form-label !pb-0 whitespace-nowrap text-fg-muted">{{ t('playground.keyLabel') }}</label>
           <GxSelect
             v-if="activeKeys.length > 0"
             id="pg-key-select"

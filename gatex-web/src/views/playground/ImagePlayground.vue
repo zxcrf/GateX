@@ -1,6 +1,6 @@
 <template>
   <div class="min-h-0 flex-1 overflow-y-auto px-5 py-5">
-    <div class="mx-auto flex w-full max-w-[1160px] flex-col gap-4">
+    <div class="flex w-full min-w-0 flex-col gap-4">
       <div class="overflow-hidden rounded-[12px] border border-border bg-surface shadow-card">
         <!-- Studio Header Bar -->
         <div class="flex h-11 flex-wrap items-center justify-between gap-2 border-b border-border bg-surface px-4">
@@ -29,7 +29,7 @@
           <!-- Left Form Column -->
           <div class="flex flex-col gap-4 p-4">
             <div class="space-y-1.5">
-              <label for="pg-image-prompt" class="gx-form-label !mb-0">{{ t('playground.image.promptLabel') }}</label>
+              <label for="pg-image-prompt" class="gx-form-label !pb-0">{{ t('playground.image.promptLabel') }}</label>
               <div class="rounded-[8px] border border-border bg-canvas px-3 py-2 transition-colors focus-within:border-brand-500 focus-within:bg-surface">
                 <textarea
                   id="pg-image-prompt"
