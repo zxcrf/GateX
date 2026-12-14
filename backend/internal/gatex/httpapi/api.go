@@ -13,6 +13,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/gatex/aistack"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/authsvc"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/calltrace"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/catalog"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/grants"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/portalmenu"
@@ -148,6 +149,8 @@ type Deps struct {
 	// /admin/aistack routes answer "not configured" without it (or without
 	// SharedSession: AIStack is called as the caller).
 	AIStack *aistack.Client
+	// CallTrace manages per-request call traces and sampling settings. Optional.
+	CallTrace *calltrace.Service
 	// Live is the deployment's in-flight requests. Optional: without it
 	// /admin/dashboard/live is not mounted.
 	Live LiveSource
@@ -360,4 +363,5 @@ func (a *API) Register(r gin.IRouter) {
 	a.registerPlansAdmin(ad)
 	a.registerRouting(ad)
 	a.registerQoS(ad, mgr)
+	a.registerCallTrace(ad, mgr)
 }
