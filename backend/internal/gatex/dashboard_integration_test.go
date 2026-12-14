@@ -47,6 +47,8 @@ VALUES ($1,$2,$3,$4,'m-a',10,$5,0,0,0,0,$8,$8,1,0,0,TRUE,$6,$7,$9)`,
 		"/admin/dashboard/users/" + strconv.FormatInt(k.bob.NativeUserID, 10) + "/performance?" + rng,
 		"/admin/dashboard/tasks?" + rng,
 		"/admin/dashboard/tasks/breakdown?" + rng + "&tag=software:debugging&by=team&level=1",
+		"/admin/dashboard/tasks/apps?" + rng,
+		"/admin/task-tag",
 	}
 	for _, p := range paths {
 		require.Equal(t, 200, k.call("GET", p, k.adm, nil).Status, p)
@@ -59,7 +61,13 @@ VALUES ($1,$2,$3,$4,'m-a',10,$5,0,0,0,0,$8,$8,1,0,0,TRUE,$6,$7,$9)`,
 	// The task split: nothing labelled yet, every row unlabelled.
 	var tasks map[string]any
 	k.call("GET", "/admin/dashboard/tasks?"+rng, k.adm, nil).into(t, &tasks)
-	require.Equal(t, []string{"labelled", "macros", "tags", "total", "unknown", "unlabelled"}, jsonKeys(tasks))
+	require.Equal(t, []string{"labelled", "macros", "since_tagging", "tagging_since", "tags", "total", "unknown", "unlabelled"}, jsonKeys(tasks))
+	require.Nil(t, tasks["tagging_since"], "nothing labelled: tagging has not started")
+	// By application: nothing labelled, no application.
+	var apps map[string]any
+	k.call("GET", "/admin/dashboard/tasks/apps?"+rng, k.adm, nil).into(t, &apps)
+	require.Equal(t, []string{"apps", "min_samples", "other_apps", "other_samples", "others", "samples", "total"}, jsonKeys(apps))
+	require.Empty(t, apps["apps"])
 	require.EqualValues(t, 3, tasks["unlabelled"].(map[string]any)["requests"])
 	// A task's breakdown: no calls carry the label yet.
 	var split map[string]any

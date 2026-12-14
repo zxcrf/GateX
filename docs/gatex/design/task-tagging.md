@@ -83,7 +83,7 @@ DMZ 2026-12-08 至 12-14 共 348 种 UA、约 365 万次请求：已核实 4.3%�
 
 - **细类未知**：占已打标请求的比例，另附按费用算的比例；
 - **大类未知**：同上；
-- **已打标**：占全部请求的比例。
+- **已打标**：占打标上线后请求的比例（分母是 `since_tagging`），下方注明打标起始时间（`tagging_since`）。
 
 卡片下方是面积图：面积表示费用，颜色表示大类，细类未知的方块颜色更浅。点一个方块，下面会展开三块排行：
 
@@ -99,26 +99,28 @@ DMZ 2026-12-08 至 12-14 共 348 种 UA、约 365 万次请求：已核实 4.3%�
 
 ## 配置
 
-配置文件写在 `gatex.task_tag.*` 下，也可以用环境变量 `GATEX_TASK_TAG_*` 设置。
+配置分两层（详见 [task-sampling-attribution.md](task-sampling-attribution.md) 6.1 与第 8 节）：部署配置写在 `gatex.task_tag.*` 下，也可以用环境变量 `GATEX_TASK_TAG_*`（列表用逗号分隔）；平台管理员可在「系统设置 · 任务打标」里改运行时配置（上游 settings 表 `gatex_task_tag` 一行 JSON，各实例 15 秒内生效），页面显示每项的来源。
 
 | 键 | 默认 | 说明 |
 |---|---|---|
-| `enabled` | true | 第一级规则打标 |
-| `llm.enabled` | false | 第二级（预留，本版本不运行） |
-| `llm.sample_rate` | 0.1 | 按会话去重后，抽样送去分类的比例 |
-| `llm.base_url`、`llm.model`、`llm.api_key` | 空 | OpenAI 兼容接口；留空时沿用用量审计的模型设置 |
-| `llm.max_per_minute` | 60 | 每分钟最多调用次数 |
-| `llm.timeout` | 10s | 单次分类的超时 |
-| `llm.session_cache_ttl` | 6h | 同一会话只分类一次，结果复用这么久 |
-| `llm.max_input_chars` | 1000 | 系统提示和用户消息各截取的字符数 |
+| `enabled` | true | 第一级规则打标；声明头和抽样都跟着它 |
+| `attribution.title_headers` | `X-AIStack-Title, X-Title` | 应用名称头，取第一个非空 |
+| `attribution.referer_headers` | `HTTP-Referer, Referer` | 应用地址头，只留 scheme + host |
+| `sample.rate` | 0.0025 | 抽样比例，按请求号哈希，所有实例一致 |
+| `sample.max_per_minute` | 60 | 每个实例每分钟最多分类次数 |
+| `sample.turn_chars` / `sample.total_chars` | 1000 / 8000 | 送去分类的文本截断 |
+| `sample.min_samples` | 30 | 按应用估计所需的最少样本，少于此数显示「样本不足」 |
+| `sample.queue_size` | 256 | 分类队列长度（只在部署配置） |
+| `llm.base_url`、`llm.model` | 空 | OpenAI 兼容接口；留空沿用用量审计的模型设置 |
+| `llm.api_key` | 空 | 只在部署配置，不进运行时设置、不回显 |
+| `llm.timeout` | 10s | 单次分类超时 |
 
-## 第二级实现时要做的事
+上一版预留的 `llm.enabled`、`llm.sample_rate`、`llm.session_cache_ttl`、`llm.max_input_chars` 已删除，设置了也不再读取。
 
-- 实现 `tasktag.Escalator`：
-  - 内存队列，不能阻塞网关；
-  - 按 `Features.SessionKey` 缓存结果；
-  - 按 `sample_rate` 抽样，按 `max_per_minute` 限速；
-  - 调用小模型，只要求它输出标签和置信度；
-  - 用 `UPDATE gatex_response_ids SET task_* … , task_source = 'llm'` 回写结果。
-- 在 `Module.newTagger` 里把它传给 `tasktag.New`。
-- 统计接口不需要改动。
+## 第二级（抽样分类）
+
+已实现，见 [task-sampling-attribution.md](task-sampling-attribution.md)。与上一版预留的设计不同：
+
+- 抽样范围是**全部流量**，不再只抽 unknown，也不按会话去重；
+- 结果写独立表 `gatex_task_samples`，**不回写** `gatex_response_ids.task_*`（`task_source` 仍只有 `rule`，`task_conf` 仍为空），这样能直接比对规则与模型；
+- 统计接口增加了 `tagging_since`（最早一条已打标请求的时间）和 `since_tagging`（窗口内此后的请求，作为「已打标」占比的分母），以及按应用的接口 `GET /gatex/admin/dashboard/tasks/apps`（`usage.TaskApps`）。
