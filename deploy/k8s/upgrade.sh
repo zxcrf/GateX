@@ -500,6 +500,12 @@ EOF
   exit 1
 fi
 
+# The optional access-log export (gatex-logsink.yaml) runs the same image: it follows the gateway.
+if [ "$IMAGE_CHANGE" = 1 ] && "${KN[@]}" get deployment gatex-logsink >/dev/null 2>&1; then
+  step "Update the access-log export (gatex-logsink) to $IMAGE"
+  "${KN[@]}" set image deployment/gatex-logsink logsink="$IMAGE"
+fi
+
 # ---------------------------------------------------------------- 8. check
 step "Check"
 "${KN[@]}" get pods -l app=gatex -o custom-columns='POD:.metadata.name,NODE:.spec.nodeName,IMAGE:.spec.containers[0].image,READY:.status.containerStatuses[0].ready,RESTARTS:.status.containerStatuses[0].restartCount'

@@ -123,6 +123,25 @@ ES_PASSWORD=<密码>
 
 > 现场日志镜像（Higress/MSE 格式，`ai_model_log_YYYYMM`）是另一个功能，在后台「系统设置 → 现场日志镜像」里开和配置，不用这个脚本。
 
+### 3.1 导出访问日志文件（可选）
+
+现场要的 `AGENT_INFER_yyyyMMddHH.jsonl` 由 `gatex-logsink` 生成：它从上面的请求体日志（ES）读取，按小时写到**指定节点的指定目录**，每行格式与现场原有文件一致（`_index` / `_id` / `_score` / `_source`，Key 明文）。网关本身不参与，不影响网关性能。
+
+1. 先按上面打开 ES 日志。
+2. 编辑 `gatex-logsink.yaml` 的两处 `CHANGE-ME`：节点名（`kubectl get nodes`）和该节点上的输出目录。目录要**预先建好**：沿用现场已有目录时，把 `runAsUser` / `runAsGroup` 改成目录属主的 uid/gid（`id ocdc`）；新建目录则 `mkdir -p <目录> && chown 1000:1000 <目录>`。
+3. `kubectl apply -f gatex-logsink.yaml`
+
+| 行为 | 说明 |
+|---|---|
+| 文件名 | 北京时间，`HH` 是这一小时的结束点：08:00–08:59 完成的请求在 `…09.jsonl` |
+| 写入中 | 文件名带 `.tmp`；这一小时结束 2 分钟（安全窗口）后改成正式名 |
+| 不导出 | 401、404（`GATEX_LOGSINK_SKIP_STATUS`） |
+| 节点停机 | 数据留在 ES；恢复后从断点（目录里的 `.gatex-logsink-state.json`）续导，补数据限速 200 条/秒。停机不能超过 ES 日志保留天数 |
+| 升级 | `upgrade.sh` 换镜像时会一起更新它 |
+| 进度 | `kubectl -n gatex exec deploy/gatex-logsink -- wget -qO- 127.0.0.1:8091/healthz` |
+
+其余参数（时区、文件前缀、是否打码等）在 `gatex-logsink.yaml` 的 ConfigMap 里，每项都有注释。输出目录的磁盘要按现场流量规划（现场单个小时文件可达 20 GB），旧文件的清理由现场负责。
+
 ## 4. 回退
 
 ```sh
