@@ -105,17 +105,18 @@ func lineOf(doc *reqlog.Document, key keyInfo, cfg *Config) ([]byte, error) {
 	}
 	var buf bytes.Buffer
 	buf.Grow(len(source) + len(index) + len(id) + 64)
-	buf.WriteString(`{"_index":`)
+	// bytes.Buffer writes never fail.
+	_, _ = buf.WriteString(`{"_index":`)
 	writeJSONString(&buf, index)
-	buf.WriteString(`,"_id":`)
+	_, _ = buf.WriteString(`,"_id":`)
 	writeJSONString(&buf, id)
-	buf.WriteString(`,"_score":1,"_source":`)
-	buf.Write(source)
-	buf.WriteByte('}')
+	_, _ = buf.WriteString(`,"_score":1,"_source":`)
+	_, _ = buf.Write(source)
+	_ = buf.WriteByte('}')
 	return buf.Bytes(), nil
 }
 
 func writeJSONString(buf *bytes.Buffer, s string) {
 	b, _ := json.Marshal(s)
-	buf.Write(b)
+	_, _ = buf.Write(b)
 }
