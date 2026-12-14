@@ -16,10 +16,33 @@
 
       <section>
         <div class="gx-form-item grid grid-cols-1 gap-x-4 gap-y-6 sm:grid-cols-2">
-          <GxInput id="cf-code" v-model="form.code" :label="t('catalogAdmin.form.code')" :placeholder="t('catalogAdmin.form.codePlaceholder')" :error="msg('code')" :disabled="locked" required maxlength="128" autocomplete="off" data-test="cf-code" />
           <div>
             <label for="cf-platform" class="gx-form-label"><span class="mr-1 text-danger-500" aria-hidden="true">*</span>{{ t('catalogAdmin.form.platform') }}</label>
             <GxSelect id="cf-platform" :model-value="form.platform" :options="platformOptions" :disabled="locked" searchable @update:model-value="(v) => onPlatform(String(v))" />
+          </div>
+          <div>
+            <div class="flex items-baseline justify-between gap-2">
+              <label for="cf-code" class="gx-form-label"><span class="mr-1 text-danger-500" aria-hidden="true">*</span>{{ t('catalogAdmin.form.code') }}</label>
+              <span class="text-caption text-fg-muted" data-test="cf-code-origin">{{ t('catalogAdmin.form.codeOrigin') }}</span>
+            </div>
+            <GxSelect
+              id="cf-code"
+              :model-value="form.code || null"
+              :options="codeSelectOptions"
+              :disabled="locked"
+              :error="!!msg('code')"
+              :placeholder="codePlaceholder"
+              :empty-text="t('catalogAdmin.form.codeEmpty')"
+              searchable
+              data-test="cf-code"
+              @update:model-value="onCode"
+            >
+              <template #selected>{{ form.code || codePlaceholder }}</template>
+            </GxSelect>
+            <p v-if="msg('code')" class="gx-form-error" data-test="cf-code-error">{{ msg('code') }}</p>
+            <p v-else-if="!locked && candidates.data.value !== null && !providerCodes.some((x) => !x.orphan)" class="mt-1 text-caption text-warning-600" data-test="cf-code-no-providers">
+              {{ t('catalogAdmin.form.codeNoProviders') }}
+            </p>
           </div>
           <GxInput id="cf-name" v-model="form.display_name" :label="t('catalogAdmin.form.displayName')" :error="msg('display_name')" maxlength="100" autocomplete="off" />
           <GxInput id="cf-vendor" v-model="form.vendor" :label="t('catalogAdmin.form.vendor')" :error="msg('vendor')" maxlength="64" autocomplete="off" />
@@ -35,10 +58,13 @@
       <section class="space-y-3 border-t border-border pt-4" data-test="cf-prices">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <span class="text-body font-medium text-fg" data-test="cf-prices-title">{{ t(form.billing_mode === 'token' ? 'catalogAdmin.form.prices.token' : 'catalogAdmin.form.prices.request') }}</span>
-          <Segmented v-model="form.billing_mode" :label="t('catalogAdmin.form.billing')" :options="billingOptions" />
+          <div class="flex flex-wrap items-center gap-2">
+            <GxButton v-if="form.billing_mode === 'token'" size="sm" data-test="cf-cache-zero" @click="fillCacheZero">{{ t('catalogAdmin.form.fillCacheZero') }}</GxButton>
+            <Segmented v-model="form.billing_mode" :label="t('catalogAdmin.form.billing')" :options="billingOptions" />
+          </div>
         </div>
         <div v-if="form.billing_mode === 'token'" class="grid grid-cols-2 gap-x-3 gap-y-6">
-          <GxInput v-for="k in TOKEN_PRICE_KEYS" :id="`cf-${k}`" :key="k" v-model="form.token[k]" :label="t(`catalogAdmin.form.${k}`)" :error="msg(k)" required inputmode="decimal" placeholder="0" autocomplete="off" :data-test="`cf-${k}`" />
+          <GxInput v-for="k in TOKEN_PRICE_KEYS" :id="`cf-${k}`" :key="k" v-model="form.token[k]" :label="t(`catalogAdmin.form.${k}`)" :error="msg(k)" required inputmode="decimal" :placeholder="t('catalogAdmin.form.pricePlaceholder')" autocomplete="off" :data-test="`cf-${k}`" />
         </div>
 
         <!-- 峰谷定价: the prices above are the off-peak ones; a call within a period is billed at its multiplier. -->
@@ -94,7 +120,7 @@
           </template>
           <p v-if="msg('time_pricing')" class="gx-form-error" data-test="cf-peak-server-error">{{ msg('time_pricing') }}</p>
         </div>
-        <GxInput v-else id="cf-per-request" v-model="form.per_request" :label="t('catalogAdmin.form.per_request_price')" :error="msg('per_request_price')" required inputmode="decimal" placeholder="0" autocomplete="off" data-test="cf-per-request" />
+        <GxInput v-else id="cf-per-request" v-model="form.per_request" :label="t('catalogAdmin.form.per_request_price')" :error="msg('per_request_price')" required inputmode="decimal" :placeholder="t('catalogAdmin.form.pricePlaceholder')" autocomplete="off" data-test="cf-per-request" />
       </section>
 
       <section class="space-y-3 border-t border-border pt-4" data-test="cf-sources">
@@ -134,6 +160,7 @@
                 @update:model-value="(v) => (entry.source.upstream_model = String(v ?? ''))"
               />
             </div>
+            <p v-if="sourceMismatchMsg(entry.source)" class="text-caption text-warning-600" data-test="cf-source-mismatch">{{ sourceMismatchMsg(entry.source) }}</p>
             <p v-if="msg(`source.${entry.index}`)" class="gx-form-error" data-test="cf-source-error">{{ msg(`source.${entry.index}`) }}</p>
           </li>
         </ul>
@@ -142,8 +169,8 @@
           v-if="!candidates.error.value"
           :model-value="null"
           :options="addOptions"
-          :placeholder="candidates.data.value?.length === 0 ? t('catalogAdmin.form.noCandidates', { platform: platformName(form.platform) }) : t('catalogAdmin.form.addSource')"
-          :disabled="addOptions.length === 0"
+          :placeholder="sourceSelectPlaceholder('addSource')"
+          :disabled="!form.code.trim() || addOptions.length === 0"
           :aria-label="t('catalogAdmin.form.addSource')"
           searchable
           data-test="cf-source-add"
@@ -218,6 +245,7 @@
                     <p v-if="!msg(`source.${entry.index}.priority`)" class="mt-1 text-caption text-fg-muted">{{ t('catalogAdmin.form.fallbackPriorityHint') }}</p>
                   </div>
                 </div>
+                <p v-if="sourceMismatchMsg(entry.source)" class="text-caption text-warning-600" data-test="cf-source-mismatch">{{ sourceMismatchMsg(entry.source) }}</p>
                 <p v-if="msg(`source.${entry.index}`)" class="gx-form-error" data-test="cf-source-error">{{ msg(`source.${entry.index}`) }}</p>
               </li>
             </ul>
@@ -226,8 +254,8 @@
               v-if="!candidates.error.value"
               :model-value="null"
               :options="addOptions"
-              :placeholder="candidates.data.value?.length === 0 ? t('catalogAdmin.form.noCandidates', { platform: platformName(form.platform) }) : t('catalogAdmin.form.addFallbackSource')"
-              :disabled="addOptions.length === 0"
+              :placeholder="sourceSelectPlaceholder('addFallbackSource')"
+              :disabled="!form.code.trim() || addOptions.length === 0"
               :aria-label="t('catalogAdmin.form.addFallbackSource')"
               searchable
               data-test="cf-fallback-source-add"
@@ -325,16 +353,20 @@ import {
   editedVersion,
   formFromDetail,
   isDirty,
+  matchingCandidates,
+  matchingUpstreamOptions,
   MAX_PEAK_PERIODS,
   PEAK_TIMEZONES,
   peakMultiplier,
+  providerCodeOptions,
   scaledPrice,
+  sourceMismatch,
   TOKEN_PRICE_KEYS,
   updateBody,
-  upstreamOptions,
   validateForm,
   type CatalogForm,
   type FormErrors,
+  type SourceRow,
   type TokenPriceKey
 } from './catalogForm'
 
@@ -468,9 +500,43 @@ function addPeriod(): void {
 }
 
 const candidateOf = (accountId: number) => candidates.data.value?.find((x) => x.account_id === accountId)
-const addOptions = computed(() =>
-  (candidates.data.value ?? []).filter((c) => !form.sources.some((s) => s.account_id === c.account_id)).map((c) => ({ value: c.account_id, label: c.name }))
+const providerCodes = computed(() => providerCodeOptions(candidates.data.value, detail.value ? form.code : ''))
+const codeSelectOptions = computed(() =>
+  providerCodes.value.map((x) => ({
+    value: x.value,
+    label: x.orphan ? t('catalogAdmin.form.codeOptionOrphan', { code: x.value }) : t('catalogAdmin.form.codeOptionCount', { code: x.value, n: x.count })
+  }))
 )
+const codePlaceholder = computed(() =>
+  candidates.data.value === null && !candidates.error.value ? t('catalogAdmin.form.codeLoading') : t('catalogAdmin.form.codePlaceholder')
+)
+const addOptions = computed(() =>
+  matchingCandidates(candidates.data.value, form.code)
+    .filter((c) => !form.sources.some((s) => s.account_id === c.account_id))
+    .map((c) => ({ value: c.account_id, label: c.name }))
+)
+
+function sourceSelectPlaceholder(emptyKey: 'addSource' | 'addFallbackSource'): string {
+  if (!form.code.trim()) return t('catalogAdmin.form.pickCodeFirst')
+  const list = candidates.data.value
+  if (list?.length === 0) return t('catalogAdmin.form.noCandidates', { platform: platformName(form.platform) })
+  if (list && matchingCandidates(list, form.code).length === 0) {
+    return t('catalogAdmin.form.noMatchingCandidates', { code: form.code })
+  }
+  return t(`catalogAdmin.form.${emptyKey}`)
+}
+
+function sourceMismatchMsg(source: SourceRow): string | null {
+  const mm = sourceMismatch(candidateOf(source.account_id), form.code, source.upstream_model)
+  if (!mm) return null
+  if (mm.mappedCodes.length === 0) return t('catalogAdmin.form.sourceNoMapping')
+  return t('catalogAdmin.form.sourceMismatch', { codes: mm.mappedCodes.join('、'), code: form.code })
+}
+
+function fillCacheZero(): void {
+  form.token.cache_write_price = '0'
+  form.token.cache_read_price = '0'
+}
 
 /** What the server last said about a source's account; candidates are fresher for accounts still listed. */
 const knownSources = computed(() => new Map((detail.value ? editedVersion(detail.value)?.sources ?? [] : []).map((s) => [s.account_id, s])))
@@ -490,9 +556,9 @@ function healthDot(h: SourceHealth): string {
   return { healthy: 'bg-success-500', unschedulable: 'bg-warning-500', disabled: 'bg-warning-500', error: 'bg-danger-500', missing: 'bg-ink-400' }[h]
 }
 
-/** One option per upstream model the account sends, plus the current value when typed by hand. */
+/** One option per upstream model the account offers for the chosen code, plus the current value when typed by hand. */
 function modelOptions(accountId: number, current: string) {
-  const opts = upstreamOptions(candidateOf(accountId))
+  const opts = matchingUpstreamOptions(candidateOf(accountId), form.code)
   if (current && !opts.some((o) => o.value === current)) opts.unshift({ value: current, label: current })
   return opts
 }
@@ -500,7 +566,7 @@ function modelOptions(accountId: number, current: string) {
 function addSource(accountId: number, role: SourceRole = 'primary'): void {
   if (!accountId || form.sources.some((s) => s.account_id === accountId)) return
   const cand = candidateOf(accountId)
-  const opts = upstreamOptions(cand)
+  const opts = matchingUpstreamOptions(cand, form.code)
   const def = defaultUpstream(cand, form.code.trim().toLowerCase())
   const upstreamModel = opts.some((o) => o.value === def) ? def : ''
   form.sources.push({
@@ -526,8 +592,20 @@ function hasFallbackSourceError(errs: FormErrors): boolean {
 function onPlatform(p: string): void {
   if (p === form.platform) return
   form.platform = p
+  form.code = ''
   form.sources = []
   void loadCandidates()
+}
+
+function onCode(v: unknown): void {
+  const next = String(v ?? '').trim().toLowerCase()
+  form.code = next
+  if (!next) return
+  for (const s of form.sources) {
+    const cand = candidateOf(s.account_id)
+    const match = cand?.models.find((m) => m.name.trim().toLowerCase() === next)
+    if (match) s.upstream_model = match.upstream
+  }
 }
 
 /** The existing code a GATEX_MODEL_CODE_TAKEN names (data.conflict_code), for `codeTakenKey`. */

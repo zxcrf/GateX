@@ -3,6 +3,7 @@ import { flushPromises } from '@vue/test-utils'
 import { cleanup } from '@/components/base/__tests__/real'
 import { useToast } from '@/components/base'
 import { setMockFault } from '@/api/mock'
+import { patchMockAccount } from '@/api/mock/accountsData'
 import { bumpMockCatalogModel, failNextMockPublish, mockCatalogModel, patchMockCatalogModel, setMockCatalogDrift } from '@/api/mock/catalogData'
 import { mockModelGrants } from '@/api/mock/modelGrantsData'
 import CatalogAdminView from '../CatalogAdminView.vue'
@@ -19,6 +20,7 @@ const rowOf = (code: string) => rows().find((r) => r.querySelector('[data-test=r
 const cell = (code: string, test: string) => rowOf(code).querySelector(`[data-test=${test}]`)!.textContent!.replace(/\s+/g, ' ').trim()
 const lists = () => cap.calls.filter((c) => c.method === 'GET' && /\/admin\/catalog\/models$/.test(c.url))
 const val = (id: string) => ($(`#${id}`) as HTMLInputElement).value
+const codeText = () => $('#cf-code')!.textContent!.trim()
 const toasts = () => useToast().toasts.value.map((x) => x.message)
 const rowMenu = (code: string, label: string) => menuItem(rowOf(code).querySelector('[data-test=row-more]')!, label)
 const menuLabels = async (code: string) => {
@@ -55,12 +57,20 @@ async function confirmed(code: string, label: string) {
 
 async function openEdit(code: string) {
   click(rowOf(code).querySelector('[data-test=row-inline]'))
-  await waitFor(() => !!$('#cf-code') && val('cf-code') === code)
+  await waitFor(() => !!$('#cf-code') && codeText() === code)
 }
 
 async function openCreate() {
   click($('[data-test=catalog-create]'))
   await waitFor(() => !!$('#cf-code'))
+}
+
+async function pickCode(code: string) {
+  await waitFor(() => !!$('#cf-code') && !($('#cf-code') as HTMLButtonElement).disabled)
+  click($('#cf-code'))
+  await waitFor(() => $$('[role=option]').some((o) => o.textContent!.trim().startsWith(`${code}（`) || o.textContent!.trim() === code))
+  click($$('[role=option]').find((o) => o.textContent!.trim().startsWith(`${code}（`) || o.textContent!.trim() === code))
+  await waitFor(() => $$('[role=option]').length === 0 && codeText() === code)
 }
 
 /** The add-source select, once the candidates are in. */
@@ -166,8 +176,8 @@ describe('list (GET /gatex/admin/catalog/models)', () => {
 describe('row actions', () => {
   it('the publish action fits the row; access on every row; 下架 when published; 删除 for a never-published draft or a delisted model', async () => {
     await mount()
-    expect(await menuLabels('gpt-5')).toEqual(['设为仅授权成员', '并发配比', '下架'])
-    expect(await menuLabels('gpt-4o')).toEqual(['发布更新', '设为仅授权成员', '并发配比', '下架'])
+    expect(await menuLabels('gpt-5')).toEqual(['设为仅授权成员', '并发配比', '调用示例', '下架'])
+    expect(await menuLabels('gpt-4o')).toEqual(['发布更新', '设为仅授权成员', '并发配比', '调用示例', '下架'])
     expect(await menuLabels('claude-opus-5-5')).toEqual(['重新发布', '设为所有人可用', '授权成员', '并发配比', '删除'])
     expect(await menuLabels('gemini-2.5-pro')).toEqual(['发布', '设为仅授权成员', '并发配比', '删除'])
     expect(await menuLabels('gpt-image-1')).toEqual(['重试发布', '设为仅授权成员', '并发配比', '取消发布'])
@@ -264,7 +274,7 @@ describe('row actions', () => {
     })
     expect($('[data-test=catalog-drift]')).toBeNull()
     expect(await menuLabels('gemini-2.5-pro')).toEqual(['设为仅授权成员', '并发配比', '删除'])
-    expect(await menuLabels('gpt-5')).toEqual(['设为仅授权成员', '并发配比'])
+    expect(await menuLabels('gpt-5')).toEqual(['设为仅授权成员', '并发配比', '调用示例'])
   })
 
   it('access applies at once and makes no draft (nothing to publish)', async () => {
@@ -540,11 +550,14 @@ describe('the drawer: edit the draft', () => {
   it('opens the draft of a published model: code and platform fixed, prices per million tokens, the sources', async () => {
     await mount()
     await openEdit('gpt-4o')
-    expect(($('#cf-code') as HTMLInputElement).disabled).toBe(true)
+    expect(($('#cf-code') as HTMLButtonElement).disabled).toBe(true)
+    expect(codeText()).toBe('gpt-4o')
+    expect($('[data-test=cf-code-origin]')!.textContent!.trim()).toBe('来自「模型供应商」对外编码')
     expect(val('cf-name')).toBe('GPT-4o')
     expect(val('cf-input_price')).toBe('2')
     expect(val('cf-output_price')).toBe('8')
     expect(val('cf-cache_write_price')).toBe('')
+    expect(($('#cf-cache_write_price') as HTMLInputElement).placeholder).toBe('请输入，不收费填 0')
     expect(val('cf-cache_read_price')).toBe('1')
     const sources = $$('[data-test=cf-source-list] li').map((li) => li.querySelector('.truncate')!.textContent!.trim())
     expect(sources).toEqual(['openai-main', 'openai-limited'])
@@ -568,28 +581,62 @@ describe('the drawer: edit the draft', () => {
 
   it('saving without a change writes nothing: no draft, nothing pending', async () => {
     await mount()
-    await openEdit('gpt-5')
-    const before = mockCatalogModel(1)!
+    await openEdit('claude-sonnet-5-5')
+    const before = mockCatalogModel(3)!
     save()
     await drawerGone()
-    expect(cap.where('PUT', '/catalog/models/1')).toHaveLength(1)
-    const after = mockCatalogModel(1)!
+    expect(cap.where('PUT', '/catalog/models/3')).toHaveLength(1)
+    const after = mockCatalogModel(3)!
     expect(after.row_version).toBe(before.row_version)
     expect(after.draft!.id).toBe(before.published!.id)
     await waitFor(() => lists().length === 2)
-    expect(cell('gpt-5', 'row-status')).toBe('已发布')
+    expect(cell('claude-sonnet-5-5', 'row-status')).toBe('已发布')
+  })
+
+  it('blocks saving when cache_write_price is blank, and cf-cache-zero fills both cache prices', async () => {
+    await mount()
+    await openEdit('gpt-4o')
+    save()
+    await waitFor(() => $('#cf-cache_write_price')!.getAttribute('aria-invalid') === 'true')
+    expect($('[data-test=cf-prices]')!.textContent).toContain('请填写价格，不收费填 0')
+    expect(cap.where('PUT', '/catalog/models/2')).toHaveLength(0)
+
+    click($('[data-test=cf-cache-zero]'))
+    await waitFor(() => val('cf-cache_write_price') === '0' && val('cf-cache_read_price') === '0')
+    expect($('#cf-cache_write_price')!.getAttribute('aria-invalid')).not.toBe('true')
+  })
+
+  it('surfaces exact missing field when publish returns GATEX_MODEL_NOT_PUBLISHABLE', async () => {
+    await mount()
+    setMockFault({
+      method: 'POST',
+      path: '/gatex/admin/catalog/models/:id/publish',
+      status: 400,
+      body: { code: 400, message: 'the model cannot be published yet', reason: 'GATEX_MODEL_NOT_PUBLISHABLE', data: { field: 'prices.cache_write_price', reason: 'required to publish' } },
+      times: 1
+    })
+    await confirmed('gemini-2.5-pro', '发布')
+    await waitFor(() => toasts().includes('模型还不能发布：请先填写「缓存写入」价格（不收费填 0）'))
+  })
+
+  it('warns on a source whose provider mapping does not match the model code', async () => {
+    await mount()
+    await openEdit('gpt-4o')
+    await waitFor(() => $$('[data-test=cf-source-mismatch]').length > 0)
+    expect($$('[data-test=cf-source-mismatch]')[0].textContent).toContain('未配置对外编码映射')
   })
 
   it('saves the whole draft per token with the row version; the list keeps the published price', async () => {
     await mount()
     await openEdit('gpt-4o')
     setInput($('#cf-input_price') as HTMLInputElement, '2.2')
+    setInput($('#cf-cache_write_price') as HTMLInputElement, '0')
     click($$('[data-test=cf-source-remove]')[1])
     save()
     await drawerGone()
     const put = cap.where('PUT', '/catalog/models/2')
     expect(put).toHaveLength(1)
-    expect(put[0].body).toMatchObject({ row_version: 5, code: 'gpt-4o', platform: 'openai', prices: { input_price: 0.0000022, output_price: 0.000008, cache_read_price: 0.000001 }, sources: [{ account_id: 1, upstream_model: 'gpt-4o-2024-08-06', enabled: true }] })
+    expect(put[0].body).toMatchObject({ row_version: 5, code: 'gpt-4o', platform: 'openai', prices: { input_price: 0.0000022, output_price: 0.000008, cache_write_price: 0, cache_read_price: 0.000001 }, sources: [{ account_id: 1, upstream_model: 'gpt-4o-2024-08-06', enabled: true }] })
     expect(toasts()).toContain('已保存')
     expect(mockCatalogModel(2)!.draft!.prices.input_price).toBe(0.0000022)
     expect(cell('gpt-4o', 'row-price')).toBe('¥2.5 / ¥10')
@@ -600,6 +647,7 @@ describe('the drawer: edit the draft', () => {
     await openEdit('gpt-4o')
     bumpMockCatalogModel(2)
     setInput($('#cf-input_price') as HTMLInputElement, '3')
+    setInput($('#cf-cache_write_price') as HTMLInputElement, '0')
     save()
     await waitFor(() => !!$('[data-test=cf-conflict]'))
     await answered()
@@ -618,6 +666,7 @@ describe('the drawer: edit the draft', () => {
     await openEdit('gpt-4o')
     bumpMockCatalogModel(2)
     setInput($('#cf-input_price') as HTMLInputElement, '3')
+    setInput($('#cf-cache_write_price') as HTMLInputElement, '0')
     save()
     await waitFor(() => !!$('[data-test=cf-use-latest]'))
     click($('[data-test=cf-use-latest]'))
@@ -631,6 +680,7 @@ describe('the drawer: edit the draft', () => {
     await mount()
     await openEdit('gemini-2.5-pro')
     setMockFault({ method: 'PUT', path: '/gatex/admin/catalog/models/:id', status: 400, body: { code: 400, message: 'invalid', reason: 'GATEX_MODEL_INVALID', data: { field: 'prices.output_price', reason: 'too_large' } }, times: 1 })
+    click($('[data-test=cf-cache-zero]'))
     setInput($('#cf-name') as HTMLInputElement, 'Gemini 2.5 Pro (preview)')
     save()
     const prices = () => $('[data-test=cf-prices]')!.textContent!
@@ -653,6 +703,7 @@ describe('the drawer: edit the draft', () => {
     await mount()
     await openEdit('gemini-2.5-pro')
     setMockFault({ method: 'PUT', path: '/gatex/admin/catalog/models/:id', status: 400, body: { code: 400, message: 'invalid', reason: 'GATEX_MODEL_INVALID', data: { field: 'prices.cache_read_price', reason: 'required' } }, times: 1 })
+    click($('[data-test=cf-cache-zero]'))
     setInput($('#cf-name') as HTMLInputElement, 'Gemini 2.5 Pro (preview)')
     save()
     await waitFor(() => $('#cf-cache_read_price')!.getAttribute('aria-invalid') === 'true')
@@ -663,6 +714,7 @@ describe('the drawer: edit the draft', () => {
     await mount()
     await openEdit('gpt-4o')
     setMockFault({ method: 'PUT', path: '/gatex/admin/catalog/models/:id', status: 400, body: { code: 400, message: 'unsupported', reason: 'GATEX_MODEL_ACCOUNT_UNSUPPORTED', data: { account_id: 6 } }, times: 1 })
+    click($('[data-test=cf-cache-zero]'))
     setInput($('#cf-name') as HTMLInputElement, 'GPT-4o (new)')
     save()
     await waitFor(() => $$('[data-test=cf-source-error]').length > 0)
@@ -678,6 +730,7 @@ describe('the drawer: edit the draft', () => {
     await openEdit('gemini-2.5-pro')
     setMockFault({ method: 'PUT', path: '/gatex/admin/catalog/models/:id', status: 400,
       body: { code: 400, message: 'invalid', reason: 'GATEX_ALIAS_INVALID', data: { field: 'aliases', reason: 'gemini_slash', alias: 'google/Gemini-Old' } }, times: 1 })
+    click($('[data-test=cf-cache-zero]'))
     setInput($('#cf-name') as HTMLInputElement, 'Gemini 2.5 Pro (preview)')
     save()
     await waitFor(() => toasts().length > 0)
@@ -699,28 +752,41 @@ describe('the drawer: edit the draft', () => {
 
 describe('the drawer: create', () => {
   it('a new draft with prices and a source from the API-key accounts of its platform', async () => {
-    await mount()
+    await mount('/platform/models', async () => {
+      patchMockAccount(1, {
+        credentials: {
+          base_url: 'https://api.openai.com',
+          model_mapping: {
+            'gpt-5': 'gpt-5',
+            'gpt-4o': 'gpt-4o-2024-08-06',
+            'claude-sonnet-5.5': 'claude-sonnet-5.5',
+            'gpt-4o-mini': 'gpt-4o-2024-08-06'
+          }
+        }
+      })
+    })
     const candidateReads = () => cap.calls.filter((c) => c.method === 'GET' && c.url.includes('/catalog/source-candidates'))
     expect(candidateReads()).toHaveLength(0) // read when the drawer opens, not with the page
     await openCreate()
     expect(candidateReads()).toHaveLength(1)
-    setInput($('#cf-code') as HTMLInputElement, 'GPT-4o')
+    expect($('[data-test=cf-code-origin]')!.textContent!.trim()).toBe('来自「模型供应商」对外编码')
+    await pickCode('gpt-4o')
     setInput($('#cf-name') as HTMLInputElement, 'GPT-4o mini')
     setInput($('#cf-input_price') as HTMLInputElement, '0.15')
     setInput($('#cf-output_price') as HTMLInputElement, '0.6')
+    click($('[data-test=cf-cache-zero]'))
     await addSource('openai-main')
     // The account maps gpt-4o: the source calls what it maps to.
     save()
     // gpt-4o is taken: said on the code field.
-    const codeField = () => $('#cf-code')!.closest('div')!.parentElement!.textContent!
-    await waitFor(() => codeField().includes('这个模型编码已被使用'))
+    await waitFor(() => ($('[data-test=cf-code-error]')?.textContent ?? '').includes('这个模型编码已被使用'))
     expect(toasts()).toEqual([])
     // Another spelling of an existing claude-* code: the field names that code.
-    setInput($('#cf-code') as HTMLInputElement, 'claude-sonnet-5.5')
+    await pickCode('claude-sonnet-5.5')
     save()
-    await waitFor(() => codeField().includes('与已有编码「claude-sonnet-5-5」视为同一名称（Claude 名中的点和横线等价）'))
+    await waitFor(() => ($('[data-test=cf-code-error]')?.textContent ?? '').includes('与已有编码「claude-sonnet-5-5」视为同一名称（Claude 名中的点和横线等价）'))
     expect(toasts()).toEqual([])
-    setInput($('#cf-code') as HTMLInputElement, 'gpt-4o-mini')
+    await pickCode('gpt-4o-mini')
     save()
     await drawerGone()
     const posts = cap.where('POST', '/catalog/models').filter((c) => /\/models$/.test(c.url))
@@ -734,7 +800,7 @@ describe('the drawer: create', () => {
       context_window: 0,
       description: '',
       billing_mode: 'token',
-      prices: { input_price: 0.00000015, output_price: 0.0000006 },
+      prices: { input_price: 0.00000015, output_price: 0.0000006, cache_write_price: 0, cache_read_price: 0 },
       sources: [{ account_id: 1, upstream_model: 'gpt-4o-2024-08-06', enabled: true, source_role: 'primary', fallback_priority: 0 }]
     })
     await waitFor(() => codes()[0] === 'gpt-4o-mini')
@@ -743,9 +809,16 @@ describe('the drawer: create', () => {
   })
 
   it('峰谷定价: turned on with DeepSeek\'s official periods, peak prices shown, sent with the prices', async () => {
-    await mount()
+    await mount('/platform/models', async () => {
+      patchMockAccount(1, {
+        credentials: {
+          base_url: 'https://api.openai.com',
+          model_mapping: { 'gpt-5': 'gpt-5', 'gpt-4o': 'gpt-4o-2024-08-06', 'deepseek-v4-flash': 'deepseek-v4-flash' }
+        }
+      })
+    })
     await openCreate()
-    setInput($('#cf-code') as HTMLInputElement, 'deepseek-v4-flash')
+    await pickCode('deepseek-v4-flash')
     setInput($('#cf-input_price') as HTMLInputElement, '1')
     setInput($('#cf-output_price') as HTMLInputElement, '4')
     expect($('[data-test=cf-peak-periods]')).toBeNull()
@@ -757,6 +830,7 @@ describe('the drawer: create', () => {
     const peakPrices = () => $('[data-test=cf-peak-prices]')!.textContent!.replace(/\s+/g, ' ').trim()
     expect(peakPrices()).toMatch(/^高峰价（×2，¥ \/ 百万 Token）：/)
     expect($$('[data-test=cf-peak-prices] span').map((e) => e.textContent!.trim())).toEqual(['输入 ¥2', '输出 ¥8', '缓存写入 -', '缓存读取 -'])
+    click($('[data-test=cf-cache-zero]'))
     // A third period that overlaps: said on its row, nothing sent.
     click($('[data-test=cf-peak-add]'))
     await waitFor(() => $$('[data-test=cf-peak-period]').length === 3)
@@ -776,6 +850,8 @@ describe('the drawer: create', () => {
       prices: {
         input_price: 0.000001,
         output_price: 0.000004,
+        cache_write_price: 0,
+        cache_read_price: 0,
         time_pricing: {
           timezone: 'Asia/Shanghai',
           weekdays_only: true,
@@ -796,7 +872,7 @@ describe('the drawer: create', () => {
     save()
     await drawerGone()
     const put = cap.calls.filter((c) => c.method === 'PUT' && /\/catalog\/models\/\d+$/.test(c.url)).at(-1)!
-    expect((put.body as { prices: Record<string, unknown> }).prices).toEqual({ input_price: 0.000001, output_price: 0.000004 })
+    expect((put.body as { prices: Record<string, unknown> }).prices).toEqual({ input_price: 0.000001, output_price: 0.000004, cache_write_price: 0, cache_read_price: 0 })
     await waitFor(() => cell('deepseek-v4-flash', 'row-price') === '¥1 / ¥4')
   })
 
@@ -804,18 +880,25 @@ describe('the drawer: create', () => {
     await mount()
     await openCreate()
     save()
-    await waitFor(() => !!$('#cf-code')!.closest('div')!.parentElement!.textContent!.includes('请输入模型编码'))
-    setInput($('#cf-code') as HTMLInputElement, 'bad code')
+    await waitFor(() => ($('[data-test=cf-code-error]')?.textContent ?? '').includes('请选择模型编码'))
+    expect($('[data-test=cf-prices]')!.textContent).toContain('请填写价格，不收费填 0')
     setInput($('#cf-input_price') as HTMLInputElement, '-1')
     save()
-    await flushPromises()
+    await waitFor(() => $('[data-test=cf-prices]')!.textContent!.includes('请输入 0 到 1000 之间的数'))
     expect(cap.where('POST', '/catalog/models')).toHaveLength(0)
   })
 
   it('per-request billing sends yuan per request', async () => {
-    await mount()
+    await mount('/platform/models', async () => {
+      patchMockAccount(1, {
+        credentials: {
+          base_url: 'https://api.openai.com',
+          model_mapping: { 'gpt-5': 'gpt-5', 'gpt-4o': 'gpt-4o-2024-08-06', 'dall-e-3': 'dall-e-3' }
+        }
+      })
+    })
     await openCreate()
-    setInput($('#cf-code') as HTMLInputElement, 'dall-e-3')
+    await pickCode('dall-e-3')
     click(btn('按图片'))
     await waitFor(() => !!$('#cf-per-request'))
     setInput($('#cf-per-request') as HTMLInputElement, '0.08')
@@ -826,22 +909,36 @@ describe('the drawer: create', () => {
     expect(cell('dall-e-3', 'row-price')).toBe('¥0.08 / 次')
   })
 
-  it('only accounts of the chosen platform are offered, read for that platform', async () => {
-    await mount()
+  it('only accounts of the chosen platform and matching model code are offered; switching platform clears code', async () => {
+    await mount('/platform/models', async () => {
+      patchMockAccount(6, {
+        credentials: {
+          base_url: 'https://api.openai.com',
+          model_mapping: { 'gpt-5': 'gpt-5' }
+        }
+      })
+    })
     const candidateReads = () => cap.calls.filter((c) => c.method === 'GET' && c.url.includes('/catalog/source-candidates'))
     await openCreate()
+    await waitFor(() => candidateReads().length === 1)
+    // Before selecting a code, source selector stays disabled and asks to pick code first.
+    expect(($('[data-test=cf-source-add] button') as HTMLButtonElement).disabled).toBe(true)
+    expect($('[data-test=cf-source-add]')!.textContent).toContain('请先选择模型编码')
+    await pickCode('gpt-5')
     await openAddSource()
     await waitFor(() => $$('[role=option]').length > 0)
     expect($$('[role=option]').map((o) => o.textContent!.trim())).toEqual(['openai-limited', 'openai-main'])
     expect(candidateReads().map((c) => c.params)).toEqual([{ platform: 'openai' }])
     click($('[data-test=cf-source-add] button'))
     await waitFor(() => $$('[role=option]').length === 0)
-    // Another platform: its own accounts.
+    // Switching platform clears the chosen code and loads that platform's providers.
     click($('#cf-platform'))
     await waitFor(() => $$('[role=option]').some((o) => o.textContent!.trim() === 'Anthropic'))
     click($$('[role=option]').find((o) => o.textContent!.trim() === 'Anthropic'))
     await waitFor(() => candidateReads().length === 2)
     expect(candidateReads()[1].params).toEqual({ platform: 'anthropic' })
+    expect(codeText()).toBe('请选择模型编码')
+    await pickCode('claude-sonnet-5-5')
     await openAddSource()
     await waitFor(() => $$('[role=option]').length > 0)
     expect($$('[role=option]').every((o) => !o.textContent!.includes('openai'))).toBe(true)
@@ -880,6 +977,7 @@ describe('the drawer: create', () => {
     click($$('[role=option]').find((o) => o.textContent!.includes('gpt-5')))
     await waitFor(() => $$('[data-test=cf-fallback-list] li').length === 1)
 
+    click($('[data-test=cf-cache-zero]'))
     save()
     await drawerGone()
     const putDraft = cap.where('PUT', '/gatex/admin/catalog/models/2').filter((c) => !c.url.endsWith('/fallback-models'))
@@ -902,20 +1000,26 @@ describe('the drawer: create', () => {
     expect(($$('[data-test=cf-source-priority]')[0] as HTMLInputElement).value).toBe('5')
   })
 
-  it('hides role jargon, starts fallback section collapsed on create, avoids unmapped upstream free-text, and allows both fallback tiers on create', async () => {
-    await mount()
+  it('hides role jargon, starts fallback section collapsed on create, filters matching providers, and allows both fallback tiers on create', async () => {
+    await mount('/platform/models', async () => {
+      patchMockAccount(2, {
+        credentials: {
+          base_url: 'https://api.anthropic.com',
+          model_mapping: { 'claude-sonnet-5-5': 'claude-sonnet-5-5', 'claude-new-model': 'claude-sonnet-5-5' }
+        }
+      })
+      patchMockAccount(7, {
+        credentials: {
+          base_url: 'https://api.anthropic.com',
+          model_mapping: { 'claude-opus-5-5': 'claude-opus-5-5', 'claude-new-model': 'claude-opus-5-5' }
+        }
+      })
+    })
     await openCreate()
     expect($('[data-test=cf-source-role]')).toBeNull()
     expect($('form#catalog-form')!.textContent).not.toContain('来源角色')
     expect($('[data-test=cf-fallback-body]')).toBeNull()
     expect($('[data-test=cf-fallback-toggle]')!.getAttribute('aria-expanded')).toBe('false')
-
-    // Unmapped model code on a multi-model account leaves upstream empty rather than seeding invalid free-text.
-    setInput($('#cf-code') as HTMLInputElement, 'gpt-new-model')
-    await addSource('openai-main')
-    const unmappedRow = $$('[data-test=cf-source-list] li')[0]
-    expect(unmappedRow.textContent).toContain('上游模型')
-    expect(unmappedRow.textContent).toContain('请选择供应商已配置的模型')
 
     // Switch to Anthropic where both accounts have explicit model mappings.
     const candidateReads = () => cap.calls.filter((c) => c.method === 'GET' && c.url.includes('/catalog/source-candidates'))
@@ -924,7 +1028,10 @@ describe('the drawer: create', () => {
     click($$('[role=option]').find((o) => o.textContent!.trim() === 'Anthropic'))
     await waitFor(() => candidateReads().length === 2)
     await waitFor(() => $$('[role=option]').length === 0)
-    setInput($('#cf-code') as HTMLInputElement, 'claude-new-model')
+    await pickCode('claude-new-model')
+    setInput($('#cf-input_price') as HTMLInputElement, '1')
+    setInput($('#cf-output_price') as HTMLInputElement, '2')
+    click($('[data-test=cf-cache-zero]'))
 
     await addSource('anthropic-pool')
     const primaryRow = $$('[data-test=cf-source-list] li')[0]
@@ -937,7 +1044,7 @@ describe('the drawer: create', () => {
     expect(fbText).toContain('1. 同模型弹性兜底')
     expect(fbText).toContain('2. 跨模型降级兜底')
 
-    // Add same-model fallback source with priority (single-model account auto-fills claude-opus-5-5).
+    // Add same-model fallback source with priority (auto-fills claude-opus-5-5).
     await waitFor(() => !($('[data-test=cf-fallback-source-add] button') as HTMLButtonElement).disabled)
     click($('[data-test=cf-fallback-source-add] button'))
     await waitFor(() => $$('[role=option]').some((o) => o.textContent!.trim() === 'anthropic-broken'))
@@ -970,5 +1077,13 @@ describe('the drawer: create', () => {
     expect(putFallback).toHaveLength(1)
     expect(putFallback[0].body).toMatchObject({ fallback_model_ids: [1] })
     expect(toasts()).toContain('已创建')
+  })
+
+  it('调用示例 action on a published model opens the detail drawer with call examples', async () => {
+    await mount()
+    click(await rowMenu('gpt-5', '调用示例'))
+    await waitFor(() => !!$('[data-test=model-detail-body]'))
+    expect($('[data-test=model-detail-code-id]')!.textContent).toBe('gpt-5')
+    expect($('[data-test=model-detail-code]')!.textContent).toContain('"model": "gpt-5"')
   })
 })

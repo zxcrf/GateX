@@ -208,9 +208,12 @@ export function validateForm(f: CatalogForm): FormErrors {
   if (cw !== '' && !(/^\d+$/.test(cw) && Number(cw) <= 100_000_000)) e.context_window = 'contextInvalid'
   if (f.billing_mode === 'token') {
     for (const k of TOKEN_PRICE_KEYS) {
-      if (!validPrice(f.token[k], MAX_MTOK_PRICE)) e[k] = 'priceInvalid'
+      if (f.token[k].trim() === '') e[k] = 'priceRequired'
+      else if (!validPrice(f.token[k], MAX_MTOK_PRICE)) e[k] = 'priceInvalid'
     }
     if (f.peak.enabled) Object.assign(e, validatePeak(f.peak))
+  } else if (f.per_request.trim() === '') {
+    e.per_request_price = 'priceRequired'
   } else if (!validPrice(f.per_request, MAX_REQUEST_PRICE)) {
     e.per_request_price = 'priceInvalid'
   }
@@ -402,10 +405,78 @@ export function upstreamOptions(c: CatalogCandidate | undefined): Array<{ value:
  */
 export function defaultUpstream(c: CatalogCandidate | undefined, code: string): string {
   const models = c?.models ?? []
-  const byKey = models.find((m) => m.name === code)
+  const target = code.trim().toLowerCase()
+  const byKey = models.find((m) => m.name.trim().toLowerCase() === target)
   if (byKey) return byKey.upstream
-  if (code && models.some((m) => m.upstream === code)) return code
+  if (target && models.some((m) => m.upstream === target)) return target
   const upstreams = [...new Set(models.map((m) => m.upstream))]
   if (upstreams.length === 1) return upstreams[0]
-  return code
+  return target
+}
+
+export interface ProviderCodeOption {
+  value: string
+  count: number
+  orphan?: boolean
+}
+
+/**
+ * Distinct external codes configured on provider accounts of the selected platform, with how many accounts offer
+ * each. Wildcard entries are skipped because catalog models require concrete codes.
+ */
+export function providerCodeOptions(candidates: CatalogCandidate[] | null | undefined, currentCode = ''): ProviderCodeOption[] {
+  const accountsByCode = new Map<string, Set<number>>()
+  for (const cand of candidates ?? []) {
+    for (const m of cand.models ?? []) {
+      const code = m.name.trim().toLowerCase()
+      if (!code || code.includes('*')) continue
+      let set = accountsByCode.get(code)
+      if (!set) {
+        set = new Set<number>()
+        accountsByCode.set(code, set)
+      }
+      set.add(cand.account_id)
+    }
+  }
+  const list: ProviderCodeOption[] = [...accountsByCode.entries()]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([value, set]) => ({ value, count: set.size }))
+  const cur = currentCode.trim().toLowerCase()
+  if (cur && !accountsByCode.has(cur)) {
+    list.unshift({ value: cur, count: 0, orphan: true })
+  }
+  return list
+}
+
+/** Provider candidates whose model_mapping explicitly serves `code`. */
+export function matchingCandidates(candidates: CatalogCandidate[] | null | undefined, code: string): CatalogCandidate[] {
+  const target = code.trim().toLowerCase()
+  if (!target) return []
+  return (candidates ?? []).filter((cand) => (cand.models ?? []).some((m) => m.name.trim().toLowerCase() === target))
+}
+
+/** Upstream model options of `c` matching `code`, falling back to all upstream models on `c` when none match. */
+export function matchingUpstreamOptions(c: CatalogCandidate | undefined, code: string): Array<{ value: string; label: string }> {
+  if (!c) return []
+  const target = code.trim().toLowerCase()
+  if (!target) return upstreamOptions(c)
+  const matched = (c.models ?? []).filter((m) => m.name.trim().toLowerCase() === target)
+  if (matched.length === 0) return upstreamOptions(c)
+  return upstreamOptions({ ...c, models: matched })
+}
+
+/** Returns mapped codes when a source's candidate does not map `code -> upstream`; null when valid or unloaded. */
+export function sourceMismatch(
+  c: CatalogCandidate | undefined,
+  code: string,
+  upstream: string
+): { mappedCodes: string[] } | null {
+  const target = code.trim().toLowerCase()
+  if (!c || !target) return null
+  const up = upstream.trim()
+  if ((c.models ?? []).some((m) => m.name.trim().toLowerCase() === target && m.upstream === up)) {
+    return null
+  }
+  const mappedCodes = [...new Set((c.models ?? []).map((m) => m.name.trim()).filter(Boolean))]
+  return { mappedCodes }
 }

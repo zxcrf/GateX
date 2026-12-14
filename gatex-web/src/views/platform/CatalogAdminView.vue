@@ -139,6 +139,7 @@
     <CatalogModelDrawer :show="drawerOpen" :editing-id="editingId" :published-models="publishedModelChoices" @close="drawerOpen = false" @saved="onSaved" />
     <CatalogQoSDrawer :show="qosDrawerOpen" :model="qosTarget" @close="qosDrawerOpen = false" @saved="onQoSSaved" />
     <CatalogAliasDialog :show="aliasOpen" :editing="aliasEditing" @close="aliasOpen = false" @saved="onAliasSaved" />
+    <ModelDetailDrawer :show="exampleOpen" :model="exampleModel" :api-base-url="resolvedBaseUrl" @close="exampleOpen = false" />
   </Page>
 </template>
 
@@ -164,12 +165,16 @@ import {
   type CatalogSource,
   type CatalogStatus
 } from '@/api/catalog'
+import type { CallableModel } from '@/api/modelPlaza'
 import { errorKey, errorMessage } from '@/api/errors'
 import { GxAlert, GxButton, GxDataTable, GxInput, GxPagination, GxSelect, GxStatusBadge, GxTag, useToast, type Column } from '@/components/base'
 import { formatDateTime, Page, Pane, QueryField, QueryFilter, RowActions, RowActionsProvider, TableEmpty, type RowMenuItem } from '@/components/house'
 import { GxIcon } from '@/components/icons'
 import { enumField, textField } from '@/composables/listFields'
 import { useListPage } from '@/composables/useListPage'
+import { useFeaturesStore } from '@/stores/features'
+import ModelDetailDrawer from '../models/ModelDetailDrawer.vue'
+import { resolveApiBaseUrl } from '../models/callExamples'
 import CatalogAliasDialog from './catalog/CatalogAliasDialog.vue'
 import CatalogModelDrawer from './catalog/CatalogModelDrawer.vue'
 import CatalogQoSDrawer from './catalog/CatalogQoSDrawer.vue'
@@ -179,6 +184,8 @@ import { PLATFORMS, platformName } from './providers/labels'
 const { t } = useI18n()
 const toast = useToast()
 const router = useRouter()
+const features = useFeaturesStore()
+const resolvedBaseUrl = computed(() => resolveApiBaseUrl(features.apiBaseURL, typeof window !== 'undefined' ? window.location.origin : ''))
 
 const STATUSES = ['draft', 'published', 'delisted'] as const
 const KINDS = ['standard', 'alias'] as const
@@ -310,6 +317,7 @@ function menuItems(row: CatalogRow): RowMenuItem[] {
   // Who holds a 仅授权成员 model is managed on 模型授权 (团队), opened on this model.
   if (row.access === 'granted') items.push({ key: 'grants', label: t('catalogAdmin.grantMembers'), icon: 'shieldCheck' })
   items.push({ key: 'qos', label: t('catalogAdmin.qosConfig'), icon: 'cluster' })
+  if (row.status === 'published') items.push({ key: 'example', label: t('catalogAdmin.callExample'), icon: 'api' })
   if (gateway.value?.available && row.status === 'published') {
     items.push({ key: 'delist', label: t('catalogAdmin.delist'), icon: 'stop', danger: true, confirm: { title: t('catalogAdmin.delist'), message: t('catalogAdmin.delistMessage', { code: row.code }) } })
   }
@@ -400,6 +408,29 @@ async function onSaved(): Promise<void> {
 
 const qosDrawerOpen = ref(false)
 const qosTarget = ref<CatalogListItem | null>(null)
+const exampleOpen = ref(false)
+const exampleModel = ref<CallableModel | null>(null)
+
+function openExample(row: CatalogListItem): void {
+  void features.ensure().catch(() => undefined)
+  exampleModel.value = {
+    id: row.id,
+    code: row.code,
+    platform: row.platform,
+    access: row.access,
+    display_name: row.version?.display_name || row.code,
+    vendor: row.version?.vendor ?? '',
+    model_type: row.version?.model_type ?? 'chat',
+    context_window: row.version?.context_window ?? 0,
+    description: row.version?.description ?? '',
+    billing_mode: row.version?.billing_mode ?? 'token',
+    prices: row.version?.prices ?? {},
+    aliases: row.aliases ?? [],
+    available: healthyCount(row) > 0,
+    rate_multiplier: 1
+  }
+  exampleOpen.value = true
+}
 
 function onQoSSaved(): void {
   qosDrawerOpen.value = false
@@ -448,6 +479,8 @@ async function onAction(key: string, row: CatalogRow): Promise<void> {
     } else if (key === 'qos') {
       qosTarget.value = row
       qosDrawerOpen.value = true
+    } else if (key === 'example') {
+      openExample(row)
     } else if (key === 'grants') {
       await router.push({ path: '/team/model-grants', query: { model: String(row.id) } })
     } else if (key === 'publish') {
