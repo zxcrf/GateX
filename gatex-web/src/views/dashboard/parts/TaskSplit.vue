@@ -31,31 +31,38 @@
         </div>
       </div>
       <GxEmpty v-if="state.data.tags.length === 0" style="height: 120px" data-test="dash-tasks-empty">{{ t('dash.tasks.empty') }}</GxEmpty>
-      <div v-else class="max-h-[360px] overflow-y-auto">
-        <table class="gx-table gx-table-compact gx-table-plain gx-table-sticky table-fixed" data-test="dash-tasks-table">
-          <thead>
-            <tr>
-              <th class="w-[28%] text-left">{{ t('dash.tasks.task') }}</th>
-              <th class="w-20 whitespace-nowrap text-right">{{ t('team.usage.requests') }}</th>
-              <th class="w-24 whitespace-nowrap text-right">{{ t('dash.tasks.cost') }}</th>
-              <th class="w-28 whitespace-nowrap text-right">{{ t('dash.tasks.costShare') }}</th>
-              <th class="text-left">{{ t('dash.tasks.models') }}</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="r in state.data.tags" :key="r.tag" :class="{ 'text-tertiary': isUnknown(r.tag) }" data-test="dash-tasks-row">
-              <td class="truncate" :title="r.tag">
-                <span class="font-medium">{{ macroName(r.macro) }}</span>
-                <span class="text-secondary"> · {{ subName(r.tag) }}</span>
-              </td>
-              <td class="text-right tabular-nums">{{ formatNumber(r.requests) }}</td>
-              <td class="text-right tabular-nums">{{ formatMoney(r.actual_cost) }}</td>
-              <td class="text-right tabular-nums">{{ pct(share(r.actual_cost, state.data.labelled.actual_cost)) }}</td>
-              <td class="truncate" :title="modelsText(r)">{{ modelsText(r) }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+      <template v-else>
+        <div class="mb-2 flex min-h-5 items-center gap-1 text-body-sm" data-test="dash-tasks-crumb">
+          <button v-if="selected" type="button" class="gx-btn gx-btn-text h-auto min-w-0 p-0 text-brand-500" data-test="dash-tasks-all" @click="emit('select', '')">{{ t('dash.tasks.all') }}</button>
+          <span v-else class="text-secondary">{{ t('dash.tasks.mapHint') }}</span>
+          <template v-if="selected">
+            <span class="text-tertiary">›</span>
+            <span class="font-medium" data-test="dash-tasks-current">{{ taskName(selected) }}</span>
+          </template>
+        </div>
+        <!-- 面积 = 费用: the macro categories split the box, each category's tasks split its block. -->
+        <div class="relative w-full overflow-hidden rounded-md" :style="{ height: `${MAP_H}px` }" data-test="dash-tasks-map">
+          <button
+            v-for="b in blocks"
+            :key="b.tag"
+            type="button"
+            class="absolute flex items-start overflow-hidden rounded-[3px] border-0 p-0 text-left text-white transition-opacity focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-text-primary"
+            :class="{ 'opacity-50': selected && selected !== b.tag }"
+            :style="b.style"
+            :title="`${taskName(b.tag)} · ${formatMoney(b.cost)} · ${pct(b.share)} · ${formatNumber(b.requests)}`"
+            :aria-pressed="selected === b.tag"
+            data-test="dash-tasks-block"
+            :data-tag="b.tag"
+            @click="emit('select', selected === b.tag ? '' : b.tag)"
+          >
+            <span v-if="b.roomy" class="block px-2 pt-1.5 text-caption leading-tight" :style="{ color: b.ink }">
+              <span class="block truncate opacity-80">{{ macroName(b.macro) }}</span>
+              <span class="block truncate text-body-sm font-semibold">{{ subName(b.tag) }}</span>
+              <span class="block truncate tabular-nums">{{ formatMoney(b.cost) }} · {{ pct(b.share) }}</span>
+            </span>
+          </button>
+        </div>
+      </template>
     </template>
   </section>
 </template>
@@ -63,20 +70,21 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { TaskStats, TaskTagStat } from '@/api/dashboardAdmin'
+import type { TaskStats } from '@/api/dashboardAdmin'
 import { GxEmpty, GxSkeleton, GxTooltip } from '@/components/base'
 import { GxIcon } from '@/components/icons'
 import { CardHeader, formatMoney, formatNumber } from '@/components/house'
 import type { PanelView } from '../panel'
 import PanelError from '../PanelError.vue'
+import { squarify } from '../treemap'
 
 /**
- * 任务类型: the window's spend by the task label of each call (tasktag rules), each task with its leading models, and
- * how much the rules could not tell. The unknown shares are of the labelled calls; the calls without a label (before
+ * 任务类型: the window's spend by the task label of each call (tasktag rules) as a treemap (area = cost, color = macro
+ * category), and how much the rules could not tell. A block picked emits `select` (TaskDrill opens it below). The unknown shares are of the labelled calls; the calls without a label (before
  * tagging, or without a client request id) are only counted in the coverage tile.
  */
-const props = defineProps<{ state: PanelView<TaskStats> }>()
-const emit = defineEmits<{ (e: 'retry'): void }>()
+const props = defineProps<{ state: PanelView<TaskStats>; selected?: string }>()
+const emit = defineEmits<{ (e: 'retry'): void; (e: 'select', tag: string): void }>()
 const { t, te } = useI18n()
 
 /** part / whole, null without a whole. */
@@ -100,10 +108,70 @@ const subName = (tag: string): string => {
   const sub = tag.slice(tag.indexOf(':') + 1)
   return te(`dash.tasks.sub.${sub}`) ? t(`dash.tasks.sub.${sub}`) : sub
 }
-/** The task's leading models with their share of the task's cost. */
-const modelsText = (r: TaskTagStat): string =>
-  r.models
-    .slice(0, 3)
-    .map((m) => `${m.model} ${pct(share(m.actual_cost, r.actual_cost))}`)
-    .join('、')
+/** "编程 · 调试排错". */
+const taskName = (tag: string): string => `${macroName(tag.slice(0, tag.indexOf(':')))} · ${subName(tag)}`
+
+/** The map is laid out in these units (about its size on a wide screen), then drawn in percentages. */
+const MAP_W = 1000
+const MAP_H = 300
+const GAP = 3
+/** A color for each macro category; unknown is grey, a category's unknown tasks a paler shade of it. */
+const COLORS: Record<string, string> = {
+  software: '#3370ff',
+  information: '#14a07a',
+  data: '#f29a1a',
+  writing: '#9b5de5',
+  assistance: '#0fa3c4',
+  creative: '#e0598b',
+  media: '#7a8b2c',
+  retrieval: '#5b6fd6',
+  unknown: '#c9cdd4'
+}
+const colorOf = (macro: string): string => COLORS[macro] ?? '#86909c'
+
+const blocks = computed(() => {
+  const d = props.state.data
+  if (!d) return []
+  const whole = d.labelled.actual_cost
+  const macros = squarify(
+    d.macros.map((m) => ({ key: m.macro, value: m.actual_cost })),
+    0,
+    0,
+    MAP_W,
+    MAP_H
+  )
+  return macros.flatMap((m) => {
+    const tags = d.tags.filter((tg) => tg.macro === m.key)
+    // Each category's block, with a gap around it, split by its tasks.
+    return squarify(
+      tags.map((tg) => ({ key: tg.tag, value: tg.actual_cost })),
+      m.x + GAP / 2,
+      m.y + GAP / 2,
+      m.w - GAP,
+      m.h - GAP
+    ).map((r) => {
+      const tg = tags.find((x) => x.tag === r.key)!
+      const pale = m.key === 'unknown' || isUnknown(tg.tag)
+      const w = Math.max(r.w - GAP, 1)
+      const h = Math.max(r.h - GAP, 1)
+      return {
+        tag: tg.tag,
+        macro: tg.macro,
+        cost: tg.actual_cost,
+        requests: tg.requests,
+        share: share(tg.actual_cost, whole),
+        roomy: w >= 70 && h >= 44,
+        ink: m.key === 'unknown' ? '#4e5969' : '#fff',
+        style: {
+          left: `${((r.x + GAP / 2) / MAP_W) * 100}%`,
+          top: `${((r.y + GAP / 2) / MAP_H) * 100}%`,
+          width: `${(w / MAP_W) * 100}%`,
+          height: `${(h / MAP_H) * 100}%`,
+          background: colorOf(m.key),
+          ...(pale && m.key !== 'unknown' ? { filter: 'saturate(0.45) brightness(1.15)' } : {})
+        }
+      }
+    })
+  })
+})
 </script>

@@ -25,7 +25,8 @@
       </div>
     </OpsPanels>
 
-    <TaskSplit :state="tasks" @retry="loadTasks" />
+    <TaskSplit :state="tasks" :selected="taskTag" @retry="loadTasks" @select="(tag) => (taskTag = tag)" />
+    <TaskDrill v-if="taskTag" :tag="taskTag" :task-name="taskTitle" :params="taskParams" @open-model="openModel" @open-user="openUser" />
 
     <UsageRanking :load="loadRanking" :reload-key="rankKey" :export-label="rankExportLabel" :export-zone="getZone()" @open="openRanked" @busy="(b: boolean) => !b && (rankRefreshing = false)" />
 
@@ -50,6 +51,7 @@ import { runPanel, type PanelView } from './panel'
 import { useLiveDashboard } from './useLiveDashboard'
 import DashFilterBar from './parts/DashFilterBar.vue'
 import ModelDistribution from './parts/ModelDistribution.vue'
+import TaskDrill from './parts/TaskDrill.vue'
 import TaskSplit from './parts/TaskSplit.vue'
 import OpsPanels from './parts/OpsPanels.vue'
 import SouthSection from './parts/SouthSection.vue'
@@ -68,7 +70,7 @@ import { getZone } from '@/utils/serverZone'
  * on its own. The figures of the window are the sum of the model split (GateX reads it to the minute); the trend is
  * upstream's whole days, cut to the window's hours (dashboardRange.ts).
  */
-const { t } = useI18n()
+const { t, te } = useI18n()
 const route = useRoute()
 const router = useRouter()
 
@@ -143,6 +145,20 @@ const loadModels = () => runPanel(models, (s) => readModels(range.value, {}, s),
 const loadPrevModels = () => runPanel(prevModels, (s) => readModels(prevWindow.value, {}, s), failed(), { cache: modelsCache, key: windowKey(prevWindow.value) })
 /** 任务类型: the window's task split, narrowed by the model. */
 const loadTasks = () => runPanel(tasks, (s) => getTaskStats({ ...gatexWindow(range.value), ...scope() }, s), failed())
+/** The task opened below the treemap ('' none); it stays open across windows while the window still has it. */
+const taskTag = ref('')
+watch(
+  () => tasks.data,
+  (d) => {
+    if (d && taskTag.value && !d.tags.some((x) => x.tag === taskTag.value)) taskTag.value = ''
+  }
+)
+const taskParams = computed(() => ({ ...gatexWindow(range.value), ...scope() }))
+const taskTitle = computed(() => {
+  const [macro, sub] = taskTag.value.split(':')
+  const name = (k: string, v: string) => (te(k) ? t(k) : v)
+  return `${name(`dash.tasks.macro.${macro}`, macro)} · ${name(`dash.tasks.sub.${sub}`, sub)}`
+})
 /** 用量排行 reads on its own (UsageRanking); the window and the model narrow it, and a change of either reads page 1 again. */
 const loadRanking = (q: RankingQuery, s: AbortSignal) => getPlatformRanking({ ...gatexWindow(range.value), ...scope(), ...q }, s)
 const rankKey = computed(() => `${windowKey(range.value)}|${model.value}|${rankToken.value}`)
@@ -232,6 +248,8 @@ const modelNames = computed(() => (models.data ?? []).map((m) => m.model))
 /** A drill-down is asked for the window the page is on: the rolling one stays rolling (`range=24h`), a fixed one is named. */
 const drillQuery = () => ({ ...drillRangeQuery(range.value), granularity: granularity.value })
 const openModel = (m: string): void => void router.push({ path: '/platform/dashboard/models', query: { ...drillQuery(), model: m } })
+/** A caller of a task opens their page. */
+const openUser = (id: string): void => void router.push({ path: `/platform/dashboard/users/${id}`, query: drillQuery() })
 /** A ranked member (or upstream user) opens their page; a ranked key opens it narrowed to that key. */
 const openRanked = (r: RankingItem, target: 'user' | 'key'): void =>
   void router.push({ path: `/platform/dashboard/users/${r.native_user_id}`, query: { ...drillQuery(), ...(target === 'key' && r.key_id ? { key: String(r.key_id) } : {}) } })

@@ -46,6 +46,7 @@ VALUES ($1,$2,$3,$4,'m-a',10,$5,0,0,0,0,$8,$8,1,0,0,TRUE,$6,$7,$9)`,
 		"/admin/dashboard/ranking?" + rng + "&dim=key",
 		"/admin/dashboard/users/" + strconv.FormatInt(k.bob.NativeUserID, 10) + "/performance?" + rng,
 		"/admin/dashboard/tasks?" + rng,
+		"/admin/dashboard/tasks/breakdown?" + rng + "&tag=software:debugging&by=team&level=1",
 	}
 	for _, p := range paths {
 		require.Equal(t, 200, k.call("GET", p, k.adm, nil).Status, p)
@@ -60,6 +61,15 @@ VALUES ($1,$2,$3,$4,'m-a',10,$5,0,0,0,0,$8,$8,1,0,0,TRUE,$6,$7,$9)`,
 	k.call("GET", "/admin/dashboard/tasks?"+rng, k.adm, nil).into(t, &tasks)
 	require.Equal(t, []string{"labelled", "macros", "tags", "total", "unknown", "unlabelled"}, jsonKeys(tasks))
 	require.EqualValues(t, 3, tasks["unlabelled"].(map[string]any)["requests"])
+	// A task's breakdown: no calls carry the label yet.
+	var split map[string]any
+	k.call("GET", "/admin/dashboard/tasks/breakdown?"+rng+"&tag=software:debugging&by=user", k.adm, nil).into(t, &split)
+	require.Equal(t, []string{"by", "groups", "level", "other_groups", "others", "tag", "total"}, jsonKeys(split))
+	require.Equal(t, "user", split["by"])
+	require.Empty(t, split["groups"])
+	for _, q := range []string{"", "&tag=software", "&tag=Software:x", "&tag=software:debugging&by=key", "&tag=software:debugging&by=team&level=9", "&tag=software:debugging&by=team&level=x"} {
+		require.Equal(t, 400, k.call("GET", "/admin/dashboard/tasks/breakdown?"+rng+q, k.adm, nil).Status, q)
+	}
 
 	var sum map[string]any
 	obj := func(key string) map[string]any { return sum[key].(map[string]any) }

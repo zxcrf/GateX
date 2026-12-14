@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -154,6 +156,46 @@ func (a *API) dashboardTasks(c *gin.Context) {
 	}
 	a.dashboardServe(c, dashboardKey("tasks", start, end, loc, f), func(ctx context.Context) (any, error) {
 		return a.d.Usage.TaskStats(ctx, start, end, f)
+	})
+}
+
+// taskTagPattern is a task label, "macro:sub" (package tasktag).
+var taskTagPattern = regexp.MustCompile(`^[a-z_]{1,31}:[a-z_]{1,32}$`)
+
+// dashboardTaskBreakdown answers one task split by model, caller or team
+// (usage.TaskBreakdown): tag (required), by (model, user or team; default
+// model) and, for teams, level (0 to 8: roll the teams up to that depth).
+func (a *API) dashboardTaskBreakdown(c *gin.Context) {
+	start, end, loc, ok := dashboardRange(c)
+	if !ok {
+		return
+	}
+	f, ok := dashboardFilter(c)
+	if !ok {
+		return
+	}
+	q := usage.TaskBreakdownQuery{Tag: c.Query("tag"), By: c.DefaultQuery("by", usage.TaskByModel)}
+	if !taskTagPattern.MatchString(q.Tag) {
+		failReason(c, http.StatusBadRequest, ReasonInvalidRequest, "invalid tag")
+		return
+	}
+	switch q.By {
+	case usage.TaskByModel, usage.TaskByUser:
+	case usage.TaskByTeam:
+		if raw := c.Query("level"); raw != "" {
+			n, err := strconv.Atoi(raw)
+			if err != nil || n < 0 || n > usage.TaskMaxTeamLevel {
+				failReason(c, http.StatusBadRequest, ReasonInvalidRequest, "invalid level")
+				return
+			}
+			q.Level = n
+		}
+	default:
+		failReason(c, http.StatusBadRequest, ReasonInvalidRequest, "invalid by")
+		return
+	}
+	a.dashboardServe(c, dashboardKey("task-breakdown", start, end, loc, f, q.Tag, q.By, q.Level), func(ctx context.Context) (any, error) {
+		return a.d.Usage.TaskBreakdown(ctx, start, end, f, q)
 	})
 }
 

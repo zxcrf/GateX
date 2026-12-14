@@ -22,6 +22,7 @@ import { mergeBuckets } from '@/views/dashboard/southMetrics'
 import type { UserLatency } from '../types'
 import { activeMembers, errorSummary, liveDashboard, modelProviders, providerDetail } from './providersData'
 import { mockServerZone } from './zone'
+import { mockTeamOf } from './teamData'
 import { userPerformance } from './userPerformanceData'
 import { maskKey, NO_LATENCY, rankAnswer, rankMetrics, rankQuery, type MockRankDirectory, type MockRankRow } from './rankingData'
 
@@ -401,6 +402,54 @@ export function dashboardRoutes(ctx: DashboardCtx): Record<string, Handler> {
         unknown: { macro_unknown: fig(labelled.filter((r) => taskOf(r).startsWith('unknown:'))), sub_unknown: fig(labelled.filter((r) => taskOf(r).endsWith(':unknown'))) },
         macros,
         tags
+      }
+    },
+
+    /**
+     * One task split by model, caller or team (usage.TaskBreakdown): the caller's team is its live member row's, rolled
+     * up to `level` along the team's path; callers without one are team "0".
+     */
+    'GET /gatex/admin/dashboard/tasks/breakdown': (c) => {
+      const { start, end, zone } = gatexWindow(c)
+      const tag = String(q(c).tag ?? '')
+      const by = String(q(c).by ?? 'model')
+      const rawLevel = String(q(c).level ?? '0')
+      if (!/^[a-z_]{1,31}:[a-z_]{1,32}$/.test(tag)) ctx.fail(400, 'GATEX_INVALID_REQUEST', 'invalid tag')
+      if (!['model', 'user', 'team'].includes(by)) ctx.fail(400, 'GATEX_INVALID_REQUEST', 'invalid by')
+      if (!/^\d$/.test(rawLevel) || Number(rawLevel) > 8) ctx.fail(400, 'GATEX_INVALID_REQUEST', 'invalid level')
+      const level = by === 'team' ? Number(rawLevel) : 0
+      type Fig = { requests: number; total_tokens: number; actual_cost: number }
+      const fig = (list: Row[]): Fig => ({ requests: list.length, total_tokens: sum(list, tokensOf), actual_cost: round2(sum(list, (r) => r.actual)) })
+      const mine = rows(start, end, zone).filter((x) => matches(x, filterOf(c)) && taskOf(x) === tag)
+      const members = new Map((ctx.directory?.() ?? { members: [], keys: [] }).members.map((m) => [m.native_user_id, m]))
+      const groupOf = (r: Row): { key: string; name: string; detail?: string; team?: string } => {
+        const m = members.get(r.user)
+        if (by === 'model') return { key: r.model, name: r.model }
+        if (by === 'user') return { key: String(r.user), name: m?.display_name ?? MOCK_USERS[r.user]?.username ?? '', detail: m?.email ?? MOCK_USERS[r.user]?.email ?? '', team: m?.team_name ?? '' }
+        const t = m ? mockTeamOf(m.team_id) : null
+        if (!t) return { key: '0', name: '' }
+        const id = level > 0 && t.path.length - 1 > level ? t.path[level] : t.path[t.path.length - 1]
+        return { key: String(id), name: mockTeamOf(id)?.name ?? '' }
+      }
+      const groups = new Map<string, { g: ReturnType<typeof groupOf>; list: Row[] }>()
+      for (const r of mine) {
+        const g = groupOf(r)
+        const e = groups.get(g.key) ?? { g, list: [] }
+        e.list.push(r)
+        groups.set(g.key, e)
+      }
+      const all = [...groups.values()]
+        .map(({ g, list }) => ({ ...g, ...fig(list) }))
+        .sort((a, b) => b.actual_cost - a.actual_cost || b.requests - a.requests || a.key.localeCompare(b.key))
+      const rest = all.slice(20)
+      return {
+        tag,
+        by,
+        level,
+        total: fig(mine),
+        groups: all.slice(0, 20),
+        others: rest.reduce((o, g) => ({ requests: o.requests + g.requests, total_tokens: o.total_tokens + g.total_tokens, actual_cost: round2(o.actual_cost + g.actual_cost) }), { requests: 0, total_tokens: 0, actual_cost: 0 }),
+        other_groups: rest.length
       }
     },
 

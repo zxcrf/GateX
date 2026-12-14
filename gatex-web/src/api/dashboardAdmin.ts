@@ -571,3 +571,35 @@ export async function getTaskStats(p: DashboardWindow & DashboardFilter, signal?
   const data = (await http.get<TaskStats>(`${BASE}/tasks`, { params: withZone(p), signal })).data
   return { ...data, macros: data.macros ?? [], tags: (data.tags ?? []).map((t) => ({ ...t, models: t.models ?? [] })) }
 }
+
+/**
+ * 任务下钻 (GET /gatex/admin/dashboard/tasks/breakdown, usage.TaskBreakdown): one task's calls split by `model`, by
+ * caller (`user`: `key` is the upstream user id, the key of the user page; `detail` the e-mail, `team` the current
+ * team) or by `team` (`key` is the team id, "0" for callers without a team). A team is the caller's CURRENT team;
+ * `level` > 0 rolls deeper teams up to their ancestor at that depth (1: the teams right under the root). The first 20
+ * groups by cost are listed, the rest summed in `others` (`other_groups` groups).
+ */
+export type TaskBreakdownBy = 'model' | 'user' | 'team'
+export interface TaskGroup extends TaskFigures {
+  key: string
+  name: string
+  detail?: string
+  team?: string
+}
+export interface TaskBreakdown {
+  tag: string
+  by: TaskBreakdownBy
+  level: number
+  total: TaskFigures
+  groups: TaskGroup[]
+  others: TaskFigures
+  other_groups: number
+}
+
+export async function getTaskBreakdown(
+  p: DashboardWindow & DashboardFilter & { tag: string; by: TaskBreakdownBy; level?: number },
+  signal?: AbortSignal
+): Promise<TaskBreakdown> {
+  const data = (await http.get<TaskBreakdown>(`${BASE}/tasks/breakdown`, { params: withZone(p), signal })).data
+  return { ...data, groups: data.groups ?? [] }
+}

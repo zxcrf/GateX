@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import { cleanup } from '@/components/base/__tests__/real'
-import { getLatencySummary, getLatencyTrend, getModelStats, getTaskStats } from '@/api/dashboardAdmin'
+import { getLatencySummary, getLatencyTrend, getModelStats, getTaskBreakdown, getTaskStats } from '@/api/dashboardAdmin'
 import { getPlatformRanking } from '@/api/usageRanking'
 import { getPlatformTrend } from '@/api/adminDashboard'
 import { setMockFault } from '@/api/mock'
@@ -1322,14 +1322,17 @@ describe('PlatformDashboardView: 任务类型', () => {
     expect(text('[data-test=dash-tasks-sub-unknown]')).toContain(`按费用 ${pct(d.unknown.sub_unknown.actual_cost, d.labelled.actual_cost)}`)
     expect(text('[data-test=dash-tasks-macro-unknown]')).toContain(pct(d.unknown.macro_unknown.requests, d.labelled.requests))
     expect(text('[data-test=dash-tasks-labelled]')).toContain(pct(d.labelled.requests, d.total.requests))
-    // One row per task, by cost, named in Chinese; the unknown ones dimmed.
-    const rows = $$('[data-test=dash-tasks-row]')
-    expect(rows).toHaveLength(d.tags.length)
-    expect(rows[0]!.textContent).toContain(String(d.tags[0]!.requests))
-    // Every task named in Chinese (macro · sub), never the raw label.
-    for (const r of rows) expect(r.querySelector('td')!.textContent).toMatch(/^\s*[\u4e00-\u9fa5]+ · [\u4e00-\u9fa5]+\s*$/)
-    const unknownRow = rows.find((r) => r.textContent!.includes('细类未知'))
-    expect(unknownRow?.className).toContain('text-tertiary')
+    // One block per task on the treemap, each with a positive area; nothing opened below yet.
+    const blocks = $$('[data-test=dash-tasks-block]')
+    expect(blocks.map((b) => b.getAttribute('data-tag')).sort()).toEqual(d.tags.map((x) => x.tag).sort())
+    for (const b of blocks) expect(parseFloat((b as HTMLElement).style.width) * parseFloat((b as HTMLElement).style.height)).toBeGreaterThan(0)
+    // The largest task's block is the largest, and is named in Chinese (macro, then sub), never the raw label.
+    const area = (b: Element) => parseFloat((b as HTMLElement).style.width) * parseFloat((b as HTMLElement).style.height)
+    const largest = [...blocks].sort((a, b) => area(b) - area(a))[0]!
+    expect(largest.getAttribute('data-tag')).toBe(d.tags[0]!.tag)
+    expect(largest.getAttribute('title')).toMatch(/^[\u4e00-\u9fa5]+ · [\u4e00-\u9fa5]+ · /)
+    expect($('[data-test=dash-task-drill]')).toBeNull()
+    expect(gx('tasks/breakdown')).toHaveLength(0)
     expect(document.body.textContent).not.toMatch(/NaN|undefined/)
   })
 
@@ -1337,7 +1340,46 @@ describe('PlatformDashboardView: 任务类型', () => {
     await mount(`${DAY}&model=gpt-5`)
     expect(gxw('tasks').map((c) => c.params.model)).toEqual(['gpt-5'])
     const d = await getTaskStats({ ...WIN, model: 'gpt-5' })
-    expect($$('[data-test=dash-tasks-row]')).toHaveLength(d.tags.length)
+    expect($$('[data-test=dash-tasks-block]')).toHaveLength(d.tags.length)
+  })
+
+  it('a block opens the task below: its models, callers and teams, each read once for the window and the model; the teams roll up on request', async () => {
+    const { router } = await mount(`${DAY}&model=gpt-5`)
+    const d = await getTaskStats({ ...WIN, model: 'gpt-5' })
+    const tag = d.tags[0]!.tag
+    click($$('[data-test=dash-tasks-block]').find((b) => b.getAttribute('data-tag') === tag)!)
+    await waitFor(() => $$('[data-test=dash-task-drill-row]').length > 0)
+    await flushPromises()
+    const reads = gxw('tasks/breakdown')
+    expect(reads.map((c) => c.params.by).sort()).toEqual(['model', 'team', 'user'])
+    for (const c of reads) expect([c.params.tag, c.params.model]).toEqual([tag, 'gpt-5'])
+    expect(reads.find((c) => c.params.by === 'team')!.params.level).toBe(0)
+    expect(text('[data-test=dash-tasks-current]')).toMatch(/^[\u4e00-\u9fa5]+ · [\u4e00-\u9fa5]+$/)
+    // The model split adds up to the task.
+    const models = await getTaskBreakdown({ ...WIN, model: 'gpt-5', tag, by: 'model' })
+    expect(models.total.requests).toBe(d.tags[0]!.requests)
+    expect($$('[data-test=dash-task-drill-model] [data-test=dash-task-drill-row]')).toHaveLength(models.groups.length)
+    // 一级团队 reads the teams again, rolled up.
+    click(btn('一级团队', $('[data-test=dash-task-drill-team]')!))
+    await waitFor(() => gxw('tasks/breakdown').some((c) => c.params.by === 'team' && c.params.level === 1))
+    expect(gxw('tasks/breakdown').filter((c) => c.params.by === 'user')).toHaveLength(1)
+    // A caller opens their page for the same window.
+    click($('[data-test=dash-task-drill-user] [data-test=dash-task-drill-open]')!)
+    await waitFor(() => router.currentRoute.value.path.startsWith('/platform/dashboard/users/'))
+    expect(router.currentRoute.value.query.start).toBe('2026-11-20T00:00')
+  })
+
+  it('the same block, or 全部任务, closes the task', async () => {
+    await mount()
+    const first = () => $$('[data-test=dash-tasks-block]')[0]!
+    click(first())
+    await waitFor(() => !!$('[data-test=dash-task-drill]'))
+    click(first())
+    await waitFor(() => !$('[data-test=dash-task-drill]'))
+    click(first())
+    await waitFor(() => !!$('[data-test=dash-task-drill]'))
+    click($('[data-test=dash-tasks-all]')!)
+    await waitFor(() => !$('[data-test=dash-task-drill]'))
   })
 
   it('fails alone, with a retry', async () => {
@@ -1345,6 +1387,6 @@ describe('PlatformDashboardView: 任务类型', () => {
     expect($('[data-test=dash-tasks-error]')).not.toBeNull()
     expect($('[data-test=dash-total]')).not.toBeNull()
     click(btn('重试', $('[data-test=dash-tasks-error]')!))
-    await waitFor(() => !!$('[data-test=dash-tasks-table]'))
+    await waitFor(() => !!$('[data-test=dash-tasks-map]'))
   })
 })
