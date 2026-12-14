@@ -50,7 +50,11 @@ func TestPortalMenuMigrationSeedsEverything(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(legacy, &entries))
 
-	statements := strings.Split(sql, "ON CONFLICT (key) DO NOTHING")
+	raw0036, err := FS.ReadFile("gatex_0036_add_playground_menu.sql")
+	require.NoError(t, err)
+	seedSQL := sql + "\n" + string(raw0036)
+
+	statements := strings.Split(seedSQL, "ON CONFLICT (key) DO NOTHING")
 	requireSeed := func(key, icon string) {
 		t.Helper()
 		for _, statement := range statements {
@@ -73,7 +77,7 @@ func TestPortalMenuMigrationSeedsEverything(t *testing.T) {
 			requireSeed(page.Key, page.Icon)
 		}
 	}
-	require.Equal(t, count, strings.Count(sql, "ON CONFLICT (key) DO NOTHING"))
+	require.Equal(t, count, strings.Count(seedSQL, "ON CONFLICT (key) DO NOTHING"))
 }
 
 func TestSplitModelPlazaMenuMigration(t *testing.T) {
@@ -87,6 +91,24 @@ func TestSplitModelPlazaMenuMigration(t *testing.T) {
 		`"platform_admin", "team_admin", "team_member"`,
 		`"模型管理"`,
 		`"Model Management"`,
+	} {
+		require.Contains(t, sql, fragment)
+	}
+}
+
+func TestAddPlaygroundMenuMigration(t *testing.T) {
+	raw, err := FS.ReadFile("gatex_0036_add_playground_menu.sql")
+	require.NoError(t, err)
+	sql := string(raw)
+	for _, fragment := range []string{
+		"UPDATE portal_menu_items",
+		`active_for = '["/catalog"]'::jsonb`,
+		"'playground'",
+		`"模型体验"`,
+		`"Model Playground"`,
+		"'message2'",
+		"'/playground'",
+		"ON CONFLICT (key) DO NOTHING",
 	} {
 		require.Contains(t, sql, fragment)
 	}

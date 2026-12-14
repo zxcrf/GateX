@@ -23,30 +23,32 @@ func menuPaths(items []menuItemResp) (keys []string, paths map[string]string) {
 
 func TestMenuPerRole(t *testing.T) {
 	keys, paths := menuPaths(menuFor(portalMenu, domain.RoleTeamMember, nil))
-	require.Equal(t, []string{"dashboard", "keys", "catalog", "usage", "bills"}, keys)
+	require.Equal(t, []string{"dashboard", "keys", "catalog", "playground", "usage", "bills"}, keys)
 	require.Equal(t, "/app/gatex/dashboard", paths["dashboard"])
+	require.Equal(t, "/app/gatex/playground", paths["playground"])
 	require.Equal(t, "/app/gatex/usage", paths["usage"])
 
 	keys, paths = menuPaths(menuFor(portalMenu, domain.RoleTeamAdmin, nil))
-	require.Equal(t, []string{"dashboard", "keys", "catalog", "usage", "bills", "team-manage", "model-grants"}, keys)
+	require.Equal(t, []string{"dashboard", "keys", "catalog", "playground", "usage", "bills", "team-manage", "model-grants"}, keys)
 	require.Equal(t, "/app/gatex/team/dashboard", paths["dashboard"])
 	require.Equal(t, "/app/gatex/usage/team", paths["usage"])
 
 	keys, paths = menuPaths(menuFor(portalMenu, menuRolePlatformAdmin, nil))
-	require.Len(t, keys, 47)
+	require.Len(t, keys, 48)
 	require.Contains(t, keys, "catalog")
+	require.Contains(t, keys, "playground")
 	require.Equal(t, "/app/gatex/platform/dashboard", paths["dashboard"])
 	require.Equal(t, "/app/aistack/admin/models/benchmark", paths["aistack-benchmark-tasks"])
 }
 
 func TestMenuHidesWhatAIStackHasOff(t *testing.T) {
 	keys, _ := menuPaths(menuFor(portalMenu, menuRolePlatformAdmin, map[string]bool{"benchpilot": false}))
-	require.Len(t, keys, 39)
+	require.Len(t, keys, 40)
 	require.Contains(t, keys, "aistack-benchmark-tasks")
 	require.NotContains(t, keys, "aistack-host-checks")
 
 	keys, _ = menuPaths(menuFor(portalMenu, menuRolePlatformAdmin, map[string]bool{"benchpilot": true}))
-	require.Len(t, keys, 47)
+	require.Len(t, keys, 48)
 }
 
 // A misspelt role or a duplicate key would hide an entry or break the sidebar.
