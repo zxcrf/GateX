@@ -1,5 +1,5 @@
 <template>
-  <Page class="min-h-full bg-canvas">
+  <Page>
     <div class="mx-auto flex w-full max-w-[1080px] flex-col gap-5">
       <!-- Breadcrumb -->
       <div>

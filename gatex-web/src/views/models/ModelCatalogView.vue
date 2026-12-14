@@ -1,5 +1,5 @@
 <template>
-  <Page class="min-h-full bg-canvas">
+  <Page>
     <section v-if="catalog.error.value" class="rounded-[10px] border border-border bg-surface shadow-card" data-test="catalog-error">
       <TableEmpty :error="catalog.error.value" @retry="catalog.reload" />
     </section>
