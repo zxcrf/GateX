@@ -58,7 +58,7 @@ func TestEngine_CollectTrace_FourModesAndFilters(t *testing.T) {
 	})
 	require.NotNil(t, defOut.Trace)
 	require.Equal(t, "ModeDefault", defOut.Trace.Mode)
-	require.Contains(t, defOut.Trace.Formula, "LoadRate")
+	require.Contains(t, defOut.Trace.Formula, "高优先级优先")
 	require.Len(t, defOut.Trace.Pipeline, 5)
 	require.True(t, defOut.Trace.Pipeline[0].Hit)
 	require.True(t, defOut.Trace.Pipeline[2].Hit)
@@ -78,8 +78,8 @@ func TestEngine_CollectTrace_FourModesAndFilters(t *testing.T) {
 	})
 	require.NotNil(t, wOut.Trace)
 	require.Equal(t, "ModeWeight", wOut.Trace.Mode)
-	require.Contains(t, wOut.Trace.Formula, "SWRR Credit")
-	require.Contains(t, wOut.Trace.Candidates[0].Metric1, "credit")
+	require.Contains(t, wOut.Trace.Formula, "平滑权重轮询")
+	require.Contains(t, wOut.Trace.Candidates[0].Metric1, "调度分")
 	if wOut.WeightSelection != nil {
 		wOut.WeightSelection.Cancel()
 	}
@@ -94,7 +94,7 @@ func TestEngine_CollectTrace_FourModesAndFilters(t *testing.T) {
 	})
 	require.NotNil(t, ttftOut.Trace)
 	require.Equal(t, "ModeTTFT", ttftOut.Trace.Mode)
-	require.Contains(t, ttftOut.Trace.Candidates[0].Metric1, "Band")
+	require.Contains(t, ttftOut.Trace.Candidates[0].Metric1, "档")
 
 	// 4. ModeTPOT captures TPOT EWMA and Band.
 	tpotOut := eng.RankCandidates(ctx, RankInput{
@@ -106,7 +106,7 @@ func TestEngine_CollectTrace_FourModesAndFilters(t *testing.T) {
 	})
 	require.NotNil(t, tpotOut.Trace)
 	require.Equal(t, "ModeTPOT", tpotOut.Trace.Mode)
-	require.Contains(t, tpotOut.Trace.Candidates[0].Metric1, "Band")
+	require.Contains(t, tpotOut.Trace.Candidates[0].Metric1, "档")
 
 	// 5. Fallback mode records FallbackOrder.
 	fbOut := eng.RankCandidates(ctx, RankInput{

@@ -538,12 +538,31 @@ func isGatexCallTraceAbnormal(s *GatexCallTraceSnapshot, slowMs int64) bool {
 	return false
 }
 
+func gatexRoutingModeDisplayName(mode string) string {
+	switch strings.TrimSpace(mode) {
+	case "ModeDefault":
+		return "默认亲和均衡"
+	case "ModeTTFT":
+		return "首字速度优先"
+	case "ModeTPOT":
+		return "吞吐速度优先"
+	case "ModeWeight":
+		return "平滑权重分配"
+	case "FallbackOrder":
+		return "兜底备源顺序"
+	case "StickyHit":
+		return "会话粘性直达"
+	default:
+		return strings.TrimSpace(mode)
+	}
+}
+
 func (c *GatexCallTraceCollector) buildSummaryLocked() {
 	s := &c.snap
 	// Timeline segments
 	var tl []GatexTraceTimelineSeg
 	if s.Stage1 != nil && s.Stage1.DurationMs > 0 {
-		tl = append(tl, GatexTraceTimelineSeg{Label: "入口解析", Ms: s.Stage1.DurationMs, Color: "#64748b"})
+		tl = append(tl, GatexTraceTimelineSeg{Label: "请求接入", Ms: s.Stage1.DurationMs, Color: "#64748b"})
 	}
 	if s.Stage2 != nil && s.Stage2.Enabled {
 		col := "#7c3aed"
@@ -559,15 +578,30 @@ func (c *GatexCallTraceCollector) buildSummaryLocked() {
 		} else if s.Stage3.Tone == "err" {
 			col = "#dc2626"
 		}
-		tl = append(tl, GatexTraceTimelineSeg{Label: "QoS 准入", Ms: s.Stage3.DurationMs, Color: col})
+		tl = append(tl, GatexTraceTimelineSeg{Label: "准入与计费", Ms: s.Stage3.DurationMs, Color: col})
 	}
 	if s.Stage4 != nil && len(s.Stage4.Rounds) > 0 {
-		tl = append(tl, GatexTraceTimelineSeg{Label: "路由决策", Ms: s.Stage4.DurationMs, Color: "#2563eb"})
+		tl = append(tl, GatexTraceTimelineSeg{Label: "路由选源", Ms: s.Stage4.DurationMs, Color: "#2563eb"})
 		if len(s.Stage4.Rounds) > 1 {
 			s.Stage4.Tone = "warn"
 		}
 		if s.Stage4.Summary == "" {
-			s.Stage4.Summary = s.RoutingMode + " · 评估完成"
+			strat := gatexRoutingModeDisplayName(s.RoutingMode)
+			lastRound := s.Stage4.Rounds[len(s.Stage4.Rounds)-1]
+			selectedName := ""
+			for _, cand := range lastRound.Candidates {
+				if cand.Status == "selected" {
+					selectedName = cand.AccountName
+					break
+				}
+			}
+			if len(s.Stage4.Rounds) > 1 {
+				s.Stage4.Summary = strat + " · 共 " + itoaSmall(len(s.Stage4.Rounds)) + " 轮选源"
+			} else if selectedName != "" {
+				s.Stage4.Summary = strat + " · 选中 " + selectedName
+			} else if strat != "" {
+				s.Stage4.Summary = strat
+			}
 		}
 	}
 	if s.Stage5 != nil && len(s.Stage5.Attempts) > 0 {
@@ -595,21 +629,31 @@ func (c *GatexCallTraceCollector) buildSummaryLocked() {
 			s.Stage5.Tone = "warn"
 		}
 		if s.Stage5.Summary == "" {
-			s.Stage5.Summary = "共执行 " + itoaSmall(len(s.Stage5.Attempts)) + " 次"
+			n := len(s.Stage5.Attempts)
+			last := s.Stage5.Attempts[n-1]
+			if s.StatusCode >= 400 {
+				s.Stage5.Summary = "上游调用失败 · 共 " + itoaSmall(n) + " 次尝试"
+			} else if n > 1 {
+				s.Stage5.Summary = "切源重试后成功 · 共 " + itoaSmall(n) + " 次尝试"
+			} else if last.AccountName != "" {
+				s.Stage5.Summary = "成功（200）· " + last.AccountName
+			} else {
+				s.Stage5.Summary = "成功（200）"
+			}
 		}
 	}
 	s.Timeline = tl
 
 	// Outcome pills
 	var pills []GatexTracePill
-	if s.Stage3 != nil && s.Stage3.QueueCode != "" {
+	if s.Stage3 != nil && s.Stage3.Mode != "" && s.Stage3.Mode != "off" && s.Stage3.QueueCode != "" {
 		pills = append(pills, GatexTracePill{Text: "归属队列: " + s.Stage3.QueueCode, Tone: "blue"})
 	}
 	if s.RoutingMode != "" {
-		pills = append(pills, GatexTracePill{Text: "策略: " + s.RoutingMode, Tone: "slate"})
+		pills = append(pills, GatexTracePill{Text: "策略: " + gatexRoutingModeDisplayName(s.RoutingMode), Tone: "slate"})
 	}
 	if s.Stage5 != nil && len(s.Stage5.Attempts) > 1 {
-		pills = append(pills, GatexTracePill{Text: "尝试 " + itoaSmall(len(s.Stage5.Attempts)) + " 次", Tone: "amber"})
+		pills = append(pills, GatexTracePill{Text: "重试 " + itoaSmall(len(s.Stage5.Attempts)-1) + " 次", Tone: "amber"})
 	}
 	stTone := "green"
 	if s.StatusCode == 499 {

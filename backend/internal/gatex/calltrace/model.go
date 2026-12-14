@@ -171,11 +171,13 @@ type AttemptRecord struct {
 
 // ViewResponse is the HTTP DTO returned by GET /call-traces/:request_id.
 type ViewResponse struct {
-	Found         bool         `json:"found"`
-	Expired       bool         `json:"expired"`
-	Redacted      bool         `json:"redacted"`
-	RetentionDays int          `json:"retention_days"`
-	Trace         *TraceRecord `json:"trace,omitempty"`
+	Found           bool         `json:"found"`
+	Expired         bool         `json:"expired"`
+	Redacted        bool         `json:"redacted"`
+	RetentionDays   int          `json:"retention_days"`
+	SamplingMode    SamplingMode `json:"sampling_mode,omitempty"`
+	SlowThresholdMs int64        `json:"slow_threshold_ms,omitempty"`
+	Trace           *TraceRecord `json:"trace,omitempty"`
 }
 
 // SamplingMode controls which gateway requests are persisted to gatex_call_traces.

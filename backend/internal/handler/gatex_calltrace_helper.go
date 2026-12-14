@@ -64,6 +64,57 @@ func nonEmptyStr(s, fallback string) string {
 	return fallback
 }
 
+func formatGatexPlatformLabel(p string) string {
+	switch strings.ToLower(strings.TrimSpace(p)) {
+	case "openai":
+		return "OpenAI"
+	case "anthropic":
+		return "Anthropic"
+	case "gemini":
+		return "Gemini"
+	case "antigravity":
+		return "Antigravity"
+	case "composite":
+		return "复合分组"
+	case "":
+		return "-"
+	default:
+		return strings.TrimSpace(p)
+	}
+}
+
+func translateGatexRiskLevel(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "low":
+		return "低风险"
+	case "medium":
+		return "中风险"
+	case "high":
+		return "高风险"
+	case "critical":
+		return "极高风险"
+	case "":
+		return "未知风险"
+	default:
+		return strings.TrimSpace(raw)
+	}
+}
+
+func translateGatexPromptAction(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "allow", "pass":
+		return "放行"
+	case "flag", "warn":
+		return "风险标记"
+	case "block", "reject", "deny":
+		return "拦截"
+	case "":
+		return "放行"
+	default:
+		return strings.TrimSpace(raw)
+	}
+}
+
 func recordGatexStage1(
 	col *service.GatexCallTraceCollector,
 	c *gin.Context,
@@ -86,37 +137,36 @@ func recordGatexStage1(
 	compSource, _ := service.CompositeRouteSourceFromContext(ctx)
 	isComposite := (apiKey != nil && apiKey.Group != nil && apiKey.Group.Platform == service.PlatformComposite) || targetPlatform != ""
 
-	compDetail := "非复合路由分组"
+	compDetail := ""
 	if isComposite {
-		compDetail = fmt.Sprintf("目标平台: %s · 上游模型: %s (来源: %s)",
-			nonEmptyStr(targetPlatform, "-"),
+		compDetail = fmt.Sprintf("目标协议平台：%s · 上游模型：%s",
+			formatGatexPlatformLabel(targetPlatform),
 			nonEmptyStr(upstreamModel, reqModel),
-			nonEmptyStr(compSource, "模型探测"),
 		)
 	}
 
-	allowlist := "未开启限制"
+	allowlist := "未开启分组模型白名单"
 	if apiKey != nil && apiKey.Group != nil && apiKey.Group.ModelAllowlistEnabled() {
 		if apiKey.Group.ModelAllowlist.Allows(reqModel) {
-			allowlist = "已通过白名单"
+			allowlist = "已通过分组模型白名单"
 		} else {
-			allowlist = "白名单拦截"
+			allowlist = "不在分组模型白名单内"
 		}
 	}
 
 	tone := "ok"
-	summary := "入口解析直通"
+	summary := fmt.Sprintf("接口 %s · 模型 %s（原样透传）", nonEmptyStr(endpoint, "-"), reqModel)
 	if channelMapping.Mapped && isComposite {
-		summary = fmt.Sprintf("渠道映射 → %s · 复合平台(%s)", channelMapping.MappedModel, nonEmptyStr(targetPlatform, "-"))
+		summary = fmt.Sprintf("模型映射：%s → %s · 复合分组（%s）", reqModel, channelMapping.MappedModel, formatGatexPlatformLabel(targetPlatform))
 	} else if channelMapping.Mapped {
-		summary = fmt.Sprintf("渠道映射 → %s", channelMapping.MappedModel)
+		summary = fmt.Sprintf("模型映射：%s → %s", reqModel, channelMapping.MappedModel)
 	} else if isComposite {
-		summary = fmt.Sprintf("复合路由 → %s", nonEmptyStr(targetPlatform, "-"))
+		summary = fmt.Sprintf("复合分组 → %s", formatGatexPlatformLabel(targetPlatform))
 	}
 	if rejectReason != "" {
 		tone = "err"
 		summary = rejectReason
-		col.SetShortCircuit("Stage 1 入口校验拦截: " + rejectReason)
+		col.SetShortCircuit("第 1 步请求接入拦截：" + rejectReason)
 	}
 
 	col.SetStage1(&service.GatexTraceStage1{
@@ -142,23 +192,23 @@ func recordGatexStage2Audit(col *service.GatexCallTraceCollector, decision *secu
 	if col == nil {
 		return
 	}
-	if decision == nil {
+	if decision == nil || (decision.Legacy == nil && decision.Prompt == nil) {
 		col.SetStage2(&service.GatexTraceStage2{
 			DurationMs: durationMs,
-			Tone:       "ok",
-			Summary:    "未启用或跳过安全审核",
+			Tone:       "off",
+			Summary:    "未开启输入安全审核",
 			Enabled:    false,
 		})
 		return
 	}
 
 	modMode := "off"
-	modAction := "pass"
-	modDetail := "未触发内容审核拦截"
+	modAction := "off"
+	modDetail := "未开启内容审核"
 	if decision.Legacy != nil {
 		modMode = "legacy"
 		modAction = nonEmptyStr(decision.Legacy.Action, "pass")
-		modDetail = nonEmptyStr(decision.Legacy.Message, modDetail)
+		modDetail = nonEmptyStr(decision.Legacy.Message, "未触发敏感内容拦截")
 		if decision.Legacy.Blocked {
 			modAction = "block"
 		} else if decision.Legacy.Flagged {
@@ -167,36 +217,46 @@ func recordGatexStage2Audit(col *service.GatexCallTraceCollector, decision *secu
 	}
 
 	pgMode := "off"
-	pgDecision := "allow"
-	pgDetail := "未启用提示词审计"
+	pgDecision := "off"
+	pgDetail := "未开启提示词审计"
 	if decision.Prompt != nil {
 		pgMode = "prompt_guard"
 		pgDecision = nonEmptyStr(string(decision.Prompt.Kind), "allow")
 		if decision.Prompt.Result != nil {
-			pgDetail = fmt.Sprintf("决策=%s · 风险=%s · 动作=%s",
-				decision.Prompt.Result.Decision,
-				decision.Prompt.Result.RiskLevel,
-				decision.Prompt.Result.Action,
+			act := string(decision.Prompt.Result.Action)
+			if strings.TrimSpace(act) == "" {
+				act = string(decision.Prompt.Result.Decision)
+			}
+			pgDetail = fmt.Sprintf("风险等级：%s · 执行%s",
+				translateGatexRiskLevel(string(decision.Prompt.Result.RiskLevel)),
+				translateGatexPromptAction(act),
 			)
 			if len(decision.Prompt.Result.MatchedScanners) > 0 {
-				pgDetail += " · 命中: " + strings.Join(decision.Prompt.Result.MatchedScanners, ",")
+				pgDetail += " · 命中规则：" + strings.Join(decision.Prompt.Result.MatchedScanners, "、")
 			}
 		} else if decision.Prompt.ErrorCode != "" {
-			pgDetail = "错误码: " + decision.Prompt.ErrorCode
+			pgDetail = "审计异常（" + decision.Prompt.ErrorCode + "）"
 		} else {
-			pgDetail = "放行"
+			pgDetail = "未触发风险规则，执行放行"
 		}
 	}
 
 	tone := "ok"
-	summary := "安全审核放行"
-	if !decision.AllowNextStage {
+	var summary string
+	switch {
+	case !decision.AllowNextStage:
 		tone = "err"
-		summary = fmt.Sprintf("安全审核拦截 (%s / HTTP %d)", nonEmptyStr(decision.ErrorCode, string(decision.Kind)), decision.HTTPStatus)
+		summary = fmt.Sprintf("安全审核拦截（HTTP %d）", decision.HTTPStatus)
 		col.SetShortCircuit(summary)
-	} else if decision.Kind == securityaudit.DecisionFlag || (decision.Legacy != nil && decision.Legacy.Flagged) {
+	case decision.Kind == securityaudit.DecisionFlag || (decision.Legacy != nil && decision.Legacy.Flagged):
 		tone = "warn"
-		summary = "安全审核标记放行 (Flagged)"
+		summary = "安全审核标记放行"
+	case decision.Legacy != nil && decision.Prompt != nil:
+		summary = "内容审核、提示词审计与会话封禁均通过"
+	case decision.Legacy != nil:
+		summary = "内容审核与会话封禁通过"
+	default:
+		summary = "提示词审计与会话封禁通过"
 	}
 
 	col.SetStage2(&service.GatexTraceStage2{
@@ -225,15 +285,15 @@ func recordGatexBillingCheck(col *service.GatexCallTraceCollector, ok bool, err 
 		return
 	}
 	if ok {
-		col.SetBillingCheck(true, label+" 通过")
+		col.SetBillingCheck(true, label+"通过")
 		return
 	}
-	detail := label + " 拦截"
+	detail := label + "未通过"
 	if err != nil {
-		detail += ": " + err.Error()
+		detail += "：" + err.Error()
 	}
 	col.SetBillingCheck(false, detail)
-	col.SetShortCircuit("Stage 3 计费拦截: " + detail)
+	col.SetShortCircuit("第 3 步计费预检拦截：" + detail)
 }
 
 func gatexAttemptPoolLabel(c *gin.Context, crossModel bool) string {
@@ -502,20 +562,20 @@ func recordGatexFailoverStateResult(
 	case FailoverContinue:
 		recordGatexAttemptFailover(col, c, pool, account, upstreamModel, endpoint, failoverErr,
 			"retry",
-			fmt.Sprintf("切源重试 (%d/%d)", switchCount, maxSwitches),
-			fmt.Sprintf("上游 HTTP %d，加入本请求排除表或按策略重试", statusCode),
+			fmt.Sprintf("切源重试（%d/%d）", switchCount, maxSwitches),
+			fmt.Sprintf("上游返回 HTTP %d，本请求内排除该节点并重新选源", statusCode),
 			banner, start)
 	case FailoverCanceled:
 		recordGatexAttemptFailover(col, c, pool, account, upstreamModel, endpoint, failoverErr,
 			"cancel",
 			"客户端主动断开",
-			"下游连接断开，中止后续切换",
+			"客户端提前断开连接，网关已中止转发（非上游节点故障）",
 			banner, start)
 	default:
 		recordGatexAttemptFailover(col, c, pool, account, upstreamModel, endpoint, failoverErr,
 			"stop",
 			"切源次数达上限 · 终止",
-			fmt.Sprintf("上游 HTTP %d，可用账号耗尽或已达最大切换次数 %d", statusCode, maxSwitches),
+			fmt.Sprintf("上游返回 HTTP %d，可用节点耗尽或已达最大切换次数 %d", statusCode, maxSwitches),
 			banner, start)
 	}
 }
@@ -557,14 +617,14 @@ func recordGatexAttemptErrorWithMetrics(
 	kind := "fail"
 	status := "ERR"
 	tone := "stop"
-	title := "转发终止 (不可重试)"
-	detail := "非 failover 错误，直接返回客户端"
+	title := "转发终止（不可重试）"
+	detail := "上游返回不可重试错误，直接返回客户端"
 	if clientDisconnect {
 		kind = "cancel"
 		status = "499"
 		tone = "cancel"
 		title = "客户端主动断开"
-		detail = "下游连接断开，中止后续切换"
+		detail = "客户端提前断开连接，网关已中止转发（非上游节点故障）"
 	} else if err != nil && !errors.Is(err, context.Canceled) {
 		detail = err.Error()
 	}

@@ -66,14 +66,14 @@ func RedactForTeamAdmin(src *TraceRecord) *TraceRecord {
 		dst.Stage1.ChannelID = 0
 		dst.Stage1.Summary = scrubText(dst.Stage1.Summary)
 		if dst.Stage1.CompositeMatched {
-			dst.Stage1.CompositeDetail = "复合路由已命中（拓扑细节对团队管理员隐藏）"
+			dst.Stage1.CompositeDetail = "复合分组已命中（上游平台拓扑仅平台管理员可见）"
 			dst.Stage1.TargetPlatform = ""
 			dst.Stage1.Endpoint = ""
 			dst.Stage1.CompositeSource = ""
 			dst.Stage1.UpstreamModel = ""
 			if dst.Stage1.Tone != "err" {
 				if dst.Stage1.ChannelMapped && strings.TrimSpace(dst.Stage1.MappedModel) != "" {
-					dst.Stage1.Summary = "渠道映射 → " + dst.Stage1.MappedModel + " · 复合路由已命中"
+					dst.Stage1.Summary = "模型映射：" + dst.Stage1.MappedModel + " · 复合路由已命中"
 				} else {
 					dst.Stage1.Summary = "复合路由已命中"
 				}

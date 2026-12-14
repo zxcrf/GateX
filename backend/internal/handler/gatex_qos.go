@@ -95,36 +95,36 @@ func gatexStage3PathStyle(path string, err error) (tone, pathTone, summaryPrefix
 	if err != nil {
 		switch path {
 		case "rejected_queue_full":
-			return "err", "red", "队列已满拒载 (429)"
+			return "err", "red", "队列已满拒载（429）"
 		case "rejected_zero_capacity":
-			return "err", "red", "无健康容量拒载 (503)"
+			return "err", "red", "无健康容量拒载（503）"
 		case "rejected_l1_busy":
-			return "err", "red", "API Key 并发上限拒载 (429)"
+			return "err", "red", "单 Key 并发达上限（429）"
 		case "rejected_busy":
-			return "err", "red", "并发繁忙拒载 (429)"
+			return "err", "red", "并发繁忙拒载（429）"
 		case "rejected_timeout":
-			return "err", "red", "排队等待超时拒载 (429)"
+			return "err", "red", "排队超时拒载（429）"
 		default:
-			return "err", "red", "QoS 准入拒绝"
+			return "err", "red", "并发准入拒绝"
 		}
 	}
 	switch path {
 	case "direct_admit", "fast_admitted":
-		return "ok", "green", "直通准入放行"
+		return "ok", "green", "直接放行"
 	case "passthrough", "unmanaged_passthrough":
 		return "ok", "green", "模型直通放行"
 	case "legacy_off", "empty_model_legacy":
-		return "ok", "green", "Legacy 放行 (QoS 未启用)"
+		return "ok", "green", "并发排队未开启"
 	case "shadow_pass", "shadow_unmanaged":
-		return "ok", "green", "Shadow 观测放行"
+		return "ok", "green", "观察模式放行（仅统计不拦截）"
 	case "queued_admit", "queued_admitted", "queued_l1_passthrough":
-		return "warn", "amber", "排队后准入放行"
+		return "warn", "amber", "排队后放行"
 	case "overflow_fallback":
-		return "warn", "amber", "主池满/无容量，溢出至备源池"
+		return "warn", "amber", "主池满载切备源"
 	case "fail_open_degraded":
-		return "warn", "amber", "Redis 降级直通 (Fail-Open)"
+		return "warn", "amber", "Redis 异常降级直通"
 	case "shadow_would_wait", "shadow_queue_full", "shadow_zero_capacity", "shadow_key_would_block", "shadow_error":
-		return "warn", "amber", "Shadow 命中限流阈值 (未拦截)"
+		return "warn", "amber", "观察模式命中阈值（未拦截）"
 	default:
 		return "ok", "green", "准入放行"
 	}
@@ -141,7 +141,11 @@ func recordGatexQoSTrace(ctx context.Context, res service.GatexQoSAdmitResult, e
 		tone, pathTone, prefix := gatexStage3PathStyle(qe.Path, err)
 		summary := prefix
 		if qe.WaitMs > 0 {
-			summary = fmt.Sprintf("%s (等待 %dms, 排位 #%d)", prefix, qe.WaitMs, qe.Rank)
+			if qe.Rank > 0 {
+				summary = fmt.Sprintf("%s（等待 %dms，第 %d 位）", prefix, qe.WaitMs, qe.Rank)
+			} else {
+				summary = fmt.Sprintf("%s（等待 %dms）", prefix, qe.WaitMs)
+			}
 		}
 		path := qe.Path
 		if path == "" {
@@ -171,7 +175,7 @@ func recordGatexQoSTrace(ctx context.Context, res service.GatexQoSAdmitResult, e
 			RejectKind:      qe.RejectKind,
 		}
 		col.SetStage3(st3)
-		col.SetShortCircuit(fmt.Sprintf("Stage 3 QoS 拒载 (%d): %s", qe.Status, qe.Message))
+		col.SetShortCircuit(fmt.Sprintf("第 3 步并发准入拒载（HTTP %d）：%s", qe.Status, qe.Message))
 		return
 	}
 	if err != nil {
@@ -187,7 +191,7 @@ func recordGatexQoSTrace(ctx context.Context, res service.GatexQoSAdmitResult, e
 			RejectKind: "cancelled",
 		}
 		col.SetStage3(st3)
-		col.SetShortCircuit("Stage 3 QoS 准入中止: " + err.Error())
+		col.SetShortCircuit("第 3 步并发准入中止：" + err.Error())
 		return
 	}
 
@@ -213,11 +217,16 @@ func recordGatexQoSTrace(ctx context.Context, res service.GatexQoSAdmitResult, e
 	}
 	tone, pathTone, prefix := gatexStage3PathStyle(path, nil)
 	summary := prefix
-	if res.WaitMs > 0 {
+	if mode == "off" || path == "legacy_off" || path == "empty_model_legacy" {
+		summary = "并发排队未开启"
+	} else if res.WaitMs > 0 {
 		if res.Rank > 0 {
-			summary = fmt.Sprintf("%s (等待 %dms, 排位 #%d)", prefix, res.WaitMs, res.Rank)
+			summary = fmt.Sprintf("排队 %dms 后放行（第 %d 位）", res.WaitMs, res.Rank)
 		} else {
-			summary = fmt.Sprintf("%s (等待 %dms)", prefix, res.WaitMs)
+			summary = fmt.Sprintf("排队 %dms 后放行", res.WaitMs)
+		}
+		if res.Effective.QueueCode != "" {
+			summary += " · 队列 " + res.Effective.QueueCode
 		}
 	} else if res.Effective.QueueCode != "" {
 		summary = fmt.Sprintf("%s · 队列 %s", prefix, res.Effective.QueueCode)

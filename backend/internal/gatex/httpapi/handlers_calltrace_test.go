@@ -156,10 +156,12 @@ func TestCallTraceEndpoints_RBACRedactionAndSettings(t *testing.T) {
 	require.NoError(t, json.Unmarshal(wPlat.Body.Bytes(), &platResp))
 	require.True(t, platResp.Data.Found)
 	require.False(t, platResp.Data.Redacted)
+	require.Equal(t, calltrace.SamplingAbnormal, platResp.Data.SamplingMode)
+	require.Equal(t, int64(5000), platResp.Data.SlowThresholdMs)
 	require.Equal(t, "upstream-secret-acc", platResp.Data.Trace.Stage5.Attempts[0].AccountName)
 	require.Equal(t, "secret-composite-topology", platResp.Data.Trace.Stage1.CompositeDetail)
 
-	// 2. Missing trace returns Found=false, Expired=true.
+	// 2. Missing trace returns Found=false, Expired=true, plus SamplingMode & SlowThresholdMs.
 	wMiss := httptest.NewRecorder()
 	router.ServeHTTP(wMiss, httptest.NewRequest(http.MethodGet, "/admin/call-traces/req-missing", nil))
 	require.Equal(t, http.StatusOK, wMiss.Code)
@@ -169,6 +171,8 @@ func TestCallTraceEndpoints_RBACRedactionAndSettings(t *testing.T) {
 	require.NoError(t, json.Unmarshal(wMiss.Body.Bytes(), &missResp))
 	require.False(t, missResp.Data.Found)
 	require.True(t, missResp.Data.Expired)
+	require.Equal(t, calltrace.SamplingAbnormal, missResp.Data.SamplingMode)
+	require.Equal(t, int64(5000), missResp.Data.SlowThresholdMs)
 
 	// 3. Regular member gets 403 on /team/call-traces/:request_id.
 	memberDetail := &domain.MemberDetail{

@@ -459,33 +459,57 @@ func (s *Service) runSettingsPoll(ctx context.Context) {
 // GetForPlatform returns the full unredacted trace for a platform administrator.
 func (s *Service) GetForPlatform(ctx context.Context, requestID string) (ViewResponse, error) {
 	if s == nil || s.repo == nil {
-		return ViewResponse{Found: false, RetentionDays: s.RetentionDays()}, nil
+		return ViewResponse{
+			Found:           false,
+			RetentionDays:   s.RetentionDays(),
+			SamplingMode:    s.SamplingMode(),
+			SlowThresholdMs: s.SlowThresholdMs(),
+		}, nil
 	}
 	rec, err := s.repo.GetByRequestID(ctx, requestID)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
-			return ViewResponse{Found: false, Expired: true, RetentionDays: s.RetentionDays()}, nil
+			return ViewResponse{
+				Found:           false,
+				Expired:         true,
+				RetentionDays:   s.RetentionDays(),
+				SamplingMode:    s.SamplingMode(),
+				SlowThresholdMs: s.SlowThresholdMs(),
+			}, nil
 		}
 		return ViewResponse{}, err
 	}
 	return ViewResponse{
-		Found:         true,
-		Expired:       false,
-		Redacted:      false,
-		RetentionDays: s.RetentionDays(),
-		Trace:         rec,
+		Found:           true,
+		Expired:         false,
+		Redacted:        false,
+		RetentionDays:   s.RetentionDays(),
+		SamplingMode:    s.SamplingMode(),
+		SlowThresholdMs: s.SlowThresholdMs(),
+		Trace:           rec,
 	}, nil
 }
 
 // GetForTeam verifies team scope and returns a backend-redacted trace for a team admin.
 func (s *Service) GetForTeam(ctx context.Context, requestID string, scopePath string) (ViewResponse, error) {
 	if s == nil || s.repo == nil {
-		return ViewResponse{Found: false, RetentionDays: s.RetentionDays()}, nil
+		return ViewResponse{
+			Found:           false,
+			RetentionDays:   s.RetentionDays(),
+			SamplingMode:    s.SamplingMode(),
+			SlowThresholdMs: s.SlowThresholdMs(),
+		}, nil
 	}
 	rec, err := s.repo.GetByRequestID(ctx, requestID)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
-			return ViewResponse{Found: false, Expired: true, RetentionDays: s.RetentionDays()}, nil
+			return ViewResponse{
+				Found:           false,
+				Expired:         true,
+				RetentionDays:   s.RetentionDays(),
+				SamplingMode:    s.SamplingMode(),
+				SlowThresholdMs: s.SlowThresholdMs(),
+			}, nil
 		}
 		return ViewResponse{}, err
 	}
@@ -497,10 +521,12 @@ func (s *Service) GetForTeam(ctx context.Context, requestID string, scopePath st
 		return ViewResponse{}, ErrForbidden
 	}
 	return ViewResponse{
-		Found:         true,
-		Expired:       false,
-		Redacted:      true,
-		RetentionDays: s.RetentionDays(),
-		Trace:         RedactForTeamAdmin(rec),
+		Found:           true,
+		Expired:         false,
+		Redacted:        true,
+		RetentionDays:   s.RetentionDays(),
+		SamplingMode:    s.SamplingMode(),
+		SlowThresholdMs: s.SlowThresholdMs(),
+		Trace:           RedactForTeamAdmin(rec),
 	}, nil
 }
