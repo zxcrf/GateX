@@ -10,6 +10,7 @@ import {
   peakMaxMultiplier,
   resolveApiBaseUrl,
   supportedEndpoints,
+  tokenizeCodeSnippet,
   vendorBadgeClass,
   vendorGlyph
 } from '../callExamples'
@@ -152,6 +153,24 @@ describe('v2 plaza & detail helpers', () => {
     expect(vendorBadgeClass('OpenAI')).toContain('bg-ink-100')
     expect(vendorBadgeClass('CustomVendor')).toBe(vendorBadgeClass('CustomVendor'))
     expect(vendorBadgeClass('')).toContain('ring-1')
+  })
+
+  it('tokenizeCodeSnippet preserves exact snippet characters while highlighting keys, urls, and keywords', () => {
+    const snippets = buildCallExamples({
+      code: 'qwen3-0-6b',
+      platform: 'openai',
+      modelType: 'chat',
+      baseUrl: 'https://api.example.com/v1',
+      apiKey: 'YOUR_API_KEY'
+    })
+    for (const lang of ['curl', 'python', 'node'] as const) {
+      const tokens = tokenizeCodeSnippet(snippets[lang], lang)
+      expect(tokens.map((t) => t.text).join('')).toBe(snippets[lang])
+      expect(tokens.some((t) => t.text === 'YOUR_API_KEY' && t.cls?.includes('text-warning-300'))).toBe(true)
+    }
+    const curlTokens = tokenizeCodeSnippet(snippets.curl, 'curl')
+    expect(curlTokens.some((t) => t.text === 'curl' && t.cls?.includes('text-brand-300'))).toBe(true)
+    expect(curlTokens.some((t) => t.text === 'https://api.example.com/v1/chat/completions' && t.cls?.includes('text-success-300'))).toBe(true)
   })
 
   it('modelPlaygroundMode maps supported modalities and returns null for audio/video', () => {

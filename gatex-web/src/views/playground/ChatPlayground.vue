@@ -6,7 +6,7 @@
         <div class="mx-auto flex w-full max-w-[740px] flex-col gap-5">
           <!-- Empty State -->
           <div v-if="messages.length === 0" class="flex flex-col items-center justify-center py-8 text-center" data-test="pg-chat-empty">
-            <span class="inline-grid h-10 w-10 place-items-center rounded-lg bg-ink-900 text-base font-semibold text-white">
+            <span :class="['grid h-11 w-11 place-items-center rounded-[10px] text-base font-bold', modelBadgeClass]">
               {{ model ? vendorGlyph(model.vendor, model.display_name || model.code) : 'M' }}
             </span>
             <h2 class="mt-3 text-base font-semibold text-fg">
@@ -25,12 +25,15 @@
                 v-for="(prompt, idx) in starterPrompts"
                 :key="idx"
                 type="button"
-                class="group flex items-start justify-between gap-2 rounded-lg border border-border bg-canvas px-3.5 py-2.5 text-left text-body text-secondary transition-all hover:border-brand-300 hover:bg-surface hover:text-fg hover:shadow-card"
+                class="group flex items-start justify-between gap-2 rounded-[9px] border border-border bg-canvas px-3.5 py-2.5 text-left text-body text-secondary transition-all hover:border-brand-300 hover:bg-surface hover:text-fg hover:shadow-card"
                 data-test="pg-starter-prompt"
                 @click="sendQuickPrompt(prompt)"
               >
                 <span class="min-w-0 flex-1 leading-relaxed">{{ prompt }}</span>
-                <GxIcon name="arrowRight" size="13px" class="mt-1 shrink-0 text-fg-muted opacity-0 transition-opacity group-hover:opacity-100" />
+                <svg class="mt-1 h-[13px] w-[13px] shrink-0 text-fg-muted opacity-0 transition-opacity group-hover:opacity-100" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <line x1="5" y1="12" x2="19" y2="12" />
+                  <polyline points="12 5 19 12 12 19" />
+                </svg>
               </button>
             </div>
           </div>
@@ -38,93 +41,108 @@
           <!-- Message Stream -->
           <template v-else>
             <template v-for="(msg, idx) in messages" :key="msg.id">
-              <!-- User Message -->
+              <!-- User Bubble -->
               <div v-if="msg.role === 'user'" class="flex justify-end" data-test="pg-msg-user">
-                <div class="max-w-[82%] whitespace-pre-wrap break-words rounded-lg bg-surface-2 px-3.5 py-2.5 text-body leading-relaxed text-fg">
+                <div class="max-w-[82%] whitespace-pre-wrap break-words rounded-[14px] rounded-br-[4px] border border-brand-100 bg-brand-50 px-4 py-2.5 text-body leading-relaxed text-fg">
                   {{ msg.content }}
                 </div>
               </div>
 
-              <!-- Assistant Message -->
-              <article v-else class="flex flex-col gap-2.5" data-test="pg-msg-assistant">
-                <div class="flex items-center gap-2">
-                  <span class="inline-grid h-[22px] w-[22px] shrink-0 place-items-center rounded bg-ink-900 text-caption font-semibold text-white">
-                    {{ model ? vendorGlyph(model.vendor, model.display_name || model.code) : 'A' }}
-                  </span>
-                  <span class="text-body font-semibold text-fg">{{ model?.display_name || model?.code || 'Assistant' }}</span>
-                  <span class="text-caption tabular-nums text-tertiary">{{ msg.createdAt }}</span>
-                </div>
+              <!-- Assistant Editorial Block -->
+              <article v-else class="flex items-start gap-3" data-test="pg-msg-assistant">
+                <span :class="['mt-0.5 grid h-[30px] w-[30px] shrink-0 place-items-center rounded-[8px] text-caption font-bold', modelBadgeClass]">
+                  {{ model ? vendorGlyph(model.vendor, model.display_name || model.code) : 'A' }}
+                </span>
 
-                <!-- Collapsible Reasoning Block -->
-                <div v-if="msg.reasoning || msg.thinking" class="pl-[30px]">
-                  <button
-                    type="button"
-                    class="inline-flex items-center gap-1.5 rounded border border-border bg-canvas px-2.5 py-1 text-caption text-fg-muted hover:text-fg"
-                    data-test="pg-thinking-toggle"
-                    @click="toggleThinking(msg)"
-                  >
-                    <GxIcon :name="isThinkingOpen(msg) ? 'chevronDown' : 'chevronRight'" size="12px" />
-                    <span class="tabular-nums">
-                      {{
-                        msg.thinking
-                          ? t('playground.chat.thinkingStreaming')
-                          : msg.thinkingMs
-                            ? t('playground.chat.thinkingDone', { s: (msg.thinkingMs / 1000).toFixed(1) })
-                            : t('playground.chat.thinkingDoneNoTime')
-                      }}
-                    </span>
-                  </button>
+                <div class="flex min-w-0 flex-1 flex-col gap-2.5">
+                  <!-- Collapsible Reasoning Block -->
+                  <div v-if="msg.reasoning || msg.thinking" class="space-y-1.5">
+                    <button
+                      type="button"
+                      class="inline-flex items-center gap-1.5 rounded-[6px] border border-border bg-canvas px-2.5 py-1 text-caption font-medium text-fg-muted hover:text-fg"
+                      data-test="pg-thinking-toggle"
+                      @click="toggleThinking(msg)"
+                    >
+                      <svg
+                        :class="['h-3 w-3 shrink-0 transition-transform', isThinkingOpen(msg) && 'rotate-90']"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        aria-hidden="true"
+                      >
+                        <polyline points="9 18 15 12 9 6" />
+                      </svg>
+                      <span class="tabular-nums">
+                        {{
+                          msg.thinking
+                            ? t('playground.chat.thinkingStreaming')
+                            : msg.thinkingMs
+                              ? t('playground.chat.thinkingDone', { s: (msg.thinkingMs / 1000).toFixed(1) })
+                              : t('playground.chat.thinkingDoneNoTime')
+                        }}
+                      </span>
+                    </button>
+                    <div
+                      v-if="isThinkingOpen(msg)"
+                      class="whitespace-pre-wrap rounded-r-[8px] border-l-2 border-brand-300 bg-canvas px-3 py-2 text-caption leading-relaxed text-fg-muted"
+                      data-test="pg-thinking-body"
+                    >
+                      {{ msg.reasoning }}
+                    </div>
+                  </div>
+
+                  <!-- Answer Content -->
+                  <div>
+                    <div v-if="streaming && idx === messages.length - 1 && !msg.content && !msg.reasoning && !msg.error" class="py-1">
+                      <GxSpinner size="sm" />
+                    </div>
+                    <MarkdownLite v-if="msg.content" :source="msg.content" />
+                    <GxAlert v-if="msg.error" type="error" class="mt-2" data-test="pg-msg-error">
+                      {{ msg.error }}
+                    </GxAlert>
+                    <p v-else-if="msg.aborted && !msg.content" class="text-caption text-fg-muted">
+                      {{ t('playground.chat.aborted') }}
+                    </p>
+                  </div>
+
+                  <!-- Metrics & Action Chips -->
                   <div
-                    v-if="isThinkingOpen(msg)"
-                    class="mt-2 whitespace-pre-wrap rounded border border-border bg-canvas px-3 py-2 text-caption leading-relaxed text-fg-muted"
-                    data-test="pg-thinking-body"
+                    v-if="!(streaming && idx === messages.length - 1)"
+                    class="flex flex-wrap items-center justify-between gap-2 text-caption tabular-nums text-tertiary"
+                    data-test="pg-msg-meta"
                   >
-                    {{ msg.reasoning }}
-                  </div>
-                </div>
-
-                <!-- Answer Content -->
-                <div class="pl-[30px]">
-                  <div v-if="streaming && idx === messages.length - 1 && !msg.content && !msg.reasoning && !msg.error" class="py-1">
-                    <GxSpinner size="sm" />
-                  </div>
-                  <MarkdownLite v-if="msg.content" :source="msg.content" />
-                  <GxAlert v-if="msg.error" type="error" class="mt-2" data-test="pg-msg-error">
-                    {{ msg.error }}
-                  </GxAlert>
-                  <p v-else-if="msg.aborted && !msg.content" class="text-caption text-fg-muted">
-                    {{ t('playground.chat.aborted') }}
-                  </p>
-                </div>
-
-                <!-- Metrics & Per-Message Actions -->
-                <div
-                  v-if="!(streaming && idx === messages.length - 1)"
-                  class="flex flex-wrap items-center justify-between gap-2 pl-[30px] text-caption tabular-nums text-tertiary"
-                  data-test="pg-msg-meta"
-                >
-                  <span>{{ formatMetrics(msg) }}</span>
-                  <div class="flex items-center gap-3">
-                    <button
-                      v-if="msg.content"
-                      type="button"
-                      class="inline-flex items-center gap-1 text-fg-muted hover:text-fg"
-                      data-test="pg-msg-copy"
-                      @click="copyMessage(msg.content)"
-                    >
-                      <GxIcon name="copy" size="12px" />
-                      <span>{{ t('playground.chat.copyMsg') }}</span>
-                    </button>
-                    <button
-                      v-if="idx === messages.length - 1"
-                      type="button"
-                      class="inline-flex items-center gap-1 text-fg-muted hover:text-fg"
-                      data-test="pg-msg-regenerate"
-                      @click="emit('regenerate')"
-                    >
-                      <GxIcon name="refresh" size="12px" />
-                      <span>{{ t('playground.chat.regenerate') }}</span>
-                    </button>
+                    <span>{{ formatMetrics(msg) }}</span>
+                    <div class="flex items-center gap-1.5">
+                      <button
+                        v-if="msg.content"
+                        type="button"
+                        class="inline-flex items-center gap-1 rounded-[5px] bg-canvas px-2 py-0.5 text-secondary transition-colors hover:bg-ink-100 hover:text-fg"
+                        data-test="pg-msg-copy"
+                        @click="copyMessage(msg.content)"
+                      >
+                        <svg class="h-[11px] w-[11px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <rect x="9" y="9" width="13" height="13" rx="2" />
+                          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                        </svg>
+                        <span>{{ t('playground.chat.copyMsg') }}</span>
+                      </button>
+                      <button
+                        v-if="idx === messages.length - 1"
+                        type="button"
+                        class="inline-flex items-center gap-1 rounded-[5px] bg-canvas px-2 py-0.5 text-secondary transition-colors hover:bg-ink-100 hover:text-fg"
+                        data-test="pg-msg-regenerate"
+                        @click="emit('regenerate')"
+                      >
+                        <svg class="h-[11px] w-[11px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <polyline points="23 4 23 10 17 10" />
+                          <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
+                        </svg>
+                        <span>{{ t('playground.chat.regenerate') }}</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
               </article>
@@ -135,7 +153,7 @@
 
       <!-- Docked Composer -->
       <div class="shrink-0 px-5 pb-4 pt-2">
-        <div class="mx-auto flex w-full max-w-[740px] flex-col gap-2 rounded-lg border border-border-strong bg-surface px-3.5 py-2.5 shadow-card transition-colors focus-within:border-brand-600">
+        <div class="mx-auto flex w-full max-w-[740px] flex-col gap-2.5 rounded-[12px] border border-border-strong bg-surface px-3.5 py-2.5 shadow-card transition-colors focus-within:border-brand-500">
           <textarea
             v-model="draft"
             rows="2"
@@ -146,18 +164,42 @@
           />
           <div class="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2">
             <span v-if="blockedReason" class="inline-flex items-center gap-1.5 text-caption text-warning-700" data-test="pg-chat-blocked-hint">
-              <GxIcon name="information" size="13px" />
+              <svg class="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="10" />
+                <line x1="12" y1="16" x2="12" y2="12" />
+                <line x1="12" y1="8" x2="12.01" y2="8" />
+              </svg>
               <span>{{ blockedReason }}</span>
             </span>
             <span v-else class="text-caption tabular-nums text-fg-muted">{{ composerMeta }} · {{ t('playground.chat.composerShortcut') }}</span>
-            <GxButton v-if="streaming" variant="danger" size="sm" data-test="pg-chat-stop" @click="emit('stop')">
-              <template #icon><GxIcon name="stop" size="12px" /></template>
-              {{ t('playground.chat.stop') }}
-            </GxButton>
-            <GxButton v-else variant="primary" size="sm" :disabled="!canSubmit" data-test="pg-chat-send" @click="submit">
-              <template #icon><GxIcon name="play" size="12px" /></template>
-              {{ t('playground.chat.send') }}
-            </GxButton>
+
+            <button
+              v-if="streaming"
+              type="button"
+              class="inline-flex h-8 items-center gap-1.5 rounded-full bg-danger-500 px-3 text-caption font-medium text-white transition-colors hover:bg-danger-600"
+              data-test="pg-chat-stop"
+              @click="emit('stop')"
+            >
+              <svg class="h-3 w-3 shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <rect x="5" y="5" width="14" height="14" rx="2" />
+              </svg>
+              <span>{{ t('playground.chat.stop') }}</span>
+            </button>
+            <button
+              v-else
+              type="button"
+              :disabled="!canSubmit"
+              :title="t('playground.chat.send')"
+              :aria-label="t('playground.chat.send')"
+              class="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-brand-500 text-white transition-colors hover:bg-brand-600 disabled:cursor-not-allowed disabled:bg-ink-200 disabled:text-ink-400"
+              data-test="pg-chat-send"
+              @click="submit"
+            >
+              <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="12" y1="19" x2="12" y2="5" />
+                <polyline points="5 12 12 5 19 12" />
+              </svg>
+            </button>
           </div>
         </div>
       </div>
@@ -177,7 +219,9 @@
           :aria-label="t('playground.collapseParams')"
           @click="emit('toggle-params')"
         >
-          <GxIcon name="close" size="14px" />
+          <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="9 18 15 12 9 6" />
+          </svg>
         </button>
       </div>
 
@@ -201,7 +245,9 @@
             <label for="pg-temp-range" class="gx-form-label !mb-0">{{ t('playground.chat.temperature') }}</label>
             <GxTooltip :content="t('playground.chat.temperatureHelp')" width-class="w-64" />
           </div>
-          <span class="rounded border border-border bg-surface px-1.5 py-0.5 font-mono text-caption font-medium tabular-nums text-fg">{{ params.temperature.toFixed(1) }}</span>
+          <span class="rounded-[5px] border border-border bg-surface px-2 py-0.5 font-mono text-caption font-semibold tabular-nums text-fg">
+            {{ params.temperature.toFixed(1) }}
+          </span>
         </div>
         <input
           id="pg-temp-range"
@@ -244,7 +290,9 @@
             <label for="pg-topp-range" class="gx-form-label !mb-0">{{ t('playground.chat.topP') }}</label>
             <GxTooltip :content="t('playground.chat.topPHelp')" width-class="w-64" />
           </div>
-          <span class="rounded border border-border bg-surface px-1.5 py-0.5 font-mono text-caption font-medium tabular-nums text-fg">{{ params.topP.toFixed(2) }}</span>
+          <span class="rounded-[5px] border border-border bg-surface px-2 py-0.5 font-mono text-caption font-semibold tabular-nums text-fg">
+            {{ params.topP.toFixed(2) }}
+          </span>
         </div>
         <input
           id="pg-topp-range"
@@ -263,18 +311,22 @@
         <p class="text-caption leading-snug text-fg-muted">{{ t('playground.chat.topPNote') }}</p>
       </div>
 
-      <div class="flex items-center justify-between border-t border-border pt-3">
+      <div class="flex items-center justify-between rounded-[8px] border border-border bg-surface px-3 py-2">
         <div class="flex items-center">
-          <span class="text-body text-secondary">{{ t('playground.chat.streamSwitch') }}</span>
+          <span class="text-body font-medium text-ink-700">{{ t('playground.chat.streamSwitch') }}</span>
           <GxTooltip :content="t('playground.chat.streamHelp')" width-class="w-60" />
         </div>
         <GxToggle :model-value="params.stream" @update:model-value="(v) => patchParams({ stream: v })" />
       </div>
 
       <div class="mt-auto pt-2">
-        <GxButton variant="default" class="w-full justify-center" @click="emit('reset-params')">
+        <button
+          type="button"
+          class="inline-flex h-8 w-full items-center justify-center rounded-[7px] border border-border bg-surface text-caption font-medium text-secondary transition-colors hover:border-border-strong hover:text-fg"
+          @click="emit('reset-params')"
+        >
           {{ t('playground.chat.resetParams') }}
-        </GxButton>
+        </button>
       </div>
     </aside>
   </div>
@@ -284,11 +336,10 @@
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { CallableModel } from '@/api/modelPlaza'
-import { GxAlert, GxButton, GxInput, GxSpinner, GxTag, GxTextArea, GxToggle, GxTooltip, useToast } from '@/components/base'
-import { GxIcon } from '@/components/icons'
+import { GxAlert, GxInput, GxSpinner, GxTag, GxTextArea, GxToggle, GxTooltip, useToast } from '@/components/base'
 import { MarkdownLite, copyText } from '@/components/house'
 import { platformName } from '../platform/providers/labels'
-import { formatContextWindow, vendorGlyph } from '../models/callExamples'
+import { formatContextWindow, vendorBadgeClass, vendorGlyph } from '../models/callExamples'
 import type { ChatParams } from './playgroundApi'
 
 export interface ChatMessage {
@@ -334,6 +385,10 @@ const toast = useToast()
 const draft = ref('')
 const scrollRef = ref<HTMLElement | null>(null)
 const openThinkingMap = reactive<Record<string, boolean>>({})
+
+const modelBadgeClass = computed(() =>
+  props.model ? vendorBadgeClass(props.model.vendor, props.model.display_name || props.model.code) : 'bg-ink-100 text-fg'
+)
 
 const starterPrompts = computed(() => {
   const raw = tm('playground.chat.prompts')

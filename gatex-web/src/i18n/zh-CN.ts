@@ -427,7 +427,9 @@ export default {
     pricingSectionUnitImage: '人民币 / 张',
     pricingSectionUnitRequest: '人民币 / 次',
     callExampleQuickTitle: '快速调用示例',
-    inputOnlyBillingDesc: '仅按输入 Token 计费 · 无输出费用'
+    inputOnlyBillingDesc: '仅按输入 Token 计费 · 无输出费用',
+    copyShort: '复制',
+    copiedShort: '已复制'
   },
   dash: {
     window: '时间范围',
@@ -3134,6 +3136,10 @@ export default {
     codeModalTitle: '实时调用代码',
     codeModalHint: '以下示例已同步你当前选择的模型与输入参数，复制时将写入完整密钥。',
     copyCode: '复制代码',
+    billingShortToken: '按量计费 · ¥{in} / ¥{out} 百万',
+    billingShortInputOnly: '按量计费 · ¥{in} / 百万',
+    billingShortSingle: '按量计费 · ¥{price} {unit}',
+    billingShortFallback: '直连网关 · 按量计费',
     chat: {
       emptyDesc: '在下方输入问题，或点击预设场景立即体验对话、代码与长思考输出。',
       prompts: [
@@ -3192,11 +3198,13 @@ export default {
       countLabel: '生成数量',
       countOption: '{n} 张',
       generate: '生成图像',
+      generateNow: '立即生成',
       generating: '生成中…',
       emptyHint: '输入画面描述并点击「生成图像」，结果将展示在这里。',
       itemMeta: '#{index} · {s}s · {size}',
       previewBtn: '查看大图',
       downloadBtn: '下载',
+      downloadPng: '下载 PNG',
       previewTitle: '图像预览 · #{index}',
       promptRequired: '请输入画面描述'
     },
@@ -3204,6 +3212,7 @@ export default {
       title: '文本向量化',
       endpoint: 'POST /v1/embeddings',
       inputsLabel: '输入文本',
+      inputsTitle: '对比文本（支持增删多行）',
       addRow: '+ 添加文本',
       removeRow: '移除',
       placeholder: '输入需要计算向量的文本…',
@@ -3213,13 +3222,19 @@ export default {
         '企业财务报销审批流程'
       ],
       submit: '计算向量与相似度',
+      submitShort: '计算向量',
       computing: '计算中…',
       emptyHint: '输入一条或多条文本并点击计算，将展示向量维度、前 8 维数值预览及余弦相似度矩阵。',
       summaryTitle: '输出向量：{dims} 维',
       summaryMeta: '耗时 {s}s · {tokens} tokens',
       summaryMetaNoTokens: '耗时 {s}s',
-      rowPrefix: '文本 {n}',
+      rowPrefix: '文本 #{n}',
+      vectorPreviewLabel: '向量 #{n} 前 8 维',
       matrixTitle: '余弦相似度',
+      matrixFullTitle: '余弦相似度对比矩阵（直观验证语义相关性）',
+      legendHigh: '高相关 ≥0.75',
+      legendMid: '中等 0.45–0.74',
+      legendLow: '低相关 <0.45',
       inputRequired: '请至少保留一条非空文本'
     },
     rerank: {

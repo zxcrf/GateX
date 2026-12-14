@@ -444,3 +444,74 @@ export function buildCallExamples(opts: {
     ].join('\n')
   }
 }
+
+export interface CodeToken {
+  text: string
+  cls?: string
+}
+
+const KEY_OR_URL_RE = /(YOUR_API_KEY|sk-…[A-Za-z0-9]*|https?:\/\/[^\s"'\\]+)/g
+const LINE_TOKEN_RE = /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\B-[XHd]\b|\b(?:curl|POST|GET|from|import|const|await|def|return)\b)/g
+
+function pushStringSubtokens(out: CodeToken[], literal: string) {
+  let last = 0
+  KEY_OR_URL_RE.lastIndex = 0
+  let m: RegExpExecArray | null
+  while ((m = KEY_OR_URL_RE.exec(literal)) !== null) {
+    if (m.index > last) {
+      out.push({ text: literal.slice(last, m.index), cls: 'text-brand-200' })
+    }
+    const matched = m[0]
+    const isUrl = matched.startsWith('http://') || matched.startsWith('https://')
+    out.push({
+      text: matched,
+      cls: isUrl ? 'text-success-300' : 'rounded bg-warning-500/20 px-1 font-medium text-warning-300'
+    })
+    last = m.index + matched.length
+  }
+  if (last < literal.length) {
+    out.push({ text: literal.slice(last), cls: 'text-brand-200' })
+  }
+}
+
+/**
+ * Splits a generated code snippet into safe semantic highlight tokens without HTML injection.
+ * Guarantees `tokens.map((t) => t.text).join('') === code`.
+ */
+export function tokenizeCodeSnippet(code: string, _lang: CallExampleLang): CodeToken[] {
+  if (!code) return []
+  const out: CodeToken[] = []
+  const lines = code.split('\n')
+
+  for (let i = 0; i < lines.length; i++) {
+    if (i > 0) out.push({ text: '\n' })
+    const line = lines[i]
+    const trimmed = line.trimStart()
+    if (trimmed.startsWith('#') || trimmed.startsWith('//')) {
+      out.push({ text: line, cls: 'text-ink-400' })
+      continue
+    }
+
+    let last = 0
+    LINE_TOKEN_RE.lastIndex = 0
+    let m: RegExpExecArray | null
+    while ((m = LINE_TOKEN_RE.exec(line)) !== null) {
+      if (m.index > last) {
+        out.push({ text: line.slice(last, m.index), cls: 'text-ink-100' })
+      }
+      const tok = m[0]
+      if (tok.startsWith('"') || tok.startsWith("'")) {
+        pushStringSubtokens(out, tok)
+      } else if (tok.startsWith('-')) {
+        out.push({ text: tok, cls: 'text-ink-400' })
+      } else {
+        out.push({ text: tok, cls: 'font-semibold text-brand-300' })
+      }
+      last = m.index + tok.length
+    }
+    if (last < line.length) {
+      out.push({ text: line.slice(last), cls: 'text-ink-100' })
+    }
+  }
+  return out
+}

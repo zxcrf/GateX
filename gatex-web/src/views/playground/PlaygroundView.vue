@@ -1,17 +1,33 @@
 <template>
   <div class="flex h-full min-h-0 flex-col bg-surface">
-    <!-- Top Workspace Toolbar -->
-    <div class="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border bg-surface px-5 py-2.5">
+    <!-- Top 52px Workspace Toolbar -->
+    <div class="flex min-h-[52px] shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border bg-surface px-5 py-2">
       <div class="flex min-w-0 flex-wrap items-center gap-2.5">
-        <Segmented
-          v-model="mode"
-          :options="modeOptions"
-          :label="t('nav.modelPlayground')"
+        <!-- Modality Switcher -->
+        <div
+          class="inline-flex items-center rounded-[8px] border border-border bg-ink-100 p-[3px]"
+          role="group"
+          :aria-label="t('nav.modelPlayground')"
           data-test="pg-mode-switch"
-        />
+        >
+          <button
+            v-for="opt in modeOptions"
+            :key="opt.value"
+            type="button"
+            :aria-pressed="mode === opt.value"
+            :class="[
+              'inline-flex h-[26px] items-center rounded-[6px] px-2.5 text-caption transition-all',
+              mode === opt.value ? 'bg-surface font-semibold text-fg shadow-card' : 'font-medium text-secondary hover:text-fg'
+            ]"
+            @click="mode = opt.value"
+          >
+            {{ opt.label }}
+          </button>
+        </div>
 
         <span class="hidden h-5 w-px bg-border sm:block" aria-hidden="true" />
 
+        <!-- Model Picker -->
         <div class="flex items-center gap-1.5">
           <label for="pg-model-select" class="gx-form-label !mb-0 whitespace-nowrap text-fg-muted">{{ t('playground.modelLabel') }}</label>
           <GxSelect
@@ -27,6 +43,7 @@
           />
         </div>
 
+        <!-- API Key Picker -->
         <div class="flex items-center gap-1.5">
           <label for="pg-key-select" class="gx-form-label !mb-0 whitespace-nowrap text-fg-muted">{{ t('playground.keyLabel') }}</label>
           <GxSelect
@@ -43,47 +60,81 @@
           <RouterLink
             v-else-if="keysLoaded && !keysLoading"
             to="/keys"
-            class="inline-flex h-ctl items-center gap-1.5 rounded border border-dashed border-border-strong bg-canvas px-2.5 text-caption font-medium text-brand-600 transition-colors hover:border-brand-300 hover:bg-surface"
+            class="inline-flex h-ctl items-center gap-1.5 rounded-[7px] border border-dashed border-border-strong bg-canvas px-2.5 text-caption font-medium text-brand-600 transition-colors hover:border-brand-300 hover:bg-surface"
             data-test="pg-toolbar-create-key"
           >
-            <GxIcon name="key" size="13px" />
+            <svg class="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="7.5" cy="15.5" r="4.5" />
+              <path d="m21 2-9.6 9.6" />
+              <path d="m15.5 7.5 3 3L22 7l-3-3" />
+            </svg>
             <span>{{ t('playground.toolbarCreateKey') }}</span>
           </RouterLink>
         </div>
       </div>
 
-      <div class="flex shrink-0 items-center gap-2">
-        <GxButton variant="default" :disabled="!selectedModel" data-test="pg-view-code" @click="codeModalOpen = true">
-          <template #icon><GxIcon name="api" size="14px" /></template>
-          {{ t('playground.viewCode') }}
-        </GxButton>
-        <GxButton v-if="mode === 'chat'" variant="default" :disabled="chatMessages.length === 0" data-test="pg-clear-chat" @click="clearChat">
-          {{ t('playground.clearChat') }}
-        </GxButton>
-        <GxButton
+      <!-- Right Billing Pill & Workspace Tools -->
+      <div class="flex shrink-0 flex-wrap items-center gap-2">
+        <span
+          class="hidden items-center rounded-full border border-border bg-canvas px-2.5 py-1 text-caption tabular-nums text-fg-muted xl:inline-flex"
+          :title="t('playground.billingNotice')"
+          data-test="pg-billing-pill"
+        >
+          {{ billingPillText }}
+        </span>
+
+        <button
+          type="button"
+          :disabled="!selectedModel"
+          class="inline-flex h-[30px] items-center gap-1.5 rounded-[7px] border border-border bg-surface px-2.5 text-caption font-medium text-ink-700 transition-colors hover:border-border-strong hover:text-fg disabled:cursor-not-allowed disabled:opacity-50"
+          data-test="pg-view-code"
+          @click="codeModalOpen = true"
+        >
+          <svg class="h-[13px] w-[13px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="16 18 22 12 16 6" />
+            <polyline points="8 6 2 12 8 18" />
+          </svg>
+          <span>{{ t('playground.viewCode') }}</span>
+        </button>
+
+        <button
           v-if="mode === 'chat'"
-          :variant="showParams ? 'filled' : 'default'"
+          type="button"
+          :class="[
+            'inline-flex h-[30px] items-center gap-1.5 rounded-[7px] border px-2.5 text-caption font-medium transition-colors',
+            showParams
+              ? 'border-brand-200 bg-brand-50 text-brand-600'
+              : 'border-border bg-surface text-ink-700 hover:border-border-strong hover:text-fg'
+          ]"
           data-test="pg-toggle-params"
           @click="showParams = !showParams"
         >
-          <template #icon><GxIcon name="gear" size="14px" /></template>
-          {{ t('playground.paramsBtn') }}
-        </GxButton>
-      </div>
-    </div>
+          <svg class="h-[13px] w-[13px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="4" y1="21" x2="4" y2="14" />
+            <line x1="4" y1="10" x2="4" y2="3" />
+            <line x1="12" y1="21" x2="12" y2="12" />
+            <line x1="12" y1="8" x2="12" y2="3" />
+            <line x1="20" y1="21" x2="20" y2="16" />
+            <line x1="20" y1="12" x2="20" y2="3" />
+          </svg>
+          <span>{{ t('playground.paramsBtn') }}</span>
+        </button>
 
-    <!-- Billing Notice Bar -->
-    <div
-      class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-canvas px-5 py-1.5 text-caption text-secondary"
-      data-test="pg-notice-bar"
-    >
-      <div class="flex items-center gap-1.5">
-        <GxIcon name="information" size="14px" class="text-fg-muted" />
-        <span>{{ t('playground.billingNotice') }}</span>
-      </div>
-      <div class="flex items-center gap-3">
-        <RouterLink to="/catalog" class="gx-link font-medium">{{ t('playground.goCatalog') }}</RouterLink>
-        <RouterLink to="/keys" class="gx-link font-medium">{{ t('models.apiKeysBtn') }}</RouterLink>
+        <button
+          v-if="mode === 'chat'"
+          type="button"
+          :disabled="chatMessages.length === 0"
+          class="inline-flex h-[30px] items-center gap-1.5 rounded-[7px] border border-border bg-surface px-2.5 text-caption font-medium text-ink-700 transition-colors hover:border-border-strong hover:text-fg disabled:cursor-not-allowed disabled:opacity-50"
+          data-test="pg-clear-chat"
+          @click="clearChat"
+        >
+          <svg class="h-[13px] w-[13px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 6h18" />
+            <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
+            <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
+          </svg>
+          <span>{{ t('playground.clearChat') }}</span>
+        </button>
       </div>
     </div>
 
@@ -117,7 +168,7 @@
 
     <!-- Catalog Error / Loading -->
     <div v-if="catalog.error.value" class="p-5" data-test="pg-catalog-error">
-      <section class="rounded-lg border border-border bg-surface">
+      <section class="rounded-[10px] border border-border bg-surface shadow-card">
         <TableEmpty :error="catalog.error.value" @retry="catalog.reload" />
       </section>
     </div>
@@ -171,17 +222,49 @@
       />
     </template>
 
-    <!-- Live Code Modal -->
+    <!-- Live Code Modal with Integrated Dark Terminal -->
     <GxModal :show="codeModalOpen" :title="t('playground.codeModalTitle')" size="lg" data-test="pg-code-modal" @close="codeModalOpen = false">
       <div class="space-y-3">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <Segmented v-model="codeLang" :options="langOptions" :label="t('playground.codeModalTitle')" data-test="pg-code-lang" />
-          <GxButton size="sm" variant="default" data-test="pg-code-copy" @click="copyCodeSnippet">
-            <template #icon><GxIcon name="copy" size="13px" /></template>
-            {{ t('playground.copyCode') }}
-          </GxButton>
+        <div class="overflow-hidden rounded-[10px] border border-ink-800 bg-ink-950 shadow-popover">
+          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-ink-800 bg-ink-900 px-3 py-2">
+            <div class="flex items-center gap-1" role="tablist" :aria-label="t('playground.codeModalTitle')" data-test="pg-code-lang">
+              <button
+                v-for="opt in langOptions"
+                :key="opt.value"
+                type="button"
+                role="tab"
+                :aria-selected="codeLang === opt.value"
+                :class="[
+                  'rounded-[6px] px-2.5 py-1 text-caption font-medium transition-colors',
+                  codeLang === opt.value ? 'bg-ink-800 text-white' : 'text-ink-300 hover:bg-ink-800 hover:text-white'
+                ]"
+                @click="codeLang = opt.value"
+              >
+                {{ opt.label }}
+              </button>
+            </div>
+
+            <button
+              type="button"
+              :class="[
+                'inline-flex h-7 items-center gap-1.5 rounded-[6px] px-2.5 text-caption font-medium text-white transition-colors',
+                copiedModalCode ? 'bg-success-500' : 'bg-brand-500 hover:bg-brand-600'
+              ]"
+              data-test="pg-code-copy"
+              @click="copyCodeSnippet"
+            >
+              <svg v-if="copiedModalCode" class="h-3 w-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="20 6 9 17 4 12" />
+              </svg>
+              <svg v-else class="h-3 w-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="9" y="9" width="13" height="13" rx="2" />
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+              </svg>
+              <span>{{ copiedModalCode ? t('models.copiedShort') : t('playground.copyCode') }}</span>
+            </button>
+          </div>
+          <pre class="overflow-x-auto p-4 font-mono text-caption leading-relaxed text-ink-100" data-test="pg-code-preview"><code><span v-for="(tok, idx) in highlightedCodeTokens" :key="idx" :class="tok.cls">{{ tok.text }}</span></code></pre>
         </div>
-        <pre class="overflow-x-auto rounded-lg bg-ink-950 p-4 font-mono text-caption leading-relaxed text-ink-100" data-test="pg-code-preview"><code>{{ maskedCodeSnippet }}</code></pre>
         <p class="text-caption text-fg-muted">{{ t('playground.codeModalHint') }}</p>
       </div>
     </GxModal>
@@ -195,12 +278,19 @@ import { RouterLink, useRoute } from 'vue-router'
 import { listKeys } from '@/api/keys'
 import { getOwnCatalog } from '@/api/modelPlaza'
 import type { ApiKey } from '@/api/types'
-import { GxAlert, GxButton, GxModal, GxSelect, GxSkeleton, useToast } from '@/components/base'
-import { GxIcon } from '@/components/icons'
-import { Segmented, TableEmpty, copyText, decodeEntities, maskSecret } from '@/components/house'
+import { GxAlert, GxModal, GxSelect, GxSkeleton, useToast } from '@/components/base'
+import { TableEmpty, copyText, decodeEntities, maskSecret } from '@/components/house'
 import { useAsyncResource } from '@/composables/useAsyncResource'
 import { useFeaturesStore } from '@/stores/features'
-import { modelPlaygroundMode, resolveApiBaseUrl, type CallExampleLang, type PlaygroundMode } from '../models/callExamples'
+import {
+  formatYuanPerMillion,
+  formatYuanPerRequest,
+  modelPlaygroundMode,
+  resolveApiBaseUrl,
+  tokenizeCodeSnippet,
+  type CallExampleLang,
+  type PlaygroundMode
+} from '../models/callExamples'
 import ChatPlayground, { type ChatMessage } from './ChatPlayground.vue'
 import EmbeddingPlayground from './EmbeddingPlayground.vue'
 import ImagePlayground from './ImagePlayground.vue'
@@ -238,6 +328,24 @@ const modelOptions = computed(() =>
   }))
 )
 const selectedModel = computed(() => allModels.value.find((m) => m.code === selectedModelCode.value) ?? null)
+
+const billingPillText = computed(() => {
+  const m = selectedModel.value
+  if (!m) return t('playground.billingShortFallback')
+  if (!m.billing_mode || m.billing_mode === 'token') {
+    const inp = formatYuanPerMillion(m.prices?.input_price, m.rate_multiplier)
+    const out = formatYuanPerMillion(m.prices?.output_price, m.rate_multiplier)
+    if (inp !== '-' && out !== '-') return t('playground.billingShortToken', { in: inp, out })
+    if (inp !== '-') return t('playground.billingShortInputOnly', { in: inp })
+    return t('playground.billingShortFallback')
+  }
+  const single = formatYuanPerRequest(m.prices?.per_request_price, m.rate_multiplier)
+  if (single !== '-') {
+    const unit = m.billing_mode === 'image' ? t('models.perImageUnit') : t('models.perRequestUnit')
+    return t('playground.billingShortSingle', { price: single, unit })
+  }
+  return t('playground.billingShortFallback')
+})
 
 const activeKeys = ref<ApiKey[]>([])
 const keysLoading = ref(false)
@@ -480,11 +588,20 @@ function buildSnippetWithKey(apiKeyValue: string): string {
 const maskedCodeSnippet = computed(() =>
   buildSnippetWithKey(selectedKey.value ? maskSecret(selectedKey.value.key) : 'YOUR_API_KEY')
 )
+const highlightedCodeTokens = computed(() => tokenizeCodeSnippet(maskedCodeSnippet.value, codeLang.value))
+
+const copiedModalCode = ref(false)
+let modalCopyTimer: ReturnType<typeof setTimeout> | undefined
 
 async function copyCodeSnippet() {
   const payload = buildSnippetWithKey(selectedKey.value ? selectedKey.value.key : 'YOUR_API_KEY')
   if (!payload) return
   if (await copyText(payload)) {
+    copiedModalCode.value = true
+    clearTimeout(modalCopyTimer)
+    modalCopyTimer = setTimeout(() => {
+      copiedModalCode.value = false
+    }, 1500)
     toast.success(selectedKey.value ? t('models.copiedWithKey') : t('house.copy.copied'), 1500)
   } else {
     toast.error(t('house.copy.failed'))
@@ -493,5 +610,6 @@ async function copyCodeSnippet() {
 
 onBeforeUnmount(() => {
   chatController?.abort()
+  clearTimeout(modalCopyTimer)
 })
 </script>
