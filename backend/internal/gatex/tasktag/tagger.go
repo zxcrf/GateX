@@ -118,7 +118,9 @@ func (c Config) Validate() error {
 	return nil
 }
 
-// Candidate is a request stage 1 left unknown, as handed to stage 2. The texts
+// Candidate is a request stage 1 left unknown, or one from a client the
+// catalog cannot vouch for (Features.Sample, Features.ClientName), as handed
+// to stage 2. The texts
 // are already cut; it is held in memory only.
 type Candidate struct {
 	RequestID string // usage_logs.request_id form
@@ -128,7 +130,8 @@ type Candidate struct {
 	Features  Features
 }
 
-// Escalator is stage 2: it receives the requests stage 1 left unknown and may
+// Escalator is stage 2: it receives the requests stage 1 left unknown or
+// marked for sampling (Candidate) and may
 // label them later (gatex_response_ids, task_source = "llm"). Offer must never
 // block. No implementation ships in this version.
 type Escalator interface {
@@ -157,7 +160,10 @@ func (t *Tagger) Tag(path string, header http.Header, body []byte, requestID str
 	}
 	f := Extract(path, header, body)
 	l := Classify(f)
-	if t.escalate != nil && !l.Known() {
+	// Offered: what the rules could not name, and what came from a client
+	// the catalog cannot vouch for (Features.Sample), so a sample of it is
+	// looked at instead of trusting a guess from the User-Agent.
+	if t.escalate != nil && (!l.Known() || f.Sample) {
 		t.escalate.Offer(Candidate{RequestID: requestID, APIKeyID: apiKeyID, At: at, Label: l, Features: f})
 	}
 	return l

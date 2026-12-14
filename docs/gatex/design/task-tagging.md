@@ -34,10 +34,20 @@
 规则在 `internal/gatex/tasktag/rules.go`，按以下顺序匹配，第一条命中的生效：
 
 1. **只看接口**：embeddings、rerank 归检索；images、videos、tts/stt/realtime 归媒体；独立搜索接口归「信息 · 调研」；聊天请求要求输出图像的，归图像生成。
-2. **编码 agent**：客户端是 Claude Code、Codex、Cline/Roo/Kilo、Cursor、OpenCode、Gemini CLI 等，或者工具里有两个以上编码工具（Bash、Edit、apply_patch、read_file 等），归编程。细类按用户最新一条**亲手输入**的消息里的关键词判断；工具结果和 `<system-reminder>` 不算。没有命中关键词的记为 `software:unknown`。
-3. **角色扮演**：SillyTavern 等客户端，或者系统提示里有 `{{char}}`、「角色扮演」等标记。
-4. **关键词**：同时看系统提示和最新的用户消息，依次判断分类、评估、抽取（要求结构化输出但没有关键词的，记为 `data:unknown`）、翻译、总结、改写、起草、客服、基于资料问答（有搜索或检索工具，或者有「根据以下资料」这类提示）、数学、规划、故事。
-5. **都没命中**：聊天客户端（Open WebUI、Cherry Studio 等）记为 `assistance:unknown`，其他记为 `unknown:unknown`。
+2. **编码 agent**：客户端是**已核实的**编程工具（见下文「客户端对照表」：Claude Code、Codex、ZCode、CodeBuddy、OpenCode、Antigravity、Orca、T3 Code），或者系统提示开头是 Claude Code / Codex / OpenCode 等编码 agent，或者工具里有两个以上编码工具（Bash、Edit、apply_patch、read_file 等），归编程。细类按用户最新一条**亲手输入**的消息里的关键词判断；工具结果和 `<system-reminder>` 不算。没有命中关键词的记为 `software:unknown`。
+3. **角色扮演**：已核实的角色扮演客户端，或者系统提示里有 `{{char}}`、「角色扮演」等标记。
+4. **关键词**：看系统提示的**开头 400 字节**和最新的用户消息，依次判断分类、评估、抽取、翻译、总结、改写、起草、客服、基于资料问答（有搜索或检索工具，或者系统提示开头有「根据以下资料」这类提示）、数学、规划、故事。只看系统提示开头，是因为单一用途的提示会在开头写明任务，而长的 agent / 产品提示里什么词都有（第 1 版在 DMZ 上把大量请求误判成「信息抽取」「总结」）。只要求结构化输出、没命中关键词的，不再记为 `data:unknown`（第 1 版的做法）。
+5. **都没命中**：已核实的聊天客户端记为 `assistance:unknown`，其他记为 `unknown:unknown`。
+
+### 客户端对照表（User-Agent → 产品）
+
+在 `internal/gatex/tasktag/clients.go`，每条是「UA 片段 → 产品名、客户端类别、是否核实、出处」。
+
+- **已核实**：UA 确实属于该产品（源码、抓包，或 UA 首段就是产品名），并且产品用途有官方资料。只有已核实条目的类别会参与打标。
+- **未核实**：只翻译出产品名，规则不用它判断任务，请求标记为待抽样（`Features.Sample`），交给第二级。包括查不到资料的（traex、pi、trae-relay、Yunce 等）、DMZ 没出现过且 UA 写法未核实的常见客户端，以及所有 HTTP 库（Go-http-client、hertz、httpx、curl、OpenAI SDK 等）：库只说明用了什么库，不说明背后是什么应用。
+- 不认识的 UA 也标记为待抽样。
+
+DMZ 2026-12-08 至 12-14 共 348 种 UA、约 365 万次请求：已核实 4.3%，库或未核实 95.7%（Go-http-client 65.8%、hertz 15.4%、python-httpx 7.1%、curl 4.0%）。也就是说靠 UA 只能认出很小一部分流量，其余要靠抽样（像 OpenRouter 的应用归属那样）才能知道是什么应用、什么任务。重新审计：`GATEX_UA_TSV=ua.tsv go test -tags=uaaudit -run TestUAAudit -v ./internal/gatex/tasktag/`（导出语句见 `uaaudit_test.go`）。
 
 只读取文本的前 2KB。请求体超过 16MB 时不解析，只按接口和 User-Agent 判断。实测 430KB 的 Claude Code 请求体打标一次约 0.5ms（`BenchmarkTagClaudeCode`）。
 
