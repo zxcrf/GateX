@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/lib/pq"
+
+	"github.com/Wei-Shaw/sub2api/internal/gatex/tasktag"
 )
 
 // The call lists (调用明细) show, per usage row, the response id, the HTTP
@@ -50,6 +52,9 @@ type ResponseRecord struct {
 	// ClientAborted: the client left before the request was over (clientLeft).
 	ClientAborted bool
 	At            time.Time
+	// Task is the task label of the request (tasktag); the zero Label is
+	// stored as NULLs.
+	Task tasktag.Label
 }
 
 // ResponseSink receives the records; Record must never block.
@@ -248,10 +253,13 @@ func (s *ResponseStore) drain(buf []ResponseRecord) {
 }
 
 // insertResponses writes a batch; a request id seen before keeps its row.
-const insertResponses = `INSERT INTO gatex_response_ids (request_id, api_key_id, response_id, status_code, client_aborted, created_at)
-SELECT r.request_id, r.api_key_id, NULLIF(r.response_id, ''), NULLIF(r.status_code, 0), r.client_aborted, r.created_at
-FROM unnest($1::text[], $2::bigint[], $3::text[], $4::int[], $5::bool[], $6::timestamptz[])
-  AS r(request_id, api_key_id, response_id, status_code, client_aborted, created_at)
+// The task label (gatex_0035) is NULL when the request was not labelled.
+const insertResponses = `INSERT INTO gatex_response_ids (request_id, api_key_id, response_id, status_code, client_aborted, created_at,
+  task_macro, task_tag, task_source, task_version)
+SELECT r.request_id, r.api_key_id, NULLIF(r.response_id, ''), NULLIF(r.status_code, 0), r.client_aborted, r.created_at,
+  NULLIF(r.task_macro, ''), NULLIF(r.task_tag, ''), NULLIF(r.task_source, ''), NULLIF(r.task_version, 0)::smallint
+FROM unnest($1::text[], $2::bigint[], $3::text[], $4::int[], $5::bool[], $6::timestamptz[], $7::text[], $8::text[], $9::text[], $10::int[])
+  AS r(request_id, api_key_id, response_id, status_code, client_aborted, created_at, task_macro, task_tag, task_source, task_version)
 ON CONFLICT (request_id) DO NOTHING`
 
 func (s *ResponseStore) flush(rows []ResponseRecord) {
@@ -260,12 +268,17 @@ func (s *ResponseStore) flush(rows []ResponseRecord) {
 	}
 	ids, keys, resp := make([]string, len(rows)), make([]int64, len(rows)), make([]string, len(rows))
 	status, aborted, at := make([]int64, len(rows)), make([]bool, len(rows)), make([]time.Time, len(rows))
+	macro, tag, source, version := make([]string, len(rows)), make([]string, len(rows)), make([]string, len(rows)), make([]int64, len(rows))
 	for i, r := range rows {
 		ids[i], keys[i], resp[i], status[i], aborted[i], at[i] = r.RequestID, r.APIKeyID, r.ResponseID, int64(r.StatusCode), r.ClientAborted, r.At.UTC()
+		if r.Task.Macro != "" {
+			macro[i], tag[i], source[i], version[i] = r.Task.Macro, r.Task.Tag(), r.Task.Source, tasktag.Version
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), s.timeout)
 	defer cancel()
-	if _, err := s.db.ExecContext(ctx, insertResponses, pq.Array(ids), pq.Array(keys), pq.Array(resp), pq.Array(status), pq.Array(aborted), pq.Array(timeStrings(at))); err != nil {
+	if _, err := s.db.ExecContext(ctx, insertResponses, pq.Array(ids), pq.Array(keys), pq.Array(resp), pq.Array(status), pq.Array(aborted), pq.Array(timeStrings(at)),
+		pq.Array(macro), pq.Array(tag), pq.Array(source), pq.Array(version)); err != nil {
 		n := s.dropped.Add(uint64(len(rows)))
 		s.warn("gatex reqlog: writing response ids failed; rows dropped", "rows", len(rows), "dropped", n, "error", err)
 		return

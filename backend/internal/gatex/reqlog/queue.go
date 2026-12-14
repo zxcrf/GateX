@@ -8,6 +8,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/gatex/tasktag"
 )
 
 // tuning holds the fixed timings of the writer. Tests shorten them.
@@ -69,6 +71,8 @@ type Service struct {
 	// sink receives the response id and status of every identified request
 	// (nil: none are recorded). Set before the tap is installed.
 	sink ResponseSink
+	// tagger labels the task of every recorded request (nil: no label).
+	tagger *tasktag.Tagger
 
 	q        chan *document
 	inflight atomic.Int64 // bytes reserved against cfg.InflightBudgetBytes

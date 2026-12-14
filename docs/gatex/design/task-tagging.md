@@ -1,0 +1,114 @@
+# 请求任务类型打标
+
+2026-12-14 设计并实现第一级。参照 OpenRouter 的「Top models by task」，给每个网关请求打上任务类型，用来按任务统计费用和模型。
+
+## 做法
+
+分两级：
+
+1. **第一级：规则打标（已实现，默认开启）。** 请求结束、应答已经发出后，网关旁路在 `recordResponse`（`internal/gatex/reqlog/response_tap.go`）里读取已预读的请求体，用 gjson 取几个字段，按规则打标。不调用模型，不保存正文，不需要打开请求体日志（ES）。
+2. **第二级：LLM 分类（只预留配置和接入点）。** 规则判不出细类的请求交给 `tasktag.Escalator`，由小模型异步分类。本版本不实现；配置打开时只会在启动日志里提示。
+
+标签和响应 ID 一起写进 `gatex_response_ids`（迁移 `gatex_0035_request_task_tags.sql`），按 `request_id` 与 `usage_logs` 关联。
+
+## 分类树
+
+大类对齐 OpenRouter：
+
+| 大类 | 细类 |
+|---|---|
+| software 编程 | implementation、debugging、code_review、testing、security、infrastructure、architecture、unknown |
+| data 数据 | evaluation、classification、extraction、unknown |
+| information 信息 | grounded_qa、research、planning、math、summarization、unknown |
+| writing 写作 | drafting、editing、translation、unknown |
+| assistance 助理 | customer_service、unknown |
+| creative 创意 | roleplay、storytelling、unknown |
+| media 媒体 | image_generation、video_generation、audio、unknown |
+| retrieval 检索 | embedding、rerank |
+| unknown 未知 | unknown |
+
+标签写成 `大类:细类`，例如 `software:debugging`。定义在 `internal/gatex/tasktag/taxonomy.go`。
+
+## 规则
+
+规则在 `internal/gatex/tasktag/rules.go`，按以下顺序匹配，第一条命中的生效：
+
+1. **只看接口**：embeddings、rerank 归检索；images、videos、tts/stt/realtime 归媒体；独立搜索接口归「信息 · 调研」；聊天请求要求输出图像的，归图像生成。
+2. **编码 agent**：客户端是 Claude Code、Codex、Cline/Roo/Kilo、Cursor、OpenCode、Gemini CLI 等，或者工具里有两个以上编码工具（Bash、Edit、apply_patch、read_file 等），归编程。细类按用户最新一条**亲手输入**的消息里的关键词判断；工具结果和 `<system-reminder>` 不算。没有命中关键词的记为 `software:unknown`。
+3. **角色扮演**：SillyTavern 等客户端，或者系统提示里有 `{{char}}`、「角色扮演」等标记。
+4. **关键词**：同时看系统提示和最新的用户消息，依次判断分类、评估、抽取（要求结构化输出但没有关键词的，记为 `data:unknown`）、翻译、总结、改写、起草、客服、基于资料问答（有搜索或检索工具，或者有「根据以下资料」这类提示）、数学、规划、故事。
+5. **都没命中**：聊天客户端（Open WebUI、Cherry Studio 等）记为 `assistance:unknown`，其他记为 `unknown:unknown`。
+
+只读取文本的前 2KB。请求体超过 16MB 时不解析，只按接口和 User-Agent 判断。实测 430KB 的 Claude Code 请求体打标一次约 0.5ms（`BenchmarkTagClaudeCode`）。
+
+规则带版本号 `tasktag.Version`，和标签一起存进 `task_version`。改规则时要把版本号加一。
+
+## 存储
+
+`gatex_response_ids` 新增以下列，都可以为空：
+
+- `task_macro`
+- `task_tag`
+- `task_source`：`rule` 或 `llm`
+- `task_version`
+- `task_conf`：第二级用，规则打标时为空
+
+以下请求没有这一行，统计时记为「未打标」：
+
+- 打标上线之前的请求；
+- 打标关闭时的请求；
+- 没有客户端请求号的请求，包括 WebSocket 轮次、批量和异步图片结算、使用强制 id 的路由（见 `reqlog.DocumentID`）。
+
+## 查看 unknown 占比
+
+接口：`GET /gatex/admin/dashboard/tasks`，只对平台管理员开放，参数与其他仪表盘接口相同，即时间窗口加上 `model`、`user_id`、`api_key_id`、`group_id` 筛选。实现在 `usage.TaskStats`。返回内容：
+
+- `total`、`labelled`、`unlabelled`：请求数、Token、实付费用；
+- `unknown.sub_unknown`：细类未知的请求，包括大类未知；
+- `unknown.macro_unknown`：大类未知的请求；
+- `macros`；
+- `tags`：按费用排序，每个任务附带费用最高的 5 个模型。
+
+页面：仪表盘 · 全平台，「任务类型」卡片，位于用量排行上方。卡片顶部有三格数字：
+
+- **细类未知**：占已打标请求的比例，另附按费用算的比例；
+- **大类未知**：同上；
+- **已打标**：占全部请求的比例。
+
+卡片下方是面积图：面积表示费用，颜色表示大类，细类未知的方块颜色更浅。点一个方块，下面会展开三块排行：
+
+- **模型**：这类任务打到了哪些模型，点模型进入模型详情页；
+- **用户**：谁在调用，附所属团队，点用户进入用户详情页；
+- **团队**：可以切换「直属团队」和「一级团队」（汇总到根下第一层）。
+
+再点同一个方块或点「全部任务」就收起。
+
+下钻接口：`GET /gatex/admin/dashboard/tasks/breakdown?tag=software:debugging&by=model|user|team[&level=0..8]`，筛选参数同上，实现在 `usage.TaskBreakdown`。按费用排序，列出前 20 组，其余合计在 `others`。团队按调用人**当前**的成员记录归属：换过团队的人，过去的花费也会算到新团队；没有成员记录的调用人算作「无团队」（`key` 为 `"0"`）。`level` 大于 0 时，比这一层更深的团队会汇总到它在这一层的上级。
+
+**判断是否开启第二级**：上线一段时间后看「细类未知」。如果按费用算的占比较高，说明规则判不细的花费多，值得开启 LLM 分类；如果占比低，就不需要。
+
+## 配置
+
+配置文件写在 `gatex.task_tag.*` 下，也可以用环境变量 `GATEX_TASK_TAG_*` 设置。
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `enabled` | true | 第一级规则打标 |
+| `llm.enabled` | false | 第二级（预留，本版本不运行） |
+| `llm.sample_rate` | 0.1 | 按会话去重后，抽样送去分类的比例 |
+| `llm.base_url`、`llm.model`、`llm.api_key` | 空 | OpenAI 兼容接口；留空时沿用用量审计的模型设置 |
+| `llm.max_per_minute` | 60 | 每分钟最多调用次数 |
+| `llm.timeout` | 10s | 单次分类的超时 |
+| `llm.session_cache_ttl` | 6h | 同一会话只分类一次，结果复用这么久 |
+| `llm.max_input_chars` | 1000 | 系统提示和用户消息各截取的字符数 |
+
+## 第二级实现时要做的事
+
+- 实现 `tasktag.Escalator`：
+  - 内存队列，不能阻塞网关；
+  - 按 `Features.SessionKey` 缓存结果；
+  - 按 `sample_rate` 抽样，按 `max_per_minute` 限速；
+  - 调用小模型，只要求它输出标签和置信度；
+  - 用 `UPDATE gatex_response_ids SET task_* … , task_source = 'llm'` 回写结果。
+- 在 `Module.newTagger` 里把它传给 `tasktag.New`。
+- 统计接口不需要改动。

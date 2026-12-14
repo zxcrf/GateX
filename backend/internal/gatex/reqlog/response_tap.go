@@ -6,6 +6,9 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+
+	"github.com/Wei-Shaw/sub2api/internal/gatex/tasktag"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 )
 
 // ResponseTap records what the gateway answered each identified request with
@@ -17,12 +20,21 @@ import (
 // own tap (Service.Tap) records the same rows and this one is not installed.
 type ResponseTap struct {
 	sink    ResponseSink
+	tagger  *tasktag.Tagger
 	stopped atomic.Bool
 }
 
 // NewResponseTap returns a tap handing its records to sink.
 func NewResponseTap(sink ResponseSink) *ResponseTap {
 	return &ResponseTap{sink: sink}
+}
+
+// SetTagger makes the tap label the task of every request it records (see
+// tasktag). It must be called before the tap is installed.
+func (t *ResponseTap) SetTagger(tg *tasktag.Tagger) {
+	if t != nil {
+		t.tagger = tg
+	}
 }
 
 // Stop makes the tap pass every later request straight through. The gateway
@@ -56,7 +68,7 @@ func (t *ResponseTap) Tap(inner gin.HandlerFunc) gin.HandlerFunc {
 			// writer is only closed, and the panic travels on.
 			resp := tee.close()
 			if completed {
-				recordResponse(t.sink, c, tee, resp, time.Now())
+				recordResponse(t.sink, t.tagger, c, tee, resp, time.Now())
 			}
 		}()
 		c.Writer = tee
@@ -69,7 +81,11 @@ func (t *ResponseTap) Tap(inner gin.HandlerFunc) gin.HandlerFunc {
 // request with. Nothing written yet and gin's default status: no status was
 // answered (the client is usually gone), so none is recorded. A status the
 // chain set without a body (c.Status(204)) is what gin sends after it: kept.
-func recordResponse(sink ResponseSink, c *gin.Context, tee *teeWriter, resp captured, at time.Time) {
+//
+// tagger (nil: none) labels the task of the request from the body the gateway
+// already read (tasktag); the answer has been sent, so the client does not
+// wait for it.
+func recordResponse(sink ResponseSink, tagger *tasktag.Tagger, c *gin.Context, tee *teeWriter, resp captured, at time.Time) {
 	apiKey, id, ok := identify(c)
 	if !ok {
 		return
@@ -78,8 +94,12 @@ func recordResponse(sink ResponseSink, c *gin.Context, tee *teeWriter, resp capt
 	if !tee.Written() && status == http.StatusOK {
 		status = 0
 	}
-	sink.Record(ResponseRecord{RequestID: requestIDPrefix + id, APIKeyID: apiKey.ID,
-		ResponseID: resp.responseID, StatusCode: status, ClientAborted: clientLeft(c, resp.writeFailed), At: at})
+	rec := ResponseRecord{RequestID: requestIDPrefix + id, APIKeyID: apiKey.ID,
+		ResponseID: resp.responseID, StatusCode: status, ClientAborted: clientLeft(c, resp.writeFailed), At: at}
+	if tagger != nil {
+		rec.Task = tagger.Tag(requestPath(c), c.Request.Header, prereadBody(c.Request), rec.RequestID, apiKey.ID, at)
+	}
+	sink.Record(rec)
 }
 
 // clientLeft reports whether the client went away while the request was
@@ -90,4 +110,24 @@ func recordResponse(sink ResponseSink, c *gin.Context, tee *teeWriter, resp capt
 // it, before the handler returned, counts as gone too.
 func clientLeft(c *gin.Context, writeFailed bool) bool {
 	return writeFailed || (c.Request != nil && c.Request.Context().Err() != nil)
+}
+
+// requestPath is the URL path of the request ("" when none).
+func requestPath(c *gin.Context) string {
+	if c.Request == nil || c.Request.URL == nil {
+		return ""
+	}
+	return c.Request.URL.Path
+}
+
+// prereadBody is the body the gateway chain already read and decoded, or nil:
+// an unread body is never touched (as captureRequestBody).
+func prereadBody(req *http.Request) []byte {
+	if req == nil {
+		return nil
+	}
+	if p, ok := req.Body.(*httputil.PrereadBody); ok {
+		return p.Bytes()
+	}
+	return nil
 }
