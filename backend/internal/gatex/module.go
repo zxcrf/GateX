@@ -31,6 +31,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/live"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/logincaptcha"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/logmirror"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/opsagent"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/pauseprobe"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/providers"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/qos"
@@ -45,6 +46,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/usage"
 	servermiddleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/util/logredact"
 )
 
 // minPoolConns is the smallest database pool teamsvc accepts.
@@ -184,7 +186,9 @@ type Options struct {
 	// wire.go). Off by default: the routes are not mounted and the team context
 	// tells the console to hide the menu.
 	HigressImport bool
-	Logger        *slog.Logger
+	// OpsAgent configures the embedded platform-admin operations agent (off by default).
+	OpsAgent opsagent.Config
+	Logger   *slog.Logger
 }
 
 // QoSOptions are qos.Options without the logger (the module's).
@@ -328,6 +332,9 @@ type Module struct {
 	// ctxRedis is a single shared context-timeout-enabled Redis client reused across
 	// GateX hot subsystems (rate limits, routing, health store, QoS) to avoid 4x idle pool bloat.
 	ctxRedis *redis.Client
+
+	// opsAgent is the embedded AgentKit platform-operations assistant (or disabled stub).
+	opsAgent *opsagent.Service
 
 	// unavailable is set when the backfill found no usable admin: every GateX
 	// route then answers 503 while the rest of the server runs.
@@ -552,6 +559,7 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 	m.startQoS(ctx)
 	m.startFixedPassthrough()
 	m.startPauseProbe()
+	m.initOpsAgent(o, d)
 
 	if m.unavailable.Load() != nil {
 		close(m.done)
@@ -764,6 +772,9 @@ func (m *Module) RegisterRoutes(r gin.IRouter) error {
 		return errors.New("gatex: routes are already registered")
 	}
 	m.api.Register(r)
+	if m.opsAgent != nil {
+		m.opsAgent.RegisterRoutes(r)
+	}
 	return nil
 }
 
@@ -846,6 +857,9 @@ func (m *Module) Stop(ctx context.Context) {
 			_ = m.ctxRedis.Close()
 		}
 		m.stopPauseProbe(ctx)
+		if m.opsAgent != nil {
+			_ = m.opsAgent.Close()
+		}
 	})
 	select {
 	case <-m.done:
@@ -1103,4 +1117,36 @@ func (p publishLock) WithPublishLock(ctx context.Context, fn func(tx *sql.Tx) er
 
 func (publishLock) PublishedCodesOnAccount(ctx context.Context, q catalog.Querier, accountID int64) (map[string]string, error) {
 	return catalog.PublishedCodesOnAccount(ctx, q, accountID)
+}
+
+func (m *Module) initOpsAgent(o Options, d ModuleDeps) {
+	tv, _ := d.Auth.(opsagent.TokenValidator)
+	authDeps := opsagent.AuthDeps{
+		Tokens: tv,
+	}
+	if d.Users != nil {
+		// UserRepository leaves TokenVersion unresolved; UserService.GetByID normalizes
+		// it using the same email+password_hash fingerprint as AuthService JWT signing.
+		authDeps.Users = service.NewUserService(d.Users, nil, nil, nil)
+	}
+	if m.Auth != nil {
+		authDeps.Platform = m.Auth
+	}
+	if m.Store != nil {
+		authDeps.Scope = m.Store
+	}
+	deps := opsagent.Deps{
+		AppConfig:         d.Config,
+		DB:                d.DB,
+		Auth:              authDeps,
+		RequestLogEnabled: m.requestLogEnabled,
+		Logger:            o.Logger,
+	}
+	svc, err := opsagent.New(o.OpsAgent, deps)
+	if err != nil {
+		m.log.Error("gatex: ops agent failed to initialize; leaving disabled", "error", logredact.RedactText(err.Error()))
+		m.opsAgent = opsagent.NewDisabled(opsagent.ReasonDisabled, "运维智能体初始化失败或配置无效，请检查服务端配置。")
+		return
+	}
+	m.opsAgent = svc
 }
