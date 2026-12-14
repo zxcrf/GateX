@@ -70,6 +70,7 @@ describe('list (GET /gatex/admin/providers)', () => {
     expect(names()).toEqual(SEEDED)
     expect(names()).not.toContain('claude-max-oauth')
     expect($$('thead th').map((th) => th.textContent!.trim())).toEqual(['名称', '接入方式', '模型', '平台 / 类型', '状态', '可调度', '分组', '区域 / 档位', '优先级', '并发', '操作'])
+    expect($$('thead th').at(-1)!.style.width).toBe('96px')
     expect($$('a').some((a) => a.getAttribute('href')?.startsWith('/console'))).toBe(false)
   })
 

@@ -207,7 +207,7 @@ const columns = computed<Column[]>(() => [
   { key: 'routing', label: t('platform.providers.col.routing') },
   { key: 'priority', label: t('platform.providers.col.priority'), sortable: true, class: 'text-right' },
   { key: 'concurrency', label: t('platform.providers.col.concurrency'), class: 'text-right' },
-  { key: 'actions', label: t('team.col.actions') }
+  { key: 'actions', label: t('team.col.actions'), width: 96 }
 ])
 
 const all = computed(() => ({ value: '', label: t('keys.filter.all') }))

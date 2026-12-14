@@ -21,7 +21,7 @@
       </div>
     </section>
 
-    <GxAlert v-if="loadError" type="error" data-test="portal-load-error">
+    <GxAlert v-if="rows.length > 0 && loadError" type="error" data-test="portal-load-error">
       {{ loadError }}
       <template #action><GxButton size="sm" data-test="portal-retry" @click="load">{{ t('common.retry') }}</GxButton></template>
     </GxAlert>
@@ -70,7 +70,15 @@
             :handler="(k) => onAction(k, row as AdminPortalMenu)"
           />
         </template>
-        <template #empty><span class="text-fg-muted">{{ t('portalMenus.empty') }}</span></template>
+        <template #empty>
+          <TableEmpty
+            :error="rows.length === 0 ? loadError : ''"
+            :filtered="hasFilters"
+            :title="t('portalMenus.empty')"
+            @retry="load"
+            @reset="resetFilters"
+          />
+        </template>
       </TreeTable>
       </RowActionsProvider>
     </div>
@@ -180,7 +188,7 @@ import {
 import { errorMessage } from '@/api/errors'
 import type { Role } from '@/api/types'
 import { GxAlert, GxButton, GxDrawer, GxInput, GxSelect, GxTag, GxTextArea, GxToggle, useToast, type Column } from '@/components/base'
-import { Page, RowActions, RowActionsProvider, TreeTable, type RowMenuItem } from '@/components/house'
+import { Page, RowActions, RowActionsProvider, TableEmpty, TreeTable, type RowMenuItem } from '@/components/house'
 import { GxIcon, gxIconNames, type GxIconName } from '@/components/icons'
 import { usePortalMenuStore } from '@/portal/menuStore'
 
@@ -243,6 +251,15 @@ const enabledFilterOptions = computed(() => [
 const iconOptions = computed(() => gxIconNames.map((name) => ({ value: name, label: name })))
 const groupOptions = computed(() => rows.value.map((row) => ({ value: row.id, label: nameOf(row) })))
 const drawerTitle = computed(() => t(editing.value ? `portalMenus.edit${formKind.value === 'group' ? 'Group' : 'Page'}` : `portalMenus.create${formKind.value === 'group' ? 'Group' : 'Page'}`))
+
+const hasFilters = computed(() => !!filterText.value.trim() || filterApp.value !== '' || filterRole.value !== '' || filterEnabled.value !== '')
+
+function resetFilters(): void {
+  filterText.value = ''
+  filterApp.value = ''
+  filterRole.value = ''
+  filterEnabled.value = ''
+}
 
 /** Client-side tree filter: a group shows when it matches, or when one of its descendants does. */
 const filteredRows = computed<AdminPortalMenu[]>(() => {

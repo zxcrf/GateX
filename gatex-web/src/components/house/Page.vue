@@ -9,7 +9,7 @@ withDefaults(defineProps<{ fill?: boolean }>(), { fill: false })
 </script>
 
 <template>
-  <div :class="['flex flex-col gap-4 px-5 py-4', fill && 'h-full min-h-0']">
+  <div :class="['flex flex-col gap-4 px-6 py-5', fill && 'h-full min-h-0']">
     <slot />
   </div>
 </template>

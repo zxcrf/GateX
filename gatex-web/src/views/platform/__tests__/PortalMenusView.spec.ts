@@ -75,8 +75,8 @@ function tree(): AdminPortalMenu[] {
   }]
 }
 
-async function open() {
-  list.mockResolvedValue(tree())
+async function open(items = tree()) {
+  list.mockResolvedValue(items)
   publicMenu.mockResolvedValue([])
   mountReal(PortalMenusView, { global: { plugins: [createPinia()] } })
   await flushPromises()
@@ -166,6 +166,35 @@ describe('Portal menu management', () => {
     await pickFilter('portal-filter-status', '启用')
     await nextTick()
     expect(rows()).toHaveLength(2)
+  })
+
+  it('shows the filtered empty state and reset clears all four local filters', async () => {
+    await open()
+    await waitFor(() => rows().length === 2)
+    setInput(input('portal-filter'), '  不存在的菜单  ')
+    await pickOption('portal-filter-app', 'AIStack')
+    await pickOption('portal-filter-role', '团队成员')
+    await pickOption('portal-filter-status', '停用')
+    await nextTick()
+    expect(rows()).toHaveLength(0)
+    expect($('[data-test=list-no-results]')).not.toBeNull()
+    expect($('[data-test=list-empty]')).toBeNull()
+    click($('[data-test=list-no-results] button'))
+    await waitFor(() => rows().length === 2)
+    expect(input('portal-filter')!.value).toBe('')
+    for (const [id, label] of [['portal-filter-app', '全部应用'], ['portal-filter-role', '全部角色'], ['portal-filter-status', '全部状态']]) {
+      expect(document.getElementById(id)!.textContent).toContain(label)
+    }
+    expect($('[data-test=list-no-results]')).toBeNull()
+  })
+
+  it('shows the pristine empty state for a genuinely empty source, without another create button', async () => {
+    await open([])
+    await waitFor(() => !!$('[data-test=list-empty]'))
+    expect($('[data-test=list-empty]')!.textContent).toContain('还没有菜单，请先新增分组。')
+    expect($('[data-test=list-empty] button')).toBeNull()
+    expect($('[data-test=list-no-results]')).toBeNull()
+    expect($('[data-test=list-error]')).toBeNull()
   })
 
   it('uses the QoS/GxDataTable actions mechanism for the header and every group/page row', async () => {
@@ -333,12 +362,27 @@ describe('Portal menu management', () => {
     expect(toasts()).toContain('菜单已删除')
   })
 
-  it('shows a read failure and retries it', async () => {
+  it('keeps old rows and the outer Alert when a refresh fails', async () => {
+    await open()
+    await waitFor(() => rows().length === 2)
+    update.mockResolvedValue(tree()[0].children![0])
+    list.mockRejectedValueOnce({ message: '刷新失败，请重试' })
+    click(button('portal-enabled-2'))
+    await waitFor(() => $('[data-test=portal-load-error]')?.textContent?.includes('刷新失败，请重试') === true)
+    expect(rows()).toHaveLength(2)
+    expect($('[data-test=list-error]')).toBeNull()
+  })
+
+  it('shows only the standard list error on an initial failure and retries it', async () => {
     list.mockRejectedValueOnce({ message: '管理树读取失败' })
     await open()
-    await waitFor(() => $('[data-test=portal-load-error]')?.textContent?.includes('管理树读取失败') === true)
-    click(button('portal-retry'))
+    await waitFor(() => $('[data-test=list-error]')?.textContent?.includes('管理树读取失败') === true)
+    expect($('[data-test=portal-load-error]')).toBeNull()
+    expect($('[data-test=list-empty]')).toBeNull()
+    expect($('[data-test=list-no-results]')).toBeNull()
+    click($('[data-test=list-error] button'))
     await waitFor(() => rows().length === 2)
     expect(list).toHaveBeenCalledTimes(2)
+    expect($('[data-test=list-error]')).toBeNull()
   })
 })
