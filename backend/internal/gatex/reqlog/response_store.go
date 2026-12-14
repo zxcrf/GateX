@@ -313,6 +313,15 @@ WHERE request_id IN (
   ORDER BY created_at
   LIMIT $1)`
 
+// pruneSamples deletes one batch of classified samples (gatex_task_samples)
+// older than the oldest usage row (minus a day).
+const pruneSamples = `DELETE FROM gatex_task_samples
+WHERE request_id IN (
+  SELECT request_id FROM gatex_task_samples
+  WHERE created_at < (SELECT MIN(created_at) FROM usage_logs) - INTERVAL '1 day'
+  ORDER BY created_at
+  LIMIT $1)`
+
 // Prune runs one round of the cleanup: the rows older than the oldest
 // usage_logs row (minus a day), in batches, for at most the round's time. It
 // returns how many rows it deleted.
@@ -342,7 +351,16 @@ func (s *ResponseStore) prune(ctx context.Context) (total int64, caughtUp bool, 
 		n, _ := res.RowsAffected()
 		total += n
 		if n < int64(s.pruneBatch) {
-			return total, true, nil
+			// The classified samples (gatex_task_samples) follow the same
+			// retention; they are few (a capped share of the calls).
+			bctx, cancel := context.WithTimeout(ctx, s.timeout)
+			res, err := s.db.ExecContext(bctx, pruneSamples, s.pruneBatch)
+			cancel()
+			if err != nil {
+				return total, false, err
+			}
+			m, _ := res.RowsAffected()
+			return total + m, m < int64(s.pruneBatch), nil
 		}
 		if !time.Now().Before(until) {
 			return total, false, nil
