@@ -5,6 +5,7 @@
  * 404 while the upstream switch `model_plaza_enabled` is off.
  */
 import { http } from './http'
+import type { CatalogAccess, CatalogPrices, ModelType } from './catalog'
 
 /** One long-context tier. Prices are yuan (CNY) per token; a tier gives absolute prices or multipliers of the base price. */
 export interface PlazaPricingInterval {
@@ -120,4 +121,35 @@ export async function getOwnModelAliases(signal?: AbortSignal): Promise<OwnModel
   const first = data?.subscription_group_id ?? null
   const ids = data?.subscription_group_ids ?? (first !== null ? [first] : [])
   return { group_id: data?.group_id ?? null, subscription_group_id: first, subscription_group_ids: ids, items: data?.items ?? [] }
+}
+
+/** A published GateX catalog model callable by the current user (GET /gatex/team/me/catalog). */
+export interface CallableModel {
+  id: number
+  code: string
+  platform: string
+  access: CatalogAccess
+  display_name: string
+  vendor: string
+  model_type: ModelType | string
+  context_window: number
+  description: string
+  billing_mode: string
+  prices: CatalogPrices
+  aliases: string[]
+  available: boolean
+  rate_multiplier: number
+}
+
+export interface OwnCatalogResponse {
+  items: CallableModel[]
+  rate_multiplier: number
+}
+
+export async function getOwnCatalog(signal?: AbortSignal): Promise<OwnCatalogResponse> {
+  const { data } = await http.get<OwnCatalogResponse>('/gatex/team/me/catalog', { signal })
+  return {
+    items: data?.items ?? [],
+    rate_multiplier: data?.rate_multiplier ?? 1
+  }
 }

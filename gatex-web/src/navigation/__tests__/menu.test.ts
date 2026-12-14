@@ -15,7 +15,7 @@ const flat = (items: MenuItem[]): MenuItem[] => items.flatMap((i) => [i, ...(i.c
 const ALL: Partial<Record<MenuFlag, boolean>> = { model_plaza_enabled: true, ops_monitoring_enabled: true }
 
 describe('visibleMenu (docs/gatex/v1-plan.md section 2)', () => {
-  it('a member sees exactly: 总览 (仪表盘, API 密钥), 模型服务 (模型目录) and 用量与计费 (调用明细, 账单 & 充值)', () => {
+  it('a member sees exactly: 总览 (仪表盘, API 密钥), 模型服务 (模型广场) and 用量与计费 (调用明细, 账单 & 充值)', () => {
     expect(sections(['team_member'])).toEqual(['overview', 'models', 'billing'])
     expect(keys(['team_member'])).toEqual(['overview', 'dashboard', 'keys', 'models', 'catalog', 'billing', 'usage', 'bills'])
   })
@@ -80,16 +80,16 @@ describe('visibleMenu (docs/gatex/v1-plan.md section 2)', () => {
     expect(visibleMenu(items, ['platform_admin'], { model_plaza_enabled: true })).toHaveLength(1)
   })
 
-  it('模型目录 is one entry per role: the platform administrator gets the managed catalog, after 模型供应商 and before 资源队列', () => {
+  it('模型广场 is visible for every role, while 模型管理 is the platform administrator\'s page after 模型供应商 and before 资源队列', () => {
     const models = (roles: Role[]) => visibleMenu(menu, roles).find((s) => s.key === 'models')!.children!.map((c) => c.key)
-    expect(models(['platform_admin', 'team_admin'])).toEqual(['p-accounts', 'p-models', 'p-qos-queues', 'p-routing-policies', 'limits'])
+    expect(models(['platform_admin', 'team_admin'])).toEqual(['catalog', 'p-accounts', 'p-models', 'p-qos-queues', 'p-routing-policies', 'limits'])
     expect(models(['team_admin'])).toEqual(['catalog'])
     expect(models(['team_member'])).toEqual(['catalog'])
+    const plaza = menu.flatMap((s) => s.children ?? []).find((i) => i.key === 'catalog')!
+    expect(plaza).toMatchObject({ to: '/catalog', labelKey: 'nav.modelPlaza' })
+    expect(plaza.roles ?? plaza.notRoles).toBeUndefined()
     const managed = menu.flatMap((s) => s.children ?? []).find((i) => i.key === 'p-models')!
-    expect(managed).toMatchObject({ to: '/platform/models', labelKey: 'nav.modelCatalog', roles: ['platform_admin'] })
-    for (const roles of [['team_member'], ['team_admin'], ['platform_admin', 'team_admin']] as Role[][]) {
-      expect(visibleMenu(menu, roles, ALL).flatMap((s) => s.children ?? []).filter((i) => i.labelKey === 'nav.modelCatalog')).toHaveLength(1)
-    }
+    expect(managed).toMatchObject({ to: '/platform/models', labelKey: 'nav.modelManage', roles: ['platform_admin'] })
   })
 
   it('仪表盘 is ONE entry for every role (no 工作台, no separate team or platform entry); it opens on the widest view of the role and stays highlighted on all of them and their drill-downs', () => {

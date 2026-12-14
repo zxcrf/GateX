@@ -6,7 +6,7 @@
  */
 import type { Announcement, AnnouncementBody, AnnouncementReadRow, UserAnnouncement } from '../announcements'
 import type { AuditLog } from '../audit'
-import type { ModelPlaza, OwnModelAliases } from '../modelPlaza'
+import type { ModelPlaza, OwnCatalogResponse, OwnModelAliases } from '../modelPlaza'
 import type { OpsAlertEvent, OpsAlertRuleDetail, OpsEmailAlertConfig, OpsErrorDetail, OpsRequestError, OpsRequestRow } from '../ops'
 import type { PaginatedResponse } from '../types'
 import { mockFlags } from './adminData'
@@ -132,6 +132,84 @@ let modelAliases = defaultModelAliases()
 /** Replace what GET /gatex/team/me/model-aliases answers. */
 export function setMockModelAliases(next: OwnModelAliases): void {
   modelAliases = next
+}
+
+/** GateX's GET /gatex/team/me/catalog: published models callable by the current user. */
+const defaultOwnCatalog = (): OwnCatalogResponse => ({
+  rate_multiplier: 1,
+  items: [
+    {
+      id: 1,
+      code: 'qwen3-0-6b',
+      platform: 'openai',
+      access: 'all',
+      display_name: 'Qwen3 0.6B',
+      vendor: '通义千问',
+      model_type: 'chat',
+      context_window: 32768,
+      description: '轻量级开源对话模型，适合高频低延迟场景',
+      billing_mode: 'token',
+      prices: {
+        input_price: 0.1e-6,
+        output_price: 0.4e-6,
+        cache_write_price: 0,
+        cache_read_price: 0.002e-6
+      },
+      aliases: ['qwen-small'],
+      available: true,
+      rate_multiplier: 1
+    },
+    {
+      id: 2,
+      code: 'claude-sonnet-4-5',
+      platform: 'anthropic',
+      access: 'granted',
+      display_name: 'Claude Sonnet 4.5',
+      vendor: 'Anthropic',
+      model_type: 'chat',
+      context_window: 200000,
+      description: '高精度推理与代码模型',
+      billing_mode: 'token',
+      prices: {
+        input_price: 3e-6,
+        output_price: 15e-6,
+        cache_write_price: 3.75e-6,
+        cache_read_price: 0.3e-6,
+        time_pricing: {
+          timezone: 'Asia/Shanghai',
+          weekdays_only: false,
+          periods: [{ start_time: '09:00', end_time: '18:00', multiplier: 2 }]
+        }
+      },
+      aliases: [],
+      available: true,
+      rate_multiplier: 1
+    },
+    {
+      id: 3,
+      code: 'gpt-image-1',
+      platform: 'openai',
+      access: 'all',
+      display_name: 'GPT Image 1',
+      vendor: 'OpenAI',
+      model_type: 'image',
+      context_window: 0,
+      description: '高质量文生图模型',
+      billing_mode: 'image',
+      prices: {
+        per_request_price: 0.04
+      },
+      aliases: [],
+      available: false,
+      rate_multiplier: 1
+    }
+  ]
+})
+let ownCatalog = defaultOwnCatalog()
+
+/** Replace what GET /gatex/team/me/catalog answers. */
+export function setMockOwnCatalog(next: OwnCatalogResponse): void {
+  ownCatalog = next
 }
 
 /* ---------------------------------------------------------------- announcements */
@@ -548,6 +626,7 @@ export function resetPlatformData(): void {
   emailAlert = defaultEmailAlert()
   plaza = defaultPlaza()
   modelAliases = defaultModelAliases()
+  ownCatalog = defaultOwnCatalog()
   announcements = seedAnnouncements()
   nextAnnouncementId = 100
   audit = seedAudit()
@@ -706,6 +785,10 @@ export function platformRoutes(ctx: PlatformCtx): Record<string, Handler> {
     'GET /gatex/team/me/model-aliases': (c) => {
       ctx.nativeId(c)
       return modelAliases
+    },
+    'GET /gatex/team/me/catalog': (c) => {
+      ctx.nativeId(c)
+      return ownCatalog
     },
 
     /* ---- dashboard ---- */

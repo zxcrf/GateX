@@ -180,7 +180,7 @@ export const routes: RouteRecordRaw[] = [
     path: '/catalog',
     name: 'model-catalog',
     component: () => import('@/views/models/ModelCatalogView.vue'),
-    meta: { titleKey: 'nav.modelCatalog', access: 'member', layout: 'app' }
+    meta: { titleKey: 'nav.modelPlaza', descKey: 'navDesc.modelPlaza', access: 'member', layout: 'app' }
   },
   {
     path: '/platform/dashboard',
@@ -266,7 +266,7 @@ export const routes: RouteRecordRaw[] = [
     path: '/platform/models',
     name: 'platform-models',
     component: () => import('@/views/platform/CatalogAdminView.vue'),
-    meta: { titleKey: 'nav.modelCatalog', descKey: 'navDesc.modelCatalogAdmin', access: 'member', roles: PLATFORM_ROLES, layout: 'app' }
+    meta: { titleKey: 'nav.modelManage', descKey: 'navDesc.modelManage', access: 'member', roles: PLATFORM_ROLES, layout: 'app' }
   },
   {
     path: '/platform/system',

@@ -60,13 +60,12 @@ export const menu: MenuItem[] = [
     labelKey: 'nav.sectionModels',
     icon: 'grid',
     children: [
-      // Members and team administrators; while the model plaza is off the page says so and who can turn it on.
-      // The platform administrator has the managed catalog below instead (one 模型目录 entry per role).
-      { key: 'catalog', labelKey: 'nav.modelCatalog', descKey: 'navDesc.modelCatalog', icon: 'appstore', to: '/catalog', notRoles: PLATFORM },
+      // All signed-in roles can browse published callable models and call examples in 模型广场.
+      { key: 'catalog', labelKey: 'nav.modelPlaza', descKey: 'navDesc.modelPlaza', icon: 'appstore', to: '/catalog' },
       // Native (API Key accounts).
       { key: 'p-accounts', labelKey: 'nav.platformAccounts', descKey: 'navDesc.platformAccounts', icon: 'api', to: '/platform/providers', roles: PLATFORM },
-      // 模型目录 management (drafts, prices, sources), placed as in AIStack: after 模型供应商, before 调度策略.
-      { key: 'p-models', labelKey: 'nav.modelCatalog', descKey: 'navDesc.modelCatalogAdmin', icon: 'appstore', to: '/platform/models', roles: PLATFORM },
+      // 模型管理 (drafts, prices, sources), placed as in AIStack: after 模型供应商, before 资源队列.
+      { key: 'p-models', labelKey: 'nav.modelManage', descKey: 'navDesc.modelManage', icon: 'appstore', to: '/platform/models', roles: PLATFORM },
       { key: 'p-qos-queues', labelKey: 'nav.qosQueues', descKey: 'navDesc.qosQueues', icon: 'cluster', to: '/platform/qos-queues', activeFor: ['/platform/qos-queues'], roles: PLATFORM },
       { key: 'p-routing-policies', labelKey: 'nav.routingPolicies', descKey: 'navDesc.routingPolicies', icon: 'routingTable', to: '/platform/routing-policies', roles: PLATFORM },
       // Rate-limit policies and their bindings: the platform administrator's (a member's limits are on 团队管理 → 成员).
