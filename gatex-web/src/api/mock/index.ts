@@ -12,6 +12,7 @@ import { MOCK_TOTP_CODE, people, teams, type SeedMember, type SeedPerson } from 
 import { accountsRoutes, mockAccountTestFetch, resetAccountsData, type AccountsCtx } from './accountsData'
 import { adminRoutes, resetAdminData } from './adminData'
 import { auditRoutes, resetAuditData } from './auditData'
+import { callTraceRoutes, resetCallTraceData } from './callTraceData'
 import { catalogRoutes, resetCatalogData } from './catalogData'
 import { dashboardRoutes } from './dashboardData'
 import { setMockLiveScene, setMockProviderErrors } from './providersData'
@@ -498,6 +499,15 @@ const routes: Record<string, Handler> = {
     fail: (status, reason, message, metadata) => {
       throw new MockHttpError(status, reason, message, metadata === undefined ? {} : { metadata })
     }
+  }),
+  ...callTraceRoutes({
+    actor: (c) => {
+      const { p, m } = accessMember(c as InternalAxiosRequestConfig)
+      return { memberId: m.member_id, nativeId: nativeId(m), platform: p.upstream_role === 'admin', role: m.role, teamId: m.team_id }
+    },
+    fail: (status, reason, message) => {
+      throw new MockHttpError(status, reason, message)
+    }
   })
 }
 
@@ -560,7 +570,11 @@ function wait(ms: number, config: InternalAxiosRequestConfig): Promise<void> {
 }
 
 /** `/gatex/team/teams/12/members` -> `/gatex/team/teams/:id/members`; an audit fingerprint (hex) -> `:fp`. */
-const normalisePath = (path: string): string => path.replace(/\/\d+(?=\/|$)/g, '/:id').replace(/(\/usage-audit\/allowlist\/)[^/]+$/, '$1:fp')
+const normalisePath = (path: string): string =>
+  path
+    .replace(/(\/call-traces\/)[^/]+$/, '$1:request_id')
+    .replace(/\/\d+(?=\/|$)/g, '/:id')
+    .replace(/(\/usage-audit\/allowlist\/)[^/]+$/, '$1:fp')
 
 /** `fail()` of httpapi/errors.go: a 202 GATEX_PROJECTION_PENDING is a success with `code` 0, `reason` and data. */
 export function pendingBody(data: unknown = {}): Record<string, unknown> {
@@ -646,6 +660,7 @@ export function resetMockState(): void {
   resetTeamData()
   resetAdminData()
   resetAuditData()
+  resetCallTraceData()
   resetAccountsData()
   resetCatalogData()
   resetModelGrantsData()

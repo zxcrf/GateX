@@ -42,8 +42,10 @@
         :loading="initialLoading"
         :api="columns"
         :order="list.sort.value.order"
+        :show-trace="canViewTrace"
         @sort="(o) => list.setSort('created_at', o)"
         @detail="openDetail"
+        @trace="openTrace"
       >
         <template #empty><component :is="emptyState" /></template>
       </UsageRecordsTable>
@@ -78,6 +80,13 @@
       :body-allowed="bodyAllowed()"
       @close="drawer.open = false"
     />
+
+    <CallTraceDrawer
+      :show="traceDrawer.open"
+      :request-id="traceDrawer.requestId"
+      :scope="traceScope"
+      @close="traceDrawer.open = false"
+    />
   </div>
 </template>
 
@@ -93,6 +102,7 @@ import type { FieldMap, FilterValues } from '@/composables/listFields'
 import { useListPage } from '@/composables/useListPage'
 import { useSessionStore } from '@/stores/session'
 import { COLUMNS_STORAGE_KEYS, SCOPE_COLUMNS, useColumnSettings } from './platformColumns'
+import CallTraceDrawer from './CallTraceDrawer.vue'
 import UsageDetailDrawer from './UsageDetailDrawer.vue'
 import UsageRecordsTable from './UsageRecordsTable.vue'
 import { collectUsageRows, downloadText, EXPORT_ROW_CAP, usageCsv } from './usageExport'
@@ -221,6 +231,17 @@ const drawer = reactive<{ open: boolean; row: UsageRecord | null }>({ open: fals
 function openDetail(row: UsageRecord): void {
   drawer.row = row
   drawer.open = true
+}
+
+/* ---- call trace ---- */
+const canViewTrace = computed(() => session.isPlatformAdmin || session.member?.role === 'team_admin')
+const traceScope = computed<'platform' | 'team'>(() => (session.isPlatformAdmin ? 'platform' : 'team'))
+const traceDrawer = reactive<{ open: boolean; requestId: string }>({ open: false, requestId: '' })
+function openTrace(row: UsageRecord): void {
+  const rid = (row.request_id ?? '').trim()
+  if (!rid) return
+  traceDrawer.requestId = rid
+  traceDrawer.open = true
 }
 /** The row as the table now has it: a drawer opened before the response id and status were filled in gets them. */
 const drawerRecord = computed(() => {

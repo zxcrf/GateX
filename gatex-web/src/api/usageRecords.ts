@@ -116,6 +116,7 @@ export interface UsageRecordSummary {
 /** service.UserErrorRequest (GET /usage/errors) */
 export interface UsageErrorRow {
   id: number
+  request_id?: string
   created_at: string
   model: string
   inbound_endpoint: string

@@ -139,6 +139,7 @@ function errors(memberId: number): UsageErrorDetail[] {
     const key = keys.length ? keys[i % keys.length] : null
     return {
       id: memberId * 1000 + i + 1,
+      request_id: `err_${memberId}_${String(i + 1).padStart(4, '0')}`,
       created_at: new Date(now - (i * 5 + 1) * HOUR).toISOString(),
       model: MODELS[i % MODELS.length],
       inbound_endpoint: '/v1/chat/completions',

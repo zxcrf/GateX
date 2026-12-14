@@ -32,6 +32,9 @@
       </div>
     </section>
 
+    <!-- Call Trace (调用轨迹) sampling policy switch: all / abnormal / off -->
+    <CallTraceSettingsCard />
+
     <!-- AIStack puts 日志清理 on its settings page (ComputeSettings → CallLogRetentionSettings). -->
     <RequestLogRetentionCard />
 
@@ -53,6 +56,7 @@ import { CardHeader, Page } from '@/components/house'
 import { useAsyncResource } from '@/composables/useAsyncResource'
 import { useFeaturesStore } from '@/stores/features'
 import PanelError from '@/views/dashboard/PanelError.vue'
+import CallTraceSettingsCard from './CallTraceSettingsCard.vue'
 import LogMirrorCard from './LogMirrorCard.vue'
 import RequestLogRetentionCard from './RequestLogRetentionCard.vue'
 import SmtpCard from './SmtpCard.vue'

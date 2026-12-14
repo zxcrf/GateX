@@ -12,7 +12,20 @@
         <template #cell-category="{ row }">{{ categoryText(row.category) }}</template>
         <template #cell-message="{ row }"><span class="block max-w-[320px] truncate text-fg-muted" :title="row.message">{{ row.message }}</span></template>
         <template #cell-actions="{ row }">
-          <RowDetailButton data-test="error-detail" @click="openDetail(row.id)" />
+          <div class="inline-flex items-center gap-0.5">
+            <RowDetailButton data-test="error-detail" @click="openDetail(row.id)" />
+            <GxButton
+              v-if="canViewTrace && (row.request_id ?? '').trim()"
+              variant="text"
+              size="sm"
+              :aria-label="t('callTrace.entry.label')"
+              :title="t('callTrace.entry.label')"
+              data-test="error-trace"
+              @click="openTrace(row.request_id!)"
+            >
+              <template #icon><GxIcon name="branch" /></template>
+            </GxButton>
+          </div>
         </template>
         <template #empty><TableEmpty :error="list.error.value" :filtered="list.filtered.value" :title="t('usage.errorsEmpty')" @retry="list.reload" @reset="list.reset()" /></template>
       </GxDataTable>
@@ -36,6 +49,12 @@
         </div>
       </div>
     </GxDrawer>
+    <CallTraceDrawer
+      :show="traceDrawer.open"
+      :request-id="traceDrawer.requestId"
+      :scope="traceScope"
+      @close="traceDrawer.open = false"
+    />
   </div>
 </template>
 
@@ -44,12 +63,14 @@ import { computed, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { errorMessage } from '@/api/errors'
 import { getErrorRecordBody, getUsageError, isErrorViewDisabled, listUsageErrors, type UsageErrorDetail } from '@/api/usageRecords'
-import { GxDataTable, GxDrawer, GxPagination, GxSkeleton, GxTag, type Column } from '@/components/base'
+import { GxButton, GxDataTable, GxDrawer, GxPagination, GxSkeleton, GxTag, type Column } from '@/components/base'
 import { decodeEntities, formatDateTime, KeyValue, RowDetailButton, TableEmpty, type KeyValueItem } from '@/components/house'
+import { GxIcon } from '@/components/icons'
 import { useListPage } from '@/composables/useListPage'
 import { useSessionStore } from '@/stores/session'
 import { useCallBody } from './callBody'
 import CallBodySections from './CallBodySections.vue'
+import CallTraceDrawer from './CallTraceDrawer.vue'
 import UsageFilterBar from './UsageFilterBar.vue'
 import { errorFields, toErrorParams } from './usageFilters'
 
@@ -99,6 +120,16 @@ function keyText(r: { key_name: string; key_deleted: boolean }): string {
   const name = decodeEntities(r.key_name ?? '')
   if (r.key_deleted) return t('usage.keyDeleted', { name })
   return name || '-'
+}
+
+const canViewTrace = computed(() => session.isPlatformAdmin || session.member?.role === 'team_admin')
+const traceScope = computed<'platform' | 'team'>(() => (session.isPlatformAdmin ? 'platform' : 'team'))
+const traceDrawer = reactive<{ open: boolean; requestId: string }>({ open: false, requestId: '' })
+function openTrace(requestId: string): void {
+  const rid = requestId.trim()
+  if (!rid) return
+  traceDrawer.requestId = rid
+  traceDrawer.open = true
 }
 
 /* ---- detail (GET /usage/errors/:id) ---- */
