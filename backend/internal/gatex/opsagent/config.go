@@ -26,6 +26,11 @@ const (
 	KeyLLMSupportsReasoning      = keyPrefix + "llm.supports_reasoning"
 	KeyLLMReasoningEffort        = keyPrefix + "llm.reasoning_effort"
 	KeyLLMSupportsVision         = keyPrefix + "llm.supports_vision"
+	KeyLLMSupportsAudio          = keyPrefix + "llm.supports_audio"
+	KeyLLMMaxContextImages       = keyPrefix + "llm.max_context_images"
+	KeyLLMMaxInlineImageBytes    = keyPrefix + "llm.max_inline_image_bytes"
+	KeyLLMMaxContextAudio        = keyPrefix + "llm.max_context_audio"
+	KeyLLMMaxInlineAudioBytes    = keyPrefix + "llm.max_inline_audio_bytes"
 	KeyLLMContextWindow          = keyPrefix + "llm.context_window"
 	KeyLLMHTTPTimeout            = keyPrefix + "llm.http_timeout"
 	KeyLLMSummaryModel           = keyPrefix + "llm.summary_model"
@@ -33,6 +38,11 @@ const (
 	KeyLLMJudgeModel             = keyPrefix + "llm.judge_model"
 	KeyLLMJudgeReasoningEffort   = keyPrefix + "llm.judge_reasoning_effort"
 	KeyWorkspaceDir              = keyPrefix + "workspace_dir"
+	KeyUploadsEnabled            = keyPrefix + "uploads.enabled"
+	KeyUploadsDir                = keyPrefix + "uploads.dir"
+	KeyUploadsMaxFileBytes       = keyPrefix + "uploads.max_file_bytes"
+	KeyUploadsMaxFilesPerRequest = keyPrefix + "uploads.max_files_per_request"
+	KeyUploadsAllowedExtensions  = keyPrefix + "uploads.allowed_extensions"
 	KeyTablePrefix               = keyPrefix + "table_prefix"
 	KeyApprovalMode              = keyPrefix + "approval_mode"
 	KeyAllowApprovalModeOverride = keyPrefix + "allow_approval_mode_override"
@@ -50,6 +60,11 @@ type LLMConfig struct {
 	SupportsReasoning      bool
 	ReasoningEffort        string
 	SupportsVision         bool
+	SupportsAudio          bool
+	MaxContextImages       int
+	MaxInlineImageBytes    int64
+	MaxContextAudio        int
+	MaxInlineAudioBytes    int64
 	ContextWindow          int
 	HTTPTimeout            time.Duration
 	SummaryModel           string
@@ -58,11 +73,21 @@ type LLMConfig struct {
 	JudgeReasoningEffort   string
 }
 
+// UploadsConfig configures sandboxed attachment uploads inside the ops agent workspace.
+type UploadsConfig struct {
+	Enabled            bool
+	Dir                string
+	MaxFileBytes       int64
+	MaxFilesPerRequest int
+	AllowedExtensions  []string
+}
+
 // Config configures the GateX platform operations agent.
 type Config struct {
 	Enabled                   bool
 	LLM                       LLMConfig
 	WorkspaceDir              string
+	Uploads                   UploadsConfig
 	TablePrefix               string
 	ApprovalMode              string
 	AllowApprovalModeOverride bool
@@ -127,6 +152,8 @@ func (c *Config) applyDefaults() {
 			c.LLM.JudgeReasoningEffort = "low"
 		}
 	}
+	c.Uploads.Dir = strings.TrimSpace(c.Uploads.Dir)
+	c.Uploads.AllowedExtensions = normalizeExtensions(c.Uploads.AllowedExtensions)
 }
 
 // LoadConfig reads `gatex.ops_agent.*` from Viper and applies `GATEX_OPS_AGENT_*` environment overrides.
@@ -142,6 +169,11 @@ func LoadConfig(v *viper.Viper) Config {
 		cfg.LLM.SupportsReasoning = v.GetBool(KeyLLMSupportsReasoning)
 		cfg.LLM.ReasoningEffort = strings.TrimSpace(v.GetString(KeyLLMReasoningEffort))
 		cfg.LLM.SupportsVision = v.GetBool(KeyLLMSupportsVision)
+		cfg.LLM.SupportsAudio = v.GetBool(KeyLLMSupportsAudio)
+		cfg.LLM.MaxContextImages = v.GetInt(KeyLLMMaxContextImages)
+		cfg.LLM.MaxInlineImageBytes = v.GetInt64(KeyLLMMaxInlineImageBytes)
+		cfg.LLM.MaxContextAudio = v.GetInt(KeyLLMMaxContextAudio)
+		cfg.LLM.MaxInlineAudioBytes = v.GetInt64(KeyLLMMaxInlineAudioBytes)
 		cfg.LLM.ContextWindow = v.GetInt(KeyLLMContextWindow)
 		cfg.LLM.HTTPTimeout = readDuration(v, KeyLLMHTTPTimeout, cfg.LLM.HTTPTimeout)
 		cfg.LLM.SummaryModel = strings.TrimSpace(v.GetString(KeyLLMSummaryModel))
@@ -149,6 +181,11 @@ func LoadConfig(v *viper.Viper) Config {
 		cfg.LLM.JudgeModel = strings.TrimSpace(v.GetString(KeyLLMJudgeModel))
 		cfg.LLM.JudgeReasoningEffort = strings.TrimSpace(v.GetString(KeyLLMJudgeReasoningEffort))
 		cfg.WorkspaceDir = strings.TrimSpace(v.GetString(KeyWorkspaceDir))
+		cfg.Uploads.Enabled = v.GetBool(KeyUploadsEnabled)
+		cfg.Uploads.Dir = strings.TrimSpace(v.GetString(KeyUploadsDir))
+		cfg.Uploads.MaxFileBytes = v.GetInt64(KeyUploadsMaxFileBytes)
+		cfg.Uploads.MaxFilesPerRequest = v.GetInt(KeyUploadsMaxFilesPerRequest)
+		cfg.Uploads.AllowedExtensions = normalizeExtensions(v.GetStringSlice(KeyUploadsAllowedExtensions))
 		cfg.TablePrefix = strings.TrimSpace(v.GetString(KeyTablePrefix))
 		cfg.ApprovalMode = strings.TrimSpace(v.GetString(KeyApprovalMode))
 		cfg.AllowApprovalModeOverride = v.GetBool(KeyAllowApprovalModeOverride)
@@ -165,8 +202,10 @@ func LoadConfig(v *viper.Viper) Config {
 
 func registerDefaults(v *viper.Viper, def Config) {
 	v.SetDefault(KeyEnabled, def.Enabled)
+	v.SetDefault(KeyLLMSupportsAudio, def.LLM.SupportsAudio)
 	v.SetDefault(KeyLLMContextWindow, def.LLM.ContextWindow)
 	v.SetDefault(KeyLLMHTTPTimeout, def.LLM.HTTPTimeout)
+	v.SetDefault(KeyUploadsEnabled, def.Uploads.Enabled)
 	v.SetDefault(KeyTablePrefix, def.TablePrefix)
 	v.SetDefault(KeyApprovalMode, def.ApprovalMode)
 	v.SetDefault(KeyAllowApprovalModeOverride, def.AllowApprovalModeOverride)
@@ -199,6 +238,11 @@ func applyEnvOverrides(cfg *Config) {
 	envBool("GATEX_OPS_AGENT_LLM_SUPPORTS_REASONING", &cfg.LLM.SupportsReasoning)
 	envString("GATEX_OPS_AGENT_LLM_REASONING_EFFORT", &cfg.LLM.ReasoningEffort)
 	envBool("GATEX_OPS_AGENT_LLM_SUPPORTS_VISION", &cfg.LLM.SupportsVision)
+	envBool("GATEX_OPS_AGENT_LLM_SUPPORTS_AUDIO", &cfg.LLM.SupportsAudio)
+	envInt("GATEX_OPS_AGENT_LLM_MAX_CONTEXT_IMAGES", &cfg.LLM.MaxContextImages)
+	envInt64("GATEX_OPS_AGENT_LLM_MAX_INLINE_IMAGE_BYTES", &cfg.LLM.MaxInlineImageBytes)
+	envInt("GATEX_OPS_AGENT_LLM_MAX_CONTEXT_AUDIO", &cfg.LLM.MaxContextAudio)
+	envInt64("GATEX_OPS_AGENT_LLM_MAX_INLINE_AUDIO_BYTES", &cfg.LLM.MaxInlineAudioBytes)
 	envInt("GATEX_OPS_AGENT_LLM_CONTEXT_WINDOW", &cfg.LLM.ContextWindow)
 	envDuration("GATEX_OPS_AGENT_LLM_HTTP_TIMEOUT", &cfg.LLM.HTTPTimeout)
 	envString("GATEX_OPS_AGENT_LLM_SUMMARY_MODEL", &cfg.LLM.SummaryModel)
@@ -206,6 +250,11 @@ func applyEnvOverrides(cfg *Config) {
 	envString("GATEX_OPS_AGENT_LLM_JUDGE_MODEL", &cfg.LLM.JudgeModel)
 	envString("GATEX_OPS_AGENT_LLM_JUDGE_REASONING_EFFORT", &cfg.LLM.JudgeReasoningEffort)
 	envString("GATEX_OPS_AGENT_WORKSPACE_DIR", &cfg.WorkspaceDir)
+	envBool("GATEX_OPS_AGENT_UPLOADS_ENABLED", &cfg.Uploads.Enabled)
+	envString("GATEX_OPS_AGENT_UPLOADS_DIR", &cfg.Uploads.Dir)
+	envInt64("GATEX_OPS_AGENT_UPLOADS_MAX_FILE_BYTES", &cfg.Uploads.MaxFileBytes)
+	envInt("GATEX_OPS_AGENT_UPLOADS_MAX_FILES_PER_REQUEST", &cfg.Uploads.MaxFilesPerRequest)
+	envStringSlice("GATEX_OPS_AGENT_UPLOADS_ALLOWED_EXTENSIONS", &cfg.Uploads.AllowedExtensions)
 	envString("GATEX_OPS_AGENT_TABLE_PREFIX", &cfg.TablePrefix)
 	envString("GATEX_OPS_AGENT_APPROVAL_MODE", &cfg.ApprovalMode)
 	envBool("GATEX_OPS_AGENT_ALLOW_APPROVAL_MODE_OVERRIDE", &cfg.AllowApprovalModeOverride)
@@ -222,23 +271,51 @@ func envString(name string, dst *string) {
 }
 
 func envBool(name string, dst *bool) {
-	raw, ok := os.LookupEnv(name)
-	if !ok {
-		return
-	}
-	if b, err := strconv.ParseBool(strings.TrimSpace(raw)); err == nil {
-		*dst = b
+	if raw, ok := os.LookupEnv(name); ok {
+		if b, err := strconv.ParseBool(strings.TrimSpace(raw)); err == nil {
+			*dst = b
+		}
 	}
 }
 
 func envInt(name string, dst *int) {
-	raw, ok := os.LookupEnv(name)
-	if !ok {
-		return
+	if raw, ok := os.LookupEnv(name); ok {
+		if n, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil {
+			*dst = n
+		}
 	}
-	if n, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil {
-		*dst = n
+}
+
+func envInt64(name string, dst *int64) {
+	if raw, ok := os.LookupEnv(name); ok {
+		if n, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64); err == nil {
+			*dst = n
+		}
 	}
+}
+
+func envStringSlice(name string, dst *[]string) {
+	if raw, ok := os.LookupEnv(name); ok {
+		*dst = normalizeExtensions([]string{raw})
+	}
+}
+
+func normalizeExtensions(items []string) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	var out []string
+	for _, item := range items {
+		for _, part := range strings.Split(item, ",") {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				out = append(out, trimmed)
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func envDuration(name string, dst *time.Duration) {
@@ -273,6 +350,24 @@ func (c Config) Validate() error {
 	}
 	if strings.TrimSpace(c.LLM.Model) == "" {
 		return errors.New("opsagent: llm.model is required when enabled")
+	}
+	if c.LLM.MaxContextImages < 0 {
+		return errors.New("opsagent: llm.max_context_images must not be negative")
+	}
+	if c.LLM.MaxInlineImageBytes < 0 {
+		return errors.New("opsagent: llm.max_inline_image_bytes must not be negative")
+	}
+	if c.LLM.MaxContextAudio < 0 {
+		return errors.New("opsagent: llm.max_context_audio must not be negative")
+	}
+	if c.LLM.MaxInlineAudioBytes < 0 {
+		return errors.New("opsagent: llm.max_inline_audio_bytes must not be negative")
+	}
+	if c.Uploads.MaxFileBytes < 0 {
+		return errors.New("opsagent: uploads.max_file_bytes must not be negative")
+	}
+	if c.Uploads.MaxFilesPerRequest < 0 {
+		return errors.New("opsagent: uploads.max_files_per_request must not be negative")
 	}
 	if _, ok := agentkit.NormalizeApprovalMode(c.ApprovalMode); !ok {
 		return fmt.Errorf("opsagent: invalid approval_mode %q (expected auto, yolo, or strict)", c.ApprovalMode)

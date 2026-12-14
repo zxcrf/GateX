@@ -90,13 +90,25 @@ func New(cfg Config, deps Deps) (*Service, error) {
 	}
 
 	agentCfg := agentkit.Config{
-		Name:                       "gatex-ops-agent",
-		Description:                "GateX 平台管理员专属运维智能体",
-		LLM:                        llmCfg,
-		UI:                         buildUIConfig(),
-		Database:                   dbCfg,
-		Builtins:                   builtins,
-		Workspace:                  agentkit.WorkspaceConfig{FS: workspaceFS, Dir: cfg.WorkspaceDir, AutoReload: cfg.WorkspaceDir != "", SkillPromptMode: "auto"},
+		Name:        "gatex-ops-agent",
+		Description: "GateX 平台管理员专属运维智能体",
+		LLM:         llmCfg,
+		UI:          buildUIConfig(),
+		Database:    dbCfg,
+		Builtins:    builtins,
+		Workspace: agentkit.WorkspaceConfig{
+			FS:              workspaceFS,
+			Dir:             cfg.WorkspaceDir,
+			AutoReload:      cfg.WorkspaceDir != "",
+			SkillPromptMode: "auto",
+			Uploads: agentkit.WorkspaceUploadConfig{
+				Enabled:            agentkit.Bool(cfg.Uploads.Enabled),
+				Dir:                cfg.Uploads.Dir,
+				MaxFileBytes:       cfg.Uploads.MaxFileBytes,
+				MaxFilesPerRequest: cfg.Uploads.MaxFilesPerRequest,
+				AllowedExtensions:  cfg.Uploads.AllowedExtensions,
+			},
+		},
 		PromptExtenders:            []agentkit.PromptProvider{topologyPromptProvider(cfg, deps, workDir)},
 		Now:                        deps.Now,
 		ActorResolver:              NewActorResolver(deps.Auth),
@@ -190,14 +202,19 @@ func allowPlatformAdminOverride(allowed bool) func(context.Context, agentkit.Act
 
 func buildAgentLLMConfig(in LLMConfig) agentkit.LLMConfig {
 	out := agentkit.LLMConfig{
-		BaseURL:           in.BaseURL,
-		APIKey:            in.APIKey,
-		Model:             in.Model,
-		HTTPTimeout:       in.HTTPTimeout,
-		ContextWindow:     in.ContextWindow,
-		SupportsVision:    in.SupportsVision,
-		SupportsReasoning: in.SupportsReasoning,
-		ReasoningEffort:   in.ReasoningEffort,
+		BaseURL:             in.BaseURL,
+		APIKey:              in.APIKey,
+		Model:               in.Model,
+		HTTPTimeout:         in.HTTPTimeout,
+		ContextWindow:       in.ContextWindow,
+		SupportsVision:      in.SupportsVision,
+		SupportsAudio:       in.SupportsAudio,
+		MaxContextImages:    in.MaxContextImages,
+		MaxInlineImageBytes: in.MaxInlineImageBytes,
+		MaxContextAudio:     in.MaxContextAudio,
+		MaxInlineAudioBytes: in.MaxInlineAudioBytes,
+		SupportsReasoning:   in.SupportsReasoning,
+		ReasoningEffort:     in.ReasoningEffort,
 	}
 	if in.SummaryModel != "" || in.SummaryReasoningEffort != "" {
 		summaryModel := in.SummaryModel
@@ -283,6 +300,7 @@ func topologyPromptProvider(cfg Config, deps Deps, workDir string) agentkit.Prom
 			_, _ = b.WriteString("- External Ops Workspace Dir: not configured (using embedded AGENTS.md)\n")
 		}
 		fmt.Fprintf(&b, "- Approval Mode: `%s` | Audit Table Prefix: `%s`\n", cfg.ApprovalMode, cfg.TablePrefix)
+		fmt.Fprintf(&b, "- Uploads Enabled: `%v` | Vision: `%v` | Audio: `%v`\n", cfg.Uploads.Enabled, cfg.LLM.SupportsVision, cfg.LLM.SupportsAudio)
 		return b.String(), nil
 	})
 }
