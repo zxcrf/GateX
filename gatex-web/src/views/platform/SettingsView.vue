@@ -38,6 +38,9 @@
     <!-- AIStack: 现场日志镜像 (LogMirrorSettings) -->
     <LogMirrorCard />
 
+    <!-- 任务打标: the declared application headers and the sampled classification (tasktag). -->
+    <TaskTagCard />
+
     <!-- The mail server upstream sends its e-mails through (the ops alert e-mails of 运维监控 · 告警设置). -->
     <SmtpCard />
   </Page>
@@ -56,6 +59,7 @@ import PanelError from '@/views/dashboard/PanelError.vue'
 import LogMirrorCard from './LogMirrorCard.vue'
 import RequestLogRetentionCard from './RequestLogRetentionCard.vue'
 import SmtpCard from './SmtpCard.vue'
+import TaskTagCard from './TaskTagCard.vue'
 
 /**
  * 系统设置 (platform administrator): the few upstream switches GateX needs now that the upstream console is

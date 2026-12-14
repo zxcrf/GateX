@@ -546,7 +546,7 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		higress = higressimport.New(d.DB, team, m.Grants)
 		o.Logger.Info("gatex.higress_import: enabled")
 	}
-	m.api, err = httpapi.New(httpapi.Deps{Live: m.liveCluster, LogMirror: m.logMirror, HigressImport: higress, Auth: auth, Team: team, Usage: m.Usage, RateLimits: m.RateLimits, Store: st, Users: d.Users,
+	m.api, err = httpapi.New(httpapi.Deps{Live: m.liveCluster, LogMirror: m.logMirror, TaskTag: taskTagDeps(m.taskSettings), HigressImport: higress, Auth: auth, Team: team, Usage: m.Usage, RateLimits: m.RateLimits, Store: st, Users: d.Users,
 		Captcha: captcha, MathCaptcha: math, Ready: m.ready, Preflight: m.preflight,
 		JWTAuth: d.JWTAuth, AdminAuth: d.AdminAuth, AuditLog: d.AuditLog, LoginLimit: d.LoginLimit, Heavy: d.Heavy,
 		Global: d.Global, BackendModeGuard: d.BackendModeGuard, AdminCompliance: d.AdminCompliance,
@@ -939,6 +939,15 @@ func (m *Module) startResponses(ctx context.Context) {
 	m.responseTap = reqlog.NewResponseTap(m.responses)
 	m.responseTap.SetTagger(m.tagger)
 	m.installGatewayTap()
+}
+
+// taskTagDeps is the settings for the API, nil (no routes) without them: a
+// nil *tasktag.Settings in the interface would not be nil.
+func taskTagDeps(s *tasktag.Settings) httpapi.TaskTag {
+	if s == nil {
+		return nil
+	}
+	return s
 }
 
 // newTaskSettings are the task tagging settings of the deployment
