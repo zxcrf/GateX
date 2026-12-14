@@ -195,6 +195,10 @@ func (a *API) Register(r gin.IRouter) {
 	tm.GET("/me/transfers", a.ownTransfers)
 	// What GateX adds to the caller's own usage rows (upstream's GET /usage).
 	tm.GET("/me/usage-extras", a.ownUsageExtras)
+	// Key 应用名: the owner names their own keys; an administrator the keys in
+	// scope (teamsvc.SetKeyApp decides).
+	tm.GET("/me/key-apps", a.ownKeyApps)
+	tm.PUT("/keys/:id/app", a.putKeyApp)
 	// The aliases (映射) the caller may call, for the model plaza (模型目录).
 	if a.d.Grants != nil {
 		tm.GET("/me/model-aliases", a.ownModelAliases)

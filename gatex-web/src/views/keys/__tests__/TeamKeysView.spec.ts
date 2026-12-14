@@ -292,3 +292,32 @@ describe('the member\'s own keys: a key an administrator switched off', () => {
     expect(ownRows()).toHaveLength(count)
   })
 })
+
+describe('Key 应用名', () => {
+  it('an administrator names a key of the team in place; the name is in the list and on the server', async () => {
+    await mount()
+    const row = rows()[0]!
+    click(row.querySelector('[data-test=key-app-edit]'))
+    await waitFor(() => !!$('[data-test=key-app-input]'))
+    setInput($('[data-test=key-app-input] input') ?? ($('[data-test=key-app-input]') as HTMLInputElement), '  知识库助手 ')
+    click($('[data-test=key-app-save]'))
+    await waitFor(() => cap.calls.some((c) => c.method === 'PUT' && /\/gatex\/team\/keys\/\d+\/app$/.test(c.url)))
+    await waitFor(() => rows()[0]!.querySelector('[data-test=key-app-name]')!.textContent!.trim() === '知识库助手')
+    const put = cap.calls.find((c) => c.method === 'PUT')!
+    expect(put.body).toEqual({ app_name: '  知识库助手 ' })
+    expect(toasts()).toContain('应用名已保存')
+  })
+
+  it('a member names their own key on the API 密钥 page; a key without one says so', async () => {
+    cap = captureRequests()
+    await mountView(KeysView, '/keys', 'bob@gatex.dev', 0, '/keys')
+    await waitFor(() => $$('[data-test=key-app-name]').length > 0)
+    expect($$('[data-test=key-app-name]')[0]!.textContent!.trim()).toBe('未填写')
+    click($$('[data-test=key-app-edit]')[0])
+    await waitFor(() => !!$('[data-test=key-app-input]'))
+    setInput($('[data-test=key-app-input] input') ?? ($('[data-test=key-app-input]') as HTMLInputElement), 'CI 流水线')
+    click($('[data-test=key-app-save]'))
+    await waitFor(() => $$('[data-test=key-app-name]')[0]!.textContent!.trim() === 'CI 流水线')
+    expect(cap.calls.filter((c) => c.method === 'GET' && c.url === '/gatex/team/me/key-apps')).toHaveLength(1)
+  })
+})

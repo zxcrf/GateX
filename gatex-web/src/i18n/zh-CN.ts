@@ -2449,8 +2449,19 @@ export default {
     notCounted: '未统计',
     neverExpires: '永不过期',
     neverUsed: '从未使用',
+    app: {
+      none: '未填写',
+      edit: '编辑应用名',
+      title: '应用名 · {key}',
+      placeholder: '例如：知识库助手',
+      help: '这个密钥用于哪个应用。仪表盘「任务类型」按应用归类时优先用它，最多 64 个字符，留空即清除。',
+      saved: '应用名已保存',
+      cleared: '应用名已清除',
+      failed: '保存应用名失败'
+    },
     col: {
       name: '名称',
+      app: '应用名',
       key: '密钥',
       group: '计费方式',
       status: '状态',
