@@ -178,7 +178,8 @@ describe('Portal AIStack routes', () => {
     await Promise.all([opened, applied])
     expect(document.title).toBe('GPU 实例 · AIStack')
     expect(router.currentRoute.value.fullPath).toBe('/app/aistack/admin/gpu-instances?page=2')
-    expect(router.resolve('/app/aistack/admin/models/benchmark').meta.titleKey).toBe('nav.aistackBenchmarkTasks')
+    expect(router.resolve('/app/aistack/admin/models/benchmark').meta.titleKey).toBe('aistack-benchmark-tasks')
+    expect(router.resolve('/app/aistack/admin/models/benchmark').meta.title).toBe('压测任务')
 
     // The next identity's menu has none of them.
     await applyMenuRoutes(toMenuItems(menuAnswer('team_member')))
@@ -203,7 +204,9 @@ describe('Portal AIStack routes', () => {
     // The backend has already rewritten the /app/aistack/* destinations onto the derived prefix.
     const applied = applyMenuRoutes(derivedMenu(toMenuItems(menuAnswer('platform_admin'))))
     await Promise.all([opened, applied])
-    expect(router.resolve(`${devAistackPrefix}/admin/models/benchmark`).meta.titleKey).toBe('nav.aistackBenchmarkTasks')
-    expect(router.resolve(`${devAistackPrefix}/admin/gpu-instances`).meta.titleKey).toBe('nav.aistackGpuInstances')
+    expect(router.resolve(`${devAistackPrefix}/admin/models/benchmark`).meta.titleKey).toBe('aistack-benchmark-tasks')
+    expect(router.resolve(`${devAistackPrefix}/admin/models/benchmark`).meta.title).toBe('压测任务')
+    expect(router.resolve(`${devAistackPrefix}/admin/gpu-instances`).meta.titleKey).toBe('aistack-admin-gpu-instances')
+    expect(router.resolve(`${devAistackPrefix}/admin/gpu-instances`).meta.title).toBe('GPU 实例')
   })
 })
