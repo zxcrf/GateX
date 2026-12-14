@@ -1,7 +1,7 @@
 <template>
   <div class="min-h-0 flex-1 overflow-y-auto px-5 py-5">
     <div class="mx-auto flex w-full max-w-[1040px] flex-col gap-4">
-      <div class="overflow-hidden rounded-lg border border-border bg-surface">
+      <div class="overflow-hidden rounded-lg border border-border bg-surface shadow-card">
         <!-- Header Bar -->
         <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-canvas px-4 py-2.5">
           <div class="flex items-center gap-2">
@@ -41,9 +41,15 @@
             <GxButton size="sm" variant="default" :disabled="texts.length >= 10" data-test="pg-embed-add" @click="addRow">
               {{ t('playground.embedding.addRow') }}
             </GxButton>
-            <GxButton variant="primary" :loading="loading" :disabled="!canSubmit" data-test="pg-embed-submit" @click="submit">
-              {{ loading ? t('playground.embedding.computing') : t('playground.embedding.submit') }}
-            </GxButton>
+            <div class="flex items-center gap-3">
+              <span v-if="blockedReason" class="inline-flex items-center gap-1.5 text-caption text-warning-700" data-test="pg-action-blocked-hint">
+                <GxIcon name="information" size="13px" />
+                <span>{{ blockedReason }}</span>
+              </span>
+              <GxButton variant="primary" :loading="loading" :disabled="!canSubmit" data-test="pg-embed-submit" @click="submit">
+                {{ loading ? t('playground.embedding.computing') : t('playground.embedding.submit') }}
+              </GxButton>
+            </div>
           </div>
 
           <GxAlert v-if="error" type="error" data-test="pg-embed-error">
@@ -120,6 +126,7 @@ import { cosineSimilarityMatrix, createEmbeddings, type EmbeddingResult } from '
 const props = defineProps<{
   model: CallableModel | null
   apiKey: string
+  blockedReason?: string
   texts: string[]
 }>()
 
@@ -135,7 +142,7 @@ const result = ref<EmbeddingResult | null>(null)
 let controller: AbortController | null = null
 
 const nonEmptyTexts = computed(() => props.texts.map((s) => s.trim()).filter(Boolean))
-const canSubmit = computed(() => Boolean(props.model && props.apiKey && nonEmptyTexts.value.length > 0 && !loading.value))
+const canSubmit = computed(() => Boolean(props.model?.available && props.apiKey && !props.blockedReason && nonEmptyTexts.value.length > 0 && !loading.value))
 const matrix = computed(() => (result.value ? cosineSimilarityMatrix(result.value.vectors) : []))
 
 function updateRow(idx: number, val: string) {

@@ -1,7 +1,7 @@
 <template>
   <div class="min-h-0 flex-1 overflow-y-auto px-5 py-5">
     <div class="mx-auto flex w-full max-w-[1040px] flex-col gap-4">
-      <div class="overflow-hidden rounded-lg border border-border bg-surface">
+      <div class="overflow-hidden rounded-lg border border-border bg-surface shadow-card">
         <!-- Header Bar -->
         <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-canvas px-4 py-2.5">
           <div class="flex items-center gap-2">
@@ -64,7 +64,11 @@
               {{ error }}
             </GxAlert>
 
-            <div class="flex justify-end pt-1">
+            <div class="flex flex-wrap items-center justify-end gap-3 pt-1">
+              <span v-if="blockedReason" class="inline-flex items-center gap-1.5 text-caption text-warning-700" data-test="pg-action-blocked-hint">
+                <GxIcon name="information" size="13px" />
+                <span>{{ blockedReason }}</span>
+              </span>
               <GxButton variant="primary" :loading="loading" :disabled="!canSubmit" data-test="pg-rerank-submit" @click="submit">
                 {{ loading ? t('playground.rerank.running') : t('playground.rerank.submit') }}
               </GxButton>
@@ -132,6 +136,7 @@ import { rerankDocuments, type RerankResult } from './playgroundApi'
 const props = defineProps<{
   model: CallableModel | null
   apiKey: string
+  blockedReason?: string
   query: string
   documents: string[]
 }>()
@@ -149,7 +154,7 @@ const result = ref<RerankResult | null>(null)
 let controller: AbortController | null = null
 
 const nonEmptyDocs = computed(() => props.documents.map((d) => d.trim()).filter(Boolean))
-const canSubmit = computed(() => Boolean(props.model && props.apiKey && props.query.trim() && nonEmptyDocs.value.length > 0 && !loading.value))
+const canSubmit = computed(() => Boolean(props.model?.available && props.apiKey && !props.blockedReason && props.query.trim() && nonEmptyDocs.value.length > 0 && !loading.value))
 
 function updateDoc(idx: number, val: string) {
   const next = [...props.documents]

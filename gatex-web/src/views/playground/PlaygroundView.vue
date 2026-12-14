@@ -1,7 +1,7 @@
 <template>
   <div class="flex h-full min-h-0 flex-col bg-surface">
     <!-- Top Workspace Toolbar -->
-    <div class="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border bg-surface px-5 py-2">
+    <div class="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border bg-surface px-5 py-2.5">
       <div class="flex min-w-0 flex-wrap items-center gap-2.5">
         <Segmented
           v-model="mode"
@@ -10,28 +10,46 @@
           data-test="pg-mode-switch"
         />
 
-        <GxSelect
-          id="pg-model-select"
-          v-model="selectedModelCode"
-          class="w-56 sm:w-64"
-          :options="modelOptions"
-          :searchable="modelOptions.length > 5"
-          :placeholder="t('playground.modelPlaceholder')"
-          :aria-label="t('playground.modelLabel')"
-          data-test="pg-model-select"
-        />
+        <span class="hidden h-5 w-px bg-border sm:block" aria-hidden="true" />
 
-        <GxSelect
-          v-if="activeKeys.length > 0"
-          id="pg-key-select"
-          v-model="selectedKeyId"
-          class="w-56 sm:w-64"
-          :options="keyOptions"
-          :searchable="activeKeys.length > 8"
-          :placeholder="t('playground.keyPlaceholder')"
-          :aria-label="t('playground.keyLabel')"
-          data-test="pg-key-select"
-        />
+        <div class="flex items-center gap-1.5">
+          <label for="pg-model-select" class="gx-form-label !mb-0 whitespace-nowrap text-fg-muted">{{ t('playground.modelLabel') }}</label>
+          <GxSelect
+            id="pg-model-select"
+            v-model="selectedModelCode"
+            class="w-48 sm:w-56"
+            :options="modelOptions"
+            :searchable="modelOptions.length > 5"
+            :disabled="modelOptions.length === 0"
+            :placeholder="modelOptions.length === 0 ? t('playground.modelEmptyPlaceholder') : t('playground.modelPlaceholder')"
+            :aria-label="t('playground.modelLabel')"
+            data-test="pg-model-select"
+          />
+        </div>
+
+        <div class="flex items-center gap-1.5">
+          <label for="pg-key-select" class="gx-form-label !mb-0 whitespace-nowrap text-fg-muted">{{ t('playground.keyLabel') }}</label>
+          <GxSelect
+            v-if="activeKeys.length > 0"
+            id="pg-key-select"
+            v-model="selectedKeyId"
+            class="w-48 sm:w-56"
+            :options="keyOptions"
+            :searchable="activeKeys.length > 8"
+            :placeholder="t('playground.keyPlaceholder')"
+            :aria-label="t('playground.keyLabel')"
+            data-test="pg-key-select"
+          />
+          <RouterLink
+            v-else-if="keysLoaded && !keysLoading"
+            to="/keys"
+            class="inline-flex h-ctl items-center gap-1.5 rounded border border-dashed border-border-strong bg-canvas px-2.5 text-caption font-medium text-brand-600 transition-colors hover:border-brand-300 hover:bg-surface"
+            data-test="pg-toolbar-create-key"
+          >
+            <GxIcon name="key" size="13px" />
+            <span>{{ t('playground.toolbarCreateKey') }}</span>
+          </RouterLink>
+        </div>
       </div>
 
       <div class="flex shrink-0 items-center gap-2">
@@ -54,26 +72,48 @@
       </div>
     </div>
 
-    <!-- Billing & Availability Notice Bar -->
+    <!-- Billing Notice Bar -->
     <div
-      class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-canvas px-5 py-1.5 text-caption text-fg-muted"
+      class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-canvas px-5 py-1.5 text-caption text-secondary"
       data-test="pg-notice-bar"
     >
       <div class="flex items-center gap-1.5">
-        <GxIcon name="information" size="14px" class="text-tertiary" />
+        <GxIcon name="information" size="14px" class="text-fg-muted" />
         <span>{{ t('playground.billingNotice') }}</span>
       </div>
       <div class="flex items-center gap-3">
-        <span v-if="keysLoaded && !keysLoading && activeKeys.length === 0" data-test="pg-no-keys-hint">
-          {{ t('playground.noKeysHint') }}
-          <RouterLink to="/keys" class="gx-link ml-1" data-test="pg-create-key-link">{{ t('playground.createKeyLink') }}</RouterLink>
-        </span>
-        <span v-else-if="catalog.data.value && availableModeModels.length === 0" data-test="pg-no-models-hint">
-          {{ t('playground.noModelsForMode') }}
-          <RouterLink to="/catalog" class="gx-link ml-1">{{ t('playground.goCatalog') }}</RouterLink>
-        </span>
+        <RouterLink to="/catalog" class="gx-link font-medium">{{ t('playground.goCatalog') }}</RouterLink>
+        <RouterLink to="/keys" class="gx-link font-medium">{{ t('models.apiKeysBtn') }}</RouterLink>
       </div>
     </div>
+
+    <!-- Explicit Missing Model / Missing Key Prerequisite Banner -->
+    <GxAlert v-if="prereqVisible" type="warning" banner class="shrink-0" data-test="pg-prereq-alert">
+      <div class="flex flex-wrap items-center gap-1.5 text-caption">
+        <template v-if="missingAvailableModel && missingKey">
+          <span data-test="pg-no-models-hint">
+            {{ t('playground.prereqBoth', { mode: t(`playground.modes.${mode}`) }) }}
+            <RouterLink to="/catalog" class="gx-link font-medium">{{ t('playground.goCatalog') }}</RouterLink>
+          </span>
+          <span class="text-fg-muted">·</span>
+          <span data-test="pg-no-keys-hint">
+            <RouterLink to="/keys" class="gx-link font-medium" data-test="pg-create-key-link">{{ t('playground.createKeyLink') }}</RouterLink>
+          </span>
+        </template>
+        <template v-else-if="missingAvailableModel">
+          <span data-test="pg-no-models-hint">
+            {{ t('playground.prereqNoModel', { mode: t(`playground.modes.${mode}`) }) }}
+            <RouterLink to="/catalog" class="gx-link ml-1 font-medium">{{ t('playground.goCatalog') }}</RouterLink>
+          </span>
+        </template>
+        <template v-else>
+          <span data-test="pg-no-keys-hint">
+            {{ t('playground.prereqNoKey') }}
+            <RouterLink to="/keys" class="gx-link ml-1 font-medium" data-test="pg-create-key-link">{{ t('playground.createKeyLink') }}</RouterLink>
+          </span>
+        </template>
+      </div>
+    </GxAlert>
 
     <!-- Catalog Error / Loading -->
     <div v-if="catalog.error.value" class="p-5" data-test="pg-catalog-error">
@@ -93,6 +133,7 @@
         v-if="mode === 'chat'"
         :model="selectedModel"
         :has-key="Boolean(selectedKey)"
+        :blocked-reason="blockedReason"
         :show-params="showParams"
         :messages="chatMessages"
         :params="chatParams"
@@ -111,12 +152,14 @@
         v-model:count="imageState.n"
         :model="selectedModel"
         :api-key="selectedKey?.key ?? ''"
+        :blocked-reason="blockedReason"
       />
       <EmbeddingPlayground
         v-else-if="mode === 'embedding'"
         v-model:texts="embeddingTexts"
         :model="selectedModel"
         :api-key="selectedKey?.key ?? ''"
+        :blocked-reason="blockedReason"
       />
       <RerankPlayground
         v-else
@@ -124,6 +167,7 @@
         v-model:documents="rerankState.documents"
         :model="selectedModel"
         :api-key="selectedKey?.key ?? ''"
+        :blocked-reason="blockedReason"
       />
     </template>
 
@@ -151,7 +195,7 @@ import { RouterLink, useRoute } from 'vue-router'
 import { listKeys } from '@/api/keys'
 import { getOwnCatalog } from '@/api/modelPlaza'
 import type { ApiKey } from '@/api/types'
-import { GxButton, GxModal, GxSelect, GxSkeleton, useToast } from '@/components/base'
+import { GxAlert, GxButton, GxModal, GxSelect, GxSkeleton, useToast } from '@/components/base'
 import { GxIcon } from '@/components/icons'
 import { Segmented, TableEmpty, copyText, decodeEntities, maskSecret } from '@/components/house'
 import { useAsyncResource } from '@/composables/useAsyncResource'
@@ -227,6 +271,14 @@ onMounted(() => {
 })
 
 const selectedKey = computed(() => activeKeys.value.find((k) => String(k.id) === selectedKeyId.value) ?? null)
+const missingAvailableModel = computed(() => Boolean(catalog.data.value) && (!selectedModel.value || !selectedModel.value.available))
+const missingKey = computed(() => keysLoaded.value && !keysLoading.value && !selectedKey.value)
+const prereqVisible = computed(() => missingAvailableModel.value || missingKey.value)
+const blockedReason = computed(() => {
+  if (missingAvailableModel.value) return t('playground.blockedNoModel')
+  if (missingKey.value) return t('playground.blockedNoKey')
+  return ''
+})
 const keyOptions = computed(() =>
   activeKeys.value.map((k) => ({
     value: String(k.id),
@@ -362,7 +414,7 @@ async function runAssistantTurn(historyMessages: ChatMessage[]) {
 }
 
 function onSendChat(text: string) {
-  if (!selectedModel.value || !selectedKey.value || chatStreaming.value) return
+  if (!selectedModel.value || !selectedModel.value.available || !selectedKey.value || chatStreaming.value) return
   const userMsg: ChatMessage = {
     id: `msg-${++msgSeq}`,
     role: 'user',

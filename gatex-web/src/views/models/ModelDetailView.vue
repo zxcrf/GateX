@@ -109,32 +109,32 @@
 
         <!-- 5-column KPI Spec Strip -->
         <section class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5" data-test="model-detail-kpis">
-          <div class="flex flex-col gap-1 rounded-lg bg-canvas px-4 py-3">
+          <div class="flex flex-col gap-1 rounded-lg border border-border bg-canvas px-4 py-3">
             <span class="text-caption text-fg-muted">{{ t('models.contextWindow') }}</span>
             <span class="text-base font-semibold tabular-nums text-fg">{{ formatContextWindow(model.context_window) || '-' }}</span>
-            <span class="text-caption tabular-nums text-tertiary">
+            <span class="text-caption tabular-nums text-fg-muted">
               {{ model.context_window > 0 ? `${model.context_window.toLocaleString('en-US')} tokens` : '-' }}
             </span>
           </div>
-          <div class="flex flex-col gap-1 rounded-lg bg-canvas px-4 py-3">
+          <div class="flex flex-col gap-1 rounded-lg border border-border bg-canvas px-4 py-3">
             <span class="text-caption text-fg-muted">{{ t('models.compareColType') }}</span>
             <span class="text-base font-semibold text-fg">{{ modelTypeLabel(model.model_type) }}</span>
-            <span class="text-caption uppercase text-tertiary">{{ model.model_type || 'chat' }}</span>
+            <span class="text-caption uppercase text-fg-muted">{{ model.model_type || 'chat' }}</span>
           </div>
-          <div class="flex flex-col gap-1 rounded-lg bg-canvas px-4 py-3">
+          <div class="flex flex-col gap-1 rounded-lg border border-border bg-canvas px-4 py-3">
             <span class="text-caption text-fg-muted">{{ t('models.platform') }}</span>
             <span class="truncate text-base font-semibold text-fg">{{ platformName(model.platform) }}</span>
-            <span class="text-caption text-tertiary">{{ t('models.specPlatformCompat', { platform: platformName(model.platform) }) }}</span>
+            <span class="text-caption text-fg-muted">{{ t('models.specPlatformCompat', { platform: platformName(model.platform) }) }}</span>
           </div>
-          <div class="flex flex-col gap-1 rounded-lg bg-canvas px-4 py-3">
+          <div class="flex flex-col gap-1 rounded-lg border border-border bg-canvas px-4 py-3">
             <span class="text-caption text-fg-muted">{{ t('catalogAdmin.col.status') }}</span>
             <span class="text-base font-semibold text-fg">{{ model.access === 'granted' ? t('models.accessGrantedFull') : t('models.accessAll') }}</span>
-            <span class="text-caption text-tertiary">{{ model.access === 'granted' ? t('models.specAccessGrantedHint') : t('models.specAccessPublicHint') }}</span>
+            <span class="text-caption text-fg-muted">{{ model.access === 'granted' ? t('models.specAccessGrantedHint') : t('models.specAccessPublicHint') }}</span>
           </div>
-          <div class="flex flex-col gap-1 rounded-lg bg-canvas px-4 py-3">
+          <div class="flex flex-col gap-1 rounded-lg border border-border bg-canvas px-4 py-3">
             <span class="text-caption text-fg-muted">{{ t('models.specRateLabel') }}</span>
             <span class="text-base font-semibold tabular-nums text-fg">×{{ model.rate_multiplier }}</span>
-            <span class="text-caption text-tertiary">{{ hasPeakPricing ? t('models.specRateWithPeak') : t('models.specRateStandard') }}</span>
+            <span class="text-caption text-fg-muted">{{ hasPeakPricing ? t('models.specRateWithPeak') : t('models.specRateStandard') }}</span>
           </div>
         </section>
 
@@ -145,7 +145,7 @@
             <span class="text-caption text-fg-muted">{{ t('models.pricingSectionNote') }}</span>
           </div>
 
-          <div class="gx-table-frame bg-surface">
+          <div class="gx-table-frame bg-surface shadow-card">
             <table class="gx-table tabular-nums">
               <thead>
                 <tr>
@@ -208,7 +208,7 @@
             <span class="text-caption text-fg-muted">{{ t('models.endpointsSectionNote') }}</span>
           </div>
 
-          <div class="divide-y divide-border overflow-hidden rounded-lg border border-border bg-surface">
+          <div class="divide-y divide-border overflow-hidden rounded-lg border border-border bg-surface shadow-card">
             <div v-for="ep in endpoints" :key="ep.path" class="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
               <div class="flex min-w-0 flex-wrap items-center gap-3">
                 <GxTag :tone="ep.supported ? 'brand' : 'neutral'" class="w-12 justify-center font-mono">

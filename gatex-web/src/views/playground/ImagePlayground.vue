@@ -1,7 +1,7 @@
 <template>
   <div class="min-h-0 flex-1 overflow-y-auto px-5 py-5">
     <div class="mx-auto flex w-full max-w-[1040px] flex-col gap-4">
-      <div class="overflow-hidden rounded-lg border border-border bg-surface">
+      <div class="overflow-hidden rounded-lg border border-border bg-surface shadow-card">
         <!-- Header Bar -->
         <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-canvas px-4 py-2.5">
           <div class="flex items-center gap-2">
@@ -49,15 +49,21 @@
               </div>
             </div>
 
-            <GxButton
-              variant="primary"
-              :loading="loading"
-              :disabled="!canSubmit"
-              data-test="pg-image-submit"
-              @click="submit"
-            >
-              {{ loading ? t('playground.image.generating') : t('playground.image.generate') }}
-            </GxButton>
+            <div class="flex items-center gap-3">
+              <span v-if="blockedReason" class="inline-flex items-center gap-1.5 text-caption text-warning-700" data-test="pg-action-blocked-hint">
+                <GxIcon name="information" size="13px" />
+                <span>{{ blockedReason }}</span>
+              </span>
+              <GxButton
+                variant="primary"
+                :loading="loading"
+                :disabled="!canSubmit"
+                data-test="pg-image-submit"
+                @click="submit"
+              >
+                {{ loading ? t('playground.image.generating') : t('playground.image.generate') }}
+              </GxButton>
+            </div>
           </div>
 
           <GxAlert v-if="error" type="error" data-test="pg-image-error">
@@ -141,11 +147,13 @@ import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { CallableModel } from '@/api/modelPlaza'
 import { GxAlert, GxButton, GxEmptyState, GxModal, GxSelect, GxSkeleton, GxTag, GxTextArea } from '@/components/base'
+import { GxIcon } from '@/components/icons'
 import { generateImages, imageSrcOf, type ImageResultItem } from './playgroundApi'
 
 const props = defineProps<{
   model: CallableModel | null
   apiKey: string
+  blockedReason?: string
   prompt: string
   size: string
   count: number
@@ -175,7 +183,7 @@ const previewIndex = ref<number | null>(null)
 let controller: AbortController | null = null
 
 const activePreviewItem = computed(() => (previewIndex.value !== null ? items.value[previewIndex.value] ?? null : null))
-const canSubmit = computed(() => Boolean(props.model && props.apiKey && props.prompt.trim() && !loading.value))
+const canSubmit = computed(() => Boolean(props.model?.available && props.apiKey && !props.blockedReason && props.prompt.trim() && !loading.value))
 
 async function submit() {
   if (!props.model) {

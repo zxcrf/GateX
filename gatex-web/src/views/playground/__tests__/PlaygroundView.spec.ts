@@ -235,8 +235,29 @@ describe('PlaygroundView: multi-modal interactive workbench', () => {
     expect($$('[data-test=pg-rerank-card]')[0].textContent).toContain('95.4%')
   })
 
-  it('prompts with a /keys link when no active API key exists', async () => {
-    await mount('/playground', () =>
+  it('prompts with a /keys link when no active API key exists, explains Top P, and warns when switching to a mode with no models', async () => {
+    await mount('/playground', () => {
+      setMockOwnCatalog({
+        rate_multiplier: 1,
+        items: [
+          {
+            id: 1,
+            code: 'qwen3-0-6b',
+            platform: 'openai',
+            access: 'all',
+            display_name: 'Qwen3 0.6B',
+            vendor: '通义千问',
+            model_type: 'chat',
+            context_window: 32768,
+            description: '',
+            billing_mode: 'token',
+            prices: { input_price: 0.1e-6, output_price: 0.4e-6 },
+            aliases: [],
+            available: true,
+            rate_multiplier: 1
+          }
+        ]
+      })
       setMockFault({
         method: 'GET',
         path: '/keys',
@@ -244,8 +265,22 @@ describe('PlaygroundView: multi-modal interactive workbench', () => {
         body: { code: 0, message: 'success', data: { items: [], total: 0, page: 1, page_size: 50, pages: 1 } },
         times: 1
       })
-    )
-    await waitFor(() => !!$('[data-test=pg-no-keys-hint]'))
+    })
+
+    // Right params panel documents Top P clearly.
+    expect($('[data-test=pg-param-topp]')!.textContent).toContain('核采样 (Top P)')
+    expect($('[data-test=pg-param-topp]')!.textContent).toContain('一般保持 1.00 仅调 Temperature')
+
+    // Missing key banner, toolbar shortcut link, and inline composer warning are all visible.
+    await waitFor(() => !!$('[data-test=pg-prereq-alert]') && !!$('[data-test=pg-no-keys-hint]'))
+    expect($('[data-test=pg-toolbar-create-key]')!.getAttribute('href')).toBe('/keys')
     expect($('[data-test=pg-create-key-link]')!.getAttribute('href')).toBe('/keys')
+    expect($('[data-test=pg-chat-blocked-hint]')!.textContent).toContain('API 密钥')
+
+    // Switching to image mode with no image models highlights the missing model prerequisite and /catalog link.
+    await pickSegment('pg-mode-switch', '图像')
+    await waitFor(() => !!$('[data-test=pg-no-models-hint]') && !!$('[data-test=pg-action-blocked-hint]'))
+    expect($('[data-test=pg-prereq-alert]')!.textContent).toContain('模型广场')
+    expect($('[data-test=pg-action-blocked-hint]')!.textContent).toContain('请先选择可用模型')
   })
 })

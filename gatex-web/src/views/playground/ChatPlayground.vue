@@ -12,19 +12,25 @@
             <h2 class="mt-3 text-base font-semibold text-fg">
               {{ model ? (model.display_name || model.code) : t('playground.modelPlaceholder') }}
             </h2>
-            <p class="mt-1 max-w-md text-body text-fg-muted">
+            <div v-if="model" class="mt-2 flex flex-wrap items-center justify-center gap-1.5">
+              <GxTag v-if="model.vendor" tone="neutral">{{ model.vendor }}</GxTag>
+              <GxTag tone="neutral">{{ platformName(model.platform) }}</GxTag>
+              <GxTag v-if="contextWindowLabel" tone="neutral">{{ contextWindowLabel }}</GxTag>
+            </div>
+            <p class="mt-2 max-w-md text-body text-secondary">
               {{ model?.description || t('playground.chat.emptyDesc') }}
             </p>
-            <div class="mt-6 grid w-full max-w-2xl gap-2 sm:grid-cols-2">
+            <div class="mt-6 grid w-full max-w-2xl gap-2.5 sm:grid-cols-2">
               <button
                 v-for="(prompt, idx) in starterPrompts"
                 :key="idx"
                 type="button"
-                class="rounded-lg border border-border bg-canvas px-3.5 py-2.5 text-left text-body text-secondary transition-colors hover:border-brand-300 hover:bg-surface hover:text-fg"
+                class="group flex items-start justify-between gap-2 rounded-lg border border-border bg-canvas px-3.5 py-2.5 text-left text-body text-secondary transition-all hover:border-brand-300 hover:bg-surface hover:text-fg hover:shadow-card"
                 data-test="pg-starter-prompt"
                 @click="sendQuickPrompt(prompt)"
               >
-                {{ prompt }}
+                <span class="min-w-0 flex-1 leading-relaxed">{{ prompt }}</span>
+                <GxIcon name="arrowRight" size="13px" class="mt-1 shrink-0 text-fg-muted opacity-0 transition-opacity group-hover:opacity-100" />
               </button>
             </div>
           </div>
@@ -129,7 +135,7 @@
 
       <!-- Docked Composer -->
       <div class="shrink-0 px-5 pb-4 pt-2">
-        <div class="mx-auto flex w-full max-w-[740px] flex-col gap-2 rounded-lg border border-border-strong bg-surface px-3 py-2.5 shadow-card">
+        <div class="mx-auto flex w-full max-w-[740px] flex-col gap-2 rounded-lg border border-border-strong bg-surface px-3.5 py-2.5 shadow-card transition-colors focus-within:border-brand-600">
           <textarea
             v-model="draft"
             rows="2"
@@ -138,8 +144,12 @@
             data-test="pg-chat-input"
             @keydown="onComposerKeydown"
           />
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <span class="text-caption tabular-nums text-tertiary">{{ composerMeta }}</span>
+          <div class="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2">
+            <span v-if="blockedReason" class="inline-flex items-center gap-1.5 text-caption text-warning-700" data-test="pg-chat-blocked-hint">
+              <GxIcon name="information" size="13px" />
+              <span>{{ blockedReason }}</span>
+            </span>
+            <span v-else class="text-caption tabular-nums text-fg-muted">{{ composerMeta }} · {{ t('playground.chat.composerShortcut') }}</span>
             <GxButton v-if="streaming" variant="danger" size="sm" data-test="pg-chat-stop" @click="emit('stop')">
               <template #icon><GxIcon name="stop" size="12px" /></template>
               {{ t('playground.chat.stop') }}
@@ -156,10 +166,10 @@
     <!-- Collapsible Right Parameters Panel -->
     <aside
       v-if="showParams"
-      class="flex w-[260px] shrink-0 flex-col gap-4 overflow-y-auto border-l border-border bg-canvas p-4 sm:w-[280px]"
+      class="flex w-[272px] shrink-0 flex-col gap-4 overflow-y-auto border-l border-border bg-canvas p-4 sm:w-[292px]"
       data-test="pg-params-panel"
     >
-      <div class="flex items-center justify-between">
+      <div class="flex items-center justify-between border-b border-border pb-2.5">
         <span class="text-body font-semibold text-fg">{{ t('playground.chat.paramsTitle') }}</span>
         <button
           type="button"
@@ -172,10 +182,13 @@
       </div>
 
       <div class="flex flex-col gap-1.5">
+        <div class="flex items-center gap-1">
+          <label for="pg-system-prompt" class="gx-form-label !mb-0">{{ t('playground.chat.systemPrompt') }}</label>
+          <GxTooltip :content="t('playground.chat.systemPromptHelp')" width-class="w-60" />
+        </div>
         <GxTextArea
           id="pg-system-prompt"
           :model-value="params.systemPrompt"
-          :label="t('playground.chat.systemPrompt')"
           :placeholder="t('playground.chat.systemPromptPlaceholder')"
           :rows="3"
           @update:model-value="(v) => patchParams({ systemPrompt: v })"
@@ -183,9 +196,12 @@
       </div>
 
       <div class="flex flex-col gap-1.5">
-        <div class="flex items-center justify-between">
-          <label for="pg-temp-range" class="gx-form-label !mb-0">{{ t('playground.chat.temperature') }}</label>
-          <span class="font-mono text-caption font-medium tabular-nums text-fg">{{ params.temperature.toFixed(1) }}</span>
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center">
+            <label for="pg-temp-range" class="gx-form-label !mb-0">{{ t('playground.chat.temperature') }}</label>
+            <GxTooltip :content="t('playground.chat.temperatureHelp')" width-class="w-64" />
+          </div>
+          <span class="rounded border border-border bg-surface px-1.5 py-0.5 font-mono text-caption font-medium tabular-nums text-fg">{{ params.temperature.toFixed(1) }}</span>
         </div>
         <input
           id="pg-temp-range"
@@ -194,13 +210,21 @@
           max="2"
           step="0.1"
           :value="params.temperature"
-          class="w-full cursor-pointer accent-brand-500"
+          class="gx-range"
           @input="(e) => patchParams({ temperature: Number((e.target as HTMLInputElement).value) })"
         />
+        <div class="flex items-center justify-between text-caption text-fg-muted">
+          <span>{{ t('playground.chat.temperatureLow') }}</span>
+          <span>{{ t('playground.chat.temperatureHigh') }}</span>
+        </div>
+        <p class="text-caption leading-snug text-fg-muted">{{ t('playground.chat.temperatureNote') }}</p>
       </div>
 
       <div class="flex flex-col gap-1.5">
-        <label for="pg-max-tokens" class="gx-form-label !mb-0">{{ t('playground.chat.maxTokens') }}</label>
+        <div class="flex items-center">
+          <label for="pg-max-tokens" class="gx-form-label !mb-0">{{ t('playground.chat.maxTokens') }}</label>
+          <GxTooltip :content="t('playground.chat.maxTokensHelp')" width-class="w-60" />
+        </div>
         <GxInput
           id="pg-max-tokens"
           type="number"
@@ -209,15 +233,18 @@
           :model-value="params.maxTokens"
           @update:model-value="onMaxTokensChange"
         />
-        <span v-if="contextWindowLabel" class="text-caption tabular-nums text-tertiary">
+        <span v-if="contextWindowLabel" class="text-caption tabular-nums text-fg-muted">
           {{ t('playground.chat.maxTokensHint', { ctx: contextWindowLabel }) }}
         </span>
       </div>
 
-      <div class="flex flex-col gap-1.5">
-        <div class="flex items-center justify-between">
-          <label for="pg-topp-range" class="gx-form-label !mb-0">{{ t('playground.chat.topP') }}</label>
-          <span class="font-mono text-caption font-medium tabular-nums text-fg">{{ params.topP.toFixed(2) }}</span>
+      <div class="flex flex-col gap-1.5" data-test="pg-param-topp">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center">
+            <label for="pg-topp-range" class="gx-form-label !mb-0">{{ t('playground.chat.topP') }}</label>
+            <GxTooltip :content="t('playground.chat.topPHelp')" width-class="w-64" />
+          </div>
+          <span class="rounded border border-border bg-surface px-1.5 py-0.5 font-mono text-caption font-medium tabular-nums text-fg">{{ params.topP.toFixed(2) }}</span>
         </div>
         <input
           id="pg-topp-range"
@@ -226,13 +253,21 @@
           max="1"
           step="0.05"
           :value="params.topP"
-          class="w-full cursor-pointer accent-brand-500"
+          class="gx-range"
           @input="(e) => patchParams({ topP: Number((e.target as HTMLInputElement).value) })"
         />
+        <div class="flex items-center justify-between text-caption text-fg-muted">
+          <span>{{ t('playground.chat.topPLow') }}</span>
+          <span>{{ t('playground.chat.topPHigh') }}</span>
+        </div>
+        <p class="text-caption leading-snug text-fg-muted">{{ t('playground.chat.topPNote') }}</p>
       </div>
 
-      <div class="flex items-center justify-between pt-1">
-        <span class="text-body text-secondary">{{ t('playground.chat.streamSwitch') }}</span>
+      <div class="flex items-center justify-between border-t border-border pt-3">
+        <div class="flex items-center">
+          <span class="text-body text-secondary">{{ t('playground.chat.streamSwitch') }}</span>
+          <GxTooltip :content="t('playground.chat.streamHelp')" width-class="w-60" />
+        </div>
         <GxToggle :model-value="params.stream" @update:model-value="(v) => patchParams({ stream: v })" />
       </div>
 
@@ -249,9 +284,10 @@
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { CallableModel } from '@/api/modelPlaza'
-import { GxAlert, GxButton, GxInput, GxSpinner, GxTextArea, GxToggle, useToast } from '@/components/base'
+import { GxAlert, GxButton, GxInput, GxSpinner, GxTag, GxTextArea, GxToggle, GxTooltip, useToast } from '@/components/base'
 import { GxIcon } from '@/components/icons'
 import { MarkdownLite, copyText } from '@/components/house'
+import { platformName } from '../platform/providers/labels'
 import { formatContextWindow, vendorGlyph } from '../models/callExamples'
 import type { ChatParams } from './playgroundApi'
 
@@ -276,6 +312,7 @@ export interface ChatMessage {
 const props = defineProps<{
   model: CallableModel | null
   hasKey: boolean
+  blockedReason?: string
   showParams: boolean
   messages: ChatMessage[]
   params: ChatParams
@@ -314,7 +351,7 @@ const composerMeta = computed(() => {
     : t('playground.chat.composerMeta', { code, stream })
 })
 
-const canSubmit = computed(() => Boolean(draft.value.trim() && props.model && props.hasKey && !props.streaming))
+const canSubmit = computed(() => Boolean(draft.value.trim() && props.model?.available && props.hasKey && !props.blockedReason && !props.streaming))
 
 watch(
   () => props.messages.map((m) => `${m.id}:${m.content.length}:${m.reasoning?.length ?? 0}`).join('|'),
@@ -348,14 +385,21 @@ function onMaxTokensChange(value: string | number | null) {
 
 function submit() {
   const text = draft.value.trim()
-  if (!text || !props.model || !props.hasKey || props.streaming) return
+  if (!text || props.streaming) return
+  if (props.blockedReason) {
+    toast.warning(props.blockedReason)
+    return
+  }
+  if (!props.model?.available || !props.hasKey) return
   draft.value = ''
   emit('send', text)
 }
 
 function sendQuickPrompt(prompt: string) {
-  if (!props.model || !props.hasKey || props.streaming) {
+  if (props.streaming) return
+  if (props.blockedReason || !props.model?.available || !props.hasKey) {
     draft.value = prompt
+    toast.warning(props.blockedReason || t('playground.blockedNoKey'))
     return
   }
   emit('send', prompt)

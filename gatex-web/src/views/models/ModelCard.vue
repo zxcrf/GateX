@@ -1,7 +1,7 @@
 <template>
   <article
     :data-test="`catalog-card-${item.code}`"
-    class="group flex cursor-pointer flex-col gap-2.5 rounded-lg border border-border bg-surface p-4 transition-all duration-150 hover:border-brand-300 hover:shadow-card"
+    class="group flex cursor-pointer flex-col gap-2.5 rounded-lg border border-border bg-surface p-4 shadow-card transition-all duration-150 hover:border-brand-300"
     @click="onCardClick"
   >
     <!-- Head: Display name + status/peak/access tags -->
@@ -41,80 +41,81 @@
     </div>
 
     <!-- 2-line description -->
-    <p class="line-clamp-2 min-h-[40px] text-body text-fg-muted" data-test="card-desc">
+    <p class="line-clamp-2 min-h-[40px] text-body text-secondary" data-test="card-desc">
       {{ item.description || t('models.noDesc') }}
     </p>
 
     <!-- 3-col hairline-separated specs -->
     <div class="grid grid-cols-3 gap-2.5 border-t border-border pt-2.5" data-test="card-meta">
       <div class="min-w-0">
-        <div class="text-caption text-tertiary">{{ t('models.compareColContext') }}</div>
-        <div class="mt-0.5 truncate text-body font-medium tabular-nums text-fg">
+        <div class="text-caption text-fg-muted">{{ t('models.compareColContext') }}</div>
+        <div class="mt-0.5 truncate text-body font-semibold tabular-nums text-fg">
           {{ formatContextWindow(item.context_window) || '-' }}
         </div>
       </div>
       <div class="min-w-0">
-        <div class="text-caption text-tertiary">{{ t('models.compareColType') }}</div>
-        <div class="mt-0.5 truncate text-body font-medium text-fg">
+        <div class="text-caption text-fg-muted">{{ t('models.compareColType') }}</div>
+        <div class="mt-0.5 truncate text-body font-semibold text-fg">
           {{ modelTypeLabel(item.model_type) }}
         </div>
       </div>
       <div class="min-w-0">
-        <div class="text-caption text-tertiary">{{ t('models.compareColPlatform') }}</div>
-        <div class="mt-0.5 truncate text-body font-medium text-fg">
+        <div class="text-caption text-fg-muted">{{ t('models.compareColPlatform') }}</div>
+        <div class="mt-0.5 truncate text-body font-semibold text-fg">
           {{ platformName(item.platform) }}
         </div>
       </div>
     </div>
 
     <!-- Clean text-only pricing block -->
-    <div v-if="showPricing" class="mt-auto flex flex-col gap-0.5 pt-1 tabular-nums" data-test="card-pricing">
+    <div v-if="showPricing" class="mt-auto flex flex-col gap-1 border-t border-border pt-2.5 tabular-nums" data-test="card-pricing">
       <template v-if="isTokenModel">
-        <div class="flex items-baseline justify-between gap-2 text-caption text-secondary">
-          <span class="min-w-0 truncate">
+        <div class="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-caption text-secondary">
+          <span class="min-w-0">
             {{ t('models.priceInput') }}
             <span v-if="inputPrice === '0'" class="font-semibold text-success-700">{{ t('models.free') }}</span>
-            <span v-else-if="inputPrice === '-'" class="text-tertiary">-</span>
+            <span v-else-if="inputPrice === '-'" class="text-fg-muted">-</span>
             <strong v-else class="font-semibold text-fg">¥{{ inputPrice }}</strong>
             <template v-if="outputPrice !== '-'">
-              · {{ t('models.priceOutput') }}
+              <span class="mx-1 text-fg-muted">·</span>{{ t('models.priceOutput') }}
               <span v-if="outputPrice === '0'" class="font-semibold text-success-700">{{ t('models.free') }}</span>
               <strong v-else class="font-semibold text-fg">¥{{ outputPrice }}</strong>
             </template>
           </span>
-          <span class="shrink-0 text-tertiary">{{ t('models.perMillionTokensUnit') }}</span>
+          <span class="shrink-0 text-fg-muted">{{ t('models.perMillionTokensUnit') }}</span>
         </div>
-        <div class="flex items-center justify-between gap-2 text-caption text-tertiary">
+        <div class="flex items-center justify-between gap-2 text-caption text-secondary">
           <span class="min-w-0 truncate">
             <template v-if="cacheSummary">
-              <span>{{ t('models.cacheReadShort') }} </span>
+              <span class="mr-1">{{ t('models.cacheReadShort') }}</span>
               <span v-if="cacheReadPrice === '0'" class="font-medium text-success-700">{{ t('models.free') }}</span>
-              <span v-else>{{ cacheReadPrice === '-' ? '-' : `¥${cacheReadPrice}` }}</span>
-              <span> · {{ t('models.cacheWriteShort') }} </span>
+              <span v-else class="font-medium text-fg">{{ cacheReadPrice === '-' ? '-' : `¥${cacheReadPrice}` }}</span>
+              <span class="mx-1.5 text-fg-muted">·</span>
+              <span class="mr-1">{{ t('models.cacheWriteShort') }}</span>
               <span v-if="cacheWritePrice === '0'" class="font-medium text-success-700">{{ t('models.free') }}</span>
-              <span v-else>{{ cacheWritePrice === '-' ? '-' : `¥${cacheWritePrice}` }}</span>
+              <span v-else class="font-medium text-fg">{{ cacheWritePrice === '-' ? '-' : `¥${cacheWritePrice}` }}</span>
             </template>
-            <template v-else>{{ subHint }}</template>
-            <span v-if="item.rate_multiplier !== 1" class="ml-1.5 text-secondary" data-test="card-rate">
+            <template v-else><span class="text-fg-muted">{{ subHint }}</span></template>
+            <span v-if="item.rate_multiplier !== 1" class="ml-1.5 text-fg-muted" data-test="card-rate">
               · {{ t('models.rate', { rate: item.rate_multiplier }) }}
             </span>
           </span>
-          <span class="shrink-0 font-medium text-brand-500 opacity-80 transition-opacity group-hover:opacity-100">
+          <span class="shrink-0 font-medium text-brand-600 opacity-90 transition-opacity group-hover:opacity-100">
             {{ t('models.viewDetailArrow') }}
           </span>
         </div>
       </template>
 
       <template v-else>
-        <div class="flex items-baseline justify-between gap-2 text-caption text-secondary">
+        <div class="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-caption text-secondary">
           <span>
             <span v-if="nonTokenPrice === '0'" class="font-semibold text-success-700">{{ t('models.free') }}</span>
-            <span v-else-if="nonTokenPrice === '-'" class="text-tertiary">-</span>
+            <span v-else-if="nonTokenPrice === '-'" class="text-fg-muted">-</span>
             <strong v-else class="font-semibold text-fg">¥{{ nonTokenPrice }}</strong>
           </span>
-          <span class="shrink-0 text-tertiary">{{ nonTokenUnit }}</span>
+          <span class="shrink-0 text-fg-muted">{{ nonTokenUnit }}</span>
         </div>
-        <div class="flex items-center justify-between gap-2 text-caption text-tertiary">
+        <div class="flex items-center justify-between gap-2 text-caption text-fg-muted">
           <span class="min-w-0 truncate">
             {{ nonTokenLabel }}
             <template v-if="!item.available"> · {{ t('models.unavailableHint') }}</template>
@@ -122,7 +123,7 @@
               · {{ t('models.rate', { rate: item.rate_multiplier }) }}
             </span>
           </span>
-          <span class="shrink-0 font-medium text-brand-500 opacity-80 transition-opacity group-hover:opacity-100">
+          <span class="shrink-0 font-medium text-brand-600 opacity-90 transition-opacity group-hover:opacity-100">
             {{ t('models.viewDetailArrow') }}
           </span>
         </div>

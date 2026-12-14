@@ -70,7 +70,7 @@
             @click="selectedType = pill.value"
           >
             <span>{{ pill.label }}</span>
-            <span :class="['text-caption tabular-nums', selectedType === pill.value ? 'text-brand-500' : 'text-tertiary']">{{ pill.count }}</span>
+            <span :class="['text-caption tabular-nums', selectedType === pill.value ? 'text-brand-600' : 'text-fg-muted']">{{ pill.count }}</span>
           </button>
         </div>
 
@@ -131,7 +131,7 @@
                 {{ vendorGlyph(group.vendor) }}
               </span>
               <h2 class="text-emphasis font-semibold text-fg">{{ group.vendor }}</h2>
-              <span class="text-caption tabular-nums text-tertiary">{{ t('models.vendorModelCount', { n: group.items.length }) }}</span>
+              <span class="text-caption tabular-nums text-fg-muted">{{ t('models.vendorModelCount', { n: group.items.length }) }}</span>
             </div>
 
             <div class="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
@@ -147,7 +147,7 @@
             <span class="text-caption text-fg-muted">{{ t('models.compareNote') }}</span>
           </div>
 
-          <div class="gx-table-frame overflow-x-auto bg-surface">
+          <div class="gx-table-frame overflow-x-auto bg-surface shadow-card">
             <table class="gx-table tabular-nums" data-test="catalog-compare-table">
               <thead>
                 <tr>
