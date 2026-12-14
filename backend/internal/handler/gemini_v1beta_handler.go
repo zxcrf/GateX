@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/gemini"
@@ -337,6 +338,9 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		zap.Int64("api_key_id", apiKey.ID),
 		zap.Any("group_id", apiKey.GroupID),
 	)
+	requestStart := time.Now()
+	callTraceCol, flushCallTrace := attachGatexCallTrace(c, authSubject.UserID, apiKey.ID, apiKey.GroupID)
+	defer flushCallTrace()
 
 	// 检查平台：优先使用强制平台（/antigravity 路由，中间件已设置 request.Context），否则要求 gemini 分组（composite 分组允许路由到 antigravity）
 	effectivePlatform := effectiveAPIKeyPlatform(c, apiKey)
@@ -360,6 +364,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		return
 	}
 	urlModel := modelName
+	callTraceCol.SetRequestedModel(urlModel)
 	if resolvedModel, ok := service.ResolvedUpstreamModelFromContext(c.Request.Context()); ok && strings.TrimSpace(resolvedModel) != "" {
 		modelName = strings.TrimSpace(resolvedModel)
 	}
@@ -394,11 +399,16 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 	channelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, modelName)
 	reqModel := modelName // 保存映射前的原始模型名
 	if action != "countTokens" && geminiImageGenerationRejected(c, apiKey, body, urlModel, reqModel, channelMapping.MappedModel) {
+		recordGatexStage1(callTraceCol, c, apiKey, reqModel, channelMapping, "/v1beta/models", time.Since(requestStart).Milliseconds(), "分组未开启图像生成权限")
 		googleError(c, http.StatusBadRequest, service.ImageGenerationPermissionMessage())
 		return
 	}
+	recordGatexStage1(callTraceCol, c, apiKey, reqModel, channelMapping, "/v1beta/models", time.Since(requestStart).Milliseconds(), "")
 
-	if decision := h.checkSecurityAudit(c, reqLog, apiKey, authSubject, service.ContentModerationProtocolGemini, reqModel, body); decision != nil && !decision.AllowNextStage {
+	auditStart := time.Now()
+	decision := h.checkSecurityAudit(c, reqLog, apiKey, authSubject, service.ContentModerationProtocolGemini, reqModel, body)
+	recordGatexStage2Audit(callTraceCol, decision, time.Since(auditStart).Milliseconds())
+	if decision != nil && !decision.AllowNextStage {
 		googleSecurityAuditError(c, decision)
 		return
 	}
@@ -424,6 +434,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 	}
 	// 1) billing eligibility & rate-limit check before slot waiting
 	if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKey)); err != nil { // GATEX-HOOK
+		recordGatexBillingCheck(callTraceCol, false, err, "账户/订阅资格预检")
 		reqLog.Info("gemini.billing_eligibility_check_failed", zap.Error(err))
 		status, code, message, retryAfter := billingErrorDetails(err)
 		if retryAfter > 0 {
@@ -450,6 +461,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 	// 余额模式在途预留：防止并发请求在预检时看到同一份余额而集体透支。
 	inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(modelName, body))
 	if err != nil {
+		recordGatexBillingCheck(callTraceCol, false, err, "余额在途预留")
 		reqLog.Info("gemini.inflight_reservation_rejected", zap.Error(err))
 		status, code, message, retryAfter := billingErrorDetails(err)
 		if retryAfter > 0 {
@@ -458,6 +470,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		googleErrorWithType(c, status, code, "", message)
 		return
 	}
+	recordGatexBillingCheck(callTraceCol, true, nil, "资格与在途余额预检")
 	defer inflightRelease()
 
 	// 3) select account (sticky session based on request body)
@@ -593,10 +606,12 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		}
 		if err != nil {
 			if failoverClientGone(c) {
+				callTraceCol.SetShortCircuit("客户端连接已断开")
 				reqLog.Info("gemini.account_select_aborted_client_disconnected", zap.Error(err))
 				return
 			}
 			if cachedContentBinding != nil {
+				callTraceCol.SetShortCircuit("显式缓存绑定账号不可用")
 				if fs.LastFailoverErr != nil {
 					h.handleGeminiCachedContentFailoverExhausted(c, fs.LastFailoverErr)
 					return
@@ -607,6 +622,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 				return
 			}
 			if len(fs.FailedAccountIDs) == 0 {
+				callTraceCol.SetShortCircuit("无可用账号")
 				diagPlatform := service.PlatformGemini
 				if p := effectiveAPIKeyPlatform(c, apiKey); p == service.PlatformAntigravity {
 					diagPlatform = service.PlatformAntigravity
@@ -629,9 +645,11 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 				c.Request = c.Request.WithContext(ctx)
 				continue
 			case FailoverCanceled:
+				callTraceCol.SetShortCircuit("客户端连接已断开")
 				failoverClientGone(c)
 				return
 			default: // FailoverExhausted
+				callTraceCol.SetShortCircuit("可用账号耗尽")
 				h.handleGeminiFailoverExhausted(c, fs.LastFailoverErr)
 				return
 			}
@@ -711,19 +729,23 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 			}
 		}
 		// 终检与准入后绑定使用选号结果携带的门（见 responses 同名注释）。
+		poolLabel := gatexAttemptPoolLabel(c, false)
+		attemptEndpoint := GetUpstreamEndpoint(c, account.Platform)
 		admissionCtx := service.ContextWithSelectionProfitGate(c.Request.Context(), selection)
 		latest, vetoed, reason := h.gatewayService.GatewayProfitControlVetoLatest(admissionCtx, account)
 		if vetoed {
 			if accountReleaseFunc != nil {
 				accountReleaseFunc()
 			}
+			exhausted := cachedContentBinding != nil || fs.RecordProfitVeto(account.ID) == FailoverExhausted
+			recordGatexAttemptProfitVeto(callTraceCol, poolLabel, account, modelName, attemptEndpoint, "", exhausted)
 			reqLog.Debug("gemini.account_slot_profit_vetoed", zap.Int64("account_id", account.ID), zap.String("reason", reason))
 			if cachedContentBinding != nil {
 				markOpsRoutingCapacityLimited(c)
 				googleError(c, http.StatusServiceUnavailable, geminiCachedContentUnavailableMessage)
 				return
 			}
-			if fs.RecordProfitVeto(account.ID) == FailoverExhausted {
+			if exhausted {
 				reqLog.Warn("gemini.profit_veto_attempts_exhausted", zap.Int("profit_veto_count", fs.ProfitVetoCount()))
 				markOpsRoutingCapacityLimited(c)
 				googleError(c, http.StatusServiceUnavailable, profitVetoExhaustedMessage)
@@ -744,6 +766,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		accountReleaseFunc = wrapReleaseOnDone(c.Request.Context(), accountReleaseFunc)
 
 		// 5) forward (根据平台分流)
+		forwardStart := time.Now()
 		var result *service.ForwardResult
 		requestCtx := c.Request.Context()
 		if fs.SwitchCount > 0 {
@@ -772,6 +795,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 			var failoverErr *service.UpstreamFailoverError
 			if errors.As(err, &failoverErr) {
 				failoverAction := fs.HandleFailoverError(c.Request.Context(), h.gatewayService, account.ID, account.Platform, account.GetPoolModeRetryCount(), failoverErr)
+				recordGatexFailoverStateResult(callTraceCol, c, poolLabel, account, modelName, attemptEndpoint, failoverErr, failoverAction, fs.SwitchCount, fs.MaxSwitches, "", forwardStart)
 				switch failoverAction {
 				case FailoverContinue:
 					continue
@@ -788,10 +812,12 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 				}
 			}
 			// 转发层已写出错误响应；客户端断开时转发层不写，响应未提交则标记 499。
-			failoverClientGone(c)
+			clientGone := (result != nil && result.ClientDisconnect) || failoverClientGone(c)
+			recordGatexForwardAttemptError(callTraceCol, c, poolLabel, account, modelName, attemptEndpoint, err, result, clientGone, "", forwardStart)
 			reqLog.Error("gemini.forward_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 			return
 		}
+		recordGatexForwardAttemptSuccess(callTraceCol, c, poolLabel, account, modelName, attemptEndpoint, result, "", forwardStart)
 
 		// 捕获请求信息（用于异步记录，避免在 goroutine 中访问 gin.Context）
 		userAgent := c.GetHeader("User-Agent")

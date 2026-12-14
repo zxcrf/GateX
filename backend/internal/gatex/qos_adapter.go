@@ -64,11 +64,24 @@ func toServiceQoSResult(res qos.AdmitResult) service.GatexQoSAdmitResult {
 		action = service.GatexQoSActionLegacy
 	}
 	return service.GatexQoSAdmitResult{
-		Action:         action,
-		Degraded:       res.Degraded,
-		Release:        res.Release,
-		Effective:      toServiceQoSEffective(res.Effective),
-		MaxWaitSeconds: res.MaxWaitS,
+		Action:          action,
+		Degraded:        res.Degraded,
+		Release:         res.Release,
+		Effective:       toServiceQoSEffective(res.Effective),
+		MaxWaitSeconds:  res.MaxWaitS,
+		Mode:            res.Diag.Mode,
+		Level:           res.Diag.Level,
+		Path:            res.Diag.Path,
+		WaitMs:          res.Diag.WaitMs,
+		Rank:            res.Diag.Rank,
+		QueueUsed:       res.Diag.QueueUsed,
+		QueueMinSlots:   res.Diag.QueueMinSlots,
+		QueueMaxSlots:   res.Diag.QueueMaxSlots,
+		PoolUsed:        res.Diag.PoolUsed,
+		PoolCapacity:    res.Diag.PoolCapacity,
+		HardReserveNote: res.Diag.HardReserveNote,
+		OverflowPolicy:  res.Diag.OverflowPolicy,
+		RejectKind:      res.Diag.RejectKind,
 	}
 }
 
@@ -99,10 +112,25 @@ func translateQoSAdmitError(err error) error {
 		}
 	}
 	return &service.GatexQoSError{
-		Status:     status,
-		Code:       code,
-		Message:    msg,
-		RetryAfter: ae.RetryAfter,
+		Status:          status,
+		Code:            code,
+		Message:         msg,
+		RetryAfter:      ae.RetryAfter,
+		Effective:       toServiceQoSEffective(ae.Effective),
+		MaxWaitSeconds:  ae.MaxWaitS,
+		Mode:            ae.Diag.Mode,
+		Level:           ae.Diag.Level,
+		Path:            ae.Diag.Path,
+		WaitMs:          ae.Diag.WaitMs,
+		Rank:            ae.Diag.Rank,
+		QueueUsed:       ae.Diag.QueueUsed,
+		QueueMinSlots:   ae.Diag.QueueMinSlots,
+		QueueMaxSlots:   ae.Diag.QueueMaxSlots,
+		PoolUsed:        ae.Diag.PoolUsed,
+		PoolCapacity:    ae.Diag.PoolCapacity,
+		HardReserveNote: ae.Diag.HardReserveNote,
+		OverflowPolicy:  ae.Diag.OverflowPolicy,
+		RejectKind:      ae.Diag.RejectKind,
 	}
 }
 

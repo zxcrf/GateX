@@ -433,6 +433,7 @@ func (s *defaultOpenAIAccountScheduler) Select(
 			if req.SessionHash != "" {
 				_ = s.service.bindOpenAIStickySessionDuringSelection(ctx, req.GroupID, req.SessionHash, selection.Account.ID)
 			}
+			recordGatexStickyHitTraceRound(ctx, req.RequestedModel, selection.Account, "previous_response_id 绑定直达")
 			return selection, decision, nil
 		}
 	}
@@ -450,6 +451,7 @@ func (s *defaultOpenAIAccountScheduler) Select(
 			decision.StickySessionHit = true
 			decision.SelectedAccountID = selection.Account.ID
 			decision.SelectedAccountType = selection.Account.Type
+			recordGatexStickyHitTraceRound(ctx, req.RequestedModel, selection.Account, "守护父账号粘性绑定直达")
 			return selection, decision, nil
 		}
 	}
@@ -464,6 +466,7 @@ func (s *defaultOpenAIAccountScheduler) Select(
 			decision.StickySessionHit = true
 			decision.SelectedAccountID = selection.Account.ID
 			decision.SelectedAccountType = selection.Account.Type
+			recordGatexStickyHitTraceRound(ctx, req.RequestedModel, selection.Account, "session_hash 粘性直达")
 			return selection, decision, nil
 		}
 		if escapedSticky {

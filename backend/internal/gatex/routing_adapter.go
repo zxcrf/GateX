@@ -45,6 +45,7 @@ func (a *routingEngineAdapter) RankCandidates(ctx context.Context, in service.Ga
 		SensitiveHardFilter: in.SensitiveHardFilter,
 		RequiredDataLevel:   in.RequiredDataLevel,
 		Candidates:          cands,
+		CollectTrace:        in.CollectTrace,
 	})
 	var ws service.GatexWeightSelection
 	if out.WeightSelection != nil {
@@ -58,7 +59,44 @@ func (a *routingEngineAdapter) RankCandidates(ctx context.Context, in service.Ga
 		CancelCrossRegionSticky: out.CancelCrossRegionSticky,
 		TTFTP99Overflow:         out.TTFTP99Overflow,
 		WeightSelection:         ws,
+		Trace:                   convertRoutingTrace(out.Trace),
 	}
+}
+
+func convertRoutingTrace(t *routing.RankTrace) *service.GatexRoutingTrace {
+	if t == nil {
+		return nil
+	}
+	res := &service.GatexRoutingTrace{
+		Mode:           t.Mode,
+		Formula:        t.Formula,
+		CandidateCount: t.CandidateCount,
+	}
+	if len(t.Pipeline) > 0 {
+		res.Pipeline = make([]service.GatexRoutingFilterStep, len(t.Pipeline))
+		for i, p := range t.Pipeline {
+			res.Pipeline[i] = service.GatexRoutingFilterStep{
+				Name:  p.Name,
+				Val:   p.Val,
+				Hit:   p.Hit,
+				Final: p.Final,
+			}
+		}
+	}
+	if len(t.Candidates) > 0 {
+		res.Candidates = make([]service.GatexRoutingCandidateTrace, len(t.Candidates))
+		for i, c := range t.Candidates {
+			res.Candidates[i] = service.GatexRoutingCandidateTrace{
+				AccountID: c.AccountID,
+				Priority:  c.Priority,
+				Status:    c.Status,
+				Metric1:   c.Metric1,
+				Metric2:   c.Metric2,
+				Reason:    c.Reason,
+			}
+		}
+	}
+	return res
 }
 
 func (a *routingEngineAdapter) AllowSticky(modelCode string, policyID, accountID int64, inFallback, isVIP, sensitiveHard bool, requiredDataLevel int) (bool, bool) {

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
@@ -90,6 +91,163 @@ func applyGatexEffectiveToState(st *service.GatexRequestSlotState, eff service.G
 	}
 }
 
+func gatexStage3PathStyle(path string, err error) (tone, pathTone, summaryPrefix string) {
+	if err != nil {
+		switch path {
+		case "rejected_queue_full":
+			return "err", "red", "队列已满拒载 (429)"
+		case "rejected_zero_capacity":
+			return "err", "red", "无健康容量拒载 (503)"
+		case "rejected_l1_busy":
+			return "err", "red", "API Key 并发上限拒载 (429)"
+		case "rejected_busy":
+			return "err", "red", "并发繁忙拒载 (429)"
+		case "rejected_timeout":
+			return "err", "red", "排队等待超时拒载 (429)"
+		default:
+			return "err", "red", "QoS 准入拒绝"
+		}
+	}
+	switch path {
+	case "direct_admit", "fast_admitted":
+		return "ok", "green", "直通准入放行"
+	case "passthrough", "unmanaged_passthrough":
+		return "ok", "green", "模型直通放行"
+	case "legacy_off", "empty_model_legacy":
+		return "ok", "green", "Legacy 放行 (QoS 未启用)"
+	case "shadow_pass", "shadow_unmanaged":
+		return "ok", "green", "Shadow 观测放行"
+	case "queued_admit", "queued_admitted", "queued_l1_passthrough":
+		return "warn", "amber", "排队后准入放行"
+	case "overflow_fallback":
+		return "warn", "amber", "主池满/无容量，溢出至备源池"
+	case "fail_open_degraded":
+		return "warn", "amber", "Redis 降级直通 (Fail-Open)"
+	case "shadow_would_wait", "shadow_queue_full", "shadow_zero_capacity", "shadow_key_would_block", "shadow_error":
+		return "warn", "amber", "Shadow 命中限流阈值 (未拦截)"
+	default:
+		return "ok", "green", "准入放行"
+	}
+}
+
+func recordGatexQoSTrace(ctx context.Context, res service.GatexQoSAdmitResult, err error, elapsedMs int64) {
+	col := service.GatexCallTraceFromContext(ctx)
+	if col == nil {
+		return
+	}
+	var st3 *service.GatexTraceStage3
+	var qe *service.GatexQoSError
+	if err != nil && errors.As(err, &qe) && qe != nil {
+		tone, pathTone, prefix := gatexStage3PathStyle(qe.Path, err)
+		summary := prefix
+		if qe.WaitMs > 0 {
+			summary = fmt.Sprintf("%s (等待 %dms, 排位 #%d)", prefix, qe.WaitMs, qe.Rank)
+		}
+		path := qe.Path
+		if path == "" {
+			path = "rejected_qos"
+		}
+		st3 = &service.GatexTraceStage3{
+			DurationMs:      elapsedMs,
+			Tone:            tone,
+			Summary:         summary,
+			QueueID:         qe.Effective.QueueID,
+			QueueCode:       qe.Effective.QueueCode,
+			IsVIP:           qe.Effective.IsVIP,
+			Mode:            qe.Mode,
+			Level:           qe.Level,
+			Path:            path,
+			PathTone:        pathTone,
+			WaitMs:          qe.WaitMs,
+			MaxWaitMs:       int64(qe.MaxWaitSeconds) * 1000,
+			Rank:            qe.Rank,
+			QueueUsed:       qe.QueueUsed,
+			QueueMinSlots:   qe.QueueMinSlots,
+			QueueMaxSlots:   qe.QueueMaxSlots,
+			PoolUsed:        qe.PoolUsed,
+			PoolCapacity:    qe.PoolCapacity,
+			HardReserveNote: qe.HardReserveNote,
+			OverflowPolicy:  qe.OverflowPolicy,
+			RejectKind:      qe.RejectKind,
+		}
+		col.SetStage3(st3)
+		col.SetShortCircuit(fmt.Sprintf("Stage 3 QoS 拒载 (%d): %s", qe.Status, qe.Message))
+		return
+	}
+	if err != nil {
+		st3 = &service.GatexTraceStage3{
+			DurationMs: elapsedMs,
+			Tone:       "err",
+			Summary:    "排队期间客户端取消或上下文中止",
+			Mode:       "enforce",
+			Level:      "l2_model",
+			Path:       "rejected_cancelled",
+			PathTone:   "red",
+			WaitMs:     elapsedMs,
+			RejectKind: "cancelled",
+		}
+		col.SetStage3(st3)
+		col.SetShortCircuit("Stage 3 QoS 准入中止: " + err.Error())
+		return
+	}
+
+	path := res.Path
+	if path == "" {
+		if res.Degraded {
+			path = "fail_open_degraded"
+		} else if res.Action == service.GatexQoSActionOverflowFallback {
+			path = "overflow_fallback"
+		} else if res.Action == service.GatexQoSActionLegacy {
+			path = "legacy_off"
+		} else {
+			path = "direct_admit"
+		}
+	}
+	mode := res.Mode
+	if mode == "" {
+		if res.Action == service.GatexQoSActionLegacy {
+			mode = "off"
+		} else {
+			mode = "enforce"
+		}
+	}
+	tone, pathTone, prefix := gatexStage3PathStyle(path, nil)
+	summary := prefix
+	if res.WaitMs > 0 {
+		if res.Rank > 0 {
+			summary = fmt.Sprintf("%s (等待 %dms, 排位 #%d)", prefix, res.WaitMs, res.Rank)
+		} else {
+			summary = fmt.Sprintf("%s (等待 %dms)", prefix, res.WaitMs)
+		}
+	} else if res.Effective.QueueCode != "" {
+		summary = fmt.Sprintf("%s · 队列 %s", prefix, res.Effective.QueueCode)
+	}
+	st3 = &service.GatexTraceStage3{
+		DurationMs:      elapsedMs,
+		Tone:            tone,
+		Summary:         summary,
+		QueueID:         res.Effective.QueueID,
+		QueueCode:       res.Effective.QueueCode,
+		IsVIP:           res.Effective.IsVIP,
+		Mode:            mode,
+		Level:           res.Level,
+		Path:            path,
+		PathTone:        pathTone,
+		WaitMs:          res.WaitMs,
+		MaxWaitMs:       int64(res.MaxWaitSeconds) * 1000,
+		Rank:            res.Rank,
+		QueueUsed:       res.QueueUsed,
+		QueueMinSlots:   res.QueueMinSlots,
+		QueueMaxSlots:   res.QueueMaxSlots,
+		PoolUsed:        res.PoolUsed,
+		PoolCapacity:    res.PoolCapacity,
+		HardReserveNote: res.HardReserveNote,
+		OverflowPolicy:  res.OverflowPolicy,
+		RejectKind:      res.RejectKind,
+	}
+	col.SetStage3(st3)
+}
+
 func gatexAcquireUserSlotWithWait(h *ConcurrencyHelper, c *gin.Context, userID int64, isStream bool, streamStarted *bool) (func(), error, bool) {
 	admitter := service.LoadGatexQoSAdmitter()
 	if admitter == nil || c == nil || c.Request == nil {
@@ -135,6 +293,7 @@ func gatexAcquireUserSlotWithWait(h *ConcurrencyHelper, c *gin.Context, userID i
 		}
 	}
 
+	admitStart := time.Now()
 	res, err := admitter.Admit(ctx, service.GatexQoSAdmitRequest{
 		NativeUserID:        userID,
 		APIKeyID:            apiKeyID,
@@ -144,6 +303,7 @@ func gatexAcquireUserSlotWithWait(h *ConcurrencyHelper, c *gin.Context, userID i
 		SensitiveHardFilter: rc.SensitiveHardFilter,
 		OnStreamPing:        onPing,
 	})
+	recordGatexQoSTrace(ctx, res, err, time.Since(admitStart).Milliseconds())
 	if err != nil {
 		if _, _, _, _, retryAfter, ok := service.GatexQoSErrorDetails(err); ok && retryAfter > 0 && (streamStarted == nil || !*streamStarted) {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
@@ -234,6 +394,8 @@ type gatexCrossModelFallbackState struct {
 	candidates  []string
 	nextIdx     int
 	loaded      bool
+	lastBanner  string
+	skippedNote []string
 }
 
 type gatexCrossModelSwitchResult struct {
@@ -331,6 +493,9 @@ func gatexTrySwitchCrossModelFallback(
 				var qe *service.GatexQoSError
 				if errors.As(err, &qe) && qe != nil {
 					st.SetLastFallbackQoSErr(qe)
+					state.skippedNote = append(state.skippedNote, fmt.Sprintf("%s (QoS拒载: %s)", cand, qe.Code))
+				} else {
+					state.skippedNote = append(state.skippedNote, fmt.Sprintf("%s (校验未通过)", cand))
 				}
 				continue
 			}
@@ -387,11 +552,25 @@ func gatexTrySwitchCrossModelFallback(
 		if decision.Matched && strings.TrimSpace(decision.UpstreamModel) != "" {
 			bodyModel = strings.TrimSpace(decision.UpstreamModel)
 		}
+		banner := fmt.Sprintf("原模型 %s 不可用/耗尽 → 跨模型回退至 %s", state.originModel, cand)
+		if targetPlatform != "" {
+			banner += " (" + targetPlatform + ")"
+		}
+		if len(state.skippedNote) > 0 {
+			banner += " [已跳过: " + strings.Join(state.skippedNote, "; ") + "]"
+			state.skippedNote = nil
+		}
+		state.lastBanner = banner
 		return gatexCrossModelSwitchResult{
 			Model:          cand,
 			BodyModel:      bodyModel,
 			TargetPlatform: targetPlatform,
 		}, true
+	}
+	if len(state.skippedNote) > 0 {
+		if col := service.GatexCallTraceFromContext(c.Request.Context()); col != nil {
+			col.SetShortCircuit(fmt.Sprintf("跨模型回退候选均不可用 (%s)", strings.Join(state.skippedNote, "; ")))
+		}
 	}
 	return gatexCrossModelSwitchResult{}, false
 }
