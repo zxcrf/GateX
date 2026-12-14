@@ -17,8 +17,9 @@ import (
 func TestTapsLabelTheTask(t *testing.T) {
 	jsonOK := answer("application/json", 200, `{"id":"msg-1","type":"message"}`)
 	body := []byte(`{"model":"m","messages":[{"role":"user","content":"the build fails with panic: nil map"}]}`)
-	header := map[string]string{"Content-Type": "application/json", "User-Agent": "claude-cli/2.1.0 (external, cli)"}
-	tagger := tasktag.New(tasktag.DefaultConfig(), nil)
+	header := map[string]string{"Content-Type": "application/json", "User-Agent": "claude-cli/2.1.0 (external, cli)",
+		"X-AIStack-Title": "工单助手", "Referer": "https://tickets.example.com/board?id=7"}
+	tagger := tasktag.New(tasktag.NewSettings(tasktag.DefaultConfig(), nil, nil), nil)
 
 	t.Run("response tap", func(t *testing.T) {
 		sink := &fakeSink{}
@@ -29,6 +30,7 @@ func TestTapsLabelTheTask(t *testing.T) {
 		rec := sink.wait(t, 1)[0]
 		require.Equal(t, "software:debugging", rec.Task.Tag())
 		require.Equal(t, tasktag.SourceRule, rec.Task.Source)
+		require.Equal(t, tasktag.Attribution{Title: "工单助手", Referer: "https://tickets.example.com"}, rec.App)
 	})
 	t.Run("request log tap", func(t *testing.T) {
 		es := newFakeES(t)

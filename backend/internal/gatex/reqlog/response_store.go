@@ -55,6 +55,9 @@ type ResponseRecord struct {
 	// Task is the task label of the request (tasktag); the zero Label is
 	// stored as NULLs.
 	Task tasktag.Label
+	// App is what the request's headers declared of its application
+	// (tasktag.ReadAttribution); empty fields are stored as NULLs.
+	App tasktag.Attribution
 }
 
 // ResponseSink receives the records; Record must never block.
@@ -253,13 +256,17 @@ func (s *ResponseStore) drain(buf []ResponseRecord) {
 }
 
 // insertResponses writes a batch; a request id seen before keeps its row.
-// The task label (gatex_0035) is NULL when the request was not labelled.
+// The task label (gatex_0035) is NULL when the request was not labelled, the
+// declared application (gatex_0037) when none was declared.
 const insertResponses = `INSERT INTO gatex_response_ids (request_id, api_key_id, response_id, status_code, client_aborted, created_at,
-  task_macro, task_tag, task_source, task_version)
+  task_macro, task_tag, task_source, task_version, app_title, app_referer)
 SELECT r.request_id, r.api_key_id, NULLIF(r.response_id, ''), NULLIF(r.status_code, 0), r.client_aborted, r.created_at,
-  NULLIF(r.task_macro, ''), NULLIF(r.task_tag, ''), NULLIF(r.task_source, ''), NULLIF(r.task_version, 0)::smallint
-FROM unnest($1::text[], $2::bigint[], $3::text[], $4::int[], $5::bool[], $6::timestamptz[], $7::text[], $8::text[], $9::text[], $10::int[])
-  AS r(request_id, api_key_id, response_id, status_code, client_aborted, created_at, task_macro, task_tag, task_source, task_version)
+  NULLIF(r.task_macro, ''), NULLIF(r.task_tag, ''), NULLIF(r.task_source, ''), NULLIF(r.task_version, 0)::smallint,
+  NULLIF(r.app_title, ''), NULLIF(r.app_referer, '')
+FROM unnest($1::text[], $2::bigint[], $3::text[], $4::int[], $5::bool[], $6::timestamptz[], $7::text[], $8::text[], $9::text[], $10::int[],
+  $11::text[], $12::text[])
+  AS r(request_id, api_key_id, response_id, status_code, client_aborted, created_at, task_macro, task_tag, task_source, task_version,
+    app_title, app_referer)
 ON CONFLICT (request_id) DO NOTHING`
 
 func (s *ResponseStore) flush(rows []ResponseRecord) {
@@ -269,7 +276,9 @@ func (s *ResponseStore) flush(rows []ResponseRecord) {
 	ids, keys, resp := make([]string, len(rows)), make([]int64, len(rows)), make([]string, len(rows))
 	status, aborted, at := make([]int64, len(rows)), make([]bool, len(rows)), make([]time.Time, len(rows))
 	macro, tag, source, version := make([]string, len(rows)), make([]string, len(rows)), make([]string, len(rows)), make([]int64, len(rows))
+	title, referer := make([]string, len(rows)), make([]string, len(rows))
 	for i, r := range rows {
+		title[i], referer[i] = r.App.Title, r.App.Referer
 		ids[i], keys[i], resp[i], status[i], aborted[i], at[i] = r.RequestID, r.APIKeyID, r.ResponseID, int64(r.StatusCode), r.ClientAborted, r.At.UTC()
 		if r.Task.Macro != "" {
 			macro[i], tag[i], source[i], version[i] = r.Task.Macro, r.Task.Tag(), r.Task.Source, tasktag.Version
@@ -278,7 +287,7 @@ func (s *ResponseStore) flush(rows []ResponseRecord) {
 	ctx, cancel := context.WithTimeout(context.Background(), s.timeout)
 	defer cancel()
 	if _, err := s.db.ExecContext(ctx, insertResponses, pq.Array(ids), pq.Array(keys), pq.Array(resp), pq.Array(status), pq.Array(aborted), pq.Array(timeStrings(at)),
-		pq.Array(macro), pq.Array(tag), pq.Array(source), pq.Array(version)); err != nil {
+		pq.Array(macro), pq.Array(tag), pq.Array(source), pq.Array(version), pq.Array(title), pq.Array(referer)); err != nil {
 		n := s.dropped.Add(uint64(len(rows)))
 		s.warn("gatex reqlog: writing response ids failed; rows dropped", "rows", len(rows), "dropped", n, "error", err)
 		return

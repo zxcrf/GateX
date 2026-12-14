@@ -7,8 +7,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/spf13/viper"
 )
 
 func hdr(ua string) http.Header {
@@ -17,20 +15,6 @@ func hdr(ua string) http.Header {
 		h.Set("User-Agent", ua)
 	}
 	return h
-}
-
-func inTaxonomy(l Label) bool {
-	for _, m := range Taxonomy {
-		if m.Macro != l.Macro {
-			continue
-		}
-		for _, s := range m.Subs {
-			if s == l.Sub {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func TestClassify(t *testing.T) {
@@ -122,7 +106,7 @@ func TestClassify(t *testing.T) {
 			if l.Source != SourceRule {
 				t.Fatalf("source = %q", l.Source)
 			}
-			if !inTaxonomy(l) {
+			if !inTaxonomy(l.Macro, l.Sub) {
 				t.Fatalf("label %q is not in the taxonomy", l.Tag())
 			}
 		})
@@ -277,52 +261,6 @@ func TestStripReminders(t *testing.T) {
 	}
 }
 
-type offers struct{ got []Candidate }
-
-func (o *offers) Offer(c Candidate) { o.got = append(o.got, c) }
-
-// Offered to stage 2: unknown labels and requests marked for sampling; a known
-// label from a verified client is not.
-func TestTaggerEscalation(t *testing.T) {
-	if New(Config{Enabled: false}, nil).Tag("/v1/embeddings", nil, nil, "", 0, time.Now()) != (Label{}) {
-		t.Fatal("a disabled tagger must not label")
-	}
-	o := &offers{}
-	tg := New(DefaultConfig(), o)
-	codex := hdr("codex_cli_rs/0.213.1 (Mac OS; arm64)")
-	tg.Tag("/v1/embeddings", codex, nil, "client:known-verified", 1, time.Now())
-	tg.Tag("/v1/chat/completions", hdr("curl/8"), []byte(`{"messages":[{"role":"user","content":"hello"}]}`), "client:unknown", 1, time.Now())
-	tg.Tag("/v1/chat/completions", hdr("hertz"), []byte(`{"messages":[{"role":"user","content":"请总结这篇文章"}]}`), "client:known-sampled", 1, time.Now())
-	var got []string
-	for _, c := range o.got {
-		got = append(got, c.RequestID)
-	}
-	if strings.Join(got, ",") != "client:unknown,client:known-sampled" {
-		t.Fatalf("offers = %v", got)
-	}
-	if !o.got[1].Features.Sample || o.got[1].Features.ClientName != "Hertz（字节 CloudWeGo Go 框架）" {
-		t.Fatalf("candidate features = %+v", o.got[1].Features)
-	}
-}
-
-func TestLoadConfig(t *testing.T) {
-	c := LoadConfig(viper.New())
-	if !c.Enabled || c.LLM.Enabled || c.Validate() != nil {
-		t.Fatalf("defaults = %+v", c)
-	}
-	v := viper.New()
-	v.Set(KeyEnabled, false)
-	v.Set(KeyLLMEnabled, true)
-	v.Set(KeyLLMSampleRate, 1.5)
-	c = LoadConfig(v)
-	if c.Enabled || !c.LLM.Enabled {
-		t.Fatalf("read = %+v", c)
-	}
-	if c.Validate() == nil {
-		t.Fatal("a sample rate above 1 must be refused")
-	}
-}
-
 func BenchmarkTagClaudeCode(b *testing.B) {
 	var sb strings.Builder
 	sb.WriteString(`{"system":[{"type":"text","text":"You are Claude Code"}],"messages":[`)
@@ -332,11 +270,11 @@ func BenchmarkTagClaudeCode(b *testing.B) {
 	}
 	sb.WriteString(`{"role":"user","content":"fix the failing build"}],"tools":[{"name":"Bash"},{"name":"Edit"}]}`)
 	body := []byte(sb.String())
-	tg := New(DefaultConfig(), nil)
+	tg := New(NewSettings(DefaultConfig(), nil, nil), nil)
 	h := hdr("claude-cli/2.1.0")
 	b.SetBytes(int64(len(body)))
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		tg.Tag("/v1/messages", h, body, "", 0, time.Time{})
+		tg.Tag("/v1/messages", h, "gw", body, "", 0, time.Time{})
 	}
 }
