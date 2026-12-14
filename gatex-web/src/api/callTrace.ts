@@ -179,11 +179,23 @@ export interface CallTraceRecord {
   short_circuit?: string
 }
 
+export interface CallTraceRowMeta {
+  createdAt?: string
+  caller?: string
+  apiKey?: string
+  stream?: boolean | null
+  model?: string
+  statusCode?: number | null
+  durationMs?: number | null
+}
+
 export interface CallTraceView {
   found: boolean
   expired: boolean
   redacted: boolean
   retention_days: number
+  sampling_mode?: CallTraceSamplingMode
+  slow_threshold_ms?: number
   trace?: CallTraceRecord | null
 }
 

@@ -21,7 +21,7 @@
               :aria-label="t('callTrace.entry.label')"
               :title="t('callTrace.entry.label')"
               data-test="error-trace"
-              @click="openTrace(row.request_id!)"
+              @click="openTrace(row)"
             >
               <template #icon><GxIcon name="branch" /></template>
             </GxButton>
@@ -53,6 +53,7 @@
       :show="traceDrawer.open"
       :request-id="traceDrawer.requestId"
       :scope="traceScope"
+      :meta="traceDrawer.meta"
       @close="traceDrawer.open = false"
     />
   </div>
@@ -61,8 +62,9 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import type { CallTraceRowMeta } from '@/api/callTrace'
 import { errorMessage } from '@/api/errors'
-import { getErrorRecordBody, getUsageError, isErrorViewDisabled, listUsageErrors, type UsageErrorDetail } from '@/api/usageRecords'
+import { getErrorRecordBody, getUsageError, isErrorViewDisabled, listUsageErrors, type UsageErrorDetail, type UsageErrorRow } from '@/api/usageRecords'
 import { GxButton, GxDataTable, GxDrawer, GxPagination, GxSkeleton, GxTag, type Column } from '@/components/base'
 import { decodeEntities, formatDateTime, KeyValue, RowDetailButton, TableEmpty, type KeyValueItem } from '@/components/house'
 import { GxIcon } from '@/components/icons'
@@ -124,11 +126,22 @@ function keyText(r: { key_name: string; key_deleted: boolean }): string {
 
 const canViewTrace = computed(() => session.isPlatformAdmin || session.member?.role === 'team_admin')
 const traceScope = computed<'platform' | 'team'>(() => (session.isPlatformAdmin ? 'platform' : 'team'))
-const traceDrawer = reactive<{ open: boolean; requestId: string }>({ open: false, requestId: '' })
-function openTrace(requestId: string): void {
-  const rid = requestId.trim()
+const traceDrawer = reactive<{ open: boolean; requestId: string; meta: CallTraceRowMeta | null }>({
+  open: false,
+  requestId: '',
+  meta: null
+})
+function openTrace(row: UsageErrorRow): void {
+  const rid = (row.request_id ?? '').trim()
   if (!rid) return
   traceDrawer.requestId = rid
+  traceDrawer.meta = {
+    createdAt: row.created_at,
+    apiKey: row.key_name ? decodeEntities(row.key_name) : '',
+    stream: row.stream,
+    model: row.model,
+    statusCode: row.status_code
+  }
   traceDrawer.open = true
 }
 

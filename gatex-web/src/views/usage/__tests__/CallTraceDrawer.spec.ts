@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import { cleanup, mountReal } from '@/components/base/__tests__/real'
 import { setMockFault } from '@/api/mock'
+import { setMockCallTraceSamplingMode } from '@/api/mock/callTraceData'
 import CallTraceDrawer from '../CallTraceDrawer.vue'
 import { $, $$, captureRequests, click, loginAs, spyConsole, waitFor } from '../../team/__tests__/helpers'
 import { openUsage } from './usageHelpers'
@@ -21,44 +23,93 @@ afterEach(() => {
   cleanup()
 })
 
-describe('CallTraceDrawer & minimal-intrusion table entry', () => {
-  it('renders platform full view with timeline, collapsible stages, and multi-round switcher', async () => {
+describe('CallTraceDrawer v2 & minimal-intrusion table entry', () => {
+  it('renders direct trace with Scheme A defaults (4 & 5 open) and single toggle button', async () => {
     const { pinia } = await loginAs('admin@gatex.dev')
     cap = captureRequests()
     mountReal(CallTraceDrawer, {
+      props: {
+        show: true,
+        requestId: 'client:req-direct',
+        scope: 'platform',
+        meta: { caller: '张三（研发部）', apiKey: 'prod-chat-key', stream: true, model: 'qwen-small', statusCode: 200, durationMs: 1506 }
+      },
+      global: { plugins: [pinia] }
+    })
+    await waitFor(() => !!$('[data-test=call-trace-timeline]'))
+    await flushPromises()
+
+    expect($('[data-test=call-trace-request-id]')!.textContent).toBe('req-direct')
+    expect($('[data-test=call-trace-role-badge]')).toBeNull()
+    expect($('[data-test=call-trace-timeline]')!.textContent).toContain('张三（研发部）')
+    expect($('[data-test=call-trace-timeline]')!.textContent).toContain('prod-chat-key')
+
+    // Scheme A on normal direct request: only stages 4 & 5 expanded.
+    expect($('[data-test=stage-card-1]')!.classList.contains('expanded')).toBe(false)
+    expect($('[data-test=stage-card-2]')!.classList.contains('expanded')).toBe(false)
+    expect($('[data-test=stage-card-3]')!.classList.contains('expanded')).toBe(false)
+    expect($('[data-test=stage-card-4]')!.classList.contains('expanded')).toBe(true)
+    expect($('[data-test=stage-card-5]')!.classList.contains('expanded')).toBe(true)
+
+    // Stage 4 formats platform name and Chinese strategy; Stage 5 marks model diff without redundant green footer.
+    expect($('[data-test=stage-card-4]')!.textContent).toContain('默认亲和均衡')
+    expect($('[data-test=stage-card-4]')!.textContent).toContain('P1 · OpenAI')
+    expect($('[data-test=stage-card-5]')!.textContent).toContain('与请求模型不同')
+    expect($('[data-test=stage-card-5]')!.textContent).not.toContain('转发成功 ·')
+
+    // Single toggle button switches between 展开全部 and 全部收起.
+    const toggleBtn = $('[data-test=call-trace-toggle-expand]')!
+    expect(toggleBtn.textContent?.trim()).toBe('展开全部')
+    click(toggleBtn)
+    await flushPromises()
+    expect($('[data-test=stage-card-1]')!.classList.contains('expanded')).toBe(true)
+    expect($('[data-test=stage-card-3]')!.classList.contains('expanded')).toBe(true)
+    expect($('[data-test=stage-card-3]')!.textContent).not.toContain('default')
+    expect(toggleBtn.textContent?.trim()).toBe('全部收起')
+
+    click(toggleBtn)
+    await flushPromises()
+    expect($('[data-test=stage-card-1]')!.classList.contains('expanded')).toBe(false)
+    expect($('[data-test=stage-card-5]')!.classList.contains('expanded')).toBe(false)
+    expect(toggleBtn.textContent?.trim()).toBe('展开全部')
+  })
+
+  it('defaults multi-round routing to the final round and handles rejected 429 mid-abort', async () => {
+    const { pinia } = await loginAs('admin@gatex.dev')
+    cap = captureRequests()
+    const w = mountReal(CallTraceDrawer, {
       props: { show: true, requestId: 'client:req-8f2a9c41', scope: 'platform' },
       global: { plugins: [pinia] }
     })
     await waitFor(() => !!$('[data-test=call-trace-timeline]'))
     await flushPromises()
 
-    expect($('[data-test=call-trace-request-id]')!.textContent).toBe('req-8f2a9c41')
-    expect($('[data-test=call-trace-role-badge]')!.textContent).toContain('平台管理员 · 全量视图')
-    expect(cap.where('GET', '/gatex/admin/call-traces/req-8f2a9c41')).toHaveLength(1)
-
-    // Normal stages (1, 2) start collapsed; abnormal/multi-round stages (3, 4, 5) start expanded.
+    // Abnormal stages (3, 4, 5) start expanded; multi-round defaults to final round (tab 1).
     expect($('[data-test=stage-card-1]')!.classList.contains('expanded')).toBe(false)
-    expect($('[data-test=stage-card-2]')!.classList.contains('expanded')).toBe(false)
     expect($('[data-test=stage-card-3]')!.classList.contains('expanded')).toBe(true)
     expect($('[data-test=stage-card-4]')!.classList.contains('expanded')).toBe(true)
     expect($('[data-test=stage-card-5]')!.classList.contains('expanded')).toBe(true)
+    expect($('[data-test=round-tab-1]')!.classList.contains('active')).toBe(true)
+    expect($('[data-test=round-tab-0]')!.textContent).toContain('后续失败')
+    expect($('[data-test=round-tab-1]')!.textContent).toContain('最终成功')
+    expect($('[data-test=stage-card-4]')!.textContent).toContain('openai-primary-b')
+
+    click($('[data-test=round-tab-0]'))
+    await flushPromises()
+    expect($('[data-test=round-tab-0]')!.classList.contains('active')).toBe(true)
     expect($('[data-test=stage-card-4]')!.textContent).toContain('openai-primary-a')
 
-    // Multi-round switcher switches round candidates.
-    click($('[data-test=round-tab-1]'))
+    // Rejected 429 at stage 3: stage 2 is off, stage 4 & 5 are not rendered.
+    await w.setProps({ requestId: 'req-rejected-429' })
+    await waitFor(() => !!$('[data-test=call-trace-short-circuit]'))
     await flushPromises()
-    expect($('[data-test=stage-card-4]')!.textContent).toContain('同优先级唯一候选')
-
-    // Expand all / only abnormal controls toggle stage cards cleanly.
-    click($('[data-test=call-trace-expand-all]'))
-    await flushPromises()
-    expect($('[data-test=stage-card-1]')!.classList.contains('expanded')).toBe(true)
-    click($('[data-test=call-trace-only-abnormal]'))
-    await flushPromises()
-    expect($('[data-test=stage-card-1]')!.classList.contains('expanded')).toBe(false)
+    expect($('[data-test=stage-card-2]')!.classList.contains('tone-off')).toBe(true)
+    expect($('[data-test=stage-card-3]')!.classList.contains('expanded')).toBe(true)
+    expect($('[data-test=stage-card-4]')).toBeNull()
+    expect($('[data-test=stage-card-5]')).toBeNull()
   })
 
-  it('renders team-admin redacted view and handles 403 / expired states', async () => {
+  it('renders team redacted view (hiding endpoints) and unsampled empty state CTA', async () => {
     const { pinia } = await loginAs('alice@gatex.dev')
     cap = captureRequests()
     const w = mountReal(CallTraceDrawer, {
@@ -66,8 +117,10 @@ describe('CallTraceDrawer & minimal-intrusion table entry', () => {
       global: { plugins: [pinia] }
     })
     await waitFor(() => !!$('[data-test=call-trace-team-redacted]'))
-    expect($('[data-test=call-trace-role-badge]')!.textContent).toContain('团队管理员 · 后端脱敏视图')
+    expect($('[data-test=call-trace-role-badge]')!.textContent).toContain('团队视图 · 已隐藏上游供应商详情')
     expect($('[data-test=stage-card-4]')!.textContent).not.toContain('openai-primary-a')
+    expect($('[data-test=stage-card-5]')!.textContent).not.toContain('仅平台管理员可见')
+    expect($('[data-test=stage-card-5]')!.textContent).not.toContain('/v1/chat/completions')
 
     await w.setProps({ requestId: 'req-cross-team' })
     await waitFor(() => !!$('[data-test=call-trace-forbidden]'))
@@ -76,14 +129,45 @@ describe('CallTraceDrawer & minimal-intrusion table entry', () => {
     await w.setProps({ requestId: 'req-expired' })
     await waitFor(() => !!$('[data-test=call-trace-expired]'))
     expect($('[data-test=call-trace-expired]')!.textContent).toContain('7 天')
+    expect($('[data-test=call-trace-goto-settings]')).toBeNull()
 
     setMockFault({ method: 'GET', path: '/gatex/team/call-traces/:request_id', status: 500, body: { code: 500, message: 'err' }, times: 1 })
     await w.setProps({ requestId: 'req-err-retry' })
     await waitFor(() => !!$('[data-test=call-trace-error]'))
   })
 
-  it('hides call trace trigger for regular members and shows it for admins without altering existing columns', async () => {
-    // 1. Regular member on /usage and /usage?tab=errors: detail button exists, trace button MUST NOT exist.
+  it('navigates platform admin to /platform/settings from unsampled empty state', async () => {
+    setMockCallTraceSamplingMode('abnormal')
+    const { pinia } = await loginAs('admin@gatex.dev')
+    cap = captureRequests()
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/', component: { template: '<i/>' } },
+        { path: '/platform/settings', component: { template: '<i/>' } }
+      ]
+    })
+    await router.push('/')
+    await router.isReady()
+
+    const w = mountReal(CallTraceDrawer, {
+      props: {
+        show: true,
+        requestId: 'req-expired',
+        scope: 'platform',
+        meta: { model: 'qwen-small', statusCode: 200, durationMs: 3195 }
+      },
+      global: { plugins: [router, pinia] }
+    })
+    await waitFor(() => !!$('[data-test=call-trace-goto-settings]'))
+    expect($('[data-test=call-trace-expired]')!.textContent).toContain('3195ms')
+    click($('[data-test=call-trace-goto-settings]')!)
+    await flushPromises()
+    expect(w.emitted('close')).toHaveLength(1)
+    expect(router.currentRoute.value.path).toBe('/platform/settings')
+  })
+
+  it('hides call trace trigger for regular members and shows it for admins passing row meta', async () => {
     const member = await openUsage('bob@gatex.dev', '/usage')
     await waitFor(() => $$('[data-test=usage-detail]').length > 0)
     expect($$('[data-test=usage-trace]')).toHaveLength(0)
@@ -96,7 +180,6 @@ describe('CallTraceDrawer & minimal-intrusion table entry', () => {
     memberErr.cap.stop()
     cleanup()
 
-    // 2. Team admin on /usage/team sees trace button and opens drawer via team endpoint.
     const teamAdmin = await openUsage('alice@gatex.dev', '/usage/team')
     await waitFor(() => $$('[data-test=usage-trace]').length > 0)
     click($$('[data-test=usage-trace]')[0])
@@ -105,7 +188,6 @@ describe('CallTraceDrawer & minimal-intrusion table entry', () => {
     teamAdmin.cap.stop()
     cleanup()
 
-    // 3. Platform admin on /usage/all?tab=errors sees trace button and opens drawer via admin endpoint.
     const platErr = await openUsage('admin@gatex.dev', '/usage/all?tab=errors')
     await waitFor(() => $$('[data-test=error-trace]').length > 0)
     click($$('[data-test=error-trace]')[0])

@@ -92,7 +92,7 @@
                 :aria-label="t('callTrace.entry.label')"
                 :title="t('callTrace.entry.label')"
                 data-test="error-trace"
-                @click="openTrace(traceRequestIdOf(row))"
+                @click="openTrace(row)"
               >
                 <template #icon><GxIcon name="branch" /></template>
               </GxButton>
@@ -110,6 +110,7 @@
       :show="traceDrawer.open"
       :request-id="traceDrawer.requestId"
       scope="platform"
+      :meta="traceDrawer.meta"
       @close="traceDrawer.open = false"
     />
   </div>
@@ -118,12 +119,14 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import type { CallTraceRowMeta } from '@/api/callTrace'
 import { errorKey } from '@/api/errors'
-import { listOpsErrors } from '@/api/ops'
+import { listOpsErrors, type OpsRequestError } from '@/api/ops'
 import { listAllGroups } from '@/api/team'
 import { GxAlert, GxButton, GxDataTable, GxInput, GxPagination, GxSelect, GxTag, type Column } from '@/components/base'
 import { formatDateTime, RowDetailButton, TableEmpty } from '@/components/house'
 import { GxIcon } from '@/components/icons'
+import { resolvedName } from '@/composables/nativeUsers'
 import { useAsyncResource } from '@/composables/useAsyncResource'
 import { useListPage } from '@/composables/useListPage'
 import OpsErrorDetailDrawer from '@/views/platform/ops/OpsErrorDetailDrawer.vue'
@@ -155,11 +158,29 @@ const num = (v: unknown): number | null => (typeof v === 'number' ? v : null)
 /** The ops log is off (OPS_DISABLED), from the list or from the detail. */
 const disabled = ref(false)
 const openId = ref<number | null>(null)
-const traceDrawer = reactive<{ open: boolean; requestId: string }>({ open: false, requestId: '' })
+const traceDrawer = reactive<{ open: boolean; requestId: string; meta: CallTraceRowMeta | null }>({
+  open: false,
+  requestId: '',
+  meta: null
+})
 const traceRequestIdOf = (row: { client_request_id?: string; request_id?: string }): string => (row.client_request_id || row.request_id || '').trim()
-function openTrace(requestId: string): void {
-  if (!requestId) return
-  traceDrawer.requestId = requestId
+function openTrace(row: OpsRequestError): void {
+  const rid = traceRequestIdOf(row)
+  if (!rid) return
+  const who = typeof row.user_id === 'number' ? people.people.value.get(row.user_id) : undefined
+  const caller = who
+    ? who.team.name
+      ? `${resolvedName(who)}（${who.team.name}）`
+      : resolvedName(who)
+    : row.user_email || ''
+  traceDrawer.requestId = rid
+  traceDrawer.meta = {
+    createdAt: row.created_at,
+    caller,
+    apiKey: row.api_key_name || '',
+    model: row.model,
+    statusCode: row.status_code
+  }
   traceDrawer.open = true
 }
 

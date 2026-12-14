@@ -85,6 +85,7 @@
       :show="traceDrawer.open"
       :request-id="traceDrawer.requestId"
       :scope="traceScope"
+      :meta="traceDrawer.meta"
       @close="traceDrawer.open = false"
     />
   </div>
@@ -93,10 +94,11 @@
 <script setup lang="ts" generic="F extends FieldMap">
 import { computed, h, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import type { CallTraceRowMeta } from '@/api/callTrace'
 import { errorMessage } from '@/api/errors'
 import type { UsageRecord } from '@/api/usageRecords'
 import { GxAlert, GxButton, GxPagination, GxSkeleton, GxStatCard, useToast } from '@/components/base'
-import { formatNumber, TableEmpty } from '@/components/house'
+import { decodeEntities, formatNumber, TableEmpty } from '@/components/house'
 import { GxIcon, type GxIconName } from '@/components/icons'
 import type { FieldMap, FilterValues } from '@/composables/listFields'
 import { useListPage } from '@/composables/useListPage'
@@ -106,7 +108,7 @@ import CallTraceDrawer from './CallTraceDrawer.vue'
 import UsageDetailDrawer from './UsageDetailDrawer.vue'
 import UsageRecordsTable from './UsageRecordsTable.vue'
 import { collectUsageRows, downloadText, EXPORT_ROW_CAP, usageCsv } from './usageExport'
-import { durationLabel, totalCost } from './usageLabels'
+import { durationLabel, memberLabel, NONE, totalCost } from './usageLabels'
 import type { UsageSource, UsageSummary } from './usageSource'
 import { ensurePlanNames } from '@/composables/planNames'
 
@@ -236,11 +238,34 @@ function openDetail(row: UsageRecord): void {
 /* ---- call trace ---- */
 const canViewTrace = computed(() => session.isPlatformAdmin || session.member?.role === 'team_admin')
 const traceScope = computed<'platform' | 'team'>(() => (session.isPlatformAdmin ? 'platform' : 'team'))
-const traceDrawer = reactive<{ open: boolean; requestId: string }>({ open: false, requestId: '' })
+const traceDrawer = reactive<{ open: boolean; requestId: string; meta: CallTraceRowMeta | null }>({
+  open: false,
+  requestId: '',
+  meta: null
+})
+function resolveRowCaller(row: UsageRecord): string {
+  if (row.who) {
+    return row.who.team_name ? `${row.who.name}（${row.who.team_name}）` : row.who.name
+  }
+  if (row.member) {
+    const name = memberLabel(row.member)
+    if (name !== NONE) return row.team?.name ? `${name}（${row.team.name}）` : name
+  }
+  return row.user?.email ?? ''
+}
 function openTrace(row: UsageRecord): void {
   const rid = (row.request_id ?? '').trim()
   if (!rid) return
   traceDrawer.requestId = rid
+  traceDrawer.meta = {
+    createdAt: row.created_at,
+    caller: resolveRowCaller(row),
+    apiKey: row.api_key ? decodeEntities(row.api_key.name) : row.api_key_id ? `#${row.api_key_id}` : '',
+    stream: row.stream,
+    model: row.model,
+    statusCode: row.status_code ?? 200,
+    durationMs: row.duration_ms
+  }
   traceDrawer.open = true
 }
 /** The row as the table now has it: a drawer opened before the response id and status were filled in gets them. */
