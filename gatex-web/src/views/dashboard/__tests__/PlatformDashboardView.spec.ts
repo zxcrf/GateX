@@ -661,10 +661,10 @@ describe('PlatformDashboardView: what is shown', () => {
     await mount()
     const trigger = $('[data-test=dash-card-accounts] [data-test=stat-help-trigger]') as HTMLButtonElement
     expect(trigger.tagName).toBe('BUTTON')
-    const tip = () => $$('[role=tooltip]').find((e) => e.textContent!.includes('限流'))
-    expect(tip() === undefined || (tip() as HTMLElement).style.display === 'none').toBe(true)
+    const tip = () => $$('.gx-tooltip').find((e) => e.textContent!.includes('限流'))
+    expect(tip()).toBeUndefined()
     click(trigger)
-    await waitFor(() => !!tip() && (tip() as HTMLElement).style.display !== 'none')
+    await waitFor(() => !!tip())
     expect(tip()!.textContent).toContain('限流 1')
     expect(tip()!.textContent).toContain('过载 0')
   })

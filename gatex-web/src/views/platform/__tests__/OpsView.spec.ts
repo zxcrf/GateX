@@ -55,6 +55,9 @@ afterEach(() => {
 describe('OpsView: the five panels and their requests', () => {
   it('reads realtime traffic, the snapshot, latency, the error summary (window 1h) and the alert events', async () => {
     await mount()
+    expect($('[data-test=ops-range] .gx-segmented')!.classList.contains('gx-segmented-sm')).toBe(false)
+    expect($('[data-test=ops-refresh]')!.classList.contains('gx-btn-icon-only')).toBe(true)
+    expect($('[data-test=ops-refresh]')!.classList.contains('gx-btn-md')).toBe(true)
     expect(ops('realtime-traffic')[0].params).toMatchObject({ window: '1min' })
     for (const p of PANELS.slice(0, 2)) expect(ops(p)[0].params).toMatchObject({ time_range: '1h' })
     expect(ops('alert-events')[0].params).toMatchObject({ limit: 20 })

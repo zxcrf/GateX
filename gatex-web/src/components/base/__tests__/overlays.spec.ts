@@ -5,10 +5,11 @@ import GxModal from '../GxModal.vue'
 import GxSelect from '../GxSelect.vue'
 import GxDropdown from '../GxDropdown.vue'
 import GxDateRangePicker from '../GxDateRangePicker.vue'
+import GxTooltip from '../GxTooltip.vue'
 import { getOverlayDepth, getScrollLockCount } from '../internal/overlayStack'
-import { $, cleanup, esc, flush, mountReal } from './real'
+import { $, $$, cleanup, esc, flush, mountReal } from './real'
 
-const state = { drawer: ref(false), modal: ref(false) }
+const state = { drawer: ref(false), modal: ref(false), tooltipTrigger: ref<'hover' | 'click'>('click') }
 
 const Host = defineComponent({
   setup() {
@@ -24,6 +25,11 @@ const Host = defineComponent({
                 GxDropdown,
                 { items: [{ key: 'x', label: 'X' }] },
                 { trigger: () => h('button', { class: 'dd-trigger' }, 'dd') }
+              ),
+              h(
+                GxTooltip,
+                { trigger: state.tooltipTrigger.value, content: 'drawer tip', 'data-test': 'drawer-tip' },
+                { trigger: () => h('button', { class: 'tip-trigger' }, 'tip') }
               ),
               h('button', { class: 'open-modal', onClick: () => (state.modal.value = true) }, 'modal')
             ]
@@ -46,6 +52,7 @@ describe('overlay stack (real Teleport)', () => {
     cleanup()
     state.drawer.value = false
     state.modal.value = false
+    state.tooltipTrigger.value = 'click'
   })
 
   it('Esc inside a Select opened from a drawer closes only the select', async () => {
@@ -78,6 +85,31 @@ describe('overlay stack (real Teleport)', () => {
     await flush()
     expect($('[role="menu"]')).toBeNull()
     expect(drawerOpen()).toBe(true)
+    w.unmount()
+  })
+
+  it.each(['hover', 'click'] as const)('Esc with a %s tooltip open in a drawer closes only the tooltip', async (trigger) => {
+    state.drawer.value = true
+    state.tooltipTrigger.value = trigger
+    const w = mountReal(Host)
+    await flush()
+    const el = $('.tip-trigger')!
+    if (trigger === 'hover') {
+      el.dispatchEvent(new MouseEvent('pointermove'))
+      el.dispatchEvent(new MouseEvent('mouseenter'))
+    } else {
+      el.click()
+    }
+    await flush()
+    const tip = () => $$('.gx-tooltip').find((e) => e.textContent!.includes('drawer tip'))
+    expect(tip()).not.toBeUndefined()
+    esc()
+    await flush()
+    expect(drawerOpen()).toBe(true)
+    expect(tip() === undefined || tip()!.style.display === 'none').toBe(true)
+    esc()
+    await flush()
+    expect(drawerOpen()).toBe(false)
     w.unmount()
   })
 

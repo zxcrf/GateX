@@ -1,5 +1,5 @@
 <template>
-  <Page>
+  <Page fill>
     <QueryFilter @search="list.search" @reset="list.reset()">
       <QueryField :label="t('usage.filter.range')">
         <template #default>
@@ -45,7 +45,8 @@
       </template>
     </QueryFilter>
 
-    <div class="overflow-hidden rounded-lg border border-border bg-surface" :class="refreshing && 'opacity-60'" :aria-busy="list.loading.value" data-test="audit-table">
+    <Pane>
+      <div class="flex min-h-0 max-h-full flex-col overflow-hidden rounded-lg border border-border bg-surface" :class="refreshing && 'opacity-60'" :aria-busy="list.loading.value" data-test="audit-table">
       <GxDataTable :columns="columns" :data="list.items.value" :loading="initialLoading" row-key="id">
         <template #cell-created_at="{ row }"><span class="tabular-nums">{{ formatDateTime(row.created_at) }}</span></template>
         <template #cell-actor="{ row }">
@@ -63,8 +64,9 @@
         </template>
         <template #empty><TableEmpty :error="list.error.value" :filtered="list.filtered.value" :title="t('audit.empty')" @retry="list.reload" @reset="list.reset()" /></template>
       </GxDataTable>
-      <GxPagination v-if="list.total.value > 0" :total="list.total.value" :page="list.page.value" :page-size="list.pageSize.value" @update:page="list.setPage" @update:page-size="list.setPageSize" />
-    </div>
+      <GxPagination v-if="list.total.value > 0" class="shrink-0" :total="list.total.value" :page="list.page.value" :page-size="list.pageSize.value" @update:page="list.setPage" @update:page-size="list.setPageSize" />
+      </div>
+    </Pane>
 
     <GxDrawer :show="drawer.open" :title="t('audit.detailTitle')" size="lg" @close="drawer.open = false">
       <div class="space-y-4" data-test="audit-detail-body">
@@ -97,7 +99,7 @@ import { getAuditLog, listAuditLogs, type AuditLogDetail } from '@/api/audit'
 import { errorMessage } from '@/api/errors'
 import { GxDataTable, GxDateRangePicker, GxDrawer, GxInput, GxPagination, GxSelect, GxSkeleton, GxTag, type Column } from '@/components/base'
 import { GxIcon } from '@/components/icons'
-import { CopyButton, formatDate, formatDateTime, KeyValue, Page, QueryField, QueryFilter, RowDetailButton, TableEmpty, type KeyValueItem } from '@/components/house'
+import { CopyButton, formatDate, formatDateTime, KeyValue, Page, Pane, QueryField, QueryFilter, RowDetailButton, TableEmpty, type KeyValueItem } from '@/components/house'
 import { dateRangeField, enumField, textField } from '@/composables/listFields'
 import { useListPage } from '@/composables/useListPage'
 import { formatJson } from '@/views/usage/payload'

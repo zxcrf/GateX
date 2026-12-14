@@ -78,9 +78,13 @@ function ensureBubble(): HTMLDivElement {
   return bubble
 }
 
+function rendered(el: HTMLElement): boolean {
+  return el.isConnected && el.getClientRects().length > 0
+}
+
 function place() {
   if (!active || !bubble) return
-  if (!active.isConnected) return hide()
+  if (!rendered(active)) return hide()
   const r = active.getBoundingClientRect()
   const w = bubble.offsetWidth
   const h = bubble.offsetHeight
@@ -100,6 +104,7 @@ function popupOpen(el: HTMLElement): boolean {
 }
 
 function show(el: HTMLElement) {
+  if (!rendered(el)) return hide()
   const text = textOf(el)
   if (!text || popupOpen(el)) return
   const b = ensureBubble()
@@ -109,10 +114,11 @@ function show(el: HTMLElement) {
   b.style.left = '0px'
   b.style.top = '0px'
   place()
+  if (active !== el) return
   watcher?.disconnect()
   watcher = new MutationObserver(() => {
     if (active !== el) return
-    if (popupOpen(el)) return hide()
+    if (!rendered(el) || popupOpen(el)) return hide()
     // a re-render may bring the title back (a changed label): park it again and follow the text
     if (el.hasAttribute('title')) park(el)
     const next = textOf(el)
@@ -122,7 +128,7 @@ function show(el: HTMLElement) {
       place()
     }
   })
-  watcher.observe(el, { attributes: true, attributeFilter: ['title', 'aria-label', 'aria-expanded', 'data-gx-tooltip'] })
+  watcher.observe(el, { attributes: true, attributeFilter: ['class', 'title', 'aria-label', 'aria-expanded', 'data-gx-tooltip'] })
 }
 
 function hide() {
@@ -145,8 +151,8 @@ function enter(el: HTMLElement) {
   park(el)
   showTimer = setTimeout(() => {
     if (pending !== el) return
-    pending = null
     show(el)
+    pending = null
   }, SHOW_DELAY)
 }
 

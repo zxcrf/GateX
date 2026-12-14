@@ -20,8 +20,8 @@
             <!-- The overview (health, diagnosis, the tiles) is the snapshot's: when its refresh fails what is shown is old, and says so where the time of the data is written. -->
             <span v-if="staleOf(snapshot, stale)" class="text-caption text-warning-700 tabular-nums" data-test="ops-stale-overview">{{ staleOf(snapshot, stale) }}</span>
             <span v-else-if="updatedAt" class="text-caption text-fg-muted tabular-nums max-sm:hidden" data-test="ops-updated">{{ t('ops.updatedAt', { time: updatedAt }) }}</span>
-            <GxButton size="sm" :loading="refreshing" :aria-label="t('ops.refresh')" :title="t('ops.refresh')" data-test="ops-refresh" @click="refreshAll">
-              <GxIcon name="refresh" />
+            <GxButton size="md" :loading="refreshing" :aria-label="t('ops.refresh')" :title="t('ops.refresh')" data-test="ops-refresh" @click="refreshAll">
+              <template #icon><GxIcon name="refresh" /></template>
             </GxButton>
           </div>
         </template>

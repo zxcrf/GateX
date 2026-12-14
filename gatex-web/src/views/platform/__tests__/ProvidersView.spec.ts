@@ -95,6 +95,8 @@ describe('list (GET /gatex/admin/providers)', () => {
   it('the kind switch is 全部 / 私有化部署 / 供应商, server side and mirrored in the URL', async () => {
     const { router } = await mount()
     expect($$('[data-test=kind-filter] button').map((b) => b.textContent!.trim())).toEqual(['全部', '私有化部署', '供应商'])
+    expect($('[data-test=kind-filter]')!.classList.contains('mb-3')).toBe(false)
+    expect($('[data-test=kind-filter] .gx-segmented')!.classList.contains('gx-segmented-sm')).toBe(false)
     const seg = (v: string) => $(`[data-test=kind-filter] button[data-value="${v}"]`)
     click(seg('self_hosted'))
     await waitFor(() => lists().length === 2 && names().length === 1)

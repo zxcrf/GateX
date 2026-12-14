@@ -252,18 +252,22 @@ describe('调用明细 · 全平台 (GET /gatex/admin/usage-records)', () => {
     // as a card (below md) both lines sit at the right with the other values; in the table, at the left
     expect(cells[0].classList.contains('items-end') && cells[0].classList.contains('md:items-start')).toBe(true)
     // the split opens on hover (from the keyboard, the ⓘ's label reads it out)
-    const visible = () => $$('[data-test=tokens-breakdown]').filter((d) => d.closest<HTMLElement>('[role=tooltip]')!.style.display !== 'none')
-    const wrapper = cells[0].querySelector<HTMLElement>('[data-test=tokens-info]')!.parentElement!
+    const visible = () => $$('[data-test=tokens-breakdown]').filter((d) => d.closest('.gx-tooltip'))
+    const wrapper = cells[0].querySelector<HTMLElement>('[data-test=tokens-info]')!
     expect(visible()).toHaveLength(0)
-    wrapper.dispatchEvent(new MouseEvent('mouseenter'))
-    await flushPromises()
+    wrapper.dispatchEvent(new MouseEvent('pointermove'))
+    await waitFor(() => visible().length === 1)
     expect(visible()).toHaveLength(1)
-    wrapper.dispatchEvent(new MouseEvent('mouseleave', { relatedTarget: document.body }))
+    const tokens = visible()[0].textContent!.replace(/\s+/g, '')
+    const costTrigger = $('[data-test=cost-cell]')!
+    costTrigger.dispatchEvent(new MouseEvent('pointermove'))
+    await waitFor(() => !!$('[data-test=cost-breakdown]'))
+    const cost = $('[data-test=cost-breakdown]')!.textContent!.replace(/\s+/g, '')
+    costTrigger.dispatchEvent(new MouseEvent('pointerleave', { relatedTarget: document.body }))
+    document.body.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 100, clientY: 100 }))
     await flushPromises()
     expect(visible()).toHaveLength(0)
-    const tokens = $('[data-test=tokens-breakdown]')!.textContent!.replace(/\s+/g, '')
     expect(tokens).toMatch(/^未缓存输入[\d,]+缓存命中[\d,]+(缓存写入[\d,]+)?总输入[\d,]+输出[\d,]+命中率[\d.]+%\([\d,]+\/[\d,]+\)(图片输入[\d,]+)?(图片输出[\d,]+)?$/)
-    const cost = $('[data-test=cost-breakdown]')!.textContent!.replace(/\s+/g, '')
     // the input price is of the part outside the cache; the cache read is 缓存命中, as in the Token split
     expect(cost).toMatch(/^未缓存输入¥[\d.]+(图片输入¥[\d.]+)?输出¥[\d.]+(图片输出¥[\d.]+)?缓存写入¥[\d.]+缓存命中¥[\d.]+标准费用¥[\d.]+倍率×[\d.]+实际费用¥[\d.]+$/)
   })
@@ -838,6 +842,45 @@ describe('调用明细 · 全平台 (GET /gatex/admin/usage-records)', () => {
     }
   })
 
+  it('an empty table drags request and model widths in ARIA, the real th and the inner header together', async () => {
+    await open('/usage/all?request=definitely-no-such-record')
+    expect(tableRows()).toHaveLength(0)
+    for (const key of ['request', 'model'] as const) {
+      const handle = $(`[data-test=resize-${key}]`)!
+      const th = handle.closest('th') as HTMLElement
+      const before = Number(handle.getAttribute('aria-valuenow'))
+      handle.dispatchEvent(new MouseEvent('pointerdown', { clientX: 400, bubbles: true }))
+      window.dispatchEvent(new MouseEvent('pointermove', { clientX: 500 }))
+      window.dispatchEvent(new MouseEvent('pointerup', { clientX: 500 }))
+      await flushPromises()
+      const width = `${before + 100}px`
+      expect(handle.getAttribute('aria-valuenow')).toBe(String(before + 100))
+      expect(th.style.width).toBe(width)
+      expect(th.style.minWidth).toBe(width)
+      expect((handle.parentElement as HTMLElement).style.width).toBe(width)
+      expect((handle.parentElement as HTMLElement).style.minWidth).toBe(width)
+      expect((handle.parentElement as HTMLElement).style.maxWidth).toBe(width)
+    }
+    expect(JSON.parse(window.localStorage.getItem(COLUMNS_KEY)!).widths).toMatchObject({ request: 296, model: 316 })
+  })
+
+  it('the resize handle paints its 8px line on the th divider on hover or keyboard focus', async () => {
+    await open()
+    for (const key of ['time', 'request'] as const) {
+      const handle = $(`[data-test=resize-${key}]`)!
+      const th = handle.closest('th')!
+      expect(th.classList.contains('sticky-header-cell')).toBe(true)
+      expect(handle.parentElement!.classList.contains('relative')).toBe(false)
+      expect(handle.classList.contains('-right-1')).toBe(true)
+      expect(handle.classList.contains('-right-3')).toBe(false)
+      expect(handle.classList.contains('w-2')).toBe(true)
+      expect(handle.classList.contains('after:bg-border')).toBe(false)
+      expect(handle.classList.contains('after:bg-transparent')).toBe(true)
+      expect(handle.classList.contains('hover:after:bg-brand-500')).toBe(true)
+      expect(handle.classList.contains('focus-visible:after:bg-brand-500')).toBe(true)
+    }
+  })
+
   it('a column edge is dragged (or moved with ←/→) to a new width, which is kept', async () => {
     await open()
     const handle = $('[data-test=resize-model]')!
@@ -846,6 +889,7 @@ describe('调用明细 · 全平台 (GET /gatex/admin/usage-records)', () => {
     handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
     await flushPromises()
     expect(width()).toBe('232px')
+    expect((handle.closest('th') as HTMLElement).style.width).toBe('232px')
     expect(handle.getAttribute('aria-valuenow')).toBe('232')
     expect([handle.getAttribute('aria-valuemin'), handle.getAttribute('aria-valuemax')]).toEqual(['56', '640'])
     const stored = () => JSON.parse(window.localStorage.getItem(COLUMNS_KEY) ?? '{"widths":{}}').widths
@@ -859,6 +903,8 @@ describe('调用明细 · 全平台 (GET /gatex/admin/usage-records)', () => {
     window.dispatchEvent(new MouseEvent('pointerup', { clientX: 160 }))
     await flushPromises()
     expect(tableRows()[0].querySelector<HTMLElement>('[data-col=model]')!.style.width).toBe('292px')
+    expect((handle.closest('th') as HTMLElement).style.width).toBe('292px')
+    expect((handle.closest('th') as HTMLElement).style.minWidth).toBe('292px')
     expect(stored()).toEqual({ model: 292 })
     window.dispatchEvent(new MouseEvent('pointermove', { clientX: 400 }))
     await flushPromises()

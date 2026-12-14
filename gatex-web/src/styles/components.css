@@ -1226,27 +1226,54 @@ input[type='radio'].gx-radio:disabled {
   text-align: start;
   overflow-wrap: break-word;
   box-shadow: var(--box-shadow-secondary);
+  outline: none;
+  transform-origin: var(--reka-tooltip-content-transform-origin, var(--reka-popover-content-transform-origin, 50% 100%));
 }
-/* antd 的箭头：16 x 8、尖端 1px 圆角，贴在气泡下沿正中（--gx-tooltip-arrow-x 由图标提示按触发器中心给出） */
+/* Reka positions the arrow wrapper and rotates it on collision; the inner shape keeps GateX's rounded 16 × 8 arrow. */
 .gx-tooltip-arrow {
-  position: absolute;
-  top: 100%;
-  left: var(--gx-tooltip-arrow-x, 50%);
+  display: block;
   width: 16px;
   height: 8px;
-  margin-left: -8px;
   background: var(--color-bg-spotlight);
   clip-path: path('M 0 0 A 4 4 0 0 1 2.82843 1.17157 L 7.29289 5.63604 A 1 1 0 0 0 8.70711 5.63604 L 13.1716 1.17157 A 4 4 0 0 1 16 0 Z');
 }
-.gx-tooltip[data-placement='bottom'] .gx-tooltip-arrow {
-  top: auto;
-  bottom: 100%;
-  clip-path: path('M 0 8 A 4 4 0 0 0 2.82843 6.82843 L 7.29289 2.36396 A 1 1 0 0 1 8.70711 2.36396 L 13.1716 6.82843 A 4 4 0 0 0 16 8 Z');
-}
 /* 下方模式：桥接间隙改到气泡与触发器之间（气泡上沿），而不是原来的下沿 */
-.gx-tooltip[data-placement='bottom']::before {
+.gx-tooltip[data-side='bottom']::before {
   top: -12px;
   height: 12px;
+}
+.gx-tooltip[data-state='instant-open'],
+.gx-tooltip[data-state='delayed-open'],
+.gx-tooltip[data-state='open'] {
+  animation: gx-tooltip-enter 140ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.gx-tooltip[data-state='closed'] {
+  animation: gx-tooltip-exit 100ms ease-out both;
+}
+@keyframes gx-tooltip-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+@keyframes gx-tooltip-exit {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(2px) scale(0.98);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .gx-tooltip {
+    animation: none !important;
+  }
 }
 /* 图标按钮的提示（components/base/internal/iconTooltip.ts）：antd 最宽 250px，盖在浮层之上，不挡指针；zoom-big-fast 0.1s 出现 */
 .gx-icon-tooltip {
@@ -1256,6 +1283,17 @@ input[type='radio'].gx-radio:disabled {
   pointer-events: none;
   transform-origin: var(--gx-tooltip-arrow-x, 50%) bottom;
   animation: gx-tooltip-in 0.1s cubic-bezier(0.08, 0.82, 0.17, 1);
+}
+.gx-icon-tooltip .gx-tooltip-arrow {
+  position: absolute;
+  top: 100%;
+  left: var(--gx-tooltip-arrow-x, 50%);
+  margin-left: -8px;
+}
+.gx-icon-tooltip[data-placement='bottom'] .gx-tooltip-arrow {
+  top: auto;
+  bottom: 100%;
+  clip-path: path('M 0 8 A 4 4 0 0 0 2.82843 6.82843 L 7.29289 2.36396 A 1 1 0 0 1 8.70711 2.36396 L 13.1716 6.82843 A 4 4 0 0 0 16 8 Z');
 }
 .gx-icon-tooltip[data-placement='bottom'] {
   transform-origin: var(--gx-tooltip-arrow-x, 50%) top;

@@ -148,13 +148,18 @@ describe('usage detail: AIStack 调用详情 (基本信息, then the stored requ
 
   it('the cost and Token splits of the list name the image parts of a call that has them, and only then', async () => {
     await open()
-    const shown = (test: string) => $$(`[data-test=${test}]`).filter((d) => d.closest<HTMLElement>('[role=tooltip]')!.style.display !== 'none')
+    const shown = (test: string) => $$(`[data-test=${test}]`).filter((d) => d.closest('.gx-tooltip'))
     // hovers one trigger (and leaves the one hovered before)
     let hovered: HTMLElement | null = null
     const open$ = async (row: number, test: string) => {
-      hovered?.dispatchEvent(new MouseEvent('mouseleave', { relatedTarget: document.body }))
-      hovered = tableRows()[row].querySelector<HTMLElement>(`[data-test=${test}]`)!.parentElement!
-      hovered.dispatchEvent(new MouseEvent('mouseenter'))
+      if (hovered) {
+        hovered.dispatchEvent(new MouseEvent('pointerleave', { relatedTarget: document.body }))
+        document.body.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 100, clientY: 100 }))
+      }
+      hovered = tableRows()[row].querySelector<HTMLElement>(`[data-test=${test}]`)!
+      hovered.dispatchEvent(new MouseEvent('pointermove'))
+      const breakdown = test === 'cost-cell' ? 'cost-breakdown' : 'tokens-breakdown'
+      await waitFor(() => shown(breakdown).length === 1)
       await flushPromises()
     }
     const flatText = (e: Element) => e.textContent!.replace(/\s+/g, '')

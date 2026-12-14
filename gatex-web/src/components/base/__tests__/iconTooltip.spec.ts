@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { parse, type Declaration, type Rule } from 'postcss'
 import { h } from 'vue'
 import GxButton from '../GxButton.vue'
 import { resetIconTooltips } from '../internal/iconTooltip'
@@ -8,10 +11,32 @@ const over = (el: Element) => el.dispatchEvent(new MouseEvent('pointerover', { b
 const out = (el: Element, to: Element | null = document.body) => el.dispatchEvent(new MouseEvent('pointerout', { bubbles: true, relatedTarget: to }))
 const bubble = () => $('[data-test=icon-tooltip]')
 const shown = () => !!bubble() && !bubble()!.hidden
+const css = parse(readFileSync(join(__dirname, '..', '..', '..', 'styles', 'components.css'), 'utf8'))
+
+function declarations(selector: string) {
+  const rule = css.nodes.find((node): node is Rule => node.type === 'rule' && node.selector === selector)
+  return Object.fromEntries(rule?.nodes.filter((node): node is Declaration => node.type === 'decl').map((node) => [node.prop, node.value]) ?? [])
+}
+
+function visible(el: HTMLElement) {
+  vi.spyOn(el, 'getBoundingClientRect').mockReturnValue({
+    top: 50, bottom: 70, left: 100, right: 120, width: 20, height: 20, x: 100, y: 50, toJSON: () => ({})
+  })
+  vi.spyOn(el, 'getClientRects').mockReturnValue({ length: 1 } as DOMRectList)
+}
+
+function hidden(el: HTMLElement) {
+  vi.spyOn(el, 'getBoundingClientRect').mockReturnValue({
+    top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0, x: 0, y: 0, toJSON: () => ({})
+  })
+  vi.spyOn(el, 'getClientRects').mockReturnValue({ length: 0 } as DOMRectList)
+}
 
 function iconButton(attrs: Record<string, unknown>) {
   mountReal(GxButton, { props: { variant: 'text', size: 'sm' }, attrs, slots: { icon: () => h('i', { class: 'ic' }) } })
-  return $('button')!
+  const button = $('button')!
+  visible(button)
+  return button
 }
 
 describe('icon-only buttons show the antd tooltip', () => {
@@ -79,9 +104,41 @@ describe('icon-only buttons show the antd tooltip', () => {
     expect(bubble()!.textContent).toBe('收起侧栏')
   })
 
+  it('does not show a trigger that is hidden and renamed during the show delay', () => {
+    const b = iconButton({ 'aria-label': '收起侧栏' })
+    over(b)
+    hidden(b)
+    b.classList.add('md:hidden')
+    b.setAttribute('aria-label', '展开侧栏')
+    vi.advanceTimersByTime(100)
+    expect(shown()).toBe(false)
+  })
+
+  it('hides a shown trigger when it is hidden and renamed, instead of placing its new text at a zero rect', async () => {
+    const b = iconButton({ 'aria-label': '收起侧栏' })
+    over(b)
+    vi.advanceTimersByTime(100)
+    expect(shown()).toBe(true)
+    hidden(b)
+    b.classList.add('md:hidden')
+    b.setAttribute('aria-label', '展开侧栏')
+    await Promise.resolve()
+    expect(shown()).toBe(false)
+  })
+
+  it('still positions a visible trigger from its rendered rect', () => {
+    const b = iconButton({ 'aria-label': '收起侧栏' })
+    over(b)
+    vi.advanceTimersByTime(100)
+    expect(shown()).toBe(true)
+    expect(bubble()!.style.left).toBe('110px')
+    expect(bubble()!.style.top).toBe('38px')
+  })
+
   it('data-gx-tooltip on any element (e.g. the collapsed-sidebar logo) shows it, and out hides it', () => {
     mountReal({ template: '<a href="/" data-gx-tooltip="展开侧栏" aria-label="AIStack">logo</a>' })
     const a = $('a')!
+    visible(a)
     over(a)
     vi.advanceTimersByTime(100)
     expect(shown()).toBe(true)
@@ -89,6 +146,18 @@ describe('icon-only buttons show the antd tooltip', () => {
     out(a)
     vi.advanceTimersByTime(100)
     expect(shown()).toBe(false)
+  })
+
+  it('keeps its arrow out of the content flow and flips it below, independently of Reka arrows', () => {
+    expect(declarations('.gx-icon-tooltip .gx-tooltip-arrow')).toMatchObject({
+      position: 'absolute',
+      top: '100%',
+      left: 'var(--gx-tooltip-arrow-x, 50%)',
+      'margin-left': '-8px'
+    })
+    const bottom = declarations(".gx-icon-tooltip[data-placement='bottom'] .gx-tooltip-arrow")
+    expect(bottom).toMatchObject({ top: 'auto', bottom: '100%' })
+    expect(bottom['clip-path']).toContain('M 0 8')
   })
 
   it('Escape hides it at once', () => {

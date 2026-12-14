@@ -37,7 +37,7 @@
     </QueryFilter>
 
     <div class="flex flex-wrap items-center justify-between gap-2" data-test="kind-filter">
-      <Segmented :model-value="list.applied.value.kind" :options="kindOptions" :label="t('platform.providers.col.access')" @update:model-value="(v) => list.apply({ kind: v as KindFilter })" />
+      <Segmented size="md" :model-value="list.applied.value.kind" :options="kindOptions" :label="t('platform.providers.col.access')" @update:model-value="(v) => list.apply({ kind: v as KindFilter })" />
       <div v-if="list.total.value > 0" class="flex items-center gap-3 text-caption tabular-nums text-fg-muted" data-test="providers-summary">
         <span>{{ t('platform.providers.summaryTotal', { total: list.total.value }) }}</span>
         <span class="inline-flex items-center gap-1.5 text-secondary">
