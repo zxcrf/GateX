@@ -127,7 +127,7 @@ export const fontScale = {
 // 浅色 rgba(197,203,211,0.5)（官方 gray5 50%），暗色 rgba(255,255,255,0.1)（官方 $pt-dark-divider-white-muted）。
 // 注意：输入框/按钮等交互控件边框不在此列（保留 rgba(17,20,24,0.15) 的可交互性强调）。
 export const borderTokens = {
-  light: "rgba(197, 203, 211, 0.5)",
+  light: "#e1e4e8",
   dark: "rgba(255, 255, 255, 0.1)",
 } as const;
 
@@ -151,12 +151,12 @@ export const antdThemeTokens = {
   colorInfo: palette.info[500],
   // 链接色（UI 规范：链接/选中 = brand-600）
   colorLink: palette.primary[600],
-  // 文本（UI 规范：主 --text=ink-900 #1d2127、次 --text-muted=ink-500 #6e7780、弱=ink-400、更弱=ink-300）
+  // 文本（UI 规范：主 --text=ink-900 #1d2127、次=ink-600 #50555e、弱=ink-500 #6e7780、更弱=ink-300）
   colorText: palette.neutral[900],
-  colorTextSecondary: palette.neutral[500],
-  colorTextTertiary: palette.neutral[400],
+  colorTextSecondary: palette.neutral[600],
+  colorTextTertiary: palette.neutral[500],
   colorTextQuaternary: palette.neutral[300],
-  colorTextDescription: palette.neutral[500],
+  colorTextDescription: palette.neutral[600],
   // 边框 / 分割线 / 填充（统一为发丝线，与 TopBar 底边框同源；
   // 同时修正 colorBorderSecondary 原 neutral-300 比主边框更深的语义反转问题）
   colorBorder: borderTokens.light,
@@ -187,14 +187,14 @@ export const antdThemeTokens = {
   colorInfoBg: palette.info[50],
   colorInfoBorder: palette.info[200],
   colorInfoText: palette.info[700],
-  // 占位符文字（UI 规范：--text-muted = ink-500）
-  colorTextPlaceholder: palette.neutral[500],
+  // 占位符文字（与正文清晰分层 = ink-400）
+  colorTextPlaceholder: palette.neutral[400],
   // 下拉/菜单选中项底色（主色 10% 淡蓝）与悬浮底色（中性 100）
   controlItemBgActive: palette.primary[50],
   controlItemBgHover: palette.neutral[100],
   // 提示气泡底色（UI 规范暗色 --bg-tooltip = ink-900）
   colorBgSpotlight: palette.neutral[900],
-  fontFamily: 'Inter, "PingFang SC", "Microsoft YaHei", sans-serif',
+  fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif',
   // 正文基准 13px（UI 决策，与 fontScale.body、design-system.md §2.2 一致；驱动所有 antd 组件字号）
   fontSize: fontScale.body.size,
   // 最小字号下限 12px（UI 决策）：显式钉住 SM 档，防止 antd 按 13 推导出 11px
@@ -259,7 +259,7 @@ export const antdComponentTokens = {
     hoverBorderColor: "rgba(17, 20, 24, 0.3)",
     activeBorderColor: palette.primary[600],
     activeOutlineColor: "transparent",
-    colorTextPlaceholder: palette.neutral[500],
+    colorTextPlaceholder: palette.neutral[400],
     selectorBg: "#ffffff",
     // 下拉面板：选中项淡蓝底（官方 rgba(blue3,0.1)）+ blue2 文字，hover 中性灰底
     optionSelectedBg: palette.primary[50],
@@ -369,10 +369,10 @@ export const antdComponentTokens = {
   // 数据行 48px（13px 正文行高 20 + 上下 padding 14）、单元格左右 16px、行 hover ink-100、边框全部发丝线
   Table: {
     headerBg: palette.neutral[50],
-    headerColor: palette.neutral[500],
+    headerColor: palette.neutral[600],
     borderColor: borderTokens.light,
     headerSplitColor: borderTokens.light,
-    rowHoverBg: palette.neutral[100],
+    rowHoverBg: palette.neutral[50],
     cellPaddingBlock: 14,
     cellPaddingInline: 16,
     // MD/SM 档钉成同值兜底（antd 无 LG 档 token，默认档即基准）：

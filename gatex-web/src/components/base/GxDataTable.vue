@@ -1197,11 +1197,13 @@ tbody .sticky-col {
   background-color: var(--surface);
 }
 
-/* antd Table 单元格（antdComponentTokens.Table）：表头 36px、--table-header-* 色与字重；单元格 --table-cell-padding-block */
+/* antd Table 单元格（antdComponentTokens.Table）：表头 36px / 12px 半粗、--table-header-* 色；单元格 --table-cell-padding-block / 20px 行高 */
 .gx-th {
   height: 36px;
-  font-size: var(--font-size);
+  font-size: var(--font-size-sm);
+  line-height: 16px;
   font-weight: var(--table-header-weight);
+  letter-spacing: 0.01em;
   color: var(--table-header-color);
   background-color: var(--table-header-bg);
 }

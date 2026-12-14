@@ -56,6 +56,8 @@ export default {
   publishFailed: '发布失败',
   delistFailed: '下架失败',
   unreconciled: '待对账',
+  summaryTotal: '共 {total} 条模型与映射',
+  gatewaySynced: '公共网关已同步',
   gateway: {
     drift: '公共网关与目录不一致（{n} 处）',
     lastError: '上次对账失败：{error}',
@@ -178,6 +180,7 @@ export default {
   form: {
     createTitle: '新建模型',
     editTitle: '编辑 {code}',
+    basicSection: '基础信息',
     code: '模型编码',
     codeOrigin: '来自「模型供应商」对外编码',
     codePlaceholder: '请选择模型编码',
@@ -189,6 +192,8 @@ export default {
     platform: '平台',
     displayName: '显示名称',
     vendor: '厂商',
+    vendorPlaceholder: '例如：通义千问、DeepSeek、OpenAI',
+    vendorHint: '用于模型广场按厂商分组展示',
     modelType: '类型',
     contextWindow: '上下文窗口',
     description: '描述',
@@ -196,7 +201,6 @@ export default {
     // The section header carries the unit once, for the billing mode chosen.
     prices: { token: '价格（¥ / 百万 Token）', request: '价格（¥ / 次）' },
     pricePlaceholder: '请输入，不收费填 0',
-    fillCacheZero: '缓存价填 0',
     input_price: '输入',
     output_price: '输出',
     cache_write_price: '缓存写入',

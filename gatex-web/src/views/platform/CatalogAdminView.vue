@@ -47,36 +47,44 @@
       </template>
     </QueryFilter>
 
+    <div class="flex flex-wrap items-center justify-between gap-2 text-caption text-fg-muted" data-test="catalog-summary-bar">
+      <span class="tabular-nums">{{ t('catalogAdmin.summaryTotal', { total: list.total.value }) }}</span>
+      <span v-if="gateway?.available && !gatewayIssue" class="inline-flex items-center gap-1.5 text-secondary">
+        <span class="inline-block h-1.5 w-1.5 rounded-full bg-success-500"></span>
+        <span>{{ t('catalogAdmin.gatewaySynced') }}</span>
+      </span>
+    </div>
+
     <Pane>
       <RowActionsProvider>
-        <div class="flex min-h-0 max-h-full flex-col overflow-hidden rounded-lg border border-border bg-surface" :class="refreshing && 'opacity-60'" :aria-busy="list.loading.value" data-focus-fallback tabindex="-1" data-test="catalog-table">
+        <div class="flex min-h-0 max-h-full flex-col overflow-hidden rounded-lg border border-border bg-surface shadow-card" :class="refreshing && 'opacity-60'" :aria-busy="list.loading.value" data-focus-fallback tabindex="-1" data-test="catalog-table">
         <GxDataTable :columns="columns" :data="list.items.value" :loading="initialLoading" :row-key="rowKey">
           <template #cell-model="{ row }">
-            <span v-if="row.kind === 'alias'" class="flex max-w-[280px] items-center gap-1.5" data-test="row-alias">
-              <span class="truncate font-medium text-fg" :title="row.alias" data-test="row-code">{{ row.alias }}</span>
+            <span v-if="row.kind === 'alias'" class="flex max-w-[300px] items-center gap-1.5" data-test="row-alias">
+              <span class="truncate font-mono font-semibold text-fg" :title="row.alias" data-test="row-code">{{ row.alias }}</span>
               <span class="shrink-0 text-fg-muted" aria-hidden="true">→</span>
-              <span class="truncate text-fg-muted" :title="row.target.code" data-test="row-target">{{ row.target.code }}</span>
+              <span class="truncate font-mono text-fg-muted" :title="row.target.code" data-test="row-target">{{ row.target.code }}</span>
             </span>
             <template v-else>
-              <span class="block max-w-[240px] truncate font-medium text-fg" :title="row.code" data-test="row-code">{{ row.code }}</span>
-              <span v-if="row.version?.display_name && row.version.display_name !== row.code" class="block max-w-[240px] truncate text-caption text-fg-muted">{{ row.version.display_name }}</span>
+              <span class="block max-w-[260px] truncate font-mono font-semibold text-fg" :title="row.code" data-test="row-code">{{ row.code }}</span>
+              <span v-if="modelMetaLine(row)" class="mt-0.5 block max-w-[280px] truncate text-caption text-secondary">{{ modelMetaLine(row) }}</span>
             </template>
           </template>
           <template #cell-kind="{ row }">
             <GxTag :tone="row.kind === 'alias' ? 'brand' : 'neutral'" data-test="row-kind">{{ t(`catalogAdmin.kind.${row.kind}`) }}</GxTag>
           </template>
           <template #cell-platform="{ row }">
-            <span class="whitespace-nowrap">{{ platformName(row.kind === 'alias' ? row.target.platform : row.platform) }}</span>
+            <span class="whitespace-nowrap font-medium text-fg">{{ platformName(row.kind === 'alias' ? row.target.platform : row.platform) }}</span>
           </template>
           <template #cell-price="{ row }">
             <span v-if="row.kind === 'alias'" class="text-fg-muted" data-test="row-price">—</span>
-            <span v-else class="whitespace-nowrap tabular-nums" data-test="row-price">
+            <span v-else class="whitespace-nowrap font-medium tabular-nums text-fg" data-test="row-price">
               <template v-if="priceOf(row).kind === 'token'">
                 {{ t('catalogAdmin.price.token', { input: priceOf(row).input, output: priceOf(row).output }) }}
                 <GxTag v-if="priceOf(row).peak" class="ml-1" :title="t('catalogAdmin.price.peakHint')" data-test="row-peak">{{ t('catalogAdmin.price.peak', { rate: priceOf(row).peak }) }}</GxTag>
               </template>
               <template v-else-if="priceOf(row).kind === 'request'">{{ t('catalogAdmin.price.request', { price: priceOf(row).request }) }}</template>
-              <span v-else class="text-fg-muted">{{ t('catalogAdmin.price.none') }}</span>
+              <span v-else class="font-normal text-fg-muted">{{ t('catalogAdmin.price.none') }}</span>
             </span>
           </template>
           <template #cell-sources="{ row }">
@@ -118,7 +126,7 @@
             <span v-if="row.kind !== 'alias' && row.last_publish_error" class="mt-0.5 block max-w-[280px] truncate text-caption text-danger-700" :title="row.last_publish_error" data-test="row-error">{{ row.last_publish_error }}</span>
           </template>
           <template #cell-updated="{ row }">
-            <span class="whitespace-nowrap tabular-nums">{{ formatDateTime(row.updated_at) }}</span>
+            <span class="whitespace-nowrap text-caption tabular-nums text-fg-muted">{{ formatDateTime(row.updated_at) }}</span>
           </template>
           <template #cell-actions="{ row }">
             <RowActions
@@ -174,14 +182,14 @@ import { enumField, textField } from '@/composables/listFields'
 import { useListPage } from '@/composables/useListPage'
 import { useFeaturesStore } from '@/stores/features'
 import ModelDetailDrawer from '../models/ModelDetailDrawer.vue'
-import { resolveApiBaseUrl } from '../models/callExamples'
+import { formatContextWindow, resolveApiBaseUrl } from '../models/callExamples'
 import CatalogAliasDialog from './catalog/CatalogAliasDialog.vue'
 import CatalogModelDrawer from './catalog/CatalogModelDrawer.vue'
 import CatalogQoSDrawer from './catalog/CatalogQoSDrawer.vue'
 import { priceSummary } from './catalog/catalogForm'
 import { PLATFORMS, platformName } from './providers/labels'
 
-const { t } = useI18n()
+const { t, te } = useI18n()
 const toast = useToast()
 const router = useRouter()
 const features = useFeaturesStore()
@@ -248,6 +256,18 @@ function aliasBadge(s: CatalogAliasState): string {
 }
 
 const priceOf = (row: CatalogListItem) => priceSummary(row.version)
+const modelTypeLabel = (mt: string) => (te(`catalogAdmin.modelType.${mt}`) ? t(`catalogAdmin.modelType.${mt}`) : mt)
+function modelMetaLine(row: CatalogListItem): string {
+  const v = row.version
+  if (!v) return ''
+  const parts: string[] = []
+  if (v.display_name && v.display_name !== row.code) parts.push(v.display_name)
+  if (v.vendor) parts.push(v.vendor)
+  if (v.model_type) parts.push(modelTypeLabel(v.model_type))
+  const ctx = v.context_window ? formatContextWindow(v.context_window) : ''
+  if (ctx) parts.push(ctx)
+  return parts.join(' · ')
+}
 const sourcesOf = (row: CatalogListItem): CatalogSource[] => row.version?.sources ?? []
 const healthyCount = (row: CatalogListItem): number => sourcesOf(row).filter((s) => s.enabled && s.health === 'healthy').length
 const fallbackSourceCount = (row: CatalogListItem): number => sourcesOf(row).filter((s) => s.source_role === 'fallback').length

@@ -627,10 +627,10 @@ input[type='radio'].gx-radio:disabled {
   cursor: pointer;
 }
 
-/* ===== 标签（antd Tag：12px 字、lineHeightSM 1.8 → 21.6px 行高 + 1px 描边 = 23.6px、--tag-radius） ===== */
+/* ===== 标签（antd Tag：12px 字、整数 22px 高度消除了亚像素描边发虚，文字取高对比度 -text 令牌） ===== */
 .gx-tag {
   display: inline-flex;
-  height: calc(var(--font-size-sm) * var(--line-height-sm) + 2px);
+  height: 22px;
   align-items: center;
   gap: 4px;
   white-space: nowrap;
@@ -638,7 +638,8 @@ input[type='radio'].gx-radio:disabled {
   border: 1px solid var(--color-border);
   border-radius: var(--tag-radius);
   font-size: var(--font-size-sm);
-  line-height: var(--line-height-sm);
+  line-height: 16px;
+  font-weight: 500;
 }
 .gx-tag-neutral {
   background: var(--tag-default-bg);
@@ -647,22 +648,22 @@ input[type='radio'].gx-radio:disabled {
 }
 .gx-tag-brand {
   background: var(--color-info-bg);
-  color: var(--color-info);
+  color: var(--color-primary-hover);
   border-color: var(--color-info-border);
 }
 .gx-tag-success {
   background: var(--color-success-bg);
-  color: var(--color-success);
+  color: var(--color-success-text);
   border-color: var(--color-success-border);
 }
 .gx-tag-warning {
   background: var(--color-warning-bg);
-  color: var(--color-warning);
+  color: var(--color-warning-text);
   border-color: var(--color-warning-border);
 }
 .gx-tag-danger {
   background: var(--color-error-bg);
-  color: var(--color-error);
+  color: var(--color-error-text);
   border-color: var(--color-error-border);
 }
 
@@ -1018,7 +1019,7 @@ input[type='radio'].gx-radio:disabled {
   width: 100%;
   border-collapse: collapse;
   font-size: var(--font-size);
-  line-height: var(--line-height);
+  line-height: 20px;
   color: var(--color-text);
 }
 .gx-table > thead > tr > th {
@@ -1027,7 +1028,10 @@ input[type='radio'].gx-radio:disabled {
   padding: 0 var(--table-cell-padding-inline);
   background: var(--table-header-bg);
   color: var(--table-header-color);
+  font-size: var(--font-size-sm);
+  line-height: 16px;
   font-weight: var(--table-header-weight);
+  letter-spacing: 0.01em;
   text-align: start;
   white-space: nowrap;
   border-bottom: 1px solid var(--table-border);
@@ -1119,10 +1123,12 @@ input[type='radio'].gx-radio:disabled {
 .gx-table-plain > tbody > tr:hover > td {
   background: transparent;
 }
-/* GxDataTable 的表头与单元格同 antd Table：13/21（选择器比组件自带的 scoped 规则多一个元素名，确保胜出） */
-.gx-table-root th.gx-th,
+/* GxDataTable 的表头与单元格（整数像素行高，防止亚像素发虚） */
+.gx-table-root th.gx-th {
+  line-height: 16px;
+}
 .gx-table-root td.gx-td {
-  line-height: var(--line-height);
+  line-height: 20px;
 }
 
 /* ===== 描述列表（antd Descriptions small、无边框，AIStack 详情卡片；KeyValue） ===== */
@@ -1394,4 +1400,41 @@ input[type='radio'].gx-radio:disabled {
 }
 .gx-btn-text.gx-btn-dangerous:disabled {
   color: var(--btn-disabled-color);
+}
+
+/* ===== 滑块（模型体验右侧参数面板，全部读取设计令牌） ===== */
+.gx-range {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--border);
+  outline: none;
+  cursor: pointer;
+}
+.gx-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: var(--color-primary);
+  border: 2px solid var(--surface);
+  box-shadow: 0 0 0 1px var(--border-primary);
+  cursor: pointer;
+  transition: transform 0.12s ease, background-color 0.15s ease;
+}
+.gx-range::-webkit-slider-thumb:hover {
+  background: var(--color-primary-hover);
+  transform: scale(1.08);
+}
+.gx-range::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: var(--color-primary);
+  border: 2px solid var(--surface);
+  box-shadow: 0 0 0 1px var(--border-primary);
+  cursor: pointer;
 }

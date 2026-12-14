@@ -88,6 +88,10 @@ async function addSource(name: string) {
 
 const drawerGone = () => waitFor(() => !$('#cf-code'))
 const save = () => click($('[data-test=cf-save]'))
+function fillCachePrices(write = '0', read = '0') {
+  setInput($('#cf-cache_write_price') as HTMLInputElement, write)
+  setInput($('#cf-cache_read_price') as HTMLInputElement, read)
+}
 
 beforeEach(() => {
   useToast().clear()
@@ -593,15 +597,16 @@ describe('the drawer: edit the draft', () => {
     expect(cell('claude-sonnet-5-5', 'row-status')).toBe('已发布')
   })
 
-  it('blocks saving when cache_write_price is blank, and cf-cache-zero fills both cache prices', async () => {
+  it('blocks saving when cache_write_price is blank, omits quick-fill button, and clears error once filled manually', async () => {
     await mount()
     await openEdit('gpt-4o')
+    expect($('[data-test=cf-cache-zero]')).toBeNull()
     save()
     await waitFor(() => $('#cf-cache_write_price')!.getAttribute('aria-invalid') === 'true')
     expect($('[data-test=cf-prices]')!.textContent).toContain('请填写价格，不收费填 0')
     expect(cap.where('PUT', '/catalog/models/2')).toHaveLength(0)
 
-    click($('[data-test=cf-cache-zero]'))
+    fillCachePrices('0', '0')
     await waitFor(() => val('cf-cache_write_price') === '0' && val('cf-cache_read_price') === '0')
     expect($('#cf-cache_write_price')!.getAttribute('aria-invalid')).not.toBe('true')
   })
@@ -680,7 +685,7 @@ describe('the drawer: edit the draft', () => {
     await mount()
     await openEdit('gemini-2.5-pro')
     setMockFault({ method: 'PUT', path: '/gatex/admin/catalog/models/:id', status: 400, body: { code: 400, message: 'invalid', reason: 'GATEX_MODEL_INVALID', data: { field: 'prices.output_price', reason: 'too_large' } }, times: 1 })
-    click($('[data-test=cf-cache-zero]'))
+    fillCachePrices()
     setInput($('#cf-name') as HTMLInputElement, 'Gemini 2.5 Pro (preview)')
     save()
     const prices = () => $('[data-test=cf-prices]')!.textContent!
@@ -703,7 +708,7 @@ describe('the drawer: edit the draft', () => {
     await mount()
     await openEdit('gemini-2.5-pro')
     setMockFault({ method: 'PUT', path: '/gatex/admin/catalog/models/:id', status: 400, body: { code: 400, message: 'invalid', reason: 'GATEX_MODEL_INVALID', data: { field: 'prices.cache_read_price', reason: 'required' } }, times: 1 })
-    click($('[data-test=cf-cache-zero]'))
+    fillCachePrices()
     setInput($('#cf-name') as HTMLInputElement, 'Gemini 2.5 Pro (preview)')
     save()
     await waitFor(() => $('#cf-cache_read_price')!.getAttribute('aria-invalid') === 'true')
@@ -714,7 +719,7 @@ describe('the drawer: edit the draft', () => {
     await mount()
     await openEdit('gpt-4o')
     setMockFault({ method: 'PUT', path: '/gatex/admin/catalog/models/:id', status: 400, body: { code: 400, message: 'unsupported', reason: 'GATEX_MODEL_ACCOUNT_UNSUPPORTED', data: { account_id: 6 } }, times: 1 })
-    click($('[data-test=cf-cache-zero]'))
+    fillCachePrices()
     setInput($('#cf-name') as HTMLInputElement, 'GPT-4o (new)')
     save()
     await waitFor(() => $$('[data-test=cf-source-error]').length > 0)
@@ -730,7 +735,7 @@ describe('the drawer: edit the draft', () => {
     await openEdit('gemini-2.5-pro')
     setMockFault({ method: 'PUT', path: '/gatex/admin/catalog/models/:id', status: 400,
       body: { code: 400, message: 'invalid', reason: 'GATEX_ALIAS_INVALID', data: { field: 'aliases', reason: 'gemini_slash', alias: 'google/Gemini-Old' } }, times: 1 })
-    click($('[data-test=cf-cache-zero]'))
+    fillCachePrices()
     setInput($('#cf-name') as HTMLInputElement, 'Gemini 2.5 Pro (preview)')
     save()
     await waitFor(() => toasts().length > 0)
@@ -774,7 +779,7 @@ describe('the drawer: create', () => {
     setInput($('#cf-name') as HTMLInputElement, 'GPT-4o mini')
     setInput($('#cf-input_price') as HTMLInputElement, '0.15')
     setInput($('#cf-output_price') as HTMLInputElement, '0.6')
-    click($('[data-test=cf-cache-zero]'))
+    fillCachePrices()
     await addSource('openai-main')
     // The account maps gpt-4o: the source calls what it maps to.
     save()
@@ -830,7 +835,7 @@ describe('the drawer: create', () => {
     const peakPrices = () => $('[data-test=cf-peak-prices]')!.textContent!.replace(/\s+/g, ' ').trim()
     expect(peakPrices()).toMatch(/^高峰价（×2，¥ \/ 百万 Token）：/)
     expect($$('[data-test=cf-peak-prices] span').map((e) => e.textContent!.trim())).toEqual(['输入 ¥2', '输出 ¥8', '缓存写入 -', '缓存读取 -'])
-    click($('[data-test=cf-cache-zero]'))
+    fillCachePrices()
     // A third period that overlaps: said on its row, nothing sent.
     click($('[data-test=cf-peak-add]'))
     await waitFor(() => $$('[data-test=cf-peak-period]').length === 3)
@@ -977,7 +982,7 @@ describe('the drawer: create', () => {
     click($$('[role=option]').find((o) => o.textContent!.includes('gpt-5')))
     await waitFor(() => $$('[data-test=cf-fallback-list] li').length === 1)
 
-    click($('[data-test=cf-cache-zero]'))
+    fillCachePrices()
     save()
     await drawerGone()
     const putDraft = cap.where('PUT', '/gatex/admin/catalog/models/2').filter((c) => !c.url.endsWith('/fallback-models'))
@@ -1031,7 +1036,7 @@ describe('the drawer: create', () => {
     await pickCode('claude-new-model')
     setInput($('#cf-input_price') as HTMLInputElement, '1')
     setInput($('#cf-output_price') as HTMLInputElement, '2')
-    click($('[data-test=cf-cache-zero]'))
+    fillCachePrices()
 
     await addSource('anthropic-pool')
     const primaryRow = $$('[data-test=cf-source-list] li')[0]

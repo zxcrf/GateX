@@ -1,71 +1,86 @@
 <template>
   <GxDrawer :show="show" :title="current ? t('platform.providers.form.editTitle', { name: current.name }) : t('platform.providers.onboard.selfHostedTitle')" :width="600" :close-on-click-outside="false" @close="requestClose">
     <form id="self-hosted-form" class="space-y-6" novalidate autocomplete="off" @submit.prevent="submit">
-      <AIStackSource v-if="!current" @pick="onAIStack" />
-      <div class="grid grid-cols-1 gap-x-4 gap-y-6 sm:grid-cols-2">
-        <GxInput id="sh-name" v-model="form.name" :label="t('platform.providers.onboard.modelName')" :error="msg('name')" required maxlength="100" data-test="sh-name" />
-        <GxInput
-          id="sh-upstream"
-          :model-value="form.model.upstream"
-          :label="t('platform.providers.onboard.upstream')"
-          :error="msg('models.0.upstream')"
-          :disabled="form.model.locked"
-          placeholder="Qwen/Qwen3-32B"
-          required
-          maxlength="200"
-          data-test="sh-upstream"
-          @update:model-value="onUpstream"
-        >
-          <template v-if="form.model.locked" #suffix>
-            <span :title="t('platform.providers.onboard.locked')" :aria-label="t('platform.providers.onboard.locked')" role="img" data-test="sh-locked"><GxIcon name="lock" size="14px" /></span>
-          </template>
-        </GxInput>
-        <GxInput id="sh-code" :model-value="form.model.code" :label="t('platform.providers.onboard.code')" :error="msg('models.0.code')" :disabled="form.model.locked" required maxlength="128" data-test="sh-code" @update:model-value="onCode" />
-        <div>
-          <label for="sh-platform" class="gx-form-label"><span class="mr-1 text-danger-500" aria-hidden="true">*</span>{{ t('platform.providers.onboard.protocol') }}</label>
-          <GxSelect id="sh-platform" :model-value="protocol" :options="protocolOptions" :searchable="false" :disabled="(!!current && current.platform !== 'openai') || !!form.aistack" data-test="sh-platform" @update:model-value="onProtocol" />
+      <section class="space-y-4">
+        <h4 class="gx-section-title">{{ t('platform.providers.onboard.sectionConnection') }}</h4>
+        <AIStackSource v-if="!current" @pick="onAIStack" />
+        <div class="grid grid-cols-1 gap-x-4 gap-y-5 sm:grid-cols-2">
+          <GxInput id="sh-name" v-model="form.name" :label="t('platform.providers.onboard.modelName')" :error="msg('name')" required maxlength="100" data-test="sh-name" />
+          <GxInput
+            id="sh-upstream"
+            :model-value="form.model.upstream"
+            :label="t('platform.providers.onboard.upstream')"
+            :error="msg('models.0.upstream')"
+            :disabled="form.model.locked"
+            placeholder="Qwen/Qwen3-32B"
+            required
+            maxlength="200"
+            data-test="sh-upstream"
+            @update:model-value="onUpstream"
+          >
+            <template v-if="form.model.locked" #suffix>
+              <span :title="t('platform.providers.onboard.locked')" :aria-label="t('platform.providers.onboard.locked')" role="img" data-test="sh-locked"><GxIcon name="lock" size="14px" /></span>
+            </template>
+          </GxInput>
+          <GxInput id="sh-code" :model-value="form.model.code" :label="t('platform.providers.onboard.code')" :error="msg('models.0.code')" :disabled="form.model.locked" required maxlength="128" data-test="sh-code" @update:model-value="onCode" />
+          <div>
+            <label for="sh-platform" class="gx-form-label"><span class="mr-1 text-danger-500" aria-hidden="true">*</span>{{ t('platform.providers.onboard.protocol') }}</label>
+            <GxSelect id="sh-platform" :model-value="protocol" :options="protocolOptions" :searchable="false" :disabled="(!!current && current.platform !== 'openai') || !!form.aistack" data-test="sh-platform" @update:model-value="onProtocol" />
+          </div>
+          <GxInput v-if="!form.aistack" id="sh-base-url" v-model="form.base_url" class="sm:col-span-2" :label="t('platform.providers.onboard.baseUrl')" :error="msg('base_url')" placeholder="http://10.0.0.5:8000/v1" required maxlength="500" data-test="sh-base-url" />
+          <GxInput
+            v-if="!form.aistack"
+            id="sh-api-key"
+            v-model="form.api_key"
+            class="sm:col-span-2"
+            type="password"
+            autocomplete="new-password"
+            :label="t('platform.providers.form.apiKey')"
+            :placeholder="current ? t('platform.providers.form.apiKeyKeep') : undefined"
+            :error="msg('api_key')"
+            :required="!current && !isPassthrough"
+            maxlength="2000"
+            data-test="sh-api-key"
+          />
         </div>
-        <GxInput v-if="!form.aistack" id="sh-base-url" v-model="form.base_url" class="sm:col-span-2" :label="t('platform.providers.onboard.baseUrl')" :error="msg('base_url')" placeholder="http://10.0.0.5:8000/v1" required maxlength="500" data-test="sh-base-url" />
-        <GxInput
-          v-if="!form.aistack"
-          id="sh-api-key"
-          v-model="form.api_key"
-          class="sm:col-span-2"
-          type="password"
-          autocomplete="new-password"
-          :label="t('platform.providers.form.apiKey')"
-          :placeholder="current ? t('platform.providers.form.apiKeyKeep') : undefined"
-          :error="msg('api_key')"
-          :required="!current && !isPassthrough"
-          maxlength="2000"
-          data-test="sh-api-key"
-        />
-        <div>
-          <label for="sh-type" class="gx-form-label">{{ t('catalogAdmin.form.modelType') }}</label>
-          <GxSelect id="sh-type" v-model="form.model.model_type" :options="typeOptions" :searchable="false" />
+      </section>
+
+      <section class="space-y-4 border-t border-border pt-4">
+        <h4 class="gx-section-title">{{ t('platform.providers.onboard.sectionSpecs') }}</h4>
+        <div class="grid grid-cols-1 gap-x-4 gap-y-5 sm:grid-cols-2">
+          <div>
+            <label for="sh-type" class="gx-form-label">{{ t('catalogAdmin.form.modelType') }}</label>
+            <GxSelect id="sh-type" v-model="form.model.model_type" :options="typeOptions" :searchable="false" />
+          </div>
+          <GxInput id="sh-context" v-model="form.model.context_window" :label="t('catalogAdmin.form.contextWindow')" :error="msg('models.0.context_window')" inputmode="numeric" placeholder="32768" data-test="sh-context" />
         </div>
-        <GxInput id="sh-context" v-model="form.model.context_window" :label="t('catalogAdmin.form.contextWindow')" :error="msg('models.0.context_window')" inputmode="numeric" placeholder="32768" data-test="sh-context" />
-        <div class="grid grid-cols-1 gap-x-4 gap-y-6 sm:col-span-2 sm:grid-cols-3">
-          <GxInput id="sh-priority" v-model="form.priority" :label="t('platform.providers.form.priority')" :error="msg('priority')" inputmode="numeric" required data-test="sh-priority" />
-          <GxInput id="sh-load-factor" v-model="form.load_factor" :label="t('platform.providers.form.loadFactor')" :error="msg('load_factor')" :placeholder="t('platform.providers.onboard.weightDefault')" inputmode="numeric" data-test="sh-load-factor" />
-          <GxInput id="sh-concurrency" v-model="form.concurrency" :label="t('platform.providers.form.concurrency')" :error="msg('concurrency')" inputmode="numeric" required data-test="sh-concurrency" />
+      </section>
+
+      <section class="space-y-4 border-t border-border pt-4">
+        <h4 class="gx-section-title">{{ t('platform.providers.onboard.sectionScheduling') }}</h4>
+        <div class="grid grid-cols-1 gap-x-4 gap-y-5 sm:grid-cols-2">
+          <div class="grid grid-cols-1 gap-x-4 gap-y-5 sm:col-span-2 sm:grid-cols-3">
+            <GxInput id="sh-priority" v-model="form.priority" :label="t('platform.providers.form.priority')" :error="msg('priority')" inputmode="numeric" required data-test="sh-priority" />
+            <GxInput id="sh-load-factor" v-model="form.load_factor" :label="t('platform.providers.form.loadFactor')" :error="msg('load_factor')" :placeholder="t('platform.providers.onboard.weightDefault')" inputmode="numeric" data-test="sh-load-factor" />
+            <GxInput id="sh-concurrency" v-model="form.concurrency" :label="t('platform.providers.form.concurrency')" :error="msg('concurrency')" inputmode="numeric" required data-test="sh-concurrency" />
+          </div>
+          <div>
+            <label for="sh-region" class="gx-form-label">{{ t('platform.providers.onboard.region') }}</label>
+            <GxSelect id="sh-region" v-model="form.region" :options="regionOptions" :searchable="false" data-test="sh-region" />
+          </div>
+          <div>
+            <label for="sh-tier" class="gx-form-label">{{ t('platform.providers.onboard.performanceTier') }}</label>
+            <GxSelect id="sh-tier" v-model="form.performance_tier" :options="tierOptions" :searchable="false" data-test="sh-tier" />
+          </div>
+          <GxInput id="sh-ttft-p99" v-model="form.ttft_p99_threshold_ms" :label="t('platform.providers.onboard.ttftP99ThresholdMs')" :error="msg('ttft_p99_threshold_ms')" :placeholder="t('platform.providers.onboard.ttftP99Placeholder')" inputmode="numeric" data-test="sh-ttft-p99" />
+          <GxInput id="sh-data-level" v-model="form.max_data_level" :label="t('platform.providers.onboard.maxDataLevel')" :error="msg('max_data_level')" :placeholder="t('platform.providers.onboard.maxDataLevelPlaceholder')" inputmode="numeric" data-test="sh-data-level" />
+          <GxInput id="sh-metrics" v-model="form.metrics_url" class="sm:col-span-2" :label="t('platform.providers.onboard.metricsUrl')" :error="msg('metrics_url')" placeholder="http://10.0.0.5:8000/metrics" maxlength="500" data-test="sh-metrics" />
+          <label v-if="takesFillMissingUser(form.platform, form.openai_protocol)" class="gx-check-label sm:col-span-2">
+            <GxToggle v-model="form.fill_missing_user" data-test="sh-fill-user" />
+            {{ t('platform.providers.onboard.fillMissingUser') }}
+          </label>
         </div>
-        <div>
-          <label for="sh-region" class="gx-form-label">{{ t('platform.providers.onboard.region') }}</label>
-          <GxSelect id="sh-region" v-model="form.region" :options="regionOptions" :searchable="false" data-test="sh-region" />
-        </div>
-        <div>
-          <label for="sh-tier" class="gx-form-label">{{ t('platform.providers.onboard.performanceTier') }}</label>
-          <GxSelect id="sh-tier" v-model="form.performance_tier" :options="tierOptions" :searchable="false" data-test="sh-tier" />
-        </div>
-        <GxInput id="sh-ttft-p99" v-model="form.ttft_p99_threshold_ms" :label="t('platform.providers.onboard.ttftP99ThresholdMs')" :error="msg('ttft_p99_threshold_ms')" :placeholder="t('platform.providers.onboard.ttftP99Placeholder')" inputmode="numeric" data-test="sh-ttft-p99" />
-        <GxInput id="sh-data-level" v-model="form.max_data_level" :label="t('platform.providers.onboard.maxDataLevel')" :error="msg('max_data_level')" :placeholder="t('platform.providers.onboard.maxDataLevelPlaceholder')" inputmode="numeric" data-test="sh-data-level" />
-        <GxInput id="sh-metrics" v-model="form.metrics_url" class="sm:col-span-2" :label="t('platform.providers.onboard.metricsUrl')" :error="msg('metrics_url')" placeholder="http://10.0.0.5:8000/metrics" maxlength="500" data-test="sh-metrics" />
-        <label v-if="takesFillMissingUser(form.platform, form.openai_protocol)" class="gx-check-label sm:col-span-2">
-          <GxToggle v-model="form.fill_missing_user" data-test="sh-fill-user" />
-          {{ t('platform.providers.onboard.fillMissingUser') }}
-        </label>
-      </div>
+      </section>
 
       <ConnectionTest v-if="current && !storedPassthrough" :key="current.id" :autorun="created" :account-id="current.id" :models="current.provider.models.map((m) => m.code)" :needs-recovery="current.provider.needs_recovery" @changed="onChanged" />
     </form>

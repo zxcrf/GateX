@@ -75,8 +75,8 @@ export default {
         modal: '0 0 0 1px var(--border), 0 24px 64px rgba(15, 23, 42, 0.2)'
       },
       fontFamily: {
-        sans: ['"Inter"', '"PingFang SC"', '"Microsoft YaHei"', 'system-ui', 'sans-serif'],
-        mono: ['"JetBrains Mono"', '"Menlo"', 'monospace']
+        sans: ['"Inter"', '-apple-system', 'BlinkMacSystemFont', '"PingFang SC"', '"Hiragino Sans GB"', '"Microsoft YaHei"', 'system-ui', 'sans-serif'],
+        mono: ['"JetBrains Mono"', 'ui-monospace', 'SFMono-Regular', '"SF Mono"', 'Menlo', 'Monaco', 'Consolas', 'monospace']
       },
       spacing: {
         sidebar: '240px',

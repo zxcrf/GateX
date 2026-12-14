@@ -1,5 +1,5 @@
 <template>
-  <Page>
+  <Page fill>
     <QueryFilter @search="list.search" @reset="list.reset()">
       <QueryField :label="t('platform.providers.filter.search')">
         <template #default="{ id }">
@@ -36,80 +36,106 @@
       </template>
     </QueryFilter>
 
-    <div class="mb-3" data-test="kind-filter">
+    <div class="flex flex-wrap items-center justify-between gap-2" data-test="kind-filter">
       <Segmented :model-value="list.applied.value.kind" :options="kindOptions" :label="t('platform.providers.col.access')" @update:model-value="(v) => list.apply({ kind: v as KindFilter })" />
+      <div v-if="list.total.value > 0" class="flex items-center gap-3 text-caption tabular-nums text-fg-muted" data-test="providers-summary">
+        <span>{{ t('platform.providers.summaryTotal', { total: list.total.value }) }}</span>
+        <span class="inline-flex items-center gap-1.5 text-secondary">
+          <span class="inline-block h-1.5 w-1.5 rounded-full bg-success-500" aria-hidden="true" />
+          <span>{{ t('platform.providers.summarySchedulable', { n: schedulablePageCount }) }}</span>
+        </span>
+      </div>
     </div>
 
-    <RowActionsProvider>
-      <div class="overflow-hidden rounded-lg border border-border bg-surface" :class="refreshing && 'opacity-60'" :aria-busy="list.loading.value" data-focus-fallback tabindex="-1" data-test="providers-table">
-        <GxDataTable
-          :columns="columns"
-          :data="list.items.value"
-          :loading="initialLoading"
-          row-key="id"
-          server-side-sort
-          :default-sort-key="list.sort.value.by"
-          :default-sort-order="list.sort.value.order"
-          @sort="(k, o) => list.setSort(k, o)"
-        >
-          <template #cell-name="{ row }">
-            <span class="block max-w-[180px] truncate font-medium text-fg" :title="row.name">{{ row.name }}</span>
-          </template>
-          <template #cell-access="{ row }">
-            <div class="whitespace-nowrap" data-test="row-access" :data-kind="row.provider.kind">
-              <GxTag tone="brand">{{ t(`platform.providers.kind.${row.provider.kind}`) }}</GxTag>
-              <span v-if="row.provider.kind === 'vendor' && row.provider.vendor_name" class="mt-0.5 block max-w-[140px] truncate text-fg" :title="row.provider.vendor_name">{{ row.provider.vendor_name }}</span>
-            </div>
-          </template>
-          <template #cell-models="{ row }">
-            <div v-if="row.provider.models.length" class="flex max-w-[220px] flex-wrap gap-1" data-test="row-models">
-              <GxTag v-for="m in row.provider.models.slice(0, 2)" :key="m.code">{{ m.code }}</GxTag>
-              <GxTag v-if="row.provider.models.length > 2" :title="row.provider.models.slice(2).map((m: ProviderModel) => m.code).join('、')">+{{ row.provider.models.length - 2 }}</GxTag>
-            </div>
-            <span v-else class="text-fg-muted">-</span>
-          </template>
-          <template #cell-kind="{ row }">
-            <span class="whitespace-nowrap text-fg">{{ platformName(row.platform) }}</span>
-            <span class="block text-caption text-fg-muted">{{ typeName(row.type) }}</span>
-          </template>
-          <template #cell-status="{ row }">
-            <div class="space-y-0.5" data-test="row-status" :title="statusTip(row)">
-              <div><GxStatusBadge :status="badgeOf(runtimeOf(row).kind)" :label="t(`platform.providers.runtime.${runtimeOf(row).kind}`)" /></div>
-              <span v-if="runtimeOf(row).until" class="block text-caption tabular-nums text-fg-muted" data-test="row-until">{{ t('platform.providers.until', { time: formatDateTime(runtimeOf(row).until) }) }}</span>
-              <span v-if="row.temp_unschedulable_reason && runtimeOf(row).kind === 'temp_unschedulable'" class="block max-w-[200px] truncate text-caption text-fg-muted" :title="row.temp_unschedulable_reason">{{ row.temp_unschedulable_reason }}</span>
-              <GxStatusBadge v-for="m in modelLimits(row)" :key="m.model" status="warning" :label="m.model" class="mr-1" data-test="model-limit" :title="t('platform.providers.until', { time: formatDateTime(m.until) })" />
-              <span v-if="row.error_message" class="block max-w-[220px] truncate text-caption text-danger-500" :title="row.error_message" data-test="row-error">{{ row.error_message }}</span>
-            </div>
-          </template>
-          <template #cell-schedulable="{ row }">
-            <GxToggle :model-value="row.schedulable" :disabled="busy.has(row.id)" :aria-label="t('platform.providers.schedulableOf', { name: row.name })" data-test="row-schedulable" @update:model-value="(v) => toggleSchedulable(row, v)" />
-          </template>
-          <template #cell-groups="{ row }">
-            <div v-if="row.groups?.length" class="flex max-w-[200px] flex-wrap gap-1" data-test="row-groups">
-              <GxTag v-for="g in row.groups.slice(0, 2)" :key="g.id">{{ g.name }}</GxTag>
-              <GxTag v-if="row.groups.length > 2" :title="row.groups.slice(2).map((g: AccountGroup) => g.name).join('、')">+{{ row.groups.length - 2 }}</GxTag>
-            </div>
-            <span v-else class="text-fg-muted" data-test="row-no-group">{{ t('platform.providers.noGroup') }}</span>
-          </template>
-          <template #cell-routing="{ row }">
-            <div class="flex flex-wrap items-center gap-1 whitespace-nowrap" data-test="row-routing">
-              <GxTag :tone="(row.provider.region || 'internal') === 'external' ? 'warning' : 'neutral'">{{ t(`platform.providers.region.${row.provider.region || 'internal'}`) }}</GxTag>
-              <GxTag v-if="row.provider.performance_tier === 'fast'" tone="brand">{{ t('platform.providers.tier.fast') }}</GxTag>
-            </div>
-          </template>
-          <template #cell-priority="{ row }"><span class="tabular-nums">{{ row.priority }}</span></template>
-          <template #cell-concurrency="{ row }"><span class="whitespace-nowrap tabular-nums">{{ row.current_concurrency ?? 0 }} / {{ row.concurrency }}</span></template>
-          <template #cell-actions="{ row }">
-            <RowActions :inline="{ key: 'edit', label: t('platform.providers.edit'), icon: 'pencil' }" :items="menuItems(row)" :handler="(k) => onAction(k, row)" />
-          </template>
-          <template #empty>
-            <TableEmpty :error="list.error.value" :filtered="list.filtered.value" :title="t('platform.providers.empty')" @retry="list.reload" @reset="list.reset()" />
+    <Pane>
+      <RowActionsProvider>
+        <div class="flex min-h-0 max-h-full flex-col overflow-hidden rounded-lg border border-border bg-surface shadow-card" :class="refreshing && 'opacity-60'" :aria-busy="list.loading.value" data-focus-fallback tabindex="-1" data-test="providers-table">
+          <GxDataTable
+            :columns="columns"
+            :data="list.items.value"
+            :loading="initialLoading"
+            row-key="id"
+            server-side-sort
+            :default-sort-key="list.sort.value.by"
+            :default-sort-order="list.sort.value.order"
+            @sort="(k, o) => list.setSort(k, o)"
+          >
+            <template #cell-name="{ row }">
+              <span class="block max-w-[180px] truncate font-semibold text-fg" :title="row.name">{{ row.name }}</span>
+            </template>
+            <template #cell-access="{ row }">
+              <div class="whitespace-nowrap" data-test="row-access" :data-kind="row.provider.kind">
+                <GxTag :tone="row.provider.kind === 'vendor' ? 'brand' : 'neutral'">{{ t(`platform.providers.kind.${row.provider.kind}`) }}</GxTag>
+                <span v-if="row.provider.kind === 'vendor' && row.provider.vendor_name" class="mt-1 block max-w-[140px] truncate text-caption text-secondary" :title="row.provider.vendor_name">{{ row.provider.vendor_name }}</span>
+              </div>
+            </template>
+            <template #cell-models="{ row }">
+              <div v-if="row.provider.models.length" class="flex max-w-[230px] flex-wrap items-center gap-1" data-test="row-models">
+                <code v-for="m in row.provider.models.slice(0, 2)" :key="m.code" class="inline-flex h-[22px] items-center rounded border border-border bg-canvas px-1.5 font-mono text-caption text-fg">{{ m.code }}</code>
+                <GxTooltip
+                  v-if="row.provider.models.length > 2"
+                  class="!ml-0"
+                  :content="row.provider.models.slice(2).map((m: ProviderModel) => m.code).join('、')"
+                  width-class="max-w-xs w-max"
+                >
+                  <template #trigger>
+                    <span class="inline-flex h-[22px] cursor-help items-center rounded border border-border bg-canvas px-1.5 font-mono text-caption font-medium text-fg-muted" :title="row.provider.models.slice(2).map((m: ProviderModel) => m.code).join('、')">+{{ row.provider.models.length - 2 }}</span>
+                  </template>
+                </GxTooltip>
+              </div>
+              <span v-else class="text-fg-muted">-</span>
+            </template>
+            <template #cell-kind="{ row }">
+              <span class="whitespace-nowrap font-medium text-fg">{{ platformName(row.platform) }}</span>
+              <span class="mt-0.5 block text-caption text-fg-muted">{{ typeName(row.type) }}</span>
+            </template>
+            <template #cell-status="{ row }">
+              <div class="space-y-0.5" data-test="row-status" :title="statusTip(row)">
+                <div><GxStatusBadge :status="badgeOf(runtimeOf(row).kind)" :label="t(`platform.providers.runtime.${runtimeOf(row).kind}`)" /></div>
+                <span v-if="runtimeOf(row).until" class="block text-caption tabular-nums text-fg-muted" data-test="row-until">{{ t('platform.providers.until', { time: formatDateTime(runtimeOf(row).until) }) }}</span>
+                <span v-if="row.temp_unschedulable_reason && runtimeOf(row).kind === 'temp_unschedulable'" class="block max-w-[200px] truncate text-caption text-fg-muted" :title="row.temp_unschedulable_reason">{{ row.temp_unschedulable_reason }}</span>
+                <GxStatusBadge v-for="m in modelLimits(row)" :key="m.model" status="warning" :label="m.model" class="mr-1" data-test="model-limit" :title="t('platform.providers.until', { time: formatDateTime(m.until) })" />
+                <span v-if="row.error_message" class="block max-w-[220px] truncate text-caption text-danger-700" :title="row.error_message" data-test="row-error">{{ row.error_message }}</span>
+              </div>
+            </template>
+            <template #cell-schedulable="{ row }">
+              <GxToggle :model-value="row.schedulable" :disabled="busy.has(row.id)" :aria-label="t('platform.providers.schedulableOf', { name: row.name })" data-test="row-schedulable" @update:model-value="(v) => toggleSchedulable(row, v)" />
+            </template>
+            <template #cell-groups="{ row }">
+              <div v-if="row.groups?.length" class="flex max-w-[200px] flex-wrap items-center gap-1" data-test="row-groups">
+                <span v-for="g in row.groups.slice(0, 2)" :key="g.id" class="inline-flex h-[22px] items-center rounded bg-surface-2 px-1.5 text-caption font-medium text-secondary">{{ g.name }}</span>
+                <span v-if="row.groups.length > 2" class="inline-flex h-[22px] items-center rounded bg-surface-2 px-1.5 text-caption text-fg-muted" :title="row.groups.slice(2).map((g: AccountGroup) => g.name).join('、')">+{{ row.groups.length - 2 }}</span>
+              </div>
+              <span v-else class="text-caption text-fg-muted" data-test="row-no-group">{{ t('platform.providers.noGroup') }}</span>
+            </template>
+            <template #cell-routing="{ row }">
+              <div class="flex flex-wrap items-center gap-1.5 whitespace-nowrap" data-test="row-routing">
+                <GxTag v-if="(row.provider.region || 'internal') === 'external'" tone="warning">{{ t('platform.providers.region.external') }}</GxTag>
+                <span v-else class="inline-flex items-center gap-1.5 text-caption text-secondary">
+                  <span class="inline-block h-1.5 w-1.5 rounded-full bg-ink-300" aria-hidden="true" />
+                  <span>{{ t('platform.providers.region.internal') }}</span>
+                </span>
+                <GxTag v-if="row.provider.performance_tier === 'fast'" tone="brand">{{ t('platform.providers.tier.fast') }}</GxTag>
+              </div>
+            </template>
+            <template #cell-priority="{ row }"><span class="font-medium tabular-nums text-fg">{{ row.priority }}</span></template>
+            <template #cell-concurrency="{ row }">
+              <span class="whitespace-nowrap tabular-nums">
+                <span class="font-medium text-fg">{{ row.current_concurrency ?? 0 }}</span><span class="text-fg-muted"> / </span><span class="text-secondary">{{ row.concurrency }}</span>
+              </span>
+            </template>
+            <template #cell-actions="{ row }">
+              <RowActions :inline="{ key: 'edit', label: t('platform.providers.edit'), icon: 'pencil' }" :items="menuItems(row)" :handler="(k) => onAction(k, row)" />
+            </template>
+            <template #empty>
+              <TableEmpty :error="list.error.value" :filtered="list.filtered.value" :title="t('platform.providers.empty')" @retry="list.reload" @reset="list.reset()" />
 
-          </template>
-        </GxDataTable>
-        <GxPagination v-if="list.total.value > 0" :total="list.total.value" :page="list.page.value" :page-size="list.pageSize.value" @update:page="list.setPage" @update:page-size="list.setPageSize" />
-      </div>
-    </RowActionsProvider>
+            </template>
+          </GxDataTable>
+          <GxPagination v-if="list.total.value > 0" class="shrink-0" :total="list.total.value" :page="list.page.value" :page-size="list.pageSize.value" @update:page="list.setPage" @update:page-size="list.setPageSize" />
+        </div>
+      </RowActionsProvider>
+    </Pane>
 
     <SelfHostedDrawer :show="drawer === 'self_hosted'" :editing="editing" @close="closeDrawer" @saved="onSaved" />
     <VendorDrawer :show="drawer === 'vendor'" :editing="editing" @close="closeDrawer" @saved="onSaved" />
@@ -124,8 +150,8 @@ import { ACCOUNT_SORTS, deleteAccount, setAccountSchedulable, type AccountGroup,
 import { errorMessage } from '@/api/errors'
 import { listProviders, PROVIDER_KINDS, PROVIDER_PLATFORMS, recoverProvider, type ProviderItem, type ProviderKind, type ProviderModel, type ProviderPlatform } from '@/api/providers'
 import { listAllGroups } from '@/api/team'
-import { GxButton, GxDataTable, GxDropdown, GxInput, GxPagination, GxSelect, GxStatusBadge, GxTag, GxToggle, useToast, type Column } from '@/components/base'
-import { formatDateTime, Page, QueryField, QueryFilter, RowActions, RowActionsProvider, Segmented, TableEmpty, type RowMenuItem } from '@/components/house'
+import { GxButton, GxDataTable, GxDropdown, GxInput, GxPagination, GxSelect, GxStatusBadge, GxTag, GxToggle, GxTooltip, useToast, type Column } from '@/components/base'
+import { formatDateTime, Page, Pane, QueryField, QueryFilter, RowActions, RowActionsProvider, Segmented, TableEmpty, type RowMenuItem } from '@/components/house'
 import { GxIcon } from '@/components/icons'
 import { useAsyncResource } from '@/composables/useAsyncResource'
 import { enumField, textField } from '@/composables/listFields'
@@ -168,6 +194,7 @@ const list = useListPage({
 
 const initialLoading = computed(() => list.loading.value && list.items.value.length === 0)
 const refreshing = computed(() => list.loading.value && list.items.value.length > 0)
+const schedulablePageCount = computed(() => list.items.value.filter((x) => x.schedulable).length)
 
 const columns = computed<Column[]>(() => [
   { key: 'name', label: t('platform.providers.col.name'), sortable: true },

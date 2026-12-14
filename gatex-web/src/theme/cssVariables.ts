@@ -203,8 +203,8 @@ const components = {
   '--tabs-item-hover': c.Tabs.itemHoverColor,
 
   '--tag-radius': px(c.Tag.borderRadiusSM),
-  '--tag-default-bg': d.colorFillQuaternary,
-  '--tag-default-color': d.colorText,
+  '--tag-default-bg': palette.neutral[50],
+  '--tag-default-color': palette.neutral[700],
 
   '--dropdown-radius': px(c.Dropdown.borderRadiusLG),
 

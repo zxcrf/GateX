@@ -15,16 +15,14 @@
       </GxAlert>
 
       <section>
-        <div class="gx-form-item grid grid-cols-1 gap-x-4 gap-y-6 sm:grid-cols-2">
+        <h4 class="gx-section-title mb-3">{{ t('catalogAdmin.form.basicSection') }}</h4>
+        <div class="gx-form-item grid grid-cols-1 gap-x-4 gap-y-5 sm:grid-cols-2">
           <div>
             <label for="cf-platform" class="gx-form-label"><span class="mr-1 text-danger-500" aria-hidden="true">*</span>{{ t('catalogAdmin.form.platform') }}</label>
             <GxSelect id="cf-platform" :model-value="form.platform" :options="platformOptions" :disabled="locked" searchable @update:model-value="(v) => onPlatform(String(v))" />
           </div>
           <div>
-            <div class="flex items-baseline justify-between gap-2">
-              <label for="cf-code" class="gx-form-label"><span class="mr-1 text-danger-500" aria-hidden="true">*</span>{{ t('catalogAdmin.form.code') }}</label>
-              <span class="text-caption text-fg-muted" data-test="cf-code-origin">{{ t('catalogAdmin.form.codeOrigin') }}</span>
-            </div>
+            <label for="cf-code" class="gx-form-label"><span class="mr-1 text-danger-500" aria-hidden="true">*</span>{{ t('catalogAdmin.form.code') }}</label>
             <GxSelect
               id="cf-code"
               :model-value="form.code || null"
@@ -40,12 +38,13 @@
               <template #selected>{{ form.code || codePlaceholder }}</template>
             </GxSelect>
             <p v-if="msg('code')" class="gx-form-error" data-test="cf-code-error">{{ msg('code') }}</p>
-            <p v-else-if="!locked && candidates.data.value !== null && !providerCodes.some((x) => !x.orphan)" class="mt-1 text-caption text-warning-600" data-test="cf-code-no-providers">
+            <p v-else-if="!locked && candidates.data.value !== null && !providerCodes.some((x) => !x.orphan)" class="mt-1 text-caption text-warning-700" data-test="cf-code-no-providers">
               {{ t('catalogAdmin.form.codeNoProviders') }}
             </p>
+            <p class="mt-1 text-caption text-fg-muted" data-test="cf-code-origin">{{ t('catalogAdmin.form.codeOrigin') }}</p>
           </div>
           <GxInput id="cf-name" v-model="form.display_name" :label="t('catalogAdmin.form.displayName')" :error="msg('display_name')" maxlength="100" autocomplete="off" />
-          <GxInput id="cf-vendor" v-model="form.vendor" :label="t('catalogAdmin.form.vendor')" :error="msg('vendor')" maxlength="64" autocomplete="off" />
+          <GxInput id="cf-vendor" v-model="form.vendor" :label="t('catalogAdmin.form.vendor')" :placeholder="t('catalogAdmin.form.vendorPlaceholder')" :hint="t('catalogAdmin.form.vendorHint')" :error="msg('vendor')" maxlength="64" autocomplete="off" />
           <div>
             <label for="cf-type" class="gx-form-label">{{ t('catalogAdmin.form.modelType') }}</label>
             <GxSelect id="cf-type" :model-value="form.model_type" :options="typeOptions" :searchable="false" @update:model-value="(v) => (form.model_type = v as ModelType)" />
@@ -57,18 +56,15 @@
 
       <section class="space-y-3 border-t border-border pt-4" data-test="cf-prices">
         <div class="flex flex-wrap items-center justify-between gap-2">
-          <span class="text-body font-medium text-fg" data-test="cf-prices-title">{{ t(form.billing_mode === 'token' ? 'catalogAdmin.form.prices.token' : 'catalogAdmin.form.prices.request') }}</span>
-          <div class="flex flex-wrap items-center gap-2">
-            <GxButton v-if="form.billing_mode === 'token'" size="sm" data-test="cf-cache-zero" @click="fillCacheZero">{{ t('catalogAdmin.form.fillCacheZero') }}</GxButton>
-            <Segmented v-model="form.billing_mode" :label="t('catalogAdmin.form.billing')" :options="billingOptions" />
-          </div>
+          <h4 class="gx-section-title" data-test="cf-prices-title">{{ t(form.billing_mode === 'token' ? 'catalogAdmin.form.prices.token' : 'catalogAdmin.form.prices.request') }}</h4>
+          <Segmented v-model="form.billing_mode" :label="t('catalogAdmin.form.billing')" :options="billingOptions" />
         </div>
-        <div v-if="form.billing_mode === 'token'" class="grid grid-cols-2 gap-x-3 gap-y-6">
+        <div v-if="form.billing_mode === 'token'" class="grid grid-cols-2 gap-x-3 gap-y-5">
           <GxInput v-for="k in TOKEN_PRICE_KEYS" :id="`cf-${k}`" :key="k" v-model="form.token[k]" :label="t(`catalogAdmin.form.${k}`)" :error="msg(k)" required inputmode="decimal" :placeholder="t('catalogAdmin.form.pricePlaceholder')" autocomplete="off" :data-test="`cf-${k}`" />
         </div>
 
         <!-- 峰谷定价: the prices above are the off-peak ones; a call within a period is billed at its multiplier. -->
-        <div v-if="form.billing_mode === 'token'" class="space-y-3 rounded border border-border p-3" data-test="cf-peak">
+        <div v-if="form.billing_mode === 'token'" class="space-y-3 rounded-lg border border-border bg-canvas p-3.5" data-test="cf-peak">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <span class="flex items-center gap-2">
               <GxToggle :model-value="form.peak.enabled" :aria-label="t('catalogAdmin.form.peak.title')" data-test="cf-peak-toggle" @update:model-value="setPeak" />
@@ -125,7 +121,7 @@
 
       <section class="space-y-3 border-t border-border pt-4" data-test="cf-sources">
         <div>
-          <span class="block text-body font-medium text-fg">{{ t('catalogAdmin.form.primarySources') }}</span>
+          <h4 class="gx-section-title">{{ t('catalogAdmin.form.primarySources') }}</h4>
           <p class="mt-0.5 text-caption text-fg-muted">{{ t('catalogAdmin.form.primarySourcesHint') }}</p>
         </div>
         <GxAlert v-if="candidates.error.value" type="warning" data-test="cf-candidates-error">
@@ -135,7 +131,7 @@
         <GxAlert v-if="form.sources.length && !hasEnabledPrimary" type="warning" data-test="cf-no-primary-warning">
           <span>{{ t('catalogAdmin.form.noPrimaryWarning') }}</span>
         </GxAlert>
-        <ul v-if="primarySources.length" class="divide-y divide-border rounded border border-border" data-test="cf-source-list">
+        <ul v-if="primarySources.length" class="divide-y divide-border rounded-lg border border-border bg-canvas" data-test="cf-source-list">
           <li v-for="entry in primarySources" :key="entry.source.account_id" class="space-y-3 px-3 py-3" :data-account="entry.source.account_id">
             <div class="flex items-center justify-between gap-2">
               <span class="flex min-w-0 items-center gap-1.5 text-body font-medium text-fg">
@@ -182,7 +178,7 @@
         <div class="flex items-start justify-between gap-3">
           <div class="min-w-0">
             <div class="flex items-center gap-2">
-              <span class="text-body font-medium text-fg">{{ t('catalogAdmin.form.fallbackSection') }}</span>
+              <h4 class="gx-section-title">{{ t('catalogAdmin.form.fallbackSection') }}</h4>
               <span class="text-caption text-fg-muted" data-test="cf-fallback-status">
                 {{ fallbackConfigCount > 0 ? t('catalogAdmin.form.fallbackConfigured', { n: fallbackConfigCount }) : t('catalogAdmin.form.fallbackUnconfigured') }}
               </span>
@@ -200,7 +196,7 @@
           </button>
         </div>
 
-        <div v-if="fallbackExpanded" class="space-y-4 rounded border border-border p-3.5" data-test="cf-fallback-body">
+        <div v-if="fallbackExpanded" class="space-y-4 rounded-lg border border-border bg-canvas p-3.5" data-test="cf-fallback-body">
           <div class="space-y-3" data-test="cf-fallback-sources">
             <div>
               <span class="block text-body font-medium text-fg">{{ t('catalogAdmin.form.sameModelFallback') }}</span>
@@ -531,11 +527,6 @@ function sourceMismatchMsg(source: SourceRow): string | null {
   if (!mm) return null
   if (mm.mappedCodes.length === 0) return t('catalogAdmin.form.sourceNoMapping')
   return t('catalogAdmin.form.sourceMismatch', { codes: mm.mappedCodes.join('、'), code: form.code })
-}
-
-function fillCacheZero(): void {
-  form.token.cache_write_price = '0'
-  form.token.cache_read_price = '0'
 }
 
 /** What the server last said about a source's account; candidates are fresher for accounts still listed. */
