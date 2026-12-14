@@ -130,12 +130,7 @@ func (s *Service) newRequest(ctx context.Context, method, path string, body []by
 		return nil, errors.New("building the Elasticsearch request failed")
 	}
 	req.Header.Set("Content-Type", contentType)
-	switch {
-	case s.cfg.ES.APIKey != "":
-		req.Header.Set("Authorization", "ApiKey "+s.cfg.ES.APIKey)
-	case s.cfg.ES.Username != "" || s.cfg.ES.Password != "":
-		req.SetBasicAuth(s.cfg.ES.Username, s.cfg.ES.Password)
-	}
+	s.cfg.ES.Authorize(req)
 	return req, nil
 }
 
@@ -309,6 +304,10 @@ func indexTemplate(pattern string) map[string]any {
 					"method":                  keyword,
 					"path":                    keyword,
 					"path_truncated":          boolean,
+					"host":                    keyword,
+					"scheme":                  keyword,
+					"client_ip":               keyword,
+					"client_first_write_ms":   long,
 					"model":                   keyword,
 					"requested_model":         keyword,
 					"upstream_model":          keyword,
@@ -420,6 +419,15 @@ type Document struct {
 	// with ResponseBody).
 	ResponseBodyTail  string `json:"response_body_tail,omitempty"`
 	BodyOmittedReason string `json:"body_omitted_reason,omitempty"`
+
+	// Host, Scheme and ClientIP are what the client reached and came from
+	// (the Host header, X-Forwarded-Proto or TLS, the trusted client address).
+	Host     string `json:"host,omitempty"`
+	Scheme   string `json:"scheme,omitempty"`
+	ClientIP string `json:"client_ip,omitempty"`
+	// ClientFirstWriteMS is the time from the start to the first body byte
+	// written to the client (the first token of a stream); absent without one.
+	ClientFirstWriteMS *int64 `json:"client_first_write_ms,omitempty"`
 
 	// hold is what a fetched document holds of the read budget (Release).
 	hold *readHold
@@ -602,6 +610,10 @@ func (s *Service) plan(d *document) (*docPlan, error) {
 		Method:                d.method,
 		Path:                  d.path,
 		PathTruncated:         d.pathTruncated,
+		Host:                  d.host,
+		Scheme:                d.scheme,
+		ClientIP:              d.clientIP,
+		ClientFirstWriteMS:    d.firstWriteMs,
 		Model:                 d.model,
 		RequestedModel:        d.requestedModel,
 		UpstreamModel:         d.upstreamModel,
