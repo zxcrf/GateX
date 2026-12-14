@@ -255,7 +255,7 @@
                     <span class="ct-kv-v ct-mono">{{ model.stage1.reqModel }}</span>
                   </div>
                   <div class="ct-kv-row">
-                    <span class="ct-kv-k">模型映射：</span>
+                    <span class="ct-kv-k">渠道映射：</span>
                     <span class="ct-kv-v ct-mono">{{ model.stage1.mappingText }}</span>
                   </div>
                   <div class="ct-kv-row">

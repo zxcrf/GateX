@@ -54,7 +54,7 @@ describe('CallTraceDrawer v2 & minimal-intrusion table entry', () => {
     // Stage 4 formats platform name and Chinese strategy; Stage 5 marks model diff without redundant green footer.
     expect($('[data-test=stage-card-4]')!.textContent).toContain('默认亲和均衡')
     expect($('[data-test=stage-card-4]')!.textContent).toContain('P1 · OpenAI')
-    expect($('[data-test=stage-card-5]')!.textContent).toContain('与请求模型不同')
+    expect($('[data-test=stage-card-5]')!.textContent).toContain('账号级映射')
     expect($('[data-test=stage-card-5]')!.textContent).not.toContain('转发成功 ·')
 
     // Single toggle button switches between 展开全部 and 全部收起.

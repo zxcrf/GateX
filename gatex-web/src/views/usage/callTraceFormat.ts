@@ -312,12 +312,12 @@ export function formatStage1View(s1: CallTraceStage1, trace: CallTraceRecord, re
   } else if (s1.composite_matched) {
     summary = redacted ? `复合分组已命中 · 模型 ${reqModel}` : `复合分组（${formatPlatform(s1.target_platform)}）· 模型 ${reqModel}`
   } else {
-    summary = `${endpoint && endpoint !== '-' ? `接口 ${endpoint} · ` : ''}模型 ${reqModel}（原样透传）`
+    summary = `${endpoint && endpoint !== '-' ? `接口 ${endpoint} · ` : ''}模型 ${reqModel}（无渠道改写）`
   }
 
   const mappingText = s1.channel_mapped
     ? `${reqModel} → ${s1.mapped_model || '-'}${!redacted && s1.channel_id ? `（渠道 #${s1.channel_id}）` : ''}`
-    : '无映射（原样透传）'
+    : '无渠道改写（按原模型调度）'
 
   let compositeText = ''
   if (s1.composite_matched) {
@@ -339,7 +339,7 @@ export function formatStage1View(s1: CallTraceStage1, trace: CallTraceRecord, re
     isAdvanced,
     endpoint: endpoint || (redacted ? '已隐藏' : '-'),
     reqModel,
-    billingNote: `原样透传 · ${formatBillingSource(s1.billing_source)}`,
+    billingNote: `无渠道改写 · ${formatBillingSource(s1.billing_source)}`,
     mappingText,
     billingText: formatBillingSource(s1.billing_source),
     compositeText,
@@ -881,7 +881,11 @@ export function formatStage5View(
 
     const model = cleanText(a.upstream_model) || '-'
     const modelDiffNote =
-      model !== '-' && model !== '已隐藏' && expectedModel && model !== expectedModel ? '与请求模型不同' : ''
+      model !== '-' && model !== '已隐藏' && expectedModel && model !== expectedModel
+        ? cleanText(a.pool).includes('跨模型')
+          ? '跨模型兜底'
+          : '账号级映射'
+        : ''
 
     const rawEndpoint = cleanText(a.endpoint)
     const hideEndpoint = redacted || !rawEndpoint || rawEndpoint === '-' || rawEndpoint === '已隐藏'
@@ -1084,6 +1088,8 @@ export function buildTraceViewModel(trace: CallTraceRecord, rowMeta: CallTraceRo
     }
   ]
 
+  const totalMs = trace.total_ms ?? rowMeta?.durationMs ?? 0
+
   // Latency breakdown (semantic)
   const gatewayMs = (trace.stage1?.duration_ms ?? 0) + (trace.stage2?.duration_ms ?? 0) + (trace.stage4?.duration_ms ?? 0)
   const latencySegs: TraceLatencySeg[] = [{ label: '网关处理', ms: gatewayMs, color: 'var(--color-text-tertiary)' }]
@@ -1111,6 +1117,11 @@ export function buildTraceViewModel(trace: CallTraceRecord, rowMeta: CallTraceRo
         latencySegs.push({ label: '上游处理', ms: a.total_ms ?? 0, color: 'var(--color-success)' })
       }
     })
+  }
+  const accountedMs = latencySegs.reduce((sum, seg) => sum + Math.max(0, seg.ms), 0)
+  const overheadMs = totalMs - accountedMs
+  if (overheadMs > 0) {
+    latencySegs.push({ label: '鉴权与收尾', ms: overheadMs, color: 'var(--color-text-placeholder)' })
   }
 
   // Scheme A default expanded
@@ -1155,7 +1166,7 @@ export function buildTraceViewModel(trace: CallTraceRecord, rowMeta: CallTraceRo
     caller: cleanText(rowMeta?.caller),
     apiKey: cleanText(rowMeta?.apiKey),
     streamLabel,
-    totalMs: trace.total_ms ?? rowMeta?.durationMs ?? 0,
+    totalMs,
     pathChips,
     pathNote,
     steps,

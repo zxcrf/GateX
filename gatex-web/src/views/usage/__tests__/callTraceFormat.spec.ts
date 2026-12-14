@@ -116,7 +116,8 @@ describe('callTraceFormat backward compatibility & v2 mapping', () => {
 
     // Stage 1: hide mapping/composite for direct
     expect(vm.stage1?.isAdvanced).toBe(false)
-    expect(vm.stage1?.summary).toContain('原样透传')
+    expect(vm.stage1?.summary).toContain('无渠道改写')
+    expect(vm.stage1?.billingNote).toContain('无渠道改写')
 
     // Stage 2: prompt guard off collapses cleanly, no allow (off)
     expect(vm.stage2?.enabled).toBe(true)
@@ -136,12 +137,13 @@ describe('callTraceFormat backward compatibility & v2 mapping', () => {
     expect(vm.stage4?.rounds[0].candidates[0].m2).toBe('0.0%')
     expect(vm.stage4?.rounds[0].candidates[0].reason).toBe('同优先级唯一可用节点')
 
-    // Stage 5: omits redundant ok footer & CyberPolicy='无', shows non-stream & model diff
+    // Stage 5: omits redundant ok footer & CyberPolicy='无', shows non-stream & account-level mapping; latency closes cleanly
     const att = vm.stage5!.attempts[0]
     expect(att.decisionText).toBe('')
     expect(att.cyberPolicy).toBe('')
-    expect(att.modelDiffNote).toBe('与请求模型不同')
+    expect(att.modelDiffNote).toBe('账号级映射')
     expect(att.latencyDetail).toBe('总计 1506ms（非流式）')
+    expect(vm.latencySegs.find((s) => s.label === '鉴权与收尾')).toBeUndefined()
   })
 
   it('normalizes legacy prompt guard, shadow QoS, Band 0, SWRR, and 499 cancel traces', () => {
@@ -257,5 +259,87 @@ describe('callTraceFormat backward compatibility & v2 mapping', () => {
     expect(vm.stage4?.rounds[0].candidates[1].reason).toBe('非内网节点，按内网隔离排除')
     expect(vm.stage5?.attempts[0].decisionText).toBe('客户端提前断开连接，网关已中止转发（非上游节点故障）')
     expect(vm.defaultExpanded).toEqual([2, 3, 5])
+  })
+
+  it('distinguishes composite unmapped channel label, cross-model fallback note, and latency overhead closure', () => {
+    const sample: CallTraceRecord = {
+      request_id: 'polish-1',
+      native_user_id: 1,
+      api_key_id: 4,
+      requested_model: 'qwen-small',
+      routing_mode: 'ModeDefault',
+      status_code: 200,
+      total_ms: 76,
+      created_at: '2026-12-14T11:43:04Z',
+      stage1: {
+        duration_ms: 2,
+        tone: 'ok',
+        summary: '复合分组 → OpenAI',
+        requested_model: 'qwen-small',
+        channel_mapped: false,
+        billing_source: 'requested',
+        composite_matched: true,
+        target_platform: 'openai',
+        upstream_model: 'qwen-small',
+        endpoint: '/v1/chat/completions',
+        allowlist_status: '已通过分组模型白名单'
+      },
+      stage4: {
+        duration_ms: 0,
+        tone: 'ok',
+        summary: '默认亲和均衡 · 选中 backup-node',
+        rounds: [
+          {
+            label: '第 2 轮 · 跨模型备源池',
+            pool_tag: '跨模型备源池',
+            mode: 'FallbackOrder',
+            formula: '',
+            candidate_count: 1,
+            candidates: [
+              {
+                account_id: 3,
+                account_name: 'backup-node',
+                status: 'selected',
+                priority: 'P1 · openai',
+                metric1: '0%',
+                metric2: '0.0%',
+                reason: '跨模型备源兜底选中'
+              }
+            ]
+          }
+        ]
+      },
+      stage5: {
+        duration_ms: 57,
+        tone: 'ok',
+        summary: '成功（200）· backup-node',
+        attempts: [
+          {
+            index: 1,
+            pool: '跨模型备源池',
+            account_id: 3,
+            account_name: 'backup-node',
+            kind: 'ok',
+            http_status: '200 OK',
+            upstream_model: 'qwen3-fallback',
+            endpoint: '/v1/chat/completions',
+            total_ms: 57,
+            decision_tone: 'ok',
+            decision_title: '转发成功',
+            decision_detail: '跨模型备源响应完成'
+          }
+        ]
+      }
+    }
+
+    const vm = buildTraceViewModel(sample, { stream: false }, false)
+    expect(vm.stage1?.isAdvanced).toBe(true)
+    expect(vm.stage1?.mappingText).toBe('无渠道改写（按原模型调度）')
+    expect(vm.stage5?.attempts[0].modelDiffNote).toBe('跨模型兜底')
+    expect(vm.latencySegs.map((s) => ({ label: s.label, ms: s.ms }))).toEqual([
+      { label: '网关处理', ms: 2 },
+      { label: '上游处理', ms: 57 },
+      { label: '鉴权与收尾', ms: 17 }
+    ])
   })
 })
