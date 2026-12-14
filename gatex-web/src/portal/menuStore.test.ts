@@ -25,7 +25,7 @@ describe('the Portal menu store', () => {
     read.mockResolvedValue(menuAnswer('team_member'))
     const store = usePortalMenuStore()
     await store.load()
-    expect(store.items.flatMap((g) => g.children!.map((c) => c.key))).toEqual(['dashboard', 'keys', 'catalog', 'usage', 'bills'])
+    expect(store.items.flatMap((g) => g.children!.map((c) => c.key))).toEqual(['dashboard', 'keys', 'catalog', 'playground', 'usage', 'bills'])
   })
 
   it('keeps raw entries and resolves labels again on locale changes without another request', async () => {

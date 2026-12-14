@@ -1,11 +1,16 @@
 import { describe, expect, it } from 'vitest'
+import type { CallableModel } from '@/api/modelPlaza'
 import {
   buildCallExamples,
   formatContextWindow,
   formatYuanPerMillion,
   formatYuanPerRequest,
+  groupModelsByVendor,
+  modelPlaygroundMode,
   peakMaxMultiplier,
-  resolveApiBaseUrl
+  resolveApiBaseUrl,
+  supportedEndpoints,
+  vendorGlyph
 } from '../callExamples'
 
 describe('callExamples helpers', () => {
@@ -128,5 +133,66 @@ describe('buildCallExamples', () => {
 
     const gemini = buildCallExamples({ code: 'gemini-2.5-pro', platform: 'gemini', modelType: 'chat', baseUrl: 'https://api.example.com/v1', apiKey: key })
     expect(gemini.curl).toContain(`x-goog-api-key: ${key}`)
+  })
+})
+
+describe('v2 plaza & detail helpers', () => {
+  it('vendorGlyph returns uppercase initial character or fallback', () => {
+    expect(vendorGlyph('通义千问')).toBe('通')
+    expect(vendorGlyph('openai')).toBe('O')
+    expect(vendorGlyph('  ', 'claude-sonnet')).toBe('C')
+    expect(vendorGlyph('')).toBe('M')
+  })
+
+  it('modelPlaygroundMode maps supported modalities and returns null for audio/video', () => {
+    expect(modelPlaygroundMode({ model_type: 'chat' })).toBe('chat')
+    expect(modelPlaygroundMode({ model_type: 'image' })).toBe('image')
+    expect(modelPlaygroundMode({ model_type: 'embedding' })).toBe('embedding')
+    expect(modelPlaygroundMode({ model_type: 'rerank' })).toBe('rerank')
+    expect(modelPlaygroundMode({ model_type: '' })).toBe('chat')
+    expect(modelPlaygroundMode({ model_type: 'audio' })).toBeNull()
+    expect(modelPlaygroundMode({ model_type: 'video' })).toBeNull()
+  })
+
+  it('supportedEndpoints matches protocol platform and model type', () => {
+    const anthropic = supportedEndpoints({ code: 'claude-sonnet-4-5', platform: 'anthropic', model_type: 'chat' })
+    expect(anthropic.find((e) => e.path === '/v1/messages')?.supported).toBe(true)
+    expect(anthropic.find((e) => e.path === '/v1/chat/completions')?.supported).toBe(true)
+    expect(anthropic.find((e) => e.path === '/v1/embeddings')?.supported).toBe(false)
+
+    const gemini = supportedEndpoints({ code: 'gemini-2.5-pro', platform: 'gemini', model_type: 'chat' })
+    expect(gemini.find((e) => e.path.includes(':generateContent'))?.supported).toBe(true)
+    expect(gemini.find((e) => e.path === '/v1beta/models')?.supported).toBe(true)
+    expect(gemini.find((e) => e.path === '/v1/chat/completions')?.supported).toBe(false)
+
+    const rerank = supportedEndpoints({ code: 'qwen3-reranker-8b', platform: 'openai', model_type: 'rerank' })
+    expect(rerank.find((e) => e.path === '/v1/rerank')?.supported).toBe(true)
+    expect(rerank.find((e) => e.path === '/v1/chat/completions')?.supported).toBe(false)
+  })
+
+  it('groupModelsByVendor sorts by group size descending and puts fallback group last', () => {
+    const mk = (id: number, vendor: string): CallableModel => ({
+      id,
+      code: `m-${id}`,
+      platform: 'openai',
+      access: 'all',
+      display_name: `Model ${id}`,
+      vendor,
+      model_type: 'chat',
+      context_window: 32768,
+      description: '',
+      billing_mode: 'token',
+      prices: {},
+      aliases: [],
+      available: true,
+      rate_multiplier: 1
+    })
+    const groups = groupModelsByVendor([mk(1, ''), mk(2, 'OpenAI'), mk(3, '通义千问'), mk(4, '通义千问'), mk(5, 'Anthropic')], '其他模型')
+    expect(groups.map((g) => [g.vendor, g.items.length])).toEqual([
+      ['通义千问', 2],
+      ['Anthropic', 1],
+      ['OpenAI', 1],
+      ['其他模型', 1]
+    ])
   })
 })

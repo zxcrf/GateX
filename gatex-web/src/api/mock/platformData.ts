@@ -202,6 +202,42 @@ const defaultOwnCatalog = (): OwnCatalogResponse => ({
       aliases: [],
       available: false,
       rate_multiplier: 1
+    },
+    {
+      id: 4,
+      code: 'qwen3-embedding-8b',
+      platform: 'openai',
+      access: 'all',
+      display_name: 'Qwen3 Embedding 8B',
+      vendor: '通义千问',
+      model_type: 'embedding',
+      context_window: 32768,
+      description: '多语言高质量文本向量模型，面向语义检索、知识库召回与聚类排序。',
+      billing_mode: 'token',
+      prices: {
+        input_price: 0.05e-6
+      },
+      aliases: [],
+      available: true,
+      rate_multiplier: 1
+    },
+    {
+      id: 5,
+      code: 'qwen3-reranker-8b',
+      platform: 'openai',
+      access: 'all',
+      display_name: 'Qwen3 Reranker 8B',
+      vendor: '通义千问',
+      model_type: 'rerank',
+      context_window: 32768,
+      description: '高精度跨语种文档重排模型，显著提升 RAG 检索与问答上下文相关性。',
+      billing_mode: 'per_request',
+      prices: {
+        per_request_price: 0.002
+      },
+      aliases: [],
+      available: true,
+      rate_multiplier: 1
     }
   ]
 })

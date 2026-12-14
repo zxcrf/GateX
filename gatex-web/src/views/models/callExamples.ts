@@ -1,6 +1,92 @@
 import type { CatalogPrices } from '@/api/catalog'
+import type { CallableModel } from '@/api/modelPlaza'
 
 export type CallExampleLang = 'curl' | 'python' | 'node'
+export type PlaygroundMode = 'chat' | 'image' | 'embedding' | 'rerank'
+
+export interface EndpointSupportItem {
+  method: 'GET' | 'POST'
+  path: string
+  descKey: string
+  supported: boolean
+}
+
+/** First grapheme of a vendor name (or fallback model name) uppercased for compact vendor badges. */
+export function vendorGlyph(vendor: string, fallbackName = ''): string {
+  const source = vendor.trim() || fallbackName.trim()
+  if (!source) return 'M'
+  const first = Array.from(source)[0] ?? 'M'
+  return first.toUpperCase()
+}
+
+/** Playground modality supported by a catalog model, or null when only API calls are offered (audio/video). */
+export function modelPlaygroundMode(model: { model_type?: string; platform?: string }): PlaygroundMode | null {
+  const mt = (model.model_type || 'chat').trim().toLowerCase()
+  if (mt === 'chat') return 'chat'
+  if (mt === 'image') return 'image'
+  if (mt === 'embedding') return 'embedding'
+  if (mt === 'rerank') return 'rerank'
+  return null
+}
+
+/** Gateway endpoints aligned with the model's protocol platform and type. */
+export function supportedEndpoints(model: { code: string; platform: string; model_type: string }): EndpointSupportItem[] {
+  const mt = (model.model_type || 'chat').trim().toLowerCase()
+  const platform = (model.platform || 'openai').trim().toLowerCase()
+
+  if (platform === 'anthropic') {
+    return [
+      { method: 'POST', path: '/v1/messages', descKey: 'models.endpointAnthropicDesc', supported: mt === 'chat' },
+      { method: 'POST', path: '/v1/chat/completions', descKey: 'models.endpointChatDesc', supported: mt === 'chat' },
+      { method: 'GET', path: '/v1/models', descKey: 'models.endpointModelsDesc', supported: true },
+      { method: 'POST', path: '/v1/embeddings', descKey: 'models.endpointEmbeddingDesc', supported: false },
+      { method: 'POST', path: '/v1/rerank', descKey: 'models.endpointRerankDesc', supported: false },
+      { method: 'POST', path: '/v1/images/generations', descKey: 'models.endpointImageDesc', supported: false }
+    ]
+  }
+
+  if (platform === 'gemini') {
+    return [
+      { method: 'POST', path: `/v1beta/models/${model.code}:generateContent`, descKey: 'models.endpointGeminiDesc', supported: mt === 'chat' },
+      { method: 'GET', path: '/v1beta/models', descKey: 'models.endpointModelsDesc', supported: true },
+      { method: 'POST', path: '/v1/chat/completions', descKey: 'models.endpointChatDesc', supported: false },
+      { method: 'POST', path: '/v1/embeddings', descKey: 'models.endpointEmbeddingDesc', supported: false },
+      { method: 'POST', path: '/v1/rerank', descKey: 'models.endpointRerankDesc', supported: false },
+      { method: 'POST', path: '/v1/images/generations', descKey: 'models.endpointImageDesc', supported: false }
+    ]
+  }
+
+  return [
+    { method: 'POST', path: '/v1/chat/completions', descKey: 'models.endpointChatDesc', supported: mt === 'chat' },
+    { method: 'GET', path: '/v1/models', descKey: 'models.endpointModelsDesc', supported: true },
+    { method: 'POST', path: '/v1/embeddings', descKey: 'models.endpointEmbeddingDesc', supported: mt === 'embedding' },
+    { method: 'POST', path: '/v1/rerank', descKey: 'models.endpointRerankDesc', supported: mt === 'rerank' },
+    { method: 'POST', path: '/v1/images/generations', descKey: 'models.endpointImageDesc', supported: mt === 'image' }
+  ]
+}
+
+/** Groups callable models by vendor name (largest groups first, fallback label last). */
+export function groupModelsByVendor(
+  items: CallableModel[],
+  otherLabel: string
+): Array<{ vendor: string; items: CallableModel[] }> {
+  const buckets = new Map<string, CallableModel[]>()
+  for (const item of items) {
+    const key = item.vendor.trim() || otherLabel
+    const list = buckets.get(key)
+    if (list) list.push(item)
+    else buckets.set(key, [item])
+  }
+  return [...buckets.entries()]
+    .map(([vendor, groupItems]) => ({ vendor, items: groupItems }))
+    .sort((a, b) => {
+      const aOther = a.vendor === otherLabel ? 1 : 0
+      const bOther = b.vendor === otherLabel ? 1 : 0
+      if (aOther !== bOther) return aOther - bOther
+      if (b.items.length !== a.items.length) return b.items.length - a.items.length
+      return a.vendor.localeCompare(b.vendor, 'zh-CN')
+    })
+}
 
 /**
  * Resolves the API Base URL shown in call examples: prefers server-configured `api_base_url`,

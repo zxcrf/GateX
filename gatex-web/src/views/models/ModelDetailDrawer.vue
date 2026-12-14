@@ -130,7 +130,7 @@
 
         <div class="flex flex-wrap items-center justify-between gap-2" data-test="model-detail-key-row">
           <div class="flex flex-wrap items-center gap-2">
-            <label for="model-detail-key-select" class="text-caption text-fg-muted">{{ t('models.apiKeyLabel') }}</label>
+            <label for="model-detail-key-select" class="gx-form-label !mb-0">{{ t('models.apiKeyLabel') }}</label>
             <GxSelect
               v-if="activeKeys.length > 0"
               id="model-detail-key-select"
@@ -148,7 +148,7 @@
           </div>
         </div>
 
-        <pre class="overflow-x-auto rounded-lg border border-border bg-surface-2 p-3 font-mono text-xs leading-relaxed text-fg" data-test="model-detail-code"><code>{{ currentSnippet }}</code></pre>
+        <pre class="overflow-x-auto rounded-lg bg-ink-950 p-3.5 font-mono text-caption leading-relaxed text-ink-100" data-test="model-detail-code"><code>{{ currentSnippet }}</code></pre>
 
         <p class="text-caption text-fg-muted" data-test="model-detail-base-url-hint">
           {{

@@ -61,7 +61,9 @@ export const menu: MenuItem[] = [
     icon: 'grid',
     children: [
       // All signed-in roles can browse published callable models and call examples in 模型广场.
-      { key: 'catalog', labelKey: 'nav.modelPlaza', descKey: 'navDesc.modelPlaza', icon: 'appstore', to: '/catalog' },
+      { key: 'catalog', labelKey: 'nav.modelPlaza', descKey: 'navDesc.modelPlaza', icon: 'appstore', to: '/catalog', activeFor: ['/catalog'] },
+      // Interactive multi-modal model playground (chat / image / embedding / rerank).
+      { key: 'playground', labelKey: 'nav.modelPlayground', descKey: 'navDesc.modelPlayground', icon: 'message2', to: '/playground', activeFor: ['/playground'] },
       // Native (API Key accounts).
       { key: 'p-accounts', labelKey: 'nav.platformAccounts', descKey: 'navDesc.platformAccounts', icon: 'api', to: '/platform/providers', roles: PLATFORM },
       // 模型管理 (drafts, prices, sources), placed as in AIStack: after 模型供应商, before 资源队列.

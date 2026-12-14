@@ -183,6 +183,18 @@ export const routes: RouteRecordRaw[] = [
     meta: { titleKey: 'nav.modelPlaza', descKey: 'navDesc.modelPlaza', access: 'member', layout: 'app' }
   },
   {
+    path: '/catalog/:code(.+)',
+    name: 'model-detail',
+    component: () => import('@/views/models/ModelDetailView.vue'),
+    meta: { titleKey: 'nav.modelDetail', descKey: 'navDesc.modelDetail', access: 'member', layout: 'app' }
+  },
+  {
+    path: '/playground',
+    name: 'model-playground',
+    component: () => import('@/views/playground/PlaygroundView.vue'),
+    meta: { titleKey: 'nav.modelPlayground', descKey: 'navDesc.modelPlayground', access: 'member', layout: 'app' }
+  },
+  {
     path: '/platform/dashboard',
     name: 'platform-dashboard',
     component: () => import('@/views/dashboard/PlatformDashboardView.vue'),
