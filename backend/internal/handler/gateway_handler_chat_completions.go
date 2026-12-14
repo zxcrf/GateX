@@ -43,6 +43,8 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		zap.Int64("api_key_id", apiKey.ID),
 		zap.Any("group_id", apiKey.GroupID),
 	)
+	callTraceCol, flushCallTrace := attachGatexCallTrace(c, subject.UserID, apiKey.ID, apiKey.GroupID)
+	defer flushCallTrace()
 
 	// Read request body
 	body, err := readLenientJSONRequestBodyWithPrealloc(c.Request, h.cfg)
@@ -76,9 +78,11 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		return
 	}
 	reqModel := modelResult.String()
+	callTraceCol.SetRequestedModel(reqModel)
 	bindRequestedReasoningEffort(c, body, reqModel)
 	ensureCompositeTargetPlatform(c, apiKey, reqModel)
 	if !compositeTargetPlatformResolved(c, apiKey, reqModel) {
+		recordGatexStage1(callTraceCol, c, apiKey, reqModel, service.ChannelMappingResult{}, EndpointChatCompletions, time.Since(requestStart).Milliseconds(), "复合分组不支持该模型/端点")
 		h.chatCompletionsErrorResponse(c, http.StatusBadRequest, "invalid_request_error", "Model is not supported by composite groups")
 		return
 	}
@@ -97,6 +101,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		return
 	}
 	if service.IsGPTImageGenerationModel(reqModel) {
+		recordGatexStage1(callTraceCol, c, apiKey, reqModel, service.ChannelMappingResult{}, EndpointChatCompletions, time.Since(requestStart).Milliseconds(), "ChatCompletions 不支持生图模型")
 		h.chatCompletionsErrorResponse(c, http.StatusBadRequest, "invalid_request_error", "This model is not supported on the Chat Completions endpoint")
 		return
 	}
@@ -115,16 +120,22 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 	// (checkClaudeCodeRestriction) schedules it in the fallback group; without one
 	// it is rejected here.
 	if apiKey.Group != nil && apiKey.Group.ClaudeCodeOnly && apiKey.Group.FallbackGroupID == nil {
+		recordGatexStage1(callTraceCol, c, apiKey, reqModel, channelMapping, EndpointChatCompletions, time.Since(requestStart).Milliseconds(), "分组仅限 Claude Code 客户端")
 		h.chatCompletionsErrorResponse(c, http.StatusForbidden, "permission_error",
 			"This group is restricted to Claude Code clients (/v1/messages only)")
 		return
 	}
 	if geminiImageGenerationRejected(c, apiKey, nil, reqModel, channelMapping.MappedModel) {
+		recordGatexStage1(callTraceCol, c, apiKey, reqModel, channelMapping, EndpointChatCompletions, time.Since(requestStart).Milliseconds(), "分组未开启图像生成权限")
 		h.chatCompletionsErrorResponse(c, http.StatusBadRequest, "invalid_request_error", service.ImageGenerationPermissionMessage())
 		return
 	}
+	recordGatexStage1(callTraceCol, c, apiKey, reqModel, channelMapping, EndpointChatCompletions, time.Since(requestStart).Milliseconds(), "")
 
-	if decision := h.checkSecurityAudit(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIChat, reqModel, body); decision != nil && !decision.AllowNextStage {
+	auditStart := time.Now()
+	decision := h.checkSecurityAudit(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIChat, reqModel, body)
+	recordGatexStage2Audit(callTraceCol, decision, time.Since(auditStart).Milliseconds())
+	if decision != nil && !decision.AllowNextStage {
 		h.openAISecurityAuditError(c, decision)
 		return
 	}
@@ -151,6 +162,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 
 	// 2. Re-check billing
 	if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKey)); err != nil {
+		recordGatexBillingCheck(callTraceCol, false, err, "账户/订阅资格预检")
 		reqLog.Info("gateway.cc.billing_check_failed", zap.Error(err))
 		status, code, message, retryAfter := billingErrorDetails(err)
 		if retryAfter > 0 {
@@ -163,6 +175,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 	// 余额模式在途预留：防止并发请求在预检时看到同一份余额而集体透支。
 	inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(reqModel, body))
 	if err != nil {
+		recordGatexBillingCheck(callTraceCol, false, err, "余额在途预留")
 		reqLog.Info("gateway.cc.inflight_reservation_rejected", zap.Error(err))
 		status, code, message, retryAfter := billingErrorDetails(err)
 		if retryAfter > 0 {
@@ -171,6 +184,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		h.chatCompletionsErrorResponse(c, status, code, message)
 		return
 	}
+	recordGatexBillingCheck(callTraceCol, true, nil, "资格与在途余额预检")
 	defer inflightRelease()
 
 	// Parse request for session hash
@@ -200,17 +214,20 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 
 	for {
 		if failoverClientGone(c) {
+			callTraceCol.SetShortCircuit("客户端连接已断开")
 			return
 		}
 		selection, err := h.gatewayService.SelectAccountWithLoadAwareness(c.Request.Context(), apiKey.GroupID, selectionSessionHash, reqModel, fs.FailedAccountIDs, "", int64(0))
 		if err != nil {
 			if failoverClientGone(c) {
+				callTraceCol.SetShortCircuit("选号期间客户端断开")
 				reqLog.Info("gateway.cc.account_select_aborted_client_disconnected", zap.Error(err))
 				return
 			}
 			if len(fs.FailedAccountIDs) == 0 {
 				cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, reqModel, reqModel, groupPlatform)
 				cls = classifySelectionFailureError(err, cls)
+				callTraceCol.SetShortCircuit("无可用账号")
 				if !cls.ModelNotFound {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 				}
@@ -226,9 +243,11 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 			case FailoverContinue:
 				continue
 			case FailoverCanceled:
+				callTraceCol.SetShortCircuit("客户端连接已断开")
 				failoverClientGone(c)
 				return
 			default:
+				callTraceCol.SetShortCircuit("可用账号耗尽")
 				if fs.LastFailoverErr != nil {
 					h.handleCCFailoverExhausted(c, fs.LastFailoverErr, streamStarted)
 				} else {
@@ -263,14 +282,19 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 			}
 		}
 		// 终检与准入后绑定使用选号结果携带的门（见 responses 同名注释）。
+		poolLabel := gatexAttemptPoolLabel(c, false)
+		attemptUpstreamModel := openAIChannelForwardModel(channelMapping, reqModel)
+		attemptEndpoint := GetUpstreamEndpoint(c, account.Platform)
 		admissionCtx := service.ContextWithSelectionProfitGate(c.Request.Context(), selection)
 		latest, vetoed, reason := h.gatewayService.GatewayProfitControlVetoLatest(admissionCtx, account)
 		if vetoed {
 			if accountReleaseFunc != nil {
 				accountReleaseFunc()
 			}
+			exhausted := fs.RecordProfitVeto(account.ID) == FailoverExhausted
+			recordGatexAttemptProfitVeto(callTraceCol, poolLabel, account, attemptUpstreamModel, attemptEndpoint, "", exhausted)
 			reqLog.Debug("gateway.cc.account_slot_profit_vetoed", zap.Int64("account_id", account.ID), zap.String("reason", reason))
-			if fs.RecordProfitVeto(account.ID) == FailoverExhausted {
+			if exhausted {
 				reqLog.Warn("gateway.cc.profit_veto_attempts_exhausted", zap.Int("profit_veto_count", fs.ProfitVetoCount()))
 				h.chatCompletionsErrorResponse(c, http.StatusServiceUnavailable, "api_error", profitVetoExhaustedMessage)
 				return
@@ -295,6 +319,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		}
 
 		// 5. Forward request
+		forwardStart := time.Now()
 		writerSizeBeforeForward := c.Writer.Size()
 		forwardBody := body
 		if channelMapping.Mapped {
@@ -372,10 +397,13 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 			var failoverErr *service.UpstreamFailoverError
 			if errors.As(err, &failoverErr) {
 				if c.Writer.Size() != writerSizeBeforeForward {
+					recordGatexAttemptFailover(callTraceCol, c, poolLabel, account, attemptUpstreamModel, attemptEndpoint, failoverErr,
+						"stop", "已吐流不可切源 · 终止", "已向客户端写出响应字节，禁止切源重试", "", forwardStart)
 					h.handleCCFailoverExhausted(c, failoverErr, true)
 					return
 				}
 				action := fs.HandleFailoverError(c.Request.Context(), h.gatewayService, account.ID, account.Platform, account.GetPoolModeRetryCount(), failoverErr)
+				recordGatexFailoverStateResult(callTraceCol, c, poolLabel, account, attemptUpstreamModel, attemptEndpoint, failoverErr, action, fs.SwitchCount, fs.MaxSwitches, "", forwardStart)
 				switch action {
 				case FailoverContinue:
 					continue
@@ -387,6 +415,8 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 					return
 				}
 			}
+			clientGone := (result != nil && result.ClientDisconnect) || failoverClientGone(c)
+			recordGatexForwardAttemptError(callTraceCol, c, poolLabel, account, attemptUpstreamModel, attemptEndpoint, err, result, clientGone, "", forwardStart)
 			upstreamErrorAlreadyCommunicated := gatewayForwardErrorAlreadyCommunicated(c, writerSizeBeforeForward, err)
 			wroteFallback := false
 			if !upstreamErrorAlreadyCommunicated {
@@ -406,6 +436,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		}
 
 		// 6. Record usage
+		recordGatexForwardAttemptSuccess(callTraceCol, c, poolLabel, account, attemptUpstreamModel, attemptEndpoint, result, "", forwardStart)
 		submitForwardUsage(result)
 		return
 	}

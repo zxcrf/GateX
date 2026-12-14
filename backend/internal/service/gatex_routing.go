@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -159,8 +160,13 @@ func buildGatexCandidatesFromAccounts(accounts []*Account, loadMap map[int64]*Ac
 }
 
 func gatexRankWithFallback(ctx context.Context, eng GatexRoutingEngine, base GatexRoutingInput) (GatexRoutingOutput, bool) {
+	start := time.Now()
 	out := eng.RankCandidates(ctx, base)
+	elapsedMs := time.Since(start).Milliseconds()
 	if !base.InFallback && len(out.OrderedIDs) == 0 && len(out.RescueIDs) == 0 && eng.ModelFallbackEnabled(base.PolicyID) {
+		if base.CollectTrace && out.Trace != nil {
+			recordGatexRoutingTraceRound(ctx, base.ModelCode, "主源池 (无可用)", out, nil, 0, elapsedMs)
+		}
 		if out.WeightSelection != nil {
 			out.WeightSelection.Cancel()
 		}
@@ -170,6 +176,134 @@ func gatexRankWithFallback(ctx context.Context, eng GatexRoutingEngine, base Gat
 		return eng.RankCandidates(ctx, fb), true
 	}
 	return out, false
+}
+
+func recordGatexRoutingTraceRound(
+	ctx context.Context,
+	modelCode string,
+	poolTag string,
+	out GatexRoutingOutput,
+	accByID map[int64]*Account,
+	selectedID int64,
+	elapsedMs int64,
+) {
+	col := GatexCallTraceFromContext(ctx)
+	if col == nil || out.Trace == nil {
+		return
+	}
+	t := out.Trace
+	roundNum := col.RoutingRoundCount() + 1
+	label := fmt.Sprintf("第 %d 轮 · %s", roundNum, poolTag)
+	if modelCode != "" {
+		label = fmt.Sprintf("%s (%s)", label, modelCode)
+	}
+	r := GatexTraceRoutingRound{
+		Label:           label,
+		PoolTag:         poolTag,
+		ModelCode:       modelCode,
+		Mode:            t.Mode,
+		Formula:         t.Formula,
+		CandidateCount:  t.CandidateCount,
+		SoftDriftSticky: out.SoftDriftSticky,
+		TTFTP99Overflow: out.TTFTP99Overflow,
+	}
+	if len(t.Pipeline) > 0 {
+		r.Pipeline = make([]GatexTraceFilterStep, len(t.Pipeline))
+		for i, p := range t.Pipeline {
+			r.Pipeline[i] = GatexTraceFilterStep{
+				Name:  p.Name,
+				Val:   p.Val,
+				Hit:   p.Hit,
+				Final: p.Final,
+			}
+		}
+	}
+	if len(t.Candidates) > 0 {
+		r.Candidates = make([]GatexTraceCandidate, len(t.Candidates))
+		for i, c := range t.Candidates {
+			name := "#" + itoaSmall(int(c.AccountID))
+			prio := "P" + itoaSmall(c.Priority)
+			if acc := accByID[c.AccountID]; acc != nil {
+				if strings.TrimSpace(acc.Name) != "" {
+					name = acc.Name
+				}
+				if strings.TrimSpace(acc.Platform) != "" {
+					prio = fmt.Sprintf("P%d · %s", acc.Priority, acc.Platform)
+				}
+			}
+			status := c.Status
+			reason := c.Reason
+			if selectedID > 0 {
+				if c.AccountID == selectedID {
+					status = "selected"
+				} else if status == "selected" {
+					status = "backup"
+					if reason != "" {
+						reason += " (槽位繁忙跳过)"
+					} else {
+						reason = "槽位繁忙跳过"
+					}
+				}
+			} else if status == "selected" {
+				status = "backup"
+				if reason != "" {
+					reason += " (未获槽位)"
+				}
+			}
+			r.Candidates[i] = GatexTraceCandidate{
+				AccountID:   c.AccountID,
+				AccountName: name,
+				Status:      status,
+				Priority:    prio,
+				Metric1:     c.Metric1,
+				Metric2:     c.Metric2,
+				Reason:      reason,
+			}
+		}
+	}
+	col.AddRoutingRound(r, elapsedMs)
+}
+
+func recordGatexStickyHitTraceRound(ctx context.Context, modelCode string, acc *Account, reason string) {
+	col := GatexCallTraceFromContext(ctx)
+	if col == nil || acc == nil {
+		return
+	}
+	roundNum := col.RoutingRoundCount() + 1
+	label := fmt.Sprintf("第 %d 轮 · 粘性会话命中", roundNum)
+	if modelCode != "" {
+		label = fmt.Sprintf("%s (%s)", label, modelCode)
+	}
+	name := "#" + itoaSmall(int(acc.ID))
+	if strings.TrimSpace(acc.Name) != "" {
+		name = acc.Name
+	}
+	prio := "粘性"
+	if strings.TrimSpace(acc.Platform) != "" {
+		prio = fmt.Sprintf("P%d · %s", acc.Priority, acc.Platform)
+	}
+	col.AddRoutingRound(GatexTraceRoutingRound{
+		Label:          label,
+		PoolTag:        "粘性直达",
+		ModelCode:      modelCode,
+		Mode:           "StickyHit",
+		Formula:        "强粘性会话直接命中（跳过候选池重排）",
+		CandidateCount: 1,
+		Pipeline: []GatexTraceFilterStep{
+			{Name: "强粘性直达", Val: "命中绑定账号", Final: true},
+		},
+		Candidates: []GatexTraceCandidate{
+			{
+				AccountID:   acc.ID,
+				AccountName: name,
+				Status:      "selected",
+				Priority:    prio,
+				Metric1:     "-",
+				Metric2:     "sticky",
+				Reason:      reason,
+			},
+		},
+	}, 0)
 }
 
 func appendUniqueOrderedAccountIDs(out *GatexRoutingOutput) []int64 {
@@ -206,12 +340,22 @@ func (s *defaultOpenAIAccountScheduler) trySelectByLoadBalancePoolGatex(
 
 	rc := GatexRoutingContextFromContext(ctx)
 	modelCode := gatexEffectiveModelCode(ctx, req.RequestedModel)
+	collectTrace := GatexCallTraceFromContext(ctx) != nil
+	var accByID map[int64]*Account
+	if collectTrace {
+		accByID = make(map[int64]*Account, len(filtered))
+		for _, acc := range filtered {
+			if acc != nil {
+				accByID[acc.ID] = acc
+			}
+		}
+	}
 	var groupID int64
 	if req.GroupID != nil {
 		groupID = *req.GroupID
 	}
 
-	buildAttempt := func(curLoadMap map[int64]*AccountLoadInfo, forceFallback bool) (attempt openAIAccountLoadSelectionAttempt, out GatexRoutingOutput, escalated bool) {
+	buildAttempt := func(curLoadMap map[int64]*AccountLoadInfo, forceFallback bool) (attempt openAIAccountLoadSelectionAttempt, out GatexRoutingOutput, escalated bool, rankMs int64) {
 		byID := make(map[int64]openAIAccountCandidateScore, len(filtered))
 		activeAccounts := make([]*Account, 0, len(filtered))
 		var staleCompact []openAIAccountCandidateScore
@@ -246,7 +390,7 @@ func (s *defaultOpenAIAccountScheduler) trySelectByLoadBalancePoolGatex(
 		if req.RequireCompact && len(activeAccounts) == 0 && len(staleCompact) == 0 {
 			attempt.noCompactCandidates = true
 			attempt.err = ErrNoAvailableCompactAccounts
-			return attempt, out, escalated
+			return attempt, out, escalated, 0
 		}
 
 		var stickyID int64
@@ -271,8 +415,11 @@ func (s *defaultOpenAIAccountScheduler) trySelectByLoadBalancePoolGatex(
 			SensitiveHardFilter: rc.SensitiveHardFilter,
 			RequiredDataLevel:   rc.RequiredDataLevel,
 			Candidates:          buildGatexCandidatesFromAccounts(activeAccounts, curLoadMap),
+			CollectTrace:        collectTrace,
 		}
+		rankStart := time.Now()
 		out, escalated = gatexRankWithFallback(ctx, eng, in)
+		rankMs = time.Since(rankStart).Milliseconds()
 		if out.CancelCrossRegionSticky && req.SessionHash != "" && !req.PreserveStickyBinding && s.service != nil {
 			_ = s.service.deleteStickySessionAccountID(ctx, req.GroupID, req.SessionHash)
 		}
@@ -317,9 +464,9 @@ func (s *defaultOpenAIAccountScheduler) trySelectByLoadBalancePoolGatex(
 		attempt.selectionOrder = order
 		if len(order) == 0 {
 			attempt.compactBlocked = req.RequireCompact && len(filtered) > 0
-			return attempt, out, escalated
+			return attempt, out, escalated, rankMs
 		}
-		return attempt, out, escalated
+		return attempt, out, escalated, rankMs
 	}
 
 	cleanup := func(out GatexRoutingOutput) {
@@ -327,6 +474,16 @@ func (s *defaultOpenAIAccountScheduler) trySelectByLoadBalancePoolGatex(
 			out.WeightSelection.Cancel()
 		}
 		eng.ReleaseProbes(out.ProbeClaimedIDs)
+	}
+
+	recordPoolTag := func(isFB, esc, overflow bool) string {
+		if overflow {
+			return "TTFT P99 溢出备源"
+		}
+		if isFB || esc {
+			return "同模型备源池"
+		}
+		return "主源池"
 	}
 
 	tryAcquireAttempt := func(att *openAIAccountLoadSelectionAttempt, out GatexRoutingOutput) (acquired bool) {
@@ -348,18 +505,34 @@ func (s *defaultOpenAIAccountScheduler) trySelectByLoadBalancePoolGatex(
 		return false
 	}
 
-	attempt, out, escalated := buildAttempt(loadMap, false)
+	attempt, out, escalated, rankMs := buildAttempt(loadMap, false)
 	if attempt.err != nil {
+		if collectTrace && out.Trace != nil {
+			recordGatexRoutingTraceRound(ctx, modelCode, recordPoolTag(rc.InFallback, escalated, out.TTFTP99Overflow), out, accByID, 0, rankMs)
+		}
 		cleanup(out)
 		return attempt
 	}
 	if len(attempt.selectionOrder) == 0 {
+		if collectTrace && out.Trace != nil {
+			recordGatexRoutingTraceRound(ctx, modelCode, recordPoolTag(rc.InFallback, escalated, out.TTFTP99Overflow), out, accByID, 0, rankMs)
+		}
 		cleanup(out)
 		return attempt
 	}
 
 	if tryAcquireAttempt(&attempt, out) {
+		if collectTrace && out.Trace != nil {
+			var selID int64
+			if attempt.result != nil && attempt.result.Account != nil {
+				selID = attempt.result.Account.ID
+			}
+			recordGatexRoutingTraceRound(ctx, modelCode, recordPoolTag(rc.InFallback, escalated, out.TTFTP99Overflow), out, accByID, selID, rankMs)
+		}
 		return attempt
+	}
+	if collectTrace && out.Trace != nil {
+		recordGatexRoutingTraceRound(ctx, modelCode, recordPoolTag(rc.InFallback, escalated, out.TTFTP99Overflow)+" (未获槽)", out, accByID, 0, rankMs)
 	}
 	cleanup(out)
 
@@ -368,15 +541,28 @@ func (s *defaultOpenAIAccountScheduler) trySelectByLoadBalancePoolGatex(
 		loadReq := buildOpenAIAccountLoadRequest(filtered)
 		if freshLoadMap, loadErr := s.service.concurrencyService.GetAccountsLoadBatchFresh(ctx, loadReq); loadErr == nil {
 			fbLoadMap = freshLoadMap
-			freshAttempt, freshOut, freshEscalated := buildAttempt(freshLoadMap, false)
+			freshAttempt, freshOut, freshEscalated, freshMs := buildAttempt(freshLoadMap, false)
 			escalated = escalated || freshEscalated
 			if freshAttempt.err != nil {
+				if collectTrace && freshOut.Trace != nil {
+					recordGatexRoutingTraceRound(ctx, modelCode, recordPoolTag(rc.InFallback, freshEscalated, freshOut.TTFTP99Overflow)+" (刷新)", freshOut, accByID, 0, freshMs)
+				}
 				cleanup(freshOut)
 				return freshAttempt
 			}
 			if len(freshAttempt.selectionOrder) > 0 {
 				if tryAcquireAttempt(&freshAttempt, freshOut) {
+					if collectTrace && freshOut.Trace != nil {
+						var selID int64
+						if freshAttempt.result != nil && freshAttempt.result.Account != nil {
+							selID = freshAttempt.result.Account.ID
+						}
+						recordGatexRoutingTraceRound(ctx, modelCode, recordPoolTag(rc.InFallback, freshEscalated, freshOut.TTFTP99Overflow)+" (刷新)", freshOut, accByID, selID, freshMs)
+					}
 					return freshAttempt
+				}
+				if collectTrace && freshOut.Trace != nil {
+					recordGatexRoutingTraceRound(ctx, modelCode, recordPoolTag(rc.InFallback, freshEscalated, freshOut.TTFTP99Overflow)+" (刷新未获槽)", freshOut, accByID, 0, freshMs)
 				}
 				attempt.compactBlocked = attempt.compactBlocked || freshAttempt.compactBlocked
 				attempt.selectionOrder = freshAttempt.selectionOrder
@@ -391,14 +577,27 @@ func (s *defaultOpenAIAccountScheduler) trySelectByLoadBalancePoolGatex(
 	// Primary accounts existed in OrderedIDs but all failed slot acquisition (busy/full):
 	// retry once with InFallback=true when policy allows same-model fallback sources.
 	if !rc.InFallback && !escalated && !attempt.compactBlocked && eng.ModelFallbackEnabled(rc.PolicyID) && !budget.acquireExhausted() {
-		fbAttempt, fbOut, _ := buildAttempt(fbLoadMap, true)
+		fbAttempt, fbOut, _, fbMs := buildAttempt(fbLoadMap, true)
 		if fbAttempt.err != nil {
+			if collectTrace && fbOut.Trace != nil {
+				recordGatexRoutingTraceRound(ctx, modelCode, "同模型备源池 (补位)", fbOut, accByID, 0, fbMs)
+			}
 			cleanup(fbOut)
 			return fbAttempt
 		}
 		if len(fbAttempt.selectionOrder) > 0 {
 			if tryAcquireAttempt(&fbAttempt, fbOut) {
+				if collectTrace && fbOut.Trace != nil {
+					var selID int64
+					if fbAttempt.result != nil && fbAttempt.result.Account != nil {
+						selID = fbAttempt.result.Account.ID
+					}
+					recordGatexRoutingTraceRound(ctx, modelCode, "同模型备源池 (补位)", fbOut, accByID, selID, fbMs)
+				}
 				return fbAttempt
+			}
+			if collectTrace && fbOut.Trace != nil {
+				recordGatexRoutingTraceRound(ctx, modelCode, "同模型备源池 (未获槽)", fbOut, accByID, 0, fbMs)
 			}
 			attempt.compactBlocked = attempt.compactBlocked || fbAttempt.compactBlocked
 			attempt.selectionOrder = fbAttempt.selectionOrder
@@ -437,9 +636,11 @@ func (s *GatewayService) selectGatewayAccountWithGatexRouting(
 		}
 	}
 
+	collectTrace := GatexCallTraceFromContext(ctx) != nil
+	modelCode := gatexEffectiveModelCode(ctx, requestedModel)
 	in := GatexRoutingInput{
 		GroupID:             gid,
-		ModelCode:           gatexEffectiveModelCode(ctx, requestedModel),
+		ModelCode:           modelCode,
 		PolicyID:            rc.PolicyID,
 		StickyAccountID:     stickyAccountID,
 		QoSEnforced:         rc.QoSEnforced,
@@ -448,9 +649,12 @@ func (s *GatewayService) selectGatewayAccountWithGatexRouting(
 		SensitiveHardFilter: rc.SensitiveHardFilter,
 		RequiredDataLevel:   rc.RequiredDataLevel,
 		Candidates:          buildGatexCandidatesFromAccounts(candidates, loadMap),
+		CollectTrace:        collectTrace,
 	}
 	tryPass := func(passIn GatexRoutingInput) (*AccountSelectionResult, []*Account, bool, error) {
+		rankStart := time.Now()
 		out, escalated := gatexRankWithFallback(ctx, eng, passIn)
+		rankMs := time.Since(rankStart).Milliseconds()
 		if out.CancelCrossRegionSticky && sessionHash != "" && s.cache != nil {
 			_ = s.cache.DeleteSessionAccountID(ctx, derefGroupID(groupID), sessionHash)
 		}
@@ -461,6 +665,13 @@ func (s *GatewayService) selectGatewayAccountWithGatexRouting(
 			if acc := byID[id]; acc != nil {
 				eligible = append(eligible, acc)
 			}
+		}
+
+		poolTag := "主源池"
+		if out.TTFTP99Overflow {
+			poolTag = "TTFT P99 溢出备源"
+		} else if passIn.InFallback || escalated {
+			poolTag = "同模型备源池"
 		}
 
 		for _, acc := range eligible {
@@ -495,11 +706,20 @@ func (s *GatewayService) selectGatewayAccountWithGatexRouting(
 				if rel != nil {
 					rel()
 				}
+				if collectTrace && out.Trace != nil {
+					recordGatexRoutingTraceRound(ctx, modelCode, poolTag, out, byID, 0, rankMs)
+				}
 				return nil, eligible, escalated, err
+			}
+			if collectTrace && out.Trace != nil {
+				recordGatexRoutingTraceRound(ctx, modelCode, poolTag, out, byID, acc.ID, rankMs)
 			}
 			return sel, eligible, escalated, nil
 		}
 
+		if collectTrace && out.Trace != nil {
+			recordGatexRoutingTraceRound(ctx, modelCode, poolTag+" (未获槽)", out, byID, 0, rankMs)
+		}
 		if out.WeightSelection != nil {
 			out.WeightSelection.Cancel()
 		}

@@ -38,15 +38,18 @@ type WeightMember struct {
 // WeightReservation captures one tier's pre-charge so callers can settle or
 // roll back once slot acquisition resolves.
 type WeightReservation struct {
-	key        WeightCreditKey
-	generation uint64
-	members    []WeightMember
-	total      float64
-	chargedID  int64
-	Order      []int64
-	RetainedID int64
-	EscapedID  int64
-	shares     map[int64]float64
+	key           WeightCreditKey
+	generation    uint64
+	members       []WeightMember
+	total         float64
+	chargedID     int64
+	Order         []int64
+	RetainedID    int64
+	EscapedID     int64
+	shares        map[int64]float64
+	CreditsBefore map[int64]float64
+	CreditsAfter  map[int64]float64
+	Weights       map[int64]int
 }
 
 // WeightCreditTracker maintains in-process smooth weighted round-robin state.
@@ -114,6 +117,11 @@ func (t *WeightCreditTracker) evictLocked(now time.Time) {
 // Reserve advances credits for members in key, prefers boundID if within
 // toleranceRequests, and returns the ordered candidate IDs.
 func (t *WeightCreditTracker) Reserve(key WeightCreditKey, members []WeightMember, boundID int64, toleranceRequests int, now time.Time) *WeightReservation {
+	return t.ReserveTracked(key, members, boundID, toleranceRequests, now, false)
+}
+
+// ReserveTracked behaves like Reserve and optionally captures pre/post SWRR credit snapshots for call tracing.
+func (t *WeightCreditTracker) ReserveTracked(key WeightCreditKey, members []WeightMember, boundID int64, toleranceRequests int, now time.Time, captureTrace bool) *WeightReservation {
 	if t == nil || len(members) == 0 {
 		return nil
 	}
@@ -163,6 +171,15 @@ func (t *WeightCreditTracker) Reserve(key WeightCreditKey, members []WeightMembe
 		total:      total,
 		shares:     make(map[int64]float64, len(normalized)),
 	}
+	if captureTrace {
+		res.CreditsBefore = make(map[int64]float64, len(normalized))
+		res.CreditsAfter = make(map[int64]float64, len(normalized))
+		res.Weights = make(map[int64]int, len(normalized))
+		for _, m := range normalized {
+			res.CreditsBefore[m.AccountID] = state.credits[m.AccountID]
+			res.Weights[m.AccountID] = m.Weight
+		}
+	}
 	for _, m := range normalized {
 		res.shares[m.AccountID] = float64(m.Weight) / total
 		if m.AccountID != boundID {
@@ -188,6 +205,11 @@ func (t *WeightCreditTracker) Reserve(key WeightCreditKey, members []WeightMembe
 	}
 	res.chargedID = first
 	state.credits[first] = clampWeightCredit(state.credits[first]-total, limit)
+	if captureTrace {
+		for _, m := range normalized {
+			res.CreditsAfter[m.AccountID] = state.credits[m.AccountID]
+		}
+	}
 	return res
 }
 

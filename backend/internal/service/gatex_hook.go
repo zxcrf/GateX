@@ -251,10 +251,25 @@ const (
 
 // GatexQoSError represents a local QoS concurrency rejection (429 / 503).
 type GatexQoSError struct {
-	Status     int
-	Code       string
-	Message    string
-	RetryAfter int
+	Status          int
+	Code            string
+	Message         string
+	RetryAfter      int
+	Effective       GatexQoSEffectiveContext
+	MaxWaitSeconds  int
+	Mode            string
+	Level           string
+	Path            string
+	WaitMs          int64
+	Rank            int
+	QueueUsed       int
+	QueueMinSlots   int
+	QueueMaxSlots   int
+	PoolUsed        int
+	PoolCapacity    int
+	HardReserveNote string
+	OverflowPolicy  string
+	RejectKind      string
 }
 
 func (e *GatexQoSError) Error() string {
@@ -591,11 +606,24 @@ type GatexQoSAdmitRequest struct {
 
 // GatexQoSAdmitResult contains the QoS decision and reverse-order release closure.
 type GatexQoSAdmitResult struct {
-	Action         GatexQoSAdmitAction
-	Degraded       bool
-	Release        func()
-	Effective      GatexQoSEffectiveContext
-	MaxWaitSeconds int
+	Action          GatexQoSAdmitAction
+	Degraded        bool
+	Release         func()
+	Effective       GatexQoSEffectiveContext
+	MaxWaitSeconds  int
+	Mode            string
+	Level           string
+	Path            string
+	WaitMs          int64
+	Rank            int
+	QueueUsed       int
+	QueueMinSlots   int
+	QueueMaxSlots   int
+	PoolUsed        int
+	PoolCapacity    int
+	HardReserveNote string
+	OverflowPolicy  string
+	RejectKind      string
 }
 
 // GatexQoSAdmitter is installed at startup by internal/gatex to manage tiered QoS concurrency.
@@ -646,6 +674,33 @@ type GatexWeightSelection interface {
 	Cancel()
 }
 
+// GatexRoutingFilterStep summarizes one filter stage in GatexRoutingTrace.
+type GatexRoutingFilterStep struct {
+	Name  string
+	Val   string
+	Hit   bool
+	Final bool
+}
+
+// GatexRoutingCandidateTrace captures one candidate's ranking metrics or exclusion reason.
+type GatexRoutingCandidateTrace struct {
+	AccountID int64
+	Priority  int
+	Status    string
+	Metric1   string
+	Metric2   string
+	Reason    string
+}
+
+// GatexRoutingTrace captures the 5-stage filtering pipeline and per-candidate basis from RankCandidates.
+type GatexRoutingTrace struct {
+	Mode           string
+	Formula        string
+	CandidateCount int
+	Pipeline       []GatexRoutingFilterStep
+	Candidates     []GatexRoutingCandidateTrace
+}
+
 // GatexRoutingInput describes one candidate ranking request.
 type GatexRoutingInput struct {
 	GroupID             int64
@@ -659,6 +714,7 @@ type GatexRoutingInput struct {
 	SensitiveHardFilter bool
 	RequiredDataLevel   int
 	Candidates          []GatexRoutingCandidate
+	CollectTrace        bool
 }
 
 // GatexRoutingOutput holds the ordered candidate IDs and side-effect tokens from ranking.
@@ -670,6 +726,7 @@ type GatexRoutingOutput struct {
 	CancelCrossRegionSticky bool
 	TTFTP99Overflow         bool
 	WeightSelection         GatexWeightSelection
+	Trace                   *GatexRoutingTrace
 }
 
 // GatexRoutingEngine is installed at startup by internal/gatex to unify routing
