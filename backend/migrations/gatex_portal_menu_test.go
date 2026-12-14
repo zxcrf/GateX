@@ -75,3 +75,19 @@ func TestPortalMenuMigrationSeedsEverything(t *testing.T) {
 	}
 	require.Equal(t, count, strings.Count(sql, "ON CONFLICT (key) DO NOTHING"))
 }
+
+func TestSplitModelPlazaMenuMigration(t *testing.T) {
+	raw, err := FS.ReadFile("gatex_0035_split_model_plaza_menu.sql")
+	require.NoError(t, err)
+	sql := string(raw)
+	for _, fragment := range []string{
+		"UPDATE portal_menu_items",
+		`"模型广场"`,
+		`"Model Plaza"`,
+		`"platform_admin", "team_admin", "team_member"`,
+		`"模型管理"`,
+		`"Model Management"`,
+	} {
+		require.Contains(t, sql, fragment)
+	}
+}

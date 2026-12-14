@@ -222,6 +222,10 @@ func (a *API) Register(r gin.IRouter) {
 	if a.d.Grants != nil {
 		tm.GET("/me/model-aliases", a.ownModelAliases)
 	}
+	// The published catalog models the caller may invoke (independent of model_plaza_enabled).
+	if a.d.Catalog != nil {
+		tm.GET("/me/catalog", a.ownCatalogModels)
+	}
 	mgr := tm.Group("", RequireTeamAdmin())
 	mgr.GET("/teams", a.listTeams)
 	mgr.POST("/teams", a.createTeam)

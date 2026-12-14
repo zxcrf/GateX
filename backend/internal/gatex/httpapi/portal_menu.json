@@ -5,9 +5,9 @@
     {"key":"keys","label_key":"nav.keys","icon":"key","path":"/app/gatex/keys","active_for":["/app/gatex/keys"]}
   ]},
   {"key":"models","label_key":"nav.sectionModels","icon":"grid","children":[
-    {"key":"catalog","label_key":"nav.modelCatalog","icon":"appstore","roles":["team_admin","team_member"],"path":"/app/gatex/catalog"},
+    {"key":"catalog","label_key":"nav.modelPlaza","icon":"appstore","roles":["platform_admin","team_admin","team_member"],"path":"/app/gatex/catalog"},
     {"key":"p-accounts","label_key":"nav.platformAccounts","icon":"api","roles":["platform_admin"],"path":"/app/gatex/platform/providers"},
-    {"key":"p-models","label_key":"nav.modelCatalog","icon":"appstore","roles":["platform_admin"],"path":"/app/gatex/platform/models"},
+    {"key":"p-models","label_key":"nav.modelManage","icon":"appstore","roles":["platform_admin"],"path":"/app/gatex/platform/models"},
     {"key":"p-qos-queues","label_key":"nav.qosQueues","icon":"cluster","roles":["platform_admin"],"path":"/app/gatex/platform/qos-queues","active_for":["/app/gatex/platform/qos-queues"]},
     {"key":"p-routing-policies","label_key":"nav.routingPolicies","icon":"routingTable","roles":["platform_admin"],"path":"/app/gatex/platform/routing-policies"},
     {"key":"limits","label_key":"nav.limits","icon":"clock","roles":["platform_admin"],"path":"/app/gatex/team/limits","active_for":["/app/gatex/team/limits"]}
