@@ -1,6 +1,6 @@
 <template>
   <!-- AIStack PaginationBar: 共 N 条 on the left, antd Pagination (pages, then the page size) on the right. -->
-  <div class="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-surface px-4 py-3 text-body text-ink-500">
+  <div class="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-surface px-4 py-[9px] text-body text-ink-500">
     <div class="flex flex-1 items-center justify-between sm:hidden">
       <GxButton size="sm" :disabled="disabled || page === 1" @click="goToPage(page - 1)">{{ t('pagination.previous') }}</GxButton>
       <span class="text-body text-ink-500">{{ t('pagination.pageOf', { page, total: pageCount }) }}</span>

@@ -28,7 +28,6 @@
   overflow: hidden;
   background: var(--surface);
   color: var(--text);
-  border: 1px solid var(--border-primary);
   border-radius: var(--modal-radius);
   box-shadow: var(--modal-shadow);
 }

@@ -96,8 +96,12 @@ describe('the top right is one menu: the person, with the teams in it', () => {
     const labels = $$('[role=menuitem]').map((m) => m.textContent!.trim())
     expect(labels.at(-2)).toBe('个人资料')
     expect(labels.at(-1)).toBe('退出登录')
+    expect($('[data-test=menu-logout] svg')!.classList.contains('text-current')).toBe(true)
     expect(labels.join(' ')).toContain('研发中心')
     expect($('[role=menu] [aria-current=true]')!.textContent).toContain('研发中心')
+    const separators = $$('[role=menu] [role=separator]')
+    expect(separators).toHaveLength(2)
+    for (const separator of separators) expect(separator.classList.contains('mx-3')).toBe(true)
     // closes with Escape, opens again with the arrow key from the trigger
     ;(document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     await waitFor(() => $$('[role=menuitem]').length === 0)

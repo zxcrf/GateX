@@ -12,6 +12,7 @@ afterEach(cleanup)
 describe('GxPagination with custom options', () => {
   it('keeps [25,100] for pageSize 25 and emits 100 when chosen', async () => {
     const w = mountReal(GxPagination, { props: { total: 500, page: 1, pageSize: 25, pageSizeOptions: [25, 100] } })
+    expect($('[data-test=pagination-total]')!.parentElement!.classList.contains('py-[9px]')).toBe(true)
     await flush()
     $('.select-trigger')!.click()
     await flush()
