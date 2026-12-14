@@ -68,6 +68,7 @@ func TestCategoryToFilter(t *testing.T) {
 func TestToUserErrorRequest_RedactsSensitiveFields(t *testing.T) {
 	src := &OpsErrorLog{
 		ID:              123,
+		ClientRequestID: "req_abc_123",
 		CreatedAt:       time.Unix(0, 0).UTC(),
 		Model:           "m",
 		RequestedModel:  "rm",
@@ -83,6 +84,9 @@ func TestToUserErrorRequest_RedactsSensitiveFields(t *testing.T) {
 	out := ToUserErrorRequest(src)
 	if out.ID != 123 {
 		t.Errorf("want ID=123, got %d", out.ID)
+	}
+	if out.RequestID != "req_abc_123" {
+		t.Errorf("want request_id=req_abc_123, got %q", out.RequestID)
 	}
 	if out.Model != "rm" {
 		t.Errorf("want requested_model preferred, got %q", out.Model)

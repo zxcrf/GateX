@@ -12,6 +12,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/audit"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/authsvc"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/bootstrap"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/calltrace"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/catalog"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/domain"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/grants"
@@ -283,6 +284,11 @@ var errTable = []errEntry{
 	{err: qos.ErrModelChanged, status: http.StatusConflict, reason: "GATEX_QOS_MODEL_CHANGED", msg: "catalog model was changed concurrently; reload and try again"},
 	{err: qos.ErrFallbackSourceUnlimited, status: http.StatusConflict, reason: "GATEX_QOS_FALLBACK_SOURCE_UNLIMITED", msg: "overflow_mode fallback requires all enabled fallback sources to configure concurrency > 0"},
 	{err: qos.ErrInvalidInput, status: http.StatusBadRequest, reason: "GATEX_QOS_INVALID_INPUT", msg: "invalid qos input", kind: kindWithData},
+
+	// --- call trace
+	{err: calltrace.ErrForbidden, status: http.StatusForbidden, reason: "GATEX_CALL_TRACE_FORBIDDEN", msg: "call trace belongs to another team"},
+	{err: calltrace.ErrNotFound, status: http.StatusNotFound, reason: "GATEX_CALL_TRACE_NOT_FOUND", msg: "call trace not found"},
+	{err: calltrace.ErrInvalidSamplingMode, status: http.StatusBadRequest, reason: "GATEX_CALL_TRACE_INVALID_SAMPLING_MODE", msg: "sampling_mode must be all, abnormal, or off"},
 
 	// --- bootstrap
 	{err: bootstrap.ErrNoAdmin, status: http.StatusServiceUnavailable, reason: ReasonUnavailable, msg: "the team system is not available"},

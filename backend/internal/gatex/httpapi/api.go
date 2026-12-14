@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/Wei-Shaw/sub2api/internal/gatex/authsvc"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/calltrace"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/catalog"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/grants"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/providers"
@@ -129,6 +130,8 @@ type Deps struct {
 	// QoS manages scenario concurrency queues, VIPs, and per-model quotas.
 	// Optional: without it the /admin/qos and /team/qos routes are not mounted.
 	QoS *qos.Service
+	// CallTrace manages per-request call traces and sampling settings. Optional.
+	CallTrace *calltrace.Service
 	// Live is the deployment's in-flight requests. Optional: without it
 	// /admin/dashboard/live is not mounted.
 	Live LiveSource
@@ -326,4 +329,5 @@ func (a *API) Register(r gin.IRouter) {
 	a.registerPlansAdmin(ad)
 	a.registerRouting(ad)
 	a.registerQoS(ad, mgr)
+	a.registerCallTrace(ad, mgr)
 }
