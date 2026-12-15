@@ -16,6 +16,7 @@ on:
       - 'scripts/gatex/**'
       - 'gatex-web/**'
       - '.github/workflows/gatex-web-ci.yml'
+    branches: [main]
   pull_request:
     paths:
       - 'frontend/src/router/**'
