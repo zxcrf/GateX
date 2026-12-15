@@ -127,20 +127,20 @@ func Serialize(body []byte, turnChars, totalChars int) (text, model string) {
 	})
 	var b strings.Builder
 	if s := cutChars(strings.TrimSpace(system), turnChars); s != "" {
-		b.WriteString("SYSTEM: " + s + "\n")
+		_, _ = b.WriteString("SYSTEM: " + s + "\n")
 	}
 	if len(tools) > 0 {
-		b.WriteString("TOOLS: " + strings.Join(tools, ", ") + "\n")
+		_, _ = b.WriteString("TOOLS: " + strings.Join(tools, ", ") + "\n")
 	}
 	switch n := len(users); {
 	case n == 1:
-		b.WriteString("USER: " + users[0] + "\n")
+		_, _ = b.WriteString("USER: " + users[0] + "\n")
 	case n >= 2:
-		b.WriteString("USER: " + users[0] + "\n")
+		_, _ = b.WriteString("USER: " + users[0] + "\n")
 		if n > 2 {
-			b.WriteString("...\n")
+			_, _ = b.WriteString("...\n")
 		}
-		b.WriteString("USER: " + users[n-1] + "\n")
+		_, _ = b.WriteString("USER: " + users[n-1] + "\n")
 	}
 	return cutChars(strings.TrimRight(b.String(), "\n"), totalChars), model
 }

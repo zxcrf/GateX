@@ -341,11 +341,11 @@ func labelSchema() map[string]any {
 // classifierPrompt lists the taxonomy for the model.
 func classifierPrompt() string {
 	var b strings.Builder
-	b.WriteString("You classify what a request to an AI model asks for. The request is given as SYSTEM, TOOLS (tool names only) and USER turns, cut. ")
-	b.WriteString("Answer only with JSON {\"macro\": ..., \"sub\": ..., \"confidence\": 0..1}. Pick the pair from this list (macro: subs); ")
-	b.WriteString("use sub \"unknown\" when the macro is clear but the sub is not, and macro \"unknown\" when nothing fits:\n")
+	_, _ = b.WriteString("You classify what a request to an AI model asks for. The request is given as SYSTEM, TOOLS (tool names only) and USER turns, cut. ")
+	_, _ = b.WriteString("Answer only with JSON {\"macro\": ..., \"sub\": ..., \"confidence\": 0..1}. Pick the pair from this list (macro: subs); ")
+	_, _ = b.WriteString("use sub \"unknown\" when the macro is clear but the sub is not, and macro \"unknown\" when nothing fits:\n")
 	for _, t := range Taxonomy {
-		b.WriteString(t.Macro + ": " + strings.Join(t.Subs, ", ") + "\n")
+		_, _ = b.WriteString(t.Macro + ": " + strings.Join(t.Subs, ", ") + "\n")
 	}
 	return b.String()
 }
