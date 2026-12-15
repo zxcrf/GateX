@@ -52,8 +52,8 @@
               id="qos-code"
               v-model="form.code"
               :label="t('qos.drawer.code')"
-              :placeholder="t('qos.drawer.codePlaceholder')"
-              :hint="t('qos.drawer.codeHint')"
+              :placeholder="t('qos.drawer.queueCodePlaceholder')"
+              :hint="t('qos.drawer.queueCodeHint')"
               :error="msg('code')"
               required
               maxlength="64"
@@ -105,7 +105,23 @@
         </div>
       </DrawerSection>
 
-      <!-- Card 2: Concurrency min/max & hard reserve protection -->
+      <!-- Card 2: QoS billing multiplier tier (lower QoS bills less, higher QoS bills more) -->
+      <DrawerSection :title="t('qos.drawer.billingMultiplier')">
+        <div class="space-y-2" data-test="qos-billing">
+          <Segmented
+            v-model="form.billing_multiplier"
+            :label="t('qos.drawer.billingMultiplier')"
+            :options="billingOptions"
+            size="md"
+            data-test="qos-billing-multiplier"
+          />
+          <p class="text-body text-fg" data-test="qos-billing-desc">{{ t(`qos.drawer.billingTierDesc.${billingTierOf(Number(form.billing_multiplier))}`) }}</p>
+          <p class="gx-form-help">{{ t('qos.drawer.billingMultiplierHint') }}</p>
+          <p v-if="msg('billing_multiplier')" class="gx-form-error">{{ msg('billing_multiplier') }}</p>
+        </div>
+      </DrawerSection>
+
+      <!-- Card 3: Concurrency min/max & hard reserve protection -->
       <DrawerSection :title="t('qos.drawer.quotaSection')">
         <div class="space-y-4">
           <div class="grid grid-cols-1 gap-x-4 gap-y-4 sm:grid-cols-2">
@@ -163,7 +179,7 @@
         </div>
       </DrawerSection>
 
-      <!-- Card 3: Collapsible advanced & reference settings -->
+      <!-- Card 4: Collapsible advanced & reference settings -->
       <DrawerSection :title="t('qos.drawer.advancedSection')" :collapsed="!advancedOpen">
         <template #extra>
           <GxButton size="sm" variant="text" data-test="qos-advanced-toggle" @click="advancedOpen = !advancedOpen">
@@ -240,12 +256,19 @@ import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
 import { errorKey, errorMessage } from '@/api/errors'
 import {
-  QOS_CODE_RE,
+  QOS_BILLING_MULTIPLIERS,
+  QOS_DEFAULT_BILLING_MULTIPLIER,
   QOS_LIMITS,
   QOS_OVERFLOW_MODES,
   QOS_PRIORITIES,
+  QOS_QUEUE_CODE_RE,
+  billingTierOf,
   createQoSQueue,
+  formatBillingMultiplier,
+  isQoSBillingMultiplier,
+  normalizeQueueCode,
   updateQoSQueue,
+  type QoSBillingMultiplier,
   type QoSOverflowMode,
   type QoSQueue,
   type QoSTemplate
@@ -253,7 +276,7 @@ import {
 import type { RoutingPolicy } from '@/api/routingPolicies'
 import type { ApiError } from '@/api/types'
 import { GxAlert, GxButton, GxConfirmDialog, GxDrawer, GxDropdown, GxDropdownItem, GxInput, GxSelect, GxTextArea, GxToggle, useToast } from '@/components/base'
-import { DrawerSection } from '@/components/house'
+import { DrawerSection, Segmented } from '@/components/house'
 import { GxIcon } from '@/components/icons'
 
 interface Props {
@@ -288,6 +311,8 @@ interface QueueForm {
   max_pct: string
   hard_reserve: boolean
   per_key_max: string
+  /** The multiplier as text ("0.5" | "1" | "1.5"): the segmented switch takes string values. */
+  billing_multiplier: string
 }
 
 const blankForm = (remainPct = 10): QueueForm => {
@@ -307,7 +332,8 @@ const blankForm = (remainPct = 10): QueueForm => {
     min_pct: String(defMin),
     max_pct: String(Math.max(defMin, 60)),
     hard_reserve: false,
-    per_key_max: '0'
+    per_key_max: '0',
+    billing_multiplier: String(QOS_DEFAULT_BILLING_MULTIPLIER)
   }
 }
 
@@ -326,7 +352,8 @@ const formFrom = (q: QoSQueue): QueueForm => ({
   min_pct: String(q.min_pct),
   max_pct: String(q.max_pct),
   hard_reserve: q.hard_reserve,
-  per_key_max: String(q.per_key_max)
+  per_key_max: String(q.per_key_max),
+  billing_multiplier: String(isQoSBillingMultiplier(q.billing_multiplier) ? q.billing_multiplier : QOS_DEFAULT_BILLING_MULTIPLIER)
 })
 
 const form = reactive<QueueForm>(blankForm())
@@ -337,6 +364,9 @@ const confirmDiscard = ref(false)
 const advancedOpen = ref(false)
 
 const priorityOptions = computed(() => QOS_PRIORITIES.map((p) => ({ value: p, label: t('qos.priorityLabel', { n: p }) })))
+const billingOptions = computed(() =>
+  QOS_BILLING_MULTIPLIERS.map((m) => ({ value: String(m), label: `${formatBillingMultiplier(m)} ${t(`qos.billingTier.${billingTierOf(m)}`)}` }))
+)
 const overflowOptions = computed(() => QOS_OVERFLOW_MODES.map((m) => ({ value: m, label: t(`qos.overflow.${m}`) })))
 const policyOptions = computed(() => [
   { value: null, label: t('qos.drawer.routingPolicyGlobalDefault') },
@@ -464,11 +494,11 @@ const isInt = (raw: string, min: number, max: number): boolean => {
 function validate(): Record<string, string> {
   const e: Record<string, string> = {}
   const name = form.name.trim()
-  const code = form.code.trim().toLowerCase()
+  const code = normalizeQueueCode(form.code)
   if (!name) e.name = 'nameRequired'
   else if (name.length > QOS_LIMITS.nameMax) e.name = 'nameTooLong'
   if (!code) e.code = 'codeRequired'
-  else if (!QOS_CODE_RE.test(code)) e.code = 'codeInvalid'
+  else if (!QOS_QUEUE_CODE_RE.test(code)) e.code = 'queueCodeInvalid'
   if (!QOS_PRIORITIES.includes(form.priority as 1 | 2 | 3 | 4)) e.priority = 'priorityInvalid'
   if (!isInt(form.max_wait_seconds, QOS_LIMITS.minWaitSeconds, QOS_LIMITS.maxWaitSeconds)) e.max_wait_seconds = 'waitInvalid'
   if (!props.editing?.is_default) {
@@ -481,6 +511,7 @@ function validate(): Record<string, string> {
   if (!isInt(form.profile_isl, 0, 1_000_000)) e.profile_isl = 'nonNegInt'
   if (!isInt(form.profile_osl, 0, 1_000_000)) e.profile_osl = 'nonNegInt'
   if (!isInt(form.profile_cache_hit_pct, 0, 100)) e.profile_cache_hit_pct = 'pctInvalid'
+  if (!isQoSBillingMultiplier(Number(form.billing_multiplier))) e.billing_multiplier = 'billingMultiplierInvalid'
   return e
 }
 
@@ -508,21 +539,22 @@ async function submit(): Promise<void> {
     routing_policy_id: form.routing_policy_id,
     profile_isl: Number(form.profile_isl.trim()),
     profile_osl: Number(form.profile_osl.trim()),
-    profile_cache_hit_pct: Number(form.profile_cache_hit_pct.trim())
+    profile_cache_hit_pct: Number(form.profile_cache_hit_pct.trim()),
+    billing_multiplier: Number(form.billing_multiplier) as QoSBillingMultiplier
   }
   submitting.value = true
   try {
     let saved: QoSQueue
     if (props.editing) {
       saved = await updateQoSQueue(props.editing.id, {
-        code: form.code.trim().toLowerCase(),
+        code: normalizeQueueCode(form.code),
         ...(props.editing.is_default ? {} : { min_pct: Number(form.min_pct.trim()) }),
         ...base
       })
       toast.success(t('qos.toast.queueSaved'))
     } else {
       saved = await createQoSQueue({
-        code: form.code.trim().toLowerCase(),
+        code: normalizeQueueCode(form.code),
         min_pct: Number(form.min_pct.trim()),
         enabled: true,
         ...base
@@ -538,6 +570,7 @@ async function submit(): Promise<void> {
     else if (reason === 'GATEX_QOS_MIN_PCT_EXCEEDED') errors.value = { min_pct: 'minPctExceeded' }
     else if (reason === 'GATEX_QOS_INVALID_INPUT' && field === 'min_pct') errors.value = { min_pct: 'minPctInvalid' }
     else if (reason === 'GATEX_QOS_INVALID_INPUT' && field === 'max_pct') errors.value = { max_pct: 'maxPctInvalid' }
+    else if (reason === 'GATEX_QOS_INVALID_INPUT' && field === 'billing_multiplier') errors.value = { billing_multiplier: 'billingMultiplierInvalid' }
     else toast.error(errorMessage(err))
   } finally {
     submitting.value = false

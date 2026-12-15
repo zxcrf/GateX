@@ -37,7 +37,7 @@ func TestMemberCreatesKeyWithOwnValue(t *testing.T) {
 		return n
 	}
 
-	const legacy = "sk-legacy_AIStack-0123456789abcdefXYZ"
+	const legacy = "sk-legacy_AIStack.0123456789abcdefXYZ"
 	r = create(k.bs, legacy)
 	require.Equal(t, 200, r.Status, r.raw)
 	require.Equal(t, legacy, r.field(t, "key"), "the one-time answer carries the value as typed")

@@ -48,14 +48,16 @@ func positiveSecondsFromEnv(name string, fallback time.Duration) time.Duration {
 
 // internal500ImageCooldown is the model-level cooldown after an image model's INTERNAL 500.
 func internal500ImageCooldown() time.Duration {
-	return positiveSecondsFromEnv(internal500ImageCooldownEnv, defaultInternal500ImageCooldown)
+	return CapAutoPauseDuration(positiveSecondsFromEnv(internal500ImageCooldownEnv, defaultInternal500ImageCooldown)) // GATEX-HOOK: gatex_auto_pause.go
 }
 
 // internal500PenaltyTiers returns the account penalty for the first and second round and
 // whether the third round disables the account (otherwise it repeats the second round).
 func internal500PenaltyTiers() (tier1, tier2 time.Duration, disable bool) {
-	tier1 = positiveSecondsFromEnv(internal500Tier1Env, internal500PenaltyTier1Duration)
-	tier2 = positiveSecondsFromEnv(internal500Tier2Env, internal500PenaltyTier2Duration)
+	// GATEX-HOOK: gatex_auto_pause.go — both rounds are automatic pauses, capped
+	// at 5 minutes; the third-round disable is unchanged.
+	tier1 = CapAutoPauseDuration(positiveSecondsFromEnv(internal500Tier1Env, internal500PenaltyTier1Duration))
+	tier2 = CapAutoPauseDuration(positiveSecondsFromEnv(internal500Tier2Env, internal500PenaltyTier2Duration))
 	disable = true
 	if raw := strings.TrimSpace(os.Getenv(internal500DisableEnv)); raw != "" {
 		if parsed, err := strconv.ParseBool(raw); err == nil {

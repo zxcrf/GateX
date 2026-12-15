@@ -149,10 +149,62 @@ describe('QoSQueuesView', () => {
       template_id: 2,
       max_wait_seconds: 180,
       min_pct: 10,
-      max_pct: 50
+      max_pct: 50,
+      billing_multiplier: 1
     })
     await waitFor(() => codes().includes('agent-plan'))
+    expect(rowOf('agent-plan').querySelector('[data-test=qos-row-billing]')!.textContent!.trim()).toBe('1.0x 标准')
     await waitFor(() => rowOf('default').querySelector('[data-test=qos-row-quota]')!.textContent!.includes('45%'))
+  })
+
+  it('shows each queue billing multiplier and saves a new tier from the edit drawer (PUT billing_multiplier)', async () => {
+    await mount()
+    const billingOf = (code: string) => rowOf(code).querySelector('[data-test=qos-row-billing]')!.textContent!.trim()
+    expect(billingOf('realtime')).toBe('1.5x 高优')
+    expect(billingOf('default')).toBe('1.0x 标准')
+    expect(billingOf('batch')).toBe('0.5x 经济')
+
+    click(rowAction('default', 'edit'))
+    await waitFor(() => !!$('[data-test=qos-billing-multiplier]'))
+    const tier = (v: string) => $<HTMLButtonElement>(`[data-test=qos-billing-multiplier] [data-value="${v}"]`)!
+    expect($$('[data-test=qos-billing-multiplier] button').map((b) => b.textContent!.trim())).toEqual(['0.5x 经济', '1.0x 标准', '1.5x 高优'])
+    expect(tier('1').getAttribute('aria-pressed')).toBe('true')
+    expect($('[data-test=qos-billing-desc]')!.textContent).toContain('标准档')
+
+    click(tier('1.5'))
+    await waitFor(() => tier('1.5').getAttribute('aria-pressed') === 'true')
+    expect($('[data-test=qos-billing-desc]')!.textContent).toContain('1.5 倍')
+    click($('[data-test=qos-save]'))
+    await waitFor(() => cap.where('PUT', '/gatex/admin/qos/queues/1').length === 1)
+    expect(cap.where('PUT', '/gatex/admin/qos/queues/1')[0].body).toMatchObject({ billing_multiplier: 1.5 })
+    await waitFor(() => !$('[data-test=qos-billing-multiplier]') && billingOf('default') === '1.5x 高优')
+
+    // Reopening shows the saved tier.
+    click(rowAction('default', 'edit'))
+    await waitFor(() => !!$('[data-test=qos-billing-multiplier]'))
+    expect(tier('1.5').getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('saves a queue code written the standard way ("Tier 1"), keeps its case and rejects case-only duplicates', async () => {
+    await mount()
+    click(rowAction('batch', 'edit'))
+    await waitFor(() => !!$('#qos-code'))
+    expect($<HTMLInputElement>('#qos-code')!.placeholder).toBe('例如 Tier 1')
+
+    setInput($<HTMLInputElement>('#qos-code')!, 'Tier 1!')
+    click($('[data-test=qos-save]'))
+    await waitFor(() => !!$('.drawer-panel')!.textContent!.includes('只能含字母、数字、空格'))
+    expect(cap.where('PUT', '/gatex/admin/qos/queues/3')).toHaveLength(0)
+
+    setInput($<HTMLInputElement>('#qos-code')!, 'REALTIME')
+    click($('[data-test=qos-save]'))
+    await waitFor(() => !!$('.drawer-panel')!.textContent!.includes('编码已被占用'))
+
+    setInput($<HTMLInputElement>('#qos-code')!, '  Tier   1 ')
+    click($('[data-test=qos-save]'))
+    await waitFor(() => cap.where('PUT', '/gatex/admin/qos/queues/3').length === 2)
+    expect(cap.where('PUT', '/gatex/admin/qos/queues/3')[1].body).toMatchObject({ code: 'Tier 1' })
+    await waitFor(() => codes().includes('Tier 1'))
   })
 
   it('opens edit drawer from queue inline edit button, toggles status and deletes a custom queue', async () => {

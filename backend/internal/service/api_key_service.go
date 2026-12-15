@@ -30,7 +30,7 @@ var (
 	ErrAPIKeyExists         = infraerrors.Conflict("API_KEY_EXISTS", "api key already exists")
 	ErrAPIKeyTooShort       = infraerrors.BadRequest("API_KEY_TOO_SHORT", "api key must be at least 16 characters")
 	ErrAPIKeyTooLong        = infraerrors.BadRequest("API_KEY_TOO_LONG", "api key must be at most 128 characters")
-	ErrAPIKeyInvalidChars   = infraerrors.BadRequest("API_KEY_INVALID_CHARS", "api key can only contain letters, numbers, underscores, and hyphens")
+	ErrAPIKeyInvalidChars   = infraerrors.BadRequest("API_KEY_INVALID_CHARS", "api key can only contain letters, numbers, underscores, hyphens, and periods")
 	ErrAPIKeyRateLimited    = infraerrors.TooManyRequests("API_KEY_RATE_LIMITED", "too many failed attempts, please try again later")
 	ErrAPIKeyCreateLimited  = infraerrors.TooManyRequests("API_KEY_CREATE_RATE_LIMITED", "too many api keys created recently, please try again later")
 	ErrAPIKeyCountExceeded  = infraerrors.Forbidden("API_KEY_COUNT_EXCEEDED", "api key count limit reached, please delete unused keys first")
@@ -413,12 +413,12 @@ func (s *APIKeyService) ValidateCustomKey(key string) error {
 		return ErrAPIKeyTooLong
 	}
 
-	// 检查字符：只允许字母、数字、下划线、连字符
+	// 检查字符：只允许字母、数字、下划线、连字符、点（从其他网关迁入的 Key 带点）
 	for _, c := range key {
 		if (c >= 'a' && c <= 'z') ||
 			(c >= 'A' && c <= 'Z') ||
 			(c >= '0' && c <= '9') ||
-			c == '_' || c == '-' {
+			c == '_' || c == '-' || c == '.' {
 			continue
 		}
 		return ErrAPIKeyInvalidChars

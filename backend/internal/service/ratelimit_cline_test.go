@@ -137,7 +137,8 @@ func TestHandleUpstreamError_ClineStructuredErrorsPreserveCooldown(t *testing.T)
 
 			require.False(t, shouldDisable)
 			require.Len(t, repo.modelLimits, 1)
-			require.WithinDuration(t, time.Now().Add(tc.wait), repo.modelLimits[tc.scope], time.Second)
+			// GateX: a wait above 5 minutes is capped at 5 minutes (gatex_auto_pause.go).
+			require.WithinDuration(t, time.Now().Add(CapAutoPauseDuration(tc.wait)), repo.modelLimits[tc.scope], time.Second)
 			require.True(t, strings.HasPrefix(repo.reasons[tc.scope], tc.reason), repo.reasons[tc.scope])
 			require.Zero(t, repo.setErrorCalls)
 			require.Zero(t, repo.tempCalls)

@@ -72,10 +72,11 @@ func markGrokTeamModelRateLimit(account *Account, model string, until time.Time)
 	if until.After(maxUntil) {
 		until = maxUntil
 	}
+	until = CapAutoPauseUntil(now, until) // GATEX-HOOK: gatex_auto_pause.go
 	key := grokTeamModelRateLimitKey(fp, model)
 	globalGrokTeamModelRateLimits.mu.Lock()
 	defer globalGrokTeamModelRateLimits.mu.Unlock()
-	if cur, ok := globalGrokTeamModelRateLimits.items[key]; ok && cur.Until.After(until) {
+	if cur, ok := globalGrokTeamModelRateLimits.items[key]; ok && (cur.Until.After(until) || !AutoPauseMayReplace(now, &cur.Until, until)) { // GATEX-HOOK: a running block is not extended
 		return
 	}
 	globalGrokTeamModelRateLimits.items[key] = grokTeamModelRateLimit{Until: until}

@@ -86,6 +86,9 @@ type qosQueueCreateReq struct {
 	ProfileCacheHit int     `json:"profile_cache_hit_pct"`
 	Enabled         *bool   `json:"enabled"`
 	APIKeyIDs       []int64 `json:"api_key_ids"`
+
+	// BillingMultiplier: 0.5 | 1.0 | 1.5; omitted means 1.0.
+	BillingMultiplier *float64 `json:"billing_multiplier"`
 }
 
 func (r qosQueueCreateReq) input() qos.CreateQueueInput {
@@ -107,6 +110,8 @@ func (r qosQueueCreateReq) input() qos.CreateQueueInput {
 		ProfileCacheHit: r.ProfileCacheHit,
 		Enabled:         r.Enabled,
 		APIKeyIDs:       r.APIKeyIDs,
+
+		BillingMultiplier: r.BillingMultiplier,
 	}
 }
 
@@ -126,6 +131,9 @@ type qosQueueUpdateReq struct {
 	ProfileISL      int     `json:"profile_isl"`
 	ProfileOSL      int     `json:"profile_osl"`
 	ProfileCacheHit int     `json:"profile_cache_hit_pct"`
+
+	// BillingMultiplier: 0.5 | 1.0 | 1.5; omitted keeps the queue's current one.
+	BillingMultiplier *float64 `json:"billing_multiplier"`
 }
 
 func (r qosQueueUpdateReq) input() qos.UpdateQueueInput {
@@ -145,6 +153,8 @@ func (r qosQueueUpdateReq) input() qos.UpdateQueueInput {
 		ProfileISL:      r.ProfileISL,
 		ProfileOSL:      r.ProfileOSL,
 		ProfileCacheHit: r.ProfileCacheHit,
+
+		BillingMultiplier: r.BillingMultiplier,
 	}
 }
 

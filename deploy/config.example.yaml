@@ -1382,3 +1382,8 @@ image_storage:
 gatex:
   fixed_passthrough:
     enabled: false
+  # Higress 迁移（docs/gatex/higress-import.md）：默认关闭，控制台不显示「系统 → Higress 迁移」菜单，
+  # /api/v1/gatex/admin/higress-import 接口也不挂载。要做迁移时设为 true（或环境变量
+  # GATEX_HIGRESS_IMPORT_ENABLED=true）并重启，菜单只对平台管理员显示；迁完改回 false 即可收起。
+  higress_import:
+    enabled: false

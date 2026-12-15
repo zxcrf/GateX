@@ -30,9 +30,10 @@ const menuOpen = ref(false)
 // Off-canvas sidebar (< 768px) closes on navigation.
 watch(() => route.fullPath, () => (menuOpen.value = false))
 
-// Role or identity changed in place (poll / cross-tab): re-evaluate guards for the current route.
+// Role, identity or a configuration switch changed in place (poll / cross-tab / team context): re-evaluate guards
+// for the current route.
 watch(
-  () => [session.roles.join(','), session.hasMember],
+  () => [session.roles.join(','), session.hasMember, session.higressImport],
   () => recheckCurrentRoute(router)
 )
 

@@ -215,7 +215,7 @@ func (s *Service) Resolve(ctx context.Context, id int64, d Decision) (KeyRow, er
 	if d.Status == StatusReady {
 		switch {
 		case !ValidKey(cur.key):
-			return KeyRow{}, invalid("status", "the key value does not pass GateX's rules (16 to 128 letters, digits, _ or -) and cannot be carried over: skip it and issue a new key")
+			return KeyRow{}, invalid("status", "the key value does not pass GateX's rules (16 to 128 letters, digits, _, - or .) and cannot be carried over: skip it and issue a new key")
 		case d.KeyName == "" || utf8.RuneCountInString(d.KeyName) > MaxKeyNameRunes:
 			return KeyRow{}, invalid("key_name", "must be 1 to 100 characters")
 		case domain.ValidateEmail(d.Email) != nil:

@@ -164,6 +164,12 @@ const inScope = (scope: string, path: string) => path.startsWith(scope)
 const person = (id: number) => persons.find((p) => p.id === id)!
 const memberById = (id: number) => members.find((m) => m.id === id)
 
+/** A live team's name and the ids of its path from the root (the task breakdown rolls teams up by them). */
+export function mockTeamOf(id: number): { name: string; path: number[] } | null {
+  const t = team(id)
+  return t ? { name: t.name, path: t.path.split('/').filter(Boolean).map(Number) } : null
+}
+
 /**
  * Who the platform ranking lists: every live member row (live team, not purged), any status, with its keys; and the
  * rows that are not live (purged, or of a deleted team), which name a former member's usage (store.ResolveNativeUsers).

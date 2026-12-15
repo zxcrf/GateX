@@ -4,6 +4,7 @@ package gatex
 
 import (
 	"context"
+	"database/sql"
 	"io"
 	"log/slog"
 	"net/http"
@@ -111,6 +112,37 @@ func TestRequestLogOnInstallsTapAndStopRemovesIt(t *testing.T) {
 	defer cancel()
 	m.Stop(ctx)
 	require.Less(t, time.Since(start), 5*time.Second)
+	require.False(t, servermiddleware.GatexGatewayTapInstalled())
+	require.True(t, samePointer(inner, servermiddleware.GatexGatewayTap(inner)))
+	m.Stop(ctx) // idempotent
+}
+
+// TestResponseTapRunsWithoutRequestLog: with a database, the call lists' rows
+// (response id, status, client aborted) are recorded whatever the request log
+// does: the bodiless tap is installed while it is off, and Stop removes it.
+func TestResponseTapRunsWithoutRequestLog(t *testing.T) {
+	servermiddleware.SetGatexGatewayTap(nil)
+	t.Cleanup(func() { servermiddleware.SetGatexGatewayTap(nil) })
+	// Never connected: nothing goes through the gateway in this test.
+	db, err := sql.Open("postgres", "postgres://nobody@127.0.0.1:1/none?sslmode=disable")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	m := requestLogModule(reqlog.DefaultConfig(), io.Discard)
+	m.deps.DB = db
+	m.startResponses()
+	m.startRequestLog()
+	require.Nil(t, m.reqlog)
+	require.NotNil(t, m.responses)
+	require.True(t, servermiddleware.GatexGatewayTapInstalled())
+	inner := servermiddleware.ClientRequestID()
+	require.False(t, samePointer(inner, servermiddleware.GatexGatewayTap(inner)))
+	_, ok := m.RequestLogStats()
+	require.False(t, ok, "the request log itself stays off")
+
+	ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
+	defer cancel()
+	m.Stop(ctx)
 	require.False(t, servermiddleware.GatexGatewayTapInstalled())
 	require.True(t, samePointer(inner, servermiddleware.GatexGatewayTap(inner)))
 	m.Stop(ctx) // idempotent

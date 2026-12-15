@@ -4,6 +4,9 @@
  *
  * An extraction stages a fixed set of keys (one clean, the flagged kinds, one whose value GateX refuses). A sync
  * round carries every ready key over; a key whose name contains `fail` fails with "api key already exists".
+ *
+ * Off by default, as on the server (gatex.higress_import.enabled): every route answers 404 and the team context
+ * reports `higress_import: false` until `setMockHigressImport(true)` (dev preview: `?mock_higress=on`).
  */
 import type { HigressConfig, HigressConfigInput, HigressDecision, HigressExtractResult, HigressKey, HigressNewPassword, HigressSummary, HigressSyncResult, HigressView } from '../higressImport'
 import { HIGRESS_ISSUES, HIGRESS_STATUSES } from '../higressImport'
@@ -76,6 +79,13 @@ let keys: HigressKey[] = []
 let members = new Set<string>()
 let sourceError = ''
 let syncRound = 20
+let enabled = false
+
+/** Switch the feature on or off, as the server configuration does (off after every reset). */
+export function setMockHigressImport(on: boolean): void {
+  enabled = on
+}
+export const mockHigressImportEnabled = (): boolean => enabled
 
 /** How many people one sync round takes (the server's is 20). */
 export function setMockHigressSyncRound(people: number): void {
@@ -83,6 +93,7 @@ export function setMockHigressSyncRound(people: number): void {
 }
 
 export function resetHigressData(): void {
+  enabled = false
   syncRound = 20
   config = defaultConfig()
   password = ''
@@ -131,7 +142,7 @@ export function higressRoutes(admin: (c: Req) => void, fail: Fail): Record<strin
     if (sourceError) fail(502, 'GATEX_HIGRESS_IMPORT_SOURCE', sourceError)
   }
 
-  return {
+  const routes: Record<string, Handler> = {
     'GET /gatex/admin/higress-import': (c): HigressView => {
       admin(c)
       return { config: { ...config }, summary: summary() }
@@ -279,4 +290,11 @@ export function higressRoutes(admin: (c: Req) => void, fail: Fail): Record<strin
       return res
     }
   }
+  // Switched off: not mounted, for everybody (the 404 comes before the role check).
+  return Object.fromEntries(
+    Object.entries(routes).map(([key, handler]) => [
+      key,
+      (c: Req, body: unknown) => (enabled ? handler(c, body) : fail(404, 'NOT_FOUND', 'higress import is switched off (gatex.higress_import.enabled)'))
+    ])
+  )
 }

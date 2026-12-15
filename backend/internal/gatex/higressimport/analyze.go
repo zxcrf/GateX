@@ -61,7 +61,7 @@ type StagedKey struct {
 var (
 	phoneRE = regexp.MustCompile(`^1\d{10}$`)
 	// GateX's custom key rule (service.APIKeyService.ValidateCustomKey).
-	keyRE = regexp.MustCompile(`^[A-Za-z0-9_-]{16,128}$`)
+	keyRE = regexp.MustCompile(`^[A-Za-z0-9_.-]{16,128}$`)
 )
 
 // ValidKey reports whether GateX accepts the value as a key.

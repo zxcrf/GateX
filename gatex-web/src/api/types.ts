@@ -160,6 +160,11 @@ export interface TeamContext {
   scope_root: number
   /** Absent on a server without the request log. */
   request_log?: RequestLogCaps
+  /**
+   * 「Higress 迁移」 is switched on in the server configuration (gatex.higress_import.enabled, off by default) and
+   * the caller is the platform administrator. Absent on an older server: off.
+   */
+  higress_import?: boolean
 }
 
 /** requestLogCaps (handlers_reqlog.go): what the caller can do with stored request / response bodies. */
@@ -183,6 +188,8 @@ export interface CurrentMember {
   scope_root: number
   /** `request_log` of /gatex/team/context (absent = off). */
   request_log?: RequestLogCaps
+  /** `higress_import` of /gatex/team/context (absent = off). */
+  higress_import?: boolean
 }
 
 /* ---- Upstream user-facing types (copied from frontend/src/types/index.ts and api/usage.ts) ---- */

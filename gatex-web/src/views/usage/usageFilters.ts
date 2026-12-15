@@ -53,6 +53,11 @@ export function effectiveRange(r: { from: string; to: string }): { from: string;
 
 /** 流式 / 非流式 as a URL value. */
 export const STREAM_VALUES = ['1', '0'] as const
+/**
+ * 客户端中断 as a URL value: '1' the calls recorded as aborted, '0' those recorded as not. A call with nothing recorded
+ * (not observed by the gateway, a WebSocket call, or one before the flag existed) matches neither.
+ */
+export const ABORTED_VALUES = ['1', '0'] as const
 const BILLING_VALUES = ['0', '1'] as const
 
 /** The longest response id the filter takes: GateX's limit (a longer one is refused with 400, failing the list). */
@@ -73,6 +78,7 @@ export const teamUsageFields = {
   request: textField('', { maxLength: 255 }),
   response: textField('', { maxLength: RESPONSE_ID_MAX }),
   stream: enumField(STREAM_VALUES),
+  aborted: enumField(ABORTED_VALUES),
   billing: enumField(BILLING_VALUES)
 }
 export type TeamUsageFilterValues = FilterValues<typeof teamUsageFields>
@@ -157,15 +163,17 @@ export function windowProblem(w: { from: Date; to: Date }): 'inverted' | 'tooLar
 
 /** The largest value a range bound takes (the server's maxRangeBound, 2^40). */
 export const MAX_BOUND = 2 ** 40
-/** A bound the server would refuse: negative, fractional or above MAX_BOUND. */
-export const badBound = (v: number | null): boolean => v !== null && (!Number.isInteger(v) || v < 0 || v > MAX_BOUND)
+/** The largest cache hit rate bound, in percent (the server's usage.MaxCacheHitRate). */
+export const MAX_HIT_RATE = 100
+/** A bound the server would refuse: negative, fractional or above `limit` (MAX_BOUND unless the field has its own). */
+export const badBound = (v: number | null, limit = MAX_BOUND): boolean => v !== null && (!Number.isInteger(v) || v < 0 || v > limit)
 
 export const REQUEST_TYPE_VALUES = ['sync', 'stream', 'ws_v2', 'cyber', 'live'] as const
 export const BILLING_MODE_VALUES = ['token', 'per_request', 'image', 'video'] as const
 /** 审计结论 (the usage audit's verdict of the calls' source): 刷量, 可疑, either. */
 export const AUDIT_VERDICT_VALUES = ['farming', 'suspicious', 'flagged'] as const
 
-const bound = () => numberField({ min: 0, max: 2 ** 40, int: true })
+const bound = (max = MAX_BOUND) => numberField({ min: 0, max, int: true })
 
 /**
  * The filters of the platform list (GET /gatex/admin/usage-records). The URL key is the name. `team` reads its
@@ -192,12 +200,16 @@ export const platformUsageFields = {
   mode: enumField(BILLING_MODE_VALUES),
   mismatch: enumField(['1', '0'] as const),
   audit: enumField(AUDIT_VERDICT_VALUES),
+  aborted: enumField(ABORTED_VALUES),
   dur_min: bound(),
   dur_max: bound(),
   ttft_min: bound(),
   ttft_max: bound(),
   tok_min: bound(),
-  tok_max: bound()
+  tok_max: bound(),
+  /** 缓存命中率 in whole percent: the share of all the call's input read from the cache. */
+  hit_min: bound(MAX_HIT_RATE),
+  hit_max: bound(MAX_HIT_RATE)
 }
 export type PlatformUsageFilterValues = FilterValues<typeof platformUsageFields>
 

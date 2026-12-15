@@ -1810,6 +1810,8 @@ func (r *accountRepository) SetGrokOAuthRefreshTempUnschedulableIfCredentialsUnc
 	if err != nil {
 		return false, err
 	}
+	now := time.Now()
+	until, guard := autoPauseDeadline(ctx, now, until) // GATEX-HOOK: gatex_auto_pause.go; guarded: never extend a running pause
 	result, err := r.sql.ExecContext(ctx, `
 		WITH updated AS (
 		UPDATE accounts AS a
@@ -1823,7 +1825,7 @@ func (r *accountRepository) SetGrokOAuthRefreshTempUnschedulableIfCredentialsUnc
 			AND a.status = $6
 			AND a.credentials = $7::jsonb
 			AND a.proxy_id IS NOT DISTINCT FROM $8
-			AND (a.temp_unschedulable_until IS NULL OR a.temp_unschedulable_until < $1)
+			AND (a.temp_unschedulable_until IS NULL OR CASE WHEN $10::boolean THEN a.temp_unschedulable_until <= $11 ELSE a.temp_unschedulable_until < $1 END)
 		RETURNING a.id
 		)
 		INSERT INTO scheduler_outbox (event_type, account_id, group_id, payload)
@@ -1838,6 +1840,8 @@ func (r *accountRepository) SetGrokOAuthRefreshTempUnschedulableIfCredentialsUnc
 		string(expectedJSON),
 		expectedProxyID,
 		service.SchedulerOutboxEventAccountChanged,
+		guard,
+		now,
 	)
 	if err != nil {
 		return false, err
@@ -2374,13 +2378,21 @@ func (r *accountRepository) ListModelAvailabilityCandidates(
 
 func (r *accountRepository) SetRateLimited(ctx context.Context, id int64, resetAt time.Time) error {
 	now := time.Now()
-	_, err := r.client.Account.Update().
-		Where(dbaccount.IDEQ(id)).
+	resetAt, guard := autoPauseDeadline(ctx, now, resetAt) // GATEX-HOOK: gatex_auto_pause.go
+	update := r.client.Account.Update().Where(dbaccount.IDEQ(id))
+	if guard { // GATEX-HOOK: never extend a running rate limit
+		update = update.Where(dbaccount.Or(dbaccount.RateLimitResetAtIsNil(), dbaccount.RateLimitResetAtLTE(now)))
+	}
+	updated, err := update.
 		SetRateLimitedAt(now).
 		SetRateLimitResetAt(resetAt).
 		Save(ctx)
 	if err != nil {
 		return err
+	}
+	if guard && updated == 0 { // GATEX-HOOK
+		logAutoPauseKept("rate_limit", id, "", resetAt)
+		return nil
 	}
 	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountChanged, &id, nil, nil); err != nil {
 		logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue rate limit failed: account=%d err=%v", id, err)
@@ -2394,12 +2406,17 @@ func (r *accountRepository) SetRateLimited(ctx context.Context, id int64, resetA
 // later reset boundary observed by another request or instance.
 func (r *accountRepository) SetRateLimitedIfLater(ctx context.Context, id int64, resetAt time.Time) error {
 	now := time.Now()
+	resetAt, guard := autoPauseDeadline(ctx, now, resetAt) // GATEX-HOOK: gatex_auto_pause.go
+	notLater := dbaccount.RateLimitResetAtLT(resetAt)
+	if guard { // GATEX-HOOK: a running rate limit is not extended either
+		notLater = dbaccount.RateLimitResetAtLTE(now)
+	}
 	updated, err := r.client.Account.Update().
 		Where(
 			dbaccount.IDEQ(id),
 			dbaccount.Or(
 				dbaccount.RateLimitResetAtIsNil(),
-				dbaccount.RateLimitResetAtLT(resetAt),
+				notLater,
 			),
 		).
 		SetRateLimitedAt(now).
@@ -2483,9 +2500,18 @@ func (r *accountRepository) SetRateLimitedIfUnchanged(
 	}
 
 	now := time.Now()
+	limitedAt := now
+	// GATEX-HOOK: gatex_auto_pause.go. Capped; the observed pause, while it
+	// runs, keeps its start and may run on only until 5 minutes after it.
+	if capped, guard := autoPauseDeadline(ctx, now, newResetAt); guard {
+		newResetAt = service.BoundRunningAutoPause(now, expectedLimitedAt, expectedResetAt, capped)
+		if expectedLimitedAt != nil && expectedResetAt != nil && expectedResetAt.After(now) {
+			limitedAt = *expectedLimitedAt
+		}
+	}
 	updated, err := r.client.Account.Update().
 		Where(preds...).
-		SetRateLimitedAt(now).
+		SetRateLimitedAt(limitedAt).
 		SetRateLimitResetAt(newResetAt).
 		Save(ctx)
 	if err != nil {
@@ -2510,6 +2536,7 @@ func (r *accountRepository) SetModelRateLimit(ctx context.Context, id int64, sco
 		return nil
 	}
 	now := time.Now().UTC()
+	resetAt, guard := autoPauseDeadline(ctx, now, resetAt) // GATEX-HOOK: gatex_auto_pause.go
 	payload := map[string]string{
 		"rate_limited_at":     now.Format(time.RFC3339),
 		"rate_limit_reset_at": resetAt.UTC().Format(time.RFC3339),
@@ -2535,10 +2562,13 @@ func (r *accountRepository) SetModelRateLimit(ctx context.Context, id int64, sco
 				true
 			),
 			updated_at = NOW()
-		WHERE id = $3 AND deleted_at IS NULL`,
+		WHERE id = $3 AND deleted_at IS NULL
+			AND (NOT $4::boolean OR NOT `+modelPauseRunningSQL("$1", "$5")+`)`, // GATEX-HOOK: never extend this model's running pause
 		scope,
 		raw,
 		id,
+		guard,
+		now,
 	)
 	if err != nil {
 		return err
@@ -2549,6 +2579,16 @@ func (r *accountRepository) SetModelRateLimit(ctx context.Context, id int64, sco
 		return err
 	}
 	if affected == 0 {
+		if guard { // GATEX-HOOK: a running pause was kept, unless the account is gone
+			var exists bool
+			if err := scanSingleRow(ctx, client, "SELECT EXISTS (SELECT 1 FROM accounts WHERE id = $1 AND deleted_at IS NULL)", []any{id}, &exists); err != nil {
+				return err
+			}
+			if exists {
+				logAutoPauseKept("model_rate_limit", id, scope, resetAt)
+				return nil
+			}
+		}
 		return service.ErrAccountNotFound
 	}
 	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountChanged, &id, nil, nil); err != nil {
@@ -2559,12 +2599,21 @@ func (r *accountRepository) SetModelRateLimit(ctx context.Context, id int64, sco
 }
 
 func (r *accountRepository) SetOverloaded(ctx context.Context, id int64, until time.Time) error {
-	_, err := r.client.Account.Update().
-		Where(dbaccount.IDEQ(id)).
+	now := time.Now()
+	until, guard := autoPauseDeadline(ctx, now, until) // GATEX-HOOK: gatex_auto_pause.go
+	update := r.client.Account.Update().Where(dbaccount.IDEQ(id))
+	if guard { // GATEX-HOOK: never extend a running overload pause
+		update = update.Where(dbaccount.Or(dbaccount.OverloadUntilIsNil(), dbaccount.OverloadUntilLTE(now)))
+	}
+	updated, err := update.
 		SetOverloadUntil(until).
 		Save(ctx)
 	if err != nil {
 		return err
+	}
+	if guard && updated == 0 { // GATEX-HOOK
+		logAutoPauseKept("overload", id, "", until)
+		return nil
 	}
 	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountChanged, &id, nil, nil); err != nil {
 		logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue overload failed: account=%d err=%v", id, err)
@@ -2574,6 +2623,8 @@ func (r *accountRepository) SetOverloaded(ctx context.Context, id int64, until t
 }
 
 func (r *accountRepository) SetTempUnschedulable(ctx context.Context, id int64, until time.Time, reason string) error {
+	now := time.Now()
+	until, guard := autoPauseDeadline(ctx, now, until) // GATEX-HOOK: gatex_auto_pause.go; guarded: never extend a running pause
 	result, err := r.sql.ExecContext(ctx, `
 		UPDATE accounts
 		SET temp_unschedulable_until = $1,
@@ -2581,8 +2632,8 @@ func (r *accountRepository) SetTempUnschedulable(ctx context.Context, id int64, 
 			updated_at = NOW()
 		WHERE id = $3
 			AND deleted_at IS NULL
-			AND (temp_unschedulable_until IS NULL OR temp_unschedulable_until < $1)
-	`, until, reason, id)
+			AND (temp_unschedulable_until IS NULL OR CASE WHEN $4::boolean THEN temp_unschedulable_until <= $5 ELSE temp_unschedulable_until < $1 END)
+	`, until, reason, id, guard, now)
 	if err != nil {
 		return err
 	}
@@ -2607,6 +2658,7 @@ func (r *accountRepository) SetGrokCredentialTempUnschedulableIfMatch(
 	until time.Time,
 	reason string,
 ) (bool, error) {
+	until, _ = autoPauseDeadline(ctx, time.Now(), until) // GATEX-HOOK: gatex_auto_pause.go (the query already requires no running pause)
 	result, err := r.sql.ExecContext(ctx, `
 		WITH updated AS (
 		UPDATE accounts AS a

@@ -28,6 +28,7 @@ import { resetRoutingPoliciesData, routingPoliciesRoutes } from './routingPolici
 import { balanceOf, frozenOfMember, MockReply, rankDirectory, resetTeamData, teamRoutes } from './teamData'
 import { mockActiveSubscriptionsOf, resetSubscriptionData, subscriptionRoutes } from './subscriptionData'
 import { mockRequestLogCaps, resetTeamUsageData, teamUsageRoutes } from './teamUsageData'
+import { mockHigressImportEnabled, setMockHigressImport } from './higressData'
 import { resetUsageRecords, usageRecordsRoutes } from './usageRecordsData'
 import { resetUserData, userRoutes } from './userData'
 
@@ -363,7 +364,15 @@ const routes: Record<string, Handler> = {
     const { p, m } = accessMember(c)
     const team = teams[m.team_id]
     const platform = p.upstream_role === 'admin'
-    return { member: selectedMember(m), team, role: m.role, platform, scope_root: team.id, request_log: mockRequestLogCaps({ platform, role: m.role }) }
+    return {
+      member: selectedMember(m),
+      team,
+      role: m.role,
+      platform,
+      scope_root: team.id,
+      request_log: mockRequestLogCaps({ platform, role: m.role }),
+      higress_import: platform && mockHigressImportEnabled()
+    }
   },
   'GET /auth/me': (c) => {
     const { p, m } = accessMember(c)
@@ -736,6 +745,8 @@ export function installMock(): void {
   // `busy` fills it (six models, overflowing tables), `stuck` adds both notes to the stuck default (setMockLiveScene).
   const scene = params.get('mock_live')
   if (scene === 'idle' || scene === 'busy' || scene === 'stuck') setMockLiveScene(scene)
+  // Dev aid: `?mock_higress=on` switches 「Higress 迁移」 on, as gatex.higress_import.enabled does on the server.
+  if (params.get('mock_higress') === 'on') setMockHigressImport(true)
   axios.defaults.adapter = mockAdapter
   http.defaults.adapter = mockAdapter
   installMockFetch()

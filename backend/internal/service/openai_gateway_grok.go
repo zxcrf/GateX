@@ -1819,7 +1819,7 @@ func normalizeGrokRateLimitResetAt(account *Account, resetAt, now time.Time) tim
 	if account != nil && account.RateLimitResetAt != nil && account.RateLimitResetAt.After(resetAt) {
 		resetAt = *account.RateLimitResetAt
 	}
-	return resetAt
+	return CapAutoPauseUntil(now, resetAt) // GATEX-HOOK: gatex_auto_pause.go
 }
 
 type grokRateLimitExtendingRepository interface {
@@ -2108,10 +2108,12 @@ func (s *OpenAIGatewayService) tempUnscheduleGrok(ctx context.Context, account *
 	if s == nil || account == nil {
 		return
 	}
-	until := time.Now().Add(cooldown)
+	now := time.Now()
+	until := now.Add(cooldown)
 	if account.TempUnschedulableUntil != nil && account.TempUnschedulableUntil.After(until) {
 		until = *account.TempUnschedulableUntil
 	}
+	until = CapAutoPauseUntil(now, until) // GATEX-HOOK: gatex_auto_pause.go
 	s.BlockAccountScheduling(account, until, reason)
 	if s.accountRepo != nil {
 		stateCtx, cancel := openAIAccountStateContext(ctx)

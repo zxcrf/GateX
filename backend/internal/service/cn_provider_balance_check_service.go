@@ -336,7 +336,10 @@ func (s *CNProviderBalanceCheckService) applyBalanceResult(ctx context.Context, 
 			return cnBalanceNoChange
 		}
 		reason := cnBalanceLowReason(fmt.Sprintf("余额 %.4g %s 低于阈值 %.2f", result.Balance, result.Currency, threshold))
-		if err := s.accountRepo.SetTempUnschedulable(ctx, account.ID, time.Now().Add(s.cooldown()), reason); err != nil {
+		// GATEX-HOOK: a pause below the administrator-configured balance threshold
+		// is left as upstream wrote it, not bounded as an automatic pause
+		// (gatex_auto_pause.go); listed for a decision in the PR that added this.
+		if err := s.accountRepo.SetTempUnschedulable(WithAutoPauseExempt(ctx), account.ID, time.Now().Add(s.cooldown()), reason); err != nil {
 			log.Printf("[CNBalance] pause account %d failed: %v", account.ID, err)
 			return cnBalanceNoChange
 		}

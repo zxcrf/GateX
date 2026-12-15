@@ -93,7 +93,9 @@ type Deps struct {
 	// /admin/log-mirror/test. Optional: without it the routes are not mounted.
 	LogMirror LogMirror
 	// HigressImport backs /admin/higress-import (carrying a Higress gateway's
-	// consumers over). Optional: without it the routes are not mounted.
+	// consumers over). Optional: nil while the gatex.higress_import.enabled
+	// setting is off; the routes are then not mounted and the team context
+	// reports higress_import false.
 	HigressImport HigressImport
 	// SystemSettings backs GET/PATCH /admin/settings. Optional: without it the
 	// routes are not mounted.
@@ -311,6 +313,8 @@ func (a *API) Register(r gin.IRouter) {
 	ad.GET("/dashboard/latency-trend", a.d.Heavy, a.dashboardLatencyTrend)
 	ad.GET("/dashboard/usage-trend", a.d.Heavy, a.dashboardUsageTrend)
 	ad.GET("/dashboard/models", a.d.Heavy, a.dashboardModels)
+	ad.GET("/dashboard/tasks", a.d.Heavy, a.dashboardTasks)
+	ad.GET("/dashboard/tasks/breakdown", a.d.Heavy, a.dashboardTaskBreakdown)
 	ad.GET("/dashboard/model-providers", a.d.Heavy, a.modelProviders)
 	ad.GET("/dashboard/model-providers/:account_id", a.d.Heavy, a.modelProviderDetail)
 	ad.GET("/dashboard/active-members", a.d.Heavy, a.activeMembers)

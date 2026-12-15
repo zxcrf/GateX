@@ -511,10 +511,40 @@ func TestGatexTripwire_HookMarkerTable(t *testing.T) {
 		// Pause probe (internal/gatex/pauseprobe): the GateX-owned per-kind clears and the note that
 		// tells the 429 fallback (no reset time) from an upstream rate-limit window.
 		"internal/service/gatex_pause_probe.go": 1,
-		"internal/service/ratelimit_service.go": 1,
+		"internal/service/ratelimit_service.go": 25, // 1 pause probe + 24 automatic-pause caps (gatex_auto_pause.go)
 		// Missing user message (gatex_fill_user.go): an account that asks for it gets an empty user
 		// message on a Chat Completions request that has none, before any protocol routing.
 		"internal/service/openai_gateway_chat_completions.go": 1,
+		// Automatic pauses (gatex_auto_pause.go): every pause the system sets by itself lasts at most
+		// 5 minutes; the call sites cap the deadline once so the runtime block, caches and logs agree
+		// with the stored one, and the administrator threshold writes are marked exempt.
+		"internal/service/gatex_auto_pause.go":                      1,
+		"internal/service/account_test_service.go":                  1,
+		"internal/service/antigravity_credits_overages.go":          1,
+		"internal/service/antigravity_gateway_retry.go":             4,
+		"internal/service/antigravity_internal500_penalty.go":       2,
+		"internal/service/antigravity_token_provider.go":            1,
+		"internal/service/cline_usage.go":                           2,
+		"internal/service/cn_provider_balance_check_service.go":     1,
+		"internal/service/gateway_upstream_transport_error.go":      1,
+		"internal/service/gemini_messages_compat_service.go":        4,
+		"internal/service/grok_credential_failure.go":               1,
+		"internal/service/grok_model_quota_block.go":                2,
+		"internal/service/grok_team_rate_limit.go":                  2,
+		"internal/service/openai_account_runtime_block_fastpath.go": 2,
+		"internal/service/openai_apikey_health_breaker.go":          1,
+		"internal/service/openai_gateway_grok.go":                   2,
+		"internal/service/openai_images_responses.go":               1,
+		"internal/service/openai_proxy_stream_circuit.go":           1,
+		"internal/service/openai_upstream_transport_error.go":       1,
+		"internal/service/ratelimit_cline.go":                       1,
+		"internal/service/ratelimit_cn_providers.go":                4,
+		"internal/service/ratelimit_command_code.go":                3,
+		"internal/service/ratelimit_service_ollama_429.go":          2,
+		"internal/service/token_refresh_service.go":                 1,
+		"internal/repository/account_repo.go":                       15,
+		"internal/repository/temp_unsched_cache.go":                 2, // the third mention is inside the Lua script
+		"internal/repository/gatex_auto_pause.go":                   2,
 	}
 	got := map[string]int{}
 	for rel, f := range repoFiles(t) {

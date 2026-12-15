@@ -52,6 +52,8 @@ export const useSessionStore = defineStore('session', () => {
   const hasMember = verified
   /** `platform` of /gatex/team/context. The member role is team_admin for the platform admin too. */
   const isPlatformAdmin = computed(() => verified.value && member.value?.platform === true)
+  /** `higress_import` of /gatex/team/context: 「Higress 迁移」 is switched on in the server configuration (off by default). */
+  const higressImport = computed(() => isPlatformAdmin.value && member.value?.higress_import === true)
   const memberships = computed<Membership[]>(() => gatex.value?.memberships ?? [])
   const mustChangePassword = computed(() => gatex.value?.user.must_change_password === true)
   const displayName = computed(() => gatex.value?.user.display_name || gatex.value?.user.email || '')
@@ -215,7 +217,8 @@ export const useSessionStore = defineStore('session', () => {
       native_user_id: resp.member.native_user_id,
       platform: context.platform === true,
       scope_root: context.scope_root,
-      request_log: requestLogOf(context)
+      request_log: requestLogOf(context),
+      higress_import: context.higress_import === true
     }
     // Same synchronous block so other tabs see a consistent pair when their events fire.
     storage.writeUpstreamSession(resp, user)
@@ -323,7 +326,8 @@ export const useSessionStore = defineStore('session', () => {
         team: { ...member.value.team, ...context.team },
         platform: context.platform === true,
         scope_root: context.scope_root,
-        request_log: requestLogOf(context)
+        request_log: requestLogOf(context),
+        higress_import: context.higress_import === true
       }
       if (JSON.stringify(next) !== JSON.stringify(member.value)) {
         storage.writeMember(next)
@@ -402,6 +406,7 @@ export const useSessionStore = defineStore('session', () => {
     isAuthenticated,
     hasMember,
     isPlatformAdmin,
+    higressImport,
     memberships,
     mustChangePassword,
     displayName,

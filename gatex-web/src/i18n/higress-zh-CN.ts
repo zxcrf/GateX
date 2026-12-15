@@ -93,7 +93,7 @@ export default {
     bad_phone: '号码不是 11 位手机号，生成不了邮箱。填写邮箱后迁移，或选择不迁移。',
     multi_owner: '同一个 Key 关联了多个手机号。确定归属后填写邮箱和显示名。',
     name_conflict: '同一个手机号对应多个用户名。确定显示名后迁移。',
-    bad_key: 'Key 值不符合本平台规则（16 至 128 位，只含字母、数字、_ 和 -），无法原值迁移。只能选择不迁移，由调用方换用新 Key。'
+    bad_key: 'Key 值不符合本平台规则（16 至 128 位，只含字母、数字、_、- 和 .），无法原值迁移。只能选择不迁移，由调用方换用新 Key。'
   },
   // What to do about a failed sync, by what the error says.
   failure: {

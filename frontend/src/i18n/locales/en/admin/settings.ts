@@ -1101,7 +1101,7 @@ export default {
         enabled: 'Enable Overload Cooldown',
         enabledHint: 'Pause account scheduling on 529 errors, auto-recover after cooldown',
         cooldownMinutes: 'Cooldown Duration (minutes)',
-        cooldownMinutesHint: 'Duration to pause account scheduling (1-120 minutes)',
+        cooldownMinutesHint: 'Duration to pause account scheduling (1-120 minutes); automatic pauses last at most 5 minutes, longer values run as 5 minutes',
         saved: 'Overload cooldown settings saved',
         saveFailed: 'Failed to save overload cooldown settings'
       },
@@ -1111,7 +1111,7 @@ export default {
         enabled: 'Enable 429 Default Cooldown',
         enabledHint: 'Pause account scheduling when a 429 has no reset time, then auto-recover after cooldown',
         cooldownSeconds: 'Cooldown Duration (seconds)',
-        cooldownSecondsHint: 'Default cooldown duration (1-7200 seconds); explicit upstream reset times still take precedence',
+        cooldownSecondsHint: 'Default cooldown duration (1-7200 seconds); explicit upstream reset times still take precedence; automatic pauses last at most 5 minutes (300 seconds), longer values run as 5 minutes',
         saved: '429 default cooldown settings saved',
         saveFailed: 'Failed to save 429 default cooldown settings'
       },
@@ -1128,7 +1128,7 @@ export default {
         actionNone: 'No Action',
         actionHint: 'Action to take on the account after timeout',
         tempUnschedMinutes: 'Pause Duration (minutes)',
-        tempUnschedMinutesHint: 'Duration of temporary unschedulable state (1-60 minutes)',
+        tempUnschedMinutesHint: 'Duration of temporary unschedulable state (1-60 minutes); automatic pauses last at most 5 minutes, longer values run as 5 minutes',
         thresholdCount: 'Trigger Threshold (count)',
         thresholdCountHint: 'Number of timeouts before triggering action (1-10)',
         thresholdWindowMinutes: 'Threshold Window (minutes)',
