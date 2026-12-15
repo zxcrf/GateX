@@ -441,6 +441,9 @@ describe('调用明细 · 团队 (GET /gatex/team/teams/:id/usage-records)', () 
 
     it('walks the cursor at 100 a page under the applied filters and writes the member and team columns', async () => {
       await open('alice@gatex.dev', '/usage/team?stream=0')
+      // the preset 请求类型 opens the 更多 panel, which hides the page actions (QueryFilter, as AIStack): close it first
+      if (!$('[data-test=export]')) click($('[data-test=qf-more]'))
+      await waitFor(() => !!$('[data-test=export]'))
       const before = recordCalls().length
       click($('[data-test=export]'))
       await waitFor(() => blobs.length === 1)

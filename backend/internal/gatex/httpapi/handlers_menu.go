@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -102,6 +103,10 @@ func (a *API) aistackCapabilities(ctx context.Context) map[string]bool {
 	return cc.caps
 }
 
+// capabilityHigressImport gates Higress 迁移: on only where gatex.higress_import.enabled is (the page's API is
+// registered only then; see registerHigressImport).
+const capabilityHigressImport = "gatex.higress_import"
+
 func menuPath(app, path string) string {
 	if path == "" {
 		return ""
@@ -184,10 +189,12 @@ func (a *API) portalMenuOf(c *gin.Context) {
 		}
 		role = sc.Detail.Role
 	}
-	var caps map[string]bool
+	caps := map[string]bool{}
 	if sc.Platform { // the only role with AIStack pages
-		caps = a.aistackCapabilities(c.Request.Context())
+		maps.Copy(caps, a.aistackCapabilities(c.Request.Context()))
 	}
+	// GateX's own server switches gate their entries the same way (always known: on or off).
+	caps[capabilityHigressImport] = a.d.HigressImport != nil
 	stored, err := a.d.PortalMenus.List(c.Request.Context())
 	if err != nil {
 		fail(c, err, nil)

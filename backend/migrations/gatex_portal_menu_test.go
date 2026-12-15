@@ -52,7 +52,9 @@ func TestPortalMenuMigrationSeedsEverything(t *testing.T) {
 
 	raw0036, err := FS.ReadFile("gatex_0036_add_playground_menu.sql")
 	require.NoError(t, err)
-	seedSQL := sql + "\n" + string(raw0036)
+	raw0039, err := FS.ReadFile("gatex_0039_portal_menu_billing_additions.sql")
+	require.NoError(t, err)
+	seedSQL := sql + "\n" + string(raw0036) + "\n" + string(raw0039)
 
 	statements := strings.Split(seedSQL, "ON CONFLICT (key) DO NOTHING")
 	requireSeed := func(key, icon string) {
