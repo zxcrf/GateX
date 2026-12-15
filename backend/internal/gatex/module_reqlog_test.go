@@ -130,7 +130,7 @@ func TestResponseTapRunsWithoutRequestLog(t *testing.T) {
 
 	m := requestLogModule(reqlog.DefaultConfig(), io.Discard)
 	m.deps.DB = db
-	m.startResponses()
+	m.startResponses(context.Background())
 	m.startRequestLog()
 	require.Nil(t, m.reqlog)
 	require.NotNil(t, m.responses)

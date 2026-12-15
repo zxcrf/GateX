@@ -785,6 +785,8 @@ type KeyView struct {
 	// AdminLocked: an administrator switched the key off; its owner cannot switch
 	// it on again until an administrator does (see SetKeyStatus).
 	AdminLocked bool
+	// AppName is the application the key belongs to (SetKeyApp), "" when none.
+	AppName string
 
 	// Cost limits per rolling window in USD (0 = unlimited). Usage is the
 	// EFFECTIVE usage: 0 once the window has expired, as upstream reports it.
@@ -886,6 +888,9 @@ func (s *Service) ListMemberKeys(ctx context.Context, a Actor, memberID int64, p
 		out[i] = keyView(&keys[i])
 		out[i].setMember(md)
 		out[i].AdminLocked = locked[keys[i].ID]
+	}
+	if err := s.withKeyApps(ctx, out); err != nil {
+		return nil, 0, err
 	}
 	total := int64(len(keys))
 	if res != nil {

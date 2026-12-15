@@ -395,13 +395,70 @@ export function dashboardRoutes(ctx: DashboardCtx): Record<string, Handler> {
         .sort(byCost)
         .map(({ k: _k, ...t }) => t)
       const macros = [...byMacro.entries()].map(([macro, list]) => ({ k: macro, macro, ...fig(list) })).sort(byCost).map(({ k: _k, ...m }) => m)
+      // Tagging went live with the first labelled row of the mock data (of any window).
+      const since = rows(0, Date.now() + 86400000, zone).filter((r) => taskOf(r) !== '').reduce((m, r) => Math.min(m, r.at), Infinity)
       return {
+        tagging_since: Number.isFinite(since) ? new Date(since).toISOString() : null,
+        since_tagging: fig(all.filter((r) => Number.isFinite(since) && r.at >= since)),
         total: fig(all),
         labelled: fig(labelled),
         unlabelled: fig(all.filter((r) => taskOf(r) === '')),
         unknown: { macro_unknown: fig(labelled.filter((r) => taskOf(r).startsWith('unknown:'))), sub_unknown: fig(labelled.filter((r) => taskOf(r).endsWith(':unknown'))) },
         macros,
         tags
+      }
+    },
+
+    /**
+     * The labelled calls by application (usage.TaskApps): the key decides the application here (a 应用名, a declared
+     * title, a known client, none), every third call has a classified sample, and 30 samples make an estimate.
+     */
+    'GET /gatex/admin/dashboard/tasks/apps': (c) => {
+      const { start, end, zone } = gatexWindow(c)
+      type Fig = { requests: number; total_tokens: number; actual_cost: number }
+      const fig = (list: Row[]): Fig => ({ requests: list.length, total_tokens: sum(list, tokensOf), actual_cost: round2(sum(list, (r) => r.actual)) })
+      const APPS = [
+        { name: '工单系统', source: 'key' },
+        { name: '知识库助手', source: 'title' },
+        { name: 'Claude Code', source: 'client' },
+        { name: '未声明', source: 'none' }
+      ] as const
+      const MIN = 30
+      const labelled = rows(start, end, zone).filter((x) => matches(x, filterOf(c)) && taskOf(x) !== '')
+      const byApp = new Map<number, Row[]>()
+      for (const r of labelled) byApp.set(r.key % APPS.length, [...(byApp.get(r.key % APPS.length) ?? []), r])
+      const split = (list: Row[], label: (r: Row) => string) => {
+        const m = new Map<string, Row[]>()
+        for (const r of list) m.set(label(r), [...(m.get(label(r)) ?? []), r])
+        return m
+      }
+      const apps = [...byApp.entries()]
+        .map(([i, list]) => {
+          const total = fig(list)
+          const rules = [...split(list, taskOf).entries()].map(([tag, l]) => ({ tag, ...fig(l) })).sort((a, b) => b.actual_cost - a.actual_cost || a.tag.localeCompare(b.tag))
+          // The sample: every third call, which the model sometimes labels differently from the rules.
+          const sampled = list.filter((r) => Math.floor(r.at / 60000) % 3 === 0)
+          const llm = (r: Row) => (taskOf(r).endsWith(':unknown') ? MOCK_TASKS[(r.input + r.key) % (MOCK_TASKS.length - 1)] : taskOf(r))
+          const insufficient = sampled.length < MIN
+          const estimate = insufficient
+            ? []
+            : [...split(sampled, llm).entries()]
+                .map(([tag, l]) => {
+                  const p = l.length / sampled.length
+                  return { tag, samples: l.length, share: p, requests: Math.round(p * total.requests), total_tokens: Math.round(p * total.total_tokens), actual_cost: round2(p * total.actual_cost) }
+                })
+                .sort((a, b) => b.samples - a.samples || a.tag.localeCompare(b.tag))
+          return { ...APPS[i], ...total, rules, samples: sampled.length, insufficient, estimate }
+        })
+        .sort((a, b) => b.actual_cost - a.actual_cost || a.name.localeCompare(b.name))
+      return {
+        min_samples: MIN,
+        total: fig(labelled),
+        samples: apps.reduce((n, a) => n + a.samples, 0),
+        apps,
+        others: { requests: 0, total_tokens: 0, actual_cost: 0 },
+        other_apps: 0,
+        other_samples: 0
       }
     },
 
