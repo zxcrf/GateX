@@ -160,8 +160,10 @@ describe('usage detail: AIStack 调用详情 (基本信息, then the stored requ
     const flatText = (e: Element) => e.textContent!.replace(/\s+/g, '')
     await open$(4, 'cost-cell')
     const cost = flatText(shown('cost-breakdown')[0])
-    expect(cost).toMatch(/^未缓存输入¥[\d.]+图片输入¥[\d.]+输出¥[\d.]+图片输出¥[\d.]+缓存写入¥[\d.]+缓存命中¥[\d.]+标准费用/)
-    const sum = [...cost.matchAll(/(?:未缓存输入|图片输入|输出|图片输出|缓存写入|缓存命中)¥([\d.]+)/g)].reduce((a, m) => a + Number(m[1]), 0)
+    // each part: its price per million tokens when it had tokens, then its cost
+    const P = '(?:¥[\\d.]+/百万)?¥[\\d.]+'
+    expect(cost).toMatch(new RegExp(`^未缓存输入${P}图片输入${P}输出${P}图片输出${P}缓存写入${P}缓存命中${P}标准费用`))
+    const sum = [...cost.matchAll(/(?:未缓存输入|图片输入|输出|图片输出|缓存写入|缓存命中)(?:¥[\d.]+\/百万)?¥([\d.]+)/g)].reduce((a, m) => a + Number(m[1]), 0)
     expect(sum).toBeCloseTo(Number(/标准费用¥([\d.]+)/.exec(cost)![1]), 6)
     await open$(4, 'tokens-info')
     expect(flatText(shown('tokens-breakdown')[0])).toMatch(/命中率[^图]+图片输入1,375图片输出482$/)
