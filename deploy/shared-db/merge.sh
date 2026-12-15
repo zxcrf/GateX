@@ -32,6 +32,20 @@ same=$( (g -c "SELECT relname FROM pg_class WHERE relnamespace = 'public'::regna
   sort | uniq -d | grep -vxE '(users|teams|team_memberships|audit_logs)(_gatex_id_seq)?' || true)
 [ -z "$same" ] || { echo "both databases have: $same" >&2; exit 1; }
 
+# People only AIStack has would have no GateX team, so could not use GateX. Bring them over first with
+# gatex-import-aistack (docs/gatex/aistack-import.md): it gives them a temporary GateX password, so below they keep
+# their AIStack one. ALLOW_AISTACK_ONLY=1 merges anyway; they then sign in to AIStack only.
+only=$(comm -23 <(a -c "SELECT DISTINCT lower(email) FROM users WHERE deleted_at IS NULL AND email IS NOT NULL" | sort) \
+  <(g -c "SELECT DISTINCT lower(email) FROM users WHERE deleted_at IS NULL AND email IS NOT NULL" | sort))
+if [ -n "$only" ]; then
+  echo "$(printf '%s\n' "$only" | wc -l | tr -d ' ') people are only in $AISTACK_DB:" >&2
+  printf '  %s\n' $only >&2
+  [ "${ALLOW_AISTACK_ONLY:-}" = 1 ] ||
+    { echo "import them into GateX with gatex-import-aistack first, or set ALLOW_AISTACK_ONLY=1" >&2; exit 1; }
+fi
+noemail=$(a -c "SELECT count(*) FROM users WHERE deleted_at IS NULL AND email IS NULL")
+[ "$noemail" = 0 ] || echo "note: $noemail people in $AISTACK_DB have no e-mail; they stay AIStack-only" >&2
+
 echo "1/5 reading people, teams, memberships and the audit log"
 users="gatex_id,username,email,display_name,password_hash,system_role,status,disabled_reason,must_change_password,last_login_at,is_vip,vip_granted_at,created_at,updated_at,deleted_at"
 teams="gatex_id,code,name,gatex_parent_id,gatex_kind,status,path,depth,created_at,updated_at,deleted_at"
@@ -55,7 +69,11 @@ echo "2/5 merging them into AIStack's tables"
   cat "$here/identity.sql"
   echo "INSERT INTO audit_logs ($audit) SELECT $audit FROM gx_audit;"
 } >"$work/merge.sql"
-a -1 -v users_next="$(next users)" -v teams_next="$(next teams)" -v members_next="$(next team_memberships)" -f "$work/merge.sql" >/dev/null
+if ! a -1 -v users_next="$(next users)" -v teams_next="$(next teams)" -v members_next="$(next team_memberships)" \
+  -f "$work/merge.sql" >/dev/null 2>"$work/warnings"; then
+  cat "$work/warnings" >&2; exit 1
+fi
+sed 's/^.*WARNING:  /  /' "$work/warnings"
 
 echo "3/5 GateX's role"
 a -v role="$GATEX_ROLE" -v password="$GATEX_ROLE_PASSWORD" <<'SQL'
