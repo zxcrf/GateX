@@ -103,7 +103,9 @@ check_stop_first() { # log
   if [ "$EXPECT_SF" = 1 ]; then
     grep -q 'STOP FIRST (downtime)' "$1" || fail "an upgrade across gatex_0032 was not stop-first"
     grep -q 'GateX was down for about' "$1" || fail "stop-first upgrade did not report its downtime"
-    [ "$(echo "SELECT to_regclass('users') IS NULL AND to_regclass('gatex_gateway_users') IS NOT NULL" | psql_e2e)" = t ] \
+    # (users is back after gatex_0033, as the shared identity view.)
+    [ "$(echo "SELECT count(*) FROM schema_migrations WHERE filename = 'gatex_0032_gateway_tables.sql'" | psql_e2e)" = 1 ] \
+      && [ "$(echo "SELECT relkind FROM pg_class WHERE oid = to_regclass('gatex_gateway_users')" | psql_e2e)" = r ] \
       || fail "gatex_0032 did not run"
   else
     ! grep -q 'STOP FIRST' "$1" || fail "stop-first without a pending stop-first migration"
@@ -124,7 +126,7 @@ if [ "$EXPECT_SF" = 1 ]; then
   bash -euo pipefail "$WORK/goback.sh" || fail "the go-back commands failed"
   "${K[@]}" rollout status deployment/gatex --timeout=300s || fail "old version did not start after going back"
   [ "$("${K[@]}" get deploy gatex -o jsonpath='{.spec.template.spec.containers[0].image}')" = "gatex:$START_TAG" ] || fail "go back did not restore the old image"
-  [ "$(echo "SELECT to_regclass('users') IS NOT NULL AND to_regclass('gatex_gateway_users') IS NULL" | psql_e2e)" = t ] \
+  [ "$(echo "SELECT (SELECT relkind FROM pg_class WHERE oid = to_regclass('users')) = 'r' AND to_regclass('gatex_gateway_users') IS NULL" | psql_e2e)" = t ] \
     || fail "go back did not restore the old database"
   [ "$(echo "SELECT count(*) FROM users WHERE role = 'admin'" | psql_e2e)" = 1 ] || fail "the restored database lost its admin"
   code=$("${K[@]}" exec deploy/gatex -c gatex -- wget -S -q -T 5 -O /dev/null "http://127.0.0.1:8080/api/v1/gatex/auth/login-options" 2>&1 | grep -oE 'HTTP/[0-9.]+ [0-9]{3}' | tail -1 | sed 's/.* //')
