@@ -29,6 +29,8 @@ export default {
     stream: '流式请求',
     package: '套餐',
     packageAll: '全部套餐',
+    /** A disabled plan in the 套餐 filter (still offered: its calls stay findable). */
+    packageDisabled: '{name}（已停用）',
     statusCalls: '调用明细只列出成功的调用',
     account: '上游账号',
     group: '分组',

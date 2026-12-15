@@ -1,3 +1,4 @@
+import { shallowRef } from 'vue'
 import { listTeamPlans, type SubscriptionPlan } from '@/api/subscriptionPlans'
 import { setPlanNames } from '@/utils/groupLabel'
 
@@ -7,6 +8,15 @@ const RETRY_MS = 30000
 let loaded = false
 let pending: Promise<void> | null = null
 let notBefore = 0
+
+/** What a page needs of a plan beyond its name: its rank, whether it is disabled, its group (null: not made yet). */
+export type PlanSummary = Pick<SubscriptionPlan, 'name' | 'tier' | 'disabled' | 'group_id' | 'group_name'>
+
+/** The plans as last read, kept with their names (null: not read yet, or the read failed). */
+const plans = shallowRef<readonly PlanSummary[] | null>(null)
+
+/** The plans ensurePlanNames (or a page that shared them) read; reactive, like the names. */
+export const knownPlans = (): readonly PlanSummary[] | null => plans.value
 
 /**
  * The plans' names for labels (groupLabel, subscriptionGroupLabel): read once per session from the team API
@@ -19,9 +29,10 @@ export function ensurePlanNames(force = false): Promise<void> {
   if (!force && Date.now() < notBefore) return Promise.resolve()
   pending = listTeamPlans()
     .then(
-      (plans) => {
+      (list) => {
         loaded = true
-        setPlanNames(plans)
+        plans.value = list
+        setPlanNames(list)
       },
       () => {
         notBefore = Date.now() + RETRY_MS
@@ -34,9 +45,10 @@ export function ensurePlanNames(force = false): Promise<void> {
 }
 
 /** A page that read the plans itself (the administrator's list) shares them. */
-export function sharePlanNames(plans: ReadonlyArray<Pick<SubscriptionPlan, 'group_name' | 'name'>>): void {
+export function sharePlanNames(list: ReadonlyArray<PlanSummary>): void {
   loaded = true
-  setPlanNames(plans)
+  plans.value = list
+  setPlanNames(list)
 }
 
 /** Tests: forget what was read. */
@@ -44,5 +56,6 @@ export function resetPlanNames(): void {
   loaded = false
   pending = null
   notBefore = 0
+  plans.value = null
   setPlanNames([])
 }
