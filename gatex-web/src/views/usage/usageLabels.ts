@@ -1,8 +1,10 @@
+import type { GroupOption } from '@/api/types'
 import type { UsageRecord } from '@/api/usageRecords'
 import { decodeEntities } from '@/components/house/entities'
 import { formatMoney } from '@/components/house/format'
+import { knownPlans } from '@/composables/planNames'
 import { i18n } from '@/i18n'
-import { groupLabel as namedGroup, subscriptionGroupLabel } from '@/utils/groupLabel'
+import { groupLabel as namedGroup, isPlanGroupName, planNameOf, subscriptionGroupLabel } from '@/utils/groupLabel'
 
 const label = (key: string, fallback: string): string => (i18n.global.te(key) ? i18n.global.t(key) : fallback)
 
@@ -52,6 +54,30 @@ export function packageLabel(r: Pick<UsageRecord, 'billing_type' | 'group' | 'gr
 /** 分组: GateX's catalog groups by billing mode (余额计费 / 订阅计费), any other by its name; — without one. */
 export function groupLabel(r: Pick<UsageRecord, 'group'>): string {
   return r.group?.name ? namedGroup(r.group) : NONE
+}
+
+/*
+ * The 分组 and 套餐 filters of the platform lists: the value is always the group's id. The labels follow the plans
+ * ensurePlanNames read (reactive); until they are known, or when their read failed, a plan's group keeps its own
+ * name, so the options never all read the same 订阅计费 / 订阅套餐.
+ */
+
+/** 分组: every group in the server's order, named by how it bills (groupLabel: 余额计费, 订阅计费 · <plan>). */
+export function groupFilterOptions(groups: readonly GroupOption[]): Array<{ value: number; label: string }> {
+  return groups.map((g) => ({ value: g.id, label: isPlanGroupName(g.name) && !planNameOf(g.name) ? g.name : namedGroup(g) }))
+}
+
+/**
+ * 套餐: the subscription groups. A plan's (by group_id) is named by the plan, lowest tier first, a disabled one marked
+ * (its calls stay findable); any other keeps its name, after them in the server's order.
+ */
+export function packageFilterOptions(groups: readonly GroupOption[]): Array<{ value: number; label: string }> {
+  const plans = knownPlans() ?? []
+  return groups
+    .filter((g) => g.subscription_type === 'subscription')
+    .map((g) => ({ g, plan: plans.find((p) => p.group_id === g.id) }))
+    .sort((a, b) => (a.plan && b.plan ? a.plan.tier - b.plan.tier : a.plan ? -1 : b.plan ? 1 : 0))
+    .map(({ g, plan }) => ({ value: g.id, label: !plan ? g.name : plan.disabled ? i18n.global.t('usageAll.filter.packageDisabled', { name: plan.name }) : plan.name }))
 }
 
 /** The billing mode beyond the type (按 Token / 按次 / 图片 / 视频); a row without one is token billing. */

@@ -21,6 +21,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 
+	"github.com/Wei-Shaw/sub2api/internal/gatex/tasktag"
+
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	servermiddleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -667,4 +669,53 @@ func TestTapRestoresWriter(t *testing.T) {
 	s.Tap(func(c *gin.Context) { inside = c.Writer })(c)
 	require.IsType(t, &teeWriter{}, inside)
 	require.True(t, c.Writer == orig, "the tap must put the original writer back")
+}
+
+// body_scope sampled: only the calls of the task sample keep their bodies;
+// the others keep their metadata and sizes. Without task tagging nothing is
+// sampled, so nothing keeps its body.
+func TestCaptureBodyScopeSampled(t *testing.T) {
+	body := []byte(`{"model":"m","messages":[{"role":"user","content":"hello"}]}`)
+	header := map[string]string{"Content-Type": "application/json", "X-AIStack-Title": "工单助手", "X-Api-Key": "sk-secret"}
+	for _, tc := range []struct {
+		name   string
+		tagger func() *tasktag.Tagger
+		kept   bool
+	}{
+		{"in the sample", func() *tasktag.Tagger {
+			c := tasktag.DefaultConfig()
+			c.Sample.Rate = 1
+			return tasktag.New(tasktag.NewSettings(c, nil, nil), nil)
+		}, true},
+		{"not in the sample", func() *tasktag.Tagger {
+			c := tasktag.DefaultConfig()
+			c.Sample.Rate = 0
+			return tasktag.New(tasktag.NewSettings(c, nil, nil), nil)
+		}, false},
+		{"no task tagging", func() *tasktag.Tagger { return nil }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			es := newFakeES(t)
+			s := newService(t, es, svcOpt{noStart: true, cfg: func(c *Config) { c.BodyScope = BodyScopeSampled }})
+			s.SetTagger(tc.tagger())
+			s.Start()
+			gw := newGateway(t, s, func(c *gin.Context) { c.Data(http.StatusOK, "application/json", []byte(`{"id":"x"}`)) })
+			require.Equal(t, http.StatusOK, call(t, gw, http.MethodPost, "/v1/chat/completions", header, body).status)
+			d := es.waitDocs(1)[0]
+			require.EqualValues(t, len(body), d.num("request_body_bytes"))
+			reqHeaders, _ := d.src["request_header"].(map[string]any)
+			require.NotContains(t, reqHeaders, "x-api-key", "a sensitive name is never kept")
+			if tc.kept {
+				require.Contains(t, d.src, "request_body")
+				require.Contains(t, d.src, "response_body")
+				require.NotContains(t, d.src, "body_omitted_reason")
+				// The declared application header is kept with the tagger's headers.
+				require.Equal(t, "工单助手", reqHeaders["x-aistack-title"])
+				return
+			}
+			require.NotContains(t, d.src, "request_body")
+			require.NotContains(t, d.src, "response_body")
+			require.Equal(t, "not_sampled", d.str("body_omitted_reason"))
+		})
+	}
 }

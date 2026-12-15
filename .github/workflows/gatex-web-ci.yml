@@ -16,6 +16,7 @@ on:
       - 'scripts/gatex/**'
       - 'gatex-web/**'
       - '.github/workflows/gatex-web-ci.yml'
+    branches: [main]
   pull_request:
     paths:
       - 'frontend/src/router/**'
@@ -125,7 +126,7 @@ jobs:
           cache-dependency-path: backend/go.sum
       - name: Verify Go version
         run: |
-          go version | grep -q 'go1.27.4'
+          go version | grep -q 'go1.27.5'
       - name: Check both SPA outputs before embedding
         run: |
           test -f backend/internal/web/gatexdist/index.html

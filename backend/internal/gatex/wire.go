@@ -16,6 +16,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/logmirror"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/pauseprobe"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/reqlog"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/tasktag"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
@@ -141,6 +142,7 @@ func ProvideModule(
 		BackendModeGuard: servermiddleware.BackendModeUserGuard(settings),
 	}, Options{LoginCaptcha: mode, LoginCaptchaExpire: captchaExpire,
 		RequestLog:    reqlog.LoadConfig(viper.GetViper()),
+		TaskTag:       tasktag.LoadConfig(viper.GetViper()),
 		LogMirror:     logmirror.LoadConfig(viper.GetViper()),
 		HigressImport: LoadHigressImport(viper.GetViper())})
 }

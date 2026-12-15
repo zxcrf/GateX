@@ -265,6 +265,61 @@ export async function testLogMirror(urls: string[]): Promise<{ results: LogMirro
   return (await http.post<{ results: LogMirrorTestResult[] }>(`${A}/log-mirror/test`, { urls })).data
 }
 
+/**
+ * 系统设置 · 任务打标 (GET / PUT / DELETE /gatex/admin/task-tag, tasktag.View): the headers an application declares
+ * itself in, and the sampled classification by a small model. Each item has the value that applies, its `source`
+ * (`runtime_setting` saved here, `deployment_config` from the deployment, `default`), the deployment value it falls
+ * back to, and whether it can be changed here. The classifier's key is deployment configuration only: the view says
+ * whether one is set (`llm_api_key_set`), never what it is; while it is set the classifier's address cannot be changed
+ * here (`base_url_locked`). `llm_source` is where the classifier model comes from (`usage_audit`: the 用量审计
+ * settings), '' when none is set (samples are then dropped). `status` are the counters of the instance that answered.
+ */
+export type TaskTagSource = 'runtime_setting' | 'deployment_config' | 'default'
+export interface TaskTagItem<T> {
+  value: T
+  source: TaskTagSource
+  deployment: T
+  editable: boolean
+}
+export interface TaskTagItems {
+  enabled: TaskTagItem<boolean>
+  title_headers: TaskTagItem<string[]>
+  referer_headers: TaskTagItem<string[]>
+  sample_rate: TaskTagItem<number>
+  sample_max_per_minute: TaskTagItem<number>
+  sample_turn_chars: TaskTagItem<number>
+  sample_total_chars: TaskTagItem<number>
+  sample_min_samples: TaskTagItem<number>
+  llm_base_url: TaskTagItem<string>
+  llm_model: TaskTagItem<string>
+  llm_timeout_seconds: TaskTagItem<number>
+}
+export type TaskTagKey = keyof TaskTagItems
+export interface TaskTagView {
+  items: TaskTagItems
+  llm_api_key_set: boolean
+  llm_source: '' | 'runtime_setting' | 'deployment_config' | 'usage_audit'
+  base_url_locked: boolean
+  rules_version: number
+  status: { sampled: number; classified: number; dropped: number; failed: number }
+}
+/** PUT body: a field left out takes the deployment value; there is no key field. */
+export type TaskTagInput = Partial<{ [K in TaskTagKey]: TaskTagItems[K]['value'] }>
+
+export async function getTaskTag(signal?: AbortSignal): Promise<TaskTagView> {
+  return (await http.get<TaskTagView>(`${A}/task-tag`, { signal })).data
+}
+
+/** 400 names the refused field ("sample_rate: ..."). */
+export async function setTaskTag(body: TaskTagInput): Promise<TaskTagView> {
+  return (await http.put<TaskTagView>(`${A}/task-tag`, body)).data
+}
+
+/** Back to the deployment config. */
+export async function resetTaskTag(): Promise<TaskTagView> {
+  return (await http.delete<TaskTagView>(`${A}/task-tag`)).data
+}
+
 /* ---- compliance (upstream /admin/compliance, outside the guard) ---- */
 
 export async function getComplianceStatus(signal?: AbortSignal): Promise<ComplianceStatus> {

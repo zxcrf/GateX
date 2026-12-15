@@ -8,7 +8,7 @@
  *  - `failing`: group changes answer 500 GATEX_REVOCATION_OPEN, deletion 500 GATEX_PURGE_INCOMPLETE,
  *    both with a `failed[]` report.
  */
-import { GROUPS, keysOf, lockedKeys } from './userData'
+import { GROUPS, keyApps, keysOf, lockedKeys } from './userData'
 import { maskKey, NO_LATENCY, rankAnswer, rankQuery, rankShape, type MockRankDirectory, type MockRankRow } from './rankingData'
 import { pivotDirectory, rows as requestRows, wall as wallInstant } from './dashboardData'
 import { pivotAnswer, pivotQuery, pivotWindow } from './pivotData'
@@ -166,6 +166,12 @@ const inScope = (scope: string, path: string) => path.startsWith(scope)
 const person = (id: number) => persons.find((p) => p.id === id)!
 const memberById = (id: number) => members.find((m) => m.id === id)
 
+/** A live team's name and the ids of its path from the root (the task breakdown rolls teams up by them). */
+export function mockTeamOf(id: number): { name: string; path: number[] } | null {
+  const t = team(id)
+  return t ? { name: t.name, path: t.path.split('/').filter(Boolean).map(Number) } : null
+}
+
 /**
  * Who the platform ranking lists: every live member row (live team, not purged), any status, with its keys; and the
  * rows that are not live (purged, or of a deleted team), which name a former member's usage (store.ResolveNativeUsers).
@@ -250,6 +256,7 @@ function keyView(k: ApiKey, m: MMember): TeamKey {
     group_name: GROUPS.find((g) => g.id === k.group_id)?.name ?? '',
     status: k.status,
     admin_locked: lockedKeys.has(k.id),
+    app_name: keyApps.get(k.id) ?? '',
     last_used_at: k.last_used_at,
     created_at: k.created_at,
     updated_at: k.updated_at,
@@ -1203,6 +1210,32 @@ export function teamRoutes(ctx: TeamCtx): Record<string, Handler> {
       key.status = next
       key.updated_at = NOW()
       return keyView(key, owner)
+    },
+
+    /* ---- Key 应用名 (handlers_keys.go putKeyApp / ownKeyApps, teamsvc/key_apps.go) ---- */
+    'PUT /gatex/team/keys/:id/app': (c, raw) => {
+      const a = ctx.actor(c)
+      const keyId = idOf(c, 'keys')
+      const v = (raw as { app_name?: unknown })?.app_name
+      if (typeof v !== 'string') fail(400, 'GATEX_INVALID_REQUEST', 'Invalid request: app_name')
+      const name = v.trim()
+      if ([...name].length > 64 || [...name].some((ch) => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127)) fail(400, 'GATEX_INVALID_REQUEST', 'invalid application name')
+      const owner = members.find((m) => !m.purged && keysOf(m.id).some((k) => k.id === keyId))
+      if (!owner) fail(404, 'GATEX_NOT_FOUND', 'not found')
+      // The owner names their own key; an administrator the keys in scope; anyone else: as if it did not exist.
+      if (owner.id !== a.memberId) {
+        if (!a.platform && a.role !== 'team_admin') fail(404, 'GATEX_NOT_FOUND', 'not found')
+        scopedMember(c, owner.id)
+      }
+      if (name) keyApps.set(keyId, name)
+      else keyApps.delete(keyId)
+      return { api_key_id: keyId, app_name: name }
+    },
+    'GET /gatex/team/me/key-apps': (c) => {
+      const a = ctx.actor(c)
+      return keysOf(a.memberId)
+        .filter((k) => keyApps.has(k.id))
+        .map((k) => ({ api_key_id: k.id, app_name: keyApps.get(k.id)! }))
     },
 
     /* ---- member limits (handlers_keys.go teamLimits / patchMemberLimits / resetMemberQuota) ---- */

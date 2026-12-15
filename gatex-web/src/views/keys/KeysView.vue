@@ -63,6 +63,9 @@
           <template #cell-name="{ row }">
             <span class="block max-w-[160px] truncate font-medium text-fg" :title="decodeEntities(row.name)">{{ decodeEntities(row.name) }}</span>
           </template>
+          <template #cell-app="{ row }">
+            <KeyAppCell :key-id="row.id" :key-name="decodeEntities(row.name)" :name="apps.get(row.id) ?? ''" editable @saved="(n) => setApp(row.id, n)" />
+          </template>
           <template #cell-key="{ row }"><MaskedSecret :value="row.key" /></template>
           <template #cell-group="{ row }">
             <GroupTag v-if="row.group" :group="row.group" />
@@ -148,6 +151,8 @@ import { useListPage } from '@/composables/useListPage'
 import { useSessionStore } from '@/stores/session'
 import { groupLabel } from '@/utils/groupLabel'
 import GroupTag from './GroupTag.vue'
+import KeyAppCell from './KeyAppCell.vue'
+import { getOwnKeyApps } from '@/api/teamKeys'
 import KeyFormDrawer from './KeyFormDrawer.vue'
 import KeyTabs from './KeyTabs.vue'
 import { ensurePlanNames } from '@/composables/planNames'
@@ -165,6 +170,17 @@ type StatusFilter = (typeof STATUSES)[number] | ''
 const SORTABLE = ['name', 'group', 'status', 'expires_at', 'last_used_at', 'created_at'] as const
 
 const groups = useAsyncResource((signal) => getAvailableGroups(signal))
+/** Key 应用名 of the caller's keys (GateX's; the keys themselves are upstream's). A failed read shows none. */
+const apps = ref(new Map<number, string>())
+void getOwnKeyApps()
+  .then((m) => (apps.value = m))
+  .catch(() => undefined)
+function setApp(id: number, name: string): void {
+  const next = new Map(apps.value)
+  if (name) next.set(id, name)
+  else next.delete(id)
+  apps.value = next
+}
 const noGroups = computed(() => !groups.loading.value && !groups.error.value && (groups.data.value?.length ?? 0) === 0)
 const canCreate = computed(() => !groups.loading.value && !groups.error.value && (groups.data.value?.length ?? 0) > 0)
 const createHint = computed(() => (noGroups.value ? t('keys.noGroupHint') : groups.error.value ? t('keys.groupsFailedHint') : undefined))
@@ -202,6 +218,7 @@ const refreshing = computed(() => list.loading.value && list.items.value.length 
 
 const columns = computed<Column[]>(() => [
   { key: 'name', label: t('keys.col.name'), sortable: true },
+  { key: 'app', label: t('keys.col.app') },
   { key: 'key', label: t('keys.col.key') },
   { key: 'group', label: t('keys.col.group'), sortable: true },
   { key: 'status', label: t('keys.col.status'), sortable: true },

@@ -8,6 +8,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/gatex/tasktag"
 )
 
 // tuning holds the fixed timings of the writer. Tests shorten them.
@@ -69,6 +71,12 @@ type Service struct {
 	// sink receives the response id and status of every identified request
 	// (nil: none are recorded). Set before the tap is installed.
 	sink ResponseSink
+	// tagger labels the task of every recorded request (nil: no label). It
+	// also says which calls are sampled (body_scope sampled) and which headers
+	// declare an application (kept in the document).
+	tagger *tasktag.Tagger
+	// reqHeaders is the request header allowlist.
+	reqHeaders *headerPolicy
 
 	q        chan *document
 	inflight atomic.Int64 // bytes reserved against cfg.InflightBudgetBytes
@@ -115,7 +123,9 @@ func New(cfg Config, log *slog.Logger) (*Service, error) {
 		q:      make(chan *document, cfg.QueueSize),
 		client: client, runCtx: ctx, cancelRun: cancel,
 		stopCh: make(chan struct{}), done: make(chan struct{}),
+		reqHeaders: newHeaderPolicy(cfg.RequestHeaders, cfg.RequestHeaderPrefixes),
 	}
+	storedRequestPolicy.Store(s.reqHeaders)
 	s.warnAtStartup()
 	return s, nil
 }

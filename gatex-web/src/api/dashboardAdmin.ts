@@ -532,3 +532,121 @@ export async function getLiveDashboard(p: { model?: string; window_minutes?: num
   }
 }
 
+
+/**
+ * 任务类型 (GET /gatex/admin/dashboard/tasks, usage.TaskStats): the window's usage split by the task label the gateway
+ * stores with every call (backend/internal/gatex/tasktag, docs/gatex/design/task-tagging.md). Cost is `actual_cost`,
+ * tokens the dashboard's total. `unknown` counts the labelled rows only: `macro_unknown` the rows no rule recognised,
+ * `sub_unknown` the rows whose task within the category is unknown (macro_unknown included) — the share a stage 2 LLM
+ * classifier would label. `unlabelled`: rows without a label (before tagging existed, tagging off, or calls without a
+ * client request id such as WebSocket turns and batch settlements).
+ */
+export interface TaskFigures {
+  requests: number
+  total_tokens: number
+  actual_cost: number
+}
+export interface TaskModel extends TaskFigures {
+  model: string
+}
+/** `tag` is `macro:sub`, e.g. `software:debugging`; at most 5 models, by cost. */
+export interface TaskTagStat extends TaskFigures {
+  macro: string
+  tag: string
+  models: TaskModel[]
+}
+export interface TaskMacroStat extends TaskFigures {
+  macro: string
+}
+export interface TaskStats {
+  /** When the first labelled call still on record finished (tagging went live); null before any. */
+  tagging_since: string | null
+  /** The rows of the window from `tagging_since` on: the denominator of the labelled share. */
+  since_tagging: TaskFigures
+  total: TaskFigures
+  labelled: TaskFigures
+  unlabelled: TaskFigures
+  unknown: { macro_unknown: TaskFigures; sub_unknown: TaskFigures }
+  macros: TaskMacroStat[]
+  tags: TaskTagStat[]
+}
+
+export async function getTaskStats(p: DashboardWindow & DashboardFilter, signal?: AbortSignal): Promise<TaskStats> {
+  const data = (await http.get<TaskStats>(`${BASE}/tasks`, { params: withZone(p), signal })).data
+  return {
+    ...data,
+    tagging_since: data.tagging_since ?? null,
+    since_tagging: data.since_tagging ?? { requests: 0, total_tokens: 0, actual_cost: 0 },
+    macros: data.macros ?? [],
+    tags: (data.tags ?? []).map((t) => ({ ...t, models: t.models ?? [] }))
+  }
+}
+
+/**
+ * 按应用 (GET /gatex/admin/dashboard/tasks/apps, usage.TaskApps): the labelled calls of the window by application. The
+ * name is composed when read: the key's 应用名 (`source` key), the declared title (`title`), the referer's host
+ * (`referer`), the client the User-Agent names (`client`), else 未声明 (`none`). `rules` is the split by the rules'
+ * label; `estimate` spreads the application's calls, tokens and cost over the labels of its classified samples by their
+ * `share`, only with at least `min_samples` samples (`insufficient`: 样本不足). The first 50 applications by cost are
+ * listed, the rest summed in `others`.
+ */
+export type TaskAppSource = 'key' | 'title' | 'referer' | 'client' | 'none'
+export interface TaskShare extends TaskFigures {
+  tag: string
+  samples?: number
+  share?: number
+}
+export interface TaskApp extends TaskFigures {
+  name: string
+  source: TaskAppSource
+  rules: TaskShare[]
+  samples: number
+  insufficient: boolean
+  estimate: TaskShare[]
+}
+export interface TaskApps {
+  min_samples: number
+  total: TaskFigures
+  samples: number
+  apps: TaskApp[]
+  others: TaskFigures
+  other_apps: number
+  other_samples: number
+}
+
+export async function getTaskApps(p: DashboardWindow & DashboardFilter, signal?: AbortSignal): Promise<TaskApps> {
+  const data = (await http.get<TaskApps>(`${BASE}/tasks/apps`, { params: withZone(p), signal })).data
+  return { ...data, apps: (data.apps ?? []).map((a) => ({ ...a, rules: a.rules ?? [], estimate: a.estimate ?? [] })) }
+}
+
+/**
+ * 任务下钻 (GET /gatex/admin/dashboard/tasks/breakdown, usage.TaskBreakdown): one task's calls split by `model`, by
+ * caller (`user`: `key` is the upstream user id, the key of the user page; `detail` the e-mail, `team` the current
+ * team) or by `team` (`key` is the team id, "0" for callers without a team). A team is the caller's CURRENT team;
+ * `level` > 0 rolls deeper teams up to their ancestor at that depth (1: the teams right under the root). The first 20
+ * groups by cost are listed, the rest summed in `others` (`other_groups` groups).
+ */
+export type TaskBreakdownBy = 'model' | 'user' | 'team'
+export interface TaskGroup extends TaskFigures {
+  key: string
+  name: string
+  detail?: string
+  team?: string
+}
+export interface TaskBreakdown {
+  tag: string
+  by: TaskBreakdownBy
+  level: number
+  total: TaskFigures
+  groups: TaskGroup[]
+  others: TaskFigures
+  other_groups: number
+}
+
+export async function getTaskBreakdown(
+  p: DashboardWindow & DashboardFilter & { tag: string; by: TaskBreakdownBy; level?: number },
+  signal?: AbortSignal
+): Promise<TaskBreakdown> {
+  const data = (await http.get<TaskBreakdown>(`${BASE}/tasks/breakdown`, { params: withZone(p), signal })).data
+  return { ...data, groups: data.groups ?? [] }
+}

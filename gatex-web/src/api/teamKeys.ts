@@ -25,6 +25,8 @@ export interface TeamKey {
   status: TeamKeyStatus | string
   /** An administrator switched the key off; its owner cannot switch it on again. */
   admin_locked: boolean
+  /** Key 应用名: the application the key belongs to, '' when none. */
+  app_name: string
   last_used_at: string | null
   created_at: string
   updated_at: string
@@ -84,4 +86,19 @@ export async function listTeamKeys(teamId: number, p: TeamKeysParams, signal?: A
 
 export async function setTeamKeyStatus(id: number, status: 'active' | 'inactive'): Promise<TeamKey> {
   return (await http.patch<TeamKey>(`/gatex/team/keys/${id}`, { status })).data
+}
+
+/**
+ * Key 应用名 (handlers_keys.go putKeyApp / ownKeyApps, teamsvc/key_apps.go): the application a key belongs to, the first
+ * source of a call's application on the dashboard. The owner names their own keys; an administrator the keys in scope;
+ * anyone else gets 404. The name is trimmed, at most 64 characters; '' removes it.
+ */
+export async function setKeyApp(id: number, appName: string): Promise<{ api_key_id: number; app_name: string }> {
+  return (await http.put<{ api_key_id: number; app_name: string }>(`/gatex/team/keys/${id}/app`, { app_name: appName })).data
+}
+
+/** The application names of the caller's own keys (their keys come from upstream's /keys). */
+export async function getOwnKeyApps(signal?: AbortSignal): Promise<Map<number, string>> {
+  const { data } = await http.get<Array<{ api_key_id: number; app_name: string }> | null>('/gatex/team/me/key-apps', { signal })
+  return new Map((data ?? []).map((x) => [x.api_key_id, x.app_name]))
 }
