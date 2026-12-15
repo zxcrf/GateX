@@ -741,13 +741,13 @@ func rankByLatencyMetric(
 }
 
 type rankTraceBuilder struct {
-	all         []Candidate
-	byID        map[int64]Candidate
-	policy      *Policy
-	params      StrategyParams
-	pipeline    []TraceFilterStep
-	excluded    map[int64]string
-	details     map[int64]TraceCandidate
+	all      []Candidate
+	byID     map[int64]Candidate
+	policy   *Policy
+	params   StrategyParams
+	pipeline []TraceFilterStep
+	excluded map[int64]string
+	details  map[int64]TraceCandidate
 }
 
 func newRankTraceBuilder(all []Candidate, policy *Policy, params StrategyParams) *rankTraceBuilder {

@@ -210,12 +210,7 @@ func recordGatexRoutingTraceRound(
 	if len(t.Pipeline) > 0 {
 		r.Pipeline = make([]GatexTraceFilterStep, len(t.Pipeline))
 		for i, p := range t.Pipeline {
-			r.Pipeline[i] = GatexTraceFilterStep{
-				Name:  p.Name,
-				Val:   p.Val,
-				Hit:   p.Hit,
-				Final: p.Final,
-			}
+			r.Pipeline[i] = GatexTraceFilterStep(p)
 		}
 	}
 	if len(t.Candidates) > 0 {
