@@ -35,4 +35,8 @@ describe('routes', () => {
   it('registers /_showcase only in dev builds', () => {
     expect(routes.some((r) => r.path === '/_showcase')).toBe(import.meta.env.DEV)
   })
+
+  it('no longer registers the loading-variants picker', () => {
+    expect(routes.some((r) => r.path === '/dev/loading-variants')).toBe(false)
+  })
 })

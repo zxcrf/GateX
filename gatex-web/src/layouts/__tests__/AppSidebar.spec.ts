@@ -8,6 +8,7 @@ import { setHttpHooks } from '@/api/http'
 import { getAdminSettings } from '@/api/settings'
 import { FEATURES_RETRY_BASE_MS, useFeaturesStore } from '@/stores/features'
 import AppSidebar from '../AppSidebar.vue'
+import { SIDEBAR_COLLAPSED_KEY } from '../sidebarState'
 import type { MenuItem } from '@/navigation/menu'
 import { toMenuItems } from '@/portal/menu'
 import { menuAnswer } from '@/portal/__tests__/menuFixture'
@@ -344,5 +345,81 @@ describe('AppSidebar menu injection', () => {
       await open('admin@gatex.dev', 0, path, undefined, injected)
       expect(active(), path).toEqual([label])
     }
+  })
+})
+
+describe('AppSidebar menu skeleton while the Portal menu loads', () => {
+  it('shows the skeleton while loading with no entries, and the real menu once entries arrive', async () => {
+    const { pinia } = await loginAs('admin@gatex.dev', 0)
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:p(.*)*', component: { template: '<i/>' } }] })
+    await router.push('/dashboard')
+    const injected = toMenuItems(menuAnswer('platform_admin'))
+    const wrapper = mountReal(AppSidebar, { props: { open: true, loading: true, menuItems: [] }, global: { plugins: [router, pinia] } })
+    await flushPromises()
+
+    const skeleton = $('[data-test=sidebar-skeleton]')
+    expect(skeleton).not.toBeNull()
+    // three groups in the rhythm of the real menu: each a title bar, then 2-3 rows of icon + text
+    // (3+2+3 rows); expanded that is 3 title bars + 8 rows x (icon + bar) = 19 placeholders
+    expect(skeleton!.querySelectorAll('[data-test=sidebar-skeleton-group]')).toHaveLength(3)
+    expect(skeleton!.querySelectorAll('.gx-skeleton')).toHaveLength(19)
+    expect(skeleton!.querySelectorAll('.gx-skeleton[style*="20px"]')).toHaveLength(8) // one icon block per row
+    expect($$('nav a')).toHaveLength(0)
+
+    await wrapper.setProps({ loading: false, menuItems: injected })
+    await flushPromises()
+    expect($('[data-test=sidebar-skeleton]')).toBeNull()
+    expect(sections()).toEqual(injected.map((s) => s.label!))
+    expect(labels().length).toBeGreaterThan(0)
+    wrapper.unmount()
+  })
+
+  it('a collapsed rail shows icon blocks only', async () => {
+    const { pinia } = await loginAs('admin@gatex.dev', 0)
+    localStorage.setItem(SIDEBAR_COLLAPSED_KEY, '1')
+    try {
+      const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:p(.*)*', component: { template: '<i/>' } }] })
+      await router.push('/dashboard')
+      mountReal(AppSidebar, { props: { open: true, loading: true, menuItems: [] }, global: { plugins: [router, pinia] } })
+      await flushPromises()
+
+      expect($('aside')!.getAttribute('data-collapsed')).toBe('true')
+      const skeleton = $('[data-test=sidebar-skeleton]')!
+      // one icon block per placeholder row, no group titles and no text bars
+      expect(skeleton.querySelectorAll('.gx-skeleton')).toHaveLength(8)
+      expect(skeleton.querySelectorAll('[data-test=sidebar-skeleton-group]')).toHaveLength(3)
+      // the logo row is untouched by the skeleton
+      expect($('[data-test=sidebar-logo]')).not.toBeNull()
+    } finally {
+      localStorage.removeItem(SIDEBAR_COLLAPSED_KEY)
+    }
+  })
+
+  it('softens the loading skeleton on its own class, not on the shared .gx-skeleton', async () => {
+    const { pinia } = await loginAs('admin@gatex.dev', 0)
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:p(.*)*', component: { template: '<i/>' } }] })
+    await router.push('/dashboard')
+    mountReal(AppSidebar, { props: { open: true, loading: true, menuItems: [] }, global: { plugins: [router, pinia] } })
+    await flushPromises()
+
+    // the gentler tone (opacity, slow blur sweep) lives on the sidebar's own wrapper class, so the
+    // shared .gx-skeleton keeps its default look everywhere else
+    const skeleton = $('[data-test=sidebar-skeleton]')!
+    expect(skeleton.classList.contains('sidebar-skeleton')).toBe(true)
+    expect(skeleton.classList.contains('gx-skeleton')).toBe(false)
+  })
+
+  it('no skeleton once items exist, even while still loading (an in-flight refresh)', async () => {
+    const { pinia } = await loginAs('admin@gatex.dev', 0)
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:p(.*)*', component: { template: '<i/>' } }] })
+    await router.push('/dashboard')
+    const wrapper = mountReal(AppSidebar, {
+      props: { open: true, loading: true, menuItems: toMenuItems(menuAnswer('team_member')) },
+      global: { plugins: [router, pinia] }
+    })
+    await flushPromises()
+    expect($('[data-test=sidebar-skeleton]')).toBeNull()
+    expect(sections()).toEqual(['总览', '模型服务', '用量与计费'])
+    wrapper.unmount()
   })
 })

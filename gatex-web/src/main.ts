@@ -3,6 +3,9 @@ import { createPinia } from 'pinia'
 import { createWebHistory, type Router, type RouterHistory } from 'vue-router'
 import App from './App.vue'
 import { createAppRouter } from './router'
+import { routes } from './router/routes'
+import { installRouteFeedback } from './router/routeFeedback'
+import { prefetchRoutes, PREFETCH_PATHS } from './router/prefetchPages'
 import { i18n } from './i18n'
 import { installCrossTab, installHttpHooks } from './session/hooks'
 import { useSessionStore } from './stores/session'
@@ -14,6 +17,8 @@ interface MountProps {
   container: HTMLElement
   basename?: string
   apiBaseURL?: string
+  /** Called once the first route settles (success or failure) so the host can stop covering GateX. */
+  onReady?: () => void
 }
 
 interface Instance {
@@ -72,15 +77,28 @@ async function start(props?: MountProps): Promise<void> {
       appRouter = standaloneRouter
       target = '#app'
     }
+    instance.cleanups.push(installRouteFeedback(appRouter, { skipFirstNavigation: !!props }))
     const pinia = createPinia()
     instance.cleanups.push(() => useSessionStore(pinia).prepareReload())
-    const app = createApp(App, { embedded: !!props }).use(pinia).use(appRouter).use(i18n)
+    const app = createApp(App, { embedded: !!props })
+    app.use(pinia)
+    app.use(appRouter)
+    app.use(i18n)
+    // The first navigation starts when the router is installed above; warm the common page chunks
+    // once it has settled, without delaying the mount.
+    void appRouter
+      .isReady()
+      .catch(() => undefined)
+      .then(() => prefetchRoutes(routes, PREFETCH_PATHS))
     instance.app = app
     instance.cleanups.push(installHttpHooks(appRouter))
     instance.cleanups.push(installCrossTab(appRouter))
     instance.cleanups.push(() => useToast().clear())
     active = instance
     app.mount(target)
+    // The host keeps its own loading layer until this first route settles: tell it whether it
+    // succeeded or failed (router.isReady rejects on a genuine navigation error).
+    void appRouter.isReady().catch(() => undefined).finally(() => props?.onReady?.())
   } catch (error) {
     if (active === instance) active = undefined
     try {

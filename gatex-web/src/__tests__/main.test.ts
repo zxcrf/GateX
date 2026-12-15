@@ -4,6 +4,7 @@ import type { Pinia } from 'pinia'
 import type { HttpHooks } from '@/api/http'
 import type { AxiosAdapter } from 'axios'
 import { currentMember, gatexUser, team, teamContext } from '@/api/__tests__/fixtures'
+import { installRouteFeedback } from '@/router/routeFeedback'
 
 const state = vi.hoisted(() => {
   const apps: Array<{ use: ReturnType<typeof vi.fn>; mount: ReturnType<typeof vi.fn>; unmount: ReturnType<typeof vi.fn> }> = []
@@ -35,7 +36,14 @@ const state = vi.hoisted(() => {
       histories.push(history)
       return history
     }),
-    createAppRouter: vi.fn((history?: unknown) => ({ history })),
+    createAppRouter: vi.fn((history?: unknown) => ({
+      history,
+      isReady: vi.fn(() => Promise.resolve()),
+      beforeEach: vi.fn(() => () => {}),
+      afterEach: vi.fn(() => () => {}),
+      onError: vi.fn(() => () => {}),
+      replace: vi.fn(() => Promise.resolve())
+    })),
     installCrossTab: vi.fn(() => {
       const cleanup = vi.fn()
       crossTabCleanups.push(cleanup)
@@ -53,6 +61,12 @@ vi.mock('vue-router', async (importOriginal) => ({
   createWebHistory: state.createWebHistory
 }))
 vi.mock('@/router', () => ({ router: state.standaloneRouter, createAppRouter: state.createAppRouter }))
+const prefetchRoutes = vi.hoisted(() => vi.fn())
+vi.mock('@/router/prefetchPages', () => ({ prefetchRoutes, PREFETCH_PATHS: [] }))
+vi.mock('@/router/routeFeedback', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/router/routeFeedback')>()
+  return { ...actual, installRouteFeedback: vi.fn(actual.installRouteFeedback) }
+})
 vi.mock('@/session/hooks', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/session/hooks')>()),
   installCrossTab: state.installCrossTab
@@ -363,6 +377,72 @@ describe('standalone and qiankun entry lifecycles', () => {
     } finally {
       restoreOriginal()
     }
+  })
+
+  it('waits for router readiness before idle-preloading the common pages', async () => {
+    const main = await loadMain(true)
+    const order: string[] = []
+    state.createAppRouter.mockImplementationOnce((history?: unknown) => ({
+      history,
+      isReady: vi.fn(() => {
+        order.push('isReady')
+        return Promise.resolve()
+      }),
+      beforeEach: vi.fn(() => () => {}),
+      afterEach: vi.fn(() => () => {}),
+      onError: vi.fn(() => () => {}),
+      replace: vi.fn(() => Promise.resolve())
+    }))
+    prefetchRoutes.mockImplementation(() => {
+      order.push('prefetch')
+    })
+    await main.mount({ container: document.createElement('div') })
+    await flushPromises()
+    // both the prefetch chain and the onReady signal consume isReady; prefetch still waits for it
+    expect(order).toEqual(['isReady', 'isReady', 'prefetch'])
+    await main.unmount()
+  })
+
+  it('skips the first navigation loading state only when embedded', async () => {
+    const main = await loadMain(true)
+    await main.mount({ container: document.createElement('div') })
+    expect(installRouteFeedback).toHaveBeenLastCalledWith(expect.anything(), { skipFirstNavigation: true })
+    await main.unmount()
+  })
+
+  it('does not skip the first navigation loading state standalone', async () => {
+    await loadMain(false)
+    await flushPromises()
+    expect(installRouteFeedback).toHaveBeenLastCalledWith(expect.anything(), { skipFirstNavigation: false })
+  })
+
+  it('calls the host onReady after the first route settles, and only then', async () => {
+    const main = await loadMain(true)
+    const onReady = vi.fn()
+    await main.mount({ container: document.createElement('div'), onReady })
+    await flushPromises()
+
+    expect(onReady).toHaveBeenCalledTimes(1)
+    expect(state.apps[0]?.mount.mock.invocationCallOrder[0]).toBeLessThan(onReady.mock.invocationCallOrder[0])
+    await main.unmount()
+  })
+
+  it('notifies the host onReady even when the first route fails', async () => {
+    const main = await loadMain(true)
+    state.createAppRouter.mockImplementationOnce((history?: unknown) => ({
+      history,
+      isReady: vi.fn(() => Promise.reject(new Error('chunk failed'))),
+      beforeEach: vi.fn(() => () => {}),
+      afterEach: vi.fn(() => () => {}),
+      onError: vi.fn(() => () => {}),
+      replace: vi.fn(() => Promise.resolve())
+    }))
+    const onReady = vi.fn()
+    await main.mount({ container: document.createElement('div'), onReady })
+    await flushPromises()
+
+    expect(onReady).toHaveBeenCalledTimes(1)
+    await main.unmount()
   })
 
   it('stops logged-in timers, invalidates an old poll and clears toasts without clearing the session', async () => {
