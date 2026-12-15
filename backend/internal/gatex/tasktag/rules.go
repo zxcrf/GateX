@@ -12,11 +12,12 @@ import "strings"
 //     software:unknown.
 //  3. Role play (a role-play client, or character-card markers in the system
 //     prompt): 创意 · 角色扮演.
-//  4. Keywords of the system prompt and the latest user text, most specific
-//     first: data tasks (classification, evaluation, extraction; structured
-//     output without one of them is data:unknown), translation, summarisation,
-//     editing, drafting, customer service, grounded Q&A (a search / retrieval
-//     tool or a "based on the context" prompt), maths, planning, stories.
+//  4. Keywords of the opening of the system prompt (systemHeadBytes) and the
+//     latest user text, most specific first: data tasks (classification,
+//     evaluation, extraction), translation, summarisation, editing, drafting,
+//     customer service, grounded Q&A (a search / retrieval tool or a "based on
+//     the context" prompt), maths, planning, stories. Structured output alone
+//     says nothing of the task (rules version 1 called it data:unknown).
 //  5. Nothing matched: a chat client gives assistance:unknown, anything else
 //     unknown:unknown.
 //
@@ -54,7 +55,12 @@ func classify(f Features) Label {
 		return label(MacroCreative, SubRoleplay)
 	}
 
-	both := f.System + "\n" + f.User
+	// The system prompt counts by its opening only: a single-purpose prompt
+	// states its task there ("Classify the ticket..."), while a long agent or
+	// product prompt mentions every task somewhere ("summary", "extract") and
+	// would land anywhere.
+	head := cut(f.System, systemHeadBytes)
+	both := head + "\n" + f.User
 	switch {
 	case containsAny(both, classifyWords...):
 		return label(MacroData, SubClassification)
@@ -62,8 +68,6 @@ func classify(f Features) Label {
 		return label(MacroData, SubEvaluation)
 	case containsAny(both, extractWords...):
 		return label(MacroData, SubExtraction)
-	case f.JSONOutput:
-		return label(MacroData, SubUnknown)
 	case containsAny(both, translateWords...):
 		return label(MacroWriting, SubTranslation)
 	case containsAny(both, summarizeWords...):
@@ -72,9 +76,9 @@ func classify(f Features) Label {
 		return label(MacroWriting, SubEditing)
 	case containsAny(f.User, draftWords...):
 		return label(MacroWriting, SubDrafting)
-	case containsAny(f.System, customerServiceWords...):
+	case containsAny(head, customerServiceWords...):
 		return label(MacroAssistance, SubCustomerService)
-	case hasAnyTool(f.Tools, searchTools...) || containsAny(f.System, groundedWords...):
+	case hasAnyTool(f.Tools, searchTools...) || containsAny(head, groundedWords...):
 		return label(MacroInformation, SubGroundedQA)
 	case containsAny(f.User, mathWords...):
 		return label(MacroInformation, SubMath)
@@ -89,6 +93,9 @@ func classify(f Features) Label {
 	}
 	return label(MacroUnknown, SubUnknown)
 }
+
+// systemHeadBytes: the opening of the system prompt the keyword rules read.
+const systemHeadBytes = 400
 
 // codingClients are the clients whose requests are coding work.
 var codingClients = map[string]bool{

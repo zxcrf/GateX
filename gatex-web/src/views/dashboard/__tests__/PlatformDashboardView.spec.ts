@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import { cleanup } from '@/components/base/__tests__/real'
-import { getLatencySummary, getLatencyTrend, getModelStats, getTaskBreakdown, getTaskStats } from '@/api/dashboardAdmin'
+import { getLatencySummary, getLatencyTrend, getModelStats, getTaskApps, getTaskBreakdown, getTaskStats } from '@/api/dashboardAdmin'
 import { getPlatformRanking } from '@/api/usageRanking'
 import { getPlatformTrend } from '@/api/adminDashboard'
 import { setMockFault } from '@/api/mock'
@@ -22,7 +22,12 @@ let cap: ReturnType<typeof captureRequests>
 let con: ReturnType<typeof spyConsole>
 
 const up = (name: string) => cap.where('GET', `/admin/dashboard/${name}`).filter((c) => !c.url.includes('/gatex/'))
-const gx = (name: string) => cap.where('GET', `/gatex/admin/dashboard/${name}`).map(onWall)
+/** The reads of one endpoint (exactly: tasks is not tasks/apps). */
+const gx = (name: string) =>
+  cap
+    .where('GET', `/gatex/admin/dashboard/${name}`)
+    .filter((c) => c.url.split('?')[0].endsWith(`/gatex/admin/dashboard/${name}`))
+    .map(onWall)
 const DAY = '/platform/dashboard?start=2026-11-20T00:00&end=2026-11-21T00:00&granularity=hour'
 const text = (sel: string) => ($(sel)?.textContent ?? '').replace(/\s+/g, ' ').trim()
 /** The granularity the switch shows as picked. */
@@ -1356,7 +1361,10 @@ describe('PlatformDashboardView: 任务类型', () => {
     expect(text('[data-test=dash-tasks-sub-unknown]')).toContain(pct(d.unknown.sub_unknown.requests, d.labelled.requests))
     expect(text('[data-test=dash-tasks-sub-unknown]')).toContain(`按费用 ${pct(d.unknown.sub_unknown.actual_cost, d.labelled.actual_cost)}`)
     expect(text('[data-test=dash-tasks-macro-unknown]')).toContain(pct(d.unknown.macro_unknown.requests, d.labelled.requests))
-    expect(text('[data-test=dash-tasks-labelled]')).toContain(pct(d.labelled.requests, d.total.requests))
+    // The labelled share counts the calls since tagging went live, whose start is written under it.
+    expect(d.tagging_since).not.toBeNull()
+    expect(text('[data-test=dash-tasks-labelled]')).toContain(pct(d.labelled.requests, d.since_tagging.requests))
+    expect(text('[data-test=dash-tasks-since]')).toMatch(/^打标起始：\d{4}-\d{2}-\d{2}/)
     // One block per task on the treemap, each with a positive area; nothing opened below yet.
     const blocks = $$('[data-test=dash-tasks-block]')
     expect(blocks.map((b) => b.getAttribute('data-tag')).sort()).toEqual(d.tags.map((x) => x.tag).sort())
@@ -1415,6 +1423,42 @@ describe('PlatformDashboardView: 任务类型', () => {
     await waitFor(() => !!$('[data-test=dash-task-drill]'))
     click($('[data-test=dash-tasks-all]')!)
     await waitFor(() => !$('[data-test=dash-task-drill]'))
+  })
+
+  it('lists the applications with their rule split, their samples and the estimate, or 样本不足 below the minimum', async () => {
+    await mount()
+    expect(gxw('tasks/apps')).toHaveLength(1)
+    const d = await getTaskApps(WIN)
+    expect(d.apps.length).toBeGreaterThan(0)
+    const rows = $$('[data-test=dash-task-apps-row]')
+    expect(rows.map((r) => r.getAttribute('data-app'))).toEqual(d.apps.map((a) => a.name))
+    for (const [i, a] of d.apps.entries()) {
+      const row = rows[i]
+      expect(row.querySelector('[data-test=dash-task-apps-samples]')!.textContent!.trim()).toBe(String(a.samples))
+      const est = row.querySelector('[data-test=dash-task-apps-estimate]')!.textContent!.trim()
+      if (a.insufficient) expect(est).toBe('样本不足')
+      else expect(est).toMatch(/^[\u4e00-\u9fa5]+ · [\u4e00-\u9fa5]+ \d+%/)
+      // Labels are named in Chinese, never raw.
+      expect(row.querySelector('[data-test=dash-task-apps-rules]')!.textContent).not.toMatch(/[a-z]+:[a-z_]+/)
+    }
+    expect(text('[data-test=dash-task-apps]')).toContain('未声明')
+  })
+
+  it('shows 样本不足 for an application below the minimum, and 尚未打标 before any label', async () => {
+    const fig = { requests: 4, total_tokens: 40, actual_cost: 1 }
+    await mount(DAY, () => {
+      setMockFault({
+        method: 'GET',
+        path: '/gatex/admin/dashboard/tasks/apps',
+        body: { code: 0, message: 'success', data: { min_samples: 30, total: fig, samples: 2, apps: [{ name: 'x.example.com', source: 'referer', ...fig, rules: [{ tag: 'writing:translation', ...fig }], samples: 2, insufficient: true, estimate: [] }], others: { requests: 0, total_tokens: 0, actual_cost: 0 }, other_apps: 0, other_samples: 0 } }
+      })
+      const zero = { requests: 0, total_tokens: 0, actual_cost: 0 }
+      setMockFault({ method: 'GET', path: '/gatex/admin/dashboard/tasks', body: { code: 0, message: 'success', data: { tagging_since: null, since_tagging: zero, total: fig, labelled: zero, unlabelled: fig, unknown: { macro_unknown: zero, sub_unknown: zero }, macros: [], tags: [] } } })
+    })
+    expect(text('[data-test=dash-task-apps-insufficient]')).toBe('样本不足')
+    expect(text('[data-test=dash-task-apps-rules]')).toBe('写作 · 翻译 100%')
+    expect(text('[data-test=dash-tasks-since]')).toBe('尚未打标')
+    expect(text('[data-test=dash-tasks-labelled]')).toContain('-')
   })
 
   it('fails alone, with a retry', async () => {

@@ -97,7 +97,8 @@ func recordResponse(sink ResponseSink, tagger *tasktag.Tagger, c *gin.Context, t
 	rec := ResponseRecord{RequestID: requestIDPrefix + id, APIKeyID: apiKey.ID,
 		ResponseID: resp.responseID, StatusCode: status, ClientAborted: clientLeft(c, resp.writeFailed), At: at}
 	if tagger != nil {
-		rec.Task = tagger.Tag(requestPath(c), c.Request.Header, prereadBody(c.Request), rec.RequestID, apiKey.ID, at)
+		res := tagger.Tag(requestPath(c), c.Request.Header, c.Request.Host, prereadBody(c.Request), rec.RequestID, apiKey.ID, at)
+		rec.Task, rec.App = res.Label, res.App
 	}
 	sink.Record(rec)
 }

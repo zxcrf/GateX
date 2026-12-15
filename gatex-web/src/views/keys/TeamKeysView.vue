@@ -42,6 +42,9 @@
         <template #cell-name="{ row }">
           <span class="block max-w-[180px] truncate font-medium text-fg" :title="decodeEntities(row.name)">{{ decodeEntities(row.name) }}</span>
         </template>
+        <template #cell-app="{ row }">
+          <KeyAppCell :key-id="row.id" :key-name="decodeEntities(row.name)" :name="row.app_name" editable @saved="(n) => (row.app_name = n)" />
+        </template>
         <template #cell-masked_key="{ row }"><code class="font-mono text-body">{{ row.masked_key }}</code></template>
         <template #cell-member="{ row }">
           <div class="flex items-center gap-2">
@@ -127,6 +130,7 @@
 
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
+import KeyAppCell from './KeyAppCell.vue'
 import { useI18n } from 'vue-i18n'
 import { errorMessage } from '@/api/errors'
 import { listTeamKeys, setTeamKeyStatus, type TeamKey } from '@/api/teamKeys'
@@ -193,6 +197,7 @@ const refreshing = computed(() => list.loading.value && list.items.value.length 
 
 const columns = computed<Column[]>(() => [
   { key: 'name', label: t('keys.col.name') },
+  { key: 'app', label: t('keys.col.app') },
   { key: 'masked_key', label: t('keys.col.key') },
   { key: 'member', label: t('usage.col.member') },
   ...(list.applied.value.subtree ? [{ key: 'team', label: t('team.members.team') }] : []),

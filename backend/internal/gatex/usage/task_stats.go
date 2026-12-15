@@ -3,8 +3,10 @@ package usage
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -77,6 +79,14 @@ type TaskUnknown struct {
 
 // TaskStatsResult is the task split of a window.
 type TaskStatsResult struct {
+	// TaggingSince is when the first labelled call still on record finished:
+	// when tagging went live (or the oldest kept row). Null when no call has
+	// a label.
+	TaggingSince *time.Time `json:"tagging_since"`
+	// SinceTagging is the rows of the window from TaggingSince on: the
+	// denominator of the labelled share (the rows before tagging existed
+	// cannot have a label).
+	SinceTagging TaskFigures `json:"since_tagging"`
 	// Total is every usage row of the window; Labelled the rows with a label;
 	// Unlabelled the others.
 	Total      TaskFigures     `json:"total"`
@@ -88,7 +98,7 @@ type TaskStatsResult struct {
 	Tags []TaskTagStat `json:"tags"`
 }
 
-const taskStatsQuery = `SELECT COALESCE(r.task_macro, ''), COALESCE(r.task_tag, ''), ul.model,
+const taskStatsQuery = `SELECT COALESCE(r.task_macro, ''), COALESCE(r.task_tag, ''), ul.model, ul.created_at >= %s,
        COUNT(*),
        COALESCE(SUM(ul.input_tokens + ul.output_tokens + ul.cache_creation_tokens + ul.cache_read_tokens), 0),
        COALESCE(SUM(ul.actual_cost), 0)
@@ -101,13 +111,23 @@ func (s *Service) TaskStats(ctx context.Context, start, end time.Time, f Dashboa
 	if err := checkRange(start, end); err != nil {
 		return nil, err
 	}
+	since, err := s.taggingSince(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("gatex usage: task stats: %w", err)
+	}
 	cond, args := f.where([]any{start, end}, "ul.model")
-	query := taskStatsQuery + cond + ` GROUP BY 1, 2, 3`
+	// No labelled call yet: no row is after tagging went live.
+	sinceArg := time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
+	if since != nil {
+		sinceArg = *since
+	}
+	args = append(args, sinceArg)
+	query := fmt.Sprintf(taskStatsQuery, "$"+strconv.Itoa(len(args))) + cond + ` GROUP BY 1, 2, 3, 4`
 	var rows []taskRow
-	err := s.readTx(ctx, DashboardQueryTimeout, func(ctx context.Context, tx *sql.Tx) error {
+	err = s.readTx(ctx, DashboardQueryTimeout, func(ctx context.Context, tx *sql.Tx) error {
 		return eachRow(ctx, tx, func(rs *sql.Rows) error {
 			var r taskRow
-			if err := rs.Scan(&r.Macro, &r.Tag, &r.Model, &r.Figures.Requests, &r.Figures.TotalTokens, &r.Figures.ActualCost); err != nil {
+			if err := rs.Scan(&r.Macro, &r.Tag, &r.Model, &r.After, &r.Figures.Requests, &r.Figures.TotalTokens, &r.Figures.ActualCost); err != nil {
 				return err
 			}
 			rows = append(rows, r)
@@ -117,12 +137,54 @@ func (s *Service) TaskStats(ctx context.Context, start, end time.Time, f Dashboa
 	if err != nil {
 		return nil, fmt.Errorf("gatex usage: task stats: %w", err)
 	}
-	return buildTaskStats(rows), nil
+	out := buildTaskStats(rows)
+	out.TaggingSince = since
+	return out, nil
 }
 
-// taskRow is one (macro, tag, model) group; macro "" is unlabelled.
+// taggingSinceTTL is how long the start of tagging is remembered. It only
+// moves when tagging first goes live or the retention removes the oldest
+// labelled rows.
+const taggingSinceTTL = time.Hour
+
+type taggingSinceMemo struct {
+	at    time.Time
+	since *time.Time
+}
+
+// taggingSince is when the oldest labelled call on record finished (nil:
+// none). The read walks gatex_response_ids by its created_at index from the
+// oldest row to the first labelled one; it is remembered for taggingSinceTTL
+// once found (a miss is asked again at the next read).
+func (s *Service) taggingSince(ctx context.Context) (*time.Time, error) {
+	if m := s.tagging.Load(); m != nil && m.since != nil && s.now().Sub(m.at) < taggingSinceTTL {
+		return m.since, nil
+	}
+	var at sql.NullTime
+	err := s.readTx(ctx, DashboardQueryTimeout, func(ctx context.Context, tx *sql.Tx) error {
+		err := tx.QueryRowContext(ctx, `SELECT created_at FROM gatex_response_ids WHERE task_tag IS NOT NULL ORDER BY created_at LIMIT 1`).Scan(&at)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	var since *time.Time
+	if at.Valid {
+		t := at.Time.UTC()
+		since = &t
+	}
+	s.tagging.Store(&taggingSinceMemo{at: s.now(), since: since})
+	return since, nil
+}
+
+// taskRow is one (macro, tag, model, after tagging went live) group; macro
+// "" is unlabelled.
 type taskRow struct {
 	Macro, Tag, Model string
+	After             bool
 	Figures           TaskFigures
 }
 
@@ -133,6 +195,9 @@ func buildTaskStats(rows []taskRow) *TaskStatsResult {
 	tags := map[string]*TaskTagStat{}
 	for _, r := range rows {
 		out.Total.add(r.Figures)
+		if r.After {
+			out.SinceTagging.add(r.Figures)
+		}
 		if r.Macro == "" {
 			out.Unlabelled.add(r.Figures)
 			continue

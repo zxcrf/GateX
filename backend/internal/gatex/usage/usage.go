@@ -66,6 +66,8 @@ type Service struct {
 	opsPolicy OpsPolicy
 	// now is the clock of the calendar-day statistics (tests replace it).
 	now func() time.Time
+	// tagging remembers when task tagging went live (task_stats.go).
+	tagging atomic.Pointer[taggingSinceMemo]
 }
 
 // New builds a Service whose request and token counts are read from the

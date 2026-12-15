@@ -27,6 +27,7 @@
 
     <TaskSplit :state="tasks" :selected="taskTag" @retry="loadTasks" @select="(tag) => (taskTag = tag)" />
     <TaskDrill v-if="taskTag" :tag="taskTag" :task-name="taskTitle" :params="taskParams" @open-model="openModel" @open-user="openUser" />
+    <TaskApps :state="taskApps" @retry="loadTaskApps" />
 
     <UsageRanking :load="loadRanking" :reload-key="rankKey" :export-label="rankExportLabel" :export-zone="getZone()" @open="openRanked" @busy="(b: boolean) => !b && (rankRefreshing = false)" />
 
@@ -39,7 +40,7 @@ import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { getPlatformStats, type PlatformModelStat, type PlatformStats, type PlatformTrendPoint } from '@/api/adminDashboard'
-import { getActiveMembers, getLatencySummary, getLatencyTrend, getTaskStats, type ActiveMembers, type LatencySummary, type LatencyTrend, type TaskStats } from '@/api/dashboardAdmin'
+import { getActiveMembers, getLatencySummary, getLatencyTrend, getTaskApps, getTaskStats, type ActiveMembers, type LatencySummary, type LatencyTrend, type TaskApps as TaskAppsData, type TaskStats } from '@/api/dashboardAdmin'
 import { getPlatformRanking, type RankingItem, type RankingQuery } from '@/api/usageRanking'
 import { Page } from '@/components/house'
 import { loaded, type Loaded } from '@/views/platform/ops/loaded'
@@ -51,6 +52,7 @@ import { runPanel, type PanelView } from './panel'
 import { useLiveDashboard } from './useLiveDashboard'
 import DashFilterBar from './parts/DashFilterBar.vue'
 import ModelDistribution from './parts/ModelDistribution.vue'
+import TaskApps from './parts/TaskApps.vue'
 import TaskDrill from './parts/TaskDrill.vue'
 import TaskSplit from './parts/TaskSplit.vue'
 import OpsPanels from './parts/OpsPanels.vue'
@@ -102,13 +104,14 @@ const summary = reactive(loaded<LatencySummary>())
 const latTrend = reactive(loaded<LatencyTrend>())
 const models = reactive(loaded<PlatformModelStat[]>())
 const tasks = reactive(loaded<TaskStats>())
+const taskApps = reactive(loaded<TaskAppsData>())
 /** Bumped to make the ops panels (which read on their own) read again with a fixed window. */
 const opsToken = ref(0)
 /** Bumped by a refresh to make the ranking (which reads on its own) read again. */
 const rankToken = ref(0)
 /** A refresh is waiting for the ranking's read (its own searches and pages do not spin the refresh button). */
 const rankRefreshing = ref(false)
-const panels = (): Array<Loaded<unknown>> => [stats, active, trend, summary, latTrend, models, tasks]
+const panels = (): Array<Loaded<unknown>> => [stats, active, trend, summary, latTrend, models, tasks, taskApps]
 const busy = computed(() => rankRefreshing.value || panels().some((p) => p.loading))
 const failed = (): string => t('house.list.loadFailed')
 
@@ -145,6 +148,8 @@ const loadModels = () => runPanel(models, (s) => readModels(range.value, {}, s),
 const loadPrevModels = () => runPanel(prevModels, (s) => readModels(prevWindow.value, {}, s), failed(), { cache: modelsCache, key: windowKey(prevWindow.value) })
 /** 任务类型: the window's task split, narrowed by the model. */
 const loadTasks = () => runPanel(tasks, (s) => getTaskStats({ ...gatexWindow(range.value), ...scope() }, s), failed())
+/** 按应用: the window's labelled calls by application, narrowed by the model. */
+const loadTaskApps = () => runPanel(taskApps, (s) => getTaskApps({ ...gatexWindow(range.value), ...scope() }, s), failed())
 /** The task opened below the treemap ('' none); it stays open across windows while the window still has it. */
 const taskTag = ref('')
 watch(
@@ -176,6 +181,7 @@ function loadWindow(): void {
   void loadPrevModels()
   void loadPrevSummary()
   void loadTasks()
+  void loadTaskApps()
 }
 
 void loadStats()
@@ -192,6 +198,7 @@ watch([range, granularity, model], ([r, g, m], [pr, pg, pm]) => {
     void loadSummary()
     void loadPrevSummary()
     void loadTasks()
+    void loadTaskApps()
   }
 })
 onBeforeUnmount(() => [...panels(), prevModels, prevSummary].forEach((p) => (p as Loaded<unknown>).controller?.abort()))

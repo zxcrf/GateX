@@ -27,7 +27,8 @@
         <div class="rounded-md border border-border px-3 py-2" data-test="dash-tasks-labelled">
           <div class="text-caption text-secondary">{{ t('dash.tasks.labelled') }}</div>
           <div class="text-lg font-semibold tabular-nums">{{ pct(labelledShare) }}</div>
-          <div class="text-caption text-tertiary">{{ t('dash.tasks.labelledDetail', { n: formatNumber(state.data.labelled.requests), total: formatNumber(state.data.total.requests) }) }}</div>
+          <div class="text-caption text-tertiary">{{ t('dash.tasks.labelledDetail', { n: formatNumber(state.data.labelled.requests), total: formatNumber(state.data.since_tagging.requests) }) }}</div>
+          <div class="text-caption text-secondary" data-test="dash-tasks-since">{{ state.data.tagging_since ? t('dash.tasks.since', { time: formatDateTime(state.data.tagging_since) }) : t('dash.tasks.notStarted') }}</div>
         </div>
       </div>
       <GxEmpty v-if="state.data.tags.length === 0" style="height: 120px" data-test="dash-tasks-empty">{{ t('dash.tasks.empty') }}</GxEmpty>
@@ -73,15 +74,15 @@ import { useI18n } from 'vue-i18n'
 import type { TaskStats } from '@/api/dashboardAdmin'
 import { GxEmpty, GxSkeleton, GxTooltip } from '@/components/base'
 import { GxIcon } from '@/components/icons'
-import { CardHeader, formatMoney, formatNumber } from '@/components/house'
+import { CardHeader, formatDateTime, formatMoney, formatNumber } from '@/components/house'
 import type { PanelView } from '../panel'
 import PanelError from '../PanelError.vue'
 import { squarify } from '../treemap'
 
 /**
  * 任务类型: the window's spend by the task label of each call (tasktag rules) as a treemap (area = cost, color = macro
- * category), and how much the rules could not tell. A block picked emits `select` (TaskDrill opens it below). The unknown shares are of the labelled calls; the calls without a label (before
- * tagging, or without a client request id) are only counted in the coverage tile.
+ * category), and how much the rules could not tell. A block picked emits `select` (TaskDrill opens it below). The unknown shares are of the labelled calls; the
+ * labelled share is of the calls since tagging went live (`tagging_since`, shown under it): the calls before it cannot have a label.
  */
 const props = defineProps<{ state: PanelView<TaskStats>; selected?: string }>()
 const emit = defineEmits<{ (e: 'retry'): void; (e: 'select', tag: string): void }>()
@@ -91,7 +92,8 @@ const { t, te } = useI18n()
 const share = (part: number, whole: number): number | null => (whole > 0 ? part / whole : null)
 const pct = (v: number | null): string => (v === null ? '-' : `${(v * 100).toFixed(1)}%`)
 
-const labelledShare = computed(() => (props.state.data ? share(props.state.data.labelled.requests, props.state.data.total.requests) : null))
+/** Of the calls since tagging went live: the calls before it cannot have a label. */
+const labelledShare = computed(() => (props.state.data ? share(props.state.data.labelled.requests, props.state.data.since_tagging.requests) : null))
 const unknown = computed(() => {
   const d = props.state.data
   const of = (f: { requests: number; actual_cost: number }) => ({

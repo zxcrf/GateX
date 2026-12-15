@@ -128,7 +128,18 @@ func (s *Service) SetResponseSink(sink ResponseSink) { s.sink = sink }
 
 // SetTagger makes the tap label the task of every request it hands to the
 // sink (see tasktag). It must be called before the tap is installed.
-func (s *Service) SetTagger(t *tasktag.Tagger) { s.tagger = t }
+func (s *Service) SetTagger(t *tasktag.Tagger) {
+	s.tagger = t
+	if st := t.Settings(); st != nil {
+		s.reqHeaders.declared = func() []string {
+			e := st.Current()
+			if !e.Enabled {
+				return nil
+			}
+			return append(append(make([]string, 0, len(e.TitleHeaders)+len(e.RefererHeaders)), e.TitleHeaders...), e.RefererHeaders...)
+		}
+	}
+}
 
 // Tap wraps the first shared middleware of a gateway chain (ClientRequestID,
 // which runs the rest of the chain through c.Next): it tees the response while
@@ -255,7 +266,7 @@ func (s *Service) finish(c *gin.Context, tee *teeWriter, start time.Time, bodyDe
 
 	// Metadata is client controlled too: it is bounded and charged like bodies.
 	var reqHeaderBytes, respHeaderBytes int
-	d.reqHeaders, reqHeaderBytes = redactHeaders(c.Request.Header, requestHeaderAllowed)
+	d.reqHeaders, reqHeaderBytes = redactHeaders(c.Request.Header, s.reqHeaders.allowed)
 	d.respHeaders, respHeaderBytes = redactHeaders(tee.Header(), responseHeaderAllowed)
 	d.reqContentType, _ = cutText(c.Request.Header.Get("Content-Type"), maxHeaderValueBytes)
 	if c.Request.URL != nil {
@@ -276,6 +287,15 @@ func (s *Service) finish(c *gin.Context, tee *teeWriter, start time.Time, bodyDe
 
 	if bodyDenied {
 		d.omitted = omitRoute
+	}
+	if !bodyDenied && s.cfg.BodyScope == BodyScopeSampled && !s.tagger.SampledNow(requestIDPrefix+id) {
+		// Only the calls of the task sample keep their bodies; the rest keep
+		// their metadata (and their sizes).
+		s.release(d.respCost)
+		d.cost -= d.respCost
+		d.respCost = 0
+		d.respBody, d.respTail = nil, nil
+		d.omitted = omitNotSampled
 	}
 	s.captureRequestBody(c.Request, d)
 	s.enqueue(d)
@@ -348,7 +368,7 @@ func (s *Service) captureRequestBody(req *http.Request, d *document) {
 	}
 	body := preread.Bytes()
 	d.reqBytes = int64(len(body))
-	if len(body) == 0 || d.omitted == omitBudget || d.omitted == omitRoute {
+	if len(body) == 0 || d.omitted == omitBudget || d.omitted == omitRoute || d.omitted == omitNotSampled {
 		return
 	}
 	switch classifyContentType(d.reqContentType) {

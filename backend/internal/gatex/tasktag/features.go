@@ -36,7 +36,12 @@ const (
 	ClientChatUI      = "chat_ui"      // Open WebUI, LobeChat, Cherry Studio, ChatBox, NextChat, LibreChat
 	ClientWorkflow    = "workflow"     // Dify, n8n, FastGPT, LangChain, LlamaIndex
 	ClientSDK         = "sdk"          // official SDKs and plain HTTP clients
+	ClientAgent       = "agent"        // general agents (WorkBuddy, Claude Agent SDK): any task
+	ClientRelay       = "relay"        // relays and gateways forwarding other clients' requests
+	ClientBrowser     = "browser"      // a web page calling the API
 )
+
+// The full catalog of User-Agents is clientCatalog (clients.go).
 
 // Bounds of what is read from a body. A label needs the opening words of a
 // prompt, not the prompt.
@@ -54,7 +59,16 @@ const (
 // maxTextBytes; nothing of them is ever stored.
 type Features struct {
 	Endpoint string
-	Client   string
+	// Client is the client kind the rules may use: a verified catalog entry,
+	// or a coding agent recognised by its system prompt. "" when none.
+	Client string
+	// ClientName is the catalog's translation of the User-Agent (verified or
+	// not), "" when the catalog does not know it.
+	ClientName string
+	// Sample: the User-Agent does not tell for sure which application sent
+	// the request (an unverified or unknown entry, or a plain HTTP library),
+	// so the request is offered for sampling (Tagger escalation).
+	Sample bool
 	// System is the opening of the system prompt (or instructions).
 	System string
 	// User is the opening of the latest message the user typed: tool results
@@ -86,7 +100,10 @@ func Extract(path string, header http.Header, body []byte) Features {
 	if len(body) > 0 && len(body) <= maxParseBytes {
 		readBody(&f, body)
 	}
-	f.Client = clientOf(strings.ToLower(ua), f.System)
+	info, known := LookupClient(ua)
+	f.ClientName = info.Name
+	f.Sample = !known || !info.Verified
+	f.Client = clientOf(info, f.System)
 	if f.SessionKey == "" && header != nil {
 		for _, h := range []string{"Session_id", "X-Session-Id", "X-Claude-Code-Session-Id", "Conversation_id"} {
 			if v := strings.TrimSpace(header.Get(h)); v != "" {
@@ -325,46 +342,32 @@ func cut(s string, n int) string {
 	return s
 }
 
-// clientOf recognises the client from the lower-case User-Agent, then from the
-// opening of the system prompt (agents that send a generic SDK User-Agent).
-func clientOf(ua, system string) string {
-	switch {
-	case ua == "":
-	case strings.Contains(ua, "claude-cli"), strings.Contains(ua, "claude-code"), strings.Contains(ua, "claude_code"):
-		return ClientClaudeCode
-	case strings.Contains(ua, "codex"):
-		return ClientCodex
-	case strings.Contains(ua, "cline"), strings.Contains(ua, "roo-code"), strings.Contains(ua, "roocode"), strings.Contains(ua, "kilo-code"), strings.Contains(ua, "kilocode"):
-		return ClientCline
-	case strings.Contains(ua, "cursor"):
-		return ClientCursor
-	case strings.Contains(ua, "opencode"):
-		return ClientOpenCode
-	case strings.Contains(ua, "geminicli"), strings.Contains(ua, "gemini-cli"):
-		return ClientGeminiCLI
-	case containsAny(ua, "aider", "continue", "copilot", "qwen-code", "iflow", "crush", "zed/", "windsurf", "trae", "augment"):
-		return ClientCodingOther
-	case containsAny(ua, "sillytavern", "risu", "agnai"):
-		return ClientRoleplay
-	case containsAny(ua, "open-webui", "openwebui", "lobe", "cherry", "chatbox", "nextchat", "librechat", "chatwise"):
-		return ClientChatUI
-	case containsAny(ua, "dify", "n8n", "fastgpt", "langchain", "llama-index", "llamaindex", "flowise", "coze"):
-		return ClientWorkflow
+// clientOf is the client kind the rules use: a verified catalog entry naming a
+// particular client, else a coding agent recognised by the opening of its
+// system prompt (agents behind a library User-Agent or a relay), else the
+// verified kind (agent, relay...) or nothing.
+func clientOf(info ClientInfo, system string) string {
+	kind := ""
+	if info.Verified {
+		kind = info.Kind
 	}
+	switch kind {
+	case "", ClientSDK, ClientRelay, ClientBrowser, ClientAgent, ClientWorkflow:
+	default:
+		return kind
+	}
+	line := firstLine(system)
 	switch {
-	case strings.HasPrefix(system, "you are claude code"), strings.Contains(firstLine(system), "claude code"):
+	case strings.HasPrefix(system, "you are claude code"), strings.Contains(line, "claude code"):
 		return ClientClaudeCode
-	case strings.Contains(firstLine(system), "codex"):
+	case strings.Contains(line, "codex"):
 		return ClientCodex
-	case containsAny(firstLine(system), "you are cline", "you are roo", "you are kilo code"):
+	case containsAny(line, "you are cline", "you are roo", "you are kilo code"):
 		return ClientCline
-	case containsAny(firstLine(system), "you are opencode", "you are an interactive cli tool"):
+	case containsAny(line, "you are opencode", "you are an interactive cli tool"):
 		return ClientOpenCode
 	}
-	if containsAny(ua, "openai/", "anthropic/", "anthropic-", "google-genai", "python", "node", "go-http-client", "axios", "curl", "okhttp", "java", "httpx", "requests") {
-		return ClientSDK
-	}
-	return ""
+	return kind
 }
 
 func firstLine(s string) string {
