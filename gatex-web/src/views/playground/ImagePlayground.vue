@@ -6,9 +6,14 @@
         <div class="flex h-11 flex-wrap items-center justify-between gap-2 border-b border-border bg-surface px-4">
           <div class="flex items-center gap-2.5">
             <span
-              :class="['grid h-5 w-5 shrink-0 place-items-center rounded-[5px] text-caption font-bold', modelBadgeClass]"
+              class="grid h-5 w-5 shrink-0 place-items-center rounded-[5px] bg-brand-50 text-brand-600 ring-1 ring-inset ring-brand-200"
+              aria-hidden="true"
             >
-              {{ modelGlyph }}
+              <svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect width="18" height="18" x="3" y="3" rx="2" ry="2" />
+                <circle cx="9" cy="9" r="2" />
+                <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />
+              </svg>
             </span>
             <span class="text-body font-semibold text-fg">{{ t('playground.image.title') }}</span>
             <span v-if="model" class="rounded-[5px] border border-border bg-canvas px-2 py-0.5 text-caption font-medium text-ink-700">
@@ -215,7 +220,6 @@ import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { CallableModel } from '@/api/modelPlaza'
 import { GxAlert, GxButton, GxEmptyState, GxModal, GxSkeleton } from '@/components/base'
-import { vendorBadgeClass, vendorGlyph } from '../models/callExamples'
 import { generateImages, imageSrcOf, type ImageResultItem } from './playgroundApi'
 
 const props = defineProps<{
@@ -249,9 +253,6 @@ const items = ref<ImageResultItem[]>([])
 const elapsedMs = ref(0)
 const previewIndex = ref<number | null>(null)
 let controller: AbortController | null = null
-
-const modelGlyph = computed(() => (props.model ? vendorGlyph(props.model.vendor, props.model.display_name || props.model.code) : 'I'))
-const modelBadgeClass = computed(() => (props.model ? vendorBadgeClass(props.model.vendor, props.model.display_name || props.model.code) : 'bg-ink-100 text-fg'))
 
 const activePreviewItem = computed(() => (previewIndex.value !== null ? items.value[previewIndex.value] ?? null : null))
 const canSubmit = computed(() => Boolean(props.model?.available && props.apiKey && !props.blockedReason && props.prompt.trim() && !loading.value))

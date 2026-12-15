@@ -6,9 +6,15 @@
         <div class="flex h-11 flex-wrap items-center justify-between gap-2 border-b border-border bg-surface px-4">
           <div class="flex items-center gap-2.5">
             <span
-              :class="['grid h-5 w-5 shrink-0 place-items-center rounded-[5px] text-caption font-bold', modelBadgeClass]"
+              class="grid h-5 w-5 shrink-0 place-items-center rounded-[5px] bg-brand-50 text-brand-600 ring-1 ring-inset ring-brand-200"
+              aria-hidden="true"
             >
-              {{ modelGlyph }}
+              <svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m21 16-4 4-4-4" />
+                <path d="M17 20V4" />
+                <path d="m3 8 4-4 4 4" />
+                <path d="M7 4v16" />
+              </svg>
             </span>
             <span class="text-body font-semibold text-fg">{{ t('playground.rerank.title') }}</span>
             <span v-if="model" class="rounded-[5px] border border-border bg-canvas px-2 py-0.5 text-caption font-medium text-ink-700">
@@ -173,7 +179,6 @@ import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { CallableModel } from '@/api/modelPlaza'
 import { GxAlert, GxButton, GxEmptyState, GxSkeleton } from '@/components/base'
-import { vendorBadgeClass, vendorGlyph } from '../models/callExamples'
 import { rerankDocuments, type RerankResult } from './playgroundApi'
 
 const props = defineProps<{
@@ -195,9 +200,6 @@ const loading = ref(false)
 const error = ref('')
 const result = ref<RerankResult | null>(null)
 let controller: AbortController | null = null
-
-const modelGlyph = computed(() => (props.model ? vendorGlyph(props.model.vendor, props.model.display_name || props.model.code) : 'R'))
-const modelBadgeClass = computed(() => (props.model ? vendorBadgeClass(props.model.vendor, props.model.display_name || props.model.code) : 'bg-success-50 text-success-700'))
 
 const nonEmptyDocs = computed(() => props.documents.map((d) => d.trim()).filter(Boolean))
 const canSubmit = computed(() => Boolean(props.model?.available && props.apiKey && !props.blockedReason && props.query.trim() && nonEmptyDocs.value.length > 0 && !loading.value))

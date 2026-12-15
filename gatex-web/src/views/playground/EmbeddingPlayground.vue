@@ -6,9 +6,14 @@
         <div class="flex h-11 flex-wrap items-center justify-between gap-2 border-b border-border bg-surface px-4">
           <div class="flex items-center gap-2.5">
             <span
-              :class="['grid h-5 w-5 shrink-0 place-items-center rounded-[5px] text-caption font-bold', modelBadgeClass]"
+              class="grid h-5 w-5 shrink-0 place-items-center rounded-[5px] bg-brand-50 text-brand-600 ring-1 ring-inset ring-brand-200"
+              aria-hidden="true"
             >
-              {{ modelGlyph }}
+              <svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z" />
+                <path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65" />
+                <path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65" />
+              </svg>
             </span>
             <span class="text-body font-semibold text-fg">{{ t('playground.embedding.title') }}</span>
             <span v-if="model" class="rounded-[5px] border border-border bg-canvas px-2 py-0.5 text-caption font-medium text-ink-700">
@@ -213,7 +218,6 @@ import { useI18n } from 'vue-i18n'
 import type { CallableModel } from '@/api/modelPlaza'
 import { GxAlert, GxButton, GxEmptyState, useToast } from '@/components/base'
 import { copyText } from '@/components/house'
-import { vendorBadgeClass, vendorGlyph } from '../models/callExamples'
 import { cosineSimilarityMatrix, createEmbeddings, type EmbeddingResult } from './playgroundApi'
 
 const props = defineProps<{
@@ -237,9 +241,6 @@ const activeVecIdx = ref(0)
 const copiedVec = ref(false)
 let vecTimer: ReturnType<typeof setTimeout> | undefined
 let controller: AbortController | null = null
-
-const modelGlyph = computed(() => (props.model ? vendorGlyph(props.model.vendor, props.model.display_name || props.model.code) : 'E'))
-const modelBadgeClass = computed(() => (props.model ? vendorBadgeClass(props.model.vendor, props.model.display_name || props.model.code) : 'bg-success-50 text-success-700'))
 
 const nonEmptyTexts = computed(() => props.texts.map((s) => s.trim()).filter(Boolean))
 const canSubmit = computed(() => Boolean(props.model?.available && props.apiKey && !props.blockedReason && nonEmptyTexts.value.length > 0 && !loading.value))

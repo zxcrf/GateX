@@ -6,8 +6,18 @@
         <div class="mx-auto flex w-full max-w-[740px] flex-col gap-5">
           <!-- Empty State -->
           <div v-if="messages.length === 0" class="flex flex-col items-center justify-center py-8 text-center" data-test="pg-chat-empty">
-            <span :class="['grid h-11 w-11 place-items-center rounded-[10px] text-base font-bold', modelBadgeClass]">
-              {{ model ? vendorGlyph(model.vendor, model.display_name || model.code) : 'M' }}
+            <span
+              class="grid h-11 w-11 place-items-center rounded-[10px] bg-brand-50 text-brand-600 ring-1 ring-inset ring-brand-200"
+              data-test="pg-chat-empty-icon"
+              aria-hidden="true"
+            >
+              <svg class="h-[22px] w-[22px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z" />
+                <path d="M20 3v4" />
+                <path d="M22 5h-4" />
+                <path d="M4 17v2" />
+                <path d="M5 18H3" />
+              </svg>
             </span>
             <h2 class="mt-3 text-base font-semibold text-fg">
               {{ model ? (model.display_name || model.code) : t('playground.modelPlaceholder') }}
@@ -50,16 +60,26 @@
 
               <!-- Assistant Editorial Block -->
               <article v-else class="flex items-start gap-3" data-test="pg-msg-assistant">
-                <span :class="['mt-0.5 grid h-[30px] w-[30px] shrink-0 place-items-center rounded-[8px] text-caption font-bold', modelBadgeClass]">
-                  {{ model ? vendorGlyph(model.vendor, model.display_name || model.code) : 'A' }}
+                <span
+                  class="grid h-7 w-7 shrink-0 place-items-center rounded-[7px] bg-brand-50 text-brand-600 ring-1 ring-inset ring-brand-200"
+                  data-test="pg-msg-assistant-avatar"
+                  aria-hidden="true"
+                >
+                  <svg class="h-[15px] w-[15px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z" />
+                    <path d="M20 3v4" />
+                    <path d="M22 5h-4" />
+                    <path d="M4 17v2" />
+                    <path d="M5 18H3" />
+                  </svg>
                 </span>
 
                 <div class="flex min-w-0 flex-1 flex-col gap-2.5">
                   <!-- Collapsible Reasoning Block -->
-                  <div v-if="msg.reasoning || msg.thinking" class="space-y-1.5">
+                  <div v-if="msg.reasoning || msg.thinking" class="flex flex-col items-start gap-1.5">
                     <button
                       type="button"
-                      class="inline-flex items-center gap-1.5 rounded-[6px] border border-border bg-canvas px-2.5 py-1 text-caption font-medium text-fg-muted hover:text-fg"
+                      class="inline-flex h-7 items-center gap-1.5 rounded-[6px] border border-border bg-canvas px-2.5 text-caption font-medium text-fg-muted transition-colors hover:text-fg"
                       data-test="pg-thinking-toggle"
                       @click="toggleThinking(msg)"
                     >
@@ -87,7 +107,7 @@
                     </button>
                     <div
                       v-if="isThinkingOpen(msg)"
-                      class="whitespace-pre-wrap rounded-r-[8px] border-l-2 border-brand-300 bg-canvas px-3 py-2 text-caption leading-relaxed text-fg-muted"
+                      class="w-full whitespace-pre-wrap rounded-r-[8px] border-l-2 border-brand-300 bg-canvas px-3 py-2 text-caption leading-relaxed text-fg-muted"
                       data-test="pg-thinking-body"
                     >
                       {{ msg.reasoning }}
@@ -95,15 +115,15 @@
                   </div>
 
                   <!-- Answer Content -->
-                  <div>
-                    <div v-if="streaming && idx === messages.length - 1 && !msg.content && !msg.reasoning && !msg.error" class="py-1">
+                  <div v-if="hasAnswerContent(msg, idx)" :class="!(msg.reasoning || msg.thinking) && msg.content && 'pt-1'" data-test="pg-msg-answer">
+                    <div v-if="isInitialLoading(msg, idx)" class="flex h-7 items-center">
                       <GxSpinner size="sm" />
                     </div>
                     <MarkdownLite v-if="msg.content" :source="msg.content" />
-                    <GxAlert v-if="msg.error" type="error" class="mt-2" data-test="pg-msg-error">
+                    <GxAlert v-if="msg.error" type="error" :class="msg.content && 'mt-2'" data-test="pg-msg-error">
                       {{ msg.error }}
                     </GxAlert>
-                    <p v-else-if="msg.aborted && !msg.content" class="text-caption text-fg-muted">
+                    <p v-else-if="msg.aborted && !msg.content" class="flex h-7 items-center text-caption text-fg-muted">
                       {{ t('playground.chat.aborted') }}
                     </p>
                   </div>
@@ -339,7 +359,7 @@ import type { CallableModel } from '@/api/modelPlaza'
 import { GxAlert, GxInput, GxSpinner, GxTag, GxTextArea, GxToggle, GxTooltip, useToast } from '@/components/base'
 import { MarkdownLite, copyText } from '@/components/house'
 import { platformName } from '../platform/providers/labels'
-import { formatContextWindow, vendorBadgeClass, vendorGlyph } from '../models/callExamples'
+import { formatContextWindow } from '../models/callExamples'
 import type { ChatParams } from './playgroundApi'
 
 export interface ChatMessage {
@@ -386,10 +406,6 @@ const draft = ref('')
 const scrollRef = ref<HTMLElement | null>(null)
 const openThinkingMap = reactive<Record<string, boolean>>({})
 
-const modelBadgeClass = computed(() =>
-  props.model ? vendorBadgeClass(props.model.vendor, props.model.display_name || props.model.code) : 'bg-ink-100 text-fg'
-)
-
 const starterPrompts = computed(() => {
   const raw = tm('playground.chat.prompts')
   return Array.isArray(raw) ? (raw as string[]) : []
@@ -418,6 +434,14 @@ watch(
     })
   }
 )
+
+function isInitialLoading(msg: ChatMessage, idx: number): boolean {
+  return props.streaming && idx === props.messages.length - 1 && !msg.content && !msg.reasoning && !msg.error
+}
+
+function hasAnswerContent(msg: ChatMessage, idx: number): boolean {
+  return isInitialLoading(msg, idx) || Boolean(msg.content) || Boolean(msg.error) || Boolean(msg.aborted && !msg.content)
+}
 
 function isThinkingOpen(msg: ChatMessage): boolean {
   if (msg.id in openThinkingMap) return openThinkingMap[msg.id]

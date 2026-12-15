@@ -75,6 +75,9 @@ describe('PlaygroundView: multi-modal interactive workbench', () => {
     await mount('/playground?model=qwen3-0-6b')
 
     expect($('[data-test=pg-model-select]')!.textContent).toContain('Qwen3 0.6B')
+    const emptyIcon = $('[data-test=pg-chat-empty-icon]')!
+    expect(emptyIcon.querySelector('svg')).not.toBeNull()
+    expect(emptyIcon.textContent!.trim()).toBe('')
     // Masked secret shown in key selector, NEVER plaintext key
     expect($('[data-test=pg-key-select]')!.textContent).toContain('sk-…')
     expect(document.body.textContent).not.toMatch(/sk-[a-z0-9]{20}/)
@@ -94,9 +97,19 @@ describe('PlaygroundView: multi-modal interactive workbench', () => {
     expect($('[data-test=pg-msg-assistant]')!.textContent).toContain('KV Cache 是键值缓存。')
     expect($('[data-test=pg-msg-meta]')!.textContent).toContain('输入 20 / 输出 12 tok')
 
+    const avatar = $('[data-test=pg-msg-assistant-avatar]')!
+    expect(avatar.querySelector('svg')).not.toBeNull()
+    expect(avatar.textContent!.trim()).toBe('')
+    expect(avatar.classList.contains('h-7')).toBe(true)
+    expect(avatar.classList.contains('w-7')).toBe(true)
+    expect(avatar.classList.contains('mt-0.5')).toBe(false)
+    expect($('[data-test=pg-thinking-toggle]')!.classList.contains('h-7')).toBe(true)
+    expect($('[data-test=pg-msg-answer]')!.classList.contains('pt-1')).toBe(false)
+
     // Expand thinking process
     click($('[data-test=pg-thinking-toggle]')!)
     await waitFor(() => !!$('[data-test=pg-thinking-body]'))
+    expect($('[data-test=pg-thinking-body]')!.classList.contains('w-full')).toBe(true)
     expect($('[data-test=pg-thinking-body]')!.textContent).toContain('先分析问题')
 
     // Open Live Code Modal (DOM masked, copy writes plaintext key)
@@ -282,5 +295,33 @@ describe('PlaygroundView: multi-modal interactive workbench', () => {
     await waitFor(() => !!$('[data-test=pg-no-models-hint]') && !!$('[data-test=pg-action-blocked-hint]'))
     expect($('[data-test=pg-prereq-alert]')!.textContent).toContain('模型广场')
     expect($('[data-test=pg-action-blocked-hint]')!.textContent).toContain('请先选择可用模型')
+  })
+
+  it('optically aligns non-thinking assistant reply with the 28px generic icon avatar', async () => {
+    const encoder = new TextEncoder()
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode('data: {"choices":[{"delta":{"content":"直接回复内容"}}],"usage":{"prompt_tokens":10,"completion_tokens":6,"total_tokens":16}}\n\n')
+            )
+            controller.enqueue(encoder.encode('data: [DONE]\n\n'))
+            controller.close()
+          }
+        }),
+        { status: 200, headers: { 'Content-Type': 'text/event-stream' } }
+      )
+    )
+
+    await mount('/playground?model=qwen3-0-6b')
+    setInput($('[data-test=pg-chat-input]') as HTMLTextAreaElement, '你好')
+    await waitFor(() => !($('[data-test=pg-chat-send]') as HTMLButtonElement).disabled)
+    click($('[data-test=pg-chat-send]')!)
+
+    await waitFor(() => !!$('[data-test=pg-msg-meta]'))
+    expect($('[data-test=pg-thinking-toggle]')).toBeNull()
+    expect($('[data-test=pg-msg-assistant-avatar]')!.classList.contains('h-7')).toBe(true)
+    expect($('[data-test=pg-msg-answer]')!.classList.contains('pt-1')).toBe(true)
   })
 })
