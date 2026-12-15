@@ -17,6 +17,7 @@
 #   ES_TLS_SKIP_VERIFY=true                  https with a self-signed certificate
 #   KUBE_CONTEXT, NAMESPACE (gatex), BACKUP_DIR (./backups), UNSET (keys to remove), DRY_RUN=1, YES=1
 #   PUSH=1        docker load images/gatex-*.tar.gz and push it as IMAGE first (normally someone else uploads)
+#   STOP_GRACE    seconds the old pods get to finish when the upgrade has to stop them first (default 30)
 # Any other KEY=VALUE in upgrade.env is written as a GateX setting: a key already in the ConfigMap or the
 # Secret stays there; a new key goes to the Secret when its name has PASSWORD / SECRET / API_KEY / USERNAME /
 # TOKEN, else to the ConfigMap. From the environment only GATEX_* names are taken this way.
@@ -29,11 +30,16 @@
 # The pod spec of the graceful shutdown (terminationGracePeriodSeconds, readiness on /ready, as in
 # gatex-k8s.yaml) is written together with the image, in one revision, so `rollout undo` takes both back.
 # It needs an image of this release or later (/ready).
+#
+# Stop-first upgrades: a migration in STOP_FIRST_MIGRATIONS changes the database so that the running version
+# no longer works on it (gatex_0032 renames the gateway accounts' table). When the database has not run one
+# yet, every old pod is stopped (STOP_GRACE seconds to finish, then cut) before the new image starts: GateX is
+# down from then until the first new pod is ready. Going back is restoring the backup, not `rollout undo`.
 set -euo pipefail
 
 D=$(cd "$(dirname "$0")" && pwd)
 ENV_FILE=${ENV_FILE:-$D/upgrade.env}
-CONTROL=" IMAGE KUBE_CONTEXT NAMESPACE BACKUP_DIR UNSET PUSH DRY_RUN YES ENV_FILE ES_URL ES_USERNAME ES_PASSWORD ES_API_KEY ES_REPLICAS ES_SHARDS ES_TLS_SKIP_VERIFY "
+CONTROL=" IMAGE KUBE_CONTEXT NAMESPACE BACKUP_DIR UNSET PUSH DRY_RUN YES ENV_FILE ES_URL ES_USERNAME ES_PASSWORD ES_API_KEY ES_REPLICAS ES_SHARDS ES_TLS_SKIP_VERIFY STOP_GRACE "
 PROTECTED_RE='^(DATABASE_.*|REDIS_.*|JWT_SECRET|TOTP_ENCRYPTION_KEY|ADMIN_EMAIL|ADMIN_PASSWORD|AUTO_SETUP)$'
 SECRET_RE='(PASSWORD|SECRET|API_KEY|USERNAME|TOKEN)'
 RL=GATEX_REQUEST_LOG
@@ -42,6 +48,8 @@ RELEASE_IMAGE="__GATEX_IMAGE__"
 MIGRATIONS="__NEW_MIGRATIONS__"   # migrations added since the previous release, checked after an image change
 case "$RELEASE_IMAGE" in __*__) RELEASE_IMAGE= ;; esac
 case "$MIGRATIONS" in __*__) MIGRATIONS= ;; esac
+# Migrations the running version cannot outlive: see "Stop-first upgrades" above.
+STOP_FIRST_MIGRATIONS="gatex_0032_gateway_tables.sql"
 # Graceful shutdown, kept in step with gatex-k8s.yaml: a stopping pod answers 503 on /ready and keeps serving
 # for 10 s, then waits up to 600 s for its in-flight requests, then flushes usage: 652 s at most.
 GRACE=660
@@ -103,6 +111,8 @@ IMAGE=${IMAGE:-$RELEASE_IMAGE}
 NS=${NAMESPACE:-gatex}
 BACKUP_DIR=${BACKUP_DIR:-$D/backups}
 UNSET=${UNSET:-}
+STOP_GRACE=${STOP_GRACE:-30}
+[[ $STOP_GRACE =~ ^[0-9]{1,3}$ ]] || die "STOP_GRACE must be 0..999 seconds"
 
 # Short ES_* names -> the request log settings. Empty means "not given".
 ES_TOUCHED=0
@@ -159,6 +169,14 @@ G='{.spec.template.spec.containers[?(@.name=="gatex")].readinessProbe'
 CUR_SPEC=$("${KN[@]}" get deployment gatex -o jsonpath="{.spec.template.spec.terminationGracePeriodSeconds} $G.httpGet.path} $G.periodSeconds} $G.timeoutSeconds} $G.failureThreshold}")
 CUR_GRACE=${CUR_SPEC%% *}
 REPLICAS=$("${KN[@]}" get deployment gatex -o jsonpath='{.spec.replicas}')
+psql_q() { "${KN[@]}" exec gatex-postgres-0 -c postgres -- sh -c "psql -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -tAc \"$1\""; }
+# Stop-first migrations the database has not run yet (decided below, if the image changes).
+list=$(printf "'%s'," $STOP_FIRST_MIGRATIONS); list=${list%,}
+done_sf=$(psql_q "SELECT string_agg(filename, ' ') FROM schema_migrations WHERE filename IN ($list)") \
+  || die "cannot read schema_migrations in gatex-postgres-0"
+PENDING_SF=""
+for m in $STOP_FIRST_MIGRATIONS; do [[ " $done_sf " == *" $m "* ]] || PENDING_SF="$PENDING_SF $m"; done
+PENDING_SF=${PENDING_SF# }
 "${KN[@]}" get configmap gatex-config >/dev/null || die "configmap gatex-config not found"
 "${KN[@]}" get secret gatex-secrets >/dev/null || die "secret gatex-secrets not found"
 LIST_TPL='{{range $k, $v := .data}}{{$k}}{{"\n"}}{{end}}'
@@ -258,7 +276,13 @@ if [ "$CUR_SPEC" != "$WANT_SPEC" ]; then
   read -r cg cp _ <<< "$CUR_SPEC"
   show "pod spec (graceful shutdown)" "terminationGracePeriodSeconds ${cg:-?} -> $GRACE, readiness ${cp:-?} -> /ready"
 fi
-if [ "${CUR_GRACE:-0}" -ge "$GRACE" ]; then
+STOP_FIRST=0
+if [ "$IMAGE_CHANGE" = 1 ] && [ -n "$PENDING_SF" ]; then
+  STOP_FIRST=1
+  show "STOP FIRST (downtime)" "迁移 $PENDING_SF 之后旧版本无法工作：先停掉全部 $REPLICAS 个旧 Pod（进行中的请求有 $STOP_GRACE 秒收尾，之后断开），再启动新版本"
+  show "" "从停旧 Pod 到第一个新 Pod 就绪，GateX 不可用（通常 1～3 分钟）"
+  show "" "回退要用升级前的备份恢复，不能 rollout undo"
+elif [ "${CUR_GRACE:-0}" -ge "$GRACE" ]; then
   show "rolling update" "旧 Pod 会等进行中的流式请求结束，最长 $STOP_MIN 分钟"
 else
   # The pods replaced now run the previous version: they stop the old way (in-flight streams are cut).
@@ -351,11 +375,38 @@ if [ -n "$SEC_RM" ]; then "${KN[@]}" patch secret gatex-secrets --type merge -p 
 
 # ---------------------------------------------------------------- 7. roll
 START=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-psql_q() { "${KN[@]}" exec gatex-postgres-0 -c postgres -- sh -c "psql -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -tAc \"$1\""; }
 DB_START=$(psql_q "SELECT now()")   # the database's own clock, for "migrations applied by this upgrade"
 # Image and graceful-shutdown pod spec in one patch: one revision, so `rollout undo` takes both back together.
 ROLL_PATCH="{\"spec\":{\"template\":{\"spec\":{\"terminationGracePeriodSeconds\":$GRACE,\"containers\":[{\"name\":\"gatex\",\"image\":$(json_str "$IMAGE"),\"readinessProbe\":$READY_PROBE}]}}}}"
-if [ "$IMAGE_CHANGE" = 1 ]; then
+# After a stop-first upgrade the old version cannot run on the database: going back is the backup.
+restore_help() {
+  cat <<EOF
+  Go back (old version + the database as it was before this upgrade; what the new version wrote is lost):
+    kubectl -n $NS scale deployment/gatex --replicas=0
+    while kubectl -n $NS get pods -l app=gatex -o name | grep -q .; do sleep 3; done
+    kubectl -n $NS exec -i gatex-postgres-0 -c postgres -- sh -c 'dropdb -U "\$POSTGRES_USER" "\$POSTGRES_DB" && createdb -U "\$POSTGRES_USER" "\$POSTGRES_DB" && pg_restore -U "\$POSTGRES_USER" -d "\$POSTGRES_DB" --exit-on-error' < ${DUMP:-<backup>}
+    kubectl -n $NS rollout undo deployment/gatex
+    kubectl -n $NS scale deployment/gatex --replicas=$REPLICAS
+EOF
+}
+if [ "$IMAGE_CHANGE" = 1 ] && [ "$STOP_FIRST" = 1 ]; then
+  step "Stop every old pod ($STOP_GRACE s to finish), then start $IMAGE"
+  DOWN_AT=$(date +%s)
+  "${KN[@]}" scale deployment/gatex --replicas=0
+  # Scaling down gives each pod its full grace period (minutes, waiting for streams); here it gets STOP_GRACE.
+  "${KN[@]}" delete pods -l app=gatex --grace-period="$STOP_GRACE" --wait=false >/dev/null 2>&1 || true
+  # (Not `kubectl wait --for=delete -l`: it fails when the pods are already gone.)
+  gone_by=$(( $(date +%s) + STOP_GRACE + 120 ))
+  while "${KN[@]}" get pods -l app=gatex -o name | grep -q .; do
+    [ "$(date +%s)" -lt "$gone_by" ] || { "${KN[@]}" get pods -l app=gatex -o wide
+      die "old pods did not stop; nothing else changed. Start them again: kubectl -n $NS scale deployment/gatex --replicas=$REPLICAS"; }
+    sleep 2
+  done
+  echo "  old pods stopped after $(( $(date +%s) - DOWN_AT )) s; GateX is down until a new pod is ready"
+  "${KN[@]}" annotate deployment/gatex kubernetes.io/change-cause="upgrade.sh $STAMP: $CUR_IMAGE -> $IMAGE (stop first)" --overwrite >/dev/null
+  "${KN[@]}" patch deployment gatex --type strategic -p "$ROLL_PATCH"
+  "${KN[@]}" scale deployment/gatex --replicas="$REPLICAS"
+elif [ "$IMAGE_CHANGE" = 1 ]; then
   step "Roll out $IMAGE (one pod at a time)"
   "${KN[@]}" annotate deployment/gatex kubernetes.io/change-cause="upgrade.sh $STAMP: $CUR_IMAGE -> $IMAGE" --overwrite >/dev/null
   "${KN[@]}" patch deployment gatex --type strategic -p "$ROLL_PATCH"
@@ -369,7 +420,7 @@ else
   "${KN[@]}" rollout restart deployment/gatex
 fi
 echo "$STAMP $CTX image=$CUR_IMAGE->$IMAGE settings=$CHANGES spec=$SPEC_CHANGE backup=${DUMP:-none}" >> "$D/upgrade-history.log"
-if [ "${CUR_GRACE:-0}" -ge "$GRACE" ]; then
+if [ "$STOP_FIRST" = 0 ] && [ "${CUR_GRACE:-0}" -ge "$GRACE" ]; then
   echo "  旧 Pod 会等进行中的流式请求结束，最长 $STOP_MIN 分钟；它先摘掉流量，新 Pod 就绪后才替换下一个。"
 fi
 
@@ -391,6 +442,15 @@ while :; do
     reasons=$("${KN[@]}" get pods -l app=gatex -o jsonpath='{range .items[*]}{.status.containerStatuses[*].state.waiting.reason}{" "}{.status.initContainerStatuses[*].state.waiting.reason}{" "}{end}')
     case "$reasons" in
       *ErrImagePull*|*ImagePullBackOff*|*InvalidImageName*)
+        if [ "$STOP_FIRST" = 1 ]; then
+          # Safe only while no new pod has migrated the database.
+          ran_sf=$(psql_q "SELECT count(*) FROM schema_migrations WHERE filename IN ($(printf "'%s'," $PENDING_SF | sed 's/,$//'))" || echo "?")
+          if [ "$ran_sf" != 0 ]; then
+            "${KN[@]}" get pods -l app=gatex -o wide
+            restore_help >&2
+            die "some nodes cannot pull $IMAGE, and a new pod has already migrated the database: the old version cannot run on it. Upload the image to every node, or go back with the backup as above."
+          fi
+        fi
         "${KN[@]}" rollout undo deployment/gatex
         die "the cluster cannot pull $IMAGE (not uploaded yet, wrong name, or a private Harbor project without imagePullSecrets). Rolled back to $CUR_IMAGE; settings written above stay." ;;
     esac
@@ -416,6 +476,16 @@ if [ "$rolled" = 1 ]; then
     done
     [ -z "$(terminating)" ] || warn "old pods still stopping after $((GRACE + 60)) s: $(terminating)"
   fi
+fi
+if [ "$rolled" = 1 ] && [ "$STOP_FIRST" = 1 ]; then
+  echo "  GateX was down for about $(( $(date +%s) - DOWN_AT )) s (all new pods ready now)"
+fi
+if [ "$rolled" != 1 ] && [ "$STOP_FIRST" = 1 ]; then
+  "${KN[@]}" get pods -l app=gatex -o wide
+  echo >&2
+  echo "ERROR: the new version did not start. Look: kubectl -n $NS describe pod -l app=gatex ; kubectl -n $NS logs -l app=gatex --prefix --tail=200" >&2
+  restore_help >&2
+  exit 1
 fi
 if [ "$rolled" != 1 ]; then
   "${KN[@]}" get pods -l app=gatex -o wide
@@ -460,4 +530,5 @@ if [ "$FAIL" = 1 ]; then
   die "the rollout finished but a check above is wrong: kubectl -n $NS logs -l app=gatex --prefix --tail=300 | grep -iE 'error|misconfigured|reqlog'"
 fi
 step "Done${DUMP:+. Backup: $DUMP}"
-echo "Go back if needed: kubectl -n $NS rollout undo deployment/gatex"
+if [ "$STOP_FIRST" = 1 ]; then restore_help
+else echo "Go back if needed: kubectl -n $NS rollout undo deployment/gatex"; fi
