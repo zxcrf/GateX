@@ -29,12 +29,13 @@ func TestMenuPerRole(t *testing.T) {
 	require.Equal(t, "/app/gatex/usage", paths["usage"])
 
 	keys, paths = menuPaths(menuFor(portalMenu, domain.RoleTeamAdmin, nil))
-	require.Equal(t, []string{"dashboard", "keys", "catalog", "playground", "usage", "bills", "team-manage", "model-grants"}, keys)
+	require.Equal(t, []string{"dashboard", "keys", "catalog", "playground", "usage", "pivot", "bills", "team-manage", "model-grants"}, keys)
 	require.Equal(t, "/app/gatex/team/dashboard", paths["dashboard"])
 	require.Equal(t, "/app/gatex/usage/team", paths["usage"])
 
 	keys, paths = menuPaths(menuFor(portalMenu, menuRolePlatformAdmin, nil))
-	require.Len(t, keys, 50)
+	require.Len(t, keys, 51)
+	require.Contains(t, keys, "pivot")
 	require.Contains(t, keys, "p-subscriptions")
 	require.Contains(t, keys, "p-finops")
 	require.Contains(t, keys, "catalog")
@@ -45,19 +46,19 @@ func TestMenuPerRole(t *testing.T) {
 
 func TestMenuHidesWhatAIStackHasOff(t *testing.T) {
 	keys, _ := menuPaths(menuFor(portalMenu, menuRolePlatformAdmin, map[string]bool{"benchpilot": false}))
-	require.Len(t, keys, 42)
+	require.Len(t, keys, 43)
 	require.Contains(t, keys, "aistack-benchmark-tasks")
 	require.NotContains(t, keys, "aistack-host-checks")
 
 	keys, _ = menuPaths(menuFor(portalMenu, menuRolePlatformAdmin, map[string]bool{"benchpilot": true}))
-	require.Len(t, keys, 50)
+	require.Len(t, keys, 51)
 }
 
 // Higress 迁移 follows gatex.higress_import.enabled, as in the standalone menu: off, the entry goes.
 func TestMenuHidesHigressImportWhileSwitchedOff(t *testing.T) {
 	keys, _ := menuPaths(menuFor(portalMenu, menuRolePlatformAdmin, map[string]bool{capabilityHigressImport: false}))
 	require.NotContains(t, keys, "p-higress-import")
-	require.Len(t, keys, 49)
+	require.Len(t, keys, 50)
 
 	keys, _ = menuPaths(menuFor(portalMenu, menuRolePlatformAdmin, map[string]bool{capabilityHigressImport: true}))
 	require.Contains(t, keys, "p-higress-import")

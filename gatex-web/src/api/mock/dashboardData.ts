@@ -25,6 +25,7 @@ import { mockServerZone } from './zone'
 import { mockTeamOf } from './teamData'
 import { userPerformance } from './userPerformanceData'
 import { maskKey, NO_LATENCY, rankAnswer, rankMetrics, rankQuery, type MockRankDirectory, type MockRankRow } from './rankingData'
+import { pivotAnswer, pivotQuery, pivotWindow, type PivotDirectory } from './pivotData'
 
 type Req = { url?: string; headers: unknown; params?: unknown }
 type Handler = (config: Req, body: unknown) => unknown
@@ -47,7 +48,7 @@ export type MockGranularity = 'day' | 'hour' | 'minute'
 const keyOf = (ms: number, zone: string, g: MockGranularity): string => (g === 'minute' ? minuteKey(ms, zone) : g === 'hour' ? hourKey(ms, zone) : dayText(ms, zone))
 
 /** An instant as the server reads it: RFC 3339 (seconds required, as Go's), or a wall-clock text in `zone`. */
-function wall(raw: string, zone: string): number | null {
+export function wall(raw: string, zone: string): number | null {
   if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/.test(raw)) {
     const t = Date.parse(raw)
     return Number.isNaN(t) ? null : t
@@ -558,6 +559,17 @@ export function dashboardRoutes(ctx: DashboardCtx): Record<string, Handler> {
      * included, plus every upstream user (or key) with usage that no live member row owns (`known: false`). The model
      * filter narrows the usage; the rows' keys of the request rows (MOCK_KEYS) are their owners' keys too.
      */
+    /**
+     * 用量透视 (usage.PlatformPivot): every request row of the window (and of the one before), grouped by one dimension
+     * and narrowed by the others; a row's team is its user's live member row (none: team 0).
+     */
+    'GET /gatex/admin/dashboard/pivot': (c) => {
+      admin(c)
+      const w = pivotWindow(q(c), ctx.fail, wall)
+      const qy = pivotQuery(q(c), ctx.fail)
+      return pivotAnswer(rows(w.start, w.end, w.zone), rows(w.prevStart, w.prevEnd, w.zone), qy, pivotDirectory(ctx.directory?.() ?? { members: [], keys: [] }), w)
+    },
+
     'GET /gatex/admin/dashboard/ranking': (c) => {
       const { start, end, zone } = gatexWindow(c)
       const qy = rankQuery(q(c), ctx.fail)
@@ -598,6 +610,31 @@ export function dashboardRoutes(ctx: DashboardCtx): Record<string, Handler> {
           .map(({ user, ...k }) => ({ id: k.key_id, ...who(user), ...k, ...usage(used.filter((r) => r.key === k.key_id)) }))
       }
       return rankAnswer(out, qy)
+    }
+  }
+}
+
+/** Who the pivot's rows are (the live member rows and their keys, else upstream's users and the request rows' keys). */
+export function pivotDirectory(dir: MockRankDirectory): PivotDirectory {
+  const byNative = new Map(dir.members.map((m) => [m.native_user_id, m]))
+  const former = new Map((dir.former ?? []).map((m) => [m.native_user_id, m]))
+  return {
+    user: (native) => {
+      const m = byNative.get(native) ?? former.get(native)
+      const u = MOCK_USERS[native]
+      if (!m && !u) return undefined
+      const email = m?.email || u?.email || ''
+      return { name: m?.display_name || email || u?.username || '', email, deleted: !byNative.has(native) && !!m, team_id: m?.team_id ?? 0, team_name: m?.team_name ?? '' }
+    },
+    key: (id) => {
+      const k = dir.keys.find((x) => x.key_id === id)
+      if (k) return { name: k.key_name, masked: k.masked_key, deleted: k.key_deleted, user: k.user }
+      const mk = MOCK_KEYS[id]
+      return mk ? { name: mk.name, masked: maskKey(`sk-mock-${id}-abcdefghijklmnopqr`), deleted: !!mk.deleted, user: mk.user } : undefined
+    },
+    team: (id) => {
+      const m = [...dir.members, ...(dir.former ?? [])].find((x) => x.team_id === id)
+      return m ? { name: m.team_name, code: m.team_code, deleted: m.team_deleted } : undefined
     }
   }
 }

@@ -10,6 +10,8 @@
  */
 import { GROUPS, keyApps, keysOf, lockedKeys } from './userData'
 import { maskKey, NO_LATENCY, rankAnswer, rankQuery, rankShape, type MockRankDirectory, type MockRankRow } from './rankingData'
+import { pivotDirectory, rows as requestRows, wall as wallInstant } from './dashboardData'
+import { pivotAnswer, pivotQuery, pivotWindow } from './pivotData'
 // Circular with rateData.ts (which reads members from here); both only call each other inside route handlers.
 import { mockRatePolicyOf } from './rateData'
 import { people, teams as seedTeams } from './seed'
@@ -1097,6 +1099,23 @@ export function teamRoutes(ctx: TeamCtx): Record<string, Handler> {
      * 用量排行 of a team (usage.TeamRanking): the member rows and figures of GET /usage (its by_member), so the two
      * agree; in dim key a member's usage is on its first key. The purged rows' usage is `unlisted`, as there.
      */
+    /**
+     * 用量透视 of a team (usage.TeamPivot): the platform dashboard's request rows of the users whose member row (removed
+     * ones included) is in the team, or its subtree; an upstream admin's only for the platform administrator.
+     */
+    'GET /gatex/team/teams/:id/usage/pivot': (c) => {
+      const { a, t } = scopedTeam(c, idOf(c, 'teams'))
+      const sub = ['1', 'true'].includes(String(q(c).subtree))
+      const w = pivotWindow(q(c), fail, wallInstant)
+      const qy = pivotQuery(q(c), fail)
+      const inScope = (native: number): boolean => {
+        const m = members.find((x) => x.native_user_id === native)
+        const mt = m && teams.find((x) => x.id === m.team_id)
+        return !!m && !!mt && (sub ? mt.path.startsWith(t.path) : mt.id === t.id) && (a.platform || !isUpstreamAdmin(m))
+      }
+      const mine = (from: number, to: number) => requestRows(from, to, w.zone).filter((r) => inScope(r.user))
+      return pivotAnswer(mine(w.start, w.end), mine(w.prevStart, w.prevEnd), qy, pivotDirectory(rankDirectory()), w)
+    },
     'GET /gatex/team/teams/:id/usage/ranking': (c) => {
       // (the scope and the range first, as the server: a team admin's bad query is a 403 / 404 before a 400)
       const usage = routes['GET /gatex/team/teams/:id/usage'](c, undefined) as TeamUsageResult

@@ -87,6 +87,7 @@ func TestPortalMenuFollowsTheRole(t *testing.T) {
 	require.Equal(t, "platform_admin", role)
 	require.Contains(t, paths, "/portal/aistack/admin/models")
 	require.Contains(t, paths, "/portal/gatex/platform/settings")
+	require.Contains(t, paths, "/portal/gatex/pivot")
 
 	for want, dashboard := range map[string]string{"team_admin": "/portal/gatex/team/dashboard", "team_member": "/portal/gatex/dashboard"} {
 		s := e.firstLogin(e.createMember(adm, team, want+"@example.com", want))
@@ -97,6 +98,7 @@ func TestPortalMenuFollowsTheRole(t *testing.T) {
 			require.False(t, strings.HasPrefix(p, "/portal/aistack/") || strings.HasPrefix(p, "/portal/gatex/platform/"), "%s sees %s", want, p)
 		}
 		require.Equal(t, want == "team_admin", strings.Contains(strings.Join(paths, " "), "/portal/gatex/team/teams"))
+		require.Equal(t, want == "team_admin", strings.Contains(strings.Join(paths, " "), "/portal/gatex/pivot"))
 	}
 	require.Equal(t, 401, e.do("GET", base+"/team/menu", "", nil).Status)
 }

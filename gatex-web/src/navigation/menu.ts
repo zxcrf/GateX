@@ -84,6 +84,8 @@ export const menu: MenuItem[] = [
       // widest view the role has, like 仪表盘 (navigation/home.ts).
       { key: 'usage', labelKey: 'nav.usage', descKey: 'navDesc.usage', icon: 'history', to: MY_USAGE, toFor: USAGE_HOME, activeFor: ['/usage'] },
       // One entry for the own, the team and the platform-wide figures (/billing, /billing/team, /billing/all).
+      // 用量透视: usage by model, team, user and key, drilled down row by row (the platform's, or a team admin's teams).
+      { key: 'pivot', labelKey: 'nav.usagePivot', icon: 'ranking', to: '/pivot', roles: TEAM_ROLES },
       { key: 'bills', labelKey: 'nav.billing', descKey: 'navDesc.billing', icon: 'creditCard', to: '/billing', activeFor: ['/billing'] },
       // 套餐订购: who holds which plan, and the plans themselves (also the 订阅 tab of 账单 & 充值 全平台): the platform
       // administrator's, as the upstream subscriptions are.
