@@ -41,7 +41,39 @@ func TestLoadConfigDefaults(t *testing.T) {
 	require.True(t, c.ES.ManageTemplate)
 	require.Empty(t, c.ES.ProxyURL, "no proxy by default")
 	require.Nil(t, c.ES.NumberOfReplicas, "no replica setting by default")
+	require.Nil(t, c.ES.NumberOfShards, "no shard setting by default")
 	require.Equal(t, DefaultConfig(), LoadConfig(nil))
+}
+
+func TestNumberOfShardsConfig(t *testing.T) {
+	load := func(raw string) Config {
+		t.Setenv("GATEX_REQUEST_LOG_ES_NUMBER_OF_SHARDS", raw)
+		c := LoadConfig(newViper())
+		c.ES.URL = "http://es:9200"
+		return c
+	}
+	for raw, want := range map[string]int{"1": 1, " 6 ": 6, "64": 64} {
+		c := load(raw)
+		require.NotNil(t, c.ES.NumberOfShards, raw)
+		require.Equal(t, want, *c.ES.NumberOfShards, raw)
+		require.Nil(t, c.ES.NumberOfReplicas, "the shard setting leaves replicas alone")
+		require.NoError(t, c.validate(), raw)
+	}
+	blank := load("")
+	require.Nil(t, blank.ES.NumberOfShards, "a blank value is not set")
+	require.NoError(t, blank.validate())
+	for _, raw := range []string{"0", "-1", "65", "six", "1.5"} {
+		c := load(raw)
+		err := c.validate()
+		require.ErrorContains(t, err, "es.number_of_shards", raw)
+		require.NotContains(t, err.Error(), raw, "the value is not echoed")
+	}
+	// From a file.
+	v := newViper()
+	v.Set(KeyESNumberOfShards, 6)
+	c := LoadConfig(v)
+	require.NotNil(t, c.ES.NumberOfShards)
+	require.Equal(t, 6, *c.ES.NumberOfShards)
 }
 
 func TestNumberOfReplicasConfig(t *testing.T) {

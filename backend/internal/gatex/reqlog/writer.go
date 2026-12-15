@@ -229,7 +229,7 @@ func (s *Service) run() {
 // Without it bodies would be indexed by dynamic mapping, so nothing is written
 // before: while it fails the circuit is open and documents are dropped.
 func (s *Service) ensureTemplate() bool {
-	body, err := json.Marshal(templateBody(s.indexWildcard(), s.cfg.ES.NumberOfReplicas))
+	body, err := json.Marshal(templateBody(s.indexWildcard(), s.cfg.ES.NumberOfReplicas, s.cfg.ES.NumberOfShards))
 	if err != nil {
 		s.log.Error("gatex reqlog: building the index template failed", "error", err)
 		return false
@@ -255,15 +255,23 @@ func (s *Service) ensureTemplate() bool {
 	}
 }
 
-// templateBody is indexTemplate plus the configured index settings. With
-// replicas nil the template carries no "settings" at all (Elasticsearch's
-// defaults apply); otherwise index.number_of_replicas is set, which is what a
-// single-node cluster needs (0) to keep its indices green.
-func templateBody(pattern string, replicas *int) map[string]any {
+// templateBody is indexTemplate plus the configured index settings. With both
+// nil the template carries no "settings" at all (Elasticsearch's defaults
+// apply). Otherwise only what is set goes in: index.number_of_replicas (a
+// single-node cluster needs 0 to keep its indices green) and
+// index.number_of_shards (primary shards of each monthly index).
+func templateBody(pattern string, replicas, shards *int) map[string]any {
 	tmpl := indexTemplate(pattern)
+	index := map[string]any{}
 	if replicas != nil {
+		index["number_of_replicas"] = *replicas
+	}
+	if shards != nil {
+		index["number_of_shards"] = *shards
+	}
+	if len(index) > 0 {
 		if inner, ok := tmpl["template"].(map[string]any); ok {
-			inner["settings"] = map[string]any{"index": map[string]any{"number_of_replicas": *replicas}}
+			inner["settings"] = map[string]any{"index": index}
 		}
 	}
 	return tmpl

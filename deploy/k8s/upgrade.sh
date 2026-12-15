@@ -13,6 +13,7 @@
 #   ES_URL        request log: one Elasticsearch address; "off" switches the request log off
 #   ES_USERNAME, ES_PASSWORD or ES_API_KEY   only when Elasticsearch asks for credentials
 #   ES_REPLICAS   replicas of the log indices; default: 0 for a one-node Elasticsearch, else 1
+#   ES_SHARDS     primary shards of each monthly log index, 1..64; default: Elasticsearch's (1)
 #   ES_TLS_SKIP_VERIFY=true                  https with a self-signed certificate
 #   KUBE_CONTEXT, NAMESPACE (gatex), BACKUP_DIR (./backups), UNSET (keys to remove), DRY_RUN=1, YES=1
 #   PUSH=1        docker load images/gatex-*.tar.gz and push it as IMAGE first (normally someone else uploads)
@@ -32,7 +33,7 @@ set -euo pipefail
 
 D=$(cd "$(dirname "$0")" && pwd)
 ENV_FILE=${ENV_FILE:-$D/upgrade.env}
-CONTROL=" IMAGE KUBE_CONTEXT NAMESPACE BACKUP_DIR UNSET PUSH DRY_RUN YES ENV_FILE ES_URL ES_USERNAME ES_PASSWORD ES_API_KEY ES_REPLICAS ES_TLS_SKIP_VERIFY "
+CONTROL=" IMAGE KUBE_CONTEXT NAMESPACE BACKUP_DIR UNSET PUSH DRY_RUN YES ENV_FILE ES_URL ES_USERNAME ES_PASSWORD ES_API_KEY ES_REPLICAS ES_SHARDS ES_TLS_SKIP_VERIFY "
 PROTECTED_RE='^(DATABASE_.*|REDIS_.*|JWT_SECRET|TOTP_ENCRYPTION_KEY|ADMIN_EMAIL|ADMIN_PASSWORD|AUTO_SETUP)$'
 SECRET_RE='(PASSWORD|SECRET|API_KEY|USERNAME|TOKEN)'
 RL=GATEX_REQUEST_LOG
@@ -124,6 +125,10 @@ if [ -n "${ES_TLS_SKIP_VERIFY:-}" ]; then set_kv ${RL}_ES_TLS_SKIP_VERIFY "$ES_T
 if [ -n "${ES_REPLICAS:-}" ]; then
   [[ $ES_REPLICAS =~ ^[0-9]$ ]] || die "ES_REPLICAS must be 0..9"
   set_kv ${RL}_ES_NUMBER_OF_REPLICAS "$ES_REPLICAS"; ES_TOUCHED=1
+fi
+if [ -n "${ES_SHARDS:-}" ]; then
+  [[ $ES_SHARDS =~ ^([1-9]|[1-5][0-9]|6[0-4])$ ]] || die "ES_SHARDS must be 1..64"
+  set_kv ${RL}_ES_NUMBER_OF_SHARDS "$ES_SHARDS"; ES_TOUCHED=1
 fi
 for i in "${!KEYS[@]}"; do [[ ${KEYS[$i]} != ${RL}_* ]] || ES_TOUCHED=1; done
 for k in $UNSET; do [[ $k != ${RL}_* ]] || ES_TOUCHED=1; done

@@ -111,6 +111,7 @@ ES_PASSWORD=<密码>
 | 不要账号 | 不写 `ES_USERNAME` / `ES_PASSWORD` |
 | 要账号 | 写 `ES_USERNAME` / `ES_PASSWORD`，或者只写 `ES_API_KEY`；会自动写进 Secret |
 | 索引副本数 | **不用填**。脚本会问 ES 有几个数据节点：1 个设为 0，2 个及以上设为 1。要指定时写 `ES_REPLICAS=` |
+| 索引主分片数 | 不填时用 ES 的默认值 1。日志量大（每月几百 GB 以上）时写 `ES_SHARDS=`，1 到 64，取数据节点数的整数倍 |
 | https 自签证书 | 加 `ES_TLS_SKIP_VERIFY=true` |
 | 关闭 | `ES_URL=off` |
 
