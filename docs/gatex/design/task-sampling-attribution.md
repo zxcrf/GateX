@@ -137,6 +137,7 @@ DMZ 约 60 万次请求 / 天。0.25% ≈ 1,500 次分类 / 天；1% ≈ 6,000 �
 **抽样分类（6.4）**
 
 - 只有配置了分类模型（本节配置或用量审计的模型设置）才会真正调用；没有模型时抽中的请求计为「放弃」，不写任何东西。
+- 模型回答先读 `content`；为空时读 `reasoning_content`（再 `reasoning`）。DMZ 上 `deepseek-v4.1-flash-1017` 的推理解析器把结构化输出放在 `reasoning_content`、`content` 为空，已实测（2026-12-15）。
 - 置信度低于 0.5 时 `llm_tag` 记为 `unknown:unknown`，`llm_conf` 保留模型给的原值。
 - 表的列名是 `app_name`（不是 `app_name_snapshot`），存的是抽样当时合成的应用名，只作记录；按应用的统计在查询时用 Key 应用名、`app_title`、`app_referer` 和 User-Agent 重新合成，和规则标签的分组口径一致。
 - `gatex_task_samples` 跟 `gatex_response_ids` 一起清理：早于 `usage_logs` 最老一行前一天的样本在同一轮删除。

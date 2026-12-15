@@ -301,6 +301,28 @@ func TestClassifyOpenAI(t *testing.T) {
 		t.Fatalf("response_format = %v", got["response_format"])
 	}
 
+	// A reasoning parser moved the answer to reasoning_content (DeepSeek
+	// behind SGLang): content is empty, the label is read from there.
+	moved := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"choices":[{"index":0,"message":{"role":"assistant","content":"","reasoning_content":"{\"macro\": \"software\", \"sub\": \"implementation\", \"confidence\": 0.95}"},"finish_reason":"stop"}]}`))
+	}))
+	defer moved.Close()
+	macro, sub, conf, err = ClassifyOpenAI(context.Background(), LLMConfig{BaseURL: moved.URL, Model: "small"}, "USER: x")
+	if err != nil || macro != "software" || sub != "implementation" || conf != 0.95 {
+		t.Fatalf("reasoning_content: %s %s %v %v", macro, sub, conf, err)
+	}
+	// Content wins when it has the answer; nothing anywhere is not a label.
+	if answerText("{}", "x") != "{}" || answerText(" ", "", "r") != "r" || answerText("", "") != "" {
+		t.Fatal("answerText")
+	}
+	empty := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"","reasoning_content":""}}]}`))
+	}))
+	defer empty.Close()
+	if _, _, _, err := ClassifyOpenAI(context.Background(), LLMConfig{BaseURL: empty.URL, Model: "small"}, "USER: x"); !errors.Is(err, ErrLabel) {
+		t.Fatalf("empty answer: %v", err)
+	}
+
 	for _, bad := range []string{`not json`, `{"macro":"software","sub":"cooking","confidence":0.9}`, `{"macro":"software","sub":"debugging","confidence":2}`} {
 		if _, _, _, err := ParseLabel(bad); !errors.Is(err, ErrLabel) {
 			t.Fatalf("%s: err = %v", bad, err)

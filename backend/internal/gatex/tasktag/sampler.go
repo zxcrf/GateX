@@ -246,13 +246,34 @@ func ClassifyOpenAI(ctx context.Context, m LLMConfig, text string) (string, stri
 		Choices []struct {
 			Message struct {
 				Content string `json:"content"`
+				// Some servers (an SGLang / vLLM reasoning parser in front of
+				// a DeepSeek model) put the structured answer here and leave
+				// content empty; "reasoning" is the same field elsewhere.
+				ReasoningContent string `json:"reasoning_content"`
+				Reasoning        string `json:"reasoning"`
 			} `json:"message"`
 		} `json:"choices"`
 	}
 	if json.Unmarshal(raw, &out) != nil || len(out.Choices) == 0 {
 		return "", "", 0, ErrLabel
 	}
-	return ParseLabel(out.Choices[0].Message.Content)
+	msg := out.Choices[0].Message
+	return ParseLabel(answerText(msg.Content, msg.ReasoningContent, msg.Reasoning))
+}
+
+// answerText is the model's answer: content, or, when content is empty, the
+// first non-empty reasoning field (where a reasoning parser may have put the
+// structured output). ParseLabel still requires a label of the taxonomy.
+func answerText(content string, reasoning ...string) string {
+	if strings.TrimSpace(content) != "" {
+		return content
+	}
+	for _, r := range reasoning {
+		if strings.TrimSpace(r) != "" {
+			return r
+		}
+	}
+	return ""
 }
 
 // ParseLabel reads the model's answer: {"macro", "sub", "confidence"} with a
