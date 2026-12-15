@@ -92,6 +92,9 @@ func (s *Service) ListTeamKeys(ctx context.Context, a Actor, teamID int64, q Key
 		v.TeamID, v.TeamCode, v.TeamName = r.TeamID, r.TeamCode, r.TeamName
 		out[i] = v
 	}
+	if err := s.withKeyApps(ctx, out); err != nil {
+		return nil, 0, err
+	}
 	return out, total, nil
 }
 

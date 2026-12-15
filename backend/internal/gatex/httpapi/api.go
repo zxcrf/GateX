@@ -92,6 +92,10 @@ type Deps struct {
 	// LogMirror backs GET/PUT/DELETE /admin/log-mirror and POST
 	// /admin/log-mirror/test. Optional: without it the routes are not mounted.
 	LogMirror LogMirror
+	// TaskTag backs GET/PUT/DELETE /admin/task-tag (系统设置 · 任务打标) and
+	// gives the dashboard's per-application view its minimum sample.
+	// Optional: without it the routes are not mounted.
+	TaskTag TaskTag
 	// HigressImport backs /admin/higress-import (carrying a Higress gateway's
 	// consumers over). Optional: nil while the gatex.higress_import.enabled
 	// setting is off; the routes are then not mounted and the team context
@@ -195,6 +199,10 @@ func (a *API) Register(r gin.IRouter) {
 	tm.GET("/me/transfers", a.ownTransfers)
 	// What GateX adds to the caller's own usage rows (upstream's GET /usage).
 	tm.GET("/me/usage-extras", a.ownUsageExtras)
+	// Key 应用名: the owner names their own keys; an administrator the keys in
+	// scope (teamsvc.SetKeyApp decides).
+	tm.GET("/me/key-apps", a.ownKeyApps)
+	tm.PUT("/keys/:id/app", a.putKeyApp)
 	// The aliases (映射) the caller may call, for the model plaza (模型目录).
 	if a.d.Grants != nil {
 		tm.GET("/me/model-aliases", a.ownModelAliases)
@@ -273,6 +281,11 @@ func (a *API) Register(r gin.IRouter) {
 		ad.DELETE("/log-mirror", a.deleteLogMirror)
 		ad.POST("/log-mirror/test", a.testLogMirror)
 	}
+	if a.d.TaskTag != nil {
+		ad.GET("/task-tag", a.getTaskTag)
+		ad.PUT("/task-tag", a.putTaskTag)
+		ad.DELETE("/task-tag", a.deleteTaskTag)
+	}
 	a.registerHigressImport(ad)
 	if a.d.SystemSettings != nil {
 		ad.GET("/settings", a.getSystemSettings)
@@ -315,6 +328,7 @@ func (a *API) Register(r gin.IRouter) {
 	ad.GET("/dashboard/models", a.d.Heavy, a.dashboardModels)
 	ad.GET("/dashboard/tasks", a.d.Heavy, a.dashboardTasks)
 	ad.GET("/dashboard/tasks/breakdown", a.d.Heavy, a.dashboardTaskBreakdown)
+	ad.GET("/dashboard/tasks/apps", a.d.Heavy, a.dashboardTaskApps)
 	ad.GET("/dashboard/model-providers", a.d.Heavy, a.modelProviders)
 	ad.GET("/dashboard/model-providers/:account_id", a.d.Heavy, a.modelProviderDetail)
 	ad.GET("/dashboard/active-members", a.d.Heavy, a.activeMembers)

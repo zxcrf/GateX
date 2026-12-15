@@ -559,6 +559,10 @@ export interface TaskMacroStat extends TaskFigures {
   macro: string
 }
 export interface TaskStats {
+  /** When the first labelled call still on record finished (tagging went live); null before any. */
+  tagging_since: string | null
+  /** The rows of the window from `tagging_since` on: the denominator of the labelled share. */
+  since_tagging: TaskFigures
   total: TaskFigures
   labelled: TaskFigures
   unlabelled: TaskFigures
@@ -569,7 +573,50 @@ export interface TaskStats {
 
 export async function getTaskStats(p: DashboardWindow & DashboardFilter, signal?: AbortSignal): Promise<TaskStats> {
   const data = (await http.get<TaskStats>(`${BASE}/tasks`, { params: withZone(p), signal })).data
-  return { ...data, macros: data.macros ?? [], tags: (data.tags ?? []).map((t) => ({ ...t, models: t.models ?? [] })) }
+  return {
+    ...data,
+    tagging_since: data.tagging_since ?? null,
+    since_tagging: data.since_tagging ?? { requests: 0, total_tokens: 0, actual_cost: 0 },
+    macros: data.macros ?? [],
+    tags: (data.tags ?? []).map((t) => ({ ...t, models: t.models ?? [] }))
+  }
+}
+
+/**
+ * 按应用 (GET /gatex/admin/dashboard/tasks/apps, usage.TaskApps): the labelled calls of the window by application. The
+ * name is composed when read: the key's 应用名 (`source` key), the declared title (`title`), the referer's host
+ * (`referer`), the client the User-Agent names (`client`), else 未声明 (`none`). `rules` is the split by the rules'
+ * label; `estimate` spreads the application's calls, tokens and cost over the labels of its classified samples by their
+ * `share`, only with at least `min_samples` samples (`insufficient`: 样本不足). The first 50 applications by cost are
+ * listed, the rest summed in `others`.
+ */
+export type TaskAppSource = 'key' | 'title' | 'referer' | 'client' | 'none'
+export interface TaskShare extends TaskFigures {
+  tag: string
+  samples?: number
+  share?: number
+}
+export interface TaskApp extends TaskFigures {
+  name: string
+  source: TaskAppSource
+  rules: TaskShare[]
+  samples: number
+  insufficient: boolean
+  estimate: TaskShare[]
+}
+export interface TaskApps {
+  min_samples: number
+  total: TaskFigures
+  samples: number
+  apps: TaskApp[]
+  others: TaskFigures
+  other_apps: number
+  other_samples: number
+}
+
+export async function getTaskApps(p: DashboardWindow & DashboardFilter, signal?: AbortSignal): Promise<TaskApps> {
+  const data = (await http.get<TaskApps>(`${BASE}/tasks/apps`, { params: withZone(p), signal })).data
+  return { ...data, apps: (data.apps ?? []).map((a) => ({ ...a, rules: a.rules ?? [], estimate: a.estimate ?? [] })) }
 }
 
 /**

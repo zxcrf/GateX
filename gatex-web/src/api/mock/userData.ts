@@ -114,6 +114,9 @@ export function keysOf(memberId: number): ApiKey[] {
  */
 export const lockedKeys = new Set<number>()
 
+/** Key 应用名 (gatex_api_key_apps): the application a key belongs to, by key id. */
+export const keyApps = new Map<number, string>()
+
 /** Upstream counts a member's taken custom keys (API_KEY_EXISTS) and refuses custom keys after 20 an hour. */
 let customKeyFailures = 0
 
@@ -121,6 +124,7 @@ export function resetUserData(): void {
   store = new Map()
   idCounter = 1000
   lockedKeys.clear()
+  keyApps.clear()
   customKeyFailures = 0
 }
 

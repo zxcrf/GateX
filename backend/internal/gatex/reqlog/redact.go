@@ -5,22 +5,23 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"unicode/utf8"
 
 	servermiddleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 )
 
 // Header allowlists. Only these names are ever written; everything else,
-// credentials included, is dropped.
+// credentials included, is dropped. The request allowlist is configuration
+// (gatex.request_log.request_headers / request_header_prefixes, plus the
+// headers an application declares itself in); the sensitive names
+// (sensitiveHeaderName) are dropped whatever it says.
 var (
-	requestHeaderAllow = map[string]struct{}{
-		"content-type":      {},
-		"accept":            {},
-		"user-agent":        {},
-		"anthropic-version": {},
-		"anthropic-beta":    {},
-		"openai-beta":       {},
-	}
+	// DefaultRequestHeaders and DefaultRequestHeaderPrefixes are the request
+	// allowlist when nothing is configured.
+	DefaultRequestHeaders        = []string{"content-type", "accept", "user-agent", "anthropic-version", "anthropic-beta", "openai-beta"}
+	DefaultRequestHeaderPrefixes = []string{"x-stainless-"}
+
 	responseHeaderAllow = map[string]struct{}{
 		"content-type":        {},
 		"request-id":          {},
@@ -33,12 +34,62 @@ var (
 // most these bytes of path and headers, and they are charged to the in-flight
 // budget like the bodies.
 const (
-	requestHeaderAllowPrefix = "x-stainless-"
-	maxPrefixHeaders         = 16  // x-stainless-* headers kept per request
-	maxHeaderNameBytes       = 64  // longer names are dropped
-	maxHeaderValueBytes      = 256 // longer values are cut
-	maxPathBytes             = 2 << 10
+	maxPrefixHeaders    = 16  // headers kept by a prefix per request
+	maxHeaderNameBytes  = 64  // longer names are dropped
+	maxHeaderValueBytes = 256 // longer values are cut
+	maxPathBytes        = 2 << 10
 )
+
+// headerPolicy is the request header allowlist: names, prefixes, and the
+// names an application declares itself in (declared, read per call: the
+// platform administrator may change them at runtime).
+type headerPolicy struct {
+	names    map[string]struct{}
+	prefixes []string
+	declared func() []string
+}
+
+func newHeaderPolicy(names, prefixes []string) *headerPolicy {
+	p := &headerPolicy{names: make(map[string]struct{}, len(names))}
+	for _, n := range names {
+		p.names[strings.ToLower(n)] = struct{}{}
+	}
+	for _, x := range prefixes {
+		p.prefixes = append(p.prefixes, strings.ToLower(x))
+	}
+	return p
+}
+
+// defaultRequestPolicy is the allowlist with nothing configured.
+var defaultRequestPolicy = newHeaderPolicy(DefaultRequestHeaders, DefaultRequestHeaderPrefixes)
+
+// storedRequestPolicy is the allowlist of the running request log, which the
+// read side (FilterStoredHeaders) applies too; nil: the default.
+var storedRequestPolicy atomic.Pointer[headerPolicy]
+
+// allowed reports whether a request header (lower-case name) is kept, and
+// whether by a prefix (those are bounded to maxPrefixHeaders).
+func (p *headerPolicy) allowed(lower string) (ok, prefixed bool) {
+	if sensitiveHeaderName(lower) {
+		return false, false
+	}
+	if _, ok := p.names[lower]; ok {
+		return true, false
+	}
+	if p.declared != nil {
+		for _, d := range p.declared() {
+			if strings.EqualFold(d, lower) {
+				return true, false
+			}
+		}
+	}
+	for _, x := range p.prefixes {
+		if strings.HasPrefix(lower, x) {
+			return true, true
+		}
+	}
+	return false, false
+}
 
 // bodyDeniedRoutes are the route templates whose bodies are never stored,
 // whatever their type: only metadata, with body_omitted_reason=route. The Live
@@ -76,39 +127,30 @@ func sensitiveHeaderName(lower string) bool {
 	return false
 }
 
-func requestHeaderAllowed(lower string) bool {
+func responseHeaderAllowed(lower string) (bool, bool) {
 	if sensitiveHeaderName(lower) {
-		return false
-	}
-	if _, ok := requestHeaderAllow[lower]; ok {
-		return true
-	}
-	return strings.HasPrefix(lower, requestHeaderAllowPrefix)
-}
-
-func responseHeaderAllowed(lower string) bool {
-	if sensitiveHeaderName(lower) {
-		return false
+		return false, false
 	}
 	_, ok := responseHeaderAllow[lower]
-	return ok
+	return ok, false
 }
 
 // redactHeaders returns the allowlisted headers of h with lower-case names and
-// the bytes they hold. The result is bounded: fixed names plus at most
-// maxPrefixHeaders x-stainless-* headers (the first in name order), each value
-// cut to maxHeaderValueBytes.
-func redactHeaders(h http.Header, allowed func(lower string) bool) (out map[string]string, size int) {
+// the bytes they hold. The result is bounded: named headers plus at most
+// maxPrefixHeaders headers kept by a prefix (the first in name order), each
+// value cut to maxHeaderValueBytes.
+func redactHeaders(h http.Header, allowed func(lower string) (ok, prefixed bool)) (out map[string]string, size int) {
 	var prefixed []string
 	for name, values := range h {
 		if len(values) == 0 || len(name) > maxHeaderNameBytes {
 			continue
 		}
 		lower := strings.ToLower(name)
-		if !allowed(lower) {
+		ok, byPrefix := allowed(lower)
+		if !ok {
 			continue
 		}
-		if strings.HasPrefix(lower, requestHeaderAllowPrefix) {
+		if byPrefix {
 			prefixed = append(prefixed, name)
 			continue
 		}
@@ -139,9 +181,13 @@ func redactHeaders(h http.Header, allowed func(lower string) bool) (out map[stri
 // document that reached the index any other way from leaking a credential.
 // The result is never nil.
 func FilterStoredHeaders(stored map[string]string, response bool) map[string]string {
-	allowed := requestHeaderAllowed
-	if response {
-		allowed = responseHeaderAllowed
+	allowed := responseHeaderAllowed
+	if !response {
+		p := storedRequestPolicy.Load()
+		if p == nil {
+			p = defaultRequestPolicy
+		}
+		allowed = p.allowed
 	}
 	h := make(http.Header, len(stored))
 	for name, value := range stored {
@@ -180,6 +226,9 @@ const (
 	omitMultipart = "multipart"
 	omitBudget    = "budget"
 	omitRoute     = "route"
+	// omitNotSampled: body_scope is sampled and the call is not in the task
+	// sample.
+	omitNotSampled = "not_sampled"
 	// omitTooLarge: the document could not be made to fit maxDocumentBytes
 	// (only its metadata would be larger).
 	omitTooLarge = "too_large"

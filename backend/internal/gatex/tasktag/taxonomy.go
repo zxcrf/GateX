@@ -18,7 +18,12 @@ package tasktag
 // Version is the version of the rules. It is stored with every label
 // (gatex_response_ids.task_version), so a later change of the rules can be told
 // apart in the statistics. Bump it whenever a rule changes what it answers.
-const Version = 1
+//
+// Version 2 (2026-12-14): the client catalog (clients.go) recognises the
+// coding tools seen on the DMZ gateway (Trae CLI, Codex Desktop, ZCode, Pi,
+// CodeBuddy...); the keyword rules read only the opening of the system prompt;
+// structured output alone no longer means data:unknown.
+const Version = 2
 
 // Macro categories, OpenRouter's top level.
 const (
