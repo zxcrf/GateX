@@ -39,6 +39,14 @@ async function mount(setup?: () => void, wait = true) {
   return r
 }
 
+// The mock's error summary is seeded by the hour (providersData.errorSummary: every third hour is a bad one), so in
+// some hours a 1h window holds no upstream_server_error at all. The tests that read the reasons pin the clock to an
+// hour that has them; it still runs, so polling and timeouts behave (afterEach restores real timers).
+function pinErrorHour(): void {
+  vi.useFakeTimers({ toFake: ['Date'], shouldAdvanceTime: true })
+  vi.setSystemTime(new Date('2026-12-15T07:40:00Z'))
+}
+
 beforeEach(() => {
   con = spyConsole()
   hidden = false
@@ -54,6 +62,7 @@ afterEach(() => {
 
 describe('OpsView: the five panels and their requests', () => {
   it('reads realtime traffic, the snapshot, latency, the error summary (window 1h) and the alert events', async () => {
+    pinErrorHour()
     await mount()
     expect($('[data-test=ops-range] .gx-segmented')!.classList.contains('gx-segmented-sm')).toBe(false)
     expect($('[data-test=ops-refresh]')!.classList.contains('gx-btn-icon-only')).toBe(true)
@@ -104,6 +113,7 @@ describe('OpsView: the five panels and their requests', () => {
   })
 
   it('a reason opens the failed requests of its status codes; 全部错误请求 sends no status filter', async () => {
+    pinErrorHour()
     await mount()
     click(reasonOf('upstream_server_error').querySelector('[data-test=ops-error-reason-open]'))
     await waitFor(() => drawerRows().length === 3)
@@ -253,6 +263,7 @@ describe('OpsView: a refresh that fails, and a switch that comes back on', () =>
   })
 
   it('the errors drawer follows the window while it is open', async () => {
+    pinErrorHour()
     await mount()
     click(reasonOf('upstream_server_error'))
     await waitFor(() => drawerRows().length === 3)
