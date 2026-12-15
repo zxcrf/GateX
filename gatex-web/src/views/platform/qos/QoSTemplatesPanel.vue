@@ -1,12 +1,5 @@
 <template>
   <div class="space-y-6">
-    <div class="flex flex-wrap items-center justify-end gap-2">
-      <GxButton variant="primary" data-test="tpl-create" @click="openForm(null)">
-        <template #icon><GxIcon name="plus" /></template>
-        {{ t('qos.createTemplate') }}
-      </GxButton>
-    </div>
-
     <RowActionsProvider>
       <div class="overflow-hidden rounded-lg border border-border bg-surface" data-test="qos-templates-table">
         <GxDataTable :columns="columns" :data="templates" :loading="loading && templates.length === 0" row-key="id">
@@ -79,9 +72,8 @@ import { useI18n } from 'vue-i18n'
 import { errorMessage } from '@/api/errors'
 import { deleteQoSTemplate, type QoSTemplate } from '@/api/qos'
 import type { RoutingPolicy } from '@/api/routingPolicies'
-import { GxButton, GxDataTable, GxTag, useToast, type Column } from '@/components/base'
+import { GxDataTable, GxTag, useToast, type Column } from '@/components/base'
 import { RowActions, RowActionsProvider, TableEmpty, type RowMenuItem } from '@/components/house'
-import { GxIcon } from '@/components/icons'
 import QoSTemplateDrawer from './QoSTemplateDrawer.vue'
 
 interface Props {
@@ -155,4 +147,11 @@ function onSaved(): void {
   drawer.open = false
   emit('reload')
 }
+
+// The create button lives in the parent's tab header row (same position as the queue one).
+function openCreate(): void {
+  openForm(null)
+}
+
+defineExpose({ openCreate })
 </script>
