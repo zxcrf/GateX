@@ -14,6 +14,10 @@ export default {
   delete: '删除',
   setDefault: '设为默认',
   empty: '还没有调度策略',
+  filter: {
+    keyword: '策略名称',
+    keywordPlaceholder: '搜索策略名称 / 编码'
+  },
   builtinTag: '内置',
   defaultTag: '默认',
   enabledLabel: '启用状态',

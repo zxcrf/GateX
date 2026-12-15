@@ -1,13 +1,20 @@
 <template>
   <Page>
-    <PageHeader>
-      <template #actions>
+    <QueryFilter @search="applyFilter" @reset="resetFilter">
+      <QueryField :label="t('routingPolicies.filter.keyword')">
+        <template #default="{ id }">
+          <GxInput :id="id" v-model="keyword" :placeholder="t('routingPolicies.filter.keywordPlaceholder')" autocomplete="off">
+            <template #prefix><GxIcon name="magnifier" /></template>
+          </GxInput>
+        </template>
+      </QueryField>
+      <template #extra>
         <GxButton variant="primary" data-test="rp-create" @click="openForm(null)">
           <template #icon><GxIcon name="plus" /></template>
           {{ t('routingPolicies.create') }}
         </GxButton>
       </template>
-    </PageHeader>
+    </QueryFilter>
 
     <RowActionsProvider>
       <div class="overflow-hidden rounded-lg border border-border bg-surface" :aria-busy="policies.loading.value" data-focus-fallback tabindex="-1" data-test="routing-policies-table">
@@ -66,7 +73,7 @@
           </template>
 
           <template #empty>
-            <TableEmpty :error="policies.error.value" :title="t('routingPolicies.empty')" @retry="policies.reload" />
+            <TableEmpty :error="policies.error.value" :filtered="filtered" :title="t('routingPolicies.empty')" @retry="policies.reload" @reset="resetFilter" />
           </template>
         </GxDataTable>
       </div>
@@ -77,7 +84,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { errorKey, errorMessage } from '@/api/errors'
 import {
@@ -89,8 +96,8 @@ import {
   type RoutingPolicyRef
 } from '@/api/routingPolicies'
 import type { ApiError } from '@/api/types'
-import { GxButton, GxDataTable, GxTag, GxToggle, GxTooltip, useToast, type Column } from '@/components/base'
-import { formatDateTime, Page, PageHeader, RowActions, RowActionsProvider, TableEmpty, type RowMenuItem } from '@/components/house'
+import { GxButton, GxDataTable, GxInput, GxTag, GxToggle, GxTooltip, useToast, type Column } from '@/components/base'
+import { formatDateTime, Page, QueryField, QueryFilter, RowActions, RowActionsProvider, TableEmpty, type RowMenuItem } from '@/components/house'
 import { GxIcon } from '@/components/icons'
 import { useAsyncResource } from '@/composables/useAsyncResource'
 import RoutingPolicyDrawer from './routing-policies/RoutingPolicyDrawer.vue'
@@ -103,7 +110,22 @@ const { t } = useI18n()
 const toast = useToast()
 
 const policies = useAsyncResource((signal) => listRoutingPolicies(signal))
-const rows = computed<RoutingPolicy[]>(() => policies.data.value ?? [])
+const keyword = ref('')
+const applied = ref('')
+const rows = computed<RoutingPolicy[]>(() => {
+  const q = applied.value.trim().toLowerCase()
+  const all = policies.data.value ?? []
+  if (!q) return all
+  return all.filter((p) => p.name.toLowerCase().includes(q) || p.code.toLowerCase().includes(q) || p.description.toLowerCase().includes(q))
+})
+const filtered = computed(() => applied.value.trim() !== '')
+function applyFilter(): void {
+  applied.value = keyword.value
+}
+function resetFilter(): void {
+  keyword.value = ''
+  applied.value = ''
+}
 const busy = reactive(new Set<number>())
 
 const columns = computed<Column[]>(() => [
