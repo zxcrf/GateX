@@ -50,6 +50,27 @@ describe('RoutingPoliciesView', () => {
     expect((rowOf('default-affinity').querySelector('[data-test=rp-enabled]') as HTMLButtonElement).disabled).toBe(true)
   })
 
+  it('filters policies by name/code keyword after pressing search and resets to the full list', async () => {
+    await mount()
+    expect(codes()).toHaveLength(4)
+    const input = $('[data-test=query-filter] input') as HTMLInputElement
+    setInput(input, 'fast')
+    await flushPromises()
+    // Typing alone keeps the draft; the search button applies it.
+    expect(codes()).toHaveLength(4)
+    click($('[data-test=qf-search]'))
+    await flushPromises()
+    expect(codes()).toEqual(['fast-ttft'])
+    setInput(input, 'ttft')
+    click($('[data-test=qf-search]'))
+    await flushPromises()
+    expect(codes()).toEqual(['fast-ttft'])
+    click($('[data-test=qf-reset]'))
+    await flushPromises()
+    expect(codes()).toHaveLength(4)
+    expect(input.value).toBe('')
+  })
+
   it('validates and creates a custom policy with top isolation, VIP filter actions, folded params & fallback', async () => {
     await mount()
     click($('[data-test=rp-create]'))
