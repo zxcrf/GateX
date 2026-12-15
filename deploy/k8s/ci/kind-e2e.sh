@@ -10,6 +10,8 @@
 # 2. deploy.sh refuses to run on the installed cluster.
 # 3. upgrade.sh with only ES_URL in upgrade.env: upgrades the image (when there was a previous release),
 #    checks the new migrations, turns the request log on against a one-node Elasticsearch (replicas 0).
+#    From a release before gatex_0032 the upgrade must be stop-first; then (3b) the go-back commands it printed,
+#    run as printed, bring back the old version on the restored database, and (3c) upgrading again works.
 # 4. upgrade.sh again: nothing to do.
 # 5. upgrade.sh with an image nobody can pull: rolls back by itself, the cluster keeps running.
 # 6. upgrade.sh with ES_URL=off: request log off on every pod.
@@ -93,9 +95,48 @@ cp -R "$BUNDLE/." "$WORK/new/"
 cd "$WORK/new"
 U=(env KUBE_CONTEXT="$CTX" IMAGE="gatex:$NEW_TAG" YES=1 ./upgrade.sh)
 
-step "3. upgrade.sh: ES_URL only$([ "$START_TAG" != "$NEW_TAG" ] && echo ", gatex:$START_TAG -> gatex:$NEW_TAG")"
+psql_e2e() { "${K[@]}" exec -i gatex-postgres-0 -c postgres -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tA'; }
+# A database before gatex_0032 must be upgraded stop-first (upgrade.sh, "Stop-first upgrades").
+EXPECT_SF=0
+[ "$(echo "SELECT to_regclass('gatex_gateway_users') IS NULL" | psql_e2e)" = t ] && EXPECT_SF=1
+check_stop_first() { # log
+  if [ "$EXPECT_SF" = 1 ]; then
+    grep -q 'STOP FIRST (downtime)' "$1" || fail "an upgrade across gatex_0032 was not stop-first"
+    grep -q 'GateX was down for about' "$1" || fail "stop-first upgrade did not report its downtime"
+    # (users is back after gatex_0033, as the shared identity view.)
+    [ "$(echo "SELECT count(*) FROM schema_migrations WHERE filename = 'gatex_0032_gateway_tables.sql'" | psql_e2e)" = 1 ] \
+      && [ "$(echo "SELECT relkind FROM pg_class WHERE oid = to_regclass('gatex_gateway_users')" | psql_e2e)" = r ] \
+      || fail "gatex_0032 did not run"
+  else
+    ! grep -q 'STOP FIRST' "$1" || fail "stop-first without a pending stop-first migration"
+  fi
+}
+
+step "3. upgrade.sh: ES_URL only$([ "$START_TAG" != "$NEW_TAG" ] && echo ", gatex:$START_TAG -> gatex:$NEW_TAG")$([ "$EXPECT_SF" = 1 ] && echo ", stop-first")"
 printf 'ES_URL=%s\n' "$ES_URL" > upgrade.env
 "${U[@]}" | tee "$WORK/run3.log"
+check_stop_first "$WORK/run3.log"
+
+if [ "$EXPECT_SF" = 1 ]; then
+  step "3b. the go-back commands upgrade.sh printed, as printed: old version on the restored database"
+  sed -n '/^  Go back (old version/,$p' "$WORK/run3.log" | sed -n 's/^    \(.*\)$/\1/p' \
+    | sed "s/kubectl /kubectl --context $CTX /g" > "$WORK/goback.sh"
+  cat "$WORK/goback.sh"
+  [ "$(wc -l < "$WORK/goback.sh" | tr -d ' ')" = 5 ] || fail "upgrade.sh did not print the five go-back commands"
+  bash -euo pipefail "$WORK/goback.sh" || fail "the go-back commands failed"
+  "${K[@]}" rollout status deployment/gatex --timeout=300s || fail "old version did not start after going back"
+  [ "$("${K[@]}" get deploy gatex -o jsonpath='{.spec.template.spec.containers[0].image}')" = "gatex:$START_TAG" ] || fail "go back did not restore the old image"
+  [ "$(echo "SELECT (SELECT relkind FROM pg_class WHERE oid = to_regclass('users')) = 'r' AND to_regclass('gatex_gateway_users') IS NULL" | psql_e2e)" = t ] \
+    || fail "go back did not restore the old database"
+  [ "$(echo "SELECT count(*) FROM users WHERE role = 'admin'" | psql_e2e)" = 1 ] || fail "the restored database lost its admin"
+  code=$("${K[@]}" exec deploy/gatex -c gatex -- wget -S -q -T 5 -O /dev/null "http://127.0.0.1:8080/api/v1/gatex/auth/login-options" 2>&1 | grep -oE 'HTTP/[0-9.]+ [0-9]{3}' | tail -1 | sed 's/.* //')
+  [ "$code" = 200 ] || fail "old version answers $code after going back"
+
+  step "3c. upgrade.sh again after going back: stop-first again"
+  "${U[@]}" | tee "$WORK/run3c.log"
+  check_stop_first "$WORK/run3c.log"
+  EXPECT_SF=0
+fi
 grep -q 'index replicas: 0 (automatic' "$WORK/run3.log" || fail "replicas were not chosen automatically"
 [ "$("${K[@]}" get deploy gatex -o jsonpath='{.spec.template.spec.containers[0].image}')" = "gatex:$NEW_TAG" ] || fail "image not upgraded"
 graceful_spec() { "${K[@]}" get deploy gatex -o jsonpath='{.spec.template.spec.terminationGracePeriodSeconds} {.spec.template.spec.containers[0].readinessProbe.httpGet.path}'; }
