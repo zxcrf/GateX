@@ -182,6 +182,13 @@ export const routes: RouteRecordRaw[] = [
     meta: { titleKey: 'nav.teamDashboard', access: 'member', roles: TEAM_ROLES, layout: 'app' }
   },
   {
+    // 用量透视: the platform administrator's whole platform, a team administrator's own teams.
+    path: '/pivot',
+    name: 'usage-pivot',
+    component: () => import('@/views/pivot/UsagePivotView.vue'),
+    meta: { titleKey: 'nav.usagePivot', access: 'member', roles: TEAM_ROLES, layout: 'app' }
+  },
+  {
     path: '/team/model-grants',
     name: 'team-model-grants',
     component: () => import('@/views/team/ModelGrantsView.vue'),
