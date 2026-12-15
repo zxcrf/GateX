@@ -41,16 +41,18 @@ import { useI18n } from 'vue-i18n'
 import { badBound, MAX_BOUND } from './usageFilters'
 
 /**
- * A min ~ max pair of whole numbers in one control (the latency and token ranges); an empty side is open. What is
- * typed is what the value holds (never rounded or dropped behind the user's back): a negative, fractional or too
- * large number, or a minimum above the maximum, is marked invalid here and the bar does not search with it.
+ * A min ~ max pair of whole numbers in one control (the latency, token and cache hit rate ranges); an empty side is
+ * open. What is typed is what the value holds (never rounded or dropped behind the user's back): a negative,
+ * fractional or too large number (above `limit`, MAX_BOUND by default), or a minimum above the maximum, is marked
+ * invalid here and the bar does not search with it.
  */
-const props = defineProps<{ name: string; min: number | null; max: number | null; unit?: string; dataTest?: string }>()
+const props = defineProps<{ name: string; min: number | null; max: number | null; unit?: string; limit?: number; dataTest?: string }>()
 const emit = defineEmits<{ (e: 'update:min', v: number | null): void; (e: 'update:max', v: number | null): void }>()
 const { t } = useI18n()
 
 const problem = computed((): string | null => {
-  if (badBound(props.min) || badBound(props.max)) return t('usageAll.boundInvalid', { name: props.name, max: MAX_BOUND })
+  const limit = props.limit ?? MAX_BOUND
+  if (badBound(props.min, limit) || badBound(props.max, limit)) return t('usageAll.boundInvalid', { name: props.name, max: limit })
   if (props.min !== null && props.max !== null && props.min > props.max) return t('usageAll.filter.rangeInvalid', { name: props.name })
   return null
 })

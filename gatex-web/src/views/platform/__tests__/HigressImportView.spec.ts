@@ -3,7 +3,7 @@ import { nextTick } from 'vue'
 import { flushPromises } from '@vue/test-utils'
 import { cleanup } from '@/components/base/__tests__/real'
 import { useToast } from '@/components/base'
-import { mockHigress, mockHigressExtracted, setMockHigressConfigured, setMockHigressKeys, setMockHigressSourceError, setMockHigressSyncRound } from '@/api/mock/higressData'
+import { mockHigress, mockHigressExtracted, setMockHigressConfigured, setMockHigressImport, setMockHigressKeys, setMockHigressSourceError, setMockHigressSyncRound } from '@/api/mock/higressData'
 import HigressImportView from '../higress/HigressImportView.vue'
 import { failureKind, formatModelMap, parseModelMap } from '../higress/failure'
 import { $, $$, btn, captureRequests, click, mountView, setInput, spyConsole, waitFor } from '../../team/__tests__/helpers'
@@ -25,7 +25,11 @@ const button = (test: string) => $<HTMLButtonElement>(`[data-test=${test}]`)!
 
 async function open(setup?: () => void) {
   cap = captureRequests()
-  await mountView(HigressImportView, '/platform/higress-import', 'admin@gatex.dev', 0, '/platform/higress-import', async () => setup?.())
+  // Switched on, as gatex.higress_import.enabled does on the server (the mock is off after the login's reset).
+  await mountView(HigressImportView, '/platform/higress-import', 'admin@gatex.dev', 0, '/platform/higress-import', async () => {
+    setMockHigressImport(true)
+    setup?.()
+  })
   await waitFor(() => !!$('[data-test=hg-summary]'))
   await flushPromises()
 }

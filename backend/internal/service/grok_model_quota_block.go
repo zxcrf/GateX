@@ -73,10 +73,11 @@ func markGrokModelTransientBlock(accountID int64, model string, until time.Time)
 }
 
 func storeGrokModelQuotaBlock(accountID int64, model string, until, now time.Time) {
+	until = CapAutoPauseUntil(now, until) // GATEX-HOOK: gatex_auto_pause.go (both the quota and the transient block)
 	key := grokModelQuotaBlockKey(accountID, model)
 	globalGrokModelQuotaBlocks.mu.Lock()
 	defer globalGrokModelQuotaBlocks.mu.Unlock()
-	if cur, ok := globalGrokModelQuotaBlocks.items[key]; ok && cur.Until.After(until) {
+	if cur, ok := globalGrokModelQuotaBlocks.items[key]; ok && (cur.Until.After(until) || !AutoPauseMayReplace(now, &cur.Until, until)) { // GATEX-HOOK: a running block is not extended
 		return
 	}
 	globalGrokModelQuotaBlocks.items[key] = grokModelQuotaBlock{Until: until}

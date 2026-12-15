@@ -146,7 +146,7 @@ func (c *openAIProxyStreamCircuit) recordFailure(proxyID int64, now time.Time) (
 	entry.lastTouched = now
 	tripped := entry.failureCount >= c.settings.failureThreshold
 	if tripped {
-		entry.blockedUntil = now.Add(c.settings.quarantineTTL)
+		entry.blockedUntil = CapAutoPauseUntil(now, now.Add(c.settings.quarantineTTL)) // GATEX-HOOK: gatex_auto_pause.go
 	}
 	c.entries[proxyID] = entry
 	return tripped, entry.blockedUntil

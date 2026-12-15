@@ -117,7 +117,8 @@ const basic = computed<Item[]>(() => {
     basicField('model', r.model || b?.model || (b ? callRequestModel(b.request_body) : undefined)),
     // What the stored response adds (the status the list row carries until it is read).
     ...(b || typeof r.status_code === 'number' ? [basicField('status', b?.status_code ?? r.status_code)] : []),
-    ...(b?.client_aborted ? [basicField('aborted', t('common.yes'))] : []),
+    // GateX records it with the status (no request log needed); the stored request says the same when it is read.
+    ...(b?.client_aborted || r.client_aborted === true ? [basicField('aborted', t('usage.clientAbortedValue'))] : []),
     // Then every other fact of the record.
     field('requestId', r.request_id),
     ...(r.response_id ? [field('responseId', r.response_id)] : []),

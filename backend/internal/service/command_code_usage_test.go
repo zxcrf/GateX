@@ -475,7 +475,8 @@ func TestHandleUpstreamError_CommandCodeWindowLimitCoolsDownToMessageReset(t *te
 		require.Equal(t, 0, repo.rateLimitedCalls, status)
 		require.Equal(t, 1, repo.tempCalls, status)
 		require.True(t, strings.HasPrefix(repo.lastTempReason, commandCodeUsageLimitReason+": "), repo.lastTempReason)
-		expected := time.Now().Add(2*time.Hour + 41*time.Minute)
+		// GateX: the 2h41m reset is capped at 5 minutes (gatex_auto_pause.go).
+		expected := time.Now().Add(CapAutoPauseDuration(2*time.Hour + 41*time.Minute))
 		require.WithinDuration(t, expected, repo.tempUntil, time.Minute, status)
 	}
 }
@@ -485,9 +486,10 @@ func TestHandleUpstreamError_CommandCodeWindowLimitFallsBackToSnapshot(t *testin
 	repo := &commandCodeRateLimitRepo{}
 	service := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
 	account := commandCodeUsageAccount()
+	// GateX: a reset under the 5-minute cap (gatex_auto_pause.go), so the snapshot value shows.
 	account.Extra = map[string]any{
 		"command_code_5h_used_percent":   100.0,
-		"command_code_5h_reset_at":       time.Now().Add(90 * time.Minute).UTC().Format(time.RFC3339),
+		"command_code_5h_reset_at":       time.Now().Add(3 * time.Minute).UTC().Format(time.RFC3339),
 		"command_code_purchased_credits": 0.0,
 	}
 
@@ -495,7 +497,7 @@ func TestHandleUpstreamError_CommandCodeWindowLimitFallsBackToSnapshot(t *testin
 		[]byte(`{"error":{"message":"You've reached your weekly usage limit."}}`))
 
 	require.Equal(t, 1, repo.tempCalls)
-	require.WithinDuration(t, time.Now().Add(90*time.Minute), repo.tempUntil, time.Minute)
+	require.WithinDuration(t, time.Now().Add(3*time.Minute), repo.tempUntil, time.Minute)
 }
 
 // 普通频率限制很快恢复：即使快照里有窗口重置点，也不冷却到窗口重置。
@@ -538,7 +540,8 @@ func TestHandleUpstreamError_CommandCodeSpendLimitIsModelScoped(t *testing.T) {
 	require.Equal(t, 0, repo.tempCalls)
 	require.Equal(t, 0, repo.rateLimitedCalls)
 	require.Contains(t, repo.modelLimits, "glm-5")
-	require.WithinDuration(t, time.Now().Add(72*time.Hour), repo.modelLimits["glm-5"], time.Minute)
+	// GateX: the 72-hour spend-limit cooldown is capped at 5 minutes (gatex_auto_pause.go).
+	require.WithinDuration(t, time.Now().Add(AutoPauseMaxDuration), repo.modelLimits["glm-5"], time.Minute)
 	require.Equal(t, commandCodeSpendLimitReason, repo.reasons["glm-5"])
 }
 
@@ -556,13 +559,14 @@ func TestHandleUpstreamError_CommandCodeMemberSpendLimitIsAccountScoped(t *testi
 	require.Equal(t, 0, repo.setErrorCalls)
 	require.Equal(t, 1, repo.tempCalls)
 	require.Equal(t, commandCodeSpendLimitReason, repo.lastTempReason)
-	require.WithinDuration(t, time.Now().Add(commandCodeAccountSpendLimitRecheck), repo.tempUntil, time.Minute)
+	// GateX: the 1-hour recheck is capped at 5 minutes (gatex_auto_pause.go).
+	require.WithinDuration(t, time.Now().Add(CapAutoPauseDuration(commandCodeAccountSpendLimitRecheck)), repo.tempUntil, time.Minute)
 
-	// 文案中的重置时间早于一小时时以文案为准。
+	// 文案中的重置时间早于一小时时以文案为准。GateX: a reset under the 5-minute cap, so the message value shows.
 	soon := &commandCodeRateLimitRepo{}
 	NewRateLimitService(soon, nil, &config.Config{}, nil, nil).HandleUpstreamError(ctx, account, http.StatusTooManyRequests, http.Header{},
-		[]byte(`{"error":{"message":"You've reached the $50.00/mo spending limit your organization set. It resets in 20 minutes."}}`))
-	require.WithinDuration(t, time.Now().Add(20*time.Minute), soon.tempUntil, time.Minute)
+		[]byte(`{"error":{"message":"You've reached the $50.00/mo spending limit your organization set. It resets in 3 minutes."}}`))
+	require.WithinDuration(t, time.Now().Add(3*time.Minute), soon.tempUntil, time.Minute)
 }
 
 // 不知道模型时按账号冷却（最长一小时），不停账号数天，也不进入 403 累计禁用。

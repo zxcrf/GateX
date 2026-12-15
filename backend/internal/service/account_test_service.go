@@ -2373,6 +2373,8 @@ func (s *AccountTestService) reconcileOpenAI429State(ctx context.Context, accoun
 	if resetAt == nil {
 		return
 	}
+	capped := CapAutoPauseUntil(time.Now(), *resetAt) // GATEX-HOOK: gatex_auto_pause.go
+	resetAt = &capped
 
 	if err := s.accountRepo.SetRateLimited(ctx, account.ID, *resetAt); err != nil {
 		return

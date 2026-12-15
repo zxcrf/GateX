@@ -1093,7 +1093,7 @@ func (s *TokenRefreshService) refreshWithRetryWithRateGate(
 	)
 
 	// 设置临时不可调度 10 分钟（不标记 error，保持 status=active 让下个刷新周期能继续尝试）
-	until := time.Now().Add(tokenRefreshTempUnschedDuration)
+	until := CapAutoPauseUntil(time.Now(), time.Now().Add(tokenRefreshTempUnschedDuration)) // GATEX-HOOK: gatex_auto_pause.go
 	reason := "token refresh retry exhausted"
 	if lastErr != nil {
 		reason += ": " + logredact.RedactText(lastErr.Error())

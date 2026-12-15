@@ -254,7 +254,7 @@ func (s *RateLimitService) handleClineError(
 			cooldown = clineLimitRecheck
 		}
 	}
-	until := now.Add(cooldown)
+	until := CapAutoPauseUntil(now, now.Add(cooldown)) // GATEX-HOOK: gatex_auto_pause.go
 	if msg := strings.TrimSpace(upstreamMsg); msg != "" {
 		reason += ": " + msg
 	}

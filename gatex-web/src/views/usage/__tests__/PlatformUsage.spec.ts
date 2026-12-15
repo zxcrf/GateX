@@ -5,6 +5,7 @@ import { http } from '@/api/http'
 import { mockAdapter, setMockFault, setMockServerClockOffset } from '@/api/mock'
 import { listPlatformUsageRecords, type UsageRecord } from '@/api/usageRecords'
 import { resetServerClock } from '@/utils/serverClock'
+import { cacheUsage } from '../cacheUsage'
 import { collectUsageRows } from '../usageExport'
 import { countVisible } from '../fitFilter'
 import { COLUMNS_STORAGE_KEYS, defaultSettings, defaultWidth, fromV2, moved, sanitise, SCOPE_COLUMNS, useColumnSettings, withLatency, type UsageColumnKey } from '../platformColumns'
@@ -300,7 +301,7 @@ describe('调用明细 · 全平台 (GET /gatex/admin/usage-records)', () => {
     await open()
     // jsdom measures nothing, so the row holds the first four fields: AIStack's first row
     const where = $$('[data-test=platform-filter] [data-field]').map((e) => `${e.getAttribute('data-field')}${e.closest('[data-test=fit-filter-more]') ? '+' : ''}`)
-    expect(where).toEqual(['time', 'request', 'response', 'key', ...['user', 'team', 'ip', 'model', 'status', 'stream', 'package', 'account', 'group', 'type', 'billing', 'mode', 'mismatch', 'audit', 'duration', 'ttft', 'tokens'].map((k) => `${k}+`)])
+    expect(where).toEqual(['time', 'request', 'response', 'key', ...['user', 'team', 'ip', 'model', 'status', 'stream', 'package', 'account', 'group', 'type', 'billing', 'mode', 'mismatch', 'audit', 'aborted', 'duration', 'ttft', 'tokens', 'cache'].map((k) => `${k}+`)])
     // the time range is one track, as wide as the others (AIStack), not a double one
     const track = (k: string) => $(`[data-test=platform-filter] [data-field=${k}]`)!.className
     expect(track('time')).toBe(track('request'))
@@ -365,6 +366,29 @@ describe('调用明细 · 全平台 (GET /gatex/admin/usage-records)', () => {
     await waitFor(() => field('usage-table').getAttribute('aria-busy') === 'false' && tableRows().length > 0)
     expect(tableRows().every((r) => r.querySelector('[data-col=response]')!.textContent!.toLowerCase().includes('mock0000'))).toBe(true)
     expect(tableRows().every((r) => r.querySelector('[data-col=stream]')!.textContent!.trim() === '是')).toBe(true)
+  })
+
+  it('客户端中断: the calls recorded as aborted, or as not; the URL keeps it and a deep link sends it', async () => {
+    await open()
+    await pick('aborted-filter', '客户端中断')
+    expect(calls()).toHaveLength(1)
+    await search()
+    await waitFor(() => calls().length === 2)
+    expect(last()).toMatchObject({ client_aborted: 'true' })
+    expect(page.router.currentRoute.value.query).toMatchObject({ aborted: '1' })
+    await waitFor(() => field('usage-table').getAttribute('aria-busy') === 'false' && tableRows().length > 0)
+    expect(tableRows().every((r) => r.querySelector('[data-test=client-aborted]'))).toBe(true)
+    await pick('aborted-filter', '未中断')
+    await search()
+    await waitFor(() => calls().length === 3)
+    expect(last()).toMatchObject({ client_aborted: 'false' })
+    await waitFor(() => field('usage-table').getAttribute('aria-busy') === 'false' && tableRows().length > 0)
+    expect($$('[data-test=client-aborted]')).toHaveLength(0)
+    expect(field('aborted-filter').getAttribute('title')).toContain('WebSocket')
+    cleanup()
+    await open('/usage/all?aborted=1&stream=1')
+    expect(last()).toMatchObject({ client_aborted: 'true', stream: 'true' })
+    expect(field('aborted-filter').textContent).toContain('客户端中断')
   })
 
   it('更多筛选 floats over the table like the house QueryFilter\'s panel; a click outside closes it, a select\'s list does not', async () => {
@@ -448,7 +472,7 @@ describe('调用明细 · 全平台 (GET /gatex/admin/usage-records)', () => {
 
   it('every filter of a deep link reaches the server', async () => {
     await open(
-      '/usage/all?time_from=2026-11-20T08:00:00&time_to=2026-11-21T09:30:15&team=2&user=1004&key=7&model=gpt-4o&request=req_x&account=1&group=2&ip=10.24.4.10&type=stream&billing=0&mode=token&mismatch=1&audit=flagged&dur_min=100&dur_max=5000&ttft_min=0&ttft_max=800&tok_min=10&tok_max=4000&sort_order=asc&sort_by=created_at'
+      '/usage/all?time_from=2026-11-20T08:00:00&time_to=2026-11-21T09:30:15&team=2&user=1004&key=7&model=gpt-4o&request=req_x&account=1&group=2&ip=10.24.4.10&type=stream&billing=0&mode=token&mismatch=1&audit=flagged&dur_min=100&dur_max=5000&ttft_min=0&ttft_max=800&tok_min=10&tok_max=4000&hit_min=20&hit_max=90&sort_order=asc&sort_by=created_at'
     )
     expect(last()).toMatchObject({
       start: parseWallSeconds('2026-11-20T08:00:00')!.toISOString(),
@@ -474,8 +498,47 @@ describe('调用明细 · 全平台 (GET /gatex/admin/usage-records)', () => {
       first_token_max: 800,
       tokens_min: 10,
       tokens_max: 4000,
+      cache_hit_rate_min: 20,
+      cache_hit_rate_max: 90,
       sort_order: 'asc'
     })
+  })
+
+  it('缓存命中率: a range in whole percent like the token range, on the list and the cards; above 100 is marked and not sent', async () => {
+    // a month: the mock's calls that read most of their input from the cache are not all in the last day
+    await open(`/usage/all?time_from=${wallSeconds(new Date(Date.now() - 30 * 86400000))}`)
+    const [lo, hi] = field('cache-filter').querySelectorAll('input')
+    expect(field('cache-filter').textContent).toContain('%')
+    setInput(lo as HTMLInputElement, '50')
+    setInput(hi as HTMLInputElement, '100')
+    await flushPromises()
+    expect(calls()).toHaveLength(1)
+    await search()
+    await waitFor(() => calls().length === 2)
+    expect(last()).toMatchObject({ cache_hit_rate_min: 50, cache_hit_rate_max: 100 })
+    expect(page.router.currentRoute.value.query).toMatchObject({ hit_min: '50', hit_max: '100' })
+    const summaries = () => page.get(/^\/gatex\/admin\/usage-records\/summary$/)
+    await waitFor(() => summaries().some((c) => (c.params as Record<string, unknown>).cache_hit_rate_min === 50))
+    expect(summaries().at(-1)!.params).toMatchObject({ cache_hit_rate_min: 50, cache_hit_rate_max: 100 })
+    // every call listed read at least half its input from the cache: the 命中率 its Token cell reads out
+    await waitFor(() => field('usage-table').getAttribute('aria-busy') === 'false' && tableRows().length > 0)
+    const rates = $$('[data-test=tokens-info]').map((e) => Number(/命中率 ([\d.]+)%/.exec(e.getAttribute('aria-label')!)![1]))
+    expect(rates).toHaveLength(tableRows().length)
+    expect(rates.every((r) => r >= 50)).toBe(true)
+    // 更多筛选 counts it like any other applied filter it hides (the time is in the row)
+    expect($('[data-test=qf-badge]')!.textContent!.trim()).toBe('1')
+    // a rate above 100% is marked here and not sent
+    setInput(hi as HTMLInputElement, '101')
+    await flushPromises()
+    expect(field('cache-filter').querySelector('[data-test=bounds-problem]')!.textContent).toBe('缓存命中率 需为 0 到 100 之间的整数')
+    await search()
+    expect(calls()).toHaveLength(2)
+    cleanup()
+    page.cap.stop()
+    // a link with one is dropped, like any malformed bound
+    await open('/usage/all?hit_min=5&hit_max=150')
+    expect(last()).toMatchObject({ cache_hit_rate_min: 5 })
+    expect(last()).not.toHaveProperty('cache_hit_rate_max')
   })
 
   it('a deep link with two filters of one kind: 流式请求 and 请求类型 both apply; 套餐 applies over 分组, which then shows nothing picked', async () => {
@@ -1014,6 +1077,33 @@ describe('the mock follows the server contract', () => {
     const svc = 'client:5e1f0000-0000-4000-8000-000000000003'
     for (const typed of [svc, svc.slice('client:'.length)]) expect((await listPlatformUsageRecords({ ...window24(), request_id: typed })).items.map((r) => r.request_id)).toEqual([svc])
     await expect(listPlatformUsageRecords({ ...window24(), tokens_min: 5, tokens_max: 1 })).rejects.toMatchObject({ status: 400 })
+    // 客户端中断: the recorded flag; a row with none recorded is in neither list
+    const aborted = await listPlatformUsageRecords({ ...window24(), client_aborted: true, page_size: 100 })
+    const kept = await listPlatformUsageRecords({ ...window24(), client_aborted: false, page_size: 100 })
+    const every = await listPlatformUsageRecords({ ...window24(), page_size: 100 })
+    expect(aborted.items.length).toBeGreaterThan(0)
+    expect(kept.items.length).toBeGreaterThan(0)
+    expect(aborted.items.every((r) => r.client_aborted === true)).toBe(true)
+    expect(kept.items.every((r) => r.client_aborted === false)).toBe(true)
+    expect(every.items.some((r) => r.client_aborted === null)).toBe(true)
+  })
+
+  it('缓存命中率: the share of all the input read from the cache, in whole percent; a call without input matches no bound', async () => {
+    await open()
+    const rate = (r: UsageRecord) => cacheUsage(r).ratio
+    const hot = await listPlatformUsageRecords({ ...window24(), cache_hit_rate_min: 50, page_size: 100 })
+    expect(hot.items.length).toBeGreaterThan(0)
+    expect(hot.items.every((r) => rate(r) !== null && rate(r)! >= 50)).toBe(true)
+    const cold = await listPlatformUsageRecords({ ...window24(), cache_hit_rate_max: 0, page_size: 100 })
+    expect(cold.items.length).toBeGreaterThan(0)
+    expect(cold.items.every((r) => rate(r) === 0)).toBe(true)
+    const any = await listPlatformUsageRecords({ ...window24(), cache_hit_rate_min: 0, cache_hit_rate_max: 100, page_size: 100 })
+    expect(any.items.length).toBeGreaterThan(0)
+    expect(any.items.every((r) => rate(r) !== null)).toBe(true)
+    // the server takes whole percents from 0 to 100, the minimum not above the maximum
+    for (const bad of [{ cache_hit_rate_min: 101 }, { cache_hit_rate_max: -1 }, { cache_hit_rate_min: 1.5 }, { cache_hit_rate_min: 60, cache_hit_rate_max: 40 }]) {
+      await expect(listPlatformUsageRecords({ ...window24(), ...bad })).rejects.toMatchObject({ status: 400 })
+    }
   })
 
   it('审计结论: the calls whose source the usage audit judged farming, suspicious, or either', async () => {
@@ -1317,6 +1407,8 @@ describe('pure helpers', () => {
     }
     expect(badBound(null)).toBe(false)
     expect([badBound(0), badBound(2 ** 40), badBound(-1), badBound(1.5), badBound(2 ** 40 + 1)]).toEqual([false, false, true, true, true])
+    // a field with its own limit (the cache hit rate, in percent)
+    expect([badBound(0, 100), badBound(100, 100), badBound(101, 100), badBound(99.5, 100)]).toEqual([false, false, true, true])
   })
 })
 

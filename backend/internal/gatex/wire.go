@@ -18,6 +18,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/pauseprobe"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/reqlog"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/sharedsession"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/tasktag"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
@@ -45,6 +46,16 @@ const LoginCaptchaKey = "gatex.login_captcha"
 // env GATEX_LOGIN_CAPTCHA_EXPIRE, a Go duration WITH a unit, 30s to 10m; see
 // ParseLoginCaptchaExpire). Default 2m; math mode only.
 const LoginCaptchaExpireKey = "gatex.login_captcha_expire"
+
+// HigressImportKey switches the Higress import on (gatex.higress_import.enabled,
+// env GATEX_HIGRESS_IMPORT_ENABLED). Default false: no /admin/higress-import
+// routes and no 「Higress 迁移」 menu. Read once at startup.
+const HigressImportKey = "gatex.higress_import.enabled"
+
+// LoadHigressImport reads HigressImportKey: true only when it is set to true.
+func LoadHigressImport(v *viper.Viper) bool {
+	return v != nil && v.GetBool(HigressImportKey)
+}
 
 // moduleStartTimeout bounds the construction-time database work (backfill).
 const moduleStartTimeout = 2 * time.Minute
@@ -151,7 +162,9 @@ func ProvideModule(
 		BackendModeGuard: servermiddleware.BackendModeUserGuard(settings),
 	}, Options{LoginCaptcha: mode, LoginCaptchaExpire: captchaExpire,
 		RequestLog:    reqlog.LoadConfig(viper.GetViper()),
+		TaskTag:       tasktag.LoadConfig(viper.GetViper()),
 		LogMirror:     logmirror.LoadConfig(viper.GetViper()),
+		HigressImport: LoadHigressImport(viper.GetViper()),
 		SharedSession: shared,
 		AIStack:       aistackClient})
 }

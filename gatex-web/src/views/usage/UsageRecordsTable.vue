@@ -99,10 +99,12 @@
         </span>
 
         <span v-else-if="c.key === 'ip'" :title="row.ip_address ?? undefined">{{ row.ip_address || NONE }}</span>
-        <template v-else-if="c.key === 'status'">
+        <!-- The status the client got, and under it 中断 when the client left before the answer was over (still billed). -->
+        <span v-else-if="c.key === 'status'" class="flex flex-col items-start gap-1">
           <GxTag v-if="typeof row.status_code === 'number'" :tone="row.status_code >= 500 ? 'danger' : row.status_code >= 400 ? 'warning' : 'neutral'" data-test="status-code">{{ row.status_code }}</GxTag>
           <span v-else>{{ NONE }}</span>
-        </template>
+          <span v-if="row.client_aborted === true" :title="t('usage.clientAbortedHelp')" data-test="client-aborted"><GxTag tone="warning">{{ t('usage.clientAbortedShort') }}</GxTag></span>
+        </span>
         <span v-else-if="c.key === 'stream'">{{ streamLabel(row) }}</span>
         <span v-else-if="c.key === 'kind'">{{ kindLabel(row) }}</span>
 

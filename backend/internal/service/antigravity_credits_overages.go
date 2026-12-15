@@ -62,6 +62,11 @@ func (s *AntigravityGatewayService) setCreditsExhausted(ctx context.Context, acc
 	if account == nil || account.ID == 0 {
 		return
 	}
+	// GATEX-HOOK: gatex_auto_pause.go. The AICredits marker only turns off the
+	// credits fallback while a model is rate limited; it does not pause the
+	// account. Whether the 5-minute cap applies is left open, so it keeps its
+	// upstream duration for now (see the PR's open items).
+	ctx = WithAutoPauseExempt(ctx)
 	resetAt := time.Now().Add(creditsExhaustedDuration)
 	if err := s.accountRepo.SetModelRateLimit(ctx, account.ID, creditsExhaustedKey, resetAt); err != nil {
 		logger.LegacyPrintf("service.antigravity_gateway", "set credits exhausted failed: account=%d err=%v", account.ID, err)

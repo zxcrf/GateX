@@ -1,6 +1,7 @@
 import type { RouteRecordRaw } from 'vue-router'
 import type { Role } from '@/api/types'
 import { dashboardHome } from '@/navigation/home'
+import type { RouteFeature } from './guards'
 import { useSessionStore } from '@/stores/session'
 
 declare module 'vue-router' {
@@ -12,6 +13,8 @@ declare module 'vue-router' {
     descKey?: string
     access?: 'public' | 'session' | 'member'
     roles?: Role[]
+    /** A page that exists only while this server configuration switch is on (see AccessState.features): 404 while off. */
+    feature?: RouteFeature
     /** app: the console shell; auth: the AuthShell brand panel; blank or absent: a page of its own (AIStack
      *  /forbidden; the showcase). */
     layout?: 'auth' | 'app' | 'blank'
@@ -140,6 +143,20 @@ export const routes: RouteRecordRaw[] = [
     component: () => import('@/views/billing/BillingView.vue'),
     props: { scope: 'all' },
     meta: { titleKey: 'nav.billing', access: 'member', roles: PLATFORM_ROLES, layout: 'app' }
+  },
+  {
+    // 套餐订购: the 订阅 tab of 账单 & 充值 as a page of its own (订购关系 and 套餐管理), the platform administrator's.
+    path: '/platform/subscriptions',
+    name: 'platform-subscriptions',
+    component: () => import('@/views/billing/PlanSubscriptionsView.vue'),
+    meta: { titleKey: 'nav.planSubscriptions', access: 'member', roles: PLATFORM_ROLES, layout: 'app' }
+  },
+  {
+    // FinOps of the GPU fleet: a demo dataset of the platform's own hardware (views/finops/finopsModel.ts).
+    path: '/platform/finops',
+    name: 'platform-finops',
+    component: () => import('@/views/finops/FinOpsView.vue'),
+    meta: { titleKey: 'nav.finops', access: 'member', roles: PLATFORM_ROLES, layout: 'app' }
   },
   {
     path: '/team/members',
@@ -308,7 +325,7 @@ export const routes: RouteRecordRaw[] = [
     path: '/platform/higress-import',
     name: 'platform-higress-import',
     component: () => import('@/views/platform/higress/HigressImportView.vue'),
-    meta: { titleKey: 'nav.higressImport', access: 'member', roles: PLATFORM_ROLES, layout: 'app' }
+    meta: { titleKey: 'nav.higressImport', access: 'member', roles: PLATFORM_ROLES, feature: 'higress_import', layout: 'app' }
   },
   {
     // Reached through the 423 handler (http.ts); platform administrators only, never in the menu.

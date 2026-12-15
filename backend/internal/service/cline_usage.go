@@ -321,7 +321,10 @@ func (s *CNProviderQuotaService) applyClineWallets(ctx context.Context, account 
 	}
 	switch low := balance.Balance <= 0 || balance.Balance < threshold; {
 	case low:
-		s.setClineWalletLimit(ctx, account, clineCreditsRateLimitKey, fallback,
+		// GATEX-HOOK: gatex_auto_pause.go. Like the CN balance check, this pause
+		// follows the configured balance threshold; it is left as it is and listed
+		// as an open item in the PR.
+		s.setClineWalletLimit(WithAutoPauseExempt(ctx), account, clineCreditsRateLimitKey, fallback,
 			fmt.Sprintf("%s: balance %.4g USD below threshold %.2f", clineCreditsLowReason, balance.Balance, threshold), now)
 	case account.isRateLimitActiveForKey(clineCreditsRateLimitKey):
 		reason := account.modelRateLimitReason(clineCreditsRateLimitKey)
@@ -359,6 +362,7 @@ func clinePassWalletState(subscribed bool, tiers []CNQuotaTier, now, fallback ti
 
 // setClineWalletLimit 写钱包冷却；until 不晚于 now 时即解除。
 func (s *CNProviderQuotaService) setClineWalletLimit(ctx context.Context, account *Account, scope string, until time.Time, reason string, now time.Time) {
+	until = CapAutoPauseUntilCtx(ctx, now, until) // GATEX-HOOK: gatex_auto_pause.go
 	setAccountModelRateLimitSnapshot(account, scope, until, reason, now)
 	if err := s.accountRepo.SetModelRateLimit(ctx, account.ID, scope, until, reason); err != nil {
 		slog.Warn("cline_wallet_limit_set_failed", "account_id", account.ID, "scope", scope, "error", err)

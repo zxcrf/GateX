@@ -307,7 +307,7 @@ func (s *pgStore) deleteTemplate(ctx context.Context, id int64) error {
 const queueSelectCols = `q.id, q.code, q.name, q.description, q.template_id, COALESCE(t.code, ''), COALESCE(t.name, ''),
   q.priority, q.max_wait_seconds, q.overflow_mode, q.min_pct, q.max_pct, q.hard_reserve, q.per_key_max,
   q.routing_policy_id, COALESCE(p.code, ''), COALESCE(p.name, ''),
-  q.profile_isl, q.profile_osl, q.profile_cache_hit_pct, q.enabled, q.is_default,
+  q.profile_isl, q.profile_osl, q.profile_cache_hit_pct, q.billing_multiplier::float8, q.enabled, q.is_default,
   CASE WHEN q.is_default THEN (
     SELECT COUNT(*)
     FROM api_keys k
@@ -333,7 +333,7 @@ func scanQueue(r interface{ Scan(...any) error }) (Queue, error) {
 		&q.ID, &q.Code, &q.Name, &q.Description, &tplID, &q.TemplateCode, &q.TemplateName,
 		&q.Priority, &q.MaxWaitSeconds, &q.OverflowMode, &q.MinPct, &q.MaxPct, &q.HardReserve, &q.PerKeyMax,
 		&polID, &q.RoutingPolicyCode, &q.RoutingPolicyName,
-		&q.ProfileISL, &q.ProfileOSL, &q.ProfileCacheHit, &q.Enabled, &q.IsDefault,
+		&q.ProfileISL, &q.ProfileOSL, &q.ProfileCacheHit, &q.BillingMultiplier, &q.Enabled, &q.IsDefault,
 		&q.BoundKeyCount, &q.CreatedAt, &q.UpdatedAt,
 	)
 	if tplID.Valid {
@@ -629,15 +629,15 @@ INSERT INTO gatex_qos_queues (
   code, name, description, template_id, priority, max_wait_seconds, overflow_mode,
   min_pct, max_pct, hard_reserve, per_key_max, routing_policy_id,
   profile_isl, profile_osl, profile_cache_hit_pct, enabled, is_default,
-  created_by_member_id, updated_by_member_id
+  created_by_member_id, updated_by_member_id, billing_multiplier
 )
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,FALSE,$17,$17)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,FALSE,$17,$17,COALESCE($18::numeric, 1.00))
 RETURNING id`,
 		in.Code, in.Name, in.Description, nullableIDPtr(in.TemplateID),
 		in.Priority, in.MaxWaitSeconds, in.OverflowMode,
 		in.MinPct, in.MaxPct, in.HardReserve, in.PerKeyMax, nullableIDPtr(in.RoutingPolicyID),
 		in.ProfileISL, in.ProfileOSL, in.ProfileCacheHit, enabled,
-		nullableID(actorMemberID),
+		nullableID(actorMemberID), in.BillingMultiplier,
 	).Scan(&id)
 	if err != nil {
 		return nil, mapQoSPG(err)
@@ -722,13 +722,14 @@ UPDATE gatex_qos_queues SET
   priority = $6, max_wait_seconds = $7, overflow_mode = $8,
   min_pct = $9, max_pct = $10, hard_reserve = $11, per_key_max = $12,
   routing_policy_id = $13, profile_isl = $14, profile_osl = $15,
-  profile_cache_hit_pct = $16, updated_by_member_id = $17, updated_at = NOW()
+  profile_cache_hit_pct = $16, updated_by_member_id = $17,
+  billing_multiplier = COALESCE($18::numeric, billing_multiplier), updated_at = NOW()
 WHERE id = $1`,
 		id, nextCode, in.Name, in.Description, nullableIDPtr(in.TemplateID),
 		in.Priority, in.MaxWaitSeconds, in.OverflowMode,
 		nextMin, in.MaxPct, in.HardReserve, in.PerKeyMax,
 		nullableIDPtr(in.RoutingPolicyID), in.ProfileISL, in.ProfileOSL,
-		in.ProfileCacheHit, nullableID(actorMemberID),
+		in.ProfileCacheHit, nullableID(actorMemberID), in.BillingMultiplier,
 	); err != nil {
 		return nil, mapQoSPG(err)
 	}

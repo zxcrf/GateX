@@ -178,7 +178,7 @@ func (s *OpenAIGatewayService) tempUnscheduleOpenAITransportError(ctx context.Co
 	if s.cfg != nil && s.cfg.Gateway.DisableOpenAITransportErrorCooldown {
 		return
 	}
-	until := time.Now().Add(openAITransportErrorTempUnschedDuration)
+	until := CapAutoPauseUntil(time.Now(), time.Now().Add(openAITransportErrorTempUnschedDuration)) // GATEX-HOOK: gatex_auto_pause.go
 	reason := "upstream transport error (proxy/network): " + safeErr
 
 	// Immediate in-memory block so this process skips the account until the

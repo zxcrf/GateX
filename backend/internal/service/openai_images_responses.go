@@ -2101,7 +2101,7 @@ func (s *OpenAIGatewayService) coolOpenAIImagesOAuthTool(ctx context.Context, ac
 			cooldown = time.Duration(settings.CooldownMinutes) * time.Minute
 		}
 	}
-	resetAt := time.Now().Add(cooldown)
+	resetAt := CapAutoPauseUntil(time.Now(), time.Now().Add(cooldown)) // GATEX-HOOK: gatex_auto_pause.go
 	if err := s.accountRepo.SetModelRateLimit(stateCtx, account.ID, openAIImageGenerationRateLimitKey, resetAt, openAIImagesOAuthUnavailableReason); err != nil {
 		logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Images OAuth tool cooldown write failed account_id=%d error=%v", account.ID, err)
 		return

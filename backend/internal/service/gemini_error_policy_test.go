@@ -802,7 +802,8 @@ func TestHandleGeminiUpstreamError_APIKeyFallbackStillPSTMidnight(t *testing.T) 
 
 	require.Equal(t, 1, repo.rateLimitCalls)
 	require.Equal(t, int64(603), repo.lastRateLimitID)
-	expected := time.Unix(*nextGeminiDailyResetUnix(), 0)
+	// GateX: the PST-midnight reset is capped at 5 minutes (gatex_auto_pause.go).
+	expected := CapAutoPauseUntil(time.Now(), time.Unix(*nextGeminiDailyResetUnix(), 0))
 	require.WithinDuration(t, expected, repo.lastRateLimitReset, 5*time.Second)
 }
 
@@ -863,7 +864,8 @@ func TestHandleGeminiUpstreamError_ThirdPartyAPIKey429(t *testing.T) {
 			require.Equal(t, 1, repo.rateLimitCalls)
 			require.Equal(t, int64(700), repo.lastRateLimitID)
 			if tt.pstNight {
-				expected := time.Unix(*nextGeminiDailyResetUnix(), 0)
+				// GateX: the PST-midnight reset is capped at 5 minutes (gatex_auto_pause.go).
+				expected := CapAutoPauseUntil(time.Now(), time.Unix(*nextGeminiDailyResetUnix(), 0))
 				require.WithinDuration(t, expected, repo.lastRateLimitReset, 5*time.Second)
 				return
 			}

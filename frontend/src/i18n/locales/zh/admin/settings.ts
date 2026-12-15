@@ -1095,7 +1095,7 @@ export default {
         enabled: '启用过载冷却',
         enabledHint: '收到 529 错误时暂停该账号的调度，冷却后自动恢复',
         cooldownMinutes: '冷却时长（分钟）',
-        cooldownMinutesHint: '账号暂停调度的持续时间（1-120 分钟）',
+        cooldownMinutesHint: '账号暂停调度的持续时间（1-120 分钟）；系统自动暂停最长 5 分钟，超过 5 分钟按 5 分钟执行',
         saved: '过载冷却设置保存成功',
         saveFailed: '保存过载冷却设置失败'
       },
@@ -1105,7 +1105,7 @@ export default {
         enabled: '启用 429 默认回避',
         enabledHint: '收到无重置时间的 429 时暂停该账号调度，冷却后自动恢复',
         cooldownSeconds: '回避时长（秒）',
-        cooldownSecondsHint: '默认回避持续时间（1-7200 秒）；上游返回明确 reset 时仍优先使用上游时间',
+        cooldownSecondsHint: '默认回避持续时间（1-7200 秒）；上游返回明确 reset 时仍优先使用上游时间；系统自动暂停最长 5 分钟（300 秒），超过按 5 分钟执行',
         saved: '429 默认回避设置保存成功',
         saveFailed: '保存 429 默认回避设置失败'
       },
@@ -1122,7 +1122,7 @@ export default {
         actionNone: '不处理',
         actionHint: '超时后对账户执行的操作',
         tempUnschedMinutes: '暂停时长（分钟）',
-        tempUnschedMinutesHint: '临时不可调度的持续时间（1-60分钟）',
+        tempUnschedMinutesHint: '临时不可调度的持续时间（1-60分钟）；系统自动暂停最长 5 分钟，超过 5 分钟按 5 分钟执行',
         thresholdCount: '触发阈值（次数）',
         thresholdCountHint: '累计超时多少次后触发处理（1-10次）',
         thresholdWindowMinutes: '阈值窗口（分钟）',

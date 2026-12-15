@@ -117,6 +117,8 @@ func (s *RateLimitService) handleCommandCodeUsageError(
 		if until == nil {
 			return false, false
 		}
+		capped := CapAutoPauseUntil(now, *until) // GATEX-HOOK: gatex_auto_pause.go
+		until = &capped
 		reason := commandCodeUsageLimitReason
 		if msg := strings.TrimSpace(upstreamMsg); msg != "" {
 			reason += ": " + msg
@@ -155,6 +157,8 @@ func (s *RateLimitService) handleCommandCodeSpendLimit(ctx context.Context, acco
 			next := now.Add(fallback)
 			until = &next
 		}
+		capped := CapAutoPauseUntil(now, *until) // GATEX-HOOK: gatex_auto_pause.go
+		until = &capped
 		if err := s.accountRepo.SetModelRateLimit(ctx, account.ID, modelKey, *until, commandCodeSpendLimitReason); err != nil {
 			slog.Warn("command_code_spend_limit_set_failed", "account_id", account.ID, "model", modelKey, "error", err)
 		}
@@ -165,6 +169,7 @@ func (s *RateLimitService) handleCommandCodeSpendLimit(ctx context.Context, acco
 	if reset != nil && reset.Before(until) {
 		until = *reset
 	}
+	until = CapAutoPauseUntil(now, until) // GATEX-HOOK: gatex_auto_pause.go
 	s.notifyAccountSchedulingBlocked(account, until, commandCodeSpendLimitReason)
 	if err := s.accountRepo.SetTempUnschedulable(ctx, account.ID, until, commandCodeSpendLimitReason); err != nil {
 		slog.Warn("command_code_spend_limit_set_failed", "account_id", account.ID, "error", err)
