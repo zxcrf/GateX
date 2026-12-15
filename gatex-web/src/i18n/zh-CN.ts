@@ -88,6 +88,7 @@ export default {
     limits: '限流策略',
     billing: '账单 & 充值',
     planSubscriptions: '套餐订购',
+    usagePivot: '用量透视',
     finops: 'FinOps',
     platformAccounts: '模型供应商',
     platformSettings: '系统设置',

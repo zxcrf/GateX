@@ -3,6 +3,7 @@ import catalogAdmin, { catalogApiErrors } from './catalog-zh-CN'
 import finops from './finops-zh-CN'
 import higress from './higress-zh-CN'
 import modelGrants from './modelGrants-zh-CN'
+import pivot from './pivot-zh-CN'
 import qos, { qosApiErrors } from './qos-zh-CN'
 import routing from './routing-zh-CN'
 import routingPolicies, { routingPolicyApiErrors } from './routingPolicies-zh-CN'
@@ -23,6 +24,7 @@ export const i18n = createI18n({
       catalogAdmin,
       modelGrants,
       usageAll,
+      pivot,
       higress,
       finops
     }

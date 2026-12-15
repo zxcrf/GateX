@@ -57,7 +57,7 @@ describe('AppSidebar menu per role (v1-plan section 2)', () => {
     expect(sections()).toEqual(['总览', '模型服务', '用量与计费', '团队'])
     // one 仪表盘 entry (no separate 工作台), opening on 团队
     // 限流策略 is the platform administrator's: a team administrator sets a member's limits on 团队管理 → 成员
-    expect(labels()).toEqual(['仪表盘', 'API 密钥', '模型目录', '调用明细', '账单 & 充值', '团队管理', '模型授权'])
+    expect(labels()).toEqual(['仪表盘', 'API 密钥', '模型目录', '调用明细', '用量透视', '账单 & 充值', '团队管理', '模型授权'])
     expect($$('nav a').find((a) => a.textContent!.trim() === '模型授权')!.getAttribute('href')).toBe('/team/model-grants')
     expect($$('nav a').find((a) => a.textContent!.trim() === '仪表盘')!.getAttribute('href')).toBe('/team/dashboard')
     expect($$('[data-test=external-mark]')).toHaveLength(0)
@@ -71,7 +71,7 @@ describe('AppSidebar menu per role (v1-plan section 2)', () => {
     expect(labels()).toEqual([
       '仪表盘', '运维监控', 'API 密钥',
       '模型供应商', '模型目录', '资源队列', '调度策略', '限流策略',
-      '调用明细', '账单 & 充值', '套餐订购', 'FinOps',
+      '调用明细', '用量透视', '账单 & 充值', '套餐订购', 'FinOps',
       '团队管理', '模型授权',
       '用户管理', '公告管理', '审计日志', '用量审计', '系统状态', '系统设置'
     ])
@@ -103,7 +103,7 @@ describe('AppSidebar menu per role (v1-plan section 2)', () => {
     const { answered } = await open('admin@gatex.dev', 0, '/dashboard', () => setMockFlags({ model_plaza_enabled: false, ops_monitoring_enabled: false }))
     await answered()
     await settled()
-    expect(labels()).toHaveLength(20)
+    expect(labels()).toHaveLength(21)
     expect(labels()).toEqual(expect.arrayContaining(['运维监控', '模型目录', '系统设置']))
   })
 })

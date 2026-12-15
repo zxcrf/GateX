@@ -21,13 +21,13 @@ describe('visibleMenu (docs/gatex/v1-plan.md section 2)', () => {
   })
 
   it('a team admin adds 限流策略 and 团队管理 and nothing that has no page', () => {
-    expect(keys(['team_admin'])).toEqual(['overview', 'dashboard', 'keys', 'models', 'catalog', 'billing', 'usage', 'bills', 'team', 'team-manage', 'model-grants'])
+    expect(keys(['team_admin'])).toEqual(['overview', 'dashboard', 'keys', 'models', 'catalog', 'billing', 'usage', 'pivot', 'bills', 'team', 'team-manage', 'model-grants'])
   })
 
   it('a platform admin (who is also a team admin) sees every section; there is no 高级控制台 section', () => {
     expect(sections(['platform_admin', 'team_admin'])).toEqual(['overview', 'models', 'billing', 'team', 'system'])
     expect(keys(['platform_admin', 'team_admin'], ALL)).toEqual(
-      expect.arrayContaining(['dashboard', 'p-ops', 'keys', 'p-accounts', 'p-models', 'p-qos-queues', 'p-routing-policies', 'limits', 'usage', 'bills', 'team-manage', 'model-grants', 'p-people', 'p-announcements', 'p-audit', 'p-usage-audit', 'p-system', 'p-settings', 'p-higress-import'])
+      expect.arrayContaining(['dashboard', 'p-ops', 'keys', 'p-accounts', 'p-models', 'p-qos-queues', 'p-routing-policies', 'limits', 'usage', 'pivot', 'bills', 'team-manage', 'model-grants', 'p-people', 'p-announcements', 'p-audit', 'p-usage-audit', 'p-system', 'p-settings', 'p-higress-import'])
     )
     expect(keys(['platform_admin', 'team_admin'], ALL)).not.toContain('console')
   })
@@ -132,12 +132,18 @@ describe('visibleMenu (docs/gatex/v1-plan.md section 2)', () => {
 
   it('团队用量 is gone: team roles get 仪表盘 under 总览 (opening on 团队), and 调用明细 is one entry for all of its scopes', () => {
     const team = visibleMenu(menu, ['team_admin'])
-    expect(team.find((s) => s.key === 'billing')!.children!.map((c) => c.key)).toEqual(['usage', 'bills'])
+    expect(team.find((s) => s.key === 'billing')!.children!.map((c) => c.key)).toEqual(['usage', 'pivot', 'bills'])
     const dash = team.find((s) => s.key === 'overview')!.children!.find((c) => c.key === 'dashboard')!
     expect(dash.to).toBe('/team/dashboard')
     const usage = menu.flatMap((s) => s.children ?? []).find((i) => i.key === 'usage')!
     expect(usage.activeFor).toEqual(['/usage'])
     expect(flat(menu).map((i) => i.key)).not.toContain('team-usage')
+  })
+
+  it('用量透视 is one entry for the team and platform administrators, after 调用明细', () => {
+    const entry = menu.flatMap((s) => s.children ?? []).find((i) => i.key === 'pivot')!
+    expect(entry).toMatchObject({ to: '/pivot', labelKey: 'nav.usagePivot', roles: ['team_admin', 'platform_admin'] })
+    for (const role of [['team_member'], []] as Role[][]) expect(keys(role)).not.toContain('pivot')
   })
 
   it('anonymous sees only what has no role', () => {
@@ -154,7 +160,7 @@ describe('visibleMenu (docs/gatex/v1-plan.md section 2)', () => {
 
   it('FinOps (bill, utilisation and advice of the GPU fleet) is the last entry of 用量与计费, for the platform administrator only', () => {
     const billing = visibleMenu(menu, ['platform_admin', 'team_admin']).find((s) => s.key === 'billing')!
-    expect(billing.children!.map((c) => c.key)).toEqual(['usage', 'bills', 'p-subscriptions', 'p-finops'])
+    expect(billing.children!.map((c) => c.key)).toEqual(['usage', 'pivot', 'bills', 'p-subscriptions', 'p-finops'])
     expect(billing.children!.find((c) => c.key === 'p-finops')).toMatchObject({ to: '/platform/finops', labelKey: 'nav.finops', roles: ['platform_admin'] })
     for (const role of [['team_member'], ['team_admin'], []] as Role[][]) expect(keys(role)).not.toContain('p-finops')
   })
