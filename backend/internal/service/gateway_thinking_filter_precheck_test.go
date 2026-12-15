@@ -76,13 +76,28 @@ func signedThinkingHistoryBody() []byte {
 
 func TestFilterThinkingBlocksSignedHistorySkipsDecode(t *testing.T) {
 	body := signedThinkingHistoryBody()
-	allocs := testing.AllocsPerRun(5, func() {
+	allocs := lowestAllocsPerRun(10, 5, func() {
 		got := filterThinkingBlocksInternal(body, false)
 		if &got[0] != &body[0] {
 			t.Fatal("valid signed history must be returned unchanged")
 		}
 	})
+	// The decoding path allocates about 10,000 objects per call for this body.
 	require.Less(t, allocs, float64(16), "allocs: %v", allocs)
+}
+
+// lowestAllocsPerRun returns the lowest of several testing.AllocsPerRun
+// samples. AllocsPerRun counts the mallocs of the whole process, so a sample
+// also holds whatever goroutines left running by earlier tests in the package
+// allocated meanwhile. That noise only adds to a sample and does not land in
+// every one, so the lowest sample is the cost of f; an f that allocates still
+// does so in every sample.
+func lowestAllocsPerRun(samples, runs int, f func()) float64 {
+	lowest := testing.AllocsPerRun(runs, f)
+	for i := 1; i < samples; i++ {
+		lowest = min(lowest, testing.AllocsPerRun(runs, f))
+	}
+	return lowest
 }
 
 func FuzzThinkingBlocksNeedFiltering(f *testing.F) {

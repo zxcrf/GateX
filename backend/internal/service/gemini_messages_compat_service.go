@@ -3189,7 +3189,7 @@ func (s *GeminiMessagesCompatService) handleGeminiUpstreamError(ctx context.Cont
 			if s.rateLimitService != nil {
 				cooldown = s.rateLimitService.GeminiCooldown(ctx, account)
 			}
-			ra = time.Now().Add(cooldown)
+			ra = CapAutoPauseUntil(time.Now(), time.Now().Add(cooldown)) // GATEX-HOOK: gatex_auto_pause.go
 			if isCodeAssist {
 				logger.LegacyPrintf("service.gemini_messages_compat", "[Gemini 429] Account %d (Code Assist, tier=%s, project=%s) rate limited, cooldown=%v", account.ID, tierID, projectID, time.Until(ra).Truncate(time.Second))
 			} else {
@@ -3208,8 +3208,9 @@ func (s *GeminiMessagesCompatService) handleGeminiUpstreamError(ctx context.Cont
 		} else {
 			// API Key / AI Studio OAuth: PST 午夜
 			if ts := nextGeminiDailyResetUnix(); ts != nil {
-				ra = time.Unix(*ts, 0)
-				logger.LegacyPrintf("service.gemini_messages_compat", "[Gemini 429] Account %d (API Key/AI Studio, type=%s) rate limited, reset at PST midnight (%v)", account.ID, account.Type, ra)
+				// GATEX-HOOK: gatex_auto_pause.go — the PST-midnight reset is capped at 5 minutes.
+				ra = CapAutoPauseUntil(time.Now(), time.Unix(*ts, 0))
+				logger.LegacyPrintf("service.gemini_messages_compat", "[Gemini 429] Account %d (API Key/AI Studio, type=%s) rate limited until %v (PST midnight reset, capped at 5m)", account.ID, account.Type, ra)
 			} else {
 				// 兜底：5 分钟
 				ra = time.Now().Add(5 * time.Minute)
@@ -3221,7 +3222,7 @@ func (s *GeminiMessagesCompatService) handleGeminiUpstreamError(ctx context.Cont
 	}
 
 	// 使用解析到的重置时间
-	resetTime := time.Unix(*resetAt, 0)
+	resetTime := CapAutoPauseUntil(time.Now(), time.Unix(*resetAt, 0)) // GATEX-HOOK: gatex_auto_pause.go
 	_ = s.accountRepo.SetRateLimited(ctx, account.ID, resetTime)
 	logger.LegacyPrintf("service.gemini_messages_compat", "[Gemini 429] Account %d rate limited until %v (oauth_type=%s, tier=%s)",
 		account.ID, resetTime, oauthType, tierID)
@@ -3255,7 +3256,7 @@ func isVertexSharedCapacity429(body []byte) bool {
 // 只认响应里显式给出的重试时间，否则走全局 429 兜底冷却。
 func (s *GeminiMessagesCompatService) handleGeminiThirdParty429(ctx context.Context, account *Account, body []byte) {
 	if resetAt := parseGeminiRetryDelayResetTime(body); resetAt != nil {
-		resetTime := time.Unix(*resetAt, 0)
+		resetTime := CapAutoPauseUntil(time.Now(), time.Unix(*resetAt, 0)) // GATEX-HOOK: gatex_auto_pause.go
 		_ = s.accountRepo.SetRateLimited(ctx, account.ID, resetTime)
 		logger.LegacyPrintf("service.gemini_messages_compat", "[Gemini 429] Account %d (third-party API Key) rate limited until %v", account.ID, resetTime)
 		return

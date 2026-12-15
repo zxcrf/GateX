@@ -66,7 +66,8 @@ func TestRateLimitService_HandleUpstreamError_ModelNotFoundUsesModelRateLimit(t 
 	require.Equal(t, account.ID, call.accountID)
 	require.Equal(t, "gpt-5.4", call.scope)
 	require.Equal(t, upstreamModelNotFoundReason, call.reason)
-	require.WithinDuration(t, time.Now().Add(upstreamModelNotFoundCooldown), call.resetAt, 5*time.Second)
+	// GateX: the 30-minute cooldown is capped at 5 minutes (gatex_auto_pause.go).
+	require.WithinDuration(t, time.Now().Add(AutoPauseMaxDuration), call.resetAt, 5*time.Second)
 }
 
 func TestRateLimitService_HandleUpstreamError_APIKeyModel401UsesModelRateLimit(t *testing.T) {
@@ -131,10 +132,12 @@ func TestRateLimitService_HandleUpstreamError_Bare404UsesModelScopedTempUnschedu
 	call := repo.modelRateLimitCalls[0]
 	require.Equal(t, account.ID, call.accountID)
 	require.Equal(t, "gpt-5.4", call.scope)
-	require.WithinDuration(t, time.Now().Add(10*time.Minute), call.resetAt, 5*time.Second)
+	// GateX: the 10-minute rule is capped at 5 minutes (gatex_auto_pause.go).
+	require.WithinDuration(t, time.Now().Add(AutoPauseMaxDuration), call.resetAt, 5*time.Second)
 
 	var state TempUnschedState
 	require.NoError(t, json.Unmarshal([]byte(call.reason), &state))
+	require.Equal(t, call.resetAt.Unix(), state.UntilUnix)
 	require.Equal(t, http.StatusNotFound, state.StatusCode)
 	require.Equal(t, "not found", state.MatchedKeyword)
 }
@@ -363,7 +366,8 @@ func TestRateLimitService_HandleUpstreamError_CodexPlanGatedModelUsesModelRateLi
 	require.Equal(t, account.ID, call.accountID)
 	require.Equal(t, "gpt-5.6-sol", call.scope)
 	require.Equal(t, upstreamCodexPlanGatedModelReason, call.reason)
-	require.WithinDuration(t, time.Now().Add(upstreamCodexPlanGatedModelCooldown), call.resetAt, 5*time.Second)
+	// GateX: the 30-minute cooldown is capped at 5 minutes (gatex_auto_pause.go).
+	require.WithinDuration(t, time.Now().Add(AutoPauseMaxDuration), call.resetAt, 5*time.Second)
 }
 
 func TestRateLimitService_HandleUpstreamError_CodexPlanGatedModelRespectsModelMapping(t *testing.T) {

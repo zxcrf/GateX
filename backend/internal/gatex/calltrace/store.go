@@ -48,7 +48,7 @@ func (s *Store) BatchInsert(ctx context.Context, records []*TraceRecord) error {
 		return nil
 	}
 	var b strings.Builder
-	b.WriteString(`INSERT INTO gatex_call_traces
+	_, _ = b.WriteString(`INSERT INTO gatex_call_traces
 		(request_id, native_user_id, api_key_id, group_id, requested_model, routing_mode, status_code, total_ms, trace_json, created_at)
 		VALUES `)
 	args := make([]any, 0, len(records)*10)
@@ -72,7 +72,7 @@ func (s *Store) BatchInsert(ctx context.Context, records []*TraceRecord) error {
 			createdAt = time.Now().UTC()
 		}
 		if valid > 0 {
-			b.WriteByte(',')
+			_ = b.WriteByte(',')
 		}
 		base := valid*10 + 1
 		fmt.Fprintf(&b, "($%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d)",
@@ -94,7 +94,7 @@ func (s *Store) BatchInsert(ctx context.Context, records []*TraceRecord) error {
 	if valid == 0 {
 		return nil
 	}
-	b.WriteString(" ON CONFLICT (request_id) DO NOTHING")
+	_, _ = b.WriteString(" ON CONFLICT (request_id) DO NOTHING")
 	_, err := s.db.ExecContext(ctx, b.String(), args...)
 	return err
 }

@@ -52,7 +52,9 @@ func TestGateXFrontend_PortalConfigDerivedAndOverrideWins(t *testing.T) {
 	assert.NotContains(t, w.Body.String(), "/portal/gatex")
 }
 
-func TestGateXFrontend_PortalConfigUnchangedWithoutOverrides(t *testing.T) {
+// Without the env the derived scheme still applies, with the default three values (/portal, /gatex, /aistack):
+// portal.config.json carries no path fields of its own any more (portalPathOverrides).
+func TestGateXFrontend_PortalConfigDefaultsWithoutOverrides(t *testing.T) {
 	t.Setenv("PORTAL_CONTEXT_PATH", "")
 	t.Setenv("AISTACK_CONTEXT_PATH", "")
 
@@ -63,8 +65,9 @@ func TestGateXFrontend_PortalConfigUnchangedWithoutOverrides(t *testing.T) {
 
 	w := gxGet(r, "/gatex/portal.config.json")
 	assert.Equal(t, 200, w.Code)
-	assert.Contains(t, w.Body.String(), `"routePrefix":"/app/gatex"`)
-	assert.NotContains(t, w.Body.String(), "/portal/gatex")
+	assert.Contains(t, w.Body.String(), `"routePrefix":"/portal/gatex"`)
+	assert.Contains(t, w.Body.String(), `"routePrefix":"/portal/aistack"`)
+	assert.NotContains(t, w.Body.String(), "/app/gatex")
 }
 
 func TestGateXFrontend_DerivedPortalDeepLinkServed(t *testing.T) {

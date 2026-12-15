@@ -409,6 +409,30 @@ func TestAuthorizationMatrix(t *testing.T) {
 		}
 	}
 
+	// Key 应用名: the owner names their own key (a plain member included); an
+	// administrator the keys of the members in scope; anyone else is told the
+	// key does not exist (not forbidden: a key id must not reveal its owner).
+	for _, ac := range actors {
+		for _, tn := range []string{"A", "A1", "B"} {
+			t.Run(fmt.Sprintf("member/SetKeyApp/%s/%s", ac.name, tn), func(t *testing.T) {
+				target := tr.mem[codeOf[tn]]
+				want := expectation(ac, domain.InScope(ac.a.Scope(), scope[tn]), false, false, "")
+				if ac.name == "member-A" {
+					want = notFound
+					if target.ID == ac.a.MemberID() {
+						want = ok
+					}
+				}
+				_, err := e.svc.SetKeyApp(context.Background(), ac.a, e.keyOf(target.NativeUserID), "工单系统")
+				require.Equal(t, want, classify(err))
+			})
+		}
+		t.Run("member/OwnKeyApps/"+ac.name, func(t *testing.T) {
+			_, err := e.svc.OwnKeyApps(context.Background(), ac.a)
+			require.NoError(t, err, "everyone reads the names of their own keys")
+		})
+	}
+
 	// ListTeams: members get nothing; admins see exactly their subtree.
 	for _, ac := range actors {
 		t.Run("teams/ListTeams/"+ac.name, func(t *testing.T) {
@@ -463,7 +487,7 @@ func TestAuthorizationMatrix(t *testing.T) {
 	// listed as exempt) so a new operation cannot ship without an isolation case.
 	covered := map[string]bool{"ListPeople": true, "SetPersonStatus": true, "ResetPersonPassword": true,
 		"ListPersonMemberships": true, "ForceLogoutPerson": true, "CreatePerson": true, "DeletePerson": true, "SettleMember": true, "ResolveNativeUsers": true, "SearchNativeUsers": true, "ListAllTransfers": true, "ListLeftovers": true,
-		"ListOwnTransfers": true, "Reconcile": true, "ReconcileWith": true, "Context": true, "ListTeams": true, "ListTeamSummaries": true}
+		"ListOwnTransfers": true, "SetKeyApp": true, "OwnKeyApps": true, "Reconcile": true, "ReconcileWith": true, "Context": true, "ListTeams": true, "ListTeamSummaries": true}
 	for _, op := range teamOps() {
 		covered[methodOf[op.name]] = true
 	}

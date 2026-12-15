@@ -573,9 +573,10 @@ func (c *GatexCallTraceCollector) buildSummaryLocked() {
 	}
 	if s.Stage3 != nil && s.Stage3.Mode != "" && s.Stage3.Mode != "off" {
 		col := "#10b981"
-		if s.Stage3.Tone == "warn" {
+		switch s.Stage3.Tone {
+		case "warn":
 			col = "#f59e0b"
-		} else if s.Stage3.Tone == "err" {
+		case "err":
 			col = "#dc2626"
 		}
 		tl = append(tl, GatexTraceTimelineSeg{Label: "准入预检", Ms: s.Stage3.DurationMs, Color: col})
@@ -608,13 +609,14 @@ func (c *GatexCallTraceCollector) buildSummaryLocked() {
 		hasFail := false
 		for _, a := range s.Stage5.Attempts {
 			col := "#10b981"
-			if a.Kind == "fail" {
+			switch a.Kind {
+			case "fail":
 				col = "#ef4444"
 				hasFail = true
-			} else if a.Kind == "veto" {
+			case "veto":
 				col = "#f59e0b"
 				hasFail = true
-			} else if a.Kind == "cancel" {
+			case "cancel":
 				col = "#64748b"
 			}
 			tl = append(tl, GatexTraceTimelineSeg{

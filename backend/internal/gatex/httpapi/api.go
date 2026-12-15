@@ -105,8 +105,14 @@ type Deps struct {
 	// LogMirror backs GET/PUT/DELETE /admin/log-mirror and POST
 	// /admin/log-mirror/test. Optional: without it the routes are not mounted.
 	LogMirror LogMirror
+	// TaskTag backs GET/PUT/DELETE /admin/task-tag (系统设置 · 任务打标) and
+	// gives the dashboard's per-application view its minimum sample.
+	// Optional: without it the routes are not mounted.
+	TaskTag TaskTag
 	// HigressImport backs /admin/higress-import (carrying a Higress gateway's
-	// consumers over). Optional: without it the routes are not mounted.
+	// consumers over). Optional: nil while the gatex.higress_import.enabled
+	// setting is off; the routes are then not mounted and the team context
+	// reports higress_import false.
 	HigressImport HigressImport
 	// SystemSettings backs GET/PATCH /admin/settings. Optional: without it the
 	// routes are not mounted.
@@ -221,6 +227,10 @@ func (a *API) Register(r gin.IRouter) {
 	tm.GET("/me/transfers", a.ownTransfers)
 	// What GateX adds to the caller's own usage rows (upstream's GET /usage).
 	tm.GET("/me/usage-extras", a.ownUsageExtras)
+	// Key 应用名: the owner names their own keys; an administrator the keys in
+	// scope (teamsvc.SetKeyApp decides).
+	tm.GET("/me/key-apps", a.ownKeyApps)
+	tm.PUT("/keys/:id/app", a.putKeyApp)
 	// The aliases (映射) the caller may call, for the model plaza (模型目录).
 	if a.d.Grants != nil {
 		tm.GET("/me/model-aliases", a.ownModelAliases)
@@ -246,6 +256,7 @@ func (a *API) Register(r gin.IRouter) {
 	mgr.GET("/teams/:id/usage/trend", a.d.Heavy, a.usageTrend)
 	mgr.GET("/teams/:id/usage/models", a.d.Heavy, a.usageModels)
 	mgr.GET("/teams/:id/usage/ranking", a.d.Heavy, a.teamRanking)
+	mgr.GET("/teams/:id/usage/pivot", a.d.Heavy, a.teamPivot)
 	mgr.GET("/teams/:id/usage-records", a.d.Heavy, a.usageRecords)
 	mgr.GET("/teams/:id/usage-records/summary", a.d.Heavy, a.usageRecordsSummary)
 	mgr.GET("/usage-records/:id", a.usageRecord)
@@ -307,6 +318,11 @@ func (a *API) Register(r gin.IRouter) {
 		ad.DELETE("/log-mirror", a.deleteLogMirror)
 		ad.POST("/log-mirror/test", a.testLogMirror)
 	}
+	if a.d.TaskTag != nil {
+		ad.GET("/task-tag", a.getTaskTag)
+		ad.PUT("/task-tag", a.putTaskTag)
+		ad.DELETE("/task-tag", a.deleteTaskTag)
+	}
 	a.registerHigressImport(ad)
 	if a.d.SystemSettings != nil {
 		ad.GET("/settings", a.getSystemSettings)
@@ -347,11 +363,15 @@ func (a *API) Register(r gin.IRouter) {
 	ad.GET("/dashboard/latency-trend", a.d.Heavy, a.dashboardLatencyTrend)
 	ad.GET("/dashboard/usage-trend", a.d.Heavy, a.dashboardUsageTrend)
 	ad.GET("/dashboard/models", a.d.Heavy, a.dashboardModels)
+	ad.GET("/dashboard/tasks", a.d.Heavy, a.dashboardTasks)
+	ad.GET("/dashboard/tasks/breakdown", a.d.Heavy, a.dashboardTaskBreakdown)
+	ad.GET("/dashboard/tasks/apps", a.d.Heavy, a.dashboardTaskApps)
 	ad.GET("/dashboard/model-providers", a.d.Heavy, a.modelProviders)
 	ad.GET("/dashboard/model-providers/:account_id", a.d.Heavy, a.modelProviderDetail)
 	ad.GET("/dashboard/active-members", a.d.Heavy, a.activeMembers)
 	ad.GET("/dashboard/error-summary", a.d.Heavy, a.errorSummary)
 	ad.GET("/dashboard/ranking", a.d.Heavy, a.dashboardRanking)
+	ad.GET("/dashboard/pivot", a.d.Heavy, a.dashboardPivot)
 	ad.GET("/dashboard/users/:user_id/performance", a.d.Heavy, a.userPerformance)
 	if a.d.Live != nil {
 		// Not Heavy: a few minutes of rows and a Redis read, polled by the pages.

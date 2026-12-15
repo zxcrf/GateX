@@ -15,7 +15,10 @@
   ]},
   {"key":"billing","label_key":"nav.sectionBilling","icon":"chartBar","children":[
     {"key":"usage","label_key":"nav.usage","icon":"history","path":"/app/gatex/usage","path_for":{"platform_admin":"/app/gatex/usage/all","team_admin":"/app/gatex/usage/team"},"active_for":["/app/gatex/usage"]},
-    {"key":"bills","label_key":"nav.billing","icon":"creditCard","path":"/app/gatex/billing","active_for":["/app/gatex/billing"]}
+    {"key":"pivot","label_key":"nav.usagePivot","icon":"ranking","roles":["platform_admin","team_admin"],"path":"/app/gatex/pivot","active_for":["/app/gatex/pivot"]},
+    {"key":"bills","label_key":"nav.billing","icon":"creditCard","path":"/app/gatex/billing","active_for":["/app/gatex/billing"]},
+    {"key":"p-subscriptions","label_key":"nav.planSubscriptions","icon":"tags","roles":["platform_admin"],"path":"/app/gatex/platform/subscriptions","active_for":["/app/gatex/platform/subscriptions"]},
+    {"key":"p-finops","label_key":"nav.finops","icon":"wallet","roles":["platform_admin"],"path":"/app/gatex/platform/finops","active_for":["/app/gatex/platform/finops"]}
   ]},
   {"key":"aistack-gpu-admin","label_key":"nav.aistackGpuAdmin","icon":"serverNode","children":[
     {"key":"aistack-admin-gpu-instances","label_key":"nav.aistackGpuInstances","icon":"serverNode","roles":["platform_admin"],"path":"/app/aistack/admin/gpu-instances","active_for":["/app/aistack/admin/gpu-instances"]},
@@ -63,6 +66,6 @@
     {"key":"p-system","label_key":"nav.platformSystem","icon":"serverNode","roles":["platform_admin"],"path":"/app/gatex/platform/system"},
     {"key":"p-settings","label_key":"nav.platformSettings","icon":"gear","roles":["platform_admin"],"path":"/app/gatex/platform/settings"},
     {"key":"aistack-compute-settings","label_key":"nav.aistackComputeSettings","icon":"gear","roles":["platform_admin"],"path":"/app/aistack/admin/settings","active_for":["/app/aistack/admin/settings"]},
-    {"key":"p-higress-import","label_key":"nav.higressImport","icon":"download","roles":["platform_admin"],"path":"/app/gatex/platform/higress-import"}
+    {"key":"p-higress-import","label_key":"nav.higressImport","icon":"download","roles":["platform_admin"],"capability":"gatex.higress_import","path":"/app/gatex/platform/higress-import"}
   ]}
 ]

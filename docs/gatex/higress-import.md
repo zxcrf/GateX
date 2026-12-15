@@ -4,6 +4,22 @@
 
 平台管理员在控制台「系统 → Higress 迁移」里配置对方的 MySQL 连接，点「抽取」把数据读进暂存表，处理被标记的 Key，再点「同步」写入正式数据。调用方不用换 Key。
 
+## 开关（默认关闭）
+
+这个功能默认关闭：控制台不显示「Higress 迁移」菜单，直接打开 `/platform/higress-import` 是「页面不存在」，`/api/v1/gatex/admin/higress-import` 下的接口不挂载（404）。要做迁移的现场打开配置项再重启：
+
+- `config.yaml`：`gatex.higress_import.enabled: true`
+- 或环境变量：`GATEX_HIGRESS_IMPORT_ENABLED=true`
+- k8s：在 `upgrade.env` 里写一行 `GATEX_HIGRESS_IMPORT_ENABLED=true`，执行 `./upgrade.sh`（写进 ConfigMap `gatex-config`，滚动重启）
+
+打开后每个 Pod 启动时有一行日志 `gatex.higress_import: enabled`，可以这样确认：
+
+```bash
+kubectl -n gatex logs -l app=gatex --prefix --tail=-1 | grep higress_import
+```
+
+菜单只对平台管理员显示。已经登录的平台管理员刷新一下页面就能看到。迁完把值改成 `false` 再重启即可收起：菜单消失、接口 404；暂存表和连接配置留在库里，再打开可以接着用；已经同步进来的成员、Key 和授权是正式数据，不受影响。
+
 ## 流程
 
 1. **配置**：填 Higress 的 MySQL 地址、端口、库名、账号、密码，选迁入团队和 Key 分组，保存。「测试连接」会连上去并把取数 SQL 跑一行，不保存任何东西。
@@ -48,7 +64,7 @@ GateX 的模型授权是按成员给的，不是按 Key。同一个人的多个 
 | 手机号无效 `bad_phone` | 号码不是 11 位手机号 | 同上 |
 | 关联多个用户 `multi_owner` | 同一个 Key 关联了多个手机号 | 定一个归属，填邮箱和显示名 |
 | 用户名不一致 `name_conflict` | 同一个手机号有多个用户名 | 定一个显示名 |
-| Key 格式不符 `bad_key` | 值不符合 GateX 规则（16 至 128 位，只含字母、数字、`_`、`-`） | 只能不迁移，调用方换新 Key |
+| Key 格式不符 `bad_key` | 值不符合 GateX 规则（16 至 128 位，只含字母、数字、`_`、`-`、`.`） | 只能不迁移，调用方换新 Key |
 
 常见的同步失败：
 
@@ -100,7 +116,7 @@ IP 白名单（Higress 上没有，迁移后另行配置）、限流和配额、
 
 ## 接口
 
-都在 `/api/v1/gatex/admin/higress-import` 下：
+都在 `/api/v1/gatex/admin/higress-import` 下，只在开关打开时挂载：
 
 | 方法 | 路径 | 作用 |
 |---|---|---|
@@ -119,7 +135,8 @@ IP 白名单（Higress 上没有，迁移后另行配置）、限流和配额、
 ## 实现
 
 - `backend/internal/gatex/higressimport`：`analyze.go`（归并和标记）、`config.go`（配置、校验、SQL 检查）、`source.go`（MySQL 取数）、`store.go`（暂存表）、`service.go`（抽取、处理、同步）。
-- `backend/internal/gatex/httpapi/handlers_higress_import.go`：接口；`module.go` 里接线。
+- `backend/internal/gatex/httpapi/handlers_higress_import.go`：接口；`module.go` 里接线，只在 `Options.HigressImport`（`wire.go` 读 `gatex.higress_import.enabled`）打开时构造服务、挂载接口。
+- 控制台从 `GET /api/v1/gatex/team/context` 的 `higress_import` 得知开关（只有平台管理员、且开关打开时为 `true`），据此显示菜单和放行路由（`meta.feature`）；本地存的值是旧的时，打开该页面前会再问一次服务端。
 - `backend/migrations/gatex_0026_higress_import.sql`：暂存表。
 - 同步不直接写正式表，走 `teamsvc.CreateMember`、`teamsvc.ImportKey`、`grants.Grant`，与手工操作是同一条路径。
 - 新增直接依赖 `github.com/go-sql-driver/mysql`（v1.9.0，原本已是间接依赖）。

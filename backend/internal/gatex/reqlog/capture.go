@@ -9,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/Wei-Shaw/sub2api/internal/gatex/tasktag"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	servermiddleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -125,6 +126,21 @@ type document struct {
 // tap is installed.
 func (s *Service) SetResponseSink(sink ResponseSink) { s.sink = sink }
 
+// SetTagger makes the tap label the task of every request it hands to the
+// sink (see tasktag). It must be called before the tap is installed.
+func (s *Service) SetTagger(t *tasktag.Tagger) {
+	s.tagger = t
+	if st := t.Settings(); st != nil {
+		s.reqHeaders.declared = func() []string {
+			e := st.Current()
+			if !e.Enabled {
+				return nil
+			}
+			return append(append(make([]string, 0, len(e.TitleHeaders)+len(e.RefererHeaders)), e.TitleHeaders...), e.RefererHeaders...)
+		}
+	}
+}
+
 // Tap wraps the first shared middleware of a gateway chain (ClientRequestID,
 // which runs the rest of the chain through c.Next): it tees the response while
 // the chain runs and queues one document when it returns. It never changes the
@@ -173,7 +189,7 @@ func (s *Service) Tap(inner gin.HandlerFunc) gin.HandlerFunc {
 
 // identify returns the API key and the client request id of a finished
 // request; both are needed for anything to be recorded.
-func (s *Service) identify(c *gin.Context) (*service.APIKey, string, bool) {
+func identify(c *gin.Context) (*service.APIKey, string, bool) {
 	if c.Request == nil {
 		return nil, "", false
 	}
@@ -194,7 +210,7 @@ func (s *Service) loggable(c *gin.Context, status int) (*service.APIKey, string,
 	if !s.cfg.CaptureErrors && status >= http.StatusBadRequest {
 		return nil, "", false
 	}
-	return s.identify(c)
+	return identify(c)
 }
 
 // finish records the response of a completed request and builds and queues
@@ -205,19 +221,10 @@ func (s *Service) finish(c *gin.Context, tee *teeWriter, start time.Time, bodyDe
 	status := tee.Status()
 	completedAt := time.Now()
 	if s.sink != nil {
-		// The response id and the status are metadata of the call, recorded
-		// whatever becomes of the document (capture_errors included). Nothing
-		// written yet and gin's default status: no status was answered (the
-		// client is usually gone), so none is recorded. A status the chain set
-		// without a body (c.Status(204)) is what gin sends after it: kept.
-		if apiKey, id, ok := s.identify(c); ok {
-			answered := status
-			if !tee.Written() && status == http.StatusOK {
-				answered = 0
-			}
-			s.sink.Record(ResponseRecord{RequestID: requestIDPrefix + id, APIKeyID: apiKey.ID,
-				ResponseID: resp.responseID, StatusCode: answered, At: completedAt})
-		}
+		// The response id, the status and whether the client left are
+		// metadata of the call, recorded whatever becomes of the document
+		// (capture_errors included).
+		recordResponse(s.sink, s.tagger, c, tee, resp, completedAt)
 	}
 	apiKey, id, ok := s.loggable(c, status)
 	if !ok {
@@ -239,8 +246,8 @@ func (s *Service) finish(c *gin.Context, tee *teeWriter, start time.Time, bodyDe
 		method:      c.Request.Method,
 		status:      status,
 		responseID:  resp.responseID,
-		// A cancelled request context or a failed write means the client left.
-		clientAborted: c.Request.Context().Err() != nil || resp.writeFailed,
+		// The same answer as the record's (recordResponse).
+		clientAborted: clientLeft(c, resp.writeFailed),
 		stream:        resp.stream,
 		respBytes:     resp.total,
 		respBody:      resp.head,
@@ -259,7 +266,7 @@ func (s *Service) finish(c *gin.Context, tee *teeWriter, start time.Time, bodyDe
 
 	// Metadata is client controlled too: it is bounded and charged like bodies.
 	var reqHeaderBytes, respHeaderBytes int
-	d.reqHeaders, reqHeaderBytes = redactHeaders(c.Request.Header, requestHeaderAllowed)
+	d.reqHeaders, reqHeaderBytes = redactHeaders(c.Request.Header, s.reqHeaders.allowed)
 	d.respHeaders, respHeaderBytes = redactHeaders(tee.Header(), responseHeaderAllowed)
 	d.reqContentType, _ = cutText(c.Request.Header.Get("Content-Type"), maxHeaderValueBytes)
 	if c.Request.URL != nil {
@@ -280,6 +287,15 @@ func (s *Service) finish(c *gin.Context, tee *teeWriter, start time.Time, bodyDe
 
 	if bodyDenied {
 		d.omitted = omitRoute
+	}
+	if !bodyDenied && s.cfg.BodyScope == BodyScopeSampled && !s.tagger.SampledNow(requestIDPrefix+id) {
+		// Only the calls of the task sample keep their bodies; the rest keep
+		// their metadata (and their sizes).
+		s.release(d.respCost)
+		d.cost -= d.respCost
+		d.respCost = 0
+		d.respBody, d.respTail = nil, nil
+		d.omitted = omitNotSampled
 	}
 	s.captureRequestBody(c.Request, d)
 	s.enqueue(d)
@@ -352,7 +368,7 @@ func (s *Service) captureRequestBody(req *http.Request, d *document) {
 	}
 	body := preread.Bytes()
 	d.reqBytes = int64(len(body))
-	if len(body) == 0 || d.omitted == omitBudget || d.omitted == omitRoute {
+	if len(body) == 0 || d.omitted == omitBudget || d.omitted == omitRoute || d.omitted == omitNotSampled {
 		return
 	}
 	switch classifyContentType(d.reqContentType) {
@@ -389,10 +405,12 @@ func (s *Service) captureRequestBody(req *http.Request, d *document) {
 // and WriteString are observed, after the wrapped writer has taken the bytes.
 type teeWriter struct {
 	gin.ResponseWriter
+	// svc and limit serve the body capture only: a ResponseTap's writer
+	// (noBody) has neither.
 	svc   *Service
 	limit int
-	// noBody: nothing of the body is buffered (a denied route, or
-	// Elasticsearch unavailable); noID: the response id is not looked for.
+	// noBody: nothing of the body is buffered (a denied route, Elasticsearch
+	// unavailable, or a ResponseTap); noID: the response id is not looked for.
 	noBody, noID bool
 
 	mu          sync.Mutex

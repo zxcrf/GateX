@@ -942,6 +942,8 @@ describe('the drawer: create', () => {
     click($$('[role=option]').find((o) => o.textContent!.trim() === 'Anthropic'))
     await waitFor(() => candidateReads().length === 2)
     expect(candidateReads()[1].params).toEqual({ platform: 'anthropic' })
+    // the code select says it is loading the new platform's provider codes until they arrive
+    await waitFor(() => codeText() !== '加载模型供应商编码中...')
     expect(codeText()).toBe('请选择模型编码')
     await pickCode('claude-sonnet-5-5')
     await openAddSource()

@@ -98,7 +98,7 @@ func tempUnscheduleAccountForTransportError(ctx context.Context, repo AccountRep
 	if account == nil || repo == nil {
 		return
 	}
-	until := time.Now().Add(gatewayTransportErrorTempUnschedDuration)
+	until := CapAutoPauseUntil(time.Now(), time.Now().Add(gatewayTransportErrorTempUnschedDuration)) // GATEX-HOOK: gatex_auto_pause.go
 	reason := "upstream transport error (proxy/network): " + safeErr
 
 	bgCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), openAIAccountStateUpdateTimeout)

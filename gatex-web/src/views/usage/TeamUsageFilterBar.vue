@@ -75,6 +75,20 @@
           <GxSelect :id="id" :aria-label="t('usage.filter.kind')" :model-value="filters.stream" :options="streamChoices" :searchable="false" @update:model-value="(v) => emit('apply', { stream: v })" />
         </template>
       </QueryField>
+      <QueryField :label="t('usage.filter.aborted')" :active="filters.aborted !== ''">
+        <template #default="{ id }">
+          <GxSelect
+            :id="id"
+            :aria-label="t('usage.filter.aborted')"
+            :title="t('usage.filter.abortedHelp')"
+            :model-value="filters.aborted"
+            :options="abortedChoices"
+            :searchable="false"
+            data-test="aborted-filter"
+            @update:model-value="(v) => emit('apply', { aborted: v })"
+          />
+        </template>
+      </QueryField>
       <QueryField :label="t('usage.filter.billing')" :active="filters.billing !== ''">
         <template #default="{ id }">
           <GxSelect :id="id" :aria-label="t('usage.filter.billing')" :model-value="filters.billing" :options="billingChoices" :searchable="false" @update:model-value="(v) => emit('apply', { billing: v })" />
@@ -207,5 +221,11 @@ const keyOptions = computed(() => {
 
 const all = { value: '', label: t('usage.filter.all') }
 const streamChoices = computed(() => [all, { value: '1', label: t('usage.kind.stream') }, { value: '0', label: t('usage.filter.notStream') }])
+/** 客户端中断: the selected value shows alone in the control, so each choice names the filter. */
+const abortedChoices = computed(() => [
+  { value: '', label: t('usage.filter.abortedAll') },
+  { value: '1', label: t('usage.filter.abortedYes') },
+  { value: '0', label: t('usage.filter.abortedNo') }
+])
 const billingChoices = computed(() => [all, { value: '0', label: t('usage.billing.balance') }, { value: '1', label: t('usage.billing.subscription') }])
 </script>

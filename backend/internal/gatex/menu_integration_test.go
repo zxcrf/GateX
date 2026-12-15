@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/Wei-Shaw/sub2api/internal/gatex/portalmenu"
+	"github.com/Wei-Shaw/sub2api/internal/web"
 )
 
 // Pages AIStack has switched off are not offered; AIStack is asked without a ticket.
@@ -17,8 +18,8 @@ func TestPortalMenuFollowsAIStackCapabilities(t *testing.T) {
 	e, fake := newAIStackEnv(t)
 	r := e.do("GET", base+"/team/menu", e.admin().jwt, nil)
 	require.Equal(t, 200, r.Status, r.raw)
-	require.Contains(t, r.raw, "/app/aistack/admin/models/benchmark\"")
-	require.NotContains(t, r.raw, "/app/aistack/admin/clusters/host-checks")
+	require.Contains(t, r.raw, "/portal/aistack/admin/models/benchmark\"")
+	require.NotContains(t, r.raw, "/portal/aistack/admin/clusters/host-checks")
 	require.Equal(t, []string{""}, fake.tickets)
 }
 
@@ -84,18 +85,20 @@ func TestPortalMenuFollowsTheRole(t *testing.T) {
 
 	role, paths := read(adm)
 	require.Equal(t, "platform_admin", role)
-	require.Contains(t, paths, "/app/aistack/admin/models")
-	require.Contains(t, paths, "/app/gatex/platform/settings")
+	require.Contains(t, paths, "/portal/aistack/admin/models")
+	require.Contains(t, paths, "/portal/gatex/platform/settings")
+	require.Contains(t, paths, "/portal/gatex/pivot")
 
-	for want, dashboard := range map[string]string{"team_admin": "/app/gatex/team/dashboard", "team_member": "/app/gatex/dashboard"} {
+	for want, dashboard := range map[string]string{"team_admin": "/portal/gatex/team/dashboard", "team_member": "/portal/gatex/dashboard"} {
 		s := e.firstLogin(e.createMember(adm, team, want+"@example.com", want))
 		role, paths = read(s)
 		require.Equal(t, want, role)
 		require.Contains(t, paths, dashboard)
 		for _, p := range paths {
-			require.False(t, strings.HasPrefix(p, "/app/aistack/") || strings.HasPrefix(p, "/app/gatex/platform/"), "%s sees %s", want, p)
+			require.False(t, strings.HasPrefix(p, "/portal/aistack/") || strings.HasPrefix(p, "/portal/gatex/platform/"), "%s sees %s", want, p)
 		}
-		require.Equal(t, want == "team_admin", strings.Contains(strings.Join(paths, " "), "/app/gatex/team/teams"))
+		require.Equal(t, want == "team_admin", strings.Contains(strings.Join(paths, " "), "/portal/gatex/team/teams"))
+		require.Equal(t, want == "team_admin", strings.Contains(strings.Join(paths, " "), "/portal/gatex/pivot"))
 	}
 	require.Equal(t, 401, e.do("GET", base+"/team/menu", "", nil).Status)
 }
@@ -130,11 +133,9 @@ func TestPortalMenuAdminCRUDAndVisibility(t *testing.T) {
 		"capability": "", "sort_order": 90, "enabled": true}
 	r = e.do("POST", base+"/admin/portal-menus", adm.jwt, groupBody)
 	require.Equal(t, 200, r.Status, r.raw)
-	var created struct {
-		Data portalmenu.Item `json:"data"`
-	}
-	r.into(t, &created)
-	group := created.Data
+	// reply.Data is the answer's data already (env_integration_test.go: into).
+	var group portalmenu.Item
+	r.into(t, &group)
 	require.NotZero(t, group.ID)
 	require.NotZero(t, group.CreatedAt)
 
@@ -144,8 +145,8 @@ func TestPortalMenuAdminCRUDAndVisibility(t *testing.T) {
 		"active_for": []string{"/managed"}, "capability": "", "sort_order": 0, "enabled": true}
 	r = e.do("POST", base+"/admin/portal-menus", adm.jwt, pageBody)
 	require.Equal(t, 200, r.Status, r.raw)
-	r.into(t, &created)
-	page := created.Data
+	var page portalmenu.Item
+	r.into(t, &page)
 
 	r = e.do("GET", base+"/team/menu", adm.jwt, nil)
 	require.Equal(t, 200, r.Status, r.raw)
@@ -155,7 +156,9 @@ func TestPortalMenuAdminCRUDAndVisibility(t *testing.T) {
 	menu := publicMenu(t, e, adm.jwt)
 	managed := findPublicMenu(menu.Items, "managed-page")
 	require.NotNil(t, managed)
-	require.Equal(t, "Managed", managed.Labels["en"])
+	// each entry answers with its own labels: the page has only zh-CN, its group also en
+	require.Equal(t, "管理页面", managed.Labels["zh-CN"])
+	require.Equal(t, "Managed", findPublicMenu(menu.Items, "managed-group").Labels["en"])
 	require.Equal(t, "customIcon", managed.Icon)
 	require.True(t, strings.HasSuffix(managed.Path, "/managed-admin"), managed.Path)
 
@@ -199,14 +202,15 @@ func TestPortalMenuDisabledGroupHidesDescendants(t *testing.T) {
 func TestPortalMenuUsesCustomRoutePrefixesEverywhere(t *testing.T) {
 	t.Setenv("PORTAL_CONTEXT_PATH", "/custom-portal")
 	t.Setenv("AISTACK_CONTEXT_PATH", "/custom-ai")
-	t.Setenv("GATEX_CONTEXT_PATH", "/custom-gx")
+	// The GateX segment is web.ContextPath(), read once per process: the test cannot change it, so it reads it.
+	gx := web.ContextPath()
 	e := newEnv(t, envOpts{})
 	menu := publicMenu(t, e, e.admin().jwt)
 	dashboard := findPublicMenu(menu.Items, "dashboard")
 	require.NotNil(t, dashboard)
-	require.Equal(t, "/custom-portal/custom-gx/platform/dashboard", dashboard.Path)
-	require.Equal(t, []string{"/custom-portal/custom-gx/dashboard", "/custom-portal/custom-gx/team/dashboard",
-		"/custom-portal/custom-gx/platform/dashboard"}, dashboard.ActiveFor)
+	require.Equal(t, "/custom-portal"+gx+"/platform/dashboard", dashboard.Path)
+	require.Equal(t, []string{"/custom-portal" + gx + "/dashboard", "/custom-portal" + gx + "/team/dashboard",
+		"/custom-portal" + gx + "/platform/dashboard"}, dashboard.ActiveFor)
 	benchmark := findPublicMenu(menu.Items, "aistack-benchmark-tasks")
 	require.NotNil(t, benchmark)
 	require.Equal(t, "/custom-portal/custom-ai/admin/models/benchmark", benchmark.Path)

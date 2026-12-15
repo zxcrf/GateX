@@ -11,8 +11,8 @@ const keys = (roles: Role[], flags: Partial<Record<MenuFlag, boolean>> = {}) => 
 const sections = (roles: Role[]) => visibleMenu(menu, roles).map((s) => s.key)
 const flat = (items: MenuItem[]): MenuItem[] => items.flatMap((i) => [i, ...(i.children ? flat(i.children) : [])])
 
-/** Every upstream switch on. */
-const ALL: Partial<Record<MenuFlag, boolean>> = { model_plaza_enabled: true, ops_monitoring_enabled: true }
+/** Every switch on: the upstream ones and GateX's configuration switch (higress_import). */
+const ALL: Partial<Record<MenuFlag, boolean>> = { model_plaza_enabled: true, ops_monitoring_enabled: true, higress_import: true }
 
 describe('visibleMenu (docs/gatex/v1-plan.md section 2)', () => {
   it('a member sees exactly: 总览 (仪表盘, API 密钥), 模型服务 (模型广场, 模型体验) and 用量与计费 (调用明细, 账单 & 充值)', () => {
@@ -21,13 +21,13 @@ describe('visibleMenu (docs/gatex/v1-plan.md section 2)', () => {
   })
 
   it('a team admin adds 限流策略 and 团队管理 and nothing that has no page', () => {
-    expect(keys(['team_admin'])).toEqual(['overview', 'dashboard', 'keys', 'models', 'catalog', 'playground', 'billing', 'usage', 'bills', 'team', 'team-manage', 'model-grants'])
+    expect(keys(['team_admin'])).toEqual(['overview', 'dashboard', 'keys', 'models', 'catalog', 'playground', 'billing', 'usage', 'pivot', 'bills', 'team', 'team-manage', 'model-grants'])
   })
 
   it('a platform admin (who is also a team admin) sees every section; there is no 高级控制台 section', () => {
     expect(sections(['platform_admin', 'team_admin'])).toEqual(['overview', 'models', 'billing', 'team', 'system'])
     expect(keys(['platform_admin', 'team_admin'], ALL)).toEqual(
-      expect.arrayContaining(['dashboard', 'p-ops', 'keys', 'catalog', 'playground', 'p-accounts', 'p-models', 'p-qos-queues', 'p-routing-policies', 'limits', 'usage', 'bills', 'team-manage', 'model-grants', 'p-people', 'p-announcements', 'p-audit', 'p-usage-audit', 'p-system', 'p-settings', 'p-higress-import'])
+      expect.arrayContaining(['dashboard', 'p-ops', 'keys', 'catalog', 'playground', 'p-accounts', 'p-models', 'p-qos-queues', 'p-routing-policies', 'limits', 'usage', 'pivot', 'bills', 'team-manage', 'model-grants', 'p-people', 'p-announcements', 'p-audit', 'p-usage-audit', 'p-system', 'p-settings', 'p-higress-import'])
     )
     expect(keys(['platform_admin', 'team_admin'], ALL)).not.toContain('console')
   })
@@ -47,8 +47,7 @@ describe('visibleMenu (docs/gatex/v1-plan.md section 2)', () => {
 
   it('the 系统 section holds the six native pages, 用量审计 after 审计日志, 系统设置 last (where AIStack has it)', () => {
     const system = visibleMenu(menu, ['platform_admin']).find((s) => s.key === 'system')!.children!
-    expect(system.map((c) => c.key)).toEqual(['p-people', 'p-announcements', 'p-audit', 'p-usage-audit', 'p-system', 'p-settings', 'p-higress-import'])
-    expect(system.find((c) => c.key === 'p-higress-import')).toMatchObject({ to: '/platform/higress-import', labelKey: 'nav.higressImport', roles: ['platform_admin'] })
+    expect(system.map((c) => c.key)).toEqual(['p-people', 'p-announcements', 'p-audit', 'p-usage-audit', 'p-system', 'p-settings'])
     expect(system.find((c) => c.key === 'p-usage-audit')).toMatchObject({ to: '/platform/usage-audit', labelKey: 'nav.usageAudit', roles: ['platform_admin'] })
     expect(system.every((c) => typeof c.to === 'string' && c.to.startsWith('/platform/'))).toBe(true)
     expect(system.find((c) => c.key === 'p-settings')).toMatchObject({ to: '/platform/settings', labelKey: 'nav.platformSettings', roles: ['platform_admin'] })
@@ -72,6 +71,16 @@ describe('visibleMenu (docs/gatex/v1-plan.md section 2)', () => {
     expect(catalog.flag ?? catalog.roles).toBeUndefined()
     for (const role of [['team_member'], ['team_admin']] as Role[][]) expect(keys(role, { model_plaza_enabled: false })).toContain('catalog')
     expect(all.map((i) => i.key)).not.toContain('p-catalog')
+  })
+
+  it('Higress 迁移 follows the server configuration (off by default): after 系统设置 once on, and for the platform admin only', () => {
+    const entry = flat(menu).find((i) => i.key === 'p-higress-import')!
+    expect(entry).toMatchObject({ to: '/platform/higress-import', labelKey: 'nav.higressImport', roles: ['platform_admin'], flag: 'higress_import' })
+    expect(keys(['platform_admin', 'team_admin'])).not.toContain('p-higress-import')
+    expect(keys(['platform_admin', 'team_admin'], { model_plaza_enabled: true, ops_monitoring_enabled: true, higress_import: false })).not.toContain('p-higress-import')
+    const system = visibleMenu(menu, ['platform_admin'], { higress_import: true }).find((s) => s.key === 'system')!.children!
+    expect(system.map((c) => c.key).slice(-2)).toEqual(['p-settings', 'p-higress-import'])
+    for (const role of [['team_admin'], ['team_member']] as Role[][]) expect(keys(role, { higress_import: true })).not.toContain('p-higress-import')
   })
 
   it('an entry with a flag is shown only while the flag is on', () => {
@@ -126,12 +135,18 @@ describe('visibleMenu (docs/gatex/v1-plan.md section 2)', () => {
 
   it('团队用量 is gone: team roles get 仪表盘 under 总览 (opening on 团队), and 调用明细 is one entry for all of its scopes', () => {
     const team = visibleMenu(menu, ['team_admin'])
-    expect(team.find((s) => s.key === 'billing')!.children!.map((c) => c.key)).toEqual(['usage', 'bills'])
+    expect(team.find((s) => s.key === 'billing')!.children!.map((c) => c.key)).toEqual(['usage', 'pivot', 'bills'])
     const dash = team.find((s) => s.key === 'overview')!.children!.find((c) => c.key === 'dashboard')!
     expect(dash.to).toBe('/team/dashboard')
     const usage = menu.flatMap((s) => s.children ?? []).find((i) => i.key === 'usage')!
     expect(usage.activeFor).toEqual(['/usage'])
     expect(flat(menu).map((i) => i.key)).not.toContain('team-usage')
+  })
+
+  it('用量透视 is one entry for the team and platform administrators, after 调用明细', () => {
+    const entry = menu.flatMap((s) => s.children ?? []).find((i) => i.key === 'pivot')!
+    expect(entry).toMatchObject({ to: '/pivot', labelKey: 'nav.usagePivot', roles: ['team_admin', 'platform_admin'] })
+    for (const role of [['team_member'], []] as Role[][]) expect(keys(role)).not.toContain('pivot')
   })
 
   it('anonymous sees only what has no role', () => {
@@ -144,6 +159,21 @@ describe('visibleMenu (docs/gatex/v1-plan.md section 2)', () => {
     expect(bills.roles ?? bills.flag).toBeUndefined()
     expect(flat(menu).map((i) => i.key)).not.toContain('p-billing')
     for (const role of [['team_member'], ['team_admin'], ['platform_admin', 'team_admin']] as Role[][]) expect(keys(role)).toContain('bills')
+  })
+
+  it('FinOps (bill, utilisation and advice of the GPU fleet) is the last entry of 用量与计费, for the platform administrator only', () => {
+    const billing = visibleMenu(menu, ['platform_admin', 'team_admin']).find((s) => s.key === 'billing')!
+    expect(billing.children!.map((c) => c.key)).toEqual(['usage', 'pivot', 'bills', 'p-subscriptions', 'p-finops'])
+    expect(billing.children!.find((c) => c.key === 'p-finops')).toMatchObject({ to: '/platform/finops', labelKey: 'nav.finops', roles: ['platform_admin'] })
+    for (const role of [['team_member'], ['team_admin'], []] as Role[][]) expect(keys(role)).not.toContain('p-finops')
+  })
+
+  it('套餐订购 (订购关系 and 套餐管理) follows 账单 & 充值, for the platform administrator only', () => {
+    const billing = visibleMenu(menu, ['platform_admin']).find((s) => s.key === 'billing')!
+    const keysOf = billing.children!.map((c) => c.key)
+    expect(keysOf.indexOf('p-subscriptions')).toBe(keysOf.indexOf('bills') + 1)
+    expect(billing.children!.find((c) => c.key === 'p-subscriptions')).toMatchObject({ to: '/platform/subscriptions', labelKey: 'nav.planSubscriptions', roles: ['platform_admin'] })
+    for (const role of [['team_member'], ['team_admin'], []] as Role[][]) expect(keys(role)).not.toContain('p-subscriptions')
   })
 
   it('模型供应商 is the native providers page for the platform administrator only', () => {

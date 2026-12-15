@@ -5,10 +5,14 @@
  */
 import {
   QOS_CODE_RE,
+  QOS_DEFAULT_BILLING_MULTIPLIER,
   QOS_LIMITS,
   QOS_MODES,
+  QOS_QUEUE_CODE_RE,
   QOS_OVERFLOW_MODES,
   allocateSlotsPreview,
+  isQoSBillingMultiplier,
+  normalizeQueueCode,
   type QoSBindableKey,
   type QoSGlobalMode,
   type QoSMetricsSnapshot,
@@ -161,6 +165,7 @@ function seedQueues(): QoSQueue[] {
       profile_isl: 0,
       profile_osl: 0,
       profile_cache_hit_pct: 0,
+      billing_multiplier: 1,
       enabled: true,
       is_default: true,
       bound_key_count: 0,
@@ -188,6 +193,7 @@ function seedQueues(): QoSQueue[] {
       profile_isl: 1200,
       profile_osl: 600,
       profile_cache_hit_pct: 20,
+      billing_multiplier: 1.5,
       enabled: true,
       is_default: false,
       bound_key_count: 0,
@@ -215,6 +221,7 @@ function seedQueues(): QoSQueue[] {
       profile_isl: 4000,
       profile_osl: 1500,
       profile_cache_hit_pct: 0,
+      billing_multiplier: 0.5,
       enabled: true,
       is_default: false,
       bound_key_count: 0,
@@ -473,6 +480,11 @@ export function qosRoutes(ctx: QoSCtx): Record<string, Handler> {
     if (!Number.isInteger(cacheHit) || cacheHit < 0 || cacheHit > 100) invalid('profile_cache_hit_pct', 'must be 0..100')
     return overflow as QoSOverflowMode
   }
+  const billingMultiplier = (raw: unknown, current: number): number => {
+    if (raw === undefined || raw === null) return current
+    if (!isQoSBillingMultiplier(raw)) invalid('billing_multiplier', 'must be 0.5, 1.0, or 1.5')
+    return raw as number
+  }
 
   return {
     'GET /gatex/admin/qos/settings': (c): QoSSettings => {
@@ -550,12 +562,12 @@ export function qosRoutes(ctx: QoSCtx): Record<string, Handler> {
     'POST /gatex/admin/qos/queues': (c, raw) => {
       admin(c)
       const b = isObject(raw) ? raw : {}
-      const code = str(b.code).toLowerCase()
+      const code = normalizeQueueCode(str(b.code))
       const name = str(b.name)
       const desc = str(b.description)
-      if (!code || !QOS_CODE_RE.test(code)) invalid('code', 'invalid code')
+      if (!code || !QOS_QUEUE_CODE_RE.test(code)) invalid('code', 'invalid code')
       if (!name || name.length > QOS_LIMITS.nameMax) invalid('name', 'invalid name')
-      if (queues.some((x) => x.code === code)) ctx.fail(409, 'GATEX_QOS_QUEUE_CODE_TAKEN', 'queue code taken')
+      if (queues.some((x) => x.code.toLowerCase() === code.toLowerCase())) ctx.fail(409, 'GATEX_QOS_QUEUE_CODE_TAKEN', 'queue code taken')
       if (queues.some((x) => x.name === name)) ctx.fail(409, 'GATEX_QOS_QUEUE_NAME_TAKEN', 'queue name taken')
 
       const minPct = Number(b.min_pct ?? 0)
@@ -571,6 +583,7 @@ export function qosRoutes(ctx: QoSCtx): Record<string, Handler> {
         Number(b.profile_osl ?? 0),
         Number(b.profile_cache_hit_pct ?? 0)
       )
+      const multiplier = billingMultiplier(b.billing_multiplier, QOS_DEFAULT_BILLING_MULTIPLIER)
       const enabled = b.enabled !== false
       const existingSum = queues.filter((x) => x.enabled && !x.is_default).reduce((s, x) => s + x.min_pct, 0)
       if (enabled && existingSum + minPct > 100) ctx.fail(409, 'GATEX_QOS_MIN_PCT_EXCEEDED', 'sum of enabled non-default min_pct exceeds 100')
@@ -605,6 +618,7 @@ export function qosRoutes(ctx: QoSCtx): Record<string, Handler> {
         profile_isl: Number(b.profile_isl ?? 0),
         profile_osl: Number(b.profile_osl ?? 0),
         profile_cache_hit_pct: Number(b.profile_cache_hit_pct ?? 0),
+        billing_multiplier: multiplier,
         enabled,
         is_default: false,
         bound_key_count: 0,
@@ -635,9 +649,9 @@ export function qosRoutes(ctx: QoSCtx): Record<string, Handler> {
       const b = isObject(raw) ? raw : {}
 
       if (b.code !== undefined) {
-        const nextCode = str(b.code).toLowerCase()
-        if (!nextCode || !QOS_CODE_RE.test(nextCode)) invalid('code', 'invalid code')
-        if (queues.some((x) => x.id !== qRow.id && x.code === nextCode)) ctx.fail(409, 'GATEX_QOS_QUEUE_CODE_TAKEN', 'queue code taken')
+        const nextCode = normalizeQueueCode(str(b.code))
+        if (!nextCode || !QOS_QUEUE_CODE_RE.test(nextCode)) invalid('code', 'invalid code')
+        if (queues.some((x) => x.id !== qRow.id && x.code.toLowerCase() === nextCode.toLowerCase())) ctx.fail(409, 'GATEX_QOS_QUEUE_CODE_TAKEN', 'queue code taken')
         qRow.code = nextCode
       }
       const nextName = str(b.name)
@@ -666,6 +680,7 @@ export function qosRoutes(ctx: QoSCtx): Record<string, Handler> {
       }
       const policyId = b.routing_policy_id ? Number(b.routing_policy_id) : null
       checkPolicy(policyId)
+      const multiplier = billingMultiplier(b.billing_multiplier, qRow.billing_multiplier ?? QOS_DEFAULT_BILLING_MULTIPLIER)
 
       qRow.name = nextName
       qRow.description = str(b.description)
@@ -681,6 +696,7 @@ export function qosRoutes(ctx: QoSCtx): Record<string, Handler> {
       qRow.profile_isl = Number(b.profile_isl ?? 0)
       qRow.profile_osl = Number(b.profile_osl ?? 0)
       qRow.profile_cache_hit_pct = Number(b.profile_cache_hit_pct ?? 0)
+      qRow.billing_multiplier = multiplier
       qRow.updated_at = nowIso()
 
       rebalanceDefault()

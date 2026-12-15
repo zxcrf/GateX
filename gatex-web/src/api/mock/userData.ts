@@ -114,6 +114,9 @@ export function keysOf(memberId: number): ApiKey[] {
  */
 export const lockedKeys = new Set<number>()
 
+/** Key 应用名 (gatex_api_key_apps): the application a key belongs to, by key id. */
+export const keyApps = new Map<number, string>()
+
 /** Upstream counts a member's taken custom keys (API_KEY_EXISTS) and refuses custom keys after 20 an hour. */
 let customKeyFailures = 0
 
@@ -121,6 +124,7 @@ export function resetUserData(): void {
   store = new Map()
   idCounter = 1000
   lockedKeys.clear()
+  keyApps.clear()
   customKeyFailures = 0
 }
 
@@ -241,7 +245,7 @@ export function userRoutes(ctx: MockCtx): Record<string, Handler> {
         if (customKeyFailures >= 20) ctx.fail(429, 'API_KEY_RATE_LIMITED', 'too many failed attempts, please try again later')
         if (custom.length < 16) ctx.fail(400, 'API_KEY_TOO_SHORT', 'api key must be at least 16 characters')
         if (custom.length > 128) ctx.fail(400, 'API_KEY_TOO_LONG', 'api key must be at most 128 characters')
-        if (!/^[A-Za-z0-9_-]+$/.test(custom)) ctx.fail(400, 'API_KEY_INVALID_CHARS', 'api key can only contain letters, numbers, underscores, and hyphens')
+        if (!/^[A-Za-z0-9_.-]+$/.test(custom)) ctx.fail(400, 'API_KEY_INVALID_CHARS', 'api key can only contain letters, numbers, underscores, hyphens, and periods')
         if ([...store.values()].some((l) => l.some((k) => k.key === custom))) {
           customKeyFailures++
           ctx.fail(409, 'API_KEY_EXISTS', 'api key already exists')

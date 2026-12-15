@@ -147,22 +147,33 @@ const morePanelRef = useTemplateRef<HTMLElement>('morePanelRef')
 const expanded = ref(false)
 const teleportReady = ref(false)
 
-/** Slot fields in page order: fragments are flattened, comments and whitespace ignored. */
-function flattenFields(nodes: VNode[]): VNode[] {
-  const fields: VNode[] = []
-  for (const node of nodes) {
-    if (node.type === Comment || (node.type === Text && !String(node.children).trim())) continue
-    if (node.type === Fragment) fields.push(...flattenFields((node.children ?? []) as VNode[]))
-    else fields.push(node)
-  }
+/**
+ * Slot fields in page order: fragments are flattened, comments and whitespace ignored. Each field carries its slot
+ * position (a `v-if` placeholder comment keeps its place), so a field that appears or goes does not shift the keys
+ * of the others: keyed by a plain index, the next field's instance was patched with this one's props (a label on
+ * the wrong control, a draft written to the wrong filter).
+ */
+interface SlotField {
+  vnode: VNode
+  pos: string
+}
+function flattenFields(nodes: VNode[], prefix = ''): SlotField[] {
+  const fields: SlotField[] = []
+  nodes.forEach((node, index) => {
+    const pos = prefix + String(index)
+    if (node.type === Comment || (node.type === Text && !String(node.children).trim())) return
+    if (node.type === Fragment) fields.push(...flattenFields((node.children ?? []) as VNode[], `${pos}.`))
+    else fields.push({ vnode: node, pos })
+  })
   return fields
 }
-const rowFields = computed(() => flattenFields((slots.default?.() ?? []) as VNode[]))
-const moreFields = computed(() => flattenFields((slots.more?.() ?? []) as VNode[]))
+const rowSlot = computed(() => flattenFields((slots.default?.() ?? []) as VNode[]))
+const moreSlot = computed(() => flattenFields((slots.more?.() ?? []) as VNode[]))
+const rowFields = computed(() => rowSlot.value.map((f) => f.vnode))
 /** One render sequence; source-prefixed keys stay stable as fields Teleport between the row and panel. */
 const fields = computed(() => [
-  ...rowFields.value.map((vnode, index) => ({ vnode, more: false, key: `row:${String(vnode.key ?? index)}` })),
-  ...moreFields.value.map((vnode, index) => ({ vnode, more: true, key: `more:${String(vnode.key ?? index)}` }))
+  ...rowSlot.value.map(({ vnode, pos }) => ({ vnode, more: false, key: `row:${String(vnode.key ?? pos)}` })),
+  ...moreSlot.value.map(({ vnode, pos }) => ({ vnode, more: true, key: `more:${String(vnode.key ?? pos)}` }))
 ])
 
 /** A field's width hints, read off its vnode props (QueryField declares them; see queryFilterMath.ts). */

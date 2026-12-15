@@ -45,6 +45,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/store"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/subplans"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/syssettings"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/tasktag"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/teamsvc"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/usage"
 	servermiddleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -135,8 +136,8 @@ type ModuleDeps struct {
 }
 
 // Options tune the startup sequence and the background loop. The zero value
-// selects the defaults. Only LoginCaptcha, LoginCaptchaExpire and RequestLog come from
-// configuration (see ProvideModule).
+// selects the defaults. Only LoginCaptcha, LoginCaptchaExpire, RequestLog, LogMirror
+// and HigressImport come from configuration (see ProvideModule).
 type Options struct {
 	// StartupBudget bounds how long New waits for the startup drain and the
 	// reconcile; the work then continues in the background (default 30s).
@@ -164,6 +165,16 @@ type Options struct {
 	// RequestLog configures the gateway request-body log (off by default). A
 	// misconfiguration leaves it off; it never stops the server.
 	RequestLog reqlog.Config
+	// TaskTag is the deployment configuration of the task labels, the declared
+	// application and the sampled classification of the gateway requests
+	// (gatex_response_ids.task_* / app_*, gatex_task_samples, tasktag). The
+	// zero value is off with the default headers and sample; the deployed
+	// default (wire.go) is on. The platform administrator can change it at
+	// runtime (系统设置 · 任务打标).
+	TaskTag tasktag.Config
+	// TaskTagPoll overrides how often its runtime setting is read (default
+	// tasktag.PollInterval; tests shorten it).
+	TaskTagPoll time.Duration
 	// LogMirror is the deployment configuration of the site log mirror (off by
 	// default; the platform administrator can switch it at runtime). It is
 	// independent of RequestLog.
@@ -188,8 +199,13 @@ type Options struct {
 	// Routing tunes the scheduling policy snapshot refresh.
 	Routing RoutingOptions
 	// QoS tunes scenario concurrency queue snapshot refresh and admission bounds.
-	QoS    QoSOptions
-	Logger *slog.Logger
+	QoS QoSOptions
+	// HigressImport turns the Higress import on (/admin/higress-import and the
+	// 「系统 → Higress 迁移」 menu; the gatex.higress_import.enabled setting,
+	// wire.go). Off by default: the routes are not mounted and the team context
+	// tells the console to hide the menu.
+	HigressImport bool
+	Logger        *slog.Logger
 }
 
 // QoSOptions are qos.Options without the logger (the module's).
@@ -281,9 +297,22 @@ type Module struct {
 
 	// reqlog is the gateway request-body log; nil while the feature is off.
 	reqlog *reqlog.Service
-	// responses records the response id and status of every call while the
-	// request log runs (gatex_response_ids); nil otherwise.
+	// responses records the response id, the status and whether the client
+	// left of every call (gatex_response_ids) whenever there is a database,
+	// with or without the request log; nil otherwise.
 	responses *reqlog.ResponseStore
+	// responseTap feeds responses while the request log does not run (its own
+	// tap does while it runs); nil without responses.
+	responseTap *reqlog.ResponseTap
+	// tagger labels the task of every recorded call (both taps); nil while
+	// task tagging is off.
+	tagger *tasktag.Tagger
+	// taskSettings are the effective task tagging settings (deployment
+	// configuration under the runtime setting); nil without a database.
+	taskSettings *tasktag.Settings
+	// taskSampler classifies the sampled calls (stage 2); nil without a
+	// database.
+	taskSampler *tasktag.SamplerOne
 	// retentionStore holds the body-log retention policy and round state (nil
 	// in unit tests without a database); retention runs the daily rounds while
 	// the request log is on.
@@ -508,6 +537,12 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 	if o.LogMirrorPoll > 0 {
 		m.logMirror.SetPollInterval(o.LogMirrorPoll)
 	}
+	if d.DB != nil {
+		m.taskSettings = newTaskSettings(o.TaskTag, d.DB, o.Logger)
+		if o.TaskTagPoll > 0 {
+			m.taskSettings.SetPollInterval(o.TaskTagPoll)
+		}
+	}
 	m.live = live.NewTracker()
 	// A catalog alias (映射) is counted under its standard model.
 	m.live.SetCanonical(m.Grants.CanonicalModel)
@@ -525,10 +560,11 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		probes = m.probeStore
 	}
 	var higress httpapi.HigressImport
-	if d.DB != nil {
+	if o.HigressImport && d.DB != nil {
 		higress = higressimport.New(d.DB, team, m.Grants)
+		o.Logger.Info("gatex.higress_import: enabled")
 	}
-	m.api, err = httpapi.New(httpapi.Deps{Live: m.liveCluster, LogMirror: m.logMirror, HigressImport: higress, Auth: auth, Team: team, Usage: m.Usage, RateLimits: m.RateLimits, PortalMenus: portalmenu.New(st), Store: st, Users: d.Users,
+	m.api, err = httpapi.New(httpapi.Deps{Live: m.liveCluster, LogMirror: m.logMirror, TaskTag: taskTagDeps(m.taskSettings), HigressImport: higress, Auth: auth, Team: team, Usage: m.Usage, RateLimits: m.RateLimits, PortalMenus: portalmenu.New(st), Store: st, Users: d.Users,
 		Captcha: captcha, MathCaptcha: math, Ready: m.ready, Preflight: m.preflight,
 		JWTAuth: d.JWTAuth, AdminAuth: d.AdminAuth, AuditLog: d.AuditLog, LoginLimit: d.LoginLimit, Heavy: d.Heavy,
 		Global: d.Global, BackendModeGuard: d.BackendModeGuard, AdminCompliance: d.AdminCompliance,
@@ -544,9 +580,10 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		return nil, err
 	}
 	m.logPreflight(ctx)
-	// The live tracker, the request log, the log mirror and the rate limits
-	// belong to the gateway, not to the team system: they run even when the
+	// The response records, the live tracker, the request log, the log mirror
+	// and the rate limits belong to the gateway, not to the team system: they run even when the
 	// team endpoints are unavailable.
+	m.startResponses(ctx)
 	m.startLive()
 	m.startLogMirror(ctx)
 	m.startRequestLog()
@@ -844,6 +881,7 @@ func (m *Module) Stop(ctx context.Context) {
 		}
 		m.stopRequestLog(ctx)
 		m.stopLogMirror(ctx)
+		m.stopResponses(ctx)
 		m.liveCluster.Stop(ctx)
 		m.stopRateLimits(ctx)
 		m.Grants.Stop(ctx)
@@ -880,11 +918,11 @@ func (m *Module) startRequestLog() {
 		m.log.Error("gatex: the request log is enabled but misconfigured; it stays off", "error", err)
 		return
 	}
-	if m.deps.DB != nil {
-		// The response id and status of every call, for the call lists.
-		m.responses = reqlog.NewResponseStore(m.deps.DB, m.log)
-		m.responses.Start()
+	if m.responses != nil {
+		// While it runs, the request log's tap records the call lists' rows
+		// (installGatewayTap puts it in responseTap's place).
 		svc.SetResponseSink(m.responses)
+		svc.SetTagger(m.tagger)
 	}
 	svc.Start()
 	m.reqlog = svc
@@ -898,7 +936,96 @@ func (m *Module) startRequestLog() {
 		m.retention = svc.NewRetention(m.retentionStore)
 		m.retention.Start()
 	}
-	m.log.Info("gatex: request log enabled", "index_pattern", cfg.IndexPattern, "legacy_index_patterns", cfg.LegacyIndexPatterns, "team_admin_read", cfg.TeamAdminRead)
+	m.log.Info("gatex: request log enabled", "index_pattern", cfg.IndexPattern, "legacy_index_patterns", cfg.LegacyIndexPatterns, "team_admin_read", cfg.TeamAdminRead,
+		"body_scope", cfg.BodyScope, "request_headers", cfg.RequestHeaders, "request_header_prefixes", cfg.RequestHeaderPrefixes)
+	if cfg.BodyScope == reqlog.BodyScopeSampled && m.tagger == nil {
+		m.log.Warn("gatex: request log body_scope is sampled but task tagging has no database: no body is stored")
+	}
+}
+
+// startResponses starts recording the response id, the status and whether the
+// client left of every gateway call (gatex_response_ids, the call lists), and
+// installs the bodiless tap that does it while the request log is off. It needs
+// the database, nothing else. It must run before startRequestLog (which hands
+// the store to the request log's tap) and before the gateway routes are
+// registered.
+func (m *Module) startResponses(ctx context.Context) {
+	if m.deps.DB == nil {
+		return
+	}
+	m.responses = reqlog.NewResponseStore(m.deps.DB, m.log)
+	m.responses.Start()
+	m.tagger = m.newTagger(ctx)
+	m.responseTap = reqlog.NewResponseTap(m.responses)
+	m.responseTap.SetTagger(m.tagger)
+	m.installGatewayTap()
+}
+
+// taskTagDeps is the settings for the API, nil (no routes) without them: a
+// nil *tasktag.Settings in the interface would not be nil.
+func taskTagDeps(s *tasktag.Settings) httpapi.TaskTag {
+	if s == nil {
+		return nil
+	}
+	return s
+}
+
+// newTaskSettings are the task tagging settings of the deployment
+// configuration cfg over the runtime setting row (gatex_task_tag). A zero cfg
+// (unit tests, embedders) is off with the default headers and sample. An empty
+// classifier model falls back to the usage audit's (with its key).
+func newTaskSettings(cfg tasktag.Config, db *sql.DB, log *slog.Logger) *tasktag.Settings {
+	if cfg.Sample.TurnChars == 0 && cfg.TitleHeaders == nil {
+		on := cfg.Enabled
+		cfg = tasktag.DefaultConfig()
+		cfg.Enabled = on
+	}
+	if err := cfg.Validate(); err != nil {
+		log.Error("gatex: task tagging deployment configuration is invalid; task tagging stays off until the runtime setting turns it on", "error", err)
+		cfg = tasktag.DefaultConfig()
+		cfg.Enabled = false
+	}
+	s := tasktag.NewSettings(cfg, tasktag.NewSQLStore(db), log)
+	auditSettings := audit.NewSettingsStore(db)
+	s.SetAuditModel(func(ctx context.Context) (tasktag.LLMConfig, bool) {
+		a, err := auditSettings.Get(ctx)
+		if err != nil || !a.Reviewable() || a.LLMAPIKey == "" {
+			return tasktag.LLMConfig{}, false
+		}
+		return tasktag.LLMConfig{BaseURL: a.LLMBaseURL, Model: a.LLMModel, APIKey: a.LLMAPIKey}, true
+	})
+	return s
+}
+
+// newTagger starts the task tagging settings and the stage 2 sampler and
+// returns the tagger of both. The tagger exists whenever there is a database:
+// the runtime setting may turn tagging on or off at any time, and Tag reads it
+// per call.
+func (m *Module) newTagger(ctx context.Context) *tasktag.Tagger {
+	if m.taskSettings == nil {
+		return nil
+	}
+	m.taskSettings.Start(ctx)
+	e := m.taskSettings.Current()
+	m.taskSampler = tasktag.NewSampler(m.taskSettings, tasktag.NewSQLSampleStore(m.deps.DB), m.opt.TaskTag.Sample.QueueSize, m.log)
+	m.taskSampler.Start()
+	m.log.Info("gatex: task tagging", "enabled", e.Enabled, "rules_version", tasktag.Version, "sample_rate", e.Sample.Rate,
+		"sample_max_per_minute", e.Sample.MaxPerMinute)
+	return tasktag.New(m.taskSettings, m.taskSampler)
+}
+
+// stopResponses stops the bodiless tap and writes what is queued (bounded by
+// ctx). It runs after stopRequestLog: a request still in flight in either tap
+// may hand over its record.
+func (m *Module) stopResponses(ctx context.Context) {
+	if m.responses == nil {
+		return
+	}
+	servermiddleware.SetGatexGatewayTap(nil)
+	m.responseTap.Stop()
+	m.responses.Stop(ctx)
+	m.taskSampler.Stop()
+	m.taskSettings.Stop()
 }
 
 // startLogMirror applies the log mirror's current setting, starts its poll and
@@ -926,20 +1053,24 @@ func (m *Module) startLive() {
 
 // installGatewayTap installs the composition of the gateway taps that run:
 // the live tracker outermost (a request is in flight from the moment it
-// reaches the gateway), then the log mirror, the request log inside it. Each
-// tap passes the request, the answer and its flushing through unchanged, so
-// the order only decides which one starts its clock first. With none, no tap
-// is installed.
+// reaches the gateway), then the log mirror, the request log inside it, or in
+// its place, while it does not run, the bodiless response tap (the request
+// log's tap records the same rows). Each tap passes the request, the answer
+// and its flushing through unchanged, so the order only decides which one
+// starts its clock first. With none, no tap is installed.
 func (m *Module) installGatewayTap() {
-	tracker, rl, mirror := m.live, m.reqlog, m.logMirror
-	if tracker == nil && rl == nil && mirror == nil {
+	tracker, rl, mirror, ids := m.live, m.reqlog, m.logMirror, m.responseTap
+	if tracker == nil && rl == nil && mirror == nil && ids == nil {
 		servermiddleware.SetGatexGatewayTap(nil)
 		return
 	}
 	servermiddleware.SetGatexGatewayTap(func(inner gin.HandlerFunc) gin.HandlerFunc {
 		h := inner
-		if rl != nil {
+		switch {
+		case rl != nil:
 			h = rl.Tap(h)
+		case ids != nil:
+			h = ids.Tap(h)
 		}
 		if mirror != nil {
 			h = mirror.Tap(h)
@@ -1052,8 +1183,8 @@ func (m *Module) stopRequestLog(ctx context.Context) {
 	m.retention.Stop(ctx)
 	m.audit.Stop(ctx)
 	m.reqlog.Stop(ctx)
-	// After the tap: a request still in flight may hand over its record.
-	m.responses.Stop(ctx)
+	// The response store stops after it (stopResponses): a request still in
+	// flight may hand over its record.
 }
 
 // RequestLogStats returns the request-log counters; ok is false while the

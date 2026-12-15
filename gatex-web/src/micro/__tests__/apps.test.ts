@@ -21,7 +21,7 @@ const development: NonNullable<PortalConfig['development']> = {
 }
 
 beforeEach(() => {
-  ;(window as unknown as Record<string, unknown>).__PORTAL_CONFIG__ = {
+  (window as unknown as Record<string, unknown>).__PORTAL_CONFIG__ = {
     ...defaultPortalConfig,
     development
   }
@@ -86,13 +86,13 @@ describe('micro app registry', () => {
   })
 
   it('fails fast instead of using production GateX paths for an invalid development config', () => {
-    ;(window as unknown as Record<string, unknown>).__PORTAL_CONFIG__ = defaultPortalConfig
+    (window as unknown as Record<string, unknown>).__PORTAL_CONFIG__ = defaultPortalConfig
 
     expect(() => resolveMicroApp('gatex', true)).toThrow(/development/)
   })
 
   it('exposes the derived production apiBaseURL when portal.contextPath is set', () => {
-    ;(window as unknown as Record<string, unknown>).__PORTAL_CONFIG__ = {
+    (window as unknown as Record<string, unknown>).__PORTAL_CONFIG__ = {
       ...defaultPortalConfig,
       portal: { ...defaultPortalConfig.portal, contextPath: '/portal' },
       apps: {

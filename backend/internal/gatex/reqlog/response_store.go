@@ -9,22 +9,33 @@ import (
 	"time"
 
 	"github.com/lib/pq"
+
+	"github.com/Wei-Shaw/sub2api/internal/gatex/tasktag"
 )
 
-// The call lists (调用明细) show, per usage row, the response id and the HTTP
-// status the gateway answered with. Neither is in usage_logs, and the bodies in
-// Elasticsearch cannot be filtered with the list, so the tap also hands both to
-// a ResponseStore, which batches them into gatex_response_ids (migration
-// gatex_0016_response_ids.sql), keyed like usage_logs.request_id ("client:" +
-// the client request id). The lists LEFT JOIN that table.
+// The call lists (调用明细) show, per usage row, the response id, the HTTP
+// status the gateway answered with and whether the client left before the
+// answer was over (客户端中断). None of them is in usage_logs, and the bodies
+// in Elasticsearch cannot be filtered with the list, so the gateway tap hands
+// them to a ResponseStore, which batches them into gatex_response_ids
+// (migrations gatex_0016_response_ids.sql, gatex_0033_response_client_aborted.sql),
+// keyed like usage_logs.request_id ("client:" + the client request id). The
+// lists LEFT JOIN that table.
 //
 // What holds:
-//   - It is written while the request log runs, whatever happens to the
-//     document: an open circuit, an exhausted budget, a denied route (status
-//     only) or capture_errors off still record the row.
+//   - It is written whenever GateX has its database, with or without the
+//     request log: the request log's tap (Service.Tap) records the rows while
+//     it runs, whatever happens to the document (an open circuit, an exhausted
+//     budget, a denied route (status only) or capture_errors off still record
+//     the row); otherwise the bodiless ResponseTap does.
 //   - The status is the one written to the client (gin's ResponseWriter), so it
 //     is known, never guessed; the response id is NULL when the answer carried
 //     none (errors, non-JSON answers, compressed answers).
+//   - client_aborted is the request log document's client_aborted
+//     (clientLeft): the request context was cancelled or a write to the client
+//     failed. A stream the client left is still read to its end for the usage,
+//     so the usage row of such a call is the one billed; this says the client
+//     did not get all of it. NULL on rows written before the column existed.
 //   - Nothing may block the gateway: the queue is bounded and a full queue or a
 //     failed batch drops rows, counted.
 //   - Rows older than the oldest usage_logs row (minus a day) are deleted, so
@@ -38,7 +49,15 @@ type ResponseRecord struct {
 	APIKeyID   int64
 	ResponseID string // empty when the answer carried none
 	StatusCode int    // 0 when no status was answered (stored as NULL)
-	At         time.Time
+	// ClientAborted: the client left before the request was over (clientLeft).
+	ClientAborted bool
+	At            time.Time
+	// Task is the task label of the request (tasktag); the zero Label is
+	// stored as NULLs.
+	Task tasktag.Label
+	// App is what the request's headers declared of its application
+	// (tasktag.ReadAttribution); empty fields are stored as NULLs.
+	App tasktag.Attribution
 }
 
 // ResponseSink receives the records; Record must never block.
@@ -237,10 +256,17 @@ func (s *ResponseStore) drain(buf []ResponseRecord) {
 }
 
 // insertResponses writes a batch; a request id seen before keeps its row.
-const insertResponses = `INSERT INTO gatex_response_ids (request_id, api_key_id, response_id, status_code, created_at)
-SELECT r.request_id, r.api_key_id, NULLIF(r.response_id, ''), NULLIF(r.status_code, 0), r.created_at
-FROM unnest($1::text[], $2::bigint[], $3::text[], $4::int[], $5::timestamptz[])
-  AS r(request_id, api_key_id, response_id, status_code, created_at)
+// The task label (gatex_0035) is NULL when the request was not labelled, the
+// declared application (gatex_0037) when none was declared.
+const insertResponses = `INSERT INTO gatex_response_ids (request_id, api_key_id, response_id, status_code, client_aborted, created_at,
+  task_macro, task_tag, task_source, task_version, app_title, app_referer)
+SELECT r.request_id, r.api_key_id, NULLIF(r.response_id, ''), NULLIF(r.status_code, 0), r.client_aborted, r.created_at,
+  NULLIF(r.task_macro, ''), NULLIF(r.task_tag, ''), NULLIF(r.task_source, ''), NULLIF(r.task_version, 0)::smallint,
+  NULLIF(r.app_title, ''), NULLIF(r.app_referer, '')
+FROM unnest($1::text[], $2::bigint[], $3::text[], $4::int[], $5::bool[], $6::timestamptz[], $7::text[], $8::text[], $9::text[], $10::int[],
+  $11::text[], $12::text[])
+  AS r(request_id, api_key_id, response_id, status_code, client_aborted, created_at, task_macro, task_tag, task_source, task_version,
+    app_title, app_referer)
 ON CONFLICT (request_id) DO NOTHING`
 
 func (s *ResponseStore) flush(rows []ResponseRecord) {
@@ -248,13 +274,20 @@ func (s *ResponseStore) flush(rows []ResponseRecord) {
 		return
 	}
 	ids, keys, resp := make([]string, len(rows)), make([]int64, len(rows)), make([]string, len(rows))
-	status, at := make([]int64, len(rows)), make([]time.Time, len(rows))
+	status, aborted, at := make([]int64, len(rows)), make([]bool, len(rows)), make([]time.Time, len(rows))
+	macro, tag, source, version := make([]string, len(rows)), make([]string, len(rows)), make([]string, len(rows)), make([]int64, len(rows))
+	title, referer := make([]string, len(rows)), make([]string, len(rows))
 	for i, r := range rows {
-		ids[i], keys[i], resp[i], status[i], at[i] = r.RequestID, r.APIKeyID, r.ResponseID, int64(r.StatusCode), r.At.UTC()
+		title[i], referer[i] = r.App.Title, r.App.Referer
+		ids[i], keys[i], resp[i], status[i], aborted[i], at[i] = r.RequestID, r.APIKeyID, r.ResponseID, int64(r.StatusCode), r.ClientAborted, r.At.UTC()
+		if r.Task.Macro != "" {
+			macro[i], tag[i], source[i], version[i] = r.Task.Macro, r.Task.Tag(), r.Task.Source, tasktag.Version
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), s.timeout)
 	defer cancel()
-	if _, err := s.db.ExecContext(ctx, insertResponses, pq.Array(ids), pq.Array(keys), pq.Array(resp), pq.Array(status), pq.Array(timeStrings(at))); err != nil {
+	if _, err := s.db.ExecContext(ctx, insertResponses, pq.Array(ids), pq.Array(keys), pq.Array(resp), pq.Array(status), pq.Array(aborted), pq.Array(timeStrings(at)),
+		pq.Array(macro), pq.Array(tag), pq.Array(source), pq.Array(version), pq.Array(title), pq.Array(referer)); err != nil {
 		n := s.dropped.Add(uint64(len(rows)))
 		s.warn("gatex reqlog: writing response ids failed; rows dropped", "rows", len(rows), "dropped", n, "error", err)
 		return
@@ -276,6 +309,15 @@ func timeStrings(at []time.Time) []string {
 const pruneResponses = `DELETE FROM gatex_response_ids
 WHERE request_id IN (
   SELECT request_id FROM gatex_response_ids
+  WHERE created_at < (SELECT MIN(created_at) FROM usage_logs) - INTERVAL '1 day'
+  ORDER BY created_at
+  LIMIT $1)`
+
+// pruneSamples deletes one batch of classified samples (gatex_task_samples)
+// older than the oldest usage row (minus a day).
+const pruneSamples = `DELETE FROM gatex_task_samples
+WHERE request_id IN (
+  SELECT request_id FROM gatex_task_samples
   WHERE created_at < (SELECT MIN(created_at) FROM usage_logs) - INTERVAL '1 day'
   ORDER BY created_at
   LIMIT $1)`
@@ -309,7 +351,16 @@ func (s *ResponseStore) prune(ctx context.Context) (total int64, caughtUp bool, 
 		n, _ := res.RowsAffected()
 		total += n
 		if n < int64(s.pruneBatch) {
-			return total, true, nil
+			// The classified samples (gatex_task_samples) follow the same
+			// retention; they are few (a capped share of the calls).
+			bctx, cancel := context.WithTimeout(ctx, s.timeout)
+			res, err := s.db.ExecContext(bctx, pruneSamples, s.pruneBatch)
+			cancel()
+			if err != nil {
+				return total, false, err
+			}
+			m, _ := res.RowsAffected()
+			return total + m, m < int64(s.pruneBatch), nil
 		}
 		if !time.Now().Before(until) {
 			return total, false, nil

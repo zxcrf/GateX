@@ -146,7 +146,7 @@ func TestTeamKeysOverHTTP(t *testing.T) {
 	// The documented fields, and only those.
 	item := p.Items[1]
 	require.Equal(t, []string{
-		"admin_locked", "created_at", "expires_at", "group_id", "group_name", "id", "ip_blacklist", "ip_whitelist", "last_used_at", "masked_key",
+		"admin_locked", "app_name", "created_at", "expires_at", "group_id", "group_name", "id", "ip_blacklist", "ip_whitelist", "last_used_at", "masked_key",
 		"member_display_name", "member_email", "member_id", "member_status", "name", "quota", "quota_used",
 		"rate_limit_1d", "rate_limit_5h", "rate_limit_7d", "reset_1d_at", "reset_5h_at", "reset_7d_at", "status",
 		"team_code", "team_id", "team_name", "updated_at", "usage_1d", "usage_5h", "usage_7d",

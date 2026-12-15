@@ -26,7 +26,7 @@ import type {
   PreflightWarning,
   ReconcileReport
 } from '../types'
-import type { LogMirrorInput, LogMirrorTestResult, LogMirrorView, RequestLogRetention } from '../admin'
+import type { LogMirrorInput, LogMirrorTestResult, LogMirrorView, RequestLogRetention, TaskTagInput, TaskTagItems, TaskTagKey, TaskTagView } from '../admin'
 import type { SmtpSettings } from '../settings'
 
 export const MOCK_COMPLIANCE_PHRASE = '我已阅读、理解并同意 Sub2API 部署与运营合规承诺'
@@ -169,6 +169,53 @@ export function setMockLogMirror(patch: Partial<LogMirrorView>): void {
 export const mockLogMirror = (): LogMirrorView => ({ ...logMirror })
 
 /**
+ * 任务打标 settings (GET / PUT / DELETE /gatex/admin/task-tag): the deployment defaults of tasktag (no model, no key:
+ * the 用量审计 model is used when set). A PUT replaces every runtime value; a field left out falls back.
+ */
+const TASK_TAG_DEPLOYMENT: { [K in TaskTagKey]: TaskTagItems[K]['value'] } = {
+  enabled: true,
+  title_headers: ['X-Aistack-Title', 'X-Title'],
+  referer_headers: ['Http-Referer', 'Referer'],
+  sample_rate: 0.0025,
+  sample_max_per_minute: 60,
+  sample_turn_chars: 1000,
+  sample_total_chars: 8000,
+  sample_min_samples: 30,
+  llm_base_url: '',
+  llm_model: '',
+  llm_timeout_seconds: 10
+}
+let taskTagRuntime: TaskTagInput = {}
+let taskTagKeySet = false
+/** Test hook: a deployment that holds the classifier's key (its address is then locked). */
+export function setMockTaskTagKey(set: boolean): void {
+  taskTagKeySet = set
+}
+export const mockTaskTagRuntime = (): TaskTagInput => ({ ...taskTagRuntime })
+function taskTagView(): TaskTagView {
+  const items = {} as Record<TaskTagKey, unknown>
+  for (const k of Object.keys(TASK_TAG_DEPLOYMENT) as TaskTagKey[]) {
+    const set = k in taskTagRuntime && !(k === 'llm_base_url' && taskTagKeySet)
+    items[k] = {
+      value: set ? taskTagRuntime[k] : TASK_TAG_DEPLOYMENT[k],
+      source: set ? 'runtime_setting' : 'default',
+      deployment: TASK_TAG_DEPLOYMENT[k],
+      editable: !(k === 'llm_base_url' && taskTagKeySet)
+    }
+  }
+  const value = <K extends TaskTagKey>(k: K) => (items[k] as TaskTagItems[K]).value
+  return {
+    items: items as unknown as TaskTagItems,
+    llm_api_key_set: taskTagKeySet,
+    llm_source: value('llm_base_url') && value('llm_model') ? 'runtime_setting' : 'usage_audit',
+    base_url_locked: taskTagKeySet,
+    rules_version: 2,
+    status: { sampled: 12, classified: 10, dropped: 1, failed: 1 }
+  }
+}
+const HEADER_NAME = /^[A-Za-z0-9!#$%&'*+\-.^_`|~]{1,64}$/
+
+/**
  * The mail server (GET / PUT /gatex/admin/smtp) and upstream's tests of it (POST /admin/settings/test-smtp,
  * /send-test-email): a host with `down` in it cannot be reached; the password is kept apart and never answered.
  */
@@ -192,6 +239,8 @@ export function resetAdminData(): void {
   smtpPassword = ''
   sentTestMails = []
   logMirror = defaultLogMirror()
+  taskTagRuntime = {}
+  taskTagKeySet = false
   resetHigressData()
   retention = defaultRetention()
   complianceRequired = false
@@ -421,6 +470,38 @@ export function adminRoutes(ctx: AdminCtx): Record<string, Handler> {
       admin(c)
       logMirror = defaultLogMirror()
       return { ...logMirror }
+    },
+    'GET /gatex/admin/task-tag': (c): TaskTagView => {
+      admin(c)
+      return taskTagView()
+    },
+    'PUT /gatex/admin/task-tag': (c, raw): TaskTagView => {
+      admin(c)
+      const b = (raw ?? {}) as Record<string, unknown>
+      const bad = (field: string, msg: string) => ctx.fail(400, 'GATEX_INVALID_REQUEST', `${field}: ${msg}`)
+      for (const k of Object.keys(b)) if (!(k in TASK_TAG_DEPLOYMENT)) bad(k, 'unknown field')
+      const num = (k: TaskTagKey, lo: number, hi: number) => {
+        if (k in b && (typeof b[k] !== 'number' || (b[k] as number) < lo || (b[k] as number) > hi)) bad(k, `must be between ${lo} and ${hi}`)
+      }
+      num('sample_rate', 0, 1)
+      num('sample_max_per_minute', 0, 6000)
+      num('sample_turn_chars', 100, 20000)
+      num('sample_total_chars', 500, 100000)
+      num('sample_min_samples', 1, 100000)
+      num('llm_timeout_seconds', 1, 120)
+      for (const k of ['title_headers', 'referer_headers'] as const) {
+        const v = b[k]
+        if (k in b && (!Array.isArray(v) || v.length > 8 || v.some((h) => typeof h !== 'string' || !HEADER_NAME.test(h)))) bad(k, 'invalid header name')
+      }
+      if ('llm_base_url' in b && taskTagKeySet) bad('llm_base_url', 'the deployment configuration holds the key of the classifier')
+      if ('llm_base_url' in b && b.llm_base_url !== '' && !/^https?:\/\/[^/\s]+(\/\S*)?$/.test(String(b.llm_base_url))) bad('llm_base_url', 'must be an http(s) URL')
+      taskTagRuntime = { ...(b as TaskTagInput) }
+      return taskTagView()
+    },
+    'DELETE /gatex/admin/task-tag': (c): TaskTagView => {
+      admin(c)
+      taskTagRuntime = {}
+      return taskTagView()
     },
     'POST /gatex/admin/log-mirror/test': (c, raw): { results: LogMirrorTestResult[] } => {
       admin(c)

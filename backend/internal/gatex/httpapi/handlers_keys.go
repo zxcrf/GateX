@@ -3,6 +3,7 @@ package httpapi
 import (
 	"errors"
 	"net/http"
+	"sort"
 
 	"github.com/gin-gonic/gin"
 
@@ -292,4 +293,51 @@ func (a *API) memberLimits(c *gin.Context) {
 		return
 	}
 	response.Success(c, a.memberLimitsRow(*l))
+}
+
+// keyAppReq names the application of a key; "" removes the name.
+type keyAppReq struct {
+	AppName *string `json:"app_name" binding:"required"`
+}
+
+// putKeyApp names the application a key belongs to (Key 应用名): the key's
+// owner for their own key, an administrator for the keys in scope
+// (teamsvc.SetKeyApp).
+func (a *API) putKeyApp(c *gin.Context) {
+	id, ok := pathID(c, "id")
+	if !ok {
+		return
+	}
+	var req keyAppReq
+	if !bindJSON(c, &req) {
+		return
+	}
+	name, err := a.d.Team.SetKeyApp(c.Request.Context(), scopeOf(c).Actor, id, *req.AppName)
+	if err != nil {
+		fail(c, err, nil)
+		return
+	}
+	response.Success(c, gin.H{"api_key_id": id, "app_name": name})
+}
+
+// keyAppDTO is one named key of the caller.
+type keyAppDTO struct {
+	APIKeyID int64  `json:"api_key_id"`
+	AppName  string `json:"app_name"`
+}
+
+// ownKeyApps answers the application names of the caller's own keys (the
+// keys page reads the keys themselves from upstream).
+func (a *API) ownKeyApps(c *gin.Context) {
+	apps, err := a.d.Team.OwnKeyApps(c.Request.Context(), scopeOf(c).Actor)
+	if err != nil {
+		fail(c, err, nil)
+		return
+	}
+	out := make([]keyAppDTO, 0, len(apps))
+	for id, name := range apps {
+		out = append(out, keyAppDTO{APIKeyID: id, AppName: name})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].APIKeyID < out[j].APIKeyID })
+	response.Success(c, out)
 }

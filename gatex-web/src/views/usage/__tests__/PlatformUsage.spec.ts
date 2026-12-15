@@ -3,8 +3,12 @@ import { flushPromises } from '@vue/test-utils'
 import { cleanup } from '@/components/base/__tests__/real'
 import { http } from '@/api/http'
 import { mockAdapter, setMockFault, setMockServerClockOffset } from '@/api/mock'
+import { MOCK_ADMIN_GROUPS, mockPlans } from '@/api/mock/subscriptionData'
 import { listPlatformUsageRecords, type UsageRecord } from '@/api/usageRecords'
+import { ensurePlanNames, resetPlanNames } from '@/composables/planNames'
+import { planNameOf } from '@/utils/groupLabel'
 import { resetServerClock } from '@/utils/serverClock'
+import { cacheUsage } from '../cacheUsage'
 import { collectUsageRows } from '../usageExport'
 import { countVisible } from '../fitFilter'
 import { COLUMNS_STORAGE_KEYS, defaultSettings, defaultWidth, fromV2, moved, sanitise, SCOPE_COLUMNS, useColumnSettings, withLatency, type UsageColumnKey } from '../platformColumns'
@@ -300,7 +304,7 @@ describe('调用明细 · 全平台 (GET /gatex/admin/usage-records)', () => {
     await open()
     // jsdom measures nothing, so the row holds the first four fields: AIStack's first row
     const where = $$('[data-test=platform-filter] [data-field]').map((e) => `${e.getAttribute('data-field')}${e.closest('[data-test=fit-filter-more]') ? '+' : ''}`)
-    expect(where).toEqual(['time', 'request', 'response', 'key', ...['user', 'team', 'ip', 'model', 'status', 'stream', 'package', 'account', 'group', 'type', 'billing', 'mode', 'mismatch', 'audit', 'duration', 'ttft', 'tokens'].map((k) => `${k}+`)])
+    expect(where).toEqual(['time', 'request', 'response', 'key', ...['user', 'team', 'ip', 'model', 'status', 'stream', 'package', 'account', 'group', 'type', 'billing', 'mode', 'mismatch', 'audit', 'aborted', 'duration', 'ttft', 'tokens', 'cache'].map((k) => `${k}+`)])
     // the time range is one track, as wide as the others (AIStack), not a double one
     const track = (k: string) => $(`[data-test=platform-filter] [data-field=${k}]`)!.className
     expect(track('time')).toBe(track('request'))
@@ -365,6 +369,29 @@ describe('调用明细 · 全平台 (GET /gatex/admin/usage-records)', () => {
     await waitFor(() => field('usage-table').getAttribute('aria-busy') === 'false' && tableRows().length > 0)
     expect(tableRows().every((r) => r.querySelector('[data-col=response]')!.textContent!.toLowerCase().includes('mock0000'))).toBe(true)
     expect(tableRows().every((r) => r.querySelector('[data-col=stream]')!.textContent!.trim() === '是')).toBe(true)
+  })
+
+  it('客户端中断: the calls recorded as aborted, or as not; the URL keeps it and a deep link sends it', async () => {
+    await open()
+    await pick('aborted-filter', '客户端中断')
+    expect(calls()).toHaveLength(1)
+    await search()
+    await waitFor(() => calls().length === 2)
+    expect(last()).toMatchObject({ client_aborted: 'true' })
+    expect(page.router.currentRoute.value.query).toMatchObject({ aborted: '1' })
+    await waitFor(() => field('usage-table').getAttribute('aria-busy') === 'false' && tableRows().length > 0)
+    expect(tableRows().every((r) => r.querySelector('[data-test=client-aborted]'))).toBe(true)
+    await pick('aborted-filter', '未中断')
+    await search()
+    await waitFor(() => calls().length === 3)
+    expect(last()).toMatchObject({ client_aborted: 'false' })
+    await waitFor(() => field('usage-table').getAttribute('aria-busy') === 'false' && tableRows().length > 0)
+    expect($$('[data-test=client-aborted]')).toHaveLength(0)
+    expect(field('aborted-filter').getAttribute('title')).toContain('WebSocket')
+    cleanup()
+    await open('/usage/all?aborted=1&stream=1')
+    expect(last()).toMatchObject({ client_aborted: 'true', stream: 'true' })
+    expect(field('aborted-filter').textContent).toContain('客户端中断')
   })
 
   it('更多筛选 floats over the table like the house QueryFilter\'s panel; a click outside closes it, a select\'s list does not', async () => {
@@ -448,7 +475,7 @@ describe('调用明细 · 全平台 (GET /gatex/admin/usage-records)', () => {
 
   it('every filter of a deep link reaches the server', async () => {
     await open(
-      '/usage/all?time_from=2026-11-20T08:00:00&time_to=2026-11-21T09:30:15&team=2&user=1004&key=7&model=gpt-4o&request=req_x&account=1&group=2&ip=10.24.4.10&type=stream&billing=0&mode=token&mismatch=1&audit=flagged&dur_min=100&dur_max=5000&ttft_min=0&ttft_max=800&tok_min=10&tok_max=4000&sort_order=asc&sort_by=created_at'
+      '/usage/all?time_from=2026-11-20T08:00:00&time_to=2026-11-21T09:30:15&team=2&user=1004&key=7&model=gpt-4o&request=req_x&account=1&group=2&ip=10.24.4.10&type=stream&billing=0&mode=token&mismatch=1&audit=flagged&dur_min=100&dur_max=5000&ttft_min=0&ttft_max=800&tok_min=10&tok_max=4000&hit_min=20&hit_max=90&sort_order=asc&sort_by=created_at'
     )
     expect(last()).toMatchObject({
       start: parseWallSeconds('2026-11-20T08:00:00')!.toISOString(),
@@ -474,8 +501,47 @@ describe('调用明细 · 全平台 (GET /gatex/admin/usage-records)', () => {
       first_token_max: 800,
       tokens_min: 10,
       tokens_max: 4000,
+      cache_hit_rate_min: 20,
+      cache_hit_rate_max: 90,
       sort_order: 'asc'
     })
+  })
+
+  it('缓存命中率: a range in whole percent like the token range, on the list and the cards; above 100 is marked and not sent', async () => {
+    // a month: the mock's calls that read most of their input from the cache are not all in the last day
+    await open(`/usage/all?time_from=${wallSeconds(new Date(Date.now() - 30 * 86400000))}`)
+    const [lo, hi] = field('cache-filter').querySelectorAll('input')
+    expect(field('cache-filter').textContent).toContain('%')
+    setInput(lo as HTMLInputElement, '50')
+    setInput(hi as HTMLInputElement, '100')
+    await flushPromises()
+    expect(calls()).toHaveLength(1)
+    await search()
+    await waitFor(() => calls().length === 2)
+    expect(last()).toMatchObject({ cache_hit_rate_min: 50, cache_hit_rate_max: 100 })
+    expect(page.router.currentRoute.value.query).toMatchObject({ hit_min: '50', hit_max: '100' })
+    const summaries = () => page.get(/^\/gatex\/admin\/usage-records\/summary$/)
+    await waitFor(() => summaries().some((c) => (c.params as Record<string, unknown>).cache_hit_rate_min === 50))
+    expect(summaries().at(-1)!.params).toMatchObject({ cache_hit_rate_min: 50, cache_hit_rate_max: 100 })
+    // every call listed read at least half its input from the cache: the 命中率 its Token cell reads out
+    await waitFor(() => field('usage-table').getAttribute('aria-busy') === 'false' && tableRows().length > 0)
+    const rates = $$('[data-test=tokens-info]').map((e) => Number(/命中率 ([\d.]+)%/.exec(e.getAttribute('aria-label')!)![1]))
+    expect(rates).toHaveLength(tableRows().length)
+    expect(rates.every((r) => r >= 50)).toBe(true)
+    // 更多筛选 counts it like any other applied filter it hides (the time is in the row)
+    expect($('[data-test=qf-badge]')!.textContent!.trim()).toBe('1')
+    // a rate above 100% is marked here and not sent
+    setInput(hi as HTMLInputElement, '101')
+    await flushPromises()
+    expect(field('cache-filter').querySelector('[data-test=bounds-problem]')!.textContent).toBe('缓存命中率 需为 0 到 100 之间的整数')
+    await search()
+    expect(calls()).toHaveLength(2)
+    cleanup()
+    page.cap.stop()
+    // a link with one is dropped, like any malformed bound
+    await open('/usage/all?hit_min=5&hit_max=150')
+    expect(last()).toMatchObject({ cache_hit_rate_min: 5 })
+    expect(last()).not.toHaveProperty('cache_hit_rate_max')
   })
 
   it('a deep link with two filters of one kind: 流式请求 and 请求类型 both apply; 套餐 applies over 分组, which then shows nothing picked', async () => {
@@ -984,6 +1050,141 @@ describe('调用明细 · 全平台 (GET /gatex/admin/usage-records)', () => {
   })
 })
 
+describe('套餐 and 分组 of the platform filters name the plans, not the upstream groups', () => {
+  /**
+   * The plans as a live platform has them: 标准 (disabled), Plus, Pro, Max. Their groups were made in another order
+   * than the tiers, so the 套餐 list's order can only be the tiers'; Ultra is not ready (no group), so not listed.
+   */
+  const productionPlans = () => {
+    const ps = mockPlans()
+    const plan = (id: number, name: string, tier: number, group_id: number | null, disabled = false) => ({ ...ps[0], id, name, tier, group_id, disabled, group_name: id === 1 ? 'gatex-public-sub' : `gatex-public-sub-${id}` })
+    ps.splice(0, ps.length, plan(1, '标准', 1, 42, true), plan(2, 'Pro', 3, 43), plan(4, 'Max', 4, 44), plan(3, 'Plus', 2, 45), plan(5, 'Ultra', 5, null))
+  }
+  /** `/admin/groups/all` with the public group (余额计费) among the others, by id. */
+  const withPublicGroup = () =>
+    setMockFault({
+      method: 'GET',
+      path: '/admin/groups/all',
+      body: { code: 0, message: 'success', data: [...MOCK_ADMIN_GROUPS(), { id: 41, name: 'gatex-public', platform: 'composite', status: 'active', subscription_type: 'standard' }].sort((a, b) => a.id - b.id) }
+    })
+  const planReads = () => page.get(/^\/gatex\/team\/subscription-plans$/)
+  /** The page's read of the plans has arrived. */
+  const plansKnown = () => waitFor(() => planNameOf('gatex-public-sub-4') === 'Max')
+  /** Opens a select of the filter bar and returns its options' texts, in their order (the list stays open). */
+  const openList = async (test: string) => {
+    click(field(test).querySelector('.select-trigger'))
+    await waitFor(() => optionsOf(test).length > 0)
+    return optionsOf(test).map((o) => o.textContent!.trim())
+  }
+  const closeList = async (test: string) => {
+    click(field(test).querySelector('.select-trigger'))
+    await flushPromises()
+  }
+  const GROUPS_BY_BILLING = ['Claude 标准', 'OpenAI 标准', 'Gemini 实验', 'Claude 订阅（订阅）', 'OpenAI 订阅（订阅）', '余额计费', '订阅计费 · 标准', '订阅计费 · Pro', '订阅计费 · Max', '订阅计费 · Plus']
+
+  // The plans are read once per session: each test reads its own.
+  beforeEach(() => resetPlanNames())
+  afterEach(() => resetPlanNames())
+
+  it('套餐: each plan by its name, lowest tier first, a disabled one marked; a subscription group of no plan keeps its name, after them', async () => {
+    await open('/usage/all', productionPlans)
+    await plansKnown()
+    expect(await openList('package-filter')).toEqual(['标准（已停用）', 'Plus', 'Pro', 'Max', 'Claude 订阅', 'OpenAI 订阅'])
+    // the plans the page read for its rows' labels: no second read
+    expect(planReads()).toHaveLength(1)
+  })
+
+  it('a plan picked is its group id, in the URL and the request; a link with the id shows the plan, an id of no group shows #id', async () => {
+    await open('/usage/all', productionPlans)
+    await plansKnown()
+    await openList('package-filter')
+    await choose('package-filter', 'Max')
+    expect(field('package-filter').textContent).toContain('Max')
+    await search()
+    await waitFor(() => calls().length === 2)
+    expect(last()).toMatchObject({ group_id: 44 })
+    expect(page.router.currentRoute.value.query).toMatchObject({ package: '44' })
+    expect(page.router.currentRoute.value.query).not.toHaveProperty('group')
+    cleanup()
+    page.cap.stop()
+    resetPlanNames()
+
+    await open('/usage/all?package=45', productionPlans)
+    expect(last()).toMatchObject({ group_id: 45 })
+    await plansKnown()
+    await waitFor(() => field('package-filter').textContent!.includes('Plus'))
+    cleanup()
+    page.cap.stop()
+
+    // a group since deleted (or a hand-written link) is shown by its id, as before
+    await open('/usage/all?package=99', productionPlans)
+    expect(last()).toMatchObject({ group_id: 99 })
+    await waitFor(() => field('package-filter').textContent!.includes('#99'))
+    cleanup()
+    page.cap.stop()
+    await open('/usage/all?group=98', productionPlans)
+    expect(last()).toMatchObject({ group_id: 98 })
+    await waitFor(() => field('group-filter').textContent!.includes('#98'))
+  })
+
+  it('分组: each group by how it bills (余额计费, 订阅计费 · <plan>), in the order the server lists them; picked, it is its id', async () => {
+    await open('/usage/all', () => {
+      productionPlans()
+      withPublicGroup()
+    })
+    await plansKnown()
+    expect(await openList('group-filter')).toEqual(GROUPS_BY_BILLING)
+    await choose('group-filter', '订阅计费 · Pro')
+    await search()
+    await waitFor(() => calls().length === 2)
+    expect(last()).toMatchObject({ group_id: 43 })
+    expect(page.router.currentRoute.value.query).toMatchObject({ group: '43' })
+    expect(page.router.currentRoute.value.query).not.toHaveProperty('package')
+  })
+
+  it('the plans cannot be read: both lists still work and tell the groups apart by their names; once the plans are read, their names come in', async () => {
+    await open('/usage/all', () => {
+      productionPlans()
+      withPublicGroup()
+      setMockFault({ method: 'GET', path: '/gatex/team/subscription-plans', status: 500, times: 1 })
+    })
+    await waitFor(() => planReads().length === 1)
+    await flushPromises()
+    expect(planNameOf('gatex-public-sub-4')).toBe('')
+    // never one generic 订阅套餐 / 订阅计费 for every plan's group
+    const groups = await openList('group-filter')
+    expect(groups).toEqual(['Claude 标准', 'OpenAI 标准', 'Gemini 实验', 'Claude 订阅（订阅）', 'OpenAI 订阅（订阅）', '余额计费', 'gatex-public-sub', 'gatex-public-sub-2', 'gatex-public-sub-4', 'gatex-public-sub-3'])
+    await closeList('group-filter')
+    const packages = await openList('package-filter')
+    expect(packages).toEqual(['Claude 订阅', 'OpenAI 订阅', 'gatex-public-sub', 'gatex-public-sub-2', 'gatex-public-sub-4', 'gatex-public-sub-3'])
+    expect(new Set(packages).size).toBe(packages.length)
+    // and it filters as ever
+    await choose('package-filter', 'gatex-public-sub-3')
+    await search()
+    await waitFor(() => calls().length === 2)
+    expect(last()).toMatchObject({ group_id: 45 })
+    // a later read (another page's, or the retry) names the plan in the field, without a reload
+    await ensurePlanNames(true)
+    await waitFor(() => field('package-filter').textContent!.includes('Plus'))
+    expect(field('package-filter').textContent).not.toContain('gatex-public-sub')
+  })
+
+  it('错误请求 · 全平台: 分组 names each group by how it bills, like the call list', async () => {
+    page = await openUsage('admin@gatex.dev', '/usage/all?tab=errors', 0, () => {
+      productionPlans()
+      withPublicGroup()
+    })
+    await waitFor(() => errorCalls().length === 1)
+    await plansKnown()
+    expect(await openList('errors-group')).toEqual(GROUPS_BY_BILLING)
+    await choose('errors-group', '订阅计费 · Max')
+    await search()
+    await waitFor(() => errorCalls().length === 2)
+    expect(errorCalls()[1].params).toMatchObject({ group_id: 44 })
+    expect(planReads()).toHaveLength(1)
+  })
+})
+
 describe('the mock follows the server contract', () => {
   const window24 = () => ({ start: new Date(Date.now() - 30 * 86400000).toISOString(), end: new Date().toISOString() })
 
@@ -1014,6 +1215,33 @@ describe('the mock follows the server contract', () => {
     const svc = 'client:5e1f0000-0000-4000-8000-000000000003'
     for (const typed of [svc, svc.slice('client:'.length)]) expect((await listPlatformUsageRecords({ ...window24(), request_id: typed })).items.map((r) => r.request_id)).toEqual([svc])
     await expect(listPlatformUsageRecords({ ...window24(), tokens_min: 5, tokens_max: 1 })).rejects.toMatchObject({ status: 400 })
+    // 客户端中断: the recorded flag; a row with none recorded is in neither list
+    const aborted = await listPlatformUsageRecords({ ...window24(), client_aborted: true, page_size: 100 })
+    const kept = await listPlatformUsageRecords({ ...window24(), client_aborted: false, page_size: 100 })
+    const every = await listPlatformUsageRecords({ ...window24(), page_size: 100 })
+    expect(aborted.items.length).toBeGreaterThan(0)
+    expect(kept.items.length).toBeGreaterThan(0)
+    expect(aborted.items.every((r) => r.client_aborted === true)).toBe(true)
+    expect(kept.items.every((r) => r.client_aborted === false)).toBe(true)
+    expect(every.items.some((r) => r.client_aborted === null)).toBe(true)
+  })
+
+  it('缓存命中率: the share of all the input read from the cache, in whole percent; a call without input matches no bound', async () => {
+    await open()
+    const rate = (r: UsageRecord) => cacheUsage(r).ratio
+    const hot = await listPlatformUsageRecords({ ...window24(), cache_hit_rate_min: 50, page_size: 100 })
+    expect(hot.items.length).toBeGreaterThan(0)
+    expect(hot.items.every((r) => rate(r) !== null && rate(r)! >= 50)).toBe(true)
+    const cold = await listPlatformUsageRecords({ ...window24(), cache_hit_rate_max: 0, page_size: 100 })
+    expect(cold.items.length).toBeGreaterThan(0)
+    expect(cold.items.every((r) => rate(r) === 0)).toBe(true)
+    const any = await listPlatformUsageRecords({ ...window24(), cache_hit_rate_min: 0, cache_hit_rate_max: 100, page_size: 100 })
+    expect(any.items.length).toBeGreaterThan(0)
+    expect(any.items.every((r) => rate(r) !== null)).toBe(true)
+    // the server takes whole percents from 0 to 100, the minimum not above the maximum
+    for (const bad of [{ cache_hit_rate_min: 101 }, { cache_hit_rate_max: -1 }, { cache_hit_rate_min: 1.5 }, { cache_hit_rate_min: 60, cache_hit_rate_max: 40 }]) {
+      await expect(listPlatformUsageRecords({ ...window24(), ...bad })).rejects.toMatchObject({ status: 400 })
+    }
   })
 
   it('审计结论: the calls whose source the usage audit judged farming, suspicious, or either', async () => {
@@ -1317,6 +1545,8 @@ describe('pure helpers', () => {
     }
     expect(badBound(null)).toBe(false)
     expect([badBound(0), badBound(2 ** 40), badBound(-1), badBound(1.5), badBound(2 ** 40 + 1)]).toEqual([false, false, true, true, true])
+    // a field with its own limit (the cache hit rate, in percent)
+    expect([badBound(0, 100), badBound(100, 100), badBound(101, 100), badBound(99.5, 100)]).toEqual([false, false, true, true])
   })
 })
 

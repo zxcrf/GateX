@@ -890,6 +890,7 @@ func (s *AntigravityGatewayService) setAntigravityModelRateLimits(ctx context.Co
 	if len(keys) == 0 {
 		return false
 	}
+	resetAt = CapAutoPauseUntil(time.Now(), resetAt) // GATEX-HOOK: gatex_auto_pause.go
 
 	success := false
 	for _, key := range keys {
@@ -1175,6 +1176,17 @@ func (s *AntigravityGatewayService) updateAccountModelRateLimitInCache(ctx conte
 	if s.schedulerSnapshot == nil || account == nil || modelKey == "" {
 		return
 	}
+	// GATEX-HOOK: gatex_auto_pause.go. Patch the snapshot with the deadline the
+	// database kept: a running pause is not extended there, so the stored one
+	// may be earlier than the one asked for.
+	resetAt = CapAutoPauseUntilCtx(ctx, time.Now(), resetAt)
+	if s.accountRepo != nil {
+		if stored, err := s.accountRepo.GetByID(ctx, account.ID); err == nil {
+			if kept := stored.modelRateLimitResetAt(modelKey); kept != nil {
+				resetAt = *kept
+			}
+		}
+	}
 
 	// 更新账号对象的 Extra 字段
 	if account.Extra == nil {
@@ -1295,8 +1307,9 @@ func (s *AntigravityGatewayService) getDefaultRateLimitDuration() time.Duration 
 
 // resolveResetTime 根据解析的重置时间或默认时长计算重置时间点
 func (s *AntigravityGatewayService) resolveResetTime(resetAt *int64, defaultDur time.Duration) time.Time {
+	now := time.Now()
 	if resetAt != nil {
-		return time.Unix(*resetAt, 0)
+		return CapAutoPauseUntil(now, time.Unix(*resetAt, 0)) // GATEX-HOOK: gatex_auto_pause.go
 	}
-	return time.Now().Add(defaultDur)
+	return CapAutoPauseUntil(now, now.Add(defaultDur)) // GATEX-HOOK: gatex_auto_pause.go
 }

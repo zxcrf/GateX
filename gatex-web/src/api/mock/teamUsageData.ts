@@ -75,15 +75,15 @@ const ACCOUNTS = [
 ]
 
 /**
- * The response id and status the client got, as the server records them: the upstream's own id form per model
- * family (`msg_…` Anthropic, `resp_…` OpenAI responses, `chatcmpl-…` chat). Every seventh row is an old one
- * written before either was recorded (null).
+ * The response id, status and client abort the server records: the upstream's own id form per model family
+ * (`msg_…` Anthropic, `resp_…` OpenAI responses, `chatcmpl-…` chat). Every seventh row is an old one written before
+ * any was recorded (null); every eleventh streamed one is a stream the client left half way (200, aborted).
  */
-function responseOf(r: UsageRecord): { response_id: string | null; status_code: number | null } {
-  if (r.id % 7 === 6) return { response_id: null, status_code: null }
+function responseOf(r: UsageRecord): { response_id: string | null; status_code: number | null; client_aborted: boolean | null } {
+  if (r.id % 7 === 6) return { response_id: null, status_code: null, client_aborted: null }
   const n = String(r.id).padStart(8, '0')
   const id = r.model.startsWith('claude') ? `msg_01Mock${n}` : r.model.startsWith('gemini') ? `resp_68mock${n}` : `chatcmpl-BMock${n}`
-  return { response_id: id, status_code: 200 }
+  return { response_id: id, status_code: 200, client_aborted: r.stream && r.id % 11 === 3 }
 }
 
 /** The team shape of a generated record. */
@@ -216,6 +216,9 @@ const requestMatches = (r: { request_id: string }, raw: unknown): boolean => {
   const want = str(raw).trim()
   return !want || r.request_id === want || r.request_id === `client:${want}`
 }
+
+/** The `client_aborted` filter of both lists: the recorded flag; a row with none recorded matches neither value. */
+const abortedMatches = (r: { client_aborted?: boolean | null }, raw: unknown): boolean => raw === undefined || r.client_aborted === truthy(raw)
 
 /** The `response_id` filter of both lists: a case-insensitive part of the id; a row without one matches no value. */
 const responseMatches = (r: { response_id?: string | null }, raw: unknown): boolean => {
@@ -527,14 +530,17 @@ export function teamUsageRoutes(ctx: TeamUsageCtx): Record<string, Handler> {
     for (const k of ['team_id', 'user_id', 'api_key_id', 'account_id', 'group_id', 'page_size', 'billing_type'] as const) {
       if (p[k] !== undefined && !/^\d+$/.test(str(p[k]))) bad(`invalid ${k}`)
     }
-    const bounds = ['duration', 'first_token', 'tokens'].map((n) => {
+    const bounds = ['duration', 'first_token', 'tokens', 'cache_hit_rate'].map((n) => {
       const lo = p[`${n}_min`] === undefined ? null : Number(p[`${n}_min`])
       const hi = p[`${n}_max`] === undefined ? null : Number(p[`${n}_max`])
       if ((lo !== null && !(lo >= 0)) || (hi !== null && !(hi >= 0)) || (lo !== null && hi !== null && lo > hi)) bad(`invalid ${n} range`)
+      // the hit rate is a whole percent (the server parses an integer and refuses one above usage.MaxCacheHitRate)
+      if (n === 'cache_hit_rate' && [lo, hi].some((v) => v !== null && (!Number.isInteger(v) || v > 100))) bad(`invalid ${n} range`)
       return { n, lo, hi }
     })
     if (p.request_type !== undefined && !['unknown', 'sync', 'stream', 'ws_v2', 'cyber', 'live'].includes(str(p.request_type))) bad('invalid request_type')
     if (p.stream !== undefined && !['0', '1', 'true', 'false'].includes(str(p.stream))) bad('invalid stream')
+    if (p.client_aborted !== undefined && !['0', '1', 'true', 'false'].includes(str(p.client_aborted))) bad('invalid client_aborted')
     if (p.billing_mode !== undefined && !['token', 'per_request', 'image', 'video'].includes(str(p.billing_mode))) bad('invalid filter')
     if (p.audit_verdict !== undefined && !['farming', 'suspicious', 'flagged'].includes(str(p.audit_verdict))) bad('invalid filter')
     idLengths(p)
@@ -547,7 +553,12 @@ export function teamUsageRoutes(ctx: TeamUsageCtx): Record<string, Handler> {
       if (!scope) fail(404, 'GATEX_NOT_FOUND', 'not found')
       members = new Set((scope as MockUsageMember[]).map((m) => m.member_id))
     }
-    const value = { duration: (r: PlatformUsageRecordRaw) => r.duration_ms, first_token: (r: PlatformUsageRecordRaw) => r.first_token_ms, tokens: tokensOf } as Record<string, (r: PlatformUsageRecordRaw) => number | null>
+    // The cache hit rate: the share of all the input (the stored input excludes the cache) read from it; none without input.
+    const hitRate = (r: PlatformUsageRecordRaw): number | null => {
+      const input = r.input_tokens + r.cache_read_tokens + r.cache_creation_tokens
+      return input > 0 ? (r.cache_read_tokens * 100) / input : null
+    }
+    const value = { duration: (r: PlatformUsageRecordRaw) => r.duration_ms, first_token: (r: PlatformUsageRecordRaw) => r.first_token_ms, tokens: tokensOf, cache_hit_rate: hitRate } as Record<string, (r: PlatformUsageRecordRaw) => number | null>
     return platformRows().filter((r) => {
       const at = Date.parse(r.created_at)
       if (at < start || at >= end) return false
@@ -566,6 +577,7 @@ export function teamUsageRoutes(ctx: TeamUsageCtx): Record<string, Handler> {
       if (p.billing_mode !== undefined && (r.billing_mode || 'token') !== str(p.billing_mode)) return false
       if (p.upstream_model_mismatch !== undefined && !mismatchIs(r, truthy(p.upstream_model_mismatch))) return false
       if (p.audit_verdict !== undefined && !auditIs(r, str(p.audit_verdict))) return false
+      if (!abortedMatches(r, p.client_aborted)) return false
       for (const b of bounds) {
         if (b.lo === null && b.hi === null) continue
         const v = value[b.n](r)
@@ -583,6 +595,7 @@ export function teamUsageRoutes(ctx: TeamUsageCtx): Record<string, Handler> {
       if (p[k] !== undefined && !/^[1-9]\d*$/.test(str(p[k]))) bad(`invalid ${k}`)
     }
     if (p.stream !== undefined && !['0', '1', 'true', 'false'].includes(str(p.stream))) bad('invalid stream')
+    if (p.client_aborted !== undefined && !['0', '1', 'true', 'false'].includes(str(p.client_aborted))) bad('invalid client_aborted')
     idLengths(p)
     const members = p.member_id ? scope.filter((m) => m.member_id === Number(p.member_id)) : scope
     return members
@@ -596,6 +609,7 @@ export function teamUsageRoutes(ctx: TeamUsageCtx): Record<string, Handler> {
         if (!requestMatches(r, p.request_id)) return false
         if (!responseMatches(r, p.response_id)) return false
         if (p.stream !== undefined && effectiveStream(r) !== truthy(p.stream)) return false
+        if (!abortedMatches(r, p.client_aborted)) return false
         if (p.billing_type !== undefined && r.billing_type !== Number(p.billing_type)) return false
         return true
       })

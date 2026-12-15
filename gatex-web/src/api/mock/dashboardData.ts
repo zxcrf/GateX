@@ -22,8 +22,10 @@ import { mergeBuckets } from '@/views/dashboard/southMetrics'
 import type { UserLatency } from '../types'
 import { activeMembers, errorSummary, liveDashboard, modelProviders, providerDetail } from './providersData'
 import { mockServerZone } from './zone'
+import { mockTeamOf } from './teamData'
 import { userPerformance } from './userPerformanceData'
 import { maskKey, NO_LATENCY, rankAnswer, rankMetrics, rankQuery, type MockRankDirectory, type MockRankRow } from './rankingData'
+import { pivotAnswer, pivotQuery, pivotWindow, type PivotDirectory } from './pivotData'
 
 type Req = { url?: string; headers: unknown; params?: unknown }
 type Handler = (config: Req, body: unknown) => unknown
@@ -46,7 +48,7 @@ export type MockGranularity = 'day' | 'hour' | 'minute'
 const keyOf = (ms: number, zone: string, g: MockGranularity): string => (g === 'minute' ? minuteKey(ms, zone) : g === 'hour' ? hourKey(ms, zone) : dayText(ms, zone))
 
 /** An instant as the server reads it: RFC 3339 (seconds required, as Go's), or a wall-clock text in `zone`. */
-function wall(raw: string, zone: string): number | null {
+export function wall(raw: string, zone: string): number | null {
   if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/.test(raw)) {
     const t = Date.parse(raw)
     return Number.isNaN(t) ? null : t
@@ -123,6 +125,9 @@ export function rows(from: number, to: number, zone: string): Row[] {
 }
 
 const tokensOf = (r: Row): number => r.input + r.output + r.cacheCreation + r.cacheRead
+/** A made-up task label of a mock row (tasktag's "macro:sub"), steady per row; '' = unlabelled. */
+const MOCK_TASKS = ['software:implementation', 'software:debugging', 'software:unknown', 'software:code_review', 'writing:translation', 'data:extraction', 'unknown:unknown', 'information:summarization', 'assistance:unknown', '']
+const taskOf = (r: Row): string => MOCK_TASKS[(Math.floor(r.at / 3600000) * 7 + r.key * 3 + r.model.length + Math.floor(r.input / 100)) % MOCK_TASKS.length]
 const round2 = (v: number): number => Math.round(v * 100) / 100
 
 interface Filter {
@@ -368,6 +373,144 @@ export function dashboardRoutes(ctx: DashboardCtx): Record<string, Handler> {
       return { models, start_date: dayText(start, zone), end_date: dayText(end - 1, zone) }
     },
 
+    /** The task split of [start, end) (usage.TaskStats): every mock row gets a label from taskOf, some none. */
+    'GET /gatex/admin/dashboard/tasks': (c) => {
+      const { start, end, zone } = gatexWindow(c)
+      type Fig = { requests: number; total_tokens: number; actual_cost: number }
+      const fig = (list: Row[]): Fig => ({ requests: list.length, total_tokens: sum(list, tokensOf), actual_cost: round2(sum(list, (r) => r.actual)) })
+      const byCost = <T extends Fig>(a: T & { k: string }, b: T & { k: string }) => b.actual_cost - a.actual_cost || b.requests - a.requests || a.k.localeCompare(b.k)
+      const all = rows(start, end, zone).filter((x) => matches(x, filterOf(c)))
+      const labelled = all.filter((r) => taskOf(r) !== '')
+      const byTag = new Map<string, Row[]>()
+      for (const r of labelled) byTag.set(taskOf(r), [...(byTag.get(taskOf(r)) ?? []), r])
+      const macroOf = (tag: string) => tag.split(':')[0]
+      const byMacro = new Map<string, Row[]>()
+      for (const r of labelled) byMacro.set(macroOf(taskOf(r)), [...(byMacro.get(macroOf(taskOf(r))) ?? []), r])
+      const tags = [...byTag.entries()]
+        .map(([tag, list]) => {
+          const byModel = new Map<string, Row[]>()
+          for (const r of list) byModel.set(r.model, [...(byModel.get(r.model) ?? []), r])
+          const models = [...byModel.entries()].map(([model, l]) => ({ k: model, model, ...fig(l) })).sort(byCost).slice(0, 5).map(({ k: _k, ...m }) => m)
+          return { k: tag, macro: macroOf(tag), tag, ...fig(list), models }
+        })
+        .sort(byCost)
+        .map(({ k: _k, ...t }) => t)
+      const macros = [...byMacro.entries()].map(([macro, list]) => ({ k: macro, macro, ...fig(list) })).sort(byCost).map(({ k: _k, ...m }) => m)
+      // Tagging went live with the first labelled row of the mock data (of any window).
+      const since = rows(0, Date.now() + 86400000, zone).filter((r) => taskOf(r) !== '').reduce((m, r) => Math.min(m, r.at), Infinity)
+      return {
+        tagging_since: Number.isFinite(since) ? new Date(since).toISOString() : null,
+        since_tagging: fig(all.filter((r) => Number.isFinite(since) && r.at >= since)),
+        total: fig(all),
+        labelled: fig(labelled),
+        unlabelled: fig(all.filter((r) => taskOf(r) === '')),
+        unknown: { macro_unknown: fig(labelled.filter((r) => taskOf(r).startsWith('unknown:'))), sub_unknown: fig(labelled.filter((r) => taskOf(r).endsWith(':unknown'))) },
+        macros,
+        tags
+      }
+    },
+
+    /**
+     * The labelled calls by application (usage.TaskApps): the key decides the application here (a 应用名, a declared
+     * title, a known client, none), every third call has a classified sample, and 30 samples make an estimate.
+     */
+    'GET /gatex/admin/dashboard/tasks/apps': (c) => {
+      const { start, end, zone } = gatexWindow(c)
+      type Fig = { requests: number; total_tokens: number; actual_cost: number }
+      const fig = (list: Row[]): Fig => ({ requests: list.length, total_tokens: sum(list, tokensOf), actual_cost: round2(sum(list, (r) => r.actual)) })
+      const APPS = [
+        { name: '工单系统', source: 'key' },
+        { name: '知识库助手', source: 'title' },
+        { name: 'Claude Code', source: 'client' },
+        { name: '未声明', source: 'none' }
+      ] as const
+      const MIN = 30
+      const labelled = rows(start, end, zone).filter((x) => matches(x, filterOf(c)) && taskOf(x) !== '')
+      const byApp = new Map<number, Row[]>()
+      for (const r of labelled) byApp.set(r.key % APPS.length, [...(byApp.get(r.key % APPS.length) ?? []), r])
+      const split = (list: Row[], label: (r: Row) => string) => {
+        const m = new Map<string, Row[]>()
+        for (const r of list) m.set(label(r), [...(m.get(label(r)) ?? []), r])
+        return m
+      }
+      const apps = [...byApp.entries()]
+        .map(([i, list]) => {
+          const total = fig(list)
+          const rules = [...split(list, taskOf).entries()].map(([tag, l]) => ({ tag, ...fig(l) })).sort((a, b) => b.actual_cost - a.actual_cost || a.tag.localeCompare(b.tag))
+          // The sample: every third call, which the model sometimes labels differently from the rules.
+          const sampled = list.filter((r) => Math.floor(r.at / 60000) % 3 === 0)
+          const llm = (r: Row) => (taskOf(r).endsWith(':unknown') ? MOCK_TASKS[(r.input + r.key) % (MOCK_TASKS.length - 1)] : taskOf(r))
+          const insufficient = sampled.length < MIN
+          const estimate = insufficient
+            ? []
+            : [...split(sampled, llm).entries()]
+                .map(([tag, l]) => {
+                  const p = l.length / sampled.length
+                  return { tag, samples: l.length, share: p, requests: Math.round(p * total.requests), total_tokens: Math.round(p * total.total_tokens), actual_cost: round2(p * total.actual_cost) }
+                })
+                .sort((a, b) => b.samples - a.samples || a.tag.localeCompare(b.tag))
+          return { ...APPS[i], ...total, rules, samples: sampled.length, insufficient, estimate }
+        })
+        .sort((a, b) => b.actual_cost - a.actual_cost || a.name.localeCompare(b.name))
+      return {
+        min_samples: MIN,
+        total: fig(labelled),
+        samples: apps.reduce((n, a) => n + a.samples, 0),
+        apps,
+        others: { requests: 0, total_tokens: 0, actual_cost: 0 },
+        other_apps: 0,
+        other_samples: 0
+      }
+    },
+
+    /**
+     * One task split by model, caller or team (usage.TaskBreakdown): the caller's team is its live member row's, rolled
+     * up to `level` along the team's path; callers without one are team "0".
+     */
+    'GET /gatex/admin/dashboard/tasks/breakdown': (c) => {
+      const { start, end, zone } = gatexWindow(c)
+      const tag = String(q(c).tag ?? '')
+      const by = String(q(c).by ?? 'model')
+      const rawLevel = String(q(c).level ?? '0')
+      if (!/^[a-z_]{1,31}:[a-z_]{1,32}$/.test(tag)) ctx.fail(400, 'GATEX_INVALID_REQUEST', 'invalid tag')
+      if (!['model', 'user', 'team'].includes(by)) ctx.fail(400, 'GATEX_INVALID_REQUEST', 'invalid by')
+      if (!/^\d$/.test(rawLevel) || Number(rawLevel) > 8) ctx.fail(400, 'GATEX_INVALID_REQUEST', 'invalid level')
+      const level = by === 'team' ? Number(rawLevel) : 0
+      type Fig = { requests: number; total_tokens: number; actual_cost: number }
+      const fig = (list: Row[]): Fig => ({ requests: list.length, total_tokens: sum(list, tokensOf), actual_cost: round2(sum(list, (r) => r.actual)) })
+      const mine = rows(start, end, zone).filter((x) => matches(x, filterOf(c)) && taskOf(x) === tag)
+      const members = new Map((ctx.directory?.() ?? { members: [], keys: [] }).members.map((m) => [m.native_user_id, m]))
+      const groupOf = (r: Row): { key: string; name: string; detail?: string; team?: string } => {
+        const m = members.get(r.user)
+        if (by === 'model') return { key: r.model, name: r.model }
+        if (by === 'user') return { key: String(r.user), name: m?.display_name ?? MOCK_USERS[r.user]?.username ?? '', detail: m?.email ?? MOCK_USERS[r.user]?.email ?? '', team: m?.team_name ?? '' }
+        const t = m ? mockTeamOf(m.team_id) : null
+        if (!t) return { key: '0', name: '' }
+        const id = level > 0 && t.path.length - 1 > level ? t.path[level] : t.path[t.path.length - 1]
+        return { key: String(id), name: mockTeamOf(id)?.name ?? '' }
+      }
+      const groups = new Map<string, { g: ReturnType<typeof groupOf>; list: Row[] }>()
+      for (const r of mine) {
+        const g = groupOf(r)
+        const e = groups.get(g.key) ?? { g, list: [] }
+        e.list.push(r)
+        groups.set(g.key, e)
+      }
+      const all = [...groups.values()]
+        .map(({ g, list }) => ({ ...g, ...fig(list) }))
+        .sort((a, b) => b.actual_cost - a.actual_cost || b.requests - a.requests || a.key.localeCompare(b.key))
+      const rest = all.slice(20)
+      return {
+        tag,
+        by,
+        level,
+        total: fig(mine),
+        groups: all.slice(0, 20),
+        others: rest.reduce((o, g) => ({ requests: o.requests + g.requests, total_tokens: o.total_tokens + g.total_tokens, actual_cost: round2(o.actual_cost + g.actual_cost) }), { requests: 0, total_tokens: 0, actual_cost: 0 }),
+        other_groups: rest.length
+      }
+    },
+
     /**
      * One user's experience (userPerformanceData.ts): the user's rows of the window, narrowed by `api_key_id` and
      * `model`; at most 31 days, as the provider distribution.
@@ -416,6 +559,17 @@ export function dashboardRoutes(ctx: DashboardCtx): Record<string, Handler> {
      * included, plus every upstream user (or key) with usage that no live member row owns (`known: false`). The model
      * filter narrows the usage; the rows' keys of the request rows (MOCK_KEYS) are their owners' keys too.
      */
+    /**
+     * 用量透视 (usage.PlatformPivot): every request row of the window (and of the one before), grouped by one dimension
+     * and narrowed by the others; a row's team is its user's live member row (none: team 0).
+     */
+    'GET /gatex/admin/dashboard/pivot': (c) => {
+      admin(c)
+      const w = pivotWindow(q(c), ctx.fail, wall)
+      const qy = pivotQuery(q(c), ctx.fail)
+      return pivotAnswer(rows(w.start, w.end, w.zone), rows(w.prevStart, w.prevEnd, w.zone), qy, pivotDirectory(ctx.directory?.() ?? { members: [], keys: [] }), w)
+    },
+
     'GET /gatex/admin/dashboard/ranking': (c) => {
       const { start, end, zone } = gatexWindow(c)
       const qy = rankQuery(q(c), ctx.fail)
@@ -456,6 +610,31 @@ export function dashboardRoutes(ctx: DashboardCtx): Record<string, Handler> {
           .map(({ user, ...k }) => ({ id: k.key_id, ...who(user), ...k, ...usage(used.filter((r) => r.key === k.key_id)) }))
       }
       return rankAnswer(out, qy)
+    }
+  }
+}
+
+/** Who the pivot's rows are (the live member rows and their keys, else upstream's users and the request rows' keys). */
+export function pivotDirectory(dir: MockRankDirectory): PivotDirectory {
+  const byNative = new Map(dir.members.map((m) => [m.native_user_id, m]))
+  const former = new Map((dir.former ?? []).map((m) => [m.native_user_id, m]))
+  return {
+    user: (native) => {
+      const m = byNative.get(native) ?? former.get(native)
+      const u = MOCK_USERS[native]
+      if (!m && !u) return undefined
+      const email = m?.email || u?.email || ''
+      return { name: m?.display_name || email || u?.username || '', email, deleted: !byNative.has(native) && !!m, team_id: m?.team_id ?? 0, team_name: m?.team_name ?? '' }
+    },
+    key: (id) => {
+      const k = dir.keys.find((x) => x.key_id === id)
+      if (k) return { name: k.key_name, masked: k.masked_key, deleted: k.key_deleted, user: k.user }
+      const mk = MOCK_KEYS[id]
+      return mk ? { name: mk.name, masked: maskKey(`sk-mock-${id}-abcdefghijklmnopqr`), deleted: !!mk.deleted, user: mk.user } : undefined
+    },
+    team: (id) => {
+      const m = [...dir.members, ...(dir.former ?? [])].find((x) => x.team_id === id)
+      return m ? { name: m.team_name, code: m.team_code, deleted: m.team_deleted } : undefined
     }
   }
 }

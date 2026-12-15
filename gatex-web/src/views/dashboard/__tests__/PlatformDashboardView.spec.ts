@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import { cleanup } from '@/components/base/__tests__/real'
-import { getLatencySummary, getLatencyTrend, getModelStats } from '@/api/dashboardAdmin'
+import { getLatencySummary, getLatencyTrend, getModelStats, getTaskApps, getTaskBreakdown, getTaskStats } from '@/api/dashboardAdmin'
 import { getPlatformRanking } from '@/api/usageRanking'
 import { getPlatformTrend } from '@/api/adminDashboard'
 import { setMockFault } from '@/api/mock'
@@ -22,7 +22,12 @@ let cap: ReturnType<typeof captureRequests>
 let con: ReturnType<typeof spyConsole>
 
 const up = (name: string) => cap.where('GET', `/admin/dashboard/${name}`).filter((c) => !c.url.includes('/gatex/'))
-const gx = (name: string) => cap.where('GET', `/gatex/admin/dashboard/${name}`).map(onWall)
+/** The reads of one endpoint (exactly: tasks is not tasks/apps). */
+const gx = (name: string) =>
+  cap
+    .where('GET', `/gatex/admin/dashboard/${name}`)
+    .filter((c) => c.url.split('?')[0].endsWith(`/gatex/admin/dashboard/${name}`))
+    .map(onWall)
 const DAY = '/platform/dashboard?start=2026-11-20T00:00&end=2026-11-21T00:00&granularity=hour'
 const text = (sel: string) => ($(sel)?.textContent ?? '').replace(/\s+/g, ' ').trim()
 /** The granularity the switch shows as picked. */
@@ -1342,5 +1347,125 @@ describe('PlatformDashboardView: a block fails on its own', () => {
     expect($('[data-test=dash-latency-none]')).not.toBeNull()
     expect(text('[data-test=dash-card-isl]')).toContain('— / —')
     expect(document.body.textContent).not.toMatch(/NaN|undefined/)
+  })
+})
+
+describe('PlatformDashboardView: 任务类型', () => {
+  const pct = (part: number, whole: number) => `${((part / whole) * 100).toFixed(1)}%`
+
+  it('reads the window once and shows how far the rules got: the unknown shares are of the labelled calls, the coverage of every call', async () => {
+    await mount()
+    expect(gxw('tasks')).toHaveLength(1)
+    const d = await getTaskStats(WIN)
+    expect(d.labelled.requests).toBeGreaterThan(0)
+    expect(text('[data-test=dash-tasks-sub-unknown]')).toContain(pct(d.unknown.sub_unknown.requests, d.labelled.requests))
+    expect(text('[data-test=dash-tasks-sub-unknown]')).toContain(`按费用 ${pct(d.unknown.sub_unknown.actual_cost, d.labelled.actual_cost)}`)
+    expect(text('[data-test=dash-tasks-macro-unknown]')).toContain(pct(d.unknown.macro_unknown.requests, d.labelled.requests))
+    // The labelled share counts the calls since tagging went live, whose start is written under it.
+    expect(d.tagging_since).not.toBeNull()
+    expect(text('[data-test=dash-tasks-labelled]')).toContain(pct(d.labelled.requests, d.since_tagging.requests))
+    expect(text('[data-test=dash-tasks-since]')).toMatch(/^打标起始：\d{4}-\d{2}-\d{2}/)
+    // One block per task on the treemap, each with a positive area; nothing opened below yet.
+    const blocks = $$('[data-test=dash-tasks-block]')
+    expect(blocks.map((b) => b.getAttribute('data-tag')).sort()).toEqual(d.tags.map((x) => x.tag).sort())
+    for (const b of blocks) expect(parseFloat((b as HTMLElement).style.width) * parseFloat((b as HTMLElement).style.height)).toBeGreaterThan(0)
+    // The largest task's block is the largest, and is named in Chinese (macro, then sub), never the raw label.
+    const area = (b: Element) => parseFloat((b as HTMLElement).style.width) * parseFloat((b as HTMLElement).style.height)
+    const largest = [...blocks].sort((a, b) => area(b) - area(a))[0]!
+    expect(largest.getAttribute('data-tag')).toBe(d.tags[0]!.tag)
+    expect(largest.getAttribute('title')).toMatch(/^[\u4e00-\u9fa5]+ · [\u4e00-\u9fa5]+ · /)
+    expect($('[data-test=dash-task-drill]')).toBeNull()
+    expect(gx('tasks/breakdown')).toHaveLength(0)
+    expect(document.body.textContent).not.toMatch(/NaN|undefined/)
+  })
+
+  it('the model narrows the task split', async () => {
+    await mount(`${DAY}&model=gpt-5`)
+    expect(gxw('tasks').map((c) => c.params.model)).toEqual(['gpt-5'])
+    const d = await getTaskStats({ ...WIN, model: 'gpt-5' })
+    expect($$('[data-test=dash-tasks-block]')).toHaveLength(d.tags.length)
+  })
+
+  it('a block opens the task below: its models, callers and teams, each read once for the window and the model; the teams roll up on request', async () => {
+    const { router } = await mount(`${DAY}&model=gpt-5`)
+    const d = await getTaskStats({ ...WIN, model: 'gpt-5' })
+    const tag = d.tags[0]!.tag
+    click($$('[data-test=dash-tasks-block]').find((b) => b.getAttribute('data-tag') === tag)!)
+    await waitFor(() => $$('[data-test=dash-task-drill-row]').length > 0)
+    await flushPromises()
+    const reads = gxw('tasks/breakdown')
+    expect(reads.map((c) => c.params.by).sort()).toEqual(['model', 'team', 'user'])
+    for (const c of reads) expect([c.params.tag, c.params.model]).toEqual([tag, 'gpt-5'])
+    expect(reads.find((c) => c.params.by === 'team')!.params.level).toBe(0)
+    expect(text('[data-test=dash-tasks-current]')).toMatch(/^[\u4e00-\u9fa5]+ · [\u4e00-\u9fa5]+$/)
+    // The model split adds up to the task.
+    const models = await getTaskBreakdown({ ...WIN, model: 'gpt-5', tag, by: 'model' })
+    expect(models.total.requests).toBe(d.tags[0]!.requests)
+    expect($$('[data-test=dash-task-drill-model] [data-test=dash-task-drill-row]')).toHaveLength(models.groups.length)
+    // 一级团队 reads the teams again, rolled up.
+    click(btn('一级团队', $('[data-test=dash-task-drill-team]')!))
+    await waitFor(() => gxw('tasks/breakdown').some((c) => c.params.by === 'team' && c.params.level === 1))
+    expect(gxw('tasks/breakdown').filter((c) => c.params.by === 'user')).toHaveLength(1)
+    // A caller opens their page for the same window.
+    click($('[data-test=dash-task-drill-user] [data-test=dash-task-drill-open]')!)
+    await waitFor(() => router.currentRoute.value.path.startsWith('/platform/dashboard/users/'))
+    expect(router.currentRoute.value.query.start).toBe('2026-11-20T00:00')
+  })
+
+  it('the same block, or 全部任务, closes the task', async () => {
+    await mount()
+    const first = () => $$('[data-test=dash-tasks-block]')[0]!
+    click(first())
+    await waitFor(() => !!$('[data-test=dash-task-drill]'))
+    click(first())
+    await waitFor(() => !$('[data-test=dash-task-drill]'))
+    click(first())
+    await waitFor(() => !!$('[data-test=dash-task-drill]'))
+    click($('[data-test=dash-tasks-all]')!)
+    await waitFor(() => !$('[data-test=dash-task-drill]'))
+  })
+
+  it('lists the applications with their rule split, their samples and the estimate, or 样本不足 below the minimum', async () => {
+    await mount()
+    expect(gxw('tasks/apps')).toHaveLength(1)
+    const d = await getTaskApps(WIN)
+    expect(d.apps.length).toBeGreaterThan(0)
+    const rows = $$('[data-test=dash-task-apps-row]')
+    expect(rows.map((r) => r.getAttribute('data-app'))).toEqual(d.apps.map((a) => a.name))
+    for (const [i, a] of d.apps.entries()) {
+      const row = rows[i]
+      expect(row.querySelector('[data-test=dash-task-apps-samples]')!.textContent!.trim()).toBe(String(a.samples))
+      const est = row.querySelector('[data-test=dash-task-apps-estimate]')!.textContent!.trim()
+      if (a.insufficient) expect(est).toBe('样本不足')
+      else expect(est).toMatch(/^[\u4e00-\u9fa5]+ · [\u4e00-\u9fa5]+ \d+%/)
+      // Labels are named in Chinese, never raw.
+      expect(row.querySelector('[data-test=dash-task-apps-rules]')!.textContent).not.toMatch(/[a-z]+:[a-z_]+/)
+    }
+    expect(text('[data-test=dash-task-apps]')).toContain('未声明')
+  })
+
+  it('shows 样本不足 for an application below the minimum, and 尚未打标 before any label', async () => {
+    const fig = { requests: 4, total_tokens: 40, actual_cost: 1 }
+    await mount(DAY, () => {
+      setMockFault({
+        method: 'GET',
+        path: '/gatex/admin/dashboard/tasks/apps',
+        body: { code: 0, message: 'success', data: { min_samples: 30, total: fig, samples: 2, apps: [{ name: 'x.example.com', source: 'referer', ...fig, rules: [{ tag: 'writing:translation', ...fig }], samples: 2, insufficient: true, estimate: [] }], others: { requests: 0, total_tokens: 0, actual_cost: 0 }, other_apps: 0, other_samples: 0 } }
+      })
+      const zero = { requests: 0, total_tokens: 0, actual_cost: 0 }
+      setMockFault({ method: 'GET', path: '/gatex/admin/dashboard/tasks', body: { code: 0, message: 'success', data: { tagging_since: null, since_tagging: zero, total: fig, labelled: zero, unlabelled: fig, unknown: { macro_unknown: zero, sub_unknown: zero }, macros: [], tags: [] } } })
+    })
+    expect(text('[data-test=dash-task-apps-insufficient]')).toBe('样本不足')
+    expect(text('[data-test=dash-task-apps-rules]')).toBe('写作 · 翻译 100%')
+    expect(text('[data-test=dash-tasks-since]')).toBe('尚未打标')
+    expect(text('[data-test=dash-tasks-labelled]')).toContain('-')
+  })
+
+  it('fails alone, with a retry', async () => {
+    await mount(DAY, () => setMockFault({ method: 'GET', path: '/gatex/admin/dashboard/tasks', status: 500, body: { code: 500, message: 'boom' }, times: 1 }))
+    expect($('[data-test=dash-tasks-error]')).not.toBeNull()
+    expect($('[data-test=dash-total]')).not.toBeNull()
+    click(btn('重试', $('[data-test=dash-tasks-error]')!))
+    await waitFor(() => !!$('[data-test=dash-tasks-map]'))
   })
 })

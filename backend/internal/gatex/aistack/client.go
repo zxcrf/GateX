@@ -217,7 +217,7 @@ func (c *Client) do(ctx context.Context, method, path, token, connectionID strin
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrUnavailable, errors.Unwrap(err))
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
 	if err != nil {
 		return ErrUnavailable

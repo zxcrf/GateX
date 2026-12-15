@@ -20,7 +20,8 @@ const roleSets: [Role, Role[]][] = [
 
 describe('the Portal menu the server sends', () => {
   it.each(roleSets)("%s: GateX's own entries, order and destinations are those of the standalone GateX", (role, roles) => {
-    const own = pages(visibleMenu(menu, roles, { model_plaza_enabled: true, ops_monitoring_enabled: true }))
+    // every switch on: the server hides Higress 迁移 itself while gatex.higress_import is off (handlers_menu.go)
+    const own = pages(visibleMenu(menu, roles, { model_plaza_enabled: true, ops_monitoring_enabled: true, higress_import: true }))
     const sent = pages(portalMenuOf(role)).filter((item) => !isAIStack(item))
     expect(sent.map((item) => [item.key, item.labelKey, item.icon, item.to])).toEqual(
       own.map((item) => [item.key, item.key, item.icon, gatexPortalPath(String(item.to))])

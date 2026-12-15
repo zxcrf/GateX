@@ -683,14 +683,6 @@ func (s *Service) runAdmitLuaEx(ctx context.Context, model string, targetQID int
 	return out, nil
 }
 
-func (s *Service) runAdmitLua(ctx context.Context, model string, targetQID int64, reqID string, ageDelayMs, waitExpOffsetMs int64, mode int) (status string, dyedQID int64, err error) {
-	res, err := s.runAdmitLuaEx(ctx, model, targetQID, reqID, ageDelayMs, waitExpOffsetMs, mode)
-	if err != nil {
-		return "", 0, err
-	}
-	return res.status, res.dyedQID, nil
-}
-
 func (s *Service) triggerChainWakeup(model string, res admitLuaRes) {
 	if s == nil || s.wakeup == nil || res.status != "admitted" || res.wakeHint <= 0 || res.totalWaitAfter <= 0 {
 		return

@@ -735,3 +735,12 @@ func TestRedisLua_RejectionBreakdownCounters(t *testing.T) {
 	require.Equal(t, int64(0), fFB.TimeoutRejectedTotal)
 	require.Equal(t, int64(0), fFB.RejectedTotal)
 }
+
+// runAdmitLua is runAdmitLuaEx reduced to the status and the dyed queue, for the tests.
+func (s *Service) runAdmitLua(ctx context.Context, model string, targetQID int64, reqID string, ageDelayMs, waitExpOffsetMs int64, mode int) (status string, dyedQID int64, err error) {
+	res, err := s.runAdmitLuaEx(ctx, model, targetQID, reqID, ageDelayMs, waitExpOffsetMs, mode)
+	if err != nil {
+		return "", 0, err
+	}
+	return res.status, res.dyedQID, nil
+}
