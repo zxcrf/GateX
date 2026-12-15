@@ -90,8 +90,14 @@ SQL
 
 echo "4/5 copying GateX's other tables"
 pg_dump -Fc -O -x -T public.users -T public.teams -T public.team_memberships -T public.audit_logs -f "$work/gatex.dump" "$GATEX_DB"
-pg_restore -l "$work/gatex.dump" |
-  grep -vE 'FUNCTION public (sync_gatex_(user|team|membership|audit)|move_team_descendants)\(|SCHEMA - public|COMMENT - SCHEMA public' >"$work/list"
+pg_restore -l "$work/gatex.dump" >"$work/list.all"
+# Extensions: GATEX_ROLE may create only trusted ones (pg_trgm), and a DBA may have added others to GateX's
+# database (pg_stat_statements). The administrator creates each one here; the restore below leaves them out.
+for ext in $(sed -n 's/^[0-9]*; [0-9]* [0-9]* EXTENSION - \([A-Za-z0-9_]*\) *$/\1/p' "$work/list.all"); do
+  a -c "CREATE EXTENSION IF NOT EXISTS $ext"
+done
+grep -vE 'FUNCTION public (sync_gatex_(user|team|membership|audit)|move_team_descendants)\(|SCHEMA - public|COMMENT - SCHEMA public' "$work/list.all" |
+  grep -vE '^[0-9]+; [0-9]+ [0-9]+ (EXTENSION|COMMENT) - (EXTENSION )?[A-Za-z0-9_]+ *$' >"$work/list"
 pg_restore -d "$AISTACK_DB" -O -x --role="$GATEX_ROLE" --exit-on-error -L "$work/list" "$work/gatex.dump"
 
 echo "5/5 GateX's rules on AIStack's tables"
