@@ -112,6 +112,13 @@ describe('callTraceFormat backward compatibility & v2 mapping', () => {
     expect(vm.defaultExpanded).toEqual([4, 5])
     expect(vm.streamLabel).toBe('非流式')
     expect(vm.pathChips.map((c) => `${c.role}:${c.text}`)).toEqual(['模型:qwen-small', '节点:qwen3-0-6b（200 成功）'])
+    expect(vm.pathChips[1]).toMatchObject({
+      role: '节点',
+      text: 'qwen3-0-6b（200 成功）',
+      name: 'qwen3-0-6b',
+      statusNote: '（200 成功）',
+      tone: 'ok'
+    })
     expect(vm.pathNote).toBe('实发模型 qwen3-0-6b')
 
     // Stage 1: hide mapping/composite for direct
@@ -130,9 +137,10 @@ describe('callTraceFormat backward compatibility & v2 mapping', () => {
     expect(vm.stage3?.stepSub).toBe('直通 · 预检通过')
     expect(vm.stage3?.queueName).toBe('')
 
-    // Stage 4: Chinese strategy, normalized metrics & platform
+    // Stage 4: Chinese strategy, normalized metrics, platform, and neutral pool badge
     expect(vm.stage4?.rounds[0].strategyName).toBe('默认亲和均衡')
     expect(vm.stage4?.rounds[0].strategyHelp).not.toContain('LoadRate')
+    expect(vm.stage4?.rounds[0].activeFilters).toContainEqual({ text: '主源池 1', tone: 'neutral' })
     expect(vm.stage4?.rounds[0].candidates[0].prio).toBe('P1 · OpenAI')
     expect(vm.stage4?.rounds[0].candidates[0].m1).toBe('0%')
     expect(vm.stage4?.rounds[0].candidates[0].m2).toBe('0.0%')
@@ -140,6 +148,7 @@ describe('callTraceFormat backward compatibility & v2 mapping', () => {
 
     // Stage 5: omits redundant ok footer & CyberPolicy='无', shows non-stream & account-level mapping; latency closes cleanly
     const att = vm.stage5!.attempts[0]
+    expect(att.poolTone).toBe('neutral')
     expect(att.decisionText).toBe('')
     expect(att.cyberPolicy).toBe('')
     expect(att.modelDiffNote).toBe('账号级映射')
@@ -336,11 +345,76 @@ describe('callTraceFormat backward compatibility & v2 mapping', () => {
     const vm = buildTraceViewModel(sample, { stream: false }, false)
     expect(vm.stage1?.isAdvanced).toBe(true)
     expect(vm.stage1?.mappingText).toBe('无渠道改写（按原模型调度）')
+    expect(vm.stage5?.attempts[0].poolTone).toBe('amber')
     expect(vm.stage5?.attempts[0].modelDiffNote).toBe('跨模型兜底')
-    expect(vm.latencySegs.map((s) => ({ label: s.label, ms: s.ms }))).toEqual([
-      { label: '网关处理', ms: 2 },
-      { label: '上游处理', ms: 57 },
-      { label: '鉴权与收尾', ms: 17 }
+    expect(vm.latencySegs).toEqual([
+      { label: '网关处理', ms: 2, color: 'var(--color-text-secondary)' },
+      { label: '上游处理', ms: 57, color: 'var(--color-primary)' },
+      { label: '鉴权与收尾', ms: 17, color: 'var(--color-text-placeholder)' }
     ])
+    expect(vm.latencySegs.some((s) => s.color === 'var(--color-success)')).toBe(false)
+  })
+
+  it('uses Blueprint blue-gray colors for streaming latency and keeps hit primary pool badge neutral', () => {
+    const streamTrace: CallTraceRecord = {
+      request_id: 'stream-blue-1',
+      native_user_id: 1,
+      api_key_id: 2,
+      requested_model: 'qwen-small',
+      routing_mode: 'ModeDefault',
+      status_code: 200,
+      total_ms: 420,
+      created_at: '2026-12-15T08:00:00Z',
+      stage1: { duration_ms: 2, tone: 'ok', summary: '', requested_model: 'qwen-small', channel_mapped: false, composite_matched: false },
+      stage4: {
+        duration_ms: 3,
+        tone: 'ok',
+        summary: '',
+        rounds: [
+          {
+            label: '第 1 轮 · 主源池',
+            pool_tag: '主源池',
+            mode: 'ModeDefault',
+            formula: '',
+            candidate_count: 1,
+            pipeline: [{ name: '3. 主备隔离', val: '主源池 1', hit: true }],
+            candidates: []
+          }
+        ]
+      },
+      stage5: {
+        duration_ms: 415,
+        tone: 'ok',
+        summary: '',
+        attempts: [
+          {
+            index: 1,
+            pool: '主源池',
+            account_id: 1,
+            account_name: 'qwen3-0-6b',
+            kind: 'ok',
+            http_status: '200 OK',
+            upstream_model: 'qwen3-0-6b',
+            endpoint: '/v1/chat/completions',
+            ttft_ms: 120,
+            stream_ms: 295,
+            total_ms: 415,
+            decision_tone: 'ok',
+            decision_title: '转发成功',
+            decision_detail: '流式响应完成'
+          }
+        ]
+      }
+    }
+
+    const vm = buildTraceViewModel(streamTrace, { stream: true }, false)
+    expect(vm.stage4?.rounds[0].activeFilters).toContainEqual({ text: '主源池 1', tone: 'neutral' })
+    expect(vm.stage5?.attempts[0].poolTone).toBe('neutral')
+    expect(vm.latencySegs).toEqual([
+      { label: '网关处理', ms: 5, color: 'var(--color-text-secondary)' },
+      { label: '上游首字 (TTFT)', ms: 120, color: 'var(--color-primary)' },
+      { label: '流式生成', ms: 295, color: 'var(--color-primary-border)' }
+    ])
+    expect(vm.latencySegs.some((s) => s.color === 'var(--color-success)')).toBe(false)
   })
 })

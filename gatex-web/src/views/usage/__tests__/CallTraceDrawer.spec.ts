@@ -57,6 +57,28 @@ describe('CallTraceDrawer v2 & minimal-intrusion table entry', () => {
     expect($('[data-test=stage-card-5]')!.textContent).toContain('账号级映射')
     expect($('[data-test=stage-card-5]')!.textContent).not.toContain('转发成功 ·')
 
+    // Unified GxIcon for Stage 4 help trigger & stage header chevrons; tabular sans (.ct-num without .ct-mono) for metrics and latency.
+    const helpBtn = $('[data-test=stage-card-4] .ct-help-btn')!
+    expect(helpBtn.textContent?.trim()).toBe('')
+    expect(helpBtn.querySelector('svg.gx-icon')).not.toBeNull()
+
+    const chevs = $$('[data-test^=stage-card-] .ct-stage-chev')
+    expect(chevs.length).toBeGreaterThan(0)
+    for (const chev of chevs) {
+      expect(chev.textContent?.trim()).toBe('')
+      expect(chev.querySelector('svg.gx-icon')).not.toBeNull()
+    }
+
+    const candMetrics = $$('[data-test=stage-card-4] .ct-cand-table tbody td.ct-num')
+    expect(candMetrics.length).toBeGreaterThan(0)
+    for (const td of candMetrics) {
+      expect(td.classList.contains('ct-mono')).toBe(false)
+    }
+
+    const stage5Latency = $('[data-test=stage-card-5] .ct-attempt-kv .ct-attempt-v.ct-num')!
+    expect(stage5Latency).not.toBeNull()
+    expect(stage5Latency.classList.contains('ct-mono')).toBe(false)
+
     // Single toggle button switches between 展开全部 and 全部收起.
     const toggleBtn = $('[data-test=call-trace-toggle-expand]')!
     expect(toggleBtn.textContent?.trim()).toBe('展开全部')

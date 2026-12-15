@@ -39,14 +39,14 @@
           <div class="ct-caller-strip">
             <div v-if="emptyMetaItems.length > 0" class="ct-caller-meta">
               <span v-for="item in emptyMetaItems" :key="item.label" class="ct-caller-meta-item" :class="item.isTotal && 'is-total'">
-                {{ item.label }}：<strong :class="item.mono && 'ct-mono ct-num'">{{ item.value }}</strong>
+                {{ item.label }}：<strong :class="item.num && 'ct-num'">{{ item.value }}</strong>
               </span>
             </div>
             <div class="ct-path-line">
               <span class="ct-path-label">{{ t('callTrace.drawer.pathLabel') }}：</span>
               <span v-if="meta?.model" class="ct-path-chip">
                 <span class="ct-path-role">模型</span>
-                <span class="ct-path-val">{{ meta.model }}</span>
+                <span class="ct-path-val ct-mono">{{ meta.model }}</span>
               </span>
               <span class="ct-path-sub-note">· 仅包含列表请求摘要（未采集上游节点轨迹）</span>
             </div>
@@ -121,7 +121,7 @@
           <div class="ct-caller-strip">
             <div v-if="callerMetaItems.length > 0" class="ct-caller-meta">
               <span v-for="item in callerMetaItems" :key="item.label" class="ct-caller-meta-item" :class="item.isTotal && 'is-total'">
-                {{ item.label }}：<strong :class="item.mono && 'ct-mono ct-num'">{{ item.value }}</strong>
+                {{ item.label }}：<strong :class="item.num && 'ct-num'">{{ item.value }}</strong>
               </span>
             </div>
             <div class="ct-path-line">
@@ -130,7 +130,8 @@
                 <span v-if="idx > 0" class="ct-path-arrow" aria-hidden="true">→</span>
                 <span class="ct-path-chip" :class="chip.tone">
                   <span v-if="chip.role" class="ct-path-role">{{ chip.role }}</span>
-                  <span class="ct-path-val" :class="chip.isPlainText && 'is-sans'">{{ chip.text }}</span>
+                  <span v-if="chip.name" class="ct-path-val"><span class="ct-mono">{{ chip.name }}</span><span v-if="chip.statusNote" class="ct-path-status ct-num">{{ chip.statusNote }}</span></span>
+                  <span v-else class="ct-path-val" :class="chip.isPlainText ? 'is-sans' : 'ct-mono'">{{ chip.text }}</span>
                 </span>
               </template>
               <span v-if="model.pathNote" class="ct-path-sub-note">· {{ model.pathNote }}</span>
@@ -187,7 +188,7 @@
               <span v-for="(seg, idx) in model.latencySegs" :key="idx" class="ct-legend-item">
                 <span class="ct-dot" :style="{ background: seg.color }" />
                 <span>{{ seg.label }}</span>
-                <strong class="ct-mono">{{ formatMs(seg.ms) }}</strong>
+                <strong class="ct-num">{{ formatMs(seg.ms) }}</strong>
               </span>
             </div>
           </div>
@@ -204,8 +205,8 @@
           >
             <div class="ct-tl-rail">
               <span class="ct-tl-marker" :class="model.stage1.tone" aria-hidden="true">
-                <svg v-if="model.stage1.tone === 'err'" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>
-                <svg v-else width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-6.5"/></svg>
+                <svg v-if="model.stage1.tone === 'err'" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>
+                <svg v-else width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-6.5"/></svg>
               </span>
             </div>
             <article
@@ -220,7 +221,7 @@
                 </span>
                 <span class="ct-stage-head-right">
                   <span class="ct-stage-ms">{{ formatMs(model.stage1.ms) }}</span>
-                  <span class="ct-stage-chev" aria-hidden="true">›</span>
+                  <span class="ct-stage-chev" aria-hidden="true"><GxIcon name="chevronRight" size="14px" /></span>
                 </span>
               </button>
               <div class="ct-stage-body">
@@ -256,7 +257,7 @@
                   </div>
                   <div class="ct-kv-row">
                     <span class="ct-kv-k">渠道映射：</span>
-                    <span class="ct-kv-v ct-mono">{{ model.stage1.mappingText }}</span>
+                    <span class="ct-kv-v">{{ model.stage1.mappingText }}</span>
                   </div>
                   <div class="ct-kv-row">
                     <span class="ct-kv-k">计费口径：</span>
@@ -287,10 +288,10 @@
           >
             <div class="ct-tl-rail">
               <span class="ct-tl-marker" :class="model.stage2.tone" aria-hidden="true">
-                <svg v-if="model.stage2.tone === 'err'" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>
-                <svg v-else-if="model.stage2.tone === 'warn'" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3.5v5"/><circle cx="8" cy="11.8" r="0.8" fill="currentColor" stroke="none"/></svg>
-                <svg v-else-if="model.stage2.tone === 'off'" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="8" cy="8" r="4.5"/></svg>
-                <svg v-else width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-6.5"/></svg>
+                <svg v-if="model.stage2.tone === 'err'" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>
+                <svg v-else-if="model.stage2.tone === 'warn'" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3.5v5"/><circle cx="8" cy="11.8" r="0.8" fill="currentColor" stroke="none"/></svg>
+                <svg v-else-if="model.stage2.tone === 'off'" width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="8" cy="8" r="4.5"/></svg>
+                <svg v-else width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-6.5"/></svg>
               </span>
             </div>
             <article
@@ -305,7 +306,7 @@
                 </span>
                 <span class="ct-stage-head-right">
                   <span class="ct-stage-ms">{{ formatMs(model.stage2.ms) }}</span>
-                  <span class="ct-stage-chev" aria-hidden="true">›</span>
+                  <span class="ct-stage-chev" aria-hidden="true"><GxIcon name="chevronRight" size="14px" /></span>
                 </span>
               </button>
               <div class="ct-stage-body">
@@ -338,10 +339,10 @@
           >
             <div class="ct-tl-rail">
               <span class="ct-tl-marker" :class="model.stage3.tone" aria-hidden="true">
-                <svg v-if="model.stage3.tone === 'err'" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>
-                <svg v-else-if="model.stage3.tone === 'warn'" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3.5v5"/><circle cx="8" cy="11.8" r="0.8" fill="currentColor" stroke="none"/></svg>
-                <svg v-else-if="model.stage3.tone === 'off'" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="8" cy="8" r="4.5"/></svg>
-                <svg v-else width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-6.5"/></svg>
+                <svg v-if="model.stage3.tone === 'err'" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>
+                <svg v-else-if="model.stage3.tone === 'warn'" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3.5v5"/><circle cx="8" cy="11.8" r="0.8" fill="currentColor" stroke="none"/></svg>
+                <svg v-else-if="model.stage3.tone === 'off'" width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="8" cy="8" r="4.5"/></svg>
+                <svg v-else width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-6.5"/></svg>
               </span>
             </div>
             <article
@@ -356,7 +357,7 @@
                 </span>
                 <span class="ct-stage-head-right">
                   <span class="ct-stage-ms">{{ formatMs(model.stage3.ms) }}</span>
-                  <span class="ct-stage-chev" aria-hidden="true">›</span>
+                  <span class="ct-stage-chev" aria-hidden="true"><GxIcon name="chevronRight" size="14px" /></span>
                 </span>
               </button>
               <div class="ct-stage-body">
@@ -443,9 +444,9 @@
           >
             <div class="ct-tl-rail">
               <span class="ct-tl-marker" :class="model.stage4.tone" aria-hidden="true">
-                <svg v-if="model.stage4.tone === 'err'" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>
-                <svg v-else-if="model.stage4.tone === 'warn'" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3.5v5"/><circle cx="8" cy="11.8" r="0.8" fill="currentColor" stroke="none"/></svg>
-                <svg v-else width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-6.5"/></svg>
+                <svg v-if="model.stage4.tone === 'err'" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>
+                <svg v-else-if="model.stage4.tone === 'warn'" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3.5v5"/><circle cx="8" cy="11.8" r="0.8" fill="currentColor" stroke="none"/></svg>
+                <svg v-else width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-6.5"/></svg>
               </span>
             </div>
             <article
@@ -460,7 +461,7 @@
                 </span>
                 <span class="ct-stage-head-right">
                   <span class="ct-stage-ms">{{ formatMs(model.stage4.ms) }}</span>
-                  <span class="ct-stage-chev" aria-hidden="true">›</span>
+                  <span class="ct-stage-chev" aria-hidden="true"><GxIcon name="chevronRight" size="14px" /></span>
                 </span>
               </button>
               <div class="ct-stage-body">
@@ -487,7 +488,9 @@
                     <strong>{{ activeRound.strategyName }}</strong>
                     <GxTooltip :content="activeRound.strategyHelp" width-class="w-72">
                       <template #trigger>
-                        <button type="button" class="ct-help-btn" aria-label="查看排序规则说明">?</button>
+                        <button type="button" class="ct-help-btn" aria-label="查看排序规则说明">
+                          <GxIcon name="information" size="14px" />
+                        </button>
                       </template>
                     </GxTooltip>
                   </div>
@@ -512,11 +515,11 @@
                   <table class="gx-table gx-table-compact ct-cand-table">
                     <thead>
                       <tr>
-                        <th>状态</th>
-                        <th>上游供应商</th>
-                        <th>优先级 / 平台</th>
-                        <th>{{ activeRound.col1 }}</th>
-                        <th>{{ activeRound.col2 }}</th>
+                        <th class="ct-col-fit">状态</th>
+                        <th class="ct-col-fit">上游供应商</th>
+                        <th class="ct-col-fit">优先级 / 平台</th>
+                        <th class="text-right ct-col-fit">{{ activeRound.col1 }}</th>
+                        <th class="text-right ct-col-fit">{{ activeRound.col2 }}</th>
                         <th>选源 / 剔除说明</th>
                       </tr>
                     </thead>
@@ -527,8 +530,8 @@
                         </td>
                         <td class="ct-mono ct-cell-nowrap font-semibold">{{ cand.name }}</td>
                         <td class="ct-cell-nowrap">{{ cand.prio }}</td>
-                        <td class="ct-mono ct-num ct-cell-nowrap">{{ cand.m1 }}</td>
-                        <td class="ct-mono ct-num ct-cell-nowrap">{{ cand.m2 }}</td>
+                        <td class="ct-num ct-cell-nowrap text-right">{{ cand.m1 }}</td>
+                        <td class="ct-num ct-cell-nowrap text-right">{{ cand.m2 }}</td>
                         <td>{{ cand.reason }}</td>
                       </tr>
                     </tbody>
@@ -547,9 +550,9 @@
           >
             <div class="ct-tl-rail">
               <span class="ct-tl-marker" :class="model.stage5.tone" aria-hidden="true">
-                <svg v-if="model.stage5.tone === 'err'" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>
-                <svg v-else-if="model.stage5.tone === 'warn'" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3.5v5"/><circle cx="8" cy="11.8" r="0.8" fill="currentColor" stroke="none"/></svg>
-                <svg v-else width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-6.5"/></svg>
+                <svg v-if="model.stage5.tone === 'err'" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>
+                <svg v-else-if="model.stage5.tone === 'warn'" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3.5v5"/><circle cx="8" cy="11.8" r="0.8" fill="currentColor" stroke="none"/></svg>
+                <svg v-else width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-6.5"/></svg>
               </span>
             </div>
             <article
@@ -564,7 +567,7 @@
                 </span>
                 <span class="ct-stage-head-right">
                   <span class="ct-stage-ms">{{ formatMs(model.stage5.ms) }}</span>
-                  <span class="ct-stage-chev" aria-hidden="true">›</span>
+                  <span class="ct-stage-chev" aria-hidden="true"><GxIcon name="chevronRight" size="14px" /></span>
                 </span>
               </button>
               <div class="ct-stage-body">
@@ -582,7 +585,7 @@
                           <span class="ct-mono font-semibold">{{ att.accountName }}</span>
                         </div>
                         <div class="ct-attempt-head-right">
-                          <span v-if="att.durationText" class="ct-mono ct-num text-caption text-fg-muted">{{ att.durationText }}</span>
+                          <span v-if="att.durationText" class="ct-num text-caption text-fg-muted">{{ att.durationText }}</span>
                           <span class="ct-tag" :class="tagToneClass(att.statusTone)">{{ att.statusText }}</span>
                         </div>
                       </div>
@@ -600,7 +603,7 @@
                         </div>
                         <div class="ct-attempt-kv-item">
                           <div class="ct-attempt-k">耗时明细</div>
-                          <div class="ct-attempt-v ct-mono ct-num">{{ att.latencyDetail }}</div>
+                          <div class="ct-attempt-v ct-num">{{ att.latencyDetail }}</div>
                         </div>
                         <div v-if="att.cyberPolicy" class="ct-attempt-kv-item">
                           <div class="ct-attempt-k">策略标记</div>
@@ -805,7 +808,7 @@ function goToSettings(): void {
 interface MetaStripItem {
   label: string
   value: string
-  mono?: boolean
+  num?: boolean
   isTotal?: boolean
 }
 
@@ -819,12 +822,12 @@ function buildMetaItems(src: {
   const items: MetaStripItem[] = []
   if (src.createdAt) {
     const dt = formatDateTime(src.createdAt)
-    if (dt && dt !== '-') items.push({ label: t('callTrace.drawer.time'), value: dt })
+    if (dt && dt !== '-') items.push({ label: t('callTrace.drawer.time'), value: dt, num: true })
   }
   if (src.caller) items.push({ label: t('callTrace.drawer.caller'), value: src.caller })
-  if (src.apiKey) items.push({ label: t('callTrace.drawer.apiKey'), value: src.apiKey, mono: true })
+  if (src.apiKey) items.push({ label: t('callTrace.drawer.apiKey'), value: src.apiKey })
   if (src.streamLabel) items.push({ label: t('callTrace.drawer.streamLabel'), value: src.streamLabel })
-  if (src.totalMs != null) items.push({ label: t('callTrace.drawer.totalMs'), value: `${src.totalMs}ms`, mono: true, isTotal: true })
+  if (src.totalMs != null) items.push({ label: t('callTrace.drawer.totalMs'), value: `${src.totalMs}ms`, num: true, isTotal: true })
   return items
 }
 
@@ -968,10 +971,10 @@ function cardToneClass(tone: TraceStepTone): string {
 }
 
 .ct-tag-xs {
-  height: 18px;
+  height: 20px;
   padding: 0 6px;
-  font-size: 11px;
-  line-height: 16px;
+  font-size: 12px;
+  line-height: 18px;
 }
 
 .ct-tag-green {
@@ -1008,9 +1011,8 @@ function cardToneClass(tone: TraceStepTone): string {
 .ct-overview-card {
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: 6px;
   padding: 14px 16px;
-  box-shadow: var(--box-shadow-tertiary);
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -1048,12 +1050,11 @@ function cardToneClass(tone: TraceStepTone): string {
 
 .ct-caller-strip {
   background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  padding: 9px 12px;
+  border-radius: 6px;
+  padding: 10px 12px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
 .ct-caller-meta {
@@ -1061,7 +1062,8 @@ function cardToneClass(tone: TraceStepTone): string {
   align-items: center;
   flex-wrap: wrap;
   gap: 6px 16px;
-  font-size: 12.5px;
+  font-size: 12px;
+  line-height: 18px;
   color: var(--text-muted);
 }
 
@@ -1079,7 +1081,8 @@ function cardToneClass(tone: TraceStepTone): string {
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  font-size: 12.5px;
+  font-size: 12px;
+  line-height: 18px;
   color: var(--color-text-secondary);
 }
 
@@ -1106,12 +1109,6 @@ function cardToneClass(tone: TraceStepTone): string {
   line-height: 20px;
 }
 
-.ct-path-chip.ok {
-  border-color: var(--color-success-border);
-  background: var(--color-success-bg);
-  color: var(--color-success-text);
-}
-
 .ct-path-chip.fail {
   border-color: var(--color-error-border);
   background: var(--color-error-bg);
@@ -1119,32 +1116,35 @@ function cardToneClass(tone: TraceStepTone): string {
 }
 
 .ct-path-role {
-  font-size: 11px;
-  font-weight: 500;
+  font-size: 12px;
+  font-weight: 400;
   color: var(--text-muted);
-  background: var(--surface-2);
-  border-radius: 3px;
-  padding: 0 4px;
-  line-height: 16px;
 }
 
-.ct-path-chip.ok .ct-path-role {
-  background: var(--surface);
+.ct-path-chip.ok .ct-path-status {
   color: var(--color-success-text);
 }
 
-.ct-path-chip.fail .ct-path-role {
-  background: var(--surface);
+.ct-path-chip.fail .ct-path-role,
+.ct-path-chip.fail .ct-path-status {
   color: var(--color-error-text);
 }
 
 .ct-path-val {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  display: inline-flex;
+  align-items: baseline;
+  font-weight: 600;
 }
 
 .ct-path-val.is-sans {
   font-family: inherit;
   font-weight: 500;
+}
+
+.ct-path-status {
+  font-family: inherit;
+  font-weight: 500;
+  color: var(--color-text-secondary);
 }
 
 .ct-path-sub-note {
@@ -1168,7 +1168,7 @@ function cardToneClass(tone: TraceStepTone): string {
 
 .ct-step-node {
   border: 1px solid var(--border);
-  background: var(--bg);
+  background: var(--surface);
   border-radius: 6px;
   padding: 8px 10px;
   text-align: left;
@@ -1222,7 +1222,8 @@ function cardToneClass(tone: TraceStepTone): string {
   display: flex;
   align-items: center;
   gap: 5px;
-  font-size: 12px;
+  font-size: 13px;
+  line-height: 18px;
   font-weight: 600;
   color: var(--text);
   white-space: nowrap;
@@ -1246,6 +1247,7 @@ function cardToneClass(tone: TraceStepTone): string {
 
 .ct-step-sub {
   font-size: 12px;
+  line-height: 16px;
   color: var(--text-muted);
   padding-left: 19px;
   white-space: nowrap;
@@ -1288,7 +1290,7 @@ function cardToneClass(tone: TraceStepTone): string {
   color: var(--color-error-text);
   border-radius: 4px;
   padding: 8px 12px;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
   display: flex;
   align-items: center;
@@ -1317,9 +1319,9 @@ function cardToneClass(tone: TraceStepTone): string {
 }
 
 .ct-latency-bar {
-  height: 8px;
+  height: 6px;
   width: 100%;
-  border-radius: 4px;
+  border-radius: 3px;
   background: var(--surface-2);
   overflow: hidden;
   display: flex;
@@ -1371,7 +1373,7 @@ function cardToneClass(tone: TraceStepTone): string {
 
 .ct-tl-row {
   display: grid;
-  grid-template-columns: 26px minmax(0, 1fr);
+  grid-template-columns: 20px minmax(0, 1fr);
   gap: 10px;
   position: relative;
 }
@@ -1390,8 +1392,8 @@ function cardToneClass(tone: TraceStepTone): string {
 .ct-tl-rail::after {
   content: '';
   position: absolute;
-  top: 26px;
-  bottom: -14px;
+  top: 29px;
+  bottom: -21px;
   left: 50%;
   width: 1px;
   transform: translateX(-50%);
@@ -1403,9 +1405,9 @@ function cardToneClass(tone: TraceStepTone): string {
 }
 
 .ct-tl-marker {
-  width: 22px;
-  height: 22px;
-  margin-top: 10px;
+  width: 18px;
+  height: 18px;
+  margin-top: 11px;
   border-radius: 50%;
   background: var(--surface);
   border: 1px solid var(--border);
@@ -1417,8 +1419,8 @@ function cardToneClass(tone: TraceStepTone): string {
 }
 
 .ct-tl-marker.ok {
-  background: var(--color-success-bg);
-  border-color: var(--color-success-border);
+  background: var(--surface);
+  border-color: var(--border-primary);
   color: var(--color-success);
 }
 
@@ -1444,8 +1446,7 @@ function cardToneClass(tone: TraceStepTone): string {
 .ct-stage-card {
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 8px;
-  box-shadow: var(--box-shadow-tertiary);
+  border-radius: 6px;
   overflow: hidden;
 }
 
@@ -1475,6 +1476,14 @@ function cardToneClass(tone: TraceStepTone): string {
   background: var(--bg);
 }
 
+.ct-stage-card.expanded > .ct-stage-head {
+  background: var(--bg);
+}
+
+.ct-stage-card.expanded > .ct-stage-head:hover {
+  background: var(--bg-hover);
+}
+
 .ct-stage-card.tone-warn .ct-stage-head {
   background: var(--color-warning-bg);
 }
@@ -1500,7 +1509,8 @@ function cardToneClass(tone: TraceStepTone): string {
 }
 
 .ct-stage-title {
-  font-size: 13.5px;
+  font-size: 14px;
+  line-height: 20px;
   font-weight: 600;
   color: var(--text);
   white-space: nowrap;
@@ -1511,7 +1521,7 @@ function cardToneClass(tone: TraceStepTone): string {
 }
 
 .ct-stage-summary {
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--text-muted);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1534,7 +1544,6 @@ function cardToneClass(tone: TraceStepTone): string {
 }
 
 .ct-stage-ms {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 12px;
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
@@ -1542,9 +1551,9 @@ function cardToneClass(tone: TraceStepTone): string {
 
 .ct-stage-chev {
   color: var(--text-muted);
-  font-size: 16px;
-  line-height: 1;
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   transition: transform 0.14s ease;
 }
 
@@ -1603,7 +1612,7 @@ function cardToneClass(tone: TraceStepTone): string {
   font-family: var(--font-family);
   font-weight: 400;
   color: var(--text-muted);
-  font-size: 12.5px;
+  font-size: 12px;
 }
 
 .ct-panel-foot-note {
@@ -1641,7 +1650,7 @@ function cardToneClass(tone: TraceStepTone): string {
 .ct-check-desc {
   flex: 1;
   color: var(--color-text-secondary);
-  font-size: 12.5px;
+  font-size: 12px;
 }
 
 /* Stage 3 Meter + Billing Strip */
@@ -1659,7 +1668,7 @@ function cardToneClass(tone: TraceStepTone): string {
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
-  font-size: 12.5px;
+  font-size: 13px;
   margin-bottom: 7px;
   color: var(--text);
 }
@@ -1715,7 +1724,7 @@ function cardToneClass(tone: TraceStepTone): string {
 .ct-strip-msg {
   border-radius: 4px;
   padding: 8px 12px;
-  font-size: 12.5px;
+  font-size: 13px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1781,11 +1790,11 @@ function cardToneClass(tone: TraceStepTone): string {
 }
 
 .ct-round-outcome {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   padding: 0 5px;
   border-radius: 3px;
-  line-height: 17px;
+  line-height: 18px;
 }
 
 .ct-round-outcome.ok {
@@ -1810,7 +1819,7 @@ function cardToneClass(tone: TraceStepTone): string {
   border-radius: 6px;
   padding: 8px 12px;
   margin-bottom: 10px;
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .ct-policy-left {
@@ -1820,19 +1829,20 @@ function cardToneClass(tone: TraceStepTone): string {
 }
 
 .ct-help-btn {
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  border: 1px solid var(--border-primary);
-  background: var(--surface);
-  color: var(--text-muted);
-  font-family: inherit;
-  font-size: 12px;
-  font-weight: 600;
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--color-text-tertiary);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: help;
+  transition: color 0.12s;
+}
+
+.ct-help-btn:hover,
+.ct-help-btn:focus-visible {
+  color: var(--color-primary);
 }
 
 .ct-policy-filters {
@@ -1844,16 +1854,17 @@ function cardToneClass(tone: TraceStepTone): string {
   color: var(--text-muted);
 }
 
-.ct-cand-table {
-  font-size: 12.5px;
+.ct-col-fit {
+  width: 1%;
+  white-space: nowrap;
 }
 
 .ct-cell-nowrap {
   white-space: nowrap;
 }
 
-.ct-cand-table > tbody > tr.row-selected > td {
-  background: var(--color-success-bg);
+.ct-cand-table > tbody > tr.row-selected > td:first-child {
+  box-shadow: inset 2px 0 0 var(--color-success);
 }
 
 .ct-cand-table > tbody > tr.row-excluded > td {
@@ -1867,7 +1878,7 @@ function cardToneClass(tone: TraceStepTone): string {
   border-radius: 6px;
   padding: 11px 14px;
   color: var(--color-text-secondary);
-  font-size: 12.5px;
+  font-size: 13px;
   display: flex;
   align-items: flex-start;
   gap: 8px;
@@ -1941,11 +1952,12 @@ function cardToneClass(tone: TraceStepTone): string {
 }
 
 .ct-attempt-kv {
-  padding: 10px 12px;
+  padding: 12px;
   display: grid;
   grid-template-columns: minmax(140px, 0.95fr) minmax(160px, 1fr) minmax(240px, 1.4fr);
-  gap: 8px 16px;
-  font-size: 12.5px;
+  gap: 10px 20px;
+  font-size: 13px;
+  line-height: 20px;
 }
 
 .ct-attempt-kv.cols-2 {
@@ -1958,8 +1970,9 @@ function cardToneClass(tone: TraceStepTone): string {
 
 .ct-attempt-k {
   font-size: 12px;
+  line-height: 16px;
   color: var(--text-muted);
-  margin-bottom: 2px;
+  margin-bottom: 4px;
 }
 
 .ct-attempt-v {
@@ -1975,7 +1988,7 @@ function cardToneClass(tone: TraceStepTone): string {
 .ct-attempt-decision {
   padding: 7px 12px;
   border-top: 1px solid var(--border);
-  font-size: 12.5px;
+  font-size: 13px;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -1999,7 +2012,7 @@ function cardToneClass(tone: TraceStepTone): string {
 }
 
 .ct-timeline-end-note {
-  margin-left: 36px;
+  margin-left: 30px;
   margin-top: 8px;
   padding: 8px 12px;
   border-radius: 6px;
@@ -2013,8 +2026,7 @@ function cardToneClass(tone: TraceStepTone): string {
 .ct-empty-card {
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 8px;
-  box-shadow: var(--box-shadow-tertiary);
+  border-radius: 6px;
   padding: 36px 28px;
   display: flex;
   flex-direction: column;
@@ -2042,7 +2054,7 @@ function cardToneClass(tone: TraceStepTone): string {
 }
 
 .ct-empty-title {
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 600;
   color: var(--text);
 }

@@ -15,6 +15,8 @@ export type TraceTagTone = 'green' | 'amber' | 'red' | 'blue' | 'neutral'
 export interface TracePathChip {
   role: string
   text: string
+  name?: string
+  statusNote?: string
   tone: '' | 'ok' | 'fail'
   isPlainText?: boolean
 }
@@ -716,7 +718,7 @@ function normalizePipelineFilterChip(name: string, val: string, hit?: boolean, f
     return null
   }
   if (name.includes('主备隔离')) {
-    return { text: v, tone: hit ? 'blue' : 'neutral' }
+    return { text: v, tone: v.includes('跨模型') || v.includes('备源') ? 'amber' : 'neutral' }
   }
   if (name.includes('安全与密级')) {
     return { text: `密级与区域 ${v}`, tone: hit ? 'blue' : 'neutral' }
@@ -730,7 +732,7 @@ function normalizePipelineFilterChip(name: string, val: string, hit?: boolean, f
   }
   if (name.includes('粘性') && (hit || (final && !v.startsWith('无粘性') && !v.startsWith('粘性跳过')))) {
     if (v.includes('软漂移')) return { text: '原亲和节点负载过高，已切换', tone: 'amber' }
-    return { text: v.split('·')[0].trim(), tone: hit ? 'amber' : 'blue' }
+    return { text: v.split('·')[0].trim(), tone: 'blue' }
   }
   return null
 }
@@ -854,7 +856,7 @@ function formatAttemptStatus(a: CallTraceAttempt): { text: string; tone: TraceTa
 
 function formatAttemptPoolTone(pool: string): TraceTagTone {
   if (pool.includes('跨模型') || pool.includes('备源')) return 'amber'
-  return 'blue'
+  return 'neutral'
 }
 
 function cleanTransferBanner(raw?: string): string {
@@ -1019,6 +1021,8 @@ export function buildTraceViewModel(trace: CallTraceRecord, rowMeta: CallTraceRo
       pathChips.push({
         role: '节点',
         text: `${att.accountName}（${tag}）`,
+        name: att.accountName,
+        statusNote: `（${tag}）`,
         tone: ok ? 'ok' : 'fail'
       })
     }
@@ -1092,7 +1096,7 @@ export function buildTraceViewModel(trace: CallTraceRecord, rowMeta: CallTraceRo
 
   // Latency breakdown (semantic)
   const gatewayMs = (trace.stage1?.duration_ms ?? 0) + (trace.stage2?.duration_ms ?? 0) + (trace.stage4?.duration_ms ?? 0)
-  const latencySegs: TraceLatencySeg[] = [{ label: '网关处理', ms: gatewayMs, color: 'var(--color-text-tertiary)' }]
+  const latencySegs: TraceLatencySeg[] = [{ label: '网关处理', ms: gatewayMs, color: 'var(--color-text-secondary)' }]
   if (stage3?.qosEnabled) {
     if ((trace.stage3?.wait_ms ?? 0) > 0) {
       latencySegs.push({ label: '并发排队', ms: trace.stage3!.wait_ms, color: 'var(--color-warning)' })
@@ -1112,9 +1116,9 @@ export function buildTraceViewModel(trace: CallTraceRecord, rowMeta: CallTraceRo
       } else if (a.ttft_ms != null) {
         const streamMs = a.stream_ms ?? Math.max(0, (a.total_ms ?? 0) - a.ttft_ms)
         latencySegs.push({ label: '上游首字 (TTFT)', ms: a.ttft_ms, color: 'var(--color-primary)' })
-        latencySegs.push({ label: '流式生成', ms: streamMs, color: 'var(--color-success)' })
+        latencySegs.push({ label: '流式生成', ms: streamMs, color: 'var(--color-primary-border)' })
       } else {
-        latencySegs.push({ label: '上游处理', ms: a.total_ms ?? 0, color: 'var(--color-success)' })
+        latencySegs.push({ label: '上游处理', ms: a.total_ms ?? 0, color: 'var(--color-primary)' })
       }
     })
   }
