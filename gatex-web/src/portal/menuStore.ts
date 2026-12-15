@@ -12,6 +12,7 @@ export const MENU_RETRY_MAX_MS = 60000
 export const usePortalMenuStore = defineStore('portalMenu', () => {
   const entries = ref<PortalMenuEntry[]>([])
   const items = computed(() => toMenuItems(entries.value, i18n.global.locale.value))
+  const loading = ref(false)
   let generation = 0
   let failures = 0
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -21,8 +22,10 @@ export const usePortalMenuStore = defineStore('portalMenu', () => {
       const response = await getPortalMenu()
       if (mine !== generation) return
       entries.value = response
+      if (mine === generation) loading.value = false
     } catch {
       if (mine !== generation) return
+      // Retry until it answers: loading stays true through the wait so the shell keeps the skeleton.
       const wait = Math.min(MENU_RETRY_BASE_MS * 2 ** failures++, MENU_RETRY_MAX_MS)
       timer = setTimeout(() => void read(mine), wait)
     }
@@ -34,13 +37,15 @@ export const usePortalMenuStore = defineStore('portalMenu', () => {
     failures = 0
     clearTimeout(timer)
     entries.value = []
+    loading.value = false
   }
 
   /** Read the menu of the current identity (called again when it changes). */
   function load(): Promise<void> {
     clear()
+    loading.value = true
     return read(generation)
   }
 
-  return { entries, items, load, clear }
+  return { entries, items, loading, load, clear }
 })

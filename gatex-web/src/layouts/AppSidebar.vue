@@ -33,6 +33,26 @@
       </button>
     </div>
     <nav :class="['sidebar-scroll flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overflow-x-hidden px-3 pb-4 pt-2', collapsed && 'md:px-2']">
+      <div v-if="loading && items.length === 0" data-test="sidebar-skeleton" class="sidebar-skeleton flex flex-col gap-3 py-1">
+        <!-- The Portal menu is still coming: three groups in the rhythm of the real menu, each a title bar
+             then its links. The text bars are as long as the real labels (60/45/70% within a group); a
+             collapsed rail keeps only one icon block per row, where the real links would stand. -->
+        <div v-for="(group, g) in SKELETON_GROUPS" :key="g" data-test="sidebar-skeleton-group" class="flex flex-col">
+          <div v-if="!collapsed" class="sidebar-section-toggle flex w-full items-center rounded-md px-3 py-1">
+            <GxSkeleton height="12" width="40%" />
+          </div>
+          <div class="flex flex-col gap-1 pt-1">
+            <div
+              v-for="(width, i) in group.widths"
+              :key="i"
+              :class="['flex h-8 items-center gap-3 rounded-md px-3', collapsed && 'md:justify-center md:gap-0 md:px-0']"
+            >
+              <GxSkeleton variant="circle" width="20" height="20" class="shrink-0" />
+              <GxSkeleton v-if="!collapsed" height="14" :width="width" />
+            </div>
+          </div>
+        </div>
+      </div>
       <template v-for="item in items" :key="item.key">
         <SidebarSection
           v-if="item.children"
@@ -58,6 +78,7 @@ import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { menu, visibleMenu, type MenuItem } from '@/navigation/menu'
 import { useFeaturesStore } from '@/stores/features'
 import { useSessionStore } from '@/stores/session'
+import { GxSkeleton } from '@/components/base'
 import { GxIcon } from '@/components/icons'
 import { useSidebarCollapsed } from './sidebarState'
 import SidebarLink from './SidebarLink.vue'
@@ -66,7 +87,15 @@ import SidebarSection from './SidebarSection.vue'
 const logo = `${import.meta.env.BASE_URL}logo-aistack.png`
 const expandedLogo = `${import.meta.env.BASE_URL}aistack-expanded.png`
 
-const props = defineProps<{ open?: boolean; menuItems?: MenuItem[] }>()
+const props = defineProps<{ open?: boolean; menuItems?: MenuItem[]; loading?: boolean }>()
+
+// Placeholder groups while the Portal menu loads, shaped like the real menu (a section title, then 2-3
+// links). The widths stagger like the labels' lengths so the rail reads like a menu, not a grid.
+const SKELETON_GROUPS = [
+  { widths: ['60%', '45%', '70%'] },
+  { widths: ['55%', '40%'] },
+  { widths: ['65%', '50%', '60%'] }
+]
 
 const { t } = useI18n()
 const { collapsed, toggle } = useSidebarCollapsed()
@@ -143,3 +172,40 @@ function isActive(item: MenuItem): boolean {
   return item.key === activeKey.value
 }
 </script>
+
+<style scoped>
+/* A gentler loading skeleton than the shared .gx-skeleton (only this rail is softened, the global one
+   keeps its look): the whole skeleton reads at 55%, its blocks rest on the faint --skeleton-from and the
+   highlight sweep runs at 2.4s instead of 1.5s, blurred into a soft band with no hard edge. The circles
+   keep their own radius: no border-radius is set here, so rounded-full stays a circle. */
+.sidebar-skeleton {
+  opacity: 0.55;
+}
+.sidebar-skeleton :deep(.gx-skeleton) {
+  position: relative;
+  overflow: hidden;
+  background: var(--skeleton-from);
+  animation: none;
+}
+.sidebar-skeleton :deep(.gx-skeleton)::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, var(--skeleton-to), transparent);
+  filter: blur(6px);
+  transform: translateX(-100%);
+  animation: sidebar-shimmer 2.4s ease-in-out infinite;
+}
+@keyframes sidebar-shimmer {
+  100% {
+    transform: translateX(100%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-skeleton :deep(.gx-skeleton)::before {
+    animation: none;
+    transform: none;
+    background: none;
+  }
+}
+</style>

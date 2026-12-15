@@ -78,6 +78,25 @@ describe('MicroAppHost', () => {
     expect(app.unmount).toHaveBeenCalledTimes(1)
   })
 
+  it('shows three breathing dots while loading and no visible loading text', async () => {
+    const app = fakeApp(new Promise<void>(() => {})) // stays pending so the loading state is observable
+    loadMicroApp.mockReturnValue(app)
+    const wrapper = mount(MicroAppHost)
+    await vi.waitFor(() => expect(loadMicroApp).toHaveBeenCalledTimes(1))
+
+    const status = wrapper.find('.micro-status')
+    expect(status.exists()).toBe(true)
+    expect(status.attributes('role')).toBe('status')
+    const dots = wrapper.findAll('.micro-loading-dot')
+    expect(dots).toHaveLength(3)
+    expect(dots.map((d) => (d.element as HTMLElement).style.animationDelay)).toEqual(['0s', '0.15s', '0.3s'])
+    // the visible text is gone; the status region keeps only a screen-reader label
+    expect(status.text()).not.toContain('正在加载')
+    expect(wrapper.find('.micro-sr-only').text()).toBe('加载中')
+
+    wrapper.unmount()
+  })
+
   it('unmounts GateX before mounting AIStack and forwards the host navigate prop', async () => {
     const gatex = fakeApp()
     const aistack = fakeApp()
@@ -170,5 +189,57 @@ describe('MicroAppHost', () => {
     await flushPromises()
 
     expect(app.unmount).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the GateX dots until its first route is ready and hides them on onReady', async () => {
+    let resolveMount: (() => void) | undefined
+    const app = fakeApp(new Promise<void>((resolve) => { resolveMount = resolve }))
+    loadMicroApp.mockReturnValue(app)
+    const wrapper = mount(MicroAppHost)
+    await vi.waitFor(() => expect(loadMicroApp).toHaveBeenCalledTimes(1))
+
+    const onReady = loadMicroApp.mock.calls[0]![0].props.onReady as () => void
+    expect(onReady).toBeTypeOf('function')
+    expect(wrapper.find('.micro-status').exists()).toBe(true)
+
+    // the mount finished but GateX's first route has not: the host dots stay, no empty gap
+    resolveMount!()
+    await flushPromises()
+    expect(wrapper.find('.micro-status').exists()).toBe(true)
+
+    onReady()
+    await flushPromises()
+    expect(wrapper.find('.micro-status').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('hides the GateX dots when the first-route signal is lost and the timeout fires', async () => {
+    vi.useFakeTimers()
+    loadMicroApp.mockReturnValue(fakeApp())
+    const wrapper = mount(MicroAppHost)
+    for (let i = 0; i < 10; i++) await Promise.resolve()
+    expect(wrapper.find('.micro-status').exists()).toBe(true)
+
+    vi.advanceTimersByTime(5_000)
+    for (let i = 0; i < 10; i++) await Promise.resolve()
+    expect(wrapper.find('.micro-status').exists()).toBe(false)
+    wrapper.unmount()
+    vi.useRealTimers()
+  })
+
+  it('hides AIStack dots as soon as its mount resolves and never receives onReady', async () => {
+    let resolveMount: (() => void) | undefined
+    const app = fakeApp(new Promise<void>((resolve) => { resolveMount = resolve }))
+    loadMicroApp.mockReturnValue(app)
+    const wrapper = mount(MicroAppHost, { props: { app: 'aistack' } })
+    await vi.waitFor(() => expect(loadMicroApp).toHaveBeenCalledTimes(1))
+
+    expect(loadMicroApp.mock.calls[0]![0].props.onReady).toBeUndefined()
+    expect(wrapper.find('.micro-status').exists()).toBe(true)
+
+    resolveMount!()
+    await flushPromises()
+    expect(wrapper.find('.micro-status').exists()).toBe(false)
+    wrapper.unmount()
   })
 })

@@ -77,4 +77,38 @@ describe('the Portal menu store', () => {
     await first
     expect(store.items.some((g) => g.key === 'system')).toBe(false)
   })
+
+  it('exposes loading from the start of the request until it settles', async () => {
+    let answer!: (v: ReturnType<typeof menuAnswer>) => void
+    read.mockImplementationOnce(() => new Promise((r) => (answer = r)))
+    const store = usePortalMenuStore()
+    const loading = store.load()
+    expect(store.loading).toBe(true)
+    answer(menuAnswer('team_member'))
+    await loading
+    expect(store.loading).toBe(false)
+  })
+
+  it('stays loading through a failure and its retry wait, and clears on the retried success', async () => {
+    read.mockRejectedValueOnce(new Error('503')).mockResolvedValue(menuAnswer('team_member'))
+    const store = usePortalMenuStore()
+    await store.load()
+    expect(store.loading).toBe(true)
+    await vi.advanceTimersByTimeAsync(MENU_RETRY_BASE_MS)
+    expect(store.loading).toBe(false)
+    expect(store.items).not.toEqual([])
+  })
+
+  it('clear drops the loading state and a stale answer does not resurrect it', async () => {
+    let answer!: (v: ReturnType<typeof menuAnswer>) => void
+    read.mockImplementationOnce(() => new Promise((r) => (answer = r)))
+    const store = usePortalMenuStore()
+    const loading = store.load()
+    expect(store.loading).toBe(true)
+    store.clear()
+    expect(store.loading).toBe(false)
+    answer(menuAnswer('team_member'))
+    await loading
+    expect(store.loading).toBe(false)
+  })
 })

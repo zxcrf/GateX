@@ -1,5 +1,5 @@
 <template>
-  <AppLayout v-if="layout === 'app'" :menu-items="menu.items">
+  <AppLayout v-if="layout === 'app'" :menu-items="menu.items" :menu-loading="menu.loading">
     <RouterView v-slot="{ Component, route }">
       <component :is="Component" :key="String(route.meta.app ?? 'gatex')" />
     </RouterView>
