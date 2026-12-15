@@ -20,9 +20,10 @@ func TestQoS_MigrationsConcurrentBalanceAndModelOverrideSync(t *testing.T) {
 	db := testharness.New(t)
 	ctx := context.Background()
 
-	// Migrations gatex_0029, gatex_0030, gatex_0031, gatex_0033 and gatex_0034 must be safe to re-run idempotently,
+	// Migrations gatex_0029, gatex_0031, gatex_0033 and gatex_0034 (QoS) must be safe to re-run idempotently,
 	// even after renaming the default queue / templates or deleting a preset template.
-	for _, fname := range []string{"gatex_0029_routing_and_catalog_sources.sql", "gatex_0030_qos_queues.sql", "gatex_0031_qos_relax_max_wait.sql", "gatex_0033_qos_billing_multiplier.sql", "gatex_0034_qos_queue_code_case.sql"} {
+	// (gatex_0030 no longer runs: gatex_users is a view since gatex_0033_shared_identity.)
+	for _, fname := range []string{"gatex_0029_routing_and_catalog_sources.sql", "gatex_0031_qos_relax_max_wait.sql", "gatex_0033_qos_billing_multiplier.sql", "gatex_0034_qos_queue_code_case.sql"} {
 		_, err := db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE filename = $1`, fname)
 		require.NoError(t, err)
 	}

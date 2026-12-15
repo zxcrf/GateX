@@ -54,14 +54,14 @@ func TestStoreJoinsEntTransactionFromContext(t *testing.T) {
 		if commit {
 			require.NoError(t, tx.Commit())
 			require.Equal(t, 1, e.count(`SELECT COUNT(*) FROM gatex_members WHERE team_id = $1`, team.ID))
-			require.Equal(t, 1, e.count(`SELECT COUNT(*) FROM users WHERE id = $1`, nu.ID))
+			require.Equal(t, 1, e.count(`SELECT COUNT(*) FROM gatex_gateway_users WHERE id = $1`, nu.ID))
 			return
 		}
 		require.NoError(t, tx.Rollback())
 		require.Zero(t, e.count(`SELECT COUNT(*) FROM gatex_teams WHERE id = $1`, team.ID))
 		require.Zero(t, e.count(`SELECT COUNT(*) FROM gatex_users WHERE id = $1`, u.ID))
 		require.Zero(t, e.count(`SELECT COUNT(*) FROM gatex_members WHERE team_id = $1`, team.ID))
-		require.Zero(t, e.count(`SELECT COUNT(*) FROM users WHERE id = $1`, nu.ID))
+		require.Zero(t, e.count(`SELECT COUNT(*) FROM gatex_gateway_users WHERE id = $1`, nu.ID))
 	}
 	run(false)
 	run(true)

@@ -22,7 +22,7 @@ type User struct {
 
 func (User) Annotations() []schema.Annotation {
 	return []schema.Annotation{
-		entsql.Annotation{Table: "users"},
+		entsql.Annotation{Table: "gatex_gateway_users"},
 	}
 }
 

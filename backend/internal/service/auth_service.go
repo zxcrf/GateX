@@ -679,7 +679,7 @@ func (s *AuthService) LoginOrRegisterOAuth(ctx context.Context, email, username 
 // canBypassRegistrationDisabledForOAuth 在钉钉企业模式（internal_only）且
 // dingtalk_connect_bypass_registration=true 时，允许跳过全局 registration_enabled 检查。
 func (s *AuthService) canBypassRegistrationDisabledForOAuth(ctx context.Context, signupSource string) bool {
-	if signupSource != "dingtalk" {
+	if signupSource != "dingtalk" || gatexRegistrationClosed.Load() { // GATEX-HOOK: gatex_registration.go
 		return false
 	}
 	cfg, err := s.settingService.GetDingTalkConnectOAuthConfig(ctx)
@@ -1823,6 +1823,9 @@ func (s *AuthService) generateRefreshToken(ctx context.Context, user *User, fami
 // RefreshTokenPair 使用Refresh Token刷新Token对
 // 实现Token轮转：每次刷新都会生成新的Refresh Token，旧Token立即失效
 func (s *AuthService) RefreshTokenPair(ctx context.Context, refreshToken string) (*TokenPairWithUser, error) {
+	if gatexSharedSession.Load() { // GATEX-HOOK: gatex_shared_session.go
+		return nil, ErrRefreshTokenInvalid
+	}
 	// 检查 refreshTokenCache 是否可用
 	if s.refreshTokenCache == nil {
 		return nil, ErrRefreshTokenInvalid

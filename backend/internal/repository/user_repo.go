@@ -858,7 +858,7 @@ func (r *userRepository) UpdateBalance(ctx context.Context, id int64, amount flo
 
 func (r *userRepository) ApplyRedeemBalanceAdjustment(ctx context.Context, id int64, delta float64) error {
 	const updateSQL = `
-		UPDATE users
+		UPDATE gatex_gateway_users
 		SET balance = GREATEST(balance + $1, 0), updated_at = NOW()
 		WHERE id = $2 AND deleted_at IS NULL
 	`
@@ -916,11 +916,11 @@ func (r *userRepository) DeductAvailableBalance(ctx context.Context, id int64, a
 	const updateSQL = `
 		WITH target AS (
 			SELECT id, balance
-			FROM users
+			FROM gatex_gateway_users
 			WHERE id = $2 AND deleted_at IS NULL
 			FOR UPDATE
 		), updated AS (
-			UPDATE users AS u
+			UPDATE gatex_gateway_users AS u
 			SET balance = target.balance - LEAST($1, GREATEST(target.balance, 0)), updated_at = NOW()
 			FROM target
 			WHERE u.id = target.id AND u.deleted_at IS NULL
@@ -954,7 +954,7 @@ func (r *userRepository) DeductAvailableBalance(ctx context.Context, id int64, a
 // 并发的计费扣款不会被旧快照覆盖。
 func (r *userRepository) AdjustBalance(ctx context.Context, id int64, delta float64) (service.BalanceChange, error) {
 	const updateSQL = `
-		UPDATE users
+		UPDATE gatex_gateway_users
 		SET balance = balance + $1, updated_at = NOW()
 		WHERE id = $2 AND deleted_at IS NULL AND balance + $1 >= 0
 		RETURNING balance - $1, balance
@@ -986,9 +986,9 @@ func (r *userRepository) SetBalance(ctx context.Context, id int64, value float64
 		return service.BalanceChange{Old: current, New: value}, service.ErrBalanceNegative
 	}
 	const updateSQL = `
-		UPDATE users AS u
+		UPDATE gatex_gateway_users AS u
 		SET balance = $1, updated_at = NOW()
-		FROM (SELECT id, balance FROM users WHERE id = $2 AND deleted_at IS NULL) AS prev
+		FROM (SELECT id, balance FROM gatex_gateway_users WHERE id = $2 AND deleted_at IS NULL) AS prev
 		WHERE u.id = prev.id AND u.deleted_at IS NULL
 		RETURNING prev.balance, u.balance
 	`
@@ -1005,7 +1005,7 @@ func (r *userRepository) SetBalance(ctx context.Context, id int64, value float64
 // currentBalance 读取用户当前余额，用户不存在时返回 ErrUserNotFound。
 func (r *userRepository) currentBalance(ctx context.Context, id int64) (balance float64, err error) {
 	rows, err := clientFromContext(ctx, r.client).QueryContext(ctx,
-		`SELECT balance FROM users WHERE id = $1 AND deleted_at IS NULL`, id)
+		`SELECT balance FROM gatex_gateway_users WHERE id = $1 AND deleted_at IS NULL`, id)
 	if err != nil {
 		return 0, err
 	}
@@ -1063,7 +1063,7 @@ func (r *userRepository) UpdateConcurrency(ctx context.Context, id int64, amount
 
 func (r *userRepository) ApplyRedeemConcurrencyAdjustment(ctx context.Context, id int64, delta int) error {
 	const updateSQL = `
-		UPDATE users
+		UPDATE gatex_gateway_users
 		SET concurrency = GREATEST(concurrency + $1, 0), updated_at = NOW()
 		WHERE id = $2 AND deleted_at IS NULL
 	`
@@ -1090,7 +1090,7 @@ func (r *userRepository) BatchSetConcurrency(ctx context.Context, userIDs []int6
 		value = 0
 	}
 	res, err := r.sql.ExecContext(ctx,
-		"UPDATE users SET concurrency = $1, updated_at = NOW() WHERE id = ANY($2) AND deleted_at IS NULL",
+		"UPDATE gatex_gateway_users SET concurrency = $1, updated_at = NOW() WHERE id = ANY($2) AND deleted_at IS NULL",
 		value, pq.Array(userIDs))
 	if err != nil {
 		return 0, fmt.Errorf("batch set concurrency: %w", err)
@@ -1104,7 +1104,7 @@ func (r *userRepository) BatchAddConcurrency(ctx context.Context, userIDs []int6
 		return 0, nil
 	}
 	res, err := r.sql.ExecContext(ctx,
-		"UPDATE users SET concurrency = GREATEST(concurrency + $1, 0), updated_at = NOW() WHERE id = ANY($2) AND deleted_at IS NULL",
+		"UPDATE gatex_gateway_users SET concurrency = GREATEST(concurrency + $1, 0), updated_at = NOW() WHERE id = ANY($2) AND deleted_at IS NULL",
 		delta, pq.Array(userIDs))
 	if err != nil {
 		return 0, fmt.Errorf("batch add concurrency: %w", err)
@@ -1134,7 +1134,7 @@ func (r *userRepository) BatchUpdateLimits(ctx context.Context, userIDs []int64,
 	args = append(args, pq.Array(userIDs))
 
 	query := fmt.Sprintf(
-		"UPDATE users SET %s WHERE id = ANY($%d) AND deleted_at IS NULL",
+		"UPDATE gatex_gateway_users SET %s WHERE id = ANY($%d) AND deleted_at IS NULL",
 		strings.Join(setClauses, ", "),
 		len(args),
 	)

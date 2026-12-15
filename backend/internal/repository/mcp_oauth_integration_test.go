@@ -37,7 +37,7 @@ func newMCPOAuthIntegrationFixture(t *testing.T, ctx context.Context) mcpOAuthIn
 	t.Cleanup(func() {
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_, err := integrationDB.ExecContext(cleanupCtx, `DELETE FROM users WHERE id=$1`, user.ID)
+		_, err := integrationDB.ExecContext(cleanupCtx, `DELETE FROM gatex_gateway_users WHERE id=$1`, user.ID)
 		require.NoError(t, err)
 	})
 

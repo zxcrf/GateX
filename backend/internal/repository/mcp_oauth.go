@@ -55,7 +55,7 @@ func (r *mcpOAuthRepository) CreateAuthorization(ctx context.Context, grant *ser
 	defer func() { _ = tx.Rollback() }()
 	// Serialize the per-user limit with other authorizations for this owner.
 	var ownerID int64
-	if err := tx.QueryRowContext(ctx, `SELECT id FROM users WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, grant.UserID).Scan(&ownerID); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT id FROM gatex_gateway_users WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, grant.UserID).Scan(&ownerID); err != nil {
 		return mcpOAuthSQLError(err)
 	}
 	var count int

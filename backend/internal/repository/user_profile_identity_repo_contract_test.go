@@ -544,7 +544,7 @@ func (s *UserProfileIdentityRepoSuite) TestUpdateUserLastLoginAndActiveAt_UsesDe
 	var storedActiveAt sqlNullTime
 	s.Require().NoError(integrationDB.QueryRowContext(s.ctx, `
 SELECT last_login_at, last_active_at
-FROM users
+FROM gatex_gateway_users
 WHERE id = $1`,
 		user.ID,
 	).Scan(&storedLoginAt, &storedActiveAt))

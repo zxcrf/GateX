@@ -83,10 +83,15 @@ describe('调用明细: the scope switch per role', () => {
       ['团队', '/usage/team'],
       ['我的', '/usage']
     ])
-    // AIStack's 120px items from sm up; below it each takes its content's width, so a phone holds all three
-    const items = $$('[data-test=usage-scope] [data-test=scope-item]').map((i) => i.className.split(/\s+/))
+    // Compact equal-width items from sm up; below it each takes its content's width, so a phone holds all three
+    const items = $$('[data-test=usage-scope] a').map((i) => i.className.split(/\s+/))
     expect(items).toHaveLength(3)
-    for (const c of items) expect([c.includes('sm:min-w-[120px]'), c.includes('min-w-[120px]')]).toEqual([true, false])
+    for (const c of items) expect(c).toContain('sm:min-w-[88px]')
+    const contents = $$('[data-test=usage-scope] [data-test=scope-item]').map((i) => i.className.split(/\s+/))
+    for (const c of contents) {
+      expect(c).not.toContain('sm:min-w-[120px]')
+      expect(c).not.toContain('sm:px-3')
+    }
     expect($('[data-test=usage-scope]')!.className.split(/\s+/)).toContain('max-w-full')
     click($('[data-test=scope-all]'))
     await waitFor(() => platformCalls().length === 1)
@@ -436,6 +441,9 @@ describe('调用明细 · 团队 (GET /gatex/team/teams/:id/usage-records)', () 
 
     it('walks the cursor at 100 a page under the applied filters and writes the member and team columns', async () => {
       await open('alice@gatex.dev', '/usage/team?stream=0')
+      // the preset 请求类型 opens the 更多 panel, which hides the page actions (QueryFilter, as AIStack): close it first
+      if (!$('[data-test=export]')) click($('[data-test=qf-more]'))
+      await waitFor(() => !!$('[data-test=export]'))
       const before = recordCalls().length
       click($('[data-test=export]'))
       await waitFor(() => blobs.length === 1)

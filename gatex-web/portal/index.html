@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/png" href="/logo-aistack.png" />
+    <title>AIStack</title>
+  </head>
+  <body>
+    <!-- Tailwind does not scan portal/index.html, so the height is inline: #app must be a definite-height
+         box for the micro host's height:100% chain (.micro-host → .micro-container → #app) to resolve. -->
+    <div id="app" style="height: 100dvh;"></div>
+    <script type="module" src="/src/portal/main.ts"></script>
+  </body>
+</html>

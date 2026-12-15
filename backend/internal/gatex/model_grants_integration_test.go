@@ -335,7 +335,7 @@ func TestModelGrantsReachOtherInstances(t *testing.T) {
 	require.Equal(t, 200, g.revoke(g.adm, g.y, g.erin.MemberID).Status)
 	require.Eventually(t, func() bool { return !has(other, g.erin.NativeUserID, "secret-y") }, 3*time.Second, 20*time.Millisecond)
 
-	_, err := g.db.Exec(`UPDATE users SET status = 'disabled' WHERE id = $1`, g.erin.NativeUserID)
+	_, err := g.db.Exec(`UPDATE gatex_gateway_users SET status = 'disabled' WHERE id = $1`, g.erin.NativeUserID)
 	require.NoError(t, err)
 	require.Eventually(t, func() bool { return !has(refresher, g.erin.NativeUserID, "pub-model") }, 3*time.Second, 20*time.Millisecond)
 	// The change log has a trigger on the upstream users' status: the instance

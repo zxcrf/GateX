@@ -11,14 +11,18 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/Wei-Shaw/sub2api/internal/gatex/aistack"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/authsvc"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/calltrace"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/catalog"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/grants"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/portalmenu"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/providers"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/qos"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/ratelimit"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/reqlog"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/routing"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/sharedsession"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/subplans"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/teamsvc"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/usage"
@@ -42,16 +46,25 @@ type Captcha interface {
 	Verify(ctx context.Context, proof service.CaptchaProof, clientIP string) error
 }
 
+// PortalMenus reads and edits the database-backed Portal menu.
+type PortalMenus interface {
+	List(context.Context) ([]portalmenu.Item, error)
+	Create(context.Context, portalmenu.Item) (portalmenu.Item, error)
+	Update(context.Context, int64, portalmenu.Item) (portalmenu.Item, error)
+	Delete(context.Context, int64) error
+}
+
 // Deps are the collaborators of the API. Every field except AuditLog is required.
 type Deps struct {
 	Auth  *authsvc.Service
 	Team  *teamsvc.Service
 	Usage *usage.Service
 	// RateLimits manages the rate-limit policies (admin routes).
-	RateLimits *ratelimit.Service
-	Store      ScopeStore
-	Users      NativeUsers
-	Captcha    Captcha
+	RateLimits  *ratelimit.Service
+	PortalMenus PortalMenus
+	Store       ScopeStore
+	Users       NativeUsers
+	Captcha     Captcha
 	// MathCaptcha is the built-in arithmetic login CAPTCHA. Optional: set (the
 	// math mode), every login must carry a solved challenge and Captcha is not
 	// asked for proofs; nil, login CAPTCHAs are Captcha's business.
@@ -135,6 +148,15 @@ type Deps struct {
 	// QoS manages scenario concurrency queues, VIPs, and per-model quotas.
 	// Optional: without it the /admin/qos and /team/qos routes are not mounted.
 	QoS *qos.Service
+	// SharedSession is the sign-in shared with AIStack (the one Auth has too).
+	// Optional: without it GateX keeps sessions of its own.
+	SharedSession *sharedsession.Manager
+	// AIStack reads GPUStack deployments to add as providers. Optional: the
+	// /admin/aistack routes answer "not configured" without it (or without
+	// SharedSession: AIStack is called as the caller).
+	AIStack *aistack.Client
+	// CallTrace manages per-request call traces and sampling settings. Optional.
+	CallTrace *calltrace.Service
 	// Live is the deployment's in-flight requests. Optional: without it
 	// /admin/dashboard/live is not mounted.
 	Live LiveSource
@@ -153,12 +175,14 @@ type API struct {
 
 	// dash caches the platform dashboard answers (handlers_dashboard.go).
 	dash dashboardCache
+	// capabilities caches what AIStack has on (handlers_menu.go).
+	capabilities capabilityCache
 }
 
 // New validates the dependencies.
 func New(d Deps) (*API, error) {
 	switch {
-	case d.Auth == nil, d.Team == nil, d.Usage == nil, d.RateLimits == nil, d.Store == nil, d.Users == nil,
+	case d.Auth == nil, d.Team == nil, d.Usage == nil, d.RateLimits == nil, d.PortalMenus == nil, d.Store == nil, d.Users == nil,
 		d.Captcha == nil, d.Ready == nil, d.Preflight == nil,
 		d.JWTAuth == nil, d.AdminAuth == nil, d.LoginLimit == nil, d.Heavy == nil,
 		d.Global == nil, d.BackendModeGuard == nil, d.AdminCompliance == nil:
@@ -176,7 +200,10 @@ func (a *API) Register(r gin.IRouter) {
 	au.POST("/login", a.d.LoginLimit, a.login)
 	au.GET("/login-options", a.loginOptions)
 	au.POST("/captcha", a.createCaptcha)
-	authed := au.Group("", SessionAuth())
+	authed := au.Group("", a.sessionAuth())
+	if a.d.SharedSession != nil {
+		authed.POST("/refresh", a.refreshShared)
+	}
 	authed.GET("/memberships", a.memberships)
 	authed.POST("/select-team", a.selectTeam)
 	authed.POST("/logout", a.logout)
@@ -191,6 +218,7 @@ func (a *API) Register(r gin.IRouter) {
 	}
 	tm.Use(a.scope.TeamScope())
 	tm.GET("/context", a.context)
+	tm.GET("/menu", a.portalMenuOf)
 	// Open to every team identity, members included: who may read which body is
 	// decided per record (usage.Service.RecordBody), not by role.
 	tm.GET("/usage-records/:id/body", a.d.Heavy, a.usageRecordBody)
@@ -206,6 +234,10 @@ func (a *API) Register(r gin.IRouter) {
 	// The aliases (映射) the caller may call, for the model plaza (模型目录).
 	if a.d.Grants != nil {
 		tm.GET("/me/model-aliases", a.ownModelAliases)
+	}
+	// The published catalog models the caller may invoke (independent of model_plaza_enabled).
+	if a.d.Catalog != nil {
+		tm.GET("/me/catalog", a.ownCatalogModels)
 	}
 	mgr := tm.Group("", RequireTeamAdmin())
 	mgr.GET("/teams", a.listTeams)
@@ -251,6 +283,10 @@ func (a *API) Register(r gin.IRouter) {
 	}
 	ad.Use(a.d.AdminCompliance)
 	ad.Use(a.scope.AdminScope())
+	ad.GET("/portal-menus", a.listPortalMenus)
+	ad.POST("/portal-menus", a.createPortalMenu)
+	ad.PUT("/portal-menus/:id", a.updatePortalMenu)
+	ad.DELETE("/portal-menus/:id", a.deletePortalMenu)
 	ad.GET("/users", a.listUsers)
 	ad.POST("/users", a.createUser)
 	ad.PATCH("/users/:id", a.patchUser)
@@ -343,7 +379,9 @@ func (a *API) Register(r gin.IRouter) {
 	}
 	a.registerCatalog(ad)
 	a.registerProviders(ad)
+	a.registerAIStack(ad)
 	a.registerPlansAdmin(ad)
 	a.registerRouting(ad)
 	a.registerQoS(ad, mgr)
+	a.registerCallTrace(ad, mgr)
 }

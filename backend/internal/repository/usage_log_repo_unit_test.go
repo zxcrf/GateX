@@ -29,7 +29,7 @@ func TestSafeDateFormat(t *testing.T) {
 		{"未知粒度 minute", "minute", "YYYY-MM-DD"},
 
 		// 恶意字符串
-		{"SQL 注入尝试", "'; DROP TABLE users; --", "YYYY-MM-DD"},
+		{"SQL 注入尝试", "'; DROP TABLE gatex_gateway_users; --", "YYYY-MM-DD"},
 		{"带引号", "day'", "YYYY-MM-DD"},
 		{"带括号", "day)", "YYYY-MM-DD"},
 		{"Unicode", "日", "YYYY-MM-DD"},

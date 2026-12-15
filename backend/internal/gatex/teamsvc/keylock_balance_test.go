@@ -227,7 +227,7 @@ func TestKeyMaskIsTheSameInSQLAndGo(t *testing.T) {
 func (k *keyEnv) totalBalance() float64 {
 	k.t.Helper()
 	var sum float64
-	require.NoError(k.t, k.db.QueryRow(`SELECT COALESCE(SUM(balance), 0)::double precision FROM users`).Scan(&sum))
+	require.NoError(k.t, k.db.QueryRow(`SELECT COALESCE(SUM(balance), 0)::double precision FROM gatex_gateway_users`).Scan(&sum))
 	return sum
 }
 
@@ -302,7 +302,7 @@ func TestRemovalReclaimsTheBalance(t *testing.T) {
 	require.Len(t, k.ledger(), 2)
 
 	// A negative balance stays where it is and nothing is recorded.
-	_, err = k.db.Exec(`UPDATE users SET balance = -3 WHERE id = $1`, k.gone.NativeUserID)
+	_, err = k.db.Exec(`UPDATE gatex_gateway_users SET balance = -3 WHERE id = $1`, k.gone.NativeUserID)
 	require.NoError(t, err)
 	res, err = k.svc.RemoveMember(bg, admA, k.gone.ID)
 	require.NoError(t, err)
@@ -314,7 +314,7 @@ func TestRemovalReclaimsTheBalance(t *testing.T) {
 	// balance is negative and would stay negative.
 	_, bob := k.member(k.a, domain.RoleTeamMember)
 	k.fund(bob.NativeUserID, 5)
-	_, err = k.db.Exec(`UPDATE users SET balance = -100 WHERE id = $1`, k.adm.NativeUserID)
+	_, err = k.db.Exec(`UPDATE gatex_gateway_users SET balance = -100 WHERE id = $1`, k.adm.NativeUserID)
 	require.NoError(t, err)
 	sum := k.totalBalance()
 	_, err = k.svc.RemoveMember(bg, admA, bob.ID)
@@ -378,7 +378,7 @@ func TestTeamDeletionRefusesWhileBalanceIsHeld(t *testing.T) {
 		require.NoError(t, err)
 	}
 	k.fund(m1.NativeUserID, 4)
-	_, err := k.db.Exec(`UPDATE users SET balance = -2 WHERE id = $1`, m2.NativeUserID)
+	_, err := k.db.Exec(`UPDATE gatex_gateway_users SET balance = -2 WHERE id = $1`, m2.NativeUserID)
 	require.NoError(t, err)
 	before := k.totalBalance()
 
@@ -410,7 +410,7 @@ func TestTeamDeletionRefusesWhileBalanceIsHeld(t *testing.T) {
 	require.InDelta(t, before, k.totalBalance(), 1e-9)
 	_, err = k.svc.DeleteTeam(bg, k.rootAdm, leaf.ID)
 	require.ErrorIs(t, err, teamsvc.ErrTeamHasBalance, "the debt still refuses it")
-	_, err = k.db.Exec(`UPDATE users SET balance = 0 WHERE id = $1`, m2.NativeUserID)
+	_, err = k.db.Exec(`UPDATE gatex_gateway_users SET balance = 0 WHERE id = $1`, m2.NativeUserID)
 	require.NoError(t, err)
 	rep, err = k.svc.DeleteTeam(bg, k.rootAdm, leaf.ID)
 	require.NoError(t, err)
@@ -427,14 +427,14 @@ func TestTeamDeletionRefusesWhileBalanceIsHeld(t *testing.T) {
 	rows := len(k.ledger())
 	sum, admin := k.totalBalance(), k.balance(k.adminNID)
 	// A debt on a live member refuses the purge up front: nobody is removed.
-	_, err = k.db.Exec(`UPDATE users SET balance = -1 WHERE id = $1`, p3.NativeUserID)
+	_, err = k.db.Exec(`UPDATE gatex_gateway_users SET balance = -1 WHERE id = $1`, p3.NativeUserID)
 	require.NoError(t, err)
 	_, err = k.svc.PurgeTeam(bg, k.rootAdm, busy.ID)
 	require.ErrorAs(t, err, &held)
 	require.Equal(t, []teamsvc.HeldBalance{{MemberID: p3.ID, NativeUserID: p3.NativeUserID, TeamID: busy.ID, TeamCode: "busy", Balance: -1}}, held.Held)
 	require.Equal(t, domain.StatusActive, k.detail(p1.ID).Status)
 	require.Len(t, k.ledger(), rows)
-	_, err = k.db.Exec(`UPDATE users SET balance = 0 WHERE id = $1`, p3.NativeUserID)
+	_, err = k.db.Exec(`UPDATE gatex_gateway_users SET balance = 0 WHERE id = $1`, p3.NativeUserID)
 	require.NoError(t, err) // back to what `sum` was taken at
 
 	rep, err = k.svc.PurgeTeam(bg, k.rootAdm, busy.ID)
@@ -557,7 +557,7 @@ func TestPurgeOfDeletedTeamRefusesHeldMember(t *testing.T) {
 	require.Len(t, rep.Failed, 1)
 	require.Equal(t, 6.0, k.balance(m.NativeUserID))
 	// Once settled, repeating the deletion finishes it.
-	_, err = k.db.Exec(`UPDATE users SET balance = 0 WHERE id = $1`, m.NativeUserID)
+	_, err = k.db.Exec(`UPDATE gatex_gateway_users SET balance = 0 WHERE id = $1`, m.NativeUserID)
 	require.NoError(t, err)
 	rep, err = k.svc.DeleteTeam(bg, k.rootAdm, leaf.ID)
 	require.NoError(t, err)

@@ -1,8 +1,9 @@
-import { AxiosError, type AxiosAdapter, type InternalAxiosRequestConfig } from 'axios'
+import axios, { AxiosError, type AxiosAdapter, type InternalAxiosRequestConfig } from 'axios'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { errorMessage } from '@/api/errors'
 import { http } from '@/api/http'
+import { refreshAuthTokens } from '@/api/tokenRefresh'
 import { resolveAccess } from '@/router/guards'
 import { routes } from '@/router/routes'
 import * as storage from '@/session/storage'
@@ -14,13 +15,13 @@ const ok = (data: unknown): Reply => ({ status: 200, data: { code: 0, message: '
 const fail = (status: number, extra: Record<string, unknown> = {}): Reply => ({ status, data: { code: status, message: `e${status}`, ...extra } })
 
 const calls: { key: string; body: any; auth: string }[] = []
-let handlers: Record<string, (c: InternalAxiosRequestConfig, body: any) => Reply> = {}
+let handlers: Record<string, (c: InternalAxiosRequestConfig, body: any) => Reply | Promise<Reply>> = {}
 
 const adapter: AxiosAdapter = async (config) => {
   const key = `${String(config.method).toUpperCase()} ${String(config.url).split('?')[0]}`
   const body = typeof config.data === 'string' ? JSON.parse(config.data) : config.data
   calls.push({ key, body, auth: String(config.headers.Authorization ?? '') })
-  const reply = handlers[key]?.(config, body) ?? fail(404)
+  const reply = await (handlers[key]?.(config, body) ?? fail(404))
   const response = { data: reply.data, status: reply.status ?? 200, statusText: '', headers: {}, config }
   if (response.status >= 400) throw new AxiosError('x', String(response.status), config, null, response)
   return response
@@ -43,9 +44,13 @@ beforeEach(() => {
   // The caller's team context is read with the fresh token of every selection.
   handlers = { 'GET /gatex/team/context': () => ok(teamContext()) }
   http.defaults.adapter = adapter
+  axios.defaults.adapter = adapter
   setActivePinia(createPinia())
 })
-afterEach(() => vi.useRealTimers())
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.useRealTimers()
+})
 
 describe('identity verification', () => {
   const seed = (authUserId: number, platform = true) => {
@@ -260,6 +265,61 @@ describe('login', () => {
   })
 })
 
+describe('the sign-in shared with AIStack', () => {
+  const shared = () => {
+    storage.writeGatexSession(gatexSession({ session_token: 'cookie' }))
+    storage.writeUpstreamSession({ access_token: 'gxm_9' }, { id: 11, role: 'user' })
+    storage.writeMember(currentMember({ member_id: 9, role: 'team_member', team, native_user_id: 11 }))
+  }
+
+  it('stores no refresh token and no expiry', () => {
+    shared()
+    expect(storage.getRefreshToken()).toBeNull()
+    expect(storage.getTokenExpiresAt()).toBeNull()
+    expect(Object.values(localStorage).join()).not.toContain('undefined')
+  })
+
+  it('takes over a sign-in made in AIStack, and says when there is none', async () => {
+    handlers['GET /gatex/auth/me'] = () => ok(gatexUser())
+    handlers['GET /gatex/auth/memberships'] = () => ok([membership(9, 'team_member', team, 11)])
+    const s = useSessionStore()
+    expect(await s.adoptSharedSession()).toBe(true)
+    expect(s.isAuthenticated).toBe(true)
+    expect(s.memberships).toHaveLength(1)
+    expect(callsTo('GET /gatex/auth/me')[0].auth).toBe('Bearer cookie')
+
+    localStorage.clear()
+    setActivePinia(createPinia())
+    handlers['GET /gatex/auth/me'] = () => fail(401, { reason: 'GATEX_SESSION_INVALID' })
+    expect(await useSessionStore().adoptSharedSession()).toBe(false)
+    expect(storage.readGatexSession()).toBeNull()
+  })
+
+  it('renews the cookies once for several 401s and replays the requests', async () => {
+    shared()
+    let renewed = false
+    const refresh = 'POST /api/v1/gatex/auth/refresh'
+    handlers[refresh] = () => {
+      renewed = true
+      return ok({})
+    }
+    handlers['GET /x'] = () => (renewed ? ok({ v: 1 }) : fail(401, { code: 'INVALID_TOKEN' }))
+    handlers['GET /gatex/auth/me'] = () => (renewed ? ok(gatexUser()) : fail(401))
+    const [x] = await Promise.all([http.get('/x'), http.get('/x'), http.get('/gatex/auth/me')])
+    expect(x.data).toEqual({ v: 1 })
+    expect(callsTo(refresh)).toHaveLength(1)
+    expect(callsTo('GET /x').every((c) => c.auth === 'Bearer gxm_9')).toBe(true)
+  })
+
+  it('replays even when renewing failed: AIStack may have renewed them in the meantime', async () => {
+    shared()
+    let n = 0
+    handlers['GET /x'] = () => (++n > 1 ? ok({ v: 2 }) : fail(401))
+    expect((await http.get('/x')).data).toEqual({ v: 2 })
+    expect(callsTo('POST /api/v1/gatex/auth/refresh')).toHaveLength(1)
+  })
+})
+
 describe('profile freshness', () => {
   it('refreshProfile updates display name and memberships from the backend', async () => {
     storage.writeGatexSession(gatexSession())
@@ -308,6 +368,97 @@ describe('profile freshness', () => {
     expect(s.hasMember).toBe(false)
     expect(s.isPlatformAdmin).toBe(false)
     expect(storage.getAuthToken()).toBeNull()
+  })
+})
+
+describe('unmount barriers', () => {
+  it('an old proactive refresh neither writes its result nor restarts a timer after remount', async () => {
+    const timeoutSpy = vi.spyOn(globalThis, 'setTimeout')
+    storage.writeGatexSession(gatexSession())
+    storage.writeUpstreamSession({ access_token: 'old', refresh_token: 'r-old', expires_in: 1 }, { id: 11, role: 'user' })
+    storage.writeMember(currentMember({ member_id: 9, role: 'team_member', team, native_user_id: 11 }))
+    let started = false
+    let release: (() => void) | undefined
+    handlers['POST /api/v1/auth/refresh'] = async () => {
+      started = true
+      await new Promise<void>((resolve) => (release = resolve))
+      return ok({ access_token: 'stale', refresh_token: 'r-stale', expires_in: 3600, token_type: 'Bearer' })
+    }
+    const oldStore = useSessionStore()
+    oldStore.restore()
+    for (let i = 0; i < 50 && !started; i++) await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(started).toBe(true)
+
+    oldStore.prepareReload()
+    const proactiveSchedules = () => timeoutSpy.mock.calls.filter((call) => typeof call[1] === 'number' && call[1] > 120_000).length
+    const schedulesAfterUnmount = proactiveSchedules()
+    setActivePinia(createPinia())
+    release!()
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+    const schedulesAfterRefresh = proactiveSchedules()
+    const accessAfterRefresh = storage.getAuthToken()
+    const refreshAfterRefresh = storage.getRefreshToken()
+    oldStore.prepareReload()
+
+    expect(schedulesAfterRefresh).toBe(schedulesAfterUnmount)
+    expect(accessAfterRefresh).toBe('old')
+    expect(refreshAfterRefresh).toBe('r-old')
+  })
+
+  it('a current waiter persists the shared refresh after the stale starter unmounts', async () => {
+    storage.writeGatexSession(gatexSession())
+    storage.writeUpstreamSession({ access_token: 'old', refresh_token: 'r-old', expires_in: 1 }, { id: 11, role: 'user' })
+    storage.writeMember(currentMember({ member_id: 9, role: 'team_member', team, native_user_id: 11 }))
+    let started = false
+    let release: (() => void) | undefined
+    handlers['POST /api/v1/auth/refresh'] = async () => {
+      started = true
+      await new Promise<void>((resolve) => (release = resolve))
+      return ok({ access_token: 'new', refresh_token: 'r-new', expires_in: 3600, token_type: 'Bearer' })
+    }
+    const storeA = useSessionStore()
+    storeA.restore()
+    for (let i = 0; i < 50 && !started; i++) await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(started).toBe(true)
+
+    storeA.prepareReload()
+    setActivePinia(createPinia())
+    const currentB = refreshAuthTokens({ isCurrent: () => true })
+    release!()
+    await expect(currentB).resolves.toMatchObject({ access_token: 'new', refresh_token: 'r-new' })
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+    const accessAfterRefresh = storage.getAuthToken()
+    const refreshAfterRefresh = storage.getRefreshToken()
+    storeA.prepareReload()
+
+    expect(callsTo('POST /api/v1/auth/refresh')).toHaveLength(1)
+    expect(accessAfterRefresh).toBe('new')
+    expect(refreshAfterRefresh).toBe('r-new')
+  })
+
+  it('an old profile response cannot write storage after unmount', async () => {
+    storage.writeGatexSession(gatexSession())
+    let started = false
+    let release: (() => void) | undefined
+    handlers['GET /gatex/auth/me'] = async () => {
+      started = true
+      await new Promise<void>((resolve) => (release = resolve))
+      return ok(gatexUser({ display_name: 'stale-profile' }))
+    }
+    handlers['GET /gatex/auth/memberships'] = () => ok([])
+    const oldStore = useSessionStore()
+    oldStore.restore()
+    const pending = oldStore.refreshProfile()
+    for (let i = 0; i < 20 && !started; i++) await Promise.resolve()
+    expect(started).toBe(true)
+
+    oldStore.prepareReload()
+    setActivePinia(createPinia())
+    release!()
+    await pending
+
+    expect(storage.readGatexSession()?.user.display_name).toBe('A')
+    expect(oldStore.displayName).toBe('A')
   })
 })
 

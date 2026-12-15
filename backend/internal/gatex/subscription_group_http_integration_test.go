@@ -403,7 +403,7 @@ func TestSubscriptionPlanChanges(t *testing.T) {
 
 	// Not a member: refused for that user only.
 	var outsider int64
-	require.NoError(t, g.db.QueryRow(`INSERT INTO users (email, password_hash, role) VALUES ('outside@example.com', 'x', 'user') RETURNING id`).Scan(&outsider))
+	require.NoError(t, g.db.QueryRow(`INSERT INTO gatex_gateway_users (email, password_hash, role) VALUES ('outside@example.com', 'x', 'user') RETURNING id`).Scan(&outsider))
 	r := g.call("POST", fmt.Sprintf("/admin/subscription-plans/%d/assign", plus.ID), g.adm,
 		map[string]any{"user_ids": []int64{bob}, "validity_days": 0})
 	require.Equal(t, 400, r.Status, r.raw)

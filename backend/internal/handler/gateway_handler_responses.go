@@ -43,6 +43,8 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		zap.Int64("api_key_id", apiKey.ID),
 		zap.Any("group_id", apiKey.GroupID),
 	)
+	callTraceCol, flushCallTrace := attachGatexCallTrace(c, subject.UserID, apiKey.ID, apiKey.GroupID)
+	defer flushCallTrace()
 
 	// Read request body
 	body, err := readLenientJSONRequestBodyWithPrealloc(c.Request, h.cfg)
@@ -76,9 +78,11 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		return
 	}
 	reqModel := modelResult.String()
+	callTraceCol.SetRequestedModel(reqModel)
 	bindRequestedReasoningEffort(c, body, reqModel)
 	ensureCompositeTargetPlatform(c, apiKey, reqModel)
 	if !compositeTargetPlatformResolved(c, apiKey, reqModel) {
+		recordGatexStage1(callTraceCol, c, apiKey, reqModel, service.ChannelMappingResult{}, EndpointResponses, time.Since(requestStart).Milliseconds(), "复合分组不支持该模型/端点")
 		h.responsesErrorResponse(c, http.StatusBadRequest, "invalid_request_error", "Model is not supported by composite groups")
 		return
 	}
@@ -122,16 +126,22 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 	// (checkClaudeCodeRestriction) schedules it in the fallback group; without one
 	// it is rejected here.
 	if apiKey.Group != nil && apiKey.Group.ClaudeCodeOnly && apiKey.Group.FallbackGroupID == nil {
+		recordGatexStage1(callTraceCol, c, apiKey, reqModel, channelMapping, EndpointResponses, time.Since(requestStart).Milliseconds(), "分组仅限 Claude Code 客户端")
 		h.responsesErrorResponse(c, http.StatusForbidden, "permission_error",
 			"This group is restricted to Claude Code clients (/v1/messages only)")
 		return
 	}
 	if geminiImageGenerationRejected(c, apiKey, nil, reqModel, channelMapping.MappedModel) {
+		recordGatexStage1(callTraceCol, c, apiKey, reqModel, channelMapping, EndpointResponses, time.Since(requestStart).Milliseconds(), "分组未开启图像生成权限")
 		h.responsesErrorResponse(c, http.StatusBadRequest, "invalid_request_error", service.ImageGenerationPermissionMessage())
 		return
 	}
+	recordGatexStage1(callTraceCol, c, apiKey, reqModel, channelMapping, EndpointResponses, time.Since(requestStart).Milliseconds(), "")
 
-	if decision := h.checkSecurityAudit(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIResponses, reqModel, body); decision != nil && !decision.AllowNextStage {
+	auditStart := time.Now()
+	decision := h.checkSecurityAudit(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIResponses, reqModel, body)
+	recordGatexStage2Audit(callTraceCol, decision, time.Since(auditStart).Milliseconds())
+	if decision != nil && !decision.AllowNextStage {
 		h.responsesSecurityAuditError(c, decision)
 		return
 	}
@@ -158,6 +168,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 
 	// 2. Re-check billing
 	if err := h.billingCacheService.CheckBillingEligibility(requestCtx, apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(requestCtx, apiKey)); err != nil {
+		recordGatexBillingCheck(callTraceCol, false, err, "账户/订阅资格预检")
 		reqLog.Info("gateway.responses.billing_check_failed", zap.Error(err))
 		status, code, message, retryAfter := billingErrorDetails(err)
 		if retryAfter > 0 {
@@ -170,6 +181,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 	// 余额模式在途预留：防止并发请求在预检时看到同一份余额而集体透支。
 	inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(reqModel, body))
 	if err != nil {
+		recordGatexBillingCheck(callTraceCol, false, err, "余额在途预留")
 		reqLog.Info("gateway.responses.inflight_reservation_rejected", zap.Error(err))
 		status, code, message, retryAfter := billingErrorDetails(err)
 		if retryAfter > 0 {
@@ -178,6 +190,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		h.responsesErrorResponse(c, status, code, message)
 		return
 	}
+	recordGatexBillingCheck(callTraceCol, true, nil, "资格与在途余额预检")
 	defer inflightRelease()
 
 	// Parse request for session hash
@@ -200,17 +213,20 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 
 	for {
 		if failoverClientGone(c) {
+			callTraceCol.SetShortCircuit("客户端连接已断开")
 			return
 		}
 		selection, err := h.gatewayService.SelectAccountWithLoadAwareness(requestCtx, apiKey.GroupID, sessionHash, reqModel, fs.FailedAccountIDs, "", int64(0))
 		if err != nil {
 			if failoverClientGone(c) {
+				callTraceCol.SetShortCircuit("选号期间客户端断开")
 				reqLog.Info("gateway.responses.account_select_aborted_client_disconnected", zap.Error(err))
 				return
 			}
 			if len(fs.FailedAccountIDs) == 0 {
 				cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, reqModel, reqModel, effectiveAPIKeyPlatform(c, apiKey))
 				cls = classifySelectionFailureError(err, cls)
+				callTraceCol.SetShortCircuit("无可用账号")
 				if !cls.ModelNotFound {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 				}
@@ -226,9 +242,11 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			case FailoverContinue:
 				continue
 			case FailoverCanceled:
+				callTraceCol.SetShortCircuit("客户端连接已断开")
 				failoverClientGone(c)
 				return
 			default:
+				callTraceCol.SetShortCircuit("可用账号耗尽")
 				if fs.LastFailoverErr != nil {
 					h.handleResponsesFailoverExhausted(c, fs.LastFailoverErr, streamStarted)
 				} else {
@@ -265,14 +283,19 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		// 终检与准入后绑定必须使用选号结果携带的门：门安装在调度栈的局部
 		// ctx 上（composite/fallback 还可能解析出与入口分组不同的门），直接用
 		// requestCtx 会退化为空操作。
+		poolLabel := gatexAttemptPoolLabel(c, false)
+		attemptUpstreamModel := openAIChannelForwardModel(channelMapping, reqModel)
+		attemptEndpoint := GetUpstreamEndpoint(c, account.Platform)
 		admissionCtx := service.ContextWithSelectionProfitGate(requestCtx, selection)
 		latest, vetoed, reason := h.gatewayService.GatewayProfitControlVetoLatest(admissionCtx, account)
 		if vetoed {
 			if accountReleaseFunc != nil {
 				accountReleaseFunc()
 			}
+			exhausted := fs.RecordProfitVeto(account.ID) == FailoverExhausted
+			recordGatexAttemptProfitVeto(callTraceCol, poolLabel, account, attemptUpstreamModel, attemptEndpoint, "", exhausted)
 			reqLog.Debug("gateway.responses.account_slot_profit_vetoed", zap.Int64("account_id", account.ID), zap.String("reason", reason))
-			if fs.RecordProfitVeto(account.ID) == FailoverExhausted {
+			if exhausted {
 				reqLog.Warn("gateway.responses.profit_veto_attempts_exhausted", zap.Int("profit_veto_count", fs.ProfitVetoCount()))
 				h.responsesErrorResponse(c, http.StatusServiceUnavailable, "api_error", profitVetoExhaustedMessage)
 				return
@@ -289,6 +312,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		accountReleaseFunc = wrapReleaseOnDone(c.Request.Context(), accountReleaseFunc)
 
 		// 5. Forward request
+		forwardStart := time.Now()
 		writerSizeBeforeForward := c.Writer.Size()
 		forwardBody := body
 		if channelMapping.Mapped {
@@ -358,10 +382,13 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			if errors.As(err, &failoverErr) {
 				// Can't failover if streaming content already sent
 				if c.Writer.Size() != writerSizeBeforeForward {
+					recordGatexAttemptFailover(callTraceCol, c, poolLabel, account, attemptUpstreamModel, attemptEndpoint, failoverErr,
+						"stop", "已吐流不可切源 · 终止", "已向客户端写出响应字节，禁止切源重试", "", forwardStart)
 					h.handleResponsesFailoverExhausted(c, failoverErr, true)
 					return
 				}
 				action := fs.HandleFailoverError(requestCtx, h.gatewayService, account.ID, account.Platform, account.GetPoolModeRetryCount(), failoverErr)
+				recordGatexFailoverStateResult(callTraceCol, c, poolLabel, account, attemptUpstreamModel, attemptEndpoint, failoverErr, action, fs.SwitchCount, fs.MaxSwitches, "", forwardStart)
 				switch action {
 				case FailoverContinue:
 					continue
@@ -373,6 +400,8 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 					return
 				}
 			}
+			clientGone := (result != nil && result.ClientDisconnect) || failoverClientGone(c)
+			recordGatexForwardAttemptError(callTraceCol, c, poolLabel, account, attemptUpstreamModel, attemptEndpoint, err, result, clientGone, "", forwardStart)
 			upstreamErrorAlreadyCommunicated := gatewayForwardErrorAlreadyCommunicated(c, writerSizeBeforeForward, err)
 			wroteFallback := false
 			if !upstreamErrorAlreadyCommunicated {
@@ -394,6 +423,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		}
 
 		// 6. Record usage
+		recordGatexForwardAttemptSuccess(callTraceCol, c, poolLabel, account, attemptUpstreamModel, attemptEndpoint, result, "", forwardStart)
 		submitForwardUsage(result)
 		return
 	}

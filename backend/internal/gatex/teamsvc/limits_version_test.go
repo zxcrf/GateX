@@ -90,7 +90,7 @@ func TestLimitsVersionFollowsTheLimits(t *testing.T) {
 	require.NoError(t, k.svc.SetMemberStatus(bg, admA, k.al.ID, domain.StatusDisabled))
 	require.Equal(t, two, k.limitsOf(admA, k.al).Version)
 	// A change made behind GateX's back (the upstream console) is seen as well.
-	_, err = k.db.Exec(`UPDATE users SET rpm_limit = 61 WHERE id = $1`, al)
+	_, err = k.db.Exec(`UPDATE gatex_gateway_users SET rpm_limit = 61 WHERE id = $1`, al)
 	require.NoError(t, err)
 	distinct("an upstream-side change", k.limitsOf(admA, k.al).Version)
 	// Removing every quota is not the same as the initial limits only because

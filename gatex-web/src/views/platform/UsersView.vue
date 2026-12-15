@@ -1,5 +1,5 @@
 <template>
-  <Page>
+  <Page fill>
     <!-- AIStack /admin/users: four figures above the toolbar (the list total; the balance figures of the current page). -->
     <div class="grid grid-cols-2 gap-4 lg:grid-cols-4" :class="refreshing && 'opacity-60'" data-test="user-stats">
       <MetricCard data-test="stat-total" :title="t('platform.users.stats.total')" :value="statsReady ? list.total.value.toLocaleString() : '-'" icon="group" />
@@ -29,8 +29,9 @@
       </template>
     </QueryFilter>
 
-    <RowActionsProvider>
-      <div class="overflow-hidden rounded-lg border border-border bg-surface" :class="refreshing && 'opacity-60'" :aria-busy="list.loading.value" data-focus-fallback tabindex="-1" data-test="users-table">
+    <Pane>
+      <RowActionsProvider>
+        <div class="flex min-h-0 max-h-full flex-col overflow-hidden rounded-lg border border-border bg-surface" :class="refreshing && 'opacity-60'" :aria-busy="list.loading.value" data-focus-fallback tabindex="-1" data-test="users-table">
         <GxDataTable :columns="columns" :data="list.items.value" :loading="initialLoading" row-key="id">
           <!-- AIStack 用户 column: a round avatar and the name (the e-mail when there is none); 联系方式 carries the e-mail. -->
           <template #cell-user="{ row }">
@@ -67,9 +68,10 @@
             <TableEmpty :error="list.error.value" :filtered="list.filtered.value" :title="t('platform.users.empty')" @retry="list.reload" @reset="list.reset()" />
           </template>
         </GxDataTable>
-        <GxPagination v-if="list.total.value > 0" :total="list.total.value" :page="list.page.value" :page-size="list.pageSize.value" @update:page="list.setPage" @update:page-size="list.setPageSize" />
-      </div>
-    </RowActionsProvider>
+        <GxPagination v-if="list.total.value > 0" class="shrink-0" :total="list.total.value" :page="list.page.value" :page-size="list.pageSize.value" @update:page="list.setPage" @update:page-size="list.setPageSize" />
+        </div>
+      </RowActionsProvider>
+    </Pane>
 
     <OutcomeDialog :state="outcome.state.value" @close="outcome.close" />
     <PersonMembershipsDrawer :show="drawer.open" :person="drawer.row" @close="drawer.open = false" @changed="list.reload" />
@@ -120,10 +122,10 @@ import { computed, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { deleteUser, forceLogoutPerson, listPersonMemberships, listUsers, resetUserPassword, setUserStatus } from '@/api/admin'
 import { errorMessage } from '@/api/errors'
-import type { MemberView, PersonInfo, PersonListItem } from '@/api/types'
+import type { CreateMemberResult, MemberView, PersonInfo, PersonListItem } from '@/api/types'
 import { GxButton, GxDataTable, GxInput, GxPagination, GxSelect, GxStatusBadge, useToast, type Column } from '@/components/base'
 import {
-  formatDateTime, formatMoney, MetricCard, OneTimeSecretDialog, OutcomeDialog, Page, provideOutcome, QueryField, QueryFilter, RowActions, RowActionsProvider, TableEmpty, type KeyValueItem, type RowMenuItem
+  formatDateTime, formatMoney, MetricCard, OneTimeSecretDialog, OutcomeDialog, Page, Pane, provideOutcome, QueryField, QueryFilter, RowActions, RowActionsProvider, TableEmpty, type KeyValueItem, type RowMenuItem
 } from '@/components/house'
 import { GxIcon } from '@/components/icons'
 import { enumField, textField } from '@/composables/listFields'
@@ -236,10 +238,10 @@ function menuItems(row: PersonListItem): RowMenuItem[] {
 
 const createOpen = ref(false)
 const resolver = createNativeResolver()
-function onCreated(res: { person: PersonInfo; temp_password: string }): void {
+function onCreated(res: CreateMemberResult, pending: boolean): void {
   createOpen.value = false
-  secret.value = { value: res.temp_password, items: [{ key: 'email', label: t('team.members.email'), value: res.person.email }] }
-  toast.success(t('platform.users.created'))
+  if (res.temp_password) secret.value = { value: res.temp_password, items: [{ key: 'email', label: t('team.members.email'), value: res.person.email }] }
+  outcome.done(pending ? { warning: { reason: 'GATEX_PROJECTION_PENDING', message: '' } } : {}, t('platform.users.created'))
   void list.reload()
 }
 

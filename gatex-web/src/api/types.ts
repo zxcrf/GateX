@@ -69,6 +69,8 @@ export interface LoginOptions {
     site_key?: string
     extra?: Record<string, unknown>
   }
+  /** The sign-in is the cookie shared with AIStack: the browser may already have one. */
+  shared_session?: boolean
 }
 
 /** Proof sent with the next login attempt (handlers_auth.go:18 loginReq). */
@@ -78,6 +80,8 @@ export interface CaptchaProof {
   turnstile_token?: string
   tencent_captcha_ticket?: string
   tencent_captcha_randstr?: string
+  /** The second factor: asked for at login under the shared sign-in (400 TOTP_REQUIRED). */
+  totp_code?: string
 }
 
 export type Role = 'platform_admin' | 'team_admin' | 'team_member'
@@ -128,8 +132,9 @@ export interface UpstreamUser {
 
 export interface TokenPair {
   access_token: string
-  refresh_token: string
-  expires_in: number
+  /** Absent, like expires_in, under the sign-in shared with AIStack. */
+  refresh_token?: string
+  expires_in?: number
   token_type: string
 }
 

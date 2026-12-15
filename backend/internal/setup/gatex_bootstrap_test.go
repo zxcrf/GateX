@@ -113,14 +113,14 @@ func TestGatexBootstrapAdminCreatesRootAndMembership(t *testing.T) {
 	require.True(t, created)
 	require.Equal(t, "admin@aistack.gatex", cfg.Admin.Email)
 
-	require.Equal(t, 1, countRows(t, db, "users"))
+	require.Equal(t, 1, countRows(t, db, "gatex_gateway_users"))
 	require.Equal(t, 1, countRows(t, db, "gatex_teams"))
 	require.Equal(t, 1, countRows(t, db, "gatex_users"))
 	require.Equal(t, 1, countRows(t, db, "gatex_members"))
 
 	var adminID int64
 	var nativeHash string
-	require.NoError(t, db.QueryRow(`SELECT id, password_hash FROM users`).Scan(&adminID, &nativeHash))
+	require.NoError(t, db.QueryRow(`SELECT id, password_hash FROM gatex_gateway_users`).Scan(&adminID, &nativeHash))
 	d, err := store.New(db).GetActiveScopeByNativeUserID(ctx, adminID)
 	require.NoError(t, err)
 	require.Equal(t, "root", d.Team.Code)
@@ -137,7 +137,7 @@ func TestGatexBootstrapAdminExplicitEmailNormalisedInGatex(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, created)
 	var native, gx string
-	require.NoError(t, db.QueryRow(`SELECT email FROM users`).Scan(&native))
+	require.NoError(t, db.QueryRow(`SELECT email FROM gatex_gateway_users`).Scan(&native))
 	require.NoError(t, db.QueryRow(`SELECT email FROM gatex_users`).Scan(&gx))
 	require.Equal(t, "Boss@Corp.com", native)
 	require.Equal(t, "boss@corp.com", gx)
@@ -145,7 +145,7 @@ func TestGatexBootstrapAdminExplicitEmailNormalisedInGatex(t *testing.T) {
 
 func assertNothingWritten(t *testing.T, db *sql.DB) {
 	t.Helper()
-	require.Equal(t, 0, countRows(t, db, "users"), "upstream admin row must be rolled back")
+	require.Equal(t, 0, countRows(t, db, "gatex_gateway_users"), "upstream admin row must be rolled back")
 	require.Equal(t, 0, countRows(t, db, "gatex_teams"))
 	require.Equal(t, 0, countRows(t, db, "gatex_members"))
 }
@@ -170,7 +170,7 @@ func TestGatexBootstrapAdminRollsBackOnRootConflict(t *testing.T) {
 	created, _, err := bootstrapAdminUser(context.Background(), db, &SetupConfig{})
 	require.Error(t, err)
 	require.False(t, created)
-	require.Equal(t, 0, countRows(t, db, "users"))
+	require.Equal(t, 0, countRows(t, db, "gatex_gateway_users"))
 	require.Equal(t, 0, countRows(t, db, "gatex_users"))
 	require.Equal(t, 1, countRows(t, db, "gatex_teams"), "only the pre-seeded root remains")
 }

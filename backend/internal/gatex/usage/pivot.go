@@ -255,7 +255,7 @@ var pivotLabels = map[string]struct{ cols, joins string }{
        COALESCE(km.team_id, 0), COALESCE(kt.name, '')`,
 		joins: `
 LEFT JOIN api_keys k ON k.id = p.kid
-LEFT JOIN users kus ON kus.id = k.user_id
+LEFT JOIN gatex_gateway_users kus ON kus.id = k.user_id
 LEFT JOIN gatex_members km ON km.native_user_id = k.user_id
 LEFT JOIN gatex_users ku ON ku.id = km.gatex_user_id
 LEFT JOIN gatex_teams kt ON kt.id = km.team_id`,
@@ -265,7 +265,7 @@ LEFT JOIN gatex_teams kt ON kt.id = km.team_id`,
        COALESCE(uu.email, us.email, ''), COALESCE(um.deleted_at IS NOT NULL OR us.deleted_at IS NOT NULL, false),
        0::bigint, ''::text, COALESCE(um.team_id, 0), COALESCE(ut.name, '')`,
 		joins: `
-LEFT JOIN users us ON us.id = p.kid
+LEFT JOIN gatex_gateway_users us ON us.id = p.kid
 LEFT JOIN gatex_members um ON um.native_user_id = p.kid
 LEFT JOIN gatex_users uu ON uu.id = um.gatex_user_id
 LEFT JOIN gatex_teams ut ON ut.id = um.team_id`,
@@ -388,7 +388,7 @@ func (s *Service) TeamPivot(ctx context.Context, actorScopePath string, platform
 			cond = `gm.team_id = ` + param(team.ID)
 		}
 		if !platform {
-			cond += ` AND NOT EXISTS (SELECT 1 FROM users ua WHERE ua.id = ul.user_id AND ua.role = 'admin')`
+			cond += ` AND NOT EXISTS (SELECT 1 FROM gatex_gateway_users ua WHERE ua.id = ul.user_id AND ua.role = 'admin')`
 		}
 		return cond
 	}

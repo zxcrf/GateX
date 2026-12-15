@@ -66,7 +66,7 @@ const (
 	TargetUserTable = "pending_auth_sessions"
 	// TargetUserInverseTable is the table name for the User entity.
 	// It exists in this package in order to avoid circular dependency with the "user" package.
-	TargetUserInverseTable = "users"
+	TargetUserInverseTable = "gatex_gateway_users"
 	// TargetUserColumn is the table column denoting the target_user relation/edge.
 	TargetUserColumn = "target_user_id"
 	// AdoptionDecisionTable is the table that holds the adoption_decision relation/edge.

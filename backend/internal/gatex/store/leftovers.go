@@ -21,7 +21,7 @@ type Leftover struct {
 // kept until its team or its person is deleted.
 const leftoverFrom = `
 FROM gatex_members m
-JOIN users up ON up.id = m.native_user_id AND up.deleted_at IS NULL
+JOIN gatex_gateway_users up ON up.id = m.native_user_id AND up.deleted_at IS NULL
 JOIN gatex_users u ON u.id = m.gatex_user_id
 JOIN gatex_teams t ON t.id = m.team_id
 WHERE (m.status = 'removed' OR m.deleted_at IS NOT NULL)

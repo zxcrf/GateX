@@ -20,9 +20,11 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/aistack"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/audit"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/authsvc"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/bootstrap"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/calltrace"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/catalog"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/domain"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/grants"
@@ -32,12 +34,14 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/logincaptcha"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/logmirror"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/pauseprobe"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/portalmenu"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/providers"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/qos"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/ratelimit"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/reqlog"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/routing"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/session"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/sharedsession"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/store"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/subplans"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/syssettings"
@@ -175,6 +179,12 @@ type Options struct {
 	// default; the platform administrator can switch it at runtime). It is
 	// independent of RequestLog.
 	LogMirror logmirror.Config
+	// SharedSession is the sign-in shared with AIStack (gatex.shared_session.*);
+	// nil when off.
+	SharedSession *sharedsession.Manager
+	// AIStack is the GPUStack source for new providers (gatex.aistack.*); nil
+	// when off.
+	AIStack *aistack.Client
 	// LogMirrorPoll overrides how often the runtime setting is read (default
 	// logmirror.PollInterval; tests shorten it).
 	LogMirrorPoll time.Duration
@@ -345,6 +355,9 @@ type Module struct {
 	// QoS manages tiered scenario concurrency queues, VIP fast-track, and model C_m slots.
 	QoS *qos.Service
 
+	// CallTrace persists bounded per-request call trace snapshots for troubleshooting.
+	CallTrace *calltrace.Service
+
 	// ctxRedis is a single shared context-timeout-enabled Redis client reused across
 	// GateX hot subsystems (rate limits, routing, health store, QoS) to avoid 4x idle pool bloat.
 	ctxRedis *redis.Client
@@ -410,10 +423,14 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		Settings: d.Settings, Totp: d.Totp, RefreshTokens: d.RefreshTokens, Throttle: o.Throttle,
 		// The failure-pressure challenge exists only with an upstream provider
 		// (challenge); math verifies a CAPTCHA on every login instead.
-		ChallengeDisabled: o.LoginCaptcha != LoginCaptchaChallenge})
+		ChallengeDisabled: o.LoginCaptcha != LoginCaptchaChallenge,
+		Shared:            o.SharedSession})
 	if err != nil {
 		return nil, fmt.Errorf("gatex: auth service: %w", err)
 	}
+	servermiddleware.SetGatexMemberResolver(memberResolver(auth, o.SharedSession))
+	service.SetGatexSharedSession(o.SharedSession != nil)
+	service.SetGatexRegistrationClosed(true)
 	team, err := teamsvc.New(st, teamsvc.Deps{Users: d.Users, Admin: d.Admin, Sessions: d.Auth, Settings: d.Settings,
 		APIKeys: d.APIKeys, AuthCache: d.AuthCache, BillingCache: d.BillingCache, PersonSessions: auth, RedeemCodes: d.RedeemCodes,
 		Quotas: d.Quotas, QuotaCache: d.QuotaCache, KeyImporter: d.KeyImporter})
@@ -438,7 +455,8 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		ctxRedis:   ctxRedis,
 		RateLimits: ratelimit.New(d.DB, redisHot, o.RateLimits.withLogger(o.Logger)),
 		Routing:    routing.New(d.DB, redisHot, o.Routing.withLogger(o.Logger)),
-		QoS:        qos.New(d.DB, redisHot, o.QoS.withLogger(o.Logger))}
+		QoS:        qos.New(d.DB, redisHot, o.QoS.withLogger(o.Logger)),
+		CallTrace:  calltrace.New(d.DB, calltrace.Options{Logger: o.Logger})}
 	m.RoutingHealth = routing.NewHealthStore(redisHot, nil, o.Logger)
 	m.RoutingEngine = routing.NewEngine(m.Routing, m.RoutingHealth)
 	m.Routing.SetReferenceChecker(m.QoS.RoutingPolicyRefs)
@@ -546,14 +564,14 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		higress = higressimport.New(d.DB, team, m.Grants)
 		o.Logger.Info("gatex.higress_import: enabled")
 	}
-	m.api, err = httpapi.New(httpapi.Deps{Live: m.liveCluster, LogMirror: m.logMirror, TaskTag: taskTagDeps(m.taskSettings), HigressImport: higress, Auth: auth, Team: team, Usage: m.Usage, RateLimits: m.RateLimits, Store: st, Users: d.Users,
+	m.api, err = httpapi.New(httpapi.Deps{Live: m.liveCluster, LogMirror: m.logMirror, TaskTag: taskTagDeps(m.taskSettings), HigressImport: higress, Auth: auth, Team: team, Usage: m.Usage, RateLimits: m.RateLimits, PortalMenus: portalmenu.New(st), Store: st, Users: d.Users,
 		Captcha: captcha, MathCaptcha: math, Ready: m.ready, Preflight: m.preflight,
 		JWTAuth: d.JWTAuth, AdminAuth: d.AdminAuth, AuditLog: d.AuditLog, LoginLimit: d.LoginLimit, Heavy: d.Heavy,
 		Global: d.Global, BackendModeGuard: d.BackendModeGuard, AdminCompliance: d.AdminCompliance,
 		BodyLimit: o.BodyLimit, Audit: st, RequestLogStats: m.RequestLogStats, RequestLogEnabled: m.requestLogEnabled,
 		RequestLogRetention: m.retentionStore, SystemSettings: sys, SMTP: smtp, UsageAudit: usageAudit, Catalog: m.Catalog,
 		Providers: m.Providers, AccountLoad: d.AccountLoad, PauseProbes: probes, Grants: m.Grants, Plans: m.Plans,
-		Routing: m.Routing, RoutingHealthDropped: m.RoutingHealth.DroppedSamples, QoS: m.QoS})
+		Routing: m.Routing, RoutingHealthDropped: m.RoutingHealth.DroppedSamples, QoS: m.QoS, SharedSession: o.SharedSession, AIStack: o.AIStack, CallTrace: m.CallTrace})
 	if err != nil {
 		return nil, fmt.Errorf("gatex: http api: %w", err)
 	}
@@ -576,6 +594,7 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 	m.startGrants(ctx)
 	m.startRouting(ctx)
 	m.startQoS(ctx)
+	m.startCallTrace()
 	m.startFixedPassthrough()
 	m.startPauseProbe()
 
@@ -868,6 +887,7 @@ func (m *Module) Stop(ctx context.Context) {
 		m.Grants.Stop(ctx)
 		m.stopQoS(ctx)
 		m.stopRouting(ctx)
+		m.stopCallTrace(ctx)
 		if m.ctxRedis != nil {
 			_ = m.ctxRedis.Close()
 		}
@@ -1117,6 +1137,25 @@ func (m *Module) startQoS(ctx context.Context) {
 func (m *Module) stopQoS(ctx context.Context) {
 	service.SetGatexQoSAdmitter(nil)
 	m.QoS.Stop(ctx)
+}
+
+func (m *Module) startCallTrace() {
+	if m.CallTrace == nil {
+		return
+	}
+	m.CallTrace.SetModeChangeHook(func(mode calltrace.SamplingMode) {
+		service.SetGatexCallTraceSamplingMode(string(mode))
+	})
+	service.SetGatexCallTraceSlowThresholdMs(m.CallTrace.SlowThresholdMs())
+	m.CallTrace.Start()
+	service.SetGatexCallTraceSink(newCallTraceAdapter(m.CallTrace))
+}
+
+func (m *Module) stopCallTrace(ctx context.Context) {
+	service.SetGatexCallTraceSink(nil)
+	if m.CallTrace != nil {
+		m.CallTrace.Stop(ctx)
+	}
 }
 
 func (m *Module) stopRateLimits(ctx context.Context) {

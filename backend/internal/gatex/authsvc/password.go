@@ -64,11 +64,15 @@ func (s *Service) ChangePassword(ctx context.Context, token, oldPassword, newPas
 	var errs []error
 	// Keep the current session alive under the new epoch. If this fails the
 	// session simply becomes stale and Authenticate will reject it.
-	if err := s.Sessions.SetEpoch(ctx, token, PasswordEpoch(hash)); err != nil {
-		errs = append(errs, fmt.Errorf("authsvc: renew current session: %w", err))
+	if s.Shared != nil { // the caller gets a new sign-in next (ReissueShared)
+		errs = append(errs, s.Shared.RevokeUser(ctx, p.Person.ID))
+	} else {
+		if err := s.Sessions.SetEpoch(ctx, token, PasswordEpoch(hash)); err != nil {
+			errs = append(errs, fmt.Errorf("authsvc: renew current session: %w", err))
+		}
+		fams, rerr := s.Sessions.RevokeUser(ctx, p.Person.ID, token)
+		errs = append(errs, rerr, s.revokeFamilies(ctx, fams))
 	}
-	fams, rerr := s.Sessions.RevokeUser(ctx, p.Person.ID, token)
-	errs = append(errs, rerr, s.revokeFamilies(ctx, fams))
 	for _, id := range rows {
 		if err := s.Auth.RevokeAllUserSessions(ctx, id); err != nil {
 			errs = append(errs, fmt.Errorf("authsvc: revoke native sessions: %w", err))
@@ -171,7 +175,7 @@ func (s *Service) setNativeHash(ctx context.Context, id int64, hash string) erro
 	if tx := dbent.TxFromContext(ctx); tx != nil {
 		ex = tx.Client()
 	}
-	res, err := ex.ExecContext(ctx, `UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2 AND deleted_at IS NULL`, hash, id)
+	res, err := ex.ExecContext(ctx, `UPDATE gatex_gateway_users SET password_hash = $1, updated_at = NOW() WHERE id = $2 AND deleted_at IS NULL`, hash, id)
 	if err != nil {
 		return fmt.Errorf("authsvc: sync admin hash: %w", err)
 	}

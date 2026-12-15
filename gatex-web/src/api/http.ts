@@ -4,7 +4,8 @@
  */
 import axios, { type AxiosError, type AxiosInstance, type AxiosResponse, type InternalAxiosRequestConfig } from 'axios'
 import { i18n } from '@/i18n'
-import { getAuthToken, getGatexSessionToken, getRefreshToken, getUpstreamUser } from '@/session/storage'
+import { getAuthToken, getGatexSessionToken, getRefreshToken, getUpstreamUser, SHARED_SESSION_TOKEN } from '@/session/storage'
+import { recordServerClock } from '@/utils/serverClock'
 import { refreshAuthTokens } from './tokenRefresh'
 import { getAPIBaseURL } from './url'
 import type { ApiResponse, ApiWarning } from './types'
@@ -13,6 +14,8 @@ declare module 'axios' {
   interface AxiosRequestConfig {
     /** Internal: request already retried once after a 401. */
     _retry?: boolean
+    /** Internal: request already replayed once after renewing the sign-in shared with AIStack. */
+    _sharedRetried?: boolean
     /** Internal: session epoch when the request was created (see HttpHooks.getEpoch). */
     _epoch?: number
     /** Skip all 401 recovery (caller manages auth, e.g. /auth/me with a fresh token). */
@@ -21,6 +24,8 @@ declare module 'axios' {
     skipComplianceRedirect?: boolean
     /** Internal: request already replayed once after a 503 GATEX_RETRY. */
     _gatexRetried?: boolean
+    /** Internal: client timestamp when this request attempt was dispatched. */
+    _startedAt?: number
   }
   interface AxiosResponse {
     /** Set for 202 GATEX_PROJECTION_PENDING: success, the data is present, the change converges later. */
@@ -61,12 +66,15 @@ let hooks: HttpHooks = {
   onUpstreamSessionLost: () => {}
 }
 
-export function setHttpHooks(next: HttpHooks): void {
+export function setHttpHooks(next: HttpHooks): () => void {
+  const previous = hooks
   hooks = next
+  return () => {
+    if (hooks === next) hooks = previous
+  }
 }
 
 export const http: AxiosInstance = axios.create({
-  baseURL: getAPIBaseURL(),
   timeout: 30000,
   headers: { 'Content-Type': 'application/json' }
 })
@@ -91,6 +99,8 @@ const getUserTimezone = (): string => {
 }
 
 http.interceptors.request.use((config: InternalAxiosRequestConfig) => {
+  config.baseURL ??= getAPIBaseURL()
+  config._startedAt = Date.now()
   const url = String(config.url || '')
   if (config._epoch === undefined) config._epoch = hooks.getEpoch()
   if (config.headers && !config.headers.Authorization && !isGatexLoginUrl(url)) {
@@ -142,13 +152,19 @@ const sessionChanged = () =>
 export async function recoverAccessToken(epoch: number, failedAccessToken: string | null): Promise<string> {
   // Created under an older identity (team switched / logged out meanwhile): never replay it.
   if (epoch !== hooks.getEpoch()) return sessionChanged()
+  const installedHooks = hooks
   const refreshToken = getRefreshToken()
   const userId = getUpstreamUser()?.id ?? null
 
   let accessToken: string
   try {
     if (!refreshToken) throw new Error('No refresh token available')
-    accessToken = (await refreshAuthTokens({ failedAccessToken })).access_token
+    accessToken = (
+      await refreshAuthTokens({
+        failedAccessToken,
+        isCurrent: () => hooks === installedHooks && epoch === installedHooks.getEpoch()
+      })
+    ).access_token
   } catch (refreshError) {
     if (epoch !== hooks.getEpoch()) return sessionChanged()
     // Another tab replaced the upstream identity while the refresh was in flight.
@@ -190,6 +206,28 @@ export function noteComplianceRequired(status: number, body: unknown): void {
   if (status === 423 && (body as { code?: unknown } | null)?.code === COMPLIANCE_REQUIRED) hooks.onComplianceRequired?.()
 }
 
+/**
+ * Under the sign-in shared with AIStack (HttpOnly cookies, backend gatex/sharedsession) a request's token is no
+ * credential: `cookie`, or `gxm_` and the membership id. A 401 then most often means the access cookie ran out.
+ */
+const isSharedToken = (token: string | null): boolean => token === SHARED_SESSION_TOKEN || !!token?.startsWith('gxm_')
+
+let renewing: Promise<void> | null = null
+
+/** Renew the cookies once for every request waiting. Never rejects: AIStack's page may have renewed them instead. */
+function renewSharedSession(): Promise<void> {
+  renewing ??= axios
+    .post(`${getAPIBaseURL()}/gatex/auth/refresh`, {}, { headers: { Authorization: `Bearer ${SHARED_SESSION_TOKEN}` }, timeout: 30_000 })
+    .then(
+      () => undefined,
+      () => undefined
+    )
+    .finally(() => {
+      renewing = null
+    })
+  return renewing
+}
+
 async function handleUpstream401(original: InternalAxiosRequestConfig): Promise<AxiosResponse> {
   original._retry = true
   original.headers.Authorization = `Bearer ${await recoverAccessToken(original._epoch as number, bearerOf(original))}`
@@ -198,6 +236,7 @@ async function handleUpstream401(original: InternalAxiosRequestConfig): Promise<
 
 http.interceptors.response.use(
   (response: AxiosResponse) => {
+    recordServerClock(response.headers, { startedAt: response.config?._startedAt })
     const body = response.data as ApiResponse<unknown>
     // A 200 that is not the {code,message,data} envelope (e.g. an HTML fallback page) is an error.
     if (!body || typeof body !== 'object' || !('code' in body)) {
@@ -226,13 +265,24 @@ http.interceptors.response.use(
     if (error.response) {
       const { status, data } = error.response
       const config = error.config as InternalAxiosRequestConfig
+      recordServerClock(error.response.headers, { startedAt: config?._startedAt })
       const url = String(config?.url || '')
       const apiData = (typeof data === 'object' && data !== null ? data : {}) as Record<string, any>
+
+      if (status === 401 && config && !config._sharedRetried && isSharedToken(bearerOf(config))) {
+        config._sharedRetried = true
+        await renewSharedSession()
+        if (config._epoch !== hooks.getEpoch()) return sessionChanged()
+        return http(config)
+      }
 
       if (status === 401 && !config.skipAuthHandling) {
         if (isGatexAuthUrl(url)) {
           // TOTP prompts are not an expired session; login failures stay on /login.
-          if (!isGatexLoginUrl(url) && !isTotpReason(apiData.reason)) hooks.onGatexSessionInvalid()
+          if (!isGatexLoginUrl(url) && !isTotpReason(apiData.reason)) {
+            if (config._epoch !== hooks.getEpoch()) return sessionChanged()
+            hooks.onGatexSessionInvalid()
+          }
         } else if (!config._retry) {
           return handleUpstream401(config)
         }
@@ -243,7 +293,10 @@ http.interceptors.response.use(
       // 423 ADMIN_COMPLIANCE_ACK_REQUIRED (server/middleware/admin_compliance.go): the platform administrator has
       // not acknowledged the current compliance version. The app takes them to the confirmation page; the
       // request itself still fails (nothing is acknowledged on their behalf).
-      if (status === 423 && apiData.code === COMPLIANCE_REQUIRED && !config?.skipComplianceRedirect) hooks.onComplianceRequired?.()
+      if (status === 423 && apiData.code === COMPLIANCE_REQUIRED && !config?.skipComplianceRedirect) {
+        if (config._epoch !== hooks.getEpoch()) return sessionChanged()
+        hooks.onComplianceRequired?.()
+      }
 
       // 503 GATEX_RETRY (domain.ErrRetryable): a serialisation conflict. Replayed once after
       // Retry-After, but only when a replay cannot apply a change twice: GET/HEAD, or a request that

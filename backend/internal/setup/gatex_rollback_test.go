@@ -21,12 +21,12 @@ func TestGatexBootstrapAdminRollsBackWhenGatexStepFails(t *testing.T) {
 	defer func() { _ = db.Close() }()
 	expectAdminBootstrapCounts(mock, 0, 0)
 	mock.ExpectBegin()
-	mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO users")).
+	mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO gatex_gateway_users")).
 		WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), service.RoleAdmin, sqlmock.AnyArg(),
 			sqlmock.AnyArg(), service.StatusActive, sqlmock.AnyArg(), sqlmock.AnyArg()).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(1)))
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT 1 FROM gatex_users")).WillReturnRows(sqlmock.NewRows([]string{"x"}))
-	mock.ExpectQuery(regexp.QuoteMeta("nextval(pg_get_serial_sequence('gatex_teams'")).
+	mock.ExpectQuery(regexp.QuoteMeta("nextval(pg_get_serial_sequence('teams'")).
 		WillReturnError(errors.New("boom"))
 	mock.ExpectRollback()
 

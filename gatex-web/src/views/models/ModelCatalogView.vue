@@ -1,78 +1,296 @@
 <template>
   <Page>
-    <!-- The upstream switch is off: nothing to list, and who can change that (系统设置). -->
-    <section v-if="disabled" class="rounded-lg border border-border bg-surface" data-test="catalog-disabled">
-      <GxEmptyState :title="t('models.disabledTitle')" :description="session.isPlatformAdmin ? t('models.disabledAdmin') : t('models.disabledMember')">
-        <template v-if="session.isPlatformAdmin" #action>
-          <RouterLink to="/platform/settings" class="gx-btn gx-btn-md gx-btn-default" data-test="catalog-settings-link">
-            {{ t('models.openSettings') }}
-          </RouterLink>
-        </template>
-      </GxEmptyState>
-    </section>
-
-    <section v-else-if="plaza.error.value" class="rounded-lg border border-border bg-surface" data-test="catalog-error">
-      <TableEmpty :error="plaza.error.value" @retry="plaza.reload" />
+    <section v-if="catalog.error.value" class="rounded-[10px] border border-border bg-surface shadow-card" data-test="catalog-error">
+      <TableEmpty :error="catalog.error.value" @retry="catalog.reload" />
     </section>
 
     <template v-else>
-      <!-- 标准 still lists every model when the alias list could not be read (an alias then shows as a model of its own). -->
-      <GxAlert v-if="aliasError && kind === 'standard'" type="warning" data-test="catalog-alias-error">
-        {{ t('models.aliasLoadFailed') }}
-        <template #action><GxButton size="sm" @click="plaza.reload">{{ t('house.list.retry') }}</GxButton></template>
-      </GxAlert>
-      <div class="flex flex-wrap items-center gap-3">
-        <GxSearchInput v-model="keyword" class="w-full sm:w-72" :placeholder="t('models.search')" data-test="catalog-search" />
-        <GxSelect id="catalog-kind" v-model="kind" class="w-full sm:w-28" :options="kindOptions" :searchable="false" :aria-label="t('models.kind.label')" data-test="catalog-kind" />
-        <span v-if="plaza.data.value && !aliasesFailed" class="text-body text-fg-muted tabular-nums" data-test="catalog-count">{{ kind === 'alias' ? t('models.aliasCount', { models: shownModels }) : t('models.count', { models: shownModels, groups: shown.length }) }}</span>
+      <!-- Top Status Pill & Real View Switcher / Quick Links -->
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="flex flex-wrap items-center gap-2.5">
+          <span
+            v-if="catalog.data.value"
+            class="inline-flex items-center gap-2 rounded-full border border-border bg-surface px-3 py-1 text-caption tabular-nums text-secondary shadow-card"
+            data-test="catalog-count"
+          >
+            <span class="h-1.5 w-1.5 rounded-full bg-success-500" />
+            <span>
+              {{
+                hasActiveFilters
+                  ? t('models.filteredCount', { shown: filtered.length, total: items.length })
+                  : t('models.summaryCounts', { total: items.length, available: availableCount })
+              }}
+            </span>
+          </span>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <!-- Segmented View Switcher: Cards | Comparison Table -->
+          <div
+            class="inline-flex items-center rounded-[7px] border border-border bg-ink-100 p-[2px]"
+            role="group"
+            :aria-label="t('models.viewModeLabel')"
+            data-test="catalog-view-switch"
+          >
+            <button
+              type="button"
+              :aria-pressed="viewMode === 'cards'"
+              :class="[
+                'inline-flex h-[26px] items-center gap-1.5 rounded-[5px] px-2.5 text-caption font-medium transition-all',
+                viewMode === 'cards' ? 'bg-surface text-fg shadow-card' : 'text-secondary hover:text-fg'
+              ]"
+              data-test="view-switch-cards"
+              @click="viewMode = 'cards'"
+            >
+              <svg class="h-[13px] w-[13px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="3" width="7" height="7" rx="1" />
+                <rect x="14" y="3" width="7" height="7" rx="1" />
+                <rect x="3" y="14" width="7" height="7" rx="1" />
+                <rect x="14" y="14" width="7" height="7" rx="1" />
+              </svg>
+              <span>{{ t('models.viewCards') }}</span>
+            </button>
+            <button
+              type="button"
+              :aria-pressed="viewMode === 'table'"
+              :class="[
+                'inline-flex h-[26px] items-center gap-1.5 rounded-[5px] px-2.5 text-caption font-medium transition-all',
+                viewMode === 'table' ? 'bg-surface text-fg shadow-card' : 'text-secondary hover:text-fg'
+              ]"
+              data-test="view-switch-table"
+              @click="viewMode = 'table'"
+            >
+              <svg class="h-[13px] w-[13px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="3" y1="6" x2="21" y2="6" />
+                <line x1="3" y1="12" x2="21" y2="12" />
+                <line x1="3" y1="18" x2="21" y2="18" />
+              </svg>
+              <span>{{ t('models.viewTable') }}</span>
+            </button>
+          </div>
+
+          <RouterLink
+            to="/keys"
+            class="inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-border bg-surface px-3 text-body font-medium text-ink-700 shadow-card transition-colors hover:border-border-strong hover:text-fg"
+            data-test="catalog-keys-link"
+          >
+            <svg class="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="7.5" cy="15.5" r="4.5" />
+              <path d="m21 2-9.6 9.6" />
+              <path d="m15.5 7.5 3 3L22 7l-3-3" />
+            </svg>
+            <span>{{ t('models.apiKeysBtn') }}</span>
+          </RouterLink>
+          <RouterLink
+            to="/playground"
+            class="inline-flex h-8 items-center gap-1.5 rounded-[7px] bg-brand-500 px-3 text-body font-medium text-white shadow-card transition-colors hover:bg-brand-600"
+            data-test="catalog-playground-link"
+          >
+            <svg class="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+            </svg>
+            <span>{{ t('models.playgroundBtn') }}</span>
+          </RouterLink>
+        </div>
       </div>
 
-      <section v-if="plaza.data.value?.description" class="rounded-lg border border-border bg-surface p-4" data-test="catalog-note">
-        <MarkdownLite :source="plaza.data.value.description" />
-      </section>
+      <!-- Integrated Category + Search Filter Bar Card -->
+      <div class="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-border bg-surface px-4 shadow-card">
+        <div class="flex flex-wrap items-stretch gap-5" role="tablist" :aria-label="t('models.allTypes')" data-test="catalog-type-pills">
+          <button
+            v-for="pill in typePills"
+            :key="pill.value || 'all'"
+            type="button"
+            role="tab"
+            :aria-selected="selectedType === pill.value"
+            :data-test="`catalog-type-${pill.value || 'all'}`"
+            :class="[
+              'relative inline-flex h-12 items-center gap-1.5 px-0.5 text-body transition-colors',
+              selectedType === pill.value ? 'font-semibold text-brand-600' : 'font-medium text-fg-muted hover:text-fg'
+            ]"
+            @click="selectedType = pill.value"
+          >
+            <span>{{ pill.label }}</span>
+            <span
+              :class="[
+                'rounded-full px-1.5 py-0.5 text-caption tabular-nums leading-none',
+                selectedType === pill.value ? 'bg-brand-50 text-brand-600' : 'bg-ink-100 text-fg-muted'
+              ]"
+            >
+              {{ pill.count }}
+            </span>
+            <span v-if="selectedType === pill.value" class="absolute inset-x-0 bottom-0 h-0.5 rounded-t bg-brand-500" aria-hidden="true" />
+          </button>
+        </div>
 
-      <div v-if="plaza.loading.value && !plaza.data.value" class="space-y-4" data-test="catalog-loading">
-        <GxSkeleton v-for="i in 2" :key="i" height="160px" />
+        <div class="flex flex-wrap items-center gap-2 py-2">
+          <GxSearchInput
+            v-model="keyword"
+            class="w-full sm:w-64"
+            :placeholder="t('models.searchPlaceholder')"
+            data-test="catalog-search"
+          />
+          <GxSelect
+            id="catalog-filter-status"
+            v-model="selectedStatus"
+            class="w-32"
+            :options="statusOptions"
+            :searchable="false"
+            :aria-label="t('models.allStatus')"
+            data-test="catalog-filter-status"
+          />
+          <GxSelect
+            v-if="vendorOptions.length > 1"
+            id="catalog-filter-vendor"
+            v-model="selectedVendor"
+            class="w-36"
+            :options="vendorOptions"
+            :searchable="false"
+            :aria-label="t('models.allVendors')"
+            data-test="catalog-filter-vendor"
+          />
+        </div>
       </div>
-      <section v-else-if="aliasesFailed" class="rounded-lg border border-border bg-surface" data-test="catalog-alias-load-error">
-        <TableEmpty :error="t('models.aliasLoadFailedDetail', { message: aliasError })" @retry="plaza.reload" />
-      </section>
-      <section v-else-if="groups.length === 0" class="rounded-lg border border-border bg-surface" data-test="catalog-empty">
-        <GxEmptyState :title="t('models.emptyTitle')" :description="session.isPlatformAdmin ? t('models.emptyAdmin') : t('models.emptyMember')" />
-      </section>
-      <section v-else-if="shown.length === 0 && keyword.trim()" class="rounded-lg border border-border bg-surface" data-test="catalog-no-match">
-        <GxEmptyState :title="t('house.list.noResults')" :description="t('models.noMatch', { q: keyword.trim() })" />
-      </section>
-      <section v-else-if="shown.length === 0" class="rounded-lg border border-border bg-surface" data-test="catalog-alias-empty">
-        <GxEmptyState :title="t('models.aliasEmpty')" />
+
+      <!-- Loading -->
+      <div v-if="catalog.loading.value && !catalog.data.value" class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3" data-test="catalog-loading">
+        <GxSkeleton v-for="i in 6" :key="i" height="232px" />
+      </div>
+
+      <!-- Empty Catalog -->
+      <section v-else-if="items.length === 0" class="rounded-[10px] border border-border bg-surface shadow-card" data-test="catalog-empty">
+        <GxEmptyState :title="t('models.emptyCatalogTitle')" :description="t('models.emptyCatalogDesc')" />
       </section>
 
-      <section v-for="g in aliasesFailed ? [] : shown" :key="g.id" class="overflow-hidden rounded-lg border border-border bg-surface" :data-test="`catalog-group-${g.id}`">
-        <header class="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-4 py-3">
-          <h2 class="gx-card-title">{{ titleOf(g) }}</h2>
-          <GxTag tone="neutral">{{ g.platform }}</GxTag>
-          <GxTag v-if="g.subscription_type === 'subscription'" tone="brand">{{ t('usage.billing.subscription') }}</GxTag>
-          <GxTag v-else-if="folded && isPublic(g)" tone="brand" :title="t('models.subscriptionTooHint')" data-test="group-subscription-too">{{ t('models.subscriptionToo') }}</GxTag>
-          <span class="text-body text-fg-muted tabular-nums" data-test="group-rate">{{ t('models.rate', { rate: rateOf(g) }) }}</span>
-          <span v-if="g.peak_rate_enabled" class="text-body text-fg-muted tabular-nums" data-test="group-peak">{{ t('models.peak', { start: g.peak_start, end: g.peak_end, rate: g.peak_rate_multiplier }) }}</span>
-          <p v-if="g.description && !isCatalogOwnedNote(g.description)" class="w-full text-body text-fg-muted" data-test="group-desc">{{ g.description }}</p>
-        </header>
-        <GxDataTable :columns="columns" :data="g.rows" row-key="name">
-          <template #cell-name="{ row }">
-            <p class="font-medium text-fg">{{ row.name }}</p>
-            <p v-if="row.target" class="text-caption text-fg-muted" data-test="alias-target">{{ t('models.aliasOf', { model: row.target }) }}</p>
-            <p v-if="row.aliases.length" class="flex flex-wrap items-center gap-1 py-0.5" data-test="model-aliases">
-              <span class="text-caption text-fg-muted">{{ t('models.aliases') }}</span>
-              <GxTag v-for="a in row.aliases" :key="a">{{ a }}</GxTag>
-            </p>
-            <p v-for="n in row.notes" :key="n" class="text-caption text-fg-muted" data-test="model-note">{{ n }}</p>
+      <!-- Empty Filter Match -->
+      <section v-else-if="filtered.length === 0" class="rounded-[10px] border border-border bg-surface shadow-card" data-test="catalog-no-match">
+        <GxEmptyState :title="t('house.list.noResults')" :description="t('models.noMatchDesc')">
+          <template #action>
+            <GxButton data-test="catalog-reset-btn" @click="resetFilters">{{ t('models.resetFilter') }}</GxButton>
           </template>
-          <template #cell-input="{ row }"><span class="tabular-nums">{{ row.input }}</span></template>
-          <template #cell-output="{ row }"><span class="tabular-nums">{{ row.output }}</span></template>
-          <template #cell-cacheWrite="{ row }"><span class="tabular-nums">{{ row.cacheWrite }}</span></template>
-          <template #cell-cacheRead="{ row }"><span class="tabular-nums">{{ row.cacheRead }}</span></template>
-          <template #cell-official="{ row }"><span class="tabular-nums text-fg-muted">{{ row.official }}</span></template>
-        </GxDataTable>
+        </GxEmptyState>
+      </section>
+
+      <!-- Active View 1: Flat 3-Column Card Grid -->
+      <div v-else-if="viewMode === 'cards'" class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3" data-test="catalog-grid">
+        <ModelCard v-for="item in filtered" :key="item.id" :item="item" />
+      </div>
+
+      <!-- Active View 2: Pricing & Capabilities Comparison Table -->
+      <section v-else class="space-y-2.5" data-test="catalog-compare-section">
+        <div class="flex flex-wrap items-baseline justify-between gap-2">
+          <span class="text-caption text-fg-muted">{{ t('models.compareNote') }}</span>
+        </div>
+
+        <div class="gx-table-frame overflow-x-auto rounded-[10px] bg-surface shadow-card">
+          <table class="gx-table tabular-nums" data-test="catalog-compare-table">
+            <thead>
+              <tr>
+                <th>{{ t('models.compareColModel') }}</th>
+                <th>{{ t('models.compareColVendor') }}</th>
+                <th>{{ t('models.compareColType') }}</th>
+                <th>{{ t('models.compareColPlatform') }}</th>
+                <th>{{ t('models.compareColContext') }}</th>
+                <th>{{ t('models.compareColInput') }}</th>
+                <th>{{ t('models.compareColOutput') }}</th>
+                <th>{{ t('models.compareColCache') }}</th>
+                <th>{{ t('models.compareColStatus') }}</th>
+                <th class="text-right">{{ t('models.compareColActions') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="item in filtered" :key="item.id" :data-test="`compare-row-${item.code}`">
+                <td>
+                  <div class="flex items-center gap-2.5">
+                    <span
+                      :class="[
+                        'grid h-7 w-7 shrink-0 place-items-center rounded-[6px] text-caption font-bold',
+                        vendorBadgeClass(item.vendor, item.display_name || item.code)
+                      ]"
+                    >
+                      {{ vendorGlyph(item.vendor, item.display_name || item.code) }}
+                    </span>
+                    <div class="min-w-0">
+                      <RouterLink :to="{ name: 'model-detail', params: { code: item.code } }" class="block truncate font-medium text-fg hover:text-brand-600">
+                        {{ item.display_name || item.code }}
+                      </RouterLink>
+                      <div class="truncate font-mono text-caption text-fg-muted">{{ item.code }}</div>
+                    </div>
+                  </div>
+                </td>
+                <td class="whitespace-nowrap">{{ item.vendor || '-' }}</td>
+                <td class="whitespace-nowrap">{{ modelTypeLabel(item.model_type) }}</td>
+                <td class="whitespace-nowrap">{{ platformName(item.platform) }}</td>
+                <td class="whitespace-nowrap">{{ formatContextWindow(item.context_window) || '-' }}</td>
+
+                <template v-if="isTokenModel(item)">
+                  <td class="whitespace-nowrap">
+                    <span v-if="tokenCellPrice(item, 'input_price') === '0'" class="font-medium text-success-600">{{ t('models.free') }}</span>
+                    <span v-else-if="tokenCellPrice(item, 'input_price') === '-'" class="text-fg-muted">-</span>
+                    <span v-else>¥{{ tokenCellPrice(item, 'input_price') }}</span>
+                  </td>
+                  <td class="whitespace-nowrap">
+                    <span v-if="tokenCellPrice(item, 'output_price') === '0'" class="font-medium text-success-600">{{ t('models.free') }}</span>
+                    <span v-else-if="tokenCellPrice(item, 'output_price') === '-'" class="text-fg-muted">-</span>
+                    <span v-else>¥{{ tokenCellPrice(item, 'output_price') }}</span>
+                  </td>
+                  <td class="whitespace-nowrap">
+                    <template v-if="tokenCellPrice(item, 'cache_read_price') === '-' && tokenCellPrice(item, 'cache_write_price') === '-'">
+                      <span class="text-fg-muted">-</span>
+                    </template>
+                    <template v-else>
+                      <span v-if="tokenCellPrice(item, 'cache_read_price') === '0'" class="font-medium text-success-600">{{ t('models.free') }}</span>
+                      <span v-else-if="tokenCellPrice(item, 'cache_read_price') === '-'" class="text-fg-muted">-</span>
+                      <span v-else>¥{{ tokenCellPrice(item, 'cache_read_price') }}</span>
+                      <span class="mx-1 text-tertiary">/</span>
+                      <span v-if="tokenCellPrice(item, 'cache_write_price') === '0'" class="font-medium text-success-600">{{ t('models.free') }}</span>
+                      <span v-else-if="tokenCellPrice(item, 'cache_write_price') === '-'" class="text-fg-muted">-</span>
+                      <span v-else>¥{{ tokenCellPrice(item, 'cache_write_price') }}</span>
+                    </template>
+                  </td>
+                </template>
+
+                <template v-else>
+                  <td colspan="2" class="whitespace-nowrap">
+                    <span v-if="nonTokenCellPrice(item) === '0'" class="font-medium text-success-600">{{ t('models.free') }}</span>
+                    <span v-else-if="nonTokenCellPrice(item) === '-'" class="text-fg-muted">-</span>
+                    <span v-else>¥{{ nonTokenCellPrice(item) }} {{ nonTokenUnit(item.billing_mode) }}</span>
+                  </td>
+                  <td class="text-fg-muted">-</td>
+                </template>
+
+                <td class="whitespace-nowrap">
+                  <span
+                    :class="[
+                      'inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-caption font-medium',
+                      item.available ? 'bg-success-50 text-success-600' : 'bg-ink-100 text-fg-muted'
+                    ]"
+                  >
+                    <span :class="['h-1.5 w-1.5 rounded-full', item.available ? 'bg-success-500' : 'bg-ink-400']" />
+                    <span>{{ item.available ? t('models.statusAvailable') : t('models.statusUnavailable') }}</span>
+                  </span>
+                </td>
+
+                <td class="whitespace-nowrap text-right">
+                  <RouterLink :to="{ name: 'model-detail', params: { code: item.code } }" class="gx-link text-caption font-medium">
+                    {{ t('models.actionDetail') }}
+                  </RouterLink>
+                  <span class="mx-1.5 text-border">·</span>
+                  <RouterLink
+                    v-if="item.available && modelPlaygroundMode(item)"
+                    :to="{ path: '/playground', query: { model: item.code } }"
+                    class="gx-link text-caption font-medium"
+                  >
+                    {{ t('models.actionTry') }}
+                  </RouterLink>
+                  <span v-else class="text-caption text-tertiary">
+                    {{ !item.available ? t('models.statusUnavailable') : t('models.apiOnly') }}
+                  </span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </section>
     </template>
   </Page>
@@ -82,189 +300,90 @@
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
-import { errorMessage } from '@/api/errors'
-import { getModelPlaza, getOwnModelAliases, type OwnModelAliases, type PlazaGroup, type PlazaModel } from '@/api/modelPlaza'
-import { GxAlert, GxButton, GxDataTable, GxEmptyState, GxSearchInput, GxSelect, GxSkeleton, GxTag, type Column } from '@/components/base'
-import { MarkdownLite, Page, TableEmpty } from '@/components/house'
+import { getOwnCatalog, type CallableModel } from '@/api/modelPlaza'
+import { GxButton, GxEmptyState, GxSearchInput, GxSelect, GxSkeleton } from '@/components/base'
+import { Page, TableEmpty } from '@/components/house'
 import { useAsyncResource } from '@/composables/useAsyncResource'
-import { useFeaturesStore } from '@/stores/features'
-import { useSessionStore } from '@/stores/session'
-import { isCatalogGroup, isPlanGroupName, PUBLIC_GROUP_NAME } from '@/utils/groupLabel'
-import { billingMode, effectiveRate, officialPerMillion, paidPerMillion, requestPrices, requestRate, tierLabel, tokenIntervals, usesIndependentMediaRate } from './plazaPricing'
+import { platformName } from '../platform/providers/labels'
+import ModelCard from './ModelCard.vue'
+import {
+  formatContextWindow,
+  formatYuanPerMillion,
+  formatYuanPerRequest,
+  modelPlaygroundMode,
+  vendorBadgeClass,
+  vendorGlyph
+} from './callExamples'
 
-/**
- * A group description that carries the catalog publish's ownership marker is an internal note of the
- * administrators, not text for members. The same two checks as madeByGateX in
- * backend/internal/gatex/catalog/publish.go (PublicMarker and legacyPublicMarker).
- */
-const isCatalogOwnedNote = (description: string) => description.includes('[gatex:public-gateway]') || description.includes('由 GateX 发布对账维护')
+const { t, te } = useI18n()
 
-/**
- * 模型目录 (every role, read only): the groups the caller may use, with their models and what a call costs.
- * It is upstream's model plaza: which groups a member sees is the server's decision (the groups granted to
- * the team). Prices are per million tokens and already carry the group's rate (the user's own rate when the
- * administrator set one); the provider's list price is next to them. The page only reads: prices and
- * groups are not edited in GateX.
- *
- * Aliases (兼容名称, GateX's catalog mappings): an old name that calls a standard model on the public group,
- * at its price. Upstream's plaza lists an alias as a model of its own; GET /gatex/team/me/model-aliases says
- * which names those are (only the ones the caller may call). 标准 lists the standard models with their
- * aliases under each, case-only aliases included (the plaza never lists those); 兼容 lists the aliases, each
- * with the model it calls and that model's price.
- */
-const { t } = useI18n()
-const session = useSessionStore()
-const features = useFeaturesStore()
+const catalog = useAsyncResource((signal) => getOwnCatalog(signal))
+const items = computed(() => catalog.data.value?.items ?? [])
+const availableCount = computed(() => items.value.filter((m) => m.available).length)
 
-type Kind = 'standard' | 'alias'
-const kind = ref<Kind>('standard')
-const kindOptions = computed(() => (['standard', 'alias'] as const).map((k) => ({ value: k, label: t(`models.kind.${k}`) })))
-
-/** No alias known: every model is listed as it comes (also when the alias list could not be read). */
-const NO_ALIASES: OwnModelAliases = { group_id: null, subscription_group_id: null, subscription_group_ids: [], items: [] }
-
-const notEnabled = ref(false)
-const plaza = useAsyncResource(async (signal) => {
-  // The public settings first: while they say the plaza is off the endpoint is not asked at all
-  // (it would only answer 404). When they could not be read, the endpoint's own answer decides.
-  await features.ensure()
-  if (features.loaded && features.flags.model_plaza_enabled === false) return null
-  // The alias list failing does not fail the page: 标准 says so above the models, 兼容 shows the error.
-  let aliasError: string | null = null
-  const ownAliases = getOwnModelAliases(signal).catch((e: unknown) => {
-    aliasError = errorMessage(e, String(e))
-    return NO_ALIASES
-  })
-  try {
-    const [data, aliases] = await Promise.all([getModelPlaza(signal), ownAliases])
-    return { ...data, aliases, aliasError: aliasError as string | null }
-  } catch (e) {
-    // The endpoint's own answer while the switch is off (also when the public settings could not be read).
-    if ((e as { status?: number } | null)?.status === 404) {
-      notEnabled.value = true
-      return null
-    }
-    throw e
-  }
-})
-/** Off by the public setting `model_plaza_enabled`, or by the endpoint's 404. */
-const disabled = computed(() => notEnabled.value || (features.loaded && features.flags.model_plaza_enabled === false))
-
-const allGroups = computed(() => plaza.data.value?.groups ?? [])
-/** The plans' groups by the ids the alias list gives. */
-const planGroupIds = computed(() => aliasList.value.subscription_group_ids ?? [])
-/** The catalog's groups: by the ids the alias list gives, else (that list not read) by their names. */
-const isPublicGroup = (g: PlazaGroup) => (aliasList.value.group_id !== null ? g.id === aliasList.value.group_id : g.name === PUBLIC_GROUP_NAME)
-const isSubscriptionGroup = (g: PlazaGroup) => (planGroupIds.value.length ? planGroupIds.value.includes(g.id) : isPlanGroupName(g.name))
-/**
- * A plan's group lists the public group's models at the same prices (only the billing differs), so with both in
- * the plaza the plans' groups are folded into the public group, which says so.
- */
-const folded = computed(() => allGroups.value.some(isPublicGroup) && allGroups.value.some(isSubscriptionGroup))
-const groups = computed(() => (folded.value ? allGroups.value.filter((g) => !isSubscriptionGroup(g)) : allGroups.value))
-/** The catalog's groups (by name) are 模型目录; any other by its own name. */
-const titleOf = (g: PlazaGroup) => (isCatalogGroup(g.name) ? t('groupLabel.catalog') : g.name)
+const viewMode = ref<'cards' | 'table'>('cards')
 const keyword = ref('')
-/** Why the alias list could not be read (null: it was, or the page is not loaded). */
-const aliasError = computed(() => plaza.data.value?.aliasError ?? null)
-/** 兼容 without an alias list: the error with a retry, not an empty list. */
-const aliasesFailed = computed(() => kind.value === 'alias' && !!aliasError.value)
+const selectedType = ref('')
+const selectedVendor = ref('')
+const selectedStatus = ref('')
 
-const rateOf = effectiveRate
+const modelTypeLabel = (mt: string) => (te(`catalogAdmin.modelType.${mt}`) ? t(`catalogAdmin.modelType.${mt}`) : mt)
 
-const byName = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
-const aliasList = computed(() => plaza.data.value?.aliases ?? NO_ALIASES)
-/** Alias -> the code it calls. */
-const aliasTarget = computed(() => new Map(aliasList.value.items.map((a) => [a.alias, a.model])))
-/** Code -> its aliases, by name. */
-const aliasesOf = computed(() => {
-  const out = new Map<string, string[]>()
-  for (const a of aliasList.value.items) out.set(a.model, [...(out.get(a.model) ?? []), a.alias])
-  for (const names of out.values()) names.sort(byName)
-  return out
+const TYPE_ORDER = ['chat', 'image', 'embedding', 'rerank', 'audio', 'video']
+
+const typePills = computed(() => {
+  const counts = new Map<string, number>()
+  for (const m of items.value) {
+    if (m.model_type) counts.set(m.model_type, (counts.get(m.model_type) ?? 0) + 1)
+  }
+  const ordered = [
+    ...TYPE_ORDER.filter((tp) => counts.has(tp)),
+    ...[...counts.keys()].filter((tp) => !TYPE_ORDER.includes(tp)).sort((a, b) => a.localeCompare(b))
+  ]
+  return [
+    { value: '', label: t('models.allTypesPill'), count: items.value.length },
+    ...ordered.map((tp) => ({ value: tp, label: modelTypeLabel(tp), count: counts.get(tp) ?? 0 }))
+  ]
 })
-/** Aliases exist on the catalog's groups only (the public group, and a plan's group shown alone). */
-const isPublic = (g: PlazaGroup) => (aliasList.value.group_id !== null && g.id === aliasList.value.group_id) || planGroupIds.value.includes(g.id)
 
-/**
- * One table row. The arithmetic is plazaPricing.ts (upstream's rule): a token model's four prices are per
- * million tokens at the group's effective rate; a model billed per request / image / video has no token
- * price, its price per unit is a note under the name, at its own rate (the group's independent image or
- * video rate when that is on, said in the note since it differs from the rate in the group header).
- * An alias row is its model's row under the alias's name, with `target` the model's code.
- */
-function rowOf(m: PlazaModel, g: PlazaGroup, alias = '') {
-  const p = m.pricing
-  const mode = billingMode(m)
-  const token = mode === 'token'
-  const notes: string[] = []
-  if (!token) {
-    const unit = mode === 'image' ? 'Image' : 'Request'
-    const prices = requestPrices(m, g)
-    if (prices.length === 0) notes.push(t(`models.per${unit}`, { price: '-' }))
-    for (const x of prices) notes.push(x.tier ? t(`models.per${unit}Tier`, x) : t(`models.per${unit}`, x))
-    if (usesIndependentMediaRate(m, g)) notes.push(t(mode === 'image' ? 'models.imageRate' : 'models.videoRate', { rate: requestRate(m, g) }))
-  } else {
-    const tiers = tokenIntervals(m)
-    if (tiers.length > 1) for (const iv of tiers) notes.push(t('models.tokenTier', { tier: tierLabel(iv), input: paidPerMillion(iv.input_price, g), output: paidPerMillion(iv.output_price, g) }))
-  }
-  for (const period of m.time_pricing?.periods ?? []) {
-    notes.push(t(m.time_pricing?.weekdays_only ? 'models.timeWeekdays' : 'models.time', { start: period.start_time, end: period.end_time, rate: period.multiplier, tz: m.time_pricing!.timezone }))
-  }
-  const o = m.official_pricing
-  const paid = (price: number | null | undefined): string => (token ? paidPerMillion(price, g) : '-')
-  return {
-    name: alias || m.name,
-    target: alias ? m.name : '',
-    aliases: !alias && isPublic(g) ? (aliasesOf.value.get(m.name) ?? []) : [],
-    notes,
-    input: paid(p?.input_price),
-    output: paid(p?.output_price),
-    cacheWrite: paid(p?.cache_write_price),
-    cacheRead: paid(p?.cache_read_price),
-    official: o && (o.input_price !== null || o.output_price !== null) ? `${officialPerMillion(o.input_price)} / ${officialPerMillion(o.output_price)}` : '-'
-  }
-}
-
-const holds = (q: string, names: string[]) => !q || names.some((n) => n.toLowerCase().includes(q))
-
-/** 标准: the models that are no alias, each with its aliases; the keyword matches the model or an alias. */
-function standardRows(g: PlazaGroup, q: string) {
-  const pub = isPublic(g)
-  return (g.models ?? [])
-    .filter((m) => !(pub && aliasTarget.value.has(m.name)))
-    .map((m) => rowOf(m, g))
-    .filter((r) => holds(q, [r.name, ...r.aliases]))
-}
-
-/** 兼容: the public group's aliases whose model the group lists; the keyword matches the alias or its model. */
-function aliasRows(g: PlazaGroup, q: string) {
-  if (!isPublic(g)) return []
-  const models = new Map((g.models ?? []).map((m) => [m.name, m]))
-  return [...aliasList.value.items]
-    .sort((a, b) => byName(a.alias, b.alias))
-    .flatMap((a) => {
-      const m = models.get(a.model)
-      return m && holds(q, [a.alias, a.model]) ? [rowOf(m, g, a.alias)] : []
-    })
-}
-
-/** Groups with their rows of the chosen type; a group without a row is not shown while searching or in 兼容. */
-const shown = computed(() => {
-  const q = keyword.value.trim().toLowerCase()
-  const alias = kind.value === 'alias'
-  return groups.value
-    .map((g) => ({ ...g, rows: alias ? aliasRows(g, q) : standardRows(g, q) }))
-    .filter((g) => (q || alias ? g.rows.length > 0 : true))
+const vendorOptions = computed(() => {
+  const unique = [...new Set(items.value.map((m) => m.vendor).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN'))
+  return [{ value: '', label: t('models.allVendors') }, ...unique.map((v) => ({ value: v, label: v }))]
 })
-const shownModels = computed(() => shown.value.reduce((n, g) => n + g.rows.length, 0))
 
-const columns = computed<Column[]>(() => [
-  { key: 'name', label: t('models.col.model') },
-  { key: 'input', label: t('models.col.input'), class: 'text-right' },
-  { key: 'output', label: t('models.col.output'), class: 'text-right' },
-  { key: 'cacheWrite', label: t('models.col.cacheWrite'), class: 'text-right' },
-  { key: 'cacheRead', label: t('models.col.cacheRead'), class: 'text-right' },
-  { key: 'official', label: t('models.col.official'), class: 'text-right' }
+const statusOptions = computed(() => [
+  { value: '', label: t('models.allStatus') },
+  { value: 'available', label: t('models.statusAvailable') },
+  { value: 'unavailable', label: t('models.statusUnavailable') }
 ])
+
+const hasActiveFilters = computed(
+  () => keyword.value.trim() !== '' || selectedType.value !== '' || selectedVendor.value !== '' || selectedStatus.value !== ''
+)
+
+const filtered = computed(() => {
+  const q = keyword.value.trim().toLowerCase()
+  return items.value.filter((item) => {
+    if (selectedType.value && item.model_type !== selectedType.value) return false
+    if (selectedVendor.value && item.vendor !== selectedVendor.value) return false
+    if (selectedStatus.value === 'available' && !item.available) return false
+    if (selectedStatus.value === 'unavailable' && item.available) return false
+    if (!q) return true
+    const haystack = [item.display_name, item.code, item.vendor, item.description, ...item.aliases]
+    return haystack.some((text) => text && text.toLowerCase().includes(q))
+  })
+})
+
+function resetFilters() {
+  keyword.value = ''
+  selectedType.value = ''
+  selectedVendor.value = ''
+  selectedStatus.value = ''
+}
+
+const isTokenModel = (item: CallableModel) => !item.billing_mode || item.billing_mode === 'token'
+const tokenCellPrice = (item: CallableModel, field: 'input_price' | 'output_price' | 'cache_read_price' | 'cache_write_price') =>
+  formatYuanPerMillion(item.prices?.[field], item.rate_multiplier)
+const nonTokenCellPrice = (item: CallableModel) => formatYuanPerRequest(item.prices?.per_request_price, item.rate_multiplier)
+const nonTokenUnit = (mode: string) => (mode === 'image' ? t('models.perImageUnit') : t('models.perRequestUnit'))
 </script>

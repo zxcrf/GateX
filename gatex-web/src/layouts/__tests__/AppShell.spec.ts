@@ -50,6 +50,25 @@ describe('the top bar and the logo row (AIStack: a 48px bar over the content, a 
   })
 })
 
+describe('the page title', () => {
+  it('uses a resolved Portal title and keeps standalone title-key translation', async () => {
+    const { pinia } = await loginAs('alice@gatex.dev', 0)
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/portal', component: { template: '<i/>' }, meta: { titleKey: 'nav.notFound', title: '服务器标题' } },
+        { path: '/standalone', component: { template: '<i/>' }, meta: { titleKey: 'nav.keys' } }
+      ]
+    })
+    await router.push('/portal')
+    mountReal(TopBar, { global: { plugins: [router, pinia] } })
+    await flushPromises()
+    expect($('header h1')!.textContent).toBe('服务器标题')
+    await router.push('/standalone')
+    expect($('header h1')!.textContent).toBe('API 密钥')
+  })
+})
+
 describe('the top right is one menu: the person, with the teams in it', () => {
   it('the old team switcher is gone (top bar and sidebar); the bell and the user menu are the two things there', async () => {
     await shell('alice@gatex.dev', 0)
@@ -77,8 +96,12 @@ describe('the top right is one menu: the person, with the teams in it', () => {
     const labels = $$('[role=menuitem]').map((m) => m.textContent!.trim())
     expect(labels.at(-2)).toBe('个人资料')
     expect(labels.at(-1)).toBe('退出登录')
+    expect($('[data-test=menu-logout] svg')!.classList.contains('text-current')).toBe(true)
     expect(labels.join(' ')).toContain('研发中心')
     expect($('[role=menu] [aria-current=true]')!.textContent).toContain('研发中心')
+    const separators = $$('[role=menu] [role=separator]')
+    expect(separators).toHaveLength(2)
+    for (const separator of separators) expect(separator.classList.contains('mx-3')).toBe(true)
     // closes with Escape, opens again with the arrow key from the trigger
     ;(document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     await waitFor(() => $$('[role=menuitem]').length === 0)
@@ -100,7 +123,7 @@ describe('the sidebar collapses to an icon rail', () => {
     expect(toggle().classList.contains('max-md:hidden')).toBe(true)
   })
 
-  it('collapsed: the rail width on wide screens, names and group titles hidden, the logo row keeps the icon and the expand button', async () => {
+  it('collapsed: the rail width on wide screens, names and group titles hidden, the logo row keeps the icon only (the expand button is hidden)', async () => {
     await shell('admin@gatex.dev', 0)
     await waitFor(() => links().length > 8)
     click(toggle())
@@ -114,9 +137,27 @@ describe('the sidebar collapses to an icon rail', () => {
     expect($$('aside nav [data-test=sidebar-section-title]').every((d) => d.classList.contains('md:hidden'))).toBe(true)
     expect($$('aside nav a span.truncate').every((s) => s.classList.contains('md:hidden'))).toBe(true)
     const logo = $('[data-test=sidebar-logo]')!
-    expect(logo.querySelector('img')).not.toBeNull()
-    expect(logo.querySelector('span.truncate')!.classList.contains('md:hidden')).toBe(true)
+    expect(logo.querySelector('img')?.getAttribute('src')).toContain('logo-aistack.png')
+    expect(logo.querySelector('span.truncate')).toBeNull()
     expect(logo.contains(toggle())).toBe(true)
+    // the button is hidden; the logo is the expand affordance, but its tooltip is armed only after the
+    // 150ms width transition (a parked pointer must not pop it during the collapse)
+    expect(toggle().classList.contains('md:hidden')).toBe(true)
+    expect(logo.querySelector('a')!.getAttribute('data-gx-tooltip')).toBeNull()
+  })
+
+  it('collapsed: after the width transition the logo shows the expand tooltip and clicking it expands, instead of navigating home', async () => {
+    await shell('admin@gatex.dev', 0)
+    await waitFor(() => links().length > 8)
+    click(toggle())
+    await flushPromises()
+    const logoLink = $('[data-test=sidebar-logo] a')!
+    await waitFor(() => logoLink.getAttribute('data-gx-tooltip') === '展开侧栏')
+    click(logoLink)
+    await flushPromises()
+    expect(sidebar().getAttribute('data-collapsed')).toBe('false')
+    // expanded again, the logo is a plain home link (no tooltip)
+    expect(logoLink.getAttribute('data-gx-tooltip')).toBeNull()
   })
 
   it('collapsed: every entry shows its name as a tooltip (title) and keeps it as its accessible name', async () => {

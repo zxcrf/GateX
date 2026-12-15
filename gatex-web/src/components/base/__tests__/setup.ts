@@ -9,6 +9,14 @@ setMockCaptchaEnforcedDefault(false)
 config.global.plugins = [i18n]
 config.global.stubs = { Teleport: true }
 
+if (typeof window !== 'undefined' && !globalThis.ResizeObserver) {
+  globalThis.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  } as unknown as typeof ResizeObserver
+}
+
 if (typeof window !== 'undefined' && !window.matchMedia) {
   Object.defineProperty(window, 'matchMedia', {
     writable: true,

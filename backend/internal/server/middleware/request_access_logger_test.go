@@ -4,9 +4,11 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
@@ -129,6 +131,33 @@ func TestRequestLoggerBoundsIncomingRequestID(t *testing.T) {
 	r.ServeHTTP(w, req)
 	if got := len(w.Header().Get(requestIDHeader)); got != 36 {
 		t.Fatalf("response request_id length=%d", got)
+	}
+}
+
+func TestRequestLogger_SetsServerTimeHeader(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(RequestLogger())
+	r.GET("/t", func(c *gin.Context) {
+		c.Status(http.StatusOK)
+	})
+
+	before := time.Now().UnixMilli()
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/t", nil)
+	r.ServeHTTP(w, req)
+	after := time.Now().UnixMilli()
+
+	raw := w.Header().Get(serverTimeHeader)
+	if raw == "" {
+		t.Fatalf("%s header should be set", serverTimeHeader)
+	}
+	ms, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		t.Fatalf("invalid %s=%q: %v", serverTimeHeader, raw, err)
+	}
+	if ms < before || ms > after {
+		t.Fatalf("%s=%d out of range [%d, %d]", serverTimeHeader, ms, before, after)
 	}
 }
 

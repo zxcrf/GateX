@@ -5,7 +5,7 @@ import { useToast } from '@/components/base'
 import { setMockFault } from '@/api/mock'
 import { createProvider, getProvider, recoverProvider } from '@/api/providers'
 import { addMockDefaultGroup, mockAccountRecord, mockAccountsSnapshot, mockAccountTestCalls, patchMockAccount, setMockAccountTest } from '@/api/mock/accountsData'
-import { bumpMockProvider, mockProviderRow, setMockProbe, setMockPublishedCodes } from '@/api/mock/providerOnboardData'
+import { bumpMockProvider, MOCK_AISTACK_GATEWAY, mockProviderRow, setMockAIStack, setMockProbe, setMockPublishedCodes } from '@/api/mock/providerOnboardData'
 import { formatDateTime } from '@/components/house'
 import ProvidersView from '../ProvidersView.vue'
 import { $, $$, answered, btn, captureRequests, click, menuItem, mountView, pickOption, setInput, spyConsole, waitFor } from '../../team/__tests__/helpers'
@@ -70,6 +70,7 @@ describe('list (GET /gatex/admin/providers)', () => {
     expect(names()).toEqual(SEEDED)
     expect(names()).not.toContain('claude-max-oauth')
     expect($$('thead th').map((th) => th.textContent!.trim())).toEqual(['名称', '接入方式', '模型', '平台 / 类型', '状态', '可调度', '分组', '区域 / 档位', '优先级', '并发', '操作'])
+    expect($$('thead th').at(-1)!.style.width).toBe('96px')
     expect($$('a').some((a) => a.getAttribute('href')?.startsWith('/console'))).toBe(false)
   })
 
@@ -95,6 +96,8 @@ describe('list (GET /gatex/admin/providers)', () => {
   it('the kind switch is 全部 / 私有化部署 / 供应商, server side and mirrored in the URL', async () => {
     const { router } = await mount()
     expect($$('[data-test=kind-filter] button').map((b) => b.textContent!.trim())).toEqual(['全部', '私有化部署', '供应商'])
+    expect($('[data-test=kind-filter]')!.classList.contains('mb-3')).toBe(false)
+    expect($('[data-test=kind-filter] .gx-segmented')!.classList.contains('gx-segmented-sm')).toBe(false)
     const seg = (v: string) => $(`[data-test=kind-filter] button[data-value="${v}"]`)
     click(seg('self_hosted'))
     await waitFor(() => lists().length === 2 && names().length === 1)
@@ -1233,5 +1236,76 @@ describe('供应商: account mode, preset and proxy-free scheduling on an edit',
     expect(body).toMatchObject({ priority: 4, load_factor: 6 })
     expect(body).not.toHaveProperty('proxy_id')
     expect(mockAccountRecord(2)).toMatchObject({ proxy_id: before, priority: 4, load_factor: 6 })
+  })
+})
+
+describe('私有化部署: 从 AIStack 的 GPUStack 部署接入', () => {
+  async function open() {
+    click(await createMenu('私有化部署'))
+    await waitFor(() => !!$('#sh-name'))
+    await flushPromises()
+  }
+
+  it('without an AIStack the form is as before, and nothing is said about it', async () => {
+    await mount()
+    await open()
+    expect($('[data-test=aistack-source]')).toBeNull()
+    expect($('#sh-base-url')).not.toBeNull()
+    expect(toasts().some((x) => x.type === 'error')).toBe(false)
+  })
+
+  it('a ready deployment fills the model and name; the server reads the address and key', async () => {
+    await mount('/platform/providers', async () => {
+      setMockAIStack(true)
+    })
+    await open()
+    await waitFor(() => !!$('[data-test=aistack-source]'))
+    expect(cap.where('GET', '/gatex/admin/aistack/gpustack/deployments')[0].params).toMatchObject({ connection_id: 'c-main' })
+    // Only enabled connections are offered.
+    click(document.getElementById('as-connection'))
+    await waitFor(() => $$('[role=option]').length > 0)
+    expect($$('[role=option]').map((o) => o.textContent!.trim())).toEqual(['主集群'])
+    click(document.getElementById('as-connection'))
+
+    await pickOption('as-deployment', 'glm-4.6 (glm-4.6-fp8)')
+    await flushPromises()
+    expect($('#sh-base-url')).toBeNull()
+    expect($('#sh-api-key')).toBeNull()
+    expect(val('sh-name')).toBe('glm-4.6')
+    expect(val('sh-upstream')).toBe('glm-4.6-fp8')
+    expect(val('sh-code')).toBe('glm-4.6-fp8')
+
+    click($('[data-test=sh-save]'))
+    await waitFor(() => !!$('[data-test=connection-test]'))
+    const body = cap.where('POST', '/gatex/admin/providers')[0].body as Record<string, unknown>
+    expect(body).toMatchObject({
+      kind: 'self_hosted',
+      name: 'glm-4.6',
+      platform: 'openai',
+      openai_protocol: 'chat_completions',
+      base_url: '',
+      api_key: '',
+      models: [{ code: 'glm-4.6-fp8', upstream: 'glm-4.6-fp8' }],
+      aistack: { connection_id: 'c-main', model_id: 43 }
+    })
+    expect(accountNamed('glm-4.6').credentials).toMatchObject({ base_url: MOCK_AISTACK_GATEWAY, model_mapping: { 'glm-4.6-fp8': 'glm-4.6-fp8' } })
+    // Saved: the drawer edits the stored account, whose address is now shown.
+    expect($('[data-test=aistack-source]')).toBeNull()
+    expect(val('sh-base-url')).toBe(MOCK_AISTACK_GATEWAY)
+  })
+
+  it('手动填写 brings the address and key back', async () => {
+    await mount('/platform/providers', async () => {
+      setMockAIStack(true)
+    })
+    await open()
+    await waitFor(() => !!$('[data-test=aistack-source]'))
+    await pickOption('as-deployment', 'qwen3-32b')
+    await flushPromises()
+    expect($('#sh-base-url')).toBeNull()
+    await pickOption('as-deployment', '手动填写')
+    await flushPromises()
+    expect($('#sh-base-url')).not.toBeNull()
+    expect($('#sh-api-key')).not.toBeNull()
   })
 })

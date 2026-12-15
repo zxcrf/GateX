@@ -22,7 +22,7 @@
         <span class="truncate">{{ c.label }}</span>
         <ColumnSettingsMenu :api="api" />
       </div>
-      <div v-else class="relative flex items-center" :style="widthStyle(c.key)">
+      <div v-else class="flex items-center" :style="widthStyle(c.key)">
         <span class="truncate" :title="columnHelp(c.key)" :data-test="`head-${c.key}`">{{ c.label }}</span>
         <span
           role="separator"
@@ -32,7 +32,7 @@
           :aria-valuemin="COLUMN_MIN_WIDTH"
           :aria-valuemax="COLUMN_MAX_WIDTH"
           tabindex="0"
-          class="absolute -right-3 top-1/2 h-5 w-2 -translate-y-1/2 cursor-col-resize rounded-sm after:absolute after:inset-y-0 after:left-1/2 after:w-px after:bg-border hover:after:bg-brand-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-500"
+          class="absolute -right-1 top-1/2 h-5 w-2 -translate-y-1/2 cursor-col-resize rounded-sm after:absolute after:inset-y-0 after:left-1/2 after:w-px after:bg-transparent hover:after:bg-brand-500 focus-visible:after:bg-brand-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-500"
           :data-test="`resize-${c.key}`"
           @click.stop
           @pointerdown.stop.prevent="(e) => startResize(e, c.key)"
@@ -172,7 +172,20 @@
           </GxTooltip>
         </span>
 
-        <RowDetailButton v-else-if="c.key === 'actions'" data-test="usage-detail" @click="emit('detail', row)" />
+        <div v-else-if="c.key === 'actions'" class="inline-flex items-center gap-0.5">
+          <RowDetailButton data-test="usage-detail" @click="emit('detail', row)" />
+          <GxButton
+            v-if="showTrace && traceId(row.request_id)"
+            variant="text"
+            size="sm"
+            :aria-label="t('callTrace.entry.label')"
+            :title="t('callTrace.entry.label')"
+            data-test="usage-trace"
+            @click="emit('trace', row)"
+          >
+            <template #icon><GxIcon name="branch" /></template>
+          </GxButton>
+        </div>
       </div>
     </template>
     <template #empty><slot name="empty" /></template>
@@ -183,7 +196,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { UsageRecord } from '@/api/usageRecords'
-import { GxDataTable, GxTag, GxTooltip, type Column } from '@/components/base'
+import { GxButton, GxDataTable, GxTag, GxTooltip, type Column } from '@/components/base'
 import { CopyButton, formatDateTime, formatNumber, RowDetailButton } from '@/components/house'
 import { GxIcon } from '@/components/icons'
 import { cacheUsage, hitRateText, usedCache, type CacheUsage } from './cacheUsage'
@@ -199,15 +212,23 @@ import { durationSeverity, firstTokenSeverity, formatDuration, LATENCY_BAR, LATE
  * hit rate under them when the call used it, the split on hover; the cost shows its breakdown on hover. Only the time sorts
  * (the order of the server). A value the row does not have is AIStack's —.
  */
-const props = defineProps<{ rows: UsageRecord[]; loading?: boolean; api: ColumnSettingsApi; order: 'asc' | 'desc' }>()
-const emit = defineEmits<{ (e: 'detail', row: UsageRecord): void; (e: 'sort', order: 'asc' | 'desc'): void }>()
+const props = defineProps<{ rows: UsageRecord[]; loading?: boolean; api: ColumnSettingsApi; order: 'asc' | 'desc'; showTrace?: boolean }>()
+const emit = defineEmits<{ (e: 'detail', row: UsageRecord): void; (e: 'trace', row: UsageRecord): void; (e: 'sort', order: 'asc' | 'desc'): void }>()
 const { t, te } = useI18n()
+
+/** GxDataTable's switch: a table from md up, cards below (its own media query). */
+const DESKTOP_QUERY = '(min-width: 768px)'
+const media = typeof window !== 'undefined' && typeof window.matchMedia === 'function' ? window.matchMedia(DESKTOP_QUERY) : null
+const desktop = ref(media?.matches ?? true)
+const onMedia = (e: MediaQueryListEvent) => (desktop.value = e.matches)
+onMounted(() => media?.addEventListener?.('change', onMedia))
+onBeforeUnmount(() => media?.removeEventListener?.('change', onMedia))
 
 const columns = computed<Array<Column & { key: UsageColumnKey }>>(() =>
   props.api.state.order
     .filter((k) => !props.api.state.hidden.includes(k))
-    // The widths are this table's own (inner divs, resizable); the actions column too keeps its own instead of the default 120.
-    .map((k) => ({ key: k, label: t(`usageAll.column.${k}`), sortable: k === 'time', width: null }))
+    // GxDataTable writes this width to the th; cards have no header and keep their fluid layout.
+    .map((k) => ({ key: k, label: t(`usageAll.column.${k}`), sortable: k === 'time', width: desktop.value ? props.api.widthOf(k) : null }))
 )
 
 /** What a header means where its name alone does not say it (the timing columns), as the header's title. */
@@ -225,21 +246,9 @@ function teamOf(r: UsageRecord): { name: string; status: string } | null {
   return null
 }
 
-/** GxDataTable's switch: a table from md up, cards below (its own media query). */
-const DESKTOP_QUERY = '(min-width: 768px)'
-const media = typeof window !== 'undefined' && typeof window.matchMedia === 'function' ? window.matchMedia(DESKTOP_QUERY) : null
-const desktop = ref(media?.matches ?? true)
-const onMedia = (e: MediaQueryListEvent) => (desktop.value = e.matches)
-onMounted(() => media?.addEventListener?.('change', onMedia))
-onBeforeUnmount(() => media?.removeEventListener?.('change', onMedia))
-
-/**
- * Columns take their widths while there are rows, in the table; an empty table fits the box, so its message sits
- * in view, and a card fits the screen.
- */
-const sized = computed(() => desktop.value && (props.rows.length > 0 || props.loading))
+/** Desktop headers and cells share the stored width even with no rows; cards stay fluid. */
 const widthStyle = (k: UsageColumnKey) => {
-  if (!sized.value) return {}
+  if (!desktop.value) return {}
   const w = `${props.api.widthOf(k)}px`
   return { width: w, minWidth: w, maxWidth: w }
 }

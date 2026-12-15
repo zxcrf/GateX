@@ -460,7 +460,7 @@ func (e *env) grant(team *domain.Team, groups ...int64) {
 // tamper turns an upstream row into an admin row behind GateX's back.
 func (e *env) tamper(nativeID int64) {
 	e.t.Helper()
-	_, err := e.db.Exec(`UPDATE users SET role = 'admin' WHERE id = $1`, nativeID)
+	_, err := e.db.Exec(`UPDATE gatex_gateway_users SET role = 'admin' WHERE id = $1`, nativeID)
 	require.NoError(e.t, err)
 }
 
@@ -486,7 +486,7 @@ func (e *env) waitBlocked() {
 func (e *env) activeUnderDisabled() int {
 	e.t.Helper()
 	return e.count(`
-SELECT COUNT(*) FROM gatex_members m JOIN gatex_teams t ON t.id = m.team_id JOIN users u ON u.id = m.native_user_id
+SELECT COUNT(*) FROM gatex_members m JOIN gatex_teams t ON t.id = m.team_id JOIN gatex_gateway_users u ON u.id = m.native_user_id
 WHERE m.deleted_at IS NULL AND u.deleted_at IS NULL AND u.status = 'active' AND u.role = 'user'
   AND EXISTS (SELECT 1 FROM gatex_teams a WHERE a.id = ANY(string_to_array(trim(both '/' from t.path), '/')::bigint[]) AND a.status <> 'active')`)
 }
@@ -508,7 +508,7 @@ func (e *env) bulkMembers(team *domain.Team, n int) []int64 {
 	e.t.Helper()
 	rows, err := e.db.Query(`
 WITH nu AS (
-  INSERT INTO users (email, password_hash, role, status, concurrency, restrict_public_groups)
+  INSERT INTO gatex_gateway_users (email, password_hash, role, status, concurrency, restrict_public_groups)
   SELECT $1 || '-' || g || '@bulk.test', 'x', 'user', 'active', 1, true FROM generate_series(1, $2::int) g RETURNING id),
 gu AS (
   INSERT INTO gatex_users (email, password_hash) SELECT 'bulk' || id || '@bulk.test', 'h' FROM nu RETURNING id, email)

@@ -103,7 +103,7 @@ func TestTeamKeysListIsolationAndFilters(t *testing.T) {
 	require.NoError(t, err)
 	stray := k.keyOf(k.adminNID) // the platform admin's own key; and one of nobody's member row:
 	var outsider int64
-	require.NoError(t, k.db.QueryRow(`INSERT INTO users (email, password_hash) VALUES ('outsider@native.test','x') RETURNING id`).Scan(&outsider))
+	require.NoError(t, k.db.QueryRow(`INSERT INTO gatex_gateway_users (email, password_hash) VALUES ('outsider@native.test','x') RETURNING id`).Scan(&outsider))
 	nobody := k.keyOf(outsider)
 
 	admA, admB := k.actor(k.adm), k.actor(k.admB)
@@ -338,7 +338,7 @@ func TestSetKeyStatusInvalidatesTheAuthCache(t *testing.T) {
 	hidden := k.key(k.bad, "admin row", "active", nil)
 	k.tamper(k.bad.NativeUserID)
 	var outsider int64
-	require.NoError(t, k.db.QueryRow(`INSERT INTO users (email, password_hash) VALUES ('outsider@native.test','x') RETURNING id`).Scan(&outsider))
+	require.NoError(t, k.db.QueryRow(`INSERT INTO gatex_gateway_users (email, password_hash) VALUES ('outsider@native.test','x') RETURNING id`).Scan(&outsider))
 	nobody := k.keyOf(outsider)
 	for name, kid := range map[string]int64{"other team": other, "admin row": hidden, "non-member": nobody} {
 		_, err := k.svc.SetKeyStatus(bg, admA, kid, teamsvc.KeyStatusInactive)
@@ -481,22 +481,30 @@ func TestCreateAndDeletePerson(t *testing.T) {
 		return
 	}
 
-	// Create: no membership, so "disabled / no_team" until the first one.
-	res, err := k.svc.CreatePerson(bg, k.rootAdm, "  New.Person@Example.com ", "New Person", "")
+	// Create: in a team, usable at once.
+	create := func(team int64, email, name, pw string) (*teamsvc.CreateMemberResult, error) {
+		return k.svc.CreatePerson(bg, k.rootAdm, teamsvc.CreateMemberInput{TeamID: team, Email: email, DisplayName: name, TempPassword: pw})
+	}
+	added, err := create(k.a.ID, "  New.Person@Example.com ", "New Person", "")
 	require.NoError(t, err)
-	require.Equal(t, []any{"new.person@example.com", "New Person", domain.StatusDisabled, domain.DisabledNoTeam, true},
-		[]any{res.Person.Email, res.Person.DisplayName, res.Person.Status, res.Person.DisabledReason, res.Person.MustChangePassword})
-	require.Len(t, res.TempPassword, 22)
-	status, reason, must, deleted, hash := person(res.Person.ID)
-	require.Equal(t, []any{"disabled", "no_team", true, false}, []any{status, reason, must, deleted})
-	require.NoError(t, bcrypt.CompareHashAndPassword([]byte(hash), []byte(res.TempPassword)))
-	ms, err := k.svc.ListPersonMemberships(bg, k.rootAdm, res.Person.ID)
+	require.True(t, added.NewPerson)
+	require.Equal(t, []any{"new.person@example.com", "New Person", domain.StatusActive, true},
+		[]any{added.Person.Email, added.Person.DisplayName, added.Person.Status, added.Person.MustChangePassword})
+	require.Len(t, added.TempPassword, 22)
+	status, reason, must, deleted, hash := person(added.Person.ID)
+	require.Equal(t, []any{"active", "", true, false}, []any{status, reason, must, deleted})
+	require.NoError(t, bcrypt.CompareHashAndPassword([]byte(hash), []byte(added.TempPassword)))
+	ms, err := k.svc.ListPersonMemberships(bg, k.rootAdm, added.Person.ID)
 	require.NoError(t, err)
-	require.Empty(t, ms)
+	require.Len(t, ms, 1)
+	require.Equal(t, []any{k.a.ID, domain.RoleTeamMember}, []any{ms[0].Team.ID, ms[0].Member.Role})
 
-	chosen, err := k.svc.CreatePerson(bg, k.rootAdm, "chosen@example.com", "", "chosen-temp-pass-1")
+	chosen, err := create(k.a.ID, "chosen@example.com", "", "chosen-temp-pass-1")
 	require.NoError(t, err)
 	require.Equal(t, "chosen-temp-pass-1", chosen.TempPassword)
+	_, err = create(999999, "nobody@example.com", "", "")
+	require.ErrorIs(t, err, domain.ErrNotFound, "no such team")
+	require.Zero(t, k.count(`SELECT COUNT(*) FROM gatex_users WHERE email = 'nobody@example.com'`))
 	for name, c := range map[string]struct {
 		email, pw string
 		is        error
@@ -507,20 +515,12 @@ func TestCreateAndDeletePerson(t *testing.T) {
 		"bad email":       {"not-an-email", "", domain.ErrInvalidEmail},
 		"short password":  {"x@example.com", "short", teamsvc.ErrInvalidInput},
 	} {
-		_, err := k.svc.CreatePerson(bg, k.rootAdm, c.email, "", c.pw)
+		_, err := create(k.a.ID, c.email, "", c.pw)
 		require.ErrorIs(t, err, c.is, name)
 	}
 
-	// The first membership activates the person and keeps the temporary password.
-	added, err := k.svc.CreateMember(bg, k.rootAdm, teamsvc.CreateMemberInput{TeamID: k.a.ID, Email: "new.person@example.com"})
-	require.NoError(t, err)
-	require.False(t, added.NewPerson)
-	require.Empty(t, added.TempPassword)
-	require.Equal(t, res.Person.ID, added.Person.ID)
-	status, reason, must, _, hash2 := person(res.Person.ID)
-	require.Equal(t, []any{"active", "", true, hash}, []any{status, reason, must, hash2})
-
 	// Delete: refused while a membership is not removed, and for the platform admin.
+	res := added
 	_, err = k.svc.DeletePerson(bg, k.rootAdm, res.Person.ID)
 	require.ErrorIs(t, err, teamsvc.ErrPersonHasMemberships)
 	adm, err := k.st.GetMemberByNativeUserIDRaw(bg, k.adminNID)
@@ -565,7 +565,7 @@ func TestCreateAndDeletePerson(t *testing.T) {
 	require.Len(t, rep.Failed, 1)
 	_, _, _, deleted, _ = person(res.Person.ID)
 	require.False(t, deleted)
-	require.Equal(t, 1, k.count(`SELECT COUNT(*) FROM gatex_members m JOIN users u ON u.id = m.native_user_id
+	require.Equal(t, 1, k.count(`SELECT COUNT(*) FROM gatex_members m JOIN gatex_gateway_users u ON u.id = m.native_user_id
 WHERE m.id = $1 AND m.deleted_at IS NOT NULL AND m.status = 'removed' AND u.deleted_at IS NULL`, added.Member.ID),
 		"the member stays claimed (it cannot come back) with its upstream row still there; the next attempt finishes it")
 	k.admin.mu.Lock()
@@ -587,18 +587,22 @@ WHERE m.id = $1 AND m.deleted_at IS NOT NULL AND m.status = 'removed' AND u.dele
 	require.NoError(t, err)
 	require.Empty(t, ps)
 
-	// The email is free again, for a bare person and for the very same team.
+	// The email is free again, also for the very same team.
 	again, err := k.svc.CreateMember(bg, k.rootAdm, teamsvc.CreateMemberInput{TeamID: k.a.ID, Email: "new.person@example.com"})
 	require.NoError(t, err)
 	require.True(t, again.NewPerson)
 	require.NotEqual(t, res.Person.ID, again.Person.ID)
 	require.NotEqual(t, added.Member.NativeUserID, again.Member.NativeUserID)
 
-	// A person who never had a membership is deleted directly.
+	// Losing the last team disables the person (no_team); then they can be deleted.
+	_, err = k.svc.RemoveMember(bg, k.rootAdm, chosen.Member.ID)
+	require.NoError(t, err)
+	status, reason, _, _, _ = person(chosen.Person.ID)
+	require.Equal(t, []any{"disabled", "no_team"}, []any{status, reason})
 	rep, err = k.svc.DeletePerson(bg, k.rootAdm, chosen.Person.ID)
 	require.NoError(t, err)
-	require.Empty(t, rep.Purged)
-	recreated, err := k.svc.CreatePerson(bg, k.rootAdm, "chosen@example.com", "", "")
+	require.Equal(t, []int64{chosen.Member.ID}, rep.Purged)
+	recreated, err := create(k.a.ID, "chosen@example.com", "", "")
 	require.NoError(t, err)
 	require.NotEqual(t, chosen.Person.ID, recreated.Person.ID)
 }
@@ -611,7 +615,7 @@ func TestMemberLimitsReadAndWrite(t *testing.T) {
 VALUES ($1, 'anthropic', 10, 200, 4, 50, NOW(), NOW()), ($1, 'openai', NULL, 0, 0, 0, NULL, NULL), ($2, 'anthropic', 1, NULL, 0, 0, NULL, NULL)`,
 		k.al.NativeUserID, k.ca.NativeUserID)
 	require.NoError(t, err)
-	_, err = k.db.Exec(`UPDATE users SET rpm_limit = 60 WHERE id = $1`, k.al.NativeUserID)
+	_, err = k.db.Exec(`UPDATE gatex_gateway_users SET rpm_limit = 60 WHERE id = $1`, k.al.NativeUserID)
 	require.NoError(t, err)
 	k.tamper(k.bad.NativeUserID)
 	_, err = k.svc.RemoveMember(bg, k.rootAdm, k.gone.ID)

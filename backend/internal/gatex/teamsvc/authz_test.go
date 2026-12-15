@@ -153,7 +153,8 @@ func teamOps() []teamOp {
 			return err
 		}},
 		{name: "CreateChildTeam", run: func(e *env, a teamsvc.Actor, t *domain.Team) error {
-			_, err := e.svc.CreateTeam(bg, a, t.ID, uniq("cc"), "child")
+			code := uniq("cc") // the name too: siblings may not share one
+			_, err := e.svc.CreateTeam(bg, a, t.ID, code, code)
 			return err
 		}},
 		{name: "RenameTeam", run: func(e *env, a teamsvc.Actor, t *domain.Team) error {
@@ -529,12 +530,14 @@ func TestAuthorizationMatrix(t *testing.T) {
 			require.Equal(t, want, classify(err))
 			_, err = e.svc.ForceLogoutPerson(bg, ac.a, uid)
 			require.Equal(t, want, classify(err))
-			created, err := e.svc.CreatePerson(bg, ac.a, uniq("np")+"@example.com", "", "")
+			created, err := e.svc.CreatePerson(bg, ac.a, teamsvc.CreateMemberInput{TeamID: tr.a.ID, Email: uniq("np") + "@example.com"})
 			require.Equal(t, want, classify(err))
 			if created == nil { // a refused caller cannot delete either, whoever the target is
-				created, err = e.svc.CreatePerson(bg, e.rootAdm, uniq("np")+"@example.com", "", "")
+				created, err = e.svc.CreatePerson(bg, e.rootAdm, teamsvc.CreateMemberInput{TeamID: tr.a.ID, Email: uniq("np") + "@example.com"})
 				require.NoError(t, err)
 			}
+			_, err = e.svc.RemoveMember(bg, e.rootAdm, created.Member.ID)
+			require.NoError(t, err)
 			_, err = e.svc.DeletePerson(bg, ac.a, created.Person.ID)
 			require.Equal(t, want, classify(err))
 			_, gone := e.member(tr.a, domain.RoleTeamMember)

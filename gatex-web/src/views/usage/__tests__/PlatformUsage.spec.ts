@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import { cleanup } from '@/components/base/__tests__/real'
-import { setMockFault } from '@/api/mock'
+import { http } from '@/api/http'
+import { mockAdapter, setMockFault, setMockServerClockOffset } from '@/api/mock'
 import { MOCK_ADMIN_GROUPS, mockPlans } from '@/api/mock/subscriptionData'
 import { listPlatformUsageRecords, type UsageRecord } from '@/api/usageRecords'
 import { ensurePlanNames, resetPlanNames } from '@/composables/planNames'
 import { planNameOf } from '@/utils/groupLabel'
+import { resetServerClock } from '@/utils/serverClock'
 import { cacheUsage } from '../cacheUsage'
 import { collectUsageRows } from '../usageExport'
 import { countVisible } from '../fitFilter'
@@ -92,6 +94,9 @@ beforeEach(() => {
   }
 })
 afterEach(() => {
+  http.defaults.adapter = mockAdapter
+  setMockServerClockOffset(null)
+  resetServerClock()
   page?.cap.stop()
   con.restore()
   cleanup()
@@ -256,18 +261,22 @@ describe('调用明细 · 全平台 (GET /gatex/admin/usage-records)', () => {
     // as a card (below md) both lines sit at the right with the other values; in the table, at the left
     expect(cells[0].classList.contains('items-end') && cells[0].classList.contains('md:items-start')).toBe(true)
     // the split opens on hover (from the keyboard, the ⓘ's label reads it out)
-    const visible = () => $$('[data-test=tokens-breakdown]').filter((d) => d.closest<HTMLElement>('[role=tooltip]')!.style.display !== 'none')
-    const wrapper = cells[0].querySelector<HTMLElement>('[data-test=tokens-info]')!.parentElement!
+    const visible = () => $$('[data-test=tokens-breakdown]').filter((d) => d.closest('.gx-tooltip'))
+    const wrapper = cells[0].querySelector<HTMLElement>('[data-test=tokens-info]')!
     expect(visible()).toHaveLength(0)
-    wrapper.dispatchEvent(new MouseEvent('mouseenter'))
-    await flushPromises()
+    wrapper.dispatchEvent(new MouseEvent('pointermove'))
+    await waitFor(() => visible().length === 1)
     expect(visible()).toHaveLength(1)
-    wrapper.dispatchEvent(new MouseEvent('mouseleave', { relatedTarget: document.body }))
+    const tokens = visible()[0].textContent!.replace(/\s+/g, '')
+    const costTrigger = $('[data-test=cost-cell]')!
+    costTrigger.dispatchEvent(new MouseEvent('pointermove'))
+    await waitFor(() => !!$('[data-test=cost-breakdown]'))
+    const cost = $('[data-test=cost-breakdown]')!.textContent!.replace(/\s+/g, '')
+    costTrigger.dispatchEvent(new MouseEvent('pointerleave', { relatedTarget: document.body }))
+    document.body.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 100, clientY: 100 }))
     await flushPromises()
     expect(visible()).toHaveLength(0)
-    const tokens = $('[data-test=tokens-breakdown]')!.textContent!.replace(/\s+/g, '')
     expect(tokens).toMatch(/^未缓存输入[\d,]+缓存命中[\d,]+(缓存写入[\d,]+)?总输入[\d,]+输出[\d,]+命中率[\d.]+%\([\d,]+\/[\d,]+\)(图片输入[\d,]+)?(图片输出[\d,]+)?$/)
-    const cost = $('[data-test=cost-breakdown]')!.textContent!.replace(/\s+/g, '')
     // the input price is of the part outside the cache; the cache read is 缓存命中, as in the Token split
     expect(cost).toMatch(/^未缓存输入¥[\d.]+(图片输入¥[\d.]+)?输出¥[\d.]+(图片输出¥[\d.]+)?缓存写入¥[\d.]+缓存命中¥[\d.]+标准费用¥[\d.]+倍率×[\d.]+实际费用¥[\d.]+$/)
   })
@@ -643,7 +652,7 @@ describe('调用明细 · 全平台 (GET /gatex/admin/usage-records)', () => {
       await open(`/usage/all?time_from=${wallSeconds(new Date(t0 - 30 * 86400000))}`)
       await waitFor(() => !!pagerNext())
       const p1 = { start: last().start, end: last().end }
-      expect(Date.parse(String(p1.end))).toBe(Math.floor(t0 / 1000) * 1000)
+      expect(Date.parse(String(p1.end))).toBe(Math.floor(t0 / 1000) * 1000 + 1000)
       vi.setSystemTime(t0 + 90_000)
       click(pagerNext())
       await waitFor(() => calls().length === 2)
@@ -658,7 +667,7 @@ describe('调用明细 · 全平台 (GET /gatex/admin/usage-records)', () => {
       // 搜索 applies the query again: the window is resolved anew
       await search()
       await waitFor(() => calls().length === 4)
-      expect(Date.parse(String(last().end))).toBe(Math.floor((t0 + 180_000) / 1000) * 1000)
+      expect(Date.parse(String(last().end))).toBe(Math.floor((t0 + 180_000) / 1000) * 1000 + 1000)
     } finally {
       vi.useRealTimers()
     }
@@ -904,6 +913,45 @@ describe('调用明细 · 全平台 (GET /gatex/admin/usage-records)', () => {
     }
   })
 
+  it('an empty table drags request and model widths in ARIA, the real th and the inner header together', async () => {
+    await open('/usage/all?request=definitely-no-such-record')
+    expect(tableRows()).toHaveLength(0)
+    for (const key of ['request', 'model'] as const) {
+      const handle = $(`[data-test=resize-${key}]`)!
+      const th = handle.closest('th') as HTMLElement
+      const before = Number(handle.getAttribute('aria-valuenow'))
+      handle.dispatchEvent(new MouseEvent('pointerdown', { clientX: 400, bubbles: true }))
+      window.dispatchEvent(new MouseEvent('pointermove', { clientX: 500 }))
+      window.dispatchEvent(new MouseEvent('pointerup', { clientX: 500 }))
+      await flushPromises()
+      const width = `${before + 100}px`
+      expect(handle.getAttribute('aria-valuenow')).toBe(String(before + 100))
+      expect(th.style.width).toBe(width)
+      expect(th.style.minWidth).toBe(width)
+      expect((handle.parentElement as HTMLElement).style.width).toBe(width)
+      expect((handle.parentElement as HTMLElement).style.minWidth).toBe(width)
+      expect((handle.parentElement as HTMLElement).style.maxWidth).toBe(width)
+    }
+    expect(JSON.parse(window.localStorage.getItem(COLUMNS_KEY)!).widths).toMatchObject({ request: 296, model: 316 })
+  })
+
+  it('the resize handle paints its 8px line on the th divider on hover or keyboard focus', async () => {
+    await open()
+    for (const key of ['time', 'request'] as const) {
+      const handle = $(`[data-test=resize-${key}]`)!
+      const th = handle.closest('th')!
+      expect(th.classList.contains('sticky-header-cell')).toBe(true)
+      expect(handle.parentElement!.classList.contains('relative')).toBe(false)
+      expect(handle.classList.contains('-right-1')).toBe(true)
+      expect(handle.classList.contains('-right-3')).toBe(false)
+      expect(handle.classList.contains('w-2')).toBe(true)
+      expect(handle.classList.contains('after:bg-border')).toBe(false)
+      expect(handle.classList.contains('after:bg-transparent')).toBe(true)
+      expect(handle.classList.contains('hover:after:bg-brand-500')).toBe(true)
+      expect(handle.classList.contains('focus-visible:after:bg-brand-500')).toBe(true)
+    }
+  })
+
   it('a column edge is dragged (or moved with ←/→) to a new width, which is kept', async () => {
     await open()
     const handle = $('[data-test=resize-model]')!
@@ -912,6 +960,7 @@ describe('调用明细 · 全平台 (GET /gatex/admin/usage-records)', () => {
     handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
     await flushPromises()
     expect(width()).toBe('232px')
+    expect((handle.closest('th') as HTMLElement).style.width).toBe('232px')
     expect(handle.getAttribute('aria-valuenow')).toBe('232')
     expect([handle.getAttribute('aria-valuemin'), handle.getAttribute('aria-valuemax')]).toEqual(['56', '640'])
     const stored = () => JSON.parse(window.localStorage.getItem(COLUMNS_KEY) ?? '{"widths":{}}').widths
@@ -925,6 +974,8 @@ describe('调用明细 · 全平台 (GET /gatex/admin/usage-records)', () => {
     window.dispatchEvent(new MouseEvent('pointerup', { clientX: 160 }))
     await flushPromises()
     expect(tableRows()[0].querySelector<HTMLElement>('[data-col=model]')!.style.width).toBe('292px')
+    expect((handle.closest('th') as HTMLElement).style.width).toBe('292px')
+    expect((handle.closest('th') as HTMLElement).style.minWidth).toBe('292px')
     expect(stored()).toEqual({ model: 292 })
     window.dispatchEvent(new MouseEvent('pointermove', { clientX: 400 }))
     await flushPromises()
@@ -1331,7 +1382,7 @@ describe('错误请求 · 全平台 (the ops error log)', () => {
       )
       await waitFor(() => !!$('[data-test=list-error]'))
       const p1 = errorCalls()[0].params as Record<string, unknown>
-      expect(Date.parse(String(p1.end_time))).toBe(Math.floor(t0 / 1000) * 1000)
+      expect(Date.parse(String(p1.end_time))).toBe(Math.floor(t0 / 1000) * 1000 + 1000)
       vi.setSystemTime(t0 + 90_000)
       click($('[data-test=list-error] button'))
       await waitFor(() => errorCalls().length === 2 && !!$('[data-test=error-detail]'))
@@ -1339,7 +1390,7 @@ describe('错误请求 · 全平台 (the ops error log)', () => {
       // 搜索 resolves it again
       await search()
       await waitFor(() => errorCalls().length === 3)
-      expect(Date.parse(String((errorCalls()[2].params as Record<string, unknown>).end_time))).toBe(Math.floor((t0 + 90_000) / 1000) * 1000)
+      expect(Date.parse(String((errorCalls()[2].params as Record<string, unknown>).end_time))).toBe(Math.floor((t0 + 90_000) / 1000) * 1000 + 1000)
     } finally {
       vi.useRealTimers()
     }
@@ -1462,14 +1513,18 @@ describe('pure helpers', () => {
     expect(moved(defaultSettings().order, 'user', 0)[1]).toBe('user')
   })
 
-  it('the window of an open range is the last 24 hours; only a start runs to now', () => {
+  it('the window of an open range is the last 24 hours; only a start runs to now (inclusive of its second)', () => {
     const now = new Date('2026-11-26T12:00:00.500Z')
     const w = effectiveInstants({ from: '', to: '' }, now)
-    expect(w.to.getTime()).toBe(Date.parse('2026-11-26T12:00:00Z'))
+    expect(w.to.getTime()).toBe(Date.parse('2026-11-26T12:00:01Z'))
     expect(w.to.getTime() - w.from.getTime()).toBe(86400000)
+    const exact = effectiveInstants({ from: '', to: '' }, new Date('2026-11-26T12:00:00.000Z'))
+    expect(exact.to.getTime()).toBe(Date.parse('2026-11-26T12:00:01Z'))
     const s = effectiveInstants({ from: '2026-11-25T00:00:00', to: '' }, now)
     expect(s.from.getTime()).toBe(parseWallSeconds('2026-11-25T00:00:00')!.getTime())
-    expect(s.to.getTime()).toBe(Date.parse('2026-11-26T12:00:00Z'))
+    expect(s.to.getTime()).toBe(Date.parse('2026-11-26T12:00:01Z'))
+    const atNowEnd = effectiveInstants({ from: wallSeconds(new Date(Date.parse('2026-11-26T12:00:01Z'))), to: '' }, now)
+    expect(atNowEnd.to.getTime() - atNowEnd.from.getTime()).toBe(86400000)
     expect(parseWallSeconds('2026-02-30T00:00:00')).toBeNull()
     // a chosen end is inclusive to the second: sent one second later
     const e = effectiveInstants({ from: '2026-11-25T00:00:00', to: '2026-11-25T00:00:00' }, now)
@@ -1492,5 +1547,129 @@ describe('pure helpers', () => {
     expect([badBound(0), badBound(2 ** 40), badBound(-1), badBound(1.5), badBound(2 ** 40 + 1)]).toEqual([false, false, true, true, true])
     // a field with its own limit (the cache hit rate, in percent)
     expect([badBound(0, 100), badBound(100, 100), badBound(101, 100), badBound(99.5, 100)]).toEqual([false, false, true, true])
+  })
+})
+
+describe('server clock skew resilience (全平台调用明细与错误请求)', () => {
+  function installServerTimeRowAdapter(t0: number, skewMs: number) {
+    const serverRowAt = new Date(t0 + skewMs).toISOString()
+    let sampleRow: Record<string, unknown> | null = null
+    http.defaults.adapter = async (config) => {
+      const path = String(config.url || '').replace(/^\/api\/v1/, '').split('?')[0]
+      const res = await mockAdapter(config)
+      if (path === '/gatex/admin/usage-records') {
+        const page = (res.data as { data: { items: Array<Record<string, unknown>> } }).data
+        if (!sampleRow && page.items.length > 0) sampleRow = { ...page.items[0] }
+        const p = (config.params ?? {}) as { start?: string; end?: string }
+        const start = Date.parse(String(p.start))
+        const end = Date.parse(String(p.end))
+        const rowTime = Date.parse(serverRowAt)
+        const matched = sampleRow && rowTime >= start && rowTime < end ? [{ ...sampleRow, id: 999999, request_id: 'req_server_skew_latest', created_at: serverRowAt }] : []
+        return {
+          ...res,
+          data: {
+            code: 0,
+            message: 'success',
+            data: { items: matched, next_cursor: '', has_more: false, page_size: 20, total: matched.length }
+          }
+        }
+      }
+      if (path === '/gatex/admin/usage-records/summary') {
+        const p = (config.params ?? {}) as { start?: string; end?: string }
+        const start = Date.parse(String(p.start))
+        const end = Date.parse(String(p.end))
+        const rowTime = Date.parse(serverRowAt)
+        const n = rowTime >= start && rowTime < end ? 1 : 0
+        return {
+          ...res,
+          data: {
+            code: 0,
+            message: 'success',
+            data: { requests: n, total_tokens: n * 100, actual_cost: n * 0.01, average_duration_ms: n ? 50 : null }
+          }
+        }
+      }
+      return res
+    }
+  }
+
+  it('warm session with +61s server clock skew sends shifted window in one pass and renders a row stamped at server time', async () => {
+    const t0 = lastMsOfSecond()
+    freezeDate(t0)
+    try {
+      await open('/usage/all', async () => {
+        setMockServerClockOffset(61_000)
+        installServerTimeRowAdapter(t0, 61_000)
+        await http.get('/gatex/team/context')
+      })
+      await waitFor(() => page.get(/^\/gatex\/admin\/usage-records\/summary$/).length === 1 && tableRows().length === 1)
+      expect(calls()).toHaveLength(1)
+      const p = last()
+      expect(Date.parse(String(p.end))).toBe(Math.floor((t0 + 61_000) / 1000) * 1000 + 1000)
+      const sp = page.get(/^\/gatex\/admin\/usage-records\/summary$/)[0].params
+      expect(sp).toMatchObject({ start: p.start, end: p.end })
+      expect(tableRows()[0].querySelector('[data-test=request-id] [title]')!.getAttribute('title')).toBe('req_server_skew_latest')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('cold start with +61s server clock skew re-anchors both list and summary to the exact same synced window, while a closed explicit range does not re-fetch', async () => {
+    const t0 = lastMsOfSecond()
+    freezeDate(t0)
+    try {
+      await open('/usage/all', () => {
+        resetServerClock()
+        setMockServerClockOffset(61_000)
+        installServerTimeRowAdapter(t0, 61_000)
+      })
+      await waitFor(() => calls().length === 2 && page.get(/^\/gatex\/admin\/usage-records\/summary$/).length === 2 && tableRows().length === 1)
+      const syncedList = calls()[1].params as Record<string, unknown>
+      const syncedSummary = page.get(/^\/gatex\/admin\/usage-records\/summary$/)[1].params as Record<string, unknown>
+      expect(Date.parse(String(syncedList.end))).toBe(Math.floor((t0 + 61_000) / 1000) * 1000 + 1000)
+      expect(syncedSummary).toMatchObject({ start: syncedList.start, end: syncedList.end })
+      expect(tableRows()[0].querySelector('[data-test=request-id] [title]')!.getAttribute('title')).toBe('req_server_skew_latest')
+      expect($('[data-test=stat-requests] [data-test=stat-value]')!.textContent!.trim()).toBe('1')
+
+      cleanup()
+      page.cap.stop()
+
+      await open('/usage/all?time_from=2026-11-20T08:00:00&time_to=2026-11-21T09:30:15', () => {
+        resetServerClock()
+        setMockServerClockOffset(61_000)
+      })
+      expect(calls()).toHaveLength(1)
+      expect(last()).toMatchObject({
+        start: parseWallSeconds('2026-11-20T08:00:00')!.toISOString(),
+        end: new Date(parseWallSeconds('2026-11-21T09:30:15')!.getTime() + 1000).toISOString()
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('platform errors panel sends end_time shifted by +61s on warm session and re-anchors on cold start', async () => {
+    const t0 = lastMsOfSecond()
+    freezeDate(t0)
+    try {
+      page = await openUsage('admin@gatex.dev', '/usage/all?tab=errors', 0, async () => {
+        setMockServerClockOffset(61_000)
+        await http.get('/gatex/team/context')
+      })
+      await waitFor(() => errorCalls().length === 1 && !!$('[data-test=error-detail]'))
+      expect(Date.parse(String(errorCalls()[0].params.end_time))).toBe(Math.floor((t0 + 61_000) / 1000) * 1000 + 1000)
+
+      cleanup()
+      page.cap.stop()
+
+      page = await openUsage('admin@gatex.dev', '/usage/all?tab=errors', 0, () => {
+        resetServerClock()
+        setMockServerClockOffset(61_000)
+      })
+      await waitFor(() => errorCalls().length === 2 && !!$('[data-test=error-detail]'))
+      expect(Date.parse(String(errorCalls()[1].params.end_time))).toBe(Math.floor((t0 + 61_000) / 1000) * 1000 + 1000)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

@@ -107,14 +107,17 @@ func TestDisabledReasonCheckRejectsInconsistentPairs(t *testing.T) {
 	for _, q := range []string{
 		`UPDATE gatex_users SET status='active', disabled_reason='admin' WHERE id = $1`,
 		`UPDATE gatex_users SET status='active', disabled_reason='no_team' WHERE id = $1`,
-		`UPDATE gatex_users SET status='disabled', disabled_reason=NULL WHERE id = $1`,
 		`UPDATE gatex_users SET status='disabled', disabled_reason='bogus' WHERE id = $1`,
 		`UPDATE gatex_users SET disabled_reason='' WHERE id = $1`,
 	} {
 		_, err := e.db.ExecContext(ctx, q, u.ID)
 		require.Equal(t, "23514", pqCode(err), q)
 	}
-	_, err := e.db.ExecContext(ctx, `INSERT INTO gatex_users (email, password_hash, status, disabled_reason) VALUES ('x@x.com','h','disabled',NULL)`)
+	// AIStack disables people without a reason: that counts as an administrator's.
+	_, err := e.db.ExecContext(ctx, `UPDATE users SET status = 'disabled' WHERE gatex_id = $1`, u.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.DisabledAdmin, e.user(u.ID).DisabledReason)
+	_, err = e.db.ExecContext(ctx, `INSERT INTO gatex_users (email, password_hash, status, disabled_reason) VALUES ('x@x.com','h','disabled',NULL)`)
 	require.Equal(t, "23514", pqCode(err))
 }
 
@@ -160,9 +163,9 @@ func TestUserUpdatesOutsideStatusDoNotFireHasTeamTrigger(t *testing.T) {
 
 	// Construct "active user with zero live memberships" by bypassing the triggers.
 	for _, q := range []string{
-		`ALTER TABLE gatex_members DISABLE TRIGGER gatex_members_keep_team`,
+		`ALTER TABLE team_memberships DISABLE TRIGGER gatex_members_keep_team`,
 		`UPDATE gatex_members SET status = 'removed' WHERE id = ` + itoa64(m.ID),
-		`ALTER TABLE gatex_members ENABLE TRIGGER gatex_members_keep_team`,
+		`ALTER TABLE team_memberships ENABLE TRIGGER gatex_members_keep_team`,
 	} {
 		_, err := e.db.ExecContext(ctx, q)
 		require.NoError(t, err)

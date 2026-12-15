@@ -113,9 +113,12 @@ describe('KeysView list (mock backend)', () => {
     expect(first).toMatchObject({ page: 1, page_size: 10, search: '生产' })
   })
 
-  it('a hidden active filter (group) opens the 更多 panel, shows no badge while open, and group_id=0 means no group', async () => {
+  it('shows group as the third default filter without auto-opening 更多; group_id=0 means no group', async () => {
     await mountKeys('bob@gatex.dev', 0, '/keys?group_id=1')
-    expect($('[data-test=query-filter-more]')!.style.display).not.toBe('none')
+    const zone = $('[data-test=query-filter-zone]')!
+    expect(Array.from(zone.querySelectorAll('label')).map((label) => label.textContent)).toEqual(['搜索', '状态', '计费方式'])
+    expect($('[data-test=query-filter-more]')!.getAttribute('data-state')).toBe('closed')
+    expect($('[data-test=qf-badge]')).toBeNull()
     expect(rows().length).toBeGreaterThan(0)
     expect(cap.where('GET', '/keys')[0].params.group_id).toBe(1)
     cleanup()

@@ -263,7 +263,7 @@ func lockTarget(ctx context.Context, tx *sql.Tx, a teamsvc.Actor, memberID int64
 	var status, path string
 	var deleted, upstreamAdmin bool
 	err = tx.QueryRowContext(ctx, `SELECT m.status, m.deleted_at IS NOT NULL, t.path,
-  EXISTS (SELECT 1 FROM users ua WHERE ua.id = m.native_user_id AND ua.role = 'admin')
+  EXISTS (SELECT 1 FROM gatex_gateway_users ua WHERE ua.id = m.native_user_id AND ua.role = 'admin')
 FROM gatex_members m JOIN gatex_teams t ON t.id = m.team_id
 WHERE m.id = $1 FOR NO KEY UPDATE OF t FOR SHARE OF m`, memberID).Scan(&status, &deleted, &path, &upstreamAdmin)
 	switch {

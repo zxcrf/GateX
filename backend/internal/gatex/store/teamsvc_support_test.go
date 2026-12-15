@@ -117,7 +117,7 @@ func TestListOptsExcludeUpstreamAdminRows(t *testing.T) {
 	a := e.team(r.ID, "aa")
 	_, plain := e.human(a.ID, "p@x.com", domain.RoleTeamMember)
 	_, adm := e.human(a.ID, "a@x.com", domain.RoleTeamMember)
-	_, err := e.db.Exec(`UPDATE users SET role = 'admin' WHERE id = $1`, adm.NativeUserID)
+	_, err := e.db.Exec(`UPDATE gatex_gateway_users SET role = 'admin' WHERE id = $1`, adm.NativeUserID)
 	require.NoError(t, err)
 	hide := store.ListOpts{ExcludeUpstreamAdmins: true}
 

@@ -2,6 +2,7 @@ package routing
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"math/rand/v2"
 	"sort"
@@ -36,6 +37,36 @@ type RankInput struct {
 	RequiredDataLevel   int  // reserved hook for Stage-3 data classification
 	Candidates          []Candidate
 	Now                 time.Time
+	CollectTrace        bool
+}
+
+const maxTraceCandidates = 20
+
+// TraceFilterStep summarizes one filter stage in RankCandidates for call tracing.
+type TraceFilterStep struct {
+	Name  string
+	Val   string
+	Hit   bool
+	Final bool
+}
+
+// TraceCandidate captures one candidate's ranking metrics or exclusion reason for call tracing.
+type TraceCandidate struct {
+	AccountID int64
+	Priority  int
+	Status    string // selected | backup | excluded
+	Metric1   string
+	Metric2   string
+	Reason    string
+}
+
+// RankTrace captures the 5-stage filtering pipeline, formula, and per-candidate ranking basis.
+type RankTrace struct {
+	Mode           string
+	Formula        string
+	CandidateCount int
+	Pipeline       []TraceFilterStep
+	Candidates     []TraceCandidate
 }
 
 // RankOutput returns the ordered account IDs along with scheduling annotations.
@@ -48,6 +79,7 @@ type RankOutput struct {
 	ProbeClaimedIDs         []int64
 	WeightSelection         *WeightSelection
 	PolicyUsed              *Policy
+	Trace                   *RankTrace
 }
 
 // Engine executes protocol-agnostic filtering and Strict-Priority 4-template ranking.
@@ -202,6 +234,10 @@ func (e *Engine) RankCandidates(ctx context.Context, in RankInput) RankOutput {
 	params := policy.StrategyParams.Normalized()
 	mv := snap.ModelView(in.ModelCode)
 	out := RankOutput{PolicyUsed: policy}
+	var tr *rankTraceBuilder
+	if in.CollectTrace {
+		tr = newRankTraceBuilder(in.Candidates, policy, params)
+	}
 
 	// Check cross-region sticky cancellation for sensitive hard filter.
 	sensitiveHard := in.SensitiveHardFilter || policy.SensitiveHardFilter
@@ -214,7 +250,13 @@ func (e *Engine) RankCandidates(ctx context.Context, in RankInput) RankOutput {
 
 	// 1. Security & data-level pre-filters apply uniformly to primary, overflow, and fallback paths.
 	secCandidates := filterBySecurity(in.Candidates, snap, sensitiveHard, in.RequiredDataLevel)
+	if tr != nil {
+		tr.recordSecurity(in.Candidates, secCandidates, snap, sensitiveHard, in.RequiredDataLevel)
+	}
 	if len(secCandidates) == 0 {
+		if tr != nil {
+			out.Trace = tr.build(&out, in.InFallback)
+		}
 		return out
 	}
 
@@ -222,25 +264,52 @@ func (e *Engine) RankCandidates(ctx context.Context, in RankInput) RankOutput {
 	vipEnabled := in.IsVIP && policy.VIPFastTierEnabled
 	vipHard := vipEnabled && params.VIPFastTierAction == VIPActionHardFilter
 	if vipHard {
+		beforeVIP := secCandidates
 		secCandidates = filterByFastTier(secCandidates, snap)
+		if tr != nil {
+			tr.recordVIP(beforeVIP, secCandidates, vipEnabled, true)
+		}
 		if len(secCandidates) == 0 {
+			if tr != nil {
+				out.Trace = tr.build(&out, in.InFallback)
+			}
 			return out
 		}
+	} else if tr != nil {
+		tr.recordVIP(secCandidates, secCandidates, vipEnabled, false)
 	}
 
 	// 3. Fallback mode isolates fallback-only sources and preserves configured fallback_priority ordering.
 	if in.InFallback {
 		fbPool := filterBySourceRole(secCandidates, mv, true)
+		if tr != nil {
+			tr.recordSourceRole(secCandidates, fbPool, true)
+		}
 		if len(fbPool) == 0 {
+			if tr != nil {
+				tr.recordFallbackTail(0)
+				out.Trace = tr.build(&out, true)
+			}
 			return out
 		}
-		out.OrderedIDs = extractIDs(sortByFallbackOrder(fbPool, mv))
+		sortedFB := sortByFallbackOrder(fbPool, mv)
+		out.OrderedIDs = extractIDs(sortedFB)
+		if tr != nil {
+			tr.recordFallbackPool(sortedFB)
+			out.Trace = tr.build(&out, true)
+		}
 		return out
 	}
 
 	// 4. Primary pool isolation from published catalog view.
 	pool := filterBySourceRole(secCandidates, mv, false)
+	if tr != nil {
+		tr.recordSourceRole(secCandidates, pool, false)
+	}
 	if len(pool) == 0 {
+		if tr != nil {
+			out.Trace = tr.build(&out, false)
+		}
 		return out
 	}
 
@@ -259,7 +328,18 @@ func (e *Engine) RankCandidates(ctx context.Context, in RankInput) RankOutput {
 		if p99.OverflowToFallback {
 			overflowPool := filterBySourceRole(secCandidates, mv, true)
 			if len(overflowPool) > 0 {
-				out.OrderedIDs = extractIDs(sortByFallbackOrder(overflowPool, mv))
+				sortedOV := sortByFallbackOrder(overflowPool, mv)
+				out.OrderedIDs = extractIDs(sortedOV)
+				if tr != nil {
+					tr.recordP99Overflow(pool, overflowPool)
+					tr.recordFallbackPool(sortedOV)
+					out.Trace = tr.build(&out, true)
+				}
+				return out
+			}
+			if tr != nil {
+				tr.recordP99Overflow(pool, nil)
+				out.Trace = tr.build(&out, true)
 			}
 			return out
 		}
@@ -270,11 +350,21 @@ func (e *Engine) RankCandidates(ctx context.Context, in RankInput) RankOutput {
 					filtered = append(filtered, c)
 				}
 			}
+			if tr != nil {
+				tr.recordP99Filtered(p99.ExcludedIDs, len(filtered))
+			}
 			pool = filtered
 			if len(pool) == 0 {
+				if tr != nil {
+					out.Trace = tr.build(&out, false)
+				}
 				return out
 			}
+		} else if tr != nil {
+			tr.recordP99Healthy(len(pool))
 		}
+	} else if tr != nil {
+		tr.recordP99Disabled()
 	}
 
 	// Read L1/Redis health if not already populated by fresh P99 read.
@@ -301,6 +391,9 @@ func (e *Engine) RankCandidates(ctx context.Context, in RankInput) RankOutput {
 		stickyPreferred = in.StickyAccountID
 	}
 	vipPrefer := vipEnabled && !vipHard
+	if tr != nil {
+		tr.recordStickyFinal(in.StickyAccountID, stickyPreferred, out.CancelCrossRegionSticky, out.SoftDriftSticky, len(pool))
+	}
 
 	if vipPrefer && params.VIPCrossPriority {
 		// Legacy compatibility branch when older strategy_params have vip_cross_priority=true.
@@ -309,12 +402,15 @@ func (e *Engine) RankCandidates(ctx context.Context, in RankInput) RankOutput {
 		if policy.SelectionMode == ModeWeight && e != nil && e.weights != nil {
 			ws = &WeightSelection{tracker: e.weights}
 		}
-		orderedFast, claimedFast := e.rankTiers(fastPool, in, policy, params, stickyPreferred, false, healthMap, ws, now)
-		orderedNormal, claimedNormal := e.rankTiers(normalPool, in, policy, params, stickyPreferred, false, healthMap, ws, now)
+		orderedFast, claimedFast := e.rankTiers(fastPool, in, policy, params, stickyPreferred, false, healthMap, ws, now, tr)
+		orderedNormal, claimedNormal := e.rankTiers(normalPool, in, policy, params, stickyPreferred, false, healthMap, ws, now, tr)
 		out.OrderedIDs = append(orderedFast, orderedNormal...)
 		out.ProbeClaimedIDs = append(out.ProbeClaimedIDs, claimedFast...)
 		out.ProbeClaimedIDs = append(out.ProbeClaimedIDs, claimedNormal...)
 		out.WeightSelection = ws
+		if tr != nil {
+			out.Trace = tr.build(&out, false)
+		}
 		return out
 	}
 
@@ -322,10 +418,13 @@ func (e *Engine) RankCandidates(ctx context.Context, in RankInput) RankOutput {
 	if policy.SelectionMode == ModeWeight && e != nil && e.weights != nil {
 		ws = &WeightSelection{tracker: e.weights}
 	}
-	ordered, claimed := e.rankTiers(pool, in, policy, params, stickyPreferred, vipPrefer, healthMap, ws, now)
+	ordered, claimed := e.rankTiers(pool, in, policy, params, stickyPreferred, vipPrefer, healthMap, ws, now, tr)
 	out.OrderedIDs = ordered
 	out.ProbeClaimedIDs = append(out.ProbeClaimedIDs, claimed...)
 	out.WeightSelection = ws
+	if tr != nil {
+		out.Trace = tr.build(&out, false)
+	}
 	return out
 }
 
@@ -339,6 +438,7 @@ func (e *Engine) rankTiers(
 	healthMap map[int64]AccountHealth,
 	ws *WeightSelection,
 	now time.Time,
+	tr *rankTraceBuilder,
 ) ([]int64, []int64) {
 	if len(pool) == 0 {
 		return nil, nil
@@ -361,8 +461,8 @@ func (e *Engine) rankTiers(
 			snap := e.snapshot()
 			fast, normal := splitByFastTier(members, snap)
 			if len(fast) > 0 && len(normal) > 0 {
-				idsF, clF := e.rankSingleTier(fast, tier, in, policy, params, stickyID, healthMap, ws, now)
-				idsN, clN := e.rankSingleTier(normal, tier, in, policy, params, stickyID, healthMap, ws, now)
+				idsF, clF := e.rankSingleTier(fast, tier, in, policy, params, stickyID, healthMap, ws, now, tr)
+				idsN, clN := e.rankSingleTier(normal, tier, in, policy, params, stickyID, healthMap, ws, now, tr)
 				out = append(out, idsF...)
 				out = append(out, idsN...)
 				claimed = append(claimed, clF...)
@@ -370,7 +470,7 @@ func (e *Engine) rankTiers(
 				continue
 			}
 		}
-		ids, cl := e.rankSingleTier(members, tier, in, policy, params, stickyID, healthMap, ws, now)
+		ids, cl := e.rankSingleTier(members, tier, in, policy, params, stickyID, healthMap, ws, now, tr)
 		out = append(out, ids...)
 		claimed = append(claimed, cl...)
 	}
@@ -387,8 +487,13 @@ func (e *Engine) rankSingleTier(
 	healthMap map[int64]AccountHealth,
 	ws *WeightSelection,
 	now time.Time,
+	tr *rankTraceBuilder,
 ) ([]int64, []int64) {
 	if len(members) <= 1 {
+		if tr != nil && len(members) == 1 {
+			c := members[0]
+			tr.recordSingleCandidate(c, policy.SelectionMode, healthMap, stickyID)
+		}
 		return extractIDs(members), nil
 	}
 	switch policy.SelectionMode {
@@ -415,9 +520,12 @@ func (e *Engine) rankSingleTier(
 				})
 			}
 			key := WeightCreditKey{GroupID: in.GroupID, ModelCode: in.ModelCode, Tier: tier}
-			res := ws.tracker.Reserve(key, wMembers, stickyID, params.WeightAffinityTolerance, now)
+			res := ws.tracker.ReserveTracked(key, wMembers, stickyID, params.WeightAffinityTolerance, now, tr != nil)
 			if res != nil {
 				ws.reservations = append(ws.reservations, res)
+				if tr != nil {
+					tr.recordWeightCandidates(members, res, params.WeightAffinityTolerance)
+				}
 				return res.Order, nil
 			}
 		}
@@ -425,6 +533,15 @@ func (e *Engine) rankSingleTier(
 		sort.SliceStable(sorted, func(i, j int) bool {
 			return effectiveWeight(sorted[i]) > effectiveWeight(sorted[j])
 		})
+		if tr != nil {
+			for idx, c := range sorted {
+				tr.setDetail(c.AccountID,
+					fmt.Sprintf("权重 %d（未启用信用追踪）", effectiveWeight(c)),
+					fmt.Sprintf("%d%%", c.LoadRate),
+					fmt.Sprintf("同优先级按有效权重排第 %d 位", idx+1),
+				)
+			}
+		}
 		return extractIDs(sorted), nil
 
 	case ModeTTFT:
@@ -432,14 +549,14 @@ func (e *Engine) rankSingleTier(
 		if e != nil {
 			randFn = e.randFn
 		}
-		return rankByLatencyMetric(members, healthMap, params, stickyID, in.IsStrongSticky, e.Probes(), now, true, randFn)
+		return rankByLatencyMetric(members, healthMap, params, stickyID, in.IsStrongSticky, e.Probes(), now, true, randFn, tr)
 
 	case ModeTPOT:
 		var randFn func() float64
 		if e != nil {
 			randFn = e.randFn
 		}
-		return rankByLatencyMetric(members, healthMap, params, stickyID, in.IsStrongSticky, e.Probes(), now, false, randFn)
+		return rankByLatencyMetric(members, healthMap, params, stickyID, in.IsStrongSticky, e.Probes(), now, false, randFn, tr)
 
 	default: // ModeDefault: sticky affinity (if not overloaded, or strong sticky) -> load_rate ASC -> error_rate ASC -> random tie-break
 		sorted := append([]Candidate(nil), members...)
@@ -468,6 +585,20 @@ func (e *Engine) rankSingleTier(
 			}
 			return tieBreaker[a.AccountID] < tieBreaker[b.AccountID]
 		})
+		if tr != nil {
+			for idx, c := range sorted {
+				isSticky := stickyID > 0 && c.AccountID == stickyID && (in.IsStrongSticky || c.LoadRate < 100)
+				reason := fmt.Sprintf("P%d 同优先级排第 %d 位（负载 %d%%）", c.Priority, idx+1, c.LoadRate)
+				if isSticky {
+					reason = fmt.Sprintf("粘性会话优先 · %s", reason)
+				}
+				tr.setDetail(c.AccountID,
+					fmt.Sprintf("%d%%", c.LoadRate),
+					fmt.Sprintf("%.1f%%", errorRateOf(healthMap, c.AccountID)*100),
+					reason,
+				)
+			}
+		}
 		return extractIDs(sorted), nil
 	}
 }
@@ -482,6 +613,7 @@ func rankByLatencyMetric(
 	now time.Time,
 	isTTFT bool,
 	randFn func() float64,
+	tr *rankTraceBuilder,
 ) ([]int64, []int64) {
 	if randFn == nil {
 		randFn = rand.Float64
@@ -577,7 +709,374 @@ func rankByLatencyMetric(
 	for i := range items {
 		out[i] = items[i].c.AccountID
 	}
+	if tr != nil {
+		metricName := "TPOT"
+		if isTTFT {
+			metricName = "TTFT"
+		}
+		for _, item := range items {
+			m2 := fmt.Sprintf("负载 %d%% · 错误 %.1f%%", item.c.LoadRate, item.err*100)
+			var m1, reason string
+			switch {
+			case item.probe:
+				m1 = "冷启探测租约"
+				reason = fmt.Sprintf("冷启或久未请求节点优先单飞探测（%s）", metricName)
+			case item.noMetric:
+				m1 = fmt.Sprintf("暂无 %s 样本", metricName)
+				reason = "近期无延迟样本，排于有效分档之后"
+			default:
+				band := bandOf(item.val)
+				m1 = fmt.Sprintf("%.0fms · 第 %d 档", item.val, band+1)
+				isSticky := stickyID > 0 && item.c.AccountID == stickyID && (isStrongSticky || item.c.LoadRate < 100)
+				if isSticky {
+					reason = fmt.Sprintf("%s 第 %d 档 + 粘性保留", metricName, band+1)
+				} else {
+					reason = fmt.Sprintf("%s 第 %d 档（同档最优 %.0fms，容差 %.0f%%）", metricName, band+1, minPositive, params.TieEpsilonRatio*100)
+				}
+			}
+			tr.setDetail(item.c.AccountID, m1, m2, reason)
+		}
+	}
 	return out, claimed
+}
+
+type rankTraceBuilder struct {
+	all      []Candidate
+	byID     map[int64]Candidate
+	policy   *Policy
+	params   StrategyParams
+	pipeline []TraceFilterStep
+	excluded map[int64]string
+	details  map[int64]TraceCandidate
+}
+
+func newRankTraceBuilder(all []Candidate, policy *Policy, params StrategyParams) *rankTraceBuilder {
+	byID := make(map[int64]Candidate, len(all))
+	for _, c := range all {
+		byID[c.AccountID] = c
+	}
+	return &rankTraceBuilder{
+		all:      all,
+		byID:     byID,
+		policy:   policy,
+		params:   params,
+		pipeline: make([]TraceFilterStep, 0, 5),
+		excluded: make(map[int64]string),
+		details:  make(map[int64]TraceCandidate, len(all)),
+	}
+}
+
+func (b *rankTraceBuilder) setDetail(id int64, m1, m2, reason string) {
+	c := b.byID[id]
+	b.details[id] = TraceCandidate{
+		AccountID: id,
+		Priority:  c.Priority,
+		Metric1:   m1,
+		Metric2:   m2,
+		Reason:    reason,
+	}
+}
+
+func (b *rankTraceBuilder) markDropped(before, after []Candidate, reasonFn func(Candidate) string) {
+	kept := make(map[int64]struct{}, len(after))
+	for _, c := range after {
+		kept[c.AccountID] = struct{}{}
+	}
+	for _, c := range before {
+		if _, ok := kept[c.AccountID]; !ok {
+			if _, already := b.excluded[c.AccountID]; !already {
+				b.excluded[c.AccountID] = reasonFn(c)
+			}
+		}
+	}
+}
+
+func (b *rankTraceBuilder) recordSecurity(before, after []Candidate, snap *Snapshot, sensitiveHard bool, requiredDataLevel int) {
+	if !sensitiveHard && requiredDataLevel <= 0 {
+		b.pipeline = append(b.pipeline, TraceFilterStep{
+			Name: "1. 安全与密级",
+			Val:  fmt.Sprintf("直通 (%d)", len(after)),
+		})
+		return
+	}
+	b.markDropped(before, after, func(c Candidate) string {
+		attr := snap.ProviderAttrOf(c.AccountID)
+		if sensitiveHard && attr.Region != RegionInternal {
+			return "非内网节点，按内网隔离排除"
+		}
+		return fmt.Sprintf("节点密级不足（支持 L%d，需 L%d）", attr.MaxDataLevel, requiredDataLevel)
+	})
+	b.pipeline = append(b.pipeline, TraceFilterStep{
+		Name: "1. 安全与密级",
+		Val:  fmt.Sprintf("%d → %d", len(before), len(after)),
+		Hit:  len(after) < len(before),
+	})
+}
+
+func (b *rankTraceBuilder) recordVIP(before, after []Candidate, vipEnabled, vipHard bool) {
+	if vipHard {
+		b.markDropped(before, after, func(Candidate) string {
+			return "仅限 VIP 专用节点，已过滤"
+		})
+		b.pipeline = append(b.pipeline, TraceFilterStep{
+			Name: "2. VIP 快通道",
+			Val:  fmt.Sprintf("VIP 专用过滤 %d → %d", len(before), len(after)),
+			Hit:  len(after) < len(before),
+		})
+		return
+	}
+	if vipEnabled {
+		b.pipeline = append(b.pipeline, TraceFilterStep{
+			Name: "2. VIP 快通道",
+			Val:  fmt.Sprintf("VIP 优先调度（%d）", len(after)),
+			Hit:  true,
+		})
+		return
+	}
+	b.pipeline = append(b.pipeline, TraceFilterStep{
+		Name: "2. VIP 快通道",
+		Val:  "未触发",
+	})
+}
+
+func (b *rankTraceBuilder) recordSourceRole(before, after []Candidate, inFallback bool) {
+	if inFallback {
+		b.markDropped(before, after, func(Candidate) string {
+			return "非备源池节点（主备隔离）"
+		})
+		b.pipeline = append(b.pipeline, TraceFilterStep{
+			Name: "3. 主备隔离",
+			Val:  fmt.Sprintf("备源池 %d", len(after)),
+			Hit:  len(after) < len(before),
+		})
+		return
+	}
+	b.markDropped(before, after, func(Candidate) string {
+		return "仅备源节点，主源调度时隔离"
+	})
+	b.pipeline = append(b.pipeline, TraceFilterStep{
+		Name: "3. 主备隔离",
+		Val:  fmt.Sprintf("主源池 %d", len(after)),
+		Hit:  len(after) < len(before),
+	})
+}
+
+func (b *rankTraceBuilder) recordFallbackTail(count int) {
+	b.pipeline = append(b.pipeline,
+		TraceFilterStep{Name: "4. TTFT P99", Val: "备源模式跳过"},
+		TraceFilterStep{Name: "5. 粘性与最终", Val: fmt.Sprintf("备源候选 %d", count), Final: true},
+	)
+}
+
+func (b *rankTraceBuilder) recordFallbackPool(sortedFB []Candidate) {
+	if len(b.pipeline) == 3 {
+		b.recordFallbackTail(len(sortedFB))
+	}
+	for idx, c := range sortedFB {
+		b.setDetail(c.AccountID,
+			fmt.Sprintf("%d%%", c.LoadRate),
+			"备源池",
+			fmt.Sprintf("按备源顺序排第 %d 位", idx+1),
+		)
+	}
+}
+
+func (b *rankTraceBuilder) recordP99Overflow(primaryPool, overflowPool []Candidate) {
+	b.markDropped(primaryPool, nil, func(Candidate) string {
+		return "主源首字响应均过慢，切换至备源池"
+	})
+	b.pipeline = append(b.pipeline,
+		TraceFilterStep{Name: "4. TTFT P99", Val: "全部超限 → 切换备源", Hit: true},
+		TraceFilterStep{Name: "5. 粘性与最终", Val: fmt.Sprintf("备源溢出 %d", len(overflowPool)), Hit: true, Final: true},
+	)
+}
+
+func (b *rankTraceBuilder) recordP99Filtered(excludedIDs map[int64]struct{}, remaining int) {
+	for id := range excludedIDs {
+		if _, already := b.excluded[id]; !already {
+			b.excluded[id] = "首字响应过慢，暂时隔离"
+		}
+	}
+	b.pipeline = append(b.pipeline, TraceFilterStep{
+		Name: "4. TTFT P99",
+		Val:  fmt.Sprintf("剔除 %d 慢源 → %d", len(excludedIDs), remaining),
+		Hit:  true,
+	})
+}
+
+func (b *rankTraceBuilder) recordP99Healthy(remaining int) {
+	b.pipeline = append(b.pipeline, TraceFilterStep{
+		Name: "4. TTFT P99",
+		Val:  fmt.Sprintf("健康正常 (%d)", remaining),
+	})
+}
+
+func (b *rankTraceBuilder) recordP99Disabled() {
+	b.pipeline = append(b.pipeline, TraceFilterStep{
+		Name: "4. TTFT P99",
+		Val:  "未启用",
+	})
+}
+
+func (b *rankTraceBuilder) recordStickyFinal(reqSticky, effectiveSticky int64, cancelCross, softDrift bool, count int) {
+	stickyNote := "无粘性"
+	switch {
+	case cancelCross:
+		stickyNote = "跨区粘性解绑"
+	case softDrift:
+		stickyNote = "原亲和节点负载过高，已切换"
+	case effectiveSticky > 0:
+		stickyNote = fmt.Sprintf("粘性命中 #%d", effectiveSticky)
+	case reqSticky > 0:
+		stickyNote = "粘性跳过"
+	}
+	b.pipeline = append(b.pipeline, TraceFilterStep{
+		Name:  "5. 粘性与最终",
+		Val:   fmt.Sprintf("%s · 候选 %d", stickyNote, count),
+		Hit:   cancelCross || softDrift,
+		Final: true,
+	})
+}
+
+func (b *rankTraceBuilder) recordSingleCandidate(c Candidate, mode string, healthMap map[int64]AccountHealth, stickyID int64) {
+	reason := "同优先级唯一可用节点"
+	if stickyID > 0 && c.AccountID == stickyID {
+		reason = "粘性命中且同优先级唯一可用节点"
+	}
+	switch mode {
+	case ModeWeight:
+		b.setDetail(c.AccountID, fmt.Sprintf("权重 %d", effectiveWeight(c)), fmt.Sprintf("负载 %d%%", c.LoadRate), reason)
+	case ModeTTFT:
+		val := "-"
+		if h, ok := healthMap[c.AccountID]; ok && h.HasTTFTEwma && h.TTFTEwmaMs > 0 {
+			val = fmt.Sprintf("%.0fms", h.TTFTEwmaMs)
+		}
+		b.setDetail(c.AccountID, val, fmt.Sprintf("负载 %d%% · 错误 %.1f%%", c.LoadRate, errorRateOf(healthMap, c.AccountID)*100), reason)
+	case ModeTPOT:
+		val := "-"
+		if h, ok := healthMap[c.AccountID]; ok && h.HasTPOTEwma && h.TPOTEwmaMs > 0 {
+			val = fmt.Sprintf("%.0fms", h.TPOTEwmaMs)
+		}
+		b.setDetail(c.AccountID, val, fmt.Sprintf("负载 %d%% · 错误 %.1f%%", c.LoadRate, errorRateOf(healthMap, c.AccountID)*100), reason)
+	default:
+		b.setDetail(c.AccountID, fmt.Sprintf("%d%%", c.LoadRate), fmt.Sprintf("%.1f%%", errorRateOf(healthMap, c.AccountID)*100), reason)
+	}
+}
+
+func (b *rankTraceBuilder) recordWeightCandidates(members []Candidate, res *WeightReservation, tolerance int) {
+	orderPos := make(map[int64]int, len(res.Order))
+	for idx, id := range res.Order {
+		orderPos[id] = idx + 1
+	}
+	for _, c := range members {
+		w := res.Weights[c.AccountID]
+		cb := res.CreditsBefore[c.AccountID]
+		ca := res.CreditsAfter[c.AccountID]
+		m1 := fmt.Sprintf("权重 %d（调度分 %.1f→%.1f）", w, cb, ca)
+		m2 := fmt.Sprintf("并发 %d · 负载 %d%%", c.InUse, c.LoadRate)
+		if res.RetainedID == c.AccountID {
+			m2 = fmt.Sprintf("粘性保留（容差 %d）", tolerance)
+		} else if res.EscapedID == c.AccountID {
+			m2 = fmt.Sprintf("超出容差 %d 切换", tolerance)
+		}
+		pos := orderPos[c.AccountID]
+		reason := fmt.Sprintf("按权重轮询排第 %d 位（调度分 %.1f）", pos, cb)
+		if res.RetainedID == c.AccountID {
+			reason = fmt.Sprintf("粘性未超容差保留（第 %d 位）", pos)
+		}
+		b.setDetail(c.AccountID, m1, m2, reason)
+	}
+}
+
+func (b *rankTraceBuilder) displayModeFormula(isFallback bool) (string, string) {
+	if isFallback {
+		return "FallbackOrder", "按目录配置的备源优先顺序依次选择"
+	}
+	mode := ModeDefault
+	if b.policy != nil && b.policy.SelectionMode != "" {
+		mode = b.policy.SelectionMode
+	}
+	switch mode {
+	case ModeWeight:
+		return "ModeWeight", fmt.Sprintf("高优先级优先 → 平滑权重轮询（粘性容差 %d）→ 低错误率优先 → 并发数少优先", b.params.WeightAffinityTolerance)
+	case ModeTTFT:
+		return "ModeTTFT", fmt.Sprintf("高优先级优先 → 冷启探测 → 首字速度分档（容差 %.0f%%）→ 会话亲和 → 低负载优先", b.params.TieEpsilonRatio*100)
+	case ModeTPOT:
+		return "ModeTPOT", fmt.Sprintf("高优先级优先 → 冷启探测 → 吞吐速度分档（容差 %.0f%%）→ 会话亲和 → 低负载优先", b.params.TieEpsilonRatio*100)
+	default:
+		return "ModeDefault", "高优先级优先 → 会话亲和 → 低负载优先 → 低错误率优先 → 随机打散"
+	}
+}
+
+func (b *rankTraceBuilder) build(out *RankOutput, isFallback bool) *RankTrace {
+	mode, formula := b.displayModeFormula(isFallback)
+	cands := make([]TraceCandidate, 0, min(maxTraceCandidates, len(b.all)))
+	seen := make(map[int64]struct{}, maxTraceCandidates)
+
+	appendEntry := func(id int64, status, fallbackReason string) {
+		if len(cands) >= maxTraceCandidates {
+			return
+		}
+		if _, ok := seen[id]; ok {
+			return
+		}
+		seen[id] = struct{}{}
+		entry, has := b.details[id]
+		if !has {
+			c := b.byID[id]
+			entry = TraceCandidate{
+				AccountID: id,
+				Priority:  c.Priority,
+				Metric1:   fmt.Sprintf("%d%%", c.LoadRate),
+				Metric2:   "-",
+				Reason:    fallbackReason,
+			}
+		} else if entry.Reason == "" {
+			entry.Reason = fallbackReason
+		}
+		entry.Status = status
+		cands = append(cands, entry)
+	}
+
+	for i, id := range out.OrderedIDs {
+		st := "backup"
+		if i == 0 {
+			st = "selected"
+		}
+		appendEntry(id, st, "候选队列排序")
+	}
+	for _, id := range out.RescueIDs {
+		appendEntry(id, "backup", "首字超限兜底救援主源")
+	}
+	for _, c := range b.all {
+		if len(cands) >= maxTraceCandidates {
+			break
+		}
+		if _, ok := seen[c.AccountID]; ok {
+			continue
+		}
+		reason := b.excluded[c.AccountID]
+		if reason == "" {
+			reason = "未进入最终候选"
+		}
+		seen[c.AccountID] = struct{}{}
+		cands = append(cands, TraceCandidate{
+			AccountID: c.AccountID,
+			Priority:  c.Priority,
+			Status:    "excluded",
+			Metric1:   fmt.Sprintf("%d%%", c.LoadRate),
+			Metric2:   "-",
+			Reason:    reason,
+		})
+	}
+
+	return &RankTrace{
+		Mode:           mode,
+		Formula:        formula,
+		CandidateCount: len(b.all),
+		Pipeline:       b.pipeline,
+		Candidates:     cands,
+	}
 }
 
 func (e *Engine) snapshot() *Snapshot {

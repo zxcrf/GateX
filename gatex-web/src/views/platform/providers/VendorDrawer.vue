@@ -20,57 +20,66 @@
       </div>
 
       <form id="vendor-form" class="space-y-5" novalidate autocomplete="off" @submit.prevent="next">
-        <section v-show="current || step === 1" data-test="vd-step-1">
-          <div class="grid grid-cols-1 gap-x-4 gap-y-6 sm:grid-cols-2">
-            <div>
-              <label for="vd-preset" class="gx-form-label"><span class="mr-1 text-danger-500" aria-hidden="true">*</span>{{ t('platform.providers.onboard.preset') }}</label>
-              <GxSelect id="vd-preset" :model-value="form.preset || null" :options="presetOptions" :error="!!msg('preset')" searchable data-test="vd-preset" @update:model-value="(v) => onPreset(String(v ?? ''))" />
-              <p v-if="msg('preset')" class="gx-form-error">{{ msg('preset') }}</p>
+        <section v-show="current || step === 1" class="space-y-6" data-test="vd-step-1">
+          <div class="space-y-4">
+            <h4 class="gx-section-title">{{ t('platform.providers.onboard.sectionVendorAuth') }}</h4>
+            <div class="grid grid-cols-1 gap-x-4 gap-y-5 sm:grid-cols-2">
+              <div>
+                <label for="vd-preset" class="gx-form-label"><span class="mr-1 text-danger-500" aria-hidden="true">*</span>{{ t('platform.providers.onboard.preset') }}</label>
+                <GxSelect id="vd-preset" :model-value="form.preset || null" :options="presetOptions" :error="!!msg('preset')" searchable data-test="vd-preset" @update:model-value="(v) => onPreset(String(v ?? ''))" />
+                <p v-if="msg('preset')" class="gx-form-error">{{ msg('preset') }}</p>
+              </div>
+              <GxInput id="vd-name" :model-value="form.name" :label="t('platform.providers.form.name')" :error="msg('name')" required maxlength="100" data-test="vd-name" @update:model-value="onName" />
+              <GxInput id="vd-base-url" v-model="form.base_url" class="sm:col-span-2" :label="t('platform.providers.onboard.baseUrl')" :error="msg('base_url')" required maxlength="500" data-test="vd-base-url" />
+              <GxInput
+                id="vd-api-key"
+                v-model="form.api_key"
+                class="sm:col-span-2"
+                type="password"
+                autocomplete="new-password"
+                :label="t('platform.providers.form.apiKey')"
+                :placeholder="current ? t('platform.providers.form.apiKeyKeep') : undefined"
+                :error="msg('api_key')"
+                :required="!current"
+                maxlength="2000"
+                data-test="vd-api-key"
+              />
+              <div v-if="form.preset && platform === 'openai'">
+                <label for="vd-protocol" class="gx-form-label">{{ t('platform.providers.onboard.protocol') }}</label>
+                <GxSelect id="vd-protocol" v-model="form.openai_protocol" :options="protocolOptions" :searchable="false" data-test="vd-protocol" />
+              </div>
+              <label v-if="form.preset && takesFillMissingUser(platform, form.openai_protocol)" class="gx-check-label sm:col-span-2">
+                <GxToggle v-model="form.fill_missing_user" data-test="vd-fill-user" />
+                {{ t('platform.providers.onboard.fillMissingUser') }}
+              </label>
             </div>
-            <GxInput id="vd-name" :model-value="form.name" :label="t('platform.providers.form.name')" :error="msg('name')" required maxlength="100" data-test="vd-name" @update:model-value="onName" />
-            <GxInput id="vd-base-url" v-model="form.base_url" class="sm:col-span-2" :label="t('platform.providers.onboard.baseUrl')" :error="msg('base_url')" required maxlength="500" data-test="vd-base-url" />
-            <GxInput
-              id="vd-api-key"
-              v-model="form.api_key"
-              class="sm:col-span-2"
-              type="password"
-              autocomplete="new-password"
-              :label="t('platform.providers.form.apiKey')"
-              :placeholder="current ? t('platform.providers.form.apiKeyKeep') : undefined"
-              :error="msg('api_key')"
-              :required="!current"
-              maxlength="2000"
-              data-test="vd-api-key"
-            />
-            <div v-if="form.preset && platform === 'openai'">
-              <label for="vd-protocol" class="gx-form-label">{{ t('platform.providers.onboard.protocol') }}</label>
-              <GxSelect id="vd-protocol" v-model="form.openai_protocol" :options="protocolOptions" :searchable="false" data-test="vd-protocol" />
+          </div>
+
+          <div class="space-y-4 border-t border-border pt-4">
+            <h4 class="gx-section-title">{{ t('platform.providers.onboard.sectionVendorRouting') }}</h4>
+            <div class="grid grid-cols-1 gap-x-4 gap-y-5 sm:grid-cols-2">
+              <div class="grid grid-cols-1 gap-x-4 gap-y-5 sm:col-span-2 sm:grid-cols-3">
+                <GxInput id="vd-priority" v-model="form.priority" :label="t('platform.providers.form.priority')" :error="msg('priority')" inputmode="numeric" required data-test="vd-priority" />
+                <GxInput id="vd-load-factor" v-model="form.load_factor" :label="t('platform.providers.form.loadFactor')" :error="msg('load_factor')" :placeholder="t('platform.providers.onboard.weightDefault')" inputmode="numeric" data-test="vd-load-factor" />
+                <GxInput id="vd-concurrency" v-model="form.concurrency" :label="t('platform.providers.form.concurrency')" :error="msg('concurrency')" inputmode="numeric" required data-test="vd-concurrency" />
+              </div>
+              <div>
+                <label for="vd-region" class="gx-form-label">{{ t('platform.providers.onboard.region') }}</label>
+                <GxSelect id="vd-region" v-model="form.region" :options="regionOptions" :searchable="false" data-test="vd-region" />
+              </div>
+              <div>
+                <label for="vd-tier" class="gx-form-label">{{ t('platform.providers.onboard.performanceTier') }}</label>
+                <GxSelect id="vd-tier" v-model="form.performance_tier" :options="tierOptions" :searchable="false" data-test="vd-tier" />
+              </div>
+              <GxInput id="vd-ttft-p99" v-model="form.ttft_p99_threshold_ms" :label="t('platform.providers.onboard.ttftP99ThresholdMs')" :error="msg('ttft_p99_threshold_ms')" :placeholder="t('platform.providers.onboard.ttftP99Placeholder')" inputmode="numeric" data-test="vd-ttft-p99" />
+              <GxInput id="vd-data-level" v-model="form.max_data_level" :label="t('platform.providers.onboard.maxDataLevel')" :error="msg('max_data_level')" :placeholder="t('platform.providers.onboard.maxDataLevelPlaceholder')" inputmode="numeric" data-test="vd-data-level" />
             </div>
-            <label v-if="form.preset && takesFillMissingUser(platform, form.openai_protocol)" class="gx-check-label sm:col-span-2">
-              <GxToggle v-model="form.fill_missing_user" data-test="vd-fill-user" />
-              {{ t('platform.providers.onboard.fillMissingUser') }}
-            </label>
-            <div class="grid grid-cols-1 gap-x-4 gap-y-6 sm:col-span-2 sm:grid-cols-3">
-              <GxInput id="vd-priority" v-model="form.priority" :label="t('platform.providers.form.priority')" :error="msg('priority')" inputmode="numeric" required data-test="vd-priority" />
-              <GxInput id="vd-load-factor" v-model="form.load_factor" :label="t('platform.providers.form.loadFactor')" :error="msg('load_factor')" :placeholder="t('platform.providers.onboard.weightDefault')" inputmode="numeric" data-test="vd-load-factor" />
-              <GxInput id="vd-concurrency" v-model="form.concurrency" :label="t('platform.providers.form.concurrency')" :error="msg('concurrency')" inputmode="numeric" required data-test="vd-concurrency" />
-            </div>
-            <div>
-              <label for="vd-region" class="gx-form-label">{{ t('platform.providers.onboard.region') }}</label>
-              <GxSelect id="vd-region" v-model="form.region" :options="regionOptions" :searchable="false" data-test="vd-region" />
-            </div>
-            <div>
-              <label for="vd-tier" class="gx-form-label">{{ t('platform.providers.onboard.performanceTier') }}</label>
-              <GxSelect id="vd-tier" v-model="form.performance_tier" :options="tierOptions" :searchable="false" data-test="vd-tier" />
-            </div>
-            <GxInput id="vd-ttft-p99" v-model="form.ttft_p99_threshold_ms" :label="t('platform.providers.onboard.ttftP99ThresholdMs')" :error="msg('ttft_p99_threshold_ms')" :placeholder="t('platform.providers.onboard.ttftP99Placeholder')" inputmode="numeric" data-test="vd-ttft-p99" />
-            <GxInput id="vd-data-level" v-model="form.max_data_level" :label="t('platform.providers.onboard.maxDataLevel')" :error="msg('max_data_level')" :placeholder="t('platform.providers.onboard.maxDataLevelPlaceholder')" inputmode="numeric" data-test="vd-data-level" />
           </div>
         </section>
 
         <section v-show="current || step === 2" :class="['space-y-3', current && 'border-t border-border pt-4']" data-test="vd-step-2">
-          <span v-if="current" class="block text-body font-medium text-fg">{{ t('platform.providers.onboard.models') }}</span>
-          <div class="gx-table-frame overflow-x-auto">
+          <h4 v-if="current" class="gx-section-title">{{ t('platform.providers.onboard.models') }}</h4>
+          <div class="gx-table-frame overflow-x-auto bg-surface">
             <table class="gx-table">
               <thead class="text-left">
                 <tr>

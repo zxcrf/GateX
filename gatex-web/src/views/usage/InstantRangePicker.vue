@@ -39,6 +39,7 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { GxButton } from '@/components/base'
 import { GxIcon } from '@/components/icons'
+import { serverNow } from '@/utils/serverClock'
 import UsagePopover from './UsagePopover.vue'
 import { parseWallSeconds, TEAM_RANGE_MAX_DAYS, wallProblem, wallSeconds, type InstantRange } from './usageFilters'
 
@@ -78,7 +79,7 @@ function norm(raw: string): string {
  * A preset as wall times, both ends inclusive: it ends at the second it is picked (yesterday: the last second
  * before midnight). 近 24 小时 is the open window, resolved when the query is applied and kept while paging.
  */
-function windowOf(p: Preset, now = new Date()): InstantRange {
+function windowOf(p: Preset, now = serverNow()): InstantRange {
   const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate())
   const back = (days: number) => new Date(now.getTime() - days * 86400000)
   switch (p) {

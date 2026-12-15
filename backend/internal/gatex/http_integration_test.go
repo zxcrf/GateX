@@ -207,7 +207,7 @@ func TestNonGenuineAdminRowRejected(t *testing.T) {
 	bob := e.createMember(adm, ta, "bob@example.com", "team_admin")
 	s := e.firstLogin(bob)
 	// someone promotes the synthetic row to admin upstream
-	_, err := e.db.Exec(`UPDATE users SET role='admin' WHERE id=$1`, bob.NativeUserID)
+	_, err := e.db.Exec(`UPDATE gatex_gateway_users SET role='admin' WHERE id=$1`, bob.NativeUserID)
 	require.NoError(t, err)
 	// the (still valid) token now reads as an upstream admin: upstream admin routes accept it ...
 	require.Equal(t, 200, e.do("GET", "/api/v1/admin/ping", s.jwt, nil).Status)
@@ -553,7 +553,7 @@ const complianceKeys = `key LIKE 'admin_compliance_acknowledgement%'`
 func (e *env) adminNative() int64 {
 	e.t.Helper()
 	var id int64
-	require.NoError(e.t, e.db.QueryRow(`SELECT id FROM users WHERE role='admin'`).Scan(&id))
+	require.NoError(e.t, e.db.QueryRow(`SELECT id FROM gatex_gateway_users WHERE role='admin'`).Scan(&id))
 	return id
 }
 

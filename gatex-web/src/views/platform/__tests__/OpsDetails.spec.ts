@@ -219,7 +219,7 @@ describe('运维监控: 错误分布 and 错误明细', () => {
     expect(text('[data-test=ops-errors-codes]')).toContain('状态码：502')
     expect(ops('request-errors').at(-1)!.params).toMatchObject({ status_codes: '502', view: 'errors', error_owner: 'provider' })
     // the owner is a preset: the 更多 panel stays closed (the codes line is not covered), the filter button counts it
-    expect($('[data-test=ops-errors-filters] [data-test=query-filter-more]')!.style.display).toBe('none')
+    expect($('[data-test=ops-errors-filters] [data-test=query-filter-more]')!.getAttribute('data-state')).toBe('closed')
     expect($('[data-test=ops-errors-filters] [data-test=qf-badge]')!.textContent!.trim()).toBe('1')
     // none does: 不计入 SLA (the business-limited 429 of the mock), of no one owner
     openReason('user_limit')

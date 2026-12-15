@@ -4,7 +4,9 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "node scripts/dev-portal.mjs",
+    "build:micro-gatex": "vite build --config vite.gatex-micro.config.ts",
+    "dev:micro-gatex": "vite preview --config vite.gatex-micro.config.ts",
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "vue-tsc --noEmit",
@@ -18,6 +20,8 @@
     "@vueuse/core": "^10.7.0",
     "axios": "1.20.0",
     "pinia": "^2.1.7",
+    "qiankun": "^3.0.0",
+    "reka-ui": "2.12.0",
     "vue": "3.5.43",
     "vue-i18n": "11.4.26",
     "vue-router": "4.6.4"

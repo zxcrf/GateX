@@ -143,7 +143,7 @@ func (e *env) native(email, role string) int64 {
 	e.t.Helper()
 	var id int64
 	require.NoError(e.t, e.db.QueryRow(
-		`INSERT INTO users (email, password_hash, role) VALUES ($1,$2,$3) RETURNING id`,
+		`INSERT INTO gatex_gateway_users (email, password_hash, role) VALUES ($1,$2,$3) RETURNING id`,
 		email, e.hash(fmt.Sprintf("unusable-%d-%s", time.Now().UnixNano(), email)), role).Scan(&id))
 	return id
 }

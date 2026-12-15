@@ -10,6 +10,10 @@ import { getAdminSettings } from '@/api/settings'
 import { FEATURES_RETRY_BASE_MS, useFeaturesStore } from '@/stores/features'
 import { useSessionStore } from '@/stores/session'
 import AppSidebar from '../AppSidebar.vue'
+import { SIDEBAR_COLLAPSED_KEY } from '../sidebarState'
+import type { MenuItem } from '@/navigation/menu'
+import { toMenuItems } from '@/portal/menu'
+import { menuAnswer } from '@/portal/__tests__/menuFixture'
 import { $, $$, captureRequests, loginAs, waitFor } from '../../views/team/__tests__/helpers'
 
 vi.setConfig({ testTimeout: 15000 })
@@ -20,13 +24,13 @@ afterEach(() => {
   cleanup()
 })
 
-async function open(email: string, index = 0, path = '/dashboard', setup?: () => void) {
+async function open(email: string, index = 0, path = '/dashboard', setup?: () => void, menuItems?: MenuItem[]) {
   const { pinia } = await loginAs(email, index)
   setup?.()
   const cap = captureRequests()
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:p(.*)*', component: { template: '<i/>' } }] })
   await router.push(path)
-  mountReal(AppSidebar, { props: { open: true }, global: { plugins: [router, pinia] } })
+  mountReal(AppSidebar, { props: { open: true, ...(menuItems ? { menuItems } : {}) }, global: { plugins: [router, pinia] } })
   await flushPromises()
   // Resolves once the reads the sidebar started have been answered (it sends nothing by itself then).
   const answered = () => useFeaturesStore(pinia).ensure({ admin: email === 'admin@gatex.dev' })
@@ -46,8 +50,9 @@ describe('AppSidebar menu per role (v1-plan section 2)', () => {
   it('a member', async () => {
     await open('bob@gatex.dev', 0)
     expect(sections()).toEqual(['总览', '模型服务', '用量与计费'])
-    expect(labels()).toEqual(['仪表盘', 'API 密钥', '模型目录', '调用明细', '账单 & 充值'])
-    expect($$('nav a').find((a) => a.textContent!.trim() === '模型目录')!.getAttribute('href')).toBe('/catalog')
+    expect(labels()).toEqual(['仪表盘', 'API 密钥', '模型广场', '模型体验', '调用明细', '账单 & 充值'])
+    expect($$('nav a').find((a) => a.textContent!.trim() === '模型广场')!.getAttribute('href')).toBe('/catalog')
+    expect($$('nav a').find((a) => a.textContent!.trim() === '模型体验')!.getAttribute('href')).toBe('/playground')
     // a member's one view is 我的
     expect($$('nav a').find((a) => a.textContent!.trim() === '仪表盘')!.getAttribute('href')).toBe('/dashboard')
   })
@@ -57,7 +62,7 @@ describe('AppSidebar menu per role (v1-plan section 2)', () => {
     expect(sections()).toEqual(['总览', '模型服务', '用量与计费', '团队'])
     // one 仪表盘 entry (no separate 工作台), opening on 团队
     // 限流策略 is the platform administrator's: a team administrator sets a member's limits on 团队管理 → 成员
-    expect(labels()).toEqual(['仪表盘', 'API 密钥', '模型目录', '调用明细', '用量透视', '账单 & 充值', '团队管理', '模型授权'])
+    expect(labels()).toEqual(['仪表盘', 'API 密钥', '模型广场', '模型体验', '调用明细', '用量透视', '账单 & 充值', '团队管理', '模型授权'])
     expect($$('nav a').find((a) => a.textContent!.trim() === '模型授权')!.getAttribute('href')).toBe('/team/model-grants')
     expect($$('nav a').find((a) => a.textContent!.trim() === '仪表盘')!.getAttribute('href')).toBe('/team/dashboard')
     expect($$('[data-test=external-mark]')).toHaveLength(0)
@@ -70,7 +75,7 @@ describe('AppSidebar menu per role (v1-plan section 2)', () => {
     expect(sections()).toEqual(['总览', '模型服务', '用量与计费', '团队', '系统'])
     expect(labels()).toEqual([
       '仪表盘', '运维监控', 'API 密钥',
-      '模型供应商', '模型目录', '资源队列', '调度策略', '限流策略',
+      '模型广场', '模型体验', '模型供应商', '模型管理', '资源队列', '调度策略', '限流策略',
       '调用明细', '用量透视', '账单 & 充值', '套餐订购', 'FinOps',
       '团队管理', '模型授权',
       '用户管理', '公告管理', '审计日志', '用量审计', '系统状态', '系统设置'
@@ -78,7 +83,9 @@ describe('AppSidebar menu per role (v1-plan section 2)', () => {
     const href = (label: string) => $$('nav a').find((a) => a.textContent!.trim() === label)!.getAttribute('href')
     expect(href('仪表盘')).toBe('/platform/dashboard')
     expect(href('运维监控')).toBe('/platform/ops')
-    expect(href('模型目录')).toBe('/platform/models')
+    expect(href('模型广场')).toBe('/catalog')
+    expect(href('模型体验')).toBe('/playground')
+    expect(href('模型管理')).toBe('/platform/models')
     expect(href('资源队列')).toBe('/platform/qos-queues')
     expect(href('调度策略')).toBe('/platform/routing-policies')
     expect(href('公告管理')).toBe('/platform/announcements')
@@ -103,8 +110,8 @@ describe('AppSidebar menu per role (v1-plan section 2)', () => {
     const { answered } = await open('admin@gatex.dev', 0, '/dashboard', () => setMockFlags({ model_plaza_enabled: false, ops_monitoring_enabled: false }))
     await answered()
     await settled()
-    expect(labels()).toHaveLength(21)
-    expect(labels()).toEqual(expect.arrayContaining(['运维监控', '模型目录', '系统设置']))
+    expect(labels()).toHaveLength(23)
+    expect(labels()).toEqual(expect.arrayContaining(['运维监控', '模型广场', '模型体验', '模型管理', '系统设置']))
   })
 })
 
@@ -294,10 +301,156 @@ describe('AppSidebar highlight', () => {
     expect(link().getAttribute('href')).toBe('/team/dashboard')
   })
 
-  it('团队管理 is highlighted on both of its pages', async () => {
+  it('团队管理 is highlighted on both of its pages, and 模型广场 stays highlighted on detail pages', async () => {
     await open('alice@gatex.dev', 0, '/team/members')
     const link = $$('nav a').find((a) => a.textContent!.trim() === '团队管理')!
     expect(link.className).toContain('nav-link-active')
     expect($('nav a[href="/team/teams"]')).not.toBeNull()
+
+    cleanup()
+    await open('bob@gatex.dev', 0, '/catalog/qwen3-0-6b')
+    const plaza = $$('nav a').find((a) => a.textContent!.trim() === '模型广场')!
+    expect(plaza.className).toContain('nav-link-active')
+  })
+})
+
+describe('AppSidebar menu injection', () => {
+  const injected = toMenuItems(menuAnswer('platform_admin'))
+
+  it('uses resolved Portal labels while standalone entries keep using their translation keys', async () => {
+    await open('admin@gatex.dev', 0, '/dashboard', undefined, [
+      {
+        key: 'dynamic', labelKey: 'nav.notFound', label: '动态分组', icon: 'grid', children: [
+          { key: 'resolved', labelKey: 'nav.notFound', label: '服务器名称', icon: 'home', to: '/resolved' },
+          { key: 'standalone', labelKey: 'nav.keys', icon: 'key', to: '/standalone' }
+        ]
+      }
+    ])
+    expect(sections()).toEqual(['动态分组'])
+    expect(labels()).toEqual(['服务器名称', 'API 密钥'])
+  })
+
+  it('uses only the supplied menu without changing the default navigation', async () => {
+    await open('admin@gatex.dev', 0, '/app/gatex/keys', undefined, injected)
+
+    expect(labels()).toEqual([
+      '仪表盘', '运维监控', 'API 密钥',
+      '模型广场', '模型体验', '模型供应商', '模型管理', '资源队列', '调度策略', '限流策略',
+      '调用明细', '用量透视', '账单 & 充值', '套餐订购', 'FinOps',
+      'GPU 实例', '实例模板', '存储', '存储类型', 'SSH 公钥',
+      '模型库', '模型部署', '模型调试', '推理后端', '缓存服务', '模型文件', '推理池', '参数调优',
+      '压测任务', '能力测评', '测试报告', '模型端点', '数据集', '测试方案', 'Tokenizer', '主机体检', '算子追踪',
+      'GPU 利用率', '集群', '节点', 'GPU',
+      '团队管理', '模型授权',
+      '用户管理', '公告管理', '审计日志', '用量审计', '系统状态', '系统设置', '算力配置', 'Higress 迁移'
+    ])
+    expect($$('nav a').every((a) => a.getAttribute('href')!.startsWith('/app/'))).toBe(true)
+    expect($('nav a[href="/app/aistack/admin/model-library"]')).not.toBeNull()
+  })
+
+  it('keeps the dashboard entry active on team and platform dashboard views', async () => {
+    for (const path of ['/app/gatex/team/dashboard', '/app/gatex/platform/dashboard']) {
+      cleanup()
+      await open('admin@gatex.dev', 0, path, undefined, injected)
+      const dashboard = $$('nav a').find((a) => a.textContent!.trim() === '仪表盘')!
+      expect(dashboard.className, path).toContain('nav-link-active')
+    }
+  })
+
+  it('an AIStack page under another entry\'s path lights only its own entry (longest prefix wins)', async () => {
+    const active = () => $$('nav a.nav-link-active').map((a) => a.textContent!.trim())
+    const cases: [string, string][] = [
+      ['/app/aistack/admin/models', '模型部署'],
+      ['/app/aistack/admin/models/7/metrics', '模型部署'],
+      ['/app/aistack/admin/models/benchmark', '压测任务'],
+      ['/app/aistack/admin/models/benchmark/12', '压测任务'],
+      ['/app/aistack/admin/models/evaluations', '能力测评'],
+      ['/app/aistack/admin/models/benchmark-reports', '测试报告'],
+      ['/app/aistack/admin/models/benchmark-library/datasets', '数据集'],
+      ['/app/aistack/admin/clusters', '集群'],
+      ['/app/aistack/admin/clusters/host-checks', '主机体检'],
+      ['/app/aistack/admin/clusters/operator-tracing', '算子追踪']
+    ]
+    for (const [path, label] of cases) {
+      cleanup()
+      await open('admin@gatex.dev', 0, path, undefined, injected)
+      expect(active(), path).toEqual([label])
+    }
+  })
+})
+
+describe('AppSidebar menu skeleton while the Portal menu loads', () => {
+  it('shows the skeleton while loading with no entries, and the real menu once entries arrive', async () => {
+    const { pinia } = await loginAs('admin@gatex.dev', 0)
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:p(.*)*', component: { template: '<i/>' } }] })
+    await router.push('/dashboard')
+    const injected = toMenuItems(menuAnswer('platform_admin'))
+    const wrapper = mountReal(AppSidebar, { props: { open: true, loading: true, menuItems: [] }, global: { plugins: [router, pinia] } })
+    await flushPromises()
+
+    const skeleton = $('[data-test=sidebar-skeleton]')
+    expect(skeleton).not.toBeNull()
+    // three groups in the rhythm of the real menu: each a title bar, then 2-3 rows of icon + text
+    // (3+2+3 rows); expanded that is 3 title bars + 8 rows x (icon + bar) = 19 placeholders
+    expect(skeleton!.querySelectorAll('[data-test=sidebar-skeleton-group]')).toHaveLength(3)
+    expect(skeleton!.querySelectorAll('.gx-skeleton')).toHaveLength(19)
+    expect(skeleton!.querySelectorAll('.gx-skeleton[style*="20px"]')).toHaveLength(8) // one icon block per row
+    expect($$('nav a')).toHaveLength(0)
+
+    await wrapper.setProps({ loading: false, menuItems: injected })
+    await flushPromises()
+    expect($('[data-test=sidebar-skeleton]')).toBeNull()
+    expect(sections()).toEqual(injected.map((s) => s.label!))
+    expect(labels().length).toBeGreaterThan(0)
+    wrapper.unmount()
+  })
+
+  it('a collapsed rail shows icon blocks only', async () => {
+    const { pinia } = await loginAs('admin@gatex.dev', 0)
+    localStorage.setItem(SIDEBAR_COLLAPSED_KEY, '1')
+    try {
+      const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:p(.*)*', component: { template: '<i/>' } }] })
+      await router.push('/dashboard')
+      mountReal(AppSidebar, { props: { open: true, loading: true, menuItems: [] }, global: { plugins: [router, pinia] } })
+      await flushPromises()
+
+      expect($('aside')!.getAttribute('data-collapsed')).toBe('true')
+      const skeleton = $('[data-test=sidebar-skeleton]')!
+      // one icon block per placeholder row, no group titles and no text bars
+      expect(skeleton.querySelectorAll('.gx-skeleton')).toHaveLength(8)
+      expect(skeleton.querySelectorAll('[data-test=sidebar-skeleton-group]')).toHaveLength(3)
+      // the logo row is untouched by the skeleton
+      expect($('[data-test=sidebar-logo]')).not.toBeNull()
+    } finally {
+      localStorage.removeItem(SIDEBAR_COLLAPSED_KEY)
+    }
+  })
+
+  it('softens the loading skeleton on its own class, not on the shared .gx-skeleton', async () => {
+    const { pinia } = await loginAs('admin@gatex.dev', 0)
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:p(.*)*', component: { template: '<i/>' } }] })
+    await router.push('/dashboard')
+    mountReal(AppSidebar, { props: { open: true, loading: true, menuItems: [] }, global: { plugins: [router, pinia] } })
+    await flushPromises()
+
+    // the gentler tone (opacity, slow blur sweep) lives on the sidebar's own wrapper class, so the
+    // shared .gx-skeleton keeps its default look everywhere else
+    const skeleton = $('[data-test=sidebar-skeleton]')!
+    expect(skeleton.classList.contains('sidebar-skeleton')).toBe(true)
+    expect(skeleton.classList.contains('gx-skeleton')).toBe(false)
+  })
+
+  it('no skeleton once items exist, even while still loading (an in-flight refresh)', async () => {
+    const { pinia } = await loginAs('admin@gatex.dev', 0)
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:p(.*)*', component: { template: '<i/>' } }] })
+    await router.push('/dashboard')
+    const wrapper = mountReal(AppSidebar, {
+      props: { open: true, loading: true, menuItems: toMenuItems(menuAnswer('team_member')) },
+      global: { plugins: [router, pinia] }
+    })
+    await flushPromises()
+    expect($('[data-test=sidebar-skeleton]')).toBeNull()
+    expect(sections()).toEqual(['总览', '模型服务', '用量与计费'])
+    wrapper.unmount()
   })
 })

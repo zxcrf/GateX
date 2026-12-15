@@ -6,7 +6,7 @@
     <div class="w-[190px] max-w-full">
       <GxSelect :model-value="filters.groupId ?? 0" :options="groupOptions" :aria-label="t('ops.group')" data-test="ops-group" @update:model-value="(v) => emit('update:filters', { ...filters, groupId: typeof v === 'number' && v > 0 ? v : null })" />
     </div>
-    <Segmented :model-value="filters.range" :options="rangeOptions" :label="t('ops.window')" data-test="ops-range" @update:model-value="pickRange" />
+    <Segmented size="md" :model-value="filters.range" :options="rangeOptions" :label="t('ops.window')" data-test="ops-range" @update:model-value="pickRange" />
     <!-- The custom window is named beside the switch (wrapping on a narrow screen), not inside its button. -->
     <span v-if="filters.range === 'custom' && filters.start && filters.end" class="max-w-full text-caption tabular-nums text-fg-muted" data-test="ops-custom-range">{{ bucketLabel(filters.start, true) }} ~ {{ bucketLabel(filters.end, true) }}</span>
 

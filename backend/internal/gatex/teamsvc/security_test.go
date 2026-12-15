@@ -412,7 +412,7 @@ func TestDriftedPlatformAdminRowIsNeverDemoted(t *testing.T) {
 	bg := context.Background()
 	newTree(e)
 	root := e.detail(e.mustMemberOf(e.adminNID))
-	_, err := e.db.Exec(`UPDATE users SET email = 'drifted@aistack.gatex' WHERE id = $1`, e.adminNID)
+	_, err := e.db.Exec(`UPDATE gatex_gateway_users SET email = 'drifted@aistack.gatex' WHERE id = $1`, e.adminNID)
 	require.NoError(t, err)
 
 	// the reviewer's sequence: a no-op "enable", then a "disable"
@@ -461,7 +461,7 @@ func TestDriftedPlatformAdminRowIsNeverDemoted(t *testing.T) {
 	// a healthy platform admin is not an anomaly
 	_, err = e.db.Exec(`UPDATE gatex_users SET status = 'active', disabled_reason = NULL WHERE id = $1`, root.GatexUserID)
 	require.NoError(t, err)
-	_, err = e.db.Exec(`UPDATE users SET email = 'admin@aistack.gatex' WHERE id = $1`, e.adminNID)
+	_, err = e.db.Exec(`UPDATE gatex_gateway_users SET email = 'admin@aistack.gatex' WHERE id = $1`, e.adminNID)
 	require.NoError(t, err)
 	rep, err = e.svc.Reconcile(bg, e.rootAdm, e.root.Path)
 	require.NoError(t, err)

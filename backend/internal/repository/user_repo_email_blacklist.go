@@ -24,7 +24,7 @@ WITH probes AS (
 	SELECT id, email, username,
 		split_part(RTRIM(LOWER(TRIM(email)), '.'), '@', 1) AS local_part,
 		split_part(RTRIM(LOWER(TRIM(email)), '.'), '@', 2) AS domain_part
-	FROM users
+	FROM gatex_gateway_users
 	WHERE deleted_at IS NULL AND status = $2 AND role <> $3
 )
 SELECT c.id, c.email, c.username
@@ -113,7 +113,7 @@ func (r *userRepository) BatchDisableUsers(ctx context.Context, userIDs []int64)
 
 func batchDisableUserRows(ctx context.Context, exec sqlQueryExecutor, userIDs []int64) ([]int64, error) {
 	rows, err := exec.QueryContext(ctx, `
-UPDATE users SET status = $1, updated_at = NOW()
+UPDATE gatex_gateway_users SET status = $1, updated_at = NOW()
 WHERE id = ANY($2) AND deleted_at IS NULL AND role <> $3 AND status <> $1
 RETURNING id`, service.StatusDisabled, pq.Array(userIDs), service.RoleAdmin)
 	if err != nil {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { parseForwardList } from '@/session/__tests__/forwardList'
 import { routes } from '../routes'
+import { menu } from '@/navigation/menu'
 
 // Prefixes the Go server forwards to the /console/ SPA (parsed from gatex_routes.go), plus the
 // console mount itself and the static guard script directory.
@@ -23,7 +24,19 @@ describe('routes', () => {
     }
   })
 
+  it('registers Portal menu management for platform admins without adding it to the standalone menu', () => {
+    const route = routes.find((r) => r.path === '/platform/portal-menus')
+    expect(route?.name).toBe('platform-portal-menus')
+    expect(route?.meta).toMatchObject({ titleKey: 'nav.portalMenuManagement', access: 'member', roles: ['platform_admin'], layout: 'app' })
+    expect(route?.component).toBeTypeOf('function')
+    expect(JSON.stringify(menu)).not.toContain('/platform/portal-menus')
+  })
+
   it('registers /_showcase only in dev builds', () => {
     expect(routes.some((r) => r.path === '/_showcase')).toBe(import.meta.env.DEV)
+  })
+
+  it('no longer registers the loading-variants picker', () => {
+    expect(routes.some((r) => r.path === '/dev/loading-variants')).toBe(false)
   })
 })

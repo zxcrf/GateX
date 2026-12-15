@@ -17,6 +17,8 @@ export interface PublicSettingsLite {
   allow_user_view_error_requests?: boolean
   /** The IANA zone of the server (dto.PublicSettings.ServerTimezone): the zone upstream cuts its days and keys its buckets in. */
   server_timezone?: string
+  /** Public API Base URL configured on the server, used for client call examples. */
+  api_base_url?: string
 }
 
 export async function getPublicSettings(signal?: AbortSignal): Promise<PublicSettingsLite> {

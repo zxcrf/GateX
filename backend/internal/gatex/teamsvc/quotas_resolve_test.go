@@ -230,7 +230,7 @@ func TestResolveNativeUsers(t *testing.T) {
 	require.ErrorIs(t, err, teamsvc.ErrPurgeIncomplete)
 	// An upstream user GateX does not manage.
 	var stranger int64
-	require.NoError(t, k.db.QueryRow(`INSERT INTO users (email, password_hash, role) VALUES ('stranger@upstream.test', 'x', 'user') RETURNING id`).Scan(&stranger))
+	require.NoError(t, k.db.QueryRow(`INSERT INTO gatex_gateway_users (email, password_hash, role) VALUES ('stranger@upstream.test', 'x', 'user') RETURNING id`).Scan(&stranger))
 	_, err = k.db.Exec(`UPDATE gatex_users SET display_name = 'Al Example' WHERE email = 'al@example.com'`)
 	require.NoError(t, err)
 	alPerson, err := k.st.GetUserByEmail(bg, "al@example.com")
@@ -300,7 +300,7 @@ func TestSearchNativeUsers(t *testing.T) {
 	_, err = k.db.Exec(`UPDATE gatex_users SET display_name = 'Al Example' WHERE email = 'al@example.com'`)
 	require.NoError(t, err)
 	var stranger int64
-	require.NoError(t, k.db.QueryRow(`INSERT INTO users (email, username, password_hash, role) VALUES ('stranger@upstream.test', 'console_zhang', 'x', 'user') RETURNING id`).Scan(&stranger))
+	require.NoError(t, k.db.QueryRow(`INSERT INTO gatex_gateway_users (email, username, password_hash, role) VALUES ('stranger@upstream.test', 'console_zhang', 'x', 'user') RETURNING id`).Scan(&stranger))
 
 	ids := func(rows []store.NativeUserMatch) []int64 {
 		out := make([]int64, len(rows))

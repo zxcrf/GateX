@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -44,11 +45,18 @@ var gatexFS embed.FS
 type GateXFrontendServer struct {
 	console *FrontendServer
 	app     *FrontendServer // nil in degraded mode (no gatexdist/index.html)
+	// portal is the Portal entry (gatexdist/portal/index.html, gatex-web's second entry): it
+	// answers / and /app/* at the site root whatever the context path, because the embedded apps'
+	// routes are /app/gatex/* and /app/aistack/*. nil when the build has no Portal.
+	portal *FrontendServer
 	// consoleEnabled serves /console/*; off, it answers 404. Degraded mode serves
 	// the console regardless (it is then the only UI).
 	consoleEnabled bool
 	// contextPath is "/" or "/gatex" (no trailing slash).
 	contextPath string
+	// portalContextPath is the derived Portal base prefix (e.g. "/portal") when
+	// PORTAL_CONTEXT_PATH/AISTACK_CONTEXT_PATH activate the composed-prefix scheme; "" otherwise.
+	portalContextPath string
 }
 
 // NewGateXFrontendServer builds the dual-SPA server from the embedded dist and gatexdist trees.
@@ -81,12 +89,97 @@ func newGateXFrontendServer(consoleFS, appFS fs.FS, settings PublicSettingsProvi
 	if err != nil {
 		return nil, err
 	}
+	if portalCtx, aistackCtx, enabled := portalPathOverrides(); enabled {
+		s.portalContextPath = portalCtx
+		if base, readErr := fs.ReadFile(appFS, "portal.config.json"); readErr == nil {
+			if derived, deriveErr := derivePortalConfig(base, contextPath, portalCtx, aistackCtx); deriveErr == nil {
+				appFS = withPortalConfigOverride(appFS, derived)
+			}
+		}
+	}
 	app, err := newFrontendServerFromFS(appFS, settings, overrideRoot, nil)
 	if err != nil {
 		return nil, err
 	}
 	s.app = app
+	if _, err := fs.Stat(appFS, portalIndex); err == nil {
+		portalFS, err := fs.Sub(appFS, path.Dir(portalIndex))
+		if err != nil {
+			return nil, err
+		}
+		// Only its index.html is served from here; its assets are the app's (/<context>/assets/).
+		if s.portal, err = newFrontendServerFromFS(portalFS, settings, filepath.Join(overrideRoot, "portal"), nil); err != nil {
+			return nil, err
+		}
+	}
 	return s, nil
+}
+
+const portalIndex = "portal/index.html"
+
+// portalCSP is the Portal page's policy, derived from the configured one. qiankun 3 runs the
+// embedded apps from blob: URLs and injects an inline import map without a nonce
+// (@qiankunjs/sandbox README, "Content Security Policy"), so script-src drops its nonce (a nonce
+// would make browsers ignore 'unsafe-inline') and gains 'unsafe-inline' and blob:; style-src
+// gains blob: for the isolated stylesheets. 'unsafe-eval' is not needed. Only the Portal page
+// gets this; the GateX app's own pages keep the configured policy.
+func portalCSP(csp string) string {
+	parts := strings.Split(csp, ";")
+	for i, p := range parts {
+		fields := strings.Fields(p)
+		if len(fields) == 0 {
+			continue
+		}
+		switch strings.ToLower(fields[0]) {
+		case "script-src":
+			kept := []string{fields[0]}
+			for _, f := range fields[1:] {
+				if !strings.HasPrefix(f, "'nonce-") {
+					kept = append(kept, f)
+				}
+			}
+			fields = withSources(kept, "'unsafe-inline'", "blob:")
+		case "style-src":
+			fields = withSources(fields, "blob:")
+		default:
+			continue
+		}
+		parts[i] = strings.Join(fields, " ")
+		if i > 0 {
+			parts[i] = " " + parts[i]
+		}
+	}
+	return strings.Join(parts, ";")
+}
+
+func withSources(fields []string, add ...string) []string {
+	for _, a := range add {
+		present := false
+		for _, f := range fields[1:] {
+			if f == a {
+				present = true
+				break
+			}
+		}
+		if !present {
+			fields = append(fields, a)
+		}
+	}
+	return fields
+}
+
+// isPortalPath reports whether a page request belongs to the Portal: the authored /app and below,
+// the derived portal context (e.g. /portal) when the composed-prefix scheme is enabled, and the site
+// root unless the GateX app itself lives there.
+func (s *GateXFrontendServer) isPortalPath(p string) bool {
+	if p == "/app" || strings.HasPrefix(p, "/app/") {
+		return true
+	}
+	if s.portalContextPath != "" && s.portalContextPath != "/" &&
+		(p == s.portalContextPath || strings.HasPrefix(p, s.portalContextPath+"/")) {
+		return true
+	}
+	return p == "/" && s.contextPath != "/" && s.contextPath != ""
 }
 
 func newFrontendServerFromFS(distFS fs.FS, settings PublicSettingsProvider, overrideDir string, transform func([]byte) []byte) (*FrontendServer, error) {
@@ -134,6 +227,7 @@ func (s *GateXFrontendServer) InvalidateCache() {
 	}
 	s.console.InvalidateCache()
 	s.app.InvalidateCache()
+	s.portal.InvalidateCache()
 }
 
 // Middleware returns the Gin middleware handler.
@@ -190,6 +284,15 @@ func (s *GateXFrontendServer) Middleware() gin.HandlerFunc {
 				c.Abort()
 				return
 			}
+		}
+
+		if m := c.Request.Method; s.portal != nil && (m == http.MethodGet || m == http.MethodHead) && s.isPortalPath(path) {
+			h := c.Writer.Header()
+			if csp := h.Get("Content-Security-Policy"); csp != "" {
+				h.Set("Content-Security-Policy", portalCSP(csp))
+			}
+			s.portal.serveIndexHTML(c)
+			return
 		}
 
 		if appHandler == nil {

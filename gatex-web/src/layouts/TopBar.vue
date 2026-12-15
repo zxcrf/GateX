@@ -32,6 +32,8 @@ import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { GxTooltip } from '@/components/base'
 import { GxIcon } from '@/components/icons'
+import { menuDescriptionFor } from '@/portal/menu'
+import { usePortalMenuStore } from '@/portal/menuStore'
 import AnnouncementBell from './AnnouncementBell.vue'
 import UserMenu from './UserMenu.vue'
 
@@ -39,10 +41,13 @@ const emit = defineEmits<{ (e: 'toggle-menu'): void }>()
 
 const { t, te } = useI18n()
 const route = useRoute()
+const portalMenu = usePortalMenuStore()
 
-const title = computed(() => (route.meta.titleKey ? t(route.meta.titleKey) : ''))
+const title = computed(() => route.meta.title ?? (route.meta.titleKey ? t(route.meta.titleKey) : ''))
 /** The page's one-line description (AIStack TITLES subtitle), shown as the ⓘ tooltip next to the title. */
 const description = computed(() => {
+  const menuDesc = menuDescriptionFor(portalMenu.entries, route.path)
+  if (menuDesc) return menuDesc
   const key = route.meta.descKey ?? (route.meta.titleKey ? route.meta.titleKey.replace(/^nav\./, 'navDesc.') : '')
   return key && te(key) ? t(key) : ''
 })

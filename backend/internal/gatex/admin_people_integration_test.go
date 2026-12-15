@@ -65,7 +65,7 @@ func (p *peopleEnv) upstream(s *session) int {
 func (p *peopleEnv) hash(native int64) string {
 	p.t.Helper()
 	var h string
-	require.NoError(p.t, p.db.QueryRow(`SELECT password_hash FROM users WHERE id = $1`, native).Scan(&h))
+	require.NoError(p.t, p.db.QueryRow(`SELECT password_hash FROM gatex_gateway_users WHERE id = $1`, native).Scan(&h))
 	return h
 }
 
@@ -89,7 +89,7 @@ func (p *peopleEnv) refused(method, path string) {
 
 func TestAdminUserMemberships(t *testing.T) {
 	p := newPeopleEnv(t)
-	_, err := p.db.Exec(`UPDATE users SET balance = 12.5 WHERE id = $1`, p.bobB.NativeUserID)
+	_, err := p.db.Exec(`UPDATE gatex_gateway_users SET balance = 12.5 WHERE id = $1`, p.bobB.NativeUserID)
 	require.NoError(t, err)
 	path := fmt.Sprintf("/admin/users/%d/memberships", p.bobA.PersonID)
 
@@ -239,7 +239,7 @@ func TestAdminUserForceLogout(t *testing.T) {
 		require.NotEqual(t, before[n], p.hash(n), "row %d", n)
 	}
 	// Nothing was disabled or removed.
-	require.Equal(t, 2, p.count(`SELECT COUNT(*) FROM gatex_members m JOIN users u ON u.id = m.native_user_id
+	require.Equal(t, 2, p.count(`SELECT COUNT(*) FROM gatex_members m JOIN gatex_gateway_users u ON u.id = m.native_user_id
 WHERE m.gatex_user_id = $1 AND m.status = 'active' AND u.status = 'active'`, p.bobA.PersonID))
 	require.Equal(t, 1, p.count(`SELECT COUNT(*) FROM gatex_users WHERE id = $1 AND status = 'active' AND NOT must_change_password`, p.bobA.PersonID))
 
@@ -279,7 +279,7 @@ func TestAdminUserForceLogoutOnPlatformAdmin(t *testing.T) {
 	var person int64
 	require.NoError(t, e.db.QueryRow(`SELECT gatex_user_id FROM gatex_members WHERE id = $1`, adm.memberID).Scan(&person))
 	var before string
-	require.NoError(t, e.db.QueryRow(`SELECT password_hash FROM users WHERE id = $1`, adm.native).Scan(&before))
+	require.NoError(t, e.db.QueryRow(`SELECT password_hash FROM gatex_gateway_users WHERE id = $1`, adm.native).Scan(&before))
 
 	// The per-membership endpoint refuses this row.
 	one := e.do("POST", fmt.Sprintf("%s/team/members/%d/force-logout", base, adm.memberID), adm.jwt, nil)
@@ -295,7 +295,7 @@ func TestAdminUserForceLogoutOnPlatformAdmin(t *testing.T) {
 	_, err := e.auth.RefreshTokenPair(context.Background(), adm.refresh)
 	require.Error(t, err, "the admin row's refresh sessions are revoked")
 	var after, role, status string
-	require.NoError(t, e.db.QueryRow(`SELECT password_hash, role, status FROM users WHERE id = $1`, adm.native).Scan(&after, &role, &status))
+	require.NoError(t, e.db.QueryRow(`SELECT password_hash, role, status FROM gatex_gateway_users WHERE id = $1`, adm.native).Scan(&after, &role, &status))
 	require.Equal(t, []string{before, "admin", "active"}, []string{after, role, status})
 	// The already issued access token lives until it expires (admin_row_untouched).
 	require.Equal(t, 200, e.do("GET", base+"/admin/users", adm.jwt, nil).Status)

@@ -174,7 +174,10 @@ func validateJWTForAdmin(
 	auditService *service.AuditLogService,
 ) bool {
 	// 验证 JWT token
-	claims, err := authService.ValidateToken(token)
+	claims, shared, ok, err := gatexValidateToken(c, authService, token) // GATEX-HOOK: the sign-in shared with AIStack
+	if !ok {
+		return false
+	}
 	if err != nil {
 		if errors.Is(err, service.ErrTokenExpired) {
 			AbortWithError(c, 401, "TOKEN_EXPIRED", "Token has expired")
@@ -202,7 +205,7 @@ func validateJWTForAdmin(
 	}
 
 	// 校验 TokenVersion，确保管理员改密后旧 token 失效
-	if claims.TokenVersion != user.TokenVersion {
+	if !shared && claims.TokenVersion != user.TokenVersion { // GATEX-HOOK: !shared
 		AbortWithError(c, 401, "TOKEN_REVOKED", "Token has been revoked (password changed)")
 		return false
 	}

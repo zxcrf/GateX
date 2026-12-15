@@ -26,22 +26,19 @@ func TestTreeCheckCoversChildrenOfChangedRow(t *testing.T) {
 	tm := e.team(a.ID, "mid")
 	c1 := e.team(tm.ID, "kid1")
 	c2 := e.team(tm.ID, "kid2")
-	_ = c1
 
 	// The reviewer's statement: re-parent + rewrite only the row itself.
 	q := `UPDATE gatex_teams SET parent_id = $2, path = $3 || id || '/', depth = 2 WHERE id = $1`
-	_, err := e.db.ExecContext(ctx, q, tm.ID, b.ID, b.Path)
-	require.Equal(t, "gatex_teams_path_consistent", store.Constraint(err))
-	require.ErrorIs(t, store.MapErr(err), domain.ErrInvalidPath)
-	got, err := e.st.GetTeamByIDRaw(ctx, tm.ID)
-	require.NoError(t, err)
-	require.Equal(t, a.ID, *got.ParentID, "rejected statement left no trace")
-
-	// Soft-deleted children count as well (MoveTeam rewrites them).
+	// The database carries the descendants along, soft-deleted ones too.
 	require.NoError(t, e.st.SoftDeleteTeam(ctx, c1.ID))
-	require.NoError(t, e.st.SoftDeleteTeam(ctx, c2.ID))
-	_, err = e.db.ExecContext(ctx, q, tm.ID, b.ID, b.Path)
-	require.Equal(t, "gatex_teams_path_consistent", store.Constraint(err))
+	_, err := e.db.ExecContext(ctx, q, tm.ID, b.ID, b.Path)
+	require.NoError(t, err)
+	for _, c := range []int64{c1.ID, c2.ID} {
+		got, err := e.st.GetTeamByIDRaw(ctx, c)
+		require.NoError(t, err)
+		require.Equal(t, domain.ChildPath(domain.ChildPath(b.Path, tm.ID), c), got.Path)
+	}
+	require.NoError(t, e.st.MoveTeam(ctx, tm.ID, a.ID))
 
 	// A raw rewrite of the whole subtree in one statement is consistent and passes
 	// (mid keeps depth 2: both parents sit at depth 1).

@@ -60,7 +60,12 @@ sed "s|image: $REG/|image: |" "$START/gatex-k8s.yaml" \
   > "$WORK/start/gatex-k8s.yaml"
 (cd "$WORK/start" && KUBE_CONTEXT=$CTX YES=1 ./deploy.sh)
 
-admins=$("${K[@]}" exec gatex-postgres-0 -c postgres -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "SELECT count(*) FROM users WHERE role = '"'"'admin'"'"'"')
+# The gateway accounts are gatex_gateway_users since gatex_0032; a previous release still calls them users.
+admins=$("${K[@]}" exec -i gatex-postgres-0 -c postgres -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tA' <<'SQL'
+SELECT (xpath('/row/c/text()', query_to_xml(format('SELECT count(*) AS c FROM %s WHERE role = %L',
+  coalesce(to_regclass('gatex_gateway_users')::text, 'users'), 'admin'), false, true, '')))[1]::text;
+SQL
+)
 [ "$admins" = 1 ] || fail "expected exactly 1 admin after 3 pods started at once, found $admins"
 # Final status after redirects: since the context path (default /gatex), "/" answers 302 to /gatex/.
 for path in / /api/v1/gatex/auth/login-options; do

@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -45,6 +46,8 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 		zap.Int64("api_key_id", apiKey.ID),
 		zap.Any("group_id", apiKey.GroupID),
 	)
+	callTraceCol, flushCallTrace := attachGatexCallTrace(c, subject.UserID, apiKey.ID, apiKey.GroupID)
+	defer flushCallTrace()
 
 	if !h.ensureResponsesDependencies(c, reqLog) {
 		return
@@ -76,8 +79,10 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 		return
 	}
 	reqModel := modelResult.String()
+	callTraceCol.SetRequestedModel(reqModel)
 	ensureCompositeTargetPlatform(c, apiKey, reqModel)
 	if !openAICompatibleTextTargetAllowed(c, apiKey, reqModel) {
+		recordGatexStage1(callTraceCol, c, apiKey, reqModel, service.ChannelMappingResult{}, EndpointChatCompletions, time.Since(requestStart).Milliseconds(), "复合分组不支持该模型/端点")
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Model is not supported by this OpenAI-compatible endpoint for composite groups")
 		return
 	}
@@ -106,17 +111,26 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 	setOpsRequestContext(c, reqModel, reqStream)
 	setOpsEndpointContext(c, "", int16(service.RequestTypeFromLegacy(reqStream, false)))
 
-	if decision := h.checkSecurityAudit(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIChat, reqModel, body); decision != nil && !decision.AllowNextStage {
+	stage1PreAuditMs := time.Since(requestStart).Milliseconds()
+	recordGatexStage1(callTraceCol, c, apiKey, reqModel, service.ChannelMappingResult{}, EndpointChatCompletions, stage1PreAuditMs, "")
+
+	auditStart := time.Now()
+	decision := h.checkSecurityAudit(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIChat, reqModel, body)
+	recordGatexStage2Audit(callTraceCol, decision, time.Since(auditStart).Milliseconds())
+	if decision != nil && !decision.AllowNextStage {
 		h.openAISecurityAuditError(c, decision)
 		return
 	}
 	if h.rejectIfCyberSessionBlocked(c, apiKey, body, reqModel, cyberBlockFormatChat) {
+		recordGatexStage2Cyber(callTraceCol)
 		return
 	}
 
 	// 解析渠道级模型映射
+	mapStart := time.Now()
 	channelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
 	forwardModel := openAIChannelForwardModel(channelMapping, reqModel)
+	recordGatexStage1(callTraceCol, c, apiKey, reqModel, channelMapping, EndpointChatCompletions, stage1PreAuditMs+time.Since(mapStart).Milliseconds(), "")
 
 	if h.errorPassthroughService != nil {
 		service.BindErrorPassthroughService(c, h.errorPassthroughService)
@@ -139,6 +153,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 	}()
 
 	if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKey)); err != nil {
+		recordGatexBillingCheck(callTraceCol, false, err, "账户/订阅资格预检")
 		reqLog.Info("openai_chat_completions.billing_eligibility_check_failed", zap.Error(err))
 		status, code, message, retryAfter := billingErrorDetails(err)
 		if retryAfter > 0 {
@@ -151,6 +166,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 	// 余额模式在途预留：防止并发请求在预检时看到同一份余额而集体透支。
 	inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(reqModel, body))
 	if err != nil {
+		recordGatexBillingCheck(callTraceCol, false, err, "余额在途预留")
 		reqLog.Info("openai_chat_completions.inflight_reservation_rejected", zap.Error(err))
 		status, code, message, retryAfter := billingErrorDetails(err)
 		if retryAfter > 0 {
@@ -159,6 +175,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 		h.handleStreamingAwareError(c, status, code, message, streamStarted)
 		return
 	}
+	recordGatexBillingCheck(callTraceCol, true, nil, "资格与在途余额预检")
 	defer inflightRelease()
 
 	sessionHash := h.gatewayService.GenerateSessionHash(c, body)
@@ -204,8 +221,11 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 
 	for {
 		if failoverClientGone(c) {
+			callTraceCol.SetShortCircuit("客户端连接已断开")
 			return
 		}
+		crossModelActive := !strings.EqualFold(reqModel, originModel)
+		poolLabel := gatexAttemptPoolLabel(c, crossModelActive)
 		reqLog.Debug("openai_chat_completions.account_selecting", zap.Int("excluded_account_count", len(failedAccountIDs)))
 		selection, scheduleDecision, err := h.gatewayService.SelectAccountWithSchedulerForCapability(
 			c.Request.Context(),
@@ -223,6 +243,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 		)
 		if err != nil {
 			if failoverClientGone(c) {
+				callTraceCol.SetShortCircuit("选号期间客户端断开")
 				reqLog.Info("openai_chat_completions.account_select_aborted_client_disconnected", zap.Error(err))
 				return
 			}
@@ -239,9 +260,11 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 				if !cls.ModelNotFound {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 				}
+				callTraceCol.SetShortCircuit(fmt.Sprintf("Stage 4 无可用账号 (%d): %s", cls.Status, cls.Message))
 				h.handleStreamingAwareError(c, cls.Status, cls.ErrType, cls.Message, streamStarted)
 				return
 			} else {
+				callTraceCol.SetShortCircuit("Stage 5 上游故障切换耗尽")
 				if lastFailoverErr != nil {
 					h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
 				} else {
@@ -258,6 +281,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 			if !cls.ModelNotFound {
 				markOpsRoutingCapacityLimited(c)
 			}
+			callTraceCol.SetShortCircuit(fmt.Sprintf("Stage 4 无可用账号 (%d): %s", cls.Status, cls.Message))
 			h.handleStreamingAwareError(c, cls.Status, cls.ErrType, cls.Message, streamStarted)
 			return
 		}
@@ -270,13 +294,16 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 		accountReleaseFunc, slotResult := h.acquireResponsesAccountSlot(c, apiKey.GroupID, sessionHash, selection, reqStream, &streamStarted, reqLog)
 		if slotResult == openAISlotAcquireProfitVetoed {
 			// 利润终检否决：排除该账号重新选号；否决次数达上限则按无可用账号终止。
-			if !recordOpenAIProfitVeto(failedAccountIDs, account.ID, &profitVetoCount) {
+			kept := recordOpenAIProfitVeto(failedAccountIDs, account.ID, &profitVetoCount)
+			recordGatexAttemptProfitVeto(callTraceCol, poolLabel, account, forwardModel, EndpointChatCompletions, takeCrossModelBanner(&gatexFallbackState), !kept)
+			if !kept {
 				h.handleOpenAIProfitVetoExhausted(c, streamStarted, reqLog, profitVetoCount)
 				return
 			}
 			continue
 		}
 		if slotResult != openAISlotAcquireOK {
+			callTraceCol.SetShortCircuit("Stage 5 账号并发抢槽失败或超时")
 			return
 		}
 
@@ -356,8 +383,11 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 				}
 			})
 		}
+		attemptBanner := takeCrossModelBanner(&gatexFallbackState)
+		attemptEndpoint := resolveOpenAIUpstreamEndpoint(c, account, result)
 		if err != nil {
 			if result != nil && result.ImageCount > 0 {
+				recordGatexAttemptError(callTraceCol, c, poolLabel, account, forwardModel, attemptEndpoint, err, result, false, attemptBanner, forwardStart)
 				reqLog.Warn("openai_chat_completions.forward_partial_error_with_image_result",
 					zap.Int64("account_id", account.ID),
 					zap.Int("image_count", result.ImageCount),
@@ -367,6 +397,8 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 				var failoverErr *service.UpstreamFailoverError
 				if errors.As(err, &failoverErr) {
 					if failoverClientGone(c) {
+						recordGatexAttemptFailover(callTraceCol, c, poolLabel, account, forwardModel, attemptEndpoint, failoverErr,
+							"cancel", "客户端主动断开", "下游连接已关闭，中止后续故障切换", attemptBanner, forwardStart)
 						reqLog.Info("openai_chat_completions.failover_aborted_client_disconnected",
 							zap.Int64("account_id", account.ID),
 							zap.Int("upstream_status", failoverErr.StatusCode),
@@ -374,6 +406,8 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 						return
 					}
 					if c.Writer.Size() != writerSizeBeforeForward {
+						recordGatexAttemptFailover(callTraceCol, c, poolLabel, account, forwardModel, attemptEndpoint, failoverErr,
+							"stop", "已吐流不可切源 · 终止", "已向客户端写出响应字节，禁止切源重试", attemptBanner, forwardStart)
 						h.gatewayService.ObserveOpenAIAccountHealthFailure(c.Request.Context(), account, err)
 						h.handleFailoverExhausted(c, failoverErr, true)
 						return
@@ -382,6 +416,8 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 						h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, reqModel, false, nil), false, nil, err)
 					}
 					if !failoverErr.ShouldRetryNextAccount() {
+						recordGatexAttemptFailover(callTraceCol, c, poolLabel, account, forwardModel, attemptEndpoint, failoverErr,
+							"stop", "不可切源错误 · 终止", fmt.Sprintf("HTTP %d (%s) 不满足切源条件", failoverErr.StatusCode, failoverErr.Reason), attemptBanner, forwardStart)
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}
@@ -391,6 +427,8 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 						if sameAccountRetryAllowed(failoverErr, sameAccountRetryCount[account.ID], retryLimit) {
 							sameAccountRetryCount[account.ID]++
 							retryDelay := sameAccountRetryDelayFor(failoverErr, sameAccountRetryCount[account.ID])
+							recordGatexAttemptFailover(callTraceCol, c, poolLabel, account, forwardModel, attemptEndpoint, failoverErr,
+								"retry", "同账号退避重试", fmt.Sprintf("第 %d/%d 次同账号退避等待 %v", sameAccountRetryCount[account.ID], retryLimit, retryDelay), attemptBanner, forwardStart)
 							reqLog.Warn("openai_chat_completions.pool_mode_same_account_retry",
 								zap.Int64("account_id", account.ID),
 								zap.Int("upstream_status", failoverErr.StatusCode),
@@ -410,14 +448,21 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 					failedAccountIDs[account.ID] = struct{}{}
 					lastFailoverErr = failoverErr
 					if switchCount >= maxAccountSwitches {
+						recordGatexAttemptFailover(callTraceCol, c, poolLabel, account, forwardModel, attemptEndpoint, failoverErr,
+							"stop", "切源次数达上限 · 终止", fmt.Sprintf("已达最大切源次数 %d", maxAccountSwitches), attemptBanner, forwardStart)
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}
 					switchCount++
 					if h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, switchCount, &oauth429FailoverState) {
+						recordGatexAttemptFailover(callTraceCol, c, poolLabel, account, forwardModel, attemptEndpoint, failoverErr,
+							"stop", "OAuth 429 切换保护 · 终止", "连续 OAuth 429 触发保护阈值", attemptBanner, forwardStart)
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}
+					recordGatexAttemptFailover(callTraceCol, c, poolLabel, account, forwardModel, attemptEndpoint, failoverErr,
+						"retry", fmt.Sprintf("拉黑切下一账号 (%d/%d)", switchCount, maxAccountSwitches),
+						fmt.Sprintf("上游 HTTP %d (%s)，加入本请求排除表并重新选号", failoverErr.StatusCode, failoverErr.Reason), attemptBanner, forwardStart)
 					reqLog.Warn("openai_chat_completions.upstream_failover_switching",
 						zap.Int64("account_id", account.ID),
 						zap.Int("upstream_status", failoverErr.StatusCode),
@@ -426,6 +471,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 					)
 					continue
 				}
+				recordGatexAttemptError(callTraceCol, c, poolLabel, account, forwardModel, attemptEndpoint, err, result, false, attemptBanner, forwardStart)
 				h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, reqModel, false, nil), false, nil, err)
 				upstreamErrorAlreadyCommunicated := openAIForwardErrorAlreadyCommunicated(c, writerSizeBeforeForward, err)
 				wroteFallback := false
@@ -445,6 +491,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 				return
 			}
 		}
+		recordGatexAttemptSuccess(callTraceCol, c, poolLabel, account, forwardModel, attemptEndpoint, result, attemptBanner, forwardStart)
 		if result != nil {
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, reqModel, false, result), true, result.FirstTokenMs)
 		} else {

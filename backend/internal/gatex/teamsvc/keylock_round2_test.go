@@ -281,7 +281,7 @@ func TestRemovalRacingDeductionAndGrant(t *testing.T) {
 		errs := parallel(
 			func() (err error) { res, err = k.svc.RemoveMember(bg, admA, m.ID); return },
 			func() error { // billing: an atomic conditional decrement, as upstream does it
-				r, err := k.db.Exec(`UPDATE users SET balance = balance - 7 WHERE id = $1 AND balance >= 7`, m.NativeUserID)
+				r, err := k.db.Exec(`UPDATE gatex_gateway_users SET balance = balance - 7 WHERE id = $1 AND balance >= 7`, m.NativeUserID)
 				if err == nil {
 					deducted, _ = r.RowsAffected()
 				}
@@ -367,7 +367,7 @@ func TestRemovalReadsTheBalanceUnderTheLock(t *testing.T) {
 	tx, err := k.db.Begin()
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback() }()
-	_, err = tx.Exec(`UPDATE users SET balance = balance + 5 WHERE id = $1`, m.NativeUserID)
+	_, err = tx.Exec(`UPDATE gatex_gateway_users SET balance = balance + 5 WHERE id = $1`, m.NativeUserID)
 	require.NoError(t, err)
 
 	done := make(chan error, 1)
@@ -399,7 +399,7 @@ func TestFrozenBalanceIsHeld(t *testing.T) {
 	bg := context.Background()
 	admA := k.actor(k.adm)
 	freeze := func(native int64, v float64) {
-		_, err := k.db.Exec(`UPDATE users SET frozen_balance = $2 WHERE id = $1`, native, v)
+		_, err := k.db.Exec(`UPDATE gatex_gateway_users SET frozen_balance = $2 WHERE id = $1`, native, v)
 		require.NoError(t, err)
 	}
 	person, err := k.st.GetUserByEmail(bg, "al@example.com")
@@ -489,7 +489,7 @@ func TestSettleRemovedMember(t *testing.T) {
 	restore()
 	require.ErrorIs(t, err, teamsvc.ErrPurgeIncomplete)
 	k.fund(stuck.NativeUserID, 4)
-	_, err = k.db.Exec(`UPDATE users SET balance = -2.5 WHERE id = $1`, debtor.NativeUserID)
+	_, err = k.db.Exec(`UPDATE gatex_gateway_users SET balance = -2.5 WHERE id = $1`, debtor.NativeUserID)
 	require.NoError(t, err)
 	// Out of reach for everything else: the team is gone, the members are claimed.
 	_, err = k.svc.Transfer(bg, k.rootAdm, teamsvc.TransferInput{MemberID: stuck.ID, Amount: 4, Direction: teamsvc.DirectionReclaim})
@@ -539,7 +539,7 @@ func TestSettleRemovedMember(t *testing.T) {
 	require.ElementsMatch(t, []int64{stuck.ID, debtor.ID}, rep.Purged)
 
 	// The same remedy for a debt on a removed member of a live team.
-	_, err = k.db.Exec(`UPDATE users SET balance = -1 WHERE id = $1`, k.al.NativeUserID)
+	_, err = k.db.Exec(`UPDATE gatex_gateway_users SET balance = -1 WHERE id = $1`, k.al.NativeUserID)
 	require.NoError(t, err)
 	_, err = k.svc.RemoveMember(bg, admA, k.al.ID)
 	require.NoError(t, err)
@@ -563,7 +563,7 @@ func TestInterruptedPurgeIsRecovered(t *testing.T) {
 		return teamsvc.SetPurgeCrashHookForTest(func(int64) error { return errors.New("process died") })
 	}
 	stuck := func(m *domain.MemberDetail) int {
-		return k.count(`SELECT COUNT(*) FROM gatex_members m JOIN users u ON u.id = m.native_user_id
+		return k.count(`SELECT COUNT(*) FROM gatex_members m JOIN gatex_gateway_users u ON u.id = m.native_user_id
 WHERE m.id = $1 AND m.deleted_at IS NOT NULL AND u.deleted_at IS NULL`, m.ID)
 	}
 

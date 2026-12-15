@@ -136,6 +136,10 @@
         <template #icon><GxIcon name="plus" /></template>
         {{ t('qos.createQueue') }}
       </GxButton>
+      <GxButton v-else variant="primary" class="mb-2" data-test="tpl-create" @click="openTemplateCreate">
+        <template #icon><GxIcon name="plus" /></template>
+        {{ t('qos.createTemplate') }}
+      </GxButton>
     </div>
 
     <!-- Tab 1: Scenario Queues -->
@@ -287,6 +291,7 @@
     <!-- Tab 2: Preset Templates & Rules Guide -->
     <QoSTemplatesPanel
       v-else
+      ref="tplPanel"
       :templates="templates.data.value ?? []"
       :policies="policies.data.value ?? []"
       :default-queue-name="defaultQueueName"
@@ -391,6 +396,7 @@ const updatedAt = ref('')
 const busyIds = reactive(new Set<number>())
 const queueDrawer = reactive<{ open: boolean; target: QoSQueue | null }>({ open: false, target: null })
 const keysDrawer = reactive<{ open: boolean; target: QoSQueue | null }>({ open: false, target: null })
+const tplPanel = ref<InstanceType<typeof QoSTemplatesPanel> | null>(null)
 
 let liveSeq = 0
 let liveController: AbortController | null = null
@@ -686,6 +692,10 @@ function policyLabel(q: QoSQueue): string {
 function openQueueForm(q: QoSQueue | null): void {
   queueDrawer.target = q
   queueDrawer.open = true
+}
+
+function openTemplateCreate(): void {
+  tplPanel.value?.openCreate()
 }
 
 function openKeysDrawer(q: QoSQueue): void {

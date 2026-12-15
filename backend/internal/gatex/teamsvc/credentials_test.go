@@ -126,9 +126,9 @@ func TestFailedGateXWriteChangesNothingUpstream(t *testing.T) {
 	_, m := e.member(a, domain.RoleTeamMember)
 
 	_, err := e.db.Exec(`CREATE OR REPLACE FUNCTION gx_block() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'writes down'; END $$ LANGUAGE plpgsql;
-CREATE TRIGGER gx_block_member BEFORE UPDATE OF status ON gatex_members FOR EACH ROW EXECUTE FUNCTION gx_block();
-CREATE TRIGGER gx_block_team BEFORE UPDATE OF status ON gatex_teams FOR EACH ROW EXECUTE FUNCTION gx_block();
-CREATE TRIGGER gx_block_user BEFORE UPDATE OF status ON gatex_users FOR EACH ROW EXECUTE FUNCTION gx_block()`)
+CREATE TRIGGER gx_block_member BEFORE UPDATE OF gatex_status ON team_memberships FOR EACH ROW EXECUTE FUNCTION gx_block();
+CREATE TRIGGER gx_block_team BEFORE UPDATE OF status ON teams FOR EACH ROW EXECUTE FUNCTION gx_block();
+CREATE TRIGGER gx_block_user BEFORE UPDATE OF status ON users FOR EACH ROW EXECUTE FUNCTION gx_block()`)
 	require.NoError(t, err)
 
 	require.Error(t, e.svc.SetMemberStatus(bg, e.rootAdm, m.ID, domain.StatusDisabled))
@@ -142,9 +142,9 @@ CREATE TRIGGER gx_block_user BEFORE UPDATE OF status ON gatex_users FOR EACH ROW
 	require.Equal(t, domain.StatusActive, e.detail(m.ID).Status)
 
 	// an upstream admin disabling a row by hand is overridden by Reconcile
-	_, err = e.db.Exec(`DROP TRIGGER gx_block_member ON gatex_members; DROP TRIGGER gx_block_team ON gatex_teams; DROP TRIGGER gx_block_user ON gatex_users`)
+	_, err = e.db.Exec(`DROP TRIGGER gx_block_member ON team_memberships; DROP TRIGGER gx_block_team ON teams; DROP TRIGGER gx_block_user ON users`)
 	require.NoError(t, err)
-	_, err = e.db.Exec(`UPDATE users SET status = 'disabled' WHERE id = $1`, m.NativeUserID)
+	_, err = e.db.Exec(`UPDATE gatex_gateway_users SET status = 'disabled' WHERE id = $1`, m.NativeUserID)
 	require.NoError(t, err)
 	rep, err := e.svc.Reconcile(bg, e.rootAdm, a.Path)
 	require.NoError(t, err)

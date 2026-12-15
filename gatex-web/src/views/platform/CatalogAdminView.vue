@@ -1,5 +1,5 @@
 <template>
-  <Page>
+  <Page fill>
     <GxAlert v-if="gatewayError" type="warning" class="mb-4" role="alert" data-test="catalog-gateway-error">
       <p class="min-w-0 font-medium">{{ t('catalogAdmin.gateway.loadFailed') }}</p>
       <template #action><GxButton size="sm" data-test="catalog-gateway-retry" @click="loadGateway">{{ t('house.list.retry') }}</GxButton></template>
@@ -47,35 +47,44 @@
       </template>
     </QueryFilter>
 
-    <RowActionsProvider>
-      <div class="overflow-hidden rounded-lg border border-border bg-surface" :class="refreshing && 'opacity-60'" :aria-busy="list.loading.value" data-focus-fallback tabindex="-1" data-test="catalog-table">
+    <div class="flex flex-wrap items-center justify-between gap-2 text-caption text-fg-muted" data-test="catalog-summary-bar">
+      <span class="tabular-nums">{{ t('catalogAdmin.summaryTotal', { total: list.total.value }) }}</span>
+      <span v-if="gateway?.available && !gatewayIssue" class="inline-flex items-center gap-1.5 text-secondary">
+        <span class="inline-block h-1.5 w-1.5 rounded-full bg-success-500"></span>
+        <span>{{ t('catalogAdmin.gatewaySynced') }}</span>
+      </span>
+    </div>
+
+    <Pane>
+      <RowActionsProvider>
+        <div class="flex min-h-0 max-h-full flex-col overflow-hidden rounded-lg border border-border bg-surface shadow-card" :class="refreshing && 'opacity-60'" :aria-busy="list.loading.value" data-focus-fallback tabindex="-1" data-test="catalog-table">
         <GxDataTable :columns="columns" :data="list.items.value" :loading="initialLoading" :row-key="rowKey">
           <template #cell-model="{ row }">
-            <span v-if="row.kind === 'alias'" class="flex max-w-[280px] items-center gap-1.5" data-test="row-alias">
-              <span class="truncate font-medium text-fg" :title="row.alias" data-test="row-code">{{ row.alias }}</span>
+            <span v-if="row.kind === 'alias'" class="flex max-w-[300px] items-center gap-1.5" data-test="row-alias">
+              <span class="truncate font-mono font-semibold text-fg" :title="row.alias" data-test="row-code">{{ row.alias }}</span>
               <span class="shrink-0 text-fg-muted" aria-hidden="true">→</span>
-              <span class="truncate text-fg-muted" :title="row.target.code" data-test="row-target">{{ row.target.code }}</span>
+              <span class="truncate font-mono text-fg-muted" :title="row.target.code" data-test="row-target">{{ row.target.code }}</span>
             </span>
             <template v-else>
-              <span class="block max-w-[240px] truncate font-medium text-fg" :title="row.code" data-test="row-code">{{ row.code }}</span>
-              <span v-if="row.version?.display_name && row.version.display_name !== row.code" class="block max-w-[240px] truncate text-caption text-fg-muted">{{ row.version.display_name }}</span>
+              <span class="block max-w-[260px] truncate font-mono font-semibold text-fg" :title="row.code" data-test="row-code">{{ row.code }}</span>
+              <span v-if="modelMetaLine(row)" class="mt-0.5 block max-w-[280px] truncate text-caption text-secondary">{{ modelMetaLine(row) }}</span>
             </template>
           </template>
           <template #cell-kind="{ row }">
             <GxTag :tone="row.kind === 'alias' ? 'brand' : 'neutral'" data-test="row-kind">{{ t(`catalogAdmin.kind.${row.kind}`) }}</GxTag>
           </template>
           <template #cell-platform="{ row }">
-            <span class="whitespace-nowrap">{{ platformName(row.kind === 'alias' ? row.target.platform : row.platform) }}</span>
+            <span class="whitespace-nowrap font-medium text-fg">{{ platformName(row.kind === 'alias' ? row.target.platform : row.platform) }}</span>
           </template>
           <template #cell-price="{ row }">
             <span v-if="row.kind === 'alias'" class="text-fg-muted" data-test="row-price">—</span>
-            <span v-else class="whitespace-nowrap tabular-nums" data-test="row-price">
+            <span v-else class="whitespace-nowrap font-medium tabular-nums text-fg" data-test="row-price">
               <template v-if="priceOf(row).kind === 'token'">
                 {{ t('catalogAdmin.price.token', { input: priceOf(row).input, output: priceOf(row).output }) }}
                 <GxTag v-if="priceOf(row).peak" class="ml-1" :title="t('catalogAdmin.price.peakHint')" data-test="row-peak">{{ t('catalogAdmin.price.peak', { rate: priceOf(row).peak }) }}</GxTag>
               </template>
               <template v-else-if="priceOf(row).kind === 'request'">{{ t('catalogAdmin.price.request', { price: priceOf(row).request }) }}</template>
-              <span v-else class="text-fg-muted">{{ t('catalogAdmin.price.none') }}</span>
+              <span v-else class="font-normal text-fg-muted">{{ t('catalogAdmin.price.none') }}</span>
             </span>
           </template>
           <template #cell-sources="{ row }">
@@ -117,7 +126,7 @@
             <span v-if="row.kind !== 'alias' && row.last_publish_error" class="mt-0.5 block max-w-[280px] truncate text-caption text-danger-700" :title="row.last_publish_error" data-test="row-error">{{ row.last_publish_error }}</span>
           </template>
           <template #cell-updated="{ row }">
-            <span class="whitespace-nowrap tabular-nums">{{ formatDateTime(row.updated_at) }}</span>
+            <span class="whitespace-nowrap text-caption tabular-nums text-fg-muted">{{ formatDateTime(row.updated_at) }}</span>
           </template>
           <template #cell-actions="{ row }">
             <RowActions
@@ -130,13 +139,15 @@
             <TableEmpty :error="list.error.value" :filtered="list.filtered.value" :title="t('catalogAdmin.empty')" @retry="list.reload" @reset="list.reset()" />
           </template>
         </GxDataTable>
-        <GxPagination v-if="list.total.value > 0" :total="list.total.value" :page="list.page.value" :page-size="list.pageSize.value" @update:page="list.setPage" @update:page-size="list.setPageSize" />
+        <GxPagination v-if="list.total.value > 0" class="shrink-0" :total="list.total.value" :page="list.page.value" :page-size="list.pageSize.value" @update:page="list.setPage" @update:page-size="list.setPageSize" />
       </div>
-    </RowActionsProvider>
+      </RowActionsProvider>
+    </Pane>
 
     <CatalogModelDrawer :show="drawerOpen" :editing-id="editingId" :published-models="publishedModelChoices" @close="drawerOpen = false" @saved="onSaved" />
     <CatalogQoSDrawer :show="qosDrawerOpen" :model="qosTarget" @close="qosDrawerOpen = false" @saved="onQoSSaved" />
     <CatalogAliasDialog :show="aliasOpen" :editing="aliasEditing" @close="aliasOpen = false" @saved="onAliasSaved" />
+    <ModelDetailDrawer :show="exampleOpen" :model="exampleModel" :api-base-url="resolvedBaseUrl" @close="exampleOpen = false" />
   </Page>
 </template>
 
@@ -162,21 +173,27 @@ import {
   type CatalogSource,
   type CatalogStatus
 } from '@/api/catalog'
+import type { CallableModel } from '@/api/modelPlaza'
 import { errorKey, errorMessage } from '@/api/errors'
 import { GxAlert, GxButton, GxDataTable, GxInput, GxPagination, GxSelect, GxStatusBadge, GxTag, useToast, type Column } from '@/components/base'
-import { formatDateTime, Page, QueryField, QueryFilter, RowActions, RowActionsProvider, TableEmpty, type RowMenuItem } from '@/components/house'
+import { formatDateTime, Page, Pane, QueryField, QueryFilter, RowActions, RowActionsProvider, TableEmpty, type RowMenuItem } from '@/components/house'
 import { GxIcon } from '@/components/icons'
 import { enumField, textField } from '@/composables/listFields'
 import { useListPage } from '@/composables/useListPage'
+import { useFeaturesStore } from '@/stores/features'
+import ModelDetailDrawer from '../models/ModelDetailDrawer.vue'
+import { formatContextWindow, resolveApiBaseUrl } from '../models/callExamples'
 import CatalogAliasDialog from './catalog/CatalogAliasDialog.vue'
 import CatalogModelDrawer from './catalog/CatalogModelDrawer.vue'
 import CatalogQoSDrawer from './catalog/CatalogQoSDrawer.vue'
 import { priceSummary } from './catalog/catalogForm'
 import { PLATFORMS, platformName } from './providers/labels'
 
-const { t } = useI18n()
+const { t, te } = useI18n()
 const toast = useToast()
 const router = useRouter()
+const features = useFeaturesStore()
+const resolvedBaseUrl = computed(() => resolveApiBaseUrl(features.apiBaseURL, typeof window !== 'undefined' ? window.location.origin : ''))
 
 const STATUSES = ['draft', 'published', 'delisted'] as const
 const KINDS = ['standard', 'alias'] as const
@@ -239,6 +256,18 @@ function aliasBadge(s: CatalogAliasState): string {
 }
 
 const priceOf = (row: CatalogListItem) => priceSummary(row.version)
+const modelTypeLabel = (mt: string) => (te(`catalogAdmin.modelType.${mt}`) ? t(`catalogAdmin.modelType.${mt}`) : mt)
+function modelMetaLine(row: CatalogListItem): string {
+  const v = row.version
+  if (!v) return ''
+  const parts: string[] = []
+  if (v.display_name && v.display_name !== row.code) parts.push(v.display_name)
+  if (v.vendor) parts.push(v.vendor)
+  if (v.model_type) parts.push(modelTypeLabel(v.model_type))
+  const ctx = v.context_window ? formatContextWindow(v.context_window) : ''
+  if (ctx) parts.push(ctx)
+  return parts.join(' · ')
+}
 const sourcesOf = (row: CatalogListItem): CatalogSource[] => row.version?.sources ?? []
 const healthyCount = (row: CatalogListItem): number => sourcesOf(row).filter((s) => s.enabled && s.health === 'healthy').length
 const fallbackSourceCount = (row: CatalogListItem): number => sourcesOf(row).filter((s) => s.source_role === 'fallback').length
@@ -308,6 +337,7 @@ function menuItems(row: CatalogRow): RowMenuItem[] {
   // Who holds a 仅授权成员 model is managed on 模型授权 (团队), opened on this model.
   if (row.access === 'granted') items.push({ key: 'grants', label: t('catalogAdmin.grantMembers'), icon: 'shieldCheck' })
   items.push({ key: 'qos', label: t('catalogAdmin.qosConfig'), icon: 'cluster' })
+  if (row.status === 'published') items.push({ key: 'example', label: t('catalogAdmin.callExample'), icon: 'api' })
   if (gateway.value?.available && row.status === 'published') {
     items.push({ key: 'delist', label: t('catalogAdmin.delist'), icon: 'stop', danger: true, confirm: { title: t('catalogAdmin.delist'), message: t('catalogAdmin.delistMessage', { code: row.code }) } })
   }
@@ -398,6 +428,29 @@ async function onSaved(): Promise<void> {
 
 const qosDrawerOpen = ref(false)
 const qosTarget = ref<CatalogListItem | null>(null)
+const exampleOpen = ref(false)
+const exampleModel = ref<CallableModel | null>(null)
+
+function openExample(row: CatalogListItem): void {
+  void features.ensure().catch(() => undefined)
+  exampleModel.value = {
+    id: row.id,
+    code: row.code,
+    platform: row.platform,
+    access: row.access,
+    display_name: row.version?.display_name || row.code,
+    vendor: row.version?.vendor ?? '',
+    model_type: row.version?.model_type ?? 'chat',
+    context_window: row.version?.context_window ?? 0,
+    description: row.version?.description ?? '',
+    billing_mode: row.version?.billing_mode ?? 'token',
+    prices: row.version?.prices ?? {},
+    aliases: row.aliases ?? [],
+    available: healthyCount(row) > 0,
+    rate_multiplier: 1
+  }
+  exampleOpen.value = true
+}
 
 function onQoSSaved(): void {
   qosDrawerOpen.value = false
@@ -446,6 +499,8 @@ async function onAction(key: string, row: CatalogRow): Promise<void> {
     } else if (key === 'qos') {
       qosTarget.value = row
       qosDrawerOpen.value = true
+    } else if (key === 'example') {
+      openExample(row)
     } else if (key === 'grants') {
       await router.push({ path: '/team/model-grants', query: { model: String(row.id) } })
     } else if (key === 'publish') {

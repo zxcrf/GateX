@@ -42,6 +42,15 @@ func TestRealEmbed_GateXAppBuiltWithPlaceholderBase(t *testing.T) {
 	}
 }
 
+// The Portal (gatex-web's second entry) is served at /app/* but loads its assets from the app's base.
+func TestRealEmbed_PortalBuiltWithPlaceholderBase(t *testing.T) {
+	requireRealEmbed(t)
+	html := readEmbedded(t, gatexFS, "gatexdist/"+portalIndex)
+	if !strings.Contains(html, ContextPathPlaceholder+"assets/") || rootAbsAssets.MatchString(html) {
+		t.Fatalf("gatexdist/%s does not reference %sassets/; rebuild with `make build-gatex-web`", portalIndex, ContextPathPlaceholder)
+	}
+}
+
 func TestRealEmbed_ConsoleBuiltWithConsoleBase(t *testing.T) {
 	requireRealEmbed(t)
 	html := readEmbedded(t, frontendFS, "dist/index.html")

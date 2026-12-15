@@ -49,9 +49,9 @@ var (
 				OnDelete:   schema.SetNull,
 			},
 			{
-				Symbol:     "api_keys_users_api_keys",
+				Symbol:     "api_keys_gatex_gateway_users_api_keys",
 				Columns:    []*schema.Column{APIKeysColumns[23]},
-				RefColumns: []*schema.Column{UsersColumns[0]},
+				RefColumns: []*schema.Column{GatexGatewayUsersColumns[0]},
 				OnDelete:   schema.NoAction,
 			},
 		},
@@ -323,9 +323,9 @@ var (
 				OnDelete:   schema.NoAction,
 			},
 			{
-				Symbol:     "announcement_reads_users_announcement_reads",
+				Symbol:     "announcement_reads_gatex_gateway_users_announcement_reads",
 				Columns:    []*schema.Column{AnnouncementReadsColumns[4]},
-				RefColumns: []*schema.Column{UsersColumns[0]},
+				RefColumns: []*schema.Column{GatexGatewayUsersColumns[0]},
 				OnDelete:   schema.NoAction,
 			},
 		},
@@ -372,9 +372,9 @@ var (
 		PrimaryKey: []*schema.Column{AuthIdentitiesColumns[0]},
 		ForeignKeys: []*schema.ForeignKey{
 			{
-				Symbol:     "auth_identities_users_auth_identities",
+				Symbol:     "auth_identities_gatex_gateway_users_auth_identities",
 				Columns:    []*schema.Column{AuthIdentitiesColumns[9]},
-				RefColumns: []*schema.Column{UsersColumns[0]},
+				RefColumns: []*schema.Column{GatexGatewayUsersColumns[0]},
 				OnDelete:   schema.Cascade,
 			},
 		},
@@ -1173,9 +1173,9 @@ var (
 		PrimaryKey: []*schema.Column{PaymentOrdersColumns[0]},
 		ForeignKeys: []*schema.ForeignKey{
 			{
-				Symbol:     "payment_orders_users_payment_orders",
+				Symbol:     "payment_orders_gatex_gateway_users_payment_orders",
 				Columns:    []*schema.Column{PaymentOrdersColumns[40]},
-				RefColumns: []*schema.Column{UsersColumns[0]},
+				RefColumns: []*schema.Column{GatexGatewayUsersColumns[0]},
 				OnDelete:   schema.NoAction,
 			},
 		},
@@ -1291,9 +1291,9 @@ var (
 		PrimaryKey: []*schema.Column{PendingAuthSessionsColumns[0]},
 		ForeignKeys: []*schema.ForeignKey{
 			{
-				Symbol:     "pending_auth_sessions_users_pending_auth_sessions",
+				Symbol:     "pending_auth_sessions_gatex_gateway_users_pending_auth_sessions",
 				Columns:    []*schema.Column{PendingAuthSessionsColumns[21]},
-				RefColumns: []*schema.Column{UsersColumns[0]},
+				RefColumns: []*schema.Column{GatexGatewayUsersColumns[0]},
 				OnDelete:   schema.SetNull,
 			},
 		},
@@ -1377,9 +1377,9 @@ var (
 				OnDelete:   schema.NoAction,
 			},
 			{
-				Symbol:     "promo_code_usages_users_promo_code_usages",
+				Symbol:     "promo_code_usages_gatex_gateway_users_promo_code_usages",
 				Columns:    []*schema.Column{PromoCodeUsagesColumns[4]},
-				RefColumns: []*schema.Column{UsersColumns[0]},
+				RefColumns: []*schema.Column{GatexGatewayUsersColumns[0]},
 				OnDelete:   schema.NoAction,
 			},
 		},
@@ -1483,9 +1483,9 @@ var (
 				OnDelete:   schema.SetNull,
 			},
 			{
-				Symbol:     "redeem_codes_users_redeem_codes",
+				Symbol:     "redeem_codes_gatex_gateway_users_redeem_codes",
 				Columns:    []*schema.Column{RedeemCodesColumns[11]},
-				RefColumns: []*schema.Column{UsersColumns[0]},
+				RefColumns: []*schema.Column{GatexGatewayUsersColumns[0]},
 				OnDelete:   schema.SetNull,
 			},
 		},
@@ -1715,9 +1715,9 @@ var (
 				OnDelete:   schema.SetNull,
 			},
 			{
-				Symbol:     "usage_logs_users_usage_logs",
+				Symbol:     "usage_logs_gatex_gateway_users_usage_logs",
 				Columns:    []*schema.Column{UsageLogsColumns[48]},
-				RefColumns: []*schema.Column{UsersColumns[0]},
+				RefColumns: []*schema.Column{GatexGatewayUsersColumns[0]},
 				OnDelete:   schema.NoAction,
 			},
 			{
@@ -1790,8 +1790,8 @@ var (
 			},
 		},
 	}
-	// UsersColumns holds the columns for the "users" table.
-	UsersColumns = []*schema.Column{
+	// GatexGatewayUsersColumns holds the columns for the "gatex_gateway_users" table.
+	GatexGatewayUsersColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeInt64, Increment: true},
 		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
 		{Name: "updated_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
@@ -1819,21 +1819,21 @@ var (
 		{Name: "total_recharged", Type: field.TypeFloat64, Default: 0, SchemaType: map[string]string{"postgres": "decimal(20,8)"}},
 		{Name: "rpm_limit", Type: field.TypeInt, Default: 0},
 	}
-	// UsersTable holds the schema information for the "users" table.
-	UsersTable = &schema.Table{
-		Name:       "users",
-		Columns:    UsersColumns,
-		PrimaryKey: []*schema.Column{UsersColumns[0]},
+	// GatexGatewayUsersTable holds the schema information for the "gatex_gateway_users" table.
+	GatexGatewayUsersTable = &schema.Table{
+		Name:       "gatex_gateway_users",
+		Columns:    GatexGatewayUsersColumns,
+		PrimaryKey: []*schema.Column{GatexGatewayUsersColumns[0]},
 		Indexes: []*schema.Index{
 			{
 				Name:    "user_status",
 				Unique:  false,
-				Columns: []*schema.Column{UsersColumns[10]},
+				Columns: []*schema.Column{GatexGatewayUsersColumns[10]},
 			},
 			{
 				Name:    "user_deleted_at",
 				Unique:  false,
-				Columns: []*schema.Column{UsersColumns[3]},
+				Columns: []*schema.Column{GatexGatewayUsersColumns[3]},
 			},
 		},
 	}
@@ -1850,9 +1850,9 @@ var (
 		PrimaryKey: []*schema.Column{UserAllowedGroupsColumns[1], UserAllowedGroupsColumns[2]},
 		ForeignKeys: []*schema.ForeignKey{
 			{
-				Symbol:     "user_allowed_groups_users_user",
+				Symbol:     "user_allowed_groups_gatex_gateway_users_user",
 				Columns:    []*schema.Column{UserAllowedGroupsColumns[1]},
-				RefColumns: []*schema.Column{UsersColumns[0]},
+				RefColumns: []*schema.Column{GatexGatewayUsersColumns[0]},
 				OnDelete:   schema.NoAction,
 			},
 			{
@@ -1931,9 +1931,9 @@ var (
 		PrimaryKey: []*schema.Column{UserAttributeValuesColumns[0]},
 		ForeignKeys: []*schema.ForeignKey{
 			{
-				Symbol:     "user_attribute_values_users_attribute_values",
+				Symbol:     "user_attribute_values_gatex_gateway_users_attribute_values",
 				Columns:    []*schema.Column{UserAttributeValuesColumns[4]},
-				RefColumns: []*schema.Column{UsersColumns[0]},
+				RefColumns: []*schema.Column{GatexGatewayUsersColumns[0]},
 				OnDelete:   schema.NoAction,
 			},
 			{
@@ -1981,9 +1981,9 @@ var (
 		PrimaryKey: []*schema.Column{UserPlatformQuotasColumns[0]},
 		ForeignKeys: []*schema.ForeignKey{
 			{
-				Symbol:     "user_platform_quotas_users_platform_quotas",
+				Symbol:     "user_platform_quotas_gatex_gateway_users_platform_quotas",
 				Columns:    []*schema.Column{UserPlatformQuotasColumns[14]},
-				RefColumns: []*schema.Column{UsersColumns[0]},
+				RefColumns: []*schema.Column{GatexGatewayUsersColumns[0]},
 				OnDelete:   schema.NoAction,
 			},
 		},
@@ -2037,15 +2037,15 @@ var (
 				OnDelete:   schema.NoAction,
 			},
 			{
-				Symbol:     "user_subscriptions_users_subscriptions",
+				Symbol:     "user_subscriptions_gatex_gateway_users_subscriptions",
 				Columns:    []*schema.Column{UserSubscriptionsColumns[16]},
-				RefColumns: []*schema.Column{UsersColumns[0]},
+				RefColumns: []*schema.Column{GatexGatewayUsersColumns[0]},
 				OnDelete:   schema.NoAction,
 			},
 			{
-				Symbol:     "user_subscriptions_users_assigned_subscriptions",
+				Symbol:     "user_subscriptions_gatex_gateway_users_assigned_subscriptions",
 				Columns:    []*schema.Column{UserSubscriptionsColumns[17]},
-				RefColumns: []*schema.Column{UsersColumns[0]},
+				RefColumns: []*schema.Column{GatexGatewayUsersColumns[0]},
 				OnDelete:   schema.SetNull,
 			},
 		},
@@ -2127,7 +2127,7 @@ var (
 		TLSFingerprintProfilesTable,
 		UsageCleanupTasksTable,
 		UsageLogsTable,
-		UsersTable,
+		GatexGatewayUsersTable,
 		UserAllowedGroupsTable,
 		UserAttributeDefinitionsTable,
 		UserAttributeValuesTable,
@@ -2138,7 +2138,7 @@ var (
 
 func init() {
 	APIKeysTable.ForeignKeys[0].RefTable = GroupsTable
-	APIKeysTable.ForeignKeys[1].RefTable = UsersTable
+	APIKeysTable.ForeignKeys[1].RefTable = GatexGatewayUsersTable
 	APIKeysTable.Annotation = &entsql.Annotation{
 		Table: "api_keys",
 	}
@@ -2156,11 +2156,11 @@ func init() {
 		Table: "announcements",
 	}
 	AnnouncementReadsTable.ForeignKeys[0].RefTable = AnnouncementsTable
-	AnnouncementReadsTable.ForeignKeys[1].RefTable = UsersTable
+	AnnouncementReadsTable.ForeignKeys[1].RefTable = GatexGatewayUsersTable
 	AnnouncementReadsTable.Annotation = &entsql.Annotation{
 		Table: "announcement_reads",
 	}
-	AuthIdentitiesTable.ForeignKeys[0].RefTable = UsersTable
+	AuthIdentitiesTable.ForeignKeys[0].RefTable = GatexGatewayUsersTable
 	AuthIdentitiesTable.Annotation = &entsql.Annotation{
 		Table: "auth_identities",
 	}
@@ -2213,14 +2213,14 @@ func init() {
 	PaymentAuditLogsTable.Annotation = &entsql.Annotation{
 		Table: "payment_audit_logs",
 	}
-	PaymentOrdersTable.ForeignKeys[0].RefTable = UsersTable
+	PaymentOrdersTable.ForeignKeys[0].RefTable = GatexGatewayUsersTable
 	PaymentOrdersTable.Annotation = &entsql.Annotation{
 		Table: "payment_orders",
 	}
 	PaymentProviderInstancesTable.Annotation = &entsql.Annotation{
 		Table: "payment_provider_instances",
 	}
-	PendingAuthSessionsTable.ForeignKeys[0].RefTable = UsersTable
+	PendingAuthSessionsTable.ForeignKeys[0].RefTable = GatexGatewayUsersTable
 	PendingAuthSessionsTable.Annotation = &entsql.Annotation{
 		Table: "pending_auth_sessions",
 	}
@@ -2228,7 +2228,7 @@ func init() {
 		Table: "promo_codes",
 	}
 	PromoCodeUsagesTable.ForeignKeys[0].RefTable = PromoCodesTable
-	PromoCodeUsagesTable.ForeignKeys[1].RefTable = UsersTable
+	PromoCodeUsagesTable.ForeignKeys[1].RefTable = GatexGatewayUsersTable
 	PromoCodeUsagesTable.Annotation = &entsql.Annotation{
 		Table: "promo_code_usages",
 	}
@@ -2237,7 +2237,7 @@ func init() {
 		Table: "proxies",
 	}
 	RedeemCodesTable.ForeignKeys[0].RefTable = GroupsTable
-	RedeemCodesTable.ForeignKeys[1].RefTable = UsersTable
+	RedeemCodesTable.ForeignKeys[1].RefTable = GatexGatewayUsersTable
 	RedeemCodesTable.Annotation = &entsql.Annotation{
 		Table: "redeem_codes",
 	}
@@ -2259,15 +2259,15 @@ func init() {
 	UsageLogsTable.ForeignKeys[0].RefTable = APIKeysTable
 	UsageLogsTable.ForeignKeys[1].RefTable = AccountsTable
 	UsageLogsTable.ForeignKeys[2].RefTable = GroupsTable
-	UsageLogsTable.ForeignKeys[3].RefTable = UsersTable
+	UsageLogsTable.ForeignKeys[3].RefTable = GatexGatewayUsersTable
 	UsageLogsTable.ForeignKeys[4].RefTable = UserSubscriptionsTable
 	UsageLogsTable.Annotation = &entsql.Annotation{
 		Table: "usage_logs",
 	}
-	UsersTable.Annotation = &entsql.Annotation{
-		Table: "users",
+	GatexGatewayUsersTable.Annotation = &entsql.Annotation{
+		Table: "gatex_gateway_users",
 	}
-	UserAllowedGroupsTable.ForeignKeys[0].RefTable = UsersTable
+	UserAllowedGroupsTable.ForeignKeys[0].RefTable = GatexGatewayUsersTable
 	UserAllowedGroupsTable.ForeignKeys[1].RefTable = GroupsTable
 	UserAllowedGroupsTable.Annotation = &entsql.Annotation{
 		Table: "user_allowed_groups",
@@ -2275,18 +2275,18 @@ func init() {
 	UserAttributeDefinitionsTable.Annotation = &entsql.Annotation{
 		Table: "user_attribute_definitions",
 	}
-	UserAttributeValuesTable.ForeignKeys[0].RefTable = UsersTable
+	UserAttributeValuesTable.ForeignKeys[0].RefTable = GatexGatewayUsersTable
 	UserAttributeValuesTable.ForeignKeys[1].RefTable = UserAttributeDefinitionsTable
 	UserAttributeValuesTable.Annotation = &entsql.Annotation{
 		Table: "user_attribute_values",
 	}
-	UserPlatformQuotasTable.ForeignKeys[0].RefTable = UsersTable
+	UserPlatformQuotasTable.ForeignKeys[0].RefTable = GatexGatewayUsersTable
 	UserPlatformQuotasTable.Annotation = &entsql.Annotation{
 		Table: "user_platform_quotas",
 	}
 	UserSubscriptionsTable.ForeignKeys[0].RefTable = GroupsTable
-	UserSubscriptionsTable.ForeignKeys[1].RefTable = UsersTable
-	UserSubscriptionsTable.ForeignKeys[2].RefTable = UsersTable
+	UserSubscriptionsTable.ForeignKeys[1].RefTable = GatexGatewayUsersTable
+	UserSubscriptionsTable.ForeignKeys[2].RefTable = GatexGatewayUsersTable
 	UserSubscriptionsTable.Annotation = &entsql.Annotation{
 		Table: "user_subscriptions",
 	}

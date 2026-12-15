@@ -52,6 +52,18 @@
         </template>
       </GxInput>
 
+      <GxInput
+        v-if="totpVisible"
+        id="login-totp"
+        v-model="totp"
+        name="totp"
+        size="lg"
+        inputmode="numeric"
+        autocomplete="one-time-code"
+        :label="t('auth.totpCode')"
+        required
+      />
+
       <div v-if="captchaVisible" class="space-y-1" data-test="captcha-field">
         <label for="login-captcha" class="gx-form-label"><span class="mr-1 text-danger-500" aria-hidden="true">*</span>{{ t('auth.captchaLabel') }}</label>
         <MathCaptchaInput
@@ -168,8 +180,17 @@ async function loadOptions(): Promise<void> {
     optionsFailed.value = true
     return
   }
+  // Signed in through AIStack already: nothing to ask.
+  if (options.value.shared_session && (await session.adoptSharedSession())) {
+    await enterApp(router)
+    return
+  }
   if (captchaVisible.value) void mathCaptcha.refresh()
 }
+
+/** The second factor: asked for after the password (400 TOTP_REQUIRED). */
+const totpVisible = ref(false)
+const totp = ref('')
 
 /** Set by 403 GATEX_CHALLENGE_REQUIRED; stays until a login succeeds (every further attempt needs a proof). */
 // (for `none` it is the per-email lockout of the current window)
@@ -298,7 +319,8 @@ async function submit(): Promise<void> {
       if (!proof) return
       // The question goes out with the attempt and is gone from here on (right or wrong, it is used up).
       const asked = captchaVisible.value ? mathCaptcha.question.value : null
-      const withQuestion: CaptchaProof = asked ? { ...proof, captcha_id: asked.captcha_id, captcha_answer: mathCaptcha.answer.value } : proof
+      const withQuestion: CaptchaProof = asked ? { ...proof, captcha_id: asked.captcha_id, captcha_answer: mathCaptcha.answer.value } : { ...proof }
+      if (totpVisible.value && totp.value.trim()) withQuestion.totp_code = totp.value.trim()
       if (asked) mathCaptcha.consume()
       try {
         await session.login(email.value.trim(), password.value, withQuestion)
@@ -308,6 +330,10 @@ async function submit(): Promise<void> {
         // Another question, and the typed answer is gone (after every failed attempt, whatever its reason).
         if (asked) void mathCaptcha.refresh()
         if (CAPTCHA_REASONS.includes(err.reason ?? '')) captchaError.value = true
+        if (err.reason === 'TOTP_REQUIRED' || err.reason === 'TOTP_INVALID') {
+          totpVisible.value = true
+          totp.value = ''
+        }
         if (err.reason !== 'GATEX_CHALLENGE_REQUIRED') throw e
         const next = challengeOf(err)
         if (!challenge.value || challenge.value.provider !== next.provider || challenge.value.site_key !== next.site_key) {

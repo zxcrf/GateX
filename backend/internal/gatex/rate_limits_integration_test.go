@@ -310,7 +310,7 @@ func (r *rateEnv) billing() *service.BillingCacheService {
 
 func (r *rateEnv) fund(native int64) {
 	r.t.Helper()
-	_, err := r.db.Exec(`UPDATE users SET balance = 100 WHERE id = $1`, native)
+	_, err := r.db.Exec(`UPDATE gatex_gateway_users SET balance = 100 WHERE id = $1`, native)
 	require.NoError(r.t, err)
 }
 
@@ -437,7 +437,7 @@ func TestRateDefaultScopeAndInertBindings(t *testing.T) {
 	m := r.createMember(r.adm, team, "m@example.com", "team_member")
 	gone := r.createMember(r.adm, team, "gone@example.com", "team_member")
 	var outsider int64
-	require.NoError(t, r.db.QueryRow(`INSERT INTO users (email, password_hash, role) VALUES ('outsider@synthetic.test', 'x', 'user') RETURNING id`).Scan(&outsider))
+	require.NoError(t, r.db.QueryRow(`INSERT INTO gatex_gateway_users (email, password_hash, role) VALUES ('outsider@synthetic.test', 'x', 'user') RETURNING id`).Scan(&outsider))
 	for _, n := range []int64{m.NativeUserID, gone.NativeUserID, outsider} {
 		r.fund(n)
 	}

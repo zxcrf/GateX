@@ -83,7 +83,20 @@
           <template #cell-phase="{ row }"><span class="block truncate" :title="row.type ? `${t('usageAll.errors.type')}：${row.type}` : undefined" data-test="error-phase">{{ phaseText(row.phase) }}</span></template>
           <template #cell-message="{ row }"><span class="block max-w-[320px] truncate text-fg-muted" :title="row.message">{{ row.message }}</span></template>
           <template #cell-actions="{ row }">
-            <RowDetailButton data-test="error-detail" @click="openId = row.id" />
+            <div class="inline-flex items-center gap-0.5">
+              <RowDetailButton data-test="error-detail" @click="openId = row.id" />
+              <GxButton
+                v-if="traceRequestIdOf(row)"
+                variant="text"
+                size="sm"
+                :aria-label="t('callTrace.entry.label')"
+                :title="t('callTrace.entry.label')"
+                data-test="error-trace"
+                @click="openTrace(row)"
+              >
+                <template #icon><GxIcon name="branch" /></template>
+              </GxButton>
+            </div>
           </template>
           <template #empty><TableEmpty :error="list.error.value" :filtered="list.filtered.value" :title="t('usageAll.errors.empty')" @retry="list.reload" @reset="list.reset()" /></template>
         </GxDataTable>
@@ -92,23 +105,36 @@
     </template>
 
     <OpsErrorDetailDrawer :show="openId !== null" kind="request" :id="openId" @close="openId = null" @refused="onRefused" />
+
+    <CallTraceDrawer
+      :show="traceDrawer.open"
+      :request-id="traceDrawer.requestId"
+      scope="platform"
+      :meta="traceDrawer.meta"
+      @close="traceDrawer.open = false"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import type { CallTraceRowMeta } from '@/api/callTrace'
 import { errorKey } from '@/api/errors'
-import { listOpsErrors } from '@/api/ops'
+import { listOpsErrors, type OpsRequestError } from '@/api/ops'
 import { listAllGroups } from '@/api/team'
-import { GxAlert, GxDataTable, GxInput, GxPagination, GxSelect, GxTag, type Column } from '@/components/base'
+import { GxAlert, GxButton, GxDataTable, GxInput, GxPagination, GxSelect, GxTag, type Column } from '@/components/base'
 import { formatDateTime, RowDetailButton, TableEmpty } from '@/components/house'
+import { GxIcon } from '@/components/icons'
+import { resolvedName } from '@/composables/nativeUsers'
 import { ensurePlanNames } from '@/composables/planNames'
 import { useAsyncResource } from '@/composables/useAsyncResource'
 import { useListPage } from '@/composables/useListPage'
+import { CLOCK_RESYNC_THRESHOLD_MS, hasServerClock, serverNow } from '@/utils/serverClock'
 import OpsErrorDetailDrawer from '@/views/platform/ops/OpsErrorDetailDrawer.vue'
 import PersonCell from '@/views/platform/ops/PersonCell.vue'
 import { useOpsPeople } from '@/views/platform/ops/people'
+import CallTraceDrawer from './CallTraceDrawer.vue'
 import FitFilterBar from './FitFilterBar.vue'
 import type { FitField } from './fitFilter'
 import InstantRangePicker from './InstantRangePicker.vue'
@@ -135,6 +161,31 @@ const num = (v: unknown): number | null => (typeof v === 'number' ? v : null)
 /** The ops log is off (OPS_DISABLED), from the list or from the detail. */
 const disabled = ref(false)
 const openId = ref<number | null>(null)
+const traceDrawer = reactive<{ open: boolean; requestId: string; meta: CallTraceRowMeta | null }>({
+  open: false,
+  requestId: '',
+  meta: null
+})
+const traceRequestIdOf = (row: { client_request_id?: string; request_id?: string }): string => (row.client_request_id || row.request_id || '').trim()
+function openTrace(row: OpsRequestError): void {
+  const rid = traceRequestIdOf(row)
+  if (!rid) return
+  const who = typeof row.user_id === 'number' ? people.people.value.get(row.user_id) : undefined
+  const caller = who
+    ? who.team.name
+      ? `${resolvedName(who)}（${who.team.name}）`
+      : resolvedName(who)
+    : row.user_email || ''
+  traceDrawer.requestId = rid
+  traceDrawer.meta = {
+    createdAt: row.created_at,
+    caller,
+    apiKey: row.api_key_name || '',
+    model: row.model,
+    statusCode: row.status_code
+  }
+  traceDrawer.open = true
+}
 
 /**
  * The instant the open window ends at, frozen when the query is applied (`fresh`, or filters not seen before) and
@@ -147,12 +198,12 @@ const list = useListPage({
   sort: { allowed: ['created_at', 'model', 'status_code'], default: { by: 'created_at', order: 'desc' } },
   fetch: async ({ page, pageSize, filters: f, sort, signal, fresh }) => {
     const key = JSON.stringify(f)
-    const now = fresh || frozen?.key !== key ? new Date() : frozen.now
+    const hadClock = hasServerClock()
+    const openEnd = !f.time.to
+    let now = fresh || frozen?.key !== key ? serverNow() : frozen!.now
     frozen = { key, now }
-    // An inverted or too long window (a hand-written URL) is refused here, before any request.
-    const w = checkedWindow(f.time, now)
-    try {
-      const res = await listOpsErrors(
+    const fetchPage = (w: { from: Date; to: Date }) =>
+      listOpsErrors(
         'request',
         {
           start_time: w.from.toISOString(),
@@ -172,6 +223,19 @@ const list = useListPage({
         },
         signal
       )
+    // An inverted or too long window (a hand-written URL) is refused here, before any request.
+    let w = checkedWindow(f.time, now)
+    try {
+      let res = await fetchPage(w)
+      if (fresh && !hadClock && openEnd && hasServerClock()) {
+        const synced = serverNow()
+        if (Math.abs(synced.getTime() - now.getTime()) > CLOCK_RESYNC_THRESHOLD_MS) {
+          now = synced
+          frozen = { key, now }
+          w = checkedWindow(f.time, now)
+          res = await fetchPage(w)
+        }
+      }
       disabled.value = false
       void people.resolve(res.items.map((r) => r.user_id), signal)
       return { items: res.items, total: Number(res.total) || 0 }

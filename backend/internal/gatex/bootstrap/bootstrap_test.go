@@ -25,7 +25,7 @@ func addUser(t *testing.T, db *sql.DB, email, role string, deleted bool) int64 {
 		del = "NOW()"
 	}
 	require.NoError(t, db.QueryRow(
-		`INSERT INTO users (email, password_hash, role, deleted_at) VALUES ($1, $2, $3, `+del+`) RETURNING id`,
+		`INSERT INTO gatex_gateway_users (email, password_hash, role, deleted_at) VALUES ($1, $2, $3, `+del+`) RETURNING id`,
 		email, "hash-"+email, role).Scan(&id))
 	return id
 }
@@ -43,7 +43,7 @@ func TestCreateRoot(t *testing.T) {
 	tx, err := db.BeginTx(ctx, nil)
 	require.NoError(t, err)
 	var adminID int64
-	require.NoError(t, tx.QueryRow(`INSERT INTO users (email, password_hash, role) VALUES ('Root@Corp.com','$2a$hash','admin') RETURNING id`).Scan(&adminID))
+	require.NoError(t, tx.QueryRow(`INSERT INTO gatex_gateway_users (email, password_hash, role) VALUES ('Root@Corp.com','$2a$hash','admin') RETURNING id`).Scan(&adminID))
 	got, err := bootstrap.CreateRoot(ctx, tx, bootstrap.RootInput{NativeUserID: adminID, Email: "Root@Corp.com", PasswordHash: "$2a$hash"})
 	require.NoError(t, err)
 	require.NoError(t, tx.Commit())
@@ -68,7 +68,7 @@ func TestCreateRootCustomNameAndInvalidEmail(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback() }()
 	adminID := int64(0)
-	require.NoError(t, tx.QueryRow(`INSERT INTO users (email, password_hash, role) VALUES ('a@b.co','h','admin') RETURNING id`).Scan(&adminID))
+	require.NoError(t, tx.QueryRow(`INSERT INTO gatex_gateway_users (email, password_hash, role) VALUES ('a@b.co','h','admin') RETURNING id`).Scan(&adminID))
 	_, err = bootstrap.CreateRoot(ctx, tx, bootstrap.RootInput{NativeUserID: adminID, Email: "not-an-email", PasswordHash: "h"})
 	require.Error(t, err)
 }
@@ -96,7 +96,7 @@ func TestBackfillTwoAdminsFiveLegacyIdempotent(t *testing.T) {
 	require.Equal(t, 1, count(t, db.DB, `SELECT COUNT(*) FROM gatex_teams`))
 	require.Equal(t, 2, count(t, db.DB, `SELECT COUNT(*) FROM gatex_users`))
 	require.Equal(t, 2, count(t, db.DB, `SELECT COUNT(*) FROM gatex_members WHERE role='team_admin'`))
-	require.Equal(t, 0, count(t, db.DB, `SELECT COUNT(*) FROM gatex_members m JOIN users u ON u.id=m.native_user_id WHERE u.role='user'`))
+	require.Equal(t, 0, count(t, db.DB, `SELECT COUNT(*) FROM gatex_members m JOIN gatex_gateway_users u ON u.id=m.native_user_id WHERE u.role='user'`))
 
 	st := store.New(db.DB)
 	d, err := st.GetActiveScopeByNativeUserID(ctx, admins[1])
@@ -109,7 +109,7 @@ func TestBackfillTwoAdminsFiveLegacyIdempotent(t *testing.T) {
 	  SELECT 'u'||id||updated_at::text AS x FROM gatex_users UNION ALL
 	  SELECT 't'||id||updated_at::text FROM gatex_teams UNION ALL
 	  SELECT 'm'||id||updated_at::text FROM gatex_members UNION ALL
-	  SELECT 'n'||id||updated_at::text FROM users) s`
+	  SELECT 'n'||id||updated_at::text FROM gatex_gateway_users) s`
 	require.NoError(t, db.QueryRow(snap).Scan(&before))
 	res2, err := bootstrap.EnsureBackfill(ctx, db.DB)
 	require.NoError(t, err)
@@ -267,7 +267,7 @@ func TestCreateRootRefusesExistingPerson(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback() }()
 	var id int64
-	require.NoError(t, tx.QueryRow(`INSERT INTO users (email, password_hash, role) VALUES ('Root@Corp.com','h','admin') RETURNING id`).Scan(&id))
+	require.NoError(t, tx.QueryRow(`INSERT INTO gatex_gateway_users (email, password_hash, role) VALUES ('Root@Corp.com','h','admin') RETURNING id`).Scan(&id))
 	_, err = bootstrap.CreateRoot(ctx, tx, bootstrap.RootInput{NativeUserID: id, Email: "Root@Corp.com", PasswordHash: "h"})
 	require.ErrorIs(t, err, bootstrap.ErrEmailTaken)
 }

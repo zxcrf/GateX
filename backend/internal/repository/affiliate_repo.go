@@ -34,7 +34,7 @@ SELECT ua.user_id,
        (ua.aff_quota + COALESCE(matured.matured_frozen_quota, 0))::double precision,
        ua.aff_history_quota::double precision
 FROM user_affiliates ua
-JOIN users u ON u.id = ua.user_id
+JOIN gatex_gateway_users u ON u.id = ua.user_id
 LEFT JOIN (
     SELECT user_id, COUNT(DISTINCT source_user_id)::integer AS rebated_invitee_count
     FROM user_affiliate_ledger
@@ -518,7 +518,7 @@ SELECT ua.user_id,
        ua.created_at,
        COALESCE(SUM(ual.amount), 0)::double precision AS total_rebate
 FROM user_affiliates ua
-LEFT JOIN users u ON u.id = ua.user_id
+LEFT JOIN gatex_gateway_users u ON u.id = ua.user_id
 LEFT JOIN user_affiliate_ledger ual
        ON ual.user_id = $1
       AND ual.source_user_id = ua.user_id
@@ -558,8 +558,8 @@ func (r *affiliateRepository) ListAffiliateInviteRecords(ctx context.Context, fi
 	total, err := queryAffiliateRecordCount(ctx, client, `
 SELECT COUNT(*)
 FROM user_affiliates ua
-JOIN users invitee ON invitee.id = ua.user_id
-JOIN users inviter ON inviter.id = ua.inviter_id
+JOIN gatex_gateway_users invitee ON invitee.id = ua.user_id
+JOIN gatex_gateway_users inviter ON inviter.id = ua.inviter_id
 JOIN user_affiliates inviter_aff ON inviter_aff.user_id = ua.inviter_id
 `+where, args...)
 	if err != nil {
@@ -585,8 +585,8 @@ SELECT ua.inviter_id,
        COALESCE(SUM(ual.amount), 0)::double precision AS total_rebate,
        ua.created_at
 FROM user_affiliates ua
-JOIN users invitee ON invitee.id = ua.user_id
-JOIN users inviter ON inviter.id = ua.inviter_id
+JOIN gatex_gateway_users invitee ON invitee.id = ua.user_id
+JOIN gatex_gateway_users inviter ON inviter.id = ua.inviter_id
 JOIN user_affiliates inviter_aff ON inviter_aff.user_id = ua.inviter_id
 LEFT JOIN user_affiliate_ledger ual
        ON ual.user_id = ua.inviter_id
@@ -635,8 +635,8 @@ func (r *affiliateRepository) ListAffiliateRebateRecords(ctx context.Context, fi
 	// 删除后 source_user_id 为 NULL，这两类行都保留。
 	baseJoin := `
 FROM user_affiliate_ledger ual
-JOIN users inviter ON inviter.id = ual.user_id
-LEFT JOIN users invitee ON invitee.id = ual.source_user_id
+JOIN gatex_gateway_users inviter ON inviter.id = ual.user_id
+LEFT JOIN gatex_gateway_users invitee ON invitee.id = ual.source_user_id
 LEFT JOIN payment_orders po ON po.id = ual.source_order_id
 WHERE ual.action = 'accrue'`
 	if where != "" {
@@ -727,7 +727,7 @@ func (r *affiliateRepository) ListAffiliateTransferRecords(ctx context.Context, 
 	})
 	baseJoin := `
 FROM user_affiliate_ledger ual
-JOIN users u ON u.id = ual.user_id
+JOIN gatex_gateway_users u ON u.id = ual.user_id
 WHERE ual.action IN ('transfer', 'withdraw')`
 	if where != "" {
 		where = strings.Replace(where, "WHERE ", " AND ", 1)
@@ -1067,7 +1067,7 @@ LIMIT 1`, strings.ToUpper(strings.TrimSpace(code)))
 
 func queryUserBalance(ctx context.Context, client affiliateQueryExecer, userID int64) (float64, error) {
 	rows, err := client.QueryContext(ctx,
-		"SELECT balance::double precision FROM users WHERE id = $1 LIMIT 1",
+		"SELECT balance::double precision FROM gatex_gateway_users WHERE id = $1 LIMIT 1",
 		userID,
 	)
 	if err != nil {
@@ -1100,7 +1100,7 @@ SELECT u.balance::double precision,
        ua.aff_quota::double precision,
        ua.aff_frozen_quota::double precision,
        ua.aff_history_quota::double precision
-FROM users u
+FROM gatex_gateway_users u
 JOIN user_affiliates ua ON ua.user_id = u.id
 WHERE u.id = $1
 LIMIT 1`, userID)
@@ -1326,7 +1326,7 @@ func (r *affiliateRepository) ListUsersWithCustomSettings(ctx context.Context, f
 
 	const baseFrom = `
 FROM user_affiliates ua
-JOIN users u ON u.id = ua.user_id
+JOIN gatex_gateway_users u ON u.id = ua.user_id
 WHERE (ua.aff_code_custom = true OR ua.aff_rebate_rate_percent IS NOT NULL)
   AND (u.email ILIKE $1 OR u.username ILIKE $1)`
 

@@ -13,6 +13,12 @@ export type MenuFlag = 'model_plaza_enabled' | 'ops_monitoring_enabled' | 'higre
 export interface MenuItem {
   key: string
   labelKey: string
+  /** The page's one-line description (the header ⓘ tooltip); a `navDesc.*` key. */
+  descKey?: string
+  /** Already-resolved Portal label; standalone entries leave this unset and translate labelKey. */
+  label?: string
+  /** The sidebar header icon tooltip text (Portal, from the menu's description). */
+  description?: string
   icon: GxIconName
   to?: RouteLocationRaw
   /** Where the entry leads for the first of these role sets a person has (else `to`): one entry, a landing view per role. */
@@ -43,11 +49,11 @@ export const menu: MenuItem[] = [
     children: [
       // 仪表盘 is one entry for everybody. It opens on the widest view the role has (全平台, 团队, 我的: navigation/home.ts)
       // and the page's tabs switch between the views; it stays highlighted on all of them and on their drill-downs.
-      { key: 'dashboard', labelKey: 'nav.dashboard', icon: 'dashboard', to: MY_DASHBOARD, toFor: DASHBOARD_HOME, activeFor: ['/dashboard', '/team/dashboard', '/platform/dashboard'] },
+      { key: 'dashboard', labelKey: 'nav.dashboard', descKey: 'navDesc.dashboard', icon: 'dashboard', to: MY_DASHBOARD, toFor: DASHBOARD_HOME, activeFor: ['/dashboard', '/team/dashboard', '/platform/dashboard'] },
       // No flag: while ops monitoring is off the page itself says so and where to turn it on.
-      { key: 'p-ops', labelKey: 'nav.platformOps', icon: 'monitorService', to: '/platform/ops', roles: PLATFORM },
+      { key: 'p-ops', labelKey: 'nav.platformOps', descKey: 'navDesc.platformOps', icon: 'monitorService', to: '/platform/ops', roles: PLATFORM },
       // One entry for the own keys and the team's (/keys, /keys/team).
-      { key: 'keys', labelKey: 'nav.keys', icon: 'key', to: '/keys', activeFor: ['/keys'] }
+      { key: 'keys', labelKey: 'nav.keys', descKey: 'navDesc.keys', icon: 'key', to: '/keys', activeFor: ['/keys'] }
     ]
   },
   {
@@ -55,17 +61,18 @@ export const menu: MenuItem[] = [
     labelKey: 'nav.sectionModels',
     icon: 'grid',
     children: [
-      // Members and team administrators; while the model plaza is off the page says so and who can turn it on.
-      // The platform administrator has the managed catalog below instead (one 模型目录 entry per role).
-      { key: 'catalog', labelKey: 'nav.modelCatalog', icon: 'appstore', to: '/catalog', notRoles: PLATFORM },
+      // All signed-in roles can browse published callable models and call examples in 模型广场.
+      { key: 'catalog', labelKey: 'nav.modelPlaza', descKey: 'navDesc.modelPlaza', icon: 'appstore', to: '/catalog', activeFor: ['/catalog'] },
+      // Interactive multi-modal model playground (chat / image / embedding / rerank).
+      { key: 'playground', labelKey: 'nav.modelPlayground', descKey: 'navDesc.modelPlayground', icon: 'message2', to: '/playground', activeFor: ['/playground'] },
       // Native (API Key accounts).
-      { key: 'p-accounts', labelKey: 'nav.platformAccounts', icon: 'api', to: '/platform/providers', roles: PLATFORM },
-      // 模型目录 management (drafts, prices, sources), placed as in AIStack: after 模型供应商, before 调度策略.
-      { key: 'p-models', labelKey: 'nav.modelCatalog', icon: 'appstore', to: '/platform/models', roles: PLATFORM },
-      { key: 'p-qos-queues', labelKey: 'nav.qosQueues', icon: 'cluster', to: '/platform/qos-queues', activeFor: ['/platform/qos-queues'], roles: PLATFORM },
-      { key: 'p-routing-policies', labelKey: 'nav.routingPolicies', icon: 'routingTable', to: '/platform/routing-policies', roles: PLATFORM },
+      { key: 'p-accounts', labelKey: 'nav.platformAccounts', descKey: 'navDesc.platformAccounts', icon: 'api', to: '/platform/providers', roles: PLATFORM },
+      // 模型管理 (drafts, prices, sources), placed as in AIStack: after 模型供应商, before 资源队列.
+      { key: 'p-models', labelKey: 'nav.modelManage', descKey: 'navDesc.modelManage', icon: 'appstore', to: '/platform/models', roles: PLATFORM },
+      { key: 'p-qos-queues', labelKey: 'nav.qosQueues', descKey: 'navDesc.qosQueues', icon: 'cluster', to: '/platform/qos-queues', activeFor: ['/platform/qos-queues'], roles: PLATFORM },
+      { key: 'p-routing-policies', labelKey: 'nav.routingPolicies', descKey: 'navDesc.routingPolicies', icon: 'routingTable', to: '/platform/routing-policies', roles: PLATFORM },
       // Rate-limit policies and their bindings: the platform administrator's (a member's limits are on 团队管理 → 成员).
-      { key: 'limits', labelKey: 'nav.limits', icon: 'clock', to: '/team/limits', activeFor: ['/team/limits'], roles: PLATFORM }
+      { key: 'limits', labelKey: 'nav.limits', descKey: 'navDesc.limits', icon: 'clock', to: '/team/limits', activeFor: ['/team/limits'], roles: PLATFORM }
     ]
   },
   {
@@ -75,11 +82,11 @@ export const menu: MenuItem[] = [
     children: [
       // One entry for the own, the team and the platform-wide list (/usage, /usage/team, /usage/all), opening on the
       // widest view the role has, like 仪表盘 (navigation/home.ts).
-      { key: 'usage', labelKey: 'nav.usage', icon: 'history', to: MY_USAGE, toFor: USAGE_HOME, activeFor: ['/usage'] },
+      { key: 'usage', labelKey: 'nav.usage', descKey: 'navDesc.usage', icon: 'history', to: MY_USAGE, toFor: USAGE_HOME, activeFor: ['/usage'] },
       // One entry for the own, the team and the platform-wide figures (/billing, /billing/team, /billing/all).
       // 用量透视: usage by model, team, user and key, drilled down row by row (the platform's, or a team admin's teams).
       { key: 'pivot', labelKey: 'nav.usagePivot', icon: 'ranking', to: '/pivot', roles: TEAM_ROLES },
-      { key: 'bills', labelKey: 'nav.billing', icon: 'creditCard', to: '/billing', activeFor: ['/billing'] },
+      { key: 'bills', labelKey: 'nav.billing', descKey: 'navDesc.billing', icon: 'creditCard', to: '/billing', activeFor: ['/billing'] },
       // 套餐订购: who holds which plan, and the plans themselves (also the 订阅 tab of 账单 & 充值 全平台): the platform
       // administrator's, as the upstream subscriptions are.
       { key: 'p-subscriptions', labelKey: 'nav.planSubscriptions', icon: 'tags', to: '/platform/subscriptions', roles: PLATFORM },
@@ -93,9 +100,9 @@ export const menu: MenuItem[] = [
     icon: 'users',
     roles: TEAM_ROLES,
     children: [
-      { key: 'team-manage', labelKey: 'nav.teamManage', icon: 'group', to: '/team/teams', activeFor: ['/team/teams', '/team/members', '/team/member-limits'], roles: TEAM_ROLES },
+      { key: 'team-manage', labelKey: 'nav.teamManage', descKey: 'navDesc.teamManage', icon: 'group', to: '/team/teams', activeFor: ['/team/teams', '/team/members', '/team/member-limits'], roles: TEAM_ROLES },
       // Member model grants (models with access 仅授权成员); a team admin passes on what it holds.
-      { key: 'model-grants', labelKey: 'nav.modelGrants', icon: 'shieldCheck', to: '/team/model-grants', roles: TEAM_ROLES }
+      { key: 'model-grants', labelKey: 'nav.modelGrants', descKey: 'navDesc.modelGrants', icon: 'shieldCheck', to: '/team/model-grants', roles: TEAM_ROLES }
     ]
   },
   {
@@ -104,17 +111,17 @@ export const menu: MenuItem[] = [
     icon: 'cog',
     roles: PLATFORM,
     children: [
-      { key: 'p-people', labelKey: 'nav.platformPeople', icon: 'human', to: '/platform/users', roles: PLATFORM },
-      { key: 'p-announcements', labelKey: 'nav.announcements', icon: 'bell', to: '/platform/announcements', roles: PLATFORM },
-      { key: 'p-audit', labelKey: 'nav.auditLog', icon: 'documentCheck', to: '/platform/audit', roles: PLATFORM },
+      { key: 'p-people', labelKey: 'nav.platformPeople', descKey: 'navDesc.platformPeople', icon: 'human', to: '/platform/users', roles: PLATFORM },
+      { key: 'p-announcements', labelKey: 'nav.announcements', descKey: 'navDesc.announcements', icon: 'bell', to: '/platform/announcements', roles: PLATFORM },
+      { key: 'p-audit', labelKey: 'nav.auditLog', descKey: 'navDesc.auditLog', icon: 'documentCheck', to: '/platform/audit', roles: PLATFORM },
       // The token-farming audit (runs, verdicts, its private model): the platform administrator's.
-      { key: 'p-usage-audit', labelKey: 'nav.usageAudit', icon: 'shieldCheck', to: '/platform/usage-audit', roles: PLATFORM },
-      { key: 'p-system', labelKey: 'nav.platformSystem', icon: 'serverNode', to: '/platform/system', roles: PLATFORM },
+      { key: 'p-usage-audit', labelKey: 'nav.usageAudit', descKey: 'navDesc.usageAudit', icon: 'shieldCheck', to: '/platform/usage-audit', roles: PLATFORM },
+      { key: 'p-system', labelKey: 'nav.platformSystem', descKey: 'navDesc.platformSystem', icon: 'serverNode', to: '/platform/system', roles: PLATFORM },
       // Last in 系统, as in AIStack: the few upstream switches GateX needs now that the console is hidden.
-      { key: 'p-settings', labelKey: 'nav.platformSettings', icon: 'gear', to: '/platform/settings', roles: PLATFORM },
+      { key: 'p-settings', labelKey: 'nav.platformSettings', descKey: 'navDesc.platformSettings', icon: 'gear', to: '/platform/settings', roles: PLATFORM },
       // Carrying a Higress gateway's consumers over: its own page, next to the settings it belongs with. Only where the
       // server configuration switches it on (gatex.higress_import.enabled, off by default).
-      { key: 'p-higress-import', labelKey: 'nav.higressImport', icon: 'download', to: '/platform/higress-import', roles: PLATFORM, flag: 'higress_import' }
+      { key: 'p-higress-import', labelKey: 'nav.higressImport', descKey: 'navDesc.higressImport', icon: 'download', to: '/platform/higress-import', roles: PLATFORM, flag: 'higress_import' }
     ]
   }
 ]
@@ -139,4 +146,19 @@ export function visibleMenu(items: MenuItem[], roles: Role[], flags: Partial<Rec
     }
   }
   return out
+}
+
+/** The leaf menu item whose entry matches a route path (`to`, `toFor` paths or `activeFor` prefixes). */
+export function activeMenuLeaf(path: string): MenuItem | undefined {
+  const under = (prefix: string) => path === prefix || path.startsWith(`${prefix}/`)
+  const matches = (item: MenuItem) => {
+    if (item.activeFor?.some(under)) return true
+    const targets = [item.to, ...(item.toFor?.map((x) => x.to) ?? [])].filter((t): t is string => typeof t === 'string')
+    return targets.some((t) => path === t || path.startsWith(`${t}/`))
+  }
+  for (const section of menu) {
+    const leaf = section.children?.find(matches)
+    if (leaf) return leaf
+  }
+  return undefined
 }

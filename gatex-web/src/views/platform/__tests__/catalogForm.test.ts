@@ -8,12 +8,16 @@ import {
   defaultUpstream,
   formFromDetail,
   isDirty,
+  matchingCandidates,
+  matchingUpstreamOptions,
   mTokToPerToken,
   peakMultiplier,
   peakRows,
   perTokenToMTok,
   priceSummary,
+  providerCodeOptions,
   scaledPrice,
+  sourceMismatch,
   updateBody,
   upstreamOptions,
   validateForm,
@@ -121,11 +125,25 @@ describe('validateForm', () => {
   const valid = () => {
     const f = blankForm()
     f.code = 'gpt-5-mini'
+    f.token = { input_price: '1', output_price: '2', cache_write_price: '0', cache_read_price: '0' }
     return f
   }
 
-  it('accepts a minimal draft (prices and sources are not required before publication)', () => {
-    expect(validateForm(valid())).toEqual({})
+  it('requires all prices for the chosen billing mode', () => {
+    const f = blankForm()
+    f.code = 'gpt-5-mini'
+    expect(validateForm(f)).toEqual({
+      input_price: 'priceRequired',
+      output_price: 'priceRequired',
+      cache_write_price: 'priceRequired',
+      cache_read_price: 'priceRequired'
+    })
+    f.token = { input_price: '1', output_price: '2', cache_write_price: '0', cache_read_price: '0' }
+    expect(validateForm(f)).toEqual({})
+    f.billing_mode = 'per_request'
+    expect(validateForm(f)).toEqual({ per_request_price: 'priceRequired' })
+    f.per_request = '0'
+    expect(validateForm(f)).toEqual({})
   })
 
   it('code: required, lower-case pattern of the server', () => {
@@ -274,6 +292,42 @@ describe('the upstream model picker', () => {
     expect(upstreamOptions(undefined)).toEqual([])
   })
 
+  it('the upstream model picker & provider code helpers', () => {
+    const c1 = cand([
+      { name: 'gpt-4o', upstream: 'gpt-4o-2024-08-06' },
+      { name: 'gpt-4o-latest', upstream: 'gpt-4o-2024-08-06' },
+      { name: 'gpt-5', upstream: 'gpt-5' },
+      { name: 'gpt-*', upstream: 'gpt-4o' }
+    ])
+    const c2: CatalogCandidate = {
+      account_id: 2,
+      name: 'b',
+      platform: 'openai',
+      status: 'active',
+      schedulable: true,
+      health: 'healthy',
+      models: [{ name: 'gpt-5', upstream: 'gpt-5-upstream' }]
+    }
+    expect(providerCodeOptions([c1, c2])).toEqual([
+      { value: 'gpt-4o', count: 1 },
+      { value: 'gpt-4o-latest', count: 1 },
+      { value: 'gpt-5', count: 2 }
+    ])
+    expect(providerCodeOptions([c1, c2], 'legacy-orphan')).toEqual([
+      { value: 'legacy-orphan', count: 0, orphan: true },
+      { value: 'gpt-4o', count: 1 },
+      { value: 'gpt-4o-latest', count: 1 },
+      { value: 'gpt-5', count: 2 }
+    ])
+    expect(matchingCandidates([c1, c2], 'gpt-4o').map((x) => x.account_id)).toEqual([1])
+    expect(matchingCandidates([c1, c2], 'gpt-5').map((x) => x.account_id)).toEqual([1, 2])
+    expect(matchingCandidates([c1, c2], '')).toEqual([])
+    expect(matchingUpstreamOptions(c1, 'gpt-4o')).toEqual([{ value: 'gpt-4o-2024-08-06', label: 'gpt-4o → gpt-4o-2024-08-06' }])
+    expect(sourceMismatch(c1, 'gpt-4o', 'gpt-4o-2024-08-06')).toBeNull()
+    expect(sourceMismatch(c2, 'gpt-4o', 'gpt-4o')).toEqual({ mappedCodes: ['gpt-5'] })
+    expect(sourceMismatch(undefined, 'gpt-4o', 'gpt-4o')).toBeNull()
+  })
+
   it('a new source starts with what the account maps the code to, else the code, else the one upstream, else the code', () => {
     const c = cand([
       { name: 'gpt-4o', upstream: 'gpt-4o-2024-08-06' },
@@ -334,6 +388,7 @@ describe('峰谷定价 (time pricing, catalog.TimePricing)', () => {
   it('periods are sent sorted by start, trimmed, multipliers as numbers', () => {
     const f = blankForm()
     f.code = 'deepseek-v4'
+    f.token = { input_price: '1', output_price: '4', cache_write_price: '0', cache_read_price: '0' }
     f.peak = { enabled: true, timezone: ' UTC ', weekdays_only: false, periods: [
       { start_time: '22:00', end_time: '00:00', multiplier: '1.5' },
       { start_time: ' 01:00', end_time: '04:00 ', multiplier: '0.5' }
@@ -364,6 +419,7 @@ describe('峰谷定价 (time pricing, catalog.TimePricing)', () => {
     // Part of validateForm only when on and token-billed.
     const f = blankForm()
     f.code = 'x'
+    f.token = { input_price: '1', output_price: '4', cache_write_price: '0', cache_read_price: '0' }
     f.peak = p(['12:00', '09:00', '2'])
     expect(validateForm(f)).toEqual({ 'peak.0': 'peakOrder' })
     f.peak.enabled = false

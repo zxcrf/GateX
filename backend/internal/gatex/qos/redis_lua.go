@@ -342,8 +342,14 @@ if tq == nil then
 end
 
 if pt == 1 then
+  local uTotalPt = 0
+  if mode ~= 2 then
+    uTotalPt = redis.call('ZCARD', inflightKey)
+  else
+    uTotalPt = redis.call('ZCOUNT', inflightKey, '(' .. tostring(nowMs), '+inf')
+  end
   if mode == 2 then
-    return {'shadow_pass'}
+    return {'shadow_pass', tostring(tq.u), '0', '0', tostring(uTotalPt), '0', '0', '0'}
   end
   local expMs = nowMs + leaseTtlMs
   redis.call('ZREM', tq.waitKey, reqID)
@@ -353,14 +359,20 @@ if pt == 1 then
   local keyTTL = math.max(math.ceil(leaseTtlMs / 1000) * 3, 180)
   redis.call('EXPIRE', inflightKey, keyTTL)
   redis.call('EXPIRE', tq.infKey, keyTTL)
-  return {'passthrough', targetQID}
+  return {'passthrough', targetQID, '0', '0', tostring(tq.u + 1), '0', '0', tostring(uTotalPt + 1), '0', '0', '0'}
 end
 
 if cm <= 0 then
-  if mode == 2 then
-    return {'shadow_zero_capacity'}
+  local uTotalZero = 0
+  if mode ~= 2 then
+    uTotalZero = redis.call('ZCARD', inflightKey)
+  else
+    uTotalZero = redis.call('ZCOUNT', inflightKey, '(' .. tostring(nowMs), '+inf')
   end
-  return {'zero_capacity'}
+  if mode == 2 then
+    return {'shadow_zero_capacity', tostring(tq.u), tostring(tq.minSlots), tostring(tq.maxSlots), tostring(uTotalZero), tostring(cm), '0', tostring(tq.hardReserve)}
+  end
+  return {'zero_capacity', tostring(tq.u), tostring(tq.minSlots), tostring(tq.maxSlots), tostring(uTotalZero), tostring(cm), '0', tostring(tq.hardReserve)}
 end
 
 local myWaitScore = redis.call('ZSCORE', tq.waitKey, reqID)
@@ -388,7 +400,8 @@ local function hardReserveDeficitExcept(skipQID)
   return need
 end
 
-local globalAvail = cm - uTotal - hardReserveDeficitExcept(targetQID)
+local hrDeficit = hardReserveDeficitExcept(targetQID)
+local globalAvail = cm - uTotal - hrDeficit
 local queueAvail = tq.maxSlots - tq.u
 local availForTarget = math.min(globalAvail, queueAvail)
 if availForTarget < 0 then
@@ -484,7 +497,7 @@ end
 
 if canRunTarget and ownHeadOK and not higherWaiterExists then
   if mode == 2 then
-    return {'shadow_pass'}
+    return {'shadow_pass', tostring(tq.u), tostring(tq.minSlots), tostring(tq.maxSlots), tostring(uTotal), tostring(cm), tostring(hrDeficit), tostring(tq.hardReserve)}
   end
   local expMs = nowMs + leaseTtlMs
   local tqRemWait = tq.waitLen
@@ -522,20 +535,20 @@ if canRunTarget and ownHeadOK and not higherWaiterExists then
       wakeHint = math.min(availAfter, totalWaitAfter)
     end
   end
-  return {'admitted', targetQID, tostring(wakeHint), tostring(totalWaitAfter)}
+  return {'admitted', targetQID, tostring(wakeHint), tostring(totalWaitAfter), tostring(tq.u + 1), tostring(tq.minSlots), tostring(tq.maxSlots), tostring(uTotal + 1), tostring(cm), tostring(hrDeficit), tostring(tq.hardReserve)}
 end
 
 local waitDepth = math.max(32, 2 * tq.maxSlots)
 if mode == 2 then
   if myWaitScore == false and tq.waitLen >= waitDepth then
-    return {'shadow_queue_full'}
+    return {'shadow_queue_full', tostring(tq.u), tostring(tq.minSlots), tostring(tq.maxSlots), tostring(uTotal), tostring(cm), tostring(hrDeficit), tostring(tq.hardReserve)}
   end
-  return {'shadow_would_wait'}
+  return {'shadow_would_wait', tostring(tq.u), tostring(tq.minSlots), tostring(tq.maxSlots), tostring(uTotal), tostring(cm), tostring(hrDeficit), tostring(tq.hardReserve)}
 end
 
 if mode == 1 and myWaitScore == false then
   if tq.waitLen >= waitDepth then
-    return {'queue_full'}
+    return {'queue_full', tostring(tq.u), tostring(tq.minSlots), tostring(tq.maxSlots), tostring(uTotal), tostring(cm), tostring(hrDeficit), tostring(tq.hardReserve)}
   end
   local vDeadline = nowMs + ageDelayMs
   local waitExp = nowMs + waitExpOffsetMs
@@ -549,7 +562,7 @@ if mode == 1 and myWaitScore == false then
   local wTTL = math.max(math.ceil(waitExpOffsetMs / 1000) * 3, 180)
   redis.call('EXPIRE', tq.waitKey, wTTL)
   redis.call('EXPIRE', waitExpKey, wTTL)
-  return {'enqueued', tostring(nowMs), tostring(myNewRank)}
+  return {'enqueued', tostring(nowMs), tostring(myNewRank), tostring(tq.u), tostring(tq.minSlots), tostring(tq.maxSlots), tostring(uTotal), tostring(cm), tostring(hrDeficit), tostring(tq.hardReserve)}
 end
 
 if myWaitScore ~= false then
@@ -559,7 +572,7 @@ if myWaitScore ~= false then
   redis.call('EXPIRE', tq.waitKey, wTTL)
   redis.call('EXPIRE', waitExpKey, wTTL)
 end
-return {'wait', tostring(myRank)}
+return {'wait', tostring(myRank), tostring(tq.u), tostring(tq.minSlots), tostring(tq.maxSlots), tostring(uTotal), tostring(cm), tostring(hrDeficit), tostring(tq.hardReserve)}
 `)
 
 // releaseSlotScript removes only the caller's dyed inflight entry without transferring slots.

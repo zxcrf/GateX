@@ -70,9 +70,9 @@ describe('UserMenu: the one menu at the top right', () => {
     await setup()
     expect(items().map(rowText)).toEqual(['Parent', 'Child', 'Plain', '个人资料', '退出登录'])
     const menu = document.querySelector('[role=menu]')!
-    // the line sits between the last team and 个人资料
+    // a line under the person, and one between the last team and 个人资料
     const order = [...menu.querySelectorAll('[data-test=team-row], [role=separator], [data-test=menu-profile], [data-test=menu-logout]')].map((e) => (e.getAttribute('role') === 'separator' ? 'line' : e.getAttribute('data-test')))
-    expect(order).toEqual(['team-row', 'team-row', 'team-row', 'line', 'menu-profile', 'menu-logout'])
+    expect(order).toEqual(['line', 'team-row', 'team-row', 'team-row', 'line', 'menu-profile', 'menu-logout'])
     // 退出登录 is red
     // antd Dropdown danger item
     expect(document.querySelector('[data-test=menu-logout]')!.className).toContain('gx-menu-item-danger')

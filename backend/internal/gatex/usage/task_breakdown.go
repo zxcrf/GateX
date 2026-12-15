@@ -97,7 +97,7 @@ func taskBreakdownSQL(q TaskBreakdownQuery, levelParam string) string {
 		return `SELECT t.user_id::text, COALESCE(fu.display_name, us.username, ''), COALESCE(fu.email, us.email, ''),
        COALESCE(ft.name, ''), ` + taskFigureCols + `
 FROM t
-LEFT JOIN users us ON us.id = t.user_id
+LEFT JOIN gatex_gateway_users us ON us.id = t.user_id
 LEFT JOIN gatex_members fm ON fm.native_user_id = t.user_id
 LEFT JOIN gatex_users fu ON fu.id = fm.gatex_user_id
 LEFT JOIN gatex_teams ft ON ft.id = fm.team_id AND ft.deleted_at IS NULL

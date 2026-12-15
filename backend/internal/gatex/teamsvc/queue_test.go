@@ -228,7 +228,7 @@ func TestRootTeamMemberWithAdminRoleIsDemotableWhateverItsEmail(t *testing.T) {
 	e := newEnv(t)
 	bg := context.Background()
 	_, m := e.member(e.root, domain.RoleTeamMember)
-	_, err := e.db.Exec(`UPDATE users SET role = 'admin', email = 'not-synthetic@x.com' WHERE id = $1`, m.NativeUserID)
+	_, err := e.db.Exec(`UPDATE gatex_gateway_users SET role = 'admin', email = 'not-synthetic@x.com' WHERE id = $1`, m.NativeUserID)
 	require.NoError(t, err)
 	require.NoError(t, e.svc.SetMemberStatus(bg, e.rootAdm, m.ID, domain.StatusDisabled))
 	up := e.upstream(m.NativeUserID)
@@ -237,7 +237,7 @@ func TestRootTeamMemberWithAdminRoleIsDemotableWhateverItsEmail(t *testing.T) {
 
 	// a root team_admin with a non-synthetic email stays protected
 	_, adm := e.member(e.root, domain.RoleTeamAdmin)
-	_, err = e.db.Exec(`UPDATE users SET role = 'admin', email = 'also-not-synthetic@x.com' WHERE id = $1`, adm.NativeUserID)
+	_, err = e.db.Exec(`UPDATE gatex_gateway_users SET role = 'admin', email = 'also-not-synthetic@x.com' WHERE id = $1`, adm.NativeUserID)
 	require.NoError(t, err)
 	require.ErrorIs(t, e.svc.SetMemberStatus(bg, e.rootAdm, adm.ID, domain.StatusDisabled), teamsvc.ErrPlatformAdminHolder)
 	require.Equal(t, service.RoleAdmin, e.upstream(adm.NativeUserID).Role)

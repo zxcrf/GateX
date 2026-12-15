@@ -28,13 +28,13 @@ func TestGroupUsageRollupTriggerInvalidatesCascadedHistoricalDelete(t *testing.T
 
 			_, err := tx.ExecContext(ctx, `
 				INSERT INTO groups (id) VALUES (10);
-				INSERT INTO users (id) VALUES (1);
+				INSERT INTO gatex_gateway_users (id) VALUES (1);
 				INSERT INTO usage_logs (id, user_id, group_id, actual_cost, created_at)
 				VALUES (1, 1, 10, 1.25, TIMESTAMPTZ '2020-01-02 08:00:00+08');
 				UPDATE usage_group_rollup_state
 				SET closed_before = (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai')::date
 				WHERE id = 1;
-				DELETE FROM users WHERE id = 1;
+				DELETE FROM gatex_gateway_users WHERE id = 1;
 			`)
 			require.NoError(t, err)
 
@@ -58,7 +58,7 @@ func TestGroupUsageRollupTriggerSerializesLateHistoricalInsertWithPublish(t *tes
 	seedTx := beginGroupUsageRollupTriggerTestTx(t, ctx, schema)
 	_, err := seedTx.ExecContext(ctx, `
 		INSERT INTO groups (id) VALUES (10);
-		INSERT INTO users (id) VALUES (1);
+		INSERT INTO gatex_gateway_users (id) VALUES (1);
 		UPDATE usage_group_rollup_state
 		SET closed_before = DATE '2020-01-02'
 		WHERE id = 1;
@@ -131,7 +131,7 @@ func TestGroupUsageRollupTriggerSerializesInsertTransactionAcrossMidnight(t *tes
 	seedTx := beginGroupUsageRollupTriggerTestTx(t, ctx, schema)
 	_, err := seedTx.ExecContext(ctx, `
 		INSERT INTO groups (id) VALUES (10);
-		INSERT INTO users (id) VALUES (1);
+		INSERT INTO gatex_gateway_users (id) VALUES (1);
 		UPDATE usage_group_rollup_state
 		SET closed_before = (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai')::date
 		WHERE id = 1;
@@ -210,7 +210,7 @@ func TestGroupUsageRollupTriggerKeepsWatermarkForTodayInsert(t *testing.T) {
 	require.NoError(t, setGroupUsageRollupTriggerTimeZone(ctx, tx, "Asia/Shanghai"))
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO groups (id) VALUES (10);
-		INSERT INTO users (id) VALUES (1);
+		INSERT INTO gatex_gateway_users (id) VALUES (1);
 		UPDATE usage_group_rollup_state
 		SET closed_before = (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai')::date
 		WHERE id = 1;
@@ -238,7 +238,7 @@ func TestGroupUsageRollupTriggerUsesSessionTimezoneAcrossDST(t *testing.T) {
 	_, err := tx.ExecContext(ctx, `
 		SET LOCAL TIME ZONE 'America/New_York';
 		INSERT INTO groups (id) VALUES (10);
-		INSERT INTO users (id) VALUES (1);
+		INSERT INTO gatex_gateway_users (id) VALUES (1);
 		UPDATE usage_group_rollup_state
 		SET closed_before = DATE '2026-03-09',
 			timezone_name = 'America/New_York'
@@ -280,7 +280,7 @@ func TestGroupUsageSummaryIncludesYesterdayAcrossWatermark(t *testing.T) {
 
 			_, err := tx.ExecContext(ctx, `
 				INSERT INTO groups (id) VALUES (10);
-				INSERT INTO users (id) VALUES (1);
+				INSERT INTO gatex_gateway_users (id) VALUES (1);
 				INSERT INTO usage_logs (id, user_id, group_id, actual_cost, created_at) VALUES
 					(1, 1, 10, 2, TIMESTAMPTZ '2026-08-12 12:00:00+08'),
 					(2, 1, 10, 3, TIMESTAMPTZ '2026-08-13 12:00:00+08'),
@@ -326,7 +326,7 @@ func TestGroupUsageRollupSyncRebuildsAfterTimezoneChange(t *testing.T) {
 	_, err := tx.ExecContext(ctx, `
 		SET LOCAL TIME ZONE 'UTC';
 		INSERT INTO groups (id) VALUES (10);
-		INSERT INTO users (id) VALUES (1);
+		INSERT INTO gatex_gateway_users (id) VALUES (1);
 		INSERT INTO usage_logs (id, user_id, group_id, actual_cost, created_at) VALUES
 			(1, 1, 10, 3, TIMESTAMPTZ '2026-03-08 05:30:00+00'),
 			(2, 1, 10, 5, TIMESTAMPTZ '2026-03-09 04:30:00+00');
@@ -381,7 +381,7 @@ func TestGroupUsageSummaryUsesConfiguredDSTBoundaries(t *testing.T) {
 	_, err := tx.ExecContext(ctx, `
 		SET LOCAL TIME ZONE 'UTC';
 		INSERT INTO groups (id) VALUES (10);
-		INSERT INTO users (id) VALUES (1);
+		INSERT INTO gatex_gateway_users (id) VALUES (1);
 		INSERT INTO usage_logs (id, user_id, group_id, actual_cost, created_at) VALUES
 			(1, 1, 10, 100, TIMESTAMPTZ '2026-03-08 04:30:00+00'),
 			(2, 1, 10, 3, TIMESTAMPTZ '2026-03-08 05:30:00+00'),
@@ -423,7 +423,7 @@ func createGroupUsageRollupTriggerTestSchema(t *testing.T, ctx context.Context, 
 	usageLogsDDL := `
 		CREATE TABLE usage_logs (
 			id BIGINT PRIMARY KEY,
-			user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			user_id BIGINT NOT NULL REFERENCES gatex_gateway_users(id) ON DELETE CASCADE,
 			group_id BIGINT REFERENCES groups(id) ON DELETE SET NULL,
 			actual_cost NUMERIC(20, 10) NOT NULL,
 			created_at TIMESTAMPTZ NOT NULL
@@ -433,7 +433,7 @@ func createGroupUsageRollupTriggerTestSchema(t *testing.T, ctx context.Context, 
 		usageLogsDDL = `
 			CREATE TABLE usage_logs (
 				id BIGINT NOT NULL,
-				user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+				user_id BIGINT NOT NULL REFERENCES gatex_gateway_users(id) ON DELETE CASCADE,
 				group_id BIGINT REFERENCES groups(id) ON DELETE SET NULL,
 				actual_cost NUMERIC(20, 10) NOT NULL,
 				created_at TIMESTAMPTZ NOT NULL
@@ -443,7 +443,7 @@ func createGroupUsageRollupTriggerTestSchema(t *testing.T, ctx context.Context, 
 	}
 
 	_, err = tx.ExecContext(ctx, `
-		CREATE TABLE users (id BIGINT PRIMARY KEY);
+		CREATE TABLE gatex_gateway_users (id BIGINT PRIMARY KEY);
 		CREATE TABLE groups (id BIGINT PRIMARY KEY);
 	`+usageLogsDDL)
 	require.NoError(t, err)

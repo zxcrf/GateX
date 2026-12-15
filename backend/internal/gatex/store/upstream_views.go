@@ -278,7 +278,7 @@ type NativeFunds struct {
 func (f NativeFunds) Zero() bool { return f.Balance == 0 && f.Frozen == 0 }
 
 const nativeFundsQuery = `SELECT id, balance::double precision, COALESCE(frozen_balance, 0)::double precision
-FROM users WHERE id = ANY($1::bigint[]) ORDER BY id`
+FROM gatex_gateway_users WHERE id = ANY($1::bigint[]) ORDER BY id`
 
 func (s *Store) nativeFunds(ctx context.Context, query string, ids []int64) (map[int64]NativeFunds, error) {
 	out := make(map[int64]NativeFunds, len(ids))
@@ -342,7 +342,7 @@ func (s *Store) NativeLimitsOn(ctx context.Context, ex Executor, nativeUserIDs [
 	rows, err := queryAll(ctx, ex, func(r scanner) (row, error) {
 		var x row
 		return x, r.Scan(&x.id, &x.l.Concurrency, &x.l.RPMLimit)
-	}, `SELECT id, COALESCE(concurrency, 0), COALESCE(rpm_limit, 0) FROM users WHERE id = ANY($1::bigint[]) AND deleted_at IS NULL`,
+	}, `SELECT id, COALESCE(concurrency, 0), COALESCE(rpm_limit, 0) FROM gatex_gateway_users WHERE id = ANY($1::bigint[]) AND deleted_at IS NULL`,
 		pq.Array(nativeUserIDs))
 	if err != nil {
 		return nil, err

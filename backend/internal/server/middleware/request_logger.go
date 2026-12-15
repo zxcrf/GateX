@@ -2,7 +2,9 @@ package middleware
 
 import (
 	"context"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
@@ -11,7 +13,10 @@ import (
 	"go.uber.org/zap"
 )
 
-const requestIDHeader = "X-Request-ID"
+const (
+	requestIDHeader  = "X-Request-ID"
+	serverTimeHeader = "X-Server-Time"
+)
 
 // RequestLogger 在请求入口注入 request-scoped logger。
 func RequestLogger() gin.HandlerFunc {
@@ -26,6 +31,7 @@ func RequestLogger() gin.HandlerFunc {
 			requestID = uuid.NewString()
 		}
 		c.Header(requestIDHeader, requestID)
+		c.Header(serverTimeHeader, strconv.FormatInt(time.Now().UnixMilli(), 10))
 
 		ctx := context.WithValue(c.Request.Context(), ctxkey.RequestID, requestID)
 		clientRequestID, _ := ctx.Value(ctxkey.ClientRequestID).(string)

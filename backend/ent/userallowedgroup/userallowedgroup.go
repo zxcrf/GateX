@@ -32,7 +32,7 @@ const (
 	UserTable = "user_allowed_groups"
 	// UserInverseTable is the table name for the User entity.
 	// It exists in this package in order to avoid circular dependency with the "user" package.
-	UserInverseTable = "users"
+	UserInverseTable = "gatex_gateway_users"
 	// UserColumn is the table column denoting the user relation/edge.
 	UserColumn = "user_id"
 	// GroupTable is the table that holds the group relation/edge.

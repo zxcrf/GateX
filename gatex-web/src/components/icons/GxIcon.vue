@@ -3,8 +3,7 @@
   <svg class="gx-icon modo-icon" :style="sizeStyle" viewBox="0 0 48 48" fill="none" aria-hidden="true" v-html="body"></svg>
 </template>
 
-<script setup lang="ts">
-import { computed } from 'vue'
+<script lang="ts">
 import { modoDuotone, type ModoDuotoneName } from './modoDuotone'
 
 /**
@@ -48,6 +47,16 @@ const aliases = {
 } as const satisfies Record<string, ModoDuotoneName>
 
 export type GxIconName = ModoDuotoneName | keyof typeof aliases
+
+/** Every icon the GxIcon accepts, for pickers: the modo names first, then GateX's semantic aliases. */
+export const gxIconNames: GxIconName[] = [
+  ...(Object.keys(modoDuotone) as ModoDuotoneName[]),
+  ...(Object.keys(aliases) as (keyof typeof aliases)[])
+]
+</script>
+
+<script setup lang="ts">
+import { computed } from 'vue'
 
 const props = withDefaults(
   defineProps<{

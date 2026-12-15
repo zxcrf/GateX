@@ -18,6 +18,7 @@
           ref="menuRef"
           role="menu"
           tabindex="-1"
+          :data-placement="placeAbove ? 'top' : 'bottom'"
           :class="['gx-dropdown-menu', instanceId]"
           :style="menuStyle"
           @keydown="onMenuKeydown"
@@ -99,7 +100,8 @@ const menuStyle = computed(() => {
   const style: Record<string, string> = {
     position: 'fixed',
     minWidth: `${Math.max(props.minWidth, r.width)}px`,
-    zIndex: String(zIndex.value)
+    zIndex: String(zIndex.value),
+    transformOrigin: placeAbove.value ? 'center bottom' : 'center top'
   }
   if (props.align === 'right') style.right = `${Math.max(8, window.innerWidth - r.right)}px`
   else style.left = `${Math.max(8, r.left)}px`
@@ -226,13 +228,29 @@ defineExpose({ open, close, toggle })
 </script>
 
 <style>
-.gx-dropdown-enter-active,
+.gx-dropdown-enter-active {
+  transition: opacity 140ms cubic-bezier(0.16, 1, 0.3, 1), transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
 .gx-dropdown-leave-active {
-  transition: opacity 120ms ease;
+  transition: opacity 100ms cubic-bezier(0.16, 1, 0.3, 1), transform 100ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .gx-dropdown-enter-from,
 .gx-dropdown-leave-to {
   opacity: 0;
+  transform: translateY(-4px) scale(0.98);
+}
+
+.gx-dropdown-enter-from[data-placement='top'],
+.gx-dropdown-leave-to[data-placement='top'] {
+  transform: translateY(4px) scale(0.98);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gx-dropdown-enter-active,
+  .gx-dropdown-leave-active {
+    transition: none;
+  }
 }
 </style>

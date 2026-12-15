@@ -75,7 +75,7 @@ VALUES ($1, $2, $3, $3, NOW(), NOW())`, u.ID, affCode, 12.34)
 	require.InDelta(t, 0.0, affQuota, 1e-9)
 
 	persistedBalance := querySingleFloat(t, txCtx, client,
-		"SELECT balance::double precision FROM users WHERE id = $1", u.ID)
+		"SELECT balance::double precision FROM gatex_gateway_users WHERE id = $1", u.ID)
 	require.InDelta(t, 17.84, persistedBalance, 1e-9)
 
 	ledgerCount := querySingleInt(t, txCtx, client,
@@ -202,7 +202,7 @@ VALUES ($1, $2, 0, 0, NOW(), NOW())`, u.ID, affCode)
 	require.InDelta(t, 0.0, balance, 1e-9)
 
 	persistedBalance := querySingleFloat(t, txCtx, client,
-		"SELECT balance::double precision FROM users WHERE id = $1", u.ID)
+		"SELECT balance::double precision FROM gatex_gateway_users WHERE id = $1", u.ID)
 	require.InDelta(t, 3.21, persistedBalance, 1e-9)
 }
 
@@ -450,7 +450,7 @@ func mustCreateCommittedAffiliateWithdrawUser(t *testing.T, label string, quota,
 	client := testEntClient(t)
 	u := mustCreateAffiliateWithdrawUser(t, client, label)
 	t.Cleanup(func() {
-		_, _ = integrationDB.ExecContext(context.Background(), "DELETE FROM users WHERE id = $1", u.ID)
+		_, _ = integrationDB.ExecContext(context.Background(), "DELETE FROM gatex_gateway_users WHERE id = $1", u.ID)
 	})
 	mustSeedAffiliateQuota(t, context.Background(), client, u.ID, quota, frozen, history)
 	return u
@@ -488,7 +488,7 @@ func TestAffiliateRepository_WithdrawQuota_DeductsAndRecordsLedger(t *testing.T)
 	require.InDelta(t, 30.0, querySingleFloat(t, txCtx, client,
 		"SELECT aff_history_quota::double precision FROM user_affiliates WHERE user_id = $1", u.ID), 1e-9)
 	require.InDelta(t, 5.5, querySingleFloat(t, txCtx, client,
-		"SELECT balance::double precision FROM users WHERE id = $1", u.ID), 1e-9)
+		"SELECT balance::double precision FROM gatex_gateway_users WHERE id = $1", u.ID), 1e-9)
 
 	records, total, err := repo.ListAffiliateTransferRecords(txCtx, service.AffiliateRecordFilter{
 		Search:   u.Email,
@@ -575,7 +575,7 @@ VALUES ($1, 'accrue', 10, NOW() + INTERVAL '1 hour', NOW(), NOW())`, u.ID)
 
 	noProfile := mustCreateAffiliateWithdrawUser(t, client, "no-profile")
 	t.Cleanup(func() {
-		_, _ = integrationDB.ExecContext(context.Background(), "DELETE FROM users WHERE id = $1", noProfile.ID)
+		_, _ = integrationDB.ExecContext(context.Background(), "DELETE FROM gatex_gateway_users WHERE id = $1", noProfile.ID)
 	})
 	_, err = repo.WithdrawQuota(ctx, noProfile.ID, 1, newAffiliateWithdrawOperationID("no-profile"))
 	require.ErrorIs(t, err, service.ErrAffiliateQuotaInsufficient)

@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { h } from 'vue'
 import GxPagination from '../GxPagination.vue'
 import GxTooltip from '../GxTooltip.vue'
 import GxSkeleton from '../GxSkeleton.vue'
@@ -11,6 +12,7 @@ afterEach(cleanup)
 describe('GxPagination with custom options', () => {
   it('keeps [25,100] for pageSize 25 and emits 100 when chosen', async () => {
     const w = mountReal(GxPagination, { props: { total: 500, page: 1, pageSize: 25, pageSizeOptions: [25, 100] } })
+    expect($('[data-test=pagination-total]')!.parentElement!.classList.contains('py-[9px]')).toBe(true)
     await flush()
     $('.select-trigger')!.click()
     await flush()
@@ -25,20 +27,72 @@ describe('GxPagination with custom options', () => {
 })
 
 describe('GxTooltip', () => {
-  it('positions with viewport coordinates regardless of page scroll', async () => {
-    Object.defineProperty(window, 'scrollY', { value: 600, configurable: true })
-    Object.defineProperty(window, 'scrollX', { value: 30, configurable: true })
-    const w = mountReal(GxTooltip, { props: { content: 'tip' } })
-    const trigger = w.element as HTMLElement
-    trigger.getBoundingClientRect = () => ({ top: 100, left: 50, width: 20, height: 16, right: 70, bottom: 116, x: 50, y: 100, toJSON: () => ({}) })
-    await w.trigger('mouseenter')
+  const tip = () => $<HTMLElement>('.gx-tooltip')
+
+  it('opens above the trigger into body with structured content, width and ARIA wiring', async () => {
+    const w = mountReal(GxTooltip, {
+      props: { content: 'prop content', widthClass: 'w-56' },
+      attrs: { class: 'caller-class', 'data-test': 'help' },
+      slots: { trigger: '<button type="button">help</button>', default: '<strong>slot content</strong>' }
+    })
+    const root = $('[data-test=help]')!
+    const trigger = root.querySelector('button')!
+    expect(root.classList.contains('caller-class')).toBe(true)
+    trigger.dispatchEvent(new MouseEvent('pointermove'))
+    trigger.dispatchEvent(new MouseEvent('mouseenter'))
     await flush()
-    const tip = document.querySelector<HTMLElement>('[role="tooltip"]')!
-    expect(tip.style.top).toBe('calc(88px)') // 12px above (antd: half the arrow + 4); jsdom 会折叠 calc；关键是不含 scrollY 偏移
-    expect(tip.style.left).toBe('60px')
+    expect(tip()).not.toBeNull()
+    expect(tip()!.getAttribute('data-side')).toBe('top')
+    expect(tip()!.classList.contains('w-56')).toBe(true)
+    expect(tip()!.querySelector('strong')!.textContent).toBe('slot content')
+    expect(tip()!.textContent).not.toContain('prop content')
+    expect(tip()!.closest('[data-v-app]')).toBeNull()
+    const description = document.getElementById(trigger.getAttribute('aria-describedby') ?? '')
+    expect(description?.textContent).toContain('slot content')
+
+    // Moving into the bubble keeps it open so its text can be selected.
+    trigger.dispatchEvent(new MouseEvent('pointerleave', { relatedTarget: tip() }))
+    await flush()
+    expect(tip()).not.toBeNull()
     w.unmount()
-    Object.defineProperty(window, 'scrollY', { value: 0, configurable: true })
-    Object.defineProperty(window, 'scrollX', { value: 0, configurable: true })
+    expect(tip()).toBeNull()
+  })
+
+  it('opens from a focusable trigger on keyboard focus', async () => {
+    const w = mountReal(GxTooltip, { props: { content: 'keyboard tip' }, attrs: { 'data-test': 'keyboard-help' } })
+    const trigger = $('[data-test=keyboard-help] button')!
+    expect(trigger.tabIndex).toBe(0)
+    expect(trigger.getAttribute('aria-label')).toBe('keyboard tip')
+    ;(trigger as HTMLElement).focus()
+    await flush()
+    expect(tip()?.textContent).toContain('keyboard tip')
+    const keyboardDescription = document.getElementById(trigger.getAttribute('aria-describedby') ?? '')
+    expect(keyboardDescription?.textContent).toContain('keyboard tip')
+    w.unmount()
+  })
+
+  it('click mode closes with its close button and on an outside interaction', async () => {
+    const w = mountReal(GxTooltip, { props: { content: 'click tip', trigger: 'click' }, attrs: { 'data-test': 'click-help' } })
+    const trigger = $('[data-test=click-help] button') as HTMLElement
+    trigger.click()
+    await flush()
+    expect(tip()).not.toBeNull()
+    tip()!.querySelector<HTMLButtonElement>('button[aria-label]')!.click()
+    await flush()
+    expect(tip()).toBeNull()
+
+    trigger.click()
+    await flush()
+    await flush()
+    expect(tip()).not.toBeNull()
+    const outside = document.createElement('button')
+    document.body.appendChild(outside)
+    outside.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+    outside.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }))
+    outside.click()
+    await flush()
+    expect(tip()).toBeNull()
+    w.unmount()
   })
 })
 
@@ -88,6 +142,57 @@ describe('GxDataTable select column', () => {
     expect(w.findAll('thead th')[0].classes()).toContain('sticky-col-left-first')
     expect(w.findAll('thead th')[1].classes()).toContain('sticky-col-left-second')
     w.unmount()
+  })
+})
+
+describe('GxDataTable empty viewport', () => {
+  it('keeps the empty slot on a sticky wrapper-sized inner through horizontal scrolling', async () => {
+    vi.stubGlobal('ResizeObserver', undefined)
+    const retry = vi.fn()
+    const w = mountReal(GxDataTable, {
+      props: {
+        columns: [
+          { key: 'a', label: 'A', width: 400 },
+          { key: 'b', label: 'B', width: 400 },
+          { key: 'c', label: 'C', width: 400 }
+        ],
+        data: []
+      },
+      slots: {
+        empty: () => h('div', [h('span', '没有记录'), h('button', { 'data-test': 'empty-retry', onClick: retry }, '重试')])
+      }
+    })
+    try {
+      const wrapper = w.find('.table-wrapper').element as HTMLElement
+      Object.defineProperty(wrapper, 'clientWidth', { value: 998, configurable: true })
+      Object.defineProperty(wrapper, 'scrollWidth', { value: 2942, configurable: true })
+      window.dispatchEvent(new Event('resize'))
+      await flush()
+      const viewport = $<HTMLElement>('.gx-table-empty-viewport')
+      expect(viewport).not.toBeNull()
+      expect(viewport!.classList.contains('sticky')).toBe(true)
+      expect(viewport!.classList.contains('left-0')).toBe(true)
+      expect(viewport!.classList.contains('fixed')).toBe(false)
+      expect(viewport!.style.width).toBe('998px')
+      expect(viewport!.parentElement!.classList.contains('p-0')).toBe(true)
+      expect(viewport!.parentElement!.classList.contains('align-middle')).toBe(true)
+      for (const scrollLeft of [0, 900, 1944]) {
+        wrapper.scrollLeft = scrollLeft
+        await flush()
+        expect(viewport!.style.width).toBe('998px')
+        expect($('[data-test=empty-retry]')).not.toBeNull()
+      }
+      $<HTMLButtonElement>('[data-test=empty-retry]')!.click()
+      expect(retry).toHaveBeenCalledTimes(1)
+      Object.defineProperty(wrapper, 'clientWidth', { value: 720, configurable: true })
+      window.dispatchEvent(new Event('resize'))
+      await flush()
+      expect(viewport!.style.width).toBe('720px')
+      expect(w.find('thead .gx-table-empty-viewport').exists()).toBe(false)
+    } finally {
+      w.unmount()
+      vi.unstubAllGlobals()
+    }
   })
 })
 

@@ -43,7 +43,7 @@ LEFT JOIN LATERAL (
          COALESCE(u.balance, 0)::double precision AS balance,
          COALESCE(u.frozen_balance, 0)::double precision AS frozen
   FROM gatex_members m
-  LEFT JOIN users u ON u.id = m.native_user_id AND u.deleted_at IS NULL
+  LEFT JOIN gatex_gateway_users u ON u.id = m.native_user_id AND u.deleted_at IS NULL
   WHERE m.team_id = t.id` + o.cond() + `
 ) x ON TRUE
 WHERE t.deleted_at IS NULL AND `
@@ -86,7 +86,7 @@ func (s *Store) ListTeamBalances(ctx context.Context, scopePath string, subtree 
 			&b.MemberCount, &b.BalanceTotal, &b.FrozenTotal, &b.NegativeCount, &b.RemovedWithBalance)
 	}, `SELECT t.id, t.code, t.name, t.parent_id, t.kind, t.status, t.path, t.depth, t.created_at, t.updated_at,`+
 		teamBalanceAggs+teamBalanceFrom(o)+cond+`
-GROUP BY t.id ORDER BY t.path LIMIT $2 OFFSET $3`, scopePath, limit, offset)
+GROUP BY t.id, t.code, t.name, t.parent_id, t.kind, t.status, t.path, t.depth, t.created_at, t.updated_at ORDER BY t.path LIMIT $2 OFFSET $3`, scopePath, limit, offset)
 	if err != nil {
 		return nil, 0, BalanceTotals{}, err
 	}

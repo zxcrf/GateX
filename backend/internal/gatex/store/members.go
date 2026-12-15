@@ -24,7 +24,7 @@ func scanMember(r scanner) (domain.Member, error) {
 const memberDetailCols = `
 m.id, m.gatex_user_id, m.team_id, m.role, m.native_user_id, m.status, m.created_by_member_id, m.created_at, m.updated_at, m.deleted_at,
 t.id, t.code, t.name, t.parent_id, t.kind, t.status, t.path, t.depth, t.created_at, t.updated_at, t.deleted_at,
-u.id, u.email, u.password_hash, u.display_name, u.status, u.disabled_reason, u.must_change_password, u.last_login_at, u.created_at, u.updated_at, u.deleted_at`
+u.id, u.email, COALESCE(u.password_hash, ''), u.display_name, u.status, u.disabled_reason, u.must_change_password, u.last_login_at, u.created_at, u.updated_at, u.deleted_at`
 
 const memberDetailFrom = `
 FROM gatex_members m
@@ -41,7 +41,7 @@ const effectiveCond = `(m.status = 'active' AND m.deleted_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM gatex_teams a
         WHERE a.id = ANY(string_to_array(trim(both '/' from t.path), '/')::bigint[])
           AND (a.status <> 'active' OR a.deleted_at IS NOT NULL))
-  AND EXISTS (SELECT 1 FROM users nu WHERE nu.id = m.native_user_id
+  AND EXISTS (SELECT 1 FROM gatex_gateway_users nu WHERE nu.id = m.native_user_id
         AND nu.deleted_at IS NULL AND nu.status = 'active'))`
 
 // EffectiveMemberCond is effectiveCond for other GateX packages: a SQL
@@ -328,7 +328,7 @@ func (o ListOpts) cond() string {
 	if !o.ExcludeUpstreamAdmins {
 		return ""
 	}
-	return ` AND NOT EXISTS (SELECT 1 FROM users ua WHERE ua.id = m.native_user_id AND ua.role = 'admin')`
+	return ` AND NOT EXISTS (SELECT 1 FROM gatex_gateway_users ua WHERE ua.id = m.native_user_id AND ua.role = 'admin')`
 }
 
 // MemberFilter narrows a member listing by person and role. The zero value
@@ -649,7 +649,7 @@ func (s *Store) LiveBalancesByUsers(ctx context.Context, gatexUserIDs []int64) (
 		var x row
 		return x, r.Scan(&x.user, &x.bal)
 	}, `SELECT m.gatex_user_id, COALESCE(SUM(u.balance), 0) FROM gatex_members m
-JOIN gatex_teams t ON t.id = m.team_id JOIN users u ON u.id = m.native_user_id
+JOIN gatex_teams t ON t.id = m.team_id JOIN gatex_gateway_users u ON u.id = m.native_user_id
 WHERE m.gatex_user_id = ANY($1::bigint[]) AND m.deleted_at IS NULL AND t.deleted_at IS NULL AND m.status <> 'removed'
 GROUP BY m.gatex_user_id`, pq.Array(gatexUserIDs))
 	if err != nil {
@@ -675,7 +675,7 @@ func (s *Store) NativeBalances(ctx context.Context, nativeUserIDs []int64) (map[
 	rows, err := queryAll(ctx, s.ex(ctx), func(r scanner) (row, error) {
 		var x row
 		return x, r.Scan(&x.id, &x.bal)
-	}, `SELECT id, balance FROM users WHERE id = ANY($1::bigint[])`, pq.Array(nativeUserIDs))
+	}, `SELECT id, balance FROM gatex_gateway_users WHERE id = ANY($1::bigint[])`, pq.Array(nativeUserIDs))
 	if err != nil {
 		return nil, err
 	}
@@ -865,7 +865,7 @@ func (s *Store) LockMemberRaw(ctx context.Context, id int64) (*domain.Member, er
 // not yet claimed (deleted_at unset), or claimed but with the upstream row still
 // present (a purge that stopped between its claim and the upstream delete).
 const purgePendingCond = ` AND m.status = 'removed' AND (m.deleted_at IS NULL
-  OR EXISTS (SELECT 1 FROM users nu WHERE nu.id = m.native_user_id AND nu.deleted_at IS NULL))`
+  OR EXISTS (SELECT 1 FROM gatex_gateway_users nu WHERE nu.id = m.native_user_id AND nu.deleted_at IS NULL))`
 
 func (s *Store) purgePending(ctx context.Context, where string, arg int64) ([]domain.Member, error) {
 	return queryAll(ctx, s.ex(ctx), scanMember, `SELECT m.id, m.gatex_user_id, m.team_id, m.role, m.native_user_id, m.status, m.created_by_member_id, m.created_at, m.updated_at, m.deleted_at
@@ -1049,5 +1049,5 @@ func (s *Store) GetNativeRole(ctx context.Context, nativeUserID int64) (string, 
 	return queryOne(ctx, s.ex(ctx), func(r scanner) (string, error) {
 		var role string
 		return role, r.Scan(&role)
-	}, `SELECT role FROM users WHERE id = $1 AND deleted_at IS NULL`, nativeUserID)
+	}, `SELECT role FROM gatex_gateway_users WHERE id = $1 AND deleted_at IS NULL`, nativeUserID)
 }

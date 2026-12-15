@@ -55,6 +55,13 @@ func realRules() tripRules {
 			"internal/service/vertex_service_account.go:exchangeVertexServiceAccountToken", // Google assertion, not a login token
 			"internal/handler/auth_oidc_oauth.go:",                                         // package level: claims struct
 			"internal/handler/auth_oidc_oauth.go:oidcParseAndValidateIDToken",              // verifies an upstream id token
+			// The sign-in shared with AIStack (gatex.shared_session, off by default; reviewed 2026-12-15): AIStack's own
+			// token format, not the upstream login token. issue runs only after gatex/authsvc checked the password (and
+			// TOTP) or a live refresh token, and every request still resolves the person's GateX membership
+			// (authsvc.SharedMember); upstream's own refresh is closed while it is on (auth_service.go RefreshTokenPair).
+			"internal/gatex/sharedsession/sharedsession.go:",       // package level: the claims struct
+			"internal/gatex/sharedsession/sharedsession.go:issue",  // signs AIStack's access token
+			"internal/gatex/sharedsession/sharedsession.go:Person", // verifies it
 		),
 		refAllow: map[string]map[string]bool{
 			"GenerateToken": sites(
@@ -436,7 +443,9 @@ func TestGatexTripwire_GuardRequiredFlagWrites(t *testing.T) {
 
 func TestGatexTripwire_HookMarkerTable(t *testing.T) {
 	want := map[string]int{
-		"internal/service/auth_service.go":            6, // GenerateToken, GenerateTokenPair, preparePasswordReset, LoginOrRegisterOAuth, loginOrRegisterOAuthWithTokenPair, ResetPassword
+		"internal/service/auth_service.go":            8, // +2 (GateX): gatex_registration.go, gatex_shared_session.go // GenerateToken, GenerateTokenPair, preparePasswordReset, LoginOrRegisterOAuth, loginOrRegisterOAuthWithTokenPair, ResetPassword
+		"internal/service/setting_features.go":        1, // GateX: registration closed (gatex_registration.go)
+		"internal/service/setting_public.go":          1, // GateX: registration closed (gatex_registration.go)
 		"internal/service/auth_email_oauth_auto.go":   1,
 		"internal/service/auth_oauth_email_flow.go":   2, // ValidatePasswordCredentials, RecordSuccessfulLogin
 		"internal/service/passkey.go":                 1,

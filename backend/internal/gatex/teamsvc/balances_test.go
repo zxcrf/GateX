@@ -16,7 +16,7 @@ import (
 
 func (k *keyEnv) setFunds(m *domain.MemberDetail, balance, frozen float64) {
 	k.t.Helper()
-	_, err := k.db.Exec(`UPDATE users SET balance = $2, frozen_balance = $3 WHERE id = $1`, m.NativeUserID, balance, frozen)
+	_, err := k.db.Exec(`UPDATE gatex_gateway_users SET balance = $2, frozen_balance = $3 WHERE id = $1`, m.NativeUserID, balance, frozen)
 	require.NoError(k.t, err)
 }
 
@@ -250,7 +250,7 @@ func TestListAllTransfers(t *testing.T) {
 	_, n = list(teamsvc.LedgerQuery{TeamID: k.a1.ID}, store.Page{})
 	require.Equal(t, 2, n)
 	var stranger int64
-	require.NoError(t, k.db.QueryRow(`INSERT INTO users (email, password_hash, role) VALUES ('stranger@upstream.test', 'x', 'user') RETURNING id`).Scan(&stranger))
+	require.NoError(t, k.db.QueryRow(`INSERT INTO gatex_gateway_users (email, password_hash, role) VALUES ('stranger@upstream.test', 'x', 'user') RETURNING id`).Scan(&stranger))
 	_, err = k.db.Exec(`INSERT INTO gatex_balance_transfers (actor_native_user_id, to_native_user_id, amount, kind, notes) VALUES ($1, $2, 1, 'mint', 'outside')`, k.adminNID, stranger)
 	require.NoError(t, err)
 	vs, n = list(teamsvc.LedgerQuery{}, store.Page{Limit: 1})

@@ -2,12 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import { cleanup } from '@/components/base/__tests__/real'
 import { useToast } from '@/components/base'
-import { createUser } from '@/api/admin'
 import { setMockFault } from '@/api/mock'
-import { setMockBalance } from '@/api/mock/teamData'
+import { mockSeedNoTeamPerson, setMockBalance } from '@/api/mock/teamData'
 import { createMember, removeMember } from '@/api/team'
 import UsersView from '../UsersView.vue'
-import { $, $$, btn, captureRequests, click, menuItem, mountView, setInput, spyConsole, waitFor } from '../../team/__tests__/helpers'
+import { $, $$, btn, captureRequests, click, menuItem, mountView, pickOption, setInput, spyConsole, waitFor } from '../../team/__tests__/helpers'
 
 vi.setConfig({ testTimeout: 15000 })
 
@@ -27,6 +26,7 @@ async function mount(url = '/platform/users', setup?: () => Promise<void>) {
   await flushPromises()
   return r
 }
+const pickTeam = () => pickOption('user-create-team', '研发中心（rd）')
 async function del(email: string) {
   // a confirmation of an earlier delete in the same test is gone before the next one is asked for
   await waitFor(() => !$('[data-test=confirm-ok]'))
@@ -46,28 +46,46 @@ afterEach(() => {
 })
 
 describe('用户管理: 新建用户', () => {
-  it('posts e-mail and name, shows the temporary password once, and lists the person as 未加入团队 (not 已停用)', async () => {
+  it('posts e-mail, name, team and role, shows the temporary password once, and lists the person as 正常', async () => {
     await mount()
     click($('[data-test=user-create]'))
     await waitFor(() => !!document.getElementById('user-create-email'))
-    expect($('[data-test=user-create-note]')!.textContent).toBe('新用户不属于任何团队，加入团队后才能登录。')
     setInput(document.getElementById('user-create-email') as HTMLInputElement, ' Zoe@Gatex.dev ')
     setInput(document.getElementById('user-create-name') as HTMLInputElement, ' Zoe ')
+    await pickTeam()
+    await pickOption('user-create-role', '团队管理员')
     click($('[data-test=user-create-save]'))
     await waitFor(() => creates().length === 1)
-    expect(creates()[0].body).toEqual({ email: 'Zoe@Gatex.dev', display_name: 'Zoe' })
+    expect(creates()[0].body).toEqual({ email: 'Zoe@Gatex.dev', display_name: 'Zoe', team_id: 2, role: 'team_admin' })
     await waitFor(() => !!$('[data-test=secret-value]') && toasts().includes('用户已创建'))
     expect($('[data-test=secret-value]')!.textContent).toMatch(/^New-[a-z0-9]+A1$/)
     await waitFor(() => !!rowOf('zoe@gatex.dev'))
     const row = rowOf('zoe@gatex.dev')
+    expect(row.querySelector('[data-test=no-team]')).toBeNull()
+    expect(row.querySelector('[data-test=user-state]')!.textContent).toContain('正常')
+    expect(row.querySelector('[data-test=membership-count]')!.textContent).toBe('1')
+  })
+
+  it('without a team nothing is sent', async () => {
+    await mount()
+    click($('[data-test=user-create]'))
+    await waitFor(() => !!document.getElementById('user-create-email'))
+    setInput(document.getElementById('user-create-email') as HTMLInputElement, 'zoe@gatex.dev')
+    click($('[data-test=user-create-save]'))
+    await waitFor(() => !!$('[data-test=user-create-team-error]'))
+    expect(creates()).toHaveLength(0)
+  })
+
+  it('a person who lost their last team shows as 未加入团队 (not 已停用)', async () => {
+    await mount('/platform/users', async () => mockSeedNoTeamPerson('zoe@gatex.dev'))
+    const row = rowOf('zoe@gatex.dev')
     expect(row.querySelector('[data-test=no-team]')!.textContent).toContain('未加入团队')
     expect(row.textContent).not.toContain('已停用')
     expect(row.querySelector('[data-test=disabled-reason]')).toBeNull()
-    expect(row.querySelector('[data-test=membership-count]')!.textContent).toBe('0')
   })
 
   it('a person without a team is not offered 启用: the entry is disabled and says "加入团队后才能启用"', async () => {
-    await mount('/platform/users', async () => void (await createUser({ email: 'zoe@gatex.dev' })))
+    await mount('/platform/users', async () => mockSeedNoTeamPerson('zoe@gatex.dev'))
     click(rowOf('zoe@gatex.dev').querySelector('[data-test=row-more]'))
     await waitFor(() => $$('[role=menuitem]').length > 0)
     const enable = $$('[role=menuitem]').find((e) => e.textContent!.trim().startsWith('启用'))!
@@ -91,9 +109,10 @@ describe('用户管理: 新建用户', () => {
     expect(creates()).toHaveLength(0)
     expect(document.body.textContent).toContain('请输入正确的邮箱')
     setInput(document.getElementById('user-create-email') as HTMLInputElement, 'yan@gatex.dev')
+    await pickTeam()
     click($('[data-test=user-create-save]'))
     await waitFor(() => creates().length === 1)
-    expect(creates()[0].body).toEqual({ email: 'yan@gatex.dev' })
+    expect(creates()[0].body).toEqual({ email: 'yan@gatex.dev', team_id: 2, role: 'team_member' })
     await waitFor(() => !!rowOf('yan@gatex.dev'))
   })
 
@@ -107,6 +126,7 @@ describe('用户管理: 新建用户', () => {
     // bob exists already: the mock answers 409 by itself; the 400 is injected
     if (reason === 'GATEX_INVALID_EMAIL') setMockFault({ method: 'POST', path: '/gatex/admin/users', status: 400, body: { code: 400, reason, message: 'x' }, times: 1 })
     setInput(document.getElementById('user-create-email') as HTMLInputElement, 'bob@gatex.dev')
+    await pickTeam()
     click($('[data-test=user-create-save]'))
     await waitFor(() => !!$('[data-test=user-create-error]'))
     expect($('[data-test=user-create-error]')!.textContent).toBe(message)
@@ -115,7 +135,7 @@ describe('用户管理: 新建用户', () => {
 
   it('once added to a team the person is no longer 未加入团队', async () => {
     await mount('/platform/users', async () => {
-      await createUser({ email: 'zoe@gatex.dev' })
+      mockSeedNoTeamPerson('zoe@gatex.dev')
       await createMember(4, { email: 'zoe@gatex.dev', role: 'team_member' })
     })
     const row = rowOf('zoe@gatex.dev')
@@ -127,7 +147,7 @@ describe('用户管理: 新建用户', () => {
 
 describe('用户管理: 删除用户', () => {
   it('a person without memberships is deleted after the confirmation', async () => {
-    await mount('/platform/users', async () => void (await createUser({ email: 'zoe@gatex.dev' })))
+    await mount('/platform/users', async () => mockSeedNoTeamPerson('zoe@gatex.dev'))
     await del('zoe@gatex.dev')
     await waitFor(() => deletes().length === 1 && toasts().includes('用户已删除'))
     await waitFor(() => !rowOf('zoe@gatex.dev'))

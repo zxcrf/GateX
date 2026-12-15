@@ -31,7 +31,7 @@ func (s *Store) nextTeamID(ctx context.Context) (int64, error) {
 	return queryOne(ctx, s.ex(ctx), func(r scanner) (int64, error) {
 		var id int64
 		return id, r.Scan(&id)
-	}, `SELECT nextval(pg_get_serial_sequence('gatex_teams', 'id'))`)
+	}, `SELECT nextval(pg_get_serial_sequence('teams', 'gatex_id'))`)
 }
 
 // CreateRootTeam inserts the single root team (code "root"). A second root

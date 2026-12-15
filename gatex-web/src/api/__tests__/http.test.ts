@@ -2,9 +2,12 @@ import axios, { AxiosError, type AxiosAdapter, type InternalAxiosRequestConfig }
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { aliasErrorMessage, errorKey, errorMessage } from '../errors'
-import { http, setHttpHooks } from '../http'
+import { COMPLIANCE_REQUIRED, http, setHttpHooks } from '../http'
+import { refreshAuthTokens } from '../tokenRefresh'
+import { getAPIBaseURL, setAPIBaseURL } from '../url'
 import * as storage from '@/session/storage'
 import { getEpoch, useSessionStore } from '@/stores/session'
+import { hasServerClock, resetServerClock, serverClockOffsetMs } from '@/utils/serverClock'
 import { currentMember, selectTeamResp, teamContext } from './fixtures'
 
 type Reply = { status?: number; data?: unknown; headers?: Record<string, string> }
@@ -50,6 +53,7 @@ function seedSession() {
 
 beforeEach(() => {
   localStorage.clear()
+  resetServerClock()
   calls.length = 0
   epoch = 0
   handlers = {}
@@ -66,7 +70,78 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  resetServerClock()
   Object.defineProperty(navigator, 'locks', { configurable: true, value: undefined })
+})
+
+describe('runtime API base URL', () => {
+  it('rebinds statically imported http, auth URL matching and token refresh', async () => {
+    const previous = getAPIBaseURL()
+    const base = 'https://micro.example.test/gatex/api/v1'
+    const seen: { baseURL?: string; authorization?: string; refreshURL?: string } = {}
+    const restore = setAPIBaseURL(`${base}/`)
+    const response = (config: InternalAxiosRequestConfig, data: unknown) => ({
+      data: { code: 0, message: 'success', data }, status: 200, statusText: '', headers: {}, config
+    })
+    http.defaults.adapter = async (config) => {
+      seen.baseURL = config.baseURL
+      seen.authorization = bearer(config)
+      return response(config, {})
+    }
+    axios.defaults.adapter = async (config) => {
+      seen.refreshURL = config.url
+      return response(config, pair('new', 'r2'))
+    }
+
+    try {
+      expect(getAPIBaseURL()).toBe(base)
+      await http.get(`${base}/gatex/auth/me`)
+      await refreshAuthTokens()
+      expect(seen).toEqual({
+        baseURL: base,
+        authorization: 'Bearer gxs_1',
+        refreshURL: `${base}/auth/refresh`
+      })
+    } finally {
+      restore()
+    }
+    expect(getAPIBaseURL()).toBe(previous)
+  })
+
+  it('preserves an explicit baseURL, including an empty string, and defaults only when absent', async () => {
+    const restore = setAPIBaseURL('https://runtime.example.test/api/v1')
+    const seen: Array<string | undefined> = []
+    http.defaults.adapter = async (config) => {
+      seen.push(config.baseURL)
+      return { data: { code: 0, message: 'success', data: {} }, status: 200, statusText: '', headers: {}, config }
+    }
+
+    try {
+      await http.get('/explicit', { baseURL: 'https://caller.example.test/custom/v1' })
+      await http.get('/empty', { baseURL: '' })
+      await http.get('/default')
+      expect(seen).toEqual([
+        'https://caller.example.test/custom/v1',
+        '',
+        'https://runtime.example.test/api/v1'
+      ])
+    } finally {
+      restore()
+    }
+  })
+
+  it('does not let an old cleanup overwrite a newer base', () => {
+    const previous = getAPIBaseURL()
+    const restoreOld = setAPIBaseURL('/old/api/v1')
+    const restoreLatest = setAPIBaseURL('/latest/api/v1')
+
+    restoreOld()
+    expect(getAPIBaseURL()).toBe('/latest/api/v1')
+    restoreLatest()
+    expect(getAPIBaseURL()).toBe('/old/api/v1')
+    restoreOld()
+    expect(getAPIBaseURL()).toBe(previous)
+  })
 })
 
 describe('http envelope', () => {
@@ -179,6 +254,26 @@ describe('401 handling', () => {
     await expect(http.get('/keys')).rejects.toMatchObject({ code: 'TOKEN_REFRESH_FAILED' })
     expect(count('POST /auth/refresh')).toBe(0)
     expect(hooks.onUpstreamSessionLost).toHaveBeenCalledTimes(1)
+  })
+  it('a stale GateX 401 cannot invalidate the replacement instance', async () => {
+    const replacementInvalid = vi.fn()
+    handlers['GET /gatex/auth/memberships'] = () => {
+      setHttpHooks({ ...hooks, getEpoch: () => epoch + 1, onGatexSessionInvalid: replacementInvalid })
+      return fail(401, { reason: 'GATEX_SESSION_INVALID' })
+    }
+    await expect(http.get('/gatex/auth/memberships')).rejects.toMatchObject({ code: 'AUTH_SESSION_CHANGED' })
+    expect(replacementInvalid).not.toHaveBeenCalled()
+    expect(hooks.onGatexSessionInvalid).not.toHaveBeenCalled()
+  })
+
+  it('a stale 423 cannot trigger the replacement compliance hook', async () => {
+    const replacementCompliance = vi.fn()
+    handlers['GET /platform/users'] = () => {
+      setHttpHooks({ ...hooks, getEpoch: () => epoch + 1, onComplianceRequired: replacementCompliance })
+      return fail(423, { code: COMPLIANCE_REQUIRED })
+    }
+    await expect(http.get('/platform/users')).rejects.toMatchObject({ code: 'AUTH_SESSION_CHANGED' })
+    expect(replacementCompliance).not.toHaveBeenCalled()
   })
 })
 
@@ -454,5 +549,43 @@ describe('backend error contract', () => {
     expect(errorMessage({ status: 409, code: 409, reason: 'GATEX_SOMETHING_NEW', message: 'something new' })).toBe('something new')
     expect(errorMessage({ status: 500 }, '保存失败')).toBe('保存失败')
     expect(errorMessage(undefined)).toBe('请求失败')
+  })
+
+  describe('server clock synchronisation', () => {
+    it('syncs from X-Server-Time on success and error responses, and falls back to HTTP Date', async () => {
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1_797_252_000_000)
+      try {
+        expect(hasServerClock()).toBe(false)
+        handlers['GET /gatex/team/context'] = () => ({
+          status: 200,
+          headers: { 'x-server-time': String(1_797_252_061_000) },
+          data: { code: 0, message: 'success', data: {} }
+        })
+        await http.get('/gatex/team/context')
+        expect(hasServerClock()).toBe(true)
+        expect(serverClockOffsetMs()).toBe(61_000)
+
+        handlers['GET /gatex/auth/me'] = () => ({
+          status: 500,
+          headers: { 'X-Server-Time': String(1_797_252_015_000) },
+          data: { code: 500, message: 'boom' }
+        })
+        await http.get('/gatex/auth/me').catch(() => undefined)
+        expect(serverClockOffsetMs()).toBe(15_000)
+
+        resetServerClock()
+        const dateHeader = new Date(1_797_252_060_000).toUTCString()
+        handlers['GET /gatex/team/context'] = () => ({
+          status: 200,
+          headers: { date: dateHeader },
+          data: { code: 0, message: 'success', data: {} }
+        })
+        await http.get('/gatex/team/context')
+        expect(hasServerClock()).toBe(true)
+        expect(serverClockOffsetMs()).toBe(61_000)
+      } finally {
+        nowSpy.mockRestore()
+      }
+    })
   })
 })

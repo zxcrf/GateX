@@ -1,7 +1,23 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, useTemplateRef, nextTick, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import {
+  PopoverArrow,
+  PopoverContent,
+  PopoverPortal,
+  PopoverRoot,
+  PopoverTrigger,
+  TooltipArrow,
+  TooltipContent,
+  TooltipPortal,
+  TooltipProvider,
+  TooltipRoot,
+  TooltipTrigger,
+} from 'reka-ui'
 import { GxIcon } from '@/components/icons'
+import { useOverlayLayer } from './internal/overlayStack'
+
+defineOptions({ inheritAttrs: false })
 
 const { t } = useI18n()
 
@@ -14,141 +30,86 @@ const props = withDefaults(defineProps<{
   widthClass: 'w-64',
 })
 
-const show = ref(false)
-const triggerRef = useTemplateRef<HTMLElement>('trigger')
-const tooltipRef = useTemplateRef<HTMLElement>('tooltip')
-const tooltipStyle = ref({ top: '0px', left: '0px' })
+const open = ref(false)
+const { zIndex } = useOverlayLayer(open, { close: () => (open.value = false) })
+const contentClass = computed(() => [
+  'gx-tooltip relative selection:bg-brand-200 selection:text-ink-900 before:absolute before:inset-x-0 before:top-full before:h-3',
+  props.widthClass,
+])
 
-function openTooltip() {
-  show.value = true
-  nextTick(updatePosition)
+// The shared stack decides which layer Escape closes; Reka's own dismiss must not close a second layer.
+function onEscapeKeyDown(event: KeyboardEvent) {
+  event.preventDefault()
 }
-
-function closeTooltip() {
-  show.value = false
-}
-
-function onEnter() {
-  if (props.trigger !== 'hover') return
-  openTooltip()
-}
-
-function isInside(container: HTMLElement | null, target: EventTarget | null): boolean {
-  return target instanceof Node && !!container?.contains(target)
-}
-
-// 悬停模式下指针在触发图标与提示框之间往返时保持打开，便于选中提示里的文字。
-function onLeave(event: MouseEvent) {
-  if (props.trigger !== 'hover') return
-  if (isInside(tooltipRef.value, event.relatedTarget)) return
-  closeTooltip()
-}
-
-function onTooltipLeave(event: MouseEvent) {
-  if (props.trigger !== 'hover') return
-  if (isInside(triggerRef.value, event.relatedTarget)) return
-  closeTooltip()
-}
-
-function onClick(event: MouseEvent) {
-  if (props.trigger !== 'click') return
-  event.stopPropagation()
-  if (show.value) {
-    closeTooltip()
-    return
-  }
-  openTooltip()
-}
-
-function onDocumentClick(event: MouseEvent) {
-  if (props.trigger !== 'click' || !show.value) return
-  const target = event.target as Node | null
-  if (!target) return
-  if (triggerRef.value?.contains(target) || tooltipRef.value?.contains(target)) return
-  closeTooltip()
-}
-
-function onDocumentKeydown(event: KeyboardEvent) {
-  if (props.trigger !== 'click') return
-  if (event.key === 'Escape') {
-    closeTooltip()
-  }
-}
-
-function onViewportChange() {
-  if (!show.value) return
-  updatePosition()
-}
-
-function updatePosition() {
-  const el = triggerRef.value
-  if (!el) return
-  const rect = el.getBoundingClientRect()
-  tooltipStyle.value = {
-    top: `${rect.top}px`,
-    left: `${rect.left + rect.width / 2}px`,
-  }
-}
-
-// 全局监听只在提示框打开期间挂载
-function attach() {
-  document.addEventListener('click', onDocumentClick, true)
-  document.addEventListener('keydown', onDocumentKeydown)
-  window.addEventListener('resize', onViewportChange)
-  window.addEventListener('scroll', onViewportChange, true)
-}
-
-function detach() {
-  document.removeEventListener('click', onDocumentClick, true)
-  document.removeEventListener('keydown', onDocumentKeydown)
-  window.removeEventListener('resize', onViewportChange)
-  window.removeEventListener('scroll', onViewportChange, true)
-}
-
-watch(show, (value) => (value ? attach() : detach()))
-
-onBeforeUnmount(detach)
 </script>
 
 <template>
-  <div
-    ref="trigger"
-    class="group relative ml-1 inline-flex items-center align-middle"
-    @mouseenter="onEnter"
-    @mouseleave="onLeave"
-    @click="onClick"
+  <TooltipProvider
+    v-if="props.trigger === 'hover'"
+    :delay-duration="0"
+    :skip-delay-duration="0"
+    :disable-hoverable-content="false"
+    :ignore-non-keyboard-focus="true"
   >
-    <!-- Trigger Icon -->
-    <slot name="trigger">
-      <GxIcon name="information" size="14px" class="cursor-help text-tertiary transition-colors hover:text-brand-500" />
-    </slot>
+    <TooltipRoot v-model:open="open">
+      <div v-bind="$attrs" class="group relative ml-1 inline-flex items-center align-middle">
+        <TooltipTrigger as-child tabindex="0">
+          <slot name="trigger">
+            <button type="button" :aria-label="props.content" class="cursor-help text-tertiary transition-colors hover:text-brand-500 focus-visible:text-brand-500">
+              <GxIcon name="information" size="14px" />
+            </button>
+          </slot>
+        </TooltipTrigger>
+      </div>
+      <TooltipPortal to="body">
+        <TooltipContent
+          role="tooltip"
+          :class="contentClass"
+          :style="{ zIndex }"
+          side="top"
+          align="center"
+          :side-offset="12"
+          :collision-padding="8"
+          @escape-key-down="onEscapeKeyDown"
+        >
+          <slot>{{ content }}</slot>
+          <TooltipArrow as-child><div class="gx-tooltip-arrow"></div></TooltipArrow>
+        </TooltipContent>
+      </TooltipPortal>
+    </TooltipRoot>
+  </TooltipProvider>
 
-    <!-- Teleport to body to escape modal overflow clipping -->
-    <Teleport to="body">
-      <!-- before: 伪元素向下延伸一段透明区域，盖住提示框与触发图标之间的空隙，让指针能连续移入提示框。 -->
-      <div
-        ref="tooltip"
-        v-show="show"
-        role="tooltip"
-        :class="[
-          'gx-tooltip fixed z-[99999] -translate-x-1/2 -translate-y-full selection:bg-brand-200 selection:text-ink-900 before:absolute before:inset-x-0 before:top-full before:h-3',
-          props.widthClass,
-        ]"
-        :style="{ top: `calc(${tooltipStyle.top} - 12px)`, left: tooltipStyle.left }"
-        @mouseleave="onTooltipLeave"
+  <PopoverRoot v-else v-model:open="open">
+    <div v-bind="$attrs" class="group relative ml-1 inline-flex items-center align-middle">
+      <PopoverTrigger as-child tabindex="0">
+        <slot name="trigger">
+          <button type="button" :aria-label="props.content" class="cursor-help text-tertiary transition-colors hover:text-brand-500 focus-visible:text-brand-500">
+            <GxIcon name="information" size="14px" />
+          </button>
+        </slot>
+      </PopoverTrigger>
+    </div>
+    <PopoverPortal to="body">
+      <PopoverContent
+        :class="contentClass"
+        :style="{ zIndex }"
+        side="top"
+        align="center"
+        :side-offset="12"
+        :collision-padding="8"
+        @escape-key-down="onEscapeKeyDown"
       >
         <button
-          v-if="props.trigger === 'click'"
           type="button"
           class="absolute right-1 top-1 rounded p-0.5 text-ink-300 transition-colors hover:bg-white/10 hover:text-white"
           :aria-label="t('common.close')"
-          @click.stop="closeTooltip"
+          @click.stop="open = false"
         >
           <GxIcon name="close" size="14px" />
         </button>
         <slot>{{ content }}</slot>
-        <div class="gx-tooltip-arrow"></div>
-      </div>
-    </Teleport>
-  </div>
+        <PopoverArrow as-child><div class="gx-tooltip-arrow"></div></PopoverArrow>
+      </PopoverContent>
+    </PopoverPortal>
+  </PopoverRoot>
 </template>

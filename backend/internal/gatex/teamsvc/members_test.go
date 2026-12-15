@@ -45,7 +45,7 @@ func TestCreateMemberNewHumanCreatesUpstreamRow(t *testing.T) {
 	require.Zero(t, up.Balance)
 	// the unusable password matches nothing we know
 	require.False(t, up.CheckPassword(res.TempPassword))
-	require.Equal(t, 1, e.count(`SELECT COUNT(*) FROM users WHERE email = 'acme-bob@example.com'`))
+	require.Equal(t, 1, e.count(`SELECT COUNT(*) FROM gatex_gateway_users WHERE email = 'acme-bob@example.com'`))
 	// no default subscriptions for member rows (ruling 4)
 	require.Zero(t, e.count(`SELECT COUNT(*) FROM user_subscriptions WHERE user_id = $1`, up.ID))
 }
@@ -83,7 +83,7 @@ func TestCreateMemberRollsBackEverything(t *testing.T) {
 	_, err = e.svc.CreateMember(bg, e.rootAdm, teamsvc.CreateMemberInput{TeamID: a.ID, Email: "x@x.com"})
 	require.ErrorIs(t, err, domain.ErrTeamDisabled)
 	require.Zero(t, e.count(`SELECT COUNT(*) FROM gatex_users WHERE email = 'x@x.com'`))
-	require.Zero(t, e.count(`SELECT COUNT(*) FROM users WHERE email = 'acme-x@x.com'`))
+	require.Zero(t, e.count(`SELECT COUNT(*) FROM gatex_gateway_users WHERE email = 'acme-x@x.com'`))
 
 	// Failure inside the transaction after the GateX user and the upstream row
 	// were written: a trigger makes the member insert fail.
@@ -92,12 +92,12 @@ func TestCreateMemberRollsBackEverything(t *testing.T) {
 	_, err = e.db.Exec(`
 CREATE OR REPLACE FUNCTION gx_test_block_member() RETURNS trigger AS $$
 BEGIN RAISE EXCEPTION 'injected member failure'; END $$ LANGUAGE plpgsql;
-CREATE TRIGGER gx_test_block BEFORE INSERT ON gatex_members FOR EACH ROW EXECUTE FUNCTION gx_test_block_member();`)
+CREATE TRIGGER gx_test_block BEFORE INSERT ON team_memberships FOR EACH ROW EXECUTE FUNCTION gx_test_block_member();`)
 	require.NoError(t, err)
 	_, err = e.svc.CreateMember(bg, e.rootAdm, teamsvc.CreateMemberInput{TeamID: a.ID, Email: "y@x.com"})
 	require.Error(t, err)
 	require.Zero(t, e.count(`SELECT COUNT(*) FROM gatex_users WHERE email = 'y@x.com'`))
-	require.Zero(t, e.count(`SELECT COUNT(*) FROM users WHERE email = 'acme-y@x.com'`))
+	require.Zero(t, e.count(`SELECT COUNT(*) FROM gatex_gateway_users WHERE email = 'acme-y@x.com'`))
 	require.Zero(t, e.count(`SELECT COUNT(*) FROM gatex_members WHERE team_id = $1`, a.ID))
 }
 
@@ -122,7 +122,7 @@ func TestCreateMemberDuplicateAndCollisions(t *testing.T) {
 	require.Zero(t, e.count(`SELECT COUNT(*) FROM gatex_users WHERE email = 'y-c@x.com'`))
 
 	// a pre-existing legacy upstream user owning the address
-	_, err = e.db.Exec(`INSERT INTO users (email, password_hash) VALUES ('acme-legacy@x.com', 'x')`)
+	_, err = e.db.Exec(`INSERT INTO gatex_gateway_users (email, password_hash) VALUES ('acme-legacy@x.com', 'x')`)
 	require.NoError(t, err)
 	_, err = e.svc.CreateMember(bg, e.rootAdm, teamsvc.CreateMemberInput{TeamID: a.ID, Email: "legacy@x.com"})
 	require.ErrorIs(t, err, teamsvc.ErrUpstreamEmailTaken)

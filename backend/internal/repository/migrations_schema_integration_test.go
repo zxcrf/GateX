@@ -43,8 +43,8 @@ func TestMigrationsRunner_IsIdempotent_AndSchemaIsUpToDate(t *testing.T) {
 	require.GreaterOrEqual(t, applied, 7, "expected schema_migrations to contain applied migrations")
 
 	// users: columns required by repository queries
-	requireColumn(t, tx, "users", "username", "character varying", 100, false)
-	requireColumn(t, tx, "users", "notes", "text", 0, false)
+	requireColumn(t, tx, "gatex_gateway_users", "username", "character varying", 100, false)
+	requireColumn(t, tx, "gatex_gateway_users", "notes", "text", 0, false)
 
 	// accounts: schedulable and rate-limit fields
 	requireColumn(t, tx, "accounts", "notes", "text", 0, true)
@@ -189,12 +189,12 @@ func TestMigrationsRunner_AuthIdentityAndPaymentSchemaStayAligned(t *testing.T) 
 	tx := testTx(t)
 
 	requireColumn(t, tx, "auth_identity_migration_reports", "report_type", "character varying", 80, false)
-	requireColumn(t, tx, "users", "signup_source", "character varying", 20, false)
-	requireColumnDefaultContains(t, tx, "users", "signup_source", "email")
+	requireColumn(t, tx, "gatex_gateway_users", "signup_source", "character varying", 20, false)
+	requireColumnDefaultContains(t, tx, "gatex_gateway_users", "signup_source", "email")
 	requireConstraintDefinitionContains(
 		t,
 		tx,
-		"users",
+		"gatex_gateway_users",
 		"users_signup_source_check",
 		"signup_source",
 		"'email'",
@@ -203,9 +203,9 @@ func TestMigrationsRunner_AuthIdentityAndPaymentSchemaStayAligned(t *testing.T) 
 		"'oidc'",
 	)
 
-	requireForeignKeyOnDelete(t, tx, "auth_identities", "user_id", "users", "CASCADE")
+	requireForeignKeyOnDelete(t, tx, "auth_identities", "user_id", "gatex_gateway_users", "CASCADE")
 	requireForeignKeyOnDelete(t, tx, "auth_identity_channels", "identity_id", "auth_identities", "CASCADE")
-	requireForeignKeyOnDelete(t, tx, "pending_auth_sessions", "target_user_id", "users", "SET NULL")
+	requireForeignKeyOnDelete(t, tx, "pending_auth_sessions", "target_user_id", "gatex_gateway_users", "SET NULL")
 	requireForeignKeyOnDelete(t, tx, "identity_adoption_decisions", "pending_auth_session_id", "pending_auth_sessions", "CASCADE")
 	requireForeignKeyOnDelete(t, tx, "identity_adoption_decisions", "identity_id", "auth_identities", "SET NULL")
 

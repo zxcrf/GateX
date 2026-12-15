@@ -56,7 +56,7 @@ func newPivotFixture(t *testing.T) *pivotFixture {
 	f.cat = e.person(f.sub.ID, "cat@x.co", "Cat")
 	f.dan = e.person(f.beta.ID, "dan@x.co", "Dan")
 	f.stray = e.native(context.Background(), "stray@native.test")
-	_, err := e.db.Exec(`UPDATE users SET role = 'admin' WHERE id = $1`, f.boss.NativeUserID)
+	_, err := e.db.Exec(`UPDATE gatex_gateway_users SET role = 'admin' WHERE id = $1`, f.boss.NativeUserID)
 	require.NoError(t, err)
 
 	f.annK = e.apiKey(f.ann.NativeUserID, "ann-prod", "sk-ann-abcdefghijklmnopqrstuvwxyz")

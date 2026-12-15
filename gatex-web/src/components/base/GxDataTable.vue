@@ -226,14 +226,19 @@
         <tr v-else-if="!data || data.length === 0">
           <td
             :colspan="tableColumnCount"
-            :class="['h-[180px] text-center align-middle text-description', getAdaptivePaddingClass()]"
+            class="h-[180px] p-0 text-center align-middle text-description"
           >
-            <slot name="empty">
-              <div class="flex flex-col items-center gap-3 text-body text-description">
-                <GxEmptyImage />
-                <p>{{ t('empty.noData') }}</p>
-              </div>
-            </slot>
+            <div
+              class="gx-table-empty-viewport sticky left-0 flex h-full items-center justify-center"
+              :style="{ width: tableViewportWidth ? `${tableViewportWidth}px` : undefined }"
+            >
+              <slot name="empty">
+                <div class="flex flex-col items-center gap-3 text-body text-description">
+                  <GxEmptyImage />
+                  <p>{{ t('empty.noData') }}</p>
+                </div>
+              </slot>
+            </div>
           </td>
         </tr>
 
@@ -337,6 +342,7 @@ const emit = defineEmits<{
 
 // 表格容器引用
 const tableWrapperRef = ref<HTMLElement | null>(null)
+const tableViewportWidth = ref(0)
 const isScrollable = ref(false)
 const actionsColumnNeedsExpanding = ref(false)
 
@@ -364,6 +370,7 @@ const observeElementRectNonZero = (
 // 检查是否可滚动
 const checkScrollable = () => {
   if (tableWrapperRef.value) {
+    tableViewportWidth.value = tableWrapperRef.value.clientWidth
     isScrollable.value = tableWrapperRef.value.scrollWidth > tableWrapperRef.value.clientWidth
   }
 }
@@ -1197,11 +1204,13 @@ tbody .sticky-col {
   background-color: var(--surface);
 }
 
-/* antd Table 单元格（antdComponentTokens.Table）：表头 36px、--table-header-* 色与字重；单元格 --table-cell-padding-block */
+/* antd Table 单元格（antdComponentTokens.Table）：表头 36px / 12px 半粗、--table-header-* 色；单元格 --table-cell-padding-block / 20px 行高 */
 .gx-th {
   height: 36px;
-  font-size: var(--font-size);
+  font-size: var(--font-size-sm);
+  line-height: 16px;
   font-weight: var(--table-header-weight);
+  letter-spacing: 0.01em;
   color: var(--table-header-color);
   background-color: var(--table-header-bg);
 }

@@ -40,11 +40,20 @@ export function errorMessage(e: unknown, fallback = ''): string {
     const seconds = err.retry_after_seconds
     if (key === 'RATE_LIMITED' && typeof seconds === 'number' && seconds > 0) return t('apiError.rateLimitedRetry', { seconds })
     // A refusal that names codes (409 GATEX_PROVIDER_CODE_PUBLISHED data.codes) names them in its text.
-    const data = (err.data ?? {}) as { codes?: unknown; name?: unknown; conflict_code?: unknown }
+    const data = (err.data ?? {}) as { codes?: unknown; name?: unknown; conflict_code?: unknown; field?: unknown }
     if (Array.isArray(data.codes)) return t(`apiError.${key}`, { codes: data.codes.map(String).join('、') })
     // A variant collision (409 GATEX_MODEL_ACCESS_CONFLICT) names this model's code or alias and the other name.
     if (key === 'GATEX_MODEL_ACCESS_CONFLICT' && typeof data.name === 'string' && data.name && typeof data.conflict_code === 'string' && data.conflict_code) {
       return t('apiError.GATEX_MODEL_ACCESS_CONFLICT_NAMED', { name: data.name, other: data.conflict_code })
+    }
+    if (key === 'GATEX_MODEL_NOT_PUBLISHABLE' && typeof data.field === 'string') {
+      if (data.field === 'sources') return t('apiError.GATEX_MODEL_NOT_PUBLISHABLE_SOURCES')
+      if (data.field.startsWith('prices.')) {
+        const priceKey = data.field.slice('prices.'.length)
+        if (te(`catalogAdmin.form.${priceKey}`)) {
+          return t('apiError.GATEX_MODEL_NOT_PUBLISHABLE_PRICE', { field: t(`catalogAdmin.form.${priceKey}`) })
+        }
+      }
     }
     return t(`apiError.${key}`)
   }

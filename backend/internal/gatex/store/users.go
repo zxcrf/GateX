@@ -9,7 +9,8 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/domain"
 )
 
-const userCols = `id, email, password_hash, display_name, status, disabled_reason, must_change_password, last_login_at, created_at, updated_at, deleted_at`
+// A person AIStack made may have no password: ” (no password matches it).
+const userCols = `id, email, COALESCE(password_hash, ''), display_name, status, disabled_reason, must_change_password, last_login_at, created_at, updated_at, deleted_at`
 
 func scanUser(r scanner) (domain.User, error) {
 	var u domain.User

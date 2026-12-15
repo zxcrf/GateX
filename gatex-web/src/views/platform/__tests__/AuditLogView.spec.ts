@@ -43,6 +43,19 @@ afterEach(() => {
 })
 
 describe('AuditLogView: list', () => {
+  it('fills one screen with a scrolling table and fixed pagination', async () => {
+    await mount()
+    const table = $('[data-test=audit-table]')!
+    const pane = table.parentElement!
+    const page = pane.parentElement!
+    expect(page.className).toContain('h-full')
+    expect(page.className).toContain('min-h-0')
+    expect(pane.className).toContain('min-h-0')
+    expect(pane.className).toContain('flex-1')
+    for (const className of ['flex', 'min-h-0', 'max-h-full', 'flex-col', 'overflow-hidden']) expect(table.className).toContain(className)
+    expect($('[data-test=pagination-total]')!.parentElement!.className).toContain('shrink-0')
+  })
+
   it('asks the last seven days (whole local days as RFC 3339 instants), page 1, no other filter', async () => {
     await mount()
     expect(lists()).toHaveLength(1)

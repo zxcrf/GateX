@@ -72,6 +72,8 @@ export const useFeaturesStore = defineStore('features', () => {
 
   /** The server's IANA zone, '' while the public settings are unknown or carry none. */
   const serverTimezone = computed(() => pub.value?.server_timezone ?? '')
+  /** The configured API Base URL, '' while unknown or unset. */
+  const apiBaseURL = computed(() => pub.value?.api_base_url?.trim() ?? '')
 
   const ensurePublic = readOnce(
     () => getPublicSettings(),
@@ -102,5 +104,5 @@ export const useFeaturesStore = defineStore('features', () => {
     await Promise.all([ensurePublic(true), ensureAdmin(true)])
   }
 
-  return { flags, loaded, userErrorView, serverTimezone, ensure, refreshAdmin, refreshAll }
+  return { flags, loaded, userErrorView, serverTimezone, apiBaseURL, ensure, refreshAdmin, refreshAll }
 })

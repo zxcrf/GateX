@@ -134,7 +134,7 @@ func (r *usageLogRepository) fillDashboardEntityStats(ctx context.Context, stats
 		SELECT
 			COUNT(*) as total_users,
 			COUNT(CASE WHEN created_at >= $1 THEN 1 END) as today_new_users
-		FROM users
+		FROM gatex_gateway_users
 		WHERE deleted_at IS NULL
 	`
 	if err := scanSingleRow(

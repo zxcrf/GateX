@@ -22,7 +22,7 @@ func TestPlatformAdminRowIsProtectedThroughHTTP(t *testing.T) {
 	row := fmt.Sprintf("%s/team/members/%d", base, adm.memberID)
 	state := func() (role, status, upRole, upStatus string) {
 		require.NoError(t, e.db.QueryRow(`SELECT m.role, m.status, u.role, u.status FROM gatex_members m
-JOIN users u ON u.id = m.native_user_id WHERE m.id = $1`, adm.memberID).Scan(&role, &status, &upRole, &upStatus))
+JOIN gatex_gateway_users u ON u.id = m.native_user_id WHERE m.id = $1`, adm.memberID).Scan(&role, &status, &upRole, &upStatus))
 		return
 	}
 	intact := func(step string) {
@@ -137,7 +137,7 @@ func (g *gapsEnv) named(team int64, email, name string) created {
 
 func (g *gapsEnv) setBalance(native int64, v float64) {
 	g.t.Helper()
-	_, err := g.db.Exec(`UPDATE users SET balance = $1 WHERE id = $2`, v, native)
+	_, err := g.db.Exec(`UPDATE gatex_gateway_users SET balance = $1 WHERE id = $2`, v, native)
 	require.NoError(g.t, err)
 }
 

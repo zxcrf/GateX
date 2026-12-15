@@ -7,6 +7,8 @@ import { useSessionStore } from '@/stores/session'
 declare module 'vue-router' {
   interface RouteMeta {
     titleKey?: string
+    /** Already-resolved Portal title; standalone routes use titleKey. */
+    title?: string
     /** The description behind the ⓘ of the top bar; by default `navDesc.<key of titleKey>`. */
     descKey?: string
     access?: 'public' | 'session' | 'member'
@@ -202,7 +204,19 @@ export const routes: RouteRecordRaw[] = [
     path: '/catalog',
     name: 'model-catalog',
     component: () => import('@/views/models/ModelCatalogView.vue'),
-    meta: { titleKey: 'nav.modelCatalog', access: 'member', layout: 'app' }
+    meta: { titleKey: 'nav.modelPlaza', descKey: 'navDesc.modelPlaza', access: 'member', layout: 'app' }
+  },
+  {
+    path: '/catalog/:code(.+)',
+    name: 'model-detail',
+    component: () => import('@/views/models/ModelDetailView.vue'),
+    meta: { titleKey: 'nav.modelDetail', descKey: 'navDesc.modelDetail', access: 'member', layout: 'app' }
+  },
+  {
+    path: '/playground',
+    name: 'model-playground',
+    component: () => import('@/views/playground/PlaygroundView.vue'),
+    meta: { titleKey: 'nav.modelPlayground', descKey: 'navDesc.modelPlayground', access: 'member', layout: 'app' }
   },
   {
     path: '/platform/dashboard',
@@ -288,7 +302,7 @@ export const routes: RouteRecordRaw[] = [
     path: '/platform/models',
     name: 'platform-models',
     component: () => import('@/views/platform/CatalogAdminView.vue'),
-    meta: { titleKey: 'nav.modelCatalog', descKey: 'navDesc.modelCatalogAdmin', access: 'member', roles: PLATFORM_ROLES, layout: 'app' }
+    meta: { titleKey: 'nav.modelManage', descKey: 'navDesc.modelManage', access: 'member', roles: PLATFORM_ROLES, layout: 'app' }
   },
   {
     path: '/platform/system',
@@ -307,6 +321,12 @@ export const routes: RouteRecordRaw[] = [
     name: 'platform-settings',
     component: () => import('@/views/platform/SettingsView.vue'),
     meta: { titleKey: 'nav.platformSettings', access: 'member', roles: PLATFORM_ROLES, layout: 'app' }
+  },
+  {
+    path: '/platform/portal-menus',
+    name: 'platform-portal-menus',
+    component: () => import('@/views/platform/PortalMenusView.vue'),
+    meta: { titleKey: 'nav.portalMenuManagement', access: 'member', roles: PLATFORM_ROLES, layout: 'app' }
   },
   {
     path: '/platform/higress-import',

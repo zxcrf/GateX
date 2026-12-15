@@ -9,13 +9,14 @@
     </template>
     <!-- One width for the whole menu, never wider than the screen. -->
     <div class="w-[264px] max-w-[calc(100vw-1.5rem)]">
-      <div class="border-b border-border px-3 py-3" data-test="menu-person">
+      <div class="px-3 py-3" data-test="menu-person">
         <p class="truncate text-body font-semibold text-fg">{{ session.displayName || '—' }}</p>
         <p v-if="email" class="truncate font-mono text-caption text-ink-500">{{ email }}</p>
         <div v-if="roleText" class="mt-1.5 flex items-center gap-1.5">
           <span class="rounded bg-brand-500/15 px-1.5 py-0.5 text-caption font-semibold text-brand-600">{{ roleText }}</span>
         </div>
       </div>
+      <div class="mx-3 h-px bg-border" role="separator"></div>
       <!-- The teams of the person: the current one checked; with many, the list scrolls inside the menu. -->
       <div v-if="options.length" role="group" :aria-label="t('switcher.switchTeam')" class="max-h-[192px] overflow-y-auto py-1" data-test="team-list">
         <template v-for="opt in options" :key="opt.membership.member_id">
@@ -36,14 +37,14 @@
           </GxDropdownItem>
         </template>
       </div>
-      <div v-if="options.length" class="h-px bg-border" role="separator"></div>
+      <div v-if="options.length" class="mx-3 h-px bg-border" role="separator"></div>
       <div class="py-1">
         <GxDropdownItem data-test="menu-profile" @click="profile">
           <template #icon><GxIcon name="human" class="text-ink-400" /></template>
           {{ t('nav.profile') }}
         </GxDropdownItem>
         <GxDropdownItem danger data-test="menu-logout" @click="logout">
-          <template #icon><GxIcon name="logoutRight" class="text-danger-500" /></template>
+          <template #icon><GxIcon name="logoutRight" class="text-current" /></template>
           {{ t('auth.logout') }}
         </GxDropdownItem>
       </div>

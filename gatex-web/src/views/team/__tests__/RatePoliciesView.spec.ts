@@ -75,11 +75,11 @@ describe('RatePoliciesView: policies', () => {
     const cell = policyRow('高频').querySelector('td')!
     expect(cell.querySelector('p')).toBeNull()
     expect([...cell.querySelectorAll('span')].filter((s) => s.textContent === '批量任务与评测').every((s) => s.classList.contains('sr-only'))).toBe(true)
-    const tip = () => $$('[role=tooltip]').find((x) => x.textContent!.includes('批量任务与评测'))!
-    expect(tip().style.display).toBe('none')
-    cell.querySelector('[data-test=rate-policy-desc]')!.dispatchEvent(new MouseEvent('mouseenter'))
-    await flushPromises()
-    expect(tip().style.display).toBe('')
+    const tip = () => $$('.gx-tooltip').find((x) => x.textContent!.includes('批量任务与评测'))
+    expect(tip()).toBeUndefined()
+    cell.querySelector('[data-test=rate-policy-desc] [data-test=rate-open]')!.dispatchEvent(new MouseEvent('pointermove'))
+    await waitFor(() => !!tip())
+    expect(tip()).not.toBeUndefined()
   })
 
   it('create: nothing is sent while the name is missing or two rules share a window; then the rules go sorted', async () => {

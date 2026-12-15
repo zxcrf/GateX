@@ -22,6 +22,8 @@ export interface RefreshTokenResponse {
 export interface RefreshAuthTokensOptions {
   /** Access token attached to the request that received a 401 response. */
   failedAccessToken?: string | null
+  /** False after the owning instance unmounts: the response may be read, but must not be persisted. */
+  isCurrent?: () => boolean
 }
 
 interface AuthSnapshot {
@@ -32,6 +34,7 @@ interface AuthSnapshot {
 }
 
 let inFlightRefresh: Promise<RefreshTokenResponse> | null = null
+let inFlightWaiters: RefreshAuthTokensOptions[] = []
 
 function getStoredUserID(): number | null {
   const rawUser = localStorage.getItem(AUTH_USER_KEY)
@@ -134,7 +137,8 @@ function persistTokenPair(tokens: RefreshTokenResponse): void {
 async function requestTokenPair(
   snapshot: AuthSnapshot,
   failedAccessToken?: string | null,
-  mayHaveUncoordinatedPeer = false
+  mayHaveUncoordinatedPeer = false,
+  isCurrent?: () => boolean
 ): Promise<RefreshTokenResponse> {
   // If this request loses a one-time-token race, the winning peer can legitimately take as long
   // as our own HTTP timeout to publish its replacement token. Keep the recovery window tied to
@@ -163,7 +167,7 @@ async function requestTokenPair(
       throw new Error('Session changed during token refresh')
     }
 
-    persistTokenPair(payload.data)
+    if (!isCurrent || isCurrent()) persistTokenPair(payload.data)
     return payload.data
   } catch (error) {
     // A peer tab may have rotated the one-time refresh token while this request was in flight.
@@ -194,7 +198,7 @@ async function runRefresh(options: RefreshAuthTokensOptions): Promise<RefreshTok
     if (peerResult) {
       return peerResult
     }
-    return requestTokenPair(snapshot, options.failedAccessToken, mayHaveUncoordinatedPeer)
+    return requestTokenPair(snapshot, options.failedAccessToken, mayHaveUncoordinatedPeer, options.isCurrent)
   }
 
   if (typeof navigator !== 'undefined' && navigator.locks) {
@@ -214,10 +218,15 @@ export function refreshAuthTokens(
   options: RefreshAuthTokensOptions = {}
 ): Promise<RefreshTokenResponse> {
   if (inFlightRefresh) {
+    inFlightWaiters.push(options)
     return inFlightRefresh
   }
 
-  const pending = runRefresh(options)
+  inFlightWaiters = [options]
+  const pending = runRefresh({
+    ...options,
+    isCurrent: () => inFlightWaiters.some((waiter) => !waiter.isCurrent || waiter.isCurrent())
+  })
   inFlightRefresh = pending
   const clearPending = (): void => {
     if (inFlightRefresh === pending) {

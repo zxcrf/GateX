@@ -107,7 +107,7 @@ func TestUpstreamLoginGuardForOtherRows(t *testing.T) {
 
 	// A role=user row GateX does not manage (no member record) is upstream's business, as before.
 	var id int64
-	require.NoError(t, e.db.QueryRow(`INSERT INTO users (email, password_hash, role) VALUES ('legacy@upstream.test', 'x', 'user') RETURNING id`).Scan(&id))
+	require.NoError(t, e.db.QueryRow(`INSERT INTO gatex_gateway_users (email, password_hash, role) VALUES ('legacy@upstream.test', 'x', 'user') RETURNING id`).Scan(&id))
 	legacy, err := e.users.GetByID(ctx, id)
 	require.NoError(t, err)
 	require.NoError(t, service.CheckGatexTokenGuard(ctx, legacy))
@@ -117,7 +117,7 @@ func TestUpstreamLoginGuardForOtherRows(t *testing.T) {
 	// A role=admin row with no member record (made or promoted through the upstream
 	// admin user API) is not let in: it would sign in upstream without the GateX CAPTCHA.
 	var stray int64
-	require.NoError(t, e.db.QueryRow(`INSERT INTO users (email, password_hash, role) VALUES ('stray-admin@upstream.test', 'x', 'admin') RETURNING id`).Scan(&stray))
+	require.NoError(t, e.db.QueryRow(`INSERT INTO gatex_gateway_users (email, password_hash, role) VALUES ('stray-admin@upstream.test', 'x', 'admin') RETURNING id`).Scan(&stray))
 	strayRow, err := e.users.GetByID(ctx, stray)
 	require.NoError(t, err)
 	requireWrongPassword(t, service.CheckGatexTokenGuard(ctx, strayRow), "unmapped admin row")
@@ -125,7 +125,7 @@ func TestUpstreamLoginGuardForOtherRows(t *testing.T) {
 	requireWrongPassword(t, err, "unmapped admin row, token pair")
 	requireWrongPassword(t, e.auth.GatexGuardUserID(ctx, stray), "unmapped admin row, by id")
 	// A promotion of the legacy user does it too.
-	_, err = e.db.Exec(`UPDATE users SET role = 'admin' WHERE id = $1`, id)
+	_, err = e.db.Exec(`UPDATE gatex_gateway_users SET role = 'admin' WHERE id = $1`, id)
 	require.NoError(t, err)
 	promoted, err := e.users.GetByID(ctx, id)
 	require.NoError(t, err)

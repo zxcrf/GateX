@@ -245,7 +245,7 @@ func incrementUsageBillingSubscription(ctx context.Context, tx *sql.Tx, subscrip
 func deductUsageBillingBalance(ctx context.Context, tx *sql.Tx, userID int64, amount float64) (float64, bool, error) {
 	var newBalance float64
 	err := tx.QueryRowContext(ctx, `
-		UPDATE users
+		UPDATE gatex_gateway_users
 		SET balance = balance - $1,
 			updated_at = NOW()
 		WHERE id = $2 AND deleted_at IS NULL AND balance >= $1
@@ -259,7 +259,7 @@ func deductUsageBillingBalance(ctx context.Context, tx *sql.Tx, userID int64, am
 	}
 
 	err = tx.QueryRowContext(ctx, `
-		UPDATE users
+		UPDATE gatex_gateway_users
 		SET balance = balance - $1,
 			updated_at = NOW()
 		WHERE id = $2 AND deleted_at IS NULL
@@ -280,7 +280,7 @@ func reserveUsageBillingBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *
 	}
 	var balance, frozen float64
 	err := tx.QueryRowContext(ctx, `
-		UPDATE users
+		UPDATE gatex_gateway_users
 		SET balance = balance - $1,
 			frozen_balance = COALESCE(frozen_balance, 0) + $1,
 			updated_at = NOW()
@@ -310,7 +310,7 @@ func captureUsageBillingBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *
 	}
 	var balance, frozen float64
 	err := tx.QueryRowContext(ctx, `
-		UPDATE users
+		UPDATE gatex_gateway_users
 		SET balance = balance
 				+ CASE WHEN $1 > $2 THEN $1 - $2 ELSE 0 END
 				- CASE WHEN $2 > $1 THEN $2 - $1 ELSE 0 END,
@@ -349,7 +349,7 @@ func releaseUsageBillingBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *
 	}
 	var balance, frozen float64
 	err := tx.QueryRowContext(ctx, `
-		UPDATE users
+		UPDATE gatex_gateway_users
 		SET balance = balance + $1,
 			frozen_balance = COALESCE(frozen_balance, 0) - $1,
 			updated_at = NOW()
@@ -403,7 +403,7 @@ func userExistsForBilling(ctx context.Context, tx *sql.Tx, userID int64) (bool, 
 	var exists int
 	err := tx.QueryRowContext(ctx, `
 		SELECT 1
-		FROM users
+		FROM gatex_gateway_users
 		WHERE id = $1 AND deleted_at IS NULL
 	`, userID).Scan(&exists)
 	if errors.Is(err, sql.ErrNoRows) {

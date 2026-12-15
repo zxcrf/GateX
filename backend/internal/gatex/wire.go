@@ -11,11 +11,13 @@ import (
 	"github.com/spf13/viper"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/aistack"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/catalog"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/httpapi"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/logmirror"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/pauseprobe"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/reqlog"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/sharedsession"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/tasktag"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/middleware"
@@ -95,6 +97,24 @@ func ProvideModule(
 	if err != nil {
 		return nil, err
 	}
+	// Switched on but misconfigured stops the server: people would otherwise
+	// fail one sign-in at a time.
+	sharedCfg, err := sharedsession.LoadConfig(viper.GetViper())
+	if err != nil {
+		return nil, err
+	}
+	shared, err := sharedsession.New(ctx, sharedCfg, db)
+	if err != nil {
+		return nil, err
+	}
+	aistackCfg, err := aistack.LoadConfig(viper.GetViper())
+	if err != nil {
+		return nil, err
+	}
+	aistackClient, err := aistack.New(aistackCfg)
+	if err != nil {
+		return nil, err
+	}
 	panel := servermiddleware.NewPanelRateLimiter(rdb, settings)
 	// Publication writes a composite group, which upstream refuses in simple
 	// mode: there the catalog stays read/write but cannot publish.
@@ -144,7 +164,9 @@ func ProvideModule(
 		RequestLog:    reqlog.LoadConfig(viper.GetViper()),
 		TaskTag:       tasktag.LoadConfig(viper.GetViper()),
 		LogMirror:     logmirror.LoadConfig(viper.GetViper()),
-		HigressImport: LoadHigressImport(viper.GetViper())})
+		HigressImport: LoadHigressImport(viper.GetViper()),
+		SharedSession: shared,
+		AIStack:       aistackClient})
 }
 
 // ProvideRouter is server.ProvideRouter plus the GateX routes. Depending on the

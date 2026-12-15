@@ -761,7 +761,7 @@ func (e *env) member(email string) int64 {
 	require.NoError(e.t, err)
 	defer func() { _ = tx.Rollback() }()
 	var native, person, id int64
-	require.NoError(e.t, tx.QueryRow(`INSERT INTO users (email, password_hash) VALUES ($1, 'x') RETURNING id`, email).Scan(&native))
+	require.NoError(e.t, tx.QueryRow(`INSERT INTO gatex_gateway_users (email, password_hash) VALUES ($1, 'x') RETURNING id`, email).Scan(&native))
 	require.NoError(e.t, tx.QueryRow(`INSERT INTO gatex_users (email, password_hash) VALUES ($1, 'x') RETURNING id`, email).Scan(&person))
 	require.NoError(e.t, tx.QueryRow(`INSERT INTO gatex_members (gatex_user_id, team_id, role, native_user_id) VALUES ($1, $2, 'team_member', $3) RETURNING id`,
 		person, team, native).Scan(&id))

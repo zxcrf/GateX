@@ -147,9 +147,29 @@ function store(): Map<number, Row> {
 /** The pause probe's status by account (Redis on the server, not the GateX record); none seeded. */
 let probes = new Map<number, ProviderProbe>()
 
+/** The AIStack this server reaches (gatex.aistack.base_url): off unless a test turns it on (503 GATEX_AISTACK_NOT_CONFIGURED). */
+let aistackOn = false
+const AISTACK_CONNECTIONS = [
+  { id: 'c-main', name: '主集群', enabled: true },
+  { id: 'c-off', name: '停用的集群', enabled: false }
+]
+const AISTACK_DEPLOYMENTS = [
+  { connection_id: 'c-main', model_id: 42, name: 'qwen3-32b', call_name: 'qwen3-32b', backend: 'vllm', replicas: 2, ready_replicas: 2 },
+  { connection_id: 'c-main', model_id: 43, name: 'glm-4.6', call_name: 'glm-4.6-fp8', backend: 'sglang', replicas: 1, ready_replicas: 1 }
+]
+/** What AIStack's call-target answers for a deployment; the key must never reach the page. */
+export const MOCK_AISTACK_GATEWAY = 'http://gpustack-gw.internal/v1'
+const AISTACK_KEY = 'sk-created-key-gpustack'
+
 export function resetProviderOnboardData(): void {
   rows = null
   probes = new Map()
+  aistackOn = false
+}
+
+/** Test hook: whether this server reaches an AIStack. */
+export function setMockAIStack(on: boolean): void {
+  aistackOn = on
 }
 
 /** Test hook: what the pause probe last did to an account and plans next (null: nothing). */
@@ -424,9 +444,36 @@ export function providerOnboardRoutes(ctx: ProvidersCtx): Record<string, Handler
 
     'GET /gatex/admin/providers/:id': (c) => item(find(c)),
 
+    'GET /gatex/admin/aistack/gpustack/connections': (c) => {
+      admin(c)
+      if (!aistackOn) return ctx.fail(503, 'GATEX_AISTACK_NOT_CONFIGURED', 'AIStack is not configured')
+      return { items: AISTACK_CONNECTIONS.map((x) => ({ ...x })) }
+    },
+
+    'GET /gatex/admin/aistack/gpustack/deployments': (c) => {
+      admin(c)
+      if (!aistackOn) return ctx.fail(503, 'GATEX_AISTACK_NOT_CONFIGURED', 'AIStack is not configured')
+      const p = (c.params ?? {}) as Record<string, string | undefined>
+      if (!p.connection_id) invalid('connection_id', 'required')
+      const needle = (p.search ?? '').trim().toLowerCase()
+      const items = AISTACK_DEPLOYMENTS.filter((d) => d.connection_id === p.connection_id && (!needle || d.name.includes(needle))).map((d) => ({ ...d }))
+      return { items, page: 1, page_size: Number(p.page_size) || 20, total: items.length }
+    },
+
     'POST /gatex/admin/providers': (c, raw) => {
       admin(c)
-      const b = isObject(raw) ? raw : {}
+      const b = isObject(raw) ? { ...raw } : {}
+      // handlers_aistack.go applyAIStackSource: the address and key come from AIStack, whatever the body says.
+      if (b.aistack !== undefined) {
+        if (!aistackOn) return ctx.fail(503, 'GATEX_AISTACK_NOT_CONFIGURED', 'AIStack is not configured')
+        const src = isObject(b.aistack) ? b.aistack : {}
+        const d = AISTACK_DEPLOYMENTS.find((x) => x.connection_id === src.connection_id && x.model_id === src.model_id)
+        if (!d) return ctx.fail(404, 'GATEX_NOT_FOUND', 'no such GPUStack connection or deployment')
+        Object.assign(b, { base_url: MOCK_AISTACK_GATEWAY, api_key: AISTACK_KEY, platform: str(b.platform) || 'openai' })
+        if (!str(b.name)) b.name = `GPUStack · ${d.name}`
+        if (!Array.isArray(b.models) || b.models.length === 0) b.models = [{ code: d.call_name, upstream: d.call_name }]
+        delete b.aistack
+      }
       const kind = str(b.kind)
       const platform = str(b.platform)
       const n = normalize(b, kind, platform, true)

@@ -35,7 +35,7 @@ func scopedAdminKeyTestDB(t *testing.T) *sql.DB {
 		_, _ = base.Exec(`DROP SCHEMA ` + schema + ` CASCADE`)
 		_ = base.Close()
 	})
-	_, err = db.Exec(`CREATE TABLE users(id BIGINT PRIMARY KEY); INSERT INTO users(id) VALUES(9)`)
+	_, err = db.Exec(`CREATE TABLE gatex_gateway_users(id BIGINT PRIMARY KEY); INSERT INTO gatex_gateway_users(id) VALUES(9)`)
 	require.NoError(t, err)
 	migration, err := os.ReadFile(filepath.Join("..", "..", "migrations", "247_scoped_admin_api_keys.sql"))
 	require.NoError(t, err)

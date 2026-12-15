@@ -143,7 +143,7 @@ func TestIdempotentFailureRollsBackKey(t *testing.T) {
 func TestRecipientWithNegativeBalance(t *testing.T) {
 	b := newBalEnv(t, 100, 0)
 	bg := context.Background()
-	_, err := b.db.Exec(`UPDATE users SET balance = -5 WHERE id = $1`, b.mem.NativeUserID)
+	_, err := b.db.Exec(`UPDATE gatex_gateway_users SET balance = -5 WHERE id = $1`, b.mem.NativeUserID)
 	require.NoError(t, err)
 	_, err = b.svc.Transfer(bg, b.a, teamsvc.TransferInput{MemberID: b.mem.ID, Amount: 3, Direction: teamsvc.DirectionGrant})
 	require.ErrorIs(t, err, teamsvc.ErrRecipientBalanceNegative)
