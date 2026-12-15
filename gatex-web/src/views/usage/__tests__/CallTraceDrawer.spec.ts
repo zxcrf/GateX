@@ -64,6 +64,8 @@ describe('CallTraceDrawer v2 & minimal-intrusion table entry', () => {
     await flushPromises()
     expect($('[data-test=stage-card-1]')!.classList.contains('expanded')).toBe(true)
     expect($('[data-test=stage-card-3]')!.classList.contains('expanded')).toBe(true)
+    expect($('[data-test=stage-card-3]')!.textContent).toContain('3. 并发准入与额度预检')
+    expect($('[data-test=stage-card-3]')!.textContent).toContain('额度与余额预检')
     expect($('[data-test=stage-card-3]')!.textContent).not.toContain('default')
     expect(toggleBtn.textContent?.trim()).toBe('全部收起')
 

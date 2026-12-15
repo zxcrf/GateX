@@ -126,7 +126,8 @@ describe('callTraceFormat backward compatibility & v2 mapping', () => {
 
     // Stage 3: hides default queue when QoS off
     expect(vm.stage3?.qosEnabled).toBe(false)
-    expect(vm.stage3?.summary).toBe('并发排队未开启 · 计费预检通过')
+    expect(vm.stage3?.summary).toBe('并发排队未开启 · 额度预检通过')
+    expect(vm.stage3?.stepSub).toBe('直通 · 预检通过')
     expect(vm.stage3?.queueName).toBe('')
 
     // Stage 4: Chinese strategy, normalized metrics & platform

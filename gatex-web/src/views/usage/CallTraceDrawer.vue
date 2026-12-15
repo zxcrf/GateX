@@ -425,7 +425,7 @@
                   <span><strong>准入拦截：</strong>{{ model.stage3.billingSkippedNote }}</span>
                 </div>
                 <div v-else-if="model.stage3.billingChecked" class="ct-strip-msg" :class="model.stage3.billingOk ? 'ok' : 'err'">
-                  <span><strong>计费与余额预检：</strong>{{ model.stage3.billingDetail }}</span>
+                  <span><strong>额度与余额预检：</strong>{{ model.stage3.billingDetail }}</span>
                   <span class="ct-tag" :class="model.stage3.billingOk ? 'ct-tag-green' : 'ct-tag-red'">
                     {{ model.stage3.billingOk ? '通过' : '拦截' }}
                   </span>

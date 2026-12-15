@@ -564,10 +564,10 @@ export function formatStage3View(s3: CallTraceStage3): Stage3View {
     const tone: TraceStepTone = billingChecked ? (billingOk ? 'ok' : 'err') : 'off'
     const summary = billingChecked
       ? billingOk
-        ? '并发排队未开启 · 计费预检通过'
-        : '并发排队未开启 · 计费预检拦截'
+        ? '并发排队未开启 · 额度预检通过'
+        : '并发排队未开启 · 额度预检拦截'
       : '并发排队未开启'
-    const stepSub = billingChecked ? (billingOk ? '直通 · 计费通过' : '计费拦截') : '未开启'
+    const stepSub = billingChecked ? (billingOk ? '直通 · 预检通过' : '预检拦截') : '未开启'
     return {
       tone,
       summary,
@@ -651,7 +651,7 @@ export function formatStage3View(s3: CallTraceStage3): Stage3View {
     stepSub = `${mappedPath.text}`
   }
 
-  const billingSkippedNote = !billingChecked && tone === 'err' ? `并发准入未通过，请求直接终止（${mappedPath.text}），未进入计费预检与上游路由` : ''
+  const billingSkippedNote = !billingChecked && tone === 'err' ? `并发准入未通过，请求直接终止（${mappedPath.text}），未进入额度预检与上游路由` : ''
 
   return {
     tone,
@@ -1144,11 +1144,12 @@ export function buildTraceViewModel(trace: CallTraceRecord, rowMeta: CallTraceRo
     abortBanner = cleanText(trace.short_circuit)
       .replace(/^Stage\s*(\d)\s*/i, '第 $1 步')
       .replace(/QoS\s*拒载/i, '并发准入拒载')
+      .replace(/第\s*3\s*步计费预检拦截/, '第 3 步额度预检拦截')
   }
 
   const unreachedLabels: string[] = []
   if (!stage2) unreachedLabels.push('2. 安全审核')
-  if (!stage3) unreachedLabels.push('3. 准入与计费')
+  if (!stage3) unreachedLabels.push('3. 准入预检')
   if (!stage4) unreachedLabels.push('4. 路由选源')
   if (!stage5) unreachedLabels.push('5. 上游调用')
   const endNote =

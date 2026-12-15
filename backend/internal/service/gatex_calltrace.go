@@ -578,7 +578,7 @@ func (c *GatexCallTraceCollector) buildSummaryLocked() {
 		} else if s.Stage3.Tone == "err" {
 			col = "#dc2626"
 		}
-		tl = append(tl, GatexTraceTimelineSeg{Label: "准入与计费", Ms: s.Stage3.DurationMs, Color: col})
+		tl = append(tl, GatexTraceTimelineSeg{Label: "准入预检", Ms: s.Stage3.DurationMs, Color: col})
 	}
 	if s.Stage4 != nil && len(s.Stage4.Rounds) > 0 {
 		tl = append(tl, GatexTraceTimelineSeg{Label: "路由选源", Ms: s.Stage4.DurationMs, Color: "#2563eb"})

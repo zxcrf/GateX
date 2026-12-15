@@ -293,7 +293,7 @@ func recordGatexBillingCheck(col *service.GatexCallTraceCollector, ok bool, err 
 		detail += "：" + err.Error()
 	}
 	col.SetBillingCheck(false, detail)
-	col.SetShortCircuit("第 3 步计费预检拦截：" + detail)
+	col.SetShortCircuit("第 3 步额度预检拦截：" + detail)
 }
 
 func gatexAttemptPoolLabel(c *gin.Context, crossModel bool) string {
