@@ -137,6 +137,7 @@ export default {
     aistackWorkers: '节点',
     aistackGpus: 'GPU',
     aistackGpuUtilization: 'GPU 利用率',
+    aistackOpsDashboard: '运维看板',
     aistackGpuStackChat: '模型调试',
     aistackComputeSettings: '算力配置',
     aistackInbox: '消息中心',
@@ -206,6 +207,7 @@ export default {
     aistackWorkers: '节点数据、监控与维护模式以 GPUStack 为准，AIStack 不代理节点私钥',
     aistackGpus: '直接展示 GPUStack GPU Device 清单及服务端计算的已分配显存',
     aistackGpuUtilization: 'GPU 利用率的实时统计与趋势',
+    aistackOpsDashboard: '硬件健康、软件组件与集群拓扑',
     aistackGpuStackChat: 'GPUStack 模型调试与对话实验',
     aistackComputeSettings: '算力资源配置与集群设置'
   },
