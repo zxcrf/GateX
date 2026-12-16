@@ -118,6 +118,9 @@ type ModuleDeps struct {
 	// (syssettings). Optional: nil leaves GET/PATCH /admin/settings unmounted.
 	SystemSettings syssettings.Store
 
+	// CanonicalizeSettings backs GET/PUT /admin/canonicalize-tool-args (对话重排开关). Optional.
+	CanonicalizeSettings httpapi.CanonicalizeSettings
+
 	// KeyImporter is upstream's API key service, for the platform admin's key
 	// import (POST /admin/members/:id/keys). Optional: without it that route
 	// answers 503.
@@ -571,7 +574,8 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		BodyLimit: o.BodyLimit, Audit: st, RequestLogStats: m.RequestLogStats, RequestLogEnabled: m.requestLogEnabled,
 		RequestLogRetention: m.retentionStore, SystemSettings: sys, SMTP: smtp, UsageAudit: usageAudit, Catalog: m.Catalog,
 		Providers: m.Providers, AccountLoad: d.AccountLoad, PauseProbes: probes, Grants: m.Grants, Plans: m.Plans,
-		Routing: m.Routing, RoutingHealthDropped: m.RoutingHealth.DroppedSamples, QoS: m.QoS, SharedSession: o.SharedSession, AIStack: o.AIStack, CallTrace: m.CallTrace})
+		Routing: m.Routing, RoutingHealthDropped: m.RoutingHealth.DroppedSamples, QoS: m.QoS, SharedSession: o.SharedSession, AIStack: o.AIStack, CallTrace: m.CallTrace,
+		CanonicalizeSettings: d.CanonicalizeSettings})
 	if err != nil {
 		return nil, fmt.Errorf("gatex: http api: %w", err)
 	}

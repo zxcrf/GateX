@@ -14,6 +14,7 @@ import { accountsRoutes, mockAccountTestFetch, resetAccountsData, type AccountsC
 import { adminRoutes, resetAdminData } from './adminData'
 import { auditRoutes, resetAuditData } from './auditData'
 import { callTraceRoutes, resetCallTraceData } from './callTraceData'
+import { canonicalizeRoutes, resetCanonicalizeData } from './canonicalizeData'
 import { catalogRoutes, resetCatalogData } from './catalogData'
 import { dashboardRoutes } from './dashboardData'
 import { setMockLiveScene, setMockProviderErrors } from './providersData'
@@ -518,6 +519,15 @@ const routes: Record<string, Handler> = {
     fail: (status, reason, message) => {
       throw new MockHttpError(status, reason, message)
     }
+  }),
+  ...canonicalizeRoutes({
+    actor: (c) => {
+      const { p } = accessMember(c as InternalAxiosRequestConfig)
+      return { platform: p.upstream_role === 'admin' }
+    },
+    fail: (status, reason, message) => {
+      throw new MockHttpError(status, reason, message)
+    }
   })
 }
 
@@ -687,6 +697,7 @@ export function resetMockState(): void {
   resetAdminData()
   resetAuditData()
   resetCallTraceData()
+  resetCanonicalizeData()
   resetAccountsData()
   resetCatalogData()
   resetModelGrantsData()

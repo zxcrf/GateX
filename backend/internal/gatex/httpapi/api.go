@@ -157,6 +157,8 @@ type Deps struct {
 	AIStack *aistack.Client
 	// CallTrace manages per-request call traces and sampling settings. Optional.
 	CallTrace *calltrace.Service
+	// CanonicalizeSettings backs GET/PUT /admin/canonicalize-tool-args. Optional.
+	CanonicalizeSettings CanonicalizeSettings
 	// Live is the deployment's in-flight requests. Optional: without it
 	// /admin/dashboard/live is not mounted.
 	Live LiveSource
@@ -384,4 +386,5 @@ func (a *API) Register(r gin.IRouter) {
 	a.registerRouting(ad)
 	a.registerQoS(ad, mgr)
 	a.registerCallTrace(ad, mgr)
+	a.registerCanonicalize(ad)
 }
