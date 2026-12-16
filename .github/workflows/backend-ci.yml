@@ -1,9 +1,24 @@
 name: CI
 
+# Documentation-only changes (Markdown anywhere, docs/, openspec/) skip this workflow. docs/legal/ is the
+# exception: the console imports its compliance documents at build time. The push and pull_request filters
+# must stay identical; scripts/gatex/check-ci-paths.mjs checks them.
 on:
   push:
+    paths:
+      - '**'
+      - '!**.md'
+      - '!docs/**'
+      - '!openspec/**'
+      - 'docs/legal/**'
     branches: [main]
   pull_request:
+    paths:
+      - '**'
+      - '!**.md'
+      - '!docs/**'
+      - '!openspec/**'
+      - 'docs/legal/**'
 
 permissions:
   contents: read
@@ -13,6 +28,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+      - name: CI path filters
+        run: node scripts/gatex/check-ci-paths.mjs
       - name: Check Docker Compose simple mode environment
         run: /bin/sh deploy/tests/docker-compose-simple-mode-env-test.sh
       - uses: actions/setup-go@v6
