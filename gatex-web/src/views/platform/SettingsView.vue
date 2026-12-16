@@ -35,6 +35,9 @@
     <!-- Call Trace (调用轨迹) sampling policy switch: all / abnormal / off -->
     <CallTraceSettingsCard />
 
+    <!-- Prompt-Cache JSON key-order canonicalization settings -->
+    <CanonicalizeToolArgsCard />
+
     <!-- AIStack puts 日志清理 on its settings page (ComputeSettings → CallLogRetentionSettings). -->
     <RequestLogRetentionCard />
 
@@ -60,6 +63,7 @@ import { useAsyncResource } from '@/composables/useAsyncResource'
 import { useFeaturesStore } from '@/stores/features'
 import PanelError from '@/views/dashboard/PanelError.vue'
 import CallTraceSettingsCard from './CallTraceSettingsCard.vue'
+import CanonicalizeToolArgsCard from './CanonicalizeToolArgsCard.vue'
 import LogMirrorCard from './LogMirrorCard.vue'
 import RequestLogRetentionCard from './RequestLogRetentionCard.vue'
 import SmtpCard from './SmtpCard.vue'

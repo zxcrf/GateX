@@ -692,6 +692,10 @@ const (
 	SettingKeyEnableClientDatelineNormalization = "enable_client_dateline_normalization"
 	// SettingKeyRewriteMessageCacheControl 是否改写 messages[*].content[*].cache_control（默认 false）
 	SettingKeyRewriteMessageCacheControl = "rewrite_message_cache_control"
+	// SettingKeyCanonicalizeToolCallArgumentsMode 对话重排：Chat Completions tools 与历史 tool_calls 参数 JSON 键序规范化开关（off|allowlist|all，默认 off）
+	SettingKeyCanonicalizeToolCallArgumentsMode = "canonicalize_tool_call_arguments_mode"
+	// SettingKeyCanonicalizeToolCallArgumentsAPIKeyIDs 对话重排白名单 API Key ID 列表（逗号分隔整数，仅 allowlist 模式生效）
+	SettingKeyCanonicalizeToolCallArgumentsAPIKeyIDs = "canonicalize_tool_call_arguments_api_key_ids"
 	// SettingKeyAntigravityUserAgentVersion Antigravity 上游 User-Agent 版本号（空值使用环境变量/默认值）
 	SettingKeyAntigravityUserAgentVersion = "antigravity_user_agent_version"
 	// SettingKeyOpenAICodexUserAgent OpenAI Codex 完整 User-Agent（空值使用内置默认）
