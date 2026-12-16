@@ -111,6 +111,13 @@ func TestCaptureJSONRoundTrip(t *testing.T) {
 	require.NotContains(t, d.src, "response_body_tail")
 	require.NotContains(t, d.src, "body_omitted_reason")
 	require.GreaterOrEqual(t, d.num("duration_ms"), int64(0))
+	// What the access-log export (logsink) needs besides the bodies.
+	require.Equal(t, strings.TrimPrefix(gw.URL, "http://"), d.str("host"))
+	require.Equal(t, "http", d.str("scheme"))
+	require.Equal(t, "127.0.0.1", d.str("client_ip"))
+	require.Contains(t, d.src, "client_first_write_ms")
+	require.GreaterOrEqual(t, d.num("client_first_write_ms"), int64(0))
+	require.LessOrEqual(t, d.num("client_first_write_ms"), d.num("duration_ms"))
 
 	completed, err := time.Parse(time.RFC3339Nano, d.str("@timestamp"))
 	require.NoError(t, err)

@@ -216,6 +216,21 @@ type pendingScan struct {
 	tailContiguous bool
 }
 
+// ScanBodies fills the fields that need a scan of the bodies (the requested
+// model when absent, the usage and the response id) of an entry built outside
+// the gateway tap: the access-log export (logsink) reads the bodies back from
+// the request log. tail is the end of a truncated stream answer, not
+// contiguous with ResponseBody.
+func (e *Entry) ScanBodies(reqTruncated, respTruncated bool, tail []byte) {
+	e.pending = &pendingScan{
+		reqTruncated: reqTruncated,
+		answer:       e.StatusCode != 0,
+		tail:         tail,
+		truncated:    respTruncated,
+	}
+	e.derive()
+}
+
 // derive fills the fields that need a scan of the bodies. It runs once, in
 // the writer goroutine.
 func (e *Entry) derive() {

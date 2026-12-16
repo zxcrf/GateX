@@ -95,8 +95,14 @@ type document struct {
 	completedAt     time.Time
 
 	method        string
+	host          string
+	scheme        string
+	clientIP      string
 	path          string
 	pathTruncated bool
+	// firstWriteMs is the time from the start to the first body byte the
+	// client was written; nil when no body was written.
+	firstWriteMs  *int64
 	status        int
 	stream        bool
 	clientAborted bool
@@ -273,8 +279,16 @@ func (s *Service) finish(c *gin.Context, tee *teeWriter, start time.Time, bodyDe
 		// Path only: Gemini clients may pass the key as ?key=.
 		d.path, d.pathTruncated = cutText(c.Request.URL.Path, maxPathBytes)
 	}
+	d.host, _ = cutText(c.Request.Host, maxHeaderValueBytes)
+	d.scheme = requestScheme(c.Request)
+	d.clientIP, _ = cutText(c.ClientIP(), maxHeaderValueBytes)
+	if !resp.firstWrite.IsZero() {
+		ms := max(resp.firstWrite.Sub(start).Milliseconds(), 0)
+		d.firstWriteMs = &ms
+	}
 	meta := int64(len(d.id) + len(d.serverRequestID) + len(d.platform) + len(d.model) + len(d.requestedModel) + len(d.upstreamModel) +
-		len(d.method) + len(d.path) + len(d.reqContentType) + len(d.responseID) + reqHeaderBytes + respHeaderBytes)
+		len(d.method) + len(d.path) + len(d.reqContentType) + len(d.responseID) + reqHeaderBytes + respHeaderBytes +
+		len(d.host) + len(d.scheme) + len(d.clientIP))
 	if !s.reserve(meta) {
 		// Not even the metadata fits: the document is dropped.
 		if d.omitted != omitBudget {
@@ -299,6 +313,19 @@ func (s *Service) finish(c *gin.Context, tee *teeWriter, start time.Time, bodyDe
 	}
 	s.captureRequestBody(c.Request, d)
 	s.enqueue(d)
+}
+
+// requestScheme is the scheme the client used: the first X-Forwarded-Proto,
+// else whether the connection is TLS.
+func requestScheme(r *http.Request) string {
+	if proto := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0]); proto != "" {
+		p, _ := cutText(strings.ToLower(proto), 16)
+		return p
+	}
+	if r.TLS != nil {
+		return "https"
+	}
+	return "http"
 }
 
 // captureRouting reads what the gateway learnt while serving the request: the
@@ -425,6 +452,7 @@ type teeWriter struct {
 	writeFailed bool
 	omitted     string
 	total       int64
+	firstWrite  time.Time // when the first body byte was written
 	reserved    int64
 	head        []byte
 	tail        []byte // ring of tailBytes once the head is full
@@ -462,6 +490,9 @@ func observe[T []byte | string](w *teeWriter, p T, failed bool) {
 	}
 	if len(p) == 0 {
 		return
+	}
+	if w.total == 0 {
+		w.firstWrite = time.Now()
 	}
 	w.total += int64(len(p))
 	if !w.decided {
@@ -583,6 +614,7 @@ type captured struct {
 	writeFailed bool
 	omitted     string
 	responseID  string
+	firstWrite  time.Time
 }
 
 func (r captured) free(s *Service) { s.release(r.reserved) }
@@ -599,6 +631,7 @@ func (w *teeWriter) close() captured {
 	out := captured{
 		head: w.head, total: w.total, reserved: w.reserved, stream: w.stream, sniff: w.sniff,
 		truncated: w.truncated, writeFailed: w.writeFailed, omitted: w.omitted,
+		firstWrite: w.firstWrite,
 	}
 	if w.watchID {
 		out.responseID = w.rid.finish()
