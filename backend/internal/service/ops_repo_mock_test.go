@@ -14,6 +14,13 @@ type opsRepoMock struct {
 	ListSystemLogsFn              func(ctx context.Context, filter *OpsSystemLogFilter) (*OpsSystemLogList, error)
 	DeleteSystemLogsFn            func(ctx context.Context, filter *OpsSystemLogCleanupFilter) (int64, error)
 	InsertSystemLogCleanupAuditFn func(ctx context.Context, input *OpsSystemLogCleanupAudit) error
+
+	GetDashboardOverviewFn func(ctx context.Context, filter *OpsDashboardFilter) (*OpsDashboardOverview, error)
+	GetThroughputTrendFn   func(ctx context.Context, filter *OpsDashboardFilter, bucketSeconds int) (*OpsThroughputTrendResponse, error)
+	GetLatencyHistogramFn  func(ctx context.Context, filter *OpsDashboardFilter) (*OpsLatencyHistogramResponse, error)
+	GetErrorTrendFn        func(ctx context.Context, filter *OpsDashboardFilter, bucketSeconds int) (*OpsErrorTrendResponse, error)
+	GetErrorDistributionFn func(ctx context.Context, filter *OpsDashboardFilter) (*OpsErrorDistributionResponse, error)
+	ListDashboardModelsFn  func(ctx context.Context, filter *OpsDashboardFilter, limit int) ([]*OpsDashboardModel, error)
 }
 
 func (m *opsRepoMock) InsertErrorLog(ctx context.Context, input *OpsInsertErrorLogInput) (int64, error) {
@@ -86,23 +93,45 @@ func (m *opsRepoMock) GetRealtimeTrafficSummary(ctx context.Context, filter *Ops
 }
 
 func (m *opsRepoMock) GetDashboardOverview(ctx context.Context, filter *OpsDashboardFilter) (*OpsDashboardOverview, error) {
+	if m.GetDashboardOverviewFn != nil {
+		return m.GetDashboardOverviewFn(ctx, filter)
+	}
 	return &OpsDashboardOverview{}, nil
 }
 
 func (m *opsRepoMock) GetThroughputTrend(ctx context.Context, filter *OpsDashboardFilter, bucketSeconds int) (*OpsThroughputTrendResponse, error) {
+	if m.GetThroughputTrendFn != nil {
+		return m.GetThroughputTrendFn(ctx, filter, bucketSeconds)
+	}
 	return &OpsThroughputTrendResponse{}, nil
 }
 
 func (m *opsRepoMock) GetLatencyHistogram(ctx context.Context, filter *OpsDashboardFilter) (*OpsLatencyHistogramResponse, error) {
+	if m.GetLatencyHistogramFn != nil {
+		return m.GetLatencyHistogramFn(ctx, filter)
+	}
 	return &OpsLatencyHistogramResponse{}, nil
 }
 
 func (m *opsRepoMock) GetErrorTrend(ctx context.Context, filter *OpsDashboardFilter, bucketSeconds int) (*OpsErrorTrendResponse, error) {
+	if m.GetErrorTrendFn != nil {
+		return m.GetErrorTrendFn(ctx, filter, bucketSeconds)
+	}
 	return &OpsErrorTrendResponse{}, nil
 }
 
 func (m *opsRepoMock) GetErrorDistribution(ctx context.Context, filter *OpsDashboardFilter) (*OpsErrorDistributionResponse, error) {
+	if m.GetErrorDistributionFn != nil {
+		return m.GetErrorDistributionFn(ctx, filter)
+	}
 	return &OpsErrorDistributionResponse{}, nil
+}
+
+func (m *opsRepoMock) ListDashboardModels(ctx context.Context, filter *OpsDashboardFilter, limit int) ([]*OpsDashboardModel, error) {
+	if m.ListDashboardModelsFn != nil {
+		return m.ListDashboardModelsFn(ctx, filter, limit)
+	}
+	return nil, nil
 }
 
 func (m *opsRepoMock) GetOpenAITokenStats(ctx context.Context, filter *OpsOpenAITokenStatsFilter) (*OpsOpenAITokenStatsResponse, error) {

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import { cleanup } from '@/components/base/__tests__/real'
 import { setMockFault } from '@/api/mock'
-import { setMockMetricThresholds, setMockOpsRealtime } from '@/api/mock/platformData'
+import { setMockMetricThresholds, setMockOpsModelFilter, setMockOpsRealtime } from '@/api/mock/platformData'
 import OpsView from '../OpsView.vue'
 import { $, $$, captureRequests, click, mountView, spyConsole, waitFor } from '../../team/__tests__/helpers'
 
@@ -92,6 +92,47 @@ describe('运维监控: the filters', () => {
     await pick('[data-test=ops-platform]', 'Anthropic')
     await waitFor(() => ops('dashboard/snapshot-v2').at(-1)!.params.platform === 'anthropic')
     expect(ops('dashboard/snapshot-v2').at(-1)!.params.group_id).toBeUndefined()
+  })
+
+  it('the model: its options are the models with traffic in the window; it reaches the windowed reads and the URL, not the realtime rate', async () => {
+    await mount()
+    await waitFor(() => ops('dashboard/models').length > 0)
+    expect(ops('dashboard/models')[0].params).toMatchObject({ time_range: '1h' })
+    expect(ops('dashboard/models')[0].params.model).toBeUndefined()
+    for (const p of ['dashboard/snapshot-v2', 'dashboard/latency-histogram']) expect(ops(p)[0].params.model).toBeUndefined()
+    click($('[data-test=ops-model] button'))
+    await waitFor(() => $$('[role=option]').length > 0)
+    expect($$('[role=option]').map((o) => o.textContent!.trim())).toEqual(['全部模型', 'claude-sonnet-4-5', 'gpt-4o', 'gemini-2.5-pro'])
+    click($$('[role=option]').find((o) => o.textContent!.includes('gpt-4o')))
+
+    await waitFor(() => ops('dashboard/snapshot-v2').length === 2)
+    for (const p of ['dashboard/snapshot-v2', 'dashboard/latency-histogram', 'dashboard/throughput-trend']) await waitFor(() => ops(p).at(-1)!.params.model === 'gpt-4o')
+    const summary = () => cap.where('GET', '/gatex/admin/dashboard/error-summary')
+    await waitFor(() => summary().at(-1)!.params.model === 'gpt-4o')
+    expect(ops('realtime-traffic').at(-1)!.params.model).toBeUndefined()
+    // the options are not narrowed by the model they offer
+    expect(ops('dashboard/models').at(-1)!.params.model).toBeUndefined()
+    expect(page.router.currentRoute.value.query.model).toBe('gpt-4o')
+    // the figures are the model's (the mock serves a quarter for a model), and the page says what it does not narrow
+    await waitFor(() => text('[data-test=ops-requests]') === '300')
+    expect($('[data-test=ops-model-scope]')).not.toBeNull()
+    expect($('[data-test=ops-model-unsupported]')).toBeNull()
+  })
+
+  it('a server that ignores the model (no filter_applied) is named; a model from a link stays an option', async () => {
+    await mount('/platform/ops?model=gpt-4o', () => setMockOpsModelFilter(false))
+    expect(ops('dashboard/snapshot-v2')[0].params).toMatchObject({ model: 'gpt-4o' })
+    await waitFor(() => !!$('[data-test=ops-model-unsupported]'))
+    expect(text('[data-test=ops-model-unsupported]')).toContain('后端不支持按模型过滤')
+    // its figures are every model's
+    expect(text('[data-test=ops-requests]')).toBe('1,200')
+    click($('[data-test=ops-model] button'))
+    await waitFor(() => $$('[role=option]').length > 0)
+    expect($$('[role=option]').map((o) => o.textContent!.trim())).toEqual(['全部模型', 'gpt-4o'])
+    // every model again: nothing to warn about
+    click($$('[role=option]')[0])
+    await waitFor(() => !$('[data-test=ops-model-unsupported]'))
+    expect(page.router.currentRoute.value.query.model).toBeUndefined()
   })
 
   it('a link with the window, platform and group in it opens on them', async () => {

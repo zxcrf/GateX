@@ -7,12 +7,14 @@ export interface OpsFilters {
   range: OpsRangeKey
   platform: string
   groupId: number | null
+  /** One model ('' for every model): the model the caller asked for (the actual one when it named none). */
+  model: string
   /** ISO instants of a custom window (both or neither). */
   start: string | null
   end: string | null
 }
 
-export const defaultFilters = (): OpsFilters => ({ range: '1h', platform: '', groupId: null, start: null, end: null })
+export const defaultFilters = (): OpsFilters => ({ range: '1h', platform: '', groupId: null, model: '', start: null, end: null })
 
 /** Minutes of a window (used to keep the realtime window inside it). */
 export const RANGE_MINUTES: Record<OpsTimeRange, number> = { '5m': 5, '30m': 30, '1h': 60, '6h': 360, '24h': 1440 }
@@ -28,7 +30,7 @@ export function rangeMinutes(f: OpsFilters): number {
 
 /** The query every windowed read is asked with. */
 export function queryOf(f: OpsFilters): OpsQuery {
-  const scope = { platform: f.platform || undefined, group_id: f.groupId }
+  const scope = { platform: f.platform || undefined, group_id: f.groupId, model: f.model || undefined }
   if (isCustom(f)) return { start_time: f.start!, end_time: f.end!, ...scope }
   return { time_range: f.range === 'custom' ? '1h' : f.range, ...scope }
 }
@@ -38,7 +40,7 @@ export const realtimeWindowsFor = (f: OpsFilters): OpsRealtimeWindow[] => OPS_RE
 
 /** The window of the five-hour switch-rate chart: always the last five hours, whatever the page says. */
 export function switchQuery(f: OpsFilters, now = new Date()): OpsQuery {
-  return { start_time: new Date(now.getTime() - 5 * 3600_000).toISOString(), end_time: now.toISOString(), platform: f.platform || undefined, group_id: f.groupId }
+  return { start_time: new Date(now.getTime() - 5 * 3600_000).toISOString(), end_time: now.toISOString(), platform: f.platform || undefined, group_id: f.groupId, model: f.model || undefined }
 }
 
 const pad = (x: number) => String(x).padStart(2, '0')

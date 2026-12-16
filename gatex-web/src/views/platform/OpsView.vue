@@ -15,7 +15,10 @@
       <!-- One card holds what to look at first: health and the rate now, the seven figures of the window, the system. -->
       <OpsOverviewCard>
         <template #header>
-          <OpsFilterBar :filters="filters" :groups="groups" @update:filters="setFilters" />
+          <OpsFilterBar :filters="filters" :groups="groups" :models="models" @update:filters="setFilters" />
+          <!-- A model is picked: the server that ignored it is named (its figures are every model's), and what the model does not narrow. -->
+          <span v-if="modelIgnored" class="text-caption text-warning-700" data-test="ops-model-unsupported">{{ t('ops.modelUnsupported') }}</span>
+          <span v-else-if="filters.model" class="text-caption text-fg-muted max-sm:hidden" data-test="ops-model-scope">{{ t('ops.modelScopeNote') }}</span>
           <div class="flex items-center gap-2">
             <!-- The overview (health, diagnosis, the tiles) is the snapshot's: when its refresh fails what is shown is old, and says so where the time of the data is written. -->
             <span v-if="staleOf(snapshot, stale)" class="text-caption text-warning-700 tabular-nums" data-test="ops-stale-overview">{{ staleOf(snapshot, stale) }}</span>
@@ -114,11 +117,13 @@ import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { errorKey, errorMessage } from '@/api/errors'
 import { getErrorSummary, type ErrorSummary } from '@/api/dashboardAdmin'
 import {
+  getOpsDashboardModels,
   getOpsLatency,
   getOpsMetricThresholds,
   getOpsRealtime,
   getOpsSnapshot,
   getOpsThroughputTrend,
+  modelFilterIgnored,
   OPS_TIME_RANGES,
   type OpsErrorKind,
   type OpsErrorView,
@@ -165,7 +170,9 @@ import type { RequestPreset } from './ops/requestPresets'
  * who gets the alert e-mails, OpsAlertSettings). Silences, runtime settings and system logs have no GateX page (the
  * upstream console is hidden).
  *
- * Filters (platform, group, window) reach every windowed read and the URL. Refresh: the realtime rate every
+ * Filters (platform, group, model, window) reach every windowed read and the URL. The model does not narrow the
+ * realtime rate and the concurrency (their endpoints have no model), and the page says so; a server that ignores
+ * the model (no `filter_applied` in its answer) is named, since its figures are every model's. Refresh: the realtime rate every
  * POLL_MS, the other panels every second tick; nothing is asked while the tab is hidden (usePolling). A
  * refresh that fails keeps what is on screen and marks that panel with the time its data is from; a panel only
  * shows an error box when it has nothing to show. The time in the header is the last moment the windowed
@@ -182,7 +189,7 @@ const router = useRouter()
 const POLL_MS = 15000
 
 /* ---- the filters, and the URL they live in ---- */
-const KEYS = { range: 'tr', platform: 'platform', group: 'group_id', start: 'start', end: 'end' } as const
+const KEYS = { range: 'tr', platform: 'platform', group: 'group_id', model: 'model', start: 'start', end: 'end' } as const
 const one = (v: unknown): string => (Array.isArray(v) ? String(v[0] ?? '') : typeof v === 'string' ? v : '')
 
 function readFilters(): OpsFilters {
@@ -200,6 +207,7 @@ function readFilters(): OpsFilters {
   f.platform = one(q[KEYS.platform])
   const group = Number.parseInt(one(q[KEYS.group]), 10)
   f.groupId = Number.isFinite(group) && group > 0 ? group : null
+  f.model = one(q[KEYS.model]).trim()
   return f
 }
 
@@ -213,6 +221,7 @@ function writeUrl(): void {
   if (isCustom(f)) Object.assign(next, { [KEYS.start]: f.start, [KEYS.end]: f.end })
   if (f.platform) next[KEYS.platform] = f.platform
   if (f.groupId) next[KEYS.group] = String(f.groupId)
+  if (f.model) next[KEYS.model] = f.model
   void router.replace({ query: next as Record<string, string> })
 }
 
@@ -236,9 +245,14 @@ const latency = reactive(loaded<OpsLatencyHistogram>())
 const dist = reactive(loaded<ErrorSummary>())
 const thresholds = reactive(loaded<OpsMetricThresholds>())
 const groups = ref<GroupOption[]>([])
+/** The models with traffic in the window, platform and group: the options of the model filter. */
+const models = ref<string[]>([])
+let modelsController: AbortController | null = null
 /** 告警设置 is open. */
 const alertSettings = ref(false)
 const overview = computed(() => snapshot.data?.overview ?? null)
+/** A model is picked and the server's snapshot does not echo it: it ignored the parameter. */
+const modelIgnored = computed(() => modelFilterIgnored(filters.value.model, snapshot.data) || modelFilterIgnored(filters.value.model, latency.data))
 /** The QPS of each bucket of the window: the line under the realtime figures. */
 const qpsTrend = computed(() => (snapshot.data?.throughput_trend?.points ?? []).map((p) => num(p.qps)))
 /** The height of the plots of the trend charts, the same on every row. */
@@ -288,6 +302,17 @@ const loadSnapshot = () => run(snapshot, (s) => getOpsSnapshot(queryOf(filters.v
 const loadSwitch = () => run(switchTrend, (s) => getOpsThroughputTrend(switchQuery(filters.value), s))
 const loadLatency = () => run(latency, (s) => getOpsLatency(queryOf(filters.value), s))
 const loadDist = () => run(dist, (s) => getErrorSummary(summaryQuery(filters.value), s))
+/** The model options: a read that fails (or a server without the endpoint) leaves the picked model alone as an option. */
+async function loadModels(): Promise<void> {
+  modelsController?.abort()
+  const mine = (modelsController = new AbortController())
+  try {
+    const list = await getOpsDashboardModels(queryOf({ ...filters.value, model: '' }), mine.signal)
+    if (!mine.signal.aborted) models.value = list.map((m) => m.model)
+  } catch {
+    if (!mine.signal.aborted) models.value = []
+  }
+}
 /** The thresholds only colour the cards: a read that fails leaves them as "none known". */
 const loadThresholds = async (): Promise<void> => {
   try {
@@ -312,7 +337,7 @@ async function refreshAll(): Promise<void> {
   refreshing.value = true
   refreshToken.value++
   try {
-    await Promise.all([loadRealtime(), loadPanels(), loadThresholds()])
+    await Promise.all([loadRealtime(), loadPanels(), loadThresholds(), loadModels()])
   } finally {
     refreshing.value = false
   }
@@ -340,6 +365,7 @@ async function recover(): Promise<void> {
     // The panels that read on their own start with the page coming back: they are not asked twice.
     void loadPanels()
     void loadThresholds()
+    void loadModels()
   } catch {
     // still refused (or unreachable): the next check asks again
   } finally {
@@ -359,7 +385,10 @@ async function tick(resumed: boolean): Promise<boolean> {
   }
   // Back from a hidden tab everything on screen may be old: all panels at once.
   const all = resumed || ticks % 2 === 0
-  if (all) refreshToken.value++
+  if (all) {
+    refreshToken.value++
+    void loadModels()
+  }
   const results = await Promise.all([loadRealtime(), ...(all ? [loadPanels().then((r) => r.some(Boolean))] : [])])
   return results.some(Boolean)
 }
@@ -383,6 +412,7 @@ onMounted(async () => {
   void loadRealtime()
   void loadPanels()
   void loadThresholds()
+  void loadModels()
 })
 
 // Another window, platform or group: the panels that depend on it are emptied and asked again, and the URL says it
@@ -403,6 +433,7 @@ watch(
     void loadSwitch()
     void loadLatency()
     void loadDist()
+    void loadModels()
   },
   { deep: true }
 )
@@ -412,7 +443,10 @@ function setRealtimeWindow(w: OpsRealtimeWindow): void {
   void loadRealtime()
 }
 
-onBeforeUnmount(() => sources().forEach((s) => s.controller?.abort()))
+onBeforeUnmount(() => {
+  sources().forEach((s) => s.controller?.abort())
+  modelsController?.abort()
+})
 
 /* ---- the lists behind the figures ---- */
 const errors = reactive<{ open: boolean; kind: OpsErrorKind; codes: number[] | null; view: OpsErrorView; owner: string }>({ open: false, kind: 'request', codes: null, view: 'errors', owner: '' })

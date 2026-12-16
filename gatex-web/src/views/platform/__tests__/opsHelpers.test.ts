@@ -205,6 +205,9 @@ describe('the window of the page', () => {
   it('a preset asks with time_range, a complete custom window with start and end, an incomplete one with the default', () => {
     expect(queryOf(defaultFilters())).toEqual({ time_range: '1h', platform: undefined, group_id: null })
     expect(queryOf({ ...defaultFilters(), range: '6h', platform: 'openai', groupId: 2 })).toEqual({ time_range: '6h', platform: 'openai', group_id: 2 })
+    expect(queryOf({ ...defaultFilters(), model: 'gpt-4o' })).toEqual({ time_range: '1h', group_id: null, model: 'gpt-4o' })
+    expect(switchQuery({ ...defaultFilters(), model: 'gpt-4o' }).model).toBe('gpt-4o')
+    expect(switchQuery(defaultFilters()).model).toBeUndefined()
     const f = { ...defaultFilters(), range: 'custom' as const, start: '2026-11-23T08:00:00.000Z', end: '2026-11-23T09:30:00.000Z' }
     expect(isCustom(f)).toBe(true)
     expect(queryOf(f)).toMatchObject({ start_time: f.start, end_time: f.end })
