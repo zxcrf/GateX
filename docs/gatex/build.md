@@ -84,6 +84,10 @@ VITE_GATEX_MOCK=1 pnpm --dir gatex-web dev
   `backend/internal/web/**`、`backend/cmd/server/main.go`、`scripts/gatex/**`、`gatex-web/**`。因此合并上游时只改动路由/构建配置也会触发。
   作业：gatex-web 检查与构建；路由漂移（先跑各 `--self-test` 与 `check-ci-paths.mjs`）；控制台 base 检查、
   `go build -tags embed`、`go test -tags embed ./internal/web/...`。
+- `.github/workflows/backend-ci.yml`（CI）与 `security-scan.yml` 对纯文档改动不运行：只改 Markdown（任意目录的 `*.md`）、
+  `docs/**`、`openspec/**` 的提交和 PR 会跳过；`docs/legal/**` 例外（控制台构建时会导入其中的合规文档）。
+  每周的安全扫描定时任务照常全量跑。两个文件的 push 与 pull_request 过滤必须一致，`check-ci-paths.mjs` 会校验，
+  并在 CI 的 test 作业里运行。改动同时涉及代码和文档时照常全量跑。
 - 路由漂移失败时按提示处理：上游新增公开路由 -> 加入 `gatex_routes.go` 转发列表，或（新前端接管）加入
   `scripts/gatex/route-drift-allowlist.json` 并写明理由。
 
