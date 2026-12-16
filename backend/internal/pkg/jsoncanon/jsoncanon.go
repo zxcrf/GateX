@@ -89,7 +89,6 @@ const (
 var (
 	errMaxDepthExceeded = errors.New("jsoncanon: max depth exceeded")
 	errDuplicateKey     = errors.New("jsoncanon: duplicate object key")
-	errTrailingData     = errors.New("jsoncanon: trailing data after JSON value")
 	errUnexpectedDelim  = errors.New("jsoncanon: unexpected JSON delimiter")
 	errInvalidKeyToken  = errors.New("jsoncanon: expected object key string")
 
@@ -424,11 +423,11 @@ func CanonicalizeChatCompletionsBody(body []byte, maxBodyBytes int64) ([]byte, S
 
 	cursor := 0
 	for _, rep := range replacements {
-		out.Write(body[cursor:rep.start])
-		out.Write(rep.replacement)
+		_, _ = out.Write(body[cursor:rep.start])
+		_, _ = out.Write(rep.replacement)
 		cursor = rep.end
 	}
-	out.Write(body[cursor:])
+	_, _ = out.Write(body[cursor:])
 
 	stats.RewrittenTools = rewrittenTools
 	stats.ReorderedTools = reorderedTools

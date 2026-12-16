@@ -72,11 +72,11 @@ func TestCanonicalizeJSON_SemanticsAndFidelity(t *testing.T) {
 		makeNested := func(depth int) []byte {
 			var sb strings.Builder
 			for i := 0; i < depth; i++ {
-				sb.WriteByte('[')
+				_ = sb.WriteByte('[')
 			}
-			sb.WriteByte('1')
+			_ = sb.WriteByte('1')
 			for i := 0; i < depth; i++ {
-				sb.WriteByte(']')
+				_ = sb.WriteByte(']')
 			}
 			return []byte(sb.String())
 		}
@@ -294,9 +294,6 @@ func TestCanonicalizeChatCompletionsBody_FailOpenGuards(t *testing.T) {
 // - 1326 / 1328 messages (203 overlapping tool_calls with randomized key order, plus large 50KB+ payloads)
 // - plus an appended user turn on the second request.
 func buildSyntheticLongPair(includeLargeWrite bool, targetBodyBytes int) (req1, req2 []byte) {
-	type toolSpec struct {
-		name string
-	}
 	var tools1, tools2 []string
 	for i := 0; i < 17; i++ {
 		name := fmt.Sprintf("Tool_%02d", i)
