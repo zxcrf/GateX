@@ -38,9 +38,14 @@ type OpsErrorLog struct {
 
 	Severity string `json:"severity"`
 
-	StatusCode int    `json:"status_code"`
-	Platform   string `json:"platform"`
-	Model      string `json:"model"`
+	// StatusCode is what the gateway answered the client (status_code). The one
+	// exception is a provider-health list that includes recovered upstream rows,
+	// where the client got a success and the list shows the upstream status first.
+	StatusCode int `json:"status_code"`
+	// UpstreamStatusCode is what the upstream answered (nil when no upstream status was recorded).
+	UpstreamStatusCode *int   `json:"upstream_status_code,omitempty"`
+	Platform           string `json:"platform"`
+	Model              string `json:"model"`
 
 	Resolved           bool       `json:"resolved"`
 	ResolvedAt         *time.Time `json:"resolved_at"`
@@ -81,8 +86,7 @@ type OpsErrorLogDetail struct {
 
 	ErrorBody string `json:"error_body"`
 
-	// Upstream context (optional)
-	UpstreamStatusCode   *int   `json:"upstream_status_code,omitempty"`
+	// Upstream context (optional; the upstream status code is OpsErrorLog.UpstreamStatusCode)
 	UpstreamErrorMessage string `json:"upstream_error_message,omitempty"`
 	UpstreamErrorDetail  string `json:"upstream_error_detail,omitempty"`
 	UpstreamErrors       string `json:"upstream_errors,omitempty"` // JSON array (string) for display/parsing

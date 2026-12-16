@@ -152,9 +152,16 @@ export interface OpsLatencyHistogram {
   buckets: Array<{ range: string; count: number }> | null
 }
 
+/** Grouped by the status the client got; each group split by what the upstream answered (0: none recorded). */
 export interface OpsErrorDistribution {
   total: number
-  items: Array<{ status_code: number; total: number; sla: number; business_limited: number }> | null
+  items: Array<{
+    status_code: number
+    total: number
+    sla: number
+    business_limited: number
+    upstream_status_codes?: Array<{ upstream_status_code: number; total: number; sla: number; business_limited: number }> | null
+  }> | null
 }
 
 /** GET /admin/ops/settings/metric-thresholds: where the cards turn amber and red (a missing one means "no threshold"). */
@@ -204,7 +211,13 @@ export interface OpsRequestError {
   type: string
   /** provider | client | platform */
   error_owner: string
+  /**
+   * What the gateway answered the client; the lists sort and filter on it. Only the upstream-error list (provider
+   * health, with calls a retry recovered) shows the upstream's status here instead.
+   */
   status_code: number
+  /** What the upstream answered, when it did. */
+  upstream_status_code?: number | null
   platform: string
   model: string
   request_id: string
@@ -231,7 +244,6 @@ export interface OpsErrorDetail extends OpsRequestError {
   upstream_model?: string
   /** 1 sync, 2 stream, 3 websocket */
   request_type?: number | null
-  upstream_status_code?: number | null
   upstream_error_message?: string
   upstream_error_detail?: string
   upstream_errors?: string

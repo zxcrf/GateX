@@ -1366,10 +1366,18 @@ describe('错误请求 · 全平台 (the ops error log)', () => {
     page = await openUsage('admin@gatex.dev', '/usage/all?tab=errors')
     await waitFor(() => !!$('[data-test=error-detail]'))
     const heads = $$('[data-test=errors-table] thead th').map((th) => th.textContent!.trim())
-    expect(heads.slice(3, 7)).toEqual(['状态码', '上游账号', '分组', '阶段'])
+    expect(heads.slice(3, 8)).toEqual(['客户端状态码', '上游状态码', '上游账号', '分组', '阶段'])
     // the type used to sit under the phase in monospace
     expect($$('[data-test=errors-table] tbody .font-mono')).toHaveLength(0)
     expect($$('[data-test=error-phase]').some((e) => /^错误类型：/.test(e.getAttribute('title') ?? ''))).toBe(true)
+  })
+
+  it('a row shows the status the client got and, beside it, what the upstream answered', async () => {
+    page = await openUsage('admin@gatex.dev', '/usage/all?tab=errors')
+    await waitFor(() => !!$('[data-test=error-detail]'))
+    // the mock's newest request: the gateway answered 502 after the upstream said 400
+    expect($$('[data-test=error-client-status]')[0].textContent!.trim()).toBe('502')
+    expect($$('[data-test=error-upstream-status]')[0].textContent!.trim()).toBe('400')
   })
 
   it('a reload (like paging) keeps the window of the query; an inverted or too long window is not sent', async () => {
