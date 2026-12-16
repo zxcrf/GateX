@@ -1,6 +1,9 @@
 package service
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 type OpsDashboardFilter struct {
 	StartTime time.Time
@@ -9,9 +12,73 @@ type OpsDashboardFilter struct {
 	Platform string
 	GroupID  *int64
 
+	// Model narrows the dashboard to one model. It is matched against the model the caller asked for, falling
+	// back to the actual model when the request did not name one (usage side: the usage endpoints' "requested"
+	// basis; error side: COALESCE(requested_model, model, '')). Blank means "no model filter".
+	//
+	// The hourly pre-aggregated tables have no model dimension, so a model-filtered query always reads the raw
+	// logs (see HasModelFilter and EffectiveQueryMode).
+	Model string
+
 	// QueryMode controls whether dashboard queries should use raw logs or pre-aggregated tables.
 	// Expected values: auto/raw/preagg (see OpsQueryMode).
 	QueryMode OpsQueryMode
+}
+
+// HasModelFilter reports whether the filter narrows to one model (a blank model is no filter).
+func (f *OpsDashboardFilter) HasModelFilter() bool {
+	return f != nil && strings.TrimSpace(f.Model) != ""
+}
+
+// ModelFilter returns the trimmed model of the filter ("" when there is none).
+func (f *OpsDashboardFilter) ModelFilter() string {
+	if f == nil {
+		return ""
+	}
+	return strings.TrimSpace(f.Model)
+}
+
+// EffectiveQueryMode returns the query mode the filter can be answered with: a model filter forces the raw
+// logs, because the pre-aggregated tables would silently answer for every model.
+func (f *OpsDashboardFilter) EffectiveQueryMode(mode OpsQueryMode) OpsQueryMode {
+	if f.HasModelFilter() {
+		return OpsQueryModeRaw
+	}
+	return mode
+}
+
+// OpsDashboardFilterApplied echoes the filter a dashboard answer was actually computed with, so a client can
+// tell "the server ignored my parameter" from "there is no data". It is only attached to an answer when a
+// model filter is asked for: without one every answer stays exactly as it was.
+type OpsDashboardFilterApplied struct {
+	Platform  string       `json:"platform,omitempty"`
+	GroupID   *int64       `json:"group_id,omitempty"`
+	Model     string       `json:"model,omitempty"`
+	QueryMode OpsQueryMode `json:"query_mode,omitempty"`
+}
+
+// FilterAppliedOf returns the echo of f, or nil when f has no model filter (see OpsDashboardFilterApplied).
+func FilterAppliedOf(f *OpsDashboardFilter) *OpsDashboardFilterApplied {
+	if !f.HasModelFilter() {
+		return nil
+	}
+	return &OpsDashboardFilterApplied{
+		Platform:  strings.TrimSpace(strings.ToLower(f.Platform)),
+		GroupID:   f.GroupID,
+		Model:     f.ModelFilter(),
+		QueryMode: f.EffectiveQueryMode(f.QueryMode),
+	}
+}
+
+// OpsDashboardModel is one model with traffic in a dashboard window (successful requests plus errors).
+type OpsDashboardModel struct {
+	Model        string `json:"model"`
+	RequestCount int64  `json:"request_count"`
+}
+
+// OpsDashboardModelsResponse lists the models with traffic in a window, most requests first.
+type OpsDashboardModelsResponse struct {
+	Models []*OpsDashboardModel `json:"models"`
 }
 
 type OpsRateSummary struct {
@@ -77,6 +144,9 @@ type OpsDashboardOverview struct {
 
 	Duration OpsPercentiles `json:"duration"`
 	TTFT     OpsPercentiles `json:"ttft"`
+
+	// FilterApplied is set only for a model-filtered answer (see OpsDashboardFilterApplied).
+	FilterApplied *OpsDashboardFilterApplied `json:"filter_applied,omitempty"`
 }
 
 type OpsLatencyHistogramBucket struct {
@@ -94,4 +164,7 @@ type OpsLatencyHistogramResponse struct {
 
 	TotalRequests int64                        `json:"total_requests"`
 	Buckets       []*OpsLatencyHistogramBucket `json:"buckets"`
+
+	// FilterApplied is set only for a model-filtered answer (see OpsDashboardFilterApplied).
+	FilterApplied *OpsDashboardFilterApplied `json:"filter_applied,omitempty"`
 }
