@@ -2,6 +2,9 @@
   <GxDrawer :show="show" :title="t('platform.users.membershipsTitle', { name: person?.email ?? '' })" :width="920" @close="emit('close')">
     <RowActionsProvider>
       <div class="space-y-3" data-focus-fallback tabindex="-1">
+        <div class="flex justify-end">
+          <GxButton variant="primary" :loading="joining" data-test="join-team" @click="openJoin">{{ t('platform.users.joinTeam') }}</GxButton>
+        </div>
         <GxDataTable :columns="columns" :data="rows" :loading="loading && rows.length === 0" row-key="id">
           <template #cell-team="{ row }">
             <span class="font-medium text-fg">{{ row.team.name }}</span>
@@ -41,6 +44,15 @@
     @close="balance.open = false"
     @done="onBalanceDone"
   />
+  <MemberAddDrawer :show="join.open" :teams="join.teams" :default-team-id="null" :person="joinPerson" @close="join.open = false" @added="onJoined" />
+  <MemberRoleDialog
+    :show="role.open"
+    :member-id="role.row?.id ?? null"
+    :label="role.row ? `${person?.email ?? ''}（${role.row.team.name}）` : ''"
+    :current="role.row?.role ?? 'team_member'"
+    @close="role.open = false"
+    @saved="onRoleSaved"
+  />
   <GxConfirmDialog
     :show="!!askSettle"
     :title="t('house.outcome.settle')"
@@ -56,14 +68,16 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { listPersonMemberships } from '@/api/admin'
-import { forceLogoutMember } from '@/api/team'
+import { forceLogoutMember, listTeams } from '@/api/team'
 import { errorMessage } from '@/api/errors'
-import type { MemberView, PersonInfo } from '@/api/types'
+import type { CreateMemberResult, MemberView, PersonInfo, TeamListItem } from '@/api/types'
 import { GxButton, GxConfirmDialog, GxDataTable, GxDrawer, GxStatusBadge, useToast, type Column } from '@/components/base'
 import { GxIcon } from '@/components/icons'
 import { displayStatus, formatMoney, RowActions, RowActionsProvider, TableEmpty, type RowMenuItem } from '@/components/house'
 import { useSessionStore } from '@/stores/session'
 import BalanceDialog from '@/views/team/BalanceDialog.vue'
+import MemberAddDrawer from '@/views/team/MemberAddDrawer.vue'
+import MemberRoleDialog from '@/views/team/MemberRoleDialog.vue'
 import { settleHeld } from './settle'
 
 const props = defineProps<{ show: boolean; person: PersonInfo | null }>()
@@ -159,6 +173,7 @@ function menuItems(row: MemberView): RowMenuItem[] {
   return [
     { key: 'topUp', label: t('platform.users.topUp'), icon: 'addCircle', disabled: !!inactive, title: inactive },
     { key: 'deduct', label: t('platform.users.deduct'), icon: 'subtractCircle', disabled: !!inactive, title: inactive },
+    { key: 'role', label: t('team.members.changeRole'), icon: 'pencil', disabled: !!locked, title: locked },
     {
       key: 'logout',
       label: t('team.members.forceLogout'),
@@ -177,6 +192,9 @@ async function onAction(key: string, row: MemberView): Promise<void> {
     balance.row = row
     balance.mode = key === 'topUp' ? 'mint' : 'deduct'
     balance.open = true
+  } else if (key === 'role') {
+    role.row = row
+    role.open = true
   } else if (key === 'logout') {
     try {
       await forceLogoutMember(row.id)
@@ -189,6 +207,41 @@ async function onAction(key: string, row: MemberView): Promise<void> {
 
 async function onBalanceDone() {
   balance.open = false
+  emit('changed')
+  await load()
+}
+
+/* ---- 调整角色 (PATCH /gatex/team/members/:id {role}) ---- */
+const role = reactive<{ open: boolean; row: MemberView | null }>({ open: false, row: null })
+async function onRoleSaved() {
+  role.open = false
+  await load()
+}
+
+/*
+ * ---- 加入团队: the person gets one more membership (POST /gatex/team/teams/:id/members with the person's own
+ * e-mail; a removed membership in that team is restored). Their other memberships are not touched. ----
+ */
+const join = reactive<{ open: boolean; teams: TeamListItem[] }>({ open: false, teams: [] })
+const joining = ref(false)
+const joinPerson = computed(() =>
+  props.person ? { email: props.person.email, takenTeamIds: rows.value.filter((m) => m.status !== 'removed').map((m) => m.team_id) } : null
+)
+async function openJoin() {
+  if (joining.value) return
+  joining.value = true
+  try {
+    join.teams = await listTeams()
+    join.open = true
+  } catch (e) {
+    toast.error(errorMessage(e))
+  } finally {
+    joining.value = false
+  }
+}
+async function onJoined(res: CreateMemberResult) {
+  join.open = false
+  toast.success(res.reactivated ? t('team.toast.memberRestored') : t('platform.users.joined'))
   emit('changed')
   await load()
 }
