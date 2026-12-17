@@ -46,6 +46,20 @@ func SetTimeoutsForTest(query, count time.Duration) func() {
 	return func() { queryTimeout, countTimeout = oldQ, oldC }
 }
 
+// SetPivotSQLForTest switches the pivot statement builder between the
+// merged-window form (default) and the legacy two-window form, and returns a
+// function that restores the previous builder. The equivalence test runs the
+// same fixtures through both and requires identical answers.
+func SetPivotSQLForTest(legacy bool) func() {
+	old := pivotSQL
+	if legacy {
+		pivotSQL = pivotSQLLegacy
+	} else {
+		pivotSQL = pivotSQLMerged
+	}
+	return func() { pivotSQL = old }
+}
+
 // SetNowForTest replaces the clock of the calendar-day statistics and of the
 // error-log retention check.
 func (s *Service) SetNowForTest(now func() time.Time) { s.now = now }

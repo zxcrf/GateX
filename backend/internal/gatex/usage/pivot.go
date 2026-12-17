@@ -281,8 +281,26 @@ LEFT JOIN gatex_teams tt ON tt.id = p.kid`,
 // pivotSQL builds the pivot statement: $1 $2 the window, $3 $4 the previous
 // one. Every value is a parameter; the only spliced text is picked from fixed
 // lists (the dimension's columns, the ORDER BY) or is the scope predicate.
-func pivotSQL(scope pivotScope, q PivotQuery, order string, w PivotWindow) (string, []any) {
-	a := &sqlArgs{args: []any{w.Start, w.End, w.PrevStart, w.PrevEnd}}
+// The var indirection lets the equivalence test run the legacy two-window
+// builder against the merged-window one.
+var pivotSQL = pivotSQLMerged
+
+// pivotRowCols are the aggregate columns of one window, shared by the cur and
+// prev CTEs (and the raw CTE of the merged form).
+const pivotRowCols = `kid, kname, requests, input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens, total_tokens, cost`
+
+// pivotParts builds the shared pieces of a pivot statement: the args (the
+// window bounds, then the filter values), the FROM clause (with the member
+// join when the scope needs it) and the filter conditions. The merged builder
+// passes withPrevEnd=false: its one scan does not need PrevEnd (it equals
+// Start, which pivot()'s checkRange guarantees), so the statement only binds
+// the three bounds it references.
+func pivotParts(scope pivotScope, q PivotQuery, w PivotWindow, withPrevEnd bool) (from, filter string, a *sqlArgs) {
+	args := []any{w.Start, w.End, w.PrevStart}
+	if withPrevEnd {
+		args = append(args, w.PrevEnd)
+	}
+	a = &sqlArgs{args: args}
 	param := a.param
 	var conds []string
 	needMember := q.Dim == PivotDimTeam
@@ -314,28 +332,20 @@ func pivotSQL(scope pivotScope, q PivotQuery, order string, w PivotWindow) (stri
 			needMember = true
 		}
 	}
-	from := `usage_logs ul`
+	from = `usage_logs ul`
 	if needMember {
 		from += ` LEFT JOIN gatex_members gm ON gm.native_user_id = ul.user_id`
 	}
-	filter := ""
 	if len(conds) > 0 {
 		filter = " AND " + strings.Join(conds, " AND ")
 	}
-	win := func(s, e string) string {
-		return `SELECT ` + pivotKeyExpr[q.Dim] + `, ` + pivotAgg + `
-  FROM ` + from + `
-  WHERE ul.created_at >= ` + s + ` AND ul.created_at < ` + e + filter + `
-  GROUP BY 1, 2`
-	}
-	lb := pivotLabels[q.Dim]
-	limit := param(q.PageSize)
-	offset := param((q.Page - 1) * q.PageSize)
-	query := `WITH cur(kid, kname, requests, input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens, total_tokens, cost) AS (
-  ` + win("$1", "$2") + `
-), prev(kid, kname, requests, input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens, total_tokens, cost) AS (
-  ` + win("$3", "$4") + `
-), prevr AS (
+	return from, filter, a
+}
+
+// pivotFrame is the common tail of the two statement builders: the previous
+// ranks, the totals, and the page of the current window's rows.
+func pivotFrame(order string, lbCols, lbJoins, limit, offset string) string {
+	return `, prevr AS (
   SELECT prev.*, row_number() OVER (ORDER BY ` + order + `) AS ord FROM prev
 ), tot AS (
   SELECT COUNT(*) AS n, COALESCE(SUM(requests), 0), COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0),
@@ -349,16 +359,65 @@ func pivotSQL(scope pivotScope, q PivotQuery, order string, w PivotWindow) (stri
   FROM prev
 )
 SELECT tot.*, ptot.*, p.kid IS NOT NULL, COALESCE(p.ord, 0), COALESCE(p.kid, 0), COALESCE(p.kname, ''),
-       ` + lb.cols + `,
+       ` + lbCols + `,
        COALESCE(p.requests, 0), COALESCE(p.input_tokens, 0), COALESCE(p.output_tokens, 0),
        COALESCE(p.cache_creation_tokens, 0), COALESCE(p.cache_read_tokens, 0), COALESCE(p.total_tokens, 0),
        COALESCE(p.cost, 0), pr.ord, COALESCE(pr.requests, 0), COALESCE(pr.total_tokens, 0), COALESCE(pr.cost, 0)
 FROM tot CROSS JOIN ptot
 LEFT JOIN LATERAL (
   SELECT cur.*, row_number() OVER (ORDER BY ` + order + `) AS ord FROM cur ORDER BY ord LIMIT ` + limit + ` OFFSET ` + offset + `
-) p ON true` + lb.joins + `
+) p ON true` + lbJoins + `
 LEFT JOIN prevr pr ON pr.kid = p.kid AND pr.kname = p.kname
 ORDER BY p.ord`
+}
+
+// pivotSQLLegacy scans the usage rows of the current window and of the previous
+// one in two separate passes. Kept for the equivalence test that proves the
+// merged-window form below answers the same Pivot.
+func pivotSQLLegacy(scope pivotScope, q PivotQuery, order string, w PivotWindow) (string, []any) {
+	from, filter, a := pivotParts(scope, q, w, true)
+	param := a.param
+	win := func(s, e string) string {
+		return `SELECT ` + pivotKeyExpr[q.Dim] + `, ` + pivotAgg + `
+  FROM ` + from + `
+  WHERE ul.created_at >= ` + s + ` AND ul.created_at < ` + e + filter + `
+  GROUP BY 1, 2`
+	}
+	lb := pivotLabels[q.Dim]
+	limit := param(q.PageSize)
+	offset := param((q.Page - 1) * q.PageSize)
+	query := `WITH cur(` + pivotRowCols + `) AS (
+  ` + win("$1", "$2") + `
+), prev(` + pivotRowCols + `) AS (
+  ` + win("$3", "$4") + `
+)` + pivotFrame(order, lb.cols, lb.joins, limit, offset)
+	return query, a.args
+}
+
+// pivotSQLMerged reads the usage rows of both windows in ONE scan (the two
+// windows are contiguous: PrevEnd == Start) and splits the aggregate by the
+// window each row belongs to, halving the usage_logs pass of a pivot. A window
+// that is not contiguous (never built by PeriodWindow or CustomWindow, which
+// both set PrevEnd = Start) falls back to the exact two-window form.
+func pivotSQLMerged(scope pivotScope, q PivotQuery, order string, w PivotWindow) (string, []any) {
+	if !w.PrevEnd.Equal(w.Start) {
+		return pivotSQLLegacy(scope, q, order, w)
+	}
+	from, filter, a := pivotParts(scope, q, w, false)
+	param := a.param
+	lb := pivotLabels[q.Dim]
+	limit := param(q.PageSize)
+	offset := param((q.Page - 1) * q.PageSize)
+	query := `WITH raw(wnd, ` + pivotRowCols + `) AS (
+  SELECT CASE WHEN ul.created_at >= $1 THEN 'cur' ELSE 'prev' END, ` + pivotKeyExpr[q.Dim] + `, ` + pivotAgg + `
+  FROM ` + from + `
+  WHERE ul.created_at >= $3 AND ul.created_at < $2` + filter + `
+  GROUP BY 1, 2, 3
+), cur(` + pivotRowCols + `) AS (
+  SELECT ` + pivotRowCols + ` FROM raw WHERE wnd = 'cur'
+), prev(` + pivotRowCols + `) AS (
+  SELECT ` + pivotRowCols + ` FROM raw WHERE wnd = 'prev'
+)` + pivotFrame(order, lb.cols, lb.joins, limit, offset)
 	return query, a.args
 }
 
