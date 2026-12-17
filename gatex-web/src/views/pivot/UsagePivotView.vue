@@ -246,6 +246,7 @@ const data = ref<UsagePivot | null>(null)
 const loading = ref(false)
 const error = ref('')
 let ctrl: AbortController | null = null
+let context = ''
 
 function query(s: PivotState, page: number, size: number): PivotQuery {
   return { period: s.period, date: s.date, dim: s.dim, ...pathFilter(s.path), sort_by: s.sort, sort_order: s.order, page, page_size: size }
@@ -259,6 +260,12 @@ const readKey = computed(() => (ready.value ? JSON.stringify(writeState(state.va
 async function load(): Promise<void> {
   const s = state.value
   if (!ready.value || (s.scope === 'team' && !s.team)) return
+  // A pivot context switch (scope, team, period, date, path or dimension) must
+  // not keep the previous context's rows on screen while it loads; page and
+  // sort changes keep the data they belong to.
+  const nextContext = JSON.stringify([s.scope, s.team, s.subtree, s.period, s.date, s.path, s.dim])
+  if (nextContext !== context) data.value = null
+  context = nextContext
   ctrl?.abort()
   const mine = (ctrl = new AbortController())
   loading.value = true

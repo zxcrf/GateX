@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
+import { setMockLatency } from '@/api/mock'
 import { cleanup } from '@/components/base/__tests__/real'
 import { $, $$, captureRequests, click, mountView, pickSegment, spyConsole, waitFor } from '@/views/team/__tests__/helpers'
 import UsagePivotView from '../UsagePivotView.vue'
@@ -111,6 +112,24 @@ describe('用量透视 (platform administrator)', () => {
 
     await act(() => pickSegment('pivot-period', '月'))
     expect(text($('[data-test=pivot-window]'))).toBe('2026-11-01 至 2026-11-30')
+  })
+
+  it('shows the loading state and no stale rows while a dimension switch is in flight', async () => {
+    await mount('admin@gatex.dev')
+    expect(names()).toEqual(['claude-sonnet-4-5', 'gpt-5', 'claude-haiku-4-5'])
+
+    // Hold the next read in flight: the table must leave the old dimension behind.
+    setMockLatency(200)
+    const before = cap.calls.length
+    pickSegment('pivot-dim', '团队')
+    await waitFor(() => cap.calls.length > before)
+    expect(lastRead('/gatex/admin/dashboard/pivot')).toMatchObject({ dim: 'team' })
+    expect($('[data-test=pivot-table-card]')?.getAttribute('data-state')).toBe('loading')
+    expect(names()).toHaveLength(0)
+
+    setMockLatency(0)
+    await waitFor(loaded)
+    expect(names()).toEqual(['研发中心', '平台组', '总部', '未归属团队'])
   })
 
   it('reads a team with the scope switch', async () => {
