@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -560,18 +561,20 @@ func (r *opsRepository) GetErrorDistribution(ctx context.Context, filter *servic
 	end := filter.EndTime.UTC()
 	where, args, _ := buildErrorWhere(filter, start, end, 1)
 
+	// Main groups are the client-visible status (what the gateway answered), the
+	// same basis as 调用明细 and the error trend; each group keeps the upstream
+	// statuses behind it (0 = no upstream status recorded).
 	q := `
 SELECT
-  COALESCE(upstream_status_code, status_code, 0) AS status_code,
+  COALESCE(status_code, 0) AS status_code,
+  COALESCE(upstream_status_code, 0) AS upstream_status_code,
   COUNT(*) AS total,
   COUNT(*) FILTER (WHERE NOT is_business_limited) AS sla,
   COUNT(*) FILTER (WHERE is_business_limited) AS business_limited
 FROM ops_error_logs
 ` + where + `
   AND COALESCE(status_code, 0) >= 400
-GROUP BY 1
-ORDER BY total DESC
-LIMIT 20`
+GROUP BY 1, 2`
 
 	rows, err := r.db.QueryContext(ctx, q, args...)
 	if err != nil {
@@ -579,24 +582,59 @@ LIMIT 20`
 	}
 	defer func() { _ = rows.Close() }()
 
-	items := make([]*service.OpsErrorDistributionItem, 0, 16)
-	var total int64
+	byStatus := make(map[int]*service.OpsErrorDistributionItem, 16)
 	for rows.Next() {
-		var statusCode int
+		var statusCode, upstreamStatusCode int
 		var cntTotal, cntSLA, cntBiz int64
-		if err := rows.Scan(&statusCode, &cntTotal, &cntSLA, &cntBiz); err != nil {
+		if err := rows.Scan(&statusCode, &upstreamStatusCode, &cntTotal, &cntSLA, &cntBiz); err != nil {
 			return nil, err
 		}
-		total += cntTotal
-		items = append(items, &service.OpsErrorDistributionItem{
-			StatusCode:      statusCode,
-			Total:           cntTotal,
-			SLA:             cntSLA,
-			BusinessLimited: cntBiz,
+		item := byStatus[statusCode]
+		if item == nil {
+			item = &service.OpsErrorDistributionItem{
+				StatusCode:          statusCode,
+				UpstreamStatusCodes: make([]*service.OpsErrorDistributionUpstreamItem, 0, 2),
+			}
+			byStatus[statusCode] = item
+		}
+		item.Total += cntTotal
+		item.SLA += cntSLA
+		item.BusinessLimited += cntBiz
+		item.UpstreamStatusCodes = append(item.UpstreamStatusCodes, &service.OpsErrorDistributionUpstreamItem{
+			UpstreamStatusCode: upstreamStatusCode,
+			Total:              cntTotal,
+			SLA:                cntSLA,
+			BusinessLimited:    cntBiz,
 		})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+
+	items := make([]*service.OpsErrorDistributionItem, 0, len(byStatus))
+	for _, item := range byStatus {
+		sort.Slice(item.UpstreamStatusCodes, func(i, j int) bool {
+			a, b := item.UpstreamStatusCodes[i], item.UpstreamStatusCodes[j]
+			if a.Total != b.Total {
+				return a.Total > b.Total
+			}
+			return a.UpstreamStatusCode < b.UpstreamStatusCode
+		})
+		items = append(items, item)
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].Total != items[j].Total {
+			return items[i].Total > items[j].Total
+		}
+		return items[i].StatusCode < items[j].StatusCode
+	})
+	const maxDistributionItems = 20
+	if len(items) > maxDistributionItems {
+		items = items[:maxDistributionItems]
+	}
+	var total int64
+	for _, item := range items {
+		total += item.Total
 	}
 
 	return &service.OpsErrorDistributionResponse{
