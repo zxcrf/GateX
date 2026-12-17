@@ -3,6 +3,7 @@ package gatex
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/aistack"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/autorouter"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/catalog"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/httpapi"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/logmirror"
@@ -115,6 +117,10 @@ func ProvideModule(
 	if err != nil {
 		return nil, err
 	}
+	autoRouterCfg, err := autorouter.LoadConfig(viper.GetViper())
+	if err != nil {
+		return nil, fmt.Errorf("gatex: auto router configuration: %w", err)
+	}
 	panel := servermiddleware.NewPanelRateLimiter(rdb, settings)
 	// Publication writes a composite group, which upstream refuses in simple
 	// mode: there the catalog stays read/write but cannot publish.
@@ -166,6 +172,7 @@ func ProvideModule(
 		TaskTag:       tasktag.LoadConfig(viper.GetViper()),
 		LogMirror:     logmirror.LoadConfig(viper.GetViper()),
 		HigressImport: LoadHigressImport(viper.GetViper()),
+		AutoRouter:    autoRouterCfg,
 		SharedSession: shared,
 		AIStack:       aistackClient})
 }

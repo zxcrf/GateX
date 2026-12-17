@@ -23,6 +23,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/aistack"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/audit"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/authsvc"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/autorouter"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/bootstrap"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/calltrace"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/catalog"
@@ -208,7 +209,11 @@ type Options struct {
 	// wire.go). Off by default: the routes are not mounted and the team context
 	// tells the console to hide the menu.
 	HigressImport bool
-	Logger        *slog.Logger
+	// AutoRouter is the deployment configuration of the auto model router
+	// (gatex.auto_router.*). The zero value is mode off: nothing is installed
+	// and the gateway chains see a nil router (zero overhead).
+	AutoRouter autorouter.Config
+	Logger     *slog.Logger
 }
 
 // QoSOptions are qos.Options without the logger (the module's).
@@ -324,6 +329,8 @@ type Module struct {
 	// logMirror is the site log mirror (always built by New; its tap costs one
 	// atomic load per request while it is off). nil in unit tests.
 	logMirror *logmirror.Mirror
+	// autoRouter routes auto* requests; nil unless the mode is not off.
+	autoRouter *autorouter.Router
 
 	// live tracks the gateway requests in flight (always built by New, its tap
 	// always installed); liveCluster publishes them to Redis and merges every
@@ -460,6 +467,7 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		Routing:    routing.New(d.DB, redisHot, o.Routing.withLogger(o.Logger)),
 		QoS:        qos.New(d.DB, redisHot, o.QoS.withLogger(o.Logger)),
 		CallTrace:  calltrace.New(d.DB, calltrace.Options{Logger: o.Logger})}
+	m.startAutoRouter(redisHot)
 	m.RoutingHealth = routing.NewHealthStore(redisHot, nil, o.Logger)
 	m.RoutingEngine = routing.NewEngine(m.Routing, m.RoutingHealth)
 	m.Routing.SetReferenceChecker(m.QoS.RoutingPolicyRefs)
@@ -892,6 +900,7 @@ func (m *Module) Stop(ctx context.Context) {
 		m.stopQoS(ctx)
 		m.stopRouting(ctx)
 		m.stopCallTrace(ctx)
+		servermiddleware.SetGatexAutoRouter(nil)
 		if m.ctxRedis != nil {
 			_ = m.ctxRedis.Close()
 		}
@@ -1125,6 +1134,26 @@ func (m *Module) startRouting(ctx context.Context) {
 	m.Routing.Start(ctx)
 	m.RoutingHealth.Start()
 	service.SetGatexRoutingEngine(newRoutingEngineAdapter(m.RoutingEngine))
+}
+
+// startAutoRouter builds and installs the auto model router. Mode off (the
+// default) installs nothing: the gateway chains keep a nil router and pay one
+// atomic load per request.
+func (m *Module) startAutoRouter(redisHot *redis.Client) {
+	if m == nil || m.opt.AutoRouter.Mode == autorouter.ModeOff {
+		return
+	}
+	var classifier autorouter.Classifier
+	if strings.TrimSpace(m.opt.AutoRouter.DecisionServiceURL) != "" {
+		classifier = autorouter.NewHTTPClassifier(m.opt.AutoRouter, nil)
+	}
+	m.autoRouter = autorouter.New(m.opt.AutoRouter, autorouter.Deps{
+		Store:      autorouter.NewRedisStore(redisHot, m.opt.AutoRouter.Session),
+		Classifier: classifier,
+		Logger:     m.log,
+	})
+	servermiddleware.SetGatexAutoRouter(m.autoRouter)
+	m.log.Info("gatex: auto model router installed", "mode", string(m.opt.AutoRouter.Mode))
 }
 
 func (m *Module) stopRouting(ctx context.Context) {

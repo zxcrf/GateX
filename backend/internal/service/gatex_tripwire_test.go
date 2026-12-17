@@ -490,7 +490,7 @@ func TestGatexTripwire_HookMarkerTable(t *testing.T) {
 		// /v1/rerank (its text body limit, its route, and its composite route endpoint: embeddings),
 		// and the OpenAI-only endpoints' platform gate, which lets a composite call without a readable
 		// model reach the handler's 400 (middleware.GatexCompositeModelUnreadable).
-		"internal/server/routes/gateway.go": 9,
+		"internal/server/routes/gateway.go": 13, // + the auto model router: its construction, the /v1 chain, the rootRoute chain and the codexDirect chain
 		// Passthrough (service/gatex_custom_passthrough.go): the passthrough capability, the
 		// zero-cost RecordOnly usage row (field and cost), and no balance gate on the key for a
 		// call that is never charged.

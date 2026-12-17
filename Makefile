@@ -75,3 +75,18 @@ test-gatex-web:
 	@pnpm --dir gatex-web run lint:check
 	@pnpm --dir gatex-web run typecheck
 	@pnpm --dir gatex-web run test
+
+# GATEX-HOOK: auto-router decision-service is built and tested independently from the GateX backend.
+.PHONY: decision-service-build decision-service-test decision-service-up decision-service-down
+decision-service-build:
+	docker build -t gatex-decision-service:local decision-service
+
+decision-service-test:
+	docker run --rm -v "$(CURDIR)/decision-service":/app -w /app docker.m.daocloud.io/library/python:3.12-slim \
+		sh -c "pip install -q -i https://mirrors.huaweicloud.com/repository/pypi/simple -r requirements-dev.txt && python -m pytest -q"
+
+decision-service-up:
+	docker compose -f deploy/docker-compose.auto-router.yml up -d --build
+
+decision-service-down:
+	docker compose -f deploy/docker-compose.auto-router.yml down

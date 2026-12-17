@@ -1,0 +1,31 @@
+# GateX auto-router decision service (branch B: single-container ONNX Runtime).
+#
+# Usage:
+#   MODEL_HOST_DIR=/path/to/multilingual-prompt-task-complexity-small \
+#     docker compose -f deploy/docker-compose.auto-router.yml up -d --build
+#
+# The model directory must contain config.json, tokenizer.json and onnx/.
+# TEI_IMAGE is intentionally reserved for a future branch A switch; branch B
+# does not start a TEI container.
+
+services:
+  decision-service:
+    build:
+      context: ../decision-service
+      dockerfile: Dockerfile
+    image: gatex-decision-service:local
+    container_name: gatex-decision-service
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "${DECISION_SERVICE_PORT:-8090}:8000"
+    environment:
+      MODEL_DIR: /models/model
+      MODEL_NAME: ${MODEL_NAME:-Horizon-Labs/multilingual-prompt-task-complexity-small}
+      ONNX_FILE: ${ONNX_FILE:-onnx/model_quantized.onnx}
+      ORT_INTRA_OP_THREADS: ${ORT_INTRA_OP_THREADS:-4}
+      HF_ENDPOINT: ${HF_ENDPOINT:-https://huggingface.co}
+      # TEI_IMAGE: ${TEI_IMAGE:-ghcr.io/huggingface/text-embeddings-inference:cpu-1.10}
+    volumes:
+      - "${MODEL_HOST_DIR:-../models/multilingual-prompt-task-complexity-small}:/models/model:ro"

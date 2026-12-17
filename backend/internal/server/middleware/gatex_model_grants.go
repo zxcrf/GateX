@@ -26,6 +26,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/Wei-Shaw/sub2api/internal/gatex/autorouter"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
@@ -194,7 +195,24 @@ func GatexModelGrants(inner gin.HandlerFunc) gin.HandlerFunc {
 		if ok && apiKey != nil {
 			attachGatexRequestQoSContext(c, apiKey)
 		}
-		if !ok || apiKey == nil || apiKey.Group == nil || !gatexIsPublicGroup(src, apiKey.Group) {
+		if !ok || apiKey == nil || apiKey.Group == nil {
+			inner(c)
+			return
+		}
+		if !gatexIsPublicGroup(src, apiKey.Group) {
+			// GATEX-HOOK: ordinary groups also hand pure auto* requests to the
+			// auto router; the group allowlist would otherwise reject "auto"
+			// before the router can pick a concrete model.
+			if gatexAutoRouterActive() && autorouter.SupportedEndpoint(c.FullPath()) {
+				models, done := gatexModelCheckCandidates(c)
+				if !done {
+					return
+				}
+				if gatexAutoRouterSkipsAllowlist(c, models) {
+					c.Next()
+					return
+				}
+			}
 			inner(c)
 			return
 		}
@@ -226,9 +244,18 @@ func GatexModelGrants(inner gin.HandlerFunc) gin.HandlerFunc {
 		projected := *apiKey
 		projected.Group = group
 		c.Set(string(ContextKeyAPIKey), &projected)
-		if blocked, handled := gatexCheckExactModelCase(c, group.ModelAllowlist.Models); handled {
+		models, done := gatexModelCheckCandidates(c)
+		if !done {
 			return
-		} else if blocked != "" {
+		}
+		// GATEX-HOOK: the auto router owns the request when every candidate is a
+		// legal auto* name: "auto" is never in the allowlist, so admission must
+		// hand it over instead of rejecting it.
+		if gatexAutoRouterSkipsAllowlist(c, models) {
+			c.Next()
+			return
+		}
+		if blocked := gatexFirstBlockedExactModel(group.ModelAllowlist.Models, models); blocked != "" {
 			service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
 			MarkIngressRejected(c, IngressRejectModelNotAllowed)
 			groupModelAllowlistErrorWriter(c)(c, http.StatusNotFound, fmt.Sprintf("Model %q is not available for this group", blocked))
@@ -252,34 +279,40 @@ func gatexUnservedEndpoint(c *gin.Context) bool {
 	return HasForcePlatform(c) || strings.HasPrefix(c.FullPath(), "/v1beta/cachedContents")
 }
 
-func gatexCheckExactModelCase(c *gin.Context, allowed []string) (blocked string, handled bool) {
+// gatexModelCheckCandidates collects every model value the request may bind to.
+// done=false means the response was already written (body read failure).
+func gatexModelCheckCandidates(c *gin.Context) (models []string, done bool) {
 	if c == nil || c.Request == nil || isResponsesWebSocketRoute(c) {
-		return "", false
+		return nil, true
 	}
-	var models []string
 	if model := groupModelAllowlistModelFromParams(c); model != "" {
-		models = []string{model}
-	} else {
-		switch c.Request.Method {
-		case http.MethodPost, http.MethodPut, http.MethodPatch:
-			candidates, done := groupModelAllowlistModelsFromBody(c)
-			if !done {
-				return "", true
-			}
-			models = candidates
+		return []string{model}, true
+	}
+	switch c.Request.Method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch:
+		candidates, read := groupModelAllowlistModelsFromBody(c)
+		if !read {
+			return nil, false
 		}
-		if len(models) == 0 {
-			if model := strings.TrimSpace(c.Query("model")); model != "" {
-				models = []string{model}
-			}
+		models = candidates
+	}
+	if len(models) == 0 {
+		if model := strings.TrimSpace(c.Query("model")); model != "" {
+			models = []string{model}
 		}
 	}
+	return models, true
+}
+
+// gatexFirstBlockedExactModel returns the first candidate the strict allowlist
+// rejects, or "" when all pass.
+func gatexFirstBlockedExactModel(allowed, models []string) string {
 	for _, candidate := range models {
 		if !gatexExactAllowlistAllows(allowed, candidate) {
-			return candidate, false
+			return candidate
 		}
 	}
-	return "", false
+	return ""
 }
 
 // GatexBlockedExactModelCandidate returns the first candidate rejected by strict
