@@ -42,13 +42,6 @@ func SetGatexAutoRouter(router *autorouter.Router) {
 // GatexAutoRouterInstalled reports whether a router is installed.
 func GatexAutoRouterInstalled() bool { return gatexAutoRouter.Load() != nil }
 
-// gatexAutoRouterActive reports whether auto routing may run: installed and
-// not in mode off.
-func gatexAutoRouterActive() bool {
-	router := gatexAutoRouter.Load()
-	return router != nil && router.Config().Mode != autorouter.ModeOff
-}
-
 // gatexAutoRequestedKey stores the original auto* name of the request.
 type gatexAutoRequestedKey struct{}
 
@@ -63,21 +56,23 @@ func GatexAutoRequestedModelFromContext(ctx context.Context) string {
 }
 
 // gatexAutoRouterSkipsAllowlist reports whether the group model allowlist must
-// let the request reach the auto router: the router is active, the route is one
-// of the supported text endpoints, and every model candidate is a legal auto*
-// name (no non-auto mixed in). The allowlist itself never contains "auto".
-func gatexAutoRouterSkipsAllowlist(c *gin.Context, candidates []string) bool {
-	if c == nil || c.Request == nil || !gatexAutoRouterActive() {
+// let the request reach the auto router: the router snapshot is active, the
+// route is one of the supported text endpoints, and every model candidate is
+// an existing, enabled profile in the auto namespace (no non-auto mixed in).
+// The allowlist itself never contains "auto".
+func gatexAutoRouterSkipsAllowlist(router *autorouter.Router, c *gin.Context, candidates []string) bool {
+	if router == nil || router.Config().Mode == autorouter.ModeOff {
 		return false
 	}
-	if !autorouter.SupportedEndpoint(c.FullPath()) {
+	if c == nil || c.Request == nil || !autorouter.SupportedEndpoint(c.FullPath()) {
 		return false
 	}
 	if len(candidates) == 0 {
 		return false
 	}
 	for _, candidate := range candidates {
-		if !autorouter.IsVirtualModel(strings.TrimSpace(candidate)) {
+		m := strings.TrimSpace(candidate)
+		if !autorouter.IsAutoNamespace(m) || !router.HasEnabledProfile(m) {
 			return false
 		}
 	}
@@ -117,11 +112,27 @@ func GatexAutoRouter(resolver *service.CompositeRouteResolver) gin.HandlerFunc {
 			c.Next()
 			return
 		}
+		// The whole auto:* namespace is reserved: an auto-namespace candidate
+		// that is not an enabled profile is refused even when the request also
+		// names a concrete model, so it can never reach upstream as a literal
+		// model name.
 		for _, candidate := range candidates {
-			if !autorouter.IsVirtualModel(strings.TrimSpace(candidate)) {
-				c.Next()
+			m := strings.TrimSpace(candidate)
+			if autorouter.IsAutoNamespace(m) && !router.HasEnabledProfile(m) {
+				gatexAutoRouterReject(c, autorouter.ErrProfileUnavailable)
 				return
 			}
+		}
+		allAuto := true
+		for _, candidate := range candidates {
+			if !autorouter.IsAutoNamespace(strings.TrimSpace(candidate)) {
+				allAuto = false
+				break
+			}
+		}
+		if !allAuto {
+			c.Next()
+			return
 		}
 		apiKey, ok := GetAPIKeyFromContext(c)
 		if !ok || apiKey == nil || apiKey.Group == nil {
@@ -137,7 +148,7 @@ func GatexAutoRouter(resolver *service.CompositeRouteResolver) gin.HandlerFunc {
 			GroupID:         apiKey.Group.ID,
 			PublicGroup:     gatexIsPublicGroup(loadGatexModelGrantSource(), apiKey.Group),
 			Signals:         signals,
-			Allowlist:       &gatexAutoAllowlist{apiKey: apiKey, resolver: resolver, routePath: c.FullPath()},
+			Allowlist:       autorouter.AllowlistFromEvaluator(NewAutoRouteCandidateEvaluator(apiKey, resolver, c.FullPath())),
 		})
 		if err != nil {
 			gatexAutoRouterReject(c, err)
@@ -202,32 +213,52 @@ func gatexClientRequestID(c *gin.Context) string {
 	return ""
 }
 
-// gatexAutoAllowlist answers the router's model check for one request: the
-// caller's model grants plus endpoint/platform compatibility.
-type gatexAutoAllowlist struct {
+// autoRouteCandidateEvaluator answers whether one candidate model may serve a
+// request: the caller's model grants plus endpoint/platform compatibility.
+// GatexAutoRouter and the dry-run service share it through
+// autorouter.CandidateEvaluator, so a simulation cannot disagree with the
+// gateway about what a candidate is.
+type autoRouteCandidateEvaluator struct {
 	apiKey    *service.APIKey
 	resolver  *service.CompositeRouteResolver
 	routePath string
 }
 
-func (a *gatexAutoAllowlist) Allows(ctx context.Context, code string) bool {
-	if a == nil || a.apiKey == nil || a.apiKey.Group == nil || strings.TrimSpace(code) == "" {
-		return false
+// NewAutoRouteCandidateEvaluator returns the candidate evaluator the gateway
+// and the dry-run service use. A nil apiKey denies every candidate.
+func NewAutoRouteCandidateEvaluator(apiKey *service.APIKey, resolver *service.CompositeRouteResolver, routePath string) autorouter.CandidateEvaluator {
+	return &autoRouteCandidateEvaluator{apiKey: apiKey, resolver: resolver, routePath: routePath}
+}
+
+// Evaluate implements autorouter.CandidateEvaluator.
+func (e *autoRouteCandidateEvaluator) Evaluate(ctx context.Context, code string) (bool, autorouter.RejectReason) {
+	code = strings.TrimSpace(code)
+	if e == nil || e.apiKey == nil || e.apiKey.Group == nil || code == "" {
+		return false, autorouter.ReasonNotInAllowlist
 	}
-	group := a.apiKey.Group
+	group := e.apiKey.Group
 	if !gatexAutoModelAllowed(group, code) {
-		return false
+		return false, autorouter.ReasonNotInAllowlist
 	}
-	platform, known, refused := a.targetPlatform(ctx, group, code)
+	platform, known, refused := e.targetPlatform(ctx, group, code)
 	if refused {
-		return false
+		if gatexIsPublicGroup(loadGatexModelGrantSource(), group) {
+			return false, autorouter.ReasonMissingExplicitCompositeRoute
+		}
+		return false, autorouter.ReasonEndpointIncompatible
 	}
 	if !known {
 		// An unknown prefix or an unresolvable route is not proof of an
 		// incompatible platform: only a confirmed mismatch is refused.
-		return true
+		return true, autorouter.ReasonOK
 	}
-	return gatexAutoEndpointCompatible(group, platform, a.routePath)
+	if !gatexAutoEndpointCompatible(group, platform, e.routePath) {
+		if e.routePath == "/v1/messages" && platform == service.PlatformOpenAI && !group.AllowMessagesDispatch {
+			return false, autorouter.ReasonMessagesDispatchDisabled
+		}
+		return false, autorouter.ReasonEndpointIncompatible
+	}
+	return true, autorouter.ReasonOK
 }
 
 // gatexAutoModelAllowed applies the caller's allowlist: the public group's
@@ -248,9 +279,9 @@ func gatexAutoModelAllowed(group *service.Group, code string) bool {
 // callers must not treat that as incompatible. refused=true when the route
 // resolution proves the candidate cannot be served (a public group without an
 // explicit composite route would be refused downstream anyway).
-func (a *gatexAutoAllowlist) targetPlatform(ctx context.Context, group *service.Group, code string) (platform string, known, refused bool) {
-	if group.Platform == service.PlatformComposite && a.resolver != nil {
-		decision, err := a.resolver.Resolve(ctx, group.ID, code, compositeEndpointForRoute(a.routePath))
+func (e *autoRouteCandidateEvaluator) targetPlatform(ctx context.Context, group *service.Group, code string) (platform string, known, refused bool) {
+	if group.Platform == service.PlatformComposite && e.resolver != nil {
+		decision, err := e.resolver.Resolve(ctx, group.ID, code, compositeEndpointForRoute(e.routePath))
 		public := gatexIsPublicGroup(loadGatexModelGrantSource(), group)
 		if err != nil || !decision.Matched {
 			if public {

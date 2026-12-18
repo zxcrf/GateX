@@ -203,12 +203,12 @@ func GatexModelGrants(inner gin.HandlerFunc) gin.HandlerFunc {
 			// GATEX-HOOK: ordinary groups also hand pure auto* requests to the
 			// auto router; the group allowlist would otherwise reject "auto"
 			// before the router can pick a concrete model.
-			if gatexAutoRouterActive() && autorouter.SupportedEndpoint(c.FullPath()) {
+			if router := gatexAutoRouter.Load(); router != nil && router.Config().Mode != autorouter.ModeOff && autorouter.SupportedEndpoint(c.FullPath()) {
 				models, done := gatexModelCheckCandidates(c)
 				if !done {
 					return
 				}
-				if gatexAutoRouterSkipsAllowlist(c, models) {
+				if gatexAutoRouterSkipsAllowlist(router, c, models) {
 					c.Next()
 					return
 				}
@@ -249,9 +249,9 @@ func GatexModelGrants(inner gin.HandlerFunc) gin.HandlerFunc {
 			return
 		}
 		// GATEX-HOOK: the auto router owns the request when every candidate is a
-		// legal auto* name: "auto" is never in the allowlist, so admission must
-		// hand it over instead of rejecting it.
-		if gatexAutoRouterSkipsAllowlist(c, models) {
+		// name of an enabled profile: "auto" is never in the allowlist, so
+		// admission must hand it over instead of rejecting it.
+		if gatexAutoRouterSkipsAllowlist(gatexAutoRouter.Load(), c, models) {
 			c.Next()
 			return
 		}
