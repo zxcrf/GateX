@@ -114,10 +114,7 @@ const sandboxReasonText = computed(() => {
   return te(key) ? t(key) : reason
 })
 
-const sourceText = computed(() => {
-  if (props.source === 'db') return `${t('autoRouter.source.db')} ${t('autoRouter.status.version', { version: props.version })}`
-  return t(`autoRouter.source.${props.source}`)
-})
+const sourceText = computed(() => t(`autoRouter.source.${props.source}`))
 
 const statusText = computed(() => {
   if (props.forceOff) return t('autoRouter.header.status.force_off')
