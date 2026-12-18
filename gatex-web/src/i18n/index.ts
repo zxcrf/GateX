@@ -1,4 +1,5 @@
 import { createI18n } from 'vue-i18n'
+import autoRouter, { autoRouterApiErrors } from './autoRouter-zh-CN'
 import catalogAdmin, { catalogApiErrors } from './catalog-zh-CN'
 import callTrace, { callTraceApiErrors } from './callTrace-zh-CN'
 import canonicalize from './canonicalize-zh-CN'
@@ -19,11 +20,12 @@ export const i18n = createI18n({
   messages: {
     'zh-CN': {
       ...zhCN,
-      apiError: { ...zhCN.apiError, ...catalogApiErrors, ...routingPolicyApiErrors, ...qosApiErrors, ...callTraceApiErrors },
+      apiError: { ...zhCN.apiError, ...catalogApiErrors, ...routingPolicyApiErrors, ...qosApiErrors, ...callTraceApiErrors, ...autoRouterApiErrors },
       callTrace,
       canonicalize,
       routing,
       routingPolicies,
+      autoRouter,
       qos,
       catalogAdmin,
       modelGrants,

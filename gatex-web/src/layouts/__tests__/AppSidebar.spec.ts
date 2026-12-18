@@ -75,7 +75,7 @@ describe('AppSidebar menu per role (v1-plan section 2)', () => {
     expect(sections()).toEqual(['总览', '模型服务', '用量与计费', '团队', '系统'])
     expect(labels()).toEqual([
       '仪表盘', '运维监控', 'API 密钥',
-      '模型广场', '模型体验', '模型供应商', '模型管理', '资源队列', '调度策略', '限流策略',
+      '模型广场', '模型体验', '模型供应商', '模型管理', '资源队列', '调度策略', '智能路由', '限流策略',
       '调用明细', '用量透视', '账单 & 充值', '套餐订购', 'FinOps',
       '团队管理', '模型授权',
       '用户管理', '公告管理', '审计日志', '用量审计', '系统状态', '系统设置'
@@ -88,6 +88,7 @@ describe('AppSidebar menu per role (v1-plan section 2)', () => {
     expect(href('模型管理')).toBe('/platform/models')
     expect(href('资源队列')).toBe('/platform/qos-queues')
     expect(href('调度策略')).toBe('/platform/routing-policies')
+    expect(href('智能路由')).toBe('/platform/auto-router')
     expect(href('公告管理')).toBe('/platform/announcements')
     expect(href('审计日志')).toBe('/platform/audit')
     expect(href('用量审计')).toBe('/platform/usage-audit')
@@ -110,7 +111,7 @@ describe('AppSidebar menu per role (v1-plan section 2)', () => {
     const { answered } = await open('admin@gatex.dev', 0, '/dashboard', () => setMockFlags({ model_plaza_enabled: false, ops_monitoring_enabled: false }))
     await answered()
     await settled()
-    expect(labels()).toHaveLength(23)
+    expect(labels()).toHaveLength(24)
     expect(labels()).toEqual(expect.arrayContaining(['运维监控', '模型广场', '模型体验', '模型管理', '系统设置']))
   })
 })
@@ -335,7 +336,7 @@ describe('AppSidebar menu injection', () => {
 
     expect(labels()).toEqual([
       '仪表盘', '运维监控', 'API 密钥',
-      '模型广场', '模型体验', '模型供应商', '模型管理', '资源队列', '调度策略', '限流策略',
+      '模型广场', '模型体验', '模型供应商', '模型管理', '资源队列', '调度策略', '智能路由', '限流策略',
       '调用明细', '用量透视', '账单 & 充值', '套餐订购', 'FinOps',
       'GPU 实例', '实例模板', '存储', '存储类型', 'SSH 公钥',
       '模型库', '模型部署', '推理后端', '缓存服务', '模型文件',

@@ -71,6 +71,8 @@ export const menu: MenuItem[] = [
       { key: 'p-models', labelKey: 'nav.modelManage', descKey: 'navDesc.modelManage', icon: 'appstore', to: '/platform/models', roles: PLATFORM },
       { key: 'p-qos-queues', labelKey: 'nav.qosQueues', descKey: 'navDesc.qosQueues', icon: 'cluster', to: '/platform/qos-queues', activeFor: ['/platform/qos-queues'], roles: PLATFORM },
       { key: 'p-routing-policies', labelKey: 'nav.routingPolicies', descKey: 'navDesc.routingPolicies', icon: 'routingTable', to: '/platform/routing-policies', roles: PLATFORM },
+      // 智能路由: the auto / auto:<profile> policies and their three tier pools (方案 A 两层配置).
+      { key: 'p-auto-router', labelKey: 'nav.autoRouter', descKey: 'navDesc.autoRouter', icon: 'routingTable', to: '/platform/auto-router', activeFor: ['/platform/auto-router'], roles: PLATFORM },
       // Rate-limit policies and their bindings: the platform administrator's (a member's limits are on 团队管理 → 成员).
       { key: 'limits', labelKey: 'nav.limits', descKey: 'navDesc.limits', icon: 'clock', to: '/team/limits', activeFor: ['/team/limits'], roles: PLATFORM }
     ]

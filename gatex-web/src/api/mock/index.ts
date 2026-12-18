@@ -28,6 +28,7 @@ import { rateRoutes, resetRateData } from './rateData'
 import { qosRoutes, resetQoSData } from './qosData'
 import { resetRoutingData, routingRoutes } from './routingData'
 import { resetRoutingPoliciesData, routingPoliciesRoutes } from './routingPoliciesData'
+import { autoRouterRoutes, resetAutoRouterData } from './autoRouterData'
 import { balanceOf, frozenOfMember, MockReply, rankDirectory, resetTeamData, teamRoutes } from './teamData'
 import { mockActiveSubscriptionsOf, resetSubscriptionData, subscriptionRoutes } from './subscriptionData'
 import { mockRequestLogCaps, resetTeamUsageData, teamUsageRoutes } from './teamUsageData'
@@ -466,6 +467,13 @@ const routes: Record<string, Handler> = {
     },
     reply: (status, data) => new MockReply(status, { code: 0, message: 'success', data })
   }),
+  ...autoRouterRoutes({
+    platform: (c) => accessMember(c as InternalAxiosRequestConfig).p.upstream_role === 'admin',
+    fail: (status, reason, message, data) => {
+      throw new MockHttpError(status, reason, message, data === undefined ? {} : { data })
+    },
+    reply: (status, data) => new MockReply(status, { code: 0, message: 'success', data })
+  }),
   ...qosRoutes({
     platform: (c) => accessMember(c as InternalAxiosRequestConfig).p.upstream_role === 'admin',
     actor: (c) => {
@@ -705,6 +713,7 @@ export function resetMockState(): void {
   resetPlatformData()
   resetRoutingData()
   resetRoutingPoliciesData()
+  resetAutoRouterData()
   resetQoSData()
   resetRateData()
   resetUsageRecords()

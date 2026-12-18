@@ -268,6 +268,12 @@ export const routes: RouteRecordRaw[] = [
     meta: { titleKey: 'nav.routingPolicies', access: 'member', roles: PLATFORM_ROLES, layout: 'app' }
   },
   {
+    path: '/platform/auto-router',
+    name: 'platform-auto-router',
+    component: () => import('@/views/platform/AutoRouterView.vue'),
+    meta: { titleKey: 'nav.autoRouter', access: 'member', roles: PLATFORM_ROLES, layout: 'app' }
+  },
+  {
     path: '/platform/routing',
     name: 'platform-routing',
     component: () => import('@/views/platform/RoutingView.vue'),

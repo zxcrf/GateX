@@ -1,0 +1,177 @@
+/**
+ * 智能路由 (auto / auto:<slug>) configuration: the business-policy layer persisted in the settings table
+ * (backend/internal/gatex/autorouter/) with optimistic locking, plus the read-only dry-run and catalog helpers.
+ *
+ * GET  /gatex/admin/auto-router/config          → config, source, version, classifier_health, sandbox_agent
+ * PUT  /gatex/admin/auto-router/config          → { config, expected_version } → config, version, applied, warnings
+ * POST /gatex/admin/auto-router/dry-run         → stateless simulation (Slice 4b)
+ * GET  /gatex/admin/auto-router/catalog-models  → published models with a static protocol hint
+ */
+import { http } from './http'
+
+const A = '/gatex/admin/auto-router'
+
+export const MODES = ['off', 'shadow', 'active'] as const
+export type Mode = (typeof MODES)[number]
+
+export const TIERS = ['eco', 'balanced', 'quality'] as const
+export type Tier = (typeof TIERS)[number]
+
+export const BIAS_PRESETS = ['cost', 'balanced', 'quality'] as const
+export type BiasPreset = (typeof BIAS_PRESETS)[number]
+
+export const ROUTING_MODES = ['dynamic', 'fixed'] as const
+export type RoutingMode = (typeof ROUTING_MODES)[number]
+
+/** Where the effective configuration comes from. */
+export type ConfigSource = 'yaml' | 'db' | 'force_off'
+
+/** classifier_health.status: unconfigured (no decision-service URL), unknown (cold cache), healthy, unhealthy. */
+export type ClassifierStatus = 'unconfigured' | 'unknown' | 'healthy' | 'unhealthy'
+
+/** sandbox_agent.reason: ready, disabled, no_llm, init_failed. */
+export type SandboxReason = 'ready' | 'disabled' | 'no_llm' | 'init_failed'
+
+/** autorouter/profile.go validation limits, mirrored for the form. */
+export const AUTO_ROUTER_LIMITS = {
+  maxProfiles: 32,
+  maxPoolModels: 32,
+  profileSlugRe: /^[a-z0-9][a-z0-9_-]{0,31}$/,
+  sessionTtlSec: { min: 1, max: 86400 },
+  decisionTimeoutMs: { min: 1, max: 30000 }
+} as const
+
+export interface Profile {
+  id: string
+  model_name: string
+  label: string
+  description: string
+  builtin: boolean
+  enabled: boolean
+  routing_mode: RoutingMode
+  bias: BiasPreset | ''
+  min_tier: Tier | ''
+  max_tier: Tier | ''
+  fixed_tier: Tier | ''
+  sticky: boolean
+  tool_error_upgrade: boolean
+  tier_overrides?: Partial<Record<Tier, string[]>>
+}
+
+/** The business-policy layer the platform administrator edits (DBConfig). */
+export interface AutoRouterConfig {
+  mode: Mode
+  shadow_fallback_model: string | null
+  expose_in_models_list: boolean | null
+  allow_tier_fallback: boolean | null
+  explicit_tier_fallback: boolean | null
+  bias: BiasPreset
+  tool_floor: Tier
+  tool_error_upgrade: boolean | null
+  session_ttl_sec: number | null
+  decision_service_url: string | null
+  decision_timeout_ms: number | null
+  tier_pools: Partial<Record<Tier, string[]>>
+  profiles: Profile[]
+}
+
+export interface ClassifierHealth {
+  status: ClassifierStatus
+  latency_ms?: number
+  checked_at?: string
+  error?: string
+}
+
+export interface SandboxAgentStatus {
+  enabled: boolean
+  reason: SandboxReason | string
+}
+
+export interface AutoRouterState {
+  config: AutoRouterConfig
+  source: ConfigSource
+  version: number
+  warnings: string[]
+  classifier_health: ClassifierHealth
+  sandbox_agent: SandboxAgentStatus
+}
+
+export interface UpdateResult {
+  config: AutoRouterConfig
+  version: number
+  applied: boolean
+  warnings: string[]
+}
+
+/** One published catalog model the tier pools may reference. */
+export interface CatalogModel {
+  code: string
+  platform: string
+  display_name?: string
+  /** Static platform hint (anthropic → chat+messages, else chat+responses); the dry-run is the final word. */
+  supported_protocols: string[]
+  price?: {
+    input_price?: number
+    output_price?: number
+    cache_read_price?: number
+    cache_write_price?: number
+    per_request_price?: number
+  }
+}
+
+const poolOf = (pools: Partial<Record<Tier, string[]>> | null | undefined, tier: Tier): string[] => {
+  const raw = pools?.[tier]
+  return Array.isArray(raw) ? [...raw] : []
+}
+
+/** Fills the omitted fields so the form never reads undefined. */
+const normalConfig = (c: AutoRouterConfig | null | undefined): AutoRouterConfig => ({
+  mode: c?.mode ?? 'off',
+  shadow_fallback_model: c?.shadow_fallback_model ?? null,
+  expose_in_models_list: c?.expose_in_models_list ?? true,
+  allow_tier_fallback: c?.allow_tier_fallback ?? true,
+  explicit_tier_fallback: c?.explicit_tier_fallback ?? false,
+  bias: c?.bias ?? 'balanced',
+  tool_floor: c?.tool_floor ?? 'balanced',
+  tool_error_upgrade: c?.tool_error_upgrade ?? true,
+  session_ttl_sec: c?.session_ttl_sec ?? 1800,
+  decision_service_url: c?.decision_service_url ?? null,
+  decision_timeout_ms: c?.decision_timeout_ms ?? 250,
+  tier_pools: { eco: poolOf(c?.tier_pools, 'eco'), balanced: poolOf(c?.tier_pools, 'balanced'), quality: poolOf(c?.tier_pools, 'quality') },
+  profiles: (c?.profiles ?? []).map((p) => ({ ...p, tier_overrides: p.tier_overrides ?? {} }))
+})
+
+export async function getAutoRouterConfig(signal?: AbortSignal): Promise<AutoRouterState> {
+  const state = (await http.get<AutoRouterState>(`${A}/config`, { signal })).data
+  return {
+    config: normalConfig(state?.config),
+    source: state?.source ?? 'yaml',
+    version: state?.version ?? 0,
+    warnings: state?.warnings ?? [],
+    classifier_health: state?.classifier_health ?? { status: 'unknown' },
+    sandbox_agent: state?.sandbox_agent ?? { enabled: false, reason: 'disabled' }
+  }
+}
+
+/** Saves the whole business-policy layer; `expectedVersion` is the optimistic lock (409 on a mismatch). */
+export async function putAutoRouterConfig(config: AutoRouterConfig, expectedVersion: number): Promise<UpdateResult> {
+  const body = { config, expected_version: expectedVersion }
+  const res = (await http.put<UpdateResult>(`${A}/config`, body)).data
+  return {
+    config: normalConfig(res?.config),
+    version: res?.version ?? expectedVersion + 1,
+    applied: res?.applied ?? true,
+    warnings: res?.warnings ?? []
+  }
+}
+
+export async function listAutoRouterCatalogModels(signal?: AbortSignal): Promise<CatalogModel[]> {
+  const models = (await http.get<{ models: CatalogModel[] }>(`${A}/catalog-models`, { signal })).data?.models ?? []
+  return models.map((m) => ({ ...m, supported_protocols: m.supported_protocols ?? [] }))
+}
+
+/** Splits a warning into its code and argument (`pool_empty:eco` → pool_empty + eco). */
+export function parseWarning(w: string): { code: string; arg: string } {
+  const i = w.indexOf(':')
+  return i < 0 ? { code: w, arg: '' } : { code: w.slice(0, i), arg: w.slice(i + 1) }
+}

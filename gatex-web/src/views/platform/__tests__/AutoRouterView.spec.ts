@@ -1,0 +1,280 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises } from '@vue/test-utils'
+import { cleanup } from '@/components/base/__tests__/real'
+import { useToast } from '@/components/base'
+import { autoRouterRoutes, resetAutoRouterData, setMockAutoRouterCatalog, setMockAutoRouterState } from '@/api/mock/autoRouterData'
+import { getAutoRouterConfig, putAutoRouterConfig } from '@/api/autoRouter'
+import AutoRouterView from '../AutoRouterView.vue'
+import { $, $$, captureRequests, click, mountView, setInput, spyConsole, waitFor } from '../../team/__tests__/helpers'
+
+vi.setConfig({ testTimeout: 15000 })
+
+let cap: ReturnType<typeof captureRequests>
+let con: ReturnType<typeof spyConsole>
+
+const toasts = () => useToast().toasts.value
+const text = (sel: string) => $(sel)?.textContent?.trim() ?? ''
+const poolCodes = (tier: string) =>
+  $$(`[data-test=ar-pool-${tier}] [data-test=ar-pool-code]`).map((e) => e.textContent!.trim())
+const profileNames = () => $$('[data-test=ar-profile-id]').map((e) => e.textContent!.trim())
+const rowOf = (tier: string, code: string) =>
+  $$(`[data-test=ar-pool-${tier}] [data-test=ar-pool-row]`).find((r) => r.querySelector('[data-test=ar-pool-code]')?.textContent?.trim() === code)!
+
+async function mount(setup?: () => Promise<void>) {
+  cap = captureRequests()
+  const r = await mountView(AutoRouterView, '/platform/auto-router', 'admin@gatex.dev', 0, '/platform/auto-router', setup)
+  await waitFor(() => !!$('[data-test=ar-status]') || !!$('[data-test=ar-load-error]') || !!$('[data-test=ar-empty]'))
+  await flushPromises()
+  return r
+}
+
+beforeEach(() => {
+  useToast().clear()
+  resetAutoRouterData()
+  con = spyConsole()
+})
+
+afterEach(() => {
+  cap?.stop()
+  const leaked = con.leaked()
+  con.restore()
+  cleanup()
+  expect(leaked).toBe(false)
+})
+
+describe('AutoRouterView', () => {
+  it('shows the source, version, classifier health and sandbox state', async () => {
+    await mount()
+    expect(text('[data-test=ar-source]')).toContain('平台配置')
+    expect(text('[data-test=ar-version]')).toContain('v2')
+    expect(text('[data-test=ar-classifier]')).toContain('正常')
+    expect(text('[data-test=ar-classifier]')).toContain('12 ms')
+    expect(text('[data-test=ar-sandbox]')).toContain('未启用')
+    expect(text('[data-test=ar-sandbox]')).toContain('sandbox_agent.enabled')
+  })
+
+  it('names the yaml and force-off sources, and warns that a save will not apply', async () => {
+    await mount(async () => {
+      setMockAutoRouterState({ source: 'force_off', warnings: ['force_off_active'] })
+    })
+    expect(text('[data-test=ar-source]')).toContain('强制关闭')
+    expect($('[data-test=ar-alert-forceoff]')).not.toBeNull()
+    // The generic warning list does not repeat the force-off code.
+    expect($('[data-test=ar-alert-warnings]')).toBeNull()
+  })
+
+  it('reports a corrupt row with a one-click repair, and lists pool warnings by tier', async () => {
+    await mount(async () => {
+      setMockAutoRouterState({ warnings: ['db_config_corrupt', 'pool_empty:quality', 'mystery_warning'] })
+    })
+    expect($('[data-test=ar-alert-corrupt]')).not.toBeNull()
+    expect($('[data-test=ar-fix-corrupt]')).not.toBeNull()
+    const warnings = text('[data-test=ar-alert-warnings]')
+    expect(warnings).toContain('高质量（quality） 档位的候选池为空')
+    // An unknown code falls back to the raw warning.
+    expect(warnings).toContain('mystery_warning')
+    // db_config_corrupt has its own alert and is not repeated.
+    expect(warnings).not.toContain('数据库中的配置已损坏')
+  })
+
+  it('lists the four preset profiles with their modes and ranges', async () => {
+    await mount()
+    expect(profileNames()).toEqual(['auto', 'auto:eco', 'auto:balanced', 'auto:quality'])
+    const rows = $$('[data-test=ar-profile-row]')
+    expect(rows[0].textContent).toContain('动态分档')
+    expect(rows[0].textContent).toContain('经济（eco） → 高质量（quality）')
+    expect(rows[1].textContent).toContain('固定 经济（eco）')
+    expect(rows[0].textContent).toContain('内置')
+    // The builtin auto switch cannot be turned off.
+    expect((rows[0].querySelector('[data-test=ar-profile-enabled]') as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('renders the three tier pools in order with protocol badges and an unknown-model hint', async () => {
+    await mount(async () => {
+      setMockAutoRouterState({})
+    })
+    expect(poolCodes('eco')).toEqual(['gpt-4o-mini', 'claude-haiku-4-5'])
+    expect(poolCodes('balanced')).toEqual(['gpt-4o', 'claude-sonnet-4-5'])
+    expect(poolCodes('quality')).toEqual(['claude-opus-4-1'])
+    expect(rowOf('eco', 'gpt-4o-mini').textContent).toContain('chat+responses')
+    expect(rowOf('eco', 'claude-haiku-4-5').textContent).toContain('chat+messages')
+    expect($('[data-test=ar-pool-unknown]')).toBeNull()
+  })
+
+  it('keeps a model the catalog no longer knows, with a hint', async () => {
+    await mount(async () => {
+      setMockAutoRouterCatalog([
+        { code: 'gpt-4o', platform: 'openai', supported_protocols: ['chat', 'responses'] }
+      ])
+    })
+    // gpt-4o-mini and the Claude codes are gone from the catalog but stay in the pools.
+    expect(poolCodes('eco')).toEqual(['gpt-4o-mini', 'claude-haiku-4-5'])
+    expect($$('[data-test=ar-pool-unknown]').length).toBeGreaterThan(0)
+    expect(text('[data-test=ar-pool-unknown]')).toContain('目录中找不到该模型')
+  })
+
+  it('shows the empty state when nothing is published, linking to 模型管理', async () => {
+    await mount(async () => {
+      setMockAutoRouterCatalog([])
+    })
+    expect($('[data-test=ar-empty]')).not.toBeNull()
+    expect(text('[data-test=ar-empty]')).toContain('还没有可配置的模型')
+    expect($('[data-test=ar-status]')).toBeNull()
+  })
+
+  it('moving a model down dirties the form and saves with the current version', async () => {
+    await mount()
+    expect((($('[data-test=ar-save]') as HTMLButtonElement) ?? null)?.disabled).toBe(true)
+    click(rowOf('eco', 'gpt-4o-mini').querySelector('[data-test=ar-move-down]'))
+    await flushPromises()
+    expect(poolCodes('eco')).toEqual(['claude-haiku-4-5', 'gpt-4o-mini'])
+    expect(($('[data-test=ar-save]') as HTMLButtonElement).disabled).toBe(false)
+
+    click($('[data-test=ar-save]'))
+    await waitFor(() => toasts().length > 0)
+    expect(toasts().some((x) => x.message.includes('智能路由配置已保存'))).toBe(true)
+    // The version advanced.
+    expect(text('[data-test=ar-version]')).toContain('v3')
+    expect(($('[data-test=ar-save]') as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('reordering with the arrow buttons reaches the API in the new order', async () => {
+    await mount()
+    click(rowOf('eco', 'claude-haiku-4-5').querySelector('[data-test=ar-move-up]'))
+    await flushPromises()
+    expect(poolCodes('eco')).toEqual(['claude-haiku-4-5', 'gpt-4o-mini'])
+    click($('[data-test=ar-save]'))
+    await waitFor(() => toasts().some((x) => x.message.includes('已保存')))
+    const state = await getAutoRouterConfig()
+    expect(state.config.tier_pools.eco).toEqual(['claude-haiku-4-5', 'gpt-4o-mini'])
+    expect(state.version).toBe(3)
+  })
+
+  it('a stale version answers 409 and shows the conflict alert instead of a toast', async () => {
+    await mount()
+    click(rowOf('eco', 'claude-haiku-4-5').querySelector('[data-test=ar-move-up]'))
+    await flushPromises()
+    // Another administrator saves first: this page now holds an old version.
+    await putAutoRouterConfig((await getAutoRouterConfig()).config, 2)
+    click($('[data-test=ar-save]'))
+    await waitFor(() => !!$('[data-test=ar-alert-conflict]'))
+    expect(text('[data-test=ar-alert-conflict]')).toContain('配置已被其他人修改')
+    expect(toasts()).toHaveLength(0)
+  })
+
+  it('reload replaces the draft with the server state', async () => {
+    await mount()
+    click(rowOf('eco', 'claude-haiku-4-5').querySelector('[data-test=ar-move-up]'))
+    await flushPromises()
+    expect(poolCodes('eco')).toEqual(['claude-haiku-4-5', 'gpt-4o-mini'])
+    click($('[data-test=ar-reload]'))
+    await waitFor(() => poolCodes('eco')[0] === 'gpt-4o-mini')
+    expect(text('[data-test=ar-alert-conflict]')).toBe('')
+    expect(toasts().some((x) => x.message.includes('已刷新'))).toBe(true)
+  })
+
+  it('creates a profile through the drawer, deriving auto:<id> and rejecting a bad slug', async () => {
+    await mount()
+    click($('[data-test=ar-profile-create]'))
+    await waitFor(() => !!$('[data-test=ar-profile-form]'))
+
+    // A bad slug is refused before submit.
+    setInput($('[data-test=ar-form-id]') as HTMLInputElement, 'Bad Slug!')
+    await flushPromises()
+    click($('[data-test=ar-form-submit]'))
+    await flushPromises()
+    expect(profileNames()).toEqual(['auto', 'auto:eco', 'auto:balanced', 'auto:quality'])
+
+    setInput($('[data-test=ar-form-id]') as HTMLInputElement, 'coding')
+    setInput($('[data-test=ar-form-label]') as HTMLInputElement, '编码')
+    await flushPromises()
+    expect(($('[data-test=ar-form-model-name]') as HTMLInputElement).value).toBe('auto:coding')
+    click($('[data-test=ar-form-submit]'))
+    await waitFor(() => profileNames().includes('auto:coding'))
+    expect(profileNames()).toContain('auto:coding')
+  })
+
+  it('deletes a custom profile after confirmation, but never the builtin auto', async () => {
+    await mount()
+    const builtinRow = $$('[data-test=ar-profile-row]')[0]
+    expect((builtinRow.querySelector('[data-test=ar-profile-delete]') as HTMLButtonElement).disabled).toBe(true)
+
+    click($$('[data-test=ar-profile-row]')[1].querySelector('[data-test=ar-profile-delete]'))
+    await waitFor(() => !!$('[data-test=ar-confirm-delete]'))
+    click($('[data-test=ar-confirm-delete]'))
+    await waitFor(() => !profileNames().includes('auto:eco'))
+    expect(profileNames()).toEqual(['auto', 'auto:balanced', 'auto:quality'])
+  })
+
+  it('toggling a custom profile marks the form dirty', async () => {
+    await mount()
+    click($$('[data-test=ar-profile-row]')[1].querySelector('[data-test=ar-profile-enabled]'))
+    await flushPromises()
+    expect(($('[data-test=ar-save]') as HTMLButtonElement).disabled).toBe(false)
+  })
+})
+
+describe('autoRouterData mock', () => {
+  it('exposes the route table the page uses', () => {
+    const routes = autoRouterRoutes({
+      platform: () => true,
+      fail: (status, reason, message) => {
+        throw Object.assign(new Error(message), { status, reason })
+      },
+      reply: (_status, data) => data
+    })
+    expect(Object.keys(routes).sort()).toEqual([
+      'GET /gatex/admin/auto-router/catalog-models',
+      'GET /gatex/admin/auto-router/config',
+      'PUT /gatex/admin/auto-router/config'
+    ])
+  })
+
+  it('seeds the same shapes the backend answers', async () => {
+    const routes = autoRouterRoutes({
+      platform: () => true,
+      fail: (status, reason, message) => {
+        throw Object.assign(new Error(message), { status, reason })
+      },
+      reply: (_status, data) => data
+    })
+    resetAutoRouterData()
+    const state = routes['GET /gatex/admin/auto-router/config']({ headers: {} }, undefined) as Record<string, unknown>
+    expect(state.source).toBe('db')
+    expect(state.version).toBe(2)
+    const config = state.config as { profiles: unknown[]; tier_pools: Record<string, string[]> }
+    expect(config.profiles).toHaveLength(4)
+    expect(config.tier_pools.eco).toEqual(['gpt-4o-mini', 'claude-haiku-4-5'])
+    expect(state.classifier_health).toMatchObject({ status: 'healthy' })
+    expect(state.sandbox_agent).toMatchObject({ enabled: false, reason: 'disabled' })
+
+    const models = (routes['GET /gatex/admin/auto-router/catalog-models']({ headers: {} }, undefined) as {
+      models: { code: string; supported_protocols: string[] }[]
+    }).models
+    expect(models.map((m) => m.code)).toEqual([
+      'gpt-4o-mini',
+      'gpt-4o',
+      'claude-haiku-4-5',
+      'claude-sonnet-4-5',
+      'claude-opus-4-1'
+    ])
+    expect(models[0].supported_protocols).toEqual(['chat', 'responses'])
+    expect(models[2].supported_protocols).toEqual(['chat', 'messages'])
+  })
+
+  it('refuses a stale expected_version with 409 and an invalid profile set with 400', () => {
+    const routes = autoRouterRoutes({
+      platform: () => true,
+      fail: (status, reason, message) => {
+        throw Object.assign(new Error(message), { status, reason })
+      },
+      reply: (_status, data) => data
+    })
+    resetAutoRouterData()
+    const put = routes['PUT /gatex/admin/auto-router/config']
+    const state = routes['GET /gatex/admin/auto-router/config']({ headers: {} }, undefined) as { config: Record<string, unknown> }
+    expect(() => put({ url: 'PUT /gatex/admin/auto-router/config', headers: {} }, { config: state.config, expected_version: 1 })).toThrowError(/changed in the meantime/)
+    const broken = { ...state.config, profiles: (state.config.profiles as { model_name: string }[]).filter((p) => p.model_name !== 'auto') }
+    expect(() => put({ headers: {} }, { config: broken, expected_version: 2 })).toThrowError(/builtin auto/)
+  })
+})
