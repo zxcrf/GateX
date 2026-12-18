@@ -70,23 +70,62 @@ describe('AutoRouterView', () => {
     expect($('[data-test=ar-alert-corrupt]')).not.toBeNull()
     expect($('[data-test=ar-fix-corrupt]')).not.toBeNull()
     const warnings = text('[data-test=ar-alert-warnings]')
-    expect(warnings).toContain('高质量（quality） 档位的候选池为空')
+    expect(warnings).toContain('高质量档的候选池为空')
     // An unknown code falls back to the raw warning.
     expect(warnings).toContain('mystery_warning')
     // db_config_corrupt has its own alert and is not repeated.
     expect(warnings).not.toContain('数据库中的配置已损坏')
   })
 
-  it('lists the four preset profiles with their modes and ranges', async () => {
+  it('lists the four preset entries with their effective mode and ranges', async () => {
     await mount()
     expect(profileNames()).toEqual(['auto', 'auto:eco', 'auto:balanced', 'auto:quality'])
     const rows = $$('[data-test=ar-profile-row]')
-    expect(rows[0].textContent).toContain('动态分档')
-    expect(rows[0].textContent).toContain('经济（eco） → 高质量（quality）')
-    expect(rows[1].textContent).toContain('固定 经济（eco）')
-    expect(rows[0].textContent).toContain('内置')
+    expect(rows[0].textContent).toContain('主入口')
+    expect(rows[0].textContent).toContain('正式分流')
+    expect(rows[0].textContent).toContain('经济档 → 高质量档')
+    expect(rows[1].textContent).toContain('预置快捷')
+    expect(rows[1].textContent).toContain('固定 经济档')
     // The builtin auto switch cannot be turned off.
     expect((rows[0].querySelector('[data-test=ar-profile-enabled]') as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('shows the master switch as off in the entry table under force_off', async () => {
+    await mount(async () => {
+      setMockAutoRouterState({ source: 'force_off', warnings: ['force_off_active'] })
+    })
+    const rows = $$('[data-test=ar-profile-row]')
+    expect(rows[0].querySelector('[data-test=ar-profile-mode-tag]')?.textContent).toContain('总闸已关闭')
+    expect(rows[0].querySelector('[data-test=ar-profile-switch-shadow]')).toBeNull()
+  })
+
+  it('renders the three steps in order with a step nav', async () => {
+    await mount()
+    const order = ['ar-step-1', 'ar-step-2', 'ar-step-3'].map((id) => document.getElementById(id))
+    expect(order.every((el) => el !== null)).toBe(true)
+    expect(order[0]!.compareDocumentPosition(order[1]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(order[1]!.compareDocumentPosition(order[2]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect($$('[data-test=ar-steps] button')).toHaveLength(3)
+  })
+
+  it('shows the shadow fallback only for the shadow mode card', async () => {
+    await mount()
+    expect($('[data-test=ar-global-shadow]')).toBeNull()
+    click($('[data-test=ar-mode-shadow]'))
+    await flushPromises()
+    expect($('[data-test=ar-global-shadow]')).not.toBeNull()
+    click($('[data-test=ar-mode-active]'))
+    await flushPromises()
+    expect($('[data-test=ar-global-shadow]')).toBeNull()
+  })
+
+  it('keeps the advanced parameters collapsed by default', async () => {
+    await mount()
+    const advanced = $('[data-test=ar-global-advanced]') as HTMLElement
+    expect(advanced.style.display).toBe('none')
+    click($('[data-test=ar-global-advanced-toggle]'))
+    await flushPromises()
+    expect(advanced.style.display).not.toBe('none')
   })
 
   it('renders the three tier pools in order with protocol badges and an unknown-model hint', async () => {
@@ -216,7 +255,7 @@ describe('AutoRouterView', () => {
   it('edits the global runtime settings and submits them with the PUT', async () => {
     await mount()
     // mode: active → off
-    await pickOption('ar-global-mode', '关闭（off）')
+    click($('[data-test=ar-mode-off]'))
     await flushPromises()
     expect(($('[data-test=ar-save]') as HTMLButtonElement).disabled).toBe(false)
 
@@ -227,7 +266,7 @@ describe('AutoRouterView', () => {
     await flushPromises()
 
     // global bias: balanced → cost
-    await pickOption('ar-global-bias', '成本优先')
+    await pickOption('ar-global-bias', '省钱优先')
     await flushPromises()
 
     click($('[data-test=ar-save]'))
@@ -263,7 +302,7 @@ describe('AutoRouterView', () => {
 
   it('requires a non-auto fallback model in shadow mode', async () => {
     await mount()
-    await pickOption('ar-global-mode', '影子（shadow）')
+    click($('[data-test=ar-mode-shadow]'))
     await flushPromises()
     expect($('[data-test=ar-global-shadow-error]')).not.toBeNull()
     expect(($('[data-test=ar-save]') as HTMLButtonElement).disabled).toBe(true)
@@ -272,6 +311,48 @@ describe('AutoRouterView', () => {
     await flushPromises()
     expect($('[data-test=ar-global-shadow-error]')).toBeNull()
     expect(($('[data-test=ar-save]') as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('switches an entry to local shadow and back to active', async () => {
+    await mount()
+    // Give the global mode a fallback so 切影子 can switch directly.
+    click($('[data-test=ar-mode-shadow]'))
+    await flushPromises()
+    await pickOption('ar-global-shadow', 'GPT-4o · openai')
+    await flushPromises()
+    click($('[data-test=ar-mode-active]'))
+    await flushPromises()
+
+    const row = $$('[data-test=ar-profile-row]')[1]
+    click(row.querySelector('[data-test=ar-profile-switch-shadow]'))
+    await flushPromises()
+    expect(row.querySelector('[data-test=ar-profile-mode-tag]')?.textContent).toContain('局部影子观察')
+    expect(row.querySelector('[data-test=ar-profile-fallback]')?.textContent).toContain('gpt-4o')
+
+    click(row.querySelector('[data-test=ar-profile-switch-active]'))
+    await flushPromises()
+    expect(row.querySelector('[data-test=ar-profile-mode-tag]')?.textContent).toContain('正式分流')
+  })
+
+  it('opens the edit drawer when 切影子 has no global fallback to reuse', async () => {
+    await mount()
+    const row = $$('[data-test=ar-profile-row]')[1]
+    click(row.querySelector('[data-test=ar-profile-switch-shadow]'))
+    await waitFor(() => !!$('[data-test=ar-profile-form]'))
+    expect($('[data-test=ar-profile-form]')).not.toBeNull()
+  })
+
+  it('requires a fallback for a local shadow entry when the global one is empty', async () => {
+    await mount()
+    click($('[data-test=ar-profile-create]'))
+    await waitFor(() => !!$('[data-test=ar-profile-form]'))
+    setInput($('[data-test=ar-form-id]') as HTMLInputElement, 'coding')
+    click($('[data-test=ar-form-launch-shadow]'))
+    await flushPromises()
+    click($('[data-test=ar-form-submit]'))
+    await flushPromises()
+    expect($('[data-test=ar-form-fallback-error]')).not.toBeNull()
+    expect(profileNames()).not.toContain('auto:coding')
   })
 
   it('the profile drawer follows the draft global bias', async () => {

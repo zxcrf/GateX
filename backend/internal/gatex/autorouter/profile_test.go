@@ -186,7 +186,7 @@ func TestValidateProfilesRejects(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			profiles := DefaultProfiles()
 			tt.mutate(&profiles)
-			err := validateProfiles(profiles)
+			err := validateProfiles(profiles, "")
 			require.Error(t, err)
 			require.Contains(t, err.Error(), tt.wantErr)
 		})
@@ -198,7 +198,7 @@ func TestValidateProfilesAcceptsSlugs(t *testing.T) {
 		profiles := DefaultProfiles()
 		profiles = append(profiles, Profile{ID: "x", ModelName: name, Enabled: true,
 			RoutingMode: RoutingModeFixed, FixedTier: TierEco})
-		require.NoError(t, validateProfiles(profiles), name)
+		require.NoError(t, validateProfiles(profiles, ""), name)
 	}
 }
 

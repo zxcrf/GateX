@@ -1,67 +1,59 @@
 <template>
-  <section class="gx-card space-y-4 p-4" data-test="ar-global">
-    <CardHeader :title="t('autoRouter.global.title')" :subtitle="t('autoRouter.global.help')" class="!mb-0" />
+  <section id="ar-step-2" class="gx-card space-y-4 p-4" data-test="ar-global">
+    <CardHeader :title="t('autoRouter.step2.title')" :subtitle="t('autoRouter.step2.subtitle')" class="!mb-0" />
 
-    <div class="grid grid-cols-1 gap-x-4 gap-y-5 sm:grid-cols-2 xl:grid-cols-4">
-      <div>
-        <label for="ar-global-mode" class="gx-form-label">{{ t('autoRouter.global.mode') }}</label>
-        <GxSelect
-          id="ar-global-mode"
-          :model-value="config.mode"
-          :options="modeOptions"
-          :searchable="false"
-          :aria-label="t('autoRouter.global.mode')"
-          data-test="ar-global-mode"
-          @update:model-value="setMode"
-        />
-        <p class="mt-1 text-caption text-fg-muted">{{ t('autoRouter.global.modeHint') }}</p>
-      </div>
+    <div class="grid grid-cols-1 gap-3 md:grid-cols-3" role="radiogroup" :aria-label="t('autoRouter.step2.title')">
+      <button
+        v-for="m in MODES"
+        :key="m"
+        type="button"
+        role="radio"
+        :aria-checked="config.mode === m"
+        :class="[
+          'flex flex-col items-start gap-1 rounded-lg border p-3 text-left transition-colors',
+          config.mode === m ? 'border-brand-400 bg-brand-50/40' : 'border-border bg-surface hover:border-brand-300'
+        ]"
+        :data-test="`ar-mode-${m}`"
+        @click="setMode(m)"
+      >
+        <span class="flex items-center gap-2">
+          <span class="text-body font-medium text-fg">{{ t(`autoRouter.step2.mode.${m}.title`) }}</span>
+          <GxTag v-if="m === 'shadow'" tone="brand">{{ t('autoRouter.step2.mode.shadow.badge') }}</GxTag>
+        </span>
+        <span class="text-caption text-fg-muted">{{ t(`autoRouter.step2.mode.${m}.desc`) }}</span>
+      </button>
+    </div>
 
-      <div v-if="config.mode === 'shadow'">
-        <label for="ar-global-shadow" class="gx-form-label">{{ t('autoRouter.global.shadowFallback') }}</label>
-        <GxSelect
-          id="ar-global-shadow"
-          :model-value="config.shadow_fallback_model ?? ''"
-          :options="fallbackOptions"
-          :placeholder="t('autoRouter.global.shadowFallbackPlaceholder')"
-          :searchable="true"
-          :creatable="true"
-          :error="!!shadowError"
-          :aria-label="t('autoRouter.global.shadowFallback')"
-          data-test="ar-global-shadow"
-          @update:model-value="setShadowFallback"
-        />
-        <p v-if="shadowError" class="gx-form-error" data-test="ar-global-shadow-error">{{ shadowError }}</p>
-        <p v-else class="mt-1 text-caption text-fg-muted">{{ t('autoRouter.global.shadowFallbackHint') }}</p>
-      </div>
+    <div v-if="config.mode === 'shadow'" class="max-w-xl">
+      <label for="ar-global-shadow" class="gx-form-label">{{ t('autoRouter.step2.shadowFallback') }}</label>
+      <GxSelect
+        id="ar-global-shadow"
+        :model-value="config.shadow_fallback_model ?? ''"
+        :options="fallbackOptions"
+        :placeholder="t('autoRouter.step2.shadowFallbackPlaceholder')"
+        :searchable="true"
+        :creatable="true"
+        :error="!!shadowError"
+        :aria-label="t('autoRouter.step2.shadowFallback')"
+        data-test="ar-global-shadow"
+        @update:model-value="setShadowFallback"
+      />
+      <p v-if="shadowError" class="gx-form-error" data-test="ar-global-shadow-error">{{ shadowError }}</p>
+      <p v-else class="mt-1 text-caption text-fg-muted">{{ t('autoRouter.step2.shadowFallbackHint') }}</p>
+    </div>
 
-      <div>
-        <label for="ar-global-bias" class="gx-form-label">{{ t('autoRouter.global.bias') }}</label>
-        <GxSelect
-          id="ar-global-bias"
-          :model-value="config.bias"
-          :options="biasOptions"
-          :searchable="false"
-          :aria-label="t('autoRouter.global.bias')"
-          data-test="ar-global-bias"
-          @update:model-value="setBias"
-        />
-        <p class="mt-1 text-caption text-fg-muted">{{ t('autoRouter.global.biasHint') }}</p>
-      </div>
-
-      <div>
-        <label for="ar-global-tool-floor" class="gx-form-label">{{ t('autoRouter.global.toolFloor') }}</label>
-        <GxSelect
-          id="ar-global-tool-floor"
-          :model-value="config.tool_floor"
-          :options="tierOptions"
-          :searchable="false"
-          :aria-label="t('autoRouter.global.toolFloor')"
-          data-test="ar-global-tool-floor"
-          @update:model-value="setToolFloor"
-        />
-        <p class="mt-1 text-caption text-fg-muted">{{ t('autoRouter.global.toolFloorHint') }}</p>
-      </div>
+    <div class="max-w-xl">
+      <label for="ar-global-bias" class="gx-form-label">{{ t('autoRouter.step2.bias') }}</label>
+      <GxSelect
+        id="ar-global-bias"
+        :model-value="config.bias"
+        :options="biasOptions"
+        :searchable="false"
+        :aria-label="t('autoRouter.step2.bias')"
+        data-test="ar-global-bias"
+        @update:model-value="setBias"
+      />
+      <p class="mt-1 text-caption text-fg-muted">{{ t('autoRouter.step2.biasHint', { bias: biasLabel }) }}</p>
     </div>
 
     <div>
@@ -73,23 +65,36 @@
         @click="advancedOpen = !advancedOpen"
       >
         <GxIcon :name="advancedOpen ? 'chevronUp' : 'chevronDown'" size="12px" />
-        {{ advancedOpen ? t('autoRouter.global.advancedToggleHide') : t('autoRouter.global.advancedToggle') }}
+        {{ advancedOpen ? t('autoRouter.step2.advancedToggleHide') : t('autoRouter.step2.advancedToggle') }}
       </button>
 
       <div v-show="advancedOpen" class="mt-4 space-y-4" data-test="ar-global-advanced">
-        <div class="grid grid-cols-1 gap-x-4 gap-y-5 sm:grid-cols-3">
+        <div class="grid grid-cols-1 gap-x-4 gap-y-5 sm:grid-cols-2 xl:grid-cols-4">
           <div>
-            <label for="ar-global-decision-url" class="gx-form-label">{{ t('autoRouter.global.decisionServiceUrl') }}</label>
+            <label for="ar-global-tool-floor" class="gx-form-label">{{ t('autoRouter.step2.advanced.toolFloor') }}</label>
+            <GxSelect
+              id="ar-global-tool-floor"
+              :model-value="config.tool_floor"
+              :options="tierOptions"
+              :searchable="false"
+              :aria-label="t('autoRouter.step2.advanced.toolFloor')"
+              data-test="ar-global-tool-floor"
+              @update:model-value="setToolFloor"
+            />
+            <p class="mt-1 text-caption text-fg-muted">{{ t('autoRouter.step2.advanced.toolFloorHint') }}</p>
+          </div>
+          <div>
+            <label for="ar-global-decision-url" class="gx-form-label">{{ t('autoRouter.step2.advanced.decisionServiceUrl') }}</label>
             <GxInput
               id="ar-global-decision-url"
               :model-value="config.decision_service_url ?? ''"
-              :placeholder="t('autoRouter.global.decisionServiceUrlPlaceholder')"
+              :placeholder="t('autoRouter.step2.advanced.decisionServiceUrlPlaceholder')"
               data-test="ar-global-decision-url"
               @update:model-value="setDecisionURL"
             />
           </div>
           <div>
-            <label for="ar-global-decision-timeout" class="gx-form-label">{{ t('autoRouter.global.decisionTimeoutMs') }}</label>
+            <label for="ar-global-decision-timeout" class="gx-form-label">{{ t('autoRouter.step2.advanced.decisionTimeoutMs') }}</label>
             <GxInput
               id="ar-global-decision-timeout"
               type="number"
@@ -103,7 +108,7 @@
             <p v-if="timeoutError" class="gx-form-error" data-test="ar-global-timeout-error">{{ timeoutError }}</p>
           </div>
           <div>
-            <label for="ar-global-session-ttl" class="gx-form-label">{{ t('autoRouter.global.sessionTtlSec') }}</label>
+            <label for="ar-global-session-ttl" class="gx-form-label">{{ t('autoRouter.step2.advanced.sessionTtlSec') }}</label>
             <GxInput
               id="ar-global-session-ttl"
               type="number"
@@ -121,19 +126,19 @@
         <div class="grid grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-2">
           <label class="gx-check-label">
             <GxToggle :model-value="!!config.expose_in_models_list" data-test="ar-global-expose" @update:model-value="(v) => patch({ expose_in_models_list: v })" />
-            <span>{{ t('autoRouter.global.exposeInModelsList') }}</span>
+            <span>{{ t('autoRouter.step2.advanced.exposeInModelsList') }}</span>
           </label>
           <label class="gx-check-label">
             <GxToggle :model-value="!!config.allow_tier_fallback" data-test="ar-global-allow-fallback" @update:model-value="(v) => patch({ allow_tier_fallback: v })" />
-            <span>{{ t('autoRouter.global.allowTierFallback') }}</span>
+            <span>{{ t('autoRouter.step2.advanced.allowTierFallback') }}</span>
           </label>
           <label class="gx-check-label">
             <GxToggle :model-value="!!config.explicit_tier_fallback" data-test="ar-global-explicit-fallback" @update:model-value="(v) => patch({ explicit_tier_fallback: v })" />
-            <span>{{ t('autoRouter.global.explicitTierFallback') }}</span>
+            <span>{{ t('autoRouter.step2.advanced.explicitTierFallback') }}</span>
           </label>
           <label class="gx-check-label">
             <GxToggle :model-value="!!config.tool_error_upgrade" data-test="ar-global-tool-upgrade" @update:model-value="(v) => patch({ tool_error_upgrade: v })" />
-            <span>{{ t('autoRouter.global.toolErrorUpgrade') }}</span>
+            <span>{{ t('autoRouter.step2.advanced.toolErrorUpgrade') }}</span>
           </label>
         </div>
       </div>
@@ -155,14 +160,14 @@ import {
   type Mode,
   type Tier
 } from '@/api/autoRouter'
-import { GxInput, GxSelect, GxToggle } from '@/components/base'
+import { GxInput, GxSelect, GxTag, GxToggle } from '@/components/base'
 import { CardHeader } from '@/components/house'
 import { GxIcon } from '@/components/icons'
 import { catalogLabel } from './catalog'
 
 /**
- * 全局运行设置（DBConfig 顶层字段）：运行模式、影子回退、全局倾向、工具最低档，
- * 以及分类服务地址/超时、会话 TTL 与四个布尔开关。只改草稿，由页面统一保存。
+ * 步骤 2 · 选择生效方式：3 选 1 模式卡片（关闭 / 影子观察 / 正式启用）、影子兜底模型、
+ * 默认路由偏好，以及默认折叠的高级参数。只改草稿，由页面统一保存。
  */
 const props = defineProps<{
   config: AutoRouterConfig
@@ -178,9 +183,9 @@ const { t } = useI18n()
 
 const advancedOpen = ref(false)
 
-const modeOptions = computed(() => MODES.map((m) => ({ value: m, label: t(`autoRouter.global.modeOption.${m}`) })))
-const biasOptions = computed(() => BIAS_PRESETS.map((b) => ({ value: b, label: t(`autoRouter.form.biasPreset.${b}`) })))
-const tierOptions = computed(() => TIERS.map((tier) => ({ value: tier, label: t(`autoRouter.layer2.tier.${tier}`) })))
+const biasOptions = computed(() => BIAS_PRESETS.map((b) => ({ value: b, label: t(`autoRouter.drawer.biasPreset.${b}`) })))
+const tierOptions = computed(() => TIERS.map((tier) => ({ value: tier, label: t(`autoRouter.step1.tier.${tier}`) })))
+const biasLabel = computed(() => t(`autoRouter.drawer.biasPreset.${props.config.bias}`))
 
 /** The shadow fallback must be a real model, never an auto alias. */
 const fallbackOptions = computed(() =>
@@ -191,9 +196,8 @@ function patch(partial: Partial<AutoRouterConfig>): void {
   emit('update:config', { ...props.config, ...partial })
 }
 
-function setMode(value: string | number | boolean | null): void {
-  const mode = MODES.find((m) => m === value) ?? 'off'
-  patch({ mode: mode as Mode })
+function setMode(mode: Mode): void {
+  patch({ mode })
 }
 
 function setShadowFallback(value: string | number | boolean | null): void {
@@ -230,21 +234,21 @@ const ttlError = computed(() => {
   const v = props.config.session_ttl_sec
   if (v === null) return ''
   const { min, max } = AUTO_ROUTER_LIMITS.sessionTtlSec
-  return Number.isInteger(v) && v >= min && v <= max ? '' : t('autoRouter.global.rangeError', { min, max })
+  return Number.isInteger(v) && v >= min && v <= max ? '' : t('autoRouter.step2.advanced.rangeError', { min, max })
 })
 
 const timeoutError = computed(() => {
   const v = props.config.decision_timeout_ms
   if (v === null) return ''
   const { min, max } = AUTO_ROUTER_LIMITS.decisionTimeoutMs
-  return Number.isInteger(v) && v >= min && v <= max ? '' : t('autoRouter.global.rangeError', { min, max })
+  return Number.isInteger(v) && v >= min && v <= max ? '' : t('autoRouter.step2.advanced.rangeError', { min, max })
 })
 
 const shadowError = computed(() => {
   if (props.config.mode !== 'shadow') return ''
   const fb = (props.config.shadow_fallback_model ?? '').trim()
-  if (!fb) return t('autoRouter.global.shadowRequired')
-  if (fb === 'auto' || fb.startsWith('auto:')) return t('autoRouter.global.shadowAuto')
+  if (!fb) return t('autoRouter.step2.shadowFallbackRequired')
+  if (fb === 'auto' || fb.startsWith('auto:')) return t('autoRouter.step2.shadowFallbackAuto')
   return ''
 })
 

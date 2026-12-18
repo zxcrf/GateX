@@ -71,6 +71,35 @@ type Profile struct {
 	Sticky           bool              `json:"sticky" mapstructure:"sticky"`
 	ToolErrorUpgrade bool              `json:"tool_error_upgrade" mapstructure:"tool_error_upgrade"`
 	TierOverrides    map[Tier][]string `json:"tier_overrides,omitempty" mapstructure:"tier_overrides"`
+	// Mode overrides the global mode for this entry only: "" follows the
+	// global mode, "shadow" observes this entry, "active" serves it. "off" is
+	// not allowed here (disable the entry with Enabled instead).
+	Mode Mode `json:"mode,omitempty" mapstructure:"mode"`
+	// ShadowFallbackModel is this entry's shadow fallback; empty reuses the
+	// global ShadowFallbackModel. It must not be an auto model.
+	ShadowFallbackModel string `json:"shadow_fallback_model,omitempty" mapstructure:"shadow_fallback_model"`
+}
+
+// EffectiveProfileMode is the mode a profile actually runs under: the global
+// switch is the master gate (off wins), then the profile's own override, then
+// the global mode.
+func EffectiveProfileMode(cfg Config, profile Profile) Mode {
+	if cfg.ForceOff || cfg.Mode == ModeOff {
+		return ModeOff
+	}
+	if profile.Mode != "" {
+		return profile.Mode
+	}
+	return cfg.Mode
+}
+
+// EffectiveShadowFallback is the fallback a shadow profile forwards to: the
+// profile's own fallback when set, else the global one.
+func EffectiveShadowFallback(cfg Config, profile Profile) string {
+	if fb := strings.TrimSpace(profile.ShadowFallbackModel); fb != "" {
+		return fb
+	}
+	return strings.TrimSpace(cfg.ShadowFallbackModel)
 }
 
 const (
@@ -140,7 +169,7 @@ func effectiveProfiles(profiles []Profile) []Profile {
 // validateProfiles checks the profile invariants: unique ids and model names,
 // the builtin "auto" profile, the auto:<slug> namespace, tier bounds and the
 // per-pool model cap.
-func validateProfiles(profiles []Profile) error {
+func validateProfiles(profiles []Profile, globalShadowFallback string) error {
 	profiles = effectiveProfiles(profiles)
 	if len(profiles) > maxProfiles {
 		return fmt.Errorf("autorouter: %d profiles exceeds %d", len(profiles), maxProfiles)
@@ -210,6 +239,22 @@ func validateProfiles(profiles []Profile) error {
 		if p.Bias != "" {
 			if _, ok := ParseBiasPreset(string(p.Bias)); !ok {
 				return fmt.Errorf("autorouter: profile %q: illegal bias %q", id, p.Bias)
+			}
+		}
+		if p.Mode != "" && p.Mode != ModeShadow && p.Mode != ModeActive {
+			return fmt.Errorf("autorouter: profile %q: illegal mode %q (must be empty, shadow or active)", id, p.Mode)
+		}
+		if fb := strings.TrimSpace(p.ShadowFallbackModel); fb != "" && IsAutoNamespace(fb) {
+			return fmt.Errorf("autorouter: profile %q: shadow_fallback_model %q must not be an auto model", id, fb)
+		}
+		if p.Enabled && p.Mode == ModeShadow {
+			fb := strings.TrimSpace(p.ShadowFallbackModel)
+			global := strings.TrimSpace(globalShadowFallback)
+			if fb == "" && global == "" {
+				return fmt.Errorf("autorouter: profile %q: shadow mode requires shadow_fallback_model", id)
+			}
+			if global != "" && IsAutoNamespace(global) {
+				return fmt.Errorf("autorouter: profile %q: shadow_fallback_model %q must not be an auto model", id, global)
 			}
 		}
 		for tier, pool := range p.TierOverrides {
@@ -326,6 +371,10 @@ func canonicalizeConfig(c Config) Config {
 			if b, ok := ParseBiasPreset(string(p.Bias)); ok {
 				p.Bias = b
 			}
+			if m, ok := ParseMode(string(p.Mode)); ok {
+				p.Mode = m
+			}
+			p.ShadowFallbackModel = strings.TrimSpace(p.ShadowFallbackModel)
 			if p.TierOverrides != nil {
 				overrides := make(map[Tier][]string, len(p.TierOverrides))
 				for tier, pool := range p.TierOverrides {

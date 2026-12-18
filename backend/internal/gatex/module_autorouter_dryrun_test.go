@@ -564,3 +564,79 @@ func TestNormalizeDryRunEndpoint(t *testing.T) {
 	_, err := normalizeDryRunEndpoint("/v1/embeddings")
 	require.Error(t, err)
 }
+
+// dryRunProfileConfig adds a dynamic auto:coding profile with the given mode
+// and fallback over the active test config.
+func dryRunProfileConfig(mode autorouter.Mode, fallback string) autorouter.Config {
+	cfg := dryRunActiveConfig()
+	cfg.Profiles = append(autorouter.DefaultProfiles(), autorouter.Profile{
+		ID: "coding", ModelName: "auto:coding", Label: "编码", Enabled: true,
+		RoutingMode: autorouter.RoutingModeDynamic, Bias: autorouter.BiasBalanced,
+		MinTier: autorouter.TierEco, MaxTier: autorouter.TierQuality,
+		Mode: mode, ShadowFallbackModel: fallback,
+	})
+	return cfg
+}
+
+func TestDryRunProfileShadowOwnFallback(t *testing.T) {
+	cfg := dryRunProfileConfig(autorouter.ModeShadow, "fb-1")
+	group := dryRunTestGroup("openai")
+	d := newDryRunForTest(t, cfg, group, &fakeDryRunCatalog{})
+	res, err := d.DryRun(context.Background(), autorouter.DryRunInput{
+		Prompt: "hello", GroupID: 7, Endpoint: "chat", Model: "auto:coding",
+	})
+	require.NoError(t, err)
+	require.Equal(t, autorouter.ModeActive, res.Mode)
+	require.Equal(t, autorouter.ModeActive, res.SimulatedMode)
+	require.True(t, res.Steps.Step3.Shadow.Active)
+	require.Equal(t, "fb-1", res.Steps.Step3.Shadow.FallbackModel)
+	require.Equal(t, "fb-1", res.Steps.Step3.SelectedModel, "the profile's shadow serves its fallback")
+	require.NotEmpty(t, res.Steps.Step3.Shadow.ShadowSelected)
+}
+
+func TestDryRunProfileShadowReusesGlobalFallback(t *testing.T) {
+	cfg := dryRunProfileConfig(autorouter.ModeShadow, "")
+	cfg.ShadowFallbackModel = "fb-1"
+	group := dryRunTestGroup("openai")
+	d := newDryRunForTest(t, cfg, group, &fakeDryRunCatalog{})
+	res, err := d.DryRun(context.Background(), autorouter.DryRunInput{
+		Prompt: "hello", GroupID: 7, Endpoint: "chat", Model: "auto:coding",
+	})
+	require.NoError(t, err)
+	require.True(t, res.Steps.Step3.Shadow.Active)
+	require.Equal(t, "fb-1", res.Steps.Step3.Shadow.FallbackModel)
+	require.Equal(t, "fb-1", res.Steps.Step3.SelectedModel)
+}
+
+func TestDryRunProfileActiveUnderGlobalShadow(t *testing.T) {
+	cfg := dryRunProfileConfig(autorouter.ModeActive, "")
+	cfg.Mode = autorouter.ModeShadow
+	cfg.ShadowFallbackModel = "fb-1"
+	group := dryRunTestGroup("openai")
+	d := newDryRunForTest(t, cfg, group, &fakeDryRunCatalog{})
+	res, err := d.DryRun(context.Background(), autorouter.DryRunInput{
+		Prompt: "hello", GroupID: 7, Endpoint: "chat", Model: "auto:coding",
+	})
+	require.NoError(t, err)
+	require.Equal(t, autorouter.ModeShadow, res.Mode)
+	require.Equal(t, autorouter.ModeShadow, res.SimulatedMode)
+	require.False(t, res.Steps.Step3.Shadow.Active, "an active profile is served even under global shadow")
+	require.NotEqual(t, "fb-1", res.Steps.Step3.SelectedModel)
+	require.NotEmpty(t, res.Steps.Step3.SelectedModel)
+}
+
+func TestDryRunForceOffOverridesProfile(t *testing.T) {
+	cfg := dryRunProfileConfig(autorouter.ModeActive, "")
+	cfg.ForceOff = true
+	group := dryRunTestGroup("openai")
+	d := newDryRunForTest(t, cfg, group, &fakeDryRunCatalog{})
+	res, err := d.DryRun(context.Background(), autorouter.DryRunInput{
+		Prompt: "hello", GroupID: 7, Endpoint: "chat", Model: "auto:coding",
+	})
+	require.NoError(t, err)
+	require.Equal(t, autorouter.ModeOff, res.Mode)
+	require.Equal(t, autorouter.ModeOff, res.SimulatedMode)
+	require.False(t, res.Steps.Step3.Shadow.Active)
+	require.Equal(t, "passthrough", res.Steps.Step1.Path)
+	require.Equal(t, "mode_off", res.Steps.Step1.Reason)
+}

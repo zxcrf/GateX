@@ -1,6 +1,6 @@
 <template>
-  <section class="gx-card space-y-4 p-4" data-test="ar-tierpools">
-    <CardHeader :title="t('autoRouter.layer2.title')" :subtitle="t('autoRouter.layer2.help')" class="!mb-0" />
+  <section id="ar-step-1" class="gx-card space-y-4 p-4" data-test="ar-tierpools">
+    <CardHeader :title="t('autoRouter.step1.title')" :subtitle="t('autoRouter.step1.subtitle')" class="!mb-0" />
 
     <div class="grid grid-cols-1 gap-3 xl:grid-cols-3">
       <div
@@ -10,11 +10,14 @@
         :data-test="`ar-pool-${tier}`"
       >
         <div class="mb-2">
-          <h4 class="text-body font-medium text-fg">{{ t(`autoRouter.layer2.tier.${tier}`) }}</h4>
-          <p class="text-caption text-fg-muted">{{ t(`autoRouter.layer2.tierHint.${tier}`) }}</p>
+          <h4 class="text-body font-medium text-fg">
+            {{ t(`autoRouter.step1.tier.${tier}`) }}
+            <span class="ml-1 font-mono text-caption font-normal text-fg-muted">{{ tier }}</span>
+          </h4>
+          <p class="text-caption text-fg-muted">{{ t(`autoRouter.step1.tierHint.${tier}`) }}</p>
         </div>
 
-        <p class="mb-2 text-caption text-fg-muted">{{ t('autoRouter.layer2.dragHint') }}</p>
+        <p class="mb-2 text-caption text-fg-muted">{{ t('autoRouter.step1.dragHint') }}</p>
 
         <ol v-if="poolOf(tier).length" class="space-y-1.5">
           <li
@@ -48,7 +51,7 @@
             <span class="w-4 shrink-0 text-caption tabular-nums text-fg-muted">{{ index + 1 }}</span>
             <code class="min-w-0 flex-1 basis-24 break-all font-mono text-caption text-fg" data-test="ar-pool-code">{{ code }}</code>
 
-            <GxTooltip v-if="protocolsOf(code)" :content="t('autoRouter.layer2.protocolHint')" class="!ml-0 shrink-0">
+            <GxTooltip v-if="protocolsOf(code)" :content="t('autoRouter.step1.protocolHint')" class="!ml-0 shrink-0">
               <template #trigger>
                 <GxTag tone="neutral" class="cursor-help font-mono">{{ protocolsOf(code) }}</GxTag>
               </template>
@@ -87,7 +90,7 @@
             </div>
 
             <p v-if="!known(code)" class="w-full pl-6 text-caption text-warning-600" data-test="ar-pool-unknown">
-              {{ t('autoRouter.layer2.unknownModel') }}
+              {{ t('autoRouter.step1.unknownModel') }}
             </p>
           </li>
         </ol>
@@ -97,7 +100,7 @@
           class="rounded-md border border-dashed border-border px-3 py-6 text-center text-caption text-fg-muted"
           data-test="ar-pool-empty"
         >
-          {{ t('autoRouter.layer2.empty') }}
+          {{ t('autoRouter.step1.empty') }}
         </div>
 
         <div class="mt-2">
@@ -107,7 +110,7 @@
             :placeholder="t('autoRouter.action.addModel')"
             :disabled="poolOf(tier).length >= maxPoolModels"
             :searchable="true"
-            :aria-label="`${t('autoRouter.action.addModel')} · ${t(`autoRouter.layer2.tier.${tier}`)}`"
+            :aria-label="`${t('autoRouter.action.addModel')} · ${t(`autoRouter.step1.tier.${tier}`)}`"
             :data-test="`ar-pool-add-${tier}`"
             @update:model-value="(v) => addModel(tier, v)"
           />

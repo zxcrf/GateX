@@ -23,6 +23,10 @@ export type BiasPreset = (typeof BIAS_PRESETS)[number]
 export const ROUTING_MODES = ['dynamic', 'fixed'] as const
 export type RoutingMode = (typeof ROUTING_MODES)[number]
 
+/** Per-entry mode override: '' follows the global mode, 'shadow' observes this entry, 'active' serves it. */
+export const PROFILE_MODES = ['', 'shadow', 'active'] as const
+export type ProfileMode = (typeof PROFILE_MODES)[number]
+
 /** Where the effective configuration comes from. */
 export type ConfigSource = 'yaml' | 'db' | 'force_off'
 
@@ -56,6 +60,10 @@ export interface Profile {
   sticky: boolean
   tool_error_upgrade: boolean
   tier_overrides?: Partial<Record<Tier, string[]>>
+  /** '' follows the global mode; 'shadow' observes this entry; 'active' serves it. */
+  mode?: ProfileMode
+  /** This entry's shadow fallback; empty reuses the global one. */
+  shadow_fallback_model?: string
 }
 
 /** The business-policy layer the platform administrator edits (DBConfig). */
@@ -138,8 +146,30 @@ const normalConfig = (c: AutoRouterConfig | null | undefined): AutoRouterConfig 
   decision_service_url: c?.decision_service_url ?? null,
   decision_timeout_ms: c?.decision_timeout_ms ?? 250,
   tier_pools: { eco: poolOf(c?.tier_pools, 'eco'), balanced: poolOf(c?.tier_pools, 'balanced'), quality: poolOf(c?.tier_pools, 'quality') },
-  profiles: (c?.profiles ?? []).map((p) => ({ ...p, tier_overrides: p.tier_overrides ?? {} }))
+  profiles: (c?.profiles ?? []).map((p) => ({
+    ...p,
+    tier_overrides: p.tier_overrides ?? {},
+    mode: p.mode ?? '',
+    shadow_fallback_model: p.shadow_fallback_model ?? ''
+  }))
 })
+
+/** The mode an entry actually runs under: the global switch is the master gate, then the entry's override. */
+export function effectiveProfileMode(config: Pick<AutoRouterConfig, 'mode'>, profile: Pick<Profile, 'mode'>): Mode {
+  if (config.mode === 'off') return 'off'
+  if (profile.mode === 'shadow' || profile.mode === 'active') return profile.mode
+  return config.mode
+}
+
+/** The fallback a shadow entry forwards to: its own when set, else the global one. */
+export function effectiveShadowFallback(
+  config: Pick<AutoRouterConfig, 'shadow_fallback_model'>,
+  profile: Pick<Profile, 'shadow_fallback_model'>
+): string {
+  const own = (profile.shadow_fallback_model ?? '').trim()
+  if (own) return own
+  return (config.shadow_fallback_model ?? '').trim()
+}
 
 export async function getAutoRouterConfig(signal?: AbortSignal): Promise<AutoRouterState> {
   const state = (await http.get<AutoRouterState>(`${A}/config`, { signal })).data

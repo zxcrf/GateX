@@ -199,10 +199,10 @@ func (r *Router) Decide(ctx context.Context, in Input) (dec Decision, err error)
 	}()
 
 	req := ParseRequest(in.RequestedModel)
-	if r.cfg.Mode == ModeOff || req.Kind == KindPassthrough {
+	if r.cfg.ForceOff || r.cfg.Mode == ModeOff || req.Kind == KindPassthrough {
 		dec.SelectedModel = in.RequestedModel
 		dec.Path = "passthrough"
-		if r.cfg.Mode == ModeOff {
+		if r.cfg.ForceOff || r.cfg.Mode == ModeOff {
 			dec.Reason = "mode_off"
 		} else {
 			dec.Reason = "passthrough"
@@ -250,8 +250,8 @@ func (r *Router) decideFixed(ctx context.Context, profile Profile, req Request, 
 	if fallback {
 		dec.Reason = tierFallbackReason(tier, chosenTier)
 	}
-	if r.cfg.Mode == ModeShadow {
-		if err := r.applyShadow(ctx, &dec); err != nil {
+	if EffectiveProfileMode(r.cfg, profile) == ModeShadow {
+		if err := r.applyShadow(ctx, &dec, profile); err != nil {
 			return dec, err
 		}
 	}
@@ -262,7 +262,7 @@ func (r *Router) decideFixed(ctx context.Context, profile Profile, req Request, 
 // tier, tool floor, monotonic upgrade, tool-error escalation, final clamp and
 // tier-pool selection.
 func (r *Router) decideDynamic(ctx context.Context, in Input, profile Profile, now time.Time, dec Decision) (Decision, error) {
-	shadow := r.cfg.Mode == ModeShadow
+	shadow := EffectiveProfileMode(r.cfg, profile) == ModeShadow
 	key := SessionKey(in.APIKeyID, in.Signals, shadow, profile.ModelName, r.generation)
 	var st State
 	hasState := false
@@ -288,7 +288,7 @@ func (r *Router) decideDynamic(ctx context.Context, in Input, profile Profile, n
 			dec.Path = "sticky"
 			dec.Reason = "sticky"
 			if shadow {
-				if err := r.applyShadow(ctx, &dec); err != nil {
+				if err := r.applyShadow(ctx, &dec, profile); err != nil {
 					return dec, err
 				}
 			}
@@ -314,7 +314,7 @@ func (r *Router) decideDynamic(ctx context.Context, in Input, profile Profile, n
 			dec.Reason = "sticky_reselect:" + tierFallbackReason(origTier, tier)
 		}
 		if shadow {
-			if err := r.applyShadow(ctx, &dec); err != nil {
+			if err := r.applyShadow(ctx, &dec, profile); err != nil {
 				return dec, err
 			}
 		}
@@ -387,7 +387,7 @@ func (r *Router) decideDynamic(ctx context.Context, in Input, profile Profile, n
 	})
 
 	if shadow {
-		if err := r.applyShadow(ctx, &dec); err != nil {
+		if err := r.applyShadow(ctx, &dec, profile); err != nil {
 			return dec, err
 		}
 	}
@@ -565,10 +565,10 @@ func (r *Router) save(ctx context.Context, key string, st State) {
 	r.store.Save(ctx, key, st, r.cfg.Session.TTL)
 }
 
-// applyShadow replaces the selected model with the shadow fallback. The
-// underlying path is kept in Reason.
-func (r *Router) applyShadow(ctx context.Context, dec *Decision) error {
-	fb := strings.TrimSpace(r.cfg.ShadowFallbackModel)
+// applyShadow replaces the selected model with the profile's effective shadow
+// fallback. The underlying path is kept in Reason.
+func (r *Router) applyShadow(ctx context.Context, dec *Decision, profile Profile) error {
+	fb := EffectiveShadowFallback(r.cfg, profile)
 	if fb == "" {
 		return ErrNoCandidate
 	}

@@ -103,9 +103,16 @@ func (d *autoRouterDryRun) DryRun(ctx context.Context, in autorouter.DryRunInput
 		projected = true
 	}
 	saved := d.settings.Current()
+	if saved.ForceOff {
+		// force_off is the master switch: the simulation runs as off too.
+		saved.Mode = autorouter.ModeOff
+	}
 	simCfg, usedDraft, err := dryRunConfig(saved, in)
 	if err != nil {
 		return autorouter.DryRunResult{}, err
+	}
+	if saved.ForceOff {
+		simCfg.Mode = autorouter.ModeOff
 	}
 	useClassifier := in.UseClassifier == nil || *in.UseClassifier
 	var classifier autorouter.Classifier
@@ -157,8 +164,9 @@ func (d *autoRouterDryRun) DryRun(ctx context.Context, in autorouter.DryRunInput
 	res.Steps.Step3 = autorouter.DryRunStep3{
 		Profile: dec.Profile, SelectedModel: dec.SelectedModel, Tier: dec.Tier, Reason: dec.Reason,
 	}
-	if simCfg.Mode == autorouter.ModeShadow {
-		fallback := strings.TrimSpace(simCfg.ShadowFallbackModel)
+	profile, _ := simCfg.Profile(model)
+	if autorouter.EffectiveProfileMode(simCfg, profile) == autorouter.ModeShadow {
+		fallback := autorouter.EffectiveShadowFallback(simCfg, profile)
 		allowed, reason := ev.Evaluate(ctx, fallback)
 		res.Steps.Step3.Shadow = autorouter.DryRunShadow{
 			Active: true, ShadowSelected: dec.ShadowCandidate, FallbackModel: fallback,

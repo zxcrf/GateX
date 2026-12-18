@@ -321,7 +321,7 @@ func (c Config) Validate() error {
 	if err := validateTierPools(c.TierPools); err != nil {
 		return err
 	}
-	if err := validateProfiles(c.Profiles); err != nil {
+	if err := validateProfiles(c.Profiles, c.ShadowFallbackModel); err != nil {
 		return err
 	}
 	return nil

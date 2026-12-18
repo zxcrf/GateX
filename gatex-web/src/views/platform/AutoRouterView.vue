@@ -28,6 +28,8 @@
           :version="server.version"
           :classifier="server.classifier_health"
           :sandbox="server.sandbox_agent"
+          :mode="effectiveGlobalMode"
+          :force-off="server.source === 'force_off'"
           :dirty="dirty"
           :saving="saving"
           :reloading="state.loading.value"
@@ -70,6 +72,23 @@
           </GxAlert>
         </div>
 
+        <nav class="flex flex-wrap items-center gap-2" :aria-label="t('autoRouter.title')" data-test="ar-steps">
+          <button
+            v-for="(step, i) in stepNav"
+            :key="step.id"
+            type="button"
+            class="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-3 py-1 text-caption text-fg-muted transition-colors hover:border-brand-300 hover:text-fg"
+            :data-test="`ar-step-link-${i + 1}`"
+            @click="jump(step.id)"
+          >
+            <span class="inline-flex h-4 w-4 items-center justify-center rounded-full bg-brand-50 text-caption font-semibold text-brand-600">{{ i + 1 }}</span>
+            <span>{{ step.label }}</span>
+            <span v-if="step.extra" class="text-brand-600" data-test="ar-step3-shadow-count">{{ step.extra }}</span>
+          </button>
+        </nav>
+
+        <TierPoolsPanel :pools="draft.tier_pools" :catalog="catalogModels" @update:pools="onPoolsUpdate" />
+
         <AutoRouterGlobalPanel
           :config="draft"
           :catalog="catalogModels"
@@ -79,21 +98,22 @@
 
         <AutoRouterProfiles
           :profiles="draft.profiles"
+          :config="profileConfig"
           :max-profiles="maxProfiles"
           @create="openCreate"
           @edit="openEdit"
           @toggle="toggleProfile"
           @delete="deleteProfile"
+          @switch-shadow="switchShadow"
+          @switch-active="switchActive"
         />
-
-        <TierPoolsPanel :pools="draft.tier_pools" :catalog="catalogModels" @update:pools="onPoolsUpdate" />
       </template>
     </template>
 
     <AutoRouterSandboxDrawer
       :show="sandboxOpen"
       :config="draft ?? emptyConfig"
-      :server-mode="server?.config.mode ?? 'off'"
+      :server-mode="effectiveGlobalMode"
       :sandbox="server?.sandbox_agent ?? { enabled: false, reason: 'disabled' }"
       :context="sandboxContext"
       @close="sandboxOpen = false"
@@ -105,6 +125,8 @@
       :editing="drawer.editing"
       :profiles="draft?.profiles ?? []"
       :global-bias="draft?.bias ?? 'balanced'"
+      :global-mode="draft?.mode ?? 'off'"
+      :global-fallback="draft?.shadow_fallback_model ?? ''"
       :catalog="catalogModels"
       @close="drawer.open = false"
       @submit="onProfileSubmit"
@@ -132,6 +154,7 @@ import {
   parseWarning,
   putAutoRouterConfig,
   type AutoRouterConfig,
+  type Mode,
   type Profile,
   type Tier
 } from '@/api/autoRouter'
@@ -147,7 +170,7 @@ import ProfileDrawer from './auto-router/ProfileDrawer.vue'
 import TierPoolsPanel from './auto-router/TierPoolsPanel.vue'
 
 /**
- * 智能路由（平台管理员）：auto / auto:<策略> 的分档规则与三档候选池。
+ * 智能路由（平台管理员）：按管理员心智分三步 —— 1 配三档模型池 → 2 选生效方式 → 3 按需定制对外入口。
  * 页面同时持有「服务端快照」与「编辑中草稿」，任何改动只进草稿，由顶部保存按钮统一 PUT（带乐观锁版本号）。
  */
 const { t, te } = useI18n()
@@ -175,6 +198,35 @@ const initialLoading = computed(
 const catalogEmpty = computed(
   () => !catalog.loading.value && !catalog.error.value && catalogModels.value.length === 0
 )
+
+/** The effective global mode: force_off is the master switch. */
+const effectiveGlobalMode = computed<Mode>(() => {
+  if (server.value?.source === 'force_off') return 'off'
+  return draft.value?.mode ?? 'off'
+})
+
+/** The draft with the effective global mode (force_off folded into off) for the entry table. */
+const profileConfig = computed<AutoRouterConfig>(() => ({ ...(draft.value ?? emptyConfig), mode: effectiveGlobalMode.value }))
+
+/** Entries explicitly in local shadow (for the step 3 summary). */
+const localShadowCount = computed(
+  () => (draft.value?.profiles ?? []).filter((p) => p.enabled && p.mode === 'shadow' && effectiveGlobalMode.value !== 'off').length
+)
+
+const stepNav = computed(() => [
+  { id: 'ar-step-1', label: t('autoRouter.steps.step1'), extra: '' },
+  { id: 'ar-step-2', label: t('autoRouter.steps.step2'), extra: '' },
+  {
+    id: 'ar-step-3',
+    label: t('autoRouter.steps.step3'),
+    extra: localShadowCount.value ? t('autoRouter.steps.step3Shadow', { count: localShadowCount.value }) : ''
+  }
+])
+
+function jump(id: string): void {
+  const el = document.getElementById(id)
+  el?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
+}
 
 /* ---- 草稿与服务端快照的比对 ---- */
 
@@ -252,7 +304,7 @@ const warningItems = computed(() => {
       out.push(t('autoRouter.alert.warning.unknown', { warning: w }))
       continue
     }
-    const tierKey = `autoRouter.layer2.tier.${arg}`
+    const tierKey = `autoRouter.step1.tier.${arg}`
     out.push(t(key, { tier: te(tierKey) ? t(tierKey) : arg }))
   }
   return out
@@ -332,7 +384,7 @@ async function reload(): Promise<void> {
   toast.success(t('autoRouter.toast.reloaded'))
 }
 
-/* ---- 策略 ---- */
+/* ---- 入口 ---- */
 
 const drawer = reactive<{ open: boolean; editing: Profile | null }>({ open: false, editing: null })
 
@@ -364,6 +416,34 @@ function onProfileSubmit(profile: Profile): void {
   else d.profiles.push(profile)
   drawer.open = false
   drawer.editing = null
+}
+
+/**
+ * 一键切影子：全局已有兜底模型时直接切入局部影子；全局没有兜底模型时打开编辑抽屉，
+ * 引导选择本入口的兜底模型，避免落入无效草稿。
+ */
+function switchShadow(p: Profile): void {
+  const d = draft.value
+  if (!d) return
+  const globalFallback = (d.shadow_fallback_model ?? '').trim()
+  if (!globalFallback) {
+    openEdit(p)
+    return
+  }
+  const target = d.profiles.find((x) => x.id === p.id)
+  if (target) target.mode = 'shadow'
+}
+
+/**
+ * 一键转正式：全局在影子观察时把本入口设为局部正式分流（局部放量）；
+ * 全局已正式启用时清掉本入口的覆盖，恢复跟随全局。
+ */
+function switchActive(p: Profile): void {
+  const d = draft.value
+  if (!d) return
+  const target = d.profiles.find((x) => x.id === p.id)
+  if (!target) return
+  target.mode = d.mode === 'shadow' ? 'active' : ''
 }
 
 function onPoolsUpdate(pools: Partial<Record<Tier, string[]>>): void {

@@ -1,9 +1,27 @@
 <template>
-  <section class="gx-card flex flex-wrap items-center gap-x-6 gap-y-3 px-4 py-3" data-test="ar-status">
-    <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-5 gap-y-2 text-caption">
+  <section class="gx-card space-y-3 px-4 py-3" data-test="ar-status">
+    <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+      <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1">
+        <h2 class="text-title font-semibold text-fg">{{ t('autoRouter.title') }}</h2>
+        <GxTag :tone="statusTone" data-test="ar-status-badge">{{ statusText }}</GxTag>
+        <span class="text-caption text-fg-muted">{{ t('autoRouter.subtitle') }}</span>
+      </div>
+
+      <div class="ml-auto flex shrink-0 flex-wrap items-center gap-2">
+        <GxButton data-test="ar-sandbox-open" @click="emit('open-sandbox')">
+          <template #icon><GxIcon name="play" size="14px" /></template>
+          {{ t('autoRouter.header.testRoute') }}
+        </GxButton>
+        <GxButton variant="primary" :disabled="!dirty || saving || conflict || invalid" :loading="saving" data-test="ar-save" @click="emit('save')">
+          {{ saving ? t('autoRouter.header.saving') : t('autoRouter.header.save') }}
+        </GxButton>
+      </div>
+    </div>
+
+    <div class="flex flex-wrap items-center gap-x-5 gap-y-2 text-caption">
       <span class="inline-flex items-center gap-1.5" data-test="ar-source">
         <span class="text-fg-muted">{{ t('autoRouter.source.label') }}</span>
-        <GxTag :tone="source === 'force_off' ? 'warning' : 'neutral'">{{ t(`autoRouter.source.${source}`) }}</GxTag>
+        <GxTag :tone="source === 'force_off' ? 'warning' : 'neutral'">{{ sourceText }}</GxTag>
       </span>
 
       <span class="tabular-nums text-fg-muted" data-test="ar-version">{{ t('autoRouter.status.version', { version }) }}</span>
@@ -25,20 +43,9 @@
         </GxTag>
         <span v-if="!sandbox.enabled && sandboxReasonText" class="text-fg-muted">{{ sandboxReasonText }}</span>
       </span>
-    </div>
 
-    <div class="ml-auto flex shrink-0 flex-wrap items-center gap-2">
-      <!-- force_off still saves, but the runtime ignores it: say so next to the button. -->
-      <GxTag v-if="source === 'force_off'" tone="warning">{{ t('autoRouter.alert.forceOffTitle') }}</GxTag>
-      <GxButton data-test="ar-sandbox-open" @click="emit('open-sandbox')">
-        <template #icon><GxIcon name="play" size="14px" /></template>
-        {{ t('autoRouter.sandbox.entry') }}
-      </GxButton>
-      <GxButton :disabled="saving" :loading="reloading" data-test="ar-reload" @click="emit('reload')">
-        {{ t('autoRouter.action.reload') }}
-      </GxButton>
-      <GxButton variant="primary" :disabled="!dirty || saving || conflict || invalid" :loading="saving" data-test="ar-save" @click="emit('save')">
-        {{ saving ? t('autoRouter.action.saving') : t('autoRouter.action.save') }}
+      <GxButton class="ml-auto" size="sm" :disabled="saving" :loading="reloading" data-test="ar-reload" @click="emit('reload')">
+        {{ t('autoRouter.header.reload') }}
       </GxButton>
     </div>
   </section>
@@ -47,19 +54,22 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { ClassifierHealth, ClassifierStatus, ConfigSource, SandboxAgentStatus } from '@/api/autoRouter'
+import type { ClassifierHealth, ClassifierStatus, ConfigSource, Mode, SandboxAgentStatus } from '@/api/autoRouter'
 import { GxButton, GxTag, GxTooltip } from '@/components/base'
 import { GxIcon } from '@/components/icons'
 
 /**
- * 智能路由页顶部的状态条：配置来源 / 版本 / 分类服务健康 / 调优沙箱，以及保存与刷新。
- * 只展示与转发意图，配置数据由页面持有。
+ * 智能路由页头：标题 + 当前状态徽标 + 一句话说明，右侧「测试路由 / 保存配置」；
+ * 次行弱化展示配置来源、分类服务、AI 调优助手与刷新。
  */
 const props = defineProps<{
   source: ConfigSource
   version: number
   classifier: ClassifierHealth
   sandbox: SandboxAgentStatus
+  /** The effective global mode (force_off already folded into off). */
+  mode: Mode
+  forceOff: boolean
   dirty: boolean
   saving: boolean
   reloading: boolean
@@ -102,5 +112,22 @@ const sandboxReasonText = computed(() => {
   if (!reason) return ''
   const key = `autoRouter.status.sandboxReason.${reason}`
   return te(key) ? t(key) : reason
+})
+
+const sourceText = computed(() => {
+  if (props.source === 'db') return `${t('autoRouter.source.db')} ${t('autoRouter.status.version', { version: props.version })}`
+  return t(`autoRouter.source.${props.source}`)
+})
+
+const statusText = computed(() => {
+  if (props.forceOff) return t('autoRouter.header.status.force_off')
+  return t(`autoRouter.header.status.${props.mode}`)
+})
+
+const statusTone = computed<'neutral' | 'success' | 'warning' | 'brand'>(() => {
+  if (props.forceOff) return 'warning'
+  if (props.mode === 'active') return 'success'
+  if (props.mode === 'shadow') return 'brand'
+  return 'neutral'
 })
 </script>

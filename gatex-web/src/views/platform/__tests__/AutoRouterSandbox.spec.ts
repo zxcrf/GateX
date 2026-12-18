@@ -4,6 +4,7 @@ import { cleanup } from '@/components/base/__tests__/real'
 import * as tokenRefresh from '@/api/tokenRefresh'
 import * as storage from '@/session/storage'
 import { resetAutoRouterData, setMockAutoRouterState } from '@/api/mock/autoRouterData'
+import { getAutoRouterConfig, putAutoRouterConfig } from '@/api/autoRouter'
 import AutoRouterView from '../AutoRouterView.vue'
 import { $, $$, captureRequests, click, mountView, pickOption, setInput, spyConsole, waitFor } from '../../team/__tests__/helpers'
 
@@ -65,7 +66,7 @@ describe('AutoRouter sandbox · Tab A (dry-run)', () => {
 
     expect($('[data-test=ar-run-step1]')).not.toBeNull()
     expect(text('[data-test=ar-run-path]')).toContain('启发式规则')
-    expect(text('[data-test=ar-run-tier]')).toContain('均衡')
+    expect(text('[data-test=ar-run-tier]')).toContain('均衡档')
     expect(text('[data-test=ar-run-latency]')).toContain('ms')
     expect($$('[data-test=ar-run-candidate]')).toHaveLength(2)
     expect(text('[data-test=ar-run-selected]')).toBe('gpt-4o')
@@ -118,7 +119,27 @@ describe('AutoRouter sandbox · Tab A (dry-run)', () => {
     await flushPromises()
     click($('[data-test=ar-run-submit]'))
     await waitFor(() => !!$('[data-test=ar-run-shadow]'))
-    expect(text('[data-test=ar-run-shadow]')).toContain('影子模式对比')
+    expect(text('[data-test=ar-run-shadow-kind]')).toContain('影子观察（跟随全局）')
+  })
+
+  it('marks a local shadow entry in the result', async () => {
+    await mount(async () => {
+      const state = await getAutoRouterConfig()
+      const cfg = {
+        ...state.config,
+        profiles: state.config.profiles.map((p) => (p.model_name === 'auto' ? { ...p, mode: 'shadow' as const, shadow_fallback_model: 'gpt-4o' } : p))
+      }
+      await putAutoRouterConfig(cfg, state.version)
+    })
+    await openSandbox()
+    fillDryRun()
+    await flushPromises()
+    click($('[data-test=ar-run-submit]'))
+    await waitFor(() => !!$('[data-test=ar-run-shadow]'))
+    expect(text('[data-test=ar-run-shadow-kind]')).toContain('局部影子观察（仅本入口）')
+    expect(text('[data-test=ar-run-shadow]')).toContain('gpt-4o')
+    // The mode tag shows the entry's effective mode, not the global one.
+    expect(text('[data-test=ar-run-simulated-mode]')).toBe('shadow')
   })
 
   it('refuses an empty group or prompt without calling the API', async () => {

@@ -33,7 +33,9 @@ const defaultProfiles = (): Profile[] => [
     fixed_tier: '',
     sticky: true,
     tool_error_upgrade: true,
-    tier_overrides: {}
+    tier_overrides: {},
+    mode: '',
+    shadow_fallback_model: ''
   },
   {
     id: 'preset-eco',
@@ -49,7 +51,9 @@ const defaultProfiles = (): Profile[] => [
     fixed_tier: 'eco',
     sticky: false,
     tool_error_upgrade: false,
-    tier_overrides: {}
+    tier_overrides: {},
+    mode: '',
+    shadow_fallback_model: ''
   },
   {
     id: 'preset-balanced',
@@ -65,7 +69,9 @@ const defaultProfiles = (): Profile[] => [
     fixed_tier: 'balanced',
     sticky: false,
     tool_error_upgrade: false,
-    tier_overrides: {}
+    tier_overrides: {},
+    mode: '',
+    shadow_fallback_model: ''
   },
   {
     id: 'preset-quality',
@@ -81,7 +87,9 @@ const defaultProfiles = (): Profile[] => [
     fixed_tier: 'quality',
     sticky: false,
     tool_error_upgrade: false,
-    tier_overrides: {}
+    tier_overrides: {},
+    mode: '',
+    shadow_fallback_model: ''
   }
 ]
 
@@ -178,6 +186,18 @@ export function autoRouterRoutes(ctx: AutoRouterCtx): Record<string, Handler> {
         const rank: Record<string, number> = { eco: 0, balanced: 1, quality: 2 }
         if ((rank[p.min_tier] ?? 0) > (rank[p.max_tier] ?? 0)) invalid('config.profiles', 'min_tier > max_tier')
       }
+      if (p.mode && p.mode !== 'shadow' && p.mode !== 'active') invalid('config.profiles', 'illegal profile mode')
+      const ownFb = String(p.shadow_fallback_model ?? '').trim()
+      if (ownFb && (ownFb === 'auto' || ownFb.startsWith('auto:'))) {
+        invalid('config.profiles', 'shadow_fallback_model must not be an auto model')
+      }
+      if (p.enabled && p.mode === 'shadow') {
+        const globalFb = String(c.shadow_fallback_model ?? '').trim()
+        if (!ownFb && !globalFb) invalid('config.profiles', 'shadow mode requires shadow_fallback_model')
+        if (globalFb && (globalFb === 'auto' || globalFb.startsWith('auto:'))) {
+          invalid('config.profiles', 'shadow_fallback_model must not be an auto model')
+        }
+      }
     }
     for (const tier of ['eco', 'balanced', 'quality'] as Tier[]) {
       const pool = c.tier_pools?.[tier] ?? []
@@ -258,6 +278,9 @@ function dryRun(body: unknown, fail: AutoRouterCtx['fail']): DryRunResult {
   const tier: Tier = model === 'auto' ? 'balanced' : ((String(model).split(':')[1] as Tier) || 'balanced')
   const pool = cfg.tier_pools?.[tier] ?? []
   const profile = (cfg.profiles ?? []).find((p) => p.model_name === model)
+  // The entry's own mode overrides the global one; the global off is the master gate.
+  const profileMode = profile?.mode === 'shadow' || profile?.mode === 'active' ? profile.mode : ''
+  const effectiveMode = mode === 'off' ? 'off' : profileMode || mode
 
   const step2 = pool.map((code) => {
     const platform = catalog.find((m) => m.code === code)?.platform ?? ''
@@ -289,15 +312,15 @@ function dryRun(body: unknown, fail: AutoRouterCtx['fail']): DryRunResult {
       step2,
       step3: {
         profile: profile?.id,
-        selected_model: mode === 'off' ? '' : selected,
+        selected_model: effectiveMode === 'off' ? '' : selected,
         tier,
-        reason: mode === 'off' ? 'passthrough' : selected ? 'ok' : 'no_candidate'
+        reason: effectiveMode === 'off' ? 'passthrough' : selected ? 'ok' : 'no_candidate'
       }
     },
     warnings: []
   }
-  if (mode === 'shadow') {
-    const fallback = String(cfg.shadow_fallback_model ?? '')
+  if (effectiveMode === 'shadow') {
+    const fallback = String(profile?.shadow_fallback_model ?? '').trim() || String(cfg.shadow_fallback_model ?? '').trim()
     result.steps.step3.shadow = {
       active: true,
       shadow_selected: selected,

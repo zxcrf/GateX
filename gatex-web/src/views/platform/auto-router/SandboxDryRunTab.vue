@@ -153,7 +153,7 @@
           <GxTag v-if="result.public_group_projected" tone="neutral" data-test="ar-run-projected">
             {{ t('autoRouter.sandbox.dryRun.projected') }}
           </GxTag>
-          <GxTag tone="neutral" data-test="ar-run-simulated-mode">{{ result.simulated_mode }}</GxTag>
+          <GxTag tone="neutral" data-test="ar-run-simulated-mode">{{ effectiveModeLabel }}</GxTag>
         </div>
 
         <GxAlert v-if="result.error" type="warning" data-test="ar-run-result-error">{{ result.error }}</GxAlert>
@@ -234,7 +234,9 @@
           class="rounded-lg border border-border bg-surface-2 p-3"
           data-test="ar-run-shadow"
         >
-          <h4 class="mb-2 text-body font-medium text-fg">{{ t('autoRouter.sandbox.dryRun.shadowTitle') }}</h4>
+          <h4 class="mb-2 text-body font-medium text-fg" data-test="ar-run-shadow-kind">
+            {{ shadowIsLocal ? t('autoRouter.sandbox.dryRun.shadowLocal') : t('autoRouter.sandbox.dryRun.shadowGlobal') }}
+          </h4>
           <dl class="grid grid-cols-1 gap-x-4 gap-y-1.5 text-caption sm:grid-cols-2">
             <div class="flex gap-1.5">
               <dt class="shrink-0 text-fg-muted">{{ t('autoRouter.sandbox.dryRun.shadowSelected') }}</dt>
@@ -278,6 +280,7 @@ import {
   MODES,
   REJECT_REASONS,
   dryRunAutoRouter,
+  effectiveProfileMode,
   parseWarning,
   type AutoRouterConfig,
   type DryRunInput,
@@ -383,7 +386,7 @@ const pathLabel = computed(() => {
 
 function tierLabel(tier?: Tier): string {
   if (!tier) return '—'
-  const key = `autoRouter.layer2.tier.${tier}`
+  const key = `autoRouter.step1.tier.${tier}`
   return te(key) ? t(key) : tier
 }
 
@@ -406,10 +409,23 @@ const warningTexts = computed(() => {
       out.push(t('autoRouter.alert.warning.unknown', { warning: w }))
       continue
     }
-    const tierKey = `autoRouter.layer2.tier.${arg}`
+    const tierKey = `autoRouter.step1.tier.${arg}`
     out.push(t(key, { tier: te(tierKey) ? t(tierKey) : arg }))
   }
   return out
+})
+
+/** The mode the tested entry actually ran under (its own override over the simulated global mode). */
+const effectiveModeLabel = computed(() => {
+  if (!result.value) return ''
+  const p = props.config.profiles.find((x) => x.model_name === form.model)
+  return effectiveProfileMode({ mode: result.value.simulated_mode }, p ?? { mode: '' })
+})
+
+/** Whether the tested entry is in local shadow (its own mode) or follows the global shadow. */
+const shadowIsLocal = computed(() => {
+  const p = props.config.profiles.find((x) => x.model_name === form.model)
+  return p?.mode === 'shadow'
 })
 
 const scoreItems = computed(() =>

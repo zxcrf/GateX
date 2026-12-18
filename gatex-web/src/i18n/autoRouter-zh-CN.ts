@@ -5,24 +5,24 @@ export const autoRouterApiErrors = {
 
 export default {
   title: '智能路由',
-  subtitle: '管理对外虚拟模型 auto / auto:<profile> 的路由策略与三档候选池',
+  subtitle: '业务方传 model: "auto"，由平台按问题难度自动选模',
 
   source: {
     label: '配置来源',
-    yaml: '部署配置（YAML）',
-    db: '平台配置（数据库）',
-    force_off: '强制关闭（YAML force_off）'
+    yaml: '部署默认',
+    db: '平台配置',
+    force_off: '强制关闭（部署配置）'
   },
 
   status: {
-    version: '版本 v{version}',
+    version: 'v{version}',
     classifier: '分类服务',
     classifierUnconfigured: '未配置',
     classifierUnknown: '探测中',
     classifierHealthy: '正常',
     classifierUnhealthy: '不可用',
     classifierLatency: '{ms} ms',
-    sandbox: '调优沙箱',
+    sandbox: 'AI 调优助手',
     sandboxOn: '已启用',
     sandboxOff: '未启用',
     sandboxReason: {
@@ -31,6 +31,191 @@ export default {
       no_llm: '缺少 LLM 通道配置',
       init_failed: '初始化失败，请查看服务端日志'
     }
+  },
+
+  header: {
+    status: {
+      off: '已关闭',
+      shadow: '影子观察中',
+      active: '已正式启用',
+      force_off: '已强制关闭'
+    },
+    testRoute: '测试路由',
+    save: '保存配置',
+    saving: '保存中…',
+    reload: '刷新'
+  },
+
+  steps: {
+    step1: '放好三档模型池',
+    step2: '选择生效方式',
+    step3: '按需定制对外入口',
+    step3Shadow: '{count} 个入口局部影子观察',
+    jump: '跳到步骤 {n}'
+  },
+
+  step1: {
+    title: '1 配置三档模型池',
+    subtitle: '智能路由按问题难度将请求分到三档之一，每档按从上到下的顺序优先选用第一个可用模型。',
+    tier: {
+      eco: '经济档',
+      balanced: '均衡档',
+      quality: '高质量档'
+    },
+    tierHint: {
+      eco: '简单问答 / 低成本',
+      balanced: '日常主力',
+      quality: '复杂推理 / 长文本'
+    },
+    dragHint: '拖拽排序，或使用右侧上移 / 下移按钮',
+    empty: '该档位还没有候选模型',
+    unknownModel: '目录中找不到该模型（仍会保存）',
+    protocolHint: '静态协议提示，最终以测试路由结果为准',
+    addModel: '添加模型'
+  },
+
+  step2: {
+    title: '2 选择生效方式',
+    subtitle: '决定智能路由现在怎么工作；不确定时先开影子观察，线上零风险。',
+    mode: {
+      off: {
+        title: '关闭',
+        desc: '暂停智能路由，调用 auto 将返回不可用。'
+      },
+      shadow: {
+        title: '影子观察',
+        badge: '推荐先开',
+        desc: '照常算分并记日志，实际请求全部发给下方指定的兜底模型，线上零风险。'
+      },
+      active: {
+        title: '正式启用',
+        desc: '按上方三档模型池与规则真实分流。'
+      }
+    },
+    shadowFallback: '影子观察兜底模型',
+    shadowFallbackHint: '观察期间所有请求实际转发给该模型；不能是 auto 系列。',
+    shadowFallbackPlaceholder: '选择或输入模型 code',
+    shadowFallbackRequired: '影子观察必须填写兜底模型',
+    shadowFallbackAuto: '兜底模型不能是 auto 系列',
+    bias: '默认路由偏好',
+    biasHint: '当前偏好：{bias}。动态分档的默认倾向，单个入口可单独覆盖。',
+    advancedToggle: '高级参数（默认值已适配大多数场景）',
+    advancedToggleHide: '收起高级参数',
+    advanced: {
+      toolFloor: '带工具调用时的最低档位',
+      toolFloorHint: '带工具的请求至少落到该档位',
+      decisionServiceUrl: '分类服务地址',
+      decisionServiceUrlPlaceholder: 'http://decision-service:8000',
+      decisionTimeoutMs: '分类超时（毫秒）',
+      sessionTtlSec: '会话粘滞 TTL（秒）',
+      exposeInModelsList: '在模型列表中展示 auto 系列',
+      allowTierFallback: '允许档位回退',
+      explicitTierFallback: '显式档位回退',
+      toolErrorUpgrade: '工具报错时升档',
+      rangeError: '取值范围 {min}–{max}'
+    }
+  },
+
+  step3: {
+    title: '3 对外路由入口（可选定制）',
+    subtitle: '大多数场景直接用默认 auto 即可；需要为特定业务限定档位范围（如 auto:coding）时再新建入口。',
+    relation: '业务传 model: "auto:coding" → 下方入口限定档位范围 → 从步骤 1 对应模型池按顺序选出真实模型',
+    col: {
+      entry: '入口',
+      mode: '生效方式',
+      range: '档位范围',
+      flags: '特性',
+      enabled: '状态',
+      actions: '操作'
+    },
+    kind: {
+      main: '主入口',
+      preset: '预置快捷',
+      custom: '自定义场景'
+    },
+    mode: {
+      active: '正式分流',
+      shadowLocal: '局部影子观察',
+      shadowGlobal: '影子观察（跟随全局）',
+      off: '总闸已关闭',
+      disabled: '已停用'
+    },
+    shadowFallback: '兜底：{model}',
+    shadowFallbackGlobal: '兜底：跟随全局',
+    switchShadow: '切影子',
+    switchActive: '转正式',
+    edit: '编辑',
+    delete: '删除',
+    create: '新建入口',
+    empty: '还没有对外入口',
+    builtinTag: '内置',
+    disabledTag: '已停用',
+    range: '{min} → {max}',
+    fixedAt: '固定 {tier}',
+    flags: {
+      sticky: '会话粘滞',
+      escalation: '工具报错升档'
+    },
+    deleteTitle: '删除对外入口',
+    deleteMessage: '入口「{name}」将被永久删除，调用该虚拟模型名的请求会返回 404。确定继续吗？',
+    deleteBlockedBuiltin: '主入口不可删除',
+    disableBlockedBuiltin: '主入口不可停用',
+  },
+
+  drawer: {
+    createTitle: '新建对外入口',
+    editTitle: '编辑对外入口「{name}」',
+    basicSection: '基本信息',
+    routingSection: '选档规则',
+    launchSection: '本入口上线方式（局部灰度）',
+    launchHelp: '只影响这个入口；全局总闸关闭时仍然不生效。',
+    launch: {
+      follow: '跟随全局',
+      followHint: '使用步骤 2 选择的生效方式',
+      shadow: '仅本入口影子观察',
+      shadowHint: '只观察这个入口，实际请求转发给兜底模型',
+      active: '仅本入口正式分流',
+      activeHint: '即使全局在影子观察，这个入口也正式分流'
+    },
+    fallback: '本入口兜底模型',
+    fallbackHint: '留空则复用全局兜底模型；全局也没有时必填。',
+    fallbackPlaceholder: '选择或输入模型 code',
+    fallbackRequired: '全局没有兜底模型时，本入口必须填写兜底模型',
+    fallbackAuto: '兜底模型不能是 auto 系列',
+    advancedToggle: '高级选项',
+    advancedToggleHide: '收起高级选项',
+    id: '入口标识',
+    idPlaceholder: '例如 coding',
+    idHint: '小写字母或数字开头，可含 - 和 _，最多 32 个字符',
+    modelName: '虚拟模型名',
+    modelNameHint: '对外暴露的名字，形如 auto:coding',
+    label: '显示名称',
+    labelPlaceholder: '例如 编码',
+    description: '用途说明',
+    descriptionPlaceholder: '这个入口适合什么请求',
+    enabled: '启用',
+    routingMode: '选档规则',
+    routingModeDynamic: '自动按难度分档',
+    routingModeFixed: '固定使用某一档',
+    bias: '倾向预设',
+    biasInherit: '跟随全局（{bias}）',
+    biasPreset: {
+      cost: '省钱优先',
+      balanced: '均衡',
+      quality: '质量优先'
+    },
+    minTier: '保底档位',
+    maxTier: '封顶档位',
+    fixedTier: '固定档位',
+    sticky: '会话粘滞（工具轮复用上次选择的模型）',
+    toolErrorUpgrade: '工具报错时升档',
+    overrideSection: '局部模型池覆写（可选）',
+    overrideHelp: '非空时整档替换全局候选池；留空则复用全局配置。',
+    overrideEmpty: '未覆写，复用全局候选池',
+    rangeError: '保底档位不能高于封顶档位',
+    slugError: '入口标识只能使用小写字母、数字、- 和 _，且以字母或数字开头',
+    duplicateError: '入口标识或虚拟模型名重复',
+    profileLimit: '最多只能配置 {max} 个入口'
   },
 
   alert: {
@@ -43,8 +228,8 @@ export default {
     saveFix: '保存修复',
     warningsTitle: '配置提示（不影响保存）',
     warning: {
-      pool_empty: '{tier} 档位的候选池为空，路由到该档位时将没有可用模型',
-      pool_missing_anthropic: '{tier} 档位没有 Anthropic 平台的模型，/v1/messages 请求可能找不到兼容模型',
+      pool_empty: '{tier}的候选池为空，路由到该档位时将没有可用模型',
+      pool_missing_anthropic: '{tier}没有 Anthropic 平台的模型，/v1/messages 请求可能找不到兼容模型',
       db_config_corrupt: '数据库中的配置已损坏，当前展示的是回退配置',
       force_off_active: '部署配置强制关闭了智能路由，保存后不会生效',
       unknown: '{warning}'
@@ -56,7 +241,7 @@ export default {
     saving: '保存中…',
     reload: '刷新',
     discard: '放弃修改',
-    addProfile: '新建策略',
+    addProfile: '新建入口',
     editProfile: '编辑',
     deleteProfile: '删除',
     addModel: '添加模型',
@@ -72,138 +257,19 @@ export default {
     leave: '离开'
   },
 
-  global: {
-    title: '全局运行设置',
-    help: '控制智能路由的运行模式、分类服务与全局默认倾向；保存后立即生效（force_off 除外）。',
-    commonSection: '常用',
-    advancedSection: '分类服务与进阶',
-    advancedToggle: '展开进阶设置',
-    advancedToggleHide: '收起进阶设置',
-    mode: '运行模式',
-    modeHint: 'off 关闭；shadow 只记录不切换；active 实际按策略路由',
-    modeOption: {
-      off: '关闭（off）',
-      shadow: '影子（shadow）',
-      active: '启用（active）'
-    },
-    shadowFallback: '影子回退模型',
-    shadowFallbackHint: 'shadow 模式下实际使用的模型，不能是 auto 系列',
-    shadowFallbackPlaceholder: '选择或输入模型 code',
-    bias: '全局倾向',
-    biasHint: '动态分档的默认倾向；策略可单独覆盖',
-    toolFloor: '工具调用最低档',
-    toolFloorHint: '带工具的请求至少落到该档位',
-    decisionServiceUrl: '分类服务地址',
-    decisionServiceUrlPlaceholder: 'http://decision-service:8000',
-    decisionTimeoutMs: '分类超时（毫秒）',
-    sessionTtlSec: '会话粘滞 TTL（秒）',
-    exposeInModelsList: '在模型列表中展示 auto 系列',
-    allowTierFallback: '允许档位回退',
-    explicitTierFallback: '显式档位回退',
-    toolErrorUpgrade: '工具报错时升档',
-    rangeError: '取值范围 {min}–{max}',
-    shadowRequired: 'shadow 模式必须填写回退模型',
-    shadowAuto: '回退模型不能是 auto 系列'
-  },
-
-  layer1: {
-    title: '第一层 · 路由策略（Profiles）',
-    help: "每个策略对外暴露为一个虚拟模型名：auto 为动态分档，auto:{'<slug>'} 为自定义策略。内置 auto 不可删除或停用。",
-    empty: '还没有路由策略',
-    builtinTag: '内置',
-    disabledTag: '已停用',
-    col: {
-      policy: '策略',
-      mode: '分档方式',
-      range: '档位范围',
-      flags: '特性',
-      enabled: '状态'
-    },
-    mode: {
-      dynamic: '动态分档',
-      fixed: '固定单档'
-    },
-    range: '{min} → {max}',
-    fixedAt: '固定 {tier}',
-    flags: {
-      sticky: '会话粘滞',
-      escalation: '工具报错升档'
-    },
-    deleteTitle: '删除路由策略',
-    deleteMessage: '策略「{name}」将被永久删除，调用该虚拟模型名的请求会返回 404。确定继续吗？',
-    deleteBlockedBuiltin: '内置策略不可删除',
-    disableBlockedBuiltin: '内置策略不可停用'
-  },
-
-  layer2: {
-    title: '第二层 · 全局三档候选池（Tier Pools）',
-    help: '每个档位按顺序尝试候选模型。拖拽或使用上移 / 下移调整优先级；策略的局部覆写池留空时复用这里的配置。',
-    tier: {
-      eco: '经济（eco）',
-      balanced: '均衡（balanced）',
-      quality: '高质量（quality）'
-    },
-    tierHint: {
-      eco: '低成本、短请求',
-      balanced: '常规对话与轻量编码',
-      quality: '复杂推理与长上下文'
-    },
-    empty: '该档位还没有候选模型',
-    dragHint: '拖拽排序，或使用右侧上移 / 下移按钮',
-    unknownModel: '目录中找不到该模型（仍会保存）',
-    protocolHint: '静态协议提示，最终以 Dry-Run 结果为准'
-  },
-
-  form: {
-    createTitle: '新建路由策略',
-    editTitle: '编辑路由策略「{name}」',
-    basicSection: '基本信息',
-    routingSection: '分档规则',
-    overrideSection: '局部候选池覆写（可选）',
-    overrideHelp: '非空时整档替换全局候选池；留空则复用全局配置。',
-    overrideEmpty: '未覆写，复用全局候选池',
-    id: '策略标识',
-    idPlaceholder: '例如 coding',
-    idHint: '小写字母或数字开头，可含 - 和 _，最多 32 个字符',
-    modelName: '虚拟模型名',
-    modelNameHint: '对外暴露的名字，形如 auto:coding',
-    label: '显示名称',
-    labelPlaceholder: '例如 编码',
-    description: '说明',
-    descriptionPlaceholder: '这个策略适合什么请求',
-    enabled: '启用',
-    routingMode: '分档方式',
-    bias: '倾向预设',
-    biasInherit: '跟随全局（{bias}）',
-    biasPreset: {
-      cost: '成本优先',
-      balanced: '均衡',
-      quality: '质量优先'
-    },
-    minTier: '保底档位',
-    maxTier: '封顶档位',
-    fixedTier: '固定档位',
-    sticky: '会话粘滞（工具轮复用上次选择的模型）',
-    toolErrorUpgrade: '工具报错时升档',
-    rangeError: '保底档位不能高于封顶档位',
-    slugError: '策略标识只能使用小写字母、数字、- 和 _，且以字母或数字开头',
-    duplicateError: '策略标识或虚拟模型名重复',
-    profileLimit: '最多只能配置 {max} 个策略'
-  },
-
   sandbox: {
-    entry: '试跑沙箱',
-    title: '智能路由试跑沙箱',
-    subtitle: '试跑路由决策，或让 AI 调优助手只读诊断当前配置',
-    tabDryRun: '确定性试跑',
+    entry: '测试路由',
+    title: '测试路由',
+    subtitle: '模拟一次请求看路由结果，或让 AI 调优助手只读诊断当前配置',
+    tabDryRun: '单条模拟测试',
     tabAgent: 'AI 调优助手',
 
     dryRun: {
       formTitle: '模拟一次请求',
-      resultTitle: '试跑结果',
-      notRunYet: '填写左侧表单后点击「开始试跑」',
+      resultTitle: '测试结果',
+      notRunYet: '填写左侧表单后点击「开始测试」',
       model: '虚拟模型',
-      modelHint: '从当前草稿的策略中选择',
+      modelHint: '从当前草稿的入口中选择',
       groupId: '分组 ID',
       groupIdPlaceholder: '例如 7',
       userId: '用户 ID（可选）',
@@ -220,9 +286,9 @@ export default {
       modeOverride: '模式预览',
       modeOverrideInherit: '跟随已保存模式（{mode}）',
       useDraft: '使用当前未保存草稿',
-      useDraftHint: '只用于本次试跑，不会保存',
-      submit: '开始试跑',
-      running: '试跑中…',
+      useDraftHint: '只用于本次测试，不会保存',
+      submit: '开始测试',
+      running: '测试中…',
       reset: '重置',
 
       step1: '第一步 · 分档',
@@ -237,18 +303,19 @@ export default {
       step2Allowed: '允许',
       step2Rejected: '拒绝',
       step3: '第三步 · 落点',
-      step3Profile: '命中策略',
+      step3Profile: '命中入口',
       step3Model: '落点模型',
       step3None: '无可用模型',
-      shadowTitle: '影子模式对比',
-      shadowSelected: '规则选出',
-      shadowFallback: '实际服务',
-      shadowFallbackAllowed: '回退可用',
-      shadowFallbackRejected: '回退被拒',
+      shadowLocal: '局部影子观察（仅本入口）',
+      shadowGlobal: '影子观察（跟随全局）',
+      shadowSelected: '建议模型',
+      shadowFallback: '实际转发兜底模型',
+      shadowFallbackAllowed: '兜底可用',
+      shadowFallbackRejected: '兜底被拒',
       draftUsed: '本次使用了未保存草稿',
       projected: '已按该成员授权投影',
-      error: '试跑失败',
-      warnings: '试跑提示',
+      error: '测试失败',
+      warnings: '测试提示',
       groupRequired: '请填写分组 ID',
       userInvalid: '用户 ID 必须是正整数',
       promptRequired: '请填写用户消息',
@@ -258,7 +325,7 @@ export default {
 
       path: {
         explicit_tier: '显式档位',
-        fixed_profile: '固定档位策略',
+        fixed_profile: '固定档位入口',
         classifier: '分类服务',
         heuristic: '启发式规则',
         sticky: '会话粘滞',
@@ -266,7 +333,7 @@ export default {
         escalated: '工具报错升档',
         shadow: '影子记录',
         passthrough: '直通（未路由）',
-        profile_unavailable: '策略不可用'
+        profile_unavailable: '入口不可用'
       },
       reject: {
         ok: '允许',
@@ -280,7 +347,7 @@ export default {
     agent: {
       loading: '正在加载调优助手…',
       disabledTitle: 'AI 调优助手未启用',
-      disabledDesc: '服务端未开启智能路由沙箱，确定性试跑（左侧 Tab）不受影响。',
+      disabledDesc: '服务端未开启智能路由沙箱，单条模拟测试不受影响。',
       reason: {
         disabled: 'gatex.auto_router.sandbox_agent.enabled=false，需要开启并配置 LLM 通道。',
         no_llm: '已开启但缺少 llm.base_url 或 llm.model 配置。',
@@ -300,8 +367,8 @@ export default {
   toast: {
     saved: '智能路由配置已保存',
     savedInactive: '配置已保存，但当前被强制关闭，不会生效',
-    created: '路由策略已创建',
-    deleted: '路由策略已删除',
+    created: '对外入口已创建',
+    deleted: '对外入口已删除',
     reloaded: '已刷新为服务端最新配置'
   },
 
