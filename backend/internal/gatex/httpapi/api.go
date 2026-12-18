@@ -113,6 +113,10 @@ type Deps struct {
 	// /admin/auto-router/test-classifier. Optional: without it the routes are
 	// not mounted.
 	AutoRouter AutoRouter
+	// DryRun backs POST /admin/auto-router/dry-run and GET
+	// /admin/auto-router/catalog-models. Optional: without it the routes are
+	// not mounted.
+	DryRun DryRunService
 	// HigressImport backs /admin/higress-import (carrying a Higress gateway's
 	// consumers over). Optional: nil while the gatex.higress_import.enabled
 	// setting is off; the routes are then not mounted and the team context
@@ -335,6 +339,10 @@ func (a *API) Register(r gin.IRouter) {
 		ad.GET("/auto-router/config", a.getAutoRouterConfig)
 		ad.PUT("/auto-router/config", a.putAutoRouterConfig)
 		ad.POST("/auto-router/test-classifier", a.testAutoRouterClassifier)
+	}
+	if a.d.DryRun != nil {
+		ad.POST("/auto-router/dry-run", a.autoRouterDryRun)
+		ad.GET("/auto-router/catalog-models", a.autoRouterCatalogModels)
 	}
 	a.registerHigressImport(ad)
 	if a.d.SystemSettings != nil {

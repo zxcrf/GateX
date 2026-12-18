@@ -138,7 +138,7 @@ func ProvideModule(
 	}
 	return New(ctx, ModuleDeps{
 		Config: cfg, DB: db, Redis: rdb,
-		Users: users, Admin: admin, Auth: authService, Settings: settings, APIKeys: apiKeys, KeyImporter: apiKeyService,
+		Users: users, Admin: admin, Groups: admin, Auth: authService, Settings: settings, APIKeys: apiKeys, KeyImporter: apiKeyService,
 		AuthCache: authCache, BillingCache: billingCache, Totp: totp, RefreshTokens: refreshTokens,
 		Dashboard: dashboard, RedeemCodes: redeemCodes, Quotas: quotas, QuotaCache: quotaCache,
 		Accounts:        admin,
@@ -202,6 +202,7 @@ func ProvideRouter(
 	}
 	r := server.ProvideRouter(cfg, handlers, jwtAuth, optionalJWTAuth, adminAuth, apiKeyAuth, auditLog, stepUpAuth,
 		apiKeyService, subscriptionService, opsService, settingService, compositeResolver, redisClient)
+	m.SetCompositeResolver(compositeResolver)
 	if err := m.RegisterRoutes(r); err != nil {
 		return nil, err
 	}

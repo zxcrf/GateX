@@ -70,8 +70,11 @@ type ModuleDeps struct {
 	DB     *sql.DB
 	Redis  *redis.Client
 
-	Users         service.UserRepository // must join the ctx transaction (Create / AdjustBalance)
-	Admin         teamsvc.AdminUsers
+	Users service.UserRepository // must join the ctx transaction (Create / AdjustBalance)
+	Admin teamsvc.AdminUsers
+	// Groups loads a group by id for the auto-router dry-run
+	// (service.AdminService). Optional: without it the dry-run is unavailable.
+	Groups        AutoRouterGroups
 	Auth          authsvc.AuthAPI // *service.AuthService; also the teamsvc session revoker
 	Settings      Settings
 	APIKeys       teamsvc.APIKeyLister
@@ -337,6 +340,8 @@ type Module struct {
 	// autoRouterSettings are the effective auto-router settings (YAML base
 	// under the DB business-policy layer); nil without a database.
 	autoRouterSettings *autorouter.Settings
+	// autoRouterDryRun simulates an auto-router decision for the console.
+	autoRouterDryRun *autoRouterDryRun
 
 	// live tracks the gateway requests in flight (always built by New, its tap
 	// always installed); liveCluster publishes them to Redis and merges every
@@ -518,6 +523,11 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		m.Catalog.SetOverflowFallbackChecker(m.QoS.HasOverflowFallbackQueue)
 	}
 	m.startAutoRouter(ctx, redisHot)
+	var autoRouterCatalog autoRouterCatalog
+	if m.Catalog != nil {
+		autoRouterCatalog = m.Catalog
+	}
+	m.autoRouterDryRun = newAutoRouterDryRun(m.autoRouterSettings, autoRouterCatalog, d.Groups, m.log)
 	if d.PlanAdmin != nil {
 		var cat subplans.Catalog
 		if m.Catalog != nil {
@@ -581,7 +591,7 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		higress = higressimport.New(d.DB, team, m.Grants)
 		o.Logger.Info("gatex.higress_import: enabled")
 	}
-	m.api, err = httpapi.New(httpapi.Deps{Live: m.liveCluster, LogMirror: m.logMirror, TaskTag: taskTagDeps(m.taskSettings), AutoRouter: autoRouterDeps(m.autoRouterSettings), HigressImport: higress, Auth: auth, Team: team, Usage: m.Usage, RateLimits: m.RateLimits, PortalMenus: portalmenu.New(st), Store: st, Users: d.Users,
+	m.api, err = httpapi.New(httpapi.Deps{Live: m.liveCluster, LogMirror: m.logMirror, TaskTag: taskTagDeps(m.taskSettings), AutoRouter: autoRouterDeps(m.autoRouterSettings), DryRun: autoRouterDryRunDeps(m.autoRouterDryRun), HigressImport: higress, Auth: auth, Team: team, Usage: m.Usage, RateLimits: m.RateLimits, PortalMenus: portalmenu.New(st), Store: st, Users: d.Users,
 		Captcha: captcha, MathCaptcha: math, Ready: m.ready, Preflight: m.preflight,
 		JWTAuth: d.JWTAuth, AdminAuth: d.AdminAuth, AuditLog: d.AuditLog, LoginLimit: d.LoginLimit, Heavy: d.Heavy,
 		Global: d.Global, BackendModeGuard: d.BackendModeGuard, AdminCompliance: d.AdminCompliance,
@@ -1206,6 +1216,23 @@ func autoRouterDeps(s *autorouter.Settings) httpapi.AutoRouter {
 		return nil
 	}
 	return s
+}
+
+// autoRouterDryRunDeps is the dry-run service for the API, nil (no routes)
+// without it.
+func autoRouterDryRunDeps(d *autoRouterDryRun) httpapi.DryRunService {
+	if d == nil {
+		return nil
+	}
+	return d
+}
+
+// SetCompositeResolver gives the auto-router dry-run the gateway's composite
+// route resolver. ProvideRouter calls it before the routes are registered.
+func (m *Module) SetCompositeResolver(r *service.CompositeRouteResolver) {
+	if m != nil && m.autoRouterDryRun != nil {
+		m.autoRouterDryRun.SetResolver(r)
+	}
 }
 
 func (m *Module) stopRouting(ctx context.Context) {

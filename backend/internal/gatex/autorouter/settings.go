@@ -277,6 +277,15 @@ func (s *Settings) warningsFor(ctx context.Context, cfg Config) []string {
 	return cfg.WarningsWithPlatforms(ctx, s.platforms)
 }
 
+// WarningsFor reports the policy warnings of an arbitrary configuration (the
+// dry-run's draft) using the same catalog lookup as the saved one.
+func (s *Settings) WarningsFor(ctx context.Context, cfg Config) []string {
+	if s == nil {
+		return cfg.Warnings()
+	}
+	return s.warningsFor(ctx, cfg)
+}
+
 // View answers the settings that apply on this instance.
 func (s *Settings) View(ctx context.Context) View {
 	a := s.cur.Load()
@@ -416,7 +425,9 @@ ON CONFLICT (key) DO NOTHING`, SettingKey, value)
 		if n == 1 {
 			return nil
 		}
-		// The row exists. Repair it only when it is corrupt (no valid version).
+		// The row exists. Repair it only when it is corrupt (no valid version),
+		// and only over the exact value that was read: a concurrent repair must
+		// lose the race instead of overwriting the winner.
 		var raw string
 		if err := s.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = $1`, SettingKey).Scan(&raw); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
@@ -427,8 +438,18 @@ ON CONFLICT (key) DO NOTHING`, SettingKey, value)
 		if _, ok := parseStoredVersion(raw); ok && s.validStored(raw) {
 			return ErrVersionConflict
 		}
-		_, err = s.db.ExecContext(ctx, `UPDATE settings SET value = $1, updated_at = NOW() WHERE key = $2`, value, SettingKey)
-		return err
+		res, err = s.db.ExecContext(ctx, `UPDATE settings SET value = $1, updated_at = NOW() WHERE key = $2 AND value = $3`, value, SettingKey, raw)
+		if err != nil {
+			return err
+		}
+		n, err = res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrVersionConflict
+		}
+		return nil
 	}
 	// expectedVersion > 0: read the raw value first so a corrupt row (whose
 	// JSON cast would fail) is reported as a conflict, not a database error.
