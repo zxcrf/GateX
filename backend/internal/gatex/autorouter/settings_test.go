@@ -470,6 +470,18 @@ WHERE key = $2 AND (value::jsonb->>'version')::int = $3`)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
+	t.Run("insert conflict repair loses the race", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		mock.ExpectExec(insertSQL).WithArgs(SettingKey, "v1").WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectQuery(selectSQL).WithArgs(SettingKey).
+			WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(`{broken`))
+		mock.ExpectExec(repairSQL).WithArgs("v1", SettingKey, `{broken`).WillReturnResult(sqlmock.NewResult(0, 0))
+		require.ErrorIs(t, NewSQLStore(db, testBase()).Save(ctx, "v1", 0), ErrVersionConflict)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
 	t.Run("update matching version", func(t *testing.T) {
 		db, mock, err := sqlmock.New()
 		require.NoError(t, err)
