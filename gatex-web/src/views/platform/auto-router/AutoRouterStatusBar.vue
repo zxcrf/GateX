@@ -1,6 +1,6 @@
 <template>
   <section class="gx-card flex flex-wrap items-center gap-x-6 gap-y-3 px-4 py-3" data-test="ar-status">
-    <div class="flex flex-wrap items-center gap-x-5 gap-y-2 text-caption">
+    <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-5 gap-y-2 text-caption">
       <span class="inline-flex items-center gap-1.5" data-test="ar-source">
         <span class="text-fg-muted">{{ t('autoRouter.source.label') }}</span>
         <GxTag :tone="source === 'force_off' ? 'warning' : 'neutral'">{{ t(`autoRouter.source.${source}`) }}</GxTag>
@@ -27,7 +27,7 @@
       </span>
     </div>
 
-    <div class="ml-auto flex flex-wrap items-center gap-2">
+    <div class="ml-auto flex shrink-0 flex-wrap items-center gap-2">
       <!-- force_off still saves, but the runtime ignores it: say so next to the button. -->
       <GxTag v-if="source === 'force_off'" tone="warning">{{ t('autoRouter.alert.forceOffTitle') }}</GxTag>
       <GxButton data-test="ar-sandbox-open" @click="emit('open-sandbox')">

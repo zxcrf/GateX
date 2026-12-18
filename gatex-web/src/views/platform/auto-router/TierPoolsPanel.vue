@@ -46,7 +46,7 @@
             />
 
             <span class="w-4 shrink-0 text-caption tabular-nums text-fg-muted">{{ index + 1 }}</span>
-            <code class="min-w-0 flex-1 truncate font-mono text-caption text-fg" data-test="ar-pool-code">{{ code }}</code>
+            <code class="min-w-0 flex-1 basis-24 break-all font-mono text-caption text-fg" data-test="ar-pool-code">{{ code }}</code>
 
             <GxTooltip v-if="protocolsOf(code)" :content="t('autoRouter.layer2.protocolHint')" class="!ml-0 shrink-0">
               <template #trigger>
@@ -54,7 +54,7 @@
               </template>
             </GxTooltip>
 
-            <div class="flex shrink-0 items-center gap-0.5">
+            <div class="ml-auto flex shrink-0 items-center gap-0.5">
               <GxButton
                 variant="text"
                 size="sm"

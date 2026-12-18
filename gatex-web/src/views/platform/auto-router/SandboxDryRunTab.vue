@@ -261,7 +261,7 @@
 
         <GxAlert v-if="result.warnings?.length" type="info" :title="t('autoRouter.sandbox.dryRun.warnings')" data-test="ar-run-warnings">
           <ul class="space-y-1">
-            <li v-for="(w, i) in result.warnings" :key="i">{{ w }}</li>
+            <li v-for="(w, i) in warningTexts" :key="i">{{ w }}</li>
           </ul>
         </GxAlert>
       </div>
@@ -278,6 +278,7 @@ import {
   MODES,
   REJECT_REASONS,
   dryRunAutoRouter,
+  parseWarning,
   type AutoRouterConfig,
   type DryRunInput,
   type DryRunResult,
@@ -393,6 +394,23 @@ function rejectLabel(reason?: RejectReason): string {
 }
 
 const latency = computed(() => `${(result.value?.steps.step1.latency_ms ?? 0).toFixed(1)} ms`)
+
+/** The same translation the page uses for its warning list; an unknown code shows as written. */
+const warningTexts = computed(() => {
+  const out: string[] = []
+  for (const w of result.value?.warnings ?? []) {
+    const { code, arg } = parseWarning(w)
+    if (code === 'db_config_corrupt' || code === 'force_off_active') continue
+    const key = `autoRouter.alert.warning.${code}`
+    if (!te(key)) {
+      out.push(t('autoRouter.alert.warning.unknown', { warning: w }))
+      continue
+    }
+    const tierKey = `autoRouter.layer2.tier.${arg}`
+    out.push(t(key, { tier: te(tierKey) ? t(tierKey) : arg }))
+  }
+  return out
+})
 
 const scoreItems = computed(() =>
   Object.entries(result.value?.steps.step1.scores ?? {})
