@@ -213,7 +213,10 @@ type Options struct {
 	// (gatex.auto_router.*). The zero value is mode off: nothing is installed
 	// and the gateway chains see a nil router (zero overhead).
 	AutoRouter autorouter.Config
-	Logger     *slog.Logger
+	// AutoRouterPoll overrides how often the runtime auto-router settings are
+	// read (default autorouter.PollInterval; tests shorten it).
+	AutoRouterPoll time.Duration
+	Logger         *slog.Logger
 }
 
 // QoSOptions are qos.Options without the logger (the module's).
@@ -331,6 +334,9 @@ type Module struct {
 	logMirror *logmirror.Mirror
 	// autoRouter routes auto* requests; nil unless the mode is not off.
 	autoRouter *autorouter.Router
+	// autoRouterSettings are the effective auto-router settings (YAML base
+	// under the DB business-policy layer); nil without a database.
+	autoRouterSettings *autorouter.Settings
 
 	// live tracks the gateway requests in flight (always built by New, its tap
 	// always installed); liveCluster publishes them to Redis and merges every
@@ -467,7 +473,6 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		Routing:    routing.New(d.DB, redisHot, o.Routing.withLogger(o.Logger)),
 		QoS:        qos.New(d.DB, redisHot, o.QoS.withLogger(o.Logger)),
 		CallTrace:  calltrace.New(d.DB, calltrace.Options{Logger: o.Logger})}
-	m.startAutoRouter(redisHot)
 	m.RoutingHealth = routing.NewHealthStore(redisHot, nil, o.Logger)
 	m.RoutingEngine = routing.NewEngine(m.Routing, m.RoutingHealth)
 	m.Routing.SetReferenceChecker(m.QoS.RoutingPolicyRefs)
@@ -512,6 +517,7 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		m.Catalog.AddChangeHook(m.QoS.Changed)
 		m.Catalog.SetOverflowFallbackChecker(m.QoS.HasOverflowFallbackQueue)
 	}
+	m.startAutoRouter(ctx, redisHot)
 	if d.PlanAdmin != nil {
 		var cat subplans.Catalog
 		if m.Catalog != nil {
@@ -575,7 +581,7 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		higress = higressimport.New(d.DB, team, m.Grants)
 		o.Logger.Info("gatex.higress_import: enabled")
 	}
-	m.api, err = httpapi.New(httpapi.Deps{Live: m.liveCluster, LogMirror: m.logMirror, TaskTag: taskTagDeps(m.taskSettings), HigressImport: higress, Auth: auth, Team: team, Usage: m.Usage, RateLimits: m.RateLimits, PortalMenus: portalmenu.New(st), Store: st, Users: d.Users,
+	m.api, err = httpapi.New(httpapi.Deps{Live: m.liveCluster, LogMirror: m.logMirror, TaskTag: taskTagDeps(m.taskSettings), AutoRouter: autoRouterDeps(m.autoRouterSettings), HigressImport: higress, Auth: auth, Team: team, Usage: m.Usage, RateLimits: m.RateLimits, PortalMenus: portalmenu.New(st), Store: st, Users: d.Users,
 		Captcha: captcha, MathCaptcha: math, Ready: m.ready, Preflight: m.preflight,
 		JWTAuth: d.JWTAuth, AdminAuth: d.AdminAuth, AuditLog: d.AuditLog, LoginLimit: d.LoginLimit, Heavy: d.Heavy,
 		Global: d.Global, BackendModeGuard: d.BackendModeGuard, AdminCompliance: d.AdminCompliance,
@@ -900,6 +906,7 @@ func (m *Module) Stop(ctx context.Context) {
 		m.stopQoS(ctx)
 		m.stopRouting(ctx)
 		m.stopCallTrace(ctx)
+		m.autoRouterSettings.Stop()
 		servermiddleware.SetGatexAutoRouter(nil)
 		if m.ctxRedis != nil {
 			_ = m.ctxRedis.Close()
@@ -1136,24 +1143,69 @@ func (m *Module) startRouting(ctx context.Context) {
 	service.SetGatexRoutingEngine(newRoutingEngineAdapter(m.RoutingEngine))
 }
 
-// startAutoRouter builds and installs the auto model router. Mode off (the
-// default) installs nothing: the gateway chains keep a nil router and pay one
-// atomic load per request.
-func (m *Module) startAutoRouter(redisHot *redis.Client) {
-	if m == nil || m.opt.AutoRouter.Mode == autorouter.ModeOff {
+// startAutoRouter builds the auto-router settings manager and installs the
+// router for the effective configuration. The manager always runs (unless the
+// deployment's force_off is on, in which case the installer keeps the router
+// nil): the YAML mode being off no longer stops the runtime setting from
+// turning the router on later. The gateway chains keep a nil router while the
+// effective mode is off and pay one atomic load per request.
+func (m *Module) startAutoRouter(ctx context.Context, redisHot *redis.Client) {
+	if m == nil {
+		return
+	}
+	var store autorouter.SettingsStore
+	if m.deps.DB != nil {
+		store = autorouter.NewSQLStore(m.deps.DB, m.opt.AutoRouter)
+	}
+	s := autorouter.NewSettings(m.opt.AutoRouter, store, m.log)
+	if m.opt.AutoRouterPoll > 0 {
+		s.SetPollInterval(m.opt.AutoRouterPoll)
+	}
+	if m.Catalog != nil {
+		s.SetPlatformLookup(m.Catalog.Platforms)
+	}
+	s.SetInstaller(func(cfg autorouter.Config) {
+		m.installAutoRouter(cfg, redisHot)
+	})
+	m.autoRouterSettings = s
+	s.Start(ctx)
+}
+
+// installAutoRouter builds and installs the router for cfg, or removes it when
+// the effective mode is off or the deployment's force_off is on. The classifier
+// is rebuilt on every apply so a DB override of the decision service URL or
+// timeout never reuses the old client.
+func (m *Module) installAutoRouter(cfg autorouter.Config, redisHot *redis.Client) {
+	if m == nil {
+		return
+	}
+	if cfg.ForceOff || cfg.Mode == autorouter.ModeOff {
+		m.autoRouter = nil
+		servermiddleware.SetGatexAutoRouter(nil)
+		m.log.Info("gatex: auto model router disabled", "mode", string(cfg.Mode), "force_off", cfg.ForceOff)
 		return
 	}
 	var classifier autorouter.Classifier
-	if strings.TrimSpace(m.opt.AutoRouter.DecisionServiceURL) != "" {
-		classifier = autorouter.NewHTTPClassifier(m.opt.AutoRouter, nil)
+	if strings.TrimSpace(cfg.DecisionServiceURL) != "" {
+		classifier = autorouter.NewHTTPClassifier(cfg, nil)
 	}
-	m.autoRouter = autorouter.New(m.opt.AutoRouter, autorouter.Deps{
-		Store:      autorouter.NewRedisStore(redisHot, m.opt.AutoRouter.Session),
+	r := autorouter.New(cfg, autorouter.Deps{
+		Store:      autorouter.NewRedisStore(redisHot, cfg.Session),
 		Classifier: classifier,
 		Logger:     m.log,
 	})
-	servermiddleware.SetGatexAutoRouter(m.autoRouter)
-	m.log.Info("gatex: auto model router installed", "mode", string(m.opt.AutoRouter.Mode))
+	m.autoRouter = r
+	servermiddleware.SetGatexAutoRouter(r)
+	m.log.Info("gatex: auto model router installed", "mode", string(cfg.Mode), "generation", r.Generation())
+}
+
+// autoRouterDeps is the settings for the API, nil (no routes) without them: a
+// nil *autorouter.Settings in the interface would not be nil.
+func autoRouterDeps(s *autorouter.Settings) httpapi.AutoRouter {
+	if s == nil {
+		return nil
+	}
+	return s
 }
 
 func (m *Module) stopRouting(ctx context.Context) {

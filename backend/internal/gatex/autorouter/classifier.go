@@ -55,11 +55,11 @@ type HTTPClassifier struct {
 	client *http.Client
 }
 
-// NewHTTPClassifier builds a classifier for cfg. A nil client gets a client
-// whose timeout is cfg.DecisionTimeout.
+// NewHTTPClassifier builds a classifier for cfg. A nil client gets the
+// SSRF-safe client with cfg.DecisionTimeout.
 func NewHTTPClassifier(cfg Config, client *http.Client) *HTTPClassifier {
 	if client == nil {
-		client = &http.Client{Timeout: cfg.DecisionTimeout}
+		client = NewSafeHTTPClient(cfg.DecisionTimeout)
 	}
 	path := cfg.DecisionPath
 	if path == "" {

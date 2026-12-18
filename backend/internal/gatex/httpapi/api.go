@@ -109,6 +109,10 @@ type Deps struct {
 	// gives the dashboard's per-application view its minimum sample.
 	// Optional: without it the routes are not mounted.
 	TaskTag TaskTag
+	// AutoRouter backs GET/PUT /admin/auto-router/config and POST
+	// /admin/auto-router/test-classifier. Optional: without it the routes are
+	// not mounted.
+	AutoRouter AutoRouter
 	// HigressImport backs /admin/higress-import (carrying a Higress gateway's
 	// consumers over). Optional: nil while the gatex.higress_import.enabled
 	// setting is off; the routes are then not mounted and the team context
@@ -179,6 +183,8 @@ type API struct {
 	dash dashboardCache
 	// capabilities caches what AIStack has on (handlers_menu.go).
 	capabilities capabilityCache
+	// autoRouterHealth caches the classifier /healthz probe (handlers_auto_router.go).
+	autoRouterHealth classifierHealthCache
 }
 
 // New validates the dependencies.
@@ -324,6 +330,11 @@ func (a *API) Register(r gin.IRouter) {
 		ad.GET("/task-tag", a.getTaskTag)
 		ad.PUT("/task-tag", a.putTaskTag)
 		ad.DELETE("/task-tag", a.deleteTaskTag)
+	}
+	if a.d.AutoRouter != nil {
+		ad.GET("/auto-router/config", a.getAutoRouterConfig)
+		ad.PUT("/auto-router/config", a.putAutoRouterConfig)
+		ad.POST("/auto-router/test-classifier", a.testAutoRouterClassifier)
 	}
 	a.registerHigressImport(ad)
 	if a.d.SystemSettings != nil {

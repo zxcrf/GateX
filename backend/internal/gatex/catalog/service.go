@@ -313,6 +313,34 @@ ORDER BY updated_at DESC, id DESC, kind LIMIT $4 OFFSET $5`, f.Platform, f.Statu
 	return items, total, nil
 }
 
+// Platforms returns the platform of each model code or alias found in the
+// catalog. Unknown codes are absent from the map.
+func (s *Service) Platforms(ctx context.Context, codes []string) (map[string]string, error) {
+	out := map[string]string{}
+	if len(codes) == 0 {
+		return out, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `
+SELECT m.code, m.platform FROM gatex_models m WHERE m.code = ANY($1)
+UNION ALL
+SELECT a.alias, m.platform FROM gatex_model_aliases a JOIN gatex_models m ON m.id = a.model_id WHERE a.alias = ANY($1)`, pq.Array(codes))
+	if err != nil {
+		return nil, fmt.Errorf("gatex catalog: platforms: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var code, platform string
+		if err := rows.Scan(&code, &platform); err != nil {
+			return nil, fmt.Errorf("gatex catalog: platforms scan: %w", err)
+		}
+		out[code] = platform
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("gatex catalog: platforms: %w", err)
+	}
+	return out, nil
+}
+
 // listModels reads the list rows of models by id: the shown version with its
 // sources, the grant count and the aliases.
 func (s *Service) listModels(ctx context.Context, ids []int64) (map[int64]*ListItem, error) {

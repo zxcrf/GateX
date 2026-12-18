@@ -1,6 +1,7 @@
 package autorouter
 
 import (
+	"context"
 	"fmt"
 	"strings"
 )
@@ -16,29 +17,72 @@ const (
 	WarningPoolMissingAnthropic = "pool_missing_anthropic"
 )
 
+// platformAnthropic is the catalog platform of Anthropic models.
+const platformAnthropic = "anthropic"
+
 // anthropicCodePrefixes is the static model-family heuristic behind
-// WarningPoolMissingAnthropic. It is not an authority on platform: the catalog
-// is. The warning is a nudge, and dry-run is the final word.
+// WarningPoolMissingAnthropic when no catalog lookup is available. It is not
+// an authority on platform: the catalog is. The warning is a nudge, and
+// dry-run is the final word.
 var anthropicCodePrefixes = []string{"claude", "anthropic"}
+
+// PlatformLookup resolves model codes (or aliases) to their catalog platform.
+// Unknown codes are absent from the map.
+type PlatformLookup func(ctx context.Context, codes []string) (map[string]string, error)
 
 // Warnings reports configuration smells that do not block a save. The result
 // is deterministic and sorted by tier, so the console can diff two versions.
+// It uses the static model-name heuristic; use WarningsWithPlatforms when the
+// catalog is available.
 func (c Config) Warnings() []string {
 	out := make([]string, 0, 6)
 	for _, tier := range []Tier{TierEco, TierBalanced, TierQuality} {
-		out = append(out, poolWarnings(c.TierPools[tier], tier)...)
+		out = append(out, poolWarnings(c.TierPools[tier], tier, nil)...)
 	}
 	return out
 }
 
-// poolWarnings reports an empty pool, or a pool without an Anthropic-looking
-// model, for one tier.
-func poolWarnings(pool []string, tier Tier) []string {
+// WarningsWithPlatforms reports configuration smells using the catalog's
+// platform truth. A code the catalog does not know is treated as non-Anthropic.
+// A lookup error falls back to the static name heuristic so a database outage
+// does not produce false warnings.
+func (c Config) WarningsWithPlatforms(ctx context.Context, lookup PlatformLookup) []string {
+	if lookup == nil {
+		return c.Warnings()
+	}
+	codes := make([]string, 0, 8)
+	for _, tier := range []Tier{TierEco, TierBalanced, TierQuality} {
+		codes = append(codes, c.TierPools[tier]...)
+	}
+	platforms := map[string]string{}
+	if len(codes) > 0 {
+		got, err := lookup(ctx, codes)
+		if err != nil {
+			return c.Warnings()
+		}
+		platforms = got
+	}
+	out := make([]string, 0, 6)
+	for _, tier := range []Tier{TierEco, TierBalanced, TierQuality} {
+		out = append(out, poolWarnings(c.TierPools[tier], tier, platforms)...)
+	}
+	return out
+}
+
+// poolWarnings reports an empty pool, or a pool without an Anthropic-platform
+// model, for one tier. platforms nil selects the static name heuristic.
+func poolWarnings(pool []string, tier Tier, platforms map[string]string) []string {
 	if len(pool) == 0 {
 		return []string{fmt.Sprintf("%s:%s", WarningPoolEmpty, tier)}
 	}
 	for _, code := range pool {
-		if isStaticAnthropicCode(code) {
+		if platforms == nil {
+			if isStaticAnthropicCode(code) {
+				return nil
+			}
+			continue
+		}
+		if platforms[code] == platformAnthropic {
 			return nil
 		}
 	}

@@ -1,0 +1,100 @@
+//go:build unit
+
+package gatex
+
+import (
+	"context"
+	"database/sql"
+	"log/slog"
+	"testing"
+	"time"
+
+	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/stretchr/testify/require"
+
+	"github.com/Wei-Shaw/sub2api/internal/gatex/autorouter"
+	servermiddleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
+)
+
+func TestInstallAutoRouter(t *testing.T) {
+	defer servermiddleware.SetGatexAutoRouter(nil)
+	m := &Module{log: slog.New(slog.DiscardHandler)}
+
+	cfg := autorouter.DefaultConfig()
+	cfg.Mode = autorouter.ModeActive
+	m.installAutoRouter(cfg, nil)
+	require.True(t, servermiddleware.GatexAutoRouterInstalled())
+	require.NotNil(t, m.autoRouter)
+	require.Equal(t, autorouter.ModeActive, m.autoRouter.Config().Mode)
+
+	cfg.Mode = autorouter.ModeOff
+	m.installAutoRouter(cfg, nil)
+	require.False(t, servermiddleware.GatexAutoRouterInstalled())
+	require.Nil(t, m.autoRouter)
+
+	cfg.Mode = autorouter.ModeActive
+	cfg.ForceOff = true
+	m.installAutoRouter(cfg, nil)
+	require.False(t, servermiddleware.GatexAutoRouterInstalled(), "force_off keeps the router nil")
+	require.Nil(t, m.autoRouter)
+}
+
+func TestStartAutoRouterYAMLOffDBActive(t *testing.T) {
+	defer servermiddleware.SetGatexAutoRouter(nil)
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	mock.ExpectQuery(`SELECT value FROM settings WHERE key = \$1`).
+		WithArgs(autorouter.SettingKey).
+		WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(`{"version":1,"config":{"mode":"active"}}`))
+
+	m := &Module{log: slog.New(slog.DiscardHandler), deps: ModuleDeps{DB: db}}
+	m.opt.AutoRouter = autorouter.DefaultConfig() // YAML mode off
+	m.opt.AutoRouterPoll = 10 * time.Millisecond
+	m.startAutoRouter(context.Background(), nil)
+	m.autoRouterSettings.Stop()
+
+	require.True(t, servermiddleware.GatexAutoRouterInstalled(), "the DB setting turns the router on even when YAML is off")
+	require.NotNil(t, m.autoRouter)
+	require.Equal(t, autorouter.ModeActive, m.autoRouter.Config().Mode)
+}
+
+func TestStartAutoRouterYAMLOffDBOff(t *testing.T) {
+	defer servermiddleware.SetGatexAutoRouter(nil)
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	mock.ExpectQuery(`SELECT value FROM settings WHERE key = \$1`).
+		WithArgs(autorouter.SettingKey).
+		WillReturnError(sql.ErrNoRows)
+
+	m := &Module{log: slog.New(slog.DiscardHandler), deps: ModuleDeps{DB: db}}
+	m.opt.AutoRouter = autorouter.DefaultConfig()
+	m.opt.AutoRouterPoll = 10 * time.Millisecond
+	m.startAutoRouter(context.Background(), nil)
+	m.autoRouterSettings.Stop()
+
+	require.False(t, servermiddleware.GatexAutoRouterInstalled())
+	require.Nil(t, m.autoRouter)
+}
+
+func TestStartAutoRouterForceOff(t *testing.T) {
+	defer servermiddleware.SetGatexAutoRouter(nil)
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	mock.ExpectQuery(`SELECT value FROM settings WHERE key = \$1`).
+		WithArgs(autorouter.SettingKey).
+		WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(`{"version":1,"config":{"mode":"active"}}`))
+
+	m := &Module{log: slog.New(slog.DiscardHandler), deps: ModuleDeps{DB: db}}
+	cfg := autorouter.DefaultConfig()
+	cfg.ForceOff = true
+	m.opt.AutoRouter = cfg
+	m.opt.AutoRouterPoll = 10 * time.Millisecond
+	m.startAutoRouter(context.Background(), nil)
+	m.autoRouterSettings.Stop()
+
+	require.False(t, servermiddleware.GatexAutoRouterInstalled(), "force_off keeps the router nil")
+	require.Nil(t, m.autoRouter)
+}

@@ -36,6 +36,7 @@ const (
 	keyToolFloor            = configKeyPrefix + "tool_floor"
 	keyToolErrorUpgrade     = configKeyPrefix + "tool_error_upgrade"
 	keyProfiles             = configKeyPrefix + "profiles"
+	keySandboxAgentEnabled  = configKeyPrefix + "sandbox_agent.enabled"
 )
 
 // Config is the auto-router configuration.
@@ -60,6 +61,13 @@ type Config struct {
 	Profiles           []Profile  // empty => the four presets
 	// ForceOff is YAML-only: when true the runtime router stays nil.
 	ForceOff bool
+	// SandboxAgent is YAML-only (Slice 3); Slice 2a only reports it.
+	SandboxAgent SandboxAgentConfig
+}
+
+// SandboxAgentConfig configures the sandbox agent (Slice 3).
+type SandboxAgentConfig struct {
+	Enabled bool
 }
 
 // SessionConfig configures the per-session state store.
@@ -221,6 +229,9 @@ func LoadConfig(v *viper.Viper) (Config, error) {
 			return c, fmt.Errorf("gatex.auto_router.profiles: %w", err)
 		}
 		c.Profiles = profiles
+	}
+	if v.IsSet(keySandboxAgentEnabled) {
+		c.SandboxAgent.Enabled = v.GetBool(keySandboxAgentEnabled)
 	}
 	c = canonicalizeConfig(c)
 	if err := c.Validate(); err != nil {
