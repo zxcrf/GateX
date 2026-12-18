@@ -418,25 +418,31 @@ func TestTruncateHeadTailRuneBoundary(t *testing.T) {
 
 func TestSessionKey(t *testing.T) {
 	sig := Signals{SessionHint: "session-1"}
-	key := SessionKey(42, sig, false)
+	key := SessionKey(42, sig, false, "auto", "gen1")
 	require.True(t, strings.HasPrefix(key, "gatex:ar:sess:42:"))
 	require.Len(t, key, len("gatex:ar:sess:42:")+64)
-	require.Equal(t, key, SessionKey(42, sig, false), "hash must be stable")
+	require.Equal(t, key, SessionKey(42, sig, false, "auto", "gen1"), "hash must be stable")
 
 	// apiKeyID separation.
-	require.NotEqual(t, key, SessionKey(43, sig, false))
+	require.NotEqual(t, key, SessionKey(43, sig, false, "auto", "gen1"))
 
 	// Shadow namespace.
-	shadowKey := SessionKey(42, sig, true)
+	shadowKey := SessionKey(42, sig, true, "auto", "gen1")
 	require.True(t, strings.HasPrefix(shadowKey, "gatex:ar:sess:shadow:42:"))
 	require.NotEqual(t, key, shadowKey)
 
 	// Hint and content hashes differ.
 	contentSig := Signals{FirstUserText: "session-1"}
-	require.NotEqual(t, key, SessionKey(42, contentSig, false))
+	require.NotEqual(t, key, SessionKey(42, contentSig, false, "auto", "gen1"))
+
+	// Profile separation: the same conversation under another policy.
+	require.NotEqual(t, key, SessionKey(42, sig, false, "auto:coding", "gen1"))
+
+	// Config generation separation: hot replacement drops old sticky state.
+	require.NotEqual(t, key, SessionKey(42, sig, false, "auto", "gen2"))
 
 	// Empty input still returns a key.
-	empty := SessionKey(0, Signals{}, false)
+	empty := SessionKey(0, Signals{}, false, "", "")
 	require.True(t, strings.HasPrefix(empty, "gatex:ar:sess:0:"))
 	require.Len(t, empty, len("gatex:ar:sess:0:")+64)
 }

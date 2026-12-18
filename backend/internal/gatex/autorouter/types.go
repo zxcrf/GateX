@@ -96,6 +96,7 @@ const (
 	KindPassthrough  RequestKind = iota // not an auto* model
 	KindAuto                            // "auto": dynamic routing
 	KindExplicitTier                    // "auto:eco" / "auto:balanced" / "auto:quality"
+	KindProfile                         // any other "auto:<slug>" in the auto namespace
 )
 
 // Request is the parsed form of a requested model name.
@@ -106,7 +107,9 @@ type Request struct {
 }
 
 // ParseRequest parses a requested model name. It trims surrounding space.
-// Only the four legal names are auto requests; any other "auto:xxx" is a
+// "auto" and the three Phase 1 names keep their legacy kinds; every other
+// "auto:*" name is KindProfile (the router then looks the profile up and
+// rejects unknown or disabled ones). Anything outside the auto namespace is a
 // passthrough request.
 func ParseRequest(model string) Request {
 	m := strings.TrimSpace(model)
@@ -120,6 +123,9 @@ func ParseRequest(model string) Request {
 	case "auto:quality":
 		return Request{Model: m, Kind: KindExplicitTier, Tier: TierQuality}
 	default:
+		if IsAutoNamespace(m) {
+			return Request{Model: m, Kind: KindProfile}
+		}
 		return Request{Model: m, Kind: KindPassthrough}
 	}
 }
@@ -133,6 +139,14 @@ func IsVirtualModel(model string) bool {
 	default:
 		return false
 	}
+}
+
+// IsAutoNamespace reports whether model is in the reserved auto namespace:
+// "auto" or any string starting with "auto:". The whole namespace is reserved,
+// including "auto:", "auto:FOO", "auto:a/b" and unknown or disabled profiles;
+// callers must check HasEnabledProfile before admitting a request.
+func IsAutoNamespace(model string) bool {
+	return model == "auto" || strings.HasPrefix(model, "auto:")
 }
 
 // IsAutoRequest is an alias of IsVirtualModel.

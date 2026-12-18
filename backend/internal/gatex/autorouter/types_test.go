@@ -84,9 +84,12 @@ func TestParseRequest(t *testing.T) {
 		{"auto eco", "auto:eco", Request{Model: "auto:eco", Kind: KindExplicitTier, Tier: TierEco}},
 		{"auto balanced", "auto:balanced", Request{Model: "auto:balanced", Kind: KindExplicitTier, Tier: TierBalanced}},
 		{"auto quality", "auto:quality", Request{Model: "auto:quality", Kind: KindExplicitTier, Tier: TierQuality}},
-		{"unknown tier", "auto:ultra", Request{Model: "auto:ultra", Kind: KindPassthrough}},
+		{"unknown tier is a profile", "auto:ultra", Request{Model: "auto:ultra", Kind: KindProfile}},
 		{"upper", "AUTO", Request{Model: "AUTO", Kind: KindPassthrough}},
-		{"upper tier", "auto:ECO", Request{Model: "auto:ECO", Kind: KindPassthrough}},
+		{"upper slug is a profile", "auto:ECO", Request{Model: "auto:ECO", Kind: KindProfile}},
+		{"empty slug is a profile", "auto:", Request{Model: "auto:", Kind: KindProfile}},
+		{"slash slug is a profile", "auto:a/b", Request{Model: "auto:a/b", Kind: KindProfile}},
+		{"auto prefix only", "autopilot", Request{Model: "autopilot", Kind: KindPassthrough}},
 		{"plain model", "gpt-4o", Request{Model: "gpt-4o", Kind: KindPassthrough}},
 		{"empty", "", Request{Model: "", Kind: KindPassthrough}},
 	}
@@ -117,6 +120,30 @@ func TestIsVirtualModel(t *testing.T) {
 		t.Run(tt.in, func(t *testing.T) {
 			require.Equal(t, tt.want, IsVirtualModel(tt.in))
 			require.Equal(t, tt.want, IsAutoRequest(tt.in))
+		})
+	}
+}
+
+func TestIsAutoNamespace(t *testing.T) {
+	tests := []struct {
+		in   string
+		want bool
+	}{
+		{"auto", true},
+		{"auto:eco", true},
+		{"auto:unknown", true},
+		{"auto:", true},
+		{"auto:FOO", true},
+		{"auto:a/b", true},
+		{" autopilot", false},
+		{"Autopilot", false},
+		{"auto ", false},
+		{"gpt-4o", false},
+		{"", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.in, func(t *testing.T) {
+			require.Equal(t, tt.want, IsAutoNamespace(tt.in))
 		})
 	}
 }

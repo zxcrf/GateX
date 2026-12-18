@@ -32,6 +32,9 @@ type Input struct {
 // Decision is the router's answer.
 type Decision struct {
 	RequestedModel string
+	// Profile is the routing policy that served the request: "auto" or
+	// "auto:<slug>". Empty for a passthrough.
+	Profile        string
 	SelectedModel  string
 	Tier           Tier
 	Path           string // "explicit_tier" | "classifier" | "heuristic" | "sticky" | "escalated" | "shadow"
@@ -47,8 +50,9 @@ type Decision struct {
 
 // Errors returned by Decide.
 var (
-	ErrNoCandidate    = errors.New("autorouter: no candidate model")
-	ErrInvalidRequest = errors.New("autorouter: invalid auto request")
+	ErrNoCandidate        = errors.New("autorouter: no candidate model")
+	ErrInvalidRequest     = errors.New("autorouter: invalid auto request")
+	ErrProfileUnavailable = errors.New("autorouter: profile unavailable")
 )
 
 // Deps are the router's collaborators.
@@ -63,6 +67,7 @@ type Deps struct {
 // Router is the auto model router.
 type Router struct {
 	cfg        Config
+	generation string
 	store      SessionStore
 	classifier Classifier
 	allowlist  Allowlist
@@ -85,6 +90,7 @@ func New(cfg Config, deps Deps) *Router {
 	}
 	return &Router{
 		cfg:        cfg,
+		generation: cfg.Generation(),
 		store:      deps.Store,
 		classifier: deps.Classifier,
 		allowlist:  deps.Allowlist,
@@ -97,9 +103,19 @@ func New(cfg Config, deps Deps) *Router {
 // Config returns the router's effective configuration.
 func (r *Router) Config() Config { return r.cfg }
 
+// Generation returns the effective config generation embedded in session keys.
+func (r *Router) Generation() string { return r.generation }
+
+// HasEnabledProfile reports whether model names an existing, enabled profile.
+func (r *Router) HasEnabledProfile(model string) bool {
+	return r != nil && r.cfg.HasEnabledProfile(model)
+}
+
 func normalizeConfig(c Config) Config {
 	d := DefaultConfig()
-	if _, ok := ParseMode(string(c.Mode)); !ok {
+	if m, ok := ParseMode(string(c.Mode)); ok {
+		c.Mode = m
+	} else {
 		c.Mode = ModeOff
 	}
 	if c.DecisionPath == "" {
@@ -137,8 +153,21 @@ func normalizeConfig(c Config) Config {
 	}
 	if c.TierPools == nil {
 		c.TierPools = map[Tier][]string{}
+	} else {
+		c.TierPools = cloneTierPools(c.TierPools)
 	}
-	return c
+	if c.Bias == "" {
+		c.Bias = d.Bias
+	}
+	if c.ToolFloor == "" {
+		c.ToolFloor = d.ToolFloor
+	}
+	if len(c.Profiles) == 0 {
+		c.Profiles = DefaultProfiles()
+	} else {
+		c.Profiles = cloneProfiles(c.Profiles)
+	}
+	return canonicalizeConfig(c)
 }
 
 // Decide routes one request.
@@ -181,32 +210,60 @@ func (r *Router) Decide(ctx context.Context, in Input) (dec Decision, err error)
 		return dec, nil
 	}
 
+	profile, ok := r.cfg.Profile(req.Model)
+	if !ok || !profile.Enabled {
+		dec.Path = "profile_unavailable"
+		dec.Reason = "profile_unavailable"
+		return dec, ErrProfileUnavailable
+	}
+	dec.Profile = profile.ModelName
+	switch profile.RoutingMode {
+	case RoutingModeFixed:
+		return r.decideFixed(ctx, profile, req, dec)
+	case RoutingModeDynamic:
+		return r.decideDynamic(ctx, in, profile, now, dec)
+	default:
+		return dec, ErrInvalidRequest
+	}
+}
+
+// decideFixed routes a fixed-tier profile. It ignores min_tier/max_tier and
+// only falls back across tiers when the global explicit_tier_fallback is on.
+func (r *Router) decideFixed(ctx context.Context, profile Profile, req Request, dec Decision) (Decision, error) {
+	tier := profile.FixedTier
+	if _, ok := TierByRank(tier.Rank()); !ok {
+		return dec, ErrInvalidRequest
+	}
+	model, chosenTier, fallback, ok := r.selectModel(ctx, tier, r.cfg.ExplicitTierFallback, profile, 0, 2)
+	if !ok {
+		return dec, ErrNoCandidate
+	}
+	dec.SelectedModel = model
+	dec.Tier = chosenTier
 	if req.Kind == KindExplicitTier {
-		if _, ok := TierByRank(req.Tier.Rank()); !ok {
-			return dec, ErrInvalidRequest
-		}
-		model, tier, fallback, ok := r.selectModel(ctx, req.Tier, r.cfg.ExplicitTierFallback)
-		if !ok {
-			return dec, ErrNoCandidate
-		}
-		dec.SelectedModel = model
-		dec.Tier = tier
 		dec.Path = "explicit_tier"
 		dec.Reason = "explicit_tier"
-		if fallback {
-			dec.Reason = tierFallbackReason(req.Tier, tier)
-		}
-		if r.cfg.Mode == ModeShadow {
-			if err := r.applyShadow(ctx, &dec); err != nil {
-				return dec, err
-			}
-		}
-		return dec, nil
+	} else {
+		dec.Path = "fixed_profile"
+		dec.Reason = "fixed_profile"
 	}
+	if fallback {
+		dec.Reason = tierFallbackReason(tier, chosenTier)
+	}
+	if r.cfg.Mode == ModeShadow {
+		if err := r.applyShadow(ctx, &dec); err != nil {
+			return dec, err
+		}
+	}
+	return dec, nil
+}
 
-	// Dynamic "auto".
+// decideDynamic routes a dynamic profile: sticky reuse, classifier/heuristic
+// tier, tool floor, monotonic upgrade, tool-error escalation, final clamp and
+// tier-pool selection.
+func (r *Router) decideDynamic(ctx context.Context, in Input, profile Profile, now time.Time, dec Decision) (Decision, error) {
 	shadow := r.cfg.Mode == ModeShadow
-	key := SessionKey(in.APIKeyID, in.Signals, shadow)
+	key := SessionKey(in.APIKeyID, in.Signals, shadow, profile.ModelName, r.generation)
 	var st State
 	hasState := false
 	if r.store != nil {
@@ -217,10 +274,12 @@ func (r *Router) Decide(ctx context.Context, in Input) (dec Decision, err error)
 			st = State{}
 		}
 	}
+	minRank, maxRank := profileTierRange(profile)
 
 	// Sticky reuse on a tool turn without a tool error.
-	if in.Signals.IsToolTurn && !in.Signals.HasToolError && hasState && st.ModelCode != "" {
-		if r.allowed(ctx, st.ModelCode) && r.inPool(st.Tier, st.ModelCode) {
+	if profile.Sticky && in.Signals.IsToolTurn && !in.Signals.HasToolError && hasState && st.ModelCode != "" {
+		stTier := clampTier(st.Tier, profile.MinTier, profile.MaxTier)
+		if stTier == st.Tier && r.allowed(ctx, st.ModelCode) && r.inPool(profile, st.Tier, st.ModelCode) {
 			st.ToolErrorStreak = 0
 			st.UpdatedAt = now
 			r.save(ctx, key, st)
@@ -235,12 +294,13 @@ func (r *Router) Decide(ctx context.Context, in Input) (dec Decision, err error)
 			}
 			return dec, nil
 		}
-		// Revalidation failed: reselect at the same tier and overwrite state.
-		origTier := st.Tier
-		model, tier, fallback, ok := r.selectModel(ctx, origTier, r.cfg.AllowTierFallback)
+		// Revalidation failed: reselect at the same tier (clamped) and overwrite state.
+		origTier := clampTier(st.Tier, profile.MinTier, profile.MaxTier)
+		model, tier, fallback, ok := r.selectModel(ctx, origTier, r.cfg.AllowTierFallback, profile, minRank, maxRank)
 		if !ok {
 			return dec, ErrNoCandidate
 		}
+		tier = clampTier(tier, profile.MinTier, profile.MaxTier)
 		st.ModelCode = model
 		st.Tier = tier
 		st.ToolErrorStreak = 0
@@ -262,10 +322,14 @@ func (r *Router) Decide(ctx context.Context, in Input) (dec Decision, err error)
 	}
 
 	// Decide the tier.
-	tier, degraded, scores, path, reason := r.decideTier(ctx, in.Signals, now)
+	tier, degraded, scores, path, reason := r.decideTier(ctx, in.Signals, now, profile)
 	if in.Signals.HasTools || in.Signals.IsToolTurn {
-		if tier.Rank() < TierBalanced.Rank() {
-			tier = TierBalanced
+		floor := r.cfg.ToolFloor
+		if floor.Rank() < 0 {
+			floor = TierBalanced
+		}
+		if tier.Rank() < floor.Rank() {
+			tier = floor
 		}
 	}
 	if hasState && st.Tier.Rank() > tier.Rank() {
@@ -283,7 +347,7 @@ func (r *Router) Decide(ctx context.Context, in Input) (dec Decision, err error)
 	}
 	if in.Signals.HasToolError {
 		streak++
-		if streak >= r.cfg.Escalation.Threshold && !now.Before(minDwellUntil) {
+		if r.cfg.ToolErrorUpgrade && profile.ToolErrorUpgrade && streak >= r.cfg.Escalation.Threshold && !now.Before(minDwellUntil) {
 			if next, ok := TierByRank(tier.Rank() + 1); ok {
 				tier = next
 			}
@@ -297,10 +361,12 @@ func (r *Router) Decide(ctx context.Context, in Input) (dec Decision, err error)
 		streak = 0
 	}
 
-	model, chosenTier, fallback, ok := r.selectModel(ctx, tier, r.cfg.AllowTierFallback)
+	tier = clampTier(tier, profile.MinTier, profile.MaxTier)
+	model, chosenTier, fallback, ok := r.selectModel(ctx, tier, r.cfg.AllowTierFallback, profile, minRank, maxRank)
 	if !ok {
 		return dec, ErrNoCandidate
 	}
+	chosenTier = clampTier(chosenTier, profile.MinTier, profile.MaxTier)
 	if fallback {
 		reason = tierFallbackReason(tier, chosenTier)
 	}
@@ -329,7 +395,7 @@ func (r *Router) Decide(ctx context.Context, in Input) (dec Decision, err error)
 }
 
 // decideTier picks the tier from the classifier or the local heuristic.
-func (r *Router) decideTier(ctx context.Context, sig Signals, now time.Time) (tier Tier, degraded string, scores map[string]float64, path string, reason string) {
+func (r *Router) decideTier(ctx context.Context, sig Signals, now time.Time, profile Profile) (tier Tier, degraded string, scores map[string]float64, path string, reason string) {
 	if r.classifier != nil {
 		sc, err := r.classify(ctx, sig.PromptText, now)
 		if err != nil {
@@ -343,7 +409,7 @@ func (r *Router) decideTier(ctx context.Context, sig Signals, now time.Time) (ti
 			}
 			return h.Tier, d, nil, "heuristic", h.Reason
 		}
-		return tierFromScores(sc), "", sc.Values, "classifier", "classifier"
+		return tierFromScores(sc, effectiveBias(profile, r.cfg)), "", sc.Values, "classifier", "classifier"
 	}
 	h := ScoreHeuristic(sig)
 	return h.Tier, "", nil, "heuristic", h.Reason
@@ -365,7 +431,8 @@ func (r *Router) classify(ctx context.Context, text string, now time.Time) (Scor
 	return sc, nil
 }
 
-// tierFromScores maps the 17 classifier labels to a tier.
+// tierFromScores maps the 17 classifier labels to a tier using the profile's
+// bias preset.
 //
 // Weighted complexity score in [0,1]:
 //
@@ -376,8 +443,9 @@ func (r *Router) classify(ctx context.Context, text string, now time.Time) (Scor
 //	contextual_knowledge  0.10
 //	task_code_generation  0.10
 //
-// Thresholds: >= 0.65 quality, >= 0.35 balanced, else eco.
-func tierFromScores(s Scores) Tier {
+// The balanced preset keeps the Phase 1 thresholds: < 0.35 eco, < 0.65
+// balanced, >= 0.65 quality.
+func tierFromScores(s Scores, bias BiasPreset) Tier {
 	v := s.Values
 	score := 0.30*v["complexity"] +
 		0.25*v["reasoning"] +
@@ -385,21 +453,45 @@ func tierFromScores(s Scores) Tier {
 		0.10*v["domain_knowledge"] +
 		0.10*v["contextual_knowledge"] +
 		0.10*v["task_code_generation"]
-	switch {
-	case score >= 0.65:
+	return tierForScore(score, bias)
+}
+
+// tierForScore maps a weighted complexity score to a tier with the bias
+// preset's thresholds. All presets use strict "<" boundaries.
+func tierForScore(score float64, bias BiasPreset) Tier {
+	switch bias {
+	case BiasCost:
+		if score < 0.45 {
+			return TierEco
+		}
+		if score < 0.80 {
+			return TierBalanced
+		}
 		return TierQuality
-	case score >= 0.35:
-		return TierBalanced
+	case BiasQuality:
+		if score < 0.25 {
+			return TierEco
+		}
+		if score < 0.55 {
+			return TierBalanced
+		}
+		return TierQuality
 	default:
-		return TierEco
+		if score < 0.35 {
+			return TierEco
+		}
+		if score < 0.65 {
+			return TierBalanced
+		}
+		return TierQuality
 	}
 }
 
 // selectModel returns the first allowed model in tier's pool. When the pool
 // has no allowed model and allowFallback is true, it walks neighbouring tiers
-// by distance, preferring the cheaper tier on a tie.
-func (r *Router) selectModel(ctx context.Context, tier Tier, allowFallback bool) (model string, chosen Tier, fallback bool, ok bool) {
-	if m, found := r.firstAllowed(ctx, tier); found {
+// by distance within [minRank, maxRank], preferring the cheaper tier on a tie.
+func (r *Router) selectModel(ctx context.Context, tier Tier, allowFallback bool, profile Profile, minRank, maxRank int) (model string, chosen Tier, fallback bool, ok bool) {
+	if m, found := r.firstAllowed(ctx, profile, tier); found {
 		return m, tier, false, true
 	}
 	if !allowFallback {
@@ -410,22 +502,26 @@ func (r *Router) selectModel(ctx context.Context, tier Tier, allowFallback bool)
 		return "", "", false, false
 	}
 	for d := 1; d <= 2; d++ {
-		if lower, ok := TierByRank(rank - d); ok {
-			if m, found := r.firstAllowed(ctx, lower); found {
-				return m, lower, true, true
+		if lower := rank - d; lower >= minRank {
+			if t, ok := TierByRank(lower); ok {
+				if m, found := r.firstAllowed(ctx, profile, t); found {
+					return m, t, true, true
+				}
 			}
 		}
-		if higher, ok := TierByRank(rank + d); ok {
-			if m, found := r.firstAllowed(ctx, higher); found {
-				return m, higher, true, true
+		if higher := rank + d; higher <= maxRank {
+			if t, ok := TierByRank(higher); ok {
+				if m, found := r.firstAllowed(ctx, profile, t); found {
+					return m, t, true, true
+				}
 			}
 		}
 	}
 	return "", "", false, false
 }
 
-func (r *Router) firstAllowed(ctx context.Context, tier Tier) (string, bool) {
-	for _, code := range r.cfg.TierPools[tier] {
+func (r *Router) firstAllowed(ctx context.Context, profile Profile, tier Tier) (string, bool) {
+	for _, code := range r.poolFor(profile, tier) {
 		if r.allowed(ctx, code) {
 			return code, true
 		}
@@ -443,13 +539,23 @@ func (r *Router) allowed(ctx context.Context, code string) bool {
 	return r.allowlist.Allows(ctx, code)
 }
 
-func (r *Router) inPool(tier Tier, code string) bool {
-	for _, c := range r.cfg.TierPools[tier] {
+func (r *Router) inPool(profile Profile, tier Tier, code string) bool {
+	for _, c := range r.poolFor(profile, tier) {
 		if c == code {
 			return true
 		}
 	}
 	return false
+}
+
+// poolFor returns the profile's effective pool for tier: a non-empty
+// tier_overrides entry replaces the global pool; nil and empty entries reuse
+// the global pool.
+func (r *Router) poolFor(profile Profile, tier Tier) []string {
+	if p, ok := profile.TierOverrides[tier]; ok && len(p) > 0 {
+		return p
+	}
+	return r.cfg.TierPools[tier]
 }
 
 func (r *Router) save(ctx context.Context, key string, st State) {
@@ -487,6 +593,7 @@ func (r *Router) logDecision(in Input, dec Decision) {
 	attrs := []any{
 		slog.String("client_request_id", in.ClientRequestID),
 		slog.String("auto_requested", in.RequestedModel),
+		slog.String("auto_profile", dec.Profile),
 		slog.String("auto_selected", dec.SelectedModel),
 		slog.String("tier", string(dec.Tier)),
 		slog.String("decision_path", dec.Path),

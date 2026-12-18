@@ -1,0 +1,48 @@
+//go:build unit
+
+package autorouter
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestWarnings(t *testing.T) {
+	c := DefaultConfig()
+	require.Equal(t, []string{
+		"pool_empty:eco",
+		"pool_empty:balanced",
+		"pool_empty:quality",
+	}, c.Warnings())
+
+	// A mixed pool with an Anthropic model is quiet for that tier.
+	c.TierPools = map[Tier][]string{
+		TierEco:      {"claude-haiku-4-5"},
+		TierBalanced: {"gpt-4o-mini", "claude-sonnet-4-5"},
+		TierQuality:  {"gpt-4o"},
+	}
+	require.Equal(t, []string{"pool_missing_anthropic:quality"}, c.Warnings())
+
+	// Prefix matching is case-insensitive and trims space.
+	c.TierPools[TierQuality] = []string{" Claude-Opus-4-1 "}
+	require.Empty(t, c.Warnings())
+
+	// Warnings never block a save.
+	c.TierPools = map[Tier][]string{}
+	require.NoError(t, c.Validate())
+	require.Len(t, c.Warnings(), 3)
+}
+
+func TestWarningsDeterministic(t *testing.T) {
+	c := DefaultConfig()
+	c.TierPools = map[Tier][]string{TierEco: {"gpt-4o"}, TierQuality: {"claude-sonnet-4-5"}}
+	first := c.Warnings()
+	for i := 0; i < 10; i++ {
+		require.Equal(t, first, c.Warnings())
+	}
+	require.Equal(t, []string{
+		"pool_missing_anthropic:eco",
+		"pool_empty:balanced",
+	}, first)
+}

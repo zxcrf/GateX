@@ -30,6 +30,12 @@ const (
 	keyBreakerOpenFor       = configKeyPrefix + "circuit_breaker.open_for"
 	keyBreakerHalfOpenMax   = configKeyPrefix + "circuit_breaker.half_open_max"
 	keyResponseHeaders      = configKeyPrefix + "response_headers"
+	keyForceOff             = configKeyPrefix + "force_off"
+	keyExposeInModelsList   = configKeyPrefix + "expose_in_models_list"
+	keyBias                 = configKeyPrefix + "bias"
+	keyToolFloor            = configKeyPrefix + "tool_floor"
+	keyToolErrorUpgrade     = configKeyPrefix + "tool_error_upgrade"
+	keyProfiles             = configKeyPrefix + "profiles"
 )
 
 // Config is the auto-router configuration.
@@ -46,6 +52,14 @@ type Config struct {
 	Escalation           EscalationConfig
 	Breaker              BreakerConfig
 	ResponseHeaders      bool // default true
+	// Phase 2 business-policy fields (DB-overridable).
+	ExposeInModelsList bool       // default true
+	Bias               BiasPreset // default balanced
+	ToolFloor          Tier       // default balanced
+	ToolErrorUpgrade   bool       // default true
+	Profiles           []Profile  // empty => the four presets
+	// ForceOff is YAML-only: when true the runtime router stays nil.
+	ForceOff bool
 }
 
 // SessionConfig configures the per-session state store.
@@ -85,9 +99,14 @@ func DefaultConfig() Config {
 			MemoryEntries: 4096,
 			KeyPrefix:     "gatex:ar:sess:",
 		},
-		Escalation:      EscalationConfig{Threshold: 3},
-		Breaker:         BreakerConfig{Failures: 5, OpenFor: 10 * time.Second, HalfOpenMax: 1},
-		ResponseHeaders: true,
+		Escalation:         EscalationConfig{Threshold: 3},
+		Breaker:            BreakerConfig{Failures: 5, OpenFor: 10 * time.Second, HalfOpenMax: 1},
+		ResponseHeaders:    true,
+		ExposeInModelsList: true,
+		Bias:               BiasBalanced,
+		ToolFloor:          TierBalanced,
+		ToolErrorUpgrade:   true,
+		Profiles:           DefaultProfiles(),
 	}
 }
 
@@ -171,6 +190,39 @@ func LoadConfig(v *viper.Viper) (Config, error) {
 	if v.IsSet(keyResponseHeaders) {
 		c.ResponseHeaders = v.GetBool(keyResponseHeaders)
 	}
+	if v.IsSet(keyForceOff) {
+		c.ForceOff = v.GetBool(keyForceOff)
+	}
+	if v.IsSet(keyExposeInModelsList) {
+		c.ExposeInModelsList = v.GetBool(keyExposeInModelsList)
+	}
+	if v.IsSet(keyBias) {
+		raw := v.GetString(keyBias)
+		b, ok := ParseBiasPreset(raw)
+		if !ok {
+			return c, fmt.Errorf("gatex.auto_router.bias: illegal bias %q", raw)
+		}
+		c.Bias = b
+	}
+	if v.IsSet(keyToolFloor) {
+		raw := v.GetString(keyToolFloor)
+		t, ok := ParseTier(raw)
+		if !ok {
+			return c, fmt.Errorf("gatex.auto_router.tool_floor: illegal tier %q", raw)
+		}
+		c.ToolFloor = t
+	}
+	if v.IsSet(keyToolErrorUpgrade) {
+		c.ToolErrorUpgrade = v.GetBool(keyToolErrorUpgrade)
+	}
+	if v.IsSet(keyProfiles) {
+		var profiles []Profile
+		if err := v.UnmarshalKey(keyProfiles, &profiles); err != nil {
+			return c, fmt.Errorf("gatex.auto_router.profiles: %w", err)
+		}
+		c.Profiles = profiles
+	}
+	c = canonicalizeConfig(c)
 	if err := c.Validate(); err != nil {
 		return c, err
 	}
@@ -205,6 +257,7 @@ func stringList(v *viper.Viper, key string) []string {
 
 // Validate checks the configuration. It never mutates c.
 func (c Config) Validate() error {
+	c = canonicalizeConfig(c)
 	if _, ok := ParseMode(string(c.Mode)); !ok {
 		return fmt.Errorf("autorouter: illegal mode %q", c.Mode)
 	}
@@ -235,10 +288,30 @@ func (c Config) Validate() error {
 	if c.Session.MemoryEntries < 1 {
 		return fmt.Errorf("autorouter: session memory entries %d must be >= 1", c.Session.MemoryEntries)
 	}
-	for t := range c.TierPools {
-		if _, ok := ParseTier(string(t)); !ok {
-			return fmt.Errorf("autorouter: illegal tier pool key %q", t)
+	if c.Bias != "" {
+		if _, ok := ParseBiasPreset(string(c.Bias)); !ok {
+			return fmt.Errorf("autorouter: illegal bias %q", c.Bias)
 		}
+	}
+	if c.ToolFloor != "" {
+		if _, ok := ParseTier(string(c.ToolFloor)); !ok {
+			return fmt.Errorf("autorouter: illegal tool floor %q", c.ToolFloor)
+		}
+	}
+	if c.Mode == ModeShadow {
+		fb := strings.TrimSpace(c.ShadowFallbackModel)
+		if fb == "" {
+			return fmt.Errorf("autorouter: shadow mode requires shadow_fallback_model")
+		}
+		if IsAutoNamespace(fb) {
+			return fmt.Errorf("autorouter: shadow_fallback_model %q must not be an auto model", fb)
+		}
+	}
+	if err := validateTierPools(c.TierPools); err != nil {
+		return err
+	}
+	if err := validateProfiles(c.Profiles); err != nil {
+		return err
 	}
 	return nil
 }

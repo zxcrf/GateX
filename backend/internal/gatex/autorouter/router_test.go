@@ -94,6 +94,12 @@ func testConfig() Config {
 	return c
 }
 
+// keyFor is the session key a router built from cfg writes for the "auto"
+// profile.
+func keyFor(cfg Config, apiKeyID int64, sig Signals, shadow bool) string {
+	return SessionKey(apiKeyID, sig, shadow, "auto", cfg.Generation())
+}
+
 func scoresFor(tier Tier) Scores {
 	switch tier {
 	case TierEco:
@@ -182,8 +188,10 @@ func TestRouterDynamicClassifier(t *testing.T) {
 	require.Equal(t, 1, store.loads)
 	require.Equal(t, 1, store.saves)
 	require.NotNil(t, dec.Scores)
+	require.Equal(t, "auto", dec.Profile)
 
-	key := SessionKey(7, sig, false)
+	cfg := testConfig()
+	key := keyFor(cfg, 7, sig, false)
 	st, ok := store.states[key]
 	require.True(t, ok)
 	require.Equal(t, "qual-1", st.ModelCode)
@@ -272,7 +280,8 @@ func TestRouterToolFloor(t *testing.T) {
 func TestRouterSticky(t *testing.T) {
 	store := newFakeStore()
 	sig := Signals{SessionHint: "sess-1", IsToolTurn: true, HasTools: true, ToolCount: 1}
-	key := SessionKey(1, sig, false)
+	cfg := testConfig()
+	key := keyFor(cfg, 1, sig, false)
 	store.states[key] = State{ModelCode: "bal-2", Tier: TierBalanced, ToolErrorStreak: 2}
 	clf := &fakeClassifier{scores: scoresFor(TierQuality)}
 	r := New(testConfig(), Deps{Store: store, Classifier: clf})
@@ -289,7 +298,8 @@ func TestRouterSticky(t *testing.T) {
 func TestRouterStickyRevalidationFailure(t *testing.T) {
 	store := newFakeStore()
 	sig := Signals{SessionHint: "sess-1", IsToolTurn: true, HasTools: true, ToolCount: 1}
-	key := SessionKey(1, sig, false)
+	cfg := testConfig()
+	key := keyFor(cfg, 1, sig, false)
 	store.states[key] = State{ModelCode: "bal-1", Tier: TierBalanced}
 	allow := &fakeAllowlist{denied: map[string]bool{"bal-1": true}}
 	clf := &fakeClassifier{scores: scoresFor(TierQuality)}
@@ -308,10 +318,10 @@ func TestRouterStickyRevalidationFailure(t *testing.T) {
 func TestRouterStickyRevalidationFallback(t *testing.T) {
 	store := newFakeStore()
 	sig := Signals{SessionHint: "sess-1", IsToolTurn: true, HasTools: true, ToolCount: 1}
-	key := SessionKey(1, sig, false)
-	store.states[key] = State{ModelCode: "bal-1", Tier: TierBalanced}
 	cfg := testConfig()
 	cfg.TierPools[TierBalanced] = nil
+	key := keyFor(cfg, 1, sig, false)
+	store.states[key] = State{ModelCode: "bal-1", Tier: TierBalanced}
 	allow := &fakeAllowlist{denied: map[string]bool{"bal-1": true}}
 	r := New(cfg, Deps{Store: store, Allowlist: allow})
 	dec, err := r.Decide(context.Background(), Input{RequestedModel: "auto", APIKeyID: 1, Signals: sig})
@@ -325,7 +335,8 @@ func TestRouterStickyRevalidationFallback(t *testing.T) {
 func TestRouterMultiErrorSingleTurn(t *testing.T) {
 	store := newFakeStore()
 	sig := Signals{SessionHint: "sess-1", IsToolTurn: true, HasToolError: true, HasTools: true, ToolCount: 1}
-	key := SessionKey(1, sig, false)
+	cfg := testConfig()
+	key := keyFor(cfg, 1, sig, false)
 	clf := &fakeClassifier{scores: scoresFor(TierEco)}
 	r := New(testConfig(), Deps{Store: store, Classifier: clf})
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -338,7 +349,8 @@ func TestRouterMultiErrorSingleTurn(t *testing.T) {
 func TestRouterEscalation(t *testing.T) {
 	store := newFakeStore()
 	sig := Signals{SessionHint: "sess-1", IsToolTurn: true, HasToolError: true, HasTools: true, ToolCount: 1}
-	key := SessionKey(1, sig, false)
+	cfg := testConfig()
+	key := keyFor(cfg, 1, sig, false)
 	clf := &fakeClassifier{scores: scoresFor(TierEco)}
 	r := New(testConfig(), Deps{Store: store, Classifier: clf})
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -367,7 +379,8 @@ func TestRouterEscalation(t *testing.T) {
 func TestRouterNeverDowngrade(t *testing.T) {
 	store := newFakeStore()
 	sig := Signals{SessionHint: "sess-1"}
-	key := SessionKey(1, sig, false)
+	cfg := testConfig()
+	key := keyFor(cfg, 1, sig, false)
 	store.states[key] = State{ModelCode: "qual-1", Tier: TierQuality}
 	clf := &fakeClassifier{scores: scoresFor(TierEco)}
 	r := New(testConfig(), Deps{Store: store, Classifier: clf})
@@ -381,7 +394,8 @@ func TestRouterNeverDowngrade(t *testing.T) {
 func TestRouterMinDwell(t *testing.T) {
 	store := newFakeStore()
 	sig := Signals{SessionHint: "sess-1", IsToolTurn: true, HasToolError: true, HasTools: true, ToolCount: 1}
-	key := SessionKey(1, sig, false)
+	cfg := testConfig()
+	key := keyFor(cfg, 1, sig, false)
 	clf := &fakeClassifier{scores: scoresFor(TierEco)}
 	r := New(testConfig(), Deps{Store: store, Classifier: clf})
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -412,7 +426,8 @@ func TestRouterMinDwell(t *testing.T) {
 func TestRouterEscalationQualityStays(t *testing.T) {
 	store := newFakeStore()
 	sig := Signals{SessionHint: "sess-1", IsToolTurn: true, HasToolError: true, HasTools: true, ToolCount: 1}
-	key := SessionKey(1, sig, false)
+	cfg := testConfig()
+	key := keyFor(cfg, 1, sig, false)
 	store.states[key] = State{ModelCode: "qual-1", Tier: TierQuality, ToolErrorStreak: 2}
 	clf := &fakeClassifier{scores: scoresFor(TierEco)}
 	r := New(testConfig(), Deps{Store: store, Classifier: clf})
@@ -429,7 +444,8 @@ func TestRouterToolErrorStreakReset(t *testing.T) {
 	store := newFakeStore()
 	errSig := Signals{SessionHint: "sess-1", IsToolTurn: true, HasToolError: true, HasTools: true, ToolCount: 1}
 	okSig := Signals{SessionHint: "sess-1", IsToolTurn: true, HasTools: true, ToolCount: 1}
-	key := SessionKey(1, errSig, false)
+	cfg := testConfig()
+	key := keyFor(cfg, 1, errSig, false)
 	clf := &fakeClassifier{scores: scoresFor(TierEco)}
 	r := New(testConfig(), Deps{Store: store, Classifier: clf})
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -460,9 +476,9 @@ func TestRouterShadow(t *testing.T) {
 	require.Equal(t, "classifier", dec.Reason)
 	require.Equal(t, TierQuality, dec.Tier)
 
-	shadowKey := SessionKey(1, sig, true)
+	shadowKey := keyFor(cfg, 1, sig, true)
 	require.Contains(t, store.states, shadowKey)
-	require.NotContains(t, store.states, SessionKey(1, sig, false))
+	require.NotContains(t, store.states, keyFor(cfg, 1, sig, false))
 }
 
 func TestRouterShadowSticky(t *testing.T) {
@@ -471,7 +487,7 @@ func TestRouterShadowSticky(t *testing.T) {
 	cfg.ShadowFallbackModel = "bal-2"
 	store := newFakeStore()
 	sig := Signals{SessionHint: "sess-1", IsToolTurn: true, HasTools: true, ToolCount: 1}
-	shadowKey := SessionKey(1, sig, true)
+	shadowKey := keyFor(cfg, 1, sig, true)
 	store.states[shadowKey] = State{ModelCode: "bal-1", Tier: TierBalanced}
 	clf := &fakeClassifier{scores: scoresFor(TierQuality)}
 	r := New(cfg, Deps{Store: store, Classifier: clf})

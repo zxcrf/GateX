@@ -128,16 +128,25 @@ func ExtractSignals(routePath string, header http.Header, body []byte) Signals {
 //
 //	gatex:ar:sess:[shadow:]{apiKeyID}:{sessionHash}
 //
-// The hash is sha256 of SessionHint when present, otherwise sha256 of the
-// first user message and the system text. Empty input still returns a key;
-// the caller may skip the store when the signals carry nothing useful.
-func SessionKey(apiKeyID int64, sig Signals, shadow bool) string {
-	var sum [sha256.Size]byte
+// The hash covers the profile's model name, the config generation, and
+// SessionHint when present (otherwise the first user message and the system
+// text). The profile and generation isolate sticky state between policies and
+// invalidate it when the routing rules change. Empty input still returns a
+// key; the caller may skip the store when the signals carry nothing useful.
+func SessionKey(apiKeyID int64, sig Signals, shadow bool, profile, generation string) string {
+	h := sha256.New()
+	_, _ = h.Write([]byte(profile))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(generation))
+	_, _ = h.Write([]byte{0})
 	if sig.SessionHint != "" {
-		sum = sha256.Sum256([]byte(sig.SessionHint))
+		_, _ = h.Write([]byte(sig.SessionHint))
 	} else {
-		sum = sha256.Sum256([]byte(sig.FirstUserText + "\x00" + sig.SystemText))
+		_, _ = h.Write([]byte(sig.FirstUserText))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(sig.SystemText))
 	}
+	sum := h.Sum(nil)
 	var b strings.Builder
 	b.Grow(len("gatex:ar:sess:") + len("shadow:") + 20 + 1 + 64)
 	_, _ = b.WriteString("gatex:ar:sess:")
@@ -146,7 +155,7 @@ func SessionKey(apiKeyID int64, sig Signals, shadow bool) string {
 	}
 	_, _ = b.WriteString(strconv.FormatInt(apiKeyID, 10))
 	_ = b.WriteByte(':')
-	_, _ = b.WriteString(hex.EncodeToString(sum[:]))
+	_, _ = b.WriteString(hex.EncodeToString(sum))
 	return b.String()
 }
 
