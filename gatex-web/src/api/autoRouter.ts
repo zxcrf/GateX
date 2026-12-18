@@ -175,3 +175,110 @@ export function parseWarning(w: string): { code: string; arg: string } {
   const i = w.indexOf(':')
   return i < 0 ? { code: w, arg: '' } : { code: w.slice(0, i), arg: w.slice(i + 1) }
 }
+
+/* ---- 试跑（Dry-Run） ---- */
+
+/** Byte limits of one simulation (autorouter/dryrun.go). */
+export const DRY_RUN_LIMITS = {
+  prompt: 12 << 10,
+  systemPrompt: 8 << 10,
+  draftConfig: 24 << 10
+} as const
+
+export const ENDPOINTS = ['chat', 'messages', 'responses'] as const
+export type Endpoint = (typeof ENDPOINTS)[number]
+
+/** RejectReason of a candidate (autorouter/evaluator.go). */
+export const REJECT_REASONS = ['ok', 'not_in_allowlist', 'missing_explicit_composite_route', 'endpoint_incompatible', 'messages_dispatch_disabled'] as const
+export type RejectReason = (typeof REJECT_REASONS)[number]
+
+/** Decision path (autorouter/router.go): what produced the tier. */
+export const DECISION_PATHS = [
+  'explicit_tier',
+  'fixed_profile',
+  'classifier',
+  'heuristic',
+  'sticky',
+  'sticky_reselect',
+  'escalated',
+  'shadow',
+  'passthrough',
+  'profile_unavailable'
+] as const
+export type DecisionPath = (typeof DECISION_PATHS)[number]
+
+/** Dry-run request (autorouter/dryrun.go DryRunInput); the handler refuses unknown fields. */
+export interface DryRunInput {
+  model: string
+  group_id: number
+  endpoint: Endpoint
+  prompt: string
+  system_prompt?: string
+  user_id?: number
+  has_tools?: boolean
+  is_tool_turn?: boolean
+  has_tool_error?: boolean
+  use_classifier?: boolean
+  mode_override?: Mode
+  /** Replaces the saved business-policy layer for this simulation only (≤ 24 KiB). */
+  draft_config?: unknown
+}
+
+export interface DryRunStep1 {
+  path: string
+  reason: string
+  tier?: Tier
+  scores?: Record<string, number>
+  degraded_reason?: string
+  latency_ms: number
+}
+
+export interface DryRunCandidate {
+  code: string
+  tiers?: Tier[]
+  allowed: boolean
+  reason: RejectReason
+}
+
+export interface DryRunShadow {
+  active: boolean
+  shadow_selected?: string
+  shadow_fallback_model?: string
+  fallback_allowed: boolean
+  fallback_reason?: RejectReason
+}
+
+export interface DryRunStep3 {
+  profile?: string
+  selected_model?: string
+  tier?: Tier
+  reason: string
+  shadow?: DryRunShadow
+}
+
+export interface DryRunResult {
+  mode: Mode
+  simulated_mode: Mode
+  generation: string
+  /** The request's draft_config was used. */
+  draft: boolean
+  /** The member's allowlist projection was applied (public group + user_id). */
+  public_group_projected: boolean
+  steps: { step1: DryRunStep1; step2: DryRunCandidate[]; step3: DryRunStep3 }
+  warnings?: string[]
+  error?: string
+}
+
+/** Simulates one request through the same router and candidate evaluator as the gateway. */
+export async function dryRunAutoRouter(input: DryRunInput): Promise<DryRunResult> {
+  const res = (await http.post<DryRunResult>(`${A}/dry-run`, input)).data
+  return {
+    ...res,
+    steps: {
+      step1: res?.steps?.step1 ?? { path: '', reason: '', latency_ms: 0 },
+      step2: res?.steps?.step2 ?? [],
+      step3: res?.steps?.step3 ?? { reason: '' }
+    },
+    warnings: res?.warnings ?? []
+  }
+}

@@ -35,6 +35,7 @@
           :invalid="!globalValid"
           @save="save"
           @reload="reload"
+          @open-sandbox="sandboxOpen = true"
         />
 
         <div v-if="hasAlerts" class="space-y-3" data-test="ar-alerts">
@@ -89,6 +90,16 @@
       </template>
     </template>
 
+    <AutoRouterSandboxDrawer
+      :show="sandboxOpen"
+      :config="draft ?? emptyConfig"
+      :server-mode="server?.config.mode ?? 'off'"
+      :sandbox="server?.sandbox_agent ?? { enabled: false, reason: 'disabled' }"
+      :context="sandboxContext"
+      @close="sandboxOpen = false"
+      @selection="sandboxSelection = $event"
+    />
+
     <ProfileDrawer
       :show="drawer.open"
       :editing="drawer.editing"
@@ -129,6 +140,7 @@ import { GxAlert, GxButton, GxEmptyState, GxModal, GxSkeleton, useToast } from '
 import { Page } from '@/components/house'
 import { useAsyncResource } from '@/composables/useAsyncResource'
 import AutoRouterGlobalPanel from './auto-router/AutoRouterGlobalPanel.vue'
+import AutoRouterSandboxDrawer from './auto-router/AutoRouterSandboxDrawer.vue'
 import AutoRouterProfiles from './auto-router/AutoRouterProfiles.vue'
 import AutoRouterStatusBar from './auto-router/AutoRouterStatusBar.vue'
 import ProfileDrawer from './auto-router/ProfileDrawer.vue'
@@ -154,6 +166,8 @@ const saving = ref(false)
 const conflict = ref(false)
 /** The global panel's numeric/shadow validation; an invalid draft cannot be saved. */
 const globalValid = ref(true)
+const sandboxOpen = ref(false)
+const sandboxSelection = ref<{ group_id?: number; model?: string }>({})
 
 const initialLoading = computed(
   () => (!state.data.value && state.loading.value) || (!catalog.data.value && catalog.loading.value)
@@ -243,6 +257,40 @@ const warningItems = computed(() => {
   }
   return out
 })
+
+/** A compact summary for the assistant: counts and the current mode, never the whole draft. */
+const sandboxContext = computed<Record<string, unknown>>(() => {
+  const d = draft.value
+  if (!d) return { page: 'auto-router' }
+  return {
+    page: 'auto-router',
+    mode: d.mode,
+    profiles: d.profiles.length,
+    tier_pools: {
+      eco: d.tier_pools.eco?.length ?? 0,
+      balanced: d.tier_pools.balanced?.length ?? 0,
+      quality: d.tier_pools.quality?.length ?? 0
+    },
+    ...(sandboxSelection.value.group_id ? { group_id: sandboxSelection.value.group_id } : {}),
+    ...(sandboxSelection.value.model ? { model: sandboxSelection.value.model } : {})
+  }
+})
+
+const emptyConfig: AutoRouterConfig = {
+  mode: 'off',
+  shadow_fallback_model: null,
+  expose_in_models_list: true,
+  allow_tier_fallback: true,
+  explicit_tier_fallback: false,
+  bias: 'balanced',
+  tool_floor: 'balanced',
+  tool_error_upgrade: true,
+  session_ttl_sec: 1800,
+  decision_service_url: null,
+  decision_timeout_ms: 250,
+  tier_pools: { eco: [], balanced: [], quality: [] },
+  profiles: []
+}
 
 const hasAlerts = computed(
   () => server.value?.source === 'force_off' || corrupt.value || conflict.value || warningItems.value.length > 0 || !!catalog.error.value

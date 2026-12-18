@@ -30,6 +30,10 @@
     <div class="ml-auto flex flex-wrap items-center gap-2">
       <!-- force_off still saves, but the runtime ignores it: say so next to the button. -->
       <GxTag v-if="source === 'force_off'" tone="warning">{{ t('autoRouter.alert.forceOffTitle') }}</GxTag>
+      <GxButton data-test="ar-sandbox-open" @click="emit('open-sandbox')">
+        <template #icon><GxIcon name="play" size="14px" /></template>
+        {{ t('autoRouter.sandbox.entry') }}
+      </GxButton>
       <GxButton :disabled="saving" :loading="reloading" data-test="ar-reload" @click="emit('reload')">
         {{ t('autoRouter.action.reload') }}
       </GxButton>
@@ -45,6 +49,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ClassifierHealth, ClassifierStatus, ConfigSource, SandboxAgentStatus } from '@/api/autoRouter'
 import { GxButton, GxTag, GxTooltip } from '@/components/base'
+import { GxIcon } from '@/components/icons'
 
 /**
  * 智能路由页顶部的状态条：配置来源 / 版本 / 分类服务健康 / 调优沙箱，以及保存与刷新。
@@ -64,7 +69,7 @@ const props = defineProps<{
   invalid?: boolean
 }>()
 
-const emit = defineEmits<{ (e: 'save'): void; (e: 'reload'): void }>()
+const emit = defineEmits<{ (e: 'save'): void; (e: 'reload'): void; (e: 'open-sandbox'): void }>()
 
 const { t, te } = useI18n()
 

@@ -3,7 +3,7 @@
  * and gatex/autorouter/): the business-policy layer with optimistic locking (409 GATEX_CONFIG_VERSION_CONFLICT),
  * the published catalog models with a static protocol hint, and the classifier/sandbox status.
  */
-import type { AutoRouterConfig, AutoRouterState, CatalogModel, Profile, Tier } from '../autoRouter'
+import type { AutoRouterConfig, AutoRouterState, CatalogModel, DryRunInput, DryRunResult, Profile, Tier } from '../autoRouter'
 
 interface Req {
   url?: string
@@ -217,6 +217,95 @@ export function autoRouterRoutes(ctx: AutoRouterCtx): Record<string, Handler> {
     'GET /gatex/admin/auto-router/catalog-models': (c) => {
       guard(c)
       return { models: clone(catalog) }
+    },
+
+    'POST /gatex/admin/auto-router/dry-run': (c, body) => {
+      guard(c)
+      return dryRun(body, ctx.fail)
     }
   }
+}
+
+/** Tier of a pool index: a stable, deterministic stand-in for the real classifier. */
+const TIER_OF_MODEL: Record<string, Tier> = {
+  'gpt-4o-mini': 'eco',
+  'claude-haiku-4-5': 'eco',
+  'gpt-4o': 'balanced',
+  'claude-sonnet-4-5': 'balanced',
+  'claude-opus-4-1': 'quality'
+}
+
+/**
+ * A deterministic simulation shaped like the backend's three steps: the pool of
+ * the requested tier is evaluated against the group allowlist and the endpoint,
+ * so the page renders the same reject reasons the gateway produces.
+ */
+function dryRun(body: unknown, fail: AutoRouterCtx['fail']): DryRunResult {
+  const b = isObject(body) ? (body as unknown as DryRunInput) : ({} as DryRunInput)
+  const model = String(b.model ?? '').trim()
+  const endpoint = String(b.endpoint ?? 'chat')
+  if (!model || !model.startsWith('auto')) fail(400, 'GATEX_INVALID_REQUEST', 'model must be in the auto namespace')
+  if (!Number(b.group_id) || Number(b.group_id) <= 0) fail(400, 'GATEX_INVALID_REQUEST', 'group_id is required')
+  if (!['chat', 'messages', 'responses'].includes(endpoint)) fail(400, 'GATEX_INVALID_REQUEST', 'endpoint is illegal')
+  if (new TextEncoder().encode(String(b.prompt ?? '')).length > 12 * 1024) {
+    fail(400, 'GATEX_INVALID_REQUEST', 'prompt is too large')
+  }
+
+  // A draft replaces the saved business-policy layer for this simulation only.
+  const cfg = isObject(b.draft_config) ? (b.draft_config as unknown as AutoRouterConfig) : config
+  const usedDraft = isObject(b.draft_config)
+  const mode = String(b.mode_override || cfg.mode || 'active')
+  const tier: Tier = model === 'auto' ? 'balanced' : ((String(model).split(':')[1] as Tier) || 'balanced')
+  const pool = cfg.tier_pools?.[tier] ?? []
+  const profile = (cfg.profiles ?? []).find((p) => p.model_name === model)
+
+  const step2 = pool.map((code) => {
+    const platform = catalog.find((m) => m.code === code)?.platform ?? ''
+    // /v1/messages only routes to Anthropic; a chat endpoint takes everything.
+    const allowed = endpoint === 'messages' ? platform === 'anthropic' : true
+    return {
+      code,
+      tiers: [TIER_OF_MODEL[code] ?? tier],
+      allowed,
+      reason: (allowed ? 'ok' : 'endpoint_incompatible') as DryRunResult['steps']['step2'][number]['reason']
+    }
+  })
+  const selected = step2.find((c) => c.allowed)?.code ?? ''
+
+  const result: DryRunResult = {
+    mode: config.mode,
+    simulated_mode: mode as DryRunResult['simulated_mode'],
+    generation: `mock-${version}`,
+    draft: usedDraft,
+    public_group_projected: !!b.user_id && Number(b.user_id) > 0,
+    steps: {
+      step1: {
+        path: profile && profile.routing_mode === 'fixed' ? 'fixed_profile' : 'heuristic',
+        reason: profile && profile.routing_mode === 'fixed' ? 'fixed_profile' : 'short_prompt',
+        tier,
+        scores: { eco: 0.2, balanced: 0.6, quality: 0.2 },
+        latency_ms: 1.5
+      },
+      step2,
+      step3: {
+        profile: profile?.id,
+        selected_model: mode === 'off' ? '' : selected,
+        tier,
+        reason: mode === 'off' ? 'passthrough' : selected ? 'ok' : 'no_candidate'
+      }
+    },
+    warnings: []
+  }
+  if (mode === 'shadow') {
+    const fallback = String(cfg.shadow_fallback_model ?? '')
+    result.steps.step3.shadow = {
+      active: true,
+      shadow_selected: selected,
+      shadow_fallback_model: fallback,
+      fallback_allowed: !!fallback,
+      fallback_reason: fallback ? 'ok' : 'not_in_allowlist'
+    }
+    result.steps.step3.selected_model = fallback
+  }
+  return result
 }
