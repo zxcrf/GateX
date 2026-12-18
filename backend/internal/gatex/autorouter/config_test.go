@@ -29,6 +29,12 @@ func TestDefaultConfig(t *testing.T) {
 	require.Equal(t, 5, c.Breaker.Failures)
 	require.Equal(t, 10*time.Second, c.Breaker.OpenFor)
 	require.Equal(t, 1, c.Breaker.HalfOpenMax)
+	require.False(t, c.ForceOff)
+	require.True(t, c.ExposeInModelsList)
+	require.Equal(t, BiasBalanced, c.Bias)
+	require.Equal(t, TierBalanced, c.ToolFloor)
+	require.True(t, c.ToolErrorUpgrade)
+	require.Len(t, c.Profiles, 4)
 	require.NoError(t, c.Validate())
 }
 
@@ -105,6 +111,41 @@ func TestLoadConfigErrors(t *testing.T) {
 		{"zero half_open_max", func(v *viper.Viper) { v.Set("gatex.auto_router.circuit_breaker.half_open_max", 0) }},
 		{"zero memory entries", func(v *viper.Viper) { v.Set("gatex.auto_router.session.memory_entries", 0) }},
 		{"illegal tier key", func(v *viper.Viper) { v.Set("gatex.auto_router.tiers.ultra", "x") }},
+		{"illegal bias", func(v *viper.Viper) { v.Set("gatex.auto_router.bias", "bogus") }},
+		{"illegal tool floor", func(v *viper.Viper) { v.Set("gatex.auto_router.tool_floor", "ultra") }},
+		{"shadow without fallback", func(v *viper.Viper) { v.Set("gatex.auto_router.mode", "shadow") }},
+		{"shadow fallback auto", func(v *viper.Viper) {
+			v.Set("gatex.auto_router.mode", "shadow")
+			v.Set("gatex.auto_router.shadow_fallback_model", "auto:eco")
+		}},
+		{"profiles missing auto", func(v *viper.Viper) {
+			v.Set("gatex.auto_router.profiles", []map[string]any{
+				{"id": "preset-eco", "model_name": "auto:eco", "enabled": true, "routing_mode": "fixed", "fixed_tier": "eco"},
+			})
+		}},
+		{"profiles forged builtin", func(v *viper.Viper) {
+			v.Set("gatex.auto_router.profiles", []map[string]any{
+				{"id": "default", "model_name": "auto", "builtin": true, "enabled": true, "routing_mode": "dynamic", "min_tier": "eco", "max_tier": "quality"},
+				{"id": "preset-eco", "model_name": "auto:eco", "builtin": true, "enabled": true, "routing_mode": "fixed", "fixed_tier": "eco"},
+			})
+		}},
+		{"profiles illegal slug", func(v *viper.Viper) {
+			v.Set("gatex.auto_router.profiles", []map[string]any{
+				{"id": "default", "model_name": "auto", "builtin": true, "enabled": true, "routing_mode": "dynamic", "min_tier": "eco", "max_tier": "quality"},
+				{"id": "x", "model_name": "auto:UPPER", "enabled": true, "routing_mode": "fixed", "fixed_tier": "eco"},
+			})
+		}},
+		{"profiles min above max", func(v *viper.Viper) {
+			v.Set("gatex.auto_router.profiles", []map[string]any{
+				{"id": "default", "model_name": "auto", "builtin": true, "enabled": true, "routing_mode": "dynamic", "min_tier": "quality", "max_tier": "eco"},
+			})
+		}},
+		{"profiles unknown override tier", func(v *viper.Viper) {
+			v.Set("gatex.auto_router.profiles", []map[string]any{
+				{"id": "default", "model_name": "auto", "builtin": true, "enabled": true, "routing_mode": "dynamic", "min_tier": "eco", "max_tier": "quality",
+					"tier_overrides": map[string]any{"ultra": []string{"x"}}},
+			})
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -114,6 +155,32 @@ func TestLoadConfigErrors(t *testing.T) {
 			require.Error(t, err)
 		})
 	}
+}
+
+func TestLoadConfigPhase2Values(t *testing.T) {
+	v := viper.New()
+	v.Set("gatex.auto_router.force_off", true)
+	v.Set("gatex.auto_router.expose_in_models_list", false)
+	v.Set("gatex.auto_router.bias", "cost")
+	v.Set("gatex.auto_router.tool_floor", "quality")
+	v.Set("gatex.auto_router.tool_error_upgrade", false)
+	v.Set("gatex.auto_router.profiles", []map[string]any{
+		{"id": "default", "model_name": "auto", "builtin": true, "enabled": true, "routing_mode": "dynamic",
+			"bias": "cost", "min_tier": "eco", "max_tier": "quality", "sticky": true, "tool_error_upgrade": true},
+		{"id": "preset-eco", "model_name": "auto:eco", "enabled": true, "routing_mode": "fixed", "fixed_tier": "eco"},
+	})
+
+	c, err := LoadConfig(v)
+	require.NoError(t, err)
+	require.True(t, c.ForceOff)
+	require.False(t, c.ExposeInModelsList)
+	require.Equal(t, BiasCost, c.Bias)
+	require.Equal(t, TierQuality, c.ToolFloor)
+	require.False(t, c.ToolErrorUpgrade)
+	require.Len(t, c.Profiles, 2)
+	require.Equal(t, "auto", c.Profiles[0].ModelName)
+	require.Equal(t, BiasCost, c.Profiles[0].Bias)
+	require.Equal(t, TierEco, c.Profiles[1].FixedTier)
 }
 
 func TestValidate(t *testing.T) {
