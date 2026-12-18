@@ -61,19 +61,21 @@ func TestAutoRouterDryRunHandler(t *testing.T) {
 		},
 	}}
 	r := dryRunTestRouter(f)
-	body := `{"prompt":"hello","group_id":7,"endpoint":"chat","model":"auto","has_tools":true}`
+	body := `{"prompt":"hello","group_id":7,"user_id":42,"endpoint":"chat","model":"auto","has_tools":true}`
 	code, env := serveJSON(t, r, "POST", "/dry-run", body)
 	require.Equal(t, http.StatusOK, code)
 	require.NotNil(t, f.gotInput)
 	require.Equal(t, int64(7), f.gotInput.GroupID)
+	require.Equal(t, int64(42), f.gotInput.UserID, "the optional user_id reaches the service")
 	require.Equal(t, "chat", f.gotInput.Endpoint)
 	require.True(t, f.gotInput.HasTools)
 
 	var got struct {
-		Mode          string `json:"mode"`
-		SimulatedMode string `json:"simulated_mode"`
-		Generation    string `json:"generation"`
-		Steps         struct {
+		Mode                 string `json:"mode"`
+		SimulatedMode        string `json:"simulated_mode"`
+		Generation           string `json:"generation"`
+		PublicGroupProjected bool   `json:"public_group_projected"`
+		Steps                struct {
 			Step1 struct {
 				Path string `json:"path"`
 				Tier string `json:"tier"`
@@ -91,6 +93,7 @@ func TestAutoRouterDryRunHandler(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(env.Data, &got))
 	require.Equal(t, "active", got.Mode)
+	require.False(t, got.PublicGroupProjected)
 	require.Equal(t, "abc123", got.Generation)
 	require.Equal(t, "heuristic", got.Steps.Step1.Path)
 	require.Equal(t, "balanced", got.Steps.Step1.Tier)
@@ -133,7 +136,7 @@ func TestAutoRouterCatalogModelsHandler(t *testing.T) {
 	f := &fakeDryRunService{models: []autorouter.CatalogModel{
 		{Code: "gpt-4o", Platform: "openai", SupportedProtocols: []string{"chat", "responses"},
 			Price: &autorouter.Price{InputPrice: &input}},
-		{Code: "fast", Platform: "openai", SupportedProtocols: []string{"chat"}, Alias: true},
+		{Code: "claude-x", Platform: "anthropic", SupportedProtocols: []string{"chat", "messages"}},
 	}}
 	r := dryRunTestRouter(f)
 	code, env := serveJSON(t, r, "GET", "/catalog-models", "")
@@ -146,7 +149,6 @@ func TestAutoRouterCatalogModelsHandler(t *testing.T) {
 			Price              *struct {
 				InputPrice *float64 `json:"input_price"`
 			} `json:"price"`
-			Alias bool `json:"alias"`
 		} `json:"models"`
 	}
 	require.NoError(t, json.Unmarshal(env.Data, &got))
@@ -155,7 +157,8 @@ func TestAutoRouterCatalogModelsHandler(t *testing.T) {
 	require.Equal(t, []string{"chat", "responses"}, got.Models[0].SupportedProtocols)
 	require.NotNil(t, got.Models[0].Price)
 	require.Equal(t, 1.5, *got.Models[0].Price.InputPrice)
-	require.True(t, got.Models[1].Alias)
+	require.Equal(t, "claude-x", got.Models[1].Code)
+	require.Equal(t, []string{"chat", "messages"}, got.Models[1].SupportedProtocols)
 }
 
 func TestAutoRouterCatalogModelsEmpty(t *testing.T) {

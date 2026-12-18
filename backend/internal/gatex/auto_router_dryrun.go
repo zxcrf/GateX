@@ -54,11 +54,14 @@ func (d *autoRouterDryRun) SetResolver(r *service.CompositeRouteResolver) {
 }
 
 // DryRun simulates one request. The effective mode applies as saved (an off
-// mode answers passthrough); mode_override previews another mode.
+// mode answers passthrough); mode_override previews another mode. The whole
+// simulation is bounded by MaxDryRunTimeout.
 func (d *autoRouterDryRun) DryRun(ctx context.Context, in autorouter.DryRunInput) (autorouter.DryRunResult, error) {
 	if d == nil || d.settings == nil {
 		return autorouter.DryRunResult{}, autorouter.ErrDryRunUnavailable
 	}
+	ctx, cancel := context.WithTimeout(ctx, autorouter.MaxDryRunTimeout)
+	defer cancel()
 	routePath, err := normalizeDryRunEndpoint(in.Endpoint)
 	if err != nil {
 		return autorouter.DryRunResult{}, err
@@ -73,8 +76,11 @@ func (d *autoRouterDryRun) DryRun(ctx context.Context, in autorouter.DryRunInput
 	if in.GroupID <= 0 {
 		return autorouter.DryRunResult{}, &autorouter.InvalidError{Field: "group_id", Message: "group_id is required"}
 	}
-	if len(in.Prompt) > autorouter.MaxDryRunPromptBytes || len(in.SystemPrompt) > autorouter.MaxDryRunPromptBytes {
+	if len(in.Prompt) > autorouter.MaxDryRunPromptBytes {
 		return autorouter.DryRunResult{}, &autorouter.InvalidError{Field: "prompt", Message: "prompt is too large"}
+	}
+	if len(in.SystemPrompt) > autorouter.MaxDryRunSystemPromptBytes {
+		return autorouter.DryRunResult{}, &autorouter.InvalidError{Field: "system_prompt", Message: "system_prompt is too large"}
 	}
 	if d.groups == nil {
 		return autorouter.DryRunResult{}, autorouter.ErrDryRunUnavailable
@@ -85,6 +91,16 @@ func (d *autoRouterDryRun) DryRun(ctx context.Context, in autorouter.DryRunInput
 	}
 	if group == nil {
 		return autorouter.DryRunResult{}, domain.ErrNotFound
+	}
+	// A public group's allowlist is the member's projection: with a user_id the
+	// dry-run answers for that member exactly as the gateway would; without one
+	// it evaluates the group's raw allowlist.
+	public := servermiddleware.GatexIsPublicGroup(group)
+	evalGroup := group
+	projected := false
+	if public && in.UserID > 0 {
+		evalGroup = servermiddleware.GatexProjectGroup(group, in.UserID)
+		projected = true
 	}
 	saved := d.settings.Current()
 	simCfg, usedDraft, err := dryRunConfig(saved, in)
@@ -108,7 +124,7 @@ func (d *autoRouterDryRun) DryRun(ctx context.Context, in autorouter.DryRunInput
 	signals.HasTools = in.HasTools
 	signals.IsToolTurn = in.IsToolTurn
 	signals.HasToolError = in.HasToolError
-	apiKey := &service.APIKey{Group: group, GroupID: &group.ID}
+	apiKey := &service.APIKey{Group: evalGroup, GroupID: &evalGroup.ID}
 	ev := servermiddleware.NewAutoRouteCandidateEvaluator(apiKey, d.resolver.Load(), routePath)
 	r := autorouter.New(simCfg, autorouter.Deps{
 		Store:      nil, // never reads or writes live session state
@@ -118,16 +134,17 @@ func (d *autoRouterDryRun) DryRun(ctx context.Context, in autorouter.DryRunInput
 	dec, decErr := r.Decide(ctx, autorouter.Input{
 		RequestedModel: model,
 		GroupID:        group.ID,
-		PublicGroup:    false,
+		PublicGroup:    public,
 		Signals:        signals,
 		Allowlist:      autorouter.AllowlistFromEvaluator(ev),
 	})
 	res := autorouter.DryRunResult{
-		Mode:          saved.Mode,
-		SimulatedMode: simCfg.Mode,
-		Generation:    r.Generation(),
-		Draft:         usedDraft,
-		Warnings:      d.settings.WarningsFor(ctx, simCfg),
+		Mode:                 saved.Mode,
+		SimulatedMode:        simCfg.Mode,
+		Generation:           r.Generation(),
+		Draft:                usedDraft,
+		PublicGroupProjected: projected,
+		Warnings:             d.settings.WarningsFor(ctx, simCfg),
 	}
 	if decErr != nil {
 		res.Error = decErr.Error()
@@ -220,8 +237,9 @@ func appendTier(ts []autorouter.Tier, tier autorouter.Tier) []autorouter.Tier {
 	return append(ts, tier)
 }
 
-// CatalogModels lists the published catalog models and aliases the console may
-// put in a tier pool. SupportedProtocols is a static platform heuristic.
+// CatalogModels lists the published catalog models the console may put in a
+// tier pool. Only canonical model codes are returned (aliases are skipped);
+// SupportedProtocols is a static platform heuristic.
 func (d *autoRouterDryRun) CatalogModels(ctx context.Context) ([]autorouter.CatalogModel, error) {
 	if d == nil || d.catalog == nil {
 		return nil, autorouter.ErrDryRunUnavailable
@@ -234,13 +252,6 @@ func (d *autoRouterDryRun) CatalogModels(ctx context.Context) ([]autorouter.Cata
 	for i := range items {
 		item := &items[i]
 		if item.Alias != nil {
-			out = append(out, autorouter.CatalogModel{
-				Code:               item.Alias.Alias,
-				Platform:           item.Alias.TargetPlatform,
-				DisplayName:        item.Alias.TargetDisplayName,
-				SupportedProtocols: supportedProtocols(item.Alias.TargetPlatform),
-				Alias:              true,
-			})
 			continue
 		}
 		m := &item.Model
@@ -265,18 +276,13 @@ func (d *autoRouterDryRun) CatalogModels(ctx context.Context) ([]autorouter.Cata
 }
 
 // supportedProtocols is the static platform heuristic the console labels as a
-// hint: the dry-run is the final word on compatibility.
+// hint: the dry-run is the final word on compatibility. Anthropic models speak
+// chat and messages; every other platform speaks chat and responses.
 func supportedProtocols(platform string) []string {
-	switch platform {
-	case service.PlatformAnthropic:
-		return []string{"messages"}
-	case service.PlatformOpenAI:
-		return []string{"chat", "responses"}
-	case service.PlatformGemini:
-		return []string{"chat"}
-	default:
-		return []string{}
+	if platform == service.PlatformAnthropic {
+		return []string{"chat", "messages"}
 	}
+	return []string{"chat", "responses"}
 }
 
 // normalizeDryRunEndpoint accepts a gateway route path or a protocol family.

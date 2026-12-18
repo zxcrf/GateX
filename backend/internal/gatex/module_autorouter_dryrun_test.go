@@ -8,13 +8,16 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/Wei-Shaw/sub2api/internal/gatex/autorouter"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/catalog"
+	servermiddleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -266,16 +269,61 @@ func TestDryRunInputValidation(t *testing.T) {
 
 func TestDryRunPromptTooLarge(t *testing.T) {
 	d := newDryRunForTest(t, dryRunActiveConfig(), dryRunTestGroup("openai"), &fakeDryRunCatalog{})
-	big := make([]byte, autorouter.MaxDryRunPromptBytes+1)
-	for i := range big {
-		big[i] = 'x'
-	}
+	// Exactly at the budget passes; one byte over is refused.
+	atLimit := strings.Repeat("x", autorouter.MaxDryRunPromptBytes)
 	_, err := d.DryRun(context.Background(), autorouter.DryRunInput{
-		Prompt: string(big), GroupID: 7, Endpoint: "chat", Model: "auto",
+		Prompt: atLimit, GroupID: 7, Endpoint: "chat", Model: "auto",
+	})
+	require.NoError(t, err)
+
+	_, err = d.DryRun(context.Background(), autorouter.DryRunInput{
+		Prompt: atLimit + "x", GroupID: 7, Endpoint: "chat", Model: "auto",
 	})
 	var ie *autorouter.InvalidError
 	require.ErrorAs(t, err, &ie)
 	require.Equal(t, "prompt", ie.Field)
+}
+
+func TestDryRunSystemPromptTooLarge(t *testing.T) {
+	d := newDryRunForTest(t, dryRunActiveConfig(), dryRunTestGroup("openai"), &fakeDryRunCatalog{})
+	atLimit := strings.Repeat("x", autorouter.MaxDryRunSystemPromptBytes)
+	_, err := d.DryRun(context.Background(), autorouter.DryRunInput{
+		SystemPrompt: atLimit, Prompt: "hi", GroupID: 7, Endpoint: "chat", Model: "auto",
+	})
+	require.NoError(t, err)
+
+	_, err = d.DryRun(context.Background(), autorouter.DryRunInput{
+		SystemPrompt: atLimit + "x", Prompt: "hi", GroupID: 7, Endpoint: "chat", Model: "auto",
+	})
+	var ie *autorouter.InvalidError
+	require.ErrorAs(t, err, &ie)
+	require.Equal(t, "system_prompt", ie.Field)
+}
+
+// The whole simulation is bounded: a classifier that never answers cannot hold
+// the request past MaxDryRunTimeout.
+func TestDryRunOverallTimeout(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer srv.Close()
+	defer close(release)
+
+	cfg := dryRunActiveConfig()
+	cfg.DecisionServiceURL = srv.URL
+	cfg.DecisionTimeout = 10 * time.Second // the header timeout cap still applies
+	d := newDryRunForTest(t, cfg, dryRunTestGroup("openai"), &fakeDryRunCatalog{})
+	start := time.Now()
+	res, err := d.DryRun(context.Background(), autorouter.DryRunInput{
+		Prompt: "hi", GroupID: 7, Endpoint: "chat", Model: "auto",
+	})
+	require.NoError(t, err)
+	require.Less(t, time.Since(start), 2*autorouter.MaxDryRunTimeout, "the simulation is bounded")
+	require.NotEmpty(t, res.Steps.Step1.DegradedReason, "a timed-out classifier degrades to the heuristic")
 }
 
 // The classifier is only asked at the SAVED address, never the draft's, and
@@ -399,6 +447,74 @@ func TestDryRunTierOverrides(t *testing.T) {
 	require.True(t, codes["bal-1"])
 }
 
+// dryRunPublicGrantSource is the middleware's grant projection for a public
+// group, installed for the dry-run tests.
+type dryRunPublicGrantSource struct {
+	groupID int64
+	users   map[int64][]string
+}
+
+func (f *dryRunPublicGrantSource) PublicGroup() (int64, string, bool) {
+	return f.groupID, "gatex-public", true
+}
+
+func (f *dryRunPublicGrantSource) Allowlist(userID int64) ([]string, bool) {
+	return f.users[userID], true
+}
+
+func (f *dryRunPublicGrantSource) PublicNames() ([]string, bool) { return f.Allowlist(0) }
+
+// A public group is evaluated through the member's projection when a user_id
+// is given, and through the group's own allowlist when it is not.
+func TestDryRunPublicGroupProjection(t *testing.T) {
+	group := dryRunTestGroup("openai")
+	group.Name = servermiddleware.GatexPublicGroupName
+	group.ModelAllowlist.Models = []string{"eco-1", "bal-1", "qual-1"} // the group-wide projection
+	servermiddleware.SetGatexModelGrantSource(&dryRunPublicGrantSource{
+		groupID: group.ID,
+		users:   map[int64][]string{42: {"bal-1"}}, // this member was granted one code
+	})
+	t.Cleanup(func() { servermiddleware.SetGatexModelGrantSource(nil) })
+
+	d := newDryRunForTest(t, dryRunActiveConfig(), group, &fakeDryRunCatalog{})
+
+	// Without a user_id the group's raw allowlist applies: nothing projected.
+	res, err := d.DryRun(context.Background(), autorouter.DryRunInput{
+		Prompt: "hi", GroupID: group.ID, Endpoint: "chat", Model: "auto",
+	})
+	require.NoError(t, err)
+	require.False(t, res.PublicGroupProjected)
+	for _, c := range res.Steps.Step2 {
+		require.Equal(t, autorouter.ReasonOK, c.Reason, c.Code)
+	}
+
+	// With a user_id the member's projection applies: only bal-1 survives.
+	res, err = d.DryRun(context.Background(), autorouter.DryRunInput{
+		Prompt: "hi", GroupID: group.ID, Endpoint: "chat", Model: "auto", UserID: 42,
+	})
+	require.NoError(t, err)
+	require.True(t, res.PublicGroupProjected)
+	reasons := map[string]autorouter.RejectReason{}
+	for _, c := range res.Steps.Step2 {
+		reasons[c.Code] = c.Reason
+	}
+	require.Equal(t, autorouter.ReasonOK, reasons["bal-1"])
+	require.Equal(t, autorouter.ReasonNotInAllowlist, reasons["eco-1"])
+	require.Equal(t, autorouter.ReasonNotInAllowlist, reasons["qual-1"])
+	require.Equal(t, "bal-1", res.Steps.Step3.SelectedModel)
+}
+
+// A non-public group is never projected, even with a user_id.
+func TestDryRunNonPublicGroupIsNotProjected(t *testing.T) {
+	group := dryRunTestGroup("openai")
+	d := newDryRunForTest(t, dryRunActiveConfig(), group, &fakeDryRunCatalog{})
+	res, err := d.DryRun(context.Background(), autorouter.DryRunInput{
+		Prompt: "hi", GroupID: group.ID, Endpoint: "chat", Model: "auto", UserID: 42,
+	})
+	require.NoError(t, err)
+	require.False(t, res.PublicGroupProjected)
+}
+
 func TestDryRunCatalogModels(t *testing.T) {
 	input := 0.5
 	cat := &fakeDryRunCatalog{items: []catalog.ListItem{
@@ -413,7 +529,7 @@ func TestDryRunCatalogModels(t *testing.T) {
 	models, err := d.CatalogModels(context.Background())
 	require.NoError(t, err)
 	require.Equal(t, catalog.StatusPublished, cat.f.Status, "only published rows are listed")
-	require.Len(t, models, 3)
+	require.Len(t, models, 2, "aliases are skipped: only canonical model codes are returned")
 	byCode := map[string]autorouter.CatalogModel{}
 	for _, m := range models {
 		byCode[m.Code] = m
@@ -421,9 +537,9 @@ func TestDryRunCatalogModels(t *testing.T) {
 	require.Equal(t, []string{"chat", "responses"}, byCode["gpt-4o"].SupportedProtocols)
 	require.NotNil(t, byCode["gpt-4o"].Price)
 	require.Equal(t, 0.5, *byCode["gpt-4o"].Price.InputPrice)
-	require.Equal(t, []string{"messages"}, byCode["claude-x"].SupportedProtocols)
-	require.True(t, byCode["fast"].Alias)
-	require.Equal(t, []string{"chat", "responses"}, byCode["fast"].SupportedProtocols)
+	require.Equal(t, []string{"chat", "messages"}, byCode["claude-x"].SupportedProtocols)
+	_, hasAlias := byCode["fast"]
+	require.False(t, hasAlias, "an alias is not a canonical code")
 }
 
 func TestDryRunCatalogUnavailable(t *testing.T) {

@@ -13,23 +13,31 @@ var ErrDryRunUnavailable = errors.New("autorouter: dry-run is not available")
 // gateway's 64 KiB body limit.
 const (
 	// MaxDraftConfigBytes caps the draft business-policy layer.
-	MaxDraftConfigBytes = 32 << 10
-	// MaxDryRunPromptBytes caps prompt + system_prompt.
-	MaxDryRunPromptBytes = 16 << 10
+	MaxDraftConfigBytes = 24 << 10
+	// MaxDryRunPromptBytes caps prompt.
+	MaxDryRunPromptBytes = 12 << 10
+	// MaxDryRunSystemPromptBytes caps system_prompt.
+	MaxDryRunSystemPromptBytes = 8 << 10
 )
 
 // MaxDryRunClassifierTimeout caps the classifier call: a simulation never
 // holds a console request longer than this.
 const MaxDryRunClassifierTimeout = 500 * time.Millisecond
 
+// MaxDryRunTimeout caps the whole simulation.
+const MaxDryRunTimeout = 2 * time.Second
+
 // DryRunInput is one simulated auto-router request. DraftConfig, when present,
 // replaces the saved business-policy layer for this simulation only; a draft
 // decision_service_url is ignored (the saved address is the one tested).
+// UserID, when > 0 and the group is a public group, projects the member's
+// allowlist exactly as the gateway does.
 type DryRunInput struct {
 	DraftConfig   json.RawMessage `json:"draft_config,omitempty"`
 	Prompt        string          `json:"prompt"`
 	SystemPrompt  string          `json:"system_prompt,omitempty"`
 	GroupID       int64           `json:"group_id"`
+	UserID        int64           `json:"user_id,omitempty"`
 	Endpoint      string          `json:"endpoint"`
 	Model         string          `json:"model"`
 	HasTools      bool            `json:"has_tools,omitempty"`
@@ -82,17 +90,19 @@ type DryRunStep3 struct {
 }
 
 // DryRunResult is the three-step simulation. Mode is the effective mode;
-// SimulatedMode is the mode the decision ran under (an effective off mode is
-// simulated as active so the rules can be previewed). Draft says the request's
-// draft_config was used.
+// SimulatedMode is the mode the decision ran under (mode_override or the
+// draft's mode may differ from the saved one). Draft says the request's
+// draft_config was used; PublicGroupProjected says the member's allowlist
+// projection was applied.
 type DryRunResult struct {
-	Mode          Mode        `json:"mode"`
-	SimulatedMode Mode        `json:"simulated_mode"`
-	Generation    string      `json:"generation"`
-	Draft         bool        `json:"draft"`
-	Steps         DryRunSteps `json:"steps"`
-	Warnings      []string    `json:"warnings,omitempty"`
-	Error         string      `json:"error,omitempty"`
+	Mode                 Mode        `json:"mode"`
+	SimulatedMode        Mode        `json:"simulated_mode"`
+	Generation           string      `json:"generation"`
+	Draft                bool        `json:"draft"`
+	PublicGroupProjected bool        `json:"public_group_projected"`
+	Steps                DryRunSteps `json:"steps"`
+	Warnings             []string    `json:"warnings,omitempty"`
+	Error                string      `json:"error,omitempty"`
 }
 
 // DryRunSteps groups the three answer sections.
@@ -102,16 +112,15 @@ type DryRunSteps struct {
 	Step3 DryRunStep3       `json:"step3"`
 }
 
-// CatalogModel is one published catalog model (or alias) the console may put in
-// a tier pool. SupportedProtocols is a static platform heuristic: the final
-// word on compatibility is the dry-run.
+// CatalogModel is one published catalog model the console may put in a tier
+// pool. SupportedProtocols is a static platform heuristic: the final word on
+// compatibility is the dry-run.
 type CatalogModel struct {
 	Code               string   `json:"code"`
 	Platform           string   `json:"platform"`
 	DisplayName        string   `json:"display_name,omitempty"`
 	SupportedProtocols []string `json:"supported_protocols"`
 	Price              *Price   `json:"price,omitempty"`
-	Alias              bool     `json:"alias,omitempty"`
 }
 
 // Price is the catalog's reference price of one model.
