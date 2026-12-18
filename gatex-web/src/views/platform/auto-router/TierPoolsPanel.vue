@@ -1,123 +1,131 @@
 <template>
-  <section id="ar-step-1" class="gx-card space-y-4 p-4" data-test="ar-tierpools">
-    <CardHeader :title="t('autoRouter.step1.title')" :subtitle="t('autoRouter.step1.subtitle')" class="!mb-0" />
-
-    <div class="grid grid-cols-1 gap-3 xl:grid-cols-3">
-      <div
-        v-for="tier in TIERS"
-        :key="tier"
-        class="flex min-w-0 flex-col rounded-lg border border-border bg-surface-2 p-3"
-        :data-test="`ar-pool-${tier}`"
-      >
-        <div class="mb-2">
-          <h4 class="text-body font-medium text-fg">
-            {{ t(`autoRouter.step1.tier.${tier}`) }}
-            <span class="ml-1 font-mono text-caption font-normal text-fg-muted">{{ tier }}</span>
-          </h4>
-          <p class="text-caption text-fg-muted">{{ t(`autoRouter.step1.tierHint.${tier}`) }}</p>
+  <div class="grid grid-cols-1 gap-3 xl:grid-cols-3" data-test="ar-tierpools">
+    <div
+      v-for="tier in TIERS"
+      :key="tier"
+      :data-anchor="`tier-${tier}`"
+      :data-test="`ar-pool-${tier}`"
+      :data-hit="hitTiers.includes(tier) ? 'true' : 'false'"
+      :class="[
+        'flex min-w-0 flex-col rounded-lg border bg-surface-2 p-3 transition-opacity',
+        hitTiers.includes(tier) ? 'border-brand-400 ring-1 ring-brand-400' : 'border-border',
+        dimmed || !hitTiers.includes(tier) ? 'opacity-60' : ''
+      ]"
+    >
+      <div class="mb-2 space-y-1">
+        <div class="flex flex-wrap items-baseline gap-x-1.5">
+          <h4 class="text-body font-medium text-fg">{{ t(`autoRouter.step1.tier.${tier}`) }}</h4>
+          <span class="font-mono text-caption text-fg-muted">{{ tier }}</span>
         </div>
+        <p class="text-caption text-fg-muted">{{ t(`autoRouter.step1.tierHint.${tier}`) }}</p>
+        <GxTag v-if="!dimmed" :tone="hitTiers.includes(tier) ? 'brand' : 'neutral'" data-test="ar-pool-state">
+          {{ hitTiers.includes(tier) ? (shadowMode ? t('autoRouter.topology.shadowHit') : t('autoRouter.topology.hit')) : t('autoRouter.topology.miss') }}
+        </GxTag>
+      </div>
 
-        <p class="mb-2 text-caption text-fg-muted">{{ t('autoRouter.step1.dragHint') }}</p>
+      <p v-if="overrideTiers.includes(tier)" class="mb-2 rounded-md border border-border bg-surface px-2 py-1 text-caption text-fg-muted" data-test="ar-pool-override">
+        {{ t('autoRouter.topology.overrideNote') }}
+      </p>
 
-        <ol v-if="poolOf(tier).length" class="space-y-1.5">
-          <li
-            v-for="(code, index) in poolOf(tier)"
-            :key="code"
-            draggable="true"
-            data-test="ar-pool-row"
-            class="relative flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-border bg-surface px-2 py-1.5 transition-colors"
-            :class="[
-              // A ring, not a tinted box: the design system keeps status colours out of page frames.
-              dropLine(tier, index) && 'ring-1 ring-brand-500',
-              drag.tier === tier && drag.from === index && 'opacity-50'
-            ]"
-            @dragstart="onDragStart(tier, index, $event)"
-            @dragover="onDragOver(tier, index, $event)"
-            @drop="onDrop(tier, index, $event)"
-            @dragend="onDragEnd"
-          >
-            <!-- The insertion line: above the row when dragging up, below it when dragging down. -->
-            <span
-              v-if="dropLine(tier, index) === 'top'"
-              class="pointer-events-none absolute inset-x-1 -top-[3px] h-[3px] rounded-full bg-brand-500"
-              aria-hidden="true"
-            />
-            <span
-              v-if="dropLine(tier, index) === 'bottom'"
-              class="pointer-events-none absolute inset-x-1 -bottom-[3px] h-[3px] rounded-full bg-brand-500"
-              aria-hidden="true"
-            />
+      <p class="mb-2 text-caption text-fg-muted">{{ t('autoRouter.step1.dragHint') }}</p>
 
-            <span class="w-4 shrink-0 text-caption tabular-nums text-fg-muted">{{ index + 1 }}</span>
-            <code class="min-w-0 flex-1 basis-24 break-all font-mono text-caption text-fg" data-test="ar-pool-code">{{ code }}</code>
-
-            <GxTooltip v-if="protocolsOf(code)" :content="t('autoRouter.step1.protocolHint')" class="!ml-0 shrink-0">
-              <template #trigger>
-                <GxTag tone="neutral" class="cursor-help font-mono">{{ protocolsOf(code) }}</GxTag>
-              </template>
-            </GxTooltip>
-
-            <div class="ml-auto flex shrink-0 items-center gap-0.5">
-              <GxButton
-                variant="text"
-                size="sm"
-                :disabled="index === 0"
-                :aria-label="t('autoRouter.action.moveUp')"
-                data-test="ar-move-up"
-                @click="move(tier, index, index - 1)"
-              >
-                <template #icon><GxIcon name="chevronUp" /></template>
-              </GxButton>
-              <GxButton
-                variant="text"
-                size="sm"
-                :disabled="index === poolOf(tier).length - 1"
-                :aria-label="t('autoRouter.action.moveDown')"
-                data-test="ar-move-down"
-                @click="move(tier, index, index + 1)"
-              >
-                <template #icon><GxIcon name="chevronDown" /></template>
-              </GxButton>
-              <GxButton
-                variant="text"
-                size="sm"
-                :aria-label="t('autoRouter.action.remove')"
-                data-test="ar-remove"
-                @click="remove(tier, index)"
-              >
-                <template #icon><GxIcon name="trash" /></template>
-              </GxButton>
-            </div>
-
-            <p v-if="!known(code)" class="w-full pl-6 text-caption text-warning-600" data-test="ar-pool-unknown">
-              {{ t('autoRouter.step1.unknownModel') }}
-            </p>
-          </li>
-        </ol>
-
-        <div
-          v-else
-          class="rounded-md border border-dashed border-border px-3 py-6 text-center text-caption text-fg-muted"
-          data-test="ar-pool-empty"
+      <ol v-if="poolOf(tier).length" class="space-y-1.5">
+        <li
+          v-for="(code, index) in poolOf(tier)"
+          :key="code"
+          draggable="true"
+          data-test="ar-pool-row"
+          class="relative flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-border bg-surface px-2 py-1.5 transition-colors"
+          :class="[
+            // A ring, not a tinted box: the design system keeps status colours out of page frames.
+            dropLine(tier, index) && 'ring-1 ring-brand-500',
+            drag.tier === tier && drag.from === index && 'opacity-50'
+          ]"
+          @dragstart="onDragStart(tier, index, $event)"
+          @dragover="onDragOver(tier, index, $event)"
+          @drop="onDrop(tier, index, $event)"
+          @dragend="onDragEnd"
         >
-          {{ t('autoRouter.step1.empty') }}
-        </div>
-
-        <div class="mt-2">
-          <GxSelect
-            :model-value="''"
-            :options="addOptions(tier)"
-            :placeholder="t('autoRouter.action.addModel')"
-            :disabled="poolOf(tier).length >= maxPoolModels"
-            :searchable="true"
-            :aria-label="`${t('autoRouter.action.addModel')} · ${t(`autoRouter.step1.tier.${tier}`)}`"
-            :data-test="`ar-pool-add-${tier}`"
-            @update:model-value="(v) => addModel(tier, v)"
+          <span
+            v-if="dropLine(tier, index) === 'top'"
+            class="pointer-events-none absolute inset-x-1 -top-[3px] h-[3px] rounded-full bg-brand-500"
+            aria-hidden="true"
           />
-        </div>
+          <span
+            v-if="dropLine(tier, index) === 'bottom'"
+            class="pointer-events-none absolute inset-x-1 -bottom-[3px] h-[3px] rounded-full bg-brand-500"
+            aria-hidden="true"
+          />
+
+          <span class="w-4 shrink-0 text-caption tabular-nums text-fg-muted">{{ index + 1 }}</span>
+          <code class="min-w-0 flex-1 basis-24 break-all font-mono text-caption text-fg" data-test="ar-pool-code">{{ code }}</code>
+
+          <GxTooltip v-if="protocolsOf(code)" :content="t('autoRouter.step1.protocolHint')" class="!ml-0 shrink-0">
+            <template #trigger>
+              <GxTag tone="neutral" class="cursor-help font-mono">{{ protocolsOf(code) }}</GxTag>
+            </template>
+          </GxTooltip>
+
+          <div class="ml-auto flex shrink-0 items-center gap-0.5">
+            <GxButton
+              variant="text"
+              size="sm"
+              :disabled="index === 0"
+              :aria-label="t('autoRouter.action.moveUp')"
+              data-test="ar-move-up"
+              @click="move(tier, index, index - 1)"
+            >
+              <template #icon><GxIcon name="chevronUp" /></template>
+            </GxButton>
+            <GxButton
+              variant="text"
+              size="sm"
+              :disabled="index === poolOf(tier).length - 1"
+              :aria-label="t('autoRouter.action.moveDown')"
+              data-test="ar-move-down"
+              @click="move(tier, index, index + 1)"
+            >
+              <template #icon><GxIcon name="chevronDown" /></template>
+            </GxButton>
+            <GxButton
+              variant="text"
+              size="sm"
+              :aria-label="t('autoRouter.action.remove')"
+              data-test="ar-remove"
+              @click="remove(tier, index)"
+            >
+              <template #icon><GxIcon name="trash" /></template>
+            </GxButton>
+          </div>
+
+          <p v-if="!known(code)" class="w-full pl-6 text-caption text-warning-600" data-test="ar-pool-unknown">
+            {{ t('autoRouter.step1.unknownModel') }}
+          </p>
+        </li>
+      </ol>
+
+      <div
+        v-else
+        class="rounded-md border border-dashed border-border px-3 py-6 text-center text-caption text-fg-muted"
+        data-test="ar-pool-empty"
+      >
+        {{ t('autoRouter.step1.empty') }}
+      </div>
+
+      <div class="mt-2">
+        <GxSelect
+          :model-value="''"
+          :options="addOptions(tier)"
+          :placeholder="t('autoRouter.action.addModel')"
+          :disabled="poolOf(tier).length >= maxPoolModels"
+          :searchable="true"
+          :aria-label="`${t('autoRouter.action.addModel')} · ${t(`autoRouter.step1.tier.${tier}`)}`"
+          :data-test="`ar-pool-add-${tier}`"
+          @update:model-value="(v) => addModel(tier, v)"
+        />
       </div>
     </div>
-  </section>
+  </div>
 </template>
 
 <script setup lang="ts">
@@ -125,17 +133,24 @@ import { computed, reactive } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { AUTO_ROUTER_LIMITS, TIERS, type CatalogModel, type Tier } from '@/api/autoRouter'
 import { GxButton, GxSelect, GxTag, GxTooltip } from '@/components/base'
-import { CardHeader } from '@/components/house'
 import { GxIcon } from '@/components/icons'
 import { catalogLabel } from './catalog'
 
 /**
- * 第二层 · 全局三档候选池：每档按顺序尝试候选模型。
- * 排序有两条路 —— 原生 HTML5 拖拽（同档位内重排）与上移 / 下移按钮（键盘可达）。
+ * 右列 · 三档模型池：每档按顺序尝试候选模型。排序有两条路 —— 原生 HTML5 拖拽（同档位内重排）
+ * 与上移 / 下移按钮（键盘可达）。命中/未命中、影子演习、局部覆写由聚焦入口决定。
  */
 const props = defineProps<{
   pools: Partial<Record<Tier, string[]>>
   catalog: CatalogModel[]
+  /** Tiers the focused entry can hit. */
+  hitTiers: Tier[]
+  /** The master switch is off or the focused entry is disabled: dim every pool. */
+  dimmed: boolean
+  /** The focused entry is in shadow: hit tiers are labelled as a shadow exercise. */
+  shadowMode: boolean
+  /** Tiers where the focused entry has a local tier_overrides pool. */
+  overrideTiers: Tier[]
 }>()
 
 const emit = defineEmits<{ (e: 'update:pools', pools: Partial<Record<Tier, string[]>>): void }>()

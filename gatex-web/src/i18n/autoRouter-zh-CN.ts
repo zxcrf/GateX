@@ -36,27 +36,114 @@ export default {
   header: {
     status: {
       off: '已关闭',
-      shadow: '影子观察中',
+      shadow: '全局影子观察中',
       active: '已正式启用',
-      force_off: '已强制关闭'
+      force_off: '已被系统配置强制关闭'
     },
+    guidance: '点击左侧任意对外入口，右侧实时高亮命中的档位、模型顺序与影子转发路径。',
+    advanced: '高级参数',
+    advancedHide: '收起高级参数',
     testRoute: '测试路由',
     save: '保存配置',
     saving: '保存中…',
     reload: '刷新'
   },
 
-  steps: {
-    step1: '放好三档模型池',
-    step2: '选择生效方式',
-    step3: '按需定制对外入口',
-    step3Shadow: '{count} 个入口局部影子观察',
-    jump: '跳到步骤 {n}'
+  control: {
+    mode: '全局总开关',
+    modeOff: '关闭',
+    modeShadow: '全局影子',
+    modeActive: '正式启用',
+    bias: '默认偏好',
+    biasCost: '省钱优先',
+    biasBalanced: '均衡',
+    biasQuality: '质量优先',
+    shadowFallback: '全局影子兜底模型',
+    shadowFallbackPlaceholder: '选择或输入模型 code',
+    shadowFallbackRequired: '全局影子必须填写兜底模型',
+    shadowFallbackAuto: '兜底模型不能是 auto 系列',
+    forceOff: '当前由系统配置强制关闭（force_off），配置可编辑保存但不会生效。',
+    refresh: '刷新'
+  },
+
+  advanced: {
+    title: '高级参数',
+    subtitle: '默认值已适配大多数场景；修改后随「保存配置」提交。',
+    toolFloor: '带工具调用时的最低档位',
+    toolFloorHint: '带工具的请求至少落到该档位',
+    decisionServiceUrl: '分类服务地址',
+    decisionServiceUrlPlaceholder: 'http://decision-service:8000',
+    decisionTimeoutMs: '分类超时（毫秒）',
+    sessionTtlSec: '会话粘滞 TTL（秒）',
+    exposeInModelsList: '在模型列表中展示 auto 系列',
+    allowTierFallback: '允许档位回退',
+    explicitTierFallback: '显式档位回退',
+    toolErrorUpgrade: '工具报错时升档',
+    rangeError: '取值范围 {min}–{max}'
+  },
+
+  focus: {
+    title: '当前聚焦',
+    off: '总闸已关闭，不执行智能路由',
+    disabled: '当前入口已停用',
+    active: '业务传 {model} → 蓝色实线：在 {tiers} 算分并分流 → 命中档位按顺序选出真实模型',
+    shadow: '业务传 {model} → 蓝色虚线：在 {tiers} 算分并记日志 → 橙色实线：线上真实流量全部转发给 {fallback}',
+    legend: {
+      active: '正式分流',
+      shadowLog: '影子仅记日志',
+      shadowForward: '影子实际转发'
+    }
+  },
+
+  topology: {
+    entriesTitle: '一级路由 · 对外入口',
+    entriesSubtitle: '点击入口聚焦，右侧实时显示命中档位与影子转发路径',
+    create: '新建入口',
+    poolsTitle: '二级路由 · 三档模型池',
+    poolsSubtitle: '每档按从上到下的顺序优先选用第一个可用模型',
+    shadowCardTitle: '实际转发目标（影子兜底模型）',
+    shadowCardHint: '影子观察期间，线上真实流量全部转发给该模型；不会影响正式分流。',
+    shadowCardFallback: '兜底模型',
+    shadowCardFallbackPlaceholder: '选择或输入模型 code',
+    shadowCardFallbackRequired: '请选择兜底模型',
+    shadowCardFallbackAuto: '兜底模型不能是 auto 系列',
+    shadowCardSwitchActive: '验证无误，转正式分流',
+    hit: '可命中',
+    shadowHit: '影子演习评估',
+    miss: '当前入口不命中',
+    overrideNote: '当前入口使用局部覆写模型池，点击左侧「编辑规则」修改',
+    offHint: '总闸已关闭，不执行智能路由',
+    disabledHint: '当前入口已停用',
+    entry: {
+      empty: '还没有对外入口',
+      kind: {
+        main: '主入口',
+        preset: '预置快捷',
+        custom: '自定义场景'
+      },
+      edit: '编辑规则',
+      switchShadow: '切影子',
+      switchActive: '转正式',
+      delete: '删除',
+      enabled: '启用',
+      disabledTag: '已停用',
+      ruleDynamic: '动态 · {min} → {max}',
+      ruleFixed: '固定 · {tier}',
+      status: {
+        off: '总闸已关闭',
+        disabled: '已停用',
+        active: '正式分流',
+        shadowLocal: '局部影子',
+        shadowGlobal: '跟随全局影子'
+      },
+      deleteTitle: '删除对外入口',
+      deleteMessage: '入口「{name}」将被永久删除，调用该虚拟模型名的请求会返回 404。确定继续吗？',
+      deleteBlockedBuiltin: '主入口不可删除',
+      disableBlockedBuiltin: '主入口不可停用'
+    }
   },
 
   step1: {
-    title: '1 配置三档模型池',
-    subtitle: '智能路由按问题难度将请求分到三档之一，每档按从上到下的顺序优先选用第一个可用模型。',
     tier: {
       eco: '经济档',
       balanced: '均衡档',
@@ -70,96 +157,7 @@ export default {
     dragHint: '拖拽排序，或使用右侧上移 / 下移按钮',
     empty: '该档位还没有候选模型',
     unknownModel: '目录中找不到该模型（仍会保存）',
-    protocolHint: '静态协议提示，最终以测试路由结果为准',
-    addModel: '添加模型'
-  },
-
-  step2: {
-    title: '2 选择生效方式',
-    subtitle: '决定智能路由现在怎么工作；不确定时先开影子观察，线上零风险。',
-    mode: {
-      off: {
-        title: '关闭',
-        desc: '暂停智能路由，调用 auto 将返回不可用。'
-      },
-      shadow: {
-        title: '影子观察',
-        badge: '推荐先开',
-        desc: '照常算分并记日志，实际请求全部发给下方指定的兜底模型，线上零风险。'
-      },
-      active: {
-        title: '正式启用',
-        desc: '按上方三档模型池与规则真实分流。'
-      }
-    },
-    shadowFallback: '影子观察兜底模型',
-    shadowFallbackHint: '观察期间所有请求实际转发给该模型；不能是 auto 系列。',
-    shadowFallbackPlaceholder: '选择或输入模型 code',
-    shadowFallbackRequired: '影子观察必须填写兜底模型',
-    shadowFallbackAuto: '兜底模型不能是 auto 系列',
-    bias: '默认路由偏好',
-    biasHint: '当前偏好：{bias}。动态分档的默认倾向，单个入口可单独覆盖。',
-    advancedToggle: '高级参数（默认值已适配大多数场景）',
-    advancedToggleHide: '收起高级参数',
-    advanced: {
-      toolFloor: '带工具调用时的最低档位',
-      toolFloorHint: '带工具的请求至少落到该档位',
-      decisionServiceUrl: '分类服务地址',
-      decisionServiceUrlPlaceholder: 'http://decision-service:8000',
-      decisionTimeoutMs: '分类超时（毫秒）',
-      sessionTtlSec: '会话粘滞 TTL（秒）',
-      exposeInModelsList: '在模型列表中展示 auto 系列',
-      allowTierFallback: '允许档位回退',
-      explicitTierFallback: '显式档位回退',
-      toolErrorUpgrade: '工具报错时升档',
-      rangeError: '取值范围 {min}–{max}'
-    }
-  },
-
-  step3: {
-    title: '3 对外路由入口（可选定制）',
-    subtitle: '大多数场景直接用默认 auto 即可；需要为特定业务限定档位范围（如 auto:coding）时再新建入口。',
-    relation: '业务传 model: "auto:coding" → 下方入口限定档位范围 → 从步骤 1 对应模型池按顺序选出真实模型',
-    col: {
-      entry: '入口',
-      mode: '生效方式',
-      range: '档位范围',
-      flags: '特性',
-      enabled: '状态',
-      actions: '操作'
-    },
-    kind: {
-      main: '主入口',
-      preset: '预置快捷',
-      custom: '自定义场景'
-    },
-    mode: {
-      active: '正式分流',
-      shadowLocal: '局部影子观察',
-      shadowGlobal: '影子观察（跟随全局）',
-      off: '总闸已关闭',
-      disabled: '已停用'
-    },
-    shadowFallback: '兜底：{model}',
-    shadowFallbackGlobal: '兜底：跟随全局',
-    switchShadow: '切影子',
-    switchActive: '转正式',
-    edit: '编辑',
-    delete: '删除',
-    create: '新建入口',
-    empty: '还没有对外入口',
-    builtinTag: '内置',
-    disabledTag: '已停用',
-    range: '{min} → {max}',
-    fixedAt: '固定 {tier}',
-    flags: {
-      sticky: '会话粘滞',
-      escalation: '工具报错升档'
-    },
-    deleteTitle: '删除对外入口',
-    deleteMessage: '入口「{name}」将被永久删除，调用该虚拟模型名的请求会返回 404。确定继续吗？',
-    deleteBlockedBuiltin: '主入口不可删除',
-    disableBlockedBuiltin: '主入口不可停用',
+    protocolHint: '静态协议提示，最终以测试路由结果为准'
   },
 
   drawer: {
@@ -171,7 +169,7 @@ export default {
     launchHelp: '只影响这个入口；全局总闸关闭时仍然不生效。',
     launch: {
       follow: '跟随全局',
-      followHint: '使用步骤 2 选择的生效方式',
+      followHint: '使用全局总开关选择的生效方式',
       shadow: '仅本入口影子观察',
       shadowHint: '只观察这个入口，实际请求转发给兜底模型',
       active: '仅本入口正式分流',
@@ -369,7 +367,8 @@ export default {
     savedInactive: '配置已保存，但当前被强制关闭，不会生效',
     created: '对外入口已创建',
     deleted: '对外入口已删除',
-    reloaded: '已刷新为服务端最新配置'
+    reloaded: '已刷新为服务端最新配置',
+    advancedInvalid: '高级参数有误，请检查后重试'
   },
 
   empty: {

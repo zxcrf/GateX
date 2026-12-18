@@ -24,20 +24,16 @@
 
       <template v-else>
         <AutoRouterStatusBar
-          :source="server.source"
-          :version="server.version"
-          :classifier="server.classifier_health"
-          :sandbox="server.sandbox_agent"
           :mode="effectiveGlobalMode"
           :force-off="server.source === 'force_off'"
           :dirty="dirty"
           :saving="saving"
-          :reloading="state.loading.value"
           :conflict="conflict"
           :invalid="!globalValid"
+          :advanced-open="advancedOpen"
           @save="save"
-          @reload="reload"
           @open-sandbox="sandboxOpen = true"
+          @toggle-advanced="advancedOpen = !advancedOpen"
         />
 
         <div v-if="hasAlerts" class="space-y-3" data-test="ar-alerts">
@@ -72,40 +68,56 @@
           </GxAlert>
         </div>
 
-        <nav class="flex flex-wrap items-center gap-2" :aria-label="t('autoRouter.title')" data-test="ar-steps">
-          <button
-            v-for="(step, i) in stepNav"
-            :key="step.id"
-            type="button"
-            class="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-3 py-1 text-caption text-fg-muted transition-colors hover:border-brand-300 hover:text-fg"
-            :data-test="`ar-step-link-${i + 1}`"
-            @click="jump(step.id)"
-          >
-            <span class="inline-flex h-4 w-4 items-center justify-center rounded-full bg-brand-50 text-caption font-semibold text-brand-600">{{ i + 1 }}</span>
-            <span>{{ step.label }}</span>
-            <span v-if="step.extra" class="text-brand-600" data-test="ar-step3-shadow-count">{{ step.extra }}</span>
-          </button>
-        </nav>
-
-        <TierPoolsPanel :pools="draft.tier_pools" :catalog="catalogModels" @update:pools="onPoolsUpdate" />
+        <AutoRouterControlBar
+          :config="draft"
+          :catalog="catalogModels"
+          :source="server.source"
+          :version="server.version"
+          :classifier="server.classifier_health"
+          :sandbox="server.sandbox_agent"
+          :force-off="server.source === 'force_off'"
+          :reloading="state.loading.value"
+          @update:config="onControlUpdate"
+          @update:valid="controlValid = $event"
+          @update:error="controlError = $event"
+          @reload="reload"
+        />
 
         <AutoRouterGlobalPanel
           :config="draft"
-          :catalog="catalogModels"
-          @update:config="onGlobalUpdate"
-          @update:valid="globalValid = $event"
+          :open="advancedOpen"
+          @update:config="onAdvancedUpdate"
+          @update:valid="advancedValid = $event"
+          @update:error="advancedError = $event"
         />
 
-        <AutoRouterProfiles
+        <AutoRouterFocusSummary
+          :model="focusedProfile.model_name || ''"
+          :state="focusState"
+          :tiers="hitTierLabels"
+          :fallback="shadowFallback"
+        />
+
+        <AutoRouterTopology
           :profiles="draft.profiles"
           :config="profileConfig"
+          :catalog="catalogModels"
+          :focus-id="focusId"
+          :focus-state="focusState"
+          :hit-tiers="hitTiers"
+          :shadow-fallback="shadowFallback"
+          :override-tiers="overrideTiers"
           :max-profiles="maxProfiles"
+          :advanced-open="advancedOpen"
+          @focus="focusId = $event"
           @create="openCreate"
           @edit="openEdit"
           @toggle="toggleProfile"
           @delete="deleteProfile"
           @switch-shadow="switchShadow"
           @switch-active="switchActive"
+          @update:pools="onPoolsUpdate"
+          @update:fallback="onFallbackUpdate"
         />
       </template>
     </template>
@@ -125,7 +137,7 @@
       :editing="drawer.editing"
       :profiles="draft?.profiles ?? []"
       :global-bias="draft?.bias ?? 'balanced'"
-      :global-mode="draft?.mode ?? 'off'"
+      :global-mode="effectiveGlobalMode"
       :global-fallback="draft?.shadow_fallback_model ?? ''"
       :catalog="catalogModels"
       @close="drawer.open = false"
@@ -149,6 +161,8 @@ import { onBeforeRouteLeave, useRouter } from 'vue-router'
 import {
   AUTO_ROUTER_LIMITS,
   TIERS,
+  effectiveProfileMode,
+  effectiveShadowFallback,
   getAutoRouterConfig,
   listAutoRouterCatalogModels,
   parseWarning,
@@ -162,15 +176,17 @@ import { errorKey, errorMessage } from '@/api/errors'
 import { GxAlert, GxButton, GxEmptyState, GxModal, GxSkeleton, useToast } from '@/components/base'
 import { Page } from '@/components/house'
 import { useAsyncResource } from '@/composables/useAsyncResource'
+import AutoRouterControlBar from './auto-router/AutoRouterControlBar.vue'
+import AutoRouterFocusSummary from './auto-router/AutoRouterFocusSummary.vue'
 import AutoRouterGlobalPanel from './auto-router/AutoRouterGlobalPanel.vue'
 import AutoRouterSandboxDrawer from './auto-router/AutoRouterSandboxDrawer.vue'
-import AutoRouterProfiles from './auto-router/AutoRouterProfiles.vue'
 import AutoRouterStatusBar from './auto-router/AutoRouterStatusBar.vue'
+import AutoRouterTopology from './auto-router/AutoRouterTopology.vue'
 import ProfileDrawer from './auto-router/ProfileDrawer.vue'
-import TierPoolsPanel from './auto-router/TierPoolsPanel.vue'
 
 /**
- * 智能路由（平台管理员）：按管理员心智分三步 —— 1 配三档模型池 → 2 选生效方式 → 3 按需定制对外入口。
+ * 智能路由（平台管理员）：左右两列固定拓扑 + 实时 SVG 连线。
+ * 左列一级路由（对外入口）→ 右列二级路由（三档模型池 + 影子兜底目标）；点击入口聚焦，右侧实时高亮。
  * 页面同时持有「服务端快照」与「编辑中草稿」，任何改动只进草稿，由顶部保存按钮统一 PUT（带乐观锁版本号）。
  */
 const { t, te } = useI18n()
@@ -187,10 +203,14 @@ const catalogModels = computed(() => catalog.data.value ?? [])
 const draft = ref<AutoRouterConfig | null>(null)
 const saving = ref(false)
 const conflict = ref(false)
-/** The global panel's numeric/shadow validation; an invalid draft cannot be saved. */
-const globalValid = ref(true)
+const advancedOpen = ref(false)
+const controlValid = ref(true)
+const controlError = ref('')
+const advancedValid = ref(true)
+const advancedError = ref('')
 const sandboxOpen = ref(false)
 const sandboxSelection = ref<{ group_id?: number; model?: string }>({})
+const focusId = ref('')
 
 const initialLoading = computed(
   () => (!state.data.value && state.loading.value) || (!catalog.data.value && catalog.loading.value)
@@ -205,28 +225,81 @@ const effectiveGlobalMode = computed<Mode>(() => {
   return draft.value?.mode ?? 'off'
 })
 
-/** The draft with the effective global mode (force_off folded into off) for the entry table. */
+/** The draft with the effective global mode (force_off folded into off) for the entry cards and topology. */
 const profileConfig = computed<AutoRouterConfig>(() => ({ ...(draft.value ?? emptyConfig), mode: effectiveGlobalMode.value }))
 
-/** Entries explicitly in local shadow (for the step 3 summary). */
-const localShadowCount = computed(
-  () => (draft.value?.profiles ?? []).filter((p) => p.enabled && p.mode === 'shadow' && effectiveGlobalMode.value !== 'off').length
-)
+/** The shadow card's fallback must be a real model: an auto alias is refused like the drawers do. */
+const shadowFallbackValid = computed(() => {
+  if (focusState.value !== 'shadow') return true
+  const fb = focusedProfile.value.shadow_fallback_model ?? ''
+  return !(fb === 'auto' || fb.startsWith('auto:'))
+})
 
-const stepNav = computed(() => [
-  { id: 'ar-step-1', label: t('autoRouter.steps.step1'), extra: '' },
-  { id: 'ar-step-2', label: t('autoRouter.steps.step2'), extra: '' },
-  {
-    id: 'ar-step-3',
-    label: t('autoRouter.steps.step3'),
-    extra: localShadowCount.value ? t('autoRouter.steps.step3Shadow', { count: localShadowCount.value }) : ''
+const globalValid = computed(() => controlValid.value && advancedValid.value && shadowFallbackValid.value)
+
+const focusedProfile = computed<Profile>(() => {
+  const list = draft.value?.profiles ?? []
+  return list.find((p) => p.id === focusId.value) ?? list[0] ?? ({} as Profile)
+})
+
+/** The focused entry's effective state: off / disabled / active / shadow. */
+const focusState = computed<'off' | 'disabled' | 'active' | 'shadow'>(() => {
+  const p = focusedProfile.value
+  if (!p.id) return 'off'
+  if (effectiveGlobalMode.value === 'off') return 'off'
+  if (!p.enabled) return 'disabled'
+  const eff = effectiveProfileMode({ mode: effectiveGlobalMode.value }, p)
+  if (eff === 'active') return 'active'
+  if (eff === 'shadow') return 'shadow'
+  return 'off'
+})
+
+/** Tiers the focused entry can hit: fixed → [fixed_tier]; dynamic → [min, max] inclusive. */
+const hitTiers = computed<Tier[]>(() => {
+  if (focusState.value === 'off' || focusState.value === 'disabled') return []
+  const p = focusedProfile.value
+  if (p.routing_mode === 'fixed') {
+    const tier = p.fixed_tier || 'balanced'
+    return TIERS.includes(tier) ? [tier] : []
   }
-])
+  const min = p.min_tier || 'eco'
+  const max = p.max_tier || 'quality'
+  const lo = TIERS.indexOf(min)
+  const hi = TIERS.indexOf(max)
+  if (lo < 0 || hi < 0 || lo > hi) return []
+  return TIERS.slice(lo, hi + 1)
+})
 
-function jump(id: string): void {
-  const el = document.getElementById(id)
-  el?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
+const hitTierLabels = computed(() => hitTiers.value.map((tier) => t(`autoRouter.step1.tier.${tier}`)))
+
+const shadowFallback = computed(() => effectiveShadowFallback(draft.value ?? emptyConfig, focusedProfile.value))
+
+const overrideTiers = computed<Tier[]>(() => {
+  const overrides = focusedProfile.value.tier_overrides ?? {}
+  return TIERS.filter((tier) => (overrides[tier]?.length ?? 0) > 0)
+})
+
+/** Default focus: the first entry in shadow; else the builtin auto; else the first entry. */
+function pickDefaultFocus(): string {
+  const list = draft.value?.profiles ?? []
+  if (!list.length) return ''
+  const shadow = list.find((p) => p.enabled && effectiveProfileMode({ mode: effectiveGlobalMode.value }, p) === 'shadow')
+  if (shadow) return shadow.id
+  const auto = list.find((p) => p.model_name === 'auto')
+  return (auto ?? list[0]).id
 }
+
+watch(
+  () => draft.value?.profiles,
+  (list) => {
+    if (!list || !list.length) {
+      focusId.value = ''
+      return
+    }
+    if (!focusId.value || !list.some((p) => p.id === focusId.value)) focusId.value = pickDefaultFocus()
+  },
+  { immediate: true }
+)
 
 /* ---- 草稿与服务端快照的比对 ---- */
 
@@ -353,7 +426,13 @@ const hasAlerts = computed(
 async function save(): Promise<void> {
   const s = server.value
   const d = draft.value
-  if (!s || !d || saving.value || !globalValid.value) return
+  if (!s || !d || saving.value) return
+  if (!globalValid.value) {
+    // An invalid advanced value is easy to miss while collapsed: expand it and say why.
+    if (!advancedValid.value) advancedOpen.value = true
+    toast.error(advancedError.value || controlError.value || t('autoRouter.toast.advancedInvalid'))
+    return
+  }
   saving.value = true
   conflict.value = false
   try {
@@ -405,7 +484,11 @@ function toggleProfile(id: string, enabled: boolean): void {
 
 function deleteProfile(id: string): void {
   const d = draft.value
-  if (d) d.profiles = d.profiles.filter((p) => p.id !== id)
+  if (!d) return
+  d.profiles = d.profiles.filter((p) => p.id !== id)
+  // The focus falls to the remaining first entry (not the shadow default): the
+  // list just shrank under the operator's cursor.
+  if (focusId.value === id) focusId.value = d.profiles[0]?.id ?? ''
 }
 
 function onProfileSubmit(profile: Profile): void {
@@ -414,6 +497,7 @@ function onProfileSubmit(profile: Profile): void {
   const index = d.profiles.findIndex((p) => p.id === profile.id)
   if (index >= 0) d.profiles[index] = profile
   else d.profiles.push(profile)
+  focusId.value = profile.id
   drawer.open = false
   drawer.editing = null
 }
@@ -425,6 +509,7 @@ function onProfileSubmit(profile: Profile): void {
 function switchShadow(p: Profile): void {
   const d = draft.value
   if (!d) return
+  focusId.value = p.id
   const globalFallback = (d.shadow_fallback_model ?? '').trim()
   if (!globalFallback) {
     openEdit(p)
@@ -441,16 +526,29 @@ function switchShadow(p: Profile): void {
 function switchActive(p: Profile): void {
   const d = draft.value
   if (!d) return
+  focusId.value = p.id
   const target = d.profiles.find((x) => x.id === p.id)
   if (!target) return
   target.mode = d.mode === 'shadow' ? 'active' : ''
+}
+
+/** The shadow fallback card writes the focused entry's own fallback. */
+function onFallbackUpdate(model: string): void {
+  const d = draft.value
+  if (!d) return
+  const target = d.profiles.find((x) => x.id === focusId.value)
+  if (target) target.shadow_fallback_model = model
 }
 
 function onPoolsUpdate(pools: Partial<Record<Tier, string[]>>): void {
   if (draft.value) draft.value.tier_pools = pools
 }
 
-function onGlobalUpdate(config: AutoRouterConfig): void {
+function onControlUpdate(config: AutoRouterConfig): void {
+  draft.value = config
+}
+
+function onAdvancedUpdate(config: AutoRouterConfig): void {
   draft.value = config
 }
 

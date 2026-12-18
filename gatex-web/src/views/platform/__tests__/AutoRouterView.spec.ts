@@ -85,7 +85,7 @@ describe('AutoRouterView', () => {
     expect(rows[0].textContent).toContain('正式分流')
     expect(rows[0].textContent).toContain('经济档 → 高质量档')
     expect(rows[1].textContent).toContain('预置快捷')
-    expect(rows[1].textContent).toContain('固定 经济档')
+    expect(rows[1].textContent).toContain('固定 · 经济档')
     // The builtin auto switch cannot be turned off.
     expect((rows[0].querySelector('[data-test=ar-profile-enabled]') as HTMLButtonElement).disabled).toBe(true)
   })
@@ -99,13 +99,14 @@ describe('AutoRouterView', () => {
     expect(rows[0].querySelector('[data-test=ar-profile-switch-shadow]')).toBeNull()
   })
 
-  it('renders the three steps in order with a step nav', async () => {
+  it('renders the two-column topology with the focus summary and connectors', async () => {
     await mount()
-    const order = ['ar-step-1', 'ar-step-2', 'ar-step-3'].map((id) => document.getElementById(id))
-    expect(order.every((el) => el !== null)).toBe(true)
-    expect(order[0]!.compareDocumentPosition(order[1]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(order[1]!.compareDocumentPosition(order[2]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect($$('[data-test=ar-steps] button')).toHaveLength(3)
+    expect($('[data-test=ar-topology]')).not.toBeNull()
+    expect($('[data-test=ar-focus-summary]')).not.toBeNull()
+    expect($('[data-test=ar-connectors]')).not.toBeNull()
+    const left = $('[data-test=ar-profiles]')!
+    const right = $('[data-test=ar-tierpools]')!
+    expect(left.compareDocumentPosition(right) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   it('shows the shadow fallback only for the shadow mode card', async () => {
@@ -119,13 +120,25 @@ describe('AutoRouterView', () => {
     expect($('[data-test=ar-global-shadow]')).toBeNull()
   })
 
-  it('keeps the advanced parameters collapsed by default', async () => {
+  it('keeps the advanced parameters collapsed by default and keeps every field', async () => {
     await mount()
-    const advanced = $('[data-test=ar-global-advanced]') as HTMLElement
+    const advanced = $('[data-test=ar-advanced]') as HTMLElement
     expect(advanced.style.display).toBe('none')
-    click($('[data-test=ar-global-advanced-toggle]'))
+    click($('[data-test=ar-advanced-toggle]'))
     await flushPromises()
     expect(advanced.style.display).not.toBe('none')
+    for (const sel of [
+      '[data-test=ar-global-tool-floor]',
+      '[data-test=ar-global-decision-url]',
+      '[data-test=ar-global-decision-timeout]',
+      '[data-test=ar-global-session-ttl]',
+      '[data-test=ar-global-expose]',
+      '[data-test=ar-global-allow-fallback]',
+      '[data-test=ar-global-explicit-fallback]',
+      '[data-test=ar-global-tool-upgrade]'
+    ]) {
+      expect($(sel), sel).not.toBeNull()
+    }
   })
 
   it('renders the three tier pools in order with protocol badges and an unknown-model hint', async () => {
@@ -260,13 +273,13 @@ describe('AutoRouterView', () => {
     expect(($('[data-test=ar-save]') as HTMLButtonElement).disabled).toBe(false)
 
     // advanced: decision_service_url
-    click($('[data-test=ar-global-advanced-toggle]'))
+    click($('[data-test=ar-advanced-toggle]'))
     await flushPromises()
     setInput($('[data-test=ar-global-decision-url]') as HTMLInputElement, 'http://decision:9000')
     await flushPromises()
 
     // global bias: balanced → cost
-    await pickOption('ar-global-bias', '省钱优先')
+    click($('[data-test=ar-bias-cost]'))
     await flushPromises()
 
     click($('[data-test=ar-save]'))
@@ -279,7 +292,7 @@ describe('AutoRouterView', () => {
 
   it('blocks saving when session_ttl_sec or decision_timeout_ms is out of range', async () => {
     await mount()
-    click($('[data-test=ar-global-advanced-toggle]'))
+    click($('[data-test=ar-advanced-toggle]'))
     await flushPromises()
 
     setInput($('[data-test=ar-global-session-ttl]') as HTMLInputElement, '99999')
@@ -326,8 +339,8 @@ describe('AutoRouterView', () => {
     const row = $$('[data-test=ar-profile-row]')[1]
     click(row.querySelector('[data-test=ar-profile-switch-shadow]'))
     await flushPromises()
-    expect(row.querySelector('[data-test=ar-profile-mode-tag]')?.textContent).toContain('局部影子观察')
-    expect(row.querySelector('[data-test=ar-profile-fallback]')?.textContent).toContain('gpt-4o')
+    expect(row.querySelector('[data-test=ar-profile-mode-tag]')?.textContent).toContain('局部影子')
+    expect(text('[data-test=ar-shadow-card]')).toContain('GPT-4o')
 
     click(row.querySelector('[data-test=ar-profile-switch-active]'))
     await flushPromises()
@@ -357,13 +370,133 @@ describe('AutoRouterView', () => {
 
   it('the profile drawer follows the draft global bias', async () => {
     await mount()
-    await pickOption('ar-global-bias', '质量优先')
+    click($('[data-test=ar-bias-quality]'))
     await flushPromises()
     click($('[data-test=ar-profile-create]'))
     await waitFor(() => !!$('[data-test=ar-profile-form]'))
     click(document.getElementById('ar-bias'))
     await waitFor(() => $$('[role=option]').length > 0)
     expect($$('[role=option]').some((o) => o.textContent!.includes('跟随全局（质量优先）'))).toBe(true)
+  })
+
+  it('focuses the default auto entry and switches focus on click', async () => {
+    await mount()
+    const focused = () => $$('[data-test=ar-profile-row]').find((r) => r.getAttribute('data-focused') === 'true')!
+    expect(focused().querySelector('[data-test=ar-profile-id]')?.textContent).toBe('auto')
+    expect(text('[data-test=ar-focus-text]')).toContain('auto')
+
+    click($$('[data-test=ar-profile-row]')[1])
+    await flushPromises()
+    expect(focused().querySelector('[data-test=ar-profile-id]')?.textContent).toBe('auto:eco')
+    expect(text('[data-test=ar-focus-text]')).toContain('auto:eco')
+  })
+
+  it('highlights hit tiers and dims the rest for a fixed entry', async () => {
+    await mount()
+    click($$('[data-test=ar-profile-row]')[1])
+    await flushPromises()
+    expect($('[data-test=ar-pool-eco]')?.getAttribute('data-hit')).toBe('true')
+    expect($('[data-test=ar-pool-balanced]')?.getAttribute('data-hit')).toBe('false')
+    expect($('[data-test=ar-pool-quality]')?.getAttribute('data-hit')).toBe('false')
+    expect($('[data-test=ar-pool-eco] [data-test=ar-pool-state]')?.textContent).toContain('可命中')
+    expect($('[data-test=ar-pool-balanced] [data-test=ar-pool-state]')?.textContent).toContain('当前入口不命中')
+    expect($$('[data-test=ar-connector]')).toHaveLength(1)
+  })
+
+  it('draws one connector per hit tier for a dynamic entry', async () => {
+    await mount()
+    // The default auto entry is dynamic eco → quality: all three tiers are hit.
+    expect($$('[data-test=ar-connector]')).toHaveLength(3)
+    expect($$('[data-test=ar-connector]').every((p) => p.getAttribute('data-kind') === 'active')).toBe(true)
+  })
+
+  it('shows the shadow fallback card and switches to active in place', async () => {
+    await mount()
+    click($('[data-test=ar-mode-shadow]'))
+    await flushPromises()
+    await pickOption('ar-global-shadow', 'GPT-4o · openai')
+    await flushPromises()
+    click($('[data-test=ar-mode-active]'))
+    await flushPromises()
+
+    const row = $$('[data-test=ar-profile-row]')[1]
+    click(row.querySelector('[data-test=ar-profile-switch-shadow]'))
+    await flushPromises()
+    expect($('[data-test=ar-shadow-card]')).not.toBeNull()
+    expect($('[data-test=ar-pool-eco] [data-test=ar-pool-state]')?.textContent).toContain('影子演习评估')
+    const kinds = $$('[data-test=ar-connector]').map((p) => p.getAttribute('data-kind'))
+    expect(kinds).toContain('shadow-forward')
+    expect(kinds).toContain('shadow-log')
+    expect(kinds).toHaveLength(2)
+
+    click($('[data-test=ar-shadow-switch-active]'))
+    await flushPromises()
+    expect($('[data-test=ar-shadow-card]')).toBeNull()
+    expect(row.querySelector('[data-test=ar-profile-mode-tag]')?.textContent).toContain('正式分流')
+    expect($$('[data-test=ar-connector]')).toHaveLength(1)
+  })
+
+  it('hides connectors and dims pools when the master switch is off', async () => {
+    await mount()
+    click($('[data-test=ar-mode-off]'))
+    await flushPromises()
+    expect(text('[data-test=ar-focus-text]')).toContain('总闸已关闭')
+    expect($$('[data-test=ar-connector]')).toHaveLength(0)
+    expect($('[data-test=ar-shadow-card]')).toBeNull()
+    expect($('[data-test=ar-pool-eco]')?.className).toContain('opacity-60')
+  })
+
+  it('hides connectors and dims pools under force_off', async () => {
+    await mount(async () => {
+      setMockAutoRouterState({ source: 'force_off', warnings: ['force_off_active'] })
+    })
+    expect(text('[data-test=ar-focus-text]')).toContain('总闸已关闭')
+    expect($$('[data-test=ar-connector]')).toHaveLength(0)
+    expect($('[data-test=ar-shadow-card]')).toBeNull()
+    expect($('[data-test=ar-pool-eco]')?.className).toContain('opacity-60')
+  })
+
+  it('shows the disabled hint for a disabled entry', async () => {
+    await mount()
+    const row = $$('[data-test=ar-profile-row]')[1]
+    click(row.querySelector('[data-test=ar-profile-enabled]'))
+    await flushPromises()
+    click(row)
+    await flushPromises()
+    expect(text('[data-test=ar-focus-text]')).toContain('当前入口已停用')
+    expect($$('[data-test=ar-connector]')).toHaveLength(0)
+    expect($('[data-test=ar-shadow-card]')).toBeNull()
+  })
+
+  it('moves focus to the remaining first entry after deleting the focused one', async () => {
+    await mount()
+    const rows = $$('[data-test=ar-profile-row]')
+    click(rows[1])
+    await flushPromises()
+    expect(rows[1].getAttribute('data-focused')).toBe('true')
+
+    click(rows[1].querySelector('[data-test=ar-profile-delete]'))
+    await waitFor(() => !!$('[data-test=ar-confirm-delete]'))
+    click($('[data-test=ar-confirm-delete]'))
+    await waitFor(() => !profileNames().includes('auto:eco'))
+    const focused = $$('[data-test=ar-profile-row]').find((r) => r.getAttribute('data-focused') === 'true')!
+    expect(focused.querySelector('[data-test=ar-profile-id]')?.textContent).toBe('auto')
+  })
+
+  it('defaults focus to the first shadow entry', async () => {
+    await mount(async () => {
+      const state = await getAutoRouterConfig()
+      const cfg = {
+        ...state.config,
+        profiles: state.config.profiles.map((p) =>
+          p.model_name === 'auto:eco' ? { ...p, mode: 'shadow' as const, shadow_fallback_model: 'gpt-4o' } : p
+        )
+      }
+      await putAutoRouterConfig(cfg, state.version)
+    })
+    const focused = $$('[data-test=ar-profile-row]').find((r) => r.getAttribute('data-focused') === 'true')!
+    expect(focused.querySelector('[data-test=ar-profile-id]')?.textContent).toBe('auto:eco')
+    expect($('[data-test=ar-shadow-card]')).not.toBeNull()
   })
 })
 

@@ -1,0 +1,246 @@
+<template>
+  <div ref="rootRef" class="relative" data-test="ar-topology">
+    <AutoRouterTopologyConnectors :width="size.width" :height="size.height" :paths="paths" />
+
+    <div class="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_72px_minmax(0,1.35fr)]">
+      <!-- Left: level-1 entries -->
+      <div class="min-w-0">
+        <AutoRouterProfiles
+          :profiles="profiles"
+          :config="config"
+          :focus-id="focusId"
+          :max-profiles="maxProfiles"
+          @focus="emit('focus', $event)"
+          @create="emit('create')"
+          @edit="emit('edit', $event)"
+          @toggle="(id, enabled) => emit('toggle', id, enabled)"
+          @delete="emit('delete', $event)"
+          @switch-shadow="emit('switch-shadow', $event)"
+          @switch-active="emit('switch-active', $event)"
+        />
+      </div>
+
+      <!-- Middle: the SVG channel (the connectors overlay the whole topology) -->
+      <div class="hidden lg:block" aria-hidden="true"></div>
+
+      <!-- Right: shadow fallback target + three tier pools -->
+      <div class="min-w-0 space-y-3">
+        <div class="flex items-start justify-between gap-3">
+          <div class="min-w-0">
+            <h3 class="gx-card-title">{{ t('autoRouter.topology.poolsTitle') }}</h3>
+            <p class="gx-card-subtitle">{{ t('autoRouter.topology.poolsSubtitle') }}</p>
+          </div>
+        </div>
+
+        <section
+          v-if="focusState === 'shadow'"
+          data-anchor="shadow"
+          data-test="ar-shadow-card"
+          class="space-y-3 rounded-lg bg-warning-50 p-3 ring-1 ring-warning-400"
+        >
+          <div>
+            <h4 class="text-body font-medium text-fg">{{ t('autoRouter.topology.shadowCardTitle') }}</h4>
+            <p class="text-caption text-fg-muted">{{ t('autoRouter.topology.shadowCardHint') }}</p>
+          </div>
+
+          <div>
+            <label for="ar-shadow-fallback" class="gx-form-label">{{ t('autoRouter.topology.shadowCardFallback') }}</label>
+            <GxSelect
+              id="ar-shadow-fallback"
+              :model-value="shadowFallback"
+              :options="fallbackOptions"
+              :placeholder="t('autoRouter.topology.shadowCardFallbackPlaceholder')"
+              :searchable="true"
+              :creatable="true"
+              :error="!!fallbackError"
+              :aria-label="t('autoRouter.topology.shadowCardFallback')"
+              data-test="ar-shadow-fallback"
+              @update:model-value="setFallback"
+            />
+            <p v-if="fallbackError" class="gx-form-error" data-test="ar-shadow-fallback-error">{{ fallbackError }}</p>
+          </div>
+
+          <GxButton variant="primary" size="sm" data-test="ar-shadow-switch-active" @click="emit('switch-active', focusedProfile)">
+            {{ t('autoRouter.topology.shadowCardSwitchActive') }}
+          </GxButton>
+        </section>
+
+        <TierPoolsPanel
+          :pools="config.tier_pools"
+          :catalog="catalog"
+          :hit-tiers="hitTiers"
+          :dimmed="focusState === 'off' || focusState === 'disabled'"
+          :shadow-mode="focusState === 'shadow'"
+          :override-tiers="overrideTiers"
+          @update:pools="emit('update:pools', $event)"
+        />
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import type { AutoRouterConfig, CatalogModel, Profile, Tier } from '@/api/autoRouter'
+import { GxButton, GxSelect } from '@/components/base'
+import AutoRouterProfiles from './AutoRouterProfiles.vue'
+import AutoRouterTopologyConnectors, { type ConnectorPath } from './AutoRouterTopologyConnectors.vue'
+import TierPoolsPanel from './TierPoolsPanel.vue'
+import { catalogLabel } from './catalog'
+
+/**
+ * 主舞台：左列一级路由（对外入口）+ 中间原生 SVG 连线 + 右列二级路由（影子兜底目标 + 三档模型池）。
+ * 只绘制当前聚焦入口的连线，避免多入口交叉；锚点坐标在聚焦/模式/档位/模型/尺寸变化后重算。
+ */
+const props = defineProps<{
+  profiles: Profile[]
+  /** The draft with the effective global mode (force_off folded into off). */
+  config: AutoRouterConfig
+  catalog: CatalogModel[]
+  focusId: string
+  focusState: 'off' | 'disabled' | 'active' | 'shadow'
+  hitTiers: Tier[]
+  /** The effective shadow fallback of the focused entry. */
+  shadowFallback: string
+  /** Tiers where the focused entry has a local tier_overrides pool. */
+  overrideTiers: Tier[]
+  maxProfiles: number
+  /** Toggling the advanced panel moves the topology: re-measure after it. */
+  advancedOpen: boolean
+}>()
+
+const emit = defineEmits<{
+  (e: 'focus', id: string): void
+  (e: 'create'): void
+  (e: 'edit', profile: Profile): void
+  (e: 'toggle', id: string, enabled: boolean): void
+  (e: 'delete', id: string): void
+  (e: 'switch-shadow', profile: Profile): void
+  (e: 'switch-active', profile: Profile): void
+  (e: 'update:pools', pools: Partial<Record<Tier, string[]>>): void
+  (e: 'update:fallback', model: string): void
+}>()
+
+const { t } = useI18n()
+
+const rootRef = ref<HTMLElement | null>(null)
+const size = reactive({ width: 0, height: 0 })
+const paths = ref<ConnectorPath[]>([])
+
+const focusedProfile = computed<Profile>(() => props.profiles.find((p) => p.id === props.focusId) ?? props.profiles[0] ?? ({} as Profile))
+
+const fallbackOptions = computed(() =>
+  props.catalog.filter((m) => m.code !== 'auto' && !m.code.startsWith('auto:')).map((m) => ({ value: m.code, label: catalogLabel(m) }))
+)
+
+const fallbackError = computed(() => {
+  if (props.focusState !== 'shadow') return ''
+  const fb = props.shadowFallback.trim()
+  if (!fb) return t('autoRouter.topology.shadowCardFallbackRequired')
+  if (fb === 'auto' || fb.startsWith('auto:')) return t('autoRouter.topology.shadowCardFallbackAuto')
+  return ''
+})
+
+function setFallback(value: string | number | boolean | null): void {
+  const code = typeof value === 'string' ? value.trim() : ''
+  emit('update:fallback', code)
+}
+
+/** A cubic bezier from the entry's right edge to the target's left edge. */
+function bezier(x1: number, y1: number, x2: number, y2: number): string {
+  const dx = Math.max(24, Math.abs(x2 - x1) * 0.5)
+  return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`
+}
+
+function anchorPoint(rootRect: DOMRect, el: Element, side: 'left' | 'right'): { x: number; y: number } {
+  const r = el.getBoundingClientRect()
+  return {
+    x: (side === 'right' ? r.right : r.left) - rootRect.left,
+    y: r.top + r.height / 2 - rootRect.top
+  }
+}
+
+function measure(): void {
+  const root = rootRef.value
+  if (!root) return
+  size.width = root.clientWidth
+  size.height = root.clientHeight
+  const rootRect = root.getBoundingClientRect()
+  const next: ConnectorPath[] = []
+
+  const entryEl = root.querySelector(`[data-anchor="entry-${props.focusId}"]`)
+  if (!entryEl || props.focusState === 'off' || props.focusState === 'disabled') {
+    paths.value = next
+    return
+  }
+  const from = anchorPoint(rootRect, entryEl, 'right')
+
+  for (const tier of props.hitTiers) {
+    const tierEl = root.querySelector(`[data-anchor="tier-${tier}"]`)
+    if (!tierEl) continue
+    const to = anchorPoint(rootRect, tierEl, 'left')
+    next.push({
+      key: `${props.focusState === 'shadow' ? 'shadow-log' : 'active'}-${tier}`,
+      kind: props.focusState === 'shadow' ? 'shadow-log' : 'active',
+      d: bezier(from.x, from.y, to.x, to.y)
+    })
+  }
+
+  if (props.focusState === 'shadow') {
+    const shadowEl = root.querySelector('[data-anchor="shadow"]')
+    if (shadowEl) {
+      const to = anchorPoint(rootRect, shadowEl, 'left')
+      next.push({ key: 'shadow-forward', kind: 'shadow-forward', d: bezier(from.x, from.y, to.x, to.y) })
+    }
+  }
+
+  paths.value = next
+}
+
+let raf = 0
+let disposed = false
+function scheduleMeasure(): void {
+  if (disposed) return
+  void nextTick(() => {
+    // A nextTick queued just before unmount must not measure a detached tree.
+    if (disposed) return
+    // Measure once after the DOM update, then again on the next frame so a
+    // layout that settles a tick later (fonts, wrapping) is picked up too.
+    measure()
+    if (typeof requestAnimationFrame === 'function') {
+      cancelAnimationFrame(raf)
+      raf = requestAnimationFrame(measure)
+    }
+  })
+}
+
+let observer: ResizeObserver | null = null
+
+watch(
+  () => [props.focusId, props.focusState, props.hitTiers.join(','), props.shadowFallback, props.advancedOpen, props.profiles.length] as const,
+  scheduleMeasure
+)
+watch(
+  () => [props.config.tier_pools, props.profiles] as const,
+  scheduleMeasure,
+  { deep: true }
+)
+
+onMounted(() => {
+  scheduleMeasure()
+  if (typeof ResizeObserver !== 'undefined' && rootRef.value) {
+    observer = new ResizeObserver(scheduleMeasure)
+    observer.observe(rootRef.value)
+  }
+  window.addEventListener('resize', scheduleMeasure)
+})
+
+onBeforeUnmount(() => {
+  disposed = true
+  observer?.disconnect()
+  observer = null
+  window.removeEventListener('resize', scheduleMeasure)
+  if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf)
+})
+</script>
