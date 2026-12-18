@@ -1256,13 +1256,17 @@ func (m *Module) initSandboxAgent(o Options, d ModuleDeps) {
 	}
 	tokens, _ := d.Auth.(sandbox.TokenValidator)
 	authDeps := sandbox.AuthDeps{Tokens: tokens}
-	if users, ok := d.Users.(sandbox.UserLoader); ok {
-		authDeps.Users = users
+	if d.Users != nil {
+		// UserRepository leaves TokenVersion unresolved; UserService.GetByID normalizes
+		// it with the same email+password_hash fingerprint as AuthService JWT signing.
+		authDeps.Users = service.NewUserService(d.Users, nil, nil, nil)
 	}
 	if m.Auth != nil {
 		authDeps.Platform = m.Auth
 	}
-	authDeps.Scope = store.New(d.DB)
+	if d.DB != nil {
+		authDeps.Scope = store.New(d.DB)
+	}
 	var runner sandbox.DryRunner
 	if m.autoRouterDryRun != nil {
 		runner = m.autoRouterDryRun
