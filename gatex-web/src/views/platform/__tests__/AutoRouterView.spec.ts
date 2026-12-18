@@ -5,7 +5,7 @@ import { useToast } from '@/components/base'
 import { autoRouterRoutes, resetAutoRouterData, setMockAutoRouterCatalog, setMockAutoRouterState } from '@/api/mock/autoRouterData'
 import { getAutoRouterConfig, putAutoRouterConfig } from '@/api/autoRouter'
 import AutoRouterView from '../AutoRouterView.vue'
-import { $, $$, captureRequests, click, mountView, setInput, spyConsole, waitFor } from '../../team/__tests__/helpers'
+import { $, $$, captureRequests, click, mountView, pickOption, setInput, spyConsole, waitFor } from '../../team/__tests__/helpers'
 
 vi.setConfig({ testTimeout: 15000 })
 
@@ -211,6 +211,78 @@ describe('AutoRouterView', () => {
     click($$('[data-test=ar-profile-row]')[1].querySelector('[data-test=ar-profile-enabled]'))
     await flushPromises()
     expect(($('[data-test=ar-save]') as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('edits the global runtime settings and submits them with the PUT', async () => {
+    await mount()
+    // mode: active → off
+    await pickOption('ar-global-mode', '关闭（off）')
+    await flushPromises()
+    expect(($('[data-test=ar-save]') as HTMLButtonElement).disabled).toBe(false)
+
+    // advanced: decision_service_url
+    click($('[data-test=ar-global-advanced-toggle]'))
+    await flushPromises()
+    setInput($('[data-test=ar-global-decision-url]') as HTMLInputElement, 'http://decision:9000')
+    await flushPromises()
+
+    // global bias: balanced → cost
+    await pickOption('ar-global-bias', '成本优先')
+    await flushPromises()
+
+    click($('[data-test=ar-save]'))
+    await waitFor(() => toasts().some((x) => x.message.includes('已保存')))
+    const state = await getAutoRouterConfig()
+    expect(state.config.mode).toBe('off')
+    expect(state.config.decision_service_url).toBe('http://decision:9000')
+    expect(state.config.bias).toBe('cost')
+  })
+
+  it('blocks saving when session_ttl_sec or decision_timeout_ms is out of range', async () => {
+    await mount()
+    click($('[data-test=ar-global-advanced-toggle]'))
+    await flushPromises()
+
+    setInput($('[data-test=ar-global-session-ttl]') as HTMLInputElement, '99999')
+    await flushPromises()
+    expect($('[data-test=ar-global-ttl-error]')).not.toBeNull()
+    expect(($('[data-test=ar-save]') as HTMLButtonElement).disabled).toBe(true)
+
+    setInput($('[data-test=ar-global-session-ttl]') as HTMLInputElement, '1800')
+    setInput($('[data-test=ar-global-decision-timeout]') as HTMLInputElement, '0')
+    await flushPromises()
+    expect($('[data-test=ar-global-timeout-error]')).not.toBeNull()
+    expect(($('[data-test=ar-save]') as HTMLButtonElement).disabled).toBe(true)
+
+    setInput($('[data-test=ar-global-decision-timeout]') as HTMLInputElement, '250')
+    await flushPromises()
+    expect($('[data-test=ar-global-timeout-error]')).toBeNull()
+    // Back to the server values: no longer dirty.
+    expect(($('[data-test=ar-save]') as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('requires a non-auto fallback model in shadow mode', async () => {
+    await mount()
+    await pickOption('ar-global-mode', '影子（shadow）')
+    await flushPromises()
+    expect($('[data-test=ar-global-shadow-error]')).not.toBeNull()
+    expect(($('[data-test=ar-save]') as HTMLButtonElement).disabled).toBe(true)
+
+    await pickOption('ar-global-shadow', 'GPT-4o · openai')
+    await flushPromises()
+    expect($('[data-test=ar-global-shadow-error]')).toBeNull()
+    expect(($('[data-test=ar-save]') as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('the profile drawer follows the draft global bias', async () => {
+    await mount()
+    await pickOption('ar-global-bias', '质量优先')
+    await flushPromises()
+    click($('[data-test=ar-profile-create]'))
+    await waitFor(() => !!$('[data-test=ar-profile-form]'))
+    click(document.getElementById('ar-bias'))
+    await waitFor(() => $$('[role=option]').length > 0)
+    expect($$('[role=option]').some((o) => o.textContent!.includes('跟随全局（质量优先）'))).toBe(true)
   })
 })
 

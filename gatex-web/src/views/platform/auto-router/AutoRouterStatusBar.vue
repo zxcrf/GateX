@@ -33,7 +33,7 @@
       <GxButton :disabled="saving" :loading="reloading" data-test="ar-reload" @click="emit('reload')">
         {{ t('autoRouter.action.reload') }}
       </GxButton>
-      <GxButton variant="primary" :disabled="!dirty || saving || conflict" :loading="saving" data-test="ar-save" @click="emit('save')">
+      <GxButton variant="primary" :disabled="!dirty || saving || conflict || invalid" :loading="saving" data-test="ar-save" @click="emit('save')">
         {{ saving ? t('autoRouter.action.saving') : t('autoRouter.action.save') }}
       </GxButton>
     </div>
@@ -60,6 +60,8 @@ const props = defineProps<{
   reloading: boolean
   /** A 409 conflict: the page holds a stale version, so saving again would only repeat it. */
   conflict?: boolean
+  /** The global panel has an out-of-range or missing value; saving is blocked until fixed. */
+  invalid?: boolean
 }>()
 
 const emit = defineEmits<{ (e: 'save'): void; (e: 'reload'): void }>()

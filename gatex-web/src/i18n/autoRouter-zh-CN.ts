@@ -72,6 +72,40 @@ export default {
     leave: '离开'
   },
 
+  global: {
+    title: '全局运行设置',
+    help: '控制智能路由的运行模式、分类服务与全局默认倾向；保存后立即生效（force_off 除外）。',
+    commonSection: '常用',
+    advancedSection: '分类服务与进阶',
+    advancedToggle: '展开进阶设置',
+    advancedToggleHide: '收起进阶设置',
+    mode: '运行模式',
+    modeHint: 'off 关闭；shadow 只记录不切换；active 实际按策略路由',
+    modeOption: {
+      off: '关闭（off）',
+      shadow: '影子（shadow）',
+      active: '启用（active）'
+    },
+    shadowFallback: '影子回退模型',
+    shadowFallbackHint: 'shadow 模式下实际使用的模型，不能是 auto 系列',
+    shadowFallbackPlaceholder: '选择或输入模型 code',
+    bias: '全局倾向',
+    biasHint: '动态分档的默认倾向；策略可单独覆盖',
+    toolFloor: '工具调用最低档',
+    toolFloorHint: '带工具的请求至少落到该档位',
+    decisionServiceUrl: '分类服务地址',
+    decisionServiceUrlPlaceholder: 'http://decision-service:8000',
+    decisionTimeoutMs: '分类超时（毫秒）',
+    sessionTtlSec: '会话粘滞 TTL（秒）',
+    exposeInModelsList: '在模型列表中展示 auto 系列',
+    allowTierFallback: '允许档位回退',
+    explicitTierFallback: '显式档位回退',
+    toolErrorUpgrade: '工具报错时升档',
+    rangeError: '取值范围 {min}–{max}',
+    shadowRequired: 'shadow 模式必须填写回退模型',
+    shadowAuto: '回退模型不能是 auto 系列'
+  },
+
   layer1: {
     title: '第一层 · 路由策略（Profiles）',
     help: "每个策略对外暴露为一个虚拟模型名：auto 为动态分档，auto:{'<slug>'} 为自定义策略。内置 auto 不可删除或停用。",

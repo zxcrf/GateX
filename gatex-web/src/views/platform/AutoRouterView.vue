@@ -32,6 +32,7 @@
           :saving="saving"
           :reloading="state.loading.value"
           :conflict="conflict"
+          :invalid="!globalValid"
           @save="save"
           @reload="reload"
         />
@@ -68,6 +69,13 @@
           </GxAlert>
         </div>
 
+        <AutoRouterGlobalPanel
+          :config="draft"
+          :catalog="catalogModels"
+          @update:config="onGlobalUpdate"
+          @update:valid="globalValid = $event"
+        />
+
         <AutoRouterProfiles
           :profiles="draft.profiles"
           :max-profiles="maxProfiles"
@@ -85,7 +93,7 @@
       :show="drawer.open"
       :editing="drawer.editing"
       :profiles="draft?.profiles ?? []"
-      :global-bias="server?.config.bias ?? 'balanced'"
+      :global-bias="draft?.bias ?? 'balanced'"
       :catalog="catalogModels"
       @close="drawer.open = false"
       @submit="onProfileSubmit"
@@ -120,6 +128,7 @@ import { errorKey, errorMessage } from '@/api/errors'
 import { GxAlert, GxButton, GxEmptyState, GxModal, GxSkeleton, useToast } from '@/components/base'
 import { Page } from '@/components/house'
 import { useAsyncResource } from '@/composables/useAsyncResource'
+import AutoRouterGlobalPanel from './auto-router/AutoRouterGlobalPanel.vue'
 import AutoRouterProfiles from './auto-router/AutoRouterProfiles.vue'
 import AutoRouterStatusBar from './auto-router/AutoRouterStatusBar.vue'
 import ProfileDrawer from './auto-router/ProfileDrawer.vue'
@@ -143,6 +152,8 @@ const catalogModels = computed(() => catalog.data.value ?? [])
 const draft = ref<AutoRouterConfig | null>(null)
 const saving = ref(false)
 const conflict = ref(false)
+/** The global panel's numeric/shadow validation; an invalid draft cannot be saved. */
+const globalValid = ref(true)
 
 const initialLoading = computed(
   () => (!state.data.value && state.loading.value) || (!catalog.data.value && catalog.loading.value)
@@ -242,12 +253,14 @@ const hasAlerts = computed(
 async function save(): Promise<void> {
   const s = server.value
   const d = draft.value
-  if (!s || !d || saving.value) return
+  if (!s || !d || saving.value || !globalValid.value) return
   saving.value = true
   conflict.value = false
   try {
     const res = await putAutoRouterConfig(d, s.version)
-    state.data.value = { ...s, config: res.config, version: res.version, warnings: res.warnings }
+    // The first save persists the YAML base into the database: the source is now db.
+    const source = s.source === 'yaml' ? 'db' : s.source
+    state.data.value = { ...s, source, config: res.config, version: res.version, warnings: res.warnings }
     draft.value = cloneConfig(res.config)
     if (res.applied) toast.success(t('autoRouter.toast.saved'))
     else toast.warning(t('autoRouter.toast.savedInactive'))
@@ -307,6 +320,10 @@ function onProfileSubmit(profile: Profile): void {
 
 function onPoolsUpdate(pools: Partial<Record<Tier, string[]>>): void {
   if (draft.value) draft.value.tier_pools = pools
+}
+
+function onGlobalUpdate(config: AutoRouterConfig): void {
+  draft.value = config
 }
 
 function goModels(): void {
