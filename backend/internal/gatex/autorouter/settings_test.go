@@ -377,13 +377,26 @@ func TestSettingsSandboxAgent(t *testing.T) {
 	require.False(t, v.SandboxAgent.Enabled)
 	require.Equal(t, "disabled", v.SandboxAgent.Reason)
 
+	// Without the live sandbox service (unit tests, embedders) the YAML switch
+	// only says it is enabled, not that it runs.
 	base.SandboxAgent.Enabled = true
 	s2 := NewSettings(base, nil, nil)
 	s2.Start(context.Background())
 	defer s2.Stop()
 	v = s2.View(context.Background())
+	require.False(t, v.SandboxAgent.Enabled)
+	require.Equal(t, "unavailable", v.SandboxAgent.Reason)
+
+	// The module installs the live state; it wins over the YAML switch.
+	s3 := NewSettings(base, nil, nil)
+	s3.SetSandboxAgentStatus(func() SandboxAgentStatus {
+		return SandboxAgentStatus{Enabled: true, Reason: "ready"}
+	})
+	s3.Start(context.Background())
+	defer s3.Stop()
+	v = s3.View(context.Background())
 	require.True(t, v.SandboxAgent.Enabled)
-	require.Equal(t, "not_implemented", v.SandboxAgent.Reason)
+	require.Equal(t, "ready", v.SandboxAgent.Reason)
 }
 
 func TestDBConfigFromConfigRoundTrip(t *testing.T) {

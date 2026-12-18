@@ -24,6 +24,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/audit"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/authsvc"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/autorouter"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/autorouter/sandbox"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/bootstrap"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/calltrace"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/catalog"
@@ -219,7 +220,11 @@ type Options struct {
 	// AutoRouterPoll overrides how often the runtime auto-router settings are
 	// read (default autorouter.PollInterval; tests shorten it).
 	AutoRouterPoll time.Duration
-	Logger         *slog.Logger
+	// SandboxAgent configures the auto-router tuning sandbox
+	// (gatex.auto_router.sandbox_agent.*). Off by default: the endpoint answers
+	// 503 and the console shows the reason.
+	SandboxAgent sandbox.Config
+	Logger       *slog.Logger
 }
 
 // QoSOptions are qos.Options without the logger (the module's).
@@ -342,6 +347,8 @@ type Module struct {
 	autoRouterSettings *autorouter.Settings
 	// autoRouterDryRun simulates an auto-router decision for the console.
 	autoRouterDryRun *autoRouterDryRun
+	// sandbox is the embedded read-only tuning assistant (or its disabled stub).
+	sandbox *sandbox.Service
 
 	// live tracks the gateway requests in flight (always built by New, its tap
 	// always installed); liveCluster publishes them to Redis and merges every
@@ -528,6 +535,7 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		autoRouterCatalog = m.Catalog
 	}
 	m.autoRouterDryRun = newAutoRouterDryRun(m.autoRouterSettings, autoRouterCatalog, d.Groups, m.log)
+	m.initSandboxAgent(o, d)
 	if d.PlanAdmin != nil {
 		var cat subplans.Catalog
 		if m.Catalog != nil {
@@ -837,6 +845,9 @@ func (m *Module) RegisterRoutes(r gin.IRouter) error {
 		return errors.New("gatex: routes are already registered")
 	}
 	m.api.Register(r)
+	// The sandbox mounts outside httpapi's 64 KiB body limit and caps its own
+	// request bodies.
+	m.sandbox.RegisterRoutes(r)
 	return nil
 }
 
@@ -916,6 +927,7 @@ func (m *Module) Stop(ctx context.Context) {
 		m.stopQoS(ctx)
 		m.stopRouting(ctx)
 		m.stopCallTrace(ctx)
+		m.stopSandboxAgent()
 		m.autoRouterSettings.Stop()
 		servermiddleware.SetGatexAutoRouter(nil)
 		if m.ctxRedis != nil {
@@ -1232,6 +1244,89 @@ func autoRouterDryRunDeps(d *autoRouterDryRun) httpapi.DryRunService {
 func (m *Module) SetCompositeResolver(r *service.CompositeRouteResolver) {
 	if m != nil && m.autoRouterDryRun != nil {
 		m.autoRouterDryRun.SetResolver(r)
+	}
+}
+
+// initSandboxAgent builds the auto-router tuning sandbox and publishes its live
+// state to GET /admin/auto-router/config. A disabled or incomplete
+// configuration yields the stub (503 on its endpoint), never a startup error.
+func (m *Module) initSandboxAgent(o Options, d ModuleDeps) {
+	if m == nil {
+		return
+	}
+	tokens, _ := d.Auth.(sandbox.TokenValidator)
+	authDeps := sandbox.AuthDeps{Tokens: tokens}
+	if users, ok := d.Users.(sandbox.UserLoader); ok {
+		authDeps.Users = users
+	}
+	if m.Auth != nil {
+		authDeps.Platform = m.Auth
+	}
+	authDeps.Scope = store.New(d.DB)
+	var runner sandbox.DryRunner
+	if m.autoRouterDryRun != nil {
+		runner = m.autoRouterDryRun
+	}
+	if o.SandboxAgent.Enabled && (authDeps.Tokens == nil || authDeps.Users == nil || authDeps.Platform == nil) {
+		m.log.Warn("gatex: the auto-router sandbox agent has no platform-admin authenticator wired; every sandbox request will be refused")
+	}
+	svc, err := sandbox.New(o.SandboxAgent, sandbox.Deps{
+		Runner:    runner,
+		Inspector: groupInspector{groups: d.Groups},
+		Auth:      authDeps,
+		Logger:    m.log,
+	})
+	if err != nil {
+		m.log.Error("gatex: the auto-router sandbox agent is enabled but could not start; it stays off", "error", err)
+		svc = sandbox.NewDisabled(sandbox.ReasonInitFailed, "智能路由沙箱初始化失败；请检查服务端日志。")
+	}
+	m.sandbox = svc
+	if m.autoRouterSettings != nil {
+		m.autoRouterSettings.SetSandboxAgentStatus(func() autorouter.SandboxAgentStatus {
+			st := svc.Status()
+			return autorouter.SandboxAgentStatus{Enabled: st.Enabled, Reason: st.Reason}
+		})
+	}
+	m.log.Info("gatex: auto-router sandbox agent", "enabled", svc.Enabled(), "reason", svc.Status().Reason)
+}
+
+// groupInspector answers inspect_group_grants over upstream's group loader.
+type groupInspector struct {
+	groups AutoRouterGroups
+}
+
+func (g groupInspector) InspectGroup(ctx context.Context, groupID int64) (sandbox.GroupGrants, error) {
+	if g.groups == nil {
+		return sandbox.GroupGrants{}, errors.New("gatex: group inspection is not available")
+	}
+	group, err := g.groups.GetGroup(ctx, groupID)
+	if err != nil {
+		return sandbox.GroupGrants{}, err
+	}
+	if group == nil {
+		return sandbox.GroupGrants{}, domain.ErrNotFound
+	}
+	out := sandbox.GroupGrants{
+		GroupID:               group.ID,
+		Name:                  group.Name,
+		Platform:              group.Platform,
+		PublicGroup:           servermiddleware.GatexIsPublicGroup(group),
+		AllowMessagesDispatch: group.AllowMessagesDispatch,
+		AllowlistEnabled:      group.ModelAllowlist.Enabled,
+		AllowlistCount:        len(group.ModelAllowlist.Models),
+	}
+	if group.ModelAllowlist.Enabled {
+		out.Allowlist = append([]string(nil), group.ModelAllowlist.Models...)
+	}
+	return out, nil
+}
+
+func (m *Module) stopSandboxAgent() {
+	if m == nil || m.sandbox == nil {
+		return
+	}
+	if err := m.sandbox.Close(); err != nil {
+		m.log.Warn("gatex: the auto-router sandbox agent did not close cleanly", "error", err)
 	}
 }
 

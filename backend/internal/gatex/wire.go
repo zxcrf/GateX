@@ -14,6 +14,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/aistack"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/autorouter"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/autorouter/sandbox"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/catalog"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/httpapi"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/logmirror"
@@ -173,6 +174,7 @@ func ProvideModule(
 		LogMirror:     logmirror.LoadConfig(viper.GetViper()),
 		HigressImport: LoadHigressImport(viper.GetViper()),
 		AutoRouter:    autoRouterCfg,
+		SandboxAgent:  sandbox.LoadConfig(viper.GetViper()),
 		SharedSession: shared,
 		AIStack:       aistackClient})
 }

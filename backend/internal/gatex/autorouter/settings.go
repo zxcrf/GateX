@@ -88,6 +88,10 @@ type UpdateResult struct {
 	Warnings []string `json:"warnings,omitempty"`
 }
 
+// SandboxAgentStatusFunc answers the sandbox agent's live state. The module
+// installs it; without one the YAML switch is reported.
+type SandboxAgentStatusFunc func() SandboxAgentStatus
+
 // Settings holds the effective auto-router configuration of this instance: the
 // YAML base with the DB business-policy layer over it. A nil *Settings is off.
 type Settings struct {
@@ -97,6 +101,7 @@ type Settings struct {
 	poll      time.Duration
 	install   func(Config)
 	platforms PlatformLookup
+	sandbox   atomic.Pointer[SandboxAgentStatusFunc]
 
 	cur     atomic.Pointer[applied]
 	storeMu sync.Mutex
@@ -144,6 +149,19 @@ func (s *Settings) SetInstaller(fn func(Config)) { s.install = fn }
 // SetPlatformLookup sets the catalog platform resolver used by warnings;
 // before Start.
 func (s *Settings) SetPlatformLookup(fn PlatformLookup) { s.platforms = fn }
+
+// SetSandboxAgentStatus sets the live sandbox agent state. It may be called
+// after Start: the field is read atomically on every View.
+func (s *Settings) SetSandboxAgentStatus(fn SandboxAgentStatusFunc) {
+	if s == nil {
+		return
+	}
+	if fn == nil {
+		s.sandbox.Store(nil)
+		return
+	}
+	s.sandbox.Store(&fn)
+}
 
 // Current is the effective configuration. Zero (off) on nil.
 func (s *Settings) Current() Config {
@@ -298,7 +316,7 @@ func (s *Settings) View(ctx context.Context) View {
 		Source:       source,
 		Version:      a.version,
 		Warnings:     a.warnings,
-		SandboxAgent: sandboxAgentStatus(s.base),
+		SandboxAgent: s.sandboxStatus(),
 	}
 }
 
@@ -368,11 +386,16 @@ func DBConfigFromConfig(c Config) DBConfig {
 	}
 }
 
-func sandboxAgentStatus(c Config) SandboxAgentStatus {
-	if !c.SandboxAgent.Enabled {
+// sandboxStatus prefers the live sandbox service; without one it reports the
+// YAML switch (unit tests, embedders without the sandbox).
+func (s *Settings) sandboxStatus() SandboxAgentStatus {
+	if fn := s.sandbox.Load(); fn != nil {
+		return (*fn)()
+	}
+	if !s.base.SandboxAgent.Enabled {
 		return SandboxAgentStatus{Enabled: false, Reason: "disabled"}
 	}
-	return SandboxAgentStatus{Enabled: true, Reason: "not_implemented"}
+	return SandboxAgentStatus{Enabled: false, Reason: "unavailable"}
 }
 
 func prependWarning(warnings []string, w string) []string {
