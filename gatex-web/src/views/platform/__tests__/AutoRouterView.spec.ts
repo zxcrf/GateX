@@ -51,6 +51,8 @@ describe('AutoRouterView', () => {
     expect(text('[data-test=ar-classifier]')).toContain('12 ms')
     expect(text('[data-test=ar-sandbox]')).toContain('未启用')
     expect(text('[data-test=ar-sandbox]')).toContain('sandbox_agent.enabled')
+    // The tag already says 未启用; the reason must not repeat it.
+    expect(text('[data-test=ar-sandbox]').match(/未启用/g)).toHaveLength(1)
   })
 
   it('names the yaml and force-off sources, and warns that a save will not apply', async () => {

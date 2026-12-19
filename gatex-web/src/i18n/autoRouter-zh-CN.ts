@@ -27,7 +27,7 @@ export default {
     sandboxOff: '未启用',
     sandboxReason: {
       ready: '可用',
-      disabled: '未启用（gatex.auto_router.sandbox_agent.enabled=false）',
+      disabled: 'gatex.auto_router.sandbox_agent.enabled=false',
       no_llm: '缺少 LLM 通道配置',
       init_failed: '初始化失败，请查看服务端日志'
     }

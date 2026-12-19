@@ -39,7 +39,7 @@
           <p v-if="errors.group" class="gx-form-error" data-test="ar-run-group-error">{{ errors.group }}</p>
         </div>
 
-        <div>
+        <div class="sm:col-span-2">
           <label for="ar-run-endpoint" class="gx-form-label">{{ t('autoRouter.sandbox.dryRun.endpoint') }}</label>
           <GxSelect
             id="ar-run-endpoint"
