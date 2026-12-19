@@ -6,7 +6,13 @@ import {
   type SourceHealth
 } from '@/api/catalog'
 import { listProviders, type ProviderItem, type ProviderRegion, type ProviderTier } from '@/api/providers'
-import type { QoSModelMetrics, QoSQueue, QoSQueueMetrics } from '@/api/qos'
+import type {
+  QoSIsolationWarning,
+  QoSModelMetrics,
+  QoSQueue,
+  QoSQueueMetrics,
+  QoSSharedProviderWarning
+} from '@/api/qos'
 
 export const AUTO_MATRIX_THRESHOLD = 20
 
@@ -46,6 +52,7 @@ export interface PanoramaProvider {
   primaryModels: PanoramaProviderModelLink[]
   fallbackModels: PanoramaProviderModelLink[]
   sharedModelCount: number
+  sharedProviderWarning?: QoSSharedProviderWarning
 }
 
 export interface PanoramaModel {
@@ -76,6 +83,8 @@ export interface PanoramaModel {
   primarySources: PanoramaModelSourceRef[]
   fallbackSources: PanoramaModelSourceRef[]
   crossModelFallbacks: CatalogFallbackModel[]
+  sharedProviderWarnings: QoSSharedProviderWarning[]
+  isolationWarnings: QoSIsolationWarning[]
 }
 
 export interface PanoramaQueueModelUsage {
@@ -122,6 +131,9 @@ export interface PanoramaData {
   models: PanoramaModel[]
   providers: PanoramaProvider[]
   summary: PanoramaSummary
+  statsScope?: 'cluster_daily' | 'node_local' | string
+  statsDate?: string
+  sharedProviderWarnings: QoSSharedProviderWarning[]
 }
 
 export type PanoramaFocusTarget =
@@ -209,6 +221,9 @@ export function buildPanoramaData(input: {
   queues: QoSQueue[]
   catalogModels: CatalogListItem[]
   providers: ProviderItem[]
+  statsScope?: 'cluster_daily' | 'node_local' | string
+  statsDate?: string
+  sharedProviderWarnings?: QoSSharedProviderWarning[]
 }): PanoramaData {
   const { metrics, queues, catalogModels, providers } = input
 
@@ -353,7 +368,9 @@ export function buildPanoramaData(input: {
       queues: m.queues ?? [],
       primarySources,
       fallbackSources,
-      crossModelFallbacks
+      crossModelFallbacks,
+      sharedProviderWarnings: m.shared_provider_warnings ?? [],
+      isolationWarnings: m.isolation_warnings ?? []
     }
   })
 
@@ -484,11 +501,82 @@ export function buildPanoramaData(input: {
     noCapacityRejectedTotal: sortedModels.reduce((s, m) => s + m.noCapacityRejectedTotal, 0)
   }
 
+  // Resolve cluster-wide shared-provider oversubscription warnings.
+  // Prefer explicit server warnings (top-level or per-model); fall back to client derivation only when omitted.
+  const hasExplicitServerWarnings =
+    input.sharedProviderWarnings !== undefined || metrics.some((m) => m.shared_provider_warnings !== undefined)
+  const sharedWarningByAccount = new Map<number, QoSSharedProviderWarning>()
+  if (hasExplicitServerWarnings) {
+    for (const w of input.sharedProviderWarnings ?? []) {
+      sharedWarningByAccount.set(w.account_id, w)
+    }
+    for (const m of sortedModels) {
+      for (const w of m.sharedProviderWarnings) {
+        if (!sharedWarningByAccount.has(w.account_id)) {
+          sharedWarningByAccount.set(w.account_id, w)
+        }
+      }
+    }
+  } else {
+    const modelById = new Map(sortedModels.map((m) => [m.model_id, m]))
+    for (const p of panoProviders) {
+      if (p.cap <= 0 || p.primaryModels.length < 2) continue
+      const uniquePrimaryIds = Array.from(new Set(p.primaryModels.map((l) => l.model_id)))
+      if (uniquePrimaryIds.length < 2) continue
+      let sumEffectiveCM = 0
+      let hasUnlimitedModel = false
+      const refs = uniquePrimaryIds
+        .map((mid) => modelById.get(mid))
+        .filter((m): m is PanoramaModel => !!m)
+        .map((m) => {
+          if (m.passthrough) hasUnlimitedModel = true
+          else sumEffectiveCM += m.effective_cm
+          return {
+            model_id: m.model_id,
+            model_code: m.model_code,
+            effective_cm: m.effective_cm,
+            capped_cm: m.capped_cm,
+            passthrough: m.passthrough
+          }
+        })
+      if (hasUnlimitedModel || sumEffectiveCM > p.cap) {
+        sharedWarningByAccount.set(p.account_id, {
+          account_id: p.account_id,
+          account_name: p.name,
+          provider_concurrency: p.cap,
+          sum_effective_cm: sumEffectiveCM,
+          has_unlimited_model: hasUnlimitedModel,
+          models: refs
+        })
+      }
+    }
+  }
+
+  for (const p of panoProviders) {
+    const w = sharedWarningByAccount.get(p.account_id)
+    if (w) p.sharedProviderWarning = w
+  }
+  for (const m of sortedModels) {
+    if (!hasExplicitServerWarnings || m.sharedProviderWarnings.length === 0) {
+      const derived = m.primarySources
+        .map((s) => sharedWarningByAccount.get(s.account_id))
+        .filter((w): w is QoSSharedProviderWarning => !!w)
+      if (derived.length > 0 && !hasExplicitServerWarnings) {
+        m.sharedProviderWarnings = derived
+      }
+    }
+  }
+
+  const sharedProviderWarnings = Array.from(sharedWarningByAccount.values()).sort((a, b) => a.account_id - b.account_id)
+
   return {
     queues: panoQueues,
     models: sortedModels,
     providers: panoProviders,
-    summary
+    summary,
+    statsScope: input.statsScope,
+    statsDate: input.statsDate,
+    sharedProviderWarnings
   }
 }
 

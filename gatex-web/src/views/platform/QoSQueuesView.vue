@@ -87,11 +87,11 @@
       <MetricCard
         :title="t('qos.summary.queuedOverflow')"
         :value="`${queueTotals.enqueued} / ${queueTotals.overflow}`"
-        :sub="t('qos.summary.queuedOverflowSub')"
+        :sub="t(isNodeLocalStats ? 'qos.summary.queuedOverflowSubLocal' : 'qos.summary.queuedOverflowSub')"
         icon="cluster"
       />
       <MetricCard
-        :title="t('qos.summary.blockedTotal')"
+        :title="t(isNodeLocalStats ? 'qos.summary.blockedTotalLocal' : 'qos.summary.blockedTotal')"
         :value="String(queueTotals.rejected)"
         :sub="
           t('qos.summary.blockedSub', {
@@ -171,11 +171,24 @@
         </div>
       </section>
 
+      <div v-if="groupTagOptions.length > 1" class="flex items-center gap-2" data-test="qos-group-tag-filter-wrap">
+        <label for="qos-group-tag-filter" class="gx-form-label !mb-0 shrink-0">{{ t('qos.groupTagLabel') }}</label>
+        <div class="w-48">
+          <GxSelect
+            id="qos-group-tag-filter"
+            v-model="selectedGroupTag"
+            :options="groupTagOptions"
+            :searchable="false"
+            data-test="qos-group-tag-filter"
+          />
+        </div>
+      </div>
+
       <RowActionsProvider>
         <div class="overflow-hidden rounded-lg border border-border bg-surface" :aria-busy="queues.loading.value" data-test="qos-queues-table">
-          <GxDataTable :columns="columns" :data="queueRows" :loading="queues.loading.value && queueRows.length === 0" row-key="id">
+          <GxDataTable :columns="columns" :data="filteredQueueRows" :loading="queues.loading.value && queueRows.length === 0" row-key="id">
             <template #cell-queue="{ row }">
-              <div class="flex max-w-[180px] min-w-0 items-center gap-2">
+              <div class="flex max-w-[220px] min-w-0 flex-wrap items-center gap-1.5">
                 <GxTooltip v-if="row.description" width-class="w-64" class="!ml-0 min-w-0">
                   <template #trigger>
                     <button type="button" class="cursor-help truncate font-medium text-fg underline decoration-ink-300 decoration-dotted underline-offset-4 hover:text-brand-600" data-test="qos-open" @click="openQueueForm(row as QoSQueue)">{{ row.name }}</button>
@@ -184,6 +197,7 @@
                 </GxTooltip>
                 <button v-else type="button" class="truncate font-medium text-fg hover:text-brand-600" data-test="qos-open" @click="openQueueForm(row as QoSQueue)">{{ row.name }}</button>
                 <GxTag v-if="row.is_default" tone="brand" data-test="qos-default-tag">{{ t('qos.defaultTag') }}</GxTag>
+                <GxTag v-if="row.group_tag" tone="neutral" data-test="qos-row-group-tag">{{ row.group_tag }}</GxTag>
               </div>
               <span class="block max-w-[180px] truncate font-mono text-caption text-fg-muted" data-test="qos-row-code">{{ row.code }}</span>
             </template>
@@ -205,6 +219,7 @@
                   <GxTag :tone="row.hard_reserve ? 'warning' : 'neutral'">{{ t(row.hard_reserve ? 'qos.hardReserveTag' : 'qos.softQuotaTag') }}</GxTag>
                 </div>
                 <span v-if="row.per_key_max > 0" class="block text-caption tabular-nums text-fg-muted">{{ t('qos.perKeyCap', { n: row.per_key_max }) }}</span>
+                <span v-if="(row.per_user_max ?? 0) > 0" class="block text-caption tabular-nums text-fg-muted" data-test="qos-row-per-user">{{ t('qos.perUserCap', { n: row.per_user_max }) }}</span>
               </div>
             </template>
 
@@ -245,7 +260,11 @@
 
             <template #cell-waitOverflow="{ row }">
               <div class="space-y-0.5">
-                <span class="block tabular-nums text-fg">{{ t('qos.waitSecondsUnit', { n: row.max_wait_seconds }) }}</span>
+                <span v-if="row.overflow_mode === 'fail_fast'" class="block text-caption text-fg-muted">{{ t('qos.failFastNoQueue') }}</span>
+                <div v-else class="flex flex-wrap items-center gap-1.5">
+                  <span class="tabular-nums text-fg">{{ t('qos.waitSecondsUnit', { n: row.max_wait_seconds }) }}</span>
+                  <span class="text-caption tabular-nums text-fg-muted">{{ waitDepthLabel(row as QoSQueue) }}</span>
+                </div>
                 <GxTag tone="neutral">{{ t(`qos.overflow.${row.overflow_mode}`) }}</GxTag>
               </div>
             </template>
@@ -352,7 +371,7 @@ import {
   type QoSQueue
 } from '@/api/qos'
 import { listRoutingPolicies } from '@/api/routingPolicies'
-import { GxAlert, GxButton, GxConfirmDialog, GxDataTable, GxSpinner, GxTag, GxToggle, GxTooltip, useToast, type Column } from '@/components/base'
+import { GxAlert, GxButton, GxConfirmDialog, GxDataTable, GxSelect, GxSpinner, GxTag, GxToggle, GxTooltip, useToast, type Column } from '@/components/base'
 import { MetricCard, Page, PageHeader, RowActions, RowActionsProvider, TableEmpty, type RowMenuItem } from '@/components/house'
 import { GxIcon } from '@/components/icons'
 import { useAsyncResource } from '@/composables/useAsyncResource'
@@ -430,6 +449,26 @@ const queueRows = computed<QoSQueue[]>(() =>
     .slice()
     .sort((a, b) => a.priority - b.priority || Number(a.is_default) - Number(b.is_default) || a.id - b.id)
 )
+const selectedGroupTag = ref('')
+const groupTagOptions = computed(() => {
+  const tags = Array.from(new Set(queueRows.value.map((q) => (q.group_tag ?? '').trim()).filter(Boolean))).sort()
+  return [
+    { value: '', label: t('qos.groupTagAll') },
+    ...tags.map((tag) => ({ value: tag, label: tag }))
+  ]
+})
+const filteredQueueRows = computed<QoSQueue[]>(() => {
+  const tag = selectedGroupTag.value.trim()
+  if (!tag) return queueRows.value
+  return queueRows.value.filter((q) => (q.group_tag ?? '').trim() === tag)
+})
+const isNodeLocalStats = computed(() => metrics.data.value?.stats_scope === 'node_local')
+function waitDepthLabel(q: QoSQueue): string {
+  const mode = q.wait_depth_mode === 'fixed' ? 'fixed' : 'pct'
+  const val = q.wait_depth_value ?? (mode === 'pct' ? 50 : 0)
+  if (val <= 0) return t('qos.waitDepthNone')
+  return mode === 'fixed' ? t('qos.waitDepthBadgeFixed', { n: val }) : t('qos.waitDepthBadgePct', { n: val })
+}
 const modelList = computed<QoSModelMetrics[]>(() => metrics.data.value?.models ?? [])
 
 const tabOptions = computed(() => [

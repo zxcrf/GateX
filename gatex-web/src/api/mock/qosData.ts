@@ -10,7 +10,10 @@ import {
   QOS_MODES,
   QOS_QUEUE_CODE_RE,
   QOS_OVERFLOW_MODES,
+  QOS_WAIT_DEPTH_MODES,
   allocateSlotsPreview,
+  computeWaitDepthPreview,
+  isHardReserveEffective,
   isQoSBillingMultiplier,
   normalizeQueueCode,
   type QoSBindableKey,
@@ -20,10 +23,12 @@ import {
   type QoSOverflowMode,
   type QoSQueue,
   type QoSSettings,
+  type QoSSharedProviderWarning,
   type QoSTemplate,
   type QoSVIPKey,
   type QoSVIPList,
   type QoSVIPUser,
+  type QoSWaitDepthMode,
   type TeamQoSSummary
 } from '../qos'
 import { mockCatalogModelsForQoS, setMockCatalogOverrideEnabled } from './catalogData'
@@ -66,6 +71,9 @@ function seedTemplates(): QoSTemplate[] {
       description: '低延迟交互聊天、IDE 补全与在线问答：短等待、P1 最高优先、支持兜底溢出',
       default_priority: 1,
       default_max_wait_seconds: 5,
+      default_wait_depth_mode: 'pct',
+      default_wait_depth_value: 50,
+      default_per_user_max: 0,
       default_overflow_mode: 'fallback',
       default_routing_policy_id: null,
       default_routing_policy_code: '',
@@ -86,6 +94,9 @@ function seedTemplates(): QoSTemplate[] {
       description: '多轮规划与代码 Agent，长 prompt 缓存命中高：适中等待时间与缓存亲和提示',
       default_priority: 2,
       default_max_wait_seconds: 15,
+      default_wait_depth_mode: 'pct',
+      default_wait_depth_value: 50,
+      default_per_user_max: 0,
       default_overflow_mode: 'retry_pool',
       default_routing_policy_id: null,
       default_routing_policy_code: '',
@@ -106,6 +117,9 @@ function seedTemplates(): QoSTemplate[] {
       description: '日常 API 接入与通用任务：P3 基准优先级，平衡等待与弹性扩展上限',
       default_priority: 3,
       default_max_wait_seconds: 10,
+      default_wait_depth_mode: 'pct',
+      default_wait_depth_value: 50,
+      default_per_user_max: 0,
       default_overflow_mode: 'retry_pool',
       default_routing_policy_id: null,
       default_routing_policy_code: '',
@@ -126,7 +140,10 @@ function seedTemplates(): QoSTemplate[] {
       description: '异步文档摘要与批量评测：允许波谷借用闲置并发，突发时让位于高优场景',
       default_priority: 4,
       default_max_wait_seconds: 30,
-      default_overflow_mode: 'fail_fast',
+      default_wait_depth_mode: 'pct',
+      default_wait_depth_value: 50,
+      default_per_user_max: 0,
+      default_overflow_mode: 'retry_pool',
       default_routing_policy_id: null,
       default_routing_policy_code: '',
       default_routing_policy_name: '',
@@ -154,11 +171,15 @@ function seedQueues(): QoSQueue[] {
       template_name: '常规业务（General）',
       priority: 3,
       max_wait_seconds: 10,
+      wait_depth_mode: 'pct',
+      wait_depth_value: 50,
       overflow_mode: 'retry_pool',
       min_pct: 55,
       max_pct: 100,
       hard_reserve: false,
       per_key_max: 0,
+      per_user_max: 0,
+      group_tag: '',
       routing_policy_id: null,
       routing_policy_code: '',
       routing_policy_name: '',
@@ -182,11 +203,15 @@ function seedQueues(): QoSQueue[] {
       template_name: '实时对话（Realtime）',
       priority: 1,
       max_wait_seconds: 5,
+      wait_depth_mode: 'pct',
+      wait_depth_value: 50,
       overflow_mode: 'fail_fast',
       min_pct: 30,
       max_pct: 70,
       hard_reserve: true,
       per_key_max: 12,
+      per_user_max: 0,
+      group_tag: '',
       routing_policy_id: 1,
       routing_policy_code: 'default-affinity',
       routing_policy_name: '全局默认策略（Default · 保持亲和）',
@@ -210,11 +235,15 @@ function seedQueues(): QoSQueue[] {
       template_name: '离线批处理（Batch）',
       priority: 4,
       max_wait_seconds: 20,
+      wait_depth_mode: 'pct',
+      wait_depth_value: 50,
       overflow_mode: 'retry_pool',
       min_pct: 15,
       max_pct: 80,
       hard_reserve: false,
       per_key_max: 6,
+      per_user_max: 0,
+      group_tag: '',
       routing_policy_id: null,
       routing_policy_code: '',
       routing_policy_name: '',
@@ -245,7 +274,13 @@ let queues: QoSQueue[] = seedQueues()
 let userVIPs = new Map<number, { is_vip: boolean; vip_granted_at: string | null }>()
 /** null until a QoS route touches key bindings, matching rateData.ts so resetMockState() does not shift userData.keysOf() IDs. */
 let keyBindings: Map<number, KeyBindingState> | null = null
-let modelOverrides = new Map<number, Map<number, { min_pct: number; max_pct: number }>>()
+interface MockOverrideEntry {
+  min_pct: number
+  max_pct: number
+  wait_depth_mode?: QoSWaitDepthMode | null
+  wait_depth_value?: number | null
+}
+let modelOverrides = new Map<number, Map<number, MockOverrideEntry>>()
 let seq = { queue: 20, tpl: 20 }
 
 function initSeeds(): void {
@@ -392,6 +427,71 @@ function enrichQueue(q: QoSQueue): QoSQueue {
   }
 }
 
+function computeMockSharedWarnings(): {
+  all: QoSSharedProviderWarning[]
+  byModel: Map<number, QoSSharedProviderWarning[]>
+  otherByModelAcc: Map<number, Map<number, { otherCM: number; otherCodes: string[] }>>
+} {
+  const models = mockCatalogModelsForQoS().filter((m) => m.status === 'published')
+  const byAcc = new Map<
+    number,
+    { account_id: number; account_name: string; concurrency: number; models: Array<{ model_id: number; model_code: string; effective_cm: number; capped_cm: number; passthrough: boolean }> }
+  >()
+  for (const m of models) {
+    for (const s of m.primary_sources) {
+      let entry = byAcc.get(s.account_id)
+      if (!entry) {
+        entry = { account_id: s.account_id, account_name: s.account_name, concurrency: s.concurrency, models: [] }
+        byAcc.set(s.account_id, entry)
+      }
+      if (!entry.models.some((x) => x.model_id === m.id)) {
+        entry.models.push({
+          model_id: m.id,
+          model_code: m.code,
+          effective_cm: m.effective_cm,
+          capped_cm: m.capped_cm,
+          passthrough: m.passthrough
+        })
+      }
+    }
+  }
+  const all: QoSSharedProviderWarning[] = []
+  const byModel = new Map<number, QoSSharedProviderWarning[]>()
+  const otherByModelAcc = new Map<number, Map<number, { otherCM: number; otherCodes: string[] }>>()
+  for (const entry of byAcc.values()) {
+    if (entry.models.length < 2) continue
+    const sum = entry.models.reduce((acc, x) => acc + (x.passthrough ? 0 : Math.max(0, x.effective_cm)), 0)
+    const hasUnlimited = entry.models.some((x) => x.passthrough)
+    for (const self of entry.models) {
+      const others = entry.models.filter((x) => x.model_id !== self.model_id)
+      const otherCM = others.reduce((acc, x) => acc + (x.passthrough ? 0 : Math.max(0, x.effective_cm)), 0)
+      let mMap = otherByModelAcc.get(self.model_id)
+      if (!mMap) {
+        mMap = new Map()
+        otherByModelAcc.set(self.model_id, mMap)
+      }
+      mMap.set(entry.account_id, { otherCM, otherCodes: others.map((x) => x.model_code) })
+    }
+    if (entry.concurrency > 0 && (sum > entry.concurrency || hasUnlimited)) {
+      const w: QoSSharedProviderWarning = {
+        account_id: entry.account_id,
+        account_name: entry.account_name,
+        provider_concurrency: entry.concurrency,
+        sum_effective_cm: sum,
+        has_unlimited_model: hasUnlimited,
+        models: entry.models
+      }
+      all.push(w)
+      for (const self of entry.models) {
+        const list = byModel.get(self.model_id) ?? []
+        list.push(w)
+        byModel.set(self.model_id, list)
+      }
+    }
+  }
+  return { all, byModel, otherByModelAcc }
+}
+
 function buildModelDetail(modelId: number, fail: QoSCtx['fail']): QoSModelCapacityDetail {
   const model = mockCatalogModelsForQoS().find((m) => m.id === modelId)
   if (!model) fail(404, 'GATEX_QOS_MODEL_NOT_FOUND', 'catalog model not found')
@@ -402,10 +502,22 @@ function buildModelDetail(modelId: number, fail: QoSCtx['fail']): QoSModelCapaci
     const ov = m.qos_override_enabled && ovMap ? ovMap.get(q.id) : undefined
     const minPct = m.qos_override_enabled ? (ov ? ov.min_pct : q.is_default ? q.min_pct : 0) : q.min_pct
     const maxPct = m.qos_override_enabled ? (ov ? ov.max_pct : q.max_pct) : q.max_pct
+    const gMode: QoSWaitDepthMode = q.wait_depth_mode === 'fixed' ? 'fixed' : 'pct'
+    const gVal = q.wait_depth_value ?? 50
+    const ovMode = m.qos_override_enabled && ov?.wait_depth_mode ? ov.wait_depth_mode : null
+    const ovVal = m.qos_override_enabled && ov?.wait_depth_mode ? (ov.wait_depth_value ?? 0) : null
+    const effMode: QoSWaitDepthMode = ovMode ?? gMode
+    const effVal = ovMode ? (ovVal ?? 0) : gVal
     return {
       queue: q,
       min_pct: minPct,
-      max_pct: maxPct
+      max_pct: maxPct,
+      gMode,
+      gVal,
+      ovMode,
+      ovVal,
+      effMode,
+      effVal
     }
   })
   const alloc = allocateSlotsPreview(
@@ -418,6 +530,13 @@ function buildModelDetail(modelId: number, fail: QoSCtx['fail']): QoSModelCapaci
       is_default: s.queue.is_default
     }))
   )
+  const sumHardMin = specs.reduce((acc, s) => {
+    if (!s.queue.hard_reserve) return acc
+    const a = alloc.get(s.queue.id)
+    return acc + (a?.min_slots ?? 0)
+  }, 0)
+  const shared = computeMockSharedWarnings()
+  const otherMap = shared.otherByModelAcc.get(m.id)
   return {
     model_id: m.id,
     model_code: m.code,
@@ -430,9 +549,19 @@ function buildModelDetail(modelId: number, fail: QoSCtx['fail']): QoSModelCapaci
     effective_mode: m.qos_mode === 'inherit' ? settings.global_mode : m.qos_mode,
     qos_override_enabled: m.qos_override_enabled,
     row_version: m.row_version,
-    primary_sources: m.primary_sources,
+    primary_sources: m.primary_sources.map((s) => {
+      const info = otherMap?.get(s.account_id)
+      return {
+        ...s,
+        shared_other_cm: info?.otherCM,
+        shared_model_codes: info?.otherCodes
+      }
+    }),
+    shared_provider_warnings: shared.byModel.get(m.id),
+    isolation_warnings: [],
     allocations: specs.map((s) => {
       const a = alloc.get(s.queue.id) ?? { min_slots: 0, max_slots: 0 }
+      const hardEff = isHardReserveEffective(m.effective_cm, a.min_slots, s.queue.hard_reserve, sumHardMin)
       return {
         queue_id: s.queue.id,
         queue_code: s.queue.code,
@@ -445,8 +574,17 @@ function buildModelDetail(modelId: number, fail: QoSCtx['fail']): QoSModelCapaci
         effective_max_slots: a.max_slots,
         global_min_pct: s.queue.min_pct,
         global_max_pct: s.queue.max_pct,
-        hard_reserve: s.queue.hard_reserve,
+        hard_reserve: hardEff,
+        hard_reserve_configured: s.queue.hard_reserve,
+        wait_depth_mode: s.ovMode,
+        wait_depth_value: s.ovVal,
+        global_wait_depth_mode: s.gMode,
+        global_wait_depth_value: s.gVal,
+        effective_wait_depth_mode: s.effMode,
+        effective_wait_depth_value: s.effVal,
+        effective_wait_depth: computeWaitDepthPreview(a.max_slots, s.effMode, s.effVal, s.queue.overflow_mode),
         per_key_max: s.queue.per_key_max,
+        per_user_max: s.queue.per_user_max ?? 0,
         max_wait_seconds: s.queue.max_wait_seconds,
         overflow_mode: s.queue.overflow_mode
       }
@@ -468,13 +606,23 @@ export function qosRoutes(ctx: QoSCtx): Record<string, Handler> {
     if (pid === null) return
     if (!mockRoutingPolicies().some((p) => p.id === pid)) ctx.fail(404, 'GATEX_QOS_POLICY_NOT_FOUND', 'routing policy not found')
   }
-  const validateCommon = (priority: number, waitSec: number, overflow: string, minPct: number, maxPct: number, perKey: number, isl: number, osl: number, cacheHit: number): QoSOverflowMode => {
+  const validateWaitDepth = (modeRaw: unknown, valRaw: unknown, fieldMode = 'wait_depth_mode', fieldVal = 'wait_depth_value'): { mode: QoSWaitDepthMode; val: number } => {
+    const mode = modeRaw === undefined || modeRaw === null || modeRaw === '' ? 'pct' : str(modeRaw).toLowerCase()
+    if (!(QOS_WAIT_DEPTH_MODES as readonly string[]).includes(mode)) invalid(fieldMode, 'must be pct or fixed')
+    const val = valRaw === undefined || valRaw === null || valRaw === '' ? (mode === 'pct' ? 50 : 0) : Number(valRaw)
+    if (!Number.isInteger(val) || val < 0 || (mode === 'pct' && val > QOS_LIMITS.maxWaitDepthPct)) {
+      invalid(fieldVal, mode === 'pct' ? 'must be 0..500' : 'must be >= 0')
+    }
+    return { mode: mode as QoSWaitDepthMode, val }
+  }
+  const validateCommon = (priority: number, waitSec: number, overflow: string, minPct: number, maxPct: number, perKey: number, perUser: number, isl: number, osl: number, cacheHit: number): QoSOverflowMode => {
     if (!Number.isInteger(priority) || priority < 1 || priority > 4) invalid('priority', 'must be 1..4')
-    if (!Number.isInteger(waitSec) || waitSec < QOS_LIMITS.minWaitSeconds || waitSec > QOS_LIMITS.maxWaitSeconds) invalid('max_wait_seconds', 'must be a positive integer (>= 1)')
+    if (!Number.isInteger(waitSec) || waitSec < QOS_LIMITS.minWaitSeconds || waitSec > QOS_LIMITS.maxWaitSeconds) invalid('max_wait_seconds', 'must be 1..300')
     if (!(QOS_OVERFLOW_MODES as readonly string[]).includes(overflow)) invalid('overflow_mode', 'invalid overflow mode')
     if (!Number.isInteger(minPct) || minPct < 0 || minPct > 100) invalid('min_pct', 'must be 0..100')
     if (!Number.isInteger(maxPct) || maxPct < minPct || maxPct > 100) invalid('max_pct', 'must be >= min_pct and <= 100')
     if (!Number.isInteger(perKey) || perKey < 0) invalid('per_key_max', 'must be >= 0')
+    if (!Number.isInteger(perUser) || perUser < 0) invalid('per_user_max', 'must be >= 0')
     if (!Number.isInteger(isl) || isl < 0) invalid('profile_isl', 'must be >= 0')
     if (!Number.isInteger(osl) || osl < 0) invalid('profile_osl', 'must be >= 0')
     if (!Number.isInteger(cacheHit) || cacheHit < 0 || cacheHit > 100) invalid('profile_cache_hit_pct', 'must be 0..100')
@@ -500,6 +648,8 @@ export function qosRoutes(ctx: QoSCtx): Record<string, Handler> {
     },
     'GET /gatex/admin/qos/metrics': (c): QoSMetricsSnapshot => {
       admin(c)
+      const shared = computeMockSharedWarnings()
+      const today = new Date().toISOString().slice(0, 10)
       const models = mockCatalogModelsForQoS().map((m) => {
         const d = buildModelDetail(m.id, ctx.fail)
         return {
@@ -514,37 +664,54 @@ export function qosRoutes(ctx: QoSCtx): Record<string, Handler> {
           inflight_total: d.effective_cm > 0 ? Math.min(2, d.effective_cm) : 0,
           waiting_total: 0,
           cm_changes_total: 1,
-          queues: d.allocations.map((a, idx) => ({
-            queue_id: a.queue_id,
-            queue_code: a.queue_code,
-            queue_name: a.queue_name,
-            priority: a.priority,
-            is_default: a.is_default,
-            min_pct: a.min_pct,
-            max_pct: a.max_pct,
-            min_slots: a.effective_min_slots,
-            max_slots: a.effective_max_slots,
-            hard_reserve: a.hard_reserve,
-            inflight: idx === 0 && d.effective_cm > 0 ? 1 : 0,
-            waiting: 0,
-            admitted_total: 42 - idx * 8,
-            enqueued_total: 3,
-            timeout_total: 0,
-            overflow_total: 0,
-            queue_full_total: 0,
-            rejected_total: 0,
-            timeout_rejected_total: 0,
-            busy_rejected_total: 0,
-            no_capacity_rejected_total: 0,
-            shadow_total: d.effective_mode === 'shadow' ? 10 : 0,
-            shadow_would_block_total: d.effective_mode === 'shadow' ? 1 : 0,
-            shadow_would_block_rate: d.effective_mode === 'shadow' ? 0.1 : 0,
-            wait_p50_ms: 12,
-            wait_p95_ms: 48
-          }))
+          shared_provider_warnings: d.shared_provider_warnings,
+          isolation_warnings: d.isolation_warnings,
+          queues: d.allocations.map((a, idx) => {
+            const qObj = queues.find((x) => x.id === a.queue_id)
+            return {
+              queue_id: a.queue_id,
+              queue_code: a.queue_code,
+              queue_name: a.queue_name,
+              priority: a.priority,
+              is_default: a.is_default,
+              min_pct: a.min_pct,
+              max_pct: a.max_pct,
+              min_slots: a.effective_min_slots,
+              max_slots: a.effective_max_slots,
+              max_wait_depth: a.effective_wait_depth,
+              overflow_mode: a.overflow_mode,
+              per_user_max: a.per_user_max,
+              group_tag: qObj?.group_tag ?? '',
+              hard_reserve: a.hard_reserve,
+              hard_reserve_configured: a.hard_reserve_configured,
+              inflight: idx === 0 && d.effective_cm > 0 ? 1 : 0,
+              waiting: 0,
+              admitted_total: 42 - idx * 8,
+              enqueued_total: 3,
+              timeout_total: 0,
+              overflow_total: 0,
+              queue_full_total: 0,
+              rejected_total: 0,
+              timeout_rejected_total: 0,
+              busy_rejected_total: 0,
+              no_capacity_rejected_total: 0,
+              shadow_total: d.effective_mode === 'shadow' ? 10 : 0,
+              shadow_would_block_total: d.effective_mode === 'shadow' ? 1 : 0,
+              shadow_would_block_rate: d.effective_mode === 'shadow' ? 0.1 : 0,
+              wait_p50_ms: 12,
+              wait_p95_ms: 48
+            }
+          })
         }
       })
-      return { global_mode: settings.global_mode, collected_at: nowIso(), models }
+      return {
+        global_mode: settings.global_mode,
+        collected_at: nowIso(),
+        stats_scope: 'cluster_daily',
+        stats_date: today,
+        shared_provider_warnings: shared.all,
+        models
+      }
     },
     'GET /gatex/admin/qos/queues': (c): QoSQueue[] => {
       admin(c)
@@ -572,6 +739,9 @@ export function qosRoutes(ctx: QoSCtx): Record<string, Handler> {
 
       const minPct = Number(b.min_pct ?? 0)
       const maxPct = Number(b.max_pct ?? 100)
+      const wd = validateWaitDepth(b.wait_depth_mode, b.wait_depth_value)
+      const groupTag = str(b.group_tag)
+      if (groupTag.length > QOS_LIMITS.groupTagMax) invalid('group_tag', 'too long')
       const overflow = validateCommon(
         Number(b.priority ?? 3),
         Number(b.max_wait_seconds ?? 10),
@@ -579,6 +749,7 @@ export function qosRoutes(ctx: QoSCtx): Record<string, Handler> {
         minPct,
         maxPct,
         Number(b.per_key_max ?? 0),
+        Number(b.per_user_max ?? 0),
         Number(b.profile_isl ?? 0),
         Number(b.profile_osl ?? 0),
         Number(b.profile_cache_hit_pct ?? 0)
@@ -609,11 +780,15 @@ export function qosRoutes(ctx: QoSCtx): Record<string, Handler> {
         template_id: tplId,
         priority: Number(b.priority),
         max_wait_seconds: Number(b.max_wait_seconds),
+        wait_depth_mode: wd.mode,
+        wait_depth_value: wd.val,
         overflow_mode: overflow,
         min_pct: minPct,
         max_pct: maxPct,
         hard_reserve: !!b.hard_reserve,
         per_key_max: Number(b.per_key_max ?? 0),
+        per_user_max: Number(b.per_user_max ?? 0),
+        group_tag: groupTag,
         routing_policy_id: policyId,
         profile_isl: Number(b.profile_isl ?? 0),
         profile_osl: Number(b.profile_osl ?? 0),
@@ -663,6 +838,9 @@ export function qosRoutes(ctx: QoSCtx): Record<string, Handler> {
         ctx.fail(409, 'GATEX_QOS_DEFAULT_QUEUE_LOCKED', 'default queue min_pct is auto-balanced')
       }
       const nextMax = Number(b.max_pct ?? qRow.max_pct)
+      const wd = validateWaitDepth(b.wait_depth_mode ?? qRow.wait_depth_mode, b.wait_depth_value ?? qRow.wait_depth_value)
+      const nextGroupTag = b.group_tag !== undefined ? str(b.group_tag) : (qRow.group_tag ?? '')
+      if (nextGroupTag.length > QOS_LIMITS.groupTagMax) invalid('group_tag', 'too long')
       const overflow = validateCommon(
         Number(b.priority ?? qRow.priority),
         Number(b.max_wait_seconds ?? qRow.max_wait_seconds),
@@ -670,6 +848,7 @@ export function qosRoutes(ctx: QoSCtx): Record<string, Handler> {
         nextMin,
         nextMax,
         Number(b.per_key_max ?? qRow.per_key_max),
+        Number(b.per_user_max ?? qRow.per_user_max ?? 0),
         Number(b.profile_isl ?? qRow.profile_isl),
         Number(b.profile_osl ?? qRow.profile_osl),
         Number(b.profile_cache_hit_pct ?? qRow.profile_cache_hit_pct)
@@ -687,11 +866,15 @@ export function qosRoutes(ctx: QoSCtx): Record<string, Handler> {
       qRow.template_id = b.template_id ? Number(b.template_id) : null
       qRow.priority = Number(b.priority)
       qRow.max_wait_seconds = Number(b.max_wait_seconds)
+      qRow.wait_depth_mode = wd.mode
+      qRow.wait_depth_value = wd.val
       qRow.overflow_mode = overflow
       if (!qRow.is_default) qRow.min_pct = nextMin
       qRow.max_pct = nextMax
       qRow.hard_reserve = !!b.hard_reserve
       qRow.per_key_max = Number(b.per_key_max ?? 0)
+      qRow.per_user_max = Number(b.per_user_max ?? qRow.per_user_max ?? 0)
+      qRow.group_tag = nextGroupTag
       qRow.routing_policy_id = policyId
       qRow.profile_isl = Number(b.profile_isl ?? 0)
       qRow.profile_osl = Number(b.profile_osl ?? 0)
@@ -821,6 +1004,7 @@ export function qosRoutes(ctx: QoSCtx): Record<string, Handler> {
       if (templates.some((x) => x.name === name)) ctx.fail(409, 'GATEX_QOS_TEMPLATE_NAME_TAKEN', 'template name taken')
       const minPct = Number(b.default_min_pct ?? 10)
       const maxPct = Number(b.default_max_pct ?? 60)
+      const wd = validateWaitDepth(b.default_wait_depth_mode, b.default_wait_depth_value, 'default_wait_depth_mode', 'default_wait_depth_value')
       const overflow = validateCommon(
         Number(b.default_priority ?? 3),
         Number(b.default_max_wait_seconds ?? 10),
@@ -828,6 +1012,7 @@ export function qosRoutes(ctx: QoSCtx): Record<string, Handler> {
         minPct,
         maxPct,
         0,
+        Number(b.default_per_user_max ?? 0),
         Number(b.default_profile_isl ?? 0),
         Number(b.default_profile_osl ?? 0),
         Number(b.default_profile_cache_hit_pct ?? 0)
@@ -842,6 +1027,9 @@ export function qosRoutes(ctx: QoSCtx): Record<string, Handler> {
         description: str(b.description),
         default_priority: Number(b.default_priority ?? 3),
         default_max_wait_seconds: Number(b.default_max_wait_seconds ?? 10),
+        default_wait_depth_mode: wd.mode,
+        default_wait_depth_value: wd.val,
+        default_per_user_max: Number(b.default_per_user_max ?? 0),
         default_overflow_mode: overflow,
         default_routing_policy_id: polId,
         default_profile_isl: Number(b.default_profile_isl ?? 0),
@@ -874,6 +1062,7 @@ export function qosRoutes(ctx: QoSCtx): Record<string, Handler> {
       if (templates.some((x) => x.id !== t.id && x.name === nextName)) ctx.fail(409, 'GATEX_QOS_TEMPLATE_NAME_TAKEN', 'template name taken')
       const minPct = Number(b.default_min_pct ?? t.default_min_pct)
       const maxPct = Number(b.default_max_pct ?? t.default_max_pct)
+      const wd = validateWaitDepth(b.default_wait_depth_mode ?? t.default_wait_depth_mode, b.default_wait_depth_value ?? t.default_wait_depth_value, 'default_wait_depth_mode', 'default_wait_depth_value')
       const overflow = validateCommon(
         Number(b.default_priority ?? t.default_priority),
         Number(b.default_max_wait_seconds ?? t.default_max_wait_seconds),
@@ -881,6 +1070,7 @@ export function qosRoutes(ctx: QoSCtx): Record<string, Handler> {
         minPct,
         maxPct,
         0,
+        Number(b.default_per_user_max ?? t.default_per_user_max ?? 0),
         Number(b.default_profile_isl ?? t.default_profile_isl),
         Number(b.default_profile_osl ?? t.default_profile_osl),
         Number(b.default_profile_cache_hit_pct ?? t.default_profile_cache_hit_pct)
@@ -892,6 +1082,9 @@ export function qosRoutes(ctx: QoSCtx): Record<string, Handler> {
       t.description = str(b.description)
       t.default_priority = Number(b.default_priority)
       t.default_max_wait_seconds = Number(b.default_max_wait_seconds)
+      t.default_wait_depth_mode = wd.mode
+      t.default_wait_depth_value = wd.val
+      t.default_per_user_max = Number(b.default_per_user_max ?? t.default_per_user_max ?? 0)
       t.default_overflow_mode = overflow
       t.default_routing_policy_id = polId
       t.default_profile_isl = Number(b.default_profile_isl ?? 0)
@@ -1024,7 +1217,7 @@ export function qosRoutes(ctx: QoSCtx): Record<string, Handler> {
       const qMap = new Map(enabledQs.map((x) => [x.id, x]))
       const defQ = enabledQs.find((x) => x.is_default)
 
-      const nextMap = new Map<number, { min_pct: number; max_pct: number }>()
+      const nextMap = new Map<number, MockOverrideEntry>()
       if (ovEnabled) {
         const items = Array.isArray(b.overrides) ? b.overrides : []
         let nonDefSum = 0
@@ -1038,8 +1231,18 @@ export function qosRoutes(ctx: QoSCtx): Record<string, Handler> {
           const mx = Number(o.max_pct)
           if (!Number.isInteger(mn) || mn < 0 || mn > 100) invalid('min_pct', 'must be 0..100')
           if (!Number.isInteger(mx) || mx < mn || mx > 100) invalid('max_pct', 'must be >= min_pct')
+          let ovWDMode: QoSWaitDepthMode | null = null
+          let ovWDVal: number | null = null
+          const hasM = o.wait_depth_mode !== undefined && o.wait_depth_mode !== null && o.wait_depth_mode !== ''
+          const hasV = o.wait_depth_value !== undefined && o.wait_depth_value !== null && o.wait_depth_value !== ''
+          if (hasM !== hasV) invalid('wait_depth_mode', 'mode and value must be set together')
+          if (hasM && hasV) {
+            const wd = validateWaitDepth(o.wait_depth_mode, o.wait_depth_value)
+            ovWDMode = wd.mode
+            ovWDVal = wd.val
+          }
           if (!qObj!.is_default) nonDefSum += mn
-          nextMap.set(qid, { min_pct: mn, max_pct: mx })
+          nextMap.set(qid, { min_pct: mn, max_pct: mx, wait_depth_mode: ovWDMode, wait_depth_value: ovWDVal })
         }
         if (nonDefSum > 100) ctx.fail(409, 'GATEX_QOS_MIN_PCT_EXCEEDED', 'sum of non-default min_pct exceeds 100')
         for (const [qid, qObj] of qMap) {

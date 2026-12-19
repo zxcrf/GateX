@@ -91,6 +91,7 @@ export interface CallTraceStage3 {
   hard_reserve_note?: string
   overflow_policy?: string
   reject_kind?: string
+  billing_multiplier?: number
   billing_checked: boolean
   billing_ok: boolean
   billing_detail?: string

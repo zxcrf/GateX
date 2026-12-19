@@ -3,7 +3,7 @@ import { flushPromises } from '@vue/test-utils'
 import { cleanup } from '@/components/base/__tests__/real'
 import { useToast } from '@/components/base'
 import QoSQueuesView from '../QoSQueuesView.vue'
-import { $, $$, btn, captureRequests, click, menuItem, mountView, setInput, spyConsole, waitFor } from '../../team/__tests__/helpers'
+import { $, $$, btn, captureRequests, click, menuItem, mountView, pickOption, pickSegment, setInput, spyConsole, waitFor } from '../../team/__tests__/helpers'
 
 vi.setConfig({ testTimeout: 15000 })
 
@@ -48,7 +48,7 @@ describe('QoSQueuesView', () => {
     const cards = $$('[data-test=qos-summary-cards] .gx-card')
     expect(cards).toHaveLength(4)
     const titles = cards.map((c) => c.querySelector('[data-test=stat-title]')!.textContent!.trim())
-    expect(titles).toEqual(['上游物理并发（在途 / 上限）', '当前排队中', '累计排队 / 溢出', '异常拒载（本节点）'])
+    expect(titles).toEqual(['上游物理并发（在途 / 上限）', '当前排队中', '今日排队 / 溢出', '今日拒载（全集群）'])
     expect(cards.every((c) => !!c.querySelector('[data-test=stat-sub]')?.textContent?.trim())).toBe(true)
     const blockedSub = cards[3].querySelector('[data-test=stat-sub]')!.textContent!
     expect(blockedSub).toContain('超时')
@@ -400,5 +400,107 @@ describe('QoSQueuesView', () => {
     click($('[data-test=confirm-ok]'))
     await waitFor(() => cap.where('DELETE', '/gatex/admin/qos/templates/4').length === 1)
     await waitFor(() => tplRows().length === 3)
+  })
+
+  it('supports fail_fast hiding wait fields, >45s warning, >300s error, wait depth, per_user_max, group_tag filter, and long-input warning', async () => {
+    await mount()
+    click($('[data-test=qos-create-queue]'))
+    await waitFor(() => !!$('#qos-name'))
+
+    setInput($<HTMLInputElement>('#qos-name')!, '长文本批处理')
+    setInput($<HTMLInputElement>('#qos-code')!, 'long-ctx')
+    setInput($<HTMLInputElement>('#qos-group-tag')!, '研发部')
+    setInput($<HTMLInputElement>('#qos-min-pct')!, '10')
+    setInput($<HTMLInputElement>('#qos-max-pct')!, '60')
+
+    // Wait > 45s shows warning; > 300s fails validation
+    setInput($<HTMLInputElement>('#qos-wait')!, '60')
+    await waitFor(() => !!$('[data-test=qos-wait-over45-warning]'))
+    setInput($<HTMLInputElement>('#qos-wait')!, '350')
+    click($('[data-test=qos-save]'))
+    await waitFor(() => !!$('.drawer-panel')!.textContent!.includes('1–300'))
+    expect(cap.where('POST', '/gatex/admin/qos/queues')).toHaveLength(0)
+
+    // Switching overflow_mode to fail_fast hides wait controls and shows fail_fast note
+    await pickOption('qos-overflow', '返回 429（快速拒载）')
+    await waitFor(() => !!$('[data-test=qos-failfast-note]'))
+    expect($('#qos-wait')).toBeNull()
+    expect($('[data-test=qos-wait-depth-mode]')).toBeNull()
+
+    // Switch back to retry_pool -> wait controls reappear, configure fixed wait depth
+    await pickOption('qos-overflow', '返回 429（调用方重试）')
+    await waitFor(() => !!$('#qos-wait') && !!$('[data-test=qos-wait-depth-mode]'))
+    setInput($<HTMLInputElement>('#qos-wait')!, '60')
+
+    await pickSegment('qos-wait-depth-mode', '固定人数')
+    await waitFor(() => !!$('[data-test=qos-wait-depth-value]'))
+    setInput($<HTMLInputElement>('#qos-wait-depth-value')!, '12')
+
+    // Expand advanced settings: per_user_max and long-input high-borrow warning
+    click($('[data-test=qos-advanced-toggle]'))
+    await waitFor(() => !!$('#qos-per-user') && !!$('#qos-isl'))
+    setInput($<HTMLInputElement>('#qos-per-user')!, '4')
+    setInput($<HTMLInputElement>('#qos-isl')!, '20000')
+    await waitFor(() => !!$('[data-test=qos-long-input-warning]'))
+
+    click($('[data-test=qos-save]'))
+    await waitFor(() => cap.where('POST', '/gatex/admin/qos/queues').length === 1)
+    expect(cap.where('POST', '/gatex/admin/qos/queues')[0].body).toMatchObject({
+      code: 'long-ctx',
+      group_tag: '研发部',
+      overflow_mode: 'retry_pool',
+      max_wait_seconds: 60,
+      wait_depth_mode: 'fixed',
+      wait_depth_value: 12,
+      per_user_max: 4,
+      profile_isl: 20000
+    })
+
+    await waitFor(() => codes().includes('long-ctx'))
+    expect(rowOf('long-ctx').querySelector('[data-test=qos-row-group-tag]')!.textContent!.trim()).toBe('研发部')
+    expect(rowOf('long-ctx').querySelector('[data-test=qos-row-per-user]')!.textContent!).toContain('4')
+
+    // Filter queues by group_tag, then reset back to all groups before editing realtime
+    await waitFor(() => !!$('[data-test=qos-group-tag-filter]'))
+    await pickOption('qos-group-tag-filter', '研发部')
+    await waitFor(() => codes().length === 1 && codes()[0] === 'long-ctx')
+    await pickOption('qos-group-tag-filter', '全部分组')
+    await waitFor(() => codes().includes('realtime'))
+
+    // Open Bound Keys drawer on long-ctx after binding key 1004 or test override conflict on existing realtime queue with per_user_max
+    click(rowAction('long-ctx', 'edit'))
+    await waitFor(() => !!$('#qos-per-user'))
+    click(btn('取消', $('.drawer-panel')!))
+    await waitFor(() => !$('#qos-per-user'))
+
+    // Edit realtime to set per_user_max=3, then set key 1001 override to 8 (> per_user_max) -> intersection warning
+    click(rowAction('realtime', 'edit'))
+    await waitFor(() => !!$('[data-test=qos-advanced-toggle]'))
+    if (!$('#qos-per-user')) {
+      click($('[data-test=qos-advanced-toggle]'))
+      await waitFor(() => !!$('#qos-per-user'))
+    }
+    setInput($<HTMLInputElement>('#qos-per-user')!, '3')
+    click($('[data-test=qos-save]'))
+    await waitFor(() => cap.where('PUT', '/gatex/admin/qos/queues/2').length === 1)
+    await waitFor(() => !$('#qos-per-user'))
+
+    click(await menuItem(rowOf('realtime').querySelector('[data-test=row-more]')!, '绑定 API Key'))
+    await waitFor(() => !!$('[data-test=qos-key-cap-edit-1001]'))
+    click($('[data-test=qos-key-cap-edit-1001]'))
+    await waitFor(() => !!$('[data-test=qos-key-cap-input-1001]'))
+    setInput($<HTMLInputElement>('[data-test=qos-key-cap-input-1001]')!, '8')
+    click($('[data-test=qos-key-cap-save-1001]'))
+    await waitFor(() => cap.where('PUT', '/gatex/admin/api-keys/1001/qos').length === 1)
+    expect(cap.where('PUT', '/gatex/admin/api-keys/1001/qos')[0].body).toEqual({ per_key_max_override: 8 })
+    await waitFor(() => !!$('[data-test=qos-key-override-user-warn-1001]'))
+    expect($('[data-test=qos-key-override-user-warn-1001]')!.textContent).toContain('3')
+
+    // Clear override
+    click($('[data-test=qos-key-cap-edit-1001]'))
+    await waitFor(() => !!$('[data-test=qos-key-cap-clear-1001]'))
+    click($('[data-test=qos-key-cap-clear-1001]'))
+    await waitFor(() => cap.where('PUT', '/gatex/admin/api-keys/1001/qos').length === 2)
+    expect(cap.where('PUT', '/gatex/admin/api-keys/1001/qos')[1].body).toEqual({ clear_per_key_max: true })
   })
 })

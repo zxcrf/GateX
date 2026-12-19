@@ -280,7 +280,7 @@
                   :ref="(el) => setCardRef('provider', p.account_id, el)"
                   role="button"
                   tabindex="0"
-                  :class="cardClasses('provider', p.account_id, p.cap > 0 && p.cur / p.cap >= 0.8, p.health !== 'healthy')"
+                  :class="cardClasses('provider', p.account_id, !!p.sharedProviderWarning || (p.cap > 0 && p.cur / p.cap >= 0.8), p.health !== 'healthy')"
                   :data-test="`panorama-provider-card-${p.account_id}`"
                   @click="togglePin({ type: 'provider', id: p.account_id })"
                   @dblclick="openCardDetail({ type: 'provider', id: p.account_id })"
@@ -322,6 +322,9 @@
                         {{ t(p.region === 'internal' ? 'qos.panorama.card.internalTag' : 'qos.panorama.card.externalTag') }}
                       </GxTag>
                       <GxTag v-if="p.tier === 'fast'" tone="success">{{ t('qos.panorama.card.fastTag') }}</GxTag>
+                      <GxTag v-if="p.sharedProviderWarning" tone="danger" data-test="panorama-provider-oversub-badge">
+                        {{ t('qos.panorama.detail.sharedProviderOversubBadge') }}
+                      </GxTag>
                       <GxTag v-if="p.health !== 'healthy'" tone="danger">{{ t('qos.panorama.card.unhealthyTag') }}</GxTag>
                     </div>
                     <span class="tabular-nums">

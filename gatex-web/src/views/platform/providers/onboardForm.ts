@@ -85,7 +85,7 @@ export const blankModel = (manual = true): ModelRow => ({ on: true, upstream: ''
 
 export const blankSelfHosted = (): SelfHostedForm => ({ ...schedule(), concurrency: '8', name: '', platform: 'openai', openai_protocol: 'chat_completions', fill_missing_user: false, base_url: '', api_key: '', metrics_url: '', model: blankModel(false), aistack: null })
 
-export const blankVendor = (): VendorForm => ({ ...schedule(), concurrency: '10', preset: '', name: '', openai_protocol: '', fill_missing_user: false, base_url: '', api_key: '', models: [], create_drafts: false })
+export const blankVendor = (): VendorForm => ({ ...schedule(), region: 'external', concurrency: '10', preset: '', name: '', openai_protocol: '', fill_missing_user: false, base_url: '', api_key: '', models: [], create_drafts: false })
 
 /** The preset's models as rows, all picked. */
 export const presetRows = (p: VendorPreset): ModelRow[] =>

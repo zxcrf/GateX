@@ -86,6 +86,75 @@
             </div>
           </template>
 
+          <template #cell-keyCap="{ row }">
+            <div v-if="editingCapId === row.api_key_id" class="flex flex-wrap items-center gap-1.5">
+              <div class="w-24">
+                <GxInput
+                  v-model="editingCapVal"
+                  inputmode="numeric"
+                  :placeholder="t('qos.keysDrawer.keyCapPlaceholder')"
+                  :data-test="`qos-key-cap-input-${row.api_key_id}`"
+                />
+              </div>
+              <GxButton
+                size="sm"
+                variant="primary"
+                :loading="busyCapIds.has(row.api_key_id)"
+                :data-test="`qos-key-cap-save-${row.api_key_id}`"
+                @click="saveKeyCap(row as QoSBindableKey)"
+              >
+                {{ t('qos.keysDrawer.keyCapSave') }}
+              </GxButton>
+              <GxButton
+                v-if="row.per_key_max_override != null"
+                size="sm"
+                variant="text"
+                :disabled="busyCapIds.has(row.api_key_id)"
+                :data-test="`qos-key-cap-clear-${row.api_key_id}`"
+                @click="clearKeyCap(row as QoSBindableKey)"
+              >
+                {{ t('qos.keysDrawer.keyCapClear') }}
+              </GxButton>
+              <GxButton size="sm" variant="text" @click="editingCapId = null">
+                {{ t('common.cancel') }}
+              </GxButton>
+            </div>
+            <div v-else class="space-y-0.5">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <GxTag v-if="row.per_key_max_override != null" tone="brand" :data-test="`qos-key-cap-badge-${row.api_key_id}`">
+                  {{
+                    row.per_key_max_override > 0
+                      ? t('qos.keysDrawer.keyCapOverrideTag', { n: row.per_key_max_override })
+                      : t('qos.keysDrawer.keyCapOverrideZero')
+                  }}
+                </GxTag>
+                <span v-else class="text-caption tabular-nums text-fg-muted">
+                  {{
+                    queue.per_key_max > 0
+                      ? t('qos.keysDrawer.keyCapInherit', { n: queue.per_key_max })
+                      : t('qos.keysDrawer.keyCapUnlimited')
+                  }}
+                </span>
+                <GxButton
+                  v-if="!isDisabled"
+                  size="sm"
+                  variant="text"
+                  :data-test="`qos-key-cap-edit-${row.api_key_id}`"
+                  @click="startEditKeyCap(row as QoSBindableKey)"
+                >
+                  {{ t('qos.keysDrawer.keyCapEdit') }}
+                </GxButton>
+              </div>
+              <p
+                v-if="isOverrideAboveUserCap(row as QoSBindableKey)"
+                class="text-caption text-warning-700"
+                :data-test="`qos-key-override-user-warn-${row.api_key_id}`"
+              >
+                {{ t('qos.keysDrawer.keyCapUserWarn', { userMax: queue.per_user_max }) }}
+              </p>
+            </div>
+          </template>
+
           <template #cell-vip="{ row }">
             <GxToggle
               :model-value="Boolean(row.key_is_vip)"
@@ -259,6 +328,7 @@ import {
   GxConfirmDialog,
   GxDataTable,
   GxDrawer,
+  GxInput,
   GxModal,
   GxPagination,
   GxSearchInput,
@@ -315,12 +385,16 @@ const error = ref<string | null>(null)
 const askingUnbind = ref<QoSBindableKey | null>(null)
 const busyVipIds = reactive(new Set<number>())
 const busyUnbindIds = reactive(new Set<number>())
+const busyCapIds = reactive(new Set<number>())
+const editingCapId = ref<number | null>(null)
+const editingCapVal = ref('')
 let boundSeq = 0
 
 const columns = computed<Column[]>(() => {
   const cols: Column[] = [
     { key: 'key', label: t('qos.keysDrawer.colKey') },
     { key: 'owner', label: t('qos.keysDrawer.colOwner') },
+    { key: 'keyCap', label: t('qos.keysDrawer.colKeyCap'), width: 220 },
     { key: 'vip', label: t('qos.keysDrawer.colVip'), width: 120 }
   ]
   if (!isDefault.value) {
@@ -328,6 +402,55 @@ const columns = computed<Column[]>(() => {
   }
   return cols
 })
+
+function isOverrideAboveUserCap(row: QoSBindableKey): boolean {
+  const userMax = props.queue?.per_user_max ?? 0
+  if (userMax <= 0) return false
+  return row.per_key_max_override != null && row.per_key_max_override > userMax
+}
+
+function startEditKeyCap(row: QoSBindableKey): void {
+  editingCapId.value = row.api_key_id
+  editingCapVal.value = row.per_key_max_override != null ? String(row.per_key_max_override) : String(props.queue?.per_key_max ?? 0)
+}
+
+async function saveKeyCap(row: QoSBindableKey): Promise<void> {
+  const raw = editingCapVal.value.trim()
+  if (!/^\d+$/.test(raw)) {
+    toast.error(t('qos.error.nonNegInt'))
+    return
+  }
+  const n = Number(raw)
+  if (busyCapIds.has(row.api_key_id)) return
+  busyCapIds.add(row.api_key_id)
+  try {
+    const updated = await setAPIKeyQoS(row.api_key_id, { per_key_max_override: n })
+    row.per_key_max_override = updated.per_key_max_override ?? n
+    editingCapId.value = null
+    toast.success(t('qos.keysDrawer.keyCapSaved'))
+    emit('changed')
+  } catch (err) {
+    toast.error(errorMessage(err))
+  } finally {
+    busyCapIds.delete(row.api_key_id)
+  }
+}
+
+async function clearKeyCap(row: QoSBindableKey): Promise<void> {
+  if (busyCapIds.has(row.api_key_id)) return
+  busyCapIds.add(row.api_key_id)
+  try {
+    await setAPIKeyQoS(row.api_key_id, { clear_per_key_max: true })
+    row.per_key_max_override = null
+    editingCapId.value = null
+    toast.success(t('qos.keysDrawer.keyCapCleared'))
+    emit('changed')
+  } catch (err) {
+    toast.error(errorMessage(err))
+  } finally {
+    busyCapIds.delete(row.api_key_id)
+  }
+}
 
 async function loadBound(): Promise<void> {
   const q = props.queue
@@ -372,12 +495,14 @@ watch(
     if (!open) {
       addOpen.value = false
       askingUnbind.value = null
+      editingCapId.value = null
       return
     }
     search.value = ''
     appliedSearch.value = ''
     page.value = 1
     askingUnbind.value = null
+    editingCapId.value = null
     addOpen.value = false
     void loadBound()
   },

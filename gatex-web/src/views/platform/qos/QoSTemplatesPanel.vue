@@ -14,8 +14,9 @@
           <template #cell-defaults="{ row }">
             <div class="flex flex-wrap items-center gap-1.5">
               <GxTag tone="brand">{{ t('qos.priorityLabel', { n: row.default_priority }) }}</GxTag>
-              <span class="tabular-nums text-fg">{{ t('qos.waitSecondsUnit', { n: row.default_max_wait_seconds }) }}</span>
+              <span v-if="row.default_overflow_mode !== 'fail_fast'" class="tabular-nums text-fg">{{ t('qos.waitSecondsUnit', { n: row.default_max_wait_seconds }) }}</span>
               <GxTag tone="neutral">{{ t(`qos.overflow.${row.default_overflow_mode}`) }}</GxTag>
+              <span v-if="(row.default_per_user_max ?? 0) > 0" class="text-caption tabular-nums text-fg-muted">{{ t('qos.perUserCap', { n: row.default_per_user_max }) }}</span>
             </div>
           </template>
 

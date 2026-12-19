@@ -60,6 +60,18 @@
               data-test="qos-code"
             />
             <div class="sm:col-span-2">
+              <GxInput
+                id="qos-group-tag"
+                v-model="form.group_tag"
+                :label="t('qos.drawer.groupTag')"
+                :placeholder="t('qos.drawer.groupTagPlaceholder')"
+                :hint="t('qos.drawer.groupTagHint')"
+                :error="msg('group_tag')"
+                maxlength="64"
+                data-test="qos-group-tag"
+              />
+            </div>
+            <div class="sm:col-span-2">
               <GxTextArea
                 id="qos-desc"
                 v-model="form.description"
@@ -75,24 +87,6 @@
               <p class="gx-form-help">{{ t('qos.drawer.priorityHint') }}</p>
               <p v-if="msg('priority')" class="gx-form-error">{{ msg('priority') }}</p>
             </div>
-            <GxInput
-              id="qos-wait"
-              v-model="form.max_wait_seconds"
-              :label="t('qos.drawer.maxWaitSeconds')"
-              :hint="t('qos.drawer.maxWaitHint')"
-              :error="msg('max_wait_seconds')"
-              inputmode="numeric"
-              data-test="qos-wait"
-            />
-            <div>
-              <label for="qos-overflow" class="gx-form-label">{{ t('qos.drawer.overflowMode') }}</label>
-              <GxSelect id="qos-overflow" v-model="form.overflow_mode" :options="overflowOptions" data-test="qos-overflow" />
-              <p class="gx-form-help">{{ t('qos.drawer.overflowHint') }}</p>
-              <p v-if="form.overflow_mode === 'fallback'" class="mt-1 text-caption text-fg-muted" data-test="qos-overflow-fallback-guide">
-                {{ t('qos.drawer.overflowFallbackGuide') }}
-                <RouterLink to="/platform/models" class="gx-link">{{ t('qos.drawer.overflowCatalogLink') }} →</RouterLink>
-              </p>
-            </div>
             <div>
               <label for="qos-policy" class="gx-form-label">{{ t('qos.drawer.routingPolicy') }}</label>
               <GxSelect id="qos-policy" v-model="form.routing_policy_id" :options="policyOptions" clearable data-test="qos-policy" />
@@ -102,6 +96,64 @@
           <GxAlert v-if="highCacheHit" type="warning" data-test="qos-cache-warning">
             {{ t('qos.drawer.profileCacheWarning') }}
           </GxAlert>
+          <GxAlert v-if="longInputHighBorrow" type="warning" data-test="qos-long-input-warning">
+            {{ t('qos.drawer.profileLongInputWarning') }}
+          </GxAlert>
+        </div>
+      </DrawerSection>
+
+      <!-- Card 2: Queueing & overflow policy (master overflow switch first; fail_fast hides wait controls) -->
+      <DrawerSection :title="t('qos.drawer.queueOverflowSection')" data-test="qos-queue-overflow-section">
+        <div class="space-y-4">
+          <div>
+            <label for="qos-overflow" class="gx-form-label">{{ t('qos.drawer.overflowMode') }}</label>
+            <GxSelect id="qos-overflow" v-model="form.overflow_mode" :options="overflowOptions" data-test="qos-overflow" />
+            <p class="gx-form-help">{{ t('qos.drawer.overflowHint') }}</p>
+            <p v-if="form.overflow_mode === 'fallback'" class="mt-1 text-caption text-fg-muted" data-test="qos-overflow-fallback-guide">
+              {{ t('qos.drawer.overflowFallbackGuide') }}
+              <RouterLink to="/platform/models" class="gx-link">{{ t('qos.drawer.overflowCatalogLink') }} →</RouterLink>
+            </p>
+          </div>
+
+          <GxAlert v-if="form.overflow_mode === 'fail_fast'" type="info" data-test="qos-failfast-note">
+            {{ t('qos.drawer.failFastNote') }}
+          </GxAlert>
+
+          <div v-else class="space-y-4">
+            <div class="grid grid-cols-1 gap-x-4 gap-y-4 sm:grid-cols-2">
+              <GxInput
+                id="qos-wait"
+                v-model="form.max_wait_seconds"
+                :label="t('qos.drawer.maxWaitSeconds')"
+                :hint="t('qos.drawer.maxWaitHint')"
+                :error="msg('max_wait_seconds')"
+                inputmode="numeric"
+                data-test="qos-wait"
+              />
+              <div class="space-y-2">
+                <span class="gx-form-label block">{{ t('qos.drawer.waitDepthMode') }}</span>
+                <Segmented
+                  v-model="form.wait_depth_mode"
+                  :label="t('qos.drawer.waitDepthMode')"
+                  :options="waitDepthModeOptions"
+                  size="sm"
+                  data-test="qos-wait-depth-mode"
+                />
+                <GxInput
+                  id="qos-wait-depth-value"
+                  v-model="form.wait_depth_value"
+                  :label="form.wait_depth_mode === 'fixed' ? t('qos.drawer.waitDepthValueFixed') : t('qos.drawer.waitDepthValuePct')"
+                  :hint="form.wait_depth_mode === 'fixed' ? t('qos.drawer.waitDepthHintFixed') : t('qos.drawer.waitDepthHintPct')"
+                  :error="msg('wait_depth_value')"
+                  inputmode="numeric"
+                  data-test="qos-wait-depth-value"
+                />
+              </div>
+            </div>
+            <GxAlert v-if="waitOver45" type="warning" data-test="qos-wait-over45-warning">
+              {{ t('qos.drawer.waitOver45Warning') }}
+            </GxAlert>
+          </div>
         </div>
       </DrawerSection>
 
@@ -188,15 +240,26 @@
         </template>
 
         <div class="space-y-4" data-test="qos-advanced-panel">
-          <GxInput
-            id="qos-per-key"
-            v-model="form.per_key_max"
-            :label="t('qos.drawer.perKeyMax')"
-            :hint="t('qos.drawer.perKeyMaxHint')"
-            :error="msg('per_key_max')"
-            inputmode="numeric"
-            data-test="qos-per-key"
-          />
+          <div class="grid grid-cols-1 gap-x-4 gap-y-4 sm:grid-cols-2">
+            <GxInput
+              id="qos-per-key"
+              v-model="form.per_key_max"
+              :label="t('qos.drawer.perKeyMax')"
+              :hint="t('qos.drawer.perKeyMaxHint')"
+              :error="msg('per_key_max')"
+              inputmode="numeric"
+              data-test="qos-per-key"
+            />
+            <GxInput
+              id="qos-per-user"
+              v-model="form.per_user_max"
+              :label="t('qos.drawer.perUserMax')"
+              :hint="t('qos.drawer.perUserMaxHint')"
+              :error="msg('per_user_max')"
+              inputmode="numeric"
+              data-test="qos-per-user"
+            />
+          </div>
 
           <div class="space-y-3 border-t border-border pt-4">
             <GxAlert type="info">{{ t('qos.drawer.profileInfoAlert') }}</GxAlert>
@@ -271,7 +334,8 @@ import {
   type QoSBillingMultiplier,
   type QoSOverflowMode,
   type QoSQueue,
-  type QoSTemplate
+  type QoSTemplate,
+  type QoSWaitDepthMode
 } from '@/api/qos'
 import type { RoutingPolicy } from '@/api/routingPolicies'
 import type { ApiError } from '@/api/types'
@@ -298,10 +362,13 @@ const SEG_TONES = ['bg-brand-600', 'bg-success-500', 'bg-warning-500', 'bg-info-
 interface QueueForm {
   name: string
   code: string
+  group_tag: string
   description: string
   template_id: number | null
   priority: number
   max_wait_seconds: string
+  wait_depth_mode: QoSWaitDepthMode
+  wait_depth_value: string
   overflow_mode: QoSOverflowMode
   routing_policy_id: number | null
   profile_isl: string
@@ -311,6 +378,7 @@ interface QueueForm {
   max_pct: string
   hard_reserve: boolean
   per_key_max: string
+  per_user_max: string
   /** The multiplier as text ("0.5" | "1" | "1.5"): the segmented switch takes string values. */
   billing_multiplier: string
 }
@@ -320,10 +388,13 @@ const blankForm = (remainPct = 10): QueueForm => {
   return {
     name: '',
     code: '',
+    group_tag: '',
     description: '',
     template_id: null,
     priority: 2,
     max_wait_seconds: '10',
+    wait_depth_mode: 'pct',
+    wait_depth_value: '50',
     overflow_mode: 'retry_pool',
     routing_policy_id: null,
     profile_isl: '2000',
@@ -333,6 +404,7 @@ const blankForm = (remainPct = 10): QueueForm => {
     max_pct: String(Math.max(defMin, 60)),
     hard_reserve: false,
     per_key_max: '0',
+    per_user_max: '0',
     billing_multiplier: String(QOS_DEFAULT_BILLING_MULTIPLIER)
   }
 }
@@ -340,10 +412,13 @@ const blankForm = (remainPct = 10): QueueForm => {
 const formFrom = (q: QoSQueue): QueueForm => ({
   name: q.name,
   code: q.code,
+  group_tag: q.group_tag ?? '',
   description: q.description ?? '',
   template_id: q.template_id,
   priority: q.priority,
   max_wait_seconds: String(q.max_wait_seconds),
+  wait_depth_mode: q.wait_depth_mode === 'fixed' ? 'fixed' : 'pct',
+  wait_depth_value: String(q.wait_depth_value ?? (q.wait_depth_mode === 'fixed' ? 0 : 50)),
   overflow_mode: q.overflow_mode,
   routing_policy_id: q.routing_policy_id,
   profile_isl: String(q.profile_isl),
@@ -353,6 +428,7 @@ const formFrom = (q: QoSQueue): QueueForm => ({
   max_pct: String(q.max_pct),
   hard_reserve: q.hard_reserve,
   per_key_max: String(q.per_key_max),
+  per_user_max: String(q.per_user_max ?? 0),
   billing_multiplier: String(isQoSBillingMultiplier(q.billing_multiplier) ? q.billing_multiplier : QOS_DEFAULT_BILLING_MULTIPLIER)
 })
 
@@ -368,6 +444,10 @@ const billingOptions = computed(() =>
   QOS_BILLING_MULTIPLIERS.map((m) => ({ value: String(m), label: `${formatBillingMultiplier(m)} ${t(`qos.billingTier.${billingTierOf(m)}`)}` }))
 )
 const overflowOptions = computed(() => QOS_OVERFLOW_MODES.map((m) => ({ value: m, label: t(`qos.overflow.${m}`) })))
+const waitDepthModeOptions = computed<Array<{ value: QoSWaitDepthMode; label: string }>>(() => [
+  { value: 'pct', label: t('qos.drawer.waitDepthPct') },
+  { value: 'fixed', label: t('qos.drawer.waitDepthFixed') }
+])
 const policyOptions = computed(() => [
   { value: null, label: t('qos.drawer.routingPolicyGlobalDefault') },
   ...props.policies.map((p) => ({ value: p.id, label: p.name }))
@@ -376,6 +456,18 @@ const policyOptions = computed(() => [
 const highCacheHit = computed(() => {
   const s = form.profile_cache_hit_pct.trim()
   return /^\d+$/.test(s) && Number(s) >= 50
+})
+
+const longInputHighBorrow = computed(() => {
+  const isl = form.profile_isl.trim()
+  const mx = form.max_pct.trim()
+  return /^\d+$/.test(isl) && /^\d+$/.test(mx) && Number(isl) >= 16384 && Number(mx) > 50
+})
+
+const waitOver45 = computed(() => {
+  if (form.overflow_mode === 'fail_fast') return false
+  const s = form.max_wait_seconds.trim()
+  return /^\d+$/.test(s) && Number(s) > QOS_LIMITS.waitWarnSeconds
 })
 
 const otherEnabledNonDefaultSum = computed(() =>
@@ -429,7 +521,7 @@ function reset(next: QueueForm): void {
   initialForm = snapshot()
   errors.value = {}
   confirmDiscard.value = false
-  advancedOpen.value = Boolean(props.editing && props.editing.per_key_max > 0)
+  advancedOpen.value = Boolean(props.editing && (props.editing.per_key_max > 0 || (props.editing.per_user_max ?? 0) > 0))
 }
 
 watch(
@@ -455,6 +547,8 @@ function resetToDefaults(): void {
   form.template_id = null
   form.priority = defaults.priority
   form.max_wait_seconds = defaults.max_wait_seconds
+  form.wait_depth_mode = defaults.wait_depth_mode
+  form.wait_depth_value = defaults.wait_depth_value
   form.overflow_mode = defaults.overflow_mode
   form.routing_policy_id = defaults.routing_policy_id
   form.profile_isl = defaults.profile_isl
@@ -462,6 +556,7 @@ function resetToDefaults(): void {
   form.profile_cache_hit_pct = defaults.profile_cache_hit_pct
   form.min_pct = defaults.min_pct
   form.max_pct = defaults.max_pct
+  form.per_user_max = defaults.per_user_max
   toast.info(t('qos.drawer.resetDefaultsToast'))
 }
 
@@ -469,6 +564,8 @@ function applyTemplate(tpl: QoSTemplate): void {
   form.template_id = tpl.id
   form.priority = tpl.default_priority
   form.max_wait_seconds = String(tpl.default_max_wait_seconds)
+  form.wait_depth_mode = tpl.default_wait_depth_mode === 'fixed' ? 'fixed' : 'pct'
+  form.wait_depth_value = String(tpl.default_wait_depth_value ?? (tpl.default_wait_depth_mode === 'fixed' ? 0 : 50))
   form.overflow_mode = tpl.default_overflow_mode
   form.routing_policy_id = tpl.default_routing_policy_id
   form.profile_isl = String(tpl.default_profile_isl)
@@ -476,6 +573,7 @@ function applyTemplate(tpl: QoSTemplate): void {
   form.profile_cache_hit_pct = String(tpl.default_profile_cache_hit_pct)
   form.min_pct = String(Math.min(tpl.default_min_pct, remainingMinPct.value))
   form.max_pct = String(Math.max(tpl.default_max_pct, Number(form.min_pct)))
+  form.per_user_max = String(tpl.default_per_user_max ?? 0)
   toast.info(t('qos.drawer.presetAppliedToast', { name: tpl.name }))
 }
 
@@ -499,8 +597,16 @@ function validate(): Record<string, string> {
   else if (name.length > QOS_LIMITS.nameMax) e.name = 'nameTooLong'
   if (!code) e.code = 'codeRequired'
   else if (!QOS_QUEUE_CODE_RE.test(code)) e.code = 'queueCodeInvalid'
+  if (form.group_tag.trim().length > QOS_LIMITS.groupTagMax) e.group_tag = 'groupTagTooLong'
   if (!QOS_PRIORITIES.includes(form.priority as 1 | 2 | 3 | 4)) e.priority = 'priorityInvalid'
-  if (!isInt(form.max_wait_seconds, QOS_LIMITS.minWaitSeconds, QOS_LIMITS.maxWaitSeconds)) e.max_wait_seconds = 'waitInvalid'
+  if (form.overflow_mode !== 'fail_fast') {
+    if (!isInt(form.max_wait_seconds, QOS_LIMITS.minWaitSeconds, QOS_LIMITS.maxWaitSeconds)) e.max_wait_seconds = 'waitInvalid'
+    if (form.wait_depth_mode === 'pct') {
+      if (!isInt(form.wait_depth_value, 0, QOS_LIMITS.maxWaitDepthPct)) e.wait_depth_value = 'waitDepthPctInvalid'
+    } else if (!isInt(form.wait_depth_value, 0, 1_000_000)) {
+      e.wait_depth_value = 'waitDepthFixedInvalid'
+    }
+  }
   if (!props.editing?.is_default) {
     if (!isInt(form.min_pct, 0, 100)) e.min_pct = 'minPctInvalid'
     else if ((!props.editing || props.editing.enabled) && Number(form.min_pct) > remainingMinPct.value) e.min_pct = 'minPctExceeded'
@@ -508,6 +614,7 @@ function validate(): Record<string, string> {
   const minVal = props.editing?.is_default ? previewDefaultPct.value : Number(form.min_pct)
   if (!isInt(form.max_pct, 0, 100) || (Number.isFinite(minVal) && Number(form.max_pct) < minVal)) e.max_pct = 'maxPctInvalid'
   if (!isInt(form.per_key_max, 0, 1_000_000)) e.per_key_max = 'nonNegInt'
+  if (!isInt(form.per_user_max, 0, 1_000_000)) e.per_user_max = 'nonNegInt'
   if (!isInt(form.profile_isl, 0, 1_000_000)) e.profile_isl = 'nonNegInt'
   if (!isInt(form.profile_osl, 0, 1_000_000)) e.profile_osl = 'nonNegInt'
   if (!isInt(form.profile_cache_hit_pct, 0, 100)) e.profile_cache_hit_pct = 'pctInvalid'
@@ -520,22 +627,37 @@ async function submit(): Promise<void> {
   const e = validate()
   if (Object.keys(e).length) {
     errors.value = e
-    const advKeys = ['per_key_max', 'profile_isl', 'profile_osl', 'profile_cache_hit_pct']
+    const advKeys = ['per_key_max', 'per_user_max', 'profile_isl', 'profile_osl', 'profile_cache_hit_pct']
     if (advKeys.some((k) => k in e)) {
       advancedOpen.value = true
     }
     return
   }
+  const waitSec = isInt(form.max_wait_seconds, QOS_LIMITS.minWaitSeconds, QOS_LIMITS.maxWaitSeconds)
+    ? Number(form.max_wait_seconds.trim())
+    : 10
+  const wdVal =
+    form.wait_depth_mode === 'pct'
+      ? isInt(form.wait_depth_value, 0, QOS_LIMITS.maxWaitDepthPct)
+        ? Number(form.wait_depth_value.trim())
+        : 50
+      : isInt(form.wait_depth_value, 0, 1_000_000)
+        ? Number(form.wait_depth_value.trim())
+        : 0
   const base = {
     name: form.name.trim(),
+    group_tag: form.group_tag.trim(),
     description: form.description.trim(),
     template_id: form.template_id,
     priority: form.priority,
-    max_wait_seconds: Number(form.max_wait_seconds.trim()),
+    max_wait_seconds: waitSec,
+    wait_depth_mode: form.wait_depth_mode,
+    wait_depth_value: wdVal,
     overflow_mode: form.overflow_mode,
     max_pct: Number(form.max_pct.trim()),
     hard_reserve: form.hard_reserve,
     per_key_max: Number(form.per_key_max.trim()),
+    per_user_max: Number(form.per_user_max.trim()),
     routing_policy_id: form.routing_policy_id,
     profile_isl: Number(form.profile_isl.trim()),
     profile_osl: Number(form.profile_osl.trim()),

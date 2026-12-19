@@ -124,10 +124,10 @@
         />
       </button>
       <MetricCard
-        :title="t('qos.panorama.kpi.blockedTitle')"
+        :title="t(isLocalStats ? 'qos.panorama.kpi.blockedTitleLocal' : 'qos.panorama.kpi.blockedTitle')"
         :value="`${data.summary.overflowTotal} / ${data.summary.rejectedTotal}`"
         :sub="
-          t(data.summary.noCapacityRejectedTotal > 0 ? 'qos.panorama.kpi.blockedSubWithNoCap' : 'qos.panorama.kpi.blockedSub', {
+          t(blockedSubKey, {
             overflow: data.summary.overflowTotal,
             timeout: data.summary.timeoutRejectedTotal,
             queueFull: data.summary.queueFullTotal,
@@ -326,6 +326,7 @@
       :queues="data.queues"
       :models="data.models"
       :providers="data.providers"
+      :stats-scope="data.statsScope"
       :show-locate="viewMode === 'matrix'"
       @select="onDetailSelect"
       @locate="onDetailLocate"
@@ -491,8 +492,20 @@ const data = computed(() => {
     metrics: b.metrics.models ?? [],
     queues: b.queues ?? [],
     catalogModels: b.catalogModels ?? [],
-    providers: b.providers ?? []
+    providers: b.providers ?? [],
+    statsScope: b.metrics.stats_scope,
+    statsDate: b.metrics.stats_date,
+    sharedProviderWarnings: b.metrics.shared_provider_warnings
   })
+})
+
+const isLocalStats = computed(() => data.value.statsScope === 'node_local')
+const blockedSubKey = computed(() => {
+  const hasNoCap = data.value.summary.noCapacityRejectedTotal > 0
+  if (isLocalStats.value) {
+    return hasNoCap ? 'qos.panorama.kpi.blockedSubWithNoCapLocal' : 'qos.panorama.kpi.blockedSubLocal'
+  }
+  return hasNoCap ? 'qos.panorama.kpi.blockedSubWithNoCap' : 'qos.panorama.kpi.blockedSub'
 })
 
 const offModelCount = computed(() => data.value.models.filter((m) => m.effective_mode === 'off').length)

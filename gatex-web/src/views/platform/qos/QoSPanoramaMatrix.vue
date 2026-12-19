@@ -29,6 +29,9 @@
                   {{ t('qos.panorama.matrix.thMeta', { min: q.queue.min_pct, max: q.queue.max_pct }) }}
                   <template v-if="q.queue.hard_reserve"> · {{ t('qos.panorama.matrix.thHard') }}</template>
                 </span>
+                <GxTag v-if="hasSoftenedHardReserve(q.queue.id)" tone="neutral" data-test="matrix-hard-softened">
+                  {{ t('qos.hardReserveSoftenedTag') }}
+                </GxTag>
               </button>
             </th>
             <th class="min-w-[200px] text-left">{{ t('qos.panorama.matrix.supplyCol') }}</th>
@@ -145,6 +148,12 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+
+function hasSoftenedHardReserve(queueId: number): boolean {
+  return props.models.some(
+    (m) => m.effective_mode !== 'off' && m.queues.some((q) => q.queue_id === queueId && q.hard_reserve_configured && !q.hard_reserve)
+  )
+}
 
 function queueStats(m: PanoramaModel, queueId: number) {
   return (

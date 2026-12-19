@@ -122,4 +122,41 @@ describe('CatalogQoSDrawer', () => {
     // Zero healthy sources (gemini-2.5-pro has unschedulable account 3) shows 最大并发 0, not 不限并发.
     expect(rowOf('gemini-2.5-pro').querySelector('[data-test=row-concurrency-qos]')!.textContent).toContain('最大并发 0')
   })
+
+  it('supports per-model wait-depth override, inheritance, and softened hard-reserve preview badge', async () => {
+    await mount()
+    click(await menuItem(rowOf('gpt-5').querySelector('[data-test=row-more]')!, '并发配比'))
+    await waitFor(() => cap.where('GET', '/gatex/admin/qos/models/1/overrides').length === 1 && !!$('[data-test=cq-cap-mode]'))
+    await flushPromises()
+
+    // Enable manual cap=1 to trigger small-capacity hard-reserve softening preview on realtime queue (id=2).
+    click($('[data-test=cq-cap-mode] [data-value=manual]'))
+    await waitFor(() => !!$('#cq-capped-cm'))
+    setInput($<HTMLInputElement>('#cq-capped-cm')!, '1')
+    await waitFor(() => !!$('[data-test=cq-hard-softened-2]'))
+
+    // Raise cap back to 10 so hard-reserve is effective again and wait-depth math is clear.
+    setInput($<HTMLInputElement>('#cq-capped-cm')!, '10')
+    await waitFor(() => !$('[data-test=cq-hard-softened-2]'))
+
+    // Enable override: realtime (id=2) is fail_fast so wait-depth selector stays hidden; set fixed wait depth on batch (id=3)
+    click($('[data-test=cq-override-toggle]'))
+    await waitFor(() => !!$('[data-test=cq-wd-mode-3]'))
+    expect($('[data-test=cq-wd-mode-2]')).toBeNull()
+    await pickOption('cq-wd-mode-3', '固定人数')
+    await waitFor(() => !!$('[data-test=cq-wd-val-3]'))
+    setInput($<HTMLInputElement>('[data-test=cq-wd-val-3]')!, '7')
+    await waitFor(() => !!$('[data-test=cq-preview-wait-3]')?.textContent?.includes('7'))
+
+    click($('[data-test=cq-save]'))
+    await waitFor(() => cap.where('PUT', '/gatex/admin/qos/models/1/overrides').length === 1)
+    const putBody = cap.where('PUT', '/gatex/admin/qos/models/1/overrides')[0].body as {
+      overrides: Array<{ queue_id: number; wait_depth_mode?: string | null; wait_depth_value?: number | null }>
+    }
+    expect(putBody.overrides.find((o) => o.queue_id === 3)).toMatchObject({
+      queue_id: 3,
+      wait_depth_mode: 'fixed',
+      wait_depth_value: 7
+    })
+  })
 })

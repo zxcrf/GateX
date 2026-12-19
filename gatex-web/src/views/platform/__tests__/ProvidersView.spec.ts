@@ -782,7 +782,7 @@ describe('接供应商', () => {
       priority: 1,
       concurrency: 10,
       load_factor: 0,
-      region: 'internal',
+      region: 'external',
       performance_tier: 'normal',
       ttft_p99_threshold_ms: 0,
       max_data_level: 0

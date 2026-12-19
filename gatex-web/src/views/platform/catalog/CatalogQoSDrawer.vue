@@ -24,6 +24,35 @@
           {{ t('catalogAdmin.qosDrawer.passthroughBanner') }}
         </GxAlert>
 
+        <GxAlert
+          v-for="w in liveSharedProviderWarnings"
+          :key="w.account_id"
+          type="error"
+          data-test="cq-shared-provider-warning"
+        >
+          {{
+            w.unlimited
+              ? t('catalogAdmin.qosDrawer.sharedProviderUnlimitedWarning', { name: w.account_name, cap: w.concurrency })
+              : t('catalogAdmin.qosDrawer.sharedProviderWarning', {
+                  name: w.account_name,
+                  current: previewCm,
+                  others: w.other_codes.join('、'),
+                  otherSum: w.other_cm,
+                  cap: w.concurrency
+                })
+          }}
+        </GxAlert>
+
+        <GxAlert
+          v-for="iw in detail.isolation_warnings ?? []"
+          :key="iw.kind"
+          type="warning"
+          data-test="cq-isolation-warning"
+        >
+          {{ iw.detail }}
+          <span v-if="iw.policy_names?.length" class="ml-1 font-medium">（{{ iw.policy_names.join('、') }}）</span>
+        </GxAlert>
+
         <div class="space-y-2 border-t border-border pt-4">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <span class="gx-form-label !mb-0">{{ t('catalogAdmin.qosDrawer.cappedCm') }}</span>
@@ -110,11 +139,64 @@
                 <span v-else class="tabular-nums text-fg">{{ row.effective_max_pct }}%</span>
               </template>
 
-              <template #cell-preview="{ row }">
-                <span v-if="effectivePassthrough" class="text-caption text-fg-muted">{{ t('catalogAdmin.passthrough') }}</span>
-                <span v-else class="tabular-nums font-medium text-fg" :data-test="`cq-preview-${row.queue_id}`">
-                  {{ row.preview_min_slots }} ~ {{ row.preview_max_slots }}
+              <template #cell-wait_depth="{ row }">
+                <span v-if="row.overflow_mode === 'fail_fast'" class="text-caption text-fg-muted">
+                  {{ t('catalogAdmin.qosDrawer.waitDepthPreviewNone') }}
                 </span>
+                <div v-else-if="form.qos_override_enabled" class="flex flex-wrap items-center gap-1.5">
+                  <div class="w-28">
+                    <GxSelect
+                      :id="`cq-wd-mode-${row.queue_id}`"
+                      :model-value="editableWaitDepthMode(row.queue_id)"
+                      :options="waitDepthOverrideOptions"
+                      :searchable="false"
+                      :data-test="`cq-wd-mode-${row.queue_id}`"
+                      @update:model-value="(v) => setWaitDepthMode(row.queue_id, String(v ?? 'inherit'))"
+                    />
+                  </div>
+                  <div v-if="editableWaitDepthMode(row.queue_id) !== 'inherit'" class="w-20">
+                    <GxInput
+                      :model-value="editableWaitDepthVal(row.queue_id)"
+                      inputmode="numeric"
+                      :data-test="`cq-wd-val-${row.queue_id}`"
+                      @update:model-value="(v) => setWaitDepthVal(row.queue_id, v)"
+                    />
+                  </div>
+                </div>
+                <span v-else class="text-caption tabular-nums text-fg-muted">
+                  {{
+                    row.effective_wait_depth_mode === 'fixed'
+                      ? t('qos.waitDepthBadgeFixed', { n: row.effective_wait_depth_value ?? 0 })
+                      : t('qos.waitDepthBadgePct', { n: row.effective_wait_depth_value ?? 50 })
+                  }}
+                </span>
+              </template>
+
+              <template #cell-preview="{ row }">
+                <div class="flex flex-col gap-0.5">
+                  <span v-if="effectivePassthrough" class="text-caption text-fg-muted">{{ t('catalogAdmin.passthrough') }}</span>
+                  <span v-else class="tabular-nums font-medium text-fg" :data-test="`cq-preview-${row.queue_id}`">
+                    {{ row.preview_min_slots }} ~ {{ row.preview_max_slots }}
+                  </span>
+                  <span
+                    v-if="!effectivePassthrough"
+                    class="text-caption tabular-nums text-fg-muted"
+                    :data-test="`cq-preview-wait-${row.queue_id}`"
+                  >
+                    {{
+                      row.preview_wait_depth > 0
+                        ? t('catalogAdmin.qosDrawer.waitDepthPreviewMax', { n: row.preview_wait_depth })
+                        : t('catalogAdmin.qosDrawer.waitDepthPreviewNone')
+                    }}
+                  </span>
+                  <GxTag
+                    v-if="row.hard_reserve_configured && !row.preview_hard_reserve"
+                    tone="warning"
+                    :data-test="`cq-hard-softened-${row.queue_id}`"
+                  >
+                    {{ t('qos.hardReserveSoftenedTag') }}
+                  </GxTag>
+                </div>
               </template>
             </GxDataTable>
           </div>
@@ -147,12 +229,16 @@ import { useI18n } from 'vue-i18n'
 import { updateCatalogModelQoS, type CatalogListItem, type ModelQoSMode } from '@/api/catalog'
 import { errorKey, errorMessage } from '@/api/errors'
 import {
+  QOS_LIMITS,
   allocateSlotsPreview,
+  computeWaitDepthPreview,
   getQoSModelOverrides,
+  isHardReserveEffective,
   updateQoSModelOverrides,
   type QoSGlobalMode,
   type QoSModelCapacityDetail,
-  type QoSOverrideEntry
+  type QoSOverrideEntry,
+  type QoSWaitDepthMode
 } from '@/api/qos'
 import { GxAlert, GxButton, GxConfirmDialog, GxDataTable, GxDrawer, GxInput, GxSelect, GxSkeleton, GxTag, GxToggle, useToast, type Column } from '@/components/base'
 import { Segmented } from '@/components/house'
@@ -176,13 +262,14 @@ const cappedError = ref('')
 const overrideError = ref('')
 
 type CapMode = 'auto' | 'manual'
+type WaitDepthOvChoice = 'inherit' | QoSWaitDepthMode
 
 const form = reactive<{
   cap_mode: CapMode
   capped_cm: string
   qos_mode: ModelQoSMode
   qos_override_enabled: boolean
-  overrides: Record<number, { min_pct: string; max_pct: string }>
+  overrides: Record<number, { min_pct: string; max_pct: string; wd_mode: WaitDepthOvChoice; wd_val: string }>
 }>({
   cap_mode: 'auto',
   capped_cm: '',
@@ -283,10 +370,33 @@ const previewCm = computed(() => {
   return healthySourceSum.value
 })
 
+const liveSharedProviderWarnings = computed(() => {
+  if (!detail.value) return []
+  const out: Array<{ account_id: number; account_name: string; concurrency: number; other_cm: number; other_codes: string[]; unlimited: boolean }> = []
+  for (const s of detail.value.primary_sources ?? []) {
+    const others = s.shared_model_codes ?? []
+    if (s.concurrency <= 0 || others.length === 0) continue
+    const otherCM = s.shared_other_cm ?? 0
+    if (effectivePassthrough.value) {
+      out.push({ account_id: s.account_id, account_name: s.account_name, concurrency: s.concurrency, other_cm: otherCM, other_codes: others, unlimited: true })
+    } else if (previewCm.value + otherCM > s.concurrency) {
+      out.push({ account_id: s.account_id, account_name: s.account_name, concurrency: s.concurrency, other_cm: otherCM, other_codes: others, unlimited: false })
+    }
+  }
+  return out
+})
+
+const waitDepthOverrideOptions = computed<Array<{ value: WaitDepthOvChoice; label: string }>>(() => [
+  { value: 'inherit', label: t('catalogAdmin.qosDrawer.waitDepthInherit') },
+  { value: 'pct', label: t('catalogAdmin.qosDrawer.waitDepthPctOption') },
+  { value: 'fixed', label: t('catalogAdmin.qosDrawer.waitDepthFixedOption') }
+])
+
 const allocColumns = computed<Column[]>(() => [
   { key: 'queue', label: t('catalogAdmin.qosDrawer.queueCol') },
   { key: 'min_pct', label: t('catalogAdmin.qosDrawer.minPctCol') },
   { key: 'max_pct', label: t('catalogAdmin.qosDrawer.maxPctCol') },
+  { key: 'wait_depth', label: t('catalogAdmin.qosDrawer.waitDepthCol') },
   { key: 'preview', label: t('catalogAdmin.qosDrawer.previewCol', { cm: previewCm.value }) }
 ])
 
@@ -312,18 +422,46 @@ const previewRows = computed(() => {
     return { queue_id: a.queue_id, priority: a.priority, min_pct: minPct, max_pct: maxPct, is_default: a.is_default }
   })
   const map = allocateSlotsPreview(previewCm.value, specs)
+  const sumHardMin = allocs.reduce((acc, a) => {
+    const configured = a.hard_reserve_configured ?? a.hard_reserve
+    if (!configured) return acc
+    return acc + (map.get(a.queue_id)?.min_slots ?? 0)
+  }, 0)
   return allocs.map((a, i) => {
     const s = specs[i]
     const slot = map.get(a.queue_id) ?? { min_slots: 0, max_slots: 0 }
+    const ov = form.overrides[a.queue_id]
+    const gMode: QoSWaitDepthMode = a.global_wait_depth_mode === 'fixed' ? 'fixed' : 'pct'
+    const gVal = a.global_wait_depth_value ?? (gMode === 'pct' ? 50 : 0)
+    const effWDMode: QoSWaitDepthMode = form.qos_override_enabled && ov && ov.wd_mode !== 'inherit' ? ov.wd_mode : gMode
+    const effWDVal =
+      form.qos_override_enabled && ov && ov.wd_mode !== 'inherit'
+        ? /^\d+$/.test(ov.wd_val.trim())
+          ? Number(ov.wd_val.trim())
+          : 0
+        : gVal
+    const hardConfigured = a.hard_reserve_configured ?? a.hard_reserve
     return {
       ...a,
       effective_min_pct: s.min_pct,
       effective_max_pct: s.max_pct,
+      effective_wait_depth_mode: effWDMode,
+      effective_wait_depth_value: effWDVal,
       preview_min_slots: slot.min_slots,
-      preview_max_slots: slot.max_slots
+      preview_max_slots: slot.max_slots,
+      preview_wait_depth: computeWaitDepthPreview(slot.max_slots, effWDMode, effWDVal, a.overflow_mode),
+      hard_reserve_configured: hardConfigured,
+      preview_hard_reserve: isHardReserveEffective(previewCm.value, slot.min_slots, hardConfigured, sumHardMin)
     }
   })
 })
+
+function ensureOverride(queueId: number) {
+  if (!form.overrides[queueId]) {
+    form.overrides[queueId] = { min_pct: '0', max_pct: '100', wd_mode: 'inherit', wd_val: '50' }
+  }
+  return form.overrides[queueId]
+}
 
 function editableMin(queueId: number): string {
   return form.overrides[queueId]?.min_pct ?? '0'
@@ -333,14 +471,32 @@ function editableMax(queueId: number): string {
   return form.overrides[queueId]?.max_pct ?? '100'
 }
 
+function editableWaitDepthMode(queueId: number): WaitDepthOvChoice {
+  return form.overrides[queueId]?.wd_mode ?? 'inherit'
+}
+
+function editableWaitDepthVal(queueId: number): string {
+  return form.overrides[queueId]?.wd_val ?? '50'
+}
+
 function setMinPct(queueId: number, v: string | number | null | undefined): void {
-  if (!form.overrides[queueId]) form.overrides[queueId] = { min_pct: '0', max_pct: '100' }
-  form.overrides[queueId].min_pct = String(v ?? '')
+  ensureOverride(queueId).min_pct = String(v ?? '')
 }
 
 function setMaxPct(queueId: number, v: string | number | null | undefined): void {
-  if (!form.overrides[queueId]) form.overrides[queueId] = { min_pct: '0', max_pct: '100' }
-  form.overrides[queueId].max_pct = String(v ?? '')
+  ensureOverride(queueId).max_pct = String(v ?? '')
+}
+
+function setWaitDepthMode(queueId: number, mode: string): void {
+  const entry = ensureOverride(queueId)
+  const next: WaitDepthOvChoice = mode === 'pct' || mode === 'fixed' ? mode : 'inherit'
+  entry.wd_mode = next
+  if (next === 'pct' && !entry.wd_val.trim()) entry.wd_val = '50'
+  if (next === 'fixed' && !entry.wd_val.trim()) entry.wd_val = '0'
+}
+
+function setWaitDepthVal(queueId: number, v: string | number | null | undefined): void {
+  ensureOverride(queueId).wd_val = String(v ?? '')
 }
 
 function hydrate(d: QoSModelCapacityDetail): void {
@@ -350,9 +506,11 @@ function hydrate(d: QoSModelCapacityDetail): void {
   form.qos_mode = d.qos_mode
   form.qos_override_enabled = d.qos_override_enabled
   initialOverrideEnabled = d.qos_override_enabled
-  const ov: Record<number, { min_pct: string; max_pct: string }> = {}
+  const ov: Record<number, { min_pct: string; max_pct: string; wd_mode: WaitDepthOvChoice; wd_val: string }> = {}
   for (const a of d.allocations) {
-    ov[a.queue_id] = { min_pct: String(a.min_pct), max_pct: String(a.max_pct) }
+    const wdMode: WaitDepthOvChoice = a.wait_depth_mode === 'pct' || a.wait_depth_mode === 'fixed' ? a.wait_depth_mode : 'inherit'
+    const wdVal = wdMode === 'inherit' ? String(a.global_wait_depth_value ?? 50) : String(a.wait_depth_value ?? 0)
+    ov[a.queue_id] = { min_pct: String(a.min_pct), max_pct: String(a.max_pct), wd_mode: wdMode, wd_val: wdVal }
   }
   form.overrides = ov
   initial = snapshot()
@@ -402,7 +560,13 @@ async function submit(): Promise<void> {
   }
 
   let nonDefSum = 0
-  const overridesPayload: Array<{ queue_id: number; min_pct: number; max_pct: number }> = []
+  const overridesPayload: Array<{
+    queue_id: number
+    min_pct: number
+    max_pct: number
+    wait_depth_mode?: QoSWaitDepthMode | null
+    wait_depth_value?: number | null
+  }> = []
   if (form.qos_override_enabled) {
     for (const a of detail.value.allocations) {
       const entry = form.overrides[a.queue_id]
@@ -418,8 +582,30 @@ async function submit(): Promise<void> {
         overrideError.value = t('qos.error.maxPctInvalid')
         return
       }
+      let wdMode: QoSWaitDepthMode | null = null
+      let wdVal: number | null = null
+      if (a.overflow_mode !== 'fail_fast' && entry && entry.wd_mode !== 'inherit') {
+        const wdRaw = entry.wd_val.trim()
+        if (!/^\d+$/.test(wdRaw)) {
+          overrideError.value = t(entry.wd_mode === 'pct' ? 'qos.error.waitDepthPctInvalid' : 'qos.error.waitDepthFixedInvalid')
+          return
+        }
+        const parsedWD = Number(wdRaw)
+        if (entry.wd_mode === 'pct' && parsedWD > QOS_LIMITS.maxWaitDepthPct) {
+          overrideError.value = t('qos.error.waitDepthPctInvalid')
+          return
+        }
+        wdMode = entry.wd_mode
+        wdVal = parsedWD
+      }
       if (!a.is_default) nonDefSum += mn
-      overridesPayload.push({ queue_id: a.queue_id, min_pct: mn, max_pct: mx })
+      overridesPayload.push({
+        queue_id: a.queue_id,
+        min_pct: mn,
+        max_pct: mx,
+        wait_depth_mode: wdMode,
+        wait_depth_value: wdVal
+      })
     }
     if (nonDefSum > 100) {
       overrideError.value = t('qos.error.minPctExceeded')

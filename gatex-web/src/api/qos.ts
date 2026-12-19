@@ -15,9 +15,12 @@ export type QoSGlobalMode = (typeof QOS_MODES)[number]
 export const QOS_OVERFLOW_MODES = ['fallback', 'retry_pool', 'fail_fast'] as const
 export type QoSOverflowMode = (typeof QOS_OVERFLOW_MODES)[number]
 
+export const QOS_WAIT_DEPTH_MODES = ['pct', 'fixed'] as const
+export type QoSWaitDepthMode = (typeof QOS_WAIT_DEPTH_MODES)[number]
+
 /**
  * Billing multiplier tiers of a queue: 0.5x economy, 1.0x standard (default), 1.5x premium.
- * Demo: stored and shown with the queue; charging does not apply it yet.
+ * Applied to token billing, inflight balance reservations, and profit control when enforced.
  */
 export const QOS_BILLING_MULTIPLIERS = [0.5, 1, 1.5] as const
 export type QoSBillingMultiplier = (typeof QOS_BILLING_MULTIPLIERS)[number]
@@ -53,8 +56,11 @@ export const QOS_LIMITS = {
   codeMax: 64,
   nameMax: 100,
   descMax: 500,
+  groupTagMax: 64,
   minWaitSeconds: 1,
-  maxWaitSeconds: 2_147_483_647,
+  maxWaitSeconds: 300,
+  waitWarnSeconds: 45,
+  maxWaitDepthPct: 500,
   streamPingDelaySeconds: 12
 } as const
 
@@ -70,6 +76,9 @@ export interface QoSTemplate {
   description: string
   default_priority: number
   default_max_wait_seconds: number
+  default_wait_depth_mode?: QoSWaitDepthMode
+  default_wait_depth_value?: number
+  default_per_user_max?: number
   default_overflow_mode: QoSOverflowMode
   default_routing_policy_id: number | null
   default_routing_policy_code?: string
@@ -94,11 +103,15 @@ export interface QoSQueue {
   template_name?: string
   priority: number
   max_wait_seconds: number
+  wait_depth_mode?: QoSWaitDepthMode
+  wait_depth_value?: number
   overflow_mode: QoSOverflowMode
   min_pct: number
   max_pct: number
   hard_reserve: boolean
   per_key_max: number
+  per_user_max?: number
+  group_tag?: string
   routing_policy_id: number | null
   routing_policy_code?: string
   routing_policy_name?: string
@@ -175,6 +188,29 @@ export interface QoSVIPList {
   keys: QoSVIPKey[]
 }
 
+export interface QoSSharedProviderModelRef {
+  model_id: number
+  model_code: string
+  effective_cm: number
+  capped_cm: number
+  passthrough: boolean
+}
+
+export interface QoSSharedProviderWarning {
+  account_id: number
+  account_name: string
+  provider_concurrency: number
+  sum_effective_cm: number
+  has_unlimited_model?: boolean
+  models: QoSSharedProviderModelRef[]
+}
+
+export interface QoSIsolationWarning {
+  kind: 'region_hard_filter' | 'vip_hard_filter' | string
+  policy_names: string[]
+  detail: string
+}
+
 export interface QoSOverrideEntry {
   queue_id: number
   queue_code: string
@@ -188,7 +224,16 @@ export interface QoSOverrideEntry {
   global_min_pct: number
   global_max_pct: number
   hard_reserve: boolean
+  hard_reserve_configured?: boolean
+  wait_depth_mode?: QoSWaitDepthMode | null
+  wait_depth_value?: number | null
+  global_wait_depth_mode?: QoSWaitDepthMode
+  global_wait_depth_value?: number
+  effective_wait_depth_mode?: QoSWaitDepthMode
+  effective_wait_depth_value?: number
+  effective_wait_depth?: number
   per_key_max: number
+  per_user_max?: number
   max_wait_seconds: number
   overflow_mode: QoSOverflowMode
 }
@@ -199,6 +244,10 @@ export interface QoSPrimarySourceCapacity {
   concurrency: number
   health: string
   counted: boolean
+  region?: string
+  performance_tier?: string
+  shared_other_cm?: number
+  shared_model_codes?: string[]
 }
 
 export interface QoSModelCapacityDetail {
@@ -215,6 +264,8 @@ export interface QoSModelCapacityDetail {
   row_version: number
   primary_sources: QoSPrimarySourceCapacity[]
   allocations: QoSOverrideEntry[]
+  shared_provider_warnings?: QoSSharedProviderWarning[]
+  isolation_warnings?: QoSIsolationWarning[]
 }
 
 export interface QoSQueueMetrics {
@@ -227,7 +278,12 @@ export interface QoSQueueMetrics {
   max_pct: number
   min_slots: number
   max_slots: number
+  max_wait_depth?: number
+  overflow_mode?: QoSOverflowMode
+  per_user_max?: number
+  group_tag?: string
   hard_reserve: boolean
+  hard_reserve_configured?: boolean
   inflight: number
   waiting: number
   admitted_total: number
@@ -259,11 +315,16 @@ export interface QoSModelMetrics {
   waiting_total: number
   cm_changes_total: number
   queues: QoSQueueMetrics[]
+  shared_provider_warnings?: QoSSharedProviderWarning[]
+  isolation_warnings?: QoSIsolationWarning[]
 }
 
 export interface QoSMetricsSnapshot {
   global_mode: QoSGlobalMode
   collected_at: string
+  stats_scope?: 'cluster_daily' | 'node_local' | string
+  stats_date?: string
+  shared_provider_warnings?: QoSSharedProviderWarning[]
   models: QoSModelMetrics[]
 }
 
@@ -279,6 +340,7 @@ export interface TeamKeyQoSInfo {
   is_default: boolean
   is_vip: boolean
   per_key_max: number
+  per_user_max?: number
 }
 
 export interface TeamModelWaterline {
@@ -304,11 +366,15 @@ export interface CreateQoSQueueBody {
   template_id: number | null
   priority: number
   max_wait_seconds: number
+  wait_depth_mode?: QoSWaitDepthMode
+  wait_depth_value?: number
   overflow_mode: QoSOverflowMode
   min_pct: number
   max_pct: number
   hard_reserve: boolean
   per_key_max: number
+  per_user_max?: number
+  group_tag?: string
   routing_policy_id: number | null
   profile_isl: number
   profile_osl: number
@@ -325,11 +391,15 @@ export interface UpdateQoSQueueBody {
   template_id: number | null
   priority: number
   max_wait_seconds: number
+  wait_depth_mode?: QoSWaitDepthMode
+  wait_depth_value?: number
   overflow_mode: QoSOverflowMode
   min_pct?: number
   max_pct: number
   hard_reserve: boolean
   per_key_max: number
+  per_user_max?: number
+  group_tag?: string
   routing_policy_id: number | null
   profile_isl: number
   profile_osl: number
@@ -343,6 +413,9 @@ export interface CreateQoSTemplateBody {
   description: string
   default_priority: number
   default_max_wait_seconds: number
+  default_wait_depth_mode?: QoSWaitDepthMode
+  default_wait_depth_value?: number
+  default_per_user_max?: number
   default_overflow_mode: QoSOverflowMode
   default_routing_policy_id: number | null
   default_profile_isl: number
@@ -358,6 +431,9 @@ export interface UpdateQoSTemplateBody {
   description: string
   default_priority: number
   default_max_wait_seconds: number
+  default_wait_depth_mode?: QoSWaitDepthMode
+  default_wait_depth_value?: number
+  default_per_user_max?: number
   default_overflow_mode: QoSOverflowMode
   default_routing_policy_id: number | null
   default_profile_isl: number
@@ -378,7 +454,13 @@ export interface SetAPIKeyQoSBody {
 export interface SetModelOverridesBody {
   row_version: number
   qos_override_enabled: boolean
-  overrides: Array<{ queue_id: number; min_pct: number; max_pct: number }>
+  overrides: Array<{
+    queue_id: number
+    min_pct: number
+    max_pct: number
+    wait_depth_mode?: QoSWaitDepthMode | null
+    wait_depth_value?: number | null
+  }>
 }
 
 const clean = (p: object): Record<string, unknown> =>
@@ -487,6 +569,35 @@ export interface SlotPreviewSpec {
 export interface SlotPreviewAlloc {
   min_slots: number
   max_slots: number
+}
+
+/**
+ * Exact client-side mirror of backend/internal/gatex/qos/allocate.go (ComputeWaitDepth).
+ */
+export function computeWaitDepthPreview(
+  maxSlots: number,
+  mode?: QoSWaitDepthMode | null,
+  value?: number | null,
+  overflowMode?: QoSOverflowMode
+): number {
+  if (overflowMode === 'fail_fast') return 0
+  const m: QoSWaitDepthMode = mode === 'fixed' ? 'fixed' : 'pct'
+  const v = value == null || Number.isNaN(value) ? (m === 'pct' ? 50 : 0) : Math.max(0, Math.floor(value))
+  if (m === 'fixed') return v
+  if (maxSlots <= 0 || v <= 0) return 0
+  return Math.floor((maxSlots * v + 99) / 100)
+}
+
+/** Mirrors backend AllocateSlots hard-reserve softening rule on small capacities. */
+export function isHardReserveEffective(
+  cm: number,
+  minSlots: number,
+  configured: boolean,
+  sumConfiguredHardReserveMin: number
+): boolean {
+  if (!configured || cm <= 0 || minSlots <= 0) return false
+  if (sumConfiguredHardReserveMin >= cm) return false
+  return true
 }
 
 /**
