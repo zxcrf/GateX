@@ -124,7 +124,7 @@ func TestQoSEndpointsValidationAndTeamIsolation(t *testing.T) {
 		"id", "code", "name", "description", "template_id",
 		"priority", "max_wait_seconds", "overflow_mode", "min_pct", "max_pct", "hard_reserve",
 		"per_key_max", "per_user_max", "wait_depth_mode", "wait_depth_value", "group_tag", "routing_policy_id",
-		"profile_isl", "profile_osl", "profile_cache_hit_pct", "enabled", "is_default",
+		"profile_isl", "profile_osl", "profile_cache_hit_pct", "billing_multiplier", "enabled", "is_default",
 		"created_at", "updated_at",
 	}))
 	mock.ExpectQuery(`SELECT id FROM gatex_users`).WillReturnRows(sqlmock.NewRows([]string{"id"}))
@@ -132,6 +132,7 @@ func TestQoSEndpointsValidationAndTeamIsolation(t *testing.T) {
 	mock.ExpectQuery(`SELECT api_key_id, queue_id`).WillReturnRows(sqlmock.NewRows([]string{"api_key_id", "queue_id", "is_vip", "per_key_max_override", "routing_policy_id"}))
 	mock.ExpectQuery(`SELECT id, code, status, capped_cm`).WillReturnRows(sqlmock.NewRows([]string{"id", "code", "status", "capped_cm", "qos_mode", "qos_override_enabled", "row_version", "published_version_id"}))
 	mock.ExpectQuery(`SELECT model_id, queue_id`).WillReturnRows(sqlmock.NewRows([]string{"model_id", "queue_id", "min_pct", "max_pct", "wait_depth_mode", "wait_depth_value"}))
+	mock.ExpectQuery(`SELECT id, code, name, sensitive_hard_filter_enabled`).WillReturnRows(sqlmock.NewRows([]string{"id", "code", "name", "sensitive_hard_filter_enabled", "vip_fast_tier_enabled", "vip_fast_tier_action", "is_default"}))
 	mock.ExpectCommit()
 
 	reqVIP := httptest.NewRequest(http.MethodPatch, "/admin/users/9/vip", strings.NewReader(`{"is_vip":true}`))

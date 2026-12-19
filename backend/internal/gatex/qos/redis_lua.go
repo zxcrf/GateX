@@ -44,6 +44,10 @@ func queueWaitKey(model string, qid int64) string {
 	return fmt.Sprintf("qos:{%s}:q:%d:wait", canonicalModelKeyPart(model), qid)
 }
 
+func statsKey(model, yyyymmdd string) string {
+	return "qos:stats:{" + canonicalModelKeyPart(model) + "}:" + yyyymmdd
+}
+
 func wakeupChannel(model string) string {
 	return "qos:wakeup:" + canonicalModelKeyPart(model)
 }

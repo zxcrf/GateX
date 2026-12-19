@@ -37,6 +37,7 @@ type Options struct {
 	WakeupPollInterval        time.Duration
 	WaitLivenessTTL           time.Duration
 	MetricsCacheTTL           time.Duration
+	StatsFlushInterval        time.Duration
 	Now                       func() time.Time
 	Logger                    *slog.Logger
 }
@@ -74,6 +75,9 @@ func (o *Options) defaults() {
 	}
 	if o.MetricsCacheTTL == 0 {
 		o.MetricsCacheTTL = DefaultMetricsCacheTTL
+	}
+	if o.StatsFlushInterval <= 0 {
+		o.StatsFlushInterval = DefaultStatsFlushInterval
 	}
 	if o.Now == nil {
 		o.Now = time.Now
@@ -136,6 +140,9 @@ type Service struct {
 
 	cancel context.CancelFunc
 	done   chan struct{}
+
+	statsCancel context.CancelFunc
+	statsDone   chan struct{}
 }
 
 // New constructs a QoS Service. DB and Redis are optional in isolated unit tests.
@@ -181,6 +188,12 @@ func (s *Service) Start(ctx context.Context) {
 		}
 	}
 	s.wakeup.Start()
+	if s.hot != nil {
+		sbg, scancel := context.WithCancel(context.Background())
+		s.statsCancel = scancel
+		s.statsDone = make(chan struct{})
+		go s.statsLoop(sbg)
+	}
 	if s.st.db == nil {
 		return
 	}
@@ -201,6 +214,16 @@ func (s *Service) Stop(ctx context.Context) {
 		case <-s.done:
 		case <-ctx.Done():
 		}
+	}
+	if s.statsCancel != nil {
+		s.statsCancel()
+		select {
+		case <-s.statsDone:
+		case <-ctx.Done():
+		}
+		fctx, fcancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		s.FlushStats(fctx)
+		fcancel()
 	}
 	s.wakeup.Stop(ctx)
 	s.changeDebounceMu.Lock()
@@ -699,6 +722,154 @@ func (s *Service) SetAPIKeyQoS(ctx context.Context, actorMemberID, keyID int64, 
 	return item, nil
 }
 
+func (s *Service) statsLoop(ctx context.Context) {
+	defer close(s.statsDone)
+	ticker := time.NewTicker(s.opt.StatsFlushInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.FlushStats(ctx)
+		}
+	}
+}
+
+// FlushStats swaps unflushed local counter/histogram deltas for published models
+// and enabled queues and writes them into qos:stats:{model}:YYYYMMDD with TTL.
+// Failures drop the swapped batch without backlog so admission is never impacted.
+func (s *Service) FlushStats(ctx context.Context) {
+	if s == nil || s.hot == nil {
+		return
+	}
+	snap := s.Snapshot()
+	pubModels := make(map[string]struct{}, len(snap.Models))
+	for code, ms := range snap.Models {
+		if ms.isPublished() {
+			pubModels[canonicalModelKeyPart(code)] = struct{}{}
+		}
+	}
+	enabledQueues := make(map[int64]struct{}, len(snap.EnabledQueues))
+	for _, q := range snap.EnabledQueues {
+		if q != nil {
+			enabledQueues[q.ID] = struct{}{}
+		}
+	}
+	deltas := s.metrics.swapPending(pubModels, enabledQueues)
+	if len(deltas) == 0 {
+		return
+	}
+	dayKey, _ := statsDay(s.opt.Now())
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+
+	pipe := s.hot.Pipeline()
+	written := 0
+	for model, mp := range deltas {
+		if mp.isZero() {
+			continue
+		}
+		key := statsKey(model, dayKey)
+		if mp.cmChanges != 0 {
+			pipe.HIncrBy(rctx, key, "cm_changes", mp.cmChanges)
+		}
+		for qid, qd := range mp.queues {
+			if qd.admitted != 0 {
+				pipe.HIncrBy(rctx, key, statsField(qid, "admitted"), qd.admitted)
+			}
+			if qd.enqueued != 0 {
+				pipe.HIncrBy(rctx, key, statsField(qid, "enqueued"), qd.enqueued)
+			}
+			if qd.timeout != 0 {
+				pipe.HIncrBy(rctx, key, statsField(qid, "timeout"), qd.timeout)
+			}
+			if qd.timeoutRejected != 0 {
+				pipe.HIncrBy(rctx, key, statsField(qid, "timeout_rejected"), qd.timeoutRejected)
+			}
+			if qd.overflow != 0 {
+				pipe.HIncrBy(rctx, key, statsField(qid, "overflow"), qd.overflow)
+			}
+			if qd.queueFull != 0 {
+				pipe.HIncrBy(rctx, key, statsField(qid, "queue_full"), qd.queueFull)
+			}
+			if qd.busyRejected != 0 {
+				pipe.HIncrBy(rctx, key, statsField(qid, "busy_rejected"), qd.busyRejected)
+			}
+			if qd.noCapacityRejected != 0 {
+				pipe.HIncrBy(rctx, key, statsField(qid, "no_capacity_rejected"), qd.noCapacityRejected)
+			}
+			if qd.rejected != 0 {
+				pipe.HIncrBy(rctx, key, statsField(qid, "rejected"), qd.rejected)
+			}
+			if qd.shadowTotal != 0 {
+				pipe.HIncrBy(rctx, key, statsField(qid, "shadow_total"), qd.shadowTotal)
+			}
+			if qd.shadowWouldBlock != 0 {
+				pipe.HIncrBy(rctx, key, statsField(qid, "shadow_would_block"), qd.shadowWouldBlock)
+			}
+			for i, bc := range qd.buckets {
+				if bc != 0 {
+					pipe.HIncrBy(rctx, key, statsBucketField(qid, i), bc)
+				}
+			}
+		}
+		pipe.Expire(rctx, key, DefaultStatsRetention)
+		written++
+	}
+	if written == 0 {
+		return
+	}
+	if _, err := pipe.Exec(rctx); err != nil && err != redis.Nil {
+		s.warnFailOpen("flush_stats", dayKey, err)
+	}
+}
+
+func (s *Service) readClusterDailyStats(ctx context.Context, codes []string, yyyymmdd string) (map[string]map[string]int64, bool) {
+	if s == nil || s.hot == nil || len(codes) == 0 {
+		return nil, false
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	pipe := s.hot.Pipeline()
+	cmds := make(map[string]*redis.MapStringStringCmd, len(codes))
+	for _, code := range codes {
+		canon := canonicalModelKeyPart(code)
+		cmds[canon] = pipe.HGetAll(rctx, statsKey(canon, yyyymmdd))
+	}
+	if _, err := pipe.Exec(rctx); err != nil && err != redis.Nil {
+		return nil, false
+	}
+	out := make(map[string]map[string]int64, len(cmds))
+	for canon, cmd := range cmds {
+		if raw, err := cmd.Result(); err == nil && len(raw) > 0 {
+			out[canon] = parseRedisHashInt64(raw)
+		}
+	}
+	return out, true
+}
+
+func (s *Service) resolveEffectiveCapsMap(ctx context.Context, snap *Snapshot, codes []string, now time.Time) (map[string]modelEffectiveCap, map[string]clusterCapacityView) {
+	clusterCaps := s.readClusterCapacities(ctx, codes)
+	effCaps := make(map[string]modelEffectiveCap, len(codes))
+	for _, code := range codes {
+		canon := canonicalModelKeyPart(code)
+		ms := snap.Models[canon]
+		if ms == nil {
+			continue
+		}
+		if cv, ok := clusterCaps[canon]; ok {
+			effCaps[canon] = modelEffectiveCap{effectiveCM: cv.effectiveCM, passthrough: cv.passthrough}
+		} else if localCM, localPT, _, ok := s.capTracker.Peek(code); ok {
+			effCaps[canon] = modelEffectiveCap{effectiveCM: localCM, passthrough: localPT}
+		} else {
+			rawCM, rawPT, _ := ms.ComputeRawCapacity(now)
+			effCaps[canon] = modelEffectiveCap{effectiveCM: rawCM, passthrough: rawPT}
+		}
+	}
+	return effCaps, clusterCaps
+}
+
 func (s *Service) GetModelCapacityDetail(ctx context.Context, modelID int64) (*ModelCapacityDetail, error) {
 	if err := s.Reload(ctx); err != nil && s.st.db != nil {
 		return nil, err
@@ -709,16 +880,29 @@ func (s *Service) GetModelCapacityDetail(ctx context.Context, modelID int64) (*M
 		return nil, ErrModelNotFound
 	}
 	now := s.opt.Now()
-	rawCM, rawPT, sources := ms.ComputeRawCapacity(now)
-	var effCM int
-	var effPT bool
-	if cv, ok := s.readClusterCapacities(ctx, []string{ms.Code})[canonicalModelKeyPart(ms.Code)]; ok {
-		effCM, effPT = cv.effectiveCM, cv.passthrough
-	} else if localCM, localPT, _, ok := s.capTracker.Peek(ms.Code); ok {
-		effCM, effPT = localCM, localPT
-	} else {
-		effCM, effPT = rawCM, rawPT
+	codes := make([]string, 0, len(snap.Models))
+	for c, m := range snap.Models {
+		if m.isPublished() {
+			codes = append(codes, c)
+		}
 	}
+	sort.Strings(codes)
+	effCaps, _ := s.resolveEffectiveCapsMap(ctx, snap, codes, now)
+	rawCM, rawPT, sources := ms.ComputeRawCapacity(now)
+	effCM, effPT := rawCM, rawPT
+	if ec, ok := effCaps[canonicalModelKeyPart(ms.Code)]; ok {
+		effCM, effPT = ec.effectiveCM, ec.passthrough
+	}
+	_, sharedByModel, otherByModelAccount := snap.ComputeSharedProviderAnalysis(effCaps)
+	if others := otherByModelAccount[ms.ID]; len(others) > 0 {
+		for i := range sources {
+			if info, ok := others[sources[i].AccountID]; ok {
+				sources[i].SharedOtherCM = info.otherCM
+				sources[i].SharedModelCodes = info.otherCodes
+			}
+		}
+	}
+	isoWarnings := snap.ComputeIsolationWarnings(ms)
 	specs := snap.SlotSpecsForModel(ms)
 	alloc := AllocateSlots(effCM, specs)
 
@@ -776,19 +960,21 @@ func (s *Service) GetModelCapacityDetail(ctx context.Context, modelID int64) (*M
 		})
 	}
 	return &ModelCapacityDetail{
-		ModelID:            ms.ID,
-		ModelCode:          ms.Code,
-		CappedCM:           ms.CappedCM,
-		RawCM:              rawCM,
-		EffectiveCM:        effCM,
-		Passthrough:        effPT,
-		QoSMode:            ms.QoSMode,
-		GlobalMode:         snap.GlobalMode,
-		EffectiveMode:      snap.EffectiveMode(ms.Code),
-		QoSOverrideEnabled: ms.QoSOverrideEnabled,
-		RowVersion:         ms.RowVersion,
-		PrimarySources:     sources,
-		Allocations:        allocs,
+		ModelID:                ms.ID,
+		ModelCode:              ms.Code,
+		CappedCM:               ms.CappedCM,
+		RawCM:                  rawCM,
+		EffectiveCM:            effCM,
+		Passthrough:            effPT,
+		QoSMode:                ms.QoSMode,
+		GlobalMode:             snap.GlobalMode,
+		EffectiveMode:          snap.EffectiveMode(ms.Code),
+		QoSOverrideEnabled:     ms.QoSOverrideEnabled,
+		RowVersion:             ms.RowVersion,
+		PrimarySources:         sources,
+		Allocations:            allocs,
+		SharedProviderWarnings: sharedByModel[ms.ID],
+		IsolationWarnings:      isoWarnings,
 	}, nil
 }
 
@@ -959,15 +1145,24 @@ func (s *Service) Metrics(ctx context.Context) MetricsSnapshot {
 	sort.Strings(codes)
 
 	liveAll := s.liveCountsForModels(ctx, snap.LoadedAt, codes, qids)
-	clusterCaps := s.readClusterCapacities(ctx, codes)
+	effCaps, clusterCaps := s.resolveEffectiveCapsMap(ctx, snap, codes, now)
+	allSharedWarnings, sharedByModel, _ := snap.ComputeSharedProviderAnalysis(effCaps)
+
+	dayKey, isoDate := statsDay(now)
+	clusterStats, statsOK := s.readClusterDailyStats(ctx, codes, dayKey)
+	statsScope := "node_local"
+	if statsOK {
+		statsScope = "cluster_daily"
+	}
 
 	models := make([]ModelMetrics, 0, len(codes))
 	for _, code := range codes {
+		canon := canonicalModelKeyPart(code)
 		ms := snap.Models[code]
 		rawCM, rawPT, _ := ms.ComputeRawCapacity(now)
 		var effCM int
 		var effPT, pending bool
-		if cv, ok := clusterCaps[canonicalModelKeyPart(code)]; ok {
+		if cv, ok := clusterCaps[canon]; ok {
 			effCM, effPT, pending = cv.effectiveCM, cv.passthrough, cv.debouncePending
 		} else if localCM, localPT, localPending, ok := s.capTracker.Peek(code); ok {
 			effCM, effPT, pending = localCM, localPT, localPending
@@ -975,8 +1170,14 @@ func (s *Service) Metrics(ctx context.Context) MetricsSnapshot {
 			effCM, effPT = rawCM, rawPT
 		}
 		alloc := AllocateSlots(effCM, snap.SlotSpecsForModel(ms))
-		ml := liveAll[canonicalModelKeyPart(code)]
+		ml := liveAll[canon]
 		totalInf, liveByQ := ml.totalInflight, ml.byQ
+
+		modelFields := clusterStats[canon]
+		cmChanges := s.metrics.cmChanges(code)
+		if statsOK {
+			cmChanges = modelFields["cm_changes"] + s.metrics.peekPendingCMChanges(code)
+		}
 
 		qMetrics := make([]QueueMetrics, 0, len(snap.EnabledQueues))
 		var totalWait int64
@@ -995,7 +1196,12 @@ func (s *Service) Metrics(ctx context.Context) MetricsSnapshot {
 			a := alloc[q.ID]
 			live := liveByQ[q.ID]
 			totalWait += live[1]
-			st := s.metrics.readQueue(code, q.ID)
+			var st queueCounterSnap
+			if statsOK {
+				st = s.metrics.readClusterQueue(code, q.ID, modelFields)
+			} else {
+				st = s.metrics.readQueue(code, q.ID)
+			}
 			qMetrics = append(qMetrics, QueueMetrics{
 				QueueID:                 q.ID,
 				QueueCode:               q.Code,
@@ -1031,24 +1237,29 @@ func (s *Service) Metrics(ctx context.Context) MetricsSnapshot {
 			})
 		}
 		models = append(models, ModelMetrics{
-			ModelID:            ms.ID,
-			ModelCode:          ms.Code,
-			EffectiveCM:        effCM,
-			RawCM:              rawCM,
-			Passthrough:        effPT,
-			DebouncePending:    pending,
-			EffectiveMode:      snap.EffectiveMode(code),
-			QoSOverrideEnabled: ms.QoSOverrideEnabled,
-			InflightTotal:      totalInf,
-			WaitingTotal:       totalWait,
-			CMChangesTotal:     s.metrics.cmChanges(code),
-			Queues:             qMetrics,
+			ModelID:                ms.ID,
+			ModelCode:              ms.Code,
+			EffectiveCM:            effCM,
+			RawCM:                  rawCM,
+			Passthrough:            effPT,
+			DebouncePending:        pending,
+			EffectiveMode:          snap.EffectiveMode(code),
+			QoSOverrideEnabled:     ms.QoSOverrideEnabled,
+			InflightTotal:          totalInf,
+			WaitingTotal:           totalWait,
+			CMChangesTotal:         cmChanges,
+			Queues:                 qMetrics,
+			SharedProviderWarnings: sharedByModel[ms.ID],
+			IsolationWarnings:      snap.ComputeIsolationWarnings(ms),
 		})
 	}
 	return MetricsSnapshot{
-		GlobalMode:  snap.GlobalMode,
-		CollectedAt: now,
-		Models:      models,
+		GlobalMode:             snap.GlobalMode,
+		CollectedAt:            now,
+		StatsScope:             statsScope,
+		StatsDate:              isoDate,
+		SharedProviderWarnings: allSharedWarnings,
+		Models:                 models,
 	}
 }
 

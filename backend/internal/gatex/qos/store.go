@@ -1548,7 +1548,7 @@ func (s *pgStore) loadSnapshot(ctx context.Context) (*Snapshot, error) {
 	qrows, err := tx.QueryContext(ctx, `
 SELECT id, code, name, description, template_id, priority, max_wait_seconds, overflow_mode,
   min_pct, max_pct, hard_reserve, per_key_max, per_user_max, wait_depth_mode, wait_depth_value, group_tag, routing_policy_id,
-  profile_isl, profile_osl, profile_cache_hit_pct, enabled, is_default, created_at, updated_at
+  profile_isl, profile_osl, profile_cache_hit_pct, billing_multiplier::float8, enabled, is_default, created_at, updated_at
 FROM gatex_qos_queues
 ORDER BY is_default ASC, priority ASC, id ASC`)
 	if err != nil {
@@ -1561,11 +1561,14 @@ ORDER BY is_default ASC, priority ASC, id ASC`)
 			&q.ID, &q.Code, &q.Name, &q.Description, &tplID,
 			&q.Priority, &q.MaxWaitSeconds, &q.OverflowMode,
 			&q.MinPct, &q.MaxPct, &q.HardReserve, &q.PerKeyMax, &q.PerUserMax, &q.WaitDepthMode, &q.WaitDepthValue, &q.GroupTag, &polID,
-			&q.ProfileISL, &q.ProfileOSL, &q.ProfileCacheHit, &q.Enabled, &q.IsDefault,
+			&q.ProfileISL, &q.ProfileOSL, &q.ProfileCacheHit, &q.BillingMultiplier, &q.Enabled, &q.IsDefault,
 			&q.CreatedAt, &q.UpdatedAt,
 		); err != nil {
 			_ = qrows.Close()
 			return nil, fmt.Errorf("gatex qos: snapshot scan queue: %w", err)
+		}
+		if !ValidBillingMultiplier(q.BillingMultiplier) {
+			q.BillingMultiplier = BillingMultiplierStandard
 		}
 		if tplID.Valid {
 			v := tplID.Int64
@@ -1703,11 +1706,13 @@ ORDER BY id ASC`)
 		}
 		srows, err := tx.QueryContext(ctx, `
 SELECT s.version_id, a.id, a.name, a.status, a.schedulable, a.concurrency,
+  COALESCE(p.region, 'internal'), COALESCE(p.performance_tier, 'normal'),
   a.rate_limit_reset_at, a.overload_until, a.temp_unschedulable_until,
   s.upstream_model,
   CASE WHEN jsonb_typeof(a.extra -> 'model_rate_limits') = 'object' THEN a.extra -> 'model_rate_limits' ELSE '{}'::jsonb END
 FROM gatex_model_sources s
 JOIN accounts a ON a.id = s.account_id
+LEFT JOIN gatex_providers p ON p.account_id = a.id
 WHERE s.version_id = ANY($1)
   AND s.enabled
   AND COALESCE(s.source_role, 'primary') <> 'fallback'
@@ -1723,6 +1728,7 @@ ORDER BY s.id ASC`, pq.Array(vids))
 			var rawModelLimits []byte
 			if err := srows.Scan(
 				&vid, &ps.AccountID, &ps.AccountName, &ps.Status, &ps.Schedulable, &ps.Concurrency,
+				&ps.Region, &ps.PerformanceTier,
 				&rlAt, &ovAt, &tuAt, &ps.UpstreamModel, &rawModelLimits,
 			); err != nil {
 				_ = srows.Close()
@@ -1776,6 +1782,31 @@ ORDER BY s.id ASC`, pq.Array(vids))
 		}
 	}
 	if err := firstErr(ovRows.Err(), ovRows.Close()); err != nil {
+		return nil, err
+	}
+
+	// 7. Routing policy flags for mixed hard-isolation checks
+	prows, err := tx.QueryContext(ctx, `
+SELECT id, code, name, sensitive_hard_filter_enabled, vip_fast_tier_enabled,
+  COALESCE(strategy_params ->> 'vip_fast_tier_action', 'prefer_only'), is_default
+FROM gatex_routing_policies
+WHERE enabled
+ORDER BY id ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("gatex qos: snapshot routing policies: %w", err)
+	}
+	for prows.Next() {
+		var p RoutingPolicySummary
+		if err := prows.Scan(&p.ID, &p.Code, &p.Name, &p.SensitiveHardFilter, &p.VIPFastTierEnabled, &p.VIPFastTierAction, &p.IsDefault); err != nil {
+			_ = prows.Close()
+			return nil, err
+		}
+		snap.RoutingPolicies[p.ID] = p
+		if p.IsDefault {
+			snap.DefaultRoutingPolicyID = p.ID
+		}
+	}
+	if err := firstErr(prows.Err(), prows.Close()); err != nil {
 		return nil, err
 	}
 

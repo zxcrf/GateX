@@ -3,6 +3,7 @@ package qos
 import (
 	"bytes"
 	"encoding/json"
+	"sort"
 	"strings"
 	"time"
 )
@@ -23,8 +24,20 @@ type OverrideQuota struct {
 	WaitDepthValue *int
 }
 
+// RoutingPolicySummary captures the minimal routing policy flags needed for
+// mixed hard-isolation risk checks on models.
+type RoutingPolicySummary struct {
+	ID                  int64
+	Code                string
+	Name                string
+	SensitiveHardFilter bool
+	VIPFastTierEnabled  bool
+	VIPFastTierAction   string
+	IsDefault           bool
+}
+
 // ModelPrimarySourceState stores a primary source's concurrency & health columns
-// for continuous $C_m$ recalculation.
+// for continuous $C_m$ recalculation and provider risk checks.
 type ModelPrimarySourceState struct {
 	AccountID              int64
 	AccountName            string
@@ -32,6 +45,8 @@ type ModelPrimarySourceState struct {
 	Status                 string
 	Schedulable            bool
 	Concurrency            int
+	Region                 string
+	PerformanceTier        string
 	RateLimitResetAt       *time.Time
 	OverloadUntil          *time.Time
 	TempUnschedulableUntil *time.Time
@@ -211,12 +226,22 @@ func (m *ModelSnapshot) ComputeRawCapacity(now time.Time) (rawCM int, passthroug
 				sum += ps.Concurrency
 			}
 		}
+		region := ps.Region
+		if region == "" {
+			region = "internal"
+		}
+		tier := ps.PerformanceTier
+		if tier == "" {
+			tier = "normal"
+		}
 		sources = append(sources, ModelPrimarySourceCapacity{
-			AccountID:   ps.AccountID,
-			AccountName: ps.AccountName,
-			Concurrency: ps.Concurrency,
-			Health:      health,
-			Counted:     counted,
+			AccountID:       ps.AccountID,
+			AccountName:     ps.AccountName,
+			Concurrency:     ps.Concurrency,
+			Health:          health,
+			Counted:         counted,
+			Region:          region,
+			PerformanceTier: tier,
 		})
 	}
 	if !hasUnlimited && sum == 0 {
@@ -235,20 +260,22 @@ func (m *ModelSnapshot) ComputeRawCapacity(now time.Time) (rawCM int, passthroug
 }
 
 // Snapshot is an immutable point-in-time view of QoS settings, queues, VIPs,
-// API key bindings, and published model capacities.
+// API key bindings, routing policy flags, and published model capacities.
 type Snapshot struct {
-	GlobalMode        string
-	Queues            map[int64]*Queue
-	EnabledQueues     []*Queue
-	DefaultQueueID    int64
-	UserVIPs          map[int64]bool
-	NativeToGatexUser map[int64]int64
-	NativeToTeam      map[int64]int64
-	KeyBindings       map[int64]APIKeyBindingSnapshot
-	Models            map[string]*ModelSnapshot // lowercase canonical code -> model
-	ModelsByID        map[int64]*ModelSnapshot
-	CfgVer            int64
-	LoadedAt          time.Time
+	GlobalMode             string
+	Queues                 map[int64]*Queue
+	EnabledQueues          []*Queue
+	DefaultQueueID         int64
+	UserVIPs               map[int64]bool
+	NativeToGatexUser      map[int64]int64
+	NativeToTeam           map[int64]int64
+	KeyBindings            map[int64]APIKeyBindingSnapshot
+	RoutingPolicies        map[int64]RoutingPolicySummary
+	DefaultRoutingPolicyID int64
+	Models                 map[string]*ModelSnapshot // lowercase canonical code -> model
+	ModelsByID             map[int64]*ModelSnapshot
+	CfgVer                 int64
+	LoadedAt               time.Time
 }
 
 func newEmptySnapshot() *Snapshot {
@@ -259,6 +286,7 @@ func newEmptySnapshot() *Snapshot {
 		NativeToGatexUser: make(map[int64]int64),
 		NativeToTeam:      make(map[int64]int64),
 		KeyBindings:       make(map[int64]APIKeyBindingSnapshot),
+		RoutingPolicies:   make(map[int64]RoutingPolicySummary),
 		Models:            make(map[string]*ModelSnapshot),
 		ModelsByID:        make(map[int64]*ModelSnapshot),
 	}
@@ -314,6 +342,13 @@ func (s *Snapshot) ResolveEffectiveContext(nativeUserID, apiKeyID, defaultRoutin
 		out.QueueCode = q.Code
 		out.PerKeyMax = q.PerKeyMax
 		out.PerUserMax = q.PerUserMax
+		if ValidBillingMultiplier(q.BillingMultiplier) {
+			out.BillingMultiplier = q.BillingMultiplier
+		} else {
+			out.BillingMultiplier = BillingMultiplierStandard
+		}
+	} else {
+		out.BillingMultiplier = BillingMultiplierStandard
 	}
 	if hasBind && keyBind.PerKeyMaxOverride != nil {
 		out.PerKeyMax = *keyBind.PerKeyMaxOverride
@@ -387,4 +422,215 @@ func (s *Snapshot) Model(code string) *ModelSnapshot {
 		return nil
 	}
 	return s.Models[strings.ToLower(strings.TrimSpace(code))]
+}
+
+type modelEffectiveCap struct {
+	effectiveCM int
+	passthrough bool
+}
+
+type sharedOtherInfo struct {
+	otherCM        int
+	otherUnlimited bool
+	otherCodes     []string
+}
+
+// ComputeSharedProviderAnalysis checks whether multiple published models sharing
+// the same finite-concurrency primary provider have combined effective capacities
+// exceeding the provider's physical concurrency limit (or include a passthrough model).
+func (s *Snapshot) ComputeSharedProviderAnalysis(effCaps map[string]modelEffectiveCap) (
+	allWarnings []SharedProviderWarning,
+	byModel map[int64][]SharedProviderWarning,
+	otherByModelAccount map[int64]map[int64]sharedOtherInfo,
+) {
+	if s == nil {
+		return nil, nil, nil
+	}
+	type providerUsage struct {
+		accountID   int64
+		accountName string
+		concurrency int
+		models      []SharedProviderModelRef
+		seenModel   map[int64]bool
+	}
+	byAcc := make(map[int64]*providerUsage)
+	for _, ms := range s.Models {
+		if !ms.isPublished() {
+			continue
+		}
+		capInfo := effCaps[canonicalModelKeyPart(ms.Code)]
+		for _, ps := range ms.PrimarySources {
+			u := byAcc[ps.AccountID]
+			if u == nil {
+				u = &providerUsage{
+					accountID:   ps.AccountID,
+					accountName: ps.AccountName,
+					concurrency: ps.Concurrency,
+					seenModel:   make(map[int64]bool),
+				}
+				byAcc[ps.AccountID] = u
+			}
+			if u.seenModel[ms.ID] {
+				continue
+			}
+			u.seenModel[ms.ID] = true
+			u.models = append(u.models, SharedProviderModelRef{
+				ModelID:     ms.ID,
+				ModelCode:   ms.Code,
+				EffectiveCM: capInfo.effectiveCM,
+				CappedCM:    ms.CappedCM,
+				Passthrough: capInfo.passthrough,
+			})
+		}
+	}
+
+	accIDs := make([]int64, 0, len(byAcc))
+	for id, u := range byAcc {
+		if len(u.models) >= 2 {
+			accIDs = append(accIDs, id)
+		}
+	}
+	sort.Slice(accIDs, func(i, j int) bool { return accIDs[i] < accIDs[j] })
+
+	byModel = make(map[int64][]SharedProviderWarning)
+	otherByModelAccount = make(map[int64]map[int64]sharedOtherInfo)
+
+	for _, id := range accIDs {
+		u := byAcc[id]
+		sort.Slice(u.models, func(i, j int) bool {
+			if u.models[i].ModelCode != u.models[j].ModelCode {
+				return u.models[i].ModelCode < u.models[j].ModelCode
+			}
+			return u.models[i].ModelID < u.models[j].ModelID
+		})
+		sumCM := 0
+		hasUnlimited := false
+		for _, m := range u.models {
+			if m.Passthrough {
+				hasUnlimited = true
+			} else if m.EffectiveCM > 0 {
+				sumCM += m.EffectiveCM
+			}
+		}
+		for _, self := range u.models {
+			otherCM := 0
+			otherUnlim := false
+			codes := make([]string, 0, len(u.models)-1)
+			for _, other := range u.models {
+				if other.ModelID == self.ModelID {
+					continue
+				}
+				codes = append(codes, other.ModelCode)
+				if other.Passthrough {
+					otherUnlim = true
+				} else if other.EffectiveCM > 0 {
+					otherCM += other.EffectiveCM
+				}
+			}
+			if otherByModelAccount[self.ModelID] == nil {
+				otherByModelAccount[self.ModelID] = make(map[int64]sharedOtherInfo)
+			}
+			otherByModelAccount[self.ModelID][u.accountID] = sharedOtherInfo{
+				otherCM:        otherCM,
+				otherUnlimited: otherUnlim,
+				otherCodes:     codes,
+			}
+		}
+		if u.concurrency > 0 && (sumCM > u.concurrency || hasUnlimited) {
+			w := SharedProviderWarning{
+				AccountID:           u.accountID,
+				AccountName:         u.accountName,
+				ProviderConcurrency: u.concurrency,
+				SumEffectiveCM:      sumCM,
+				HasUnlimitedModel:   hasUnlimited,
+				Models:              u.models,
+			}
+			allWarnings = append(allWarnings, w)
+			for _, m := range u.models {
+				byModel[m.ModelID] = append(byModel[m.ModelID], w)
+			}
+		}
+	}
+	return allWarnings, byModel, otherByModelAccount
+}
+
+// ComputeIsolationWarnings flags models whose primary sources mix internal/external
+// regions or fast/normal tiers while an active routing policy applies hard filtering.
+func (s *Snapshot) ComputeIsolationWarnings(ms *ModelSnapshot) []IsolationWarning {
+	if s == nil || ms == nil || len(s.RoutingPolicies) == 0 || len(ms.PrimarySources) < 2 {
+		return nil
+	}
+	var hasInternal, hasExternal, hasFast, hasNormal bool
+	for _, ps := range ms.PrimarySources {
+		if ps.Region == "external" {
+			hasExternal = true
+		} else {
+			hasInternal = true
+		}
+		if ps.PerformanceTier == "fast" {
+			hasFast = true
+		} else {
+			hasNormal = true
+		}
+	}
+	if !(hasInternal && hasExternal) && !(hasFast && hasNormal) {
+		return nil
+	}
+
+	activePolicyIDs := make(map[int64]bool)
+	for _, q := range s.EnabledQueues {
+		if q == nil {
+			continue
+		}
+		if q.RoutingPolicyID != nil && *q.RoutingPolicyID > 0 {
+			activePolicyIDs[*q.RoutingPolicyID] = true
+		} else if s.DefaultRoutingPolicyID > 0 {
+			activePolicyIDs[s.DefaultRoutingPolicyID] = true
+		}
+	}
+	for _, kb := range s.KeyBindings {
+		if kb.RoutingPolicyID != nil && *kb.RoutingPolicyID > 0 {
+			activePolicyIDs[*kb.RoutingPolicyID] = true
+		}
+	}
+	if len(activePolicyIDs) == 0 && s.DefaultRoutingPolicyID > 0 {
+		activePolicyIDs[s.DefaultRoutingPolicyID] = true
+	}
+
+	var regionPolicies, vipPolicies []string
+	for pid := range activePolicyIDs {
+		pol, ok := s.RoutingPolicies[pid]
+		if !ok {
+			continue
+		}
+		name := pol.Name
+		if name == "" {
+			name = pol.Code
+		}
+		if hasInternal && hasExternal && pol.SensitiveHardFilter {
+			regionPolicies = append(regionPolicies, name)
+		}
+		if hasFast && hasNormal && pol.VIPFastTierEnabled && pol.VIPFastTierAction == "hard_filter" {
+			vipPolicies = append(vipPolicies, name)
+		}
+	}
+	sort.Strings(regionPolicies)
+	sort.Strings(vipPolicies)
+
+	var out []IsolationWarning
+	if len(regionPolicies) > 0 {
+		out = append(out, IsolationWarning{
+			Kind:        "region_hard_filter",
+			PolicyNames: regionPolicies,
+			Detail:      "该模型混挂内网与外网节点，且生效调度策略开启了内网硬过滤；建议拆分独立模型分别挂载，避免容量高估导致 503。",
+		})
+	}
+	if len(vipPolicies) > 0 {
+		out = append(out, IsolationWarning{
+			Kind:        "vip_hard_filter",
+			PolicyNames: vipPolicies,
+			Detail:      "该模型混挂高速与普通节点，且生效调度策略开启了 VIP 高速硬排除；建议拆分独立模型或改为优先高速、满载降级。",
+		})
+	}
+	return out
 }

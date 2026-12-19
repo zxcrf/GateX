@@ -183,8 +183,8 @@ func (s *Service) Admit(ctx context.Context, req AdmitRequest) (AdmitResult, err
 	if !keyOK {
 		if q != nil {
 			ctr := s.metrics.counter(canonModel, q.ID)
-			ctr.busyRejected.Add(1)
-			ctr.rejected.Add(1)
+			ctr.incBusyRejected()
+			ctr.incRejected()
 		}
 		return AdmitResult{}, &AdmitError{
 			Kind:       ErrKindKeyLimitExceeded,
@@ -214,8 +214,8 @@ func (s *Service) Admit(ctx context.Context, req AdmitRequest) (AdmitResult, err
 			keyRelease()
 			if q != nil {
 				ctr := s.metrics.counter(canonModel, q.ID)
-				ctr.busyRejected.Add(1)
-				ctr.rejected.Add(1)
+				ctr.incBusyRejected()
+				ctr.incRejected()
 			}
 			return AdmitResult{}, &AdmitError{
 				Kind:       ErrKindUserLimitExceeded,
@@ -317,7 +317,7 @@ func (s *Service) evaluateShadow(ctx context.Context, snap *Snapshot, eff Effect
 		return AdmitDiag{Mode: ModeShadow, Level: "none", Path: "shadow_unmanaged"}
 	}
 	ctr := s.metrics.counter(canonModel, q.ID)
-	ctr.shadowTotal.Add(1)
+	ctr.incShadowTotal()
 
 	if eff.PerKeyMax > 0 && req.APIKeyID > 0 {
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.opt.AdmitTimeout)
@@ -325,7 +325,7 @@ func (s *Service) evaluateShadow(ctx context.Context, snap *Snapshot, eff Effect
 			eff.PerKeyMax, int(s.opt.LeaseTTL.Seconds()), "shadow", 1).Int()
 		cancel()
 		if err == nil && okInt == 0 {
-			ctr.shadowWouldBlock.Add(1)
+			ctr.incShadowWouldBlock()
 			return AdmitDiag{
 				Mode:           ModeShadow,
 				Level:          "l1_key",
@@ -342,7 +342,7 @@ func (s *Service) evaluateShadow(ctx context.Context, snap *Snapshot, eff Effect
 				eff.PerUserMax, int(s.opt.LeaseTTL.Seconds()), "shadow", 1).Int()
 			cancel()
 			if err == nil && okInt == 0 {
-				ctr.shadowWouldBlock.Add(1)
+				ctr.incShadowWouldBlock()
 				return AdmitDiag{
 					Mode:           ModeShadow,
 					Level:          "l1_user",
@@ -368,7 +368,7 @@ func (s *Service) evaluateShadow(ctx context.Context, snap *Snapshot, eff Effect
 	}
 	switch luaRes.status {
 	case "shadow_would_wait", "shadow_queue_full", "shadow_fail_fast", "shadow_zero_capacity":
-		ctr.shadowWouldBlock.Add(1)
+		ctr.incShadowWouldBlock()
 	}
 	return luaRes.toDiag(ModeShadow, "l2_model", luaRes.status, 0, 0, q, "")
 }
@@ -968,7 +968,7 @@ func (s *Service) admitModel(
 
 	switch initRes.status {
 	case "admitted", "passthrough":
-		ctr.admitted.Add(1)
+		ctr.incAdmitted()
 		dq := initRes.dyedQID
 		if dq <= 0 {
 			dq = targetQID
@@ -988,7 +988,7 @@ func (s *Service) admitModel(
 		}, nil
 	case "zero_capacity":
 		if canOverflowFallback(q, req) || req.AllowZeroCapacityFallback {
-			ctr.overflow.Add(1)
+			ctr.incOverflow()
 			return AdmitResult{
 				Action:    ActionOverflowFallback,
 				Release:   func() { hb.Stop(); keyRelease() },
@@ -998,8 +998,8 @@ func (s *Service) admitModel(
 				Diag:      initRes.toDiag(ModeEnforce, "l2_model", "overflow_fallback", keyWaitMs, 0, q, ""),
 			}, nil
 		}
-		ctr.noCapacityRejected.Add(1)
-		ctr.rejected.Add(1)
+		ctr.incNoCapacityRejected()
+		ctr.incRejected()
 		return AdmitResult{}, &AdmitError{
 			Kind:       ErrKindNoCapacity,
 			Message:    "qos concurrency limit exceeded: no healthy capacity for model " + canon,
@@ -1009,8 +1009,8 @@ func (s *Service) admitModel(
 			Diag:       initRes.toDiag(ModeEnforce, "l2_model", "rejected_zero_capacity", keyWaitMs, 0, q, string(ErrKindNoCapacity)),
 		}
 	case "fail_fast":
-		ctr.busyRejected.Add(1)
-		ctr.rejected.Add(1)
+		ctr.incBusyRejected()
+		ctr.incRejected()
 		return AdmitResult{}, &AdmitError{
 			Kind:       ErrKindFailFast,
 			Message:    "qos concurrency limit exceeded: queue fail-fast rejected",
@@ -1021,7 +1021,7 @@ func (s *Service) admitModel(
 		}
 	case "queue_full":
 		if canOverflowFallback(q, req) {
-			ctr.overflow.Add(1)
+			ctr.incOverflow()
 			return AdmitResult{
 				Action:    ActionOverflowFallback,
 				Release:   func() { hb.Stop(); keyRelease() },
@@ -1031,8 +1031,8 @@ func (s *Service) admitModel(
 				Diag:      initRes.toDiag(ModeEnforce, "l2_model", "overflow_fallback", keyWaitMs, 0, q, ""),
 			}, nil
 		}
-		ctr.queueFull.Add(1)
-		ctr.rejected.Add(1)
+		ctr.incQueueFull()
+		ctr.incRejected()
 		return AdmitResult{}, &AdmitError{
 			Kind:       ErrKindQueueFull,
 			Message:    "qos concurrency limit exceeded: wait queue is full",
@@ -1044,7 +1044,7 @@ func (s *Service) admitModel(
 	case "wait":
 		// NonBlocking returned "wait" without enqueueing
 		if canOverflowFallback(q, req) {
-			ctr.overflow.Add(1)
+			ctr.incOverflow()
 			return AdmitResult{
 				Action:    ActionOverflowFallback,
 				Release:   func() { hb.Stop(); keyRelease() },
@@ -1054,8 +1054,8 @@ func (s *Service) admitModel(
 				Diag:      initRes.toDiag(ModeEnforce, "l2_model", "overflow_fallback", keyWaitMs, 0, q, ""),
 			}, nil
 		}
-		ctr.busyRejected.Add(1)
-		ctr.rejected.Add(1)
+		ctr.incBusyRejected()
+		ctr.incRejected()
 		return AdmitResult{}, &AdmitError{
 			Kind:       ErrKindQueueTimeout,
 			Message:    "qos concurrency limit exceeded: model concurrency busy",
@@ -1089,7 +1089,7 @@ func (s *Service) admitModel(
 		initialRank = initRes.rank + 1
 	}
 	lastRes := initRes
-	ctr.enqueued.Add(1)
+	ctr.incEnqueued()
 	dyedWaitQID := targetQID
 	wakeCh, unreg := s.wakeup.Register(canon, dyedWaitQID, enqueuedAt.UnixMilli()+ageDelayMs)
 	defer unreg()
@@ -1097,10 +1097,10 @@ func (s *Service) admitModel(
 	rem := time.Until(deadline)
 	if rem <= 0 {
 		s.cancelWait(canon, dyedWaitQID, reqID)
-		ctr.timeout.Add(1)
+		ctr.incTimeout()
 		totalWait := keyWaitMs + time.Since(enqueuedAt).Milliseconds()
 		if canOverflowFallback(q, req) {
-			ctr.overflow.Add(1)
+			ctr.incOverflow()
 			return AdmitResult{
 				Action:    ActionOverflowFallback,
 				Release:   func() { hb.Stop(); keyRelease() },
@@ -1110,8 +1110,8 @@ func (s *Service) admitModel(
 				Diag:      lastRes.toDiag(ModeEnforce, "l2_model", "overflow_fallback", totalWait, initialRank, q, ""),
 			}, nil
 		}
-		ctr.timeoutRejected.Add(1)
-		ctr.rejected.Add(1)
+		ctr.incTimeoutRejected()
+		ctr.incRejected()
 		return AdmitResult{}, &AdmitError{
 			Kind:       ErrKindQueueTimeout,
 			Message:    "qos concurrency limit exceeded: queue wait timeout",
@@ -1200,7 +1200,7 @@ func (s *Service) admitModel(
 		if luaRes.status == "admitted" || luaRes.status == "passthrough" {
 			waitedMs := time.Since(enqueuedAt).Milliseconds()
 			ctr.observeWait(waitedMs)
-			ctr.admitted.Add(1)
+			ctr.incAdmitted()
 			dq := luaRes.dyedQID
 			if dq <= 0 {
 				dq = dyedWaitQID
@@ -1226,7 +1226,7 @@ func (s *Service) admitModel(
 			}
 			totalWait := keyWaitMs + time.Since(enqueuedAt).Milliseconds()
 			if canOverflowFallback(q, req) || req.AllowZeroCapacityFallback {
-				ctr.overflow.Add(1)
+				ctr.incOverflow()
 				return true, AdmitResult{
 					Action:    ActionOverflowFallback,
 					Release:   func() { hb.Stop(); keyRelease() },
@@ -1236,8 +1236,8 @@ func (s *Service) admitModel(
 					Diag:      luaRes.toDiag(ModeEnforce, "l2_model", "overflow_fallback", totalWait, initialRank, q, ""),
 				}, nil
 			}
-			ctr.noCapacityRejected.Add(1)
-			ctr.rejected.Add(1)
+			ctr.incNoCapacityRejected()
+			ctr.incRejected()
 			return true, AdmitResult{}, &AdmitError{
 				Kind:       ErrKindNoCapacity,
 				Message:    "qos concurrency limit exceeded: no healthy capacity for model " + canon,
@@ -1276,7 +1276,7 @@ func (s *Service) admitModel(
 			if err == nil && (luaRes.status == "admitted" || luaRes.status == "passthrough") {
 				waitedMs := time.Since(enqueuedAt).Milliseconds()
 				ctr.observeWait(waitedMs)
-				ctr.admitted.Add(1)
+				ctr.incAdmitted()
 				dq := luaRes.dyedQID
 				if dq <= 0 {
 					dq = dyedWaitQID
@@ -1303,9 +1303,9 @@ func (s *Service) admitModel(
 				enqueueUncertainRelease(dyedWaitQID)
 			}
 			totalWait := keyWaitMs + time.Since(enqueuedAt).Milliseconds()
-			ctr.timeout.Add(1)
+			ctr.incTimeout()
 			if canOverflowFallback(q, req) {
-				ctr.overflow.Add(1)
+				ctr.incOverflow()
 				return AdmitResult{
 					Action:    ActionOverflowFallback,
 					Release:   func() { hb.Stop(); keyRelease() },
@@ -1315,8 +1315,8 @@ func (s *Service) admitModel(
 					Diag:      lastRes.toDiag(ModeEnforce, "l2_model", "overflow_fallback", totalWait, initialRank, q, ""),
 				}, nil
 			}
-			ctr.timeoutRejected.Add(1)
-			ctr.rejected.Add(1)
+			ctr.incTimeoutRejected()
+			ctr.incRejected()
 			return AdmitResult{}, &AdmitError{
 				Kind:       ErrKindQueueTimeout,
 				Message:    "qos concurrency limit exceeded: queue wait timeout",

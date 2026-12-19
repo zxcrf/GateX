@@ -37,8 +37,7 @@ const (
 	MaxWaitDepthPct       = 500
 )
 
-// Billing multiplier tiers a queue can carry (demo: stored and shown, not yet
-// applied when charging). 0.5x economy, 1.0x standard (default), 1.5x premium.
+// Billing multiplier tiers a queue can carry (0.5x economy, 1.0x standard default, 1.5x premium).
 const (
 	BillingMultiplierEconomy  = 0.5
 	BillingMultiplierStandard = 1.0
@@ -75,6 +74,8 @@ const (
 	DefaultCapacityReconcileInterval = 5 * time.Second
 	DefaultCapacityUpDebounce        = 30 * time.Second
 	DefaultChangeDebounce            = 250 * time.Millisecond
+	DefaultStatsFlushInterval        = 5 * time.Second
+	DefaultStatsRetention            = 7 * 24 * time.Hour
 )
 
 var (
@@ -283,30 +284,63 @@ type ModelOverrideEntry struct {
 	OverflowMode            string  `json:"overflow_mode"`
 }
 
+// SharedProviderModelRef identifies one published model sharing a primary provider account.
+type SharedProviderModelRef struct {
+	ModelID     int64  `json:"model_id"`
+	ModelCode   string `json:"model_code"`
+	EffectiveCM int    `json:"effective_cm"`
+	CappedCM    int    `json:"capped_cm"`
+	Passthrough bool   `json:"passthrough"`
+}
+
+// SharedProviderWarning flags a finite-concurrency primary provider shared by
+// multiple published models whose effective capacities exceed the provider cap.
+type SharedProviderWarning struct {
+	AccountID           int64                    `json:"account_id"`
+	AccountName         string                   `json:"account_name"`
+	ProviderConcurrency int                      `json:"provider_concurrency"`
+	SumEffectiveCM      int                      `json:"sum_effective_cm"`
+	HasUnlimitedModel   bool                     `json:"has_unlimited_model,omitempty"`
+	Models              []SharedProviderModelRef `json:"models"`
+}
+
+// IsolationWarning flags a mixed primary source pool paired with an active hard-filter policy.
+type IsolationWarning struct {
+	Kind        string   `json:"kind"` // "region_hard_filter" | "vip_hard_filter"
+	PolicyNames []string `json:"policy_names"`
+	Detail      string   `json:"detail"`
+}
+
 // ModelPrimarySourceCapacity shows each enabled primary source's concurrency contribution.
 type ModelPrimarySourceCapacity struct {
-	AccountID   int64  `json:"account_id"`
-	AccountName string `json:"account_name"`
-	Concurrency int    `json:"concurrency"`
-	Health      string `json:"health"`
-	Counted     bool   `json:"counted"`
+	AccountID        int64    `json:"account_id"`
+	AccountName      string   `json:"account_name"`
+	Concurrency      int      `json:"concurrency"`
+	Health           string   `json:"health"`
+	Counted          bool     `json:"counted"`
+	Region           string   `json:"region,omitempty"`
+	PerformanceTier  string   `json:"performance_tier,omitempty"`
+	SharedOtherCM    int      `json:"shared_other_cm,omitempty"`
+	SharedModelCodes []string `json:"shared_model_codes,omitempty"`
 }
 
 // ModelCapacityDetail combines a catalog model's C_m breakdown with queue allocations.
 type ModelCapacityDetail struct {
-	ModelID            int64                        `json:"model_id"`
-	ModelCode          string                       `json:"model_code"`
-	CappedCM           int                          `json:"capped_cm"`
-	RawCM              int                          `json:"raw_cm"`
-	EffectiveCM        int                          `json:"effective_cm"`
-	Passthrough        bool                         `json:"passthrough"`
-	QoSMode            string                       `json:"qos_mode"`
-	GlobalMode         string                       `json:"global_mode"`
-	EffectiveMode      string                       `json:"effective_mode"`
-	QoSOverrideEnabled bool                         `json:"qos_override_enabled"`
-	RowVersion         int64                        `json:"row_version"`
-	PrimarySources     []ModelPrimarySourceCapacity `json:"primary_sources"`
-	Allocations        []ModelOverrideEntry         `json:"allocations"`
+	ModelID                int64                        `json:"model_id"`
+	ModelCode              string                       `json:"model_code"`
+	CappedCM               int                          `json:"capped_cm"`
+	RawCM                  int                          `json:"raw_cm"`
+	EffectiveCM            int                          `json:"effective_cm"`
+	Passthrough            bool                         `json:"passthrough"`
+	QoSMode                string                       `json:"qos_mode"`
+	GlobalMode             string                       `json:"global_mode"`
+	EffectiveMode          string                       `json:"effective_mode"`
+	QoSOverrideEnabled     bool                         `json:"qos_override_enabled"`
+	RowVersion             int64                        `json:"row_version"`
+	PrimarySources         []ModelPrimarySourceCapacity `json:"primary_sources"`
+	Allocations            []ModelOverrideEntry         `json:"allocations"`
+	SharedProviderWarnings []SharedProviderWarning      `json:"shared_provider_warnings,omitempty"`
+	IsolationWarnings      []IsolationWarning           `json:"isolation_warnings,omitempty"`
 }
 
 // QueueMetrics reports real-time and cumulative QoS stats for one queue on a model.
@@ -346,27 +380,32 @@ type QueueMetrics struct {
 
 // ModelMetrics reports live concurrency and queue metrics for one published model.
 type ModelMetrics struct {
-	ModelID            int64          `json:"model_id"`
-	ModelCode          string         `json:"model_code"`
-	EffectiveCM        int            `json:"effective_cm"`
-	RawCM              int            `json:"raw_cm"`
-	Passthrough        bool           `json:"passthrough"`
-	DebouncePending    bool           `json:"debounce_pending"`
-	EffectiveMode      string         `json:"effective_mode"`
-	QoSOverrideEnabled bool           `json:"qos_override_enabled"`
-	InflightTotal      int64          `json:"inflight_total"`
-	WaitingTotal       int64          `json:"waiting_total"`
-	CMChangesTotal     int64          `json:"cm_changes_total"`
-	Queues             []QueueMetrics `json:"queues"`
+	ModelID                int64                   `json:"model_id"`
+	ModelCode              string                  `json:"model_code"`
+	EffectiveCM            int                     `json:"effective_cm"`
+	RawCM                  int                     `json:"raw_cm"`
+	Passthrough            bool                    `json:"passthrough"`
+	DebouncePending        bool                    `json:"debounce_pending"`
+	EffectiveMode          string                  `json:"effective_mode"`
+	QoSOverrideEnabled     bool                    `json:"qos_override_enabled"`
+	InflightTotal          int64                   `json:"inflight_total"`
+	WaitingTotal           int64                   `json:"waiting_total"`
+	CMChangesTotal         int64                   `json:"cm_changes_total"`
+	Queues                 []QueueMetrics          `json:"queues"`
+	SharedProviderWarnings []SharedProviderWarning `json:"shared_provider_warnings,omitempty"`
+	IsolationWarnings      []IsolationWarning      `json:"isolation_warnings,omitempty"`
 }
 
 // MetricsSnapshot is returned by GET /admin/qos/metrics.
 type MetricsSnapshot struct {
-	GlobalMode           string         `json:"global_mode"`
-	CollectedAt          time.Time      `json:"collected_at"`
-	RuntimeGoroutines    int            `json:"runtime_goroutines"`
-	HealthDroppedSamples int64          `json:"health_dropped_samples"`
-	Models               []ModelMetrics `json:"models"`
+	GlobalMode             string                  `json:"global_mode"`
+	CollectedAt            time.Time               `json:"collected_at"`
+	StatsScope             string                  `json:"stats_scope,omitempty"`
+	StatsDate              string                  `json:"stats_date,omitempty"`
+	RuntimeGoroutines      int                     `json:"runtime_goroutines"`
+	HealthDroppedSamples   int64                   `json:"health_dropped_samples"`
+	SharedProviderWarnings []SharedProviderWarning `json:"shared_provider_warnings,omitempty"`
+	Models                 []ModelMetrics          `json:"models"`
 }
 
 // TeamKeyQoSInfo describes a team's own API key's QoS assignment (read-only).
@@ -405,13 +444,14 @@ type TeamQoSSummary struct {
 
 // EffectiveContext holds request-scoped resolved queue, VIP, per_key_max, per_user_max, and routing policy.
 type EffectiveContext struct {
-	QueueID         int64
-	QueueCode       string
-	RoutingPolicyID int64
-	IsVIP           bool
-	PerKeyMax       int
-	PerUserMax      int
-	GatexUserID     int64
+	QueueID           int64
+	QueueCode         string
+	RoutingPolicyID   int64
+	IsVIP             bool
+	PerKeyMax         int
+	PerUserMax        int
+	GatexUserID       int64
+	BillingMultiplier float64
 }
 
 /* ---------------- Write Inputs ---------------- */
