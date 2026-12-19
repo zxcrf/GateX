@@ -2,7 +2,7 @@
   <div ref="rootRef" class="relative" data-test="ar-topology">
     <AutoRouterTopologyConnectors :width="size.width" :height="size.height" :paths="paths" />
 
-    <div class="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_72px_minmax(0,1.35fr)]">
+    <div class="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_104px_minmax(0,1.35fr)]">
       <!-- Left: level-1 entries -->
       <div class="min-w-0">
         <AutoRouterProfiles
@@ -52,6 +52,7 @@
               :placeholder="t('autoRouter.topology.shadowCardFallbackPlaceholder')"
               :searchable="true"
               :creatable="true"
+              :clearable="true"
               :error="!!fallbackError"
               :aria-label="t('autoRouter.topology.shadowCardFallback')"
               data-test="ar-shadow-fallback"

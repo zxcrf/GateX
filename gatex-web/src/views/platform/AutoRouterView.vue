@@ -228,11 +228,21 @@ const effectiveGlobalMode = computed<Mode>(() => {
 /** The draft with the effective global mode (force_off folded into off) for the entry cards and topology. */
 const profileConfig = computed<AutoRouterConfig>(() => ({ ...(draft.value ?? emptyConfig), mode: effectiveGlobalMode.value }))
 
-/** The shadow card's fallback must be a real model: an auto alias is refused like the drawers do. */
+/**
+ * Every enabled shadow entry needs a usable fallback: non-empty and never an
+ * auto alias. Checked across all entries (not just the focused one) so an
+ * invalid entry cannot be saved by focusing another one.
+ */
 const shadowFallbackValid = computed(() => {
-  if (focusState.value !== 'shadow') return true
-  const fb = focusedProfile.value.shadow_fallback_model ?? ''
-  return !(fb === 'auto' || fb.startsWith('auto:'))
+  const d = draft.value
+  if (!d) return true
+  for (const p of d.profiles) {
+    if (!p.enabled) continue
+    if (effectiveProfileMode(profileConfig.value, p) !== 'shadow') continue
+    const fb = effectiveShadowFallback(d, p).trim()
+    if (!fb || fb === 'auto' || fb.startsWith('auto:')) return false
+  }
+  return true
 })
 
 const globalValid = computed(() => controlValid.value && advancedValid.value && shadowFallbackValid.value)

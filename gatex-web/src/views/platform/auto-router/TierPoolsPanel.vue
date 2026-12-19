@@ -1,5 +1,5 @@
 <template>
-  <div class="grid grid-cols-1 gap-3 xl:grid-cols-3" data-test="ar-tierpools">
+  <div class="grid grid-cols-1 gap-3" data-test="ar-tierpools">
     <div
       v-for="tier in TIERS"
       :key="tier"

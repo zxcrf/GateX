@@ -175,7 +175,7 @@ function modeTone(p: Profile): 'neutral' | 'success' | 'brand' | 'warning' {
   if (!p.enabled || props.config.mode === 'off') return 'neutral'
   const eff = effectiveProfileMode(props.config, p)
   if (eff === 'active') return 'success'
-  if (eff === 'shadow') return 'brand'
+  if (eff === 'shadow') return 'warning'
   return 'neutral'
 }
 

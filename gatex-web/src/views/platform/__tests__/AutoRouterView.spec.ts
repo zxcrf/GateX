@@ -468,6 +468,39 @@ describe('AutoRouterView', () => {
     expect($('[data-test=ar-shadow-card]')).toBeNull()
   })
 
+  it('keeps saving blocked when a local shadow entry has no usable fallback, even after focusing away', async () => {
+    await mount()
+    // Create a local shadow entry with its own fallback (the global one is empty).
+    click($('[data-test=ar-profile-create]'))
+    await waitFor(() => !!$('[data-test=ar-profile-form]'))
+    setInput($('[data-test=ar-form-id]') as HTMLInputElement, 'coding')
+    click($('[data-test=ar-form-launch-shadow]'))
+    await flushPromises()
+    await pickOption('ar-fallback', 'GPT-4o · openai')
+    await flushPromises()
+    click($('[data-test=ar-form-submit]'))
+    await waitFor(() => profileNames().includes('auto:coding'))
+    expect(($('[data-test=ar-save]') as HTMLButtonElement).disabled).toBe(false)
+
+    // Clear the fallback in the shadow card: the save button is blocked.
+    click($('[data-test=ar-shadow-fallback] .select-clear'))
+    await flushPromises()
+    expect($('[data-test=ar-shadow-fallback-error]')).not.toBeNull()
+    expect(($('[data-test=ar-save]') as HTMLButtonElement).disabled).toBe(true)
+
+    // Focusing another entry must not lift the block: the shadow entry is still invalid.
+    click($$('[data-test=ar-profile-row]')[0])
+    await flushPromises()
+    expect(($('[data-test=ar-save]') as HTMLButtonElement).disabled).toBe(true)
+
+    // Restoring a fallback unblocks saving.
+    click($$('[data-test=ar-profile-row]').find((r) => r.querySelector('[data-test=ar-profile-id]')?.textContent === 'auto:coding')!)
+    await flushPromises()
+    await pickOption('ar-shadow-fallback', 'GPT-4o · openai')
+    await flushPromises()
+    expect(($('[data-test=ar-save]') as HTMLButtonElement).disabled).toBe(false)
+  })
+
   it('moves focus to the remaining first entry after deleting the focused one', async () => {
     await mount()
     const rows = $$('[data-test=ar-profile-row]')
