@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/redis/go-redis/v9"
 )
@@ -128,10 +129,155 @@ var releaseKeySlotScript = redis.NewScript(`
 return redis.call('ZREM', KEYS[1], ARGV[1])
 `)
 
+// evaluateCapacityScript advances the asymmetric capacity debounce state machine
+// inside qos:{m}:meta using Redis server TIME so multi-replica nodes and rolling
+// restarts share a single clock and never reset pending expansion timers.
+//
+// KEYS[1] = qos:{m}:meta
+// ARGV[1] = rawCM
+// ARGV[2] = rawPT ("0"|"1")
+// ARGV[3] = debounceMs
+//
+// Returns {effCM, effPT, capEpoch, debouncePending(0|1), changed(0|1), needMetaSync(0|1)}.
+var evaluateCapacityScript = redis.NewScript(`
+redis.replicate_commands()
+local metaKey = KEYS[1]
+local rawCM = tonumber(ARGV[1] or '0')
+local rawPT = tonumber(ARGV[2] or '0')
+local debounceMs = tonumber(ARGV[3] or '30000')
+if rawCM < 0 then rawCM = 0 end
+if rawPT == 1 then rawCM = 0 end
+
+local t = redis.call('TIME')
+local nowMs = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+
+local function isIncreased(rCM, rPT, cCM, cPT)
+  if rPT == 1 and cPT == 0 then return true end
+  if rPT == 0 and cPT == 1 then return false end
+  if rPT == 1 and cPT == 1 then return false end
+  return rCM > cCM
+end
+
+local function isDecreased(rCM, rPT, cCM, cPT)
+  if rPT == 0 and cPT == 1 then return true end
+  if rPT == 1 and cPT == 0 then return false end
+  if rPT == 1 and cPT == 1 then return false end
+  return rCM < cCM
+end
+
+local function capMin(aCM, aPT, bCM, bPT)
+  if aPT == 1 then return bCM, bPT end
+  if bPT == 1 then return aCM, aPT end
+  if bCM < aCM then return bCM, bPT end
+  return aCM, aPT
+end
+
+local metaCMRaw = redis.call('HGET', metaKey, 'cm')
+local metaPTRaw = redis.call('HGET', metaKey, 'passthrough')
+
+local function metaDiffers(curCM, curPT)
+  if metaCMRaw == false or metaPTRaw == false then
+    return 1
+  end
+  if tonumber(metaCMRaw) ~= curCM or tonumber(metaPTRaw) ~= curPT then
+    return 1
+  end
+  return 0
+end
+
+local effCMRaw = redis.call('HGET', metaKey, 'eff_cm')
+local curCM, curPT, capEpoch
+local hasPending = false
+local pCM, pPT, pAtMs = 0, 0, 0
+
+if effCMRaw == false then
+  if metaCMRaw ~= false then
+    -- Rolling upgrade compatibility: seed from legacy cm/passthrough without breaking debounce.
+    curCM = tonumber(metaCMRaw) or 0
+    curPT = tonumber(metaPTRaw or '0') or 0
+    if curPT == 1 then curCM = 0 end
+    capEpoch = 1
+    redis.call('HSET', metaKey, 'eff_cm', tostring(curCM), 'eff_pt', tostring(curPT), 'has_pending', '0', 'cap_epoch', tostring(capEpoch))
+  else
+    curCM = rawCM
+    curPT = rawPT
+    capEpoch = 1
+    redis.call('HSET', metaKey, 'eff_cm', tostring(curCM), 'eff_pt', tostring(curPT), 'has_pending', '0', 'cap_epoch', tostring(capEpoch))
+    return {curCM, curPT, capEpoch, 0, 1, 1}
+  end
+else
+  curCM = tonumber(effCMRaw) or 0
+  curPT = tonumber(redis.call('HGET', metaKey, 'eff_pt') or '0') or 0
+  if curPT == 1 then curCM = 0 end
+  capEpoch = tonumber(redis.call('HGET', metaKey, 'cap_epoch') or '1') or 1
+  if capEpoch <= 0 then capEpoch = 1 end
+  hasPending = (redis.call('HGET', metaKey, 'has_pending') == '1')
+  pCM = tonumber(redis.call('HGET', metaKey, 'pending_cm') or '0') or 0
+  pPT = tonumber(redis.call('HGET', metaKey, 'pending_pt') or '0') or 0
+  pAtMs = tonumber(redis.call('HGET', metaKey, 'pending_at_ms') or '0') or 0
+end
+
+if rawCM == curCM and rawPT == curPT then
+  if hasPending then
+    redis.call('HSET', metaKey, 'has_pending', '0')
+    redis.call('HDEL', metaKey, 'pending_cm', 'pending_pt', 'pending_at_ms')
+  end
+  return {curCM, curPT, capEpoch, 0, 0, metaDiffers(curCM, curPT)}
+end
+
+if isDecreased(rawCM, rawPT, curCM, curPT) then
+  curCM = rawCM
+  curPT = rawPT
+  capEpoch = capEpoch + 1
+  redis.call('HSET', metaKey, 'eff_cm', tostring(curCM), 'eff_pt', tostring(curPT), 'has_pending', '0', 'cap_epoch', tostring(capEpoch))
+  redis.call('HDEL', metaKey, 'pending_cm', 'pending_pt', 'pending_at_ms')
+  return {curCM, curPT, capEpoch, 0, 1, metaDiffers(curCM, curPT)}
+end
+
+if isIncreased(rawCM, rawPT, curCM, curPT) then
+  if curPT == 0 and curCM == 0 then
+    -- Immediate revival out of total zero capacity.
+    curCM = rawCM
+    curPT = rawPT
+    capEpoch = capEpoch + 1
+    redis.call('HSET', metaKey, 'eff_cm', tostring(curCM), 'eff_pt', tostring(curPT), 'has_pending', '0', 'cap_epoch', tostring(capEpoch))
+    redis.call('HDEL', metaKey, 'pending_cm', 'pending_pt', 'pending_at_ms')
+    return {curCM, curPT, capEpoch, 0, 1, metaDiffers(curCM, curPT)}
+  end
+  if not hasPending then
+    hasPending = true
+    pCM = rawCM
+    pPT = rawPT
+    pAtMs = nowMs
+    redis.call('HSET', metaKey, 'has_pending', '1', 'pending_cm', tostring(pCM), 'pending_pt', tostring(pPT), 'pending_at_ms', tostring(pAtMs))
+  else
+    pCM, pPT = capMin(pCM, pPT, rawCM, rawPT)
+    redis.call('HSET', metaKey, 'pending_cm', tostring(pCM), 'pending_pt', tostring(pPT))
+  end
+  if (nowMs - pAtMs) >= debounceMs then
+    curCM = pCM
+    curPT = pPT
+    capEpoch = capEpoch + 1
+    if isIncreased(rawCM, rawPT, curCM, curPT) then
+      redis.call('HSET', metaKey, 'eff_cm', tostring(curCM), 'eff_pt', tostring(curPT), 'cap_epoch', tostring(capEpoch), 'has_pending', '1', 'pending_cm', tostring(rawCM), 'pending_pt', tostring(rawPT), 'pending_at_ms', tostring(nowMs))
+      return {curCM, curPT, capEpoch, 1, 1, metaDiffers(curCM, curPT)}
+    end
+    redis.call('HSET', metaKey, 'eff_cm', tostring(curCM), 'eff_pt', tostring(curPT), 'cap_epoch', tostring(capEpoch), 'has_pending', '0')
+    redis.call('HDEL', metaKey, 'pending_cm', 'pending_pt', 'pending_at_ms')
+    return {curCM, curPT, capEpoch, 0, 1, metaDiffers(curCM, curPT)}
+  end
+  return {curCM, curPT, capEpoch, 1, 0, metaDiffers(curCM, curPT)}
+end
+
+return {curCM, curPT, capEpoch, 0, 0, metaDiffers(curCM, curPT)}
+`)
+
 // syncMetaScript atomically updates qos:{m}:meta and qos:{m}:active_queues while
 // preserving any previously active queues whose ZCARD(inflight)+ZCARD(wait) > 0
-// in 'draining' state (min_slots=0, hard_reserve=0). All touched Redis keys are
-// passed explicitly in KEYS[] (zero dynamic key concatenation).
+// in 'draining' state (min_slots=0, hard_reserve=0). When expectedCapEpoch > 0,
+// enforces dual-version CAS: incoming cap_epoch must equal stored cap_epoch and
+// incoming cfg_ver must be >= stored cfg_ver. All touched Redis keys are passed
+// explicitly in KEYS[] (zero dynamic key concatenation).
 //
 // KEYS[1] = qos:{m}:meta
 // KEYS[2] = qos:{m}:active_queues
@@ -141,12 +287,14 @@ return redis.call('ZREM', KEYS[1], ARGV[1])
 // ARGV[1] = cm
 // ARGV[2] = passthrough ("1"|"0")
 // ARGV[3] = ver
-// ARGV[4] = D (number of active queues)
-// ARGV[5..5+2*D-1] = qid_1, spec_1, ..., qid_D, spec_D
-// ARGV[5+2*D] = E (number of extra candidate draining queues)
-// ARGV[6+2*D..] = extra_qid_1, ..., extra_qid_E
+// ARGV[4] = expectedCapEpoch (0 bypasses CAS for legacy/fallback callers)
+// ARGV[5] = incomingCfgVer
+// ARGV[6] = D (number of active queues)
+// ARGV[7..7+2*D-1] = qid_1, spec_1, ..., qid_D, spec_D
+// ARGV[7+2*D] = E (number of extra candidate draining queues)
+// ARGV[8+2*D..] = extra_qid_1, ..., extra_qid_E
 //
-// Returns array of ALL queue IDs present in active_queues after sync (both active and draining).
+// Returns {'ok', qid_1, ...}, {'stale_epoch', storedEpoch}, or {'stale_cfg', storedCfgVer}.
 var syncMetaScript = redis.NewScript(`
 redis.replicate_commands()
 local metaKey = KEYS[1]
@@ -156,19 +304,35 @@ local inflightKey = KEYS[3]
 local t = redis.call('TIME')
 local nowMs = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
 
-redis.call('ZREMRANGEBYSCORE', inflightKey, '-inf', nowMs)
-
 local cm = ARGV[1]
 local pt = ARGV[2]
 local ver = ARGV[3]
-local dCount = tonumber(ARGV[4])
+local expectedEpoch = tonumber(ARGV[4] or '0')
+local incomingCfgVer = tonumber(ARGV[5] or '0')
+local dCount = tonumber(ARGV[6])
 
-redis.call('HSET', metaKey, 'cm', cm, 'passthrough', pt, 'ver', ver)
+if expectedEpoch > 0 then
+  local storedEpoch = tonumber(redis.call('HGET', metaKey, 'cap_epoch') or '0')
+  if storedEpoch > 0 and storedEpoch ~= expectedEpoch then
+    return {'stale_epoch', tostring(storedEpoch)}
+  end
+  local storedCfgVer = tonumber(redis.call('HGET', metaKey, 'cfg_ver') or '0')
+  if incomingCfgVer < storedCfgVer then
+    return {'stale_cfg', tostring(storedCfgVer)}
+  end
+  if storedEpoch == 0 then
+    redis.call('HSET', metaKey, 'eff_cm', cm, 'eff_pt', pt, 'has_pending', '0', 'cap_epoch', tostring(expectedEpoch))
+  end
+end
+
+redis.call('ZREMRANGEBYSCORE', inflightKey, '-inf', nowMs)
+
+redis.call('HSET', metaKey, 'cm', cm, 'passthrough', pt, 'ver', ver, 'cfg_ver', tostring(incomingCfgVer))
 redis.call('DEL', activeQueuesKey)
 
 local desiredSet = {}
-local resultQIDs = {}
-local idx = 5
+local resultQIDs = {'ok'}
+local idx = 7
 for i = 1, dCount do
   local qid = ARGV[idx]
   local spec = ARGV[idx + 1]
@@ -666,11 +830,132 @@ end
 return removed
 `)
 
-type modelRedisSyncResult struct {
-	knownQueueIDs []int64
+type clusterCapacityEval struct {
+	CapacityResult
+	capEpoch     int64
+	needMetaSync bool
 }
 
-func runSyncMeta(ctx context.Context, rdb *redis.Client, model string, cm int, passthrough bool, ver int64, slots map[int64]AllocatedSlot) (modelRedisSyncResult, error) {
+type clusterCapacityView struct {
+	effectiveCM     int
+	passthrough     bool
+	debouncePending bool
+	ok              bool
+}
+
+type modelRedisSyncResult struct {
+	knownQueueIDs []int64
+	staleEpoch    bool
+	staleCfg      bool
+	storedCfgVer  int64
+}
+
+func runEvaluateCapacity(ctx context.Context, rdb *redis.Client, model string, rawCM int, rawPT bool, debounce time.Duration) (clusterCapacityEval, error) {
+	if rdb == nil {
+		return clusterCapacityEval{}, fmt.Errorf("gatex qos: redis client is nil")
+	}
+	canonical := canonicalModelKeyPart(model)
+	ptArg := "0"
+	if rawPT {
+		ptArg = "1"
+	}
+	if debounce <= 0 {
+		debounce = DefaultCapacityUpDebounce
+	}
+	rawRes, err := evaluateCapacityScript.Run(ctx, rdb, []string{metaKey(canonical)}, rawCM, ptArg, debounce.Milliseconds()).Int64Slice()
+	if err != nil {
+		return clusterCapacityEval{}, err
+	}
+	if len(rawRes) < 6 {
+		return clusterCapacityEval{}, fmt.Errorf("gatex qos: unexpected evaluateCapacityScript reply len %d", len(rawRes))
+	}
+	return clusterCapacityEval{
+		CapacityResult: CapacityResult{
+			RawCM:           rawCM,
+			RawPassthrough:  rawPT,
+			EffectiveCM:     int(rawRes[0]),
+			Passthrough:     rawRes[1] == 1,
+			DebouncePending: rawRes[3] == 1,
+			Changed:         rawRes[4] == 1,
+		},
+		capEpoch:     rawRes[2],
+		needMetaSync: rawRes[5] == 1,
+	}, nil
+}
+
+func readClusterCapacitiesBatch(ctx context.Context, rdb *redis.Client, codes []string) map[string]clusterCapacityView {
+	out := make(map[string]clusterCapacityView, len(codes))
+	if rdb == nil || len(codes) == 0 {
+		return out
+	}
+	canons := make([]string, 0, len(codes))
+	seen := make(map[string]struct{}, len(codes))
+	for _, c := range codes {
+		canon := canonicalModelKeyPart(c)
+		if _, ok := seen[canon]; ok {
+			continue
+		}
+		seen[canon] = struct{}{}
+		canons = append(canons, canon)
+	}
+	pipe := rdb.Pipeline()
+	cmds := make(map[string]*redis.SliceCmd, len(canons))
+	for _, canon := range canons {
+		cmds[canon] = pipe.HMGet(ctx, metaKey(canon), "eff_cm", "eff_pt", "has_pending", "cm", "passthrough")
+	}
+	if _, err := pipe.Exec(ctx); err != nil && err != redis.Nil {
+		return out
+	}
+	for _, canon := range canons {
+		vals, err := cmds[canon].Result()
+		if err != nil || len(vals) < 5 {
+			continue
+		}
+		asStr := func(v any) (string, bool) {
+			s, ok := v.(string)
+			return s, ok
+		}
+		if effCMStr, ok := asStr(vals[0]); ok {
+			effCM, perr := strconv.Atoi(effCMStr)
+			if perr != nil {
+				continue
+			}
+			effPTStr, _ := asStr(vals[1])
+			pendStr, _ := asStr(vals[2])
+			pt := effPTStr == "1"
+			if pt {
+				effCM = 0
+			}
+			out[canon] = clusterCapacityView{
+				effectiveCM:     effCM,
+				passthrough:     pt,
+				debouncePending: pendStr == "1",
+				ok:              true,
+			}
+			continue
+		}
+		// Legacy pod compatibility: fall back to cm/passthrough if eff_cm is absent.
+		if cmStr, ok := asStr(vals[3]); ok {
+			cm, perr := strconv.Atoi(cmStr)
+			if perr != nil {
+				continue
+			}
+			ptStr, _ := asStr(vals[4])
+			pt := ptStr == "1"
+			if pt {
+				cm = 0
+			}
+			out[canon] = clusterCapacityView{
+				effectiveCM: cm,
+				passthrough: pt,
+				ok:          true,
+			}
+		}
+	}
+	return out
+}
+
+func runSyncMeta(ctx context.Context, rdb *redis.Client, model string, cm int, passthrough bool, ver int64, expectedCapEpoch int64, incomingCfgVer int64, slots map[int64]AllocatedSlot) (modelRedisSyncResult, error) {
 	if rdb == nil {
 		return modelRedisSyncResult{}, nil
 	}
@@ -729,8 +1014,8 @@ func runSyncMeta(ctx context.Context, rdb *redis.Client, model string, cm int, p
 	if passthrough {
 		ptArg = "1"
 	}
-	args := make([]any, 0, 5+2*len(activeIDs)+len(extraIDs))
-	args = append(args, cm, ptArg, ver, len(activeIDs))
+	args := make([]any, 0, 7+2*len(activeIDs)+len(extraIDs))
+	args = append(args, cm, ptArg, ver, expectedCapEpoch, incomingCfgVer, len(activeIDs))
 	for _, qid := range activeIDs {
 		args = append(args, strconv.FormatInt(qid, 10), slots[qid].RedisSpec())
 	}
@@ -742,6 +1027,20 @@ func runSyncMeta(ctx context.Context, rdb *redis.Client, model string, cm int, p
 	rawRes, err := syncMetaScript.Run(ctx, rdb, keys, args...).StringSlice()
 	if err != nil {
 		return modelRedisSyncResult{}, err
+	}
+	if len(rawRes) > 0 {
+		switch rawRes[0] {
+		case "stale_epoch":
+			return modelRedisSyncResult{staleEpoch: true}, nil
+		case "stale_cfg":
+			var storedCfg int64
+			if len(rawRes) > 1 {
+				storedCfg, _ = strconv.ParseInt(rawRes[1], 10, 64)
+			}
+			return modelRedisSyncResult{staleCfg: true, storedCfgVer: storedCfg}, nil
+		case "ok":
+			rawRes = rawRes[1:]
+		}
 	}
 	known := make([]int64, 0, len(rawRes))
 	for _, s := range rawRes {

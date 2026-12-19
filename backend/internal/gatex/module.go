@@ -1136,9 +1136,13 @@ func (m *Module) stopRouting(ctx context.Context) {
 func (m *Module) startQoS(ctx context.Context) {
 	m.QoS.Start(ctx)
 	service.SetGatexQoSAdmitter(newQoSAdmitterAdapter(m.QoS, m.Routing))
+	service.SetGatexQoSWaitingTotalHook(m.QoS.LiveWaitingTotal)
+	service.SetGatexAccountChangeHook(func(_ context.Context) { m.QoS.ScheduleChanged() })
 }
 
 func (m *Module) stopQoS(ctx context.Context) {
+	service.SetGatexAccountChangeHook(nil)
+	service.SetGatexQoSWaitingTotalHook(nil)
 	service.SetGatexQoSAdmitter(nil)
 	m.QoS.Stop(ctx)
 }

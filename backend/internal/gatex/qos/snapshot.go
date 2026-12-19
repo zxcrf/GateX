@@ -245,6 +245,7 @@ type Snapshot struct {
 	KeyBindings       map[int64]APIKeyBindingSnapshot
 	Models            map[string]*ModelSnapshot // lowercase canonical code -> model
 	ModelsByID        map[int64]*ModelSnapshot
+	CfgVer            int64
 	LoadedAt          time.Time
 }
 

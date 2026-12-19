@@ -115,6 +115,9 @@ func ProvideModule(
 	if err != nil {
 		return nil, err
 	}
+	if d := viper.GetDuration("gatex.qos.strong_sticky_wait_timeout"); d > 0 {
+		service.SetGatexStrongStickyWaitTimeout(d)
+	}
 	panel := servermiddleware.NewPanelRateLimiter(rdb, settings)
 	// Publication writes a composite group, which upstream refuses in simple
 	// mode: there the catalog stays read/write but cannot publish.

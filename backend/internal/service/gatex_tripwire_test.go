@@ -475,11 +475,13 @@ func TestGatexTripwire_HookMarkerTable(t *testing.T) {
 		"internal/handler/gemini_cached_contents_handler.go": 1, // + QoS 429 system log skip
 		"internal/handler/concurrency_error_response.go":     1,
 		// Unified routing engine & full-protocol execution telemetry across OpenAI and Gateway pipelines.
-		"internal/service/openai_account_scheduler.go":  7, // + GateX engine forces the advanced scheduler; soft sticky no longer short-circuits
-		"internal/service/gateway_scheduling.go":        4, // + engine bypass of layer 1.5 legacy sticky, Gatex routing invocation, skip account wait, fail-open account slot acquire
-		"internal/service/openai_gateway_scheduling.go": 2, // fail-open account slot acquire + transient DB recheck snapshot fallback
-		"internal/service/openai_gateway_usage.go":      3, // passthrough usage + routing health telemetry before simple-mode early return
-		"internal/service/ops_upstream_context.go":      1,
+		"internal/service/openai_account_scheduler.go":    10, // + GateX engine forces the advanced scheduler; soft sticky no longer short-circuits; QoS skip/strong-sticky timeout cap
+		"internal/service/gateway_scheduling.go":          8,  // + engine bypass of layer 1.5 legacy sticky, Gatex routing invocation, skip account wait (all paths), fail-open account slot acquire
+		"internal/service/openai_gateway_scheduling.go":   5,  // fail-open account slot acquire + transient DB recheck snapshot fallback + QoS skip account wait (non-batch/L1/L3)
+		"internal/service/openai_ws_forwarder_support.go": 1,  // QoS strong-sticky wait timeout cap
+		"internal/service/ops_metrics_collector.go":       1,  // QoS live waiting total aggregated into concurrency_queue_depth
+		"internal/service/openai_gateway_usage.go":        3,  // passthrough usage + routing health telemetry before simple-mode early return
+		"internal/service/ops_upstream_context.go":        1,
 		// Stream truth (gatex_stream_truth.go): the first token is the first output frame, and a stream
 		// the upstream left silent until the client gave up is an upstream failure, not a success.
 		"internal/service/openai_gateway_chat_completions_raw.go": 3,
@@ -551,8 +553,8 @@ func TestGatexTripwire_HookMarkerTable(t *testing.T) {
 		"internal/service/ratelimit_command_code.go":                3,
 		"internal/service/ratelimit_service_ollama_429.go":          2,
 		"internal/service/token_refresh_service.go":                 1,
-		"internal/repository/account_repo.go":                       15,
-		"internal/repository/temp_unsched_cache.go":                 2, // the third mention is inside the Lua script
+		"internal/repository/account_repo.go":                       19, // +4 QoS account change hooks (sync/delete/bulk/auto-pause)
+		"internal/repository/temp_unsched_cache.go":                 2,  // the third mention is inside the Lua script
 		"internal/repository/gatex_auto_pause.go":                   2,
 	}
 	got := map[string]int{}

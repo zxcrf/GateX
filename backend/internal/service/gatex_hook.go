@@ -654,6 +654,49 @@ func LoadGatexQoSAdmitter() GatexQoSAdmitter {
 	return nil
 }
 
+type gatexQoSWaitingTotalBox struct{ fn func(context.Context) int64 }
+
+var gatexQoSWaitingTotalFn atomic.Pointer[gatexQoSWaitingTotalBox]
+
+// SetGatexQoSWaitingTotalHook installs a best-effort provider returning the
+// cluster-wide live waiter total across published QoS models.
+func SetGatexQoSWaitingTotalHook(fn func(context.Context) int64) {
+	if fn == nil {
+		gatexQoSWaitingTotalFn.Store(nil)
+		return
+	}
+	gatexQoSWaitingTotalFn.Store(&gatexQoSWaitingTotalBox{fn: fn})
+}
+
+func gatexQoSWaitingTotal(ctx context.Context) int64 {
+	if b := gatexQoSWaitingTotalFn.Load(); b != nil && b.fn != nil {
+		return b.fn(ctx)
+	}
+	return 0
+}
+
+type gatexAccountChangeBox struct{ fn func(context.Context) }
+
+var gatexAccountChangeFn atomic.Pointer[gatexAccountChangeBox]
+
+// SetGatexAccountChangeHook installs an async listener notified when upstream
+// account availability changes in the repository layer.
+func SetGatexAccountChangeHook(fn func(context.Context)) {
+	if fn == nil {
+		gatexAccountChangeFn.Store(nil)
+		return
+	}
+	gatexAccountChangeFn.Store(&gatexAccountChangeBox{fn: fn})
+}
+
+// NotifyGatexAccountChanged signals installed listeners that an upstream account's
+// schedulable or rate-limit state changed (excluding observation-only updates).
+func NotifyGatexAccountChanged(ctx context.Context) {
+	if b := gatexAccountChangeFn.Load(); b != nil && b.fn != nil {
+		b.fn(ctx)
+	}
+}
+
 // GatexRoutingCandidate describes one schedulable upstream account passed into
 // GatexRoutingEngine.RankCandidates.
 type GatexRoutingCandidate struct {

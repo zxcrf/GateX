@@ -10,12 +10,48 @@ import (
 	"time"
 )
 
-const gatexAccountSlotAcquireTimeout = 200 * time.Millisecond
+const (
+	gatexAccountSlotAcquireTimeout      = 200 * time.Millisecond
+	gatexStrongStickyWaitTimeoutDefault = 3 * time.Second
+	gatexStrongStickyWaitTimeoutMin     = 3 * time.Second
+	gatexStrongStickyWaitTimeoutMax     = 5 * time.Second
+)
 
 var (
 	gatexAccountSlotFailOpenWarnAt   atomic.Int64
 	gatexAccountSlotFailOpenWarnSkip atomic.Int64
+	gatexStrongStickyWaitTimeoutNs   atomic.Int64
 )
+
+// SetGatexStrongStickyWaitTimeout sets the bounded single-account wait cap
+// used for non-escapable strong-sticky requests while QoS is enforced.
+// Values <= 0 restore the default (3s); positive values are clamped to [3s, 5s].
+func SetGatexStrongStickyWaitTimeout(d time.Duration) {
+	if d <= 0 {
+		gatexStrongStickyWaitTimeoutNs.Store(int64(gatexStrongStickyWaitTimeoutDefault))
+		return
+	}
+	if d < gatexStrongStickyWaitTimeoutMin {
+		d = gatexStrongStickyWaitTimeoutMin
+	} else if d > gatexStrongStickyWaitTimeoutMax {
+		d = gatexStrongStickyWaitTimeoutMax
+	}
+	gatexStrongStickyWaitTimeoutNs.Store(int64(d))
+}
+
+func gatexStrongStickyWaitTimeout(ctx context.Context, configured time.Duration) time.Duration {
+	if !gatexShouldSkipPerAccountWait(ctx) {
+		return configured
+	}
+	limit := time.Duration(gatexStrongStickyWaitTimeoutNs.Load())
+	if limit <= 0 {
+		limit = gatexStrongStickyWaitTimeoutDefault
+	}
+	if configured > 0 && configured < limit {
+		return configured
+	}
+	return limit
+}
 
 func gatexWarnAccountSlotFailOpen(accountID int64, err error) {
 	nowUnix := time.Now().Unix()

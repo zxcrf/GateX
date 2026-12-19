@@ -65,6 +65,7 @@ const (
 	DefaultRefreshInterval           = 10 * time.Second
 	DefaultCapacityReconcileInterval = 5 * time.Second
 	DefaultCapacityUpDebounce        = 30 * time.Second
+	DefaultChangeDebounce            = 250 * time.Millisecond
 )
 
 var (
@@ -240,21 +241,22 @@ type UserVIPState struct {
 
 // ModelOverrideEntry represents one queue's custom quota on a specific model.
 type ModelOverrideEntry struct {
-	QueueID        int64  `json:"queue_id"`
-	QueueCode      string `json:"queue_code"`
-	QueueName      string `json:"queue_name"`
-	Priority       int    `json:"priority"`
-	IsDefault      bool   `json:"is_default"`
-	MinPct         int    `json:"min_pct"`
-	MaxPct         int    `json:"max_pct"`
-	EffectiveMin   int    `json:"effective_min_slots"`
-	EffectiveMax   int    `json:"effective_max_slots"`
-	GlobalMinPct   int    `json:"global_min_pct"`
-	GlobalMaxPct   int    `json:"global_max_pct"`
-	HardReserve    bool   `json:"hard_reserve"`
-	PerKeyMax      int    `json:"per_key_max"`
-	MaxWaitSeconds int    `json:"max_wait_seconds"`
-	OverflowMode   string `json:"overflow_mode"`
+	QueueID               int64  `json:"queue_id"`
+	QueueCode             string `json:"queue_code"`
+	QueueName             string `json:"queue_name"`
+	Priority              int    `json:"priority"`
+	IsDefault             bool   `json:"is_default"`
+	MinPct                int    `json:"min_pct"`
+	MaxPct                int    `json:"max_pct"`
+	EffectiveMin          int    `json:"effective_min_slots"`
+	EffectiveMax          int    `json:"effective_max_slots"`
+	GlobalMinPct          int    `json:"global_min_pct"`
+	GlobalMaxPct          int    `json:"global_max_pct"`
+	HardReserve           bool   `json:"hard_reserve"`
+	HardReserveConfigured bool   `json:"hard_reserve_configured"`
+	PerKeyMax             int    `json:"per_key_max"`
+	MaxWaitSeconds        int    `json:"max_wait_seconds"`
+	OverflowMode          string `json:"overflow_mode"`
 }
 
 // ModelPrimarySourceCapacity shows each enabled primary source's concurrency contribution.
@@ -295,6 +297,7 @@ type QueueMetrics struct {
 	MinSlots                int     `json:"min_slots"`
 	MaxSlots                int     `json:"max_slots"`
 	HardReserve             bool    `json:"hard_reserve"`
+	HardReserveConfigured   bool    `json:"hard_reserve_configured"`
 	Inflight                int64   `json:"inflight"`
 	Waiting                 int64   `json:"waiting"`
 	AdmittedTotal           int64   `json:"admitted_total"`
