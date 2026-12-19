@@ -123,7 +123,7 @@ func TestQoSEndpointsValidationAndTeamIsolation(t *testing.T) {
 	mock.ExpectQuery(`SELECT id, code, name`).WillReturnRows(sqlmock.NewRows([]string{
 		"id", "code", "name", "description", "template_id",
 		"priority", "max_wait_seconds", "overflow_mode", "min_pct", "max_pct", "hard_reserve",
-		"per_key_max", "routing_policy_id",
+		"per_key_max", "per_user_max", "wait_depth_mode", "wait_depth_value", "group_tag", "routing_policy_id",
 		"profile_isl", "profile_osl", "profile_cache_hit_pct", "enabled", "is_default",
 		"created_at", "updated_at",
 	}))
@@ -131,7 +131,7 @@ func TestQoSEndpointsValidationAndTeamIsolation(t *testing.T) {
 	mock.ExpectQuery(`SELECT native_user_id, gatex_user_id, team_id FROM gatex_members`).WillReturnRows(sqlmock.NewRows([]string{"native_user_id", "gatex_user_id", "team_id"}))
 	mock.ExpectQuery(`SELECT api_key_id, queue_id`).WillReturnRows(sqlmock.NewRows([]string{"api_key_id", "queue_id", "is_vip", "per_key_max_override", "routing_policy_id"}))
 	mock.ExpectQuery(`SELECT id, code, status, capped_cm`).WillReturnRows(sqlmock.NewRows([]string{"id", "code", "status", "capped_cm", "qos_mode", "qos_override_enabled", "row_version", "published_version_id"}))
-	mock.ExpectQuery(`SELECT model_id, queue_id`).WillReturnRows(sqlmock.NewRows([]string{"model_id", "queue_id", "min_pct", "max_pct"}))
+	mock.ExpectQuery(`SELECT model_id, queue_id`).WillReturnRows(sqlmock.NewRows([]string{"model_id", "queue_id", "min_pct", "max_pct", "wait_depth_mode", "wait_depth_value"}))
 	mock.ExpectCommit()
 
 	reqVIP := httptest.NewRequest(http.MethodPatch, "/admin/users/9/vip", strings.NewReader(`{"is_vip":true}`))
@@ -159,14 +159,27 @@ func TestQoSEndpointsValidationAndTeamIsolation(t *testing.T) {
 		},
 	}
 	mock.ExpectQuery(`FROM api_keys k`).WithArgs(int64(42)).WillReturnRows(
-		sqlmock.NewRows([]string{"id", "name", "masked", "status", "qid", "qcode", "qname", "priority", "is_default", "is_vip", "per_key_max"}).
-			AddRow(int64(501), "k-team-a", "sk-***a1", "active", int64(1), "default", "default 默认队列", 3, true, false, 0),
+		sqlmock.NewRows([]string{"id", "name", "masked", "status", "qid", "qcode", "qname", "priority", "is_default", "is_vip", "per_key_max", "per_user_max"}).
+			AddRow(int64(501), "k-team-a", "sk-***a1", "active", int64(1), "default", "default 默认队列", 3, true, false, 0, 0),
 	)
 	wTeamOK := httptest.NewRecorder()
 	router.ServeHTTP(wTeamOK, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/team/qos/summary?team_id=%d", 999), nil))
 	require.Equal(t, http.StatusOK, wTeamOK.Code)
 	require.Contains(t, wTeamOK.Body.String(), `"team_id":42`)
 	require.Contains(t, wTeamOK.Body.String(), `"k-team-a"`)
+
+	// 6. POST /admin/qos/queues rejects max_wait_seconds > 300 and oversized group_tag.
+	reqWait301 := httptest.NewRequest(http.MethodPost, "/admin/qos/queues", strings.NewReader(`{"code":"q301","name":"q301","priority":2,"max_wait_seconds":301,"overflow_mode":"retry_pool","min_pct":0,"max_pct":50}`))
+	reqWait301.Header.Set("Content-Type", "application/json")
+	wWait301 := httptest.NewRecorder()
+	router.ServeHTTP(wWait301, reqWait301)
+	require.Equal(t, http.StatusBadRequest, wWait301.Code)
+
+	reqLongTag := httptest.NewRequest(http.MethodPost, "/admin/qos/queues", strings.NewReader(`{"code":"qtag","name":"qtag","priority":2,"max_wait_seconds":10,"overflow_mode":"retry_pool","min_pct":0,"max_pct":50,"group_tag":"`+strings.Repeat("a", 65)+`"}`))
+	reqLongTag.Header.Set("Content-Type", "application/json")
+	wLongTag := httptest.NewRecorder()
+	router.ServeHTTP(wLongTag, reqLongTag)
+	require.Equal(t, http.StatusBadRequest, wLongTag.Code)
 
 	require.NoError(t, mock.ExpectationsWereMet())
 }

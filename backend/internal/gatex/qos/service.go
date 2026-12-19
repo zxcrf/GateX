@@ -728,10 +728,20 @@ func (s *Service) GetModelCapacityDetail(ctx context.Context, modelID int64) (*M
 			continue
 		}
 		minPct, maxPct := q.MinPct, q.MaxPct
+		globalWDMode, globalWDVal := NormalizeWaitDepth(q.WaitDepthMode, q.WaitDepthValue)
+		var ovWDMode *string
+		var ovWDVal *int
+		effWDMode, effWDVal := globalWDMode, globalWDVal
 		if ms.QoSOverrideEnabled {
 			if ov, ok := ms.Overrides[q.ID]; ok {
 				minPct = ov.MinPct
 				maxPct = ov.MaxPct
+				if ov.WaitDepthMode != nil && ov.WaitDepthValue != nil {
+					m, v := NormalizeWaitDepth(*ov.WaitDepthMode, *ov.WaitDepthValue)
+					ovWDMode = &m
+					ovWDVal = &v
+					effWDMode, effWDVal = m, v
+				}
 			} else if !q.IsDefault {
 				minPct = 0
 				maxPct = q.MaxPct
@@ -739,22 +749,30 @@ func (s *Service) GetModelCapacityDetail(ctx context.Context, modelID int64) (*M
 		}
 		a := alloc[q.ID]
 		allocs = append(allocs, ModelOverrideEntry{
-			QueueID:               q.ID,
-			QueueCode:             q.Code,
-			QueueName:             q.Name,
-			Priority:              q.Priority,
-			IsDefault:             q.IsDefault,
-			MinPct:                minPct,
-			MaxPct:                maxPct,
-			EffectiveMin:          a.MinSlots,
-			EffectiveMax:          a.MaxSlots,
-			GlobalMinPct:          q.MinPct,
-			GlobalMaxPct:          q.MaxPct,
-			HardReserve:           a.HardReserve,
-			HardReserveConfigured: q.HardReserve,
-			PerKeyMax:             q.PerKeyMax,
-			MaxWaitSeconds:        q.MaxWaitSeconds,
-			OverflowMode:          q.OverflowMode,
+			QueueID:                 q.ID,
+			QueueCode:               q.Code,
+			QueueName:               q.Name,
+			Priority:                q.Priority,
+			IsDefault:               q.IsDefault,
+			MinPct:                  minPct,
+			MaxPct:                  maxPct,
+			EffectiveMin:            a.MinSlots,
+			EffectiveMax:            a.MaxSlots,
+			GlobalMinPct:            q.MinPct,
+			GlobalMaxPct:            q.MaxPct,
+			HardReserve:             a.HardReserve,
+			HardReserveConfigured:   q.HardReserve,
+			WaitDepthMode:           ovWDMode,
+			WaitDepthValue:          ovWDVal,
+			GlobalWaitDepthMode:     globalWDMode,
+			GlobalWaitDepthValue:    globalWDVal,
+			EffectiveWaitDepthMode:  effWDMode,
+			EffectiveWaitDepthValue: effWDVal,
+			EffectiveWaitDepth:      a.WaitDepth,
+			PerKeyMax:               q.PerKeyMax,
+			PerUserMax:              q.PerUserMax,
+			MaxWaitSeconds:          q.MaxWaitSeconds,
+			OverflowMode:            q.OverflowMode,
 		})
 	}
 	return &ModelCapacityDetail{
@@ -988,6 +1006,10 @@ func (s *Service) Metrics(ctx context.Context) MetricsSnapshot {
 				MaxPct:                  maxPct,
 				MinSlots:                a.MinSlots,
 				MaxSlots:                a.MaxSlots,
+				MaxWaitDepth:            a.WaitDepth,
+				OverflowMode:            q.OverflowMode,
+				PerUserMax:              q.PerUserMax,
+				GroupTag:                q.GroupTag,
 				HardReserve:             a.HardReserve,
 				HardReserveConfigured:   q.HardReserve,
 				Inflight:                live[0],

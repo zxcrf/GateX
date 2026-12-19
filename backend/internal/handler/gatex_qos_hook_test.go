@@ -354,6 +354,9 @@ func TestConcurrencyErrorResponseAndOpsClassifier_QoS(t *testing.T) {
 	}{
 		{service.GatexQoSCodeTimeout, http.StatusTooManyRequests, "rate_limit_error"},
 		{service.GatexQoSCodeQueueFull, http.StatusTooManyRequests, "rate_limit_error"},
+		{service.GatexQoSCodeFailFast, http.StatusTooManyRequests, "rate_limit_error"},
+		{service.GatexQoSCodeKeyLimit, http.StatusTooManyRequests, "rate_limit_error"},
+		{service.GatexQoSCodeUserLimit, http.StatusTooManyRequests, "rate_limit_error"},
 		{service.GatexQoSCodeNoCapacity, http.StatusServiceUnavailable, "api_error"},
 	}
 	for _, tc := range cases {
@@ -1044,6 +1047,25 @@ func TestGatexQoSErrorFolder_ZeroBlindSpotAndNonQoSUntouched(t *testing.T) {
 			require.Equal(t, int64(0), folded)
 		}
 	}
+
+	// New Phase 2 Milestone 1 QoS 429 codes must also be recognized as foldable.
+	for _, c := range []string{service.GatexQoSCodeFailFast, service.GatexQoSCodeKeyLimit, service.GatexQoSCodeUserLimit} {
+		require.True(t, isFoldableQoS429(http.StatusTooManyRequests, c, ""), c)
+	}
+	for _, path := range []string{"shadow_fail_fast", "shadow_user_would_block"} {
+		tone, _, summary := gatexStage3PathStyle(path, nil)
+		require.Equal(t, "warn", tone, path)
+		require.NotEqual(t, "准入放行", summary, path)
+	}
+	toneFF, _, summaryFF := gatexStage3PathStyle("rejected_fail_fast", errors.New("boom"))
+	require.Equal(t, "err", toneFF)
+	require.Contains(t, summaryFF, "429")
+	toneK, _, summaryK := gatexStage3PathStyle("rejected_l1_key_limit", errors.New("boom"))
+	require.Equal(t, "err", toneK)
+	require.Contains(t, summaryK, "Key")
+	toneU, _, summaryU := gatexStage3PathStyle("rejected_l1_user_limit", errors.New("boom"))
+	require.Equal(t, "err", toneU)
+	require.Contains(t, summaryU, "用户")
 }
 
 func TestGatexLogUserSlotAcquireFailed_SkipsOpsSystemLogOnCanceled(t *testing.T) {

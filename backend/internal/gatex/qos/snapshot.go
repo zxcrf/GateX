@@ -15,10 +15,12 @@ type APIKeyBindingSnapshot struct {
 	RoutingPolicyID   *int64
 }
 
-// OverrideQuota stores per-model percentages for one queue.
+// OverrideQuota stores per-model percentages and optional nullable wait depth overrides for one queue.
 type OverrideQuota struct {
-	MinPct int
-	MaxPct int
+	MinPct         int
+	MaxPct         int
+	WaitDepthMode  *string
+	WaitDepthValue *int
 }
 
 // ModelPrimarySourceState stores a primary source's concurrency & health columns
@@ -304,10 +306,14 @@ func (s *Snapshot) ResolveEffectiveContext(nativeUserID, apiKeyID, defaultRoutin
 	}
 
 	var out EffectiveContext
+	if nativeUserID > 0 {
+		out.GatexUserID = s.NativeToGatexUser[nativeUserID]
+	}
 	if q != nil {
 		out.QueueID = q.ID
 		out.QueueCode = q.Code
 		out.PerKeyMax = q.PerKeyMax
+		out.PerUserMax = q.PerUserMax
 	}
 	if hasBind && keyBind.PerKeyMaxOverride != nil {
 		out.PerKeyMax = *keyBind.PerKeyMaxOverride
@@ -315,10 +321,8 @@ func (s *Snapshot) ResolveEffectiveContext(nativeUserID, apiKeyID, defaultRoutin
 
 	// VIP = gatex_users.is_vip || gatex_api_key_qos_bindings.is_vip
 	isVIP := hasBind && keyBind.IsVIP
-	if !isVIP && nativeUserID > 0 {
-		if gid := s.NativeToGatexUser[nativeUserID]; gid > 0 && s.UserVIPs[gid] {
-			isVIP = true
-		}
+	if !isVIP && out.GatexUserID > 0 && s.UserVIPs[out.GatexUserID] {
+		isVIP = true
 	}
 	out.IsVIP = isVIP
 
@@ -346,10 +350,14 @@ func (s *Snapshot) SlotSpecsForModel(m *ModelSnapshot) []SlotSpec {
 			continue
 		}
 		minPct, maxPct := q.MinPct, q.MaxPct
+		wdMode, wdVal := NormalizeWaitDepth(q.WaitDepthMode, q.WaitDepthValue)
 		if m != nil && m.QoSOverrideEnabled {
 			if ov, ok := m.Overrides[q.ID]; ok {
 				minPct = ov.MinPct
 				maxPct = ov.MaxPct
+				if ov.WaitDepthMode != nil && ov.WaitDepthValue != nil {
+					wdMode, wdVal = NormalizeWaitDepth(*ov.WaitDepthMode, *ov.WaitDepthValue)
+				}
 			} else if !q.IsDefault {
 				minPct = 0
 				maxPct = q.MaxPct
@@ -361,6 +369,8 @@ func (s *Snapshot) SlotSpecsForModel(m *ModelSnapshot) []SlotSpec {
 			MinPct:         minPct,
 			MaxPct:         maxPct,
 			MaxWaitSeconds: q.MaxWaitSeconds,
+			WaitDepthMode:  wdMode,
+			WaitDepthValue: wdVal,
 			OverflowMode:   q.OverflowMode,
 			HardReserve:    q.HardReserve,
 			PerKeyMax:      q.PerKeyMax,

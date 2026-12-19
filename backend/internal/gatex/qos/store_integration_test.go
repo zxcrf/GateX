@@ -23,7 +23,7 @@ func TestQoS_MigrationsConcurrentBalanceAndModelOverrideSync(t *testing.T) {
 	// Migrations gatex_0029, gatex_0031, gatex_0033 and gatex_0034 (QoS) must be safe to re-run idempotently,
 	// even after renaming the default queue / templates or deleting a preset template.
 	// (gatex_0030 no longer runs: gatex_users is a view since gatex_0033_shared_identity.)
-	for _, fname := range []string{"gatex_0029_routing_and_catalog_sources.sql", "gatex_0031_qos_relax_max_wait.sql", "gatex_0033_qos_billing_multiplier.sql", "gatex_0034_qos_queue_code_case.sql"} {
+	for _, fname := range []string{"gatex_0029_routing_and_catalog_sources.sql", "gatex_0031_qos_relax_max_wait.sql", "gatex_0033_qos_billing_multiplier.sql", "gatex_0034_qos_queue_code_case.sql", "gatex_0042_qos_v2.sql"} {
 		_, err := db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE filename = $1`, fname)
 		require.NoError(t, err)
 	}
@@ -46,6 +46,14 @@ func TestQoS_MigrationsConcurrentBalanceAndModelOverrideSync(t *testing.T) {
 	tpls, err := svc.ListTemplates(ctx)
 	require.NoError(t, err)
 	require.Len(t, tpls, 4)
+	for _, tpl := range tpls {
+		if tpl.Code == "batch" && tpl.IsBuiltin {
+			require.Equal(t, OverflowRetryPool, tpl.DefaultOverflowMode)
+		}
+		require.Equal(t, WaitDepthModePct, tpl.DefaultWaitDepthMode)
+		require.Equal(t, 50, tpl.DefaultWaitDepthValue)
+		require.Equal(t, 0, tpl.DefaultPerUserMax)
+	}
 
 	// Built-in default queue allows renaming code/name while keeping status/delete/min_pct locked.
 	renamedCode := "tier1"
@@ -314,5 +322,68 @@ func TestQoS_QueueCodeKeepsCaseAndIsUniqueIgnoringCase(t *testing.T) {
 	for _, bad := range []string{"Tier 1!", " Tier", "Tier  2", "1 Tier"} {
 		_, err = db.ExecContext(ctx, `UPDATE gatex_qos_queues SET code = $2 WHERE id = $1`, q.ID, bad)
 		require.Error(t, err, bad)
+	}
+}
+
+func TestQoS_Phase2V2WaitDepthPreTruncateAndOverrideInheritance(t *testing.T) {
+	db := testharness.New(t)
+	ctx := context.Background()
+	svc := New(db.DB, nil, Options{})
+
+	// Simulate legacy row > 300 before re-applying gatex_0042_qos_v2.sql.
+	_, err := db.ExecContext(ctx, `ALTER TABLE gatex_qos_queues DROP CONSTRAINT IF EXISTS gatex_qos_queues_max_wait_seconds_check`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `ALTER TABLE gatex_qos_queues ADD CONSTRAINT gatex_qos_queues_max_wait_seconds_check CHECK (max_wait_seconds >= 1)`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `UPDATE gatex_qos_queues SET max_wait_seconds = 600 WHERE is_default`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE filename = 'gatex_0042_qos_v2.sql'`)
+	require.NoError(t, err)
+	require.NoError(t, repository.ApplyMigrations(ctx, db.DB))
+
+	qs, err := svc.ListQueues(ctx)
+	require.NoError(t, err)
+	require.Len(t, qs, 1)
+	require.Equal(t, 300, qs[0].MaxWaitSeconds)
+	defaultID := qs[0].ID
+
+	// Create queue with wait depth fixed=5, per_user_max=6, group_tag="研发部".
+	wdVal := 5
+	custom, err := svc.CreateQueue(ctx, 0, CreateQueueInput{
+		Code: "rd_rt", Name: "研发实时", Priority: 1, MaxWaitSeconds: 10,
+		WaitDepthMode: WaitDepthModeFixed, WaitDepthValue: &wdVal,
+		OverflowMode: OverflowRetryPool, MinPct: 40, MaxPct: 80,
+		PerUserMax: 6, GroupTag: "研发部",
+	})
+	require.NoError(t, err)
+	require.Equal(t, WaitDepthModeFixed, custom.WaitDepthMode)
+	require.Equal(t, 5, custom.WaitDepthValue)
+	require.Equal(t, 6, custom.PerUserMax)
+	require.Equal(t, "研发部", custom.GroupTag)
+
+	// Per-model override: omit wait depth for custom (inherit global fixed=5), override default to fixed=2.
+	var modelID int64
+	require.NoError(t, db.QueryRowContext(ctx, `
+INSERT INTO gatex_models (code, platform, status, access, qos_override_enabled)
+VALUES ('v2-model', 'openai', 'draft', 'all', TRUE) RETURNING id`).Scan(&modelID))
+	defMode, defVal := WaitDepthModeFixed, 2
+	detail, err := svc.SetModelOverrides(ctx, modelID, SetModelOverridesInput{
+		RowVersion: 1, QoSOverrideEnabled: true,
+		Overrides: []ModelOverrideInput{
+			{QueueID: custom.ID, MinPct: 50, MaxPct: 90},
+			{QueueID: defaultID, MinPct: 50, MaxPct: 100, WaitDepthMode: &defMode, WaitDepthValue: &defVal},
+		},
+	})
+	require.NoError(t, err)
+	for _, a := range detail.Allocations {
+		if a.QueueID == custom.ID {
+			require.Nil(t, a.WaitDepthMode)
+			require.Equal(t, WaitDepthModeFixed, a.EffectiveWaitDepthMode)
+			require.Equal(t, 5, a.EffectiveWaitDepthValue)
+		} else if a.QueueID == defaultID {
+			require.NotNil(t, a.WaitDepthMode)
+			require.Equal(t, WaitDepthModeFixed, *a.WaitDepthMode)
+			require.Equal(t, 2, *a.WaitDepthValue)
+		}
 	}
 }

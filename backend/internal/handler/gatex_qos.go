@@ -96,10 +96,14 @@ func gatexStage3PathStyle(path string, err error) (tone, pathTone, summaryPrefix
 		switch path {
 		case "rejected_queue_full":
 			return "err", "red", "队列已满拒载（429）"
+		case "rejected_fail_fast":
+			return "err", "red", "满额快速拒载（429）"
 		case "rejected_zero_capacity":
 			return "err", "red", "无健康容量拒载（503）"
-		case "rejected_l1_busy":
+		case "rejected_l1_busy", "rejected_l1_key_limit":
 			return "err", "red", "单 Key 并发达上限（429）"
+		case "rejected_l1_user_limit":
+			return "err", "red", "单用户并发达上限（429）"
 		case "rejected_busy":
 			return "err", "red", "并发繁忙拒载（429）"
 		case "rejected_timeout":
@@ -123,7 +127,7 @@ func gatexStage3PathStyle(path string, err error) (tone, pathTone, summaryPrefix
 		return "warn", "amber", "主池满载切备源"
 	case "fail_open_degraded":
 		return "warn", "amber", "Redis 异常降级直通"
-	case "shadow_would_wait", "shadow_queue_full", "shadow_zero_capacity", "shadow_key_would_block", "shadow_error":
+	case "shadow_would_wait", "shadow_queue_full", "shadow_fail_fast", "shadow_zero_capacity", "shadow_key_would_block", "shadow_user_would_block", "shadow_error":
 		return "warn", "amber", "观察模式命中阈值（未拦截）"
 	default:
 		return "ok", "green", "准入放行"

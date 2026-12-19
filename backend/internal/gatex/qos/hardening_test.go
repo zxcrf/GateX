@@ -20,7 +20,7 @@ import (
 func TestHardening_ParallelDeepQueueDrain(t *testing.T) {
 	svc, _, rdb := newTestQoSRedis(t, Options{WakeupPollInterval: 20 * time.Millisecond})
 	queues := []*Queue{
-		{ID: 1, Code: "default", Name: "default", Priority: 3, MaxWaitSeconds: 5, OverflowMode: OverflowFailFast, MinPct: 100, MaxPct: 100, Enabled: true, IsDefault: true},
+		{ID: 1, Code: "default", Name: "default", Priority: 3, MaxWaitSeconds: 5, OverflowMode: OverflowRetryPool, MinPct: 100, MaxPct: 100, WaitDepthMode: WaitDepthModeFixed, WaitDepthValue: 64, Enabled: true, IsDefault: true},
 	}
 	snap := makeTestSnapshot(ModeEnforce, queues, "high-qps", 64, false)
 	require.NoError(t, svc.ReplaceSnapshotForTest(context.Background(), snap))
@@ -101,7 +101,7 @@ func TestHardening_DeadHeadAutoEvictionAndLiveWaiterHeartbeat(t *testing.T) {
 		AdmitTimeout:       200 * time.Millisecond,
 	})
 	queues := []*Queue{
-		{ID: 1, Code: "default", Name: "default", Priority: 3, MaxWaitSeconds: 2, OverflowMode: OverflowFailFast, MinPct: 100, MaxPct: 100, Enabled: true, IsDefault: true},
+		{ID: 1, Code: "default", Name: "default", Priority: 3, MaxWaitSeconds: 2, OverflowMode: OverflowRetryPool, MinPct: 100, MaxPct: 100, WaitDepthMode: WaitDepthModeFixed, WaitDepthValue: 4, Enabled: true, IsDefault: true},
 	}
 	snap := makeTestSnapshot(ModeEnforce, queues, "jitter-m", 1, false)
 	require.NoError(t, svc.ReplaceSnapshotForTest(context.Background(), snap))
@@ -168,10 +168,10 @@ func TestHardening_FailOpenSetsDegradedAndGhostWaitersSweepOnMetrics(t *testing.
 	res.Release()
 }
 
-func TestHardening_PerKeyWaitCapAndReleaseWakeup(t *testing.T) {
+func TestHardening_PerKeyLimitRejectsImmediatelyWithoutLocalWait(t *testing.T) {
 	svc, _, _ := newTestQoSRedis(t, Options{WakeupPollInterval: 20 * time.Millisecond})
 	queues := []*Queue{
-		{ID: 1, Code: "limited", Name: "limited", Priority: 3, MaxWaitSeconds: 5, OverflowMode: OverflowFailFast, MinPct: 100, MaxPct: 100, PerKeyMax: 2, Enabled: true, IsDefault: true},
+		{ID: 1, Code: "limited", Name: "limited", Priority: 3, MaxWaitSeconds: 5, OverflowMode: OverflowRetryPool, MinPct: 100, MaxPct: 100, PerKeyMax: 2, Enabled: true, IsDefault: true},
 	}
 	snap := makeTestSnapshot(ModeEnforce, queues, "key-m", 100, false)
 	snap.KeyBindings[99] = APIKeyBindingSnapshot{QueueID: &queues[0].ID}
@@ -183,47 +183,20 @@ func TestHardening_PerKeyWaitCapAndReleaseWakeup(t *testing.T) {
 	h2, err := svc.Admit(context.Background(), AdmitRequest{NativeUserID: 2, APIKeyID: 99, ModelCode: "key-m"})
 	require.NoError(t, err)
 
-	// Fill local per-key wait cap (min=16 when 2*per_key_max < 16).
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	var waiterWG sync.WaitGroup
-	var wokenAdmit atomic.Int64
-	for i := 0; i < 16; i++ {
-		waiterWG.Add(1)
-		go func(idx int) {
-			defer waiterWG.Done()
-			r, aerr := svc.Admit(ctx, AdmitRequest{NativeUserID: int64(10 + idx), APIKeyID: 99, ModelCode: "key-m"})
-			if aerr == nil {
-				wokenAdmit.Add(1)
-				if r.Release != nil {
-					r.Release()
-				}
-			}
-		}(i)
-	}
-	require.Eventually(t, func() bool {
-		svc.wakeup.mu.Lock()
-		n := len(svc.wakeup.keyWaiters[99])
-		svc.wakeup.mu.Unlock()
-		return n == 16
-	}, 2*time.Second, 5*time.Millisecond)
-
-	// 17th waiter rejects fast with ErrKindQueueFull (no 5s spin-polling stall).
+	// 3rd request rejects immediately with ErrKindKeyLimitExceeded (no local L1 queueing).
 	t0 := time.Now()
 	_, errCap := svc.Admit(context.Background(), AdmitRequest{NativeUserID: 999, APIKeyID: 99, ModelCode: "key-m"})
 	require.Less(t, time.Since(t0), 100*time.Millisecond)
 	var ae *AdmitError
 	require.True(t, errors.As(errCap, &ae))
-	require.Equal(t, ErrKindQueueFull, ae.Kind)
+	require.Equal(t, ErrKindKeyLimitExceeded, ae.Kind)
 
-	// Releasing h1 and h2 wakes queued waiters quickly.
+	// Releasing h1 immediately frees capacity for the next request.
 	h1.Release()
+	h3, err := svc.Admit(context.Background(), AdmitRequest{NativeUserID: 3, APIKeyID: 99, ModelCode: "key-m"})
+	require.NoError(t, err)
+	h3.Release()
 	h2.Release()
-	require.Eventually(t, func() bool {
-		return wokenAdmit.Load() >= 2
-	}, 300*time.Millisecond, 5*time.Millisecond)
-	cancel()
-	waiterWG.Wait()
 }
 
 func TestHardening_MetricsBatch76ModelsAndCacheCoalescing(t *testing.T) {
@@ -233,7 +206,7 @@ func TestHardening_MetricsBatch76ModelsAndCacheCoalescing(t *testing.T) {
 		Now:             func() time.Time { return now },
 	})
 	queues := []*Queue{
-		{ID: 1, Code: "default", Name: "default", Priority: 3, MaxWaitSeconds: 5, OverflowMode: OverflowFailFast, MinPct: 100, MaxPct: 100, Enabled: true, IsDefault: true},
+		{ID: 1, Code: "default", Name: "default", Priority: 3, MaxWaitSeconds: 5, OverflowMode: OverflowRetryPool, MinPct: 100, MaxPct: 100, WaitDepthMode: WaitDepthModeFixed, WaitDepthValue: 64, Enabled: true, IsDefault: true},
 	}
 	snap := makeTestSnapshot(ModeEnforce, queues, "m-00", 10, false)
 	for i := 1; i < 76; i++ {

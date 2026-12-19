@@ -48,12 +48,21 @@ func wakeupChannel(model string) string {
 	return "qos:wakeup:" + canonicalModelKeyPart(model)
 }
 
-func keyWakeupChannel(apiKeyID int64) string {
-	return "qos:keywake:" + strconv.FormatInt(apiKeyID, 10)
-}
-
 func apiKeySlotKey(apiKeyID int64) string {
 	return fmt.Sprintf("concurrency:api_key:%d", apiKeyID)
+}
+
+func userQueueSlotKey(gatexUserID, nativeUserID, queueID int64) string {
+	if queueID <= 0 {
+		return ""
+	}
+	if gatexUserID > 0 {
+		return fmt.Sprintf("concurrency:guser:%d:q:%d", gatexUserID, queueID)
+	}
+	if nativeUserID > 0 {
+		return fmt.Sprintf("concurrency:user:%d:q:%d", nativeUserID, queueID)
+	}
+	return ""
 }
 
 func cloneContextRedisClient(rdb *redis.Client) (hot *redis.Client, owned *redis.Client) {
@@ -290,9 +299,9 @@ return {curCM, curPT, capEpoch, 0, 0, metaDiffers(curCM, curPT)}
 // ARGV[4] = expectedCapEpoch (0 bypasses CAS for legacy/fallback callers)
 // ARGV[5] = incomingCfgVer
 // ARGV[6] = D (number of active queues)
-// ARGV[7..7+2*D-1] = qid_1, spec_1, ..., qid_D, spec_D
-// ARGV[7+2*D] = E (number of extra candidate draining queues)
-// ARGV[8+2*D..] = extra_qid_1, ..., extra_qid_E
+// ARGV[7..7+3*D-1] = qid_1, spec_1, wd_1, ..., qid_D, spec_D, wd_D
+// ARGV[7+3*D] = E (number of extra candidate draining queues)
+// ARGV[8+3*D..] = extra_qid_1, ..., extra_qid_E
 //
 // Returns {'ok', qid_1, ...}, {'stale_epoch', storedEpoch}, or {'stale_cfg', storedCfgVer}.
 var syncMetaScript = redis.NewScript(`
@@ -336,9 +345,12 @@ local idx = 7
 for i = 1, dCount do
   local qid = ARGV[idx]
   local spec = ARGV[idx + 1]
-  idx = idx + 2
+  local wd = ARGV[idx + 2]
+  idx = idx + 3
   desiredSet[qid] = true
-  redis.call('HSET', metaKey, 'q:' .. qid, spec)
+  -- Strictly keep q:{qid} in legacy 8-part format for rolling-upgrade compatibility.
+  -- Wait depth is stored in an independent hash field wd:{qid}.
+  redis.call('HSET', metaKey, 'q:' .. qid, spec, 'wd:' .. qid, wd)
   redis.call('SADD', activeQueuesKey, qid)
   table.insert(resultQIDs, qid)
 end
@@ -366,7 +378,7 @@ for j = 1, eCount do
       redis.call('SADD', activeQueuesKey, qid)
       table.insert(resultQIDs, qid)
     else
-      redis.call('HDEL', metaKey, 'q:' .. qid)
+      redis.call('HDEL', metaKey, 'q:' .. qid, 'wd:' .. qid)
     end
   end
 end
@@ -482,6 +494,12 @@ for _, qid in ipairs(activeList) do
     end
   end
 
+  local waitDepth = nil
+  local wdRaw = redis.call('HGET', metaKey, 'wd:' .. qid)
+  if wdRaw ~= false then
+    waitDepth = tonumber(wdRaw)
+  end
+
   queues[qid] = {
     id = qid,
     infKey = k.infKey,
@@ -493,6 +511,7 @@ for _, qid in ipairs(activeList) do
     ovf = ov,
     hardReserve = tonumber(hr),
     state = st,
+    waitDepth = waitDepth,
     u = u,
     waitLen = waitLen,
     headID = headID,
@@ -702,8 +721,20 @@ if canRunTarget and ownHeadOK and not higherWaiterExists then
   return {'admitted', targetQID, tostring(wakeHint), tostring(totalWaitAfter), tostring(tq.u + 1), tostring(tq.minSlots), tostring(tq.maxSlots), tostring(uTotal + 1), tostring(cm), tostring(hrDeficit), tostring(tq.hardReserve)}
 end
 
-local waitDepth = math.max(32, 2 * tq.maxSlots)
+local isFailFast = (tq.ovf == 'fail_fast')
+local waitDepth = tq.waitDepth
+if waitDepth == nil or waitDepth < 0 then
+  if isFailFast then
+    waitDepth = 0
+  else
+    waitDepth = math.floor((tq.maxSlots * 50 + 99) / 100)
+  end
+end
+
 if mode == 2 then
+  if isFailFast then
+    return {'shadow_fail_fast', tostring(tq.u), tostring(tq.minSlots), tostring(tq.maxSlots), tostring(uTotal), tostring(cm), tostring(hrDeficit), tostring(tq.hardReserve)}
+  end
   if myWaitScore == false and tq.waitLen >= waitDepth then
     return {'shadow_queue_full', tostring(tq.u), tostring(tq.minSlots), tostring(tq.maxSlots), tostring(uTotal), tostring(cm), tostring(hrDeficit), tostring(tq.hardReserve)}
   end
@@ -711,6 +742,10 @@ if mode == 2 then
 end
 
 if mode == 1 and myWaitScore == false then
+  -- Hot-switch safety: only reject NEW arrivals (myWaitScore == false). Already-queued waiters drain naturally below.
+  if isFailFast then
+    return {'fail_fast', tostring(tq.u), tostring(tq.minSlots), tostring(tq.maxSlots), tostring(uTotal), tostring(cm), tostring(hrDeficit), tostring(tq.hardReserve)}
+  end
   if tq.waitLen >= waitDepth then
     return {'queue_full', tostring(tq.u), tostring(tq.minSlots), tostring(tq.maxSlots), tostring(uTotal), tostring(cm), tostring(hrDeficit), tostring(tq.hardReserve)}
   end
@@ -1014,10 +1049,11 @@ func runSyncMeta(ctx context.Context, rdb *redis.Client, model string, cm int, p
 	if passthrough {
 		ptArg = "1"
 	}
-	args := make([]any, 0, 7+2*len(activeIDs)+len(extraIDs))
+	args := make([]any, 0, 7+3*len(activeIDs)+len(extraIDs))
 	args = append(args, cm, ptArg, ver, expectedCapEpoch, incomingCfgVer, len(activeIDs))
 	for _, qid := range activeIDs {
-		args = append(args, strconv.FormatInt(qid, 10), slots[qid].RedisSpec())
+		slot := slots[qid]
+		args = append(args, strconv.FormatInt(qid, 10), slot.RedisSpec(), strconv.Itoa(slot.WaitDepth))
 	}
 	args = append(args, len(extraIDs))
 	for _, eid := range extraIDs {

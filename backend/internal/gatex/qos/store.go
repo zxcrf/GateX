@@ -38,6 +38,13 @@ func nullableID(id int64) any {
 	return id
 }
 
+func nullableStr(s string) any {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	return s
+}
+
 func nullableIDPtr(p *int64) any {
 	if p == nil || *p <= 0 {
 		return nil
@@ -135,6 +142,7 @@ RETURNING global_mode, updated_at`,
 /* ---------------- Templates ---------------- */
 
 const templateSelectCols = `t.id, t.code, t.name, t.description, t.default_priority, t.default_max_wait_seconds,
+  t.default_wait_depth_mode, t.default_wait_depth_value, t.default_per_user_max,
   t.default_overflow_mode, t.default_routing_policy_id, COALESCE(p.code, ''), COALESCE(p.name, ''),
   t.default_profile_isl, t.default_profile_osl, t.default_profile_cache_hit_pct,
   t.default_min_pct, t.default_max_pct, t.is_builtin, t.created_at, t.updated_at`
@@ -144,7 +152,9 @@ func scanTemplate(r interface{ Scan(...any) error }) (Template, error) {
 	var polID sql.NullInt64
 	err := r.Scan(
 		&t.ID, &t.Code, &t.Name, &t.Description,
-		&t.DefaultPriority, &t.DefaultMaxWaitSeconds, &t.DefaultOverflowMode,
+		&t.DefaultPriority, &t.DefaultMaxWaitSeconds,
+		&t.DefaultWaitDepthMode, &t.DefaultWaitDepthValue, &t.DefaultPerUserMax,
+		&t.DefaultOverflowMode,
 		&polID, &t.DefaultRoutingPolicyCode, &t.DefaultRoutingPolicyName,
 		&t.DefaultProfileISL, &t.DefaultProfileOSL, &t.DefaultProfileCacheHit,
 		&t.DefaultMinPct, &t.DefaultMaxPct, &t.IsBuiltin, &t.CreatedAt, &t.UpdatedAt,
@@ -216,13 +226,15 @@ func (s *pgStore) createTemplate(ctx context.Context, actorMemberID int64, in Cr
 	var id int64
 	err = tx.QueryRowContext(ctx, `
 INSERT INTO gatex_qos_templates (
-  code, name, description, default_priority, default_max_wait_seconds, default_overflow_mode,
+  code, name, description, default_priority, default_max_wait_seconds,
+  default_wait_depth_mode, default_wait_depth_value, default_per_user_max, default_overflow_mode,
   default_routing_policy_id, default_profile_isl, default_profile_osl, default_profile_cache_hit_pct,
   default_min_pct, default_max_pct, is_builtin, created_by_member_id, updated_by_member_id
 )
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,FALSE,$13,$13)
+VALUES ($1,$2,$3,$4,$5,COALESCE($6,'pct'),COALESCE($7,50),$8,$9,$10,$11,$12,$13,$14,$15,FALSE,$16,$16)
 RETURNING id`,
-		in.Code, in.Name, in.Description, in.DefaultPriority, in.DefaultMaxWaitSeconds, in.DefaultOverflowMode,
+		in.Code, in.Name, in.Description, in.DefaultPriority, in.DefaultMaxWaitSeconds,
+		nullableStr(in.DefaultWaitDepthMode), in.DefaultWaitDepthValue, in.DefaultPerUserMax, in.DefaultOverflowMode,
 		nullableIDPtr(in.DefaultRoutingPolicyID), in.DefaultProfileISL, in.DefaultProfileOSL, in.DefaultProfileCacheHit,
 		in.DefaultMinPct, in.DefaultMaxPct, nullableID(actorMemberID),
 	).Scan(&id)
@@ -263,13 +275,17 @@ func (s *pgStore) updateTemplate(ctx context.Context, actorMemberID, id int64, i
 	if _, err := tx.ExecContext(ctx, `
 UPDATE gatex_qos_templates SET
   code = $2, name = $3, description = $4,
-  default_priority = $5, default_max_wait_seconds = $6, default_overflow_mode = $7,
-  default_routing_policy_id = $8, default_profile_isl = $9, default_profile_osl = $10,
-  default_profile_cache_hit_pct = $11, default_min_pct = $12, default_max_pct = $13,
-  updated_by_member_id = $14, updated_at = NOW()
+  default_priority = $5, default_max_wait_seconds = $6,
+  default_wait_depth_mode = COALESCE($7, default_wait_depth_mode),
+  default_wait_depth_value = COALESCE($8, default_wait_depth_value),
+  default_per_user_max = $9, default_overflow_mode = $10,
+  default_routing_policy_id = $11, default_profile_isl = $12, default_profile_osl = $13,
+  default_profile_cache_hit_pct = $14, default_min_pct = $15, default_max_pct = $16,
+  updated_by_member_id = $17, updated_at = NOW()
 WHERE id = $1`,
 		id, nextCode, in.Name, in.Description,
-		in.DefaultPriority, in.DefaultMaxWaitSeconds, in.DefaultOverflowMode,
+		in.DefaultPriority, in.DefaultMaxWaitSeconds,
+		in.DefaultWaitDepthMode, in.DefaultWaitDepthValue, in.DefaultPerUserMax, in.DefaultOverflowMode,
 		nullableIDPtr(in.DefaultRoutingPolicyID), in.DefaultProfileISL, in.DefaultProfileOSL,
 		in.DefaultProfileCacheHit, in.DefaultMinPct, in.DefaultMaxPct,
 		nullableID(actorMemberID),
@@ -305,7 +321,7 @@ func (s *pgStore) deleteTemplate(ctx context.Context, id int64) error {
 /* ---------------- Queues & Balance Invariants ---------------- */
 
 const queueSelectCols = `q.id, q.code, q.name, q.description, q.template_id, COALESCE(t.code, ''), COALESCE(t.name, ''),
-  q.priority, q.max_wait_seconds, q.overflow_mode, q.min_pct, q.max_pct, q.hard_reserve, q.per_key_max,
+  q.priority, q.max_wait_seconds, q.wait_depth_mode, q.wait_depth_value, q.overflow_mode, q.min_pct, q.max_pct, q.hard_reserve, q.per_key_max, q.per_user_max, q.group_tag,
   q.routing_policy_id, COALESCE(p.code, ''), COALESCE(p.name, ''),
   q.profile_isl, q.profile_osl, q.profile_cache_hit_pct, q.billing_multiplier::float8, q.enabled, q.is_default,
   CASE WHEN q.is_default THEN (
@@ -331,7 +347,7 @@ func scanQueue(r interface{ Scan(...any) error }) (Queue, error) {
 	var tplID, polID sql.NullInt64
 	err := r.Scan(
 		&q.ID, &q.Code, &q.Name, &q.Description, &tplID, &q.TemplateCode, &q.TemplateName,
-		&q.Priority, &q.MaxWaitSeconds, &q.OverflowMode, &q.MinPct, &q.MaxPct, &q.HardReserve, &q.PerKeyMax,
+		&q.Priority, &q.MaxWaitSeconds, &q.WaitDepthMode, &q.WaitDepthValue, &q.OverflowMode, &q.MinPct, &q.MaxPct, &q.HardReserve, &q.PerKeyMax, &q.PerUserMax, &q.GroupTag,
 		&polID, &q.RoutingPolicyCode, &q.RoutingPolicyName,
 		&q.ProfileISL, &q.ProfileOSL, &q.ProfileCacheHit, &q.BillingMultiplier, &q.Enabled, &q.IsDefault,
 		&q.BoundKeyCount, &q.CreatedAt, &q.UpdatedAt,
@@ -626,16 +642,17 @@ func (s *pgStore) createQueue(ctx context.Context, actorMemberID int64, in Creat
 	var id int64
 	err = tx.QueryRowContext(ctx, `
 INSERT INTO gatex_qos_queues (
-  code, name, description, template_id, priority, max_wait_seconds, overflow_mode,
-  min_pct, max_pct, hard_reserve, per_key_max, routing_policy_id,
+  code, name, description, template_id, priority, max_wait_seconds,
+  wait_depth_mode, wait_depth_value, overflow_mode,
+  min_pct, max_pct, hard_reserve, per_key_max, per_user_max, group_tag, routing_policy_id,
   profile_isl, profile_osl, profile_cache_hit_pct, enabled, is_default,
   created_by_member_id, updated_by_member_id, billing_multiplier
 )
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,FALSE,$17,$17,COALESCE($18::numeric, 1.00))
+VALUES ($1,$2,$3,$4,$5,$6,COALESCE($7,'pct'),COALESCE($8,50),$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,FALSE,$21,$21,COALESCE($22::numeric, 1.00))
 RETURNING id`,
 		in.Code, in.Name, in.Description, nullableIDPtr(in.TemplateID),
-		in.Priority, in.MaxWaitSeconds, in.OverflowMode,
-		in.MinPct, in.MaxPct, in.HardReserve, in.PerKeyMax, nullableIDPtr(in.RoutingPolicyID),
+		in.Priority, in.MaxWaitSeconds, nullableStr(in.WaitDepthMode), in.WaitDepthValue, in.OverflowMode,
+		in.MinPct, in.MaxPct, in.HardReserve, in.PerKeyMax, in.PerUserMax, in.GroupTag, nullableIDPtr(in.RoutingPolicyID),
 		in.ProfileISL, in.ProfileOSL, in.ProfileCacheHit, enabled,
 		nullableID(actorMemberID), in.BillingMultiplier,
 	).Scan(&id)
@@ -719,15 +736,20 @@ FROM gatex_qos_queues WHERE id = $1 FOR UPDATE`, id).Scan(&curCode, &curMin, &cu
 	if _, err := tx.ExecContext(ctx, `
 UPDATE gatex_qos_queues SET
   code = $2, name = $3, description = $4, template_id = $5,
-  priority = $6, max_wait_seconds = $7, overflow_mode = $8,
-  min_pct = $9, max_pct = $10, hard_reserve = $11, per_key_max = $12,
-  routing_policy_id = $13, profile_isl = $14, profile_osl = $15,
-  profile_cache_hit_pct = $16, updated_by_member_id = $17,
-  billing_multiplier = COALESCE($18::numeric, billing_multiplier), updated_at = NOW()
+  priority = $6, max_wait_seconds = $7,
+  wait_depth_mode = COALESCE($8, wait_depth_mode),
+  wait_depth_value = COALESCE($9, wait_depth_value),
+  overflow_mode = $10,
+  min_pct = $11, max_pct = $12, hard_reserve = $13, per_key_max = $14,
+  per_user_max = $15, group_tag = $16,
+  routing_policy_id = $17, profile_isl = $18, profile_osl = $19,
+  profile_cache_hit_pct = $20, updated_by_member_id = $21,
+  billing_multiplier = COALESCE($22::numeric, billing_multiplier), updated_at = NOW()
 WHERE id = $1`,
 		id, nextCode, in.Name, in.Description, nullableIDPtr(in.TemplateID),
-		in.Priority, in.MaxWaitSeconds, in.OverflowMode,
+		in.Priority, in.MaxWaitSeconds, in.WaitDepthMode, in.WaitDepthValue, in.OverflowMode,
 		nextMin, in.MaxPct, in.HardReserve, in.PerKeyMax,
+		in.PerUserMax, in.GroupTag,
 		nullableIDPtr(in.RoutingPolicyID), in.ProfileISL, in.ProfileOSL,
 		in.ProfileCacheHit, nullableID(actorMemberID), in.BillingMultiplier,
 	); err != nil {
@@ -1356,6 +1378,12 @@ WHERE id = $1`, modelID, in.QoSOverrideEnabled); err != nil {
 		if ov.MaxPct < ov.MinPct || ov.MaxPct > 100 {
 			return invalid("max_pct", "must be between min_pct and 100")
 		}
+		wdMode, wdVal, err := validateOptionalWaitDepth("wait_depth_mode", "wait_depth_value", ov.WaitDepthMode, ov.WaitDepthValue)
+		if err != nil {
+			return err
+		}
+		ov.WaitDepthMode = wdMode
+		ov.WaitDepthValue = wdVal
 		if !qm.isDefault {
 			nonDefaultMinSum += ov.MinPct
 		}
@@ -1384,8 +1412,8 @@ WHERE id = $1`, modelID, in.QoSOverrideEnabled); err != nil {
 	}
 	for _, ov := range byQ {
 		if _, err := tx.ExecContext(ctx, `
-INSERT INTO gatex_qos_model_overrides (model_id, queue_id, min_pct, max_pct, updated_at)
-VALUES ($1, $2, $3, $4, NOW())`, modelID, ov.QueueID, ov.MinPct, ov.MaxPct); err != nil {
+INSERT INTO gatex_qos_model_overrides (model_id, queue_id, min_pct, max_pct, wait_depth_mode, wait_depth_value, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, NOW())`, modelID, ov.QueueID, ov.MinPct, ov.MaxPct, ov.WaitDepthMode, ov.WaitDepthValue); err != nil {
 			return mapQoSPG(err)
 		}
 	}
@@ -1462,7 +1490,8 @@ SELECT k.id, k.name, `+maskedKeyExpr+`, k.status,
   COALESCE(q.id, dq.id), COALESCE(q.code, dq.code, 'default'), COALESCE(q.name, dq.name, 'default 默认队列'),
   COALESCE(q.priority, dq.priority, 3), (q.id IS NULL OR COALESCE(q.is_default, FALSE)),
   (u.is_vip OR COALESCE(b.is_vip, FALSE)),
-  COALESCE(b.per_key_max_override, q.per_key_max, dq.per_key_max, 0)
+  COALESCE(b.per_key_max_override, q.per_key_max, dq.per_key_max, 0),
+  COALESCE(q.per_user_max, dq.per_user_max, 0)
 FROM api_keys k
 JOIN gatex_members m ON m.native_user_id = k.user_id AND m.team_id = $1 AND m.deleted_at IS NULL
 JOIN gatex_teams t ON t.id = m.team_id AND t.deleted_at IS NULL
@@ -1483,7 +1512,7 @@ ORDER BY k.id DESC`, teamID)
 		if err := rows.Scan(
 			&info.APIKeyID, &info.KeyName, &info.MaskedKey, &info.Status,
 			&qid, &info.QueueCode, &info.QueueName,
-			&info.Priority, &info.IsDefault, &info.IsVIP, &info.PerKeyMax,
+			&info.Priority, &info.IsDefault, &info.IsVIP, &info.PerKeyMax, &info.PerUserMax,
 		); err != nil {
 			return nil, fmt.Errorf("gatex qos: scan team key: %w", err)
 		}
@@ -1518,7 +1547,7 @@ func (s *pgStore) loadSnapshot(ctx context.Context) (*Snapshot, error) {
 	// 2. Queues
 	qrows, err := tx.QueryContext(ctx, `
 SELECT id, code, name, description, template_id, priority, max_wait_seconds, overflow_mode,
-  min_pct, max_pct, hard_reserve, per_key_max, routing_policy_id,
+  min_pct, max_pct, hard_reserve, per_key_max, per_user_max, wait_depth_mode, wait_depth_value, group_tag, routing_policy_id,
   profile_isl, profile_osl, profile_cache_hit_pct, enabled, is_default, created_at, updated_at
 FROM gatex_qos_queues
 ORDER BY is_default ASC, priority ASC, id ASC`)
@@ -1531,7 +1560,7 @@ ORDER BY is_default ASC, priority ASC, id ASC`)
 		if err := qrows.Scan(
 			&q.ID, &q.Code, &q.Name, &q.Description, &tplID,
 			&q.Priority, &q.MaxWaitSeconds, &q.OverflowMode,
-			&q.MinPct, &q.MaxPct, &q.HardReserve, &q.PerKeyMax, &polID,
+			&q.MinPct, &q.MaxPct, &q.HardReserve, &q.PerKeyMax, &q.PerUserMax, &q.WaitDepthMode, &q.WaitDepthValue, &q.GroupTag, &polID,
 			&q.ProfileISL, &q.ProfileOSL, &q.ProfileCacheHit, &q.Enabled, &q.IsDefault,
 			&q.CreatedAt, &q.UpdatedAt,
 		); err != nil {
@@ -1722,19 +1751,28 @@ ORDER BY s.id ASC`, pq.Array(vids))
 	}
 
 	// 6. Per-model overrides
-	ovRows, err := tx.QueryContext(ctx, `SELECT model_id, queue_id, min_pct, max_pct FROM gatex_qos_model_overrides`)
+	ovRows, err := tx.QueryContext(ctx, `SELECT model_id, queue_id, min_pct, max_pct, wait_depth_mode, wait_depth_value FROM gatex_qos_model_overrides`)
 	if err != nil {
 		return nil, fmt.Errorf("gatex qos: snapshot model overrides: %w", err)
 	}
 	for ovRows.Next() {
 		var mid, qid int64
 		var mn, mx int
-		if err := ovRows.Scan(&mid, &qid, &mn, &mx); err != nil {
+		var wdMode sql.NullString
+		var wdVal sql.NullInt64
+		if err := ovRows.Scan(&mid, &qid, &mn, &mx, &wdMode, &wdVal); err != nil {
 			_ = ovRows.Close()
 			return nil, err
 		}
 		if ms := snap.ModelsByID[mid]; ms != nil {
-			ms.Overrides[qid] = OverrideQuota{MinPct: mn, MaxPct: mx}
+			oq := OverrideQuota{MinPct: mn, MaxPct: mx}
+			if wdMode.Valid && wdVal.Valid {
+				m := wdMode.String
+				v := int(wdVal.Int64)
+				oq.WaitDepthMode = &m
+				oq.WaitDepthValue = &v
+			}
+			ms.Overrides[qid] = oq
 		}
 	}
 	if err := firstErr(ovRows.Err(), ovRows.Close()); err != nil {

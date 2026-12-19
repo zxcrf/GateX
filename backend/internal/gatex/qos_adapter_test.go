@@ -51,7 +51,7 @@ func TestQoSAdapterEndToEndWithHandlerHelper(t *testing.T) {
 				Name:           "default 默认队列",
 				Priority:       3,
 				MaxWaitSeconds: 1,
-				OverflowMode:   qos.OverflowFailFast,
+				OverflowMode:   qos.OverflowRetryPool,
 				MinPct:         100,
 				MaxPct:         100,
 				Enabled:        true,
@@ -68,6 +68,19 @@ func TestQoSAdapterEndToEndWithHandlerHelper(t *testing.T) {
 				MaxPct:         100,
 				Enabled:        true,
 			},
+			3: {
+				ID:             3,
+				Code:           "ff",
+				Name:           "快速拒载队列",
+				Priority:       2,
+				MaxWaitSeconds: 1,
+				OverflowMode:   qos.OverflowFailFast,
+				MinPct:         0,
+				MaxPct:         100,
+				PerKeyMax:      1,
+				PerUserMax:     1,
+				Enabled:        true,
+			},
 		},
 		EnabledQueues:  nil,
 		DefaultQueueID: 1,
@@ -78,6 +91,8 @@ func TestQoSAdapterEndToEndWithHandlerHelper(t *testing.T) {
 		NativeToTeam: make(map[int64]int64),
 		KeyBindings: map[int64]qos.APIKeyBindingSnapshot{
 			200: {QueueID: ptrInt64(2)},
+			300: {QueueID: ptrInt64(3)},
+			301: {QueueID: ptrInt64(3)},
 		},
 		Models: map[string]*qos.ModelSnapshot{
 			"gpt-5.4": {
@@ -99,7 +114,7 @@ func TestQoSAdapterEndToEndWithHandlerHelper(t *testing.T) {
 		},
 		ModelsByID: make(map[int64]*qos.ModelSnapshot),
 	}
-	snap.EnabledQueues = []*qos.Queue{snap.Queues[1], snap.Queues[2]}
+	snap.EnabledQueues = []*qos.Queue{snap.Queues[1], snap.Queues[2], snap.Queues[3]}
 	snap.ModelsByID[1] = snap.Models["gpt-5.4"]
 	snap.ModelsByID[2] = snap.Models["zero-cap"]
 	require.NoError(t, qosSvc.ReplaceSnapshotForTest(context.Background(), snap))
@@ -196,6 +211,45 @@ func TestQoSAdapterEndToEndWithHandlerHelper(t *testing.T) {
 	require.Equal(t, service.GatexQoSActionOverflowFallback, resZeroFB.Action)
 	require.NotNil(t, resZeroFB.Release)
 	resZeroFB.Release()
+
+	// 7. Phase 2 Milestone 1 error code translations: fail_fast, key limit, user limit (all 429).
+	holdFF, err := adapter.Admit(context.Background(), service.GatexQoSAdmitRequest{
+		NativeUserID: 50,
+		APIKeyID:     300,
+		ModelCode:    "gpt-5.4",
+	})
+	require.NoError(t, err)
+	defer holdFF.Release()
+
+	_, errKeyLim := adapter.Admit(context.Background(), service.GatexQoSAdmitRequest{
+		NativeUserID: 50,
+		APIKeyID:     300,
+		ModelCode:    "gpt-5.4",
+	})
+	stK, _, codeK, _, _, okK := service.GatexQoSErrorDetails(errKeyLim)
+	require.True(t, okK)
+	require.Equal(t, http.StatusTooManyRequests, stK)
+	require.Equal(t, service.GatexQoSCodeKeyLimit, codeK)
+
+	_, errUserLim := adapter.Admit(context.Background(), service.GatexQoSAdmitRequest{
+		NativeUserID: 50,
+		APIKeyID:     301,
+		ModelCode:    "gpt-5.4",
+	})
+	stU, _, codeU, _, _, okU := service.GatexQoSErrorDetails(errUserLim)
+	require.True(t, okU)
+	require.Equal(t, http.StatusTooManyRequests, stU)
+	require.Equal(t, service.GatexQoSCodeUserLimit, codeU)
+
+	_, errFF := adapter.Admit(context.Background(), service.GatexQoSAdmitRequest{
+		NativeUserID: 51,
+		APIKeyID:     301,
+		ModelCode:    "gpt-5.4",
+	})
+	stFF, _, codeFF, _, _, okFF := service.GatexQoSErrorDetails(errFF)
+	require.True(t, okFF)
+	require.Equal(t, http.StatusTooManyRequests, stFF)
+	require.Equal(t, service.GatexQoSCodeFailFast, codeFF)
 }
 
 func ptrInt64(v int64) *int64 { return &v }

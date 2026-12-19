@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"regexp"
 	"strings"
 	"time"
@@ -29,6 +28,15 @@ const (
 	OverflowFailFast  = "fail_fast"
 )
 
+// Wait depth modes controlling how max waiting queue length is computed.
+const (
+	WaitDepthModePct      = "pct"
+	WaitDepthModeFixed    = "fixed"
+	DefaultWaitDepthMode  = WaitDepthModePct
+	DefaultWaitDepthValue = 50
+	MaxWaitDepthPct       = 500
+)
+
 // Billing multiplier tiers a queue can carry (demo: stored and shown, not yet
 // applied when charging). 0.5x economy, 1.0x standard (default), 1.5x premium.
 const (
@@ -48,10 +56,11 @@ const (
 	MaxCodeLen     = 64
 	MaxNameLen     = 100
 	MaxDescLen     = 500
+	MaxGroupTagLen = 64
 	MinPriority    = 1
 	MaxPriority    = 4
 	MinWaitSeconds = 1
-	MaxWaitSeconds = math.MaxInt32
+	MaxWaitSeconds = 300
 	MaxAgeDelayMs  = int64(10_000)
 
 	StreamPingDelay                  = 12 * time.Second
@@ -122,6 +131,9 @@ type Template struct {
 	Description              string    `json:"description"`
 	DefaultPriority          int       `json:"default_priority"`
 	DefaultMaxWaitSeconds    int       `json:"default_max_wait_seconds"`
+	DefaultWaitDepthMode     string    `json:"default_wait_depth_mode"`
+	DefaultWaitDepthValue    int       `json:"default_wait_depth_value"`
+	DefaultPerUserMax        int       `json:"default_per_user_max"`
 	DefaultOverflowMode      string    `json:"default_overflow_mode"`
 	DefaultRoutingPolicyID   *int64    `json:"default_routing_policy_id"`
 	DefaultRoutingPolicyCode string    `json:"default_routing_policy_code,omitempty"`
@@ -147,11 +159,15 @@ type Queue struct {
 	TemplateName      string    `json:"template_name,omitempty"`
 	Priority          int       `json:"priority"`
 	MaxWaitSeconds    int       `json:"max_wait_seconds"`
+	WaitDepthMode     string    `json:"wait_depth_mode"`
+	WaitDepthValue    int       `json:"wait_depth_value"`
 	OverflowMode      string    `json:"overflow_mode"`
 	MinPct            int       `json:"min_pct"`
 	MaxPct            int       `json:"max_pct"`
 	HardReserve       bool      `json:"hard_reserve"`
 	PerKeyMax         int       `json:"per_key_max"`
+	PerUserMax        int       `json:"per_user_max"`
+	GroupTag          string    `json:"group_tag"`
 	RoutingPolicyID   *int64    `json:"routing_policy_id"`
 	RoutingPolicyCode string    `json:"routing_policy_code,omitempty"`
 	RoutingPolicyName string    `json:"routing_policy_name,omitempty"`
@@ -241,22 +257,30 @@ type UserVIPState struct {
 
 // ModelOverrideEntry represents one queue's custom quota on a specific model.
 type ModelOverrideEntry struct {
-	QueueID               int64  `json:"queue_id"`
-	QueueCode             string `json:"queue_code"`
-	QueueName             string `json:"queue_name"`
-	Priority              int    `json:"priority"`
-	IsDefault             bool   `json:"is_default"`
-	MinPct                int    `json:"min_pct"`
-	MaxPct                int    `json:"max_pct"`
-	EffectiveMin          int    `json:"effective_min_slots"`
-	EffectiveMax          int    `json:"effective_max_slots"`
-	GlobalMinPct          int    `json:"global_min_pct"`
-	GlobalMaxPct          int    `json:"global_max_pct"`
-	HardReserve           bool   `json:"hard_reserve"`
-	HardReserveConfigured bool   `json:"hard_reserve_configured"`
-	PerKeyMax             int    `json:"per_key_max"`
-	MaxWaitSeconds        int    `json:"max_wait_seconds"`
-	OverflowMode          string `json:"overflow_mode"`
+	QueueID                 int64   `json:"queue_id"`
+	QueueCode               string  `json:"queue_code"`
+	QueueName               string  `json:"queue_name"`
+	Priority                int     `json:"priority"`
+	IsDefault               bool    `json:"is_default"`
+	MinPct                  int     `json:"min_pct"`
+	MaxPct                  int     `json:"max_pct"`
+	EffectiveMin            int     `json:"effective_min_slots"`
+	EffectiveMax            int     `json:"effective_max_slots"`
+	GlobalMinPct            int     `json:"global_min_pct"`
+	GlobalMaxPct            int     `json:"global_max_pct"`
+	HardReserve             bool    `json:"hard_reserve"`
+	HardReserveConfigured   bool    `json:"hard_reserve_configured"`
+	WaitDepthMode           *string `json:"wait_depth_mode,omitempty"`
+	WaitDepthValue          *int    `json:"wait_depth_value,omitempty"`
+	GlobalWaitDepthMode     string  `json:"global_wait_depth_mode"`
+	GlobalWaitDepthValue    int     `json:"global_wait_depth_value"`
+	EffectiveWaitDepthMode  string  `json:"effective_wait_depth_mode"`
+	EffectiveWaitDepthValue int     `json:"effective_wait_depth_value"`
+	EffectiveWaitDepth      int     `json:"effective_wait_depth"`
+	PerKeyMax               int     `json:"per_key_max"`
+	PerUserMax              int     `json:"per_user_max"`
+	MaxWaitSeconds          int     `json:"max_wait_seconds"`
+	OverflowMode            string  `json:"overflow_mode"`
 }
 
 // ModelPrimarySourceCapacity shows each enabled primary source's concurrency contribution.
@@ -296,6 +320,10 @@ type QueueMetrics struct {
 	MaxPct                  int     `json:"max_pct"`
 	MinSlots                int     `json:"min_slots"`
 	MaxSlots                int     `json:"max_slots"`
+	MaxWaitDepth            int     `json:"max_wait_depth"`
+	OverflowMode            string  `json:"overflow_mode"`
+	PerUserMax              int     `json:"per_user_max"`
+	GroupTag                string  `json:"group_tag"`
 	HardReserve             bool    `json:"hard_reserve"`
 	HardReserveConfigured   bool    `json:"hard_reserve_configured"`
 	Inflight                int64   `json:"inflight"`
@@ -343,17 +371,18 @@ type MetricsSnapshot struct {
 
 // TeamKeyQoSInfo describes a team's own API key's QoS assignment (read-only).
 type TeamKeyQoSInfo struct {
-	APIKeyID  int64  `json:"api_key_id"`
-	KeyName   string `json:"key_name"`
-	MaskedKey string `json:"masked_key"`
-	Status    string `json:"status"`
-	QueueID   int64  `json:"queue_id"`
-	QueueCode string `json:"queue_code"`
-	QueueName string `json:"queue_name"`
-	Priority  int    `json:"priority"`
-	IsDefault bool   `json:"is_default"`
-	IsVIP     bool   `json:"is_vip"`
-	PerKeyMax int    `json:"per_key_max"`
+	APIKeyID   int64  `json:"api_key_id"`
+	KeyName    string `json:"key_name"`
+	MaskedKey  string `json:"masked_key"`
+	Status     string `json:"status"`
+	QueueID    int64  `json:"queue_id"`
+	QueueCode  string `json:"queue_code"`
+	QueueName  string `json:"queue_name"`
+	Priority   int    `json:"priority"`
+	IsDefault  bool   `json:"is_default"`
+	IsVIP      bool   `json:"is_vip"`
+	PerKeyMax  int    `json:"per_key_max"`
+	PerUserMax int    `json:"per_user_max"`
 }
 
 // TeamModelWaterline exposes non-sensitive public model capacity/saturation to teams.
@@ -374,13 +403,15 @@ type TeamQoSSummary struct {
 	Models     []TeamModelWaterline `json:"models"`
 }
 
-// EffectiveContext holds request-scoped resolved queue, VIP, per_key_max, and routing policy.
+// EffectiveContext holds request-scoped resolved queue, VIP, per_key_max, per_user_max, and routing policy.
 type EffectiveContext struct {
 	QueueID         int64
 	QueueCode       string
 	RoutingPolicyID int64
 	IsVIP           bool
 	PerKeyMax       int
+	PerUserMax      int
+	GatexUserID     int64
 }
 
 /* ---------------- Write Inputs ---------------- */
@@ -392,11 +423,15 @@ type CreateQueueInput struct {
 	TemplateID      *int64
 	Priority        int
 	MaxWaitSeconds  int
+	WaitDepthMode   string
+	WaitDepthValue  *int
 	OverflowMode    string
 	MinPct          int
 	MaxPct          int
 	HardReserve     bool
 	PerKeyMax       int
+	PerUserMax      int
+	GroupTag        string
 	RoutingPolicyID *int64
 	ProfileISL      int
 	ProfileOSL      int
@@ -415,11 +450,15 @@ type UpdateQueueInput struct {
 	TemplateID      *int64
 	Priority        int
 	MaxWaitSeconds  int
+	WaitDepthMode   *string
+	WaitDepthValue  *int
 	OverflowMode    string
 	MinPct          *int
 	MaxPct          int
 	HardReserve     bool
 	PerKeyMax       int
+	PerUserMax      int
+	GroupTag        string
 	RoutingPolicyID *int64
 	ProfileISL      int
 	ProfileOSL      int
@@ -440,6 +479,9 @@ type CreateTemplateInput struct {
 	Description            string
 	DefaultPriority        int
 	DefaultMaxWaitSeconds  int
+	DefaultWaitDepthMode   string
+	DefaultWaitDepthValue  *int
+	DefaultPerUserMax      int
 	DefaultOverflowMode    string
 	DefaultRoutingPolicyID *int64
 	DefaultProfileISL      int
@@ -455,6 +497,9 @@ type UpdateTemplateInput struct {
 	Description            string
 	DefaultPriority        int
 	DefaultMaxWaitSeconds  int
+	DefaultWaitDepthMode   *string
+	DefaultWaitDepthValue  *int
+	DefaultPerUserMax      int
 	DefaultOverflowMode    string
 	DefaultRoutingPolicyID *int64
 	DefaultProfileISL      int
@@ -473,9 +518,11 @@ type APIKeyQoSInput struct {
 }
 
 type ModelOverrideInput struct {
-	QueueID int64
-	MinPct  int
-	MaxPct  int
+	QueueID        int64
+	MinPct         int
+	MaxPct         int
+	WaitDepthMode  *string
+	WaitDepthValue *int
 }
 
 type SetModelOverridesInput struct {
@@ -492,6 +539,81 @@ func ValidGlobalMode(mode string) bool {
 
 func ValidOverflowMode(mode string) bool {
 	return mode == OverflowFallback || mode == OverflowRetryPool || mode == OverflowFailFast
+}
+
+func ValidWaitDepthMode(mode string) bool {
+	return mode == WaitDepthModePct || mode == WaitDepthModeFixed
+}
+
+// NormalizeWaitDepth fills default ("pct", 50) when mode is empty (legacy fixtures).
+func NormalizeWaitDepth(mode string, value int) (string, int) {
+	m := strings.ToLower(strings.TrimSpace(mode))
+	if m == "" {
+		return DefaultWaitDepthMode, DefaultWaitDepthValue
+	}
+	if value < 0 {
+		value = 0
+	}
+	return m, value
+}
+
+func validateWaitDepthPair(modeField, valField, mode string, value int) (string, error) {
+	m := strings.ToLower(strings.TrimSpace(mode))
+	if !ValidWaitDepthMode(m) {
+		return "", invalid(modeField, "must be pct or fixed")
+	}
+	if m == WaitDepthModePct {
+		if value < 0 || value > MaxWaitDepthPct {
+			return "", invalid(valField, "must be between 0 and 500 when mode is pct")
+		}
+	} else if value < 0 {
+		return "", invalid(valField, "must be non-negative")
+	}
+	return m, nil
+}
+
+func validateCreateWaitDepth(modeField, valField, mode string, value *int) (string, *int, error) {
+	m := strings.ToLower(strings.TrimSpace(mode))
+	if m == "" && value == nil {
+		defVal := DefaultWaitDepthValue
+		return DefaultWaitDepthMode, &defVal, nil
+	}
+	if m == "" {
+		m = DefaultWaitDepthMode
+	}
+	v := DefaultWaitDepthValue
+	if value != nil {
+		v = *value
+	}
+	norm, err := validateWaitDepthPair(modeField, valField, m, v)
+	if err != nil {
+		return "", nil, err
+	}
+	cp := v
+	return norm, &cp, nil
+}
+
+func validateOptionalWaitDepth(modeField, valField string, mode *string, value *int) (*string, *int, error) {
+	if mode == nil && value == nil {
+		return nil, nil, nil
+	}
+	if mode == nil || value == nil {
+		return nil, nil, invalid(valField, modeField+" and "+valField+" must both be set or both omitted")
+	}
+	norm, err := validateWaitDepthPair(modeField, valField, *mode, *value)
+	if err != nil {
+		return nil, nil, err
+	}
+	cp := *value
+	return &norm, &cp, nil
+}
+
+func validateGroupTag(tag string) (string, error) {
+	t := strings.TrimSpace(tag)
+	if utf8.RuneCountInString(t) > MaxGroupTagLen {
+		return "", invalid("group_tag", "too long")
+	}
+	return t, nil
 }
 
 // ValidBillingMultiplier reports whether v is one of the billing multiplier tiers.
@@ -552,12 +674,12 @@ func validateDesc(desc string) (string, error) {
 	return d, nil
 }
 
-func validateQueueCommon(prio, waitSec int, overflow string, minPct, maxPct, perKeyMax, isl, osl, cacheHit int) (string, error) {
+func validateQueueCommon(prio, waitSec int, overflow string, minPct, maxPct, perKeyMax, perUserMax, isl, osl, cacheHit int) (string, error) {
 	if prio < MinPriority || prio > MaxPriority {
 		return "", invalid("priority", "must be between 1 and 4")
 	}
 	if waitSec < MinWaitSeconds || waitSec > MaxWaitSeconds {
-		return "", invalid("max_wait_seconds", "must be a positive integer (>= 1)")
+		return "", invalid("max_wait_seconds", "must be between 1 and 300")
 	}
 	ov := strings.ToLower(strings.TrimSpace(overflow))
 	if !ValidOverflowMode(ov) {
@@ -571,6 +693,9 @@ func validateQueueCommon(prio, waitSec int, overflow string, minPct, maxPct, per
 	}
 	if perKeyMax < 0 {
 		return "", invalid("per_key_max", "must be non-negative")
+	}
+	if perUserMax < 0 {
+		return "", invalid("per_user_max", "must be non-negative")
 	}
 	if isl < 0 {
 		return "", invalid("profile_isl", "must be non-negative")
@@ -597,7 +722,15 @@ func ValidateCreateQueue(in *CreateQueueInput) error {
 	if err != nil {
 		return err
 	}
-	ov, err := validateQueueCommon(in.Priority, in.MaxWaitSeconds, in.OverflowMode, in.MinPct, in.MaxPct, in.PerKeyMax, in.ProfileISL, in.ProfileOSL, in.ProfileCacheHit)
+	tag, err := validateGroupTag(in.GroupTag)
+	if err != nil {
+		return err
+	}
+	ov, err := validateQueueCommon(in.Priority, in.MaxWaitSeconds, in.OverflowMode, in.MinPct, in.MaxPct, in.PerKeyMax, in.PerUserMax, in.ProfileISL, in.ProfileOSL, in.ProfileCacheHit)
+	if err != nil {
+		return err
+	}
+	wdMode, wdVal, err := validateCreateWaitDepth("wait_depth_mode", "wait_depth_value", in.WaitDepthMode, in.WaitDepthValue)
 	if err != nil {
 		return err
 	}
@@ -611,7 +744,10 @@ func ValidateCreateQueue(in *CreateQueueInput) error {
 	in.Code = c
 	in.Name = n
 	in.Description = d
+	in.GroupTag = tag
 	in.OverflowMode = ov
+	in.WaitDepthMode = wdMode
+	in.WaitDepthValue = wdVal
 	return nil
 }
 
@@ -631,6 +767,10 @@ func ValidateUpdateQueue(in *UpdateQueueInput, isDefault bool) error {
 	if err != nil {
 		return err
 	}
+	tag, err := validateGroupTag(in.GroupTag)
+	if err != nil {
+		return err
+	}
 	minCheck := 0
 	if in.MinPct != nil {
 		if isDefault {
@@ -638,7 +778,11 @@ func ValidateUpdateQueue(in *UpdateQueueInput, isDefault bool) error {
 		}
 		minCheck = *in.MinPct
 	}
-	ov, err := validateQueueCommon(in.Priority, in.MaxWaitSeconds, in.OverflowMode, minCheck, in.MaxPct, in.PerKeyMax, in.ProfileISL, in.ProfileOSL, in.ProfileCacheHit)
+	ov, err := validateQueueCommon(in.Priority, in.MaxWaitSeconds, in.OverflowMode, minCheck, in.MaxPct, in.PerKeyMax, in.PerUserMax, in.ProfileISL, in.ProfileOSL, in.ProfileCacheHit)
+	if err != nil {
+		return err
+	}
+	wdMode, wdVal, err := validateOptionalWaitDepth("wait_depth_mode", "wait_depth_value", in.WaitDepthMode, in.WaitDepthValue)
 	if err != nil {
 		return err
 	}
@@ -647,7 +791,10 @@ func ValidateUpdateQueue(in *UpdateQueueInput, isDefault bool) error {
 	}
 	in.Name = n
 	in.Description = d
+	in.GroupTag = tag
 	in.OverflowMode = ov
+	in.WaitDepthMode = wdMode
+	in.WaitDepthValue = wdVal
 	return nil
 }
 
@@ -665,7 +812,11 @@ func ValidateCreateTemplate(in *CreateTemplateInput) error {
 		return err
 	}
 	ov, err := validateQueueCommon(in.DefaultPriority, in.DefaultMaxWaitSeconds, in.DefaultOverflowMode,
-		in.DefaultMinPct, in.DefaultMaxPct, 0, in.DefaultProfileISL, in.DefaultProfileOSL, in.DefaultProfileCacheHit)
+		in.DefaultMinPct, in.DefaultMaxPct, 0, in.DefaultPerUserMax, in.DefaultProfileISL, in.DefaultProfileOSL, in.DefaultProfileCacheHit)
+	if err != nil {
+		return err
+	}
+	wdMode, wdVal, err := validateCreateWaitDepth("default_wait_depth_mode", "default_wait_depth_value", in.DefaultWaitDepthMode, in.DefaultWaitDepthValue)
 	if err != nil {
 		return err
 	}
@@ -673,6 +824,8 @@ func ValidateCreateTemplate(in *CreateTemplateInput) error {
 	in.Name = n
 	in.Description = d
 	in.DefaultOverflowMode = ov
+	in.DefaultWaitDepthMode = wdMode
+	in.DefaultWaitDepthValue = wdVal
 	return nil
 }
 
@@ -693,13 +846,19 @@ func ValidateUpdateTemplate(in *UpdateTemplateInput) error {
 		return err
 	}
 	ov, err := validateQueueCommon(in.DefaultPriority, in.DefaultMaxWaitSeconds, in.DefaultOverflowMode,
-		in.DefaultMinPct, in.DefaultMaxPct, 0, in.DefaultProfileISL, in.DefaultProfileOSL, in.DefaultProfileCacheHit)
+		in.DefaultMinPct, in.DefaultMaxPct, 0, in.DefaultPerUserMax, in.DefaultProfileISL, in.DefaultProfileOSL, in.DefaultProfileCacheHit)
+	if err != nil {
+		return err
+	}
+	wdMode, wdVal, err := validateOptionalWaitDepth("default_wait_depth_mode", "default_wait_depth_value", in.DefaultWaitDepthMode, in.DefaultWaitDepthValue)
 	if err != nil {
 		return err
 	}
 	in.Name = n
 	in.Description = d
 	in.DefaultOverflowMode = ov
+	in.DefaultWaitDepthMode = wdMode
+	in.DefaultWaitDepthValue = wdVal
 	return nil
 }
 

@@ -246,6 +246,9 @@ const (
 	GatexQoSMessagePrefix  = "qos concurrency limit exceeded"
 	GatexQoSCodeTimeout    = "qos_queue_timeout"
 	GatexQoSCodeQueueFull  = "qos_queue_full"
+	GatexQoSCodeFailFast   = "qos_fail_fast"
+	GatexQoSCodeKeyLimit   = "qos_key_limit_exceeded"
+	GatexQoSCodeUserLimit  = "qos_user_limit_exceeded"
 	GatexQoSCodeNoCapacity = "qos_no_capacity"
 )
 
@@ -586,11 +589,12 @@ const (
 
 // GatexQoSEffectiveContext holds resolved queue, routing policy, and VIP attributes.
 type GatexQoSEffectiveContext struct {
-	QueueID   int64
-	QueueCode string
-	PolicyID  int64
-	IsVIP     bool
-	PerKeyMax int
+	QueueID    int64
+	QueueCode  string
+	PolicyID   int64
+	IsVIP      bool
+	PerKeyMax  int
+	PerUserMax int
 }
 
 // GatexQoSAdmitRequest carries request parameters for Stage 2 QoS admission.

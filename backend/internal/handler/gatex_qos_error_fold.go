@@ -65,7 +65,11 @@ func isFoldableQoS429(status int, code, message string) bool {
 		return false
 	}
 	c := strings.TrimSpace(code)
-	if c == service.GatexQoSCodeTimeout || c == service.GatexQoSCodeQueueFull {
+	if c == service.GatexQoSCodeTimeout ||
+		c == service.GatexQoSCodeQueueFull ||
+		c == service.GatexQoSCodeFailFast ||
+		c == service.GatexQoSCodeKeyLimit ||
+		c == service.GatexQoSCodeUserLimit {
 		return true
 	}
 	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(message)), service.GatexQoSMessagePrefix)

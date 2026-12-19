@@ -75,11 +75,15 @@ type qosQueueCreateReq struct {
 	TemplateID      *int64  `json:"template_id"`
 	Priority        int     `json:"priority"`
 	MaxWaitSeconds  int     `json:"max_wait_seconds"`
+	WaitDepthMode   string  `json:"wait_depth_mode"`
+	WaitDepthValue  *int    `json:"wait_depth_value"`
 	OverflowMode    string  `json:"overflow_mode"`
 	MinPct          int     `json:"min_pct"`
 	MaxPct          int     `json:"max_pct"`
 	HardReserve     bool    `json:"hard_reserve"`
 	PerKeyMax       int     `json:"per_key_max"`
+	PerUserMax      int     `json:"per_user_max"`
+	GroupTag        string  `json:"group_tag"`
 	RoutingPolicyID *int64  `json:"routing_policy_id"`
 	ProfileISL      int     `json:"profile_isl"`
 	ProfileOSL      int     `json:"profile_osl"`
@@ -99,11 +103,15 @@ func (r qosQueueCreateReq) input() qos.CreateQueueInput {
 		TemplateID:      r.TemplateID,
 		Priority:        r.Priority,
 		MaxWaitSeconds:  r.MaxWaitSeconds,
+		WaitDepthMode:   r.WaitDepthMode,
+		WaitDepthValue:  r.WaitDepthValue,
 		OverflowMode:    r.OverflowMode,
 		MinPct:          r.MinPct,
 		MaxPct:          r.MaxPct,
 		HardReserve:     r.HardReserve,
 		PerKeyMax:       r.PerKeyMax,
+		PerUserMax:      r.PerUserMax,
+		GroupTag:        r.GroupTag,
 		RoutingPolicyID: r.RoutingPolicyID,
 		ProfileISL:      r.ProfileISL,
 		ProfileOSL:      r.ProfileOSL,
@@ -122,11 +130,15 @@ type qosQueueUpdateReq struct {
 	TemplateID      *int64  `json:"template_id"`
 	Priority        int     `json:"priority"`
 	MaxWaitSeconds  int     `json:"max_wait_seconds"`
+	WaitDepthMode   *string `json:"wait_depth_mode"`
+	WaitDepthValue  *int    `json:"wait_depth_value"`
 	OverflowMode    string  `json:"overflow_mode"`
 	MinPct          *int    `json:"min_pct"`
 	MaxPct          int     `json:"max_pct"`
 	HardReserve     bool    `json:"hard_reserve"`
 	PerKeyMax       int     `json:"per_key_max"`
+	PerUserMax      int     `json:"per_user_max"`
+	GroupTag        string  `json:"group_tag"`
 	RoutingPolicyID *int64  `json:"routing_policy_id"`
 	ProfileISL      int     `json:"profile_isl"`
 	ProfileOSL      int     `json:"profile_osl"`
@@ -144,11 +156,15 @@ func (r qosQueueUpdateReq) input() qos.UpdateQueueInput {
 		TemplateID:      r.TemplateID,
 		Priority:        r.Priority,
 		MaxWaitSeconds:  r.MaxWaitSeconds,
+		WaitDepthMode:   r.WaitDepthMode,
+		WaitDepthValue:  r.WaitDepthValue,
 		OverflowMode:    r.OverflowMode,
 		MinPct:          r.MinPct,
 		MaxPct:          r.MaxPct,
 		HardReserve:     r.HardReserve,
 		PerKeyMax:       r.PerKeyMax,
+		PerUserMax:      r.PerUserMax,
+		GroupTag:        r.GroupTag,
 		RoutingPolicyID: r.RoutingPolicyID,
 		ProfileISL:      r.ProfileISL,
 		ProfileOSL:      r.ProfileOSL,
@@ -173,6 +189,9 @@ type qosTemplateCreateReq struct {
 	Description            string `json:"description"`
 	DefaultPriority        int    `json:"default_priority"`
 	DefaultMaxWaitSeconds  int    `json:"default_max_wait_seconds"`
+	DefaultWaitDepthMode   string `json:"default_wait_depth_mode"`
+	DefaultWaitDepthValue  *int   `json:"default_wait_depth_value"`
+	DefaultPerUserMax      int    `json:"default_per_user_max"`
 	DefaultOverflowMode    string `json:"default_overflow_mode"`
 	DefaultRoutingPolicyID *int64 `json:"default_routing_policy_id"`
 	DefaultProfileISL      int    `json:"default_profile_isl"`
@@ -189,6 +208,9 @@ func (r qosTemplateCreateReq) input() qos.CreateTemplateInput {
 		Description:            r.Description,
 		DefaultPriority:        r.DefaultPriority,
 		DefaultMaxWaitSeconds:  r.DefaultMaxWaitSeconds,
+		DefaultWaitDepthMode:   r.DefaultWaitDepthMode,
+		DefaultWaitDepthValue:  r.DefaultWaitDepthValue,
+		DefaultPerUserMax:      r.DefaultPerUserMax,
 		DefaultOverflowMode:    r.DefaultOverflowMode,
 		DefaultRoutingPolicyID: r.DefaultRoutingPolicyID,
 		DefaultProfileISL:      r.DefaultProfileISL,
@@ -205,6 +227,9 @@ type qosTemplateUpdateReq struct {
 	Description            string  `json:"description"`
 	DefaultPriority        int     `json:"default_priority"`
 	DefaultMaxWaitSeconds  int     `json:"default_max_wait_seconds"`
+	DefaultWaitDepthMode   *string `json:"default_wait_depth_mode"`
+	DefaultWaitDepthValue  *int    `json:"default_wait_depth_value"`
+	DefaultPerUserMax      int     `json:"default_per_user_max"`
 	DefaultOverflowMode    string  `json:"default_overflow_mode"`
 	DefaultRoutingPolicyID *int64  `json:"default_routing_policy_id"`
 	DefaultProfileISL      int     `json:"default_profile_isl"`
@@ -221,6 +246,9 @@ func (r qosTemplateUpdateReq) input() qos.UpdateTemplateInput {
 		Description:            r.Description,
 		DefaultPriority:        r.DefaultPriority,
 		DefaultMaxWaitSeconds:  r.DefaultMaxWaitSeconds,
+		DefaultWaitDepthMode:   r.DefaultWaitDepthMode,
+		DefaultWaitDepthValue:  r.DefaultWaitDepthValue,
+		DefaultPerUserMax:      r.DefaultPerUserMax,
 		DefaultOverflowMode:    r.DefaultOverflowMode,
 		DefaultRoutingPolicyID: r.DefaultRoutingPolicyID,
 		DefaultProfileISL:      r.DefaultProfileISL,
@@ -244,9 +272,11 @@ type qosAPIKeyUpdateReq struct {
 }
 
 type qosModelOverrideItemReq struct {
-	QueueID int64 `json:"queue_id" binding:"required"`
-	MinPct  int   `json:"min_pct"`
-	MaxPct  int   `json:"max_pct"`
+	QueueID        int64   `json:"queue_id" binding:"required"`
+	MinPct         int     `json:"min_pct"`
+	MaxPct         int     `json:"max_pct"`
+	WaitDepthMode  *string `json:"wait_depth_mode"`
+	WaitDepthValue *int    `json:"wait_depth_value"`
 }
 
 type qosModelOverridesReq struct {
@@ -639,9 +669,11 @@ func (a *API) putQoSModelOverrides(c *gin.Context) {
 	overrides := make([]qos.ModelOverrideInput, 0, len(req.Overrides))
 	for _, ov := range req.Overrides {
 		overrides = append(overrides, qos.ModelOverrideInput{
-			QueueID: ov.QueueID,
-			MinPct:  ov.MinPct,
-			MaxPct:  ov.MaxPct,
+			QueueID:        ov.QueueID,
+			MinPct:         ov.MinPct,
+			MaxPct:         ov.MaxPct,
+			WaitDepthMode:  ov.WaitDepthMode,
+			WaitDepthValue: ov.WaitDepthValue,
 		})
 	}
 	detail, err := a.d.QoS.SetModelOverrides(c.Request.Context(), id, qos.SetModelOverridesInput{

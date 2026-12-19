@@ -66,7 +66,7 @@ func TestPhase1_MultiNodeCapacityDebounceAndRollingRestart(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
-	keyCols := []string{"id", "name", "masked_key", "status", "queue_id", "queue_code", "queue_name", "priority", "is_default", "is_vip", "per_key_max"}
+	keyCols := []string{"id", "name", "masked_key", "status", "queue_id", "queue_code", "queue_name", "priority", "is_default", "is_vip", "per_key_max", "per_user_max"}
 	mock.ExpectQuery("FROM api_keys").WithArgs(int64(7)).WillReturnRows(sqlmock.NewRows(keyCols))
 	mock.ExpectQuery("FROM api_keys").WithArgs(int64(7)).WillReturnRows(sqlmock.NewRows(keyCols))
 

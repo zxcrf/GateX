@@ -90,8 +90,8 @@ func makeTestSnapshot(mode string, queues []*Queue, modelCode string, cm int, pa
 func TestRedisLua_200GoroutinesZeroOversell(t *testing.T) {
 	svc, _, rdb := newTestQoSRedis(t, Options{AdmitTimeout: 2 * time.Second, WakeupPollInterval: 10 * time.Millisecond})
 	queues := []*Queue{
-		{ID: 1, Code: "realtime", Priority: 1, MaxWaitSeconds: 5, OverflowMode: OverflowRetryPool, MinPct: 50, MaxPct: 100, Enabled: true},
-		{ID: 2, Code: "default", Priority: 3, MaxWaitSeconds: 5, OverflowMode: OverflowRetryPool, MinPct: 50, MaxPct: 100, Enabled: true, IsDefault: true},
+		{ID: 1, Code: "realtime", Priority: 1, MaxWaitSeconds: 5, OverflowMode: OverflowRetryPool, MinPct: 50, MaxPct: 100, WaitDepthMode: WaitDepthModeFixed, WaitDepthValue: 100, Enabled: true},
+		{ID: 2, Code: "default", Priority: 3, MaxWaitSeconds: 5, OverflowMode: OverflowRetryPool, MinPct: 50, MaxPct: 100, WaitDepthMode: WaitDepthModeFixed, WaitDepthValue: 100, Enabled: true, IsDefault: true},
 	}
 	snap := makeTestSnapshot(ModeEnforce, queues, "deepseek-r1", 10, false)
 	snap.KeyBindings[1001] = APIKeyBindingSnapshot{QueueID: &queues[0].ID}
@@ -293,9 +293,9 @@ func TestRedisLua_Tier1UnderGuaranteedAndTier2Priority(t *testing.T) {
 
 func TestRedisLua_Tier2PriorityAndTier3VIPJumpAndAging(t *testing.T) {
 	svc, _, _ := newTestQoSRedis(t)
-	// Single queue C_m=1 with maxWait=2s -> normal T_age = 1s.
+	// Single queue C_m=1 with maxWait=2s -> normal T_age = 1s (fixed wait depth 4 so VIP and normal can both queue).
 	queues := []*Queue{
-		{ID: 1, Code: "default", Priority: 3, MaxWaitSeconds: 2, OverflowMode: OverflowRetryPool, MinPct: 100, MaxPct: 100, Enabled: true, IsDefault: true},
+		{ID: 1, Code: "default", Priority: 3, MaxWaitSeconds: 2, OverflowMode: OverflowRetryPool, MinPct: 100, MaxPct: 100, WaitDepthMode: WaitDepthModeFixed, WaitDepthValue: 4, Enabled: true, IsDefault: true},
 	}
 	snap := makeTestSnapshot(ModeEnforce, queues, "deepseek-r1", 1, false)
 	snap.NativeToGatexUser[200] = 2000
