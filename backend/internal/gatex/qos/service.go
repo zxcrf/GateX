@@ -722,6 +722,26 @@ func (s *Service) SetAPIKeyQoS(ctx context.Context, actorMemberID, keyID int64, 
 	return item, nil
 }
 
+// RecordUsageMeta writes a best-effort sidecar row into gatex_qos_usage_meta
+// for an enforced QoS billing call. Errors are logged and never fail billing.
+func (s *Service) RecordUsageMeta(ctx context.Context, rec UsageMetaRecord) {
+	if s == nil || s.st == nil || s.st.db == nil {
+		return
+	}
+	rec.RequestID = strings.TrimSpace(rec.RequestID)
+	if rec.RequestID == "" || rec.QueueID <= 0 {
+		return
+	}
+	if !ValidBillingMultiplier(rec.BillingMultiplier) {
+		rec.BillingMultiplier = BillingMultiplierStandard
+	}
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	if err := s.st.recordUsageMeta(wctx, rec); err != nil {
+		s.log.Warn("gatex qos: record usage meta failed", "request_id", rec.RequestID, "queue_id", rec.QueueID, "error", err)
+	}
+}
+
 func (s *Service) statsLoop(ctx context.Context) {
 	defer close(s.statsDone)
 	ticker := time.NewTicker(s.opt.StatsFlushInterval)

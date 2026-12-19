@@ -454,6 +454,15 @@ type EffectiveContext struct {
 	BillingMultiplier float64
 }
 
+// UsageMetaRecord captures the locked QoS queue and billing multiplier written
+// to the gatex_qos_usage_meta sidecar table alongside usage_logs.
+type UsageMetaRecord struct {
+	RequestID         string
+	QueueID           int64
+	QueueCode         string
+	BillingMultiplier float64
+}
+
 /* ---------------- Write Inputs ---------------- */
 
 type CreateQueueInput struct {

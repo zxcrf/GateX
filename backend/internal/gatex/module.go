@@ -1138,9 +1138,18 @@ func (m *Module) startQoS(ctx context.Context) {
 	service.SetGatexQoSAdmitter(newQoSAdmitterAdapter(m.QoS, m.Routing))
 	service.SetGatexQoSWaitingTotalHook(m.QoS.LiveWaitingTotal)
 	service.SetGatexAccountChangeHook(func(_ context.Context) { m.QoS.ScheduleChanged() })
+	service.SetGatexQoSUsageMetaHook(func(hctx context.Context, rec service.GatexQoSUsageMetaRecord) {
+		m.QoS.RecordUsageMeta(hctx, qos.UsageMetaRecord{
+			RequestID:         rec.RequestID,
+			QueueID:           rec.QueueID,
+			QueueCode:         rec.QueueCode,
+			BillingMultiplier: rec.BillingMultiplier,
+		})
+	})
 }
 
 func (m *Module) stopQoS(ctx context.Context) {
+	service.SetGatexQoSUsageMetaHook(nil)
 	service.SetGatexAccountChangeHook(nil)
 	service.SetGatexQoSWaitingTotalHook(nil)
 	service.SetGatexQoSAdmitter(nil)

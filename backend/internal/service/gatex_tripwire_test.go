@@ -458,13 +458,16 @@ func TestGatexTripwire_HookMarkerTable(t *testing.T) {
 		// billing (repo and legacy paths), the 429 rendering, an OpenAI WebSocket session's first-turn
 		// close and later turns, and the ops error log's "local business limit" classification.
 		"internal/service/billing_cache_service.go":            1,
-		"internal/service/gateway_usage_billing.go":            3,  // + routing health telemetry decoupled from billing (recordGatexRoutingUsageSuccess)
+		"internal/service/gateway_usage_billing.go":            5,  // + routing health telemetry + QoS usage meta sidecar hook
+		"internal/service/group.go":                            1,  // QoS billing multiplier on token multiplier
+		"internal/service/gateway_profit_control.go":           1,  // QoS billing multiplier in profit control threshold
+		"internal/service/openai_profit_control.go":            2,  // QoS billing multiplier in profit control gate & threshold
 		"internal/handler/gateway_handler.go":                  5,  // + preserve QoS error messages after classifyNoAccountErrorFromGin + QoS 429 system log skip
 		"internal/handler/gateway_handler_chat_completions.go": 1,  // QoS 429 system log skip
 		"internal/handler/gateway_handler_responses.go":        1,  // QoS 429 system log skip
 		"internal/handler/gateway_systemone.go":                1,  // QoS 429 system log skip
 		"internal/handler/no_account_error.go":                 1,  // gatexClassifyNoAccountError override for fallback/zero-capacity errors
-		"internal/handler/openai_gateway_handler.go":           11, // + member model grants on WS later turns + WS exact-case allowlist + route check + image slot + cross-model fallback + QoS 429 skip
+		"internal/handler/openai_gateway_handler.go":           12, // + member model grants on WS later turns + WS exact-case allowlist + route check + image slot + cross-model fallback + QoS 429 skip + immutable QoS billing snapshot
 		"internal/handler/openai_chat_completions.go":          1,  // cross-model fallback on ChatCompletions
 		"internal/handler/ops_error_logger.go":                 6,  // + live in-flight notes + worker cap + QoS 429 folding
 		// QoS concurrency bridge, execution release guard, slot acquisition order, and error rendering.

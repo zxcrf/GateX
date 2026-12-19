@@ -1083,3 +1083,61 @@ func TestGatexLogUserSlotAcquireFailed_SkipsOpsSystemLogOnCanceled(t *testing.T)
 	_, hasSkip := entries[1].ContextMap()[logger.OpsSystemLogSkipField]
 	require.False(t, hasSkip)
 }
+
+func TestUsageRecordContext_CopiesImmutableQoSBillingSnapshot(t *testing.T) {
+	parent, st := service.EnsureGatexSlotState(context.Background())
+	st.SetQoSBilling(2, "realtime", 1.5, true)
+
+	copied := usageRecordContext(parent, context.Background())
+	// Mutate original mutable slot state AFTER snapshot copy (simulates cross-model switch or reuse).
+	st.SetQoSBilling(3, "batch", 0.5, true)
+
+	snap := service.GatexQoSBillingFromContext(copied)
+	require.True(t, snap.Active)
+	require.Equal(t, int64(2), snap.QueueID)
+	require.Equal(t, "realtime", snap.QueueCode)
+	require.Equal(t, 1.5, snap.BillingMultiplier)
+	require.Equal(t, 1.5, service.GatexQoSBillingMultiplierFromContext(copied))
+
+	// Inactive slot state is not copied.
+	parentInactive, st2 := service.EnsureGatexSlotState(context.Background())
+	st2.SetQoSBilling(0, "", 1.0, false)
+	copiedInactive := usageRecordContext(parentInactive, context.Background())
+	require.False(t, service.GatexQoSBillingFromContext(copiedInactive).Active)
+	require.Equal(t, 1.0, service.GatexQoSBillingMultiplierFromContext(copiedInactive))
+}
+
+func TestApplyGatexQoSBillingToState_Edges(t *testing.T) {
+	_, st := service.EnsureGatexSlotState(context.Background())
+
+	applyGatexQoSBillingToState(st, service.GatexQoSAdmitResult{
+		Action:            service.GatexQoSActionAdmitted,
+		Path:              "direct_admit",
+		BillingMultiplier: 1.5,
+		Effective:         service.GatexQoSEffectiveContext{QueueID: 2, QueueCode: "realtime"},
+	})
+	require.True(t, st.QoSBilling().Active)
+	require.Equal(t, 1.5, st.QoSBilling().BillingMultiplier)
+
+	// Overflow fallback keeps the admitted queue's multiplier.
+	applyGatexQoSBillingToState(st, service.GatexQoSAdmitResult{
+		Action:            service.GatexQoSActionOverflowFallback,
+		Path:              "overflow_fallback",
+		BillingMultiplier: 0.5,
+		Effective:         service.GatexQoSEffectiveContext{QueueID: 3, QueueCode: "batch"},
+	})
+	require.True(t, st.QoSBilling().Active)
+	require.Equal(t, 0.5, st.QoSBilling().BillingMultiplier)
+
+	// Passthrough / degraded / legacy reset active=false and 1.0x.
+	for _, res := range []service.GatexQoSAdmitResult{
+		{Action: service.GatexQoSActionAdmitted, Path: "passthrough", BillingMultiplier: 1.5, Effective: service.GatexQoSEffectiveContext{QueueID: 2}},
+		{Action: service.GatexQoSActionAdmitted, Path: "unmanaged_passthrough", BillingMultiplier: 1.5, Effective: service.GatexQoSEffectiveContext{QueueID: 2}},
+		{Action: service.GatexQoSActionAdmitted, Degraded: true, Path: "fail_open_degraded", BillingMultiplier: 1.5, Effective: service.GatexQoSEffectiveContext{QueueID: 2}},
+		{Action: service.GatexQoSActionLegacy, Path: "legacy_off", BillingMultiplier: 1.5, Effective: service.GatexQoSEffectiveContext{QueueID: 2}},
+	} {
+		applyGatexQoSBillingToState(st, res)
+		require.False(t, st.QoSBilling().Active, res.Path)
+		require.Equal(t, 1.0, st.QoSBilling().BillingMultiplier, res.Path)
+	}
+}

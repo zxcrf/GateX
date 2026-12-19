@@ -36,19 +36,20 @@ const (
 
 // AdmitDiag carries per-request QoS diagnostic telemetry for Call Trace.
 type AdmitDiag struct {
-	Mode            string
-	Level           string
-	Path            string
-	WaitMs          int64
-	Rank            int
-	QueueUsed       int
-	QueueMinSlots   int
-	QueueMaxSlots   int
-	PoolUsed        int
-	PoolCapacity    int
-	HardReserveNote string
-	OverflowPolicy  string
-	RejectKind      string
+	Mode              string
+	Level             string
+	Path              string
+	WaitMs            int64
+	Rank              int
+	QueueUsed         int
+	QueueMinSlots     int
+	QueueMaxSlots     int
+	PoolUsed          int
+	PoolCapacity      int
+	HardReserveNote   string
+	OverflowPolicy    string
+	RejectKind        string
+	BillingMultiplier float64
 }
 
 // AdmitError represents an intentional QoS rejection (never returned on Fail-Open).
@@ -78,13 +79,24 @@ type AdmitRequest struct {
 
 // AdmitResult holds the admission decision and reverse-order release closure.
 type AdmitResult struct {
-	Action    AdmitAction
-	Degraded  bool
-	Release   func()
-	Effective EffectiveContext
-	QueueID   int64
-	MaxWaitS  int
-	Diag      AdmitDiag
+	Action            AdmitAction
+	Degraded          bool
+	Release           func()
+	Effective         EffectiveContext
+	QueueID           int64
+	MaxWaitS          int
+	BillingMultiplier float64
+	Diag              AdmitDiag
+}
+
+func effectiveBillingMultiplier(action AdmitAction, degraded bool, path string, q *Queue) float64 {
+	if action == ActionLegacy || degraded || path == "passthrough" || path == "unmanaged_passthrough" || q == nil {
+		return BillingMultiplierStandard
+	}
+	if ValidBillingMultiplier(q.BillingMultiplier) {
+		return q.BillingMultiplier
+	}
+	return BillingMultiplierStandard
 }
 
 func canOverflowFallback(q *Queue, req AdmitRequest) bool {
@@ -124,14 +136,16 @@ func (s *Service) Admit(ctx context.Context, req AdmitRequest) (AdmitResult, err
 	}
 	if mode == ModeOff {
 		return AdmitResult{
-			Action:    ActionLegacy,
-			Effective: eff,
-			QueueID:   eff.QueueID,
+			Action:            ActionLegacy,
+			Effective:         eff,
+			QueueID:           eff.QueueID,
+			BillingMultiplier: BillingMultiplierStandard,
 			Diag: AdmitDiag{
-				Mode:           ModeOff,
-				Level:          "none",
-				Path:           "legacy_off",
-				OverflowPolicy: ovfPolicy,
+				Mode:              ModeOff,
+				Level:             "none",
+				Path:              "legacy_off",
+				OverflowPolicy:    ovfPolicy,
+				BillingMultiplier: BillingMultiplierStandard,
 			},
 		}, nil
 	}
@@ -141,21 +155,24 @@ func (s *Service) Admit(ctx context.Context, req AdmitRequest) (AdmitResult, err
 		diag := s.evaluateShadow(ctx, snap, eff, q, req)
 		diag.Mode = ModeShadow
 		diag.OverflowPolicy = ovfPolicy
-		return AdmitResult{Action: ActionLegacy, Effective: eff, QueueID: eff.QueueID, Diag: diag}, nil
+		diag.BillingMultiplier = BillingMultiplierStandard
+		return AdmitResult{Action: ActionLegacy, Effective: eff, QueueID: eff.QueueID, BillingMultiplier: BillingMultiplierStandard, Diag: diag}, nil
 	}
 
 	// Empty model code (e.g. non-model management/probe endpoint): keep legacy behavior.
 	canonModel := canonicalModelKeyPart(req.ModelCode)
 	if canonModel == "" {
 		return AdmitResult{
-			Action:    ActionLegacy,
-			Effective: eff,
-			QueueID:   eff.QueueID,
+			Action:            ActionLegacy,
+			Effective:         eff,
+			QueueID:           eff.QueueID,
+			BillingMultiplier: BillingMultiplierStandard,
 			Diag: AdmitDiag{
-				Mode:           mode,
-				Level:          "none",
-				Path:           "empty_model_legacy",
-				OverflowPolicy: ovfPolicy,
+				Mode:              mode,
+				Level:             "none",
+				Path:              "empty_model_legacy",
+				OverflowPolicy:    ovfPolicy,
+				BillingMultiplier: BillingMultiplierStandard,
 			},
 		}, nil
 	}
@@ -258,17 +275,19 @@ func (s *Service) Admit(ctx context.Context, req AdmitRequest) (AdmitResult, err
 			path = "fail_open_degraded"
 		}
 		return AdmitResult{
-			Action:    ActionAdmitted,
-			Degraded:  l1Degraded,
-			Release:   rel,
-			Effective: eff,
-			QueueID:   eff.QueueID,
-			MaxWaitS:  maxWaitS,
+			Action:            ActionAdmitted,
+			Degraded:          l1Degraded,
+			Release:           rel,
+			Effective:         eff,
+			QueueID:           eff.QueueID,
+			MaxWaitS:          maxWaitS,
+			BillingMultiplier: BillingMultiplierStandard,
 			Diag: AdmitDiag{
-				Mode:           mode,
-				Level:          "l1_key",
-				Path:           path,
-				OverflowPolicy: ovfPolicy,
+				Mode:              mode,
+				Level:             "l1_key",
+				Path:              path,
+				OverflowPolicy:    ovfPolicy,
+				BillingMultiplier: BillingMultiplierStandard,
 			},
 		}, nil
 	}
@@ -282,6 +301,8 @@ func (s *Service) Admit(ctx context.Context, req AdmitRequest) (AdmitResult, err
 	}
 	if l1Degraded && res.Action == ActionAdmitted {
 		res.Degraded = true
+		res.BillingMultiplier = BillingMultiplierStandard
+		res.Diag.BillingMultiplier = BillingMultiplierStandard
 	}
 	return res, nil
 }
@@ -864,18 +885,20 @@ func (s *Service) admitModel(
 			keyRelease()
 		}
 		return AdmitResult{
-			Action:    ActionAdmitted,
-			Degraded:  true,
-			Release:   rel,
-			Effective: eff,
-			QueueID:   q.ID,
-			MaxWaitS:  q.MaxWaitSeconds,
+			Action:            ActionAdmitted,
+			Degraded:          true,
+			Release:           rel,
+			Effective:         eff,
+			QueueID:           q.ID,
+			MaxWaitS:          q.MaxWaitSeconds,
+			BillingMultiplier: BillingMultiplierStandard,
 			Diag: AdmitDiag{
-				Mode:           ModeEnforce,
-				Level:          "l2_model",
-				Path:           "fail_open_degraded",
-				WaitMs:         keyWaitMs,
-				OverflowPolicy: q.OverflowMode,
+				Mode:              ModeEnforce,
+				Level:             "l2_model",
+				Path:              "fail_open_degraded",
+				WaitMs:            keyWaitMs,
+				OverflowPolicy:    q.OverflowMode,
+				BillingMultiplier: BillingMultiplierStandard,
 			},
 		}, nil
 	}
@@ -914,14 +937,16 @@ func (s *Service) admitModel(
 		mode = 0
 	}
 
-	execAdmit := func(m int) (admitLuaRes, error) {
+	execAdmit := func(m int, allowQueueSwitch bool) (admitLuaRes, error) {
 		res, err := s.runAdmitLuaEx(ctx, canon, targetQID, reqID, ageDelayMs, waitExpOffsetMs, m)
 		if err == nil && res.status == "need_sync" {
 			if _, serr := s.SyncModelMeta(ctx, canon); serr == nil {
-				// Reload target queue if it was just disabled/reassigned in snapshot.
+				// Reload target queue if it was just disabled/reassigned in snapshot
+				// (allowed for both blocking and non-blocking initial admit so the
+				// final admitted queue's BillingMultiplier is locked accurately).
 				curSnap := s.Snapshot()
 				curEff := curSnap.ResolveEffectiveContext(req.NativeUserID, req.APIKeyID, req.DefaultPolicyID)
-				if curQ := curSnap.Queues[curEff.QueueID]; curQ != nil && curQ.ID != targetQID && m == 1 {
+				if curQ := curSnap.Queues[curEff.QueueID]; curQ != nil && curQ.ID != targetQID && allowQueueSwitch {
 					targetQID = curQ.ID
 					q = curQ
 					eff = curEff
@@ -941,7 +966,7 @@ func (s *Service) admitModel(
 		}
 	}
 
-	initRes, err := execAdmit(mode)
+	initRes, err := execAdmit(mode, true)
 	if err != nil {
 		s.warnFailOpen("admit_model", canon, err)
 		rel := func() {
@@ -950,18 +975,20 @@ func (s *Service) admitModel(
 			keyRelease()
 		}
 		return AdmitResult{
-			Action:    ActionAdmitted,
-			Degraded:  true,
-			Release:   rel,
-			Effective: eff,
-			QueueID:   targetQID,
-			MaxWaitS:  q.MaxWaitSeconds,
+			Action:            ActionAdmitted,
+			Degraded:          true,
+			Release:           rel,
+			Effective:         eff,
+			QueueID:           targetQID,
+			MaxWaitS:          q.MaxWaitSeconds,
+			BillingMultiplier: BillingMultiplierStandard,
 			Diag: AdmitDiag{
-				Mode:           ModeEnforce,
-				Level:          "l2_model",
-				Path:           "fail_open_degraded",
-				WaitMs:         keyWaitMs,
-				OverflowPolicy: q.OverflowMode,
+				Mode:              ModeEnforce,
+				Level:             "l2_model",
+				Path:              "fail_open_degraded",
+				WaitMs:            keyWaitMs,
+				OverflowPolicy:    q.OverflowMode,
+				BillingMultiplier: BillingMultiplierStandard,
 			},
 		}, nil
 	}
@@ -978,24 +1005,32 @@ func (s *Service) admitModel(
 		if initRes.status == "passthrough" {
 			path = "passthrough"
 		}
+		mult := effectiveBillingMultiplier(ActionAdmitted, false, path, q)
+		diag := initRes.toDiag(ModeEnforce, "l2_model", path, keyWaitMs, 0, q, "")
+		diag.BillingMultiplier = mult
 		return AdmitResult{
-			Action:    ActionAdmitted,
-			Release:   buildModelRelease(dq, initRes.status == "passthrough"),
-			Effective: eff,
-			QueueID:   targetQID,
-			MaxWaitS:  q.MaxWaitSeconds,
-			Diag:      initRes.toDiag(ModeEnforce, "l2_model", path, keyWaitMs, 0, q, ""),
+			Action:            ActionAdmitted,
+			Release:           buildModelRelease(dq, initRes.status == "passthrough"),
+			Effective:         eff,
+			QueueID:           targetQID,
+			MaxWaitS:          q.MaxWaitSeconds,
+			BillingMultiplier: mult,
+			Diag:              diag,
 		}, nil
 	case "zero_capacity":
 		if canOverflowFallback(q, req) || req.AllowZeroCapacityFallback {
 			ctr.incOverflow()
+			mult := effectiveBillingMultiplier(ActionOverflowFallback, false, "overflow_fallback", q)
+			diag := initRes.toDiag(ModeEnforce, "l2_model", "overflow_fallback", keyWaitMs, 0, q, "")
+			diag.BillingMultiplier = mult
 			return AdmitResult{
-				Action:    ActionOverflowFallback,
-				Release:   func() { hb.Stop(); keyRelease() },
-				Effective: eff,
-				QueueID:   targetQID,
-				MaxWaitS:  q.MaxWaitSeconds,
-				Diag:      initRes.toDiag(ModeEnforce, "l2_model", "overflow_fallback", keyWaitMs, 0, q, ""),
+				Action:            ActionOverflowFallback,
+				Release:           func() { hb.Stop(); keyRelease() },
+				Effective:         eff,
+				QueueID:           targetQID,
+				MaxWaitS:          q.MaxWaitSeconds,
+				BillingMultiplier: mult,
+				Diag:              diag,
 			}, nil
 		}
 		ctr.incNoCapacityRejected()
@@ -1022,13 +1057,17 @@ func (s *Service) admitModel(
 	case "queue_full":
 		if canOverflowFallback(q, req) {
 			ctr.incOverflow()
+			mult := effectiveBillingMultiplier(ActionOverflowFallback, false, "overflow_fallback", q)
+			diag := initRes.toDiag(ModeEnforce, "l2_model", "overflow_fallback", keyWaitMs, 0, q, "")
+			diag.BillingMultiplier = mult
 			return AdmitResult{
-				Action:    ActionOverflowFallback,
-				Release:   func() { hb.Stop(); keyRelease() },
-				Effective: eff,
-				QueueID:   targetQID,
-				MaxWaitS:  q.MaxWaitSeconds,
-				Diag:      initRes.toDiag(ModeEnforce, "l2_model", "overflow_fallback", keyWaitMs, 0, q, ""),
+				Action:            ActionOverflowFallback,
+				Release:           func() { hb.Stop(); keyRelease() },
+				Effective:         eff,
+				QueueID:           targetQID,
+				MaxWaitS:          q.MaxWaitSeconds,
+				BillingMultiplier: mult,
+				Diag:              diag,
 			}, nil
 		}
 		ctr.incQueueFull()
@@ -1045,13 +1084,17 @@ func (s *Service) admitModel(
 		// NonBlocking returned "wait" without enqueueing
 		if canOverflowFallback(q, req) {
 			ctr.incOverflow()
+			mult := effectiveBillingMultiplier(ActionOverflowFallback, false, "overflow_fallback", q)
+			diag := initRes.toDiag(ModeEnforce, "l2_model", "overflow_fallback", keyWaitMs, 0, q, "")
+			diag.BillingMultiplier = mult
 			return AdmitResult{
-				Action:    ActionOverflowFallback,
-				Release:   func() { hb.Stop(); keyRelease() },
-				Effective: eff,
-				QueueID:   targetQID,
-				MaxWaitS:  q.MaxWaitSeconds,
-				Diag:      initRes.toDiag(ModeEnforce, "l2_model", "overflow_fallback", keyWaitMs, 0, q, ""),
+				Action:            ActionOverflowFallback,
+				Release:           func() { hb.Stop(); keyRelease() },
+				Effective:         eff,
+				QueueID:           targetQID,
+				MaxWaitS:          q.MaxWaitSeconds,
+				BillingMultiplier: mult,
+				Diag:              diag,
 			}, nil
 		}
 		ctr.incBusyRejected()
@@ -1072,14 +1115,17 @@ func (s *Service) admitModel(
 			hb.Stop()
 			keyRelease()
 		}
+		diag := initRes.toDiag(ModeEnforce, "l2_model", "fail_open_degraded", keyWaitMs, 0, q, "")
+		diag.BillingMultiplier = BillingMultiplierStandard
 		return AdmitResult{
-			Action:    ActionAdmitted,
-			Degraded:  true,
-			Release:   rel,
-			Effective: eff,
-			QueueID:   targetQID,
-			MaxWaitS:  q.MaxWaitSeconds,
-			Diag:      initRes.toDiag(ModeEnforce, "l2_model", "fail_open_degraded", keyWaitMs, 0, q, ""),
+			Action:            ActionAdmitted,
+			Degraded:          true,
+			Release:           rel,
+			Effective:         eff,
+			QueueID:           targetQID,
+			MaxWaitS:          q.MaxWaitSeconds,
+			BillingMultiplier: BillingMultiplierStandard,
+			Diag:              diag,
 		}, nil
 	}
 
@@ -1101,13 +1147,17 @@ func (s *Service) admitModel(
 		totalWait := keyWaitMs + time.Since(enqueuedAt).Milliseconds()
 		if canOverflowFallback(q, req) {
 			ctr.incOverflow()
+			mult := effectiveBillingMultiplier(ActionOverflowFallback, false, "overflow_fallback", q)
+			diag := lastRes.toDiag(ModeEnforce, "l2_model", "overflow_fallback", totalWait, initialRank, q, "")
+			diag.BillingMultiplier = mult
 			return AdmitResult{
-				Action:    ActionOverflowFallback,
-				Release:   func() { hb.Stop(); keyRelease() },
-				Effective: eff,
-				QueueID:   targetQID,
-				MaxWaitS:  q.MaxWaitSeconds,
-				Diag:      lastRes.toDiag(ModeEnforce, "l2_model", "overflow_fallback", totalWait, initialRank, q, ""),
+				Action:            ActionOverflowFallback,
+				Release:           func() { hb.Stop(); keyRelease() },
+				Effective:         eff,
+				QueueID:           targetQID,
+				MaxWaitS:          q.MaxWaitSeconds,
+				BillingMultiplier: mult,
+				Diag:              diag,
 			}, nil
 		}
 		ctr.incTimeoutRejected()
@@ -1165,7 +1215,7 @@ func (s *Service) admitModel(
 	consecErrs := 0
 	uncertainAdmit := false
 	tryPollAdmit := func(op string) (done bool, res AdmitResult, err error) {
-		luaRes, aerr := execAdmit(0)
+		luaRes, aerr := execAdmit(0, false)
 		if aerr != nil {
 			uncertainAdmit = true
 			consecErrs++
@@ -1180,14 +1230,17 @@ func (s *Service) admitModel(
 				keyRelease()
 			}
 			totalWait := keyWaitMs + time.Since(enqueuedAt).Milliseconds()
+			diag := lastRes.toDiag(ModeEnforce, "l2_model", "fail_open_degraded", totalWait, initialRank, q, "")
+			diag.BillingMultiplier = BillingMultiplierStandard
 			return true, AdmitResult{
-				Action:    ActionAdmitted,
-				Degraded:  true,
-				Release:   rel,
-				Effective: eff,
-				QueueID:   targetQID,
-				MaxWaitS:  q.MaxWaitSeconds,
-				Diag:      lastRes.toDiag(ModeEnforce, "l2_model", "fail_open_degraded", totalWait, initialRank, q, ""),
+				Action:            ActionAdmitted,
+				Degraded:          true,
+				Release:           rel,
+				Effective:         eff,
+				QueueID:           targetQID,
+				MaxWaitS:          q.MaxWaitSeconds,
+				BillingMultiplier: BillingMultiplierStandard,
+				Diag:              diag,
 			}, nil
 		}
 		consecErrs = 0
@@ -1210,13 +1263,17 @@ func (s *Service) admitModel(
 			if luaRes.status == "passthrough" {
 				path = "passthrough"
 			}
+			mult := effectiveBillingMultiplier(ActionAdmitted, false, path, q)
+			diag := luaRes.toDiag(ModeEnforce, "l2_model", path, keyWaitMs+waitedMs, initialRank, q, "")
+			diag.BillingMultiplier = mult
 			return true, AdmitResult{
-				Action:    ActionAdmitted,
-				Release:   buildModelRelease(dq, luaRes.status == "passthrough"),
-				Effective: eff,
-				QueueID:   dq,
-				MaxWaitS:  q.MaxWaitSeconds,
-				Diag:      luaRes.toDiag(ModeEnforce, "l2_model", path, keyWaitMs+waitedMs, initialRank, q, ""),
+				Action:            ActionAdmitted,
+				Release:           buildModelRelease(dq, luaRes.status == "passthrough"),
+				Effective:         eff,
+				QueueID:           dq,
+				MaxWaitS:          q.MaxWaitSeconds,
+				BillingMultiplier: mult,
+				Diag:              diag,
 			}, nil
 		}
 		if luaRes.status == "zero_capacity" {
@@ -1227,13 +1284,17 @@ func (s *Service) admitModel(
 			totalWait := keyWaitMs + time.Since(enqueuedAt).Milliseconds()
 			if canOverflowFallback(q, req) || req.AllowZeroCapacityFallback {
 				ctr.incOverflow()
+				mult := effectiveBillingMultiplier(ActionOverflowFallback, false, "overflow_fallback", q)
+				diag := luaRes.toDiag(ModeEnforce, "l2_model", "overflow_fallback", totalWait, initialRank, q, "")
+				diag.BillingMultiplier = mult
 				return true, AdmitResult{
-					Action:    ActionOverflowFallback,
-					Release:   func() { hb.Stop(); keyRelease() },
-					Effective: eff,
-					QueueID:   targetQID,
-					MaxWaitS:  q.MaxWaitSeconds,
-					Diag:      luaRes.toDiag(ModeEnforce, "l2_model", "overflow_fallback", totalWait, initialRank, q, ""),
+					Action:            ActionOverflowFallback,
+					Release:           func() { hb.Stop(); keyRelease() },
+					Effective:         eff,
+					QueueID:           targetQID,
+					MaxWaitS:          q.MaxWaitSeconds,
+					BillingMultiplier: mult,
+					Diag:              diag,
 				}, nil
 			}
 			ctr.incNoCapacityRejected()
@@ -1269,7 +1330,7 @@ func (s *Service) admitModel(
 			}
 
 		case <-waitTimer.C:
-			luaRes, err := execAdmit(0)
+			luaRes, err := execAdmit(0, false)
 			if err == nil && luaRes.hasDiag {
 				lastRes = luaRes
 			}
@@ -1286,13 +1347,17 @@ func (s *Service) admitModel(
 				if luaRes.status == "passthrough" {
 					path = "passthrough"
 				}
+				mult := effectiveBillingMultiplier(ActionAdmitted, false, path, q)
+				diag := luaRes.toDiag(ModeEnforce, "l2_model", path, keyWaitMs+waitedMs, initialRank, q, "")
+				diag.BillingMultiplier = mult
 				return AdmitResult{
-					Action:    ActionAdmitted,
-					Release:   buildModelRelease(dq, luaRes.status == "passthrough"),
-					Effective: eff,
-					QueueID:   dq,
-					MaxWaitS:  q.MaxWaitSeconds,
-					Diag:      luaRes.toDiag(ModeEnforce, "l2_model", path, keyWaitMs+waitedMs, initialRank, q, ""),
+					Action:            ActionAdmitted,
+					Release:           buildModelRelease(dq, luaRes.status == "passthrough"),
+					Effective:         eff,
+					QueueID:           dq,
+					MaxWaitS:          q.MaxWaitSeconds,
+					BillingMultiplier: mult,
+					Diag:              diag,
 				}, nil
 			}
 			if err != nil {
@@ -1306,13 +1371,17 @@ func (s *Service) admitModel(
 			ctr.incTimeout()
 			if canOverflowFallback(q, req) {
 				ctr.incOverflow()
+				mult := effectiveBillingMultiplier(ActionOverflowFallback, false, "overflow_fallback", q)
+				diag := lastRes.toDiag(ModeEnforce, "l2_model", "overflow_fallback", totalWait, initialRank, q, "")
+				diag.BillingMultiplier = mult
 				return AdmitResult{
-					Action:    ActionOverflowFallback,
-					Release:   func() { hb.Stop(); keyRelease() },
-					Effective: eff,
-					QueueID:   targetQID,
-					MaxWaitS:  q.MaxWaitSeconds,
-					Diag:      lastRes.toDiag(ModeEnforce, "l2_model", "overflow_fallback", totalWait, initialRank, q, ""),
+					Action:            ActionOverflowFallback,
+					Release:           func() { hb.Stop(); keyRelease() },
+					Effective:         eff,
+					QueueID:           targetQID,
+					MaxWaitS:          q.MaxWaitSeconds,
+					BillingMultiplier: mult,
+					Diag:              diag,
 				}, nil
 			}
 			ctr.incTimeoutRejected()

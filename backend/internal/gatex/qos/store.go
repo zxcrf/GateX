@@ -1815,3 +1815,12 @@ ORDER BY id ASC`)
 	}
 	return snap, nil
 }
+
+func (s *pgStore) recordUsageMeta(ctx context.Context, rec UsageMetaRecord) error {
+	_, err := s.db.ExecContext(ctx, `
+INSERT INTO gatex_qos_usage_meta (request_id, qos_queue_id, qos_queue_code, qos_billing_multiplier)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (request_id) DO NOTHING`,
+		strings.TrimSpace(rec.RequestID), rec.QueueID, strings.TrimSpace(rec.QueueCode), rec.BillingMultiplier)
+	return err
+}
