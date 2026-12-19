@@ -126,6 +126,7 @@
       :show="sandboxOpen"
       :config="draft ?? emptyConfig"
       :server-mode="effectiveGlobalMode"
+      :catalog="catalogModels"
       :sandbox="server?.sandbox_agent ?? { enabled: false, reason: 'disabled' }"
       :context="sandboxContext"
       @close="sandboxOpen = false"
@@ -165,7 +166,6 @@ import {
   effectiveShadowFallback,
   getAutoRouterConfig,
   listAutoRouterCatalogModels,
-  parseWarning,
   putAutoRouterConfig,
   type AutoRouterConfig,
   type Mode,
@@ -182,6 +182,7 @@ import AutoRouterGlobalPanel from './auto-router/AutoRouterGlobalPanel.vue'
 import AutoRouterSandboxDrawer from './auto-router/AutoRouterSandboxDrawer.vue'
 import AutoRouterStatusBar from './auto-router/AutoRouterStatusBar.vue'
 import AutoRouterTopology from './auto-router/AutoRouterTopology.vue'
+import { translateWarnings } from './auto-router/warnings'
 import ProfileDrawer from './auto-router/ProfileDrawer.vue'
 
 /**
@@ -376,22 +377,13 @@ watch(
 
 const corrupt = computed(() => (server.value?.warnings ?? []).includes('db_config_corrupt'))
 
-const warningItems = computed(() => {
-  const out: string[] = []
-  for (const w of server.value?.warnings ?? []) {
-    const { code, arg } = parseWarning(w)
-    // db_config_corrupt 与 force_off_active 各有自己的告警条，不在这里重复。
-    if (code === 'db_config_corrupt' || code === 'force_off_active') continue
-    const key = `autoRouter.alert.warning.${code}`
-    if (!te(key)) {
-      out.push(t('autoRouter.alert.warning.unknown', { warning: w }))
-      continue
-    }
-    const tierKey = `autoRouter.step1.tier.${arg}`
-    out.push(t(key, { tier: te(tierKey) ? t(tierKey) : arg }))
-  }
-  return out
-})
+const warningItems = computed(() =>
+  translateWarnings(
+    server.value?.warnings,
+    catalogModels.value,
+    { t: (key, named) => t(key, named ?? {}), te: (key) => te(key) }
+  )
+)
 
 /** A compact summary for the assistant: counts and the current mode, never the whole draft. */
 const sandboxContext = computed<Record<string, unknown>>(() => {

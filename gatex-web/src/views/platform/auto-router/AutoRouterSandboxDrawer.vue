@@ -32,6 +32,7 @@
         v-show="active === 'dry-run'"
         :config="config"
         :server-mode="serverMode"
+        :catalog="catalog"
         @draft-changed="draftUsed = $event"
         @selection="emit('selection', $event)"
       />
@@ -48,7 +49,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { AutoRouterConfig, Mode, SandboxAgentStatus } from '@/api/autoRouter'
+import type { AutoRouterConfig, CatalogModel, Mode, SandboxAgentStatus } from '@/api/autoRouter'
 import { GxDrawer } from '@/components/base'
 import SandboxAgentTab from './SandboxAgentTab.vue'
 import SandboxDryRunTab from './SandboxDryRunTab.vue'
@@ -62,6 +63,8 @@ defineProps<{
   /** The page's unsaved draft: the dry-run may preview it, the assistant only sees a summary. */
   config: AutoRouterConfig
   serverMode: Mode
+  /** The published catalog, forwarded to the dry-run warning hints. */
+  catalog: CatalogModel[]
   sandbox: SandboxAgentStatus
   /** A small summary for the assistant, never the whole draft. */
   context: Record<string, unknown>

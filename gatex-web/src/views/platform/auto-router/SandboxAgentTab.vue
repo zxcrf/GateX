@@ -37,7 +37,7 @@
       <div
         v-show="state === 'ready'"
         ref="containerRef"
-        class="min-h-[480px] overflow-hidden rounded-lg border border-border bg-white"
+        class="h-[calc(100vh-210px)] min-h-[520px] overflow-hidden rounded-lg border border-border bg-white"
         data-test="ar-agent-container"
       ></div>
     </template>

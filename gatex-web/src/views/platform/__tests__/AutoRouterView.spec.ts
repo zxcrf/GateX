@@ -77,6 +77,23 @@ describe('AutoRouterView', () => {
     expect(warnings).not.toContain('数据库中的配置已损坏')
   })
 
+  it('hides the Anthropic hint when the catalog has no Anthropic model', async () => {
+    await mount(async () => {
+      setMockAutoRouterCatalog([{ code: 'gpt-4o', platform: 'openai', supported_protocols: ['chat', 'responses'] }])
+      setMockAutoRouterState({ warnings: ['pool_missing_anthropic:eco', 'pool_missing_anthropic:balanced'] })
+    })
+    expect($('[data-test=ar-alert-warnings]')).toBeNull()
+  })
+
+  it('merges the Anthropic hints for several tiers into one message', async () => {
+    await mount(async () => {
+      setMockAutoRouterState({ warnings: ['pool_missing_anthropic:eco', 'pool_missing_anthropic:balanced'] })
+    })
+    const warnings = text('[data-test=ar-alert-warnings]')
+    expect(warnings).toContain('经济档、均衡档未配置 Claude（Anthropic 协议）模型')
+    expect($$('[data-test=ar-alert-warnings] li')).toHaveLength(1)
+  })
+
   it('lists the four preset entries with their effective mode and ranges', async () => {
     await mount()
     expect(profileNames()).toEqual(['auto', 'auto:eco', 'auto:balanced', 'auto:quality'])

@@ -246,6 +246,21 @@ export function autoRouterRoutes(ctx: AutoRouterCtx): Record<string, Handler> {
   }
 }
 
+/** The backend's pool warnings for the simulated config (warnings.go). */
+function dryRunPoolWarnings(cfg: AutoRouterConfig): string[] {
+  const out: string[] = []
+  for (const tier of ['eco', 'balanced', 'quality'] as Tier[]) {
+    const pool = cfg.tier_pools?.[tier] ?? []
+    if (!pool.length) {
+      out.push(`pool_empty:${tier}`)
+      continue
+    }
+    const hasAnthropic = pool.some((code) => catalog.find((m) => m.code === code)?.platform === 'anthropic')
+    if (!hasAnthropic) out.push(`pool_missing_anthropic:${tier}`)
+  }
+  return out
+}
+
 /** Tier of a pool index: a stable, deterministic stand-in for the real classifier. */
 const TIER_OF_MODEL: Record<string, Tier> = {
   'gpt-4o-mini': 'eco',
@@ -317,7 +332,7 @@ function dryRun(body: unknown, fail: AutoRouterCtx['fail']): DryRunResult {
         reason: effectiveMode === 'off' ? 'passthrough' : selected ? 'ok' : 'no_candidate'
       }
     },
-    warnings: []
+    warnings: dryRunPoolWarnings(cfg)
   }
   if (effectiveMode === 'shadow') {
     const fallback = String(profile?.shadow_fallback_model ?? '').trim() || String(cfg.shadow_fallback_model ?? '').trim()

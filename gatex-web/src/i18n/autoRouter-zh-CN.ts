@@ -228,6 +228,7 @@ export default {
     warning: {
       pool_empty: '{tier}的候选池为空，路由到该档位时将没有可用模型',
       pool_missing_anthropic: '{tier}没有 Anthropic 平台的模型，/v1/messages 请求可能找不到兼容模型',
+      pool_missing_anthropic_merged: '{tiers}未配置 Claude（Anthropic 协议）模型：仅影响使用 Claude Code 等原生接口的请求，如业务只用 OpenAI 兼容接口可忽略。',
       db_config_corrupt: '数据库中的配置已损坏，当前展示的是回退配置',
       force_off_active: '部署配置强制关闭了智能路由，保存后不会生效',
       unknown: '{warning}'

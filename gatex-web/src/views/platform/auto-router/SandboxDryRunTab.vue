@@ -261,7 +261,7 @@
           </dl>
         </div>
 
-        <GxAlert v-if="result.warnings?.length" type="info" :title="t('autoRouter.sandbox.dryRun.warnings')" data-test="ar-run-warnings">
+        <GxAlert v-if="warningTexts.length" type="info" :title="t('autoRouter.sandbox.dryRun.warnings')" data-test="ar-run-warnings">
           <ul class="space-y-1">
             <li v-for="(w, i) in warningTexts" :key="i">{{ w }}</li>
           </ul>
@@ -281,8 +281,8 @@ import {
   REJECT_REASONS,
   dryRunAutoRouter,
   effectiveProfileMode,
-  parseWarning,
   type AutoRouterConfig,
+  type CatalogModel,
   type DryRunInput,
   type DryRunResult,
   type Endpoint,
@@ -293,6 +293,7 @@ import {
 import { errorMessage } from '@/api/errors'
 import { GxAlert, GxButton, GxInput, GxSelect, GxSpinner, GxTag, GxTextArea, GxToggle } from '@/components/base'
 import { CardHeader, DrawerSection } from '@/components/house'
+import { translateWarnings } from './warnings'
 
 /**
  * Tab A · 确定性试跑：与网关同一条路由与候选评估，只读、无副作用。
@@ -301,6 +302,8 @@ import { CardHeader, DrawerSection } from '@/components/house'
 const props = defineProps<{
   config: AutoRouterConfig
   serverMode: Mode
+  /** The published catalog: decides whether the Anthropic hint is worth showing. */
+  catalog: CatalogModel[]
 }>()
 
 const emit = defineEmits<{
@@ -398,22 +401,14 @@ function rejectLabel(reason?: RejectReason): string {
 
 const latency = computed(() => `${(result.value?.steps.step1.latency_ms ?? 0).toFixed(1)} ms`)
 
-/** The same translation the page uses for its warning list; an unknown code shows as written. */
-const warningTexts = computed(() => {
-  const out: string[] = []
-  for (const w of result.value?.warnings ?? []) {
-    const { code, arg } = parseWarning(w)
-    if (code === 'db_config_corrupt' || code === 'force_off_active') continue
-    const key = `autoRouter.alert.warning.${code}`
-    if (!te(key)) {
-      out.push(t('autoRouter.alert.warning.unknown', { warning: w }))
-      continue
-    }
-    const tierKey = `autoRouter.step1.tier.${arg}`
-    out.push(t(key, { tier: te(tierKey) ? t(tierKey) : arg }))
-  }
-  return out
-})
+/** The same translation the page uses for its warning list (merged Anthropic hint, unknown codes as written). */
+const warningTexts = computed(() =>
+  translateWarnings(
+    result.value?.warnings,
+    props.catalog,
+    { t: (key, named) => t(key, named ?? {}), te: (key) => te(key) }
+  )
+)
 
 /** The mode the tested entry actually ran under (its own override over the simulated global mode). */
 const effectiveModeLabel = computed(() => {

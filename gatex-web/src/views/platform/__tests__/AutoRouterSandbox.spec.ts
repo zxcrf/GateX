@@ -3,7 +3,7 @@ import { flushPromises } from '@vue/test-utils'
 import { cleanup } from '@/components/base/__tests__/real'
 import * as tokenRefresh from '@/api/tokenRefresh'
 import * as storage from '@/session/storage'
-import { resetAutoRouterData, setMockAutoRouterState } from '@/api/mock/autoRouterData'
+import { resetAutoRouterData, setMockAutoRouterCatalog, setMockAutoRouterState } from '@/api/mock/autoRouterData'
 import { getAutoRouterConfig, putAutoRouterConfig } from '@/api/autoRouter'
 import AutoRouterView from '../AutoRouterView.vue'
 import { $, $$, captureRequests, click, mountView, pickOption, setInput, spyConsole, waitFor } from '../../team/__tests__/helpers'
@@ -140,6 +140,36 @@ describe('AutoRouter sandbox · Tab A (dry-run)', () => {
     expect(text('[data-test=ar-run-shadow]')).toContain('gpt-4o')
     // The mode tag shows the entry's effective mode, not the global one.
     expect(text('[data-test=ar-run-simulated-mode]')).toBe('shadow')
+  })
+
+  it('merges the Anthropic hint in the dry-run result', async () => {
+    await mount(async () => {
+      // OpenAI-only pools while the catalog still holds an Anthropic model: the hint applies.
+      const state = await getAutoRouterConfig()
+      const cfg = { ...state.config, tier_pools: { eco: ['gpt-4o-mini'], balanced: ['gpt-4o'], quality: ['gpt-4o'] } }
+      await putAutoRouterConfig(cfg, state.version)
+    })
+    await openSandbox()
+    fillDryRun()
+    await flushPromises()
+    click($('[data-test=ar-run-submit]'))
+    await waitFor(() => !!$('[data-test=ar-run-warnings]'))
+    const warnings = text('[data-test=ar-run-warnings]')
+    expect(warnings).toContain('未配置 Claude（Anthropic 协议）模型')
+    expect(warnings).not.toContain('/v1/messages')
+    expect($$('[data-test=ar-run-warnings] li')).toHaveLength(1)
+  })
+
+  it('hides the Anthropic hint in the dry-run result when the catalog has no Anthropic model', async () => {
+    await mount(async () => {
+      setMockAutoRouterCatalog([{ code: 'gpt-4o', platform: 'openai', supported_protocols: ['chat', 'responses'] }])
+    })
+    await openSandbox()
+    fillDryRun()
+    await flushPromises()
+    click($('[data-test=ar-run-submit]'))
+    await waitFor(() => !!$('[data-test=ar-run-result]'))
+    expect($('[data-test=ar-run-warnings]')).toBeNull()
   })
 
   it('refuses an empty group or prompt without calling the API', async () => {
