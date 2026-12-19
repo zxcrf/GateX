@@ -127,6 +127,7 @@
       :config="draft ?? emptyConfig"
       :server-mode="effectiveGlobalMode"
       :catalog="catalogModels"
+      :dirty="dirty"
       :sandbox="server?.sandbox_agent ?? { enabled: false, reason: 'disabled' }"
       :context="sandboxContext"
       @close="sandboxOpen = false"

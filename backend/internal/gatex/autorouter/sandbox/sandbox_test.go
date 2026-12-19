@@ -462,6 +462,8 @@ func TestPromptProviderIsCompact(t *testing.T) {
 	require.Contains(t, prompt, "dry_run_route")
 	require.Contains(t, prompt, "batch_dry_run")
 	require.Contains(t, prompt, "inspect_group_grants")
+	require.Contains(t, prompt, "只能引用只读工具实际返回的入口名与模型名")
+	require.Contains(t, prompt, "严禁编造配置中不存在的入口")
 	require.Contains(t, prompt, "Admin")
 	require.NotContains(t, prompt, big, "the raw draft never reaches the prompt")
 	require.NotContains(t, prompt, big[:201], "the draft is clipped to a short summary")

@@ -309,7 +309,7 @@ const props = defineProps<{
   editing: Profile | null
   /** 全部入口，用于标识与虚拟模型名的重复校验。 */
   profiles: Profile[]
-  /** 全局倾向预设，用于「跟随全局」选项的文案。 */
+  /** 全局偏好策略，用于「跟随全局」选项的文案。 */
   globalBias: BiasPreset
   /** 全局生效方式与兜底模型，用于「跟随全局」提示与局部影子校验。 */
   globalMode: Mode

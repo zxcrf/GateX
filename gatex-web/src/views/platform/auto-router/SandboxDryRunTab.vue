@@ -19,6 +19,27 @@
         </div>
 
         <div>
+          <label for="ar-run-group" class="gx-form-label">{{ t('autoRouter.sandbox.dryRun.groupId') }}</label>
+          <GxSelect
+            id="ar-run-group"
+            :model-value="form.groupId"
+            :options="groupOptions"
+            :searchable="true"
+            :creatable="true"
+            :creatable-prefix="t('autoRouter.sandbox.dryRun.groupIdCreatable')"
+            :loading="groupsLoading"
+            :placeholder="groupPlaceholder"
+            :aria-label="t('autoRouter.sandbox.dryRun.groupId')"
+            data-test="ar-run-group"
+            @update:model-value="(v) => (form.groupId = String(v ?? ''))"
+          />
+          <p v-if="groupsFailed" class="mt-1 text-caption text-warning-700" data-test="ar-run-group-fallback">
+            {{ t('autoRouter.sandbox.dryRun.groupLoadFailed') }}
+          </p>
+          <p v-if="errors.group" class="gx-form-error" data-test="ar-run-group-error">{{ errors.group }}</p>
+        </div>
+
+        <div>
           <label for="ar-run-endpoint" class="gx-form-label">{{ t('autoRouter.sandbox.dryRun.endpoint') }}</label>
           <GxSelect
             id="ar-run-endpoint"
@@ -29,30 +50,6 @@
             data-test="ar-run-endpoint"
             @update:model-value="(v) => (form.endpoint = endpointOf(v))"
           />
-        </div>
-
-        <div>
-          <label for="ar-run-group" class="gx-form-label">{{ t('autoRouter.sandbox.dryRun.groupId') }}</label>
-          <GxInput
-            id="ar-run-group"
-            v-model="form.groupId"
-            type="number"
-            :placeholder="t('autoRouter.sandbox.dryRun.groupIdPlaceholder')"
-            data-test="ar-run-group"
-          />
-          <p v-if="errors.group" class="gx-form-error" data-test="ar-run-group-error">{{ errors.group }}</p>
-        </div>
-
-        <div>
-          <label for="ar-run-user" class="gx-form-label">{{ t('autoRouter.sandbox.dryRun.userId') }}</label>
-          <GxInput
-            id="ar-run-user"
-            v-model="form.userId"
-            type="number"
-            :placeholder="t('autoRouter.sandbox.dryRun.userIdPlaceholder')"
-            data-test="ar-run-user"
-          />
-          <p v-if="errors.user" class="gx-form-error" data-test="ar-run-user-error">{{ errors.user }}</p>
         </div>
 
         <div class="sm:col-span-2">
@@ -67,59 +64,95 @@
           <p v-if="errors.prompt" class="gx-form-error" data-test="ar-run-prompt-error">{{ errors.prompt }}</p>
         </div>
 
-        <div class="sm:col-span-2">
-          <GxTextArea
-            id="ar-run-system"
-            v-model="form.systemPrompt"
-            :label="t('autoRouter.sandbox.dryRun.systemPrompt')"
-            rows="2"
-            data-test="ar-run-system"
-          />
-          <p v-if="errors.system" class="gx-form-error" data-test="ar-run-system-error">{{ errors.system }}</p>
-        </div>
-      </div>
-
-      <DrawerSection :title="t('autoRouter.sandbox.dryRun.toolsSection')">
-        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <label class="gx-check-label">
-            <GxToggle v-model="form.hasTools" data-test="ar-run-has-tools" />
-            <span>{{ t('autoRouter.sandbox.dryRun.hasTools') }}</span>
-          </label>
-          <label class="gx-check-label">
-            <GxToggle v-model="form.isToolTurn" data-test="ar-run-is-tool-turn" />
-            <span>{{ t('autoRouter.sandbox.dryRun.isToolTurn') }}</span>
-          </label>
-          <label class="gx-check-label">
-            <GxToggle v-model="form.hasToolError" data-test="ar-run-has-tool-error" />
-            <span>{{ t('autoRouter.sandbox.dryRun.hasToolError') }}</span>
-          </label>
-        </div>
-      </DrawerSection>
-
-      <div class="grid grid-cols-1 gap-x-4 gap-y-4 sm:grid-cols-2">
-        <div>
-          <label for="ar-run-mode-override" class="gx-form-label">{{ t('autoRouter.sandbox.dryRun.modeOverride') }}</label>
-          <GxSelect
-            id="ar-run-mode-override"
-            :model-value="form.modeOverride"
-            :options="modeOptions"
-            :searchable="false"
-            :aria-label="t('autoRouter.sandbox.dryRun.modeOverride')"
-            data-test="ar-run-mode-override"
-            @update:model-value="setModeOverride"
-          />
-        </div>
-        <div class="space-y-2">
-          <label class="gx-check-label">
-            <GxToggle v-model="form.useClassifier" data-test="ar-run-classifier" />
-            <span>{{ t('autoRouter.sandbox.dryRun.useClassifier') }}</span>
-          </label>
+        <div class="space-y-1 sm:col-span-2">
           <label class="gx-check-label">
             <GxToggle v-model="form.useDraft" data-test="ar-run-use-draft" />
             <span>{{ t('autoRouter.sandbox.dryRun.useDraft') }}</span>
           </label>
           <p class="text-caption text-fg-muted">{{ t('autoRouter.sandbox.dryRun.useDraftHint') }}</p>
+          <p v-if="draftAutoHint && form.useDraft" class="text-caption text-brand-600" data-test="ar-run-draft-auto-hint">
+            {{ t('autoRouter.sandbox.dryRun.draftAutoHint') }}
+          </p>
           <p v-if="errors.draft" class="gx-form-error" data-test="ar-run-draft-error">{{ errors.draft }}</p>
+        </div>
+      </div>
+
+      <div>
+        <button
+          type="button"
+          class="inline-flex items-center gap-1 text-caption text-brand-600 hover:text-brand-700"
+          :aria-expanded="moreOpen"
+          data-test="ar-run-more-toggle"
+          @click="moreOpen = !moreOpen"
+        >
+          <GxIcon :name="moreOpen ? 'chevronUp' : 'chevronDown'" size="12px" />
+          {{ moreOpen ? t('autoRouter.sandbox.dryRun.moreHide') : t('autoRouter.sandbox.dryRun.more') }}
+        </button>
+
+        <div v-show="moreOpen" class="mt-4 space-y-4" data-test="ar-run-more">
+          <div class="grid grid-cols-1 gap-x-4 gap-y-4 sm:grid-cols-2">
+            <div class="sm:col-span-2">
+              <GxTextArea
+                id="ar-run-system"
+                v-model="form.systemPrompt"
+                :label="t('autoRouter.sandbox.dryRun.systemPrompt')"
+                rows="2"
+                data-test="ar-run-system"
+              />
+              <p v-if="errors.system" class="gx-form-error" data-test="ar-run-system-error">{{ errors.system }}</p>
+            </div>
+
+            <div>
+              <label for="ar-run-user" class="gx-form-label">{{ t('autoRouter.sandbox.dryRun.userId') }}</label>
+              <GxInput
+                id="ar-run-user"
+                v-model="form.userId"
+                type="number"
+                :placeholder="t('autoRouter.sandbox.dryRun.userIdPlaceholder')"
+                data-test="ar-run-user"
+              />
+              <p v-if="errors.user" class="gx-form-error" data-test="ar-run-user-error">{{ errors.user }}</p>
+            </div>
+
+            <div>
+              <label for="ar-run-mode-override" class="gx-form-label">{{ t('autoRouter.sandbox.dryRun.modeOverride') }}</label>
+              <GxSelect
+                id="ar-run-mode-override"
+                :model-value="form.modeOverride"
+                :options="modeOptions"
+                :searchable="false"
+                :aria-label="t('autoRouter.sandbox.dryRun.modeOverride')"
+                data-test="ar-run-mode-override"
+                @update:model-value="setModeOverride"
+              />
+            </div>
+
+            <div class="sm:col-span-2">
+              <DrawerSection :title="t('autoRouter.sandbox.dryRun.toolsSection')">
+                <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <label class="gx-check-label">
+                    <GxToggle v-model="form.hasTools" data-test="ar-run-has-tools" />
+                    <span>{{ t('autoRouter.sandbox.dryRun.hasTools') }}</span>
+                  </label>
+                  <label class="gx-check-label">
+                    <GxToggle v-model="form.isToolTurn" data-test="ar-run-is-tool-turn" />
+                    <span>{{ t('autoRouter.sandbox.dryRun.isToolTurn') }}</span>
+                  </label>
+                  <label class="gx-check-label">
+                    <GxToggle v-model="form.hasToolError" data-test="ar-run-has-tool-error" />
+                    <span>{{ t('autoRouter.sandbox.dryRun.hasToolError') }}</span>
+                  </label>
+                </div>
+              </DrawerSection>
+            </div>
+
+            <div class="sm:col-span-2">
+              <label class="gx-check-label">
+                <GxToggle v-model="form.useClassifier" data-test="ar-run-classifier" />
+                <span>{{ t('autoRouter.sandbox.dryRun.useClassifier') }}</span>
+              </label>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -156,31 +189,97 @@
           <GxTag tone="neutral" data-test="ar-run-simulated-mode">{{ effectiveModeLabel }}</GxTag>
         </div>
 
-        <GxAlert v-if="result.error" type="warning" data-test="ar-run-result-error">{{ result.error }}</GxAlert>
+        <!-- The conclusion card: the answer first, the three steps below explain it. -->
+        <div class="rounded-lg border border-border bg-surface-2 p-3" data-test="ar-run-conclusion">
+          <h4 class="mb-2 text-body font-medium text-fg">{{ t('autoRouter.sandbox.dryRun.conclusionTitle') }}</h4>
 
-        <!-- Step 1: the tier decision -->
+          <GxAlert v-if="result.error" type="warning" data-test="ar-run-result-error">{{ result.error }}</GxAlert>
+
+          <template v-if="shadowActive">
+            <div data-test="ar-run-shadow">
+              <p class="mb-2 text-caption text-fg-muted" data-test="ar-run-shadow-kind">
+                {{ shadowIsLocal ? t('autoRouter.sandbox.dryRun.shadowLocal') : t('autoRouter.sandbox.dryRun.shadowGlobal') }}
+              </p>
+              <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div class="rounded-md border border-border bg-surface p-2.5">
+                  <p class="text-caption font-medium text-warning-700">{{ t('autoRouter.sandbox.dryRun.shadowActual') }}</p>
+                  <p class="mt-1 break-all font-mono text-body font-semibold text-fg" data-test="ar-run-shadow-fallback">
+                    {{ shadowFallbackModel || '—' }}
+                  </p>
+                  <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
+                    <GxTag :tone="shadowFallbackAllowed ? 'success' : 'danger'">
+                      {{
+                        shadowFallbackAllowed
+                          ? t('autoRouter.sandbox.dryRun.shadowFallbackAllowed')
+                          : t('autoRouter.sandbox.dryRun.shadowFallbackRejected')
+                      }}
+                    </GxTag>
+                    <span v-if="!shadowFallbackAllowed && shadowFallbackReason" class="text-caption text-fg-muted">
+                      {{ rejectLabel(shadowFallbackReason) }}
+                    </span>
+                  </div>
+                </div>
+                <div class="rounded-md border border-border bg-surface p-2.5">
+                  <p class="text-caption font-medium text-brand-600">{{ t('autoRouter.sandbox.dryRun.shadowSuggestion') }}</p>
+                  <p class="mt-1 break-all font-mono text-body font-semibold text-fg" data-test="ar-run-shadow-selected">
+                    {{ shadowSelected || '—' }}
+                  </p>
+                  <p class="mt-1.5 text-caption text-fg-muted">{{ t('autoRouter.sandbox.dryRun.shadowSuggestionNote') }}</p>
+                </div>
+              </div>
+            </div>
+          </template>
+          <template v-else>
+            <div class="flex flex-wrap items-baseline gap-2">
+              <span class="text-caption text-fg-muted">{{ t('autoRouter.sandbox.dryRun.finalModel') }}</span>
+              <span v-if="selectedModel" class="break-all font-mono text-emphasis font-semibold text-fg" data-test="ar-run-final-model">
+                {{ selectedModel }}
+              </span>
+              <span v-else class="text-emphasis font-semibold text-warning-700" data-test="ar-run-final-model">
+                {{ t('autoRouter.sandbox.dryRun.step3None') }}
+              </span>
+            </div>
+          </template>
+
+          <div class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-caption text-fg-muted">
+            <span>
+              {{ t('autoRouter.sandbox.dryRun.conclusionProfile') }}：
+              <span class="font-mono text-fg" data-test="ar-run-conclusion-profile">{{ result.steps.step3.profile || '—' }}</span>
+            </span>
+            <span>
+              {{ t('autoRouter.sandbox.dryRun.conclusionTier') }}：
+              <span class="text-fg" data-test="ar-run-conclusion-tier">{{ tierLabel(currentTier) }}</span>
+            </span>
+            <span>
+              {{ t('autoRouter.sandbox.dryRun.conclusionLatency') }}：
+              <span class="tabular-nums text-fg" data-test="ar-run-latency">{{ latency }}</span>
+            </span>
+          </div>
+        </div>
+
+        <!-- Step 1: the entry match and tier decision -->
         <div class="rounded-lg border border-border bg-surface-2 p-3" data-test="ar-run-step1">
           <h4 class="mb-2 text-body font-medium text-fg">{{ t('autoRouter.sandbox.dryRun.step1') }}</h4>
           <dl class="grid grid-cols-1 gap-x-4 gap-y-1.5 text-caption sm:grid-cols-2">
+            <div class="flex gap-1.5">
+              <dt class="shrink-0 text-fg-muted">{{ t('autoRouter.sandbox.dryRun.step1Profile') }}</dt>
+              <dd class="font-mono text-fg" data-test="ar-run-step1-profile">{{ result.steps.step3.profile || '—' }}</dd>
+            </div>
             <div class="flex gap-1.5">
               <dt class="shrink-0 text-fg-muted">{{ t('autoRouter.sandbox.dryRun.step1Path') }}</dt>
               <dd class="text-fg" data-test="ar-run-path">{{ pathLabel }}</dd>
             </div>
             <div class="flex gap-1.5">
               <dt class="shrink-0 text-fg-muted">{{ t('autoRouter.sandbox.dryRun.step1Tier') }}</dt>
-              <dd class="text-fg" data-test="ar-run-tier">{{ tierLabel(result.steps.step1.tier) }}</dd>
+              <dd class="text-fg" data-test="ar-run-tier">{{ tierLabel(currentTier) }}</dd>
             </div>
             <div class="flex gap-1.5">
               <dt class="shrink-0 text-fg-muted">{{ t('autoRouter.sandbox.dryRun.step1Reason') }}</dt>
-              <dd class="text-fg">{{ result.steps.step1.reason || '—' }}</dd>
+              <dd class="text-fg" data-test="ar-run-reason">{{ reasonText || '—' }}</dd>
             </div>
-            <div class="flex gap-1.5">
-              <dt class="shrink-0 text-fg-muted">{{ t('autoRouter.sandbox.dryRun.step1Latency') }}</dt>
-              <dd class="tabular-nums text-fg" data-test="ar-run-latency">{{ latency }}</dd>
-            </div>
-            <div v-if="result.steps.step1.degraded_reason" class="flex gap-1.5 sm:col-span-2">
+            <div v-if="degradedText" class="flex gap-1.5 sm:col-span-2">
               <dt class="shrink-0 text-fg-muted">{{ t('autoRouter.sandbox.dryRun.step1Degraded') }}</dt>
-              <dd class="text-warning-700">{{ result.steps.step1.degraded_reason }}</dd>
+              <dd class="text-warning-700" data-test="ar-run-degraded">{{ degradedText }}</dd>
             </div>
             <div v-if="scoreItems.length" class="flex gap-1.5 sm:col-span-2">
               <dt class="shrink-0 text-fg-muted">{{ t('autoRouter.sandbox.dryRun.step1Scores') }}</dt>
@@ -191,74 +290,53 @@
           </dl>
         </div>
 
-        <!-- Step 2: the candidate evaluation -->
+        <!-- Step 2: the candidate pool, in pool order, with the selected one marked -->
         <div class="rounded-lg border border-border bg-surface-2 p-3" data-test="ar-run-step2">
-          <h4 class="mb-2 text-body font-medium text-fg">{{ t('autoRouter.sandbox.dryRun.step2') }}</h4>
-          <p v-if="!result.steps.step2.length" class="text-caption text-fg-muted">{{ t('autoRouter.sandbox.dryRun.step2Empty') }}</p>
+          <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <h4 class="text-body font-medium text-fg">{{ t('autoRouter.sandbox.dryRun.step2') }}</h4>
+            <span class="text-caption text-fg-muted">
+              {{ t('autoRouter.sandbox.dryRun.step2Tier') }}：
+              <span class="text-fg" data-test="ar-run-step2-tier">{{ tierLabel(currentTier) }}</span>
+            </span>
+          </div>
+          <p class="mb-2 text-caption text-fg-muted">{{ t('autoRouter.sandbox.dryRun.step2Hint') }}</p>
+          <p v-if="!candidateRows.length" class="text-caption text-fg-muted">{{ t('autoRouter.sandbox.dryRun.step2Empty') }}</p>
           <ul v-else class="space-y-1.5">
             <li
-              v-for="c in result.steps.step2"
+              v-for="(c, index) in candidateRows"
               :key="c.code"
-              class="flex flex-wrap items-center gap-2 text-caption"
+              :class="[
+                'flex flex-wrap items-center gap-2 rounded-md border border-border bg-surface px-2 py-1.5 text-caption',
+                isSelectedCandidate(c) && 'ring-1 ring-brand-500'
+              ]"
               data-test="ar-run-candidate"
             >
+              <span class="w-5 shrink-0 tabular-nums text-fg-muted" data-test="ar-run-candidate-rank">{{ index + 1 }}</span>
               <code class="font-mono text-fg" data-test="ar-run-candidate-code">{{ c.code }}</code>
               <GxTag :tone="c.allowed ? 'success' : 'danger'">
                 {{ c.allowed ? t('autoRouter.sandbox.dryRun.step2Allowed') : t('autoRouter.sandbox.dryRun.step2Rejected') }}
               </GxTag>
-              <span class="text-fg-muted">{{ rejectLabel(c.reason) }}</span>
+              <GxTag v-if="isSelectedCandidate(c)" tone="brand" data-test="ar-run-candidate-selected">
+                {{ selectedCandidateLabel }}
+              </GxTag>
+              <GxTag v-else-if="c.allowed" tone="neutral" data-test="ar-run-candidate-unused">
+                {{ t('autoRouter.sandbox.dryRun.step2Unused') }}
+              </GxTag>
+              <span v-if="!c.allowed" class="text-fg-muted">{{ rejectLabel(c.reason) }}</span>
             </li>
           </ul>
         </div>
 
-        <!-- Step 3: the landing model -->
+        <!-- Step 3: a compact landing line (the conclusion card already carries the answer) -->
         <div class="rounded-lg border border-border bg-surface-2 p-3" data-test="ar-run-step3">
           <h4 class="mb-2 text-body font-medium text-fg">{{ t('autoRouter.sandbox.dryRun.step3') }}</h4>
-          <dl class="grid grid-cols-1 gap-x-4 gap-y-1.5 text-caption sm:grid-cols-2">
-            <div v-if="result.steps.step3.profile" class="flex gap-1.5">
-              <dt class="shrink-0 text-fg-muted">{{ t('autoRouter.sandbox.dryRun.step3Profile') }}</dt>
-              <dd class="font-mono text-fg">{{ result.steps.step3.profile }}</dd>
-            </div>
-            <div class="flex gap-1.5">
-              <dt class="shrink-0 text-fg-muted">{{ t('autoRouter.sandbox.dryRun.step3Model') }}</dt>
-              <dd class="font-mono text-fg" data-test="ar-run-selected">
-                {{ result.steps.step3.selected_model || t('autoRouter.sandbox.dryRun.step3None') }}
-              </dd>
-            </div>
-          </dl>
-        </div>
-
-        <!-- Shadow mode: the rules' pick next to what actually served -->
-        <div
-          v-if="result.steps.step3.shadow?.active"
-          class="rounded-lg border border-border bg-surface-2 p-3"
-          data-test="ar-run-shadow"
-        >
-          <h4 class="mb-2 text-body font-medium text-fg" data-test="ar-run-shadow-kind">
-            {{ shadowIsLocal ? t('autoRouter.sandbox.dryRun.shadowLocal') : t('autoRouter.sandbox.dryRun.shadowGlobal') }}
-          </h4>
-          <dl class="grid grid-cols-1 gap-x-4 gap-y-1.5 text-caption sm:grid-cols-2">
-            <div class="flex gap-1.5">
-              <dt class="shrink-0 text-fg-muted">{{ t('autoRouter.sandbox.dryRun.shadowSelected') }}</dt>
-              <dd class="font-mono text-fg">{{ result.steps.step3.shadow.shadow_selected || '—' }}</dd>
-            </div>
-            <div class="flex gap-1.5">
-              <dt class="shrink-0 text-fg-muted">{{ t('autoRouter.sandbox.dryRun.shadowFallback') }}</dt>
-              <dd class="font-mono text-fg">{{ result.steps.step3.shadow.shadow_fallback_model || '—' }}</dd>
-            </div>
-            <div class="flex items-center gap-1.5 sm:col-span-2">
-              <GxTag :tone="result.steps.step3.shadow.fallback_allowed ? 'success' : 'danger'">
-                {{
-                  result.steps.step3.shadow.fallback_allowed
-                    ? t('autoRouter.sandbox.dryRun.shadowFallbackAllowed')
-                    : t('autoRouter.sandbox.dryRun.shadowFallbackRejected')
-                }}
-              </GxTag>
-              <span v-if="result.steps.step3.shadow.fallback_reason" class="text-fg-muted">
-                {{ rejectLabel(result.steps.step3.shadow.fallback_reason) }}
-              </span>
-            </div>
-          </dl>
+          <p class="flex flex-wrap items-center gap-1.5 text-caption text-fg-muted">
+            <span class="font-mono text-fg" data-test="ar-run-step3-profile">{{ result.steps.step3.profile || '—' }}</span>
+            <span aria-hidden="true">→</span>
+            <span class="font-mono text-fg" data-test="ar-run-selected">
+              {{ result.steps.step3.selected_model || t('autoRouter.sandbox.dryRun.step3None') }}
+            </span>
+          </p>
         </div>
 
         <GxAlert v-if="warningTexts.length" type="info" :title="t('autoRouter.sandbox.dryRun.warnings')" data-test="ar-run-warnings">
@@ -272,7 +350,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   DRY_RUN_LIMITS,
@@ -290,9 +368,13 @@ import {
   type RejectReason,
   type Tier
 } from '@/api/autoRouter'
+import { getAvailableGroups } from '@/api/groups'
+import type { Group } from '@/api/types'
 import { errorMessage } from '@/api/errors'
 import { GxAlert, GxButton, GxInput, GxSelect, GxSpinner, GxTag, GxTextArea, GxToggle } from '@/components/base'
 import { CardHeader, DrawerSection } from '@/components/house'
+import { GxIcon } from '@/components/icons'
+import { translateDegradedReason, translateDryRunReason } from './dryRunReason'
 import { translateWarnings } from './warnings'
 
 /**
@@ -304,6 +386,10 @@ const props = defineProps<{
   serverMode: Mode
   /** The published catalog: decides whether the Anthropic hint is worth showing. */
   catalog: CatalogModel[]
+  /** The page has unsaved edits: opening the drawer defaults to simulating the draft. */
+  dirty: boolean
+  /** The drawer is open; used to apply the dirty-draft default on each open. */
+  open: boolean
 }>()
 
 const emit = defineEmits<{
@@ -332,6 +418,38 @@ const errors = reactive<{ group?: string; user?: string; prompt?: string; system
 const running = ref(false)
 const result = ref<DryRunResult | null>(null)
 const error = ref('')
+const moreOpen = ref(false)
+const draftAutoHint = ref(false)
+
+const groups = ref<Group[]>([])
+const groupsLoading = ref(false)
+const groupsFailed = ref(false)
+const groupOptions = computed(() => groups.value.map((g) => ({ value: String(g.id), label: `${g.name} (#${g.id})` })))
+const groupPlaceholder = computed(() =>
+  groupsFailed.value
+    ? t('autoRouter.sandbox.dryRun.groupIdPlaceholderFallback')
+    : t('autoRouter.sandbox.dryRun.groupIdPlaceholder')
+)
+
+async function loadGroups(): Promise<void> {
+  groupsLoading.value = true
+  groupsFailed.value = false
+  try {
+    const list = await getAvailableGroups()
+    groups.value = list
+    // Default to the first group once, unless the operator already typed an id.
+    if (!form.groupId.trim() && list.length) form.groupId = String(list[0].id)
+  } catch {
+    // The selector stays creatable: a numeric id can still be typed by hand.
+    groupsFailed.value = true
+  } finally {
+    groupsLoading.value = false
+  }
+}
+
+onMounted(() => {
+  void loadGroups()
+})
 
 const modelOptions = computed(() =>
   props.config.profiles.filter((p) => p.enabled).map((p) => ({ value: p.model_name, label: `${p.label} · ${p.model_name}` }))
@@ -348,7 +466,21 @@ watch(
 
 watch(
   () => form.useDraft,
-  (v) => emit('draft-changed', v)
+  (v) => {
+    emit('draft-changed', v)
+    if (!v) draftAutoHint.value = false
+  }
+)
+
+// Opening the drawer with unsaved page edits defaults to simulating the draft.
+watch(
+  () => [props.open, props.dirty] as const,
+  ([open, dirty]) => {
+    if (!open) return
+    form.useDraft = dirty
+    draftAutoHint.value = dirty
+  },
+  { immediate: true }
 )
 
 // The assistant's summary follows the dry-run form: only the chosen group and model.
@@ -365,11 +497,16 @@ watch(
 )
 
 const endpointOptions = computed(() =>
-  ENDPOINTS.map((e) => ({ value: e, label: e }))
+  ENDPOINTS.map((e) => ({ value: e, label: t(`autoRouter.sandbox.dryRun.endpointLabel.${e}`) }))
 )
 const modeOptions = computed(() => [
-  { value: '', label: t('autoRouter.sandbox.dryRun.modeOverrideInherit', { mode: props.serverMode }) },
-  ...MODES.map((m) => ({ value: m, label: m }))
+  {
+    value: '',
+    label: t('autoRouter.sandbox.dryRun.modeOverrideInherit', {
+      mode: t(`autoRouter.sandbox.dryRun.modeLabel.${props.serverMode}`)
+    })
+  },
+  ...MODES.map((m) => ({ value: m, label: t(`autoRouter.sandbox.dryRun.modeLabel.${m}`) }))
 ])
 
 function setModeOverride(value: string | number | boolean | null): void {
@@ -410,11 +547,26 @@ const warningTexts = computed(() =>
   )
 )
 
+const reasonText = computed(() =>
+  translateDryRunReason(result.value?.steps.step1.reason, {
+    t: (key, named) => t(key, named ?? {}),
+    te: (key) => te(key)
+  })
+)
+
+const degradedText = computed(() =>
+  translateDegradedReason(result.value?.steps.step1.degraded_reason, {
+    t: (key, named) => t(key, named ?? {}),
+    te: (key) => te(key)
+  })
+)
+
 /** The mode the tested entry actually ran under (its own override over the simulated global mode). */
 const effectiveModeLabel = computed(() => {
   if (!result.value) return ''
   const p = props.config.profiles.find((x) => x.model_name === form.model)
-  return effectiveProfileMode({ mode: result.value.simulated_mode }, p ?? { mode: '' })
+  const eff = effectiveProfileMode({ mode: result.value.simulated_mode }, p ?? { mode: '' })
+  return t(`autoRouter.sandbox.dryRun.modeLabel.${eff}`)
 })
 
 /** Whether the tested entry is in local shadow (its own mode) or follows the global shadow. */
@@ -422,6 +574,61 @@ const shadowIsLocal = computed(() => {
   const p = props.config.profiles.find((x) => x.model_name === form.model)
   return p?.mode === 'shadow'
 })
+
+const shadow = computed(() => result.value?.steps.step3.shadow)
+const shadowActive = computed(() => !!shadow.value?.active)
+const shadowFallbackModel = computed(() => shadow.value?.shadow_fallback_model ?? '')
+const shadowSelected = computed(() => shadow.value?.shadow_selected ?? '')
+const shadowFallbackAllowed = computed(() => !!shadow.value?.fallback_allowed)
+const shadowFallbackReason = computed(() => shadow.value?.fallback_reason)
+const selectedModel = computed(() => result.value?.steps.step3.selected_model ?? '')
+
+/** The tier whose pool is being screened: the decision's final tier. */
+const currentTier = computed<Tier | undefined>(() => result.value?.steps.step1.tier || result.value?.steps.step3.tier)
+
+/** The pool order the router actually walks: the entry's override when set, else the global pool. */
+function poolForTier(tier: Tier): string[] {
+  const p = props.config.profiles.find((x) => x.model_name === form.model)
+  const override = p?.tier_overrides?.[tier]
+  if (override && override.length) return override
+  return props.config.tier_pools?.[tier] ?? []
+}
+
+/**
+ * Candidates of the current tier, in pool order. The backend returns every
+ * candidate sorted by code; the operator needs the order the router walked.
+ */
+const candidateRows = computed(() => {
+  const r = result.value
+  if (!r) return []
+  const tier = currentTier.value
+  const pool = tier ? poolForTier(tier) : []
+  const order = new Map(pool.map((code, index) => [code, index]))
+  return r.steps.step2
+    .filter((c) => !tier || !c.tiers?.length || c.tiers.includes(tier))
+    .map((c, index) => ({ c, index }))
+    .sort((a, b) => {
+      const ai = order.get(a.c.code)
+      const bi = order.get(b.c.code)
+      if (ai !== undefined && bi !== undefined) return ai - bi
+      if (ai !== undefined) return -1
+      if (bi !== undefined) return 1
+      return a.index - b.index
+    })
+    .map(({ c }) => c)
+})
+
+/** In shadow mode the rules' pick is the suggestion; otherwise the selected model is the hit. */
+const selectedCandidateCode = computed(() => (shadowActive.value ? shadowSelected.value : selectedModel.value))
+const selectedCandidateLabel = computed(() =>
+  shadowActive.value
+    ? t('autoRouter.sandbox.dryRun.step2ShadowSelected')
+    : t('autoRouter.sandbox.dryRun.step2Selected')
+)
+
+function isSelectedCandidate(c: { code: string }): boolean {
+  return !!selectedCandidateCode.value && c.code === selectedCandidateCode.value
+}
 
 const scoreItems = computed(() =>
   Object.entries(result.value?.steps.step1.scores ?? {})

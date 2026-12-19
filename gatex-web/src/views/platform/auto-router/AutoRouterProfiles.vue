@@ -47,7 +47,7 @@
           <GxTag :tone="modeTone(p)" data-test="ar-profile-mode-tag">{{ modeText(p) }}</GxTag>
         </div>
 
-        <p v-if="p.description" class="mt-1.5 line-clamp-2 text-caption text-fg-muted">{{ p.description }}</p>
+        <p v-if="p.description && !isPreset(p)" class="mt-1.5 line-clamp-2 text-caption text-fg-muted">{{ p.description }}</p>
         <p class="mt-1 text-caption text-fg-muted" data-test="ar-profile-rule">{{ ruleText(p) }}</p>
 
         <div class="mt-2.5 flex flex-wrap items-center gap-1.5" @click.stop>
@@ -150,6 +150,11 @@ function kindText(p: Profile): string {
   return t('autoRouter.topology.entry.kind.custom')
 }
 
+/** Preset entries already say their fixed tier in the rule line; their description would repeat it. */
+function isPreset(p: Profile): boolean {
+  return p.id.startsWith('preset-')
+}
+
 function ruleText(p: Profile): string {
   if (p.routing_mode === 'fixed') {
     return t('autoRouter.topology.entry.ruleFixed', { tier: tierLabel(p.fixed_tier || 'balanced') })
@@ -184,9 +189,9 @@ function canSwitchShadow(p: Profile): boolean {
   return props.config.mode === 'active' && p.enabled && effectiveProfileMode(props.config, p) === 'active'
 }
 
-/** 转正式: only when this entry is explicitly in local shadow. */
+/** 转正式: whenever this entry is effectively in shadow (local shadow or following the global shadow). */
 function canSwitchActive(p: Profile): boolean {
-  return p.enabled && props.config.mode !== 'off' && p.mode === 'shadow'
+  return p.enabled && effectiveProfileMode(props.config, p) === 'shadow'
 }
 
 function confirmDelete(): void {

@@ -297,7 +297,7 @@ function dryRun(body: unknown, fail: AutoRouterCtx['fail']): DryRunResult {
   const profileMode = profile?.mode === 'shadow' || profile?.mode === 'active' ? profile.mode : ''
   const effectiveMode = mode === 'off' ? 'off' : profileMode || mode
 
-  const step2 = pool.map((code) => {
+  const evaluated = pool.map((code) => {
     const platform = catalog.find((m) => m.code === code)?.platform ?? ''
     // /v1/messages only routes to Anthropic; a chat endpoint takes everything.
     const allowed = endpoint === 'messages' ? platform === 'anthropic' : true
@@ -308,7 +308,9 @@ function dryRun(body: unknown, fail: AutoRouterCtx['fail']): DryRunResult {
       reason: (allowed ? 'ok' : 'endpoint_incompatible') as DryRunResult['steps']['step2'][number]['reason']
     }
   })
-  const selected = step2.find((c) => c.allowed)?.code ?? ''
+  // The router walks the pool in order; the response lists candidates by code like the backend.
+  const selected = evaluated.find((c) => c.allowed)?.code ?? ''
+  const step2 = [...evaluated].sort((a, b) => a.code.localeCompare(b.code))
 
   const result: DryRunResult = {
     mode: config.mode,
@@ -319,14 +321,14 @@ function dryRun(body: unknown, fail: AutoRouterCtx['fail']): DryRunResult {
     steps: {
       step1: {
         path: profile && profile.routing_mode === 'fixed' ? 'fixed_profile' : 'heuristic',
-        reason: profile && profile.routing_mode === 'fixed' ? 'fixed_profile' : 'short_prompt',
+        reason: profile && profile.routing_mode === 'fixed' ? 'fixed_profile' : 'heuristic:simple',
         tier,
         scores: { eco: 0.2, balanced: 0.6, quality: 0.2 },
         latency_ms: 1.5
       },
       step2,
       step3: {
-        profile: profile?.id,
+        profile: profile?.model_name,
         selected_model: effectiveMode === 'off' ? '' : selected,
         tier,
         reason: effectiveMode === 'off' ? 'passthrough' : selected ? 'ok' : 'no_candidate'

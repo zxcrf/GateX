@@ -61,14 +61,24 @@
         <GxToggle :model-value="!!config.expose_in_models_list" data-test="ar-global-expose" @update:model-value="(v) => patch({ expose_in_models_list: v })" />
         <span>{{ t('autoRouter.advanced.exposeInModelsList') }}</span>
       </label>
-      <label class="gx-check-label">
-        <GxToggle :model-value="!!config.allow_tier_fallback" data-test="ar-global-allow-fallback" @update:model-value="(v) => patch({ allow_tier_fallback: v })" />
-        <span>{{ t('autoRouter.advanced.allowTierFallback') }}</span>
-      </label>
-      <label class="gx-check-label">
-        <GxToggle :model-value="!!config.explicit_tier_fallback" data-test="ar-global-explicit-fallback" @update:model-value="(v) => patch({ explicit_tier_fallback: v })" />
-        <span>{{ t('autoRouter.advanced.explicitTierFallback') }}</span>
-      </label>
+      <div>
+        <label class="gx-check-label">
+          <GxToggle :model-value="!!config.allow_tier_fallback" data-test="ar-global-allow-fallback" @update:model-value="(v) => patch({ allow_tier_fallback: v })" />
+          <span>{{ t('autoRouter.advanced.allowTierFallback') }}</span>
+        </label>
+        <p class="mt-1 text-caption text-fg-muted" data-test="ar-global-allow-fallback-hint">
+          {{ t('autoRouter.advanced.allowTierFallbackHint') }}
+        </p>
+      </div>
+      <div>
+        <label class="gx-check-label">
+          <GxToggle :model-value="!!config.explicit_tier_fallback" data-test="ar-global-explicit-fallback" @update:model-value="(v) => patch({ explicit_tier_fallback: v })" />
+          <span>{{ t('autoRouter.advanced.explicitTierFallback') }}</span>
+        </label>
+        <p class="mt-1 text-caption text-fg-muted" data-test="ar-global-explicit-fallback-hint">
+          {{ t('autoRouter.advanced.explicitTierFallbackHint') }}
+        </p>
+      </div>
       <label class="gx-check-label">
         <GxToggle :model-value="!!config.tool_error_upgrade" data-test="ar-global-tool-upgrade" @update:model-value="(v) => patch({ tool_error_upgrade: v })" />
         <span>{{ t('autoRouter.advanced.toolErrorUpgrade') }}</span>

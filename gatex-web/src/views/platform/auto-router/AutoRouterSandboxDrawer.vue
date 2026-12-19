@@ -33,6 +33,8 @@
         :config="config"
         :server-mode="serverMode"
         :catalog="catalog"
+        :dirty="dirty"
+        :open="show"
         @draft-changed="draftUsed = $event"
         @selection="emit('selection', $event)"
       />
@@ -65,6 +67,8 @@ defineProps<{
   serverMode: Mode
   /** The published catalog, forwarded to the dry-run warning hints. */
   catalog: CatalogModel[]
+  /** The page has unsaved edits: the dry-run defaults to simulating the draft. */
+  dirty: boolean
   sandbox: SandboxAgentStatus
   /** A small summary for the assistant, never the whole draft. */
   context: Record<string, unknown>

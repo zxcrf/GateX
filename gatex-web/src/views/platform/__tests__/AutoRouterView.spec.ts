@@ -103,6 +103,8 @@ describe('AutoRouterView', () => {
     expect(rows[0].textContent).toContain('经济档 → 高质量档')
     expect(rows[1].textContent).toContain('预置快捷')
     expect(rows[1].textContent).toContain('固定 · 经济档')
+    // The preset's description would repeat the rule line, so it is not shown.
+    expect(rows[1].textContent).not.toContain('固定使用 eco 档位')
     // The builtin auto switch cannot be turned off.
     expect((rows[0].querySelector('[data-test=ar-profile-enabled]') as HTMLButtonElement).disabled).toBe(true)
   })
@@ -156,6 +158,10 @@ describe('AutoRouterView', () => {
     ]) {
       expect($(sel), sel).not.toBeNull()
     }
+    expect(text('[data-test=ar-global-allow-fallback-hint]')).toBe('当前档位没有可用模型时，允许自动尝试其他档位')
+    expect(text('[data-test=ar-global-explicit-fallback-hint]')).toBe(
+      '用户直接指定固定档位（如 auto:eco）但该档无可用模型时，也允许跨档回退'
+    )
   })
 
   it('renders the three tier pools in order with protocol badges and an unknown-model hint', async () => {
@@ -364,6 +370,24 @@ describe('AutoRouterView', () => {
     expect(row.querySelector('[data-test=ar-profile-mode-tag]')?.textContent).toContain('正式分流')
   })
 
+  it('shows 转正式 on entries following the global shadow and switches them to active', async () => {
+    await mount()
+    click($('[data-test=ar-mode-shadow]'))
+    await flushPromises()
+    await pickOption('ar-global-shadow', 'GPT-4o · openai')
+    await flushPromises()
+
+    const rows = $$('[data-test=ar-profile-row]')
+    expect(rows[0].querySelector('[data-test=ar-profile-mode-tag]')?.textContent).toContain('跟随全局影子')
+    expect(rows[0].querySelector('[data-test=ar-profile-switch-active]')).not.toBeNull()
+    expect(rows[1].querySelector('[data-test=ar-profile-switch-active]')).not.toBeNull()
+
+    click(rows[1].querySelector('[data-test=ar-profile-switch-active]'))
+    await flushPromises()
+    expect(rows[1].querySelector('[data-test=ar-profile-mode-tag]')?.textContent).toContain('正式分流')
+    expect($('[data-test=ar-shadow-card]')).toBeNull()
+  })
+
   it('opens the edit drawer when 切影子 has no global fallback to reuse', async () => {
     await mount()
     const row = $$('[data-test=ar-profile-row]')[1]
@@ -394,6 +418,8 @@ describe('AutoRouterView', () => {
     click(document.getElementById('ar-bias'))
     await waitFor(() => $$('[role=option]').length > 0)
     expect($$('[role=option]').some((o) => o.textContent!.includes('跟随全局（质量优先）'))).toBe(true)
+    expect(text('[data-test=ar-profile-form]')).toContain('偏好策略')
+    expect(text('[data-test=ar-profile-form]')).not.toContain('倾向预设')
   })
 
   it('focuses the default auto entry and switches focus on click', async () => {
