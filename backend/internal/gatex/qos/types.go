@@ -76,6 +76,11 @@ const (
 	DefaultChangeDebounce            = 250 * time.Millisecond
 	DefaultStatsFlushInterval        = 5 * time.Second
 	DefaultStatsRetention            = 7 * 24 * time.Hour
+	DefaultStaleCfgReloadCooldown    = 2 * time.Second
+	DefaultUsageMetaRetentionDays    = 31
+	DefaultUsageMetaCleanupInterval  = 1 * time.Hour
+	defaultUsageMetaCleanupBatch     = 2000
+	defaultUsageMetaCleanupMaxBatch  = 20
 )
 
 var (

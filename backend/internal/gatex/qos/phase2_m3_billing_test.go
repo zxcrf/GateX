@@ -118,3 +118,25 @@ func TestPhase2M3_RecordUsageMetaSQL(t *testing.T) {
 	svc.RecordUsageMeta(context.Background(), UsageMetaRecord{RequestID: "req-456", QueueID: 0, BillingMultiplier: 1.5})
 	require.NoError(t, mock.ExpectationsWereMet())
 }
+
+func TestPhase2M3_PruneUsageMetaBatchesSQL(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	svc := New(db, nil, Options{
+		UsageMetaRetentionDays: 31,
+		StatsFlushInterval:     time.Hour,
+	})
+	mock.ExpectExec(`DELETE FROM gatex_qos_usage_meta`).
+		WithArgs(sqlmock.AnyArg(), defaultUsageMetaCleanupBatch).
+		WillReturnResult(sqlmock.NewResult(0, int64(defaultUsageMetaCleanupBatch)))
+	mock.ExpectExec(`DELETE FROM gatex_qos_usage_meta`).
+		WithArgs(sqlmock.AnyArg(), defaultUsageMetaCleanupBatch).
+		WillReturnResult(sqlmock.NewResult(0, 17))
+
+	deleted, err := svc.PruneUsageMeta(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, int64(defaultUsageMetaCleanupBatch+17), deleted)
+	require.NoError(t, mock.ExpectationsWereMet())
+}

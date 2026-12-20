@@ -405,3 +405,32 @@ WHERE model_id = $1 AND queue_id = $2`, modelID, custom.ID, tc.mode, tc.val)
 		require.Error(t, err, tc.name)
 	}
 }
+
+func TestQoS_PruneUsageMetaRetention(t *testing.T) {
+	db := testharness.New(t)
+	ctx := context.Background()
+	svc := New(db.DB, nil, Options{UsageMetaRetentionDays: 31})
+
+	_, err := db.ExecContext(ctx, `
+INSERT INTO gatex_qos_usage_meta (request_id, qos_queue_id, qos_queue_code, qos_billing_multiplier, created_at)
+VALUES
+  ('req-expired-1', 1, 'default', 1.00, NOW() - interval '35 days'),
+  ('req-recent-1', 1, 'default', 1.50, NOW())`)
+	require.NoError(t, err)
+
+	deleted, err := svc.PruneUsageMeta(ctx)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), deleted)
+
+	var remaining []string
+	rows, err := db.QueryContext(ctx, `SELECT request_id FROM gatex_qos_usage_meta ORDER BY request_id`)
+	require.NoError(t, err)
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var rid string
+		require.NoError(t, rows.Scan(&rid))
+		remaining = append(remaining, rid)
+	}
+	require.NoError(t, rows.Err())
+	require.Equal(t, []string{"req-recent-1"}, remaining)
+}

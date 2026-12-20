@@ -38,6 +38,9 @@ type Options struct {
 	WaitLivenessTTL           time.Duration
 	MetricsCacheTTL           time.Duration
 	StatsFlushInterval        time.Duration
+	StaleCfgReloadCooldown    time.Duration
+	UsageMetaRetentionDays    int
+	UsageMetaCleanupInterval  time.Duration
 	Now                       func() time.Time
 	Logger                    *slog.Logger
 }
@@ -79,6 +82,15 @@ func (o *Options) defaults() {
 	if o.StatsFlushInterval <= 0 {
 		o.StatsFlushInterval = DefaultStatsFlushInterval
 	}
+	if o.StaleCfgReloadCooldown <= 0 {
+		o.StaleCfgReloadCooldown = DefaultStaleCfgReloadCooldown
+	}
+	if o.UsageMetaRetentionDays == 0 {
+		o.UsageMetaRetentionDays = DefaultUsageMetaRetentionDays
+	}
+	if o.UsageMetaCleanupInterval <= 0 {
+		o.UsageMetaCleanupInterval = DefaultUsageMetaCleanupInterval
+	}
 	if o.Now == nil {
 		o.Now = time.Now
 	}
@@ -105,6 +117,7 @@ type Service struct {
 	reloadMu           sync.Mutex
 	seenVersion        string
 	asyncReloadPending atomic.Bool
+	lastAsyncReloadNs  atomic.Int64
 	staleCfgReloads    atomic.Int64
 
 	knownQueuesMu sync.RWMutex
@@ -259,6 +272,7 @@ func (s *Service) loop(ctx context.Context) {
 	defer poll.Stop()
 	lastReload := s.opt.Now()
 	lastCap := s.opt.Now()
+	lastMetaCleanup := s.opt.Now()
 	for {
 		select {
 		case <-ctx.Done():
@@ -266,6 +280,14 @@ func (s *Service) loop(ctx context.Context) {
 		case <-poll.C:
 		}
 		now := s.opt.Now()
+		if s.opt.UsageMetaRetentionDays > 0 && now.Sub(lastMetaCleanup) >= s.opt.UsageMetaCleanupInterval {
+			cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			if _, err := s.PruneUsageMeta(cctx); err != nil && ctx.Err() == nil {
+				s.log.Warn("gatex qos: usage meta cleanup failed", "error", err)
+			}
+			cancel()
+			lastMetaCleanup = now
+		}
 		dueReload := now.Sub(lastReload) >= s.opt.RefreshInterval
 		if !dueReload && s.hot != nil {
 			rctx, cancel := context.WithTimeout(ctx, time.Second)
@@ -311,9 +333,21 @@ func (s *Service) Reload(ctx context.Context) error {
 		cancel()
 		switch err {
 		case nil:
-			v = got
+			if parsed, perr := strconv.ParseInt(strings.TrimSpace(got), 10, 64); perr == nil && parsed > 0 {
+				v = got
+			} else {
+				sctx, scancel := context.WithTimeout(ctx, time.Second)
+				if seeded, serr := runEnsureVersion(sctx, s.hot, versionKey); serr == nil && seeded > 0 {
+					v = strconv.FormatInt(seeded, 10)
+				}
+				scancel()
+			}
 		case redis.Nil:
-			v = ""
+			sctx, scancel := context.WithTimeout(ctx, time.Second)
+			if seeded, serr := runEnsureVersion(sctx, s.hot, versionKey); serr == nil && seeded > 0 {
+				v = strconv.FormatInt(seeded, 10)
+			}
+			scancel()
 		}
 	}
 
@@ -327,8 +361,29 @@ func (s *Service) Reload(ctx context.Context) error {
 	snap.LoadedAt = s.opt.Now()
 	s.snap.Store(snap)
 	s.seenVersion = v
+	s.lastAsyncReloadNs.Store(snap.LoadedAt.UnixNano())
 	s.syncSnapshotModelsLocked(ctx, snap)
 	return nil
+}
+
+func (s *Service) healVersionFloorIfBehind(ctx context.Context, storedCfgVer int64) {
+	if s == nil || s.hot == nil || storedCfgVer <= 0 {
+		return
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	got, err := s.hot.Get(rctx, versionKey).Result()
+	cur := int64(0)
+	if err == nil {
+		cur, _ = strconv.ParseInt(strings.TrimSpace(got), 10, 64)
+	}
+	if err == nil || err == redis.Nil {
+		if cur < storedCfgVer {
+			if _, aerr := runAdvanceVersionFloor(rctx, s.hot, versionKey, storedCfgVer+1); aerr != nil {
+				s.log.Warn("gatex qos: advance version floor failed", "stored_cfg_ver", storedCfgVer, "error", aerr)
+			}
+		}
+	}
 }
 
 func (s *Service) triggerAsyncReload() {
@@ -339,9 +394,16 @@ func (s *Service) triggerAsyncReload() {
 	if s.st.db == nil || s.cleanupCtx == nil || s.cleanupCtx.Err() != nil {
 		return
 	}
+	nowNs := s.opt.Now().UnixNano()
+	if cooldown := s.opt.StaleCfgReloadCooldown; cooldown > 0 {
+		if last := s.lastAsyncReloadNs.Load(); last > 0 && nowNs-last < cooldown.Nanoseconds() {
+			return
+		}
+	}
 	if !s.asyncReloadPending.CompareAndSwap(false, true) {
 		return
 	}
+	s.lastAsyncReloadNs.Store(nowNs)
 	s.cleanupWg.Add(1)
 	go func() {
 		defer s.cleanupWg.Done()
@@ -354,7 +416,7 @@ func (s *Service) triggerAsyncReload() {
 	}()
 }
 
-func (s *Service) evaluateCapacity(ctx context.Context, modelCode string, rawCM int, rawPT bool, cfgVer int64) (CapacityResult, int64, bool, bool) {
+func (s *Service) evaluateCapacity(ctx context.Context, modelCode string, rawCM int, rawPT bool, cfgVer int64, inReload bool) (CapacityResult, int64, bool, bool) {
 	if s.hot != nil {
 		timeout := s.opt.AdmitTimeout
 		if timeout < time.Second {
@@ -366,6 +428,9 @@ func (s *Service) evaluateCapacity(ctx context.Context, modelCode string, rawCM 
 		if err == nil {
 			s.capTracker.SyncFromCluster(modelCode, ev.EffectiveCM, ev.Passthrough, ev.DebouncePending)
 			if ev.staleCfg {
+				if inReload && ev.storedCapCfgVer > cfgVer {
+					s.healVersionFloorIfBehind(ctx, ev.storedCapCfgVer)
+				}
 				s.triggerAsyncReload()
 				return ev.CapacityResult, ev.capEpoch, false, true
 			}
@@ -402,7 +467,7 @@ func (s *Service) reconcileCapacities(ctx context.Context) {
 		}
 		codes = append(codes, ms.Code)
 		rawCM, rawPT, _ := ms.ComputeRawCapacity(now)
-		res, capEpoch, needMetaSync, staleCfg := s.evaluateCapacity(ctx, ms.Code, rawCM, rawPT, snap.CfgVer)
+		res, capEpoch, needMetaSync, staleCfg := s.evaluateCapacity(ctx, ms.Code, rawCM, rawPT, snap.CfgVer, false)
 		if staleCfg {
 			continue
 		}
@@ -411,7 +476,7 @@ func (s *Service) reconcileCapacities(ctx context.Context) {
 			s.metrics.recordCMChange(ms.Code)
 		}
 		if res.Changed || needMetaSync {
-			_, _ = s.syncModelMetaWithSnap(ctx, snap, ms.Code, res.EffectiveCM, res.Passthrough, capEpoch)
+			_, _ = s.syncModelMetaWithSnap(ctx, snap, ms.Code, res.EffectiveCM, res.Passthrough, capEpoch, false)
 		}
 	}
 	if anyChanged {
@@ -452,14 +517,14 @@ func (s *Service) syncSnapshotModelsLocked(ctx context.Context, snap *Snapshot) 
 		}
 		activeCodes[code] = struct{}{}
 		rawCM, rawPT, _ := ms.ComputeRawCapacity(now)
-		res, capEpoch, _, staleCfg := s.evaluateCapacity(ctx, ms.Code, rawCM, rawPT, snap.CfgVer)
+		res, capEpoch, _, staleCfg := s.evaluateCapacity(ctx, ms.Code, rawCM, rawPT, snap.CfgVer, true)
 		if staleCfg {
 			continue
 		}
 		if res.Changed {
 			s.metrics.recordCMChange(ms.Code)
 		}
-		_, _ = s.syncModelMetaWithSnap(ctx, snap, ms.Code, res.EffectiveCM, res.Passthrough, capEpoch)
+		_, _ = s.syncModelMetaWithSnap(ctx, snap, ms.Code, res.EffectiveCM, res.Passthrough, capEpoch, true)
 	}
 	s.capTracker.Prune(activeCodes)
 	s.invalidateLiveCache()
@@ -505,7 +570,7 @@ func (s *Service) Changed(ctx context.Context) {
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), changeTimeout)
 	defer cancel()
 	if s.hot != nil {
-		if err := s.hot.Incr(cctx, versionKey).Err(); err != nil {
+		if _, err := runBumpVersion(cctx, s.hot, versionKey); err != nil {
 			s.log.Warn("gatex qos: bump version failed", "error", err)
 		}
 		_ = s.hot.Publish(cctx, configReloadChannel, "1").Err()
@@ -523,17 +588,17 @@ func (s *Service) SyncModelMeta(ctx context.Context, modelCode string) ([]int64,
 		return nil, nil
 	}
 	rawCM, rawPT, _ := ms.ComputeRawCapacity(s.opt.Now())
-	res, capEpoch, _, staleCfg := s.evaluateCapacity(ctx, ms.Code, rawCM, rawPT, snap.CfgVer)
+	res, capEpoch, _, staleCfg := s.evaluateCapacity(ctx, ms.Code, rawCM, rawPT, snap.CfgVer, false)
 	if staleCfg {
 		return nil, nil
 	}
 	if res.Changed {
 		s.metrics.recordCMChange(ms.Code)
 	}
-	return s.syncModelMetaWithSnap(ctx, snap, ms.Code, res.EffectiveCM, res.Passthrough, capEpoch)
+	return s.syncModelMetaWithSnap(ctx, snap, ms.Code, res.EffectiveCM, res.Passthrough, capEpoch, false)
 }
 
-func (s *Service) syncModelMetaWithSnap(ctx context.Context, snap *Snapshot, modelCode string, cm int, passthrough bool, capEpoch int64) ([]int64, error) {
+func (s *Service) syncModelMetaWithSnap(ctx context.Context, snap *Snapshot, modelCode string, cm int, passthrough bool, capEpoch int64, inReload bool) ([]int64, error) {
 	ms := snap.Model(modelCode)
 	if !ms.isPublished() {
 		return nil, nil
@@ -551,6 +616,9 @@ func (s *Service) syncModelMetaWithSnap(ctx context.Context, snap *Snapshot, mod
 		return nil, nil
 	}
 	if res.staleCfg {
+		if inReload && res.storedCfgVer > snap.CfgVer {
+			s.healVersionFloorIfBehind(ctx, res.storedCfgVer)
+		}
 		s.triggerAsyncReload()
 		return nil, nil
 	}
@@ -753,6 +821,30 @@ func (s *Service) RecordUsageMeta(ctx context.Context, rec UsageMetaRecord) {
 	if err := s.st.recordUsageMeta(wctx, rec); err != nil {
 		s.log.Warn("gatex qos: record usage meta failed", "request_id", rec.RequestID, "queue_id", rec.QueueID, "error", err)
 	}
+}
+
+// PruneUsageMeta deletes expired rows from gatex_qos_usage_meta in bounded
+// multi-node-safe batches matching UsageMetaRetentionDays.
+func (s *Service) PruneUsageMeta(ctx context.Context) (int64, error) {
+	if s == nil || s.st == nil || s.st.db == nil || s.opt.UsageMetaRetentionDays < 0 {
+		return 0, nil
+	}
+	cutoff := s.opt.Now().AddDate(0, 0, -s.opt.UsageMetaRetentionDays)
+	var total int64
+	for i := 0; i < defaultUsageMetaCleanupMaxBatch; i++ {
+		if ctx.Err() != nil {
+			break
+		}
+		n, err := s.st.pruneUsageMetaBatch(ctx, cutoff, defaultUsageMetaCleanupBatch)
+		if err != nil {
+			return total, err
+		}
+		total += n
+		if n < defaultUsageMetaCleanupBatch {
+			break
+		}
+	}
+	return total, nil
 }
 
 func (s *Service) statsLoop(ctx context.Context) {

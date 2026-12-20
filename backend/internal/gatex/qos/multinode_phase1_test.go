@@ -5,6 +5,7 @@ package qos
 import (
 	"context"
 	"regexp"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -457,9 +458,18 @@ func TestPhase1_ScheduleChangedCoalescesBurstAndPreventsStarvation(t *testing.T)
 	svcReal := newTestQoSNode(t, rdb, Options{ChangeDebounce: 30 * time.Millisecond})
 	svcReal.ScheduleChanged()
 
+	var v1 int64
 	require.Eventually(t, func() bool {
 		v, gerr := rdb.Get(ctx, versionKey).Result()
-		return gerr == nil && v == "1"
+		if gerr != nil {
+			return false
+		}
+		parsed, perr := strconv.ParseInt(v, 10, 64)
+		if perr != nil || parsed <= 0 {
+			return false
+		}
+		v1 = parsed
+		return true
 	}, time.Second, 10*time.Millisecond)
 
 	select {
@@ -468,6 +478,17 @@ func TestPhase1_ScheduleChangedCoalescesBurstAndPreventsStarvation(t *testing.T)
 	case <-time.After(time.Second):
 		t.Fatal("expected config reload pubsub message after ScheduleChanged")
 	}
+
+	// Second bump increments sequentially by +1.
+	svcReal.ScheduleChanged()
+	require.Eventually(t, func() bool {
+		v, gerr := rdb.Get(ctx, versionKey).Result()
+		if gerr != nil {
+			return false
+		}
+		parsed, perr := strconv.ParseInt(v, 10, 64)
+		return perr == nil && parsed == v1+1
+	}, time.Second, 10*time.Millisecond)
 }
 
 func TestPhase1_StaleNodeDoesNotResetPendingDebounceTimer(t *testing.T) {
@@ -561,4 +582,100 @@ func TestPhase1_StaleNodeDoesNotResetPendingDebounceTimer(t *testing.T) {
 	hp, err = rdb.HGet(ctx, metaKey("deepseek-r1"), "has_pending").Result()
 	require.NoError(t, err)
 	require.Equal(t, "0", hp)
+}
+
+func TestPhase1_RedisFlushDBDoesNotDeadlockCfgVerOrStormReload(t *testing.T) {
+	ctx := context.Background()
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+
+	t0 := time.Unix(1_700_000_000, 0).UTC()
+	mr.SetTime(t0)
+
+	// Seed versionKey via ensure script and install snapshot on node1.
+	v0, err := runEnsureVersion(ctx, rdb, versionKey)
+	require.NoError(t, err)
+	require.Equal(t, t0.UnixMilli(), v0)
+
+	qs := makePhase1Queues(40, 60, false)
+	node1 := newTestQoSNode(t, rdb, Options{
+		CapacityUpDebounce:     30 * time.Second,
+		StaleCfgReloadCooldown: 2 * time.Second,
+		Now:                    func() time.Time { return t0 },
+	})
+	snapOld := makeTestSnapshot(ModeEnforce, qs, "deepseek-r1", 100, false)
+	snapOld.CfgVer = v0
+	require.NoError(t, node1.ReplaceSnapshotForTest(ctx, snapOld))
+
+	// Simulate Redis FLUSHDB while node1 stays alive with snapOld.CfgVer = v0.
+	mr.FlushAll()
+	mr.SetTime(t0.Add(5 * time.Second))
+	node1.reconcileCapacities(ctx) // writes cap_cfg_ver = v0 into empty Redis.
+
+	capCfgAfterFlush, err := rdb.HGet(ctx, metaKey("deepseek-r1"), "cap_cfg_ver").Result()
+	require.NoError(t, err)
+	require.Equal(t, strconv.FormatInt(v0, 10), capCfgAfterFlush)
+
+	// Next Reload seeds versionKey from Redis TIME (> v0), so both scripts succeed cleanly.
+	vHealed, err := runEnsureVersion(ctx, rdb, versionKey)
+	require.NoError(t, err)
+	require.Equal(t, t0.Add(5*time.Second).UnixMilli(), vHealed)
+	require.Greater(t, vHealed, v0)
+
+	ev, err := runEvaluateCapacity(ctx, rdb, "deepseek-r1", 80, false, 30*time.Second, vHealed)
+	require.NoError(t, err)
+	require.False(t, ev.staleCfg)
+	require.Equal(t, 80, ev.EffectiveCM)
+
+	slots80 := AllocateSlots(80, []SlotSpec{
+		{QueueID: 1, Priority: 1, MinPct: 40, MaxPct: 100, MaxWaitSeconds: 5, OverflowMode: OverflowRetryPool, State: StateActive},
+		{QueueID: 2, Priority: 3, MinPct: 60, MaxPct: 100, MaxWaitSeconds: 5, OverflowMode: OverflowRetryPool, IsDefault: true, State: StateActive},
+	})
+	syncRes, err := runSyncMeta(ctx, rdb, "deepseek-r1", 80, false, 2, ev.capEpoch, vHealed, slots80)
+	require.NoError(t, err)
+	require.False(t, syncRes.staleCfg)
+	require.False(t, syncRes.staleEpoch)
+
+	// Simulate NTP backward jump: stored cap_cfg_ver > versionKey -> healVersionFloorIfBehind advances versionKey.
+	futureVer := vHealed + 999_999
+	require.NoError(t, rdb.HSet(ctx, metaKey("deepseek-r1"), "cap_cfg_ver", strconv.FormatInt(futureVer, 10)).Err())
+	evStale, err := runEvaluateCapacity(ctx, rdb, "deepseek-r1", 80, false, 30*time.Second, vHealed)
+	require.NoError(t, err)
+	require.True(t, evStale.staleCfg)
+	require.Equal(t, futureVer, evStale.storedCapCfgVer)
+
+	node1.healVersionFloorIfBehind(ctx, evStale.storedCapCfgVer)
+	gotVer, err := rdb.Get(ctx, versionKey).Result()
+	require.NoError(t, err)
+	require.Equal(t, strconv.FormatInt(futureVer+1, 10), gotVer)
+
+	// Verify triggerAsyncReload cooldown prevents unbounded reload storms.
+	var curNow atomic.Int64
+	curNow.Store(t0.UnixNano())
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	nodeCD := newTestQoSNode(t, rdb, Options{
+		StaleCfgReloadCooldown: 2 * time.Second,
+		Now:                    func() time.Time { return time.Unix(0, curNow.Load()) },
+	})
+	nodeCD.st = newPGStore(db)
+	nodeCD.lastAsyncReloadNs.Store(t0.UnixNano())
+	for i := 0; i < 10; i++ {
+		nodeCD.triggerAsyncReload()
+	}
+	require.Equal(t, int64(10), nodeCD.staleCfgReloads.Load())
+	require.False(t, nodeCD.asyncReloadPending.Load(), "cooldown must suppress async reload spawn")
+	time.Sleep(25 * time.Millisecond)
+	// No unexpected SQL Begin calls during cooldown.
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	// Once cooldown elapses, exactly one reload triggers.
+	mock.ExpectBegin().WillReturnError(context.Canceled)
+	curNow.Store(t0.Add(3 * time.Second).UnixNano())
+	nodeCD.triggerAsyncReload()
+	require.Eventually(t, func() bool {
+		return mock.ExpectationsWereMet() == nil
+	}, time.Second, 10*time.Millisecond)
 }

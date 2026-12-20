@@ -152,7 +152,7 @@ return redis.call('ZREM', KEYS[1], ARGV[1])
 // ARGV[3] = debounceMs
 // ARGV[4] = incomingCfgVer
 //
-// Returns {effCM, effPT, capEpoch, debouncePending(0|1), changed(0|1), needMetaSync(0|1), staleCfg(0|1)}.
+// Returns {effCM, effPT, capEpoch, debouncePending(0|1), changed(0|1), needMetaSync(0|1), staleCfg(0|1), storedCapCfgVer}.
 var evaluateCapacityScript = redis.NewScript(`
 redis.replicate_commands()
 local metaKey = KEYS[1]
@@ -234,7 +234,7 @@ else
   pAtMs = tonumber(redis.call('HGET', metaKey, 'pending_at_ms') or '0') or 0
   prevCapCfgVer = tonumber(redis.call('HGET', metaKey, 'cap_cfg_ver') or '0') or 0
   if incomingCfgVer < prevCapCfgVer then
-    return {curCM, curPT, capEpoch, hasPending and 1 or 0, 0, 0, 1}
+    return {curCM, curPT, capEpoch, hasPending and 1 or 0, 0, 0, 1, prevCapCfgVer}
   end
   if incomingCfgVer > prevCapCfgVer then
     redis.call('HSET', metaKey, 'cap_cfg_ver', tostring(incomingCfgVer))
@@ -884,11 +884,72 @@ end
 return removed
 `)
 
+var ensureVersionScript = redis.NewScript(`
+redis.replicate_commands()
+local cur = tonumber(redis.call('GET', KEYS[1]) or '0') or 0
+if cur > 0 then
+  return cur
+end
+local t = redis.call('TIME')
+local nowMs = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+if nowMs < 1 then nowMs = 1 end
+redis.call('SET', KEYS[1], tostring(nowMs))
+return nowMs
+`)
+
+var bumpVersionScript = redis.NewScript(`
+redis.replicate_commands()
+local cur = tonumber(redis.call('GET', KEYS[1]) or '0') or 0
+if cur <= 0 then
+  local t = redis.call('TIME')
+  local nowMs = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+  if nowMs < 1 then nowMs = 1 end
+  redis.call('SET', KEYS[1], tostring(nowMs))
+  return nowMs
+end
+return redis.call('INCR', KEYS[1])
+`)
+
+var advanceVersionFloorScript = redis.NewScript(`
+local floor = tonumber(ARGV[1] or '0') or 0
+if floor < 1 then
+  return tonumber(redis.call('GET', KEYS[1]) or '0') or 0
+end
+local cur = tonumber(redis.call('GET', KEYS[1]) or '0') or 0
+if floor > cur then
+  redis.call('SET', KEYS[1], tostring(floor))
+  return floor
+end
+return cur
+`)
+
+func runEnsureVersion(ctx context.Context, rdb *redis.Client, key string) (int64, error) {
+	if rdb == nil {
+		return 0, fmt.Errorf("gatex qos: redis client is nil")
+	}
+	return ensureVersionScript.Run(ctx, rdb, []string{key}).Int64()
+}
+
+func runBumpVersion(ctx context.Context, rdb *redis.Client, key string) (int64, error) {
+	if rdb == nil {
+		return 0, fmt.Errorf("gatex qos: redis client is nil")
+	}
+	return bumpVersionScript.Run(ctx, rdb, []string{key}).Int64()
+}
+
+func runAdvanceVersionFloor(ctx context.Context, rdb *redis.Client, key string, floor int64) (int64, error) {
+	if rdb == nil {
+		return 0, fmt.Errorf("gatex qos: redis client is nil")
+	}
+	return advanceVersionFloorScript.Run(ctx, rdb, []string{key}, floor).Int64()
+}
+
 type clusterCapacityEval struct {
 	CapacityResult
-	capEpoch     int64
-	needMetaSync bool
-	staleCfg     bool
+	capEpoch        int64
+	needMetaSync    bool
+	staleCfg        bool
+	storedCapCfgVer int64
 }
 
 type clusterCapacityView struct {
@@ -939,6 +1000,12 @@ func runEvaluateCapacity(ctx context.Context, rdb *redis.Client, model string, r
 		capEpoch:     rawRes[2],
 		needMetaSync: rawRes[5] == 1,
 		staleCfg:     len(rawRes) >= 7 && rawRes[6] == 1,
+		storedCapCfgVer: func() int64 {
+			if len(rawRes) >= 8 {
+				return rawRes[7]
+			}
+			return 0
+		}(),
 	}, nil
 }
 

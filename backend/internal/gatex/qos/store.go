@@ -1824,3 +1824,21 @@ ON CONFLICT (request_id) DO NOTHING`,
 		strings.TrimSpace(rec.RequestID), rec.QueueID, strings.TrimSpace(rec.QueueCode), rec.BillingMultiplier)
 	return err
 }
+
+func (s *pgStore) pruneUsageMetaBatch(ctx context.Context, cutoff time.Time, limit int) (int64, error) {
+	if limit <= 0 {
+		limit = defaultUsageMetaCleanupBatch
+	}
+	res, err := s.db.ExecContext(ctx, `
+DELETE FROM gatex_qos_usage_meta
+WHERE request_id IN (
+  SELECT request_id FROM gatex_qos_usage_meta
+  WHERE created_at < $1
+  LIMIT $2
+  FOR UPDATE SKIP LOCKED
+)`, cutoff, limit)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
