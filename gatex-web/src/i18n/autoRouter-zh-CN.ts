@@ -145,6 +145,63 @@ export default {
     }
   },
 
+  shadowObserve: {
+    title: '影子观察结果',
+    subtitle: '当前服务实例内存（最多保留最近 500 条真实影子流量，服务重启后清零；「测试路由」手动模拟不计入）',
+    headerButton: '影子观察',
+    summaryBar: '已观察 {total} 条 · 经济档 {eco}% / 均衡档 {balanced}% / 高质量档 {quality}% · 降级 {degraded} 次',
+    summaryLoading: '正在加载观察数据…',
+    summaryError: '观察数据加载失败',
+    viewResults: '查看观察结果 →',
+    profileFilter: '入口筛选',
+    allProfiles: '全部影子入口',
+    startedAt: '统计起始',
+    refresh: '刷新',
+    reset: '清空样本',
+    resetTitle: '清空影子观察样本',
+    resetMessageAll: '将清空当前实例内存中的全部影子观察样本与计数，且不可恢复。确定继续吗？',
+    resetMessageProfile: '将清空入口「{profile}」的影子观察样本与计数，且不可恢复。确定继续吗？',
+    resetConfirm: '清空',
+    resetDone: '影子观察样本已清空',
+    loadFailed: '影子观察数据加载失败',
+    retry: '重试',
+    loading: '正在加载影子观察数据…',
+    emptyTitle: '还没有影子观察样本',
+    emptyAll: '影子观察只记录真实业务流量；「测试路由」手动模拟不计入。请让真实请求经过影子入口后再查看。',
+    emptyProfile: '该入口还没有影子观察样本；「测试路由」手动模拟不计入。请让真实请求经过该入口后再查看。',
+    kpi: {
+      total: '影子请求数',
+      avgLatency: '平均决策耗时',
+      degraded: '分类服务降级',
+      lastSeen: '最近命中时间',
+      bufferHint: '缓冲 {buffered} / {capacity}（{pct}%）',
+      degradedHint: '降级率 {pct}%',
+      lastSeenHint: '最近一条影子样本的时间'
+    },
+    tierDistribution: '分档分布',
+    tierCount: '{count} 条（{pct}%）',
+    suggestedModels: '建议模型',
+    fallbackModels: '兜底模型',
+    noModelData: '暂无数据',
+    recentSamples: '最近样本',
+    tierFilter: '档位筛选',
+    allTiers: '全部档位',
+    onlyDegraded: '仅看降级',
+    noFilteredSamples: '当前筛选条件下没有样本',
+    table: {
+      time: '时间',
+      profile: '入口',
+      tier: '档位',
+      suggested: '建议模型',
+      actual: '实际模型',
+      reason: '分档原因',
+      degraded: '降级原因',
+      latency: '耗时'
+    },
+    adjustRules: '不符合预期？去调整规则',
+    switchActive: '验证无误，转正式分流'
+  },
+
   step1: {
     tier: {
       eco: '经济档',

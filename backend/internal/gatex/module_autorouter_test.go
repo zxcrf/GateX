@@ -58,6 +58,35 @@ func TestStartAutoRouterYAMLOffDBActive(t *testing.T) {
 	require.True(t, servermiddleware.GatexAutoRouterInstalled(), "the DB setting turns the router on even when YAML is off")
 	require.NotNil(t, m.autoRouter)
 	require.Equal(t, autorouter.ModeActive, m.autoRouter.Config().Mode)
+	require.NotNil(t, m.shadowRecorder)
+}
+
+func TestInstallAutoRouterReusesShadowRecorder(t *testing.T) {
+	defer servermiddleware.SetGatexAutoRouter(nil)
+	m := &Module{log: slog.New(slog.DiscardHandler), shadowRecorder: autorouter.NewShadowRecorder()}
+
+	cfg := autorouter.DefaultConfig()
+	cfg.Mode = autorouter.ModeShadow
+	cfg.ShadowFallbackModel = "fb-1"
+	cfg.TierPools = map[autorouter.Tier][]string{
+		autorouter.TierEco:      {"eco-1"},
+		autorouter.TierBalanced: {"bal-1"},
+		autorouter.TierQuality:  {"qual-1"},
+	}
+	m.installAutoRouter(cfg, nil)
+	require.NotNil(t, m.autoRouter)
+	dec, err := m.autoRouter.Decide(context.Background(), autorouter.Input{
+		RequestedModel: "auto",
+		Signals:        autorouter.Signals{TotalChars: 100},
+	})
+	require.NoError(t, err)
+	require.True(t, dec.Shadow)
+	require.Equal(t, 1, m.shadowRecorder.Stats("", 20).Summary.Total)
+
+	// A hot reload installs a new router but keeps the same recorder.
+	cfg.Mode = autorouter.ModeActive
+	m.installAutoRouter(cfg, nil)
+	require.Equal(t, 1, m.shadowRecorder.Stats("", 20).Summary.Total)
 }
 
 func TestStartAutoRouterYAMLOffDBOff(t *testing.T) {

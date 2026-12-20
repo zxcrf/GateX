@@ -31,8 +31,11 @@
           :conflict="conflict"
           :invalid="!globalValid"
           :advanced-open="advancedOpen"
+          :shadow-total="shadowTotal"
+          :show-shadow-observe="showShadowObserve"
           @save="save"
           @open-sandbox="sandboxOpen = true"
+          @open-shadow-observe="openShadowObserve()"
           @toggle-advanced="advancedOpen = !advancedOpen"
         />
 
@@ -109,6 +112,9 @@
           :override-tiers="overrideTiers"
           :max-profiles="maxProfiles"
           :advanced-open="advancedOpen"
+          :shadow-stats="shadowGlobalStats"
+          :shadow-loading="shadowGlobalLoading"
+          :shadow-error="shadowGlobalError"
           @focus="focusId = $event"
           @create="openCreate"
           @edit="openEdit"
@@ -118,6 +124,7 @@
           @switch-active="switchActive"
           @update:pools="onPoolsUpdate"
           @update:fallback="onFallbackUpdate"
+          @open-shadow-observe="openShadowObserve"
         />
       </template>
     </template>
@@ -132,6 +139,22 @@
       :context="sandboxContext"
       @close="sandboxOpen = false"
       @selection="sandboxSelection = $event"
+    />
+
+    <ShadowObserveDrawer
+      :show="shadowDrawerOpen"
+      :profile="shadowDrawerProfile"
+      :profiles="draft?.profiles ?? []"
+      :global-mode="effectiveGlobalMode"
+      :stats="shadowDrawerStats"
+      :loading="shadowDrawerLoading"
+      :error="shadowDrawerError"
+      @close="closeShadowObserve"
+      @update:profile="onShadowProfileChange"
+      @refresh="refreshShadow"
+      @reset="resetShadow"
+      @adjust-rules="adjustShadowRules"
+      @switch-active="switchShadowActive"
     />
 
     <ProfileDrawer
@@ -166,11 +189,14 @@ import {
   effectiveProfileMode,
   effectiveShadowFallback,
   getAutoRouterConfig,
+  getAutoRouterShadowStats,
   listAutoRouterCatalogModels,
   putAutoRouterConfig,
+  resetAutoRouterShadowStats,
   type AutoRouterConfig,
   type Mode,
   type Profile,
+  type ShadowStats,
   type Tier
 } from '@/api/autoRouter'
 import { errorKey, errorMessage } from '@/api/errors'
@@ -185,6 +211,7 @@ import AutoRouterStatusBar from './auto-router/AutoRouterStatusBar.vue'
 import AutoRouterTopology from './auto-router/AutoRouterTopology.vue'
 import { translateWarnings } from './auto-router/warnings'
 import ProfileDrawer from './auto-router/ProfileDrawer.vue'
+import ShadowObserveDrawer from './auto-router/ShadowObserveDrawer.vue'
 
 /**
  * 智能路由（平台管理员）：左右两列固定拓扑 + 实时 SVG 连线。
@@ -213,6 +240,17 @@ const advancedError = ref('')
 const sandboxOpen = ref(false)
 const sandboxSelection = ref<{ group_id?: number; model?: string }>({})
 const focusId = ref('')
+const shadowGlobalStats = ref<ShadowStats | null>(null)
+const shadowGlobalLoading = ref(false)
+const shadowGlobalError = ref('')
+const shadowDrawerOpen = ref(false)
+const shadowDrawerProfile = ref('')
+const shadowDrawerStats = ref<ShadowStats | null>(null)
+const shadowDrawerLoading = ref(false)
+const shadowDrawerError = ref('')
+let shadowGlobalSeq = 0
+let shadowDrawerSeq = 0
+let shadowPoll: ReturnType<typeof setInterval> | null = null
 
 const initialLoading = computed(
   () => (!state.data.value && state.loading.value) || (!catalog.data.value && catalog.loading.value)
@@ -229,6 +267,12 @@ const effectiveGlobalMode = computed<Mode>(() => {
 
 /** The draft with the effective global mode (force_off folded into off) for the entry cards and topology. */
 const profileConfig = computed<AutoRouterConfig>(() => ({ ...(draft.value ?? emptyConfig), mode: effectiveGlobalMode.value }))
+
+const shadowTotal = computed(() => shadowGlobalStats.value?.summary.total ?? 0)
+const hasLocalShadowEntry = computed(() => (draft.value?.profiles ?? []).some((p) => p.enabled && p.mode === 'shadow'))
+const showShadowObserve = computed(
+  () => effectiveGlobalMode.value === 'shadow' || hasLocalShadowEntry.value || shadowTotal.value > 0
+)
 
 /**
  * Every enabled shadow entry needs a usable fallback: non-empty and never an
@@ -446,6 +490,7 @@ async function save(): Promise<void> {
     draft.value = cloneConfig(res.config)
     if (res.applied) toast.success(t('autoRouter.toast.saved'))
     else toast.warning(t('autoRouter.toast.savedInactive'))
+    void loadShadowGlobal()
   } catch (e) {
     if (errorKey(e) === 'GATEX_CONFIG_VERSION_CONFLICT') conflict.value = true
     else toast.error(errorMessage(e))
@@ -464,6 +509,95 @@ async function reload(): Promise<void> {
   }
   conflict.value = false
   toast.success(t('autoRouter.toast.reloaded'))
+  void loadShadowGlobal()
+}
+
+/* ---- 影子观察 ---- */
+
+async function loadShadowGlobal(): Promise<void> {
+  const seq = ++shadowGlobalSeq
+  shadowGlobalLoading.value = true
+  shadowGlobalError.value = ''
+  try {
+    const res = await getAutoRouterShadowStats({ limit: 1 })
+    if (seq === shadowGlobalSeq) shadowGlobalStats.value = res
+  } catch (e) {
+    if (seq === shadowGlobalSeq) shadowGlobalError.value = errorMessage(e)
+  } finally {
+    if (seq === shadowGlobalSeq) shadowGlobalLoading.value = false
+  }
+}
+
+async function loadShadowDrawer(): Promise<void> {
+  const seq = ++shadowDrawerSeq
+  shadowDrawerLoading.value = true
+  shadowDrawerError.value = ''
+  try {
+    const res = await getAutoRouterShadowStats({
+      profile: shadowDrawerProfile.value || undefined,
+      limit: 50
+    })
+    if (seq === shadowDrawerSeq) shadowDrawerStats.value = res
+  } catch (e) {
+    if (seq === shadowDrawerSeq) shadowDrawerError.value = errorMessage(e)
+  } finally {
+    if (seq === shadowDrawerSeq) shadowDrawerLoading.value = false
+  }
+}
+
+function openShadowObserve(profile?: string): void {
+  shadowDrawerProfile.value = profile ?? ''
+  shadowDrawerOpen.value = true
+  void loadShadowDrawer()
+}
+
+function closeShadowObserve(): void {
+  shadowDrawerOpen.value = false
+}
+
+function onShadowProfileChange(profile: string): void {
+  shadowDrawerProfile.value = profile
+  void loadShadowDrawer()
+}
+
+function refreshShadow(): void {
+  void loadShadowGlobal()
+  if (shadowDrawerOpen.value) void loadShadowDrawer()
+}
+
+async function resetShadow(profile?: string): Promise<void> {
+  try {
+    await resetAutoRouterShadowStats(profile || undefined)
+    toast.success(t('autoRouter.shadowObserve.resetDone'))
+    await Promise.all([loadShadowGlobal(), shadowDrawerOpen.value ? loadShadowDrawer() : Promise.resolve()])
+  } catch (e) {
+    toast.error(errorMessage(e))
+  }
+}
+
+function adjustShadowRules(profileName?: string): void {
+  shadowDrawerOpen.value = false
+  const list = draft.value?.profiles ?? []
+  const target = profileName ? list.find((p) => p.model_name === profileName) : undefined
+  if (target) {
+    focusId.value = target.id
+    openEdit(target)
+    return
+  }
+  const firstShadow = list.find((p) => p.enabled && effectiveProfileMode(profileConfig.value, p) === 'shadow')
+  const fallback = firstShadow ?? list[0]
+  if (fallback) focusId.value = fallback.id
+}
+
+function switchShadowActive(profileName?: string): void {
+  shadowDrawerOpen.value = false
+  if (profileName) {
+    const p = draft.value?.profiles.find((x) => x.model_name === profileName)
+    if (p) switchActive(p)
+  } else if (draft.value && effectiveGlobalMode.value === 'shadow') {
+    draft.value.mode = 'active'
+  }
+  void loadShadowGlobal()
 }
 
 /* ---- 入口 ---- */
@@ -595,6 +729,18 @@ function onBeforeUnload(e: BeforeUnloadEvent): void {
   e.returnValue = ''
 }
 
-onMounted(() => window.addEventListener('beforeunload', onBeforeUnload))
-onBeforeUnmount(() => window.removeEventListener('beforeunload', onBeforeUnload))
+/** The shadow badge stays current while the page is open (the instance keeps recording). */
+const SHADOW_POLL_MS = 30000
+
+onMounted(() => {
+  window.addEventListener('beforeunload', onBeforeUnload)
+  void loadShadowGlobal()
+  if (typeof setInterval === 'function') shadowPoll = setInterval(() => void loadShadowGlobal(), SHADOW_POLL_MS)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('beforeunload', onBeforeUnload)
+  if (shadowPoll) clearInterval(shadowPoll)
+  shadowPoll = null
+})
 </script>

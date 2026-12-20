@@ -61,6 +61,19 @@
             <p v-if="fallbackError" class="gx-form-error" data-test="ar-shadow-fallback-error">{{ fallbackError }}</p>
           </div>
 
+          <div class="rounded-md bg-surface p-2" data-test="ar-shadow-observe-summary">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <p class="text-caption text-fg-muted" data-test="ar-shadow-observe-summary-text">
+                <template v-if="shadowError && !focusedShadowStats">{{ t('autoRouter.shadowObserve.summaryError') }}</template>
+                <template v-else-if="shadowLoading && !focusedShadowStats">{{ t('autoRouter.shadowObserve.summaryLoading') }}</template>
+                <template v-else>{{ shadowSummaryText }}</template>
+              </p>
+              <GxButton variant="text" size="sm" data-test="ar-shadow-summary-open" @click="emit('open-shadow-observe', focusedProfile.model_name)">
+                {{ t('autoRouter.shadowObserve.viewResults') }}
+              </GxButton>
+            </div>
+          </div>
+
           <GxButton variant="primary" size="sm" data-test="ar-shadow-switch-active" @click="emit('switch-active', focusedProfile)">
             {{ t('autoRouter.topology.shadowCardSwitchActive') }}
           </GxButton>
@@ -83,7 +96,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { AutoRouterConfig, CatalogModel, Profile, Tier } from '@/api/autoRouter'
+import type { AutoRouterConfig, CatalogModel, Profile, ShadowStats, Tier } from '@/api/autoRouter'
 import { GxButton, GxSelect } from '@/components/base'
 import AutoRouterProfiles from './AutoRouterProfiles.vue'
 import AutoRouterTopologyConnectors, { type ConnectorPath } from './AutoRouterTopologyConnectors.vue'
@@ -109,6 +122,10 @@ const props = defineProps<{
   maxProfiles: number
   /** Toggling the advanced panel moves the topology: re-measure after it. */
   advancedOpen: boolean
+  /** The instance-memory shadow observation aggregate (all profiles). */
+  shadowStats: ShadowStats | null
+  shadowLoading: boolean
+  shadowError: string
 }>()
 
 const emit = defineEmits<{
@@ -121,6 +138,7 @@ const emit = defineEmits<{
   (e: 'switch-active', profile: Profile): void
   (e: 'update:pools', pools: Partial<Record<Tier, string[]>>): void
   (e: 'update:fallback', model: string): void
+  (e: 'open-shadow-observe', profile?: string): void
 }>()
 
 const { t } = useI18n()
@@ -130,6 +148,25 @@ const size = reactive({ width: 0, height: 0 })
 const paths = ref<ConnectorPath[]>([])
 
 const focusedProfile = computed<Profile>(() => props.profiles.find((p) => p.id === props.focusId) ?? props.profiles[0] ?? ({} as Profile))
+
+const focusedShadowStats = computed(() => {
+  const name = focusedProfile.value.model_name
+  return props.shadowStats?.profiles.find((p) => p.profile === name) ?? null
+})
+
+const shadowSummaryText = computed(() => {
+  const s = focusedShadowStats.value
+  const total = s?.total ?? 0
+  const tiers = s?.tier_counts ?? {}
+  const pct = (n: number): number => (total > 0 ? Math.round((n / total) * 100) : 0)
+  return t('autoRouter.shadowObserve.summaryBar', {
+    total,
+    eco: pct(tiers.eco ?? 0),
+    balanced: pct(tiers.balanced ?? 0),
+    quality: pct(tiers.quality ?? 0),
+    degraded: s?.degraded_count ?? 0
+  })
+})
 
 const fallbackOptions = computed(() =>
   props.catalog.filter((m) => m.code !== 'auto' && !m.code.startsWith('auto:')).map((m) => ({ value: m.code, label: catalogLabel(m) }))

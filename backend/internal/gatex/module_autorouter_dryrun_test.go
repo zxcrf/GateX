@@ -101,6 +101,23 @@ func TestDryRunActiveDecision(t *testing.T) {
 	require.Equal(t, autorouter.ReasonOK, codes["qual-1"])
 }
 
+func TestDryRunDoesNotRecordShadowSamples(t *testing.T) {
+	cfg := dryRunActiveConfig()
+	cfg.Mode = autorouter.ModeShadow
+	cfg.ShadowFallbackModel = "fb-1"
+	settings := dryRunSettings(t, cfg)
+	rec := autorouter.NewShadowRecorder()
+	d := newAutoRouterDryRun(settings, &fakeDryRunCatalog{}, &fakeGroupLoader{group: dryRunTestGroup("openai")}, slog.New(slog.DiscardHandler))
+	m := &Module{log: slog.New(slog.DiscardHandler), shadowRecorder: rec, autoRouterDryRun: d}
+
+	res, err := m.autoRouterDryRun.DryRun(context.Background(), autorouter.DryRunInput{
+		Prompt: "hello", GroupID: 7, Endpoint: "chat", Model: "auto",
+	})
+	require.NoError(t, err)
+	require.True(t, res.Steps.Step3.Shadow.Active)
+	require.Equal(t, 0, m.shadowRecorder.Stats("", 20).Summary.Total, "dry-run must never write shadow samples")
+}
+
 func TestDryRunOffModeIsPassthrough(t *testing.T) {
 	cfg := dryRunActiveConfig()
 	cfg.Mode = autorouter.ModeOff

@@ -11,6 +11,11 @@
         <template #icon><GxIcon :name="advancedOpen ? 'chevronUp' : 'chevronDown'" size="14px" /></template>
         {{ advancedOpen ? t('autoRouter.header.advancedHide') : t('autoRouter.header.advanced') }}
       </GxButton>
+      <GxButton v-if="showShadowObserve" data-test="ar-shadow-observe-open" @click="emit('open-shadow-observe')">
+        <template #icon><GxIcon name="eye" size="14px" /></template>
+        {{ t('autoRouter.shadowObserve.headerButton') }}
+        <GxTag tone="neutral" class="ml-1">{{ shadowTotal }}</GxTag>
+      </GxButton>
       <GxButton data-test="ar-sandbox-open" @click="emit('open-sandbox')">
         <template #icon><GxIcon name="play" size="14px" /></template>
         {{ t('autoRouter.header.testRoute') }}
@@ -41,11 +46,14 @@ const props = defineProps<{
   conflict?: boolean
   invalid?: boolean
   advancedOpen: boolean
+  shadowTotal: number
+  showShadowObserve: boolean
 }>()
 
 const emit = defineEmits<{
   (e: 'save'): void
   (e: 'open-sandbox'): void
+  (e: 'open-shadow-observe'): void
   (e: 'toggle-advanced'): void
 }>()
 

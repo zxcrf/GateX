@@ -590,7 +590,9 @@ describe('autoRouterData mock', () => {
     expect(Object.keys(routes).sort()).toEqual([
       'GET /gatex/admin/auto-router/catalog-models',
       'GET /gatex/admin/auto-router/config',
+      'GET /gatex/admin/auto-router/shadow-stats',
       'POST /gatex/admin/auto-router/dry-run',
+      'POST /gatex/admin/auto-router/shadow-stats/reset',
       'PUT /gatex/admin/auto-router/config'
     ])
   })

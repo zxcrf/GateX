@@ -342,6 +342,9 @@ type Module struct {
 	logMirror *logmirror.Mirror
 	// autoRouter routes auto* requests; nil unless the mode is not off.
 	autoRouter *autorouter.Router
+	// shadowRecorder keeps the recent real shadow-mode decisions in memory.
+	// It is created once and reused across configuration hot reloads.
+	shadowRecorder *autorouter.ShadowRecorder
 	// autoRouterSettings are the effective auto-router settings (YAML base
 	// under the DB business-policy layer); nil without a database.
 	autoRouterSettings *autorouter.Settings
@@ -599,7 +602,7 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		higress = higressimport.New(d.DB, team, m.Grants)
 		o.Logger.Info("gatex.higress_import: enabled")
 	}
-	m.api, err = httpapi.New(httpapi.Deps{Live: m.liveCluster, LogMirror: m.logMirror, TaskTag: taskTagDeps(m.taskSettings), AutoRouter: autoRouterDeps(m.autoRouterSettings), DryRun: autoRouterDryRunDeps(m.autoRouterDryRun), HigressImport: higress, Auth: auth, Team: team, Usage: m.Usage, RateLimits: m.RateLimits, PortalMenus: portalmenu.New(st), Store: st, Users: d.Users,
+	m.api, err = httpapi.New(httpapi.Deps{Live: m.liveCluster, LogMirror: m.logMirror, TaskTag: taskTagDeps(m.taskSettings), AutoRouter: autoRouterDeps(m.autoRouterSettings), DryRun: autoRouterDryRunDeps(m.autoRouterDryRun), ShadowStats: shadowStatsDeps(m.shadowRecorder), HigressImport: higress, Auth: auth, Team: team, Usage: m.Usage, RateLimits: m.RateLimits, PortalMenus: portalmenu.New(st), Store: st, Users: d.Users,
 		Captcha: captcha, MathCaptcha: math, Ready: m.ready, Preflight: m.preflight,
 		JWTAuth: d.JWTAuth, AdminAuth: d.AdminAuth, AuditLog: d.AuditLog, LoginLimit: d.LoginLimit, Heavy: d.Heavy,
 		Global: d.Global, BackendModeGuard: d.BackendModeGuard, AdminCompliance: d.AdminCompliance,
@@ -1180,6 +1183,7 @@ func (m *Module) startAutoRouter(ctx context.Context, redisHot *redis.Client) {
 		store = autorouter.NewSQLStore(m.deps.DB, m.opt.AutoRouter)
 	}
 	s := autorouter.NewSettings(m.opt.AutoRouter, store, m.log)
+	m.shadowRecorder = autorouter.NewShadowRecorder()
 	if m.opt.AutoRouterPoll > 0 {
 		s.SetPollInterval(m.opt.AutoRouterPoll)
 	}
@@ -1212,9 +1216,10 @@ func (m *Module) installAutoRouter(cfg autorouter.Config, redisHot *redis.Client
 		classifier = autorouter.NewHTTPClassifier(cfg, nil)
 	}
 	r := autorouter.New(cfg, autorouter.Deps{
-		Store:      autorouter.NewRedisStore(redisHot, cfg.Session),
-		Classifier: classifier,
-		Logger:     m.log,
+		Store:          autorouter.NewRedisStore(redisHot, cfg.Session),
+		Classifier:     classifier,
+		Logger:         m.log,
+		ShadowRecorder: m.shadowRecorder,
 	})
 	m.autoRouter = r
 	servermiddleware.SetGatexAutoRouter(r)
@@ -1237,6 +1242,15 @@ func autoRouterDryRunDeps(d *autoRouterDryRun) httpapi.DryRunService {
 		return nil
 	}
 	return d
+}
+
+// shadowStatsDeps is the shadow recorder for the API, nil (no routes) without
+// it: a nil *autorouter.ShadowRecorder in the interface would not be nil.
+func shadowStatsDeps(r *autorouter.ShadowRecorder) httpapi.ShadowStats {
+	if r == nil {
+		return nil
+	}
+	return r
 }
 
 // SetCompositeResolver gives the auto-router dry-run the gateway's composite

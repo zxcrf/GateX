@@ -3,7 +3,18 @@
  * and gatex/autorouter/): the business-policy layer with optimistic locking (409 GATEX_CONFIG_VERSION_CONFLICT),
  * the published catalog models with a static protocol hint, and the classifier/sandbox status.
  */
-import type { AutoRouterConfig, AutoRouterState, CatalogModel, DryRunInput, DryRunResult, Profile, Tier } from '../autoRouter'
+import type {
+  AutoRouterConfig,
+  AutoRouterState,
+  CatalogModel,
+  DryRunInput,
+  DryRunResult,
+  Profile,
+  ShadowModelCount,
+  ShadowSample,
+  ShadowStats,
+  Tier
+} from '../autoRouter'
 
 interface Req {
   url?: string
@@ -129,6 +140,61 @@ let source: AutoRouterState['source'] = 'db'
 let warnings: string[] = []
 let classifier: AutoRouterState['classifier_health'] = { status: 'healthy', latency_ms: 12.4, checked_at: new Date().toISOString() }
 let sandbox: AutoRouterState['sandbox_agent'] = { enabled: false, reason: 'disabled' }
+let shadowSamples: ShadowSample[] = seedShadowSamples()
+let shadowStartedAt = '2026-12-20T02:15:00Z'
+
+function seedShadowSamples(): ShadowSample[] {
+  return [
+  {
+    timestamp: '2026-12-20T07:11:42Z',
+    request_id: 'req_9f2a1c',
+    profile: 'auto:coding',
+    requested_model: 'auto:coding',
+    tier: 'balanced',
+    suggested_model: 'claude-sonnet-4',
+    actual_model: 'gpt-4o',
+    reason: 'heuristic:medium',
+    degraded_reason: '',
+    latency_ms: 2
+  },
+  {
+    timestamp: '2026-12-20T07:10:15Z',
+    request_id: 'req_7c1b2d',
+    profile: 'auto:coding',
+    requested_model: 'auto:coding',
+    tier: 'eco',
+    suggested_model: 'gpt-4o-mini',
+    actual_model: 'gpt-4o',
+    reason: 'heuristic:simple',
+    degraded_reason: '',
+    latency_ms: 1.5
+  },
+  {
+    timestamp: '2026-12-20T07:09:03Z',
+    request_id: 'req_5a8e0f',
+    profile: 'auto:eco',
+    requested_model: 'auto:eco',
+    tier: 'eco',
+    suggested_model: 'gpt-4o-mini',
+    actual_model: 'gpt-4o',
+    reason: 'explicit_tier',
+    degraded_reason: 'classifier_timeout',
+    latency_ms: 3
+  },
+  {
+    timestamp: '2026-12-20T07:08:20Z',
+    request_id: 'req_3d4c5e',
+    profile: 'auto:coding',
+    requested_model: 'auto:coding',
+    tier: 'quality',
+    suggested_model: 'claude-opus-4-1',
+    actual_model: 'gpt-4o',
+    reason: 'heuristic:long,code',
+    degraded_reason: '',
+    latency_ms: 2.5
+    }
+  ]
+}
 
 export function resetAutoRouterData(): void {
   catalog = seedCatalog()
@@ -138,6 +204,8 @@ export function resetAutoRouterData(): void {
   warnings = []
   classifier = { status: 'healthy', latency_ms: 12.4, checked_at: new Date().toISOString() }
   sandbox = { enabled: false, reason: 'disabled' }
+  shadowSamples = seedShadowSamples()
+  shadowStartedAt = '2026-12-20T02:15:00Z'
 }
 
 /** Test hooks: drive the state the page reads. */
@@ -150,6 +218,10 @@ export function setMockAutoRouterState(patch: Partial<Pick<AutoRouterState, 'sou
 
 export function setMockAutoRouterCatalog(models: CatalogModel[]): void {
   catalog = clone(models)
+}
+
+export function setMockAutoRouterShadowSamples(samples: ShadowSample[]): void {
+  shadowSamples = samples.map((s) => ({ ...s }))
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -242,6 +314,28 @@ export function autoRouterRoutes(ctx: AutoRouterCtx): Record<string, Handler> {
     'POST /gatex/admin/auto-router/dry-run': (c, body) => {
       guard(c)
       return dryRun(body, ctx.fail)
+    },
+
+    'GET /gatex/admin/auto-router/shadow-stats': (c) => {
+      guard(c)
+      const params = isObject(c.params) ? c.params : {}
+      const profile = String(params.profile ?? '').trim()
+      let limit = 20
+      if (params.limit !== undefined) {
+        const raw = String(params.limit).trim()
+        if (!/^-?\d+$/.test(raw)) invalid('limit', 'must be an integer')
+        limit = Number(raw)
+      }
+      if (limit <= 0) limit = 20
+      if (limit > 100) limit = 100
+      return shadowStats(profile, limit)
+    },
+
+    'POST /gatex/admin/auto-router/shadow-stats/reset': (c, body) => {
+      guard(c)
+      const profile = isObject(body) ? String(body.profile ?? '').trim() : ''
+      resetShadow(profile)
+      return { ok: true, reset_at: new Date().toISOString() }
     }
   }
 }
@@ -348,4 +442,77 @@ function dryRun(body: unknown, fail: AutoRouterCtx['fail']): DryRunResult {
     result.steps.step3.selected_model = fallback
   }
   return result
+}
+
+/** The in-memory shadow observation answer, shaped like the backend's ShadowStats. */
+function shadowStats(profile: string, limit: number): ShadowStats {
+  const sorted = [...shadowSamples].sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime())
+  const scoped = profile ? sorted.filter((s) => s.profile === profile) : sorted
+  const total = scoped.length
+  const tierCounts: Record<string, number> = { eco: 0, balanced: 0, quality: 0 }
+  const suggested = new Map<string, number>()
+  const fallback = new Map<string, number>()
+  let degraded = 0
+  let latencySum = 0
+  for (const s of scoped) {
+    tierCounts[s.tier] = (tierCounts[s.tier] ?? 0) + 1
+    if (s.suggested_model) suggested.set(s.suggested_model, (suggested.get(s.suggested_model) ?? 0) + 1)
+    if (s.actual_model) fallback.set(s.actual_model, (fallback.get(s.actual_model) ?? 0) + 1)
+    if (s.degraded_reason) degraded++
+    latencySum += s.latency_ms
+  }
+
+  const profiles = new Map<string, { total: number; degraded: number; tierCounts: Record<string, number>; lastSeen: string }>()
+  for (const s of sorted) {
+    let p = profiles.get(s.profile)
+    if (!p) {
+      p = { total: 0, degraded: 0, tierCounts: { eco: 0, balanced: 0, quality: 0 }, lastSeen: '' }
+      profiles.set(s.profile, p)
+    }
+    p.total++
+    if (s.degraded_reason) p.degraded++
+    p.tierCounts[s.tier] = (p.tierCounts[s.tier] ?? 0) + 1
+    p.lastSeen = s.timestamp
+  }
+
+  return {
+    scope: 'instance_memory',
+    capacity: 500,
+    started_at: shadowStartedAt,
+    summary: {
+      total,
+      buffered: total,
+      avg_latency_ms: total ? Math.round((latencySum / total) * 10) / 10 : 0,
+      degraded_count: degraded,
+      last_seen_at: scoped.length ? scoped[scoped.length - 1].timestamp : '',
+      tier_counts: tierCounts,
+      suggested_models: sortedCounts(suggested),
+      fallback_models: sortedCounts(fallback)
+    },
+    profiles: [...profiles.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([name, p]) => ({
+        profile: name,
+        total: p.total,
+        degraded_count: p.degraded,
+        tier_counts: p.tierCounts,
+        last_seen_at: p.lastSeen
+      })),
+    recent: [...scoped].sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()).slice(0, limit)
+  }
+}
+
+function sortedCounts(counts: Map<string, number>): ShadowModelCount[] {
+  return [...counts.entries()]
+    .map(([model, count]) => ({ model, count }))
+    .sort((a, b) => (b.count !== a.count ? b.count - a.count : a.model.localeCompare(b.model)))
+}
+
+function resetShadow(profile: string): void {
+  if (profile) {
+    shadowSamples = shadowSamples.filter((s) => s.profile !== profile)
+    return
+  }
+  shadowSamples = []
+  shadowStartedAt = new Date().toISOString()
 }

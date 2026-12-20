@@ -45,6 +45,9 @@ type Decision struct {
 	// ShadowCandidate is the model the router would have selected before
 	// shadow mode replaced it with ShadowFallbackModel.
 	ShadowCandidate string
+	// ShadowReason is the pre-shadow decision reason (e.g. "heuristic:medium"),
+	// kept for the shadow observation recorder.
+	ShadowReason string
 	Scores          map[string]float64
 }
 
@@ -62,6 +65,9 @@ type Deps struct {
 	Allowlist  Allowlist        // nil => allow all
 	Logger     *slog.Logger     // nil => discard
 	Now        func() time.Time // nil => time.Now
+	// ShadowRecorder receives real shadow-mode decisions. Nil disables
+	// recording (the dry-run and sandbox routers leave it nil).
+	ShadowRecorder *ShadowRecorder
 }
 
 // Router is the auto model router.
@@ -74,6 +80,7 @@ type Router struct {
 	logger     *slog.Logger
 	now        func() time.Time
 	breaker    *breaker
+	recorder   *ShadowRecorder
 }
 
 // New builds a Router. Zero-valued durations/counts are replaced by their
@@ -97,6 +104,7 @@ func New(cfg Config, deps Deps) *Router {
 		logger:     logger,
 		now:        now,
 		breaker:    newBreaker(cfg.Breaker),
+		recorder:   deps.ShadowRecorder,
 	}
 }
 
@@ -196,6 +204,20 @@ func (r *Router) Decide(ctx context.Context, in Input) (dec Decision, err error)
 	defer func() {
 		dec.LatencyMS = float64(time.Since(start).Microseconds()) / 1000.0
 		r.logDecision(in, dec)
+		if r.recorder != nil && err == nil && dec.Shadow {
+			r.recorder.Record(ShadowSample{
+				Timestamp:      r.now().UTC(),
+				RequestID:      in.ClientRequestID,
+				Profile:        dec.Profile,
+				RequestedModel: in.RequestedModel,
+				Tier:           string(dec.Tier),
+				SuggestedModel: dec.ShadowCandidate,
+				ActualModel:    dec.SelectedModel,
+				Reason:         dec.ShadowReason,
+				DegradedReason: dec.DegradedReason,
+				LatencyMS:      dec.LatencyMS,
+			})
+		}
 	}()
 
 	req := ParseRequest(in.RequestedModel)
@@ -578,6 +600,7 @@ func (r *Router) applyShadow(ctx context.Context, dec *Decision, profile Profile
 	dec.Shadow = true
 	dec.ShadowCandidate = dec.SelectedModel
 	dec.SelectedModel = fb
+	dec.ShadowReason = dec.Reason
 	dec.Reason = dec.Path
 	dec.Path = "shadow"
 	return nil

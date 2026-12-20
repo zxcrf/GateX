@@ -117,6 +117,10 @@ type Deps struct {
 	// /admin/auto-router/catalog-models. Optional: without it the routes are
 	// not mounted.
 	DryRun DryRunService
+	// ShadowStats backs GET /admin/auto-router/shadow-stats and POST
+	// /admin/auto-router/shadow-stats/reset. Optional: without it the routes
+	// are not mounted.
+	ShadowStats ShadowStats
 	// HigressImport backs /admin/higress-import (carrying a Higress gateway's
 	// consumers over). Optional: nil while the gatex.higress_import.enabled
 	// setting is off; the routes are then not mounted and the team context
@@ -343,6 +347,10 @@ func (a *API) Register(r gin.IRouter) {
 	if a.d.DryRun != nil {
 		ad.POST("/auto-router/dry-run", a.autoRouterDryRun)
 		ad.GET("/auto-router/catalog-models", a.autoRouterCatalogModels)
+	}
+	if a.d.ShadowStats != nil {
+		ad.GET("/auto-router/shadow-stats", a.getAutoRouterShadowStats)
+		ad.POST("/auto-router/shadow-stats/reset", a.resetAutoRouterShadowStats)
 	}
 	a.registerHigressImport(ad)
 	if a.d.SystemSettings != nil {

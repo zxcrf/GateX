@@ -312,3 +312,88 @@ export async function dryRunAutoRouter(input: DryRunInput): Promise<DryRunResult
     warnings: res?.warnings ?? []
   }
 }
+
+/* ---- 影子观察（实例内存） ---- */
+
+export interface ShadowModelCount {
+  model: string
+  count: number
+}
+
+export interface ShadowSummary {
+  total: number
+  buffered: number
+  avg_latency_ms: number
+  degraded_count: number
+  last_seen_at: string
+  tier_counts: Record<string, number>
+  suggested_models: ShadowModelCount[]
+  fallback_models: ShadowModelCount[]
+}
+
+export interface ShadowProfileStats {
+  profile: string
+  total: number
+  degraded_count: number
+  tier_counts: Record<string, number>
+  last_seen_at: string
+}
+
+export interface ShadowSample {
+  timestamp: string
+  request_id: string
+  profile: string
+  requested_model: string
+  tier: string
+  suggested_model: string
+  actual_model: string
+  reason: string
+  degraded_reason: string
+  latency_ms: number
+}
+
+export interface ShadowStats {
+  scope: string
+  capacity: number
+  started_at: string
+  summary: ShadowSummary
+  profiles: ShadowProfileStats[]
+  recent: ShadowSample[]
+}
+
+export interface ShadowStatsQuery {
+  profile?: string
+  limit?: number
+}
+
+/** GET /gatex/admin/auto-router/shadow-stats: this instance's in-memory shadow observation. */
+export async function getAutoRouterShadowStats(query: ShadowStatsQuery = {}, signal?: AbortSignal): Promise<ShadowStats> {
+  const params: Record<string, string | number> = {}
+  if (query.profile) params.profile = query.profile
+  if (query.limit !== undefined) params.limit = query.limit
+  const res = (await http.get<ShadowStats>(`${A}/shadow-stats`, { params, signal })).data
+  return {
+    scope: res?.scope ?? 'instance_memory',
+    capacity: res?.capacity ?? 500,
+    started_at: res?.started_at ?? '',
+    summary: {
+      total: res?.summary?.total ?? 0,
+      buffered: res?.summary?.buffered ?? 0,
+      avg_latency_ms: res?.summary?.avg_latency_ms ?? 0,
+      degraded_count: res?.summary?.degraded_count ?? 0,
+      last_seen_at: res?.summary?.last_seen_at ?? '',
+      tier_counts: res?.summary?.tier_counts ?? {},
+      suggested_models: res?.summary?.suggested_models ?? [],
+      fallback_models: res?.summary?.fallback_models ?? []
+    },
+    profiles: res?.profiles ?? [],
+    recent: res?.recent ?? []
+  }
+}
+
+/** POST /gatex/admin/auto-router/shadow-stats/reset: clear all samples or one profile's. */
+export async function resetAutoRouterShadowStats(profile?: string): Promise<{ ok: boolean; reset_at: string }> {
+  const body = profile ? { profile } : {}
+  const res = (await http.post<{ ok: boolean; reset_at: string }>(`${A}/shadow-stats/reset`, body)).data
+  return { ok: res?.ok ?? true, reset_at: res?.reset_at ?? '' }
+}
