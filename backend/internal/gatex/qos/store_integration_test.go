@@ -386,4 +386,22 @@ VALUES ('v2-model', 'openai', 'draft', 'all', TRUE) RETURNING id`).Scan(&modelID
 			require.Equal(t, 2, *a.WaitDepthValue)
 		}
 	}
+
+	// Half-null and out-of-range wait depth overrides must be rejected by the DB CHECK constraint.
+	for _, tc := range []struct {
+		name string
+		mode any
+		val  any
+	}{
+		{"pct_null", "pct", nil},
+		{"fixed_null", "fixed", nil},
+		{"null_val", nil, 10},
+		{"pct_501", "pct", 501},
+		{"fixed_neg", "fixed", -1},
+	} {
+		_, err = db.ExecContext(ctx, `
+UPDATE gatex_qos_model_overrides SET wait_depth_mode = $3, wait_depth_value = $4
+WHERE model_id = $1 AND queue_id = $2`, modelID, custom.ID, tc.mode, tc.val)
+		require.Error(t, err, tc.name)
+	}
 }

@@ -105,8 +105,14 @@ ALTER TABLE gatex_qos_model_overrides
   ADD CONSTRAINT gatex_qos_model_overrides_wait_depth_check
   CHECK (
     (wait_depth_mode IS NULL AND wait_depth_value IS NULL)
-    OR (wait_depth_mode = 'pct' AND wait_depth_value BETWEEN 0 AND 500)
-    OR (wait_depth_mode = 'fixed' AND wait_depth_value >= 0)
+    OR (
+      wait_depth_mode IS NOT NULL
+      AND wait_depth_value IS NOT NULL
+      AND (
+        (wait_depth_mode = 'pct' AND wait_depth_value BETWEEN 0 AND 500)
+        OR (wait_depth_mode = 'fixed' AND wait_depth_value >= 0)
+      )
+    )
   );
 
 -- 4. gatex_qos_usage_meta (sidecar table joined by request_id; never alters usage_logs)
