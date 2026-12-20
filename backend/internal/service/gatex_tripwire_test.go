@@ -556,7 +556,7 @@ func TestGatexTripwire_HookMarkerTable(t *testing.T) {
 		"internal/service/ratelimit_command_code.go":                3,
 		"internal/service/ratelimit_service_ollama_429.go":          2,
 		"internal/service/token_refresh_service.go":                 1,
-		"internal/repository/account_repo.go":                       19, // +4 QoS account change hooks (sync/delete/bulk/auto-pause)
+		"internal/repository/account_repo.go":                       20, // +5 QoS account change hooks (sync/delete/bulk/auto-pause/re-enable)
 		"internal/repository/temp_unsched_cache.go":                 2,  // the third mention is inside the Lua script
 		"internal/repository/gatex_auto_pause.go":                   2,
 	}

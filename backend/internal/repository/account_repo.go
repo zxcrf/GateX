@@ -2919,6 +2919,8 @@ func (r *accountRepository) SetSchedulable(ctx context.Context, id int64, schedu
 	}
 	if !schedulable {
 		r.syncSchedulerAccountSnapshot(ctx, id)
+	} else {
+		service.NotifyGatexAccountChanged(ctx) // GATEX-HOOK
 	}
 	return nil
 }

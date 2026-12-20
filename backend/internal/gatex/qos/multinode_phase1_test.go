@@ -152,12 +152,12 @@ func TestPhase1_SyncMetaDualVersionCAS_RejectsStaleCapEpoch(t *testing.T) {
 	t0 := time.Unix(1_700_000_000, 0).UTC()
 	mr.SetTime(t0)
 
-	ev1, err := runEvaluateCapacity(ctx, rdb, "deepseek-r1", 100, false, 30*time.Second)
+	ev1, err := runEvaluateCapacity(ctx, rdb, "deepseek-r1", 100, false, 30*time.Second, 0)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), ev1.capEpoch)
 
 	// Another node shrinks to 40, advancing cap_epoch to 2 and writing cm=40.
-	ev2, err := runEvaluateCapacity(ctx, rdb, "deepseek-r1", 40, false, 30*time.Second)
+	ev2, err := runEvaluateCapacity(ctx, rdb, "deepseek-r1", 40, false, 30*time.Second, 0)
 	require.NoError(t, err)
 	require.Greater(t, ev2.capEpoch, ev1.capEpoch)
 
@@ -218,6 +218,25 @@ func TestPhase1_SyncMetaDualVersionCAS_RejectsStaleCfgVerAndTriggersReload(t *te
 	require.NoError(t, err)
 	require.Equal(t, "11", cfgVerStored)
 	require.GreaterOrEqual(t, nodeA.staleCfgReloads.Load(), int64(1), "stale cfg_ver rejection must trigger async Reload")
+
+	// Directly assert syncMetaScript's own stale_cfg CAS guard at matching cap_epoch.
+	capEpochStr, err := rdb.HGet(ctx, metaKey("deepseek-r1"), "cap_epoch").Result()
+	require.NoError(t, err)
+	var capEpoch int64
+	for _, ch := range capEpochStr {
+		capEpoch = capEpoch*10 + int64(ch-'0')
+	}
+	slotsOld := AllocateSlots(100, []SlotSpec{
+		{QueueID: 1, Priority: 1, MinPct: 40, MaxPct: 100, MaxWaitSeconds: 5, OverflowMode: OverflowRetryPool, State: StateActive},
+		{QueueID: 2, Priority: 3, MinPct: 60, MaxPct: 100, MaxWaitSeconds: 5, OverflowMode: OverflowRetryPool, IsDefault: true, State: StateActive},
+	})
+	directRes, err := runSyncMeta(ctx, rdb, "deepseek-r1", 100, false, 99, capEpoch, 10, slotsOld)
+	require.NoError(t, err)
+	require.True(t, directRes.staleCfg)
+	require.Equal(t, int64(11), directRes.storedCfgVer)
+	rawQ1AfterDirect, err := rdb.HGet(ctx, metaKey("deepseek-r1"), "q:1").Result()
+	require.NoError(t, err)
+	require.Equal(t, rawQ1AfterB, rawQ1AfterDirect)
 }
 
 func TestPhase1_RollingUpgradeCompatibility_Legacy8PartMetaFormat(t *testing.T) {
@@ -273,7 +292,7 @@ func TestPhase1_Step1CrashBeforeStep2_SelfHealsOnNextReconcile(t *testing.T) {
 	require.NoError(t, node.ReplaceSnapshotForTest(ctx, snap100))
 
 	// Simulate crash after Step 1 only: eff_cm advances to 60 while cm remains 100.
-	ev, err := runEvaluateCapacity(ctx, rdb, "deepseek-r1", 60, false, 30*time.Second)
+	ev, err := runEvaluateCapacity(ctx, rdb, "deepseek-r1", 60, false, 30*time.Second, 1)
 	require.NoError(t, err)
 	require.Equal(t, 60, ev.EffectiveCM)
 	require.True(t, ev.needMetaSync)
@@ -449,4 +468,97 @@ func TestPhase1_ScheduleChangedCoalescesBurstAndPreventsStarvation(t *testing.T)
 	case <-time.After(time.Second):
 		t.Fatal("expected config reload pubsub message after ScheduleChanged")
 	}
+}
+
+func TestPhase1_StaleNodeDoesNotResetPendingDebounceTimer(t *testing.T) {
+	ctx := context.Background()
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+
+	t0 := time.Unix(1_700_000_000, 0).UTC()
+	mr.SetTime(t0)
+
+	qs := makePhase1Queues(40, 60, false)
+	node1 := newTestQoSNode(t, rdb, Options{CapacityUpDebounce: 30 * time.Second, Now: func() time.Time { return t0 }})
+	node2 := newTestQoSNode(t, rdb, Options{CapacityUpDebounce: 30 * time.Second, Now: func() time.Time { return t0 }})
+	node3 := newTestQoSNode(t, rdb, Options{CapacityUpDebounce: 30 * time.Second, Now: func() time.Time { return t0 }})
+
+	// Init at 100 (CfgVer=1), shrink to 60 (CfgVer=2), recover to 100 (CfgVer=3).
+	snap100v1 := makeTestSnapshot(ModeEnforce, qs, "deepseek-r1", 100, false)
+	snap100v1.CfgVer = 1
+	require.NoError(t, node1.ReplaceSnapshotForTest(ctx, snap100v1))
+
+	mr.SetTime(t0.Add(1 * time.Second))
+	snap60v2 := makeTestSnapshot(ModeEnforce, qs, "deepseek-r1", 60, false)
+	snap60v2.CfgVer = 2
+	require.NoError(t, node1.ReplaceSnapshotForTest(ctx, snap60v2))
+
+	mr.SetTime(t0.Add(2 * time.Second))
+	snap100v3 := makeTestSnapshot(ModeEnforce, qs, "deepseek-r1", 100, false)
+	snap100v3.CfgVer = 3
+	require.NoError(t, node1.ReplaceSnapshotForTest(ctx, snap100v3))
+
+	p0, err := rdb.HGet(ctx, metaKey("deepseek-r1"), "pending_at_ms").Result()
+	require.NoError(t, err)
+	require.NotEmpty(t, p0)
+
+	// (a) Stale node2 holding CfgVer=2, rawCM=60 reconciles at +5s: rejected, timer untouched, reload triggered.
+	mr.SetTime(t0.Add(7 * time.Second))
+	node2.snap.Store(snap60v2)
+	node2.reconcileCapacities(ctx)
+	hp, err := rdb.HGet(ctx, metaKey("deepseek-r1"), "has_pending").Result()
+	require.NoError(t, err)
+	require.Equal(t, "1", hp)
+	pAfterStale, err := rdb.HGet(ctx, metaKey("deepseek-r1"), "pending_at_ms").Result()
+	require.NoError(t, err)
+	require.Equal(t, p0, pAfterStale)
+	require.GreaterOrEqual(t, node2.staleCfgReloads.Load(), int64(1))
+
+	// (b) Same-CfgVer clock-skew sibling holding CfgVer=3, rawCM=60 reconciles at +6s: must not wipe timer.
+	mr.SetTime(t0.Add(8 * time.Second))
+	snap60v3 := makeTestSnapshot(ModeEnforce, qs, "deepseek-r1", 60, false)
+	snap60v3.CfgVer = 3
+	node3.snap.Store(snap60v3)
+	node3.reconcileCapacities(ctx)
+	hp, err = rdb.HGet(ctx, metaKey("deepseek-r1"), "has_pending").Result()
+	require.NoError(t, err)
+	require.Equal(t, "1", hp)
+	pAfterSkew, err := rdb.HGet(ctx, metaKey("deepseek-r1"), "pending_at_ms").Result()
+	require.NoError(t, err)
+	require.Equal(t, p0, pAfterSkew)
+
+	// (c) Strictly newer failure CfgVer=4, rawCM=60 cancels pending immediately.
+	mr.SetTime(t0.Add(9 * time.Second))
+	snap60v4 := makeTestSnapshot(ModeEnforce, qs, "deepseek-r1", 60, false)
+	snap60v4.CfgVer = 4
+	require.NoError(t, node1.ReplaceSnapshotForTest(ctx, snap60v4))
+	hp, err = rdb.HGet(ctx, metaKey("deepseek-r1"), "has_pending").Result()
+	require.NoError(t, err)
+	require.Equal(t, "0", hp)
+
+	// (d) Re-enter pending with CfgVer=5, verify promotion completes at +30s with intact pending_at_ms.
+	mr.SetTime(t0.Add(10 * time.Second))
+	snap100v5 := makeTestSnapshot(ModeEnforce, qs, "deepseek-r1", 100, false)
+	snap100v5.CfgVer = 5
+	require.NoError(t, node1.ReplaceSnapshotForTest(ctx, snap100v5))
+	p5, err := rdb.HGet(ctx, metaKey("deepseek-r1"), "pending_at_ms").Result()
+	require.NoError(t, err)
+	require.NotEmpty(t, p5)
+
+	mr.SetTime(t0.Add(25 * time.Second))
+	node2.snap.Store(snap100v5)
+	node2.reconcileCapacities(ctx)
+	p5Mid, err := rdb.HGet(ctx, metaKey("deepseek-r1"), "pending_at_ms").Result()
+	require.NoError(t, err)
+	require.Equal(t, p5, p5Mid)
+
+	mr.SetTime(t0.Add(40 * time.Second))
+	node2.reconcileCapacities(ctx)
+	effCM, err := rdb.HGet(ctx, metaKey("deepseek-r1"), "eff_cm").Result()
+	require.NoError(t, err)
+	require.Equal(t, "100", effCM)
+	hp, err = rdb.HGet(ctx, metaKey("deepseek-r1"), "has_pending").Result()
+	require.NoError(t, err)
+	require.Equal(t, "0", hp)
 }

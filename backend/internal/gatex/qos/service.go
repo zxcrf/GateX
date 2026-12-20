@@ -354,21 +354,25 @@ func (s *Service) triggerAsyncReload() {
 	}()
 }
 
-func (s *Service) evaluateCapacity(ctx context.Context, modelCode string, rawCM int, rawPT bool) (CapacityResult, int64, bool) {
+func (s *Service) evaluateCapacity(ctx context.Context, modelCode string, rawCM int, rawPT bool, cfgVer int64) (CapacityResult, int64, bool, bool) {
 	if s.hot != nil {
 		timeout := s.opt.AdmitTimeout
 		if timeout < time.Second {
 			timeout = time.Second
 		}
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
-		ev, err := runEvaluateCapacity(rctx, s.hot, modelCode, rawCM, rawPT, s.opt.CapacityUpDebounce)
+		ev, err := runEvaluateCapacity(rctx, s.hot, modelCode, rawCM, rawPT, s.opt.CapacityUpDebounce, cfgVer)
 		cancel()
 		if err == nil {
 			s.capTracker.SyncFromCluster(modelCode, ev.EffectiveCM, ev.Passthrough, ev.DebouncePending)
-			return ev.CapacityResult, ev.capEpoch, ev.needMetaSync
+			if ev.staleCfg {
+				s.triggerAsyncReload()
+				return ev.CapacityResult, ev.capEpoch, false, true
+			}
+			return ev.CapacityResult, ev.capEpoch, ev.needMetaSync, false
 		}
 	}
-	return s.capTracker.Evaluate(modelCode, rawCM, rawPT), 0, false
+	return s.capTracker.Evaluate(modelCode, rawCM, rawPT), 0, false, false
 }
 
 func (s *Service) readClusterCapacities(ctx context.Context, codes []string) map[string]clusterCapacityView {
@@ -398,7 +402,10 @@ func (s *Service) reconcileCapacities(ctx context.Context) {
 		}
 		codes = append(codes, ms.Code)
 		rawCM, rawPT, _ := ms.ComputeRawCapacity(now)
-		res, capEpoch, needMetaSync := s.evaluateCapacity(ctx, ms.Code, rawCM, rawPT)
+		res, capEpoch, needMetaSync, staleCfg := s.evaluateCapacity(ctx, ms.Code, rawCM, rawPT, snap.CfgVer)
+		if staleCfg {
+			continue
+		}
 		if res.Changed {
 			anyChanged = true
 			s.metrics.recordCMChange(ms.Code)
@@ -445,7 +452,10 @@ func (s *Service) syncSnapshotModelsLocked(ctx context.Context, snap *Snapshot) 
 		}
 		activeCodes[code] = struct{}{}
 		rawCM, rawPT, _ := ms.ComputeRawCapacity(now)
-		res, capEpoch, _ := s.evaluateCapacity(ctx, ms.Code, rawCM, rawPT)
+		res, capEpoch, _, staleCfg := s.evaluateCapacity(ctx, ms.Code, rawCM, rawPT, snap.CfgVer)
+		if staleCfg {
+			continue
+		}
 		if res.Changed {
 			s.metrics.recordCMChange(ms.Code)
 		}
@@ -513,7 +523,10 @@ func (s *Service) SyncModelMeta(ctx context.Context, modelCode string) ([]int64,
 		return nil, nil
 	}
 	rawCM, rawPT, _ := ms.ComputeRawCapacity(s.opt.Now())
-	res, capEpoch, _ := s.evaluateCapacity(ctx, ms.Code, rawCM, rawPT)
+	res, capEpoch, _, staleCfg := s.evaluateCapacity(ctx, ms.Code, rawCM, rawPT, snap.CfgVer)
+	if staleCfg {
+		return nil, nil
+	}
 	if res.Changed {
 		s.metrics.recordCMChange(ms.Code)
 	}

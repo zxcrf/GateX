@@ -150,14 +150,17 @@ return redis.call('ZREM', KEYS[1], ARGV[1])
 // ARGV[1] = rawCM
 // ARGV[2] = rawPT ("0"|"1")
 // ARGV[3] = debounceMs
+// ARGV[4] = incomingCfgVer
 //
-// Returns {effCM, effPT, capEpoch, debouncePending(0|1), changed(0|1), needMetaSync(0|1)}.
+// Returns {effCM, effPT, capEpoch, debouncePending(0|1), changed(0|1), needMetaSync(0|1), staleCfg(0|1)}.
 var evaluateCapacityScript = redis.NewScript(`
 redis.replicate_commands()
 local metaKey = KEYS[1]
 local rawCM = tonumber(ARGV[1] or '0')
 local rawPT = tonumber(ARGV[2] or '0')
 local debounceMs = tonumber(ARGV[3] or '30000')
+local incomingCfgVer = tonumber(ARGV[4] or '0') or 0
+if incomingCfgVer < 0 then incomingCfgVer = 0 end
 if rawCM < 0 then rawCM = 0 end
 if rawPT == 1 then rawCM = 0 end
 
@@ -202,6 +205,7 @@ local effCMRaw = redis.call('HGET', metaKey, 'eff_cm')
 local curCM, curPT, capEpoch
 local hasPending = false
 local pCM, pPT, pAtMs = 0, 0, 0
+local prevCapCfgVer = incomingCfgVer
 
 if effCMRaw == false then
   if metaCMRaw ~= false then
@@ -210,13 +214,13 @@ if effCMRaw == false then
     curPT = tonumber(metaPTRaw or '0') or 0
     if curPT == 1 then curCM = 0 end
     capEpoch = 1
-    redis.call('HSET', metaKey, 'eff_cm', tostring(curCM), 'eff_pt', tostring(curPT), 'has_pending', '0', 'cap_epoch', tostring(capEpoch))
+    redis.call('HSET', metaKey, 'eff_cm', tostring(curCM), 'eff_pt', tostring(curPT), 'has_pending', '0', 'cap_epoch', tostring(capEpoch), 'cap_cfg_ver', tostring(incomingCfgVer))
   else
     curCM = rawCM
     curPT = rawPT
     capEpoch = 1
-    redis.call('HSET', metaKey, 'eff_cm', tostring(curCM), 'eff_pt', tostring(curPT), 'has_pending', '0', 'cap_epoch', tostring(capEpoch))
-    return {curCM, curPT, capEpoch, 0, 1, 1}
+    redis.call('HSET', metaKey, 'eff_cm', tostring(curCM), 'eff_pt', tostring(curPT), 'has_pending', '0', 'cap_epoch', tostring(capEpoch), 'cap_cfg_ver', tostring(incomingCfgVer))
+    return {curCM, curPT, capEpoch, 0, 1, 1, 0}
   end
 else
   curCM = tonumber(effCMRaw) or 0
@@ -228,14 +232,25 @@ else
   pCM = tonumber(redis.call('HGET', metaKey, 'pending_cm') or '0') or 0
   pPT = tonumber(redis.call('HGET', metaKey, 'pending_pt') or '0') or 0
   pAtMs = tonumber(redis.call('HGET', metaKey, 'pending_at_ms') or '0') or 0
+  prevCapCfgVer = tonumber(redis.call('HGET', metaKey, 'cap_cfg_ver') or '0') or 0
+  if incomingCfgVer < prevCapCfgVer then
+    return {curCM, curPT, capEpoch, hasPending and 1 or 0, 0, 0, 1}
+  end
+  if incomingCfgVer > prevCapCfgVer then
+    redis.call('HSET', metaKey, 'cap_cfg_ver', tostring(incomingCfgVer))
+  end
 end
 
 if rawCM == curCM and rawPT == curPT then
   if hasPending then
-    redis.call('HSET', metaKey, 'has_pending', '0')
-    redis.call('HDEL', metaKey, 'pending_cm', 'pending_pt', 'pending_at_ms')
+    local pSeenMs = tonumber(redis.call('HGET', metaKey, 'pending_seen_ms') or '0') or 0
+    if incomingCfgVer == 0 or incomingCfgVer > prevCapCfgVer or (pSeenMs > 0 and (nowMs - pSeenMs) >= 15000) then
+      redis.call('HSET', metaKey, 'has_pending', '0')
+      redis.call('HDEL', metaKey, 'pending_cm', 'pending_pt', 'pending_at_ms', 'pending_seen_ms')
+      hasPending = false
+    end
   end
-  return {curCM, curPT, capEpoch, 0, 0, metaDiffers(curCM, curPT)}
+  return {curCM, curPT, capEpoch, hasPending and 1 or 0, 0, metaDiffers(curCM, curPT), 0}
 end
 
 if isDecreased(rawCM, rawPT, curCM, curPT) then
@@ -243,8 +258,8 @@ if isDecreased(rawCM, rawPT, curCM, curPT) then
   curPT = rawPT
   capEpoch = capEpoch + 1
   redis.call('HSET', metaKey, 'eff_cm', tostring(curCM), 'eff_pt', tostring(curPT), 'has_pending', '0', 'cap_epoch', tostring(capEpoch))
-  redis.call('HDEL', metaKey, 'pending_cm', 'pending_pt', 'pending_at_ms')
-  return {curCM, curPT, capEpoch, 0, 1, metaDiffers(curCM, curPT)}
+  redis.call('HDEL', metaKey, 'pending_cm', 'pending_pt', 'pending_at_ms', 'pending_seen_ms')
+  return {curCM, curPT, capEpoch, 0, 1, metaDiffers(curCM, curPT), 0}
 end
 
 if isIncreased(rawCM, rawPT, curCM, curPT) then
@@ -254,35 +269,35 @@ if isIncreased(rawCM, rawPT, curCM, curPT) then
     curPT = rawPT
     capEpoch = capEpoch + 1
     redis.call('HSET', metaKey, 'eff_cm', tostring(curCM), 'eff_pt', tostring(curPT), 'has_pending', '0', 'cap_epoch', tostring(capEpoch))
-    redis.call('HDEL', metaKey, 'pending_cm', 'pending_pt', 'pending_at_ms')
-    return {curCM, curPT, capEpoch, 0, 1, metaDiffers(curCM, curPT)}
+    redis.call('HDEL', metaKey, 'pending_cm', 'pending_pt', 'pending_at_ms', 'pending_seen_ms')
+    return {curCM, curPT, capEpoch, 0, 1, metaDiffers(curCM, curPT), 0}
   end
   if not hasPending then
     hasPending = true
     pCM = rawCM
     pPT = rawPT
     pAtMs = nowMs
-    redis.call('HSET', metaKey, 'has_pending', '1', 'pending_cm', tostring(pCM), 'pending_pt', tostring(pPT), 'pending_at_ms', tostring(pAtMs))
+    redis.call('HSET', metaKey, 'has_pending', '1', 'pending_cm', tostring(pCM), 'pending_pt', tostring(pPT), 'pending_at_ms', tostring(pAtMs), 'pending_seen_ms', tostring(nowMs))
   else
     pCM, pPT = capMin(pCM, pPT, rawCM, rawPT)
-    redis.call('HSET', metaKey, 'pending_cm', tostring(pCM), 'pending_pt', tostring(pPT))
+    redis.call('HSET', metaKey, 'pending_cm', tostring(pCM), 'pending_pt', tostring(pPT), 'pending_seen_ms', tostring(nowMs))
   end
   if (nowMs - pAtMs) >= debounceMs then
     curCM = pCM
     curPT = pPT
     capEpoch = capEpoch + 1
     if isIncreased(rawCM, rawPT, curCM, curPT) then
-      redis.call('HSET', metaKey, 'eff_cm', tostring(curCM), 'eff_pt', tostring(curPT), 'cap_epoch', tostring(capEpoch), 'has_pending', '1', 'pending_cm', tostring(rawCM), 'pending_pt', tostring(rawPT), 'pending_at_ms', tostring(nowMs))
-      return {curCM, curPT, capEpoch, 1, 1, metaDiffers(curCM, curPT)}
+      redis.call('HSET', metaKey, 'eff_cm', tostring(curCM), 'eff_pt', tostring(curPT), 'cap_epoch', tostring(capEpoch), 'has_pending', '1', 'pending_cm', tostring(rawCM), 'pending_pt', tostring(rawPT), 'pending_at_ms', tostring(nowMs), 'pending_seen_ms', tostring(nowMs))
+      return {curCM, curPT, capEpoch, 1, 1, metaDiffers(curCM, curPT), 0}
     end
     redis.call('HSET', metaKey, 'eff_cm', tostring(curCM), 'eff_pt', tostring(curPT), 'cap_epoch', tostring(capEpoch), 'has_pending', '0')
-    redis.call('HDEL', metaKey, 'pending_cm', 'pending_pt', 'pending_at_ms')
-    return {curCM, curPT, capEpoch, 0, 1, metaDiffers(curCM, curPT)}
+    redis.call('HDEL', metaKey, 'pending_cm', 'pending_pt', 'pending_at_ms', 'pending_seen_ms')
+    return {curCM, curPT, capEpoch, 0, 1, metaDiffers(curCM, curPT), 0}
   end
-  return {curCM, curPT, capEpoch, 1, 0, metaDiffers(curCM, curPT)}
+  return {curCM, curPT, capEpoch, 1, 0, metaDiffers(curCM, curPT), 0}
 end
 
-return {curCM, curPT, capEpoch, 0, 0, metaDiffers(curCM, curPT)}
+return {curCM, curPT, capEpoch, 0, 0, metaDiffers(curCM, curPT), 0}
 `)
 
 // syncMetaScript atomically updates qos:{m}:meta and qos:{m}:active_queues while
@@ -873,6 +888,7 @@ type clusterCapacityEval struct {
 	CapacityResult
 	capEpoch     int64
 	needMetaSync bool
+	staleCfg     bool
 }
 
 type clusterCapacityView struct {
@@ -889,7 +905,7 @@ type modelRedisSyncResult struct {
 	storedCfgVer  int64
 }
 
-func runEvaluateCapacity(ctx context.Context, rdb *redis.Client, model string, rawCM int, rawPT bool, debounce time.Duration) (clusterCapacityEval, error) {
+func runEvaluateCapacity(ctx context.Context, rdb *redis.Client, model string, rawCM int, rawPT bool, debounce time.Duration, cfgVer int64) (clusterCapacityEval, error) {
 	if rdb == nil {
 		return clusterCapacityEval{}, fmt.Errorf("gatex qos: redis client is nil")
 	}
@@ -901,7 +917,10 @@ func runEvaluateCapacity(ctx context.Context, rdb *redis.Client, model string, r
 	if debounce <= 0 {
 		debounce = DefaultCapacityUpDebounce
 	}
-	rawRes, err := evaluateCapacityScript.Run(ctx, rdb, []string{metaKey(canonical)}, rawCM, ptArg, debounce.Milliseconds()).Int64Slice()
+	if cfgVer < 0 {
+		cfgVer = 0
+	}
+	rawRes, err := evaluateCapacityScript.Run(ctx, rdb, []string{metaKey(canonical)}, rawCM, ptArg, debounce.Milliseconds(), cfgVer).Int64Slice()
 	if err != nil {
 		return clusterCapacityEval{}, err
 	}
@@ -919,6 +938,7 @@ func runEvaluateCapacity(ctx context.Context, rdb *redis.Client, model string, r
 		},
 		capEpoch:     rawRes[2],
 		needMetaSync: rawRes[5] == 1,
+		staleCfg:     len(rawRes) >= 7 && rawRes[6] == 1,
 	}, nil
 }
 
