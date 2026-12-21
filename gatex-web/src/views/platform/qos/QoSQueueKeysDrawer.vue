@@ -406,7 +406,7 @@ const columns = computed<Column[]>(() => {
 function isOverrideAboveUserCap(row: QoSBindableKey): boolean {
   const userMax = props.queue?.per_user_max ?? 0
   if (userMax <= 0) return false
-  return row.per_key_max_override != null && row.per_key_max_override > userMax
+  return row.per_key_max_override != null && (row.per_key_max_override === 0 || row.per_key_max_override > userMax)
 }
 
 function startEditKeyCap(row: QoSBindableKey): void {

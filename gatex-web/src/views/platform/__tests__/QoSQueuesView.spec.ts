@@ -496,11 +496,22 @@ describe('QoSQueuesView', () => {
     await waitFor(() => !!$('[data-test=qos-key-override-user-warn-1001]'))
     expect($('[data-test=qos-key-override-user-warn-1001]')!.textContent).toContain('3')
 
+    // Set override to 0 (unlimited) -> still shows intersection warning because per_user_max=3
+    click($('[data-test=qos-key-cap-edit-1001]'))
+    await waitFor(() => !!$('[data-test=qos-key-cap-input-1001]'))
+    setInput($<HTMLInputElement>('[data-test=qos-key-cap-input-1001]')!, '0')
+    click($('[data-test=qos-key-cap-save-1001]'))
+    await waitFor(() => cap.where('PUT', '/gatex/admin/api-keys/1001/qos').length === 2)
+    expect(cap.where('PUT', '/gatex/admin/api-keys/1001/qos')[1].body).toEqual({ per_key_max_override: 0 })
+    await waitFor(() => $('[data-test=qos-key-cap-badge-1001]')?.textContent?.includes('覆写（不限）') === true)
+    expect($('[data-test=qos-key-override-user-warn-1001]')?.textContent).toContain('3')
+
     // Clear override
     click($('[data-test=qos-key-cap-edit-1001]'))
     await waitFor(() => !!$('[data-test=qos-key-cap-clear-1001]'))
     click($('[data-test=qos-key-cap-clear-1001]'))
-    await waitFor(() => cap.where('PUT', '/gatex/admin/api-keys/1001/qos').length === 2)
-    expect(cap.where('PUT', '/gatex/admin/api-keys/1001/qos')[1].body).toEqual({ clear_per_key_max: true })
+    await waitFor(() => cap.where('PUT', '/gatex/admin/api-keys/1001/qos').length === 3)
+    expect(cap.where('PUT', '/gatex/admin/api-keys/1001/qos')[2].body).toEqual({ clear_per_key_max: true })
+    await waitFor(() => !$('[data-test=qos-key-override-user-warn-1001]'))
   })
 })
