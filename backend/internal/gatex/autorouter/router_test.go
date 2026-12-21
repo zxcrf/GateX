@@ -626,7 +626,7 @@ func TestRouterShadowNever404(t *testing.T) {
 	dec, err := r.Decide(context.Background(), Input{RequestedModel: "auto", Signals: Signals{TotalChars: 100}})
 	require.NoError(t, err)
 	require.True(t, dec.Shadow)
-	require.Equal(t, "eco-2", dec.SelectedModel, "the formal candidate eco-1 is not its own shadow target")
+	require.Equal(t, "eco-1", dec.SelectedModel, "the only allowed model is served even when it is also the formal candidate")
 
 	// Nothing is allowed at all: the request is refused, exactly once.
 	denyAll := &fakeAllowlist{denied: map[string]bool{"gone": true, "eco-1": true, "eco-2": true, "bal-1": true, "bal-2": true, "qual-1": true, "qual-2": true}}

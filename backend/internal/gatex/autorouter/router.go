@@ -718,7 +718,7 @@ func (r *Router) save(ctx context.Context, key string, st State) {
 // target. The underlying path is kept in Reason and the pre-shadow reason in
 // ShadowReason.
 func (r *Router) applyShadow(ctx context.Context, dec *Decision, profile Profile) error {
-	fb, ok := r.resolveShadowModel(ctx, profile, dec.SelectedModel)
+	fb, ok := r.resolveShadowModel(ctx, profile)
 	if !ok {
 		return ErrNoCandidate
 	}
@@ -740,27 +740,22 @@ func (r *Router) ShadowTarget(ctx context.Context, profileName string, groupID i
 	if !ok || !profile.Enabled || !r.shadowFor(profile, groupID) {
 		return "", false
 	}
-	return r.resolveShadowModel(ctx, profile, "")
+	return r.resolveShadowModel(ctx, profile)
 }
 
 // resolveShadowModel returns the first allowed shadow target: the configured
-// fallbacks in order, then the baseline pools from quality down to eco. It
-// skips exclude (the formal candidate) so shadow observation never reports the
-// candidate as its own actual model.
-func (r *Router) resolveShadowModel(ctx context.Context, profile Profile, exclude string) (string, bool) {
+// fallbacks in order, then the baseline pools from quality down to eco. The
+// formal candidate is not excluded: an explicit fallback that equals the
+// candidate is still the configured target, and a restricted caller with only
+// one allowed model must still be served instead of getting a 404.
+func (r *Router) resolveShadowModel(ctx context.Context, profile Profile) (string, bool) {
 	for _, code := range EffectiveShadowFallbacks(r.cfg, profile) {
-		if code == exclude {
-			continue
-		}
 		if r.allowed(ctx, code) {
 			return code, true
 		}
 	}
 	for _, tier := range []Tier{TierQuality, TierBalanced, TierEco} {
 		for _, code := range r.poolFor(profile, tier) {
-			if code == exclude {
-				continue
-			}
 			if r.allowed(ctx, code) {
 				return code, true
 			}

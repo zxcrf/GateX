@@ -155,18 +155,56 @@ func TestRouterShadowFixedProfileNever404(t *testing.T) {
 	require.NotEqual(t, "auto:p", dec.SelectedModel)
 }
 
-// TestRouterShadowCandidateIsNotItsOwnTarget: the observation must not report
-// the formal candidate as the actually served model.
-func TestRouterShadowCandidateIsNotItsOwnTarget(t *testing.T) {
+// TestRouterShadowBaselinePoolStartsAtQuality: with no configured fallback the
+// baseline pool is tried from quality down to eco.
+func TestRouterShadowBaselinePoolStartsAtQuality(t *testing.T) {
 	cfg := testConfig()
 	cfg.Mode = ModeShadow
 	r := New(cfg, Deps{})
 	dec, err := r.Decide(context.Background(), Input{RequestedModel: "auto", Signals: Signals{TotalChars: 10}})
 	require.NoError(t, err)
 	require.True(t, dec.Shadow)
-	require.NotEqual(t, dec.ShadowCandidate, dec.SelectedModel)
 	require.Equal(t, "eco-1", dec.ShadowCandidate)
 	require.Equal(t, "qual-1", dec.SelectedModel)
+}
+
+// TestRouterShadowExplicitFallbackEqualsCandidate: an explicit fallback that
+// equals the formal candidate is still the configured target; it must not drift
+// to a more expensive tier.
+func TestRouterShadowExplicitFallbackEqualsCandidate(t *testing.T) {
+	cfg := testConfig()
+	cfg.Mode = ModeShadow
+	cfg.ShadowFallbackModels = []string{"gpt-4o"}
+	cfg.TierPools = map[Tier][]string{
+		TierEco:      {"eco-1"},
+		TierBalanced: {"gpt-4o"},
+		TierQuality:  {"claude-opus-4-1"},
+	}
+	r := New(cfg, Deps{Classifier: &fakeClassifier{scores: scoresFor(TierBalanced)}})
+	dec, err := r.Decide(context.Background(), Input{RequestedModel: "auto", Signals: Signals{TotalChars: 10}})
+	require.NoError(t, err)
+	require.True(t, dec.Shadow)
+	require.Equal(t, "gpt-4o", dec.ShadowCandidate, "the formal candidate is the balanced model")
+	require.Equal(t, "gpt-4o", dec.SelectedModel, "the explicit fallback wins even when it equals the candidate")
+}
+
+// TestRouterShadowRestrictedGroupSingleModel: a caller allowed only one model
+// must still be served in shadow mode instead of getting a 404.
+func TestRouterShadowRestrictedGroupSingleModel(t *testing.T) {
+	cfg := testConfig()
+	cfg.Mode = ModeShadow
+	cfg.TierPools = map[Tier][]string{
+		TierEco:      {"gpt-4o"},
+		TierBalanced: {"bal-1"},
+		TierQuality:  {"qual-1"},
+	}
+	allow := &fakeAllowlist{denied: map[string]bool{"bal-1": true, "qual-1": true}}
+	r := New(cfg, Deps{Allowlist: allow})
+	dec, err := r.Decide(context.Background(), Input{RequestedModel: "auto", Signals: Signals{TotalChars: 10}})
+	require.NoError(t, err, "a restricted caller with one allowed model must not get a 404")
+	require.True(t, dec.Shadow)
+	require.Equal(t, "gpt-4o", dec.ShadowCandidate)
+	require.Equal(t, "gpt-4o", dec.SelectedModel)
 }
 
 // TestRouterEscalationCooldownStarts: the escalation writes both the dwell
