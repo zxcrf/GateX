@@ -54,11 +54,21 @@ func (d *autoRouterDryRun) Diagnose(ctx context.Context, in autorouter.DiagnoseI
 	// The effective configuration is resolved once: the saved business policy
 	// with the draft layer over it. DryRun resolves the same one per cell, so a
 	// draft rejection surfaces before the matrix is built.
+	//
+	// The classifier is off unless the caller asks for it: 36 sequential calls
+	// would not fit the request's budget, and a classifier that fails mid-way
+	// silently falls back to the heuristic, which would make the matrix
+	// disagree with the gateway. A diagnosis answers what the rules decide.
+	useClassifier := false
+	if in.UseClassifier != nil {
+		useClassifier = *in.UseClassifier
+	}
 	template := autorouter.DryRunInput{
-		DraftConfig: in.DraftConfig,
-		GroupID:     in.GroupID,
-		UserID:      in.UserID,
-		Model:       model,
+		DraftConfig:   in.DraftConfig,
+		GroupID:       in.GroupID,
+		UserID:        in.UserID,
+		Model:         model,
+		UseClassifier: &useClassifier,
 	}
 	saved := d.settings.Current()
 	if saved.ForceOff {
@@ -101,6 +111,7 @@ func (d *autoRouterDryRun) Diagnose(ctx context.Context, in autorouter.DiagnoseI
 			cellIn.GroupID = in.GroupID
 			cellIn.UserID = in.UserID
 			cellIn.Model = model
+			cellIn.UseClassifier = &useClassifier
 			cell := d.diagnoseCell(ctx, cellIn)
 			cell.Protocol = protocol
 			switch cell.Status {

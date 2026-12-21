@@ -10,6 +10,11 @@ type DiagnoseInput struct {
 	GroupID     int64           `json:"group_id"`
 	UserID      int64           `json:"user_id,omitempty"`
 	Model       string          `json:"model,omitempty"` // default "auto"
+	// UseClassifier asks the diagnosis to consult the decision service. It is
+	// off by default: a diagnosis must be deterministic, and 36 classifier
+	// calls would blow the whole request's budget (and would silently fall
+	// back to the heuristic, making the matrix disagree with the gateway).
+	UseClassifier *bool `json:"use_classifier,omitempty"`
 }
 
 // DiagnoseProtocols are the three text protocols every scenario is run on.

@@ -24,6 +24,11 @@
 -- Zero privacy: scalar routing metadata only, never a prompt, a message, a
 -- response body or user identity.
 --
+-- The partial index on auto_profile is built separately, outside a
+-- transaction (gatex_0043_response_ids_auto_profile_index_notx.sql): a
+-- CREATE INDEX inside this transactional migration would hold ShareLock on
+-- gatex_response_ids while it scans the whole table and stall every writer.
+--
 -- Nullable TEXT columns without defaults: catalog changes only, no table
 -- rewrite and no backfill. The writer truncates each value to its column
 -- contract (64/16/200/200 characters), so the partial index below stays small.
@@ -37,8 +42,3 @@ ALTER TABLE gatex_response_ids ADD COLUMN IF NOT EXISTS auto_reason TEXT;
 ALTER TABLE gatex_response_ids ADD COLUMN IF NOT EXISTS auto_shadow BOOLEAN;
 ALTER TABLE gatex_response_ids ADD COLUMN IF NOT EXISTS auto_suggested_model TEXT;
 ALTER TABLE gatex_response_ids ADD COLUMN IF NOT EXISTS auto_degraded_reason TEXT;
-
--- The auto calls of one profile: partial, so the non-auto rows (the majority)
--- are neither indexed nor scanned.
-CREATE INDEX IF NOT EXISTS idx_gatex_response_ids_auto_profile
-  ON gatex_response_ids (auto_profile) WHERE auto_profile IS NOT NULL;

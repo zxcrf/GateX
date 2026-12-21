@@ -239,7 +239,7 @@ func (d *autoRouterDryRun) candidates(ctx context.Context, cfg autorouter.Config
 	penalized, _ := ev.(autorouter.Preferencer)
 	out := make([]autorouter.DryRunCandidate, 0, 8)
 	position := make(map[string]int, 8)
-	for _, tier := range dryRunTiers(profile, hasProfile) {
+	for _, tier := range dryRunTiers(cfg, profile, hasProfile) {
 		pool, source := dryRunPool(cfg, profile, hasProfile, tier)
 		for _, code := range pool {
 			if i, seen := position[code]; seen {
@@ -265,17 +265,38 @@ func (d *autoRouterDryRun) candidates(ctx context.Context, cfg autorouter.Config
 
 // dryRunTiers is the tier set a simulated entry can serve: its fixed tier, its
 // min_tier..max_tier band, or all three when the model names no profile.
-func dryRunTiers(profile autorouter.Profile, hasProfile bool) []autorouter.Tier {
+func dryRunTiers(cfg autorouter.Config, profile autorouter.Profile, hasProfile bool) []autorouter.Tier {
 	all := []autorouter.Tier{autorouter.TierEco, autorouter.TierBalanced, autorouter.TierQuality}
 	if !hasProfile {
 		return all
 	}
 	switch profile.RoutingMode {
 	case autorouter.RoutingModeFixed:
-		if profile.FixedTier.Rank() < 0 {
+		rank := profile.FixedTier.Rank()
+		if rank < 0 {
 			return all
 		}
-		return []autorouter.Tier{profile.FixedTier}
+		tier := profile.FixedTier
+		if !cfg.ExplicitTierFallback {
+			return []autorouter.Tier{tier}
+		}
+		// The router walks the fixed tier first, then its neighbours by
+		// distance, cheaper before dearer (selectModel): the candidate list must
+		// follow the same order, or the listed priority would disagree with the
+		// model actually served.
+		out := make([]autorouter.Tier, 0, 3)
+		out = append(out, tier)
+		for d := 1; d <= 2; d++ {
+			for _, candidate := range []int{rank - d, rank + d} {
+				if candidate < 0 || candidate > 2 {
+					continue
+				}
+				if t, ok := autorouter.TierByRank(candidate); ok {
+					out = append(out, t)
+				}
+			}
+		}
+		return out
 	case autorouter.RoutingModeDynamic:
 		minRank, maxRank := profile.MinTier.Rank(), profile.MaxTier.Rank()
 		if minRank < 0 || maxRank < 0 || minRank > maxRank {

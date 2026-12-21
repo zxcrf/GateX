@@ -6,8 +6,12 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -218,4 +222,37 @@ func TestDiagnoseScenarioDefinitions(t *testing.T) {
 	require.True(t, long)
 	require.Contains(t, keys, "stack_debug")
 	require.Contains(t, keys, "json_extract")
+}
+
+// A diagnosis must be deterministic: it never consults the decision service
+// unless the caller asks for it, so 36 cells cannot burn the request's budget
+// and a mid-way fallback to the heuristic cannot make the matrix lie.
+func TestDiagnoseDoesNotCallClassifierByDefault(t *testing.T) {
+	var hits atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte(`{"scores":{"complexity":0.9,"reasoning":0.9},"truncated":false,"latency_ms":1,"backend":"test"}`))
+	}))
+	defer srv.Close()
+
+	cfg := dryRunActiveConfig()
+	cfg.DecisionServiceURL = srv.URL
+	cfg.DecisionTimeout = 500 * time.Millisecond
+	d := newDiagnoseForTest(t, cfg, dryRunTestGroup("openai"), &fakeDryRunCatalog{})
+
+	res, err := d.Diagnose(context.Background(), autorouter.DiagnoseInput{GroupID: 7})
+	require.NoError(t, err)
+	require.Zero(t, hits.Load(), "the default diagnosis never asks the decision service")
+	for _, scenario := range res.Matrix {
+		for _, cell := range scenario.Cells {
+			require.Equal(t, autorouter.DiagnoseStatusOK, cell.Status, scenario.Key+" "+cell.Protocol)
+			require.Empty(t, cell.DegradedReason, "no classifier, no degradation")
+		}
+	}
+
+	// The classifier is opt-in: asking for it does reach the service.
+	on := true
+	_, err = d.Diagnose(context.Background(), autorouter.DiagnoseInput{GroupID: 7, UseClassifier: &on})
+	require.NoError(t, err)
+	require.Positive(t, hits.Load(), "use_classifier: true asks the decision service")
 }

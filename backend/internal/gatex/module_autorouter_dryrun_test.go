@@ -892,3 +892,74 @@ func TestDryRunVisionAndReasoningSignals(t *testing.T) {
 	require.Equal(t, autorouter.TierBalanced, both.Steps.Step1.Tier,
 		"vision and reasoning both add score")
 }
+
+// A fixed entry with explicit_tier_fallback on really tries the neighbouring
+// tiers: the candidate list must follow the router's order (fixed tier first,
+// then by distance, cheaper before dearer) and the selected model must be one
+// of the listed candidates.
+func TestDryRunFixedProfileExplicitFallbackListsEveryTier(t *testing.T) {
+	cfg := dryRunActiveConfig()
+	cfg.TierPools = map[autorouter.Tier][]string{
+		autorouter.TierEco:      {"eco-1"},
+		autorouter.TierBalanced: {"bal-1"},
+		autorouter.TierQuality:  {"qual-1"},
+	}
+	cfg.ExplicitTierFallback = true
+	cfg.Profiles = []autorouter.Profile{{
+		ID: "fixed-quality", ModelName: "auto:fixed-quality", Enabled: true,
+		RoutingMode: autorouter.RoutingModeFixed, FixedTier: autorouter.TierQuality,
+	}}
+	group := dryRunTestGroup("openai")
+	// The fixed tier's only candidate is not granted: the entry falls back.
+	group.ModelAllowlist.Models = []string{"eco-1", "bal-1"}
+	d := newDryRunForTest(t, cfg, group, &fakeDryRunCatalog{})
+
+	res, err := d.DryRun(context.Background(), autorouter.DryRunInput{
+		Prompt: "hello", GroupID: 7, Endpoint: "chat", Model: "auto:fixed-quality",
+	})
+	require.NoError(t, err)
+	require.Equal(t, autorouter.TierBalanced, res.Steps.Step1.Tier, "the refused quality pool falls back to balanced")
+	require.False(t, res.Steps.Step2[0].Allowed)
+	require.Equal(t, autorouter.ReasonNotInAllowlist, res.Steps.Step2[0].Reason)
+	require.Len(t, res.Steps.Step2, 3, "every tier the fallback may reach is listed")
+	require.Equal(t, []string{"qual-1", "bal-1", "eco-1"},
+		[]string{res.Steps.Step2[0].Code, res.Steps.Step2[1].Code, res.Steps.Step2[2].Code},
+		"quality first, then the nearer cheaper tier, then the farther one")
+
+	selected := 0
+	for i, cand := range res.Steps.Step2 {
+		require.Equal(t, i+1, cand.Priority, "the listed order is the priority")
+		if cand.Selected {
+			selected++
+			require.Equal(t, res.Steps.Step3.SelectedModel, cand.Code)
+		}
+	}
+	require.Equal(t, 1, selected, "exactly one candidate is marked as served")
+	require.Equal(t, "bal-1", res.Steps.Step3.SelectedModel)
+}
+
+// Without explicit_tier_fallback a fixed entry never leaves its tier: the list
+// stays single-tier and matches the strict selection.
+func TestDryRunFixedProfileWithoutFallbackKeepsItsTier(t *testing.T) {
+	cfg := dryRunActiveConfig()
+	cfg.TierPools = map[autorouter.Tier][]string{
+		autorouter.TierEco:      {"eco-1"},
+		autorouter.TierBalanced: {"bal-1"},
+		autorouter.TierQuality:  {"qual-1"},
+	}
+	cfg.Profiles = []autorouter.Profile{{
+		ID: "fixed-eco", ModelName: "auto:fixed-eco", Enabled: true,
+		RoutingMode: autorouter.RoutingModeFixed, FixedTier: autorouter.TierEco,
+	}}
+	group := dryRunTestGroup("openai")
+	group.ModelAllowlist.Models = []string{"eco-1", "bal-1", "qual-1"}
+	d := newDryRunForTest(t, cfg, group, &fakeDryRunCatalog{})
+
+	res, err := d.DryRun(context.Background(), autorouter.DryRunInput{
+		Prompt: "hello", GroupID: 7, Endpoint: "chat", Model: "auto:fixed-eco",
+	})
+	require.NoError(t, err)
+	require.Len(t, res.Steps.Step2, 1)
+	require.Equal(t, "eco-1", res.Steps.Step2[0].Code)
+	require.True(t, res.Steps.Step2[0].Selected)
+}
