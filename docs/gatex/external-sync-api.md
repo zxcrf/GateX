@@ -1,7 +1,7 @@
 # 上游网关账号与 API Key 同步接口规范（内部设计与落地版）
 
 > 状态：已按 v1.2 定稿实现（分支 `feat/external-sync`，同步接口加密、推理链路保持明文不变）。  
-> 对外文档：[AIStack上游网关账号同步接口文档.md](../../../AIStack上游网关账号同步接口文档.md)（对外给上游研发团队，统一品牌为 AIStack，不含内部存储与配置说明）。  
+> 对外文档：`AIStack上游网关账号同步接口文档.md`（独立交付给上游研发团队，统一品牌为 AIStack，不含内部存储与配置说明）。  
 > 适用范围：任意外部上游网关（不仅限于 Higress）向 AIStack/GateX 推送团队、用户及加密 API Key 信息的全量与增量同步。
 
 ---
@@ -18,7 +18,7 @@
 - **唯一接口**：`POST /api/v1/external-sync`（`delta` / `full` 共用），挂载于根路由（不走 `/api/v1/gatex` 的人工 JWT 鉴权），默认关闭返回 `404 SYNC_DISABLED`。
 - **传输协议**：`HTTP / HTTPS` + JSON（Go 后端监听 HTTP，HTTPS 由前置反向代理终结），响应统一带 `Cache-Control: no-store`。
 - **鉴权头**：`Authorization: Bearer <sync_token>`（支持每 source 多 Token 数组轮换，`subtle.ConstantTimeCompare` 校验），可选 `X-Request-Id`。
-- **限额**：`1 <= len(teams) + len(users) + len(keys) <= 200`，请求体上限 `1 MiB`。
+- **限额**：`1 <= len(teams) + len(users) + len(keys) <= 200`，请求体上限 `1 MiB`；按认证来源 `source` 独立限流（`rate_limit_rpm` 默认 `120` RPM，Redis 异常 Fail-Open，超限返回 `429 SYNC_RATE_LIMITED` 与 `Retry-After`）。
 - **API Key 加密（§2.3）**：
   - `keys[*].api_key` 在 `upsert` / `disable` / `delete` 下均只收 AES-256-GCM 密文：`enc:v1:<Base64(IV || ciphertext || tag)>`。
   - 32 字节 Base64 密钥（与 `sync_token` 独立，支持新旧密钥数组轮换），12 字节随机 IV，固定 AAD `external-sync:v1`，128 bit tag。
@@ -45,13 +45,15 @@
 
 ## 4. 存储与配置（零改动核心业务表）
 
-- **仅新增 1 张表**：`backend/migrations/gatex_0043_external_sync_logs.sql`（`gatex_external_sync_logs`：`id`, `request_id`, `source`, `mode`, `total`, `succeeded`, `failed`, `errors JSONB`, `elapsed_ms`, `created_at`）。不存明文或完整密文。
+- **仅新增 1 张表**：`backend/migrations/gatex_0043_external_sync_logs.sql`（`gatex_external_sync_logs`：`id`, `request_id`, `source`, `mode`, `total`, `succeeded`, `failed`, `errors JSONB`, `elapsed_ms`, `created_at`）。不存明文或完整密文；后台每小时按 `log_retention_days`（默认 `30` 天，`-1` 关闭）分批自动裁剪（`FOR UPDATE SKIP LOCKED` 多节点安全）。
 - **配置项（`config.yaml` / `GATEX_EXTERNAL_SYNC_ENABLED=true`）**：
 
 ```yaml
 gatex:
   external_sync:
     enabled: true
+    rate_limit_rpm: 120               # 每 source 每分钟请求上限（默认 120，上限 6000）
+    log_retention_days: 30            # 同步日志留存天数（默认 30，-1 关闭自动清理）
     sources:
       - name: "upstream-gw"
         tokens:
