@@ -27,7 +27,7 @@
       :aria-labelledby="`ar-sandbox-tab-${active}`"
       data-test="ar-sandbox-panel"
     >
-      <!-- Both tabs stay mounted so a running simulation and the widget survive a switch. -->
+      <!-- Both tabs stay mounted so a running simulation and the matrix survive a switch. -->
       <SandboxDryRunTab
         v-show="active === 'dry-run'"
         :config="config"
@@ -38,11 +38,12 @@
         @draft-changed="draftUsed = $event"
         @selection="emit('selection', $event)"
       />
-      <SandboxAgentTab
-        v-show="active === 'agent'"
-        :enabled="sandbox.enabled"
-        :reason="sandbox.reason"
-        :context="context"
+      <SandboxDiagnoseTab
+        v-show="active === 'diagnose'"
+        :config="config"
+        :catalog="catalog"
+        :dirty="dirty"
+        :open="show"
       />
     </div>
   </GxDrawer>
@@ -51,27 +52,25 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { AutoRouterConfig, CatalogModel, Mode, SandboxAgentStatus } from '@/api/autoRouter'
+import type { AutoRouterConfig, CatalogModel, Mode } from '@/api/autoRouter'
 import { GxDrawer } from '@/components/base'
-import SandboxAgentTab from './SandboxAgentTab.vue'
+import SandboxDiagnoseTab from './SandboxDiagnoseTab.vue'
 import SandboxDryRunTab from './SandboxDryRunTab.vue'
 
 /**
- * 试跑沙箱：左 Tab 是与网关同一条路由与候选评估的确定性试跑，右 Tab 是只读的 AI 调优助手。
- * 两个 Tab 都保持挂载（切走再切回不丢结果、不重挂 widget）。
+ * 测试路由：左 Tab 是与网关同一条路由与候选评估的确定性试跑，
+ * 右 Tab 是 12 个典型场景 × 3 种协议的确定性诊断矩阵。
+ * 两个 Tab 都保持挂载（切走再切回不丢结果、不重挂表单）。
  */
 defineProps<{
   show: boolean
-  /** The page's unsaved draft: the dry-run may preview it, the assistant only sees a summary. */
+  /** The page's unsaved draft: both tabs may preview it. */
   config: AutoRouterConfig
   serverMode: Mode
-  /** The published catalog, forwarded to the dry-run warning hints. */
+  /** The published catalog, forwarded to the dry-run and diagnose hints. */
   catalog: CatalogModel[]
-  /** The page has unsaved edits: the dry-run defaults to simulating the draft. */
+  /** The page has unsaved edits: the tests default to simulating the draft. */
   dirty: boolean
-  sandbox: SandboxAgentStatus
-  /** A small summary for the assistant, never the whole draft. */
-  context: Record<string, unknown>
 }>()
 
 const emit = defineEmits<{
@@ -81,10 +80,10 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 
-type TabKey = 'dry-run' | 'agent'
+type TabKey = 'dry-run' | 'diagnose'
 const tabs = computed<Array<{ key: TabKey; label: string }>>(() => [
   { key: 'dry-run', label: t('autoRouter.sandbox.tabDryRun') },
-  { key: 'agent', label: t('autoRouter.sandbox.tabAgent') }
+  { key: 'diagnose', label: t('autoRouter.sandbox.tabDiagnose') }
 ])
 
 const active = ref<TabKey>('dry-run')
@@ -98,7 +97,7 @@ function select(key: TabKey): void {
 function onKeydown(e: KeyboardEvent): void {
   if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
   e.preventDefault()
-  active.value = active.value === 'dry-run' ? 'agent' : 'dry-run'
+  active.value = active.value === 'dry-run' ? 'diagnose' : 'dry-run'
   document.getElementById(`ar-sandbox-tab-${active.value}`)?.focus()
 }
 </script>

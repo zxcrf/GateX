@@ -102,6 +102,49 @@
               <p v-if="errors.system" class="gx-form-error" data-test="ar-run-system-error">{{ errors.system }}</p>
             </div>
 
+            <div class="sm:col-span-2" data-test="ar-run-messages">
+              <p class="gx-form-label">{{ t('autoRouter.sandbox.dryRun.messagesSection') }}</p>
+              <p class="text-caption text-fg-muted">{{ t('autoRouter.sandbox.dryRun.messagesHint') }}</p>
+              <div v-if="form.messages.length" class="mt-2 space-y-2">
+                <div v-for="(m, i) in form.messages" :key="i" class="flex items-start gap-2">
+                  <GxSelect
+                    :id="`ar-run-message-role-${i}`"
+                    :model-value="m.role"
+                    :options="roleOptions"
+                    :searchable="false"
+                    :aria-label="t('autoRouter.sandbox.dryRun.messageRole')"
+                    class="w-28 shrink-0"
+                    data-test="ar-run-message-role"
+                    @update:model-value="(v) => (m.role = String(v ?? 'user'))"
+                  />
+                  <div class="min-w-0 flex-1">
+                    <GxTextArea
+                      :id="`ar-run-message-content-${i}`"
+                      v-model="m.content"
+                      rows="2"
+                      :placeholder="t('autoRouter.sandbox.dryRun.messagePlaceholder')"
+                      :aria-label="t('autoRouter.sandbox.dryRun.messageContent')"
+                      data-test="ar-run-message-content"
+                    />
+                  </div>
+                  <GxButton
+                    variant="text"
+                    size="sm"
+                    :aria-label="t('autoRouter.sandbox.dryRun.removeMessage')"
+                    data-test="ar-run-message-remove"
+                    @click="removeMessage(i)"
+                  >
+                    <template #icon><GxIcon name="close" /></template>
+                  </GxButton>
+                </div>
+              </div>
+              <GxButton variant="text" size="sm" :disabled="messagesFull" data-test="ar-run-message-add" @click="addMessage">
+                <template #icon><GxIcon name="plus" /></template>
+                {{ t('autoRouter.sandbox.dryRun.addMessage') }}
+              </GxButton>
+              <p v-if="errors.messages" class="gx-form-error" data-test="ar-run-messages-error">{{ errors.messages }}</p>
+            </div>
+
             <div>
               <label for="ar-run-user" class="gx-form-label">{{ t('autoRouter.sandbox.dryRun.userId') }}</label>
               <GxInput
@@ -134,6 +177,19 @@
                     <GxToggle v-model="form.hasTools" data-test="ar-run-has-tools" />
                     <span>{{ t('autoRouter.sandbox.dryRun.hasTools') }}</span>
                   </label>
+                  <div v-if="form.hasTools" class="sm:col-span-2">
+                    <label for="ar-run-tool-count" class="gx-form-label">{{ t('autoRouter.sandbox.dryRun.toolCount') }}</label>
+                    <GxInput
+                      id="ar-run-tool-count"
+                      v-model="form.toolCount"
+                      type="number"
+                      min="0"
+                      max="64"
+                      data-test="ar-run-tool-count"
+                    />
+                    <p class="mt-1 text-caption text-fg-muted">{{ t('autoRouter.sandbox.dryRun.toolCountHint') }}</p>
+                    <p v-if="errors.toolCount" class="gx-form-error" data-test="ar-run-tool-count-error">{{ errors.toolCount }}</p>
+                  </div>
                   <label class="gx-check-label">
                     <GxToggle v-model="form.isToolTurn" data-test="ar-run-is-tool-turn" />
                     <span>{{ t('autoRouter.sandbox.dryRun.isToolTurn') }}</span>
@@ -144,6 +200,17 @@
                   </label>
                 </div>
               </DrawerSection>
+            </div>
+
+            <div class="grid grid-cols-1 gap-3 sm:col-span-2 sm:grid-cols-2">
+              <label class="gx-check-label">
+                <GxToggle v-model="form.hasVision" data-test="ar-run-has-vision" />
+                <span>{{ t('autoRouter.sandbox.dryRun.hasVision') }}</span>
+              </label>
+              <label class="gx-check-label">
+                <GxToggle v-model="form.hasReasoning" data-test="ar-run-has-reasoning" />
+                <span>{{ t('autoRouter.sandbox.dryRun.hasReasoning') }}</span>
+              </label>
             </div>
 
             <div class="sm:col-span-2">
@@ -281,6 +348,14 @@
               <dt class="shrink-0 text-fg-muted">{{ t('autoRouter.sandbox.dryRun.step1Degraded') }}</dt>
               <dd class="text-warning-700" data-test="ar-run-degraded">{{ degradedText }}</dd>
             </div>
+            <div v-if="shadowPathLabel" class="flex gap-1.5">
+              <dt class="shrink-0 text-fg-muted">{{ t('autoRouter.sandbox.dryRun.step1ShadowPath') }}</dt>
+              <dd class="text-fg" data-test="ar-run-shadow-path">{{ shadowPathLabel }}</dd>
+            </div>
+            <div v-if="shadowReasonText" class="flex gap-1.5 sm:col-span-2">
+              <dt class="shrink-0 text-fg-muted">{{ t('autoRouter.sandbox.dryRun.step1ShadowReason') }}</dt>
+              <dd class="text-fg" data-test="ar-run-shadow-reason">{{ shadowReasonText }}</dd>
+            </div>
             <div v-if="scoreItems.length" class="flex gap-1.5 sm:col-span-2">
               <dt class="shrink-0 text-fg-muted">{{ t('autoRouter.sandbox.dryRun.step1Scores') }}</dt>
               <dd class="flex flex-wrap gap-1.5">
@@ -290,7 +365,7 @@
           </dl>
         </div>
 
-        <!-- Step 2: the candidate pool, in pool order, with the selected one marked -->
+        <!-- Step 2: the candidate pool in the entry's effective pool order (the backend's order), with the selected one marked -->
         <div class="rounded-lg border border-border bg-surface-2 p-3" data-test="ar-run-step2">
           <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
             <h4 class="text-body font-medium text-fg">{{ t('autoRouter.sandbox.dryRun.step2') }}</h4>
@@ -300,24 +375,33 @@
             </span>
           </div>
           <p class="mb-2 text-caption text-fg-muted">{{ t('autoRouter.sandbox.dryRun.step2Hint') }}</p>
-          <p v-if="!candidateRows.length" class="text-caption text-fg-muted">{{ t('autoRouter.sandbox.dryRun.step2Empty') }}</p>
+          <p v-if="!candidates.length" class="text-caption text-fg-muted">{{ t('autoRouter.sandbox.dryRun.step2Empty') }}</p>
           <ul v-else class="space-y-1.5">
             <li
-              v-for="(c, index) in candidateRows"
+              v-for="(c, index) in candidates"
               :key="c.code"
               :class="[
                 'flex flex-wrap items-center gap-2 rounded-md border border-border bg-surface px-2 py-1.5 text-caption',
-                isSelectedCandidate(c) && 'ring-1 ring-brand-500'
+                isCandidateSelected(c) && 'ring-1 ring-brand-500'
               ]"
               data-test="ar-run-candidate"
             >
-              <span class="w-5 shrink-0 tabular-nums text-fg-muted" data-test="ar-run-candidate-rank">{{ index + 1 }}</span>
+              <span class="w-5 shrink-0 tabular-nums text-fg-muted" data-test="ar-run-candidate-rank">{{ c.priority ?? index + 1 }}</span>
               <code class="font-mono text-fg" data-test="ar-run-candidate-code">{{ c.code }}</code>
               <GxTag :tone="c.allowed ? 'success' : 'danger'">
                 {{ c.allowed ? t('autoRouter.sandbox.dryRun.step2Allowed') : t('autoRouter.sandbox.dryRun.step2Rejected') }}
               </GxTag>
-              <GxTag v-if="isSelectedCandidate(c)" tone="brand" data-test="ar-run-candidate-selected">
+              <GxTag v-if="c.source === 'override'" tone="brand" data-test="ar-run-candidate-source">
+                {{ t('autoRouter.sandbox.dryRun.step2SourceOverride') }}
+              </GxTag>
+              <GxTag v-else-if="c.source === 'global'" tone="neutral" data-test="ar-run-candidate-source">
+                {{ t('autoRouter.sandbox.dryRun.step2SourceGlobal') }}
+              </GxTag>
+              <GxTag v-if="isCandidateSelected(c)" tone="brand" data-test="ar-run-candidate-selected">
                 {{ selectedCandidateLabel }}
+              </GxTag>
+              <GxTag v-else-if="c.soft_skipped && c.allowed" tone="warning" data-test="ar-run-candidate-soft-skipped">
+                {{ t('autoRouter.sandbox.dryRun.step2SoftSkipped') }}
               </GxTag>
               <GxTag v-else-if="c.allowed" tone="neutral" data-test="ar-run-candidate-unused">
                 {{ t('autoRouter.sandbox.dryRun.step2Unused') }}
@@ -374,7 +458,7 @@ import { errorMessage } from '@/api/errors'
 import { GxAlert, GxButton, GxInput, GxSelect, GxSpinner, GxTag, GxTextArea, GxToggle } from '@/components/base'
 import { CardHeader, DrawerSection } from '@/components/house'
 import { GxIcon } from '@/components/icons'
-import { translateDegradedReason, translateDryRunReason } from './dryRunReason'
+import { translateDegradedReason, translateDryRunPath, translateDryRunReason } from './dryRunReason'
 import { translateWarnings } from './warnings'
 
 /**
@@ -384,7 +468,7 @@ import { translateWarnings } from './warnings'
 const props = defineProps<{
   config: AutoRouterConfig
   serverMode: Mode
-  /** The published catalog: decides whether the Anthropic hint is worth showing. */
+  /** The published catalog, forwarded by the drawer; the dry-run warning list no longer filters on it. */
   catalog: CatalogModel[]
   /** The page has unsaved edits: opening the drawer defaults to simulating the draft. */
   dirty: boolean
@@ -406,7 +490,11 @@ const form = reactive({
   userId: '',
   prompt: '',
   systemPrompt: '',
+  messages: [] as Array<{ role: string; content: string }>,
   hasTools: false,
+  toolCount: '',
+  hasVision: false,
+  hasReasoning: false,
   isToolTurn: false,
   hasToolError: false,
   useClassifier: true,
@@ -414,7 +502,7 @@ const form = reactive({
   useDraft: false
 })
 
-const errors = reactive<{ group?: string; user?: string; prompt?: string; system?: string; draft?: string }>({})
+const errors = reactive<{ group?: string; user?: string; prompt?: string; system?: string; messages?: string; toolCount?: string; draft?: string }>({})
 const running = ref(false)
 const result = ref<DryRunResult | null>(null)
 const error = ref('')
@@ -517,12 +605,32 @@ function endpointOf(value: string | number | boolean | null): Endpoint {
   return ENDPOINTS.find((e) => e === value) ?? 'chat'
 }
 
-const pathLabel = computed(() => {
-  const path = result.value?.steps.step1.path ?? ''
-  if (!path) return '—'
-  const key = `autoRouter.sandbox.dryRun.path.${path}`
-  return te(key) ? t(key) : path
-})
+/** A history turn's role: the gateway's own role names, labelled in the operator's language. */
+const ROLE_KEYS: Record<string, string> = {
+  user: 'autoRouter.sandbox.dryRun.roleUser',
+  assistant: 'autoRouter.sandbox.dryRun.roleAssistant',
+  system: 'autoRouter.sandbox.dryRun.roleSystem',
+  developer: 'autoRouter.sandbox.dryRun.roleDeveloper'
+}
+const roleOptions = computed(() => Object.entries(ROLE_KEYS).map(([value, key]) => ({ value, label: t(key) })))
+
+const messagesFull = computed(() => form.messages.length >= DRY_RUN_LIMITS.messages)
+
+function addMessage(): void {
+  if (messagesFull.value) return
+  form.messages.push({ role: 'user', content: '' })
+}
+
+function removeMessage(index: number): void {
+  form.messages.splice(index, 1)
+}
+
+const tr = { t: (key: string, named?: Record<string, unknown>) => t(key, named ?? {}), te: (key: string) => te(key) }
+
+const pathLabel = computed(() => translateDryRunPath(result.value?.steps.step1.path, tr) || '—')
+/** The pre-shadow path and reason: only present when the decision was recorded in shadow. */
+const shadowPathLabel = computed(() => translateDryRunPath(result.value?.steps.step1.shadow_path, tr))
+const shadowReasonText = computed(() => translateDryRunReason(result.value?.steps.step1.shadow_reason, tr))
 
 function tierLabel(tier?: Tier): string {
   if (!tier) return '—'
@@ -539,27 +647,11 @@ function rejectLabel(reason?: RejectReason): string {
 const latency = computed(() => `${(result.value?.steps.step1.latency_ms ?? 0).toFixed(1)} ms`)
 
 /** The same translation the page uses for its warning list (merged Anthropic hint, unknown codes as written). */
-const warningTexts = computed(() =>
-  translateWarnings(
-    result.value?.warnings,
-    props.catalog,
-    { t: (key, named) => t(key, named ?? {}), te: (key) => te(key) }
-  )
-)
+const warningTexts = computed(() => translateWarnings(result.value?.warnings, tr))
 
-const reasonText = computed(() =>
-  translateDryRunReason(result.value?.steps.step1.reason, {
-    t: (key, named) => t(key, named ?? {}),
-    te: (key) => te(key)
-  })
-)
+const reasonText = computed(() => translateDryRunReason(result.value?.steps.step1.reason, tr))
 
-const degradedText = computed(() =>
-  translateDegradedReason(result.value?.steps.step1.degraded_reason, {
-    t: (key, named) => t(key, named ?? {}),
-    te: (key) => te(key)
-  })
-)
+const degradedText = computed(() => translateDegradedReason(result.value?.steps.step1.degraded_reason, tr))
 
 /** The mode the tested entry actually ran under (its own override over the simulated global mode). */
 const effectiveModeLabel = computed(() => {
@@ -586,37 +678,8 @@ const selectedModel = computed(() => result.value?.steps.step3.selected_model ??
 /** The tier whose pool is being screened: the decision's final tier. */
 const currentTier = computed<Tier | undefined>(() => result.value?.steps.step1.tier || result.value?.steps.step3.tier)
 
-/** The pool order the router actually walks: the entry's override when set, else the global pool. */
-function poolForTier(tier: Tier): string[] {
-  const p = props.config.profiles.find((x) => x.model_name === form.model)
-  const override = p?.tier_overrides?.[tier]
-  if (override && override.length) return override
-  return props.config.tier_pools?.[tier] ?? []
-}
-
-/**
- * Candidates of the current tier, in pool order. The backend returns every
- * candidate sorted by code; the operator needs the order the router walked.
- */
-const candidateRows = computed(() => {
-  const r = result.value
-  if (!r) return []
-  const tier = currentTier.value
-  const pool = tier ? poolForTier(tier) : []
-  const order = new Map(pool.map((code, index) => [code, index]))
-  return r.steps.step2
-    .filter((c) => !tier || !c.tiers?.length || c.tiers.includes(tier))
-    .map((c, index) => ({ c, index }))
-    .sort((a, b) => {
-      const ai = order.get(a.c.code)
-      const bi = order.get(b.c.code)
-      if (ai !== undefined && bi !== undefined) return ai - bi
-      if (ai !== undefined) return -1
-      if (bi !== undefined) return 1
-      return a.index - b.index
-    })
-    .map(({ c }) => c)
-})
+/** The screened candidates as the backend returned them: already the entry's effective pool order. */
+const candidates = computed(() => result.value?.steps.step2 ?? [])
 
 /** In shadow mode the rules' pick is the suggestion; otherwise the selected model is the hit. */
 const selectedCandidateCode = computed(() => (shadowActive.value ? shadowSelected.value : selectedModel.value))
@@ -630,6 +693,12 @@ function isSelectedCandidate(c: { code: string }): boolean {
   return !!selectedCandidateCode.value && c.code === selectedCandidateCode.value
 }
 
+/** The backend's own hit flag wins; an older response without it falls back to the model comparison. */
+function isCandidateSelected(c: { code: string; selected?: boolean }): boolean {
+  if (typeof c.selected === 'boolean') return c.selected
+  return isSelectedCandidate(c)
+}
+
 const scoreItems = computed(() =>
   Object.entries(result.value?.steps.step1.scores ?? {})
     .sort(([a], [b]) => a.localeCompare(b))
@@ -641,11 +710,40 @@ function byteLen(s: string): number {
   return new TextEncoder().encode(s).length
 }
 
+/** The tool count is only meaningful with tools; absent is fine (the backend walks one tool). */
+const TOOL_COUNT_MIN = 0
+const TOOL_COUNT_MAX = 64
+
+function messagesError(): string | undefined {
+  if (form.messages.length > DRY_RUN_LIMITS.messages) {
+    return t('autoRouter.sandbox.dryRun.messagesTooMany', { max: DRY_RUN_LIMITS.messages })
+  }
+  for (const m of form.messages) {
+    // An empty turn has no meaning to the router: every added row must carry something.
+    if (!m.content.trim()) return t('autoRouter.sandbox.dryRun.messageEmpty')
+    if (byteLen(m.content) > DRY_RUN_LIMITS.messageBytes) {
+      return t('autoRouter.sandbox.dryRun.messageTooLarge', { max: DRY_RUN_LIMITS.messageBytes })
+    }
+  }
+  return undefined
+}
+
+function toolCountError(): string | undefined {
+  if (!form.hasTools || !form.toolCount.trim()) return undefined
+  const n = Number(form.toolCount)
+  if (!Number.isInteger(n) || n < TOOL_COUNT_MIN || n > TOOL_COUNT_MAX) {
+    return t('autoRouter.advanced.rangeError', { min: TOOL_COUNT_MIN, max: TOOL_COUNT_MAX })
+  }
+  return undefined
+}
+
 function validate(): boolean {
   errors.group = undefined
   errors.user = undefined
   errors.prompt = undefined
   errors.system = undefined
+  errors.messages = undefined
+  errors.toolCount = undefined
   errors.draft = undefined
   const group = Number(form.groupId)
   if (!form.groupId.trim() || !Number.isInteger(group) || group < 1) errors.group = t('autoRouter.sandbox.dryRun.groupRequired')
@@ -657,13 +755,15 @@ function validate(): boolean {
   else if (byteLen(form.prompt) > DRY_RUN_LIMITS.prompt) {
     errors.prompt = t('autoRouter.sandbox.dryRun.promptTooLarge', { max: DRY_RUN_LIMITS.prompt })
   }
+  errors.messages = messagesError()
+  errors.toolCount = toolCountError()
   if (byteLen(form.systemPrompt) > DRY_RUN_LIMITS.systemPrompt) {
     errors.system = t('autoRouter.sandbox.dryRun.systemTooLarge', { max: DRY_RUN_LIMITS.systemPrompt })
   }
   if (form.useDraft && byteLen(JSON.stringify(props.config)) > DRY_RUN_LIMITS.draftConfig) {
     errors.draft = t('autoRouter.sandbox.dryRun.draftTooLarge', { max: DRY_RUN_LIMITS.draftConfig })
   }
-  return !errors.group && !errors.user && !errors.prompt && !errors.system && !errors.draft
+  return !errors.group && !errors.user && !errors.prompt && !errors.system && !errors.messages && !errors.toolCount && !errors.draft
 }
 
 function payload(): DryRunInput {
@@ -674,10 +774,15 @@ function payload(): DryRunInput {
     prompt: form.prompt,
     use_classifier: form.useClassifier
   }
+  // The history turns are placed, in order, before the current prompt by the gateway.
+  if (form.messages.length) body.messages = form.messages.map((m) => ({ role: m.role || 'user', content: m.content }))
   if (form.systemPrompt.trim()) body.system_prompt = form.systemPrompt
   if (form.userId.trim()) body.user_id = Number(form.userId)
   // Only the flags the operator turned on: an unset field means "not a tool turn".
   if (form.hasTools) body.has_tools = true
+  if (form.hasTools && form.toolCount.trim()) body.tool_count = Number(form.toolCount)
+  if (form.hasVision) body.has_vision = true
+  if (form.hasReasoning) body.has_reasoning = true
   if (form.isToolTurn) body.is_tool_turn = true
   if (form.hasToolError) body.has_tool_error = true
   if (form.modeOverride) body.mode_override = form.modeOverride
@@ -704,7 +809,11 @@ function reset(): void {
   form.systemPrompt = ''
   form.groupId = ''
   form.userId = ''
+  form.messages = []
   form.hasTools = false
+  form.toolCount = ''
+  form.hasVision = false
+  form.hasReasoning = false
   form.isToolTurn = false
   form.hasToolError = false
   form.useDraft = false
@@ -716,6 +825,8 @@ function reset(): void {
   errors.user = undefined
   errors.prompt = undefined
   errors.system = undefined
+  errors.messages = undefined
+  errors.toolCount = undefined
   errors.draft = undefined
 }
 

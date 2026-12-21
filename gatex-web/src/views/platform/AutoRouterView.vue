@@ -77,7 +77,6 @@
           :source="server.source"
           :version="server.version"
           :classifier="server.classifier_health"
-          :sandbox="server.sandbox_agent"
           :force-off="server.source === 'force_off'"
           :reloading="state.loading.value"
           @update:config="onControlUpdate"
@@ -98,7 +97,7 @@
           :model="focusedProfile.model_name || ''"
           :state="focusState"
           :tiers="hitTierLabels"
-          :fallback="shadowFallback"
+          :fallback="focusedShadowFallbacks.join(', ')"
         />
 
         <AutoRouterTopology
@@ -108,7 +107,7 @@
           :focus-id="focusId"
           :focus-state="focusState"
           :hit-tiers="hitTiers"
-          :shadow-fallback="shadowFallback"
+          :shadow-fallbacks="focusedShadowFallbacks"
           :override-tiers="overrideTiers"
           :max-profiles="maxProfiles"
           :advanced-open="advancedOpen"
@@ -123,7 +122,7 @@
           @switch-shadow="switchShadow"
           @switch-active="switchActive"
           @update:pools="onPoolsUpdate"
-          @update:fallback="onFallbackUpdate"
+          @update:fallbacks="onShadowFallbacksUpdate"
           @open-shadow-observe="openShadowObserve"
         />
       </template>
@@ -135,8 +134,6 @@
       :server-mode="effectiveGlobalMode"
       :catalog="catalogModels"
       :dirty="dirty"
-      :sandbox="server?.sandbox_agent ?? { enabled: false, reason: 'disabled' }"
-      :context="sandboxContext"
       @close="sandboxOpen = false"
       @selection="sandboxSelection = $event"
     />
@@ -163,7 +160,7 @@
       :profiles="draft?.profiles ?? []"
       :global-bias="draft?.bias ?? 'balanced'"
       :global-mode="effectiveGlobalMode"
-      :global-fallback="draft?.shadow_fallback_model ?? ''"
+      :global-fallbacks="draft?.shadow_fallback_models ?? []"
       :catalog="catalogModels"
       @close="drawer.open = false"
       @submit="onProfileSubmit"
@@ -187,7 +184,7 @@ import {
   AUTO_ROUTER_LIMITS,
   TIERS,
   effectiveProfileMode,
-  effectiveShadowFallback,
+  effectiveShadowFallbacks,
   getAutoRouterConfig,
   getAutoRouterShadowStats,
   listAutoRouterCatalogModels,
@@ -274,21 +271,26 @@ const showShadowObserve = computed(
   () => effectiveGlobalMode.value === 'shadow' || hasLocalShadowEntry.value || shadowTotal.value > 0
 )
 
+/** A fallback list never carries an auto alias: the router would point an entry at itself. */
+function hasAutoCode(codes: string[] | undefined): boolean {
+  return (codes ?? []).some((code) => {
+    const value = String(code ?? '').trim()
+    return value === 'auto' || value.startsWith('auto:')
+  })
+}
+
 /**
- * Every enabled shadow entry needs a usable fallback: non-empty and never an
- * auto alias. Checked across all entries (not just the focused one) so an
- * invalid entry cannot be saved by focusing another one.
+ * No enabled shadow entry may carry an auto alias in its fallback list. Checked
+ * across all entries (not just the focused one) so an invalid entry cannot be
+ * saved by focusing another one; an empty list is valid (baseline pool fallback).
  */
 const shadowFallbackValid = computed(() => {
   const d = draft.value
   if (!d) return true
-  for (const p of d.profiles) {
-    if (!p.enabled) continue
-    if (effectiveProfileMode(profileConfig.value, p) !== 'shadow') continue
-    const fb = effectiveShadowFallback(d, p).trim()
-    if (!fb || fb === 'auto' || fb.startsWith('auto:')) return false
-  }
-  return true
+  if (effectiveGlobalMode.value === 'shadow' && hasAutoCode(d.shadow_fallback_models)) return false
+  return !d.profiles.some(
+    (p) => p.enabled && effectiveProfileMode(profileConfig.value, p) === 'shadow' && hasAutoCode(p.shadow_fallback_models)
+  )
 })
 
 const globalValid = computed(() => controlValid.value && advancedValid.value && shadowFallbackValid.value)
@@ -328,7 +330,8 @@ const hitTiers = computed<Tier[]>(() => {
 
 const hitTierLabels = computed(() => hitTiers.value.map((tier) => t(`autoRouter.step1.tier.${tier}`)))
 
-const shadowFallback = computed(() => effectiveShadowFallback(draft.value ?? emptyConfig, focusedProfile.value))
+/** The focused entry's effective fallbacks: its own list first, then the global one. */
+const focusedShadowFallbacks = computed<string[]>(() => effectiveShadowFallbacks(draft.value ?? emptyConfig, focusedProfile.value))
 
 const overrideTiers = computed<Tier[]>(() => {
   const overrides = focusedProfile.value.tier_overrides ?? {}
@@ -369,15 +372,26 @@ function pruneOverrides(o?: Partial<Record<Tier, string[]>>): Partial<Record<Tie
   return out
 }
 
+function cloneProfile(p: Profile): Profile {
+  return {
+    ...p,
+    tier_overrides: pruneOverrides(p.tier_overrides),
+    shadow_fallback_models: [...(p.shadow_fallback_models ?? [])],
+    canary_group_ids: [...(p.canary_group_ids ?? [])],
+    allowed_group_ids: [...(p.allowed_group_ids ?? [])]
+  }
+}
+
 function cloneConfig(c: AutoRouterConfig): AutoRouterConfig {
   return {
     ...c,
+    shadow_fallback_models: [...(c.shadow_fallback_models ?? [])],
     tier_pools: {
       eco: [...(c.tier_pools.eco ?? [])],
       balanced: [...(c.tier_pools.balanced ?? [])],
       quality: [...(c.tier_pools.quality ?? [])]
     },
-    profiles: c.profiles.map((p) => ({ ...p, tier_overrides: pruneOverrides(p.tier_overrides) }))
+    profiles: c.profiles.map(cloneProfile)
   }
 }
 
@@ -396,12 +410,13 @@ function stable(v: unknown): string {
 
 const shape = (c: AutoRouterConfig): unknown => ({
   ...c,
+  shadow_fallback_models: c.shadow_fallback_models ?? [],
   tier_pools: {
     eco: c.tier_pools.eco ?? [],
     balanced: c.tier_pools.balanced ?? [],
     quality: c.tier_pools.quality ?? []
   },
-  profiles: c.profiles.map((p) => ({ ...p, tier_overrides: pruneOverrides(p.tier_overrides) }))
+  profiles: c.profiles.map(cloneProfile)
 })
 
 const dirty = computed(() => {
@@ -423,34 +438,12 @@ watch(
 const corrupt = computed(() => (server.value?.warnings ?? []).includes('db_config_corrupt'))
 
 const warningItems = computed(() =>
-  translateWarnings(
-    server.value?.warnings,
-    catalogModels.value,
-    { t: (key, named) => t(key, named ?? {}), te: (key) => te(key) }
-  )
+  translateWarnings(server.value?.warnings, { t: (key, named) => t(key, named ?? {}), te: (key) => te(key) })
 )
-
-/** A compact summary for the assistant: counts and the current mode, never the whole draft. */
-const sandboxContext = computed<Record<string, unknown>>(() => {
-  const d = draft.value
-  if (!d) return { page: 'auto-router' }
-  return {
-    page: 'auto-router',
-    mode: d.mode,
-    profiles: d.profiles.length,
-    tier_pools: {
-      eco: d.tier_pools.eco?.length ?? 0,
-      balanced: d.tier_pools.balanced?.length ?? 0,
-      quality: d.tier_pools.quality?.length ?? 0
-    },
-    ...(sandboxSelection.value.group_id ? { group_id: sandboxSelection.value.group_id } : {}),
-    ...(sandboxSelection.value.model ? { model: sandboxSelection.value.model } : {})
-  }
-})
 
 const emptyConfig: AutoRouterConfig = {
   mode: 'off',
-  shadow_fallback_model: null,
+  shadow_fallback_models: [],
   expose_in_models_list: true,
   allow_tier_fallback: true,
   explicit_tier_fallback: false,
@@ -640,18 +633,13 @@ function onProfileSubmit(profile: Profile): void {
 }
 
 /**
- * 一键切影子：全局已有兜底模型时直接切入局部影子；全局没有兜底模型时打开编辑抽屉，
- * 引导选择本入口的兜底模型，避免落入无效草稿。
+ * 一键切影子：直接切入局部影子。兜底列表可以留空——后端会按分组授权模型自动
+ * 回退到基准档位池，因此不再强制先选兜底模型。
  */
 function switchShadow(p: Profile): void {
   const d = draft.value
   if (!d) return
   focusId.value = p.id
-  const globalFallback = (d.shadow_fallback_model ?? '').trim()
-  if (!globalFallback) {
-    openEdit(p)
-    return
-  }
   const target = d.profiles.find((x) => x.id === p.id)
   if (target) target.mode = 'shadow'
 }
@@ -669,12 +657,12 @@ function switchActive(p: Profile): void {
   target.mode = d.mode === 'shadow' ? 'active' : ''
 }
 
-/** The shadow fallback card writes the focused entry's own fallback. */
-function onFallbackUpdate(model: string): void {
+/** The shadow fallback card writes the focused entry's own ordered fallback list. */
+function onShadowFallbacksUpdate(codes: string[]): void {
   const d = draft.value
   if (!d) return
   const target = d.profiles.find((x) => x.id === focusId.value)
-  if (target) target.shadow_fallback_model = model
+  if (target) target.shadow_fallback_models = [...codes]
 }
 
 function onPoolsUpdate(pools: Partial<Record<Tier, string[]>>): void {

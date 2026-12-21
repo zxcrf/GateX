@@ -20,6 +20,24 @@ const profileNames = () => $$('[data-test=ar-profile-id]').map((e) => e.textCont
 const rowOf = (tier: string, code: string) =>
   $$(`[data-test=ar-pool-${tier}] [data-test=ar-pool-row]`).find((r) => r.querySelector('[data-test=ar-pool-code]')?.textContent?.trim() === code)!
 
+/** Add a catalog model to an ordered fallback picker (its data-test carries an -add select). */
+async function addFallback(dataTest: string, label: string) {
+  click(document.getElementById(`${dataTest}-add`))
+  await waitFor(() => $$('[role=option]').length > 0)
+  click($$('[role=option]').find((o) => o.textContent!.trim().endsWith(label)))
+  await flushPromises()
+}
+
+/** Type a model code the catalog does not carry into an ordered fallback picker (creatable select). */
+async function createFallback(dataTest: string, code: string) {
+  click(document.getElementById(`${dataTest}-add`))
+  await waitFor(() => !!document.querySelector('.select-search-input'))
+  setInput(document.querySelector('.select-search-input') as HTMLInputElement, code)
+  await flushPromises()
+  click($$('[role=option]').find((o) => (o.textContent ?? '').includes(code)))
+  await flushPromises()
+}
+
 async function mount(setup?: () => Promise<void>) {
   cap = captureRequests()
   const r = await mountView(AutoRouterView, '/platform/auto-router', 'admin@gatex.dev', 0, '/platform/auto-router', setup)
@@ -43,16 +61,20 @@ afterEach(() => {
 })
 
 describe('AutoRouterView', () => {
-  it('shows the source, version, classifier health and sandbox state', async () => {
+  it('shows the source, version and classifier health', async () => {
     await mount()
     expect(text('[data-test=ar-source]')).toContain('平台配置')
     expect(text('[data-test=ar-version]')).toContain('v2')
     expect(text('[data-test=ar-classifier]')).toContain('正常')
     expect(text('[data-test=ar-classifier]')).toContain('12 ms')
-    expect(text('[data-test=ar-sandbox]')).toContain('未启用')
-    expect(text('[data-test=ar-sandbox]')).toContain('sandbox_agent.enabled')
-    // The tag already says 未启用; the reason must not repeat it.
-    expect(text('[data-test=ar-sandbox]').match(/未启用/g)).toHaveLength(1)
+  })
+
+  it('no longer renders the removed assistant status block', async () => {
+    await mount()
+    // The control bar's assistant status block (and its sandbox state) is gone; the rest stays.
+    expect($('[data-test=ar-sandbox]')).toBeNull()
+    expect($('[data-test=ar-source]')).not.toBeNull()
+    expect($('[data-test=ar-classifier]')).not.toBeNull()
   })
 
   it('names the yaml and force-off sources, and warns that a save will not apply', async () => {
@@ -79,12 +101,13 @@ describe('AutoRouterView', () => {
     expect(warnings).not.toContain('数据库中的配置已损坏')
   })
 
-  it('hides the Anthropic hint when the catalog has no Anthropic model', async () => {
+  it('renders the Anthropic hint as the backend sends it, whatever the catalog holds', async () => {
     await mount(async () => {
       setMockAutoRouterCatalog([{ code: 'gpt-4o', platform: 'openai', supported_protocols: ['chat', 'responses'] }])
       setMockAutoRouterState({ warnings: ['pool_missing_anthropic:eco', 'pool_missing_anthropic:balanced'] })
     })
-    expect($('[data-test=ar-alert-warnings]')).toBeNull()
+    // The backend suppresses the code for an OpenAI-only deployment; the page no longer decides.
+    expect(text('[data-test=ar-alert-warnings]')).toContain('经济档、均衡档未配置 Claude（Anthropic 协议）模型')
   })
 
   it('merges the Anthropic hints for several tiers into one message', async () => {
@@ -105,6 +128,8 @@ describe('AutoRouterView', () => {
     expect(rows[0].textContent).toContain('经济档 → 高质量档')
     expect(rows[1].textContent).toContain('预置快捷')
     expect(rows[1].textContent).toContain('固定 · 经济档')
+    // The backend's built-in ids are matched by id, not by a preset- prefix.
+    expect([rows[1], rows[2], rows[3]].every((r) => r.textContent?.includes('预置快捷'))).toBe(true)
     // The preset's description would repeat the rule line, so it is not shown.
     expect(rows[1].textContent).not.toContain('固定使用 eco 档位')
     // The builtin auto switch cannot be turned off.
@@ -338,14 +363,56 @@ describe('AutoRouterView', () => {
     expect(($('[data-test=ar-save]') as HTMLButtonElement).disabled).toBe(true)
   })
 
-  it('requires a non-auto fallback model in shadow mode', async () => {
+  it('lets an empty global fallback list through: shadow mode saves without one', async () => {
     await mount()
     click($('[data-test=ar-mode-shadow]'))
     await flushPromises()
-    expect($('[data-test=ar-global-shadow-error]')).not.toBeNull()
+    expect(text('[data-test=ar-global-shadow]')).toContain('未配置（自动回退到基准档位池）')
+    expect($('[data-test=ar-global-shadow-error]')).toBeNull()
+    expect(($('[data-test=ar-save]') as HTMLButtonElement).disabled).toBe(false)
+
+    click($('[data-test=ar-save]'))
+    await waitFor(() => toasts().some((x) => x.message.includes('已保存')))
+    const state = await getAutoRouterConfig()
+    expect(state.config.mode).toBe('shadow')
+    expect(state.config.shadow_fallback_models).toEqual([])
+  })
+
+  it('saves the global shadow fallbacks as an ordered list', async () => {
+    await mount()
+    click($('[data-test=ar-mode-shadow]'))
+    await flushPromises()
+
+    await addFallback('ar-global-shadow', 'Claude Opus 4.1 · anthropic')
+    await addFallback('ar-global-shadow', 'GPT-4o · openai')
+    const rows = () => $$('[data-test=ar-global-shadow-row]').map((r) => r.querySelector('[data-test=ar-global-shadow-code]')!.textContent!.trim())
+    expect(rows()).toEqual(['claude-opus-4-1', 'gpt-4o'])
+    expect($('[data-test=ar-global-shadow-error]')).toBeNull()
+
+    click($('[data-test=ar-save]'))
+    await waitFor(() => toasts().some((x) => x.message.includes('已保存')))
+    const put = cap.where('PUT', '/config')[0].body as { config: { shadow_fallback_models: string[] } }
+    expect(put.config.shadow_fallback_models).toEqual(['claude-opus-4-1', 'gpt-4o'])
+    const state = await getAutoRouterConfig()
+    expect(state.config.shadow_fallback_models).toEqual(['claude-opus-4-1', 'gpt-4o'])
+  })
+
+  it('refuses an auto alias in the global fallback list and keeps the save blocked', async () => {
+    await mount()
+    click($('[data-test=ar-mode-shadow]'))
+    await flushPromises()
+
+    await createFallback('ar-global-shadow', 'auto:eco')
+    expect(text('[data-test=ar-global-shadow-error]')).toContain('兜底模型不能是 auto 系列')
     expect(($('[data-test=ar-save]') as HTMLButtonElement).disabled).toBe(true)
 
-    await pickOption('ar-global-shadow', 'GPT-4o · openai')
+    // Focusing another entry must not lift the block: the global list is still invalid.
+    click($$('[data-test=ar-profile-row]')[1])
+    await flushPromises()
+    expect(($('[data-test=ar-save]') as HTMLButtonElement).disabled).toBe(true)
+
+    // Removing the alias unblocks saving.
+    click($('[data-test=ar-global-shadow-remove]'))
     await flushPromises()
     expect($('[data-test=ar-global-shadow-error]')).toBeNull()
     expect(($('[data-test=ar-save]') as HTMLButtonElement).disabled).toBe(false)
@@ -356,7 +423,7 @@ describe('AutoRouterView', () => {
     // Give the global mode a fallback so 切影子 can switch directly.
     click($('[data-test=ar-mode-shadow]'))
     await flushPromises()
-    await pickOption('ar-global-shadow', 'GPT-4o · openai')
+    await pickOption('ar-global-shadow-add', 'GPT-4o · openai')
     await flushPromises()
     click($('[data-test=ar-mode-active]'))
     await flushPromises()
@@ -365,7 +432,7 @@ describe('AutoRouterView', () => {
     click(row.querySelector('[data-test=ar-profile-switch-shadow]'))
     await flushPromises()
     expect(row.querySelector('[data-test=ar-profile-mode-tag]')?.textContent).toContain('局部影子')
-    expect(text('[data-test=ar-shadow-card]')).toContain('GPT-4o')
+    expect(text('[data-test=ar-shadow-card]')).toContain('gpt-4o')
 
     click(row.querySelector('[data-test=ar-profile-switch-active]'))
     await flushPromises()
@@ -376,7 +443,7 @@ describe('AutoRouterView', () => {
     await mount()
     click($('[data-test=ar-mode-shadow]'))
     await flushPromises()
-    await pickOption('ar-global-shadow', 'GPT-4o · openai')
+    await pickOption('ar-global-shadow-add', 'GPT-4o · openai')
     await flushPromises()
 
     const rows = $$('[data-test=ar-profile-row]')
@@ -390,25 +457,30 @@ describe('AutoRouterView', () => {
     expect($('[data-test=ar-shadow-card]')).toBeNull()
   })
 
-  it('opens the edit drawer when 切影子 has no global fallback to reuse', async () => {
+  it('switches an entry to local shadow without opening the drawer when no fallback is set', async () => {
     await mount()
     const row = $$('[data-test=ar-profile-row]')[1]
     click(row.querySelector('[data-test=ar-profile-switch-shadow]'))
-    await waitFor(() => !!$('[data-test=ar-profile-form]'))
-    expect($('[data-test=ar-profile-form]')).not.toBeNull()
+    await flushPromises()
+    // Empty fallbacks are valid now: the entry switches in place instead of forcing a choice.
+    expect($('[data-test=ar-profile-form]')).toBeNull()
+    expect(row.querySelector('[data-test=ar-profile-mode-tag]')?.textContent).toContain('局部影子')
+    expect($('[data-test=ar-shadow-card]')).not.toBeNull()
+    expect($('[data-test=ar-shadow-fallback-error]')).toBeNull()
   })
 
-  it('requires a fallback for a local shadow entry when the global one is empty', async () => {
+  it('creates a local shadow entry without any fallback', async () => {
     await mount()
     click($('[data-test=ar-profile-create]'))
     await waitFor(() => !!$('[data-test=ar-profile-form]'))
     setInput($('[data-test=ar-form-id]') as HTMLInputElement, 'coding')
     click($('[data-test=ar-form-launch-shadow]'))
     await flushPromises()
+    expect($('[data-test=ar-fallback-error]')).toBeNull()
     click($('[data-test=ar-form-submit]'))
     await flushPromises()
-    expect($('[data-test=ar-form-fallback-error]')).not.toBeNull()
-    expect(profileNames()).not.toContain('auto:coding')
+    expect(profileNames()).toContain('auto:coding')
+    expect(($('[data-test=ar-save]') as HTMLButtonElement).disabled).toBe(false)
   })
 
   it('the profile drawer follows the draft global bias', async () => {
@@ -459,7 +531,7 @@ describe('AutoRouterView', () => {
     await mount()
     click($('[data-test=ar-mode-shadow]'))
     await flushPromises()
-    await pickOption('ar-global-shadow', 'GPT-4o · openai')
+    await pickOption('ar-global-shadow-add', 'GPT-4o · openai')
     await flushPromises()
     click($('[data-test=ar-mode-active]'))
     await flushPromises()
@@ -513,37 +585,28 @@ describe('AutoRouterView', () => {
     expect($('[data-test=ar-shadow-card]')).toBeNull()
   })
 
-  it('keeps saving blocked when a local shadow entry has no usable fallback, even after focusing away', async () => {
+  it('keeps a local shadow entry\'s own fallback list across focus changes', async () => {
     await mount()
-    // Create a local shadow entry with its own fallback (the global one is empty).
+    // A local shadow entry with its own fallback list (the global one is empty).
     click($('[data-test=ar-profile-create]'))
     await waitFor(() => !!$('[data-test=ar-profile-form]'))
     setInput($('[data-test=ar-form-id]') as HTMLInputElement, 'coding')
     click($('[data-test=ar-form-launch-shadow]'))
     await flushPromises()
-    await pickOption('ar-fallback', 'GPT-4o · openai')
-    await flushPromises()
+    await addFallback('ar-fallback', 'GPT-4o · openai')
     click($('[data-test=ar-form-submit]'))
     await waitFor(() => profileNames().includes('auto:coding'))
     expect(($('[data-test=ar-save]') as HTMLButtonElement).disabled).toBe(false)
+    expect(text('[data-test=ar-shadow-fallback]')).toContain('gpt-4o')
 
-    // Clear the fallback in the shadow card: the save button is blocked.
-    click($('[data-test=ar-shadow-fallback] .select-clear'))
-    await flushPromises()
-    expect($('[data-test=ar-shadow-fallback-error]')).not.toBeNull()
-    expect(($('[data-test=ar-save]') as HTMLButtonElement).disabled).toBe(true)
-
-    // Focusing another entry must not lift the block: the shadow entry is still invalid.
+    // The card shows the focused entry's own list; focusing the builtin auto entry shows the empty global one.
     click($$('[data-test=ar-profile-row]')[0])
     await flushPromises()
-    expect(($('[data-test=ar-save]') as HTMLButtonElement).disabled).toBe(true)
-
-    // Restoring a fallback unblocks saving.
+    expect($('[data-test=ar-shadow-card]')).toBeNull()
     click($$('[data-test=ar-profile-row]').find((r) => r.querySelector('[data-test=ar-profile-id]')?.textContent === 'auto:coding')!)
     await flushPromises()
-    await pickOption('ar-shadow-fallback', 'GPT-4o · openai')
-    await flushPromises()
-    expect(($('[data-test=ar-save]') as HTMLButtonElement).disabled).toBe(false)
+    expect(text('[data-test=ar-shadow-fallback]')).toContain('gpt-4o')
+    expect($('[data-test=ar-shadow-fallback-error]')).toBeNull()
   })
 
   it('moves focus to the remaining first entry after deleting the focused one', async () => {
@@ -567,7 +630,7 @@ describe('AutoRouterView', () => {
       const cfg = {
         ...state.config,
         profiles: state.config.profiles.map((p) =>
-          p.model_name === 'auto:eco' ? { ...p, mode: 'shadow' as const, shadow_fallback_model: 'gpt-4o' } : p
+          p.model_name === 'auto:eco' ? { ...p, mode: 'shadow' as const, shadow_fallback_models: ['gpt-4o'] } : p
         )
       }
       await putAutoRouterConfig(cfg, state.version)
@@ -591,6 +654,7 @@ describe('autoRouterData mock', () => {
       'GET /gatex/admin/auto-router/catalog-models',
       'GET /gatex/admin/auto-router/config',
       'GET /gatex/admin/auto-router/shadow-stats',
+      'POST /gatex/admin/auto-router/diagnose',
       'POST /gatex/admin/auto-router/dry-run',
       'POST /gatex/admin/auto-router/shadow-stats/reset',
       'PUT /gatex/admin/auto-router/config'
@@ -613,7 +677,7 @@ describe('autoRouterData mock', () => {
     expect(config.profiles).toHaveLength(4)
     expect(config.tier_pools.eco).toEqual(['gpt-4o-mini', 'claude-haiku-4-5'])
     expect(state.classifier_health).toMatchObject({ status: 'healthy' })
-    expect(state.sandbox_agent).toMatchObject({ enabled: false, reason: 'disabled' })
+    expect(state.sandbox_agent).toBeUndefined()
 
     const models = (routes['GET /gatex/admin/auto-router/catalog-models']({ headers: {} }, undefined) as {
       models: { code: string; supported_protocols: string[] }[]

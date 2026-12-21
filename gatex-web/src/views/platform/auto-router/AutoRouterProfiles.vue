@@ -144,15 +144,18 @@ const atLimit = computed(() => props.profiles.length >= props.maxProfiles)
 
 const tierLabel = (tier: string): string => t(`autoRouter.step1.tier.${tier}`)
 
+/** The backend's built-in fixed-tier shortcuts (known by id, not by a preset- prefix). */
+const PRESET_IDS = new Set(['eco', 'balanced', 'quality'])
+
 function kindText(p: Profile): string {
   if (p.builtin) return t('autoRouter.topology.entry.kind.main')
-  if (p.id.startsWith('preset-')) return t('autoRouter.topology.entry.kind.preset')
+  if (isPreset(p)) return t('autoRouter.topology.entry.kind.preset')
   return t('autoRouter.topology.entry.kind.custom')
 }
 
 /** Preset entries already say their fixed tier in the rule line; their description would repeat it. */
 function isPreset(p: Profile): boolean {
-  return p.id.startsWith('preset-')
+  return !p.builtin && PRESET_IDS.has(p.id)
 }
 
 function ruleText(p: Profile): string {

@@ -1,12 +1,15 @@
 /**
  * Mock of 智能路由 (`/gatex/admin/auto-router/*`, backend/internal/gatex/httpapi/handlers_auto_router.go
  * and gatex/autorouter/): the business-policy layer with optimistic locking (409 GATEX_CONFIG_VERSION_CONFLICT),
- * the published catalog models with a static protocol hint, and the classifier/sandbox status.
+ * the published catalog models with a static protocol hint, and the classifier status.
  */
 import type {
   AutoRouterConfig,
   AutoRouterState,
   CatalogModel,
+  DiagnoseCost,
+  DiagnoseInput,
+  DiagnoseResult,
   DryRunInput,
   DryRunResult,
   Profile,
@@ -31,7 +34,7 @@ export interface AutoRouterCtx {
 
 const defaultProfiles = (): Profile[] => [
   {
-    id: 'default',
+    id: 'auto',
     model_name: 'auto',
     label: '自动',
     description: '按请求复杂度在 eco / balanced / quality 之间动态选择',
@@ -46,10 +49,12 @@ const defaultProfiles = (): Profile[] => [
     tool_error_upgrade: true,
     tier_overrides: {},
     mode: '',
-    shadow_fallback_model: ''
+    shadow_fallback_models: [],
+    canary_group_ids: [],
+    allowed_group_ids: []
   },
   {
-    id: 'preset-eco',
+    id: 'eco',
     model_name: 'auto:eco',
     label: '经济',
     description: '固定使用 eco 档位',
@@ -64,10 +69,12 @@ const defaultProfiles = (): Profile[] => [
     tool_error_upgrade: false,
     tier_overrides: {},
     mode: '',
-    shadow_fallback_model: ''
+    shadow_fallback_models: [],
+    canary_group_ids: [],
+    allowed_group_ids: []
   },
   {
-    id: 'preset-balanced',
+    id: 'balanced',
     model_name: 'auto:balanced',
     label: '均衡',
     description: '固定使用 balanced 档位',
@@ -82,10 +89,12 @@ const defaultProfiles = (): Profile[] => [
     tool_error_upgrade: false,
     tier_overrides: {},
     mode: '',
-    shadow_fallback_model: ''
+    shadow_fallback_models: [],
+    canary_group_ids: [],
+    allowed_group_ids: []
   },
   {
-    id: 'preset-quality',
+    id: 'quality',
     model_name: 'auto:quality',
     label: '高质量',
     description: '固定使用 quality 档位',
@@ -100,13 +109,15 @@ const defaultProfiles = (): Profile[] => [
     tool_error_upgrade: false,
     tier_overrides: {},
     mode: '',
-    shadow_fallback_model: ''
+    shadow_fallback_models: [],
+    canary_group_ids: [],
+    allowed_group_ids: []
   }
 ]
 
 const seedConfig = (): AutoRouterConfig => ({
   mode: 'active',
-  shadow_fallback_model: null,
+  shadow_fallback_models: [],
   expose_in_models_list: true,
   allow_tier_fallback: true,
   explicit_tier_fallback: false,
@@ -139,7 +150,6 @@ let version = 2
 let source: AutoRouterState['source'] = 'db'
 let warnings: string[] = []
 let classifier: AutoRouterState['classifier_health'] = { status: 'healthy', latency_ms: 12.4, checked_at: new Date().toISOString() }
-let sandbox: AutoRouterState['sandbox_agent'] = { enabled: false, reason: 'disabled' }
 let shadowSamples: ShadowSample[] = seedShadowSamples()
 let shadowStartedAt = '2026-12-20T02:15:00Z'
 
@@ -203,17 +213,15 @@ export function resetAutoRouterData(): void {
   source = 'db'
   warnings = []
   classifier = { status: 'healthy', latency_ms: 12.4, checked_at: new Date().toISOString() }
-  sandbox = { enabled: false, reason: 'disabled' }
   shadowSamples = seedShadowSamples()
   shadowStartedAt = '2026-12-20T02:15:00Z'
 }
 
 /** Test hooks: drive the state the page reads. */
-export function setMockAutoRouterState(patch: Partial<Pick<AutoRouterState, 'source' | 'warnings' | 'classifier_health' | 'sandbox_agent'>>): void {
+export function setMockAutoRouterState(patch: Partial<Pick<AutoRouterState, 'source' | 'warnings' | 'classifier_health'>>): void {
   if (patch.source !== undefined) source = patch.source
   if (patch.warnings !== undefined) warnings = [...patch.warnings]
   if (patch.classifier_health !== undefined) classifier = { ...patch.classifier_health }
-  if (patch.sandbox_agent !== undefined) sandbox = { ...patch.sandbox_agent }
 }
 
 export function setMockAutoRouterCatalog(models: CatalogModel[]): void {
@@ -226,6 +234,9 @@ export function setMockAutoRouterShadowSamples(samples: ShadowSample[]): void {
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T
+const codesOf = (codes: string[] | null | undefined): string[] =>
+  Array.isArray(codes) ? codes.map((c) => String(c ?? '').trim()).filter(Boolean) : []
+const isAutoCode = (code: string): boolean => code === 'auto' || code.startsWith('auto:')
 
 export function autoRouterRoutes(ctx: AutoRouterCtx): Record<string, Handler> {
   const guard = (c: Req): void => {
@@ -238,8 +249,9 @@ export function autoRouterRoutes(ctx: AutoRouterCtx): Record<string, Handler> {
     if (!isObject(raw)) invalid('config', 'must be an object')
     const c = raw as unknown as AutoRouterConfig
     if (!['off', 'shadow', 'active'].includes(c.mode)) invalid('config.mode', 'illegal mode')
-    if (c.mode === 'shadow' && !String(c.shadow_fallback_model ?? '').trim()) {
-      invalid('config.shadow_fallback_model', 'shadow mode requires shadow_fallback_model')
+    // Shadow mode may leave the fallback lists empty: the router then falls back to the tier baseline pool.
+    for (const code of codesOf(c.shadow_fallback_models)) {
+      if (isAutoCode(code)) invalid('config.shadow_fallback_models', 'fallback must not be an auto model')
     }
     if (!Array.isArray(c.profiles) || c.profiles.length === 0) invalid('config.profiles', 'at least one profile is required')
     if (!c.profiles.some((p) => p.model_name === 'auto')) invalid('config.profiles', 'must contain the builtin auto profile')
@@ -259,16 +271,8 @@ export function autoRouterRoutes(ctx: AutoRouterCtx): Record<string, Handler> {
         if ((rank[p.min_tier] ?? 0) > (rank[p.max_tier] ?? 0)) invalid('config.profiles', 'min_tier > max_tier')
       }
       if (p.mode && p.mode !== 'shadow' && p.mode !== 'active') invalid('config.profiles', 'illegal profile mode')
-      const ownFb = String(p.shadow_fallback_model ?? '').trim()
-      if (ownFb && (ownFb === 'auto' || ownFb.startsWith('auto:'))) {
-        invalid('config.profiles', 'shadow_fallback_model must not be an auto model')
-      }
-      if (p.enabled && p.mode === 'shadow') {
-        const globalFb = String(c.shadow_fallback_model ?? '').trim()
-        if (!ownFb && !globalFb) invalid('config.profiles', 'shadow mode requires shadow_fallback_model')
-        if (globalFb && (globalFb === 'auto' || globalFb.startsWith('auto:'))) {
-          invalid('config.profiles', 'shadow_fallback_model must not be an auto model')
-        }
+      for (const code of codesOf(p.shadow_fallback_models)) {
+        if (isAutoCode(code)) invalid('config.profiles', 'fallback must not be an auto model')
       }
     }
     for (const tier of ['eco', 'balanced', 'quality'] as Tier[]) {
@@ -286,8 +290,7 @@ export function autoRouterRoutes(ctx: AutoRouterCtx): Record<string, Handler> {
         source,
         version,
         warnings: [...warnings],
-        classifier_health: { ...classifier },
-        sandbox_agent: { ...sandbox }
+        classifier_health: { ...classifier }
       }
     },
 
@@ -316,6 +319,11 @@ export function autoRouterRoutes(ctx: AutoRouterCtx): Record<string, Handler> {
       return dryRun(body, ctx.fail)
     },
 
+    'POST /gatex/admin/auto-router/diagnose': (c, body) => {
+      guard(c)
+      return diagnose(body, ctx.fail)
+    },
+
     'GET /gatex/admin/auto-router/shadow-stats': (c) => {
       guard(c)
       const params = isObject(c.params) ? c.params : {}
@@ -340,15 +348,23 @@ export function autoRouterRoutes(ctx: AutoRouterCtx): Record<string, Handler> {
   }
 }
 
-/** The backend's pool warnings for the simulated config (warnings.go). */
+/**
+ * The backend's pool warnings for the simulated config (warnings.go). Like the
+ * backend, `pool_missing_anthropic` is only produced when the catalog actually
+ * carries a messages (Anthropic) model: it is noise for an OpenAI-only deployment.
+ */
 function dryRunPoolWarnings(cfg: AutoRouterConfig): string[] {
   const out: string[] = []
+  const catalogHasMessages = catalog.some(
+    (m) => m.platform === 'anthropic' || (m.supported_protocols ?? []).includes('messages')
+  )
   for (const tier of ['eco', 'balanced', 'quality'] as Tier[]) {
     const pool = cfg.tier_pools?.[tier] ?? []
     if (!pool.length) {
       out.push(`pool_empty:${tier}`)
       continue
     }
+    if (!catalogHasMessages) continue
     const hasAnthropic = pool.some((code) => catalog.find((m) => m.code === code)?.platform === 'anthropic')
     if (!hasAnthropic) out.push(`pool_missing_anthropic:${tier}`)
   }
@@ -362,6 +378,16 @@ const TIER_OF_MODEL: Record<string, Tier> = {
   'gpt-4o': 'balanced',
   'claude-sonnet-4-5': 'balanced',
   'claude-opus-4-1': 'quality'
+}
+
+/** The fallback order of a shadow entry: its own list first, then the global one, auto aliases dropped. */
+function effectiveFallbackList(cfg: AutoRouterConfig, profile?: Profile): string[] {
+  const out: string[] = []
+  for (const code of [...codesOf(profile?.shadow_fallback_models), ...codesOf(cfg.shadow_fallback_models)]) {
+    if (isAutoCode(code) || out.includes(code)) continue
+    out.push(code)
+  }
+  return out
 }
 
 /**
@@ -391,20 +417,25 @@ function dryRun(body: unknown, fail: AutoRouterCtx['fail']): DryRunResult {
   const profileMode = profile?.mode === 'shadow' || profile?.mode === 'active' ? profile.mode : ''
   const effectiveMode = mode === 'off' ? 'off' : profileMode || mode
 
-  const evaluated = pool.map((code) => {
+  const evaluated = pool.map((code, index) => {
     const platform = catalog.find((m) => m.code === code)?.platform ?? ''
     // /v1/messages only routes to Anthropic; a chat endpoint takes everything.
     const allowed = endpoint === 'messages' ? platform === 'anthropic' : true
     return {
       code,
       tiers: [TIER_OF_MODEL[code] ?? tier],
+      priority: index + 1,
+      source: 'global',
       allowed,
       reason: (allowed ? 'ok' : 'endpoint_incompatible') as DryRunResult['steps']['step2'][number]['reason']
     }
   })
-  // The router walks the pool in order; the response lists candidates by code like the backend.
+  // The router walks the pool in order: the first allowed candidate wins and is flagged selected.
   const selected = evaluated.find((c) => c.allowed)?.code ?? ''
-  const step2 = [...evaluated].sort((a, b) => a.code.localeCompare(b.code))
+  const step2 = evaluated.map((c) => ({ ...c, selected: c.code === selected }))
+  const fallbacks = effectiveFallbackList(cfg, profile)
+  const tierPath = profile && profile.routing_mode === 'fixed' ? 'fixed_profile' : 'heuristic'
+  const tierReason = profile && profile.routing_mode === 'fixed' ? 'fixed_profile' : 'heuristic:simple'
 
   const result: DryRunResult = {
     mode: config.mode,
@@ -414,8 +445,10 @@ function dryRun(body: unknown, fail: AutoRouterCtx['fail']): DryRunResult {
     public_group_projected: !!b.user_id && Number(b.user_id) > 0,
     steps: {
       step1: {
-        path: profile && profile.routing_mode === 'fixed' ? 'fixed_profile' : 'heuristic',
-        reason: profile && profile.routing_mode === 'fixed' ? 'fixed_profile' : 'heuristic:simple',
+        path: effectiveMode === 'shadow' ? 'shadow' : tierPath,
+        reason: effectiveMode === 'shadow' ? 'shadow' : tierReason,
+        shadow_path: effectiveMode === 'shadow' ? tierPath : undefined,
+        shadow_reason: effectiveMode === 'shadow' ? tierReason : undefined,
         tier,
         scores: { eco: 0.2, balanced: 0.6, quality: 0.2 },
         latency_ms: 1.5
@@ -431,17 +464,147 @@ function dryRun(body: unknown, fail: AutoRouterCtx['fail']): DryRunResult {
     warnings: dryRunPoolWarnings(cfg)
   }
   if (effectiveMode === 'shadow') {
-    const fallback = String(profile?.shadow_fallback_model ?? '').trim() || String(cfg.shadow_fallback_model ?? '').trim()
+    // An empty list is valid now: the router falls back to the tier baseline pool.
+    const fallback = fallbacks[0] ?? ''
     result.steps.step3.shadow = {
       active: true,
       shadow_selected: selected,
       shadow_fallback_model: fallback,
-      fallback_allowed: !!fallback,
-      fallback_reason: fallback ? 'ok' : 'not_in_allowlist'
+      fallback_allowed: true,
+      fallback_reason: 'ok'
     }
     result.steps.step3.selected_model = fallback
   }
   return result
+}
+
+/** The 12 built-in diagnose scenarios (autorouter/diagnose.go): a fixed, deterministic set. */
+const DIAGNOSE_SCENARIOS = [
+  '简单问候',
+  '20 工具调用',
+  '中英翻译',
+  '长文摘要',
+  'JSON 抽取',
+  '知识问答',
+  '代码实现',
+  '堆栈调试',
+  '架构设计',
+  '32K 长上下文',
+  '图片理解',
+  '显式推理'
+] as const
+
+const DIAGNOSE_PROTOCOLS = ['chat', 'responses', 'messages'] as const
+
+/** Token shape of one simulated call, only used to make the cost estimate non-trivial. */
+const DIAGNOSE_TOKENS = { input: 1200, output: 400 } as const
+
+/**
+ * A deterministic stand-in for the backend's 12 scenarios × 3 protocols matrix:
+ * every scenario walks one tier pool through the same endpoint compatibility the
+ * gateway applies, so the page renders the same risk cells.
+ */
+function diagnose(body: unknown, fail: AutoRouterCtx['fail']): DiagnoseResult {
+  const b = isObject(body) ? (body as unknown as DiagnoseInput) : ({} as DiagnoseInput)
+  if (!Number(b.group_id) || Number(b.group_id) <= 0) fail(400, 'GATEX_INVALID_REQUEST', 'group_id is required')
+  // A draft replaces the saved business-policy layer for this diagnostic only.
+  const cfg = isObject(b.draft_config) ? (b.draft_config as unknown as AutoRouterConfig) : config
+  const usedDraft = isObject(b.draft_config)
+  const tiers: Tier[] = ['eco', 'balanced', 'quality']
+
+  const matrix = DIAGNOSE_SCENARIOS.map((label, i) => {
+    const tier = tiers[i % tiers.length]
+    const pool = cfg.tier_pools?.[tier] ?? []
+    const cells = DIAGNOSE_PROTOCOLS.map((protocol) => {
+      // /v1/messages only routes to Anthropic; a chat endpoint takes everything.
+      const usable = pool.filter((code) => protocol !== 'messages' || catalog.find((m) => m.code === code)?.platform === 'anthropic')
+      const picked = usable[0] ?? ''
+      return {
+        protocol,
+        tier,
+        selected_model: picked || undefined,
+        status: picked ? 'ok' : 'no_candidate',
+        latency_ms: 2 + i
+      }
+    })
+    return { key: `scenario_${i + 1}`, label, cells }
+  })
+
+  const tierCounts = { eco: 0, balanced: 0, quality: 0, none: 0 }
+  let risk = 0
+  const calls = matrix.flatMap((s) => s.cells)
+  for (const cell of calls) {
+    if (!cell.selected_model) tierCounts.none++
+    else tierCounts[cell.tier ?? 'balanced']++
+    if (cell.status !== 'ok') risk++
+  }
+
+  const cost = estimateCost(calls, cfg)
+  const recommendations: string[] = []
+  if (risk > 0) recommendations.push('存在无可用候选的格子，请检查对应档位候选池与分组授权（含 /v1/messages）')
+  if (cost.price_incomplete) recommendations.push('部分模型缺少定价，成本估算仅覆盖已定价样本')
+
+  return {
+    mode: cfg.mode,
+    simulated_mode: cfg.mode,
+    generation: `mock-${version}`,
+    draft: usedDraft,
+    model: String(b.model ?? 'auto'),
+    protocols: [...DIAGNOSE_PROTOCOLS],
+    matrix,
+    summary: {
+      scenarios: matrix.length,
+      calls: calls.length,
+      risk_count: risk,
+      tier_counts: tierCounts,
+      cost
+    },
+    recommendations,
+    warnings: dryRunPoolWarnings(cfg)
+  }
+}
+
+/**
+ * Cost of the diagnosed calls from the catalog prices. An unpriced model makes the
+ * estimate incomplete; the baseline is the same calls all served by the quality pool.
+ */
+function estimateCost(calls: Array<{ tier?: Tier; selected_model?: string }>, cfg: AutoRouterConfig): DiagnoseCost {
+  const priceOf = (code: string): { input: number; output: number } | null => {
+    const price = catalog.find((m) => m.code === code)?.price
+    if (!price || typeof price.input_price !== 'number' || typeof price.output_price !== 'number') return null
+    return { input: price.input_price, output: price.output_price }
+  }
+  const costOf = (code: string): number | null => {
+    const price = priceOf(code)
+    if (!price) return null
+    return (price.input * DIAGNOSE_TOKENS.input + price.output * DIAGNOSE_TOKENS.output) / 1e6
+  }
+  const baselineModel = (cfg.tier_pools?.quality ?? [])[0] ?? ''
+  const baselineUnit = baselineModel ? costOf(baselineModel) : null
+
+  let estimated = 0
+  let baseline = 0
+  let priced = 0
+  let unpriced = 0
+  for (const cell of calls) {
+    const unit = cell.selected_model ? costOf(cell.selected_model) : null
+    if (unit === null) {
+      unpriced++
+      continue
+    }
+    priced++
+    estimated += unit
+    baseline += baselineUnit ?? unit
+  }
+  const round = (n: number): number => Math.round(n * 1e4) / 1e4
+  return {
+    price_incomplete: unpriced > 0,
+    priced_calls: priced,
+    unpriced_calls: unpriced,
+    estimated_cost: round(estimated),
+    baseline_cost: round(baseline),
+    saving_ratio: baseline > 0 ? Math.round((1 - estimated / baseline) * 1e3) / 1e3 : 0
+  }
 }
 
 /** The in-memory shadow observation answer, shaped like the backend's ShadowStats. */

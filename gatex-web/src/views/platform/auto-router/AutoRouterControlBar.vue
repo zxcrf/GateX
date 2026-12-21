@@ -43,20 +43,16 @@
         </div>
       </div>
 
-      <div v-if="config.mode === 'shadow'" class="flex min-w-[240px] flex-1 flex-wrap items-center gap-x-2 gap-y-1">
-        <span class="text-caption text-fg-muted">{{ t('autoRouter.control.shadowFallback') }}</span>
-        <GxSelect
-          id="ar-global-shadow"
-          class="min-w-[200px] flex-1"
-          :model-value="config.shadow_fallback_model ?? ''"
+      <div v-if="config.mode === 'shadow'" class="min-w-[260px] flex-1 space-y-1">
+        <span class="text-caption text-fg-muted">{{ t('autoRouter.control.shadowFallbacks') }}</span>
+        <OrderedModelPicker
+          :model-value="config.shadow_fallback_models ?? []"
           :options="fallbackOptions"
-          :placeholder="t('autoRouter.control.shadowFallbackPlaceholder')"
-          :searchable="true"
-          :creatable="true"
-          :error="!!shadowError"
-          :aria-label="t('autoRouter.control.shadowFallback')"
+          :placeholder="t('autoRouter.control.shadowFallbacksPlaceholder')"
+          :empty-label="t('autoRouter.control.shadowFallbacksEmpty')"
+          :hint="t('autoRouter.control.shadowFallbacksHint')"
           data-test="ar-global-shadow"
-          @update:model-value="setShadowFallback"
+          @update:model-value="setShadowFallbacks"
         />
         <p v-if="shadowError" class="gx-form-error w-full" data-test="ar-global-shadow-error">{{ shadowError }}</p>
       </div>
@@ -76,14 +72,6 @@
             </template>
           </GxTooltip>
           <GxTag v-else :tone="CLASSIFIER_TONE[classifier.status]">{{ classifierText }}</GxTag>
-        </span>
-
-        <span class="inline-flex items-center gap-1.5" data-test="ar-sandbox">
-          <span class="text-fg-muted">{{ t('autoRouter.status.sandbox') }}</span>
-          <GxTag :tone="sandbox.enabled ? 'success' : 'neutral'">
-            {{ sandbox.enabled ? t('autoRouter.status.sandboxOn') : t('autoRouter.status.sandboxOff') }}
-          </GxTag>
-          <span v-if="!sandbox.enabled && sandboxReasonText" class="text-fg-muted">{{ sandboxReasonText }}</span>
         </span>
 
         <GxButton size="sm" :disabled="reloading" :loading="reloading" data-test="ar-reload" @click="emit('reload')">
@@ -110,15 +98,15 @@ import {
   type ClassifierHealth,
   type ClassifierStatus,
   type ConfigSource,
-  type Mode,
-  type SandboxAgentStatus
+  type Mode
 } from '@/api/autoRouter'
-import { GxButton, GxSelect, GxTag, GxTooltip } from '@/components/base'
+import { GxButton, GxTag, GxTooltip } from '@/components/base'
+import OrderedModelPicker from './OrderedModelPicker.vue'
 import { catalogLabel } from './catalog'
 
 /**
- * 全局控制条：全局总开关（关闭 / 全局影子 / 正式启用）、默认偏好、全局影子兜底模型，
- * 以及配置来源 / 分类服务 / 助手状态 / 刷新。force_off 时给出明确提示。
+ * 全局控制条：全局总开关（关闭 / 全局影子 / 正式启用）、默认偏好、全局影子兜底列表，
+ * 以及配置来源 / 分类服务 / 刷新。force_off 时给出明确提示。
  */
 const props = defineProps<{
   config: AutoRouterConfig
@@ -126,7 +114,6 @@ const props = defineProps<{
   source: ConfigSource
   version: number
   classifier: ClassifierHealth
-  sandbox: SandboxAgentStatus
   forceOff: boolean
   reloading: boolean
 }>()
@@ -138,7 +125,7 @@ const emit = defineEmits<{
   (e: 'reload'): void
 }>()
 
-const { t, te } = useI18n()
+const { t } = useI18n()
 
 const CLASSIFIER_TONE: Record<ClassifierStatus, 'neutral' | 'success' | 'danger'> = {
   unconfigured: 'neutral',
@@ -163,13 +150,6 @@ const classifierText = computed(() => {
   return label
 })
 
-const sandboxReasonText = computed(() => {
-  const reason = String(props.sandbox.reason ?? '')
-  if (!reason) return ''
-  const key = `autoRouter.status.sandboxReason.${reason}`
-  return te(key) ? t(key) : reason
-})
-
 const sourceText = computed(() => t(`autoRouter.source.${props.source}`))
 
 /** The shadow fallback must be a real model, never an auto alias. */
@@ -189,16 +169,18 @@ function setBias(bias: BiasPreset): void {
   patch({ bias })
 }
 
-function setShadowFallback(value: string | number | boolean | null): void {
-  const code = typeof value === 'string' ? value.trim() : ''
-  patch({ shadow_fallback_model: code || null })
+function setShadowFallbacks(codes: string[]): void {
+  patch({ shadow_fallback_models: codes })
 }
 
 const shadowError = computed(() => {
   if (props.config.mode !== 'shadow') return ''
-  const fb = (props.config.shadow_fallback_model ?? '').trim()
-  if (!fb) return t('autoRouter.control.shadowFallbackRequired')
-  if (fb === 'auto' || fb.startsWith('auto:')) return t('autoRouter.control.shadowFallbackAuto')
+  // An empty list is valid: shadow mode then falls back to the tier baseline pool.
+  const auto = (props.config.shadow_fallback_models ?? []).some((code) => {
+    const value = String(code ?? '').trim()
+    return value === 'auto' || value.startsWith('auto:')
+  })
+  if (auto) return t('autoRouter.control.shadowFallbacksAuto')
   return ''
 })
 

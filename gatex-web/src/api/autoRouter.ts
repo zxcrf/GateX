@@ -2,9 +2,10 @@
  * 智能路由 (auto / auto:<slug>) configuration: the business-policy layer persisted in the settings table
  * (backend/internal/gatex/autorouter/) with optimistic locking, plus the read-only dry-run and catalog helpers.
  *
- * GET  /gatex/admin/auto-router/config          → config, source, version, classifier_health, sandbox_agent
+ * GET  /gatex/admin/auto-router/config          → config, source, version, classifier_health
  * PUT  /gatex/admin/auto-router/config          → { config, expected_version } → config, version, applied, warnings
  * POST /gatex/admin/auto-router/dry-run         → stateless simulation (Slice 4b)
+ * POST /gatex/admin/auto-router/diagnose        → 12 scenarios × 3 protocols matrix
  * GET  /gatex/admin/auto-router/catalog-models  → published models with a static protocol hint
  */
 import { http } from './http'
@@ -33,9 +34,6 @@ export type ConfigSource = 'yaml' | 'db' | 'force_off'
 /** classifier_health.status: unconfigured (no decision-service URL), unknown (cold cache), healthy, unhealthy. */
 export type ClassifierStatus = 'unconfigured' | 'unknown' | 'healthy' | 'unhealthy'
 
-/** sandbox_agent.reason: ready, disabled, no_llm, init_failed. */
-export type SandboxReason = 'ready' | 'disabled' | 'no_llm' | 'init_failed'
-
 /** autorouter/profile.go validation limits, mirrored for the form. */
 export const AUTO_ROUTER_LIMITS = {
   maxProfiles: 32,
@@ -62,14 +60,19 @@ export interface Profile {
   tier_overrides?: Partial<Record<Tier, string[]>>
   /** '' follows the global mode; 'shadow' observes this entry; 'active' serves it. */
   mode?: ProfileMode
-  /** This entry's shadow fallback; empty reuses the global one. */
-  shadow_fallback_model?: string
+  /** This entry's shadow fallbacks, tried in order; empty reuses the global list. */
+  shadow_fallback_models: string[]
+  /** Groups that serve real traffic while the entry observes (small-blast validation). */
+  canary_group_ids: number[]
+  /** Groups allowed to call this entry; empty allows every group. */
+  allowed_group_ids: number[]
 }
 
 /** The business-policy layer the platform administrator edits (DBConfig). */
 export interface AutoRouterConfig {
   mode: Mode
-  shadow_fallback_model: string | null
+  /** Shadow fallbacks, tried in order; empty falls back to the tier baseline pool. */
+  shadow_fallback_models: string[]
   expose_in_models_list: boolean | null
   allow_tier_fallback: boolean | null
   explicit_tier_fallback: boolean | null
@@ -90,18 +93,12 @@ export interface ClassifierHealth {
   error?: string
 }
 
-export interface SandboxAgentStatus {
-  enabled: boolean
-  reason: SandboxReason | string
-}
-
 export interface AutoRouterState {
   config: AutoRouterConfig
   source: ConfigSource
   version: number
   warnings: string[]
   classifier_health: ClassifierHealth
-  sandbox_agent: SandboxAgentStatus
 }
 
 export interface UpdateResult {
@@ -132,10 +129,12 @@ const poolOf = (pools: Partial<Record<Tier, string[]>> | null | undefined, tier:
   return Array.isArray(raw) ? [...raw] : []
 }
 
+const listOf = <T>(raw: T[] | null | undefined): T[] => (Array.isArray(raw) ? [...raw] : [])
+
 /** Fills the omitted fields so the form never reads undefined. */
 const normalConfig = (c: AutoRouterConfig | null | undefined): AutoRouterConfig => ({
   mode: c?.mode ?? 'off',
-  shadow_fallback_model: c?.shadow_fallback_model ?? null,
+  shadow_fallback_models: listOf(c?.shadow_fallback_models),
   expose_in_models_list: c?.expose_in_models_list ?? true,
   allow_tier_fallback: c?.allow_tier_fallback ?? true,
   explicit_tier_fallback: c?.explicit_tier_fallback ?? false,
@@ -150,7 +149,9 @@ const normalConfig = (c: AutoRouterConfig | null | undefined): AutoRouterConfig 
     ...p,
     tier_overrides: p.tier_overrides ?? {},
     mode: p.mode ?? '',
-    shadow_fallback_model: p.shadow_fallback_model ?? ''
+    shadow_fallback_models: listOf(p.shadow_fallback_models),
+    canary_group_ids: listOf(p.canary_group_ids),
+    allowed_group_ids: listOf(p.allowed_group_ids)
   }))
 })
 
@@ -161,14 +162,22 @@ export function effectiveProfileMode(config: Pick<AutoRouterConfig, 'mode'>, pro
   return config.mode
 }
 
-/** The fallback a shadow entry forwards to: its own when set, else the global one. */
-export function effectiveShadowFallback(
-  config: Pick<AutoRouterConfig, 'shadow_fallback_model'>,
-  profile: Pick<Profile, 'shadow_fallback_model'>
-): string {
-  const own = (profile.shadow_fallback_model ?? '').trim()
-  if (own) return own
-  return (config.shadow_fallback_model ?? '').trim()
+/**
+ * The fallbacks a shadow entry forwards to, in order: its own list first, then
+ * the global list. Blanks, auto aliases and duplicates are dropped; an empty
+ * result means the router falls back to the tier baseline pool.
+ */
+export function effectiveShadowFallbacks(
+  config: Pick<AutoRouterConfig, 'shadow_fallback_models'>,
+  profile: Pick<Profile, 'shadow_fallback_models'>
+): string[] {
+  const out: string[] = []
+  for (const raw of [...listOf(profile.shadow_fallback_models), ...listOf(config.shadow_fallback_models)]) {
+    const code = String(raw ?? '').trim()
+    if (!code || code === 'auto' || code.startsWith('auto:')) continue
+    if (!out.includes(code)) out.push(code)
+  }
+  return out
 }
 
 export async function getAutoRouterConfig(signal?: AbortSignal): Promise<AutoRouterState> {
@@ -178,8 +187,7 @@ export async function getAutoRouterConfig(signal?: AbortSignal): Promise<AutoRou
     source: state?.source ?? 'yaml',
     version: state?.version ?? 0,
     warnings: state?.warnings ?? [],
-    classifier_health: state?.classifier_health ?? { status: 'unknown' },
-    sandbox_agent: state?.sandbox_agent ?? { enabled: false, reason: 'disabled' }
+    classifier_health: state?.classifier_health ?? { status: 'unknown' }
   }
 }
 
@@ -212,6 +220,8 @@ export function parseWarning(w: string): { code: string; arg: string } {
 export const DRY_RUN_LIMITS = {
   prompt: 12 << 10,
   systemPrompt: 8 << 10,
+  messages: 32,
+  messageBytes: 8 << 10,
   draftConfig: 24 << 10
 } as const
 
@@ -219,7 +229,16 @@ export const ENDPOINTS = ['chat', 'messages', 'responses'] as const
 export type Endpoint = (typeof ENDPOINTS)[number]
 
 /** RejectReason of a candidate (autorouter/evaluator.go). */
-export const REJECT_REASONS = ['ok', 'not_in_allowlist', 'missing_explicit_composite_route', 'endpoint_incompatible', 'messages_dispatch_disabled'] as const
+export const REJECT_REASONS = [
+  'ok',
+  'not_in_allowlist',
+  'missing_explicit_composite_route',
+  'endpoint_incompatible',
+  'messages_dispatch_disabled',
+  'model_type_mismatch',
+  'context_window_exceeded',
+  'upstream_unhealthy'
+] as const
 export type RejectReason = (typeof REJECT_REASONS)[number]
 
 /** Decision path (autorouter/router.go): what produced the tier. */
@@ -244,10 +263,15 @@ export interface DryRunInput {
   endpoint: Endpoint
   prompt: string
   system_prompt?: string
+  /** Earlier turns, oldest first (≤ 32 messages, ≤ 8 KiB each). */
+  messages?: { role: string; content: string }[]
   user_id?: number
   has_tools?: boolean
+  tool_count?: number
   is_tool_turn?: boolean
   has_tool_error?: boolean
+  has_vision?: boolean
+  has_reasoning?: boolean
   use_classifier?: boolean
   mode_override?: Mode
   /** Replaces the saved business-policy layer for this simulation only (≤ 24 KiB). */
@@ -257,6 +281,9 @@ export interface DryRunInput {
 export interface DryRunStep1 {
   path: string
   reason: string
+  /** The decision path the router took before the shadow recorded it. */
+  shadow_path?: string
+  shadow_reason?: string
   tier?: Tier
   scores?: Record<string, number>
   degraded_reason?: string
@@ -266,8 +293,15 @@ export interface DryRunStep1 {
 export interface DryRunCandidate {
   code: string
   tiers?: Tier[]
+  /** 1-based position in the pool the router walked. */
+  priority?: number
+  /** Where the candidate came from: the entry's own override or the global pool. */
+  source?: 'override' | 'global' | string
   allowed: boolean
   reason: RejectReason
+  selected?: boolean
+  /** Skipped for observed upstream health, not by a hard rule. */
+  soft_skipped?: boolean
 }
 
 export interface DryRunShadow {
@@ -313,6 +347,124 @@ export async function dryRunAutoRouter(input: DryRunInput): Promise<DryRunResult
   }
 }
 
+/* ---- 12 场景 × 3 协议诊断矩阵 ---- */
+
+export interface DiagnoseInput {
+  group_id: number
+  model?: string
+  user_id?: number
+  draft_config?: unknown
+  use_classifier?: boolean
+}
+
+/** One cell of the matrix: one scenario run through one protocol. */
+export interface DiagnoseCell {
+  protocol: string
+  tier?: Tier
+  selected_model?: string
+  status: 'ok' | 'no_candidate' | 'error' | 'skipped' | string
+  error?: string
+  degraded_reason?: string
+  latency_ms: number
+}
+
+export interface DiagnoseScenario {
+  key: string
+  label: string
+  cells: DiagnoseCell[]
+}
+
+/** Tier distribution of the whole matrix; `none` counts calls with no candidate. */
+export interface DiagnoseTierCounts {
+  eco: number
+  balanced: number
+  quality: number
+  none: number
+}
+
+export interface DiagnoseCost {
+  /** Some models in the catalog carry no price: the estimate only covers the priced calls. */
+  price_incomplete: boolean
+  priced_calls: number
+  unpriced_calls: number
+  estimated_cost: number
+  baseline_cost: number
+  saving_ratio: number
+  currency?: string
+}
+
+export interface DiagnoseSummary {
+  scenarios: number
+  calls: number
+  risk_count: number
+  tier_counts: DiagnoseTierCounts
+  cost: DiagnoseCost
+}
+
+export interface DiagnoseResult {
+  mode: Mode
+  simulated_mode: Mode
+  generation: string
+  /** The request's draft_config was used. */
+  draft: boolean
+  model: string
+  protocols: string[]
+  matrix: DiagnoseScenario[]
+  summary: DiagnoseSummary
+  recommendations: string[]
+  warnings?: string[]
+}
+
+/** Runs the built-in 12 scenarios through Chat / Responses / Messages: stateless, nothing is recorded. */
+export async function diagnoseAutoRouter(input: DiagnoseInput): Promise<DiagnoseResult> {
+  const res = (await http.post<DiagnoseResult>(`${A}/diagnose`, input)).data
+  const tiers = res?.summary?.tier_counts
+  const cost = res?.summary?.cost
+  return {
+    mode: res?.mode ?? 'off',
+    simulated_mode: res?.simulated_mode ?? res?.mode ?? 'off',
+    generation: res?.generation ?? '',
+    draft: res?.draft ?? false,
+    model: res?.model ?? '',
+    protocols: res?.protocols ?? [],
+    matrix: (res?.matrix ?? []).map((s) => ({
+      key: s?.key ?? '',
+      label: s?.label ?? '',
+      cells: (s?.cells ?? []).map((c) => ({
+        protocol: c?.protocol ?? '',
+        tier: c?.tier,
+        selected_model: c?.selected_model,
+        status: c?.status ?? 'error',
+        error: c?.error,
+        degraded_reason: c?.degraded_reason,
+        latency_ms: c?.latency_ms ?? 0
+      }))
+    })),
+    summary: {
+      scenarios: res?.summary?.scenarios ?? 0,
+      calls: res?.summary?.calls ?? 0,
+      risk_count: res?.summary?.risk_count ?? 0,
+      tier_counts: {
+        eco: tiers?.eco ?? 0,
+        balanced: tiers?.balanced ?? 0,
+        quality: tiers?.quality ?? 0,
+        none: tiers?.none ?? 0
+      },
+      cost: {
+        price_incomplete: cost?.price_incomplete ?? false,
+        priced_calls: cost?.priced_calls ?? 0,
+        unpriced_calls: cost?.unpriced_calls ?? 0,
+        estimated_cost: cost?.estimated_cost ?? 0,
+        baseline_cost: cost?.baseline_cost ?? 0,
+        saving_ratio: cost?.saving_ratio ?? 0,
+        currency: cost?.currency
+      }
+    },
+    recommendations: res?.recommendations ?? [],
+    warnings: res?.warnings ?? []
+  }
+}
+
 /* ---- 影子观察（实例内存） ---- */
 
 export interface ShadowModelCount {
@@ -353,7 +505,8 @@ export interface ShadowSample {
 }
 
 export interface ShadowStats {
-  scope: string
+  /** cluster_redis: a shared Redis buffer; instance_memory: this instance's memory only. */
+  scope: 'cluster_redis' | 'instance_memory' | (string & {})
   capacity: number
   started_at: string
   summary: ShadowSummary

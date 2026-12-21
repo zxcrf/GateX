@@ -43,20 +43,16 @@
             <p class="text-caption text-fg-muted">{{ t('autoRouter.topology.shadowCardHint') }}</p>
           </div>
 
-          <div>
-            <label for="ar-shadow-fallback" class="gx-form-label">{{ t('autoRouter.topology.shadowCardFallback') }}</label>
-            <GxSelect
-              id="ar-shadow-fallback"
-              :model-value="shadowFallback"
+          <div class="space-y-1">
+            <span class="gx-form-label">{{ t('autoRouter.topology.shadowCardFallback') }}</span>
+            <OrderedModelPicker
+              :model-value="shadowFallbacks ?? []"
               :options="fallbackOptions"
-              :placeholder="t('autoRouter.topology.shadowCardFallbackPlaceholder')"
-              :searchable="true"
-              :creatable="true"
-              :clearable="true"
-              :error="!!fallbackError"
-              :aria-label="t('autoRouter.topology.shadowCardFallback')"
+              :placeholder="t('autoRouter.control.shadowFallbacksPlaceholder')"
+              :empty-label="t('autoRouter.control.shadowFallbacksEmpty')"
+              :hint="t('autoRouter.control.shadowFallbacksHint')"
               data-test="ar-shadow-fallback"
-              @update:model-value="setFallback"
+              @update:model-value="setFallbacks"
             />
             <p v-if="fallbackError" class="gx-form-error" data-test="ar-shadow-fallback-error">{{ fallbackError }}</p>
           </div>
@@ -97,9 +93,10 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { AutoRouterConfig, CatalogModel, Profile, ShadowStats, Tier } from '@/api/autoRouter'
-import { GxButton, GxSelect } from '@/components/base'
+import { GxButton } from '@/components/base'
 import AutoRouterProfiles from './AutoRouterProfiles.vue'
 import AutoRouterTopologyConnectors, { type ConnectorPath } from './AutoRouterTopologyConnectors.vue'
+import OrderedModelPicker from './OrderedModelPicker.vue'
 import TierPoolsPanel from './TierPoolsPanel.vue'
 import { catalogLabel } from './catalog'
 
@@ -115,8 +112,8 @@ const props = defineProps<{
   focusId: string
   focusState: 'off' | 'disabled' | 'active' | 'shadow'
   hitTiers: Tier[]
-  /** The effective shadow fallback of the focused entry. */
-  shadowFallback: string
+  /** The effective shadow fallbacks of the focused entry, in order. */
+  shadowFallbacks: string[]
   /** Tiers where the focused entry has a local tier_overrides pool. */
   overrideTiers: Tier[]
   maxProfiles: number
@@ -137,7 +134,7 @@ const emit = defineEmits<{
   (e: 'switch-shadow', profile: Profile): void
   (e: 'switch-active', profile: Profile): void
   (e: 'update:pools', pools: Partial<Record<Tier, string[]>>): void
-  (e: 'update:fallback', model: string): void
+  (e: 'update:fallbacks', value: string[]): void
   (e: 'open-shadow-observe', profile?: string): void
 }>()
 
@@ -174,15 +171,17 @@ const fallbackOptions = computed(() =>
 
 const fallbackError = computed(() => {
   if (props.focusState !== 'shadow') return ''
-  const fb = props.shadowFallback.trim()
-  if (!fb) return t('autoRouter.topology.shadowCardFallbackRequired')
-  if (fb === 'auto' || fb.startsWith('auto:')) return t('autoRouter.topology.shadowCardFallbackAuto')
+  // An empty list is valid: the router then falls back to the tier baseline pool.
+  const auto = (props.shadowFallbacks ?? []).some((code) => {
+    const value = String(code ?? '').trim()
+    return value === 'auto' || value.startsWith('auto:')
+  })
+  if (auto) return t('autoRouter.topology.shadowCardFallbackAuto')
   return ''
 })
 
-function setFallback(value: string | number | boolean | null): void {
-  const code = typeof value === 'string' ? value.trim() : ''
-  emit('update:fallback', code)
+function setFallbacks(value: string[]): void {
+  emit('update:fallbacks', value)
 }
 
 /** A cubic bezier from the entry's right edge to the target's left edge. */
@@ -256,7 +255,7 @@ function scheduleMeasure(): void {
 let observer: ResizeObserver | null = null
 
 watch(
-  () => [props.focusId, props.focusState, props.hitTiers.join(','), props.shadowFallback, props.advancedOpen, props.profiles.length] as const,
+  () => [props.focusId, props.focusState, props.hitTiers.join(','), (props.shadowFallbacks ?? []).join(','), props.advancedOpen, props.profiles.length] as const,
   scheduleMeasure
 )
 watch(

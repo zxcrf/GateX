@@ -9,6 +9,20 @@ import { $, $$, captureRequests, click, mountView, spyConsole, waitFor } from '.
 
 vi.setConfig({ testTimeout: 15000 })
 
+/** The mock API always answers `instance_memory`; the drawer's scope label is driven by this override. */
+const shadowScope = vi.hoisted(() => ({ value: 'instance_memory' as string }))
+
+vi.mock('@/api/autoRouter', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/autoRouter')>()
+  return {
+    ...actual,
+    getAutoRouterShadowStats: async (...args: Parameters<typeof actual.getAutoRouterShadowStats>) => ({
+      ...(await actual.getAutoRouterShadowStats(...args)),
+      scope: shadowScope.value
+    })
+  }
+})
+
 let cap: ReturnType<typeof captureRequests>
 let con: ReturnType<typeof spyConsole>
 
@@ -33,6 +47,7 @@ async function openShadowDrawer() {
 beforeEach(() => {
   useToast().clear()
   resetAutoRouterData()
+  shadowScope.value = 'instance_memory'
   con = spyConsole()
 })
 
@@ -67,7 +82,7 @@ describe('AutoRouter shadow observation', () => {
       const cfg = {
         ...state.config,
         profiles: state.config.profiles.map((p) =>
-          p.model_name === 'auto:eco' ? { ...p, mode: 'shadow' as const, shadow_fallback_model: 'gpt-4o' } : p
+          p.model_name === 'auto:eco' ? { ...p, mode: 'shadow' as const, shadow_fallback_models: ['gpt-4o'] } : p
         )
       }
       await putAutoRouterConfig(cfg, state.version)
@@ -80,7 +95,7 @@ describe('AutoRouter shadow observation', () => {
     await mount()
     await openShadowDrawer()
 
-    expect(text('[data-test=ar-shadow-subtitle]')).toContain('当前服务实例内存')
+    expect(text('[data-test=ar-shadow-subtitle]')).toContain('真实业务流量的影子判定结果')
     expect(text('[data-test=ar-shadow-subtitle]')).toContain('手动模拟不计入')
     expect(text('[data-test=ar-shadow-started-at]')).toContain('统计起始')
 
@@ -116,7 +131,7 @@ describe('AutoRouter shadow observation', () => {
       const cfg = {
         ...state.config,
         profiles: state.config.profiles.map((p) =>
-          p.model_name === 'auto:eco' ? { ...p, mode: 'shadow' as const, shadow_fallback_model: 'gpt-4o' } : p
+          p.model_name === 'auto:eco' ? { ...p, mode: 'shadow' as const, shadow_fallback_models: ['gpt-4o'] } : p
         )
       }
       await putAutoRouterConfig(cfg, state.version)
@@ -199,7 +214,7 @@ describe('AutoRouter shadow observation', () => {
       const cfg = {
         ...state.config,
         profiles: state.config.profiles.map((p) =>
-          p.model_name === 'auto:balanced' ? { ...p, mode: 'shadow' as const, shadow_fallback_model: 'gpt-4o' } : p
+          p.model_name === 'auto:balanced' ? { ...p, mode: 'shadow' as const, shadow_fallback_models: ['gpt-4o'] } : p
         )
       }
       await putAutoRouterConfig(cfg, state.version)
@@ -218,7 +233,7 @@ describe('AutoRouter shadow observation', () => {
       const cfg = {
         ...state.config,
         profiles: state.config.profiles.map((p) =>
-          p.model_name === 'auto:eco' ? { ...p, mode: 'shadow' as const, shadow_fallback_model: 'gpt-4o' } : p
+          p.model_name === 'auto:eco' ? { ...p, mode: 'shadow' as const, shadow_fallback_models: ['gpt-4o'] } : p
         )
       }
       await putAutoRouterConfig(cfg, state.version)
@@ -248,7 +263,8 @@ describe('AutoRouter shadow observation', () => {
     await mount()
     click($('[data-test=ar-mode-shadow]'))
     await flushPromises()
-    click(document.getElementById('ar-global-shadow'))
+    // 全局兜底已改为有序列表：选择器是 picker 内部的下拉。
+    click(document.getElementById('ar-global-shadow-add'))
     await waitFor(() => $$('[role=option]').length > 0)
     click($$('[role=option]').find((o) => o.textContent?.includes('GPT-4o')))
     await flushPromises()
@@ -266,9 +282,9 @@ describe('AutoRouter shadow observation', () => {
       const cfg = {
         ...state.config,
         mode: 'shadow' as const,
-        shadow_fallback_model: 'gpt-4o',
+        shadow_fallback_models: ['gpt-4o'],
         profiles: state.config.profiles.map((p) =>
-          p.model_name === 'auto:eco' ? { ...p, mode: 'shadow' as const, shadow_fallback_model: 'gpt-4o' } : p
+          p.model_name === 'auto:eco' ? { ...p, mode: 'shadow' as const, shadow_fallback_models: ['gpt-4o'] } : p
         )
       }
       await putAutoRouterConfig(cfg, state.version)
@@ -306,5 +322,19 @@ describe('AutoRouter shadow observation', () => {
     const stats = await getAutoRouterShadowStats()
     expect(stats.capacity).toBe(500)
     expect(stats.recent.length).toBeGreaterThan(0)
+  })
+
+  it('labels the sample scope from the backend and switches the explanation with it', async () => {
+    await mount()
+    await openShadowDrawer()
+    expect(text('[data-test=ar-shadow-scope]')).toBe('当前服务实例内存（降级模式）')
+    expect(text('[data-test=ar-shadow-scope-hint]')).toContain('重启后清零')
+    // 页头不再写死单实例口径，副标题保持通用。
+    expect(text('[data-test=ar-shadow-subtitle]')).not.toContain('实例内存')
+
+    shadowScope.value = 'cluster_redis'
+    click($('[data-test=ar-shadow-refresh]'))
+    await waitFor(() => text('[data-test=ar-shadow-scope]') === '集群共享（Redis）')
+    expect(text('[data-test=ar-shadow-scope-hint]')).toContain('多副本')
   })
 })

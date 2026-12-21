@@ -21,11 +21,24 @@ function heuristicTag(tag: string, { t, te }: DryRunReasonTranslator): string {
 }
 
 /**
+ * Turns a decision path (`step1.path`, and the pre-shadow `step1.shadow_path`) into its label.
+ * The same mapping serves both: the shadow path is a normal path, recorded before the rewrite.
+ * Unknown paths are returned verbatim.
+ */
+export function translateDryRunPath(path: string | undefined, tr: DryRunReasonTranslator): string {
+  const raw = (path ?? '').trim()
+  if (!raw) return ''
+  const key = `autoRouter.sandbox.dryRun.path.${raw}`
+  return tr.te(key) ? tr.t(key) : raw
+}
+
+/**
  * Turns the router's internal decision reason into a human sentence.
  *
  * `tier_fallback:<from>-><to>` is parsed by pattern so any tier pair works;
  * `sticky_reselect:` wraps another reason; `heuristic:<tags>` lists the
- * heuristic signals. Unknown codes are returned verbatim.
+ * heuristic signals. A bare decision path (the shadow rewrite records the path
+ * as its reason) reads as that path; unknown codes are returned verbatim.
  */
 export function translateDryRunReason(reason: string | undefined, tr: DryRunReasonTranslator): string {
   const raw = (reason ?? '').trim()
@@ -59,7 +72,8 @@ export function translateDryRunReason(reason: string | undefined, tr: DryRunReas
   }
 
   const key = `autoRouter.sandbox.dryRun.reason.${raw}`
-  return tr.te(key) ? tr.t(key) : raw
+  if (tr.te(key)) return tr.t(key)
+  return translateDryRunPath(raw, tr) || raw
 }
 
 /** Turns the classifier degradation code into a human sentence; unknown codes stay verbatim. */

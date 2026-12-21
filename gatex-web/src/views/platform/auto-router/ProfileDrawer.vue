@@ -156,21 +156,17 @@
         </div>
 
         <div v-if="form.mode === 'shadow'" class="mt-4">
-          <label for="ar-fallback" class="gx-form-label">{{ t('autoRouter.drawer.fallback') }}</label>
-          <GxSelect
-            id="ar-fallback"
-            :model-value="form.shadow_fallback_model"
+          <label class="gx-form-label">{{ t('autoRouter.drawer.fallback') }}</label>
+          <OrderedModelPicker
+            :model-value="form.shadow_fallback_models"
             :options="fallbackOptions"
             :placeholder="t('autoRouter.drawer.fallbackPlaceholder')"
-            :searchable="true"
-            :creatable="true"
-            :error="!!fallbackError"
-            :aria-label="t('autoRouter.drawer.fallback')"
-            data-test="ar-form-fallback"
-            @update:model-value="setFallback"
+            :empty-label="t('autoRouter.drawer.fallbackEmpty')"
+            :hint="t('autoRouter.drawer.fallbackHint')"
+            data-test="ar-fallback"
+            @update:model-value="(v) => (form.shadow_fallback_models = v)"
           />
-          <p v-if="fallbackError" class="gx-form-error" data-test="ar-form-fallback-error">{{ fallbackError }}</p>
-          <p v-else class="mt-1 text-caption text-fg-muted">{{ t('autoRouter.drawer.fallbackHint') }}</p>
+          <p v-if="fallbackError" class="gx-form-error" data-test="ar-fallback-error">{{ fallbackError }}</p>
         </div>
       </DrawerSection>
 
@@ -257,6 +253,43 @@
               </div>
             </div>
           </div>
+
+          <div class="space-y-3 border-t border-border pt-3">
+            <GxAlert v-if="groupsFailed" type="warning" data-test="ar-groups-fallback">
+              {{ t('autoRouter.drawer.groupsLoadFailed') }}
+            </GxAlert>
+
+            <div>
+              <h4 class="gx-form-label">{{ t('autoRouter.drawer.canaryGroups') }}</h4>
+              <GroupIdPicker
+                :model-value="form.canary_group_ids"
+                :options="groupOptions"
+                :placeholder="t('autoRouter.drawer.canaryGroupsPlaceholder')"
+                :empty-label="t('autoRouter.drawer.canaryGroupsEmpty')"
+                :hint="t('autoRouter.drawer.canaryGroupsHint')"
+                :creatable-prefix="t('autoRouter.drawer.canaryGroupsCreatable')"
+                data-test="ar-canary-groups"
+                @update:model-value="(v) => (form.canary_group_ids = v)"
+              />
+            </div>
+
+            <div>
+              <h4 class="gx-form-label">{{ t('autoRouter.drawer.allowedGroups') }}</h4>
+              <p v-if="allowedGroupsBuiltin" class="text-caption text-fg-muted" data-test="ar-allowed-groups-builtin">
+                {{ t('autoRouter.drawer.allowedGroupsBuiltin') }}
+              </p>
+              <GroupIdPicker
+                v-else
+                :model-value="form.allowed_group_ids"
+                :options="groupOptions"
+                :placeholder="t('autoRouter.drawer.allowedGroupsPlaceholder')"
+                :empty-label="t('autoRouter.drawer.allowedGroupsEmpty')"
+                :hint="t('autoRouter.drawer.allowedGroupsHint')"
+                data-test="ar-allowed-groups"
+                @update:model-value="(v) => (form.allowed_group_ids = v)"
+              />
+            </div>
+          </div>
         </div>
       </div>
     </form>
@@ -280,7 +313,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   AUTO_ROUTER_LIMITS,
@@ -295,10 +328,13 @@ import {
   type RoutingMode,
   type Tier
 } from '@/api/autoRouter'
-import { GxButton, GxConfirmDialog, GxDrawer, GxInput, GxSelect, GxTag, GxTextArea, GxToggle } from '@/components/base'
+import { getAvailableGroups } from '@/api/groups'
+import { GxAlert, GxButton, GxConfirmDialog, GxDrawer, GxInput, GxSelect, GxTag, GxTextArea, GxToggle } from '@/components/base'
 import { DrawerSection } from '@/components/house'
 import { GxIcon } from '@/components/icons'
 import { catalogLabel } from './catalog'
+import GroupIdPicker from './GroupIdPicker.vue'
+import OrderedModelPicker from './OrderedModelPicker.vue'
 
 /**
  * 一个对外入口的新建 / 编辑抽屉。只产出 Profile 对象交给页面写进草稿，不直接落库。
@@ -313,7 +349,8 @@ const props = defineProps<{
   globalBias: BiasPreset
   /** 全局生效方式与兜底模型，用于「跟随全局」提示与局部影子校验。 */
   globalMode: Mode
-  globalFallback: string
+  /** 全局影子兜底列表；本入口留空时复用，校验 auto 系列时一并检查。 */
+  globalFallbacks: string[]
   catalog: CatalogModel[]
 }>()
 
@@ -335,7 +372,9 @@ interface ProfileForm {
   tool_error_upgrade: boolean
   tier_overrides: Record<Tier, string[]>
   mode: ProfileMode
-  shadow_fallback_model: string
+  shadow_fallback_models: string[]
+  canary_group_ids: number[]
+  allowed_group_ids: number[]
 }
 
 const maxPoolModels = AUTO_ROUTER_LIMITS.maxPoolModels
@@ -354,7 +393,9 @@ const blankForm = (): ProfileForm => ({
   tool_error_upgrade: true,
   tier_overrides: { eco: [], balanced: [], quality: [] },
   mode: '',
-  shadow_fallback_model: ''
+  shadow_fallback_models: [],
+  canary_group_ids: [],
+  allowed_group_ids: []
 })
 
 const formFrom = (p: Profile): ProfileForm => ({
@@ -377,12 +418,14 @@ const formFrom = (p: Profile): ProfileForm => ({
     quality: [...(p.tier_overrides?.quality ?? [])]
   },
   mode: p.mode === 'shadow' || p.mode === 'active' ? p.mode : '',
-  shadow_fallback_model: p.shadow_fallback_model ?? ''
+  shadow_fallback_models: [...(p.shadow_fallback_models ?? [])],
+  canary_group_ids: [...(p.canary_group_ids ?? [])],
+  allowed_group_ids: [...(p.allowed_group_ids ?? [])]
 })
 
 const form = reactive<ProfileForm>(blankForm())
 let initial = ''
-const errors = ref<{ id?: 'slug' | 'duplicate'; range?: boolean; fallback?: 'required' | 'auto' }>({})
+const errors = ref<{ id?: 'slug' | 'duplicate'; range?: boolean; fallback?: 'auto' }>({})
 const confirmDiscard = ref(false)
 const advancedOpen = ref(false)
 
@@ -393,6 +436,9 @@ const modelName = computed(() => {
   const id = form.id.trim()
   return id ? `auto:${id}` : ''
 })
+
+/** 主入口 auto 对所有分组开放，因此不渲染可用分组选择器。 */
+const allowedGroupsBuiltin = computed(() => builtin.value || modelName.value === 'auto')
 
 const modeOptions = computed(() => ROUTING_MODES.map((value) => ({ value, label: t(`autoRouter.drawer.routingMode${value === 'dynamic' ? 'Dynamic' : 'Fixed'}`) })))
 const tierOptions = computed(() => TIERS.map((value) => ({ value, label: t(`autoRouter.step1.tier.${value}`) })))
@@ -419,9 +465,22 @@ const idError = computed(() => {
 })
 
 const fallbackError = computed(() => {
-  if (errors.value.fallback === 'required') return t('autoRouter.drawer.fallbackRequired')
   if (errors.value.fallback === 'auto') return t('autoRouter.drawer.fallbackAuto')
   return undefined
+})
+
+/** 可选分组列表；加载失败时退化为空列表，操作员仍可直接输入分组 ID。 */
+const groups = ref<Array<{ id: number; name: string }>>([])
+const groupsFailed = ref(false)
+const groupOptions = computed(() => groups.value)
+
+onMounted(async () => {
+  try {
+    const list = await getAvailableGroups()
+    groups.value = list.map((g) => ({ id: g.id, name: g.name }))
+  } catch {
+    groupsFailed.value = true
+  }
 })
 
 const snapshot = (): string => JSON.stringify(form)
@@ -463,10 +522,6 @@ function setBias(value: string | number | boolean | null): void {
   form.bias = value === 'cost' || value === 'balanced' || value === 'quality' ? value : ''
 }
 
-function setFallback(value: string | number | boolean | null): void {
-  form.shadow_fallback_model = typeof value === 'string' ? value.trim() : ''
-}
-
 function tierOf(value: string | number | boolean | null): Tier {
   return value === 'eco' || value === 'balanced' || value === 'quality' ? value : 'balanced'
 }
@@ -488,7 +543,7 @@ function removeOverride(tier: Tier, index: number): void {
 }
 
 function validate(): boolean {
-  const e: { id?: 'slug' | 'duplicate'; range?: boolean; fallback?: 'required' | 'auto' } = {}
+  const e: { id?: 'slug' | 'duplicate'; range?: boolean; fallback?: 'auto' } = {}
   if (!props.editing) {
     const id = form.id.trim()
     if (!AUTO_ROUTER_LIMITS.profileSlugRe.test(id)) e.id = 'slug'
@@ -500,11 +555,11 @@ function validate(): boolean {
     if (TIERS.indexOf(min) > TIERS.indexOf(max)) e.range = true
   }
   if (form.mode === 'shadow') {
-    const own = form.shadow_fallback_model.trim()
-    const global = props.globalFallback.trim()
-    if (own && (own === 'auto' || own.startsWith('auto:'))) e.fallback = 'auto'
-    else if (!own && !global) e.fallback = 'required'
-    else if (!own && (global === 'auto' || global.startsWith('auto:'))) e.fallback = 'auto'
+    // 兜底列表允许留空（留空复用全局列表，全局也空则回退到档位池），
+    // 但生效列表里不能出现 auto 系列，否则影子流量会转给自身。
+    const isAuto = (code: string) => code === 'auto' || code.startsWith('auto:')
+    const effective = form.shadow_fallback_models.length ? form.shadow_fallback_models : props.globalFallbacks
+    if (effective.some(isAuto)) e.fallback = 'auto'
   }
   errors.value = e
   return !e.id && !e.range && !e.fallback
@@ -533,7 +588,10 @@ function submit(): void {
     tool_error_upgrade: form.tool_error_upgrade,
     tier_overrides: overrides,
     mode: form.mode,
-    shadow_fallback_model: form.mode === 'shadow' ? form.shadow_fallback_model.trim() : ''
+    shadow_fallback_models: [...form.shadow_fallback_models],
+    canary_group_ids: [...form.canary_group_ids],
+    // 主入口 auto 固定不限制分组。
+    allowed_group_ids: allowedGroupsBuiltin.value ? [] : [...form.allowed_group_ids]
   })
 }
 

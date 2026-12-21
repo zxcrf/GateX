@@ -1,7 +1,13 @@
 <template>
   <GxDrawer :show="show" :title="t('autoRouter.shadowObserve.title')" :width="960" :close-on-click-outside="false" @close="emit('close')">
     <div class="space-y-4" data-test="ar-shadow-observe-drawer">
-      <p class="text-caption text-fg-muted" data-test="ar-shadow-subtitle">{{ t('autoRouter.shadowObserve.subtitle') }}</p>
+      <div class="space-y-1">
+        <div class="flex flex-wrap items-center gap-2">
+          <p class="text-caption text-fg-muted" data-test="ar-shadow-subtitle">{{ t('autoRouter.shadowObserve.subtitle') }}</p>
+          <GxTag v-if="scopeInfo" :tone="scopeInfo.tone" data-test="ar-shadow-scope">{{ scopeInfo.label }}</GxTag>
+        </div>
+        <p v-if="scopeInfo" class="text-caption text-fg-muted" data-test="ar-shadow-scope-hint">{{ scopeInfo.hint }}</p>
+      </div>
 
       <div class="flex flex-wrap items-end gap-3">
         <div class="min-w-[220px] flex-1">
@@ -217,11 +223,11 @@
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { TIERS, effectiveProfileMode, type Mode, type Profile, type ShadowStats, type Tier } from '@/api/autoRouter'
-import { GxAlert, GxButton, GxConfirmDialog, GxDrawer, GxEmptyState, GxSelect, GxSpinner, GxStatCard, GxToggle } from '@/components/base'
+import { GxAlert, GxButton, GxConfirmDialog, GxDrawer, GxEmptyState, GxSelect, GxSpinner, GxStatCard, GxTag, GxToggle } from '@/components/base'
 import { translateDegradedReason, translateDryRunReason } from './dryRunReason'
 
 /**
- * 影子观察结果抽屉：只读展示当前实例内存中的真实影子流量统计与最近样本。
+ * 影子观察结果抽屉：只读展示真实影子流量统计与最近样本，样本来源（集群共享 / 单实例内存）由后端 scope 决定。
  * 数据由父页面拉取；本组件负责筛选、展示、清空确认与两个收口动作。
  */
 const props = defineProps<{
@@ -283,6 +289,15 @@ const tierOptions = computed(() => [
 ])
 
 const hasData = computed(() => (props.stats?.summary.total ?? 0) > 0)
+
+/** 样本来源徽标：只有拿到统计时才知道 scope，加载与失败阶段不展示。 */
+const scopeInfo = computed(() => {
+  const scope = props.stats?.scope
+  if (!scope) return null
+  return scope === 'cluster_redis'
+    ? { tone: 'brand' as const, label: t('autoRouter.shadowObserve.scope.cluster'), hint: t('autoRouter.shadowObserve.scope.clusterHint') }
+    : { tone: 'warning' as const, label: t('autoRouter.shadowObserve.scope.instance'), hint: t('autoRouter.shadowObserve.scope.instanceHint') }
+})
 
 const tierRows = computed(() => {
   const total = props.stats?.summary.total ?? 0

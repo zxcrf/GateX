@@ -1,14 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import { cleanup } from '@/components/base/__tests__/real'
-import * as tokenRefresh from '@/api/tokenRefresh'
-import * as storage from '@/session/storage'
 import { setMockFault } from '@/api/mock'
-import { resetAutoRouterData, setMockAutoRouterCatalog, setMockAutoRouterState } from '@/api/mock/autoRouterData'
+import { resetAutoRouterData, setMockAutoRouterCatalog } from '@/api/mock/autoRouterData'
 import { getAutoRouterConfig, putAutoRouterConfig } from '@/api/autoRouter'
 import { i18n } from '@/i18n'
 import AutoRouterView from '../AutoRouterView.vue'
-import { translateDegradedReason, translateDryRunReason } from '../auto-router/dryRunReason'
+import { translateDegradedReason, translateDryRunPath, translateDryRunReason } from '../auto-router/dryRunReason'
 import { $, $$, captureRequests, click, mountView, pickOption, setInput, spyConsole, waitFor } from '../../team/__tests__/helpers'
 
 vi.setConfig({ testTimeout: 15000 })
@@ -38,13 +36,46 @@ async function openMore() {
   await flushPromises()
 }
 
-async function openAgentTab() {
-  click($('[data-test=ar-sandbox-tab-agent]'))
-  await flushPromises()
-}
-
 function fillDryRun(prompt = 'hello') {
   setInput($('[data-test=ar-run-prompt] textarea') as HTMLTextAreaElement, prompt)
+}
+
+/**
+ * Answer the next dry-run with a crafted backend response, so a test can pin the
+ * Slice-3 shapes (shadow path, candidate priority / source / soft skip) the mock
+ * backend only produces for its own scenarios.
+ */
+function mockDryRun(
+  steps: {
+    step1?: Record<string, unknown>
+    step2?: Array<Record<string, unknown>>
+    step3?: Record<string, unknown>
+    warnings?: string[]
+  } = {}
+) {
+  setMockFault({
+    method: 'POST',
+    path: '/gatex/admin/auto-router/dry-run',
+    status: 200,
+    times: 1,
+    body: {
+      code: 0,
+      message: 'success',
+      data: {
+        mode: 'active',
+        simulated_mode: 'active',
+        generation: 'mock-test',
+        draft: false,
+        public_group_projected: false,
+        steps: {
+          step1: { path: 'heuristic', reason: 'heuristic:simple', tier: 'balanced', latency_ms: 1.2, ...steps.step1 },
+          step2: steps.step2 ?? [],
+          step3: { profile: 'auto', selected_model: '', tier: 'balanced', reason: 'ok', ...steps.step3 }
+        },
+        warnings: steps.warnings ?? []
+      }
+    }
+  })
 }
 
 /** Pick a group by its option label, or type a numeric id when it is not in the list. */
@@ -61,13 +92,11 @@ async function selectGroup(id: string) {
 
 beforeEach(() => {
   resetAutoRouterData()
-  delete (window as unknown as { AgentKit?: unknown }).AgentKit
   con = spyConsole()
 })
 
 afterEach(() => {
   cap?.stop()
-  delete (window as unknown as { AgentKit?: unknown }).AgentKit
   vi.restoreAllMocks()
   const leaked = con.leaked()
   con.restore()
@@ -139,7 +168,7 @@ describe('AutoRouter sandbox · Tab A (dry-run)', () => {
   it('shows the shadow comparison when the mode override is shadow', async () => {
     await mount(async () => {
       const state = await getAutoRouterConfig()
-      const cfg = { ...state.config, shadow_fallback_model: 'gpt-4o' }
+      const cfg = { ...state.config, shadow_fallback_models: ['gpt-4o'] }
       await putAutoRouterConfig(cfg, state.version)
     })
     await openSandbox()
@@ -163,7 +192,7 @@ describe('AutoRouter sandbox · Tab A (dry-run)', () => {
       const state = await getAutoRouterConfig()
       const cfg = {
         ...state.config,
-        profiles: state.config.profiles.map((p) => (p.model_name === 'auto' ? { ...p, mode: 'shadow' as const, shadow_fallback_model: 'gpt-4o' } : p))
+        profiles: state.config.profiles.map((p) => (p.model_name === 'auto' ? { ...p, mode: 'shadow' as const, shadow_fallback_models: ['gpt-4o'] } : p))
       }
       await putAutoRouterConfig(cfg, state.version)
     })
@@ -196,16 +225,19 @@ describe('AutoRouter sandbox · Tab A (dry-run)', () => {
     expect($$('[data-test=ar-run-warnings] li')).toHaveLength(1)
   })
 
-  it('hides the Anthropic hint in the dry-run result when the catalog has no Anthropic model', async () => {
+  it('renders the Anthropic hint the backend sends, whatever the catalog holds', async () => {
     await mount(async () => {
       setMockAutoRouterCatalog([{ code: 'gpt-4o', platform: 'openai', supported_protocols: ['chat', 'responses'] }])
     })
     await openSandbox()
     fillDryRun()
     await flushPromises()
+    mockDryRun({ warnings: ['pool_missing_anthropic:eco'] })
     click($('[data-test=ar-run-submit]'))
     await waitFor(() => !!$('[data-test=ar-run-result]'))
-    expect($('[data-test=ar-run-warnings]')).toBeNull()
+    // Suppressing the hint for an OpenAI-only catalog is the backend's job (autorouter/warnings.go);
+    // the console renders the warnings it is given.
+    expect(text('[data-test=ar-run-warnings]')).toContain('未配置 Claude（Anthropic 协议）模型')
   })
 
   it('refuses an empty group or prompt without calling the API', async () => {
@@ -235,7 +267,7 @@ describe('AutoRouter sandbox · Tab A (dry-run)', () => {
   it('shows the actual forward and the simulated suggestion side by side in the conclusion card', async () => {
     await mount(async () => {
       const state = await getAutoRouterConfig()
-      const cfg = { ...state.config, shadow_fallback_model: 'claude-opus-4-1' }
+      const cfg = { ...state.config, shadow_fallback_models: ['claude-opus-4-1'] }
       await putAutoRouterConfig(cfg, state.version)
     })
     await openSandbox()
@@ -290,7 +322,7 @@ describe('AutoRouter sandbox · Tab A (dry-run)', () => {
 
   it('falls back to a manual group id when the group list fails to load', async () => {
     await mount(async () => {
-      setMockFault({ method: 'GET', path: '/groups/available', status: 500, body: { code: 500, message: 'boom' }, times: 1 })
+      setMockFault({ method: 'GET', path: '/groups/available', status: 500, body: { code: 500, message: 'boom' } })
     })
     await openSandbox()
     await waitFor(() => !!$('[data-test=ar-run-group-fallback]'))
@@ -350,6 +382,139 @@ describe('AutoRouter sandbox · Tab A (dry-run)', () => {
     await flushPromises()
     expect(text('[data-test=ar-run-mode-override]')).toContain('影子观察')
   })
+
+  it('sends the history turns in order before the current prompt', async () => {
+    await mount()
+    await openSandbox()
+    await openMore()
+    fillDryRun('latest turn')
+    click($('[data-test=ar-run-message-add]'))
+    await flushPromises()
+    click($('[data-test=ar-run-message-add]'))
+    await flushPromises()
+
+    const roles = $$('[data-test=ar-run-message-role]')
+    const contents = $$('[data-test=ar-run-message-content]')
+    expect(roles).toHaveLength(2)
+    expect(contents).toHaveLength(2)
+    setInput(contents[0].querySelector('textarea'), 'first turn')
+    setInput(contents[1].querySelector('textarea'), 'second turn')
+    await flushPromises()
+
+    click($('[data-test=ar-run-submit]'))
+    await waitFor(() => !!$('[data-test=ar-run-result]'))
+    const body = cap.where('POST', '/auto-router/dry-run')[0].body as {
+      messages: Array<{ role: string; content: string }>
+      prompt: string
+    }
+    expect(body.messages).toEqual([
+      { role: 'user', content: 'first turn' },
+      { role: 'user', content: 'second turn' }
+    ])
+    expect(body.prompt).toBe('latest turn')
+  })
+
+  it('refuses an empty history turn without calling the API', async () => {
+    await mount()
+    await openSandbox()
+    await openMore()
+    fillDryRun()
+    click($('[data-test=ar-run-message-add]'))
+    await flushPromises()
+
+    click($('[data-test=ar-run-submit]'))
+    await waitFor(() => !!$('[data-test=ar-run-messages-error]'))
+    expect(text('[data-test=ar-run-messages-error]')).toBe('对话内容不能为空')
+    expect(cap.where('POST', '/auto-router/dry-run')).toHaveLength(0)
+  })
+
+  it('sends tool_count with the tools switch and refuses an out-of-range count', async () => {
+    await mount()
+    await openSandbox()
+    await openMore()
+    fillDryRun()
+    click($('[data-test=ar-run-has-tools]'))
+    await flushPromises()
+    setInput($('[data-test=ar-run-tool-count]') as HTMLInputElement, '20')
+    await flushPromises()
+
+    click($('[data-test=ar-run-submit]'))
+    await waitFor(() => !!$('[data-test=ar-run-result]'))
+    expect(cap.where('POST', '/auto-router/dry-run')[0].body).toMatchObject({ has_tools: true, tool_count: 20 })
+
+    setInput($('[data-test=ar-run-tool-count]') as HTMLInputElement, '65')
+    await flushPromises()
+    click($('[data-test=ar-run-submit]'))
+    await waitFor(() => !!$('[data-test=ar-run-tool-count-error]'))
+    expect(text('[data-test=ar-run-tool-count-error]')).toContain('64')
+    expect(cap.where('POST', '/auto-router/dry-run')).toHaveLength(1)
+  })
+
+  it('sends has_vision and has_reasoning only when switched on', async () => {
+    await mount()
+    await openSandbox()
+    await openMore()
+    fillDryRun()
+
+    click($('[data-test=ar-run-submit]'))
+    await waitFor(() => !!$('[data-test=ar-run-result]'))
+    const off = cap.where('POST', '/auto-router/dry-run')[0].body as Record<string, unknown>
+    expect(off).not.toHaveProperty('has_vision')
+    expect(off).not.toHaveProperty('has_reasoning')
+
+    click($('[data-test=ar-run-has-vision]'))
+    await flushPromises()
+    click($('[data-test=ar-run-has-reasoning]'))
+    await flushPromises()
+    click($('[data-test=ar-run-submit]'))
+    await waitFor(() => cap.where('POST', '/auto-router/dry-run').length === 2)
+    const on = cap.where('POST', '/auto-router/dry-run')[1].body as Record<string, unknown>
+    expect(on.has_vision).toBe(true)
+    expect(on.has_reasoning).toBe(true)
+  })
+
+  it('shows the pre-shadow path and reason in Step 1', async () => {
+    await mount()
+    await openSandbox()
+    fillDryRun()
+    mockDryRun({
+      step1: { path: 'shadow', reason: 'explicit_tier', shadow_path: 'heuristic', shadow_reason: 'heuristic:medium' },
+      step3: { selected_model: 'gpt-4o' }
+    })
+
+    click($('[data-test=ar-run-submit]'))
+    await waitFor(() => !!$('[data-test=ar-run-result]'))
+    expect(text('[data-test=ar-run-shadow-path]')).toBe('启发式规则')
+    expect(text('[data-test=ar-run-shadow-reason]')).toBe('启发式规则（中等长度文本）')
+    expect(text('[data-test=ar-run-shadow-reason]')).not.toContain('heuristic:')
+  })
+
+  it('renders the backend candidate order with its source, hit and soft skip', async () => {
+    await mount()
+    await openSandbox()
+    fillDryRun()
+    mockDryRun({
+      step2: [
+        { code: 'bal-1', priority: 1, source: 'override', allowed: true, reason: 'ok' },
+        { code: 'bal-2', priority: 2, source: 'global', allowed: true, reason: 'ok', soft_skipped: true },
+        { code: 'bal-3', priority: 3, source: 'global', allowed: false, reason: 'model_type_mismatch' }
+      ],
+      step3: { selected_model: 'bal-1' }
+    })
+
+    click($('[data-test=ar-run-submit]'))
+    await waitFor(() => !!$('[data-test=ar-run-result]'))
+    const rows = $$('[data-test=ar-run-candidate]')
+    expect(rows).toHaveLength(3)
+    expect(rows.map((r) => r.querySelector('[data-test=ar-run-candidate-code]')?.textContent)).toEqual(['bal-1', 'bal-2', 'bal-3'])
+    expect(rows.map((r) => r.querySelector('[data-test=ar-run-candidate-rank]')?.textContent)).toEqual(['1', '2', '3'])
+    expect(rows[0].querySelector('[data-test=ar-run-candidate-selected]')?.textContent?.trim()).toBe('最终命中')
+    expect(rows[0].querySelector('[data-test=ar-run-candidate-source]')?.textContent?.trim()).toBe('入口覆盖')
+    expect(rows[1].querySelector('[data-test=ar-run-candidate-source]')?.textContent?.trim()).toBe('全局池')
+    expect(rows[1].querySelector('[data-test=ar-run-candidate-soft-skipped]')?.textContent?.trim()).toBe('健康度软跳过')
+    expect(rows[1].textContent).not.toContain('未采用')
+    expect(rows[2].textContent).toContain('非对话类模型（能力不匹配）')
+  })
 })
 
 describe('dry-run reason translation', () => {
@@ -371,145 +536,12 @@ describe('dry-run reason translation', () => {
     expect(translateDegradedReason('classifier_timeout', tr)).toContain('分类服务超时')
     expect(translateDegradedReason('mystery', tr)).toBe('mystery')
   })
-})
 
-describe('AutoRouter sandbox · Tab B (agent)', () => {
-  it('explains a disabled sandbox and never loads embed.js', async () => {
-    await mount()
-    await openSandbox()
-    await openAgentTab()
-    expect($('[data-test=ar-agent-disabled]')).not.toBeNull()
-    expect(text('[data-test=ar-agent-reason]')).toContain('sandbox_agent.enabled=false')
-    expect(document.querySelector('script[src*="sandbox-agent/embed.js"]')).toBeNull()
-  })
-
-  it('mounts the widget with a compact summary and destroys it on close', async () => {
-    let opts: Record<string, unknown> | null = null
-    const destroy = vi.fn()
-    const setContext = vi.fn()
-    ;(window as unknown as { AgentKit?: unknown }).AgentKit = {
-      mountInline: vi.fn((_el: HTMLElement, o: Record<string, unknown>) => {
-        opts = o
-        return { setToken: vi.fn(), setContext, destroy }
-      })
-    }
-    await mount(async () => {
-      setMockAutoRouterState({ sandbox_agent: { enabled: true, reason: 'ready' } })
-    })
-    await openSandbox()
-    await openAgentTab()
-    await waitFor(() => opts !== null)
-
-    expect(opts).toMatchObject({
-      baseUrl: '/api/v1/gatex/auto-router/sandbox-agent',
-      layout: 'compact'
-    })
-    expect(typeof opts!.token).toBe('string')
-    const ctx = opts!.context as Record<string, unknown>
-    expect(ctx).toMatchObject({ page: 'auto-router', mode: 'active', profiles: 4 })
-    expect(typeof ctx.profiles).toBe('number')
-    expect(JSON.stringify(ctx).length).toBeLessThan(400)
-    expect($('[data-test=ar-agent-container]')).not.toBeNull()
-
-    // Closing the drawer tears the widget down.
-    click($('.drawer-header .overlay-close'))
-    await flushPromises()
-    expect(destroy).toHaveBeenCalledTimes(1)
-  })
-
-  it('shows a retryable error when embed.js fails to load', async () => {
-    const createElement = document.createElement.bind(document)
-    const appendChild = document.head.appendChild.bind(document.head)
-    vi.spyOn(document, 'createElement').mockImplementation(((tag: string) => {
-      if (tag === 'script') {
-        const el = createElement('script')
-        return el
-      }
-      return createElement(tag)
-    }) as typeof document.createElement)
-    vi.spyOn(document.head, 'appendChild').mockImplementation(((node: Node) => {
-      if (node instanceof HTMLScriptElement) {
-        node.onerror?.(new Event('error'))
-        return node
-      }
-      return appendChild(node)
-    }) as typeof document.head.appendChild)
-
-    await mount(async () => {
-      setMockAutoRouterState({ sandbox_agent: { enabled: true, reason: 'ready' } })
-    })
-    await openSandbox()
-    await openAgentTab()
-    await waitFor(() => !!$('[data-test=ar-agent-error]'))
-    expect(text('[data-test=ar-agent-error]')).toContain('调优助手加载失败')
-
-    // Retry after the script becomes available.
-    vi.restoreAllMocks()
-    ;(window as unknown as { AgentKit?: unknown }).AgentKit = {
-      mountInline: vi.fn(() => ({ setToken: vi.fn(), destroy: vi.fn() }))
-    }
-    click($('[data-test=ar-agent-retry]'))
-    await waitFor(() => !!$('[data-test=ar-agent-container]'))
-  })
-
-  it('the assistant context follows the dry-run selection', async () => {
-    let opts: Record<string, unknown> | null = null
-    const setContext = vi.fn()
-    ;(window as unknown as { AgentKit?: unknown }).AgentKit = {
-      mountInline: vi.fn((_el: HTMLElement, o: Record<string, unknown>) => {
-        opts = o
-        return { setToken: vi.fn(), setContext, destroy: vi.fn() }
-      })
-    }
-    await mount(async () => {
-      setMockAutoRouterState({ sandbox_agent: { enabled: true, reason: 'ready' } })
-    })
-    await openSandbox()
-    await waitFor(() => opts !== null)
-    // Both tabs mount with the drawer; the first available group is selected once the list loads.
-    expect(opts!.context).toMatchObject({ page: 'auto-router', model: 'auto' })
-    expect(setContext).toHaveBeenCalledWith(expect.objectContaining({ group_id: 1, model: 'auto' }))
-
-    // Picking a group in Tab A pushes a new summary to the widget.
-    await selectGroup('7')
-    expect(setContext).toHaveBeenCalledWith(expect.objectContaining({ group_id: 7, model: 'auto' }))
-
-    await selectGroup('9')
-    expect(setContext).toHaveBeenCalledWith(expect.objectContaining({ group_id: 9 }))
-  })
-
-  it('handles 401 by refreshing the token and 403 with a forbidden notice', async () => {
-    let opts: Record<string, unknown> | null = null
-    const setToken = vi.fn()
-    ;(window as unknown as { AgentKit?: unknown }).AgentKit = {
-      mountInline: vi.fn((_el: HTMLElement, o: Record<string, unknown>) => {
-        opts = o
-        return { setToken, destroy: vi.fn() }
-      })
-    }
-    await mount(async () => {
-      setMockAutoRouterState({ sandbox_agent: { enabled: true, reason: 'ready' } })
-    })
-    await openSandbox()
-    await openAgentTab()
-    await waitFor(() => opts !== null)
-
-    vi.spyOn(tokenRefresh, 'refreshAuthTokens').mockImplementation(async () => {
-      localStorage.setItem(storage.UPSTREAM_KEYS.token, 'fresh-upstream-jwt')
-      return { access_token: 'fresh-upstream-jwt', refresh_token: 'rt', expires_in: 900, token_type: 'Bearer' }
-    })
-    ;(opts!.onUnauthorized as () => void)()
-    await flushPromises()
-    expect(setToken).toHaveBeenCalledWith('fresh-upstream-jwt')
-
-    // A second 401 with the same token must not loop setToken: it shows the banner instead.
-    ;(opts!.onUnauthorized as () => void)()
-    await flushPromises()
-    expect(setToken).toHaveBeenCalledTimes(1)
-    expect($('[data-test=ar-agent-auth-warning]')).not.toBeNull()
-
-    ;(opts!.onForbidden as () => void)()
-    await flushPromises()
-    expect($('[data-test=ar-agent-forbidden]')).not.toBeNull()
+  it('reads a bare decision path and labels every known path', () => {
+    expect(translateDryRunReason('shadow', tr)).toBe('影子记录')
+    expect(translateDryRunPath('heuristic', tr)).toBe('启发式规则')
+    expect(translateDryRunPath('escalated', tr)).toBe('工具报错升档')
+    expect(translateDryRunPath('mystery_path', tr)).toBe('mystery_path')
+    expect(translateDryRunPath(undefined, tr)).toBe('')
   })
 })
