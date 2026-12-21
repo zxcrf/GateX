@@ -107,7 +107,8 @@
           :focus-id="focusId"
           :focus-state="focusState"
           :hit-tiers="hitTiers"
-          :shadow-fallbacks="focusedShadowFallbacks"
+          :shadow-fallbacks="focusedOwnShadowFallbacks"
+          :global-fallbacks="draft.shadow_fallback_models ?? []"
           :override-tiers="overrideTiers"
           :max-profiles="maxProfiles"
           :advanced-open="advancedOpen"
@@ -332,6 +333,12 @@ const hitTierLabels = computed(() => hitTiers.value.map((tier) => t(`autoRouter.
 
 /** The focused entry's effective fallbacks: its own list first, then the global one. */
 const focusedShadowFallbacks = computed<string[]>(() => effectiveShadowFallbacks(draft.value ?? emptyConfig, focusedProfile.value))
+
+/**
+ * The focused entry's own fallback list only (no global merge): the shadow card edits
+ * exactly this list, so editing an entry never pins the inherited global codes into it.
+ */
+const focusedOwnShadowFallbacks = computed<string[]>(() => [...(focusedProfile.value.shadow_fallback_models ?? [])])
 
 const overrideTiers = computed<Tier[]>(() => {
   const overrides = focusedProfile.value.tier_overrides ?? {}

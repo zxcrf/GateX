@@ -347,9 +347,9 @@ const props = defineProps<{
   profiles: Profile[]
   /** 全局偏好策略，用于「跟随全局」选项的文案。 */
   globalBias: BiasPreset
-  /** 全局生效方式与兜底模型，用于「跟随全局」提示与局部影子校验。 */
+  /** 全局生效方式，用于「跟随全局」提示。 */
   globalMode: Mode
-  /** 全局影子兜底列表；本入口留空时复用，校验 auto 系列时一并检查。 */
+  /** 全局影子兜底列表；生效列表 = 本入口列表 + 全局列表（拼接），校验 auto 系列时一并检查。 */
   globalFallbacks: string[]
   catalog: CatalogModel[]
 }>()
@@ -555,8 +555,9 @@ function validate(): boolean {
     if (TIERS.indexOf(min) > TIERS.indexOf(max)) e.range = true
   }
   if (form.mode === 'shadow') {
-    // 兜底列表允许留空（留空复用全局列表，全局也空则回退到档位池），
-    // 但生效列表里不能出现 auto 系列，否则影子流量会转给自身。
+    // 兜底列表允许留空：留空表示本入口不额外配置，生效列表 = 本入口列表 + 全局列表（拼接），
+    // 两者都空时回退基准档位池。生效列表里不能出现 auto 系列，否则影子流量会转给自身；
+    // 由于生效列表包含全局列表，全局列表里的 auto 系列同样非法，因此本入口留空时一并检查全局列表。
     const isAuto = (code: string) => code === 'auto' || code.startsWith('auto:')
     const effective = form.shadow_fallback_models.length ? form.shadow_fallback_models : props.globalFallbacks
     if (effective.some(isAuto)) e.fallback = 'auto'

@@ -48,13 +48,19 @@
             <OrderedModelPicker
               :model-value="shadowFallbacks ?? []"
               :options="fallbackOptions"
-              :placeholder="t('autoRouter.control.shadowFallbacksPlaceholder')"
+              :placeholder="t('autoRouter.topology.shadowCardFallbackPlaceholder')"
               :empty-label="t('autoRouter.control.shadowFallbacksEmpty')"
-              :hint="t('autoRouter.control.shadowFallbacksHint')"
               data-test="ar-shadow-fallback"
               @update:model-value="setFallbacks"
             />
             <p v-if="fallbackError" class="gx-form-error" data-test="ar-shadow-fallback-error">{{ fallbackError }}</p>
+            <!-- The entry's list is tried first; the global list is only read here, never copied into it. -->
+            <p class="text-caption text-fg-muted" data-test="ar-shadow-inherited">
+              {{ inheritedText }}
+            </p>
+            <p class="text-caption text-fg-muted" data-test="ar-shadow-baseline">
+              {{ t('autoRouter.topology.shadowCardBaseline') }}
+            </p>
           </div>
 
           <div class="rounded-md bg-surface p-2" data-test="ar-shadow-observe-summary">
@@ -112,8 +118,10 @@ const props = defineProps<{
   focusId: string
   focusState: 'off' | 'disabled' | 'active' | 'shadow'
   hitTiers: Tier[]
-  /** The effective shadow fallbacks of the focused entry, in order. */
+  /** The focused entry's own shadow fallbacks, in order (the editable list). */
   shadowFallbacks: string[]
+  /** The global shadow fallbacks, shown as inherited context and never copied into the entry. */
+  globalFallbacks: string[]
   /** Tiers where the focused entry has a local tier_overrides pool. */
   overrideTiers: Tier[]
   maxProfiles: number
@@ -168,6 +176,12 @@ const shadowSummaryText = computed(() => {
 const fallbackOptions = computed(() =>
   props.catalog.filter((m) => m.code !== 'auto' && !m.code.startsWith('auto:')).map((m) => ({ value: m.code, label: catalogLabel(m) }))
 )
+
+/** The global list the entry would inherit when its own list is empty. */
+const inheritedText = computed(() => {
+  const list = (props.globalFallbacks ?? []).join('，')
+  return list ? t('autoRouter.topology.shadowCardInherited', { list }) : t('autoRouter.topology.shadowCardInheritedEmpty')
+})
 
 const fallbackError = computed(() => {
   if (props.focusState !== 'shadow') return ''
@@ -255,7 +269,16 @@ function scheduleMeasure(): void {
 let observer: ResizeObserver | null = null
 
 watch(
-  () => [props.focusId, props.focusState, props.hitTiers.join(','), (props.shadowFallbacks ?? []).join(','), props.advancedOpen, props.profiles.length] as const,
+  () =>
+    [
+      props.focusId,
+      props.focusState,
+      props.hitTiers.join(','),
+      (props.shadowFallbacks ?? []).join(','),
+      (props.globalFallbacks ?? []).join(','),
+      props.advancedOpen,
+      props.profiles.length
+    ] as const,
   scheduleMeasure
 )
 watch(

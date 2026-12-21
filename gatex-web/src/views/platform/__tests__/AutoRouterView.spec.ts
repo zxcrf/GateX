@@ -418,6 +418,44 @@ describe('AutoRouterView', () => {
     expect(($('[data-test=ar-save]') as HTMLButtonElement).disabled).toBe(false)
   })
 
+  it('edits only the own fallback list of the entry and shows the inherited global one', async () => {
+    await mount()
+    click($('[data-test=ar-mode-shadow]'))
+    await flushPromises()
+    await addFallback('ar-global-shadow', 'GPT-4o · openai')
+    await addFallback('ar-global-shadow', 'Claude Haiku 4.5 · anthropic')
+    expect($$('[data-test=ar-global-shadow-row]')).toHaveLength(2)
+    // 切影子 needs the global mode to be active; the global list survives the switch back.
+    click($('[data-test=ar-mode-active]'))
+    await flushPromises()
+
+    // A local shadow entry with no list of its own inherits the global one.
+    const row = $$('[data-test=ar-profile-row]')[1]
+    click(row.querySelector('[data-test=ar-profile-switch-shadow]'))
+    await flushPromises()
+    expect($$('[data-test=ar-shadow-fallback-row]')).toHaveLength(0)
+    expect(text('[data-test=ar-shadow-inherited]')).toBe('继承全局：gpt-4o，claude-haiku-4-5')
+
+    // Adding one code edits the entry's own list only: the global codes are not copied into it.
+    await addFallback('ar-shadow-fallback', 'Claude Opus 4.1 · anthropic')
+    expect($$('[data-test=ar-shadow-fallback-row]')).toHaveLength(1)
+    expect(text('[data-test=ar-shadow-inherited]')).toBe('继承全局：gpt-4o，claude-haiku-4-5')
+
+    click($('[data-test=ar-save]'))
+    await waitFor(() => toasts().some((x) => x.message.includes('已保存')))
+    const put = cap.where('PUT', '/config')[0].body as {
+      config: { shadow_fallback_models: string[]; profiles: Array<{ model_name: string; shadow_fallback_models: string[] }> }
+    }
+    expect(put.config.profiles.find((p) => p.model_name === 'auto:eco')!.shadow_fallback_models).toEqual(['claude-opus-4-1'])
+    expect(put.config.shadow_fallback_models).toEqual(['gpt-4o', 'claude-haiku-4-5'])
+
+    // Removing the entry's own code falls back to the inherited global list, it does not copy it in.
+    click($('[data-test=ar-shadow-fallback-remove]'))
+    await flushPromises()
+    expect($$('[data-test=ar-shadow-fallback-row]')).toHaveLength(0)
+    expect(text('[data-test=ar-shadow-inherited]')).toBe('继承全局：gpt-4o，claude-haiku-4-5')
+  })
+
   it('switches an entry to local shadow and back to active', async () => {
     await mount()
     // Give the global mode a fallback so 切影子 can switch directly.

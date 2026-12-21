@@ -474,6 +474,9 @@ function dryRun(body: unknown, fail: AutoRouterCtx['fail']): DryRunResult {
       fallback_reason: 'ok'
     }
     result.steps.step3.selected_model = fallback
+    // Like the gateway: SelectedModel is the real forward (the fallback) and the rules' pick rides in
+    // shadow_selected, so Step 2's `selected` flag marks the fallback row, not the suggestion.
+    result.steps.step2 = result.steps.step2.map((c) => ({ ...c, selected: !!fallback && c.code === fallback }))
   }
   return result
 }

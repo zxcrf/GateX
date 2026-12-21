@@ -400,6 +400,9 @@
               <GxTag v-if="isCandidateSelected(c)" tone="brand" data-test="ar-run-candidate-selected">
                 {{ selectedCandidateLabel }}
               </GxTag>
+              <GxTag v-else-if="isCandidateShadowFallback(c)" tone="warning" data-test="ar-run-candidate-shadow-fallback">
+                {{ t('autoRouter.sandbox.dryRun.step2ShadowFallback') }}
+              </GxTag>
               <GxTag v-else-if="c.soft_skipped && c.allowed" tone="warning" data-test="ar-run-candidate-soft-skipped">
                 {{ t('autoRouter.sandbox.dryRun.step2SoftSkipped') }}
               </GxTag>
@@ -693,10 +696,22 @@ function isSelectedCandidate(c: { code: string }): boolean {
   return !!selectedCandidateCode.value && c.code === selectedCandidateCode.value
 }
 
-/** The backend's own hit flag wins; an older response without it falls back to the model comparison. */
+/**
+ * Whether this row carries the hit badge.
+ *
+ * In shadow the backend's own flag points at the real forward (the fallback), not at the rules' pick,
+ * so it cannot answer "which row is the suggestion": compare with the suggested model instead.
+ * Otherwise the backend's flag wins, and an older response without it falls back to the model comparison.
+ */
 function isCandidateSelected(c: { code: string; selected?: boolean }): boolean {
-  if (typeof c.selected === 'boolean') return c.selected
-  return isSelectedCandidate(c)
+  if (shadowActive.value) return isSelectedCandidate(c)
+  return typeof c.selected === 'boolean' ? c.selected : isSelectedCandidate(c)
+}
+
+/** The row the online traffic actually went to (the fallback), when it differs from the suggestion. */
+function isCandidateShadowFallback(c: { code: string }): boolean {
+  if (!shadowActive.value || !shadowFallbackModel.value) return false
+  return c.code === shadowFallbackModel.value && !isSelectedCandidate(c)
 }
 
 const scoreItems = computed(() =>

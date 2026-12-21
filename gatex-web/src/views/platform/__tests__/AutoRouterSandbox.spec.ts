@@ -515,6 +515,68 @@ describe('AutoRouter sandbox · Tab A (dry-run)', () => {
     expect(rows[1].textContent).not.toContain('未采用')
     expect(rows[2].textContent).toContain('非对话类模型（能力不匹配）')
   })
+
+  it('marks the shadow suggestion, not the real forward, in Step 2', async () => {
+    await mount()
+    await openSandbox()
+    fillDryRun()
+    // The gateway's shadow answer: SelectedModel is the real forward (the fallback), the rules' pick
+    // rides in shadow_selected, so `selected` sits on the fallback row.
+    mockDryRun({
+      step2: [
+        { code: 'bal-1', priority: 1, source: 'global', allowed: true, reason: 'ok', selected: false },
+        { code: 'gpt-4o', priority: 2, source: 'global', allowed: true, reason: 'ok', selected: true }
+      ],
+      step3: {
+        selected_model: 'gpt-4o',
+        shadow: {
+          active: true,
+          shadow_selected: 'bal-1',
+          shadow_fallback_model: 'gpt-4o',
+          fallback_allowed: true,
+          fallback_reason: 'ok'
+        }
+      }
+    })
+
+    click($('[data-test=ar-run-submit]'))
+    await waitFor(() => !!$('[data-test=ar-run-shadow]'))
+    const rows = $$('[data-test=ar-run-candidate]')
+    expect(rows).toHaveLength(2)
+    expect(rows[0].querySelector('[data-test=ar-run-candidate-selected]')?.textContent?.trim()).toBe('模拟建议命中')
+    expect(rows[0].querySelector('[data-test=ar-run-candidate-shadow-fallback]')).toBeNull()
+    expect(rows[1].querySelector('[data-test=ar-run-candidate-selected]')).toBeNull()
+    expect(rows[1].querySelector('[data-test=ar-run-candidate-shadow-fallback]')?.textContent?.trim()).toBe('线上实际转发')
+  })
+
+  it('marks the shadow suggestion even when the fallback is outside the pool', async () => {
+    await mount()
+    await openSandbox()
+    fillDryRun()
+    // The backend flags the fallback, but a fallback from another tier/dynamic source is not in Step 2:
+    // the suggestion must still be marked, and no row claims the real forward.
+    mockDryRun({
+      step2: [{ code: 'bal-1', priority: 1, source: 'global', allowed: true, reason: 'ok', selected: false }],
+      step3: {
+        selected_model: 'dyn-1',
+        shadow: {
+          active: true,
+          shadow_selected: 'bal-1',
+          shadow_fallback_model: 'dyn-1',
+          fallback_allowed: true,
+          fallback_reason: 'ok'
+        }
+      }
+    })
+
+    click($('[data-test=ar-run-submit]'))
+    await waitFor(() => !!$('[data-test=ar-run-shadow]'))
+    const rows = $$('[data-test=ar-run-candidate]')
+    expect(rows).toHaveLength(1)
+    expect(rows[0].querySelector('[data-test=ar-run-candidate-selected]')?.textContent?.trim()).toBe('模拟建议命中')
+    expect($$('[data-test=ar-run-candidate-selected]')).toHaveLength(1)
+    expect($('[data-test=ar-run-candidate-shadow-fallback]')).toBeNull()
+  })
 })
 
 describe('dry-run reason translation', () => {
