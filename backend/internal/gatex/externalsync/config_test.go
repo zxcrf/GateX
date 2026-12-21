@@ -104,6 +104,10 @@ func TestLoadConfigValidationErrors(t *testing.T) {
 		{"invalid email domain", Config{Enabled: true, Sources: []SourceConfig{{Name: "a", Tokens: []string{"t"}, EncryptionKeys: []string{keyB64}, DefaultTeamID: 1, EmailDomain: "invalid"}}}},
 		{"negative initial balance", Config{Enabled: true, Sources: []SourceConfig{{Name: "a", Tokens: []string{"t"}, EncryptionKeys: []string{keyB64}, DefaultTeamID: 1, InitialBalance: &neg}}}},
 		{"excessive initial balance", Config{Enabled: true, Sources: []SourceConfig{{Name: "a", Tokens: []string{"t"}, EncryptionKeys: []string{keyB64}, DefaultTeamID: 1, InitialBalance: &huge}}}},
+		{"negative rate limit rpm", Config{Enabled: true, RateLimitRPM: -1, Sources: []SourceConfig{{Name: "a", Tokens: []string{"t"}, EncryptionKeys: []string{keyB64}, DefaultTeamID: 1}}}},
+		{"excessive rate limit rpm", Config{Enabled: true, RateLimitRPM: MaxRateLimitRPM + 1, Sources: []SourceConfig{{Name: "a", Tokens: []string{"t"}, EncryptionKeys: []string{keyB64}, DefaultTeamID: 1}}}},
+		{"invalid log retention days below -1", Config{Enabled: true, LogRetentionDays: -2, Sources: []SourceConfig{{Name: "a", Tokens: []string{"t"}, EncryptionKeys: []string{keyB64}, DefaultTeamID: 1}}}},
+		{"excessive log retention days", Config{Enabled: true, LogRetentionDays: MaxLogRetentionDays + 1, Sources: []SourceConfig{{Name: "a", Tokens: []string{"t"}, EncryptionKeys: []string{keyB64}, DefaultTeamID: 1}}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -111,4 +115,11 @@ func TestLoadConfigValidationErrors(t *testing.T) {
 			require.Error(t, err)
 		})
 	}
+
+	var defCfg Config
+	require.Equal(t, DefaultRateLimitRPM, defCfg.EffectiveRateLimitRPM())
+	require.Equal(t, DefaultLogRetentionDays, defCfg.EffectiveLogRetentionDays())
+	custom := Config{RateLimitRPM: 300, LogRetentionDays: -1}
+	require.Equal(t, 300, custom.EffectiveRateLimitRPM())
+	require.Equal(t, -1, custom.EffectiveLogRetentionDays())
 }

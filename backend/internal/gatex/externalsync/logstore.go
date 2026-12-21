@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"time"
 )
 
 const syncLogTable = "gatex_external_sync_logs"
@@ -26,6 +27,11 @@ type LogStore interface {
 	Write(ctx context.Context, e LogEntry) error
 }
 
+// LogPruner deletes expired sync log rows in bounded multi-node-safe batches.
+type LogPruner interface {
+	PruneBefore(ctx context.Context, cutoff time.Time, limit int) (int64, error)
+}
+
 type pgLogStore struct {
 	db *sql.DB
 }
@@ -45,6 +51,27 @@ func (s pgLogStore) Write(ctx context.Context, e LogEntry) error {
 		e.RequestID, e.Source, e.Mode, e.Total, e.Succeeded, e.Failed, string(rawErrors), e.ElapsedMS,
 	)
 	return err
+}
+
+func (s pgLogStore) PruneBefore(ctx context.Context, cutoff time.Time, limit int) (int64, error) {
+	if limit <= 0 {
+		limit = defaultLogCleanupBatch
+	}
+	res, err := s.db.ExecContext(ctx,
+		`DELETE FROM `+syncLogTable+`
+		 WHERE id IN (
+		   SELECT id FROM `+syncLogTable+`
+		   WHERE created_at < $1
+		   ORDER BY id
+		   LIMIT $2
+		   FOR UPDATE SKIP LOCKED
+		 )`,
+		cutoff, limit,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // KeyLockCleaner removes an administrative key lock row before deleting a

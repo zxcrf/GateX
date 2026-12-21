@@ -5,7 +5,9 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -32,6 +34,44 @@ const (
 type ExternalSync interface {
 	Authenticate(token string) (string, bool)
 	Sync(ctx context.Context, source, requestID string, req externalsync.SyncRequest) (externalsync.SyncResponse, error)
+}
+
+// ExternalSyncRateAllower abstracts fixed-window rate limiting per sync source.
+type ExternalSyncRateAllower interface {
+	Allow(ctx context.Context, key string, limit int, window time.Duration) (allowed bool, retryAfter time.Duration, err error)
+}
+
+// NewExternalSyncRateLimit builds a per-source RPM middleware for POST /api/v1/external-sync.
+// Redis errors fail open so a transient cache blip never drops account sync traffic.
+func NewExternalSyncRateLimit(allower ExternalSyncRateAllower, rpm int) gin.HandlerFunc {
+	if allower == nil || rpm <= 0 {
+		return nil
+	}
+	return func(c *gin.Context) {
+		source := strings.TrimSpace(c.GetString(string(keyExternalSyncSource)))
+		if source == "" {
+			source = c.ClientIP()
+		}
+		allowed, retryAfter, err := allower.Allow(c.Request.Context(), "gatex-external-sync:"+source, rpm, time.Minute)
+		if err != nil {
+			slog.Warn("externalsync: rate limit check failed, failing open", "source", source, "error", err)
+			c.Next()
+			return
+		}
+		if !allowed {
+			secs := int64(retryAfter / time.Second)
+			if retryAfter%time.Second > 0 {
+				secs++
+			}
+			if secs < 1 {
+				secs = 1
+			}
+			c.Header("Retry-After", strconv.FormatInt(secs, 10))
+			failReason(c, http.StatusTooManyRequests, ReasonSyncRateLimited, "too many sync requests, please retry later")
+			return
+		}
+		c.Next()
+	}
 }
 
 func (a *API) registerExternalSync(r gin.IRouter) {

@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -170,4 +171,80 @@ func TestExternalSyncSuccessAndInvalidRequest(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &errBody))
 	require.Equal(t, ReasonSyncInvalidRequest, errBody.Reason)
 	require.Equal(t, map[string]any{"field": "items"}, errBody.Data)
+}
+
+type multiSourceExternalSync struct {
+	tokens map[string]string
+	resp   externalsync.SyncResponse
+}
+
+func (s *multiSourceExternalSync) Authenticate(token string) (string, bool) {
+	src, ok := s.tokens[token]
+	return src, ok
+}
+
+func (s *multiSourceExternalSync) Sync(_ context.Context, source, _ string, _ externalsync.SyncRequest) (externalsync.SyncResponse, error) {
+	r := s.resp
+	r.Source = source
+	return r, nil
+}
+
+type fakeSyncRateAllower struct {
+	counts map[string]int
+	err    error
+}
+
+func (f *fakeSyncRateAllower) Allow(_ context.Context, key string, limit int, _ time.Duration) (bool, time.Duration, error) {
+	if f.err != nil {
+		return false, 0, f.err
+	}
+	f.counts[key]++
+	if f.counts[key] > limit {
+		return false, 1500 * time.Millisecond, nil
+	}
+	return true, 0, nil
+}
+
+func TestExternalSyncRateLimit(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	stub := &multiSourceExternalSync{
+		tokens: map[string]string{"tok_a": "source-a", "tok_b": "source-b"},
+		resp: externalsync.SyncResponse{
+			Mode:      externalsync.ModeDelta,
+			Succeeded: externalsync.SucceededKeys{Teams: []string{}, Users: []string{}, Keys: []string{}},
+			Failed:    []externalsync.FailedItem{},
+		},
+	}
+	allower := &fakeSyncRateAllower{counts: map[string]int{}}
+	r := gin.New()
+	api := &API{d: Deps{
+		ExternalSync:      stub,
+		ExternalSyncLimit: NewExternalSyncRateLimit(allower, 2),
+	}}
+	api.registerExternalSync(r)
+
+	send := func(tok string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, ExternalSyncPath, strings.NewReader(`{}`))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		r.ServeHTTP(w, req)
+		return w
+	}
+
+	// source-a allowed for requests 1 and 2, rejected on 3 with 429 + Retry-After.
+	require.Equal(t, http.StatusOK, send("tok_a").Code)
+	require.Equal(t, http.StatusOK, send("tok_a").Code)
+	w3 := send("tok_a")
+	require.Equal(t, http.StatusTooManyRequests, w3.Code)
+	require.Equal(t, "2", w3.Header().Get("Retry-After"))
+	var body response.Response
+	require.NoError(t, json.Unmarshal(w3.Body.Bytes(), &body))
+	require.Equal(t, ReasonSyncRateLimited, body.Reason)
+
+	// source-b has an independent bucket and still succeeds.
+	require.Equal(t, http.StatusOK, send("tok_b").Code)
+
+	// Redis error fails open.
+	allower.err = errors.New("redis down")
+	require.Equal(t, http.StatusOK, send("tok_a").Code)
 }

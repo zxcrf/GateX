@@ -123,6 +123,13 @@ func ProvideModule(
 	if err != nil {
 		return nil, err
 	}
+	var extSyncLimit gin.HandlerFunc
+	if extSyncCfg.Enabled && rdb != nil {
+		extSyncLimit = httpapi.NewExternalSyncRateLimit(
+			externalSyncRateAllower{rl: middleware.NewRateLimiter(rdb)},
+			extSyncCfg.EffectiveRateLimitRPM(),
+		)
+	}
 	panel := servermiddleware.NewPanelRateLimiter(rdb, settings)
 	// Publication writes a composite group, which upstream refuses in simple
 	// mode: there the catalog stays read/write but cannot publish.
@@ -163,7 +170,8 @@ func ProvideModule(
 		LoginLimit: middleware.NewRateLimiter(rdb).LimitWithOptions("gatex-login", 20, time.Minute, middleware.RateLimitOptions{
 			FailureMode: middleware.RateLimitFailClose,
 		}),
-		Heavy: panel.Heavy(),
+		ExternalSyncLimit: extSyncLimit,
+		Heavy:             panel.Heavy(),
 		// Upstream's compliance guard; the platform admin's acknowledgement is
 		// recorded at initialization (bootstrap/compliance.go).
 		AdminCompliance:  servermiddleware.AdminComplianceGuard(settings),
@@ -243,4 +251,16 @@ func (a *captchaAdapter) Info(ctx context.Context) httpapi.CaptchaInfo {
 		return info
 	}
 	return httpapi.CaptchaInfo{}
+}
+
+type externalSyncRateAllower struct {
+	rl *middleware.RateLimiter
+}
+
+func (a externalSyncRateAllower) Allow(ctx context.Context, key string, limit int, window time.Duration) (bool, time.Duration, error) {
+	res, err := a.rl.Allow(ctx, key, limit, window)
+	if err != nil {
+		return false, 0, err
+	}
+	return res.Allowed, res.RetryAfter, nil
 }

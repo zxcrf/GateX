@@ -9,6 +9,7 @@ import (
 	"html"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -76,31 +77,44 @@ type PublicGroupResolver interface {
 
 // Deps holds collaborators of Service.
 type Deps struct {
-	DB          *sql.DB
-	Team        TeamService
-	Store       StoreReader
-	APIKeys     APIKeyManager
-	Admins      AdminResolver
-	PublicGroup PublicGroupResolver
-	Logs        LogStore
-	KeyLocks    KeyLockCleaner
-	Logger      *slog.Logger
-	RetryWait   time.Duration
+	DB                 *sql.DB
+	Team               TeamService
+	Store              StoreReader
+	APIKeys            APIKeyManager
+	Admins             AdminResolver
+	PublicGroup        PublicGroupResolver
+	Logs               LogStore
+	LogPruner          LogPruner
+	LogCleanupInterval time.Duration
+	Now                func() time.Time
+	OnMemberChange     func(context.Context)
+	KeyLocks           KeyLockCleaner
+	Logger             *slog.Logger
+	RetryWait          time.Duration
 }
 
 // Service implements POST /api/v1/external-sync.
 type Service struct {
-	sources     []compiledSource
-	byName      map[string]*compiledSource
-	team        TeamService
-	store       StoreReader
-	apiKeys     APIKeyManager
-	admins      AdminResolver
-	publicGroup PublicGroupResolver
-	logs        LogStore
-	keyLocks    KeyLockCleaner
-	log         *slog.Logger
-	retryWait   time.Duration
+	sources            []compiledSource
+	byName             map[string]*compiledSource
+	team               TeamService
+	store              StoreReader
+	apiKeys            APIKeyManager
+	admins             AdminResolver
+	publicGroup        PublicGroupResolver
+	logs               LogStore
+	pruner             LogPruner
+	logRetentionDays   int
+	logCleanupInterval time.Duration
+	now                func() time.Time
+	onMemberChange     func(context.Context)
+	keyLocks           KeyLockCleaner
+	log                *slog.Logger
+	retryWait          time.Duration
+
+	mu     sync.Mutex
+	cancel context.CancelFunc
+	done   chan struct{}
 }
 
 // New validates cfg and builds a Service.
@@ -117,6 +131,10 @@ func New(cfg Config, d Deps) (*Service, error) {
 	if logs == nil && d.DB != nil {
 		logs = pgLogStore{db: d.DB}
 	}
+	pruner := d.LogPruner
+	if pruner == nil && d.DB != nil {
+		pruner = pgLogStore{db: d.DB}
+	}
 	keyLocks := d.KeyLocks
 	if keyLocks == nil && d.DB != nil {
 		keyLocks = pgKeyLockCleaner{db: d.DB}
@@ -129,19 +147,115 @@ func New(cfg Config, d Deps) (*Service, error) {
 	if rw <= 0 {
 		rw = defaultRetryWait
 	}
+	cleanupInterval := d.LogCleanupInterval
+	if cleanupInterval <= 0 {
+		cleanupInterval = DefaultLogCleanupInterval
+	}
+	nowFn := d.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
 	return &Service{
-		sources:     compiled,
-		byName:      byName,
-		team:        d.Team,
-		store:       d.Store,
-		apiKeys:     d.APIKeys,
-		admins:      d.Admins,
-		publicGroup: d.PublicGroup,
-		logs:        logs,
-		keyLocks:    keyLocks,
-		log:         log,
-		retryWait:   rw,
+		sources:            compiled,
+		byName:             byName,
+		team:               d.Team,
+		store:              d.Store,
+		apiKeys:            d.APIKeys,
+		admins:             d.Admins,
+		publicGroup:        d.PublicGroup,
+		logs:               logs,
+		pruner:             pruner,
+		logRetentionDays:   cfg.EffectiveLogRetentionDays(),
+		logCleanupInterval: cleanupInterval,
+		now:                nowFn,
+		onMemberChange:     d.OnMemberChange,
+		keyLocks:           keyLocks,
+		log:                log,
+		retryWait:          rw,
 	}, nil
+}
+
+// Start launches the periodic expired sync-log cleanup loop when enabled.
+func (s *Service) Start() {
+	if s == nil || s.pruner == nil || s.logRetentionDays <= 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cancel != nil {
+		return
+	}
+	bg, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	s.cancel = cancel
+	s.done = done
+	go s.cleanupLoop(bg, done)
+}
+
+// Stop halts the background log cleanup loop and waits up to ctx.
+func (s *Service) Stop(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	cancel := s.cancel
+	done := s.done
+	s.cancel = nil
+	s.done = nil
+	s.mu.Unlock()
+	if cancel == nil {
+		return
+	}
+	cancel()
+	if done == nil {
+		return
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+}
+
+func (s *Service) cleanupLoop(ctx context.Context, done chan struct{}) {
+	defer close(done)
+	ticker := time.NewTicker(s.logCleanupInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		pctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		if _, err := s.PruneLogs(pctx); err != nil && ctx.Err() == nil {
+			s.log.Warn("externalsync: sync log cleanup failed", "error", err)
+		}
+		cancel()
+	}
+}
+
+// PruneLogs removes expired rows from gatex_external_sync_logs in bounded
+// multi-node-safe batches matching the configured retention period.
+func (s *Service) PruneLogs(ctx context.Context) (int64, error) {
+	if s == nil || s.pruner == nil || s.logRetentionDays < 0 {
+		return 0, nil
+	}
+	cutoff := s.now().AddDate(0, 0, -s.logRetentionDays)
+	var total int64
+	for i := 0; i < defaultLogCleanupMaxBatch; i++ {
+		if ctx.Err() != nil {
+			break
+		}
+		n, err := s.pruner.PruneBefore(ctx, cutoff, defaultLogCleanupBatch)
+		if err != nil {
+			return total, err
+		}
+		total += n
+		if n < defaultLogCleanupBatch {
+			break
+		}
+	}
+	return total, nil
 }
 
 // Authenticate checks bearerToken against every configured source token using
@@ -240,6 +354,8 @@ func (s *Service) Sync(ctx context.Context, sourceName, requestID string, req Sy
 		})
 	}
 
+	var memberChanged bool
+
 	// 1. Teams
 	for i, item := range req.Teams {
 		code := strings.TrimSpace(item.Code)
@@ -253,21 +369,32 @@ func (s *Service) Sync(ctx context.Context, sourceName, requestID string, req Sy
 	// 2. Users
 	for i, item := range req.Users {
 		displayID := strings.TrimSpace(item.Account)
-		if err := s.syncUser(ctx, actor, root, src, item); err != nil {
+		changed, err := s.syncUser(ctx, actor, root, src, item)
+		if err != nil {
 			recordFail(EntityUser, i, displayID, err)
 			continue
+		}
+		if changed {
+			memberChanged = true
 		}
 		resp.Succeeded.Users = append(resp.Succeeded.Users, strings.ToLower(displayID))
 	}
 
 	// 3. Keys
 	for i, item := range req.Keys {
-		idForResp, err := s.syncKey(ctx, actor, root, src, item)
+		idForResp, changed, err := s.syncKey(ctx, actor, root, src, item)
 		if err != nil {
 			recordFail(EntityKey, i, idForResp, err)
 			continue
 		}
+		if changed {
+			memberChanged = true
+		}
 		resp.Succeeded.Keys = append(resp.Succeeded.Keys, idForResp)
+	}
+
+	if memberChanged && s.onMemberChange != nil {
+		s.onMemberChange(ctx)
 	}
 
 	resp.Summary = SyncSummary{
@@ -543,19 +670,40 @@ func (s *Service) syncTeam(ctx context.Context, actor teamsvc.Actor, root *domai
 	}
 }
 
-func (s *Service) ensureMember(ctx context.Context, actor teamsvc.Actor, src *compiledSource, team *domain.Team, email, displayName, status string) (*domain.Member, *domain.User, bool, error) {
+func (s *Service) ensureMember(ctx context.Context, actor teamsvc.Actor, src *compiledSource, team *domain.Team, email, displayName, status string) (*domain.Member, *domain.User, bool, bool, error) {
 	if err := domain.ValidateDisplayName(displayName); err != nil {
-		return nil, nil, false, newItemErr(ErrCodeInvalidField, "display_name must be at most %d characters", domain.MaxNameLen)
+		return nil, nil, false, false, newItemErr(ErrCodeInvalidField, "display_name must be at most %d characters", domain.MaxNameLen)
 	}
 	user, err := s.store.GetUserByEmail(ctx, email)
 	if err != nil && !errors.Is(err, domain.ErrNotFound) {
-		return nil, nil, false, err
+		return nil, nil, false, false, err
 	}
 
 	var member *domain.Member
 	fresh := false
 	reactivated := false
 	needsInitialMint := false
+	tryRecoverConcurrentMember := func() bool {
+		curUser := user
+		if curUser == nil {
+			u, uerr := s.store.GetUserByEmail(ctx, email)
+			if uerr != nil {
+				return false
+			}
+			curUser = u
+		}
+		recheck, merr := s.store.GetMemberByTeamUserRaw(ctx, team.ID, curUser.ID)
+		if merr != nil || recheck == nil || recheck.Status == domain.StatusRemoved {
+			return false
+		}
+		user = curUser
+		member = recheck
+		fresh = false
+		reactivated = false
+		needsInitialMint = false
+		return true
+	}
+
 	if user == nil {
 		res, cerr := s.team.CreateMember(ctx, actor, teamsvc.CreateMemberInput{
 			TeamID:      team.ID,
@@ -563,26 +711,29 @@ func (s *Service) ensureMember(ctx context.Context, actor teamsvc.Actor, src *co
 			DisplayName: displayName,
 			Role:        domain.RoleTeamMember,
 		})
-		if (cerr != nil && !errors.Is(cerr, teamsvc.ErrProjectionPending)) || res == nil || res.Member.ID == 0 {
+		if cerr != nil && (errors.Is(cerr, teamsvc.ErrCannotAddPerson) || errors.Is(cerr, domain.ErrInvalidState)) && tryRecoverConcurrentMember() {
+			// Concurrent request created or reactivated this member first; adopt without double-minting.
+		} else if (cerr != nil && !errors.Is(cerr, teamsvc.ErrProjectionPending)) || res == nil || res.Member.ID == 0 {
 			if cerr == nil {
 				cerr = errors.New("member creation returned empty result")
 			}
-			return nil, nil, false, mapMemberErr(cerr)
+			return nil, nil, false, false, mapMemberErr(cerr)
+		} else {
+			m := res.Member
+			member = &m
+			user = &domain.User{
+				ID:          res.Person.ID,
+				Email:       res.Person.Email,
+				DisplayName: res.Person.DisplayName,
+				Status:      res.Person.Status,
+			}
+			fresh = true
+			needsInitialMint = true
 		}
-		m := res.Member
-		member = &m
-		user = &domain.User{
-			ID:          res.Person.ID,
-			Email:       res.Person.Email,
-			DisplayName: res.Person.DisplayName,
-			Status:      res.Person.Status,
-		}
-		fresh = true
-		needsInitialMint = true
 	} else {
 		if displayName != "" && user.DisplayName != displayName {
 			if uerr := s.store.SetUserDisplayName(ctx, user.ID, displayName); uerr != nil {
-				return nil, nil, false, uerr
+				return nil, nil, false, false, uerr
 			}
 			user.DisplayName = displayName
 		}
@@ -597,21 +748,24 @@ func (s *Service) ensureMember(ctx context.Context, actor teamsvc.Actor, src *co
 				DisplayName: displayName,
 				Role:        domain.RoleTeamMember,
 			})
-			if (cerr != nil && !errors.Is(cerr, teamsvc.ErrProjectionPending)) || res == nil || res.Member.ID == 0 {
+			if cerr != nil && (errors.Is(cerr, teamsvc.ErrCannotAddPerson) || errors.Is(cerr, domain.ErrInvalidState)) && tryRecoverConcurrentMember() {
+				// Concurrent request created or reactivated this member first; adopt without double-minting.
+			} else if (cerr != nil && !errors.Is(cerr, teamsvc.ErrProjectionPending)) || res == nil || res.Member.ID == 0 {
 				if cerr == nil {
 					cerr = errors.New("member creation returned empty result")
 				}
-				return nil, nil, false, mapMemberErr(cerr)
+				return nil, nil, false, false, mapMemberErr(cerr)
+			} else {
+				m := res.Member
+				member = &m
+				fresh = !res.Reactivated
+				reactivated = res.Reactivated
+				// teamsvc.RemoveMember reclaims 100% of a removed member's balance, so a
+				// reactivated member always starts back at 0 and needs initial balance re-minted.
+				needsInitialMint = true
 			}
-			m := res.Member
-			member = &m
-			fresh = !res.Reactivated
-			reactivated = res.Reactivated
-			// teamsvc.RemoveMember reclaims 100% of a removed member's balance, so a
-			// reactivated member always starts back at 0 and needs initial balance re-minted.
-			needsInitialMint = true
 		default:
-			return nil, nil, false, merr
+			return nil, nil, false, false, merr
 		}
 	}
 
@@ -621,57 +775,61 @@ func (s *Service) ensureMember(ctx context.Context, actor teamsvc.Actor, src *co
 			Amount:   src.initialBalance,
 			Notes:    initialMintNoteTag,
 		}
-		if !reactivated && s.admins != nil {
+		if s.admins != nil {
 			if admin, aerr := s.admins.GetFirstAdmin(ctx); aerr == nil && admin != nil && admin.ID > 0 {
-				mintIn.IdempotencyKey = fmt.Sprintf("extsync-init-%d", member.ID)
+				if !reactivated {
+					mintIn.IdempotencyKey = fmt.Sprintf("extsync-init-%d", member.ID)
+				} else if !member.UpdatedAt.IsZero() {
+					mintIn.IdempotencyKey = fmt.Sprintf("extsync-reactivate-%d-%d", member.ID, member.UpdatedAt.UnixNano())
+				}
 			}
 		}
 		if _, merr := s.team.Mint(ctx, actor, mintIn); merr != nil && !errors.Is(merr, teamsvc.ErrProjectionPending) {
-			return nil, nil, false, fmt.Errorf("mint initial balance: %w", merr)
+			return nil, nil, false, false, fmt.Errorf("mint initial balance: %w", merr)
 		}
 	}
 
 	if status == domain.StatusDisabled {
 		if member.Status != domain.StatusDisabled {
 			if err := s.team.SetMemberStatus(ctx, actor, member.ID, domain.StatusDisabled); err != nil && !errors.Is(err, teamsvc.ErrProjectionPending) {
-				return nil, nil, false, mapMemberErr(err)
+				return nil, nil, false, false, mapMemberErr(err)
 			}
 			member.Status = domain.StatusDisabled
 		}
 	} else if status == domain.StatusActive {
 		if user.Status == domain.StatusDisabled {
 			if _, err := s.team.SetPersonStatus(ctx, actor, user.ID, domain.StatusActive); err != nil && !errors.Is(err, teamsvc.ErrProjectionPending) {
-				return nil, nil, false, mapMemberErr(err)
+				return nil, nil, false, false, mapMemberErr(err)
 			}
 			user.Status = domain.StatusActive
 		}
 		if member.Status != domain.StatusActive {
 			if err := s.team.SetMemberStatus(ctx, actor, member.ID, domain.StatusActive); err != nil && !errors.Is(err, teamsvc.ErrProjectionPending) {
-				return nil, nil, false, mapMemberErr(err)
+				return nil, nil, false, false, mapMemberErr(err)
 			}
 			member.Status = domain.StatusActive
 		}
 	}
-	return member, user, fresh, nil
+	return member, user, fresh, fresh || reactivated, nil
 }
 
-func (s *Service) syncUser(ctx context.Context, actor teamsvc.Actor, root *domain.Team, src *compiledSource, item UserSyncItem) error {
+func (s *Service) syncUser(ctx context.Context, actor teamsvc.Actor, root *domain.Team, src *compiledSource, item UserSyncItem) (bool, error) {
 	op, err := normalizeOp(item.Op)
 	if err != nil {
-		return err
+		return false, err
 	}
 	_, email, defaultDisplay, err := normalizeAccount(item.Account, src.cfg.EmailDomain)
 	if err != nil {
-		return err
+		return false, err
 	}
 	status, err := normalizeEntityStatus(item.Status)
 	if err != nil {
-		return err
+		return false, err
 	}
 	teamCode := strings.TrimSpace(item.TeamCode)
 	if teamCode != "" {
 		if err := domain.ValidateNewTeamCode(teamCode); err != nil {
-			return newItemErr(ErrCodeInvalidTeamCode, "invalid team code %q", teamCode)
+			return false, newItemErr(ErrCodeInvalidTeamCode, "invalid team code %q", teamCode)
 		}
 	}
 
@@ -691,58 +849,58 @@ func (s *Service) syncUser(ctx context.Context, actor teamsvc.Actor, root *domai
 			team, err = s.ensureTeam(ctx, actor, root, src, teamCode, item.TeamName, "", "")
 		}
 		if err != nil {
-			return err
+			return false, err
 		}
-		_, _, _, err = s.ensureMember(ctx, actor, src, team, email, displayName, status)
-		return err
+		_, _, _, changed, err := s.ensureMember(ctx, actor, src, team, email, displayName, status)
+		return changed, err
 
 	case OpDisable:
 		user, err := s.store.GetUserByEmail(ctx, email)
 		if errors.Is(err, domain.ErrNotFound) {
-			return newItemErr(ErrCodeUserNotFound, "user %q not found", strings.ToLower(strings.TrimSpace(item.Account)))
+			return false, newItemErr(ErrCodeUserNotFound, "user %q not found", strings.ToLower(strings.TrimSpace(item.Account)))
 		}
 		if err != nil {
-			return err
+			return false, err
 		}
 		if teamCode == "" {
 			if user.Status != domain.StatusDisabled {
 				if _, err := s.team.SetPersonStatus(ctx, actor, user.ID, domain.StatusDisabled); err != nil && !errors.Is(err, teamsvc.ErrProjectionPending) {
-					return mapMemberErr(err)
+					return false, mapMemberErr(err)
 				}
 			}
-			return nil
+			return false, nil
 		}
 		team, err := s.store.GetTeamByCode(ctx, teamCode)
 		if errors.Is(err, domain.ErrNotFound) {
-			return newItemErr(ErrCodeTeamNotFound, "team %q not found", teamCode)
+			return false, newItemErr(ErrCodeTeamNotFound, "team %q not found", teamCode)
 		}
 		if err != nil {
-			return err
+			return false, err
 		}
 		member, err := s.store.GetMemberByTeamUserRaw(ctx, team.ID, user.ID)
 		if errors.Is(err, domain.ErrNotFound) {
-			return newItemErr(ErrCodeUserNotFound, "user %q not in team %q", strings.ToLower(strings.TrimSpace(item.Account)), teamCode)
+			return false, newItemErr(ErrCodeUserNotFound, "user %q not in team %q", strings.ToLower(strings.TrimSpace(item.Account)), teamCode)
 		}
 		if err != nil {
-			return err
+			return false, err
 		}
 		if member.Status == domain.StatusRemoved {
-			return newItemErr(ErrCodeMemberRemoved, "member is removed")
+			return false, newItemErr(ErrCodeMemberRemoved, "member is removed")
 		}
 		if member.Status != domain.StatusDisabled {
 			if err := s.team.SetMemberStatus(ctx, actor, member.ID, domain.StatusDisabled); err != nil && !errors.Is(err, teamsvc.ErrProjectionPending) {
-				return mapMemberErr(err)
+				return false, mapMemberErr(err)
 			}
 		}
-		return nil
+		return false, nil
 
 	case OpDelete:
 		user, err := s.store.GetUserByEmail(ctx, email)
 		if errors.Is(err, domain.ErrNotFound) {
-			return newItemErr(ErrCodeUserNotFound, "user %q not found", strings.ToLower(strings.TrimSpace(item.Account)))
+			return false, newItemErr(ErrCodeUserNotFound, "user %q not found", strings.ToLower(strings.TrimSpace(item.Account)))
 		}
 		if err != nil {
-			return err
+			return false, err
 		}
 		var team *domain.Team
 		if teamCode == "" {
@@ -750,29 +908,29 @@ func (s *Service) syncUser(ctx context.Context, actor teamsvc.Actor, root *domai
 		} else {
 			team, err = s.store.GetTeamByCode(ctx, teamCode)
 			if errors.Is(err, domain.ErrNotFound) {
-				return newItemErr(ErrCodeTeamNotFound, "team %q not found", teamCode)
+				return false, newItemErr(ErrCodeTeamNotFound, "team %q not found", teamCode)
 			}
 		}
 		if err != nil {
-			return err
+			return false, err
 		}
 		member, err := s.store.GetMemberByTeamUserRaw(ctx, team.ID, user.ID)
 		if errors.Is(err, domain.ErrNotFound) {
-			return newItemErr(ErrCodeUserNotFound, "user %q not in team %q", strings.ToLower(strings.TrimSpace(item.Account)), team.Code)
+			return false, newItemErr(ErrCodeUserNotFound, "user %q not in team %q", strings.ToLower(strings.TrimSpace(item.Account)), team.Code)
 		}
 		if err != nil {
-			return err
+			return false, err
 		}
 		if member.Status == domain.StatusRemoved {
-			return nil
+			return false, nil
 		}
 		if _, err := s.team.RemoveMember(ctx, actor, member.ID); err != nil && !errors.Is(err, teamsvc.ErrProjectionPending) {
-			return mapMemberErr(err)
+			return false, mapMemberErr(err)
 		}
-		return nil
+		return true, nil
 
 	default:
-		return newItemErr(ErrCodeInvalidField, "unsupported op")
+		return false, newItemErr(ErrCodeInvalidField, "unsupported op")
 	}
 }
 
@@ -788,35 +946,35 @@ func (s *Service) resolveKeyGroupID(src *compiledSource) (int64, error) {
 	return 0, newItemErr(ErrCodeInternal, "no public gateway group available; publish a model or configure group_id")
 }
 
-func (s *Service) syncKey(ctx context.Context, actor teamsvc.Actor, root *domain.Team, src *compiledSource, item KeySyncItem) (string, error) {
+func (s *Service) syncKey(ctx context.Context, actor teamsvc.Actor, root *domain.Team, src *compiledSource, item KeySyncItem) (string, bool, error) {
 	op, err := normalizeOp(item.Op)
 	if err != nil {
-		return EncryptedKeyMask, err
+		return EncryptedKeyMask, false, err
 	}
 	plain, err := src.cipher.Decrypt(item.APIKey)
 	if err != nil {
-		return EncryptedKeyMask, newItemErr(ErrCodeKeyDecryptFailed, "api key decryption failed")
+		return EncryptedKeyMask, false, newItemErr(ErrCodeKeyDecryptFailed, "api key decryption failed")
 	}
 	masked := MaskKey(plain)
 	if !ValidPlainAPIKey(plain) {
-		return masked, newItemErr(ErrCodeBadKeyFormat, "api key must be 16 to 128 bytes of [A-Za-z0-9_.-]")
+		return masked, false, newItemErr(ErrCodeBadKeyFormat, "api key must be 16 to 128 bytes of [A-Za-z0-9_.-]")
 	}
 
 	switch op {
 	case OpUpsert:
 		normStatus, err := normalizeKeyStatus(item.Status)
 		if err != nil {
-			return masked, err
+			return masked, false, err
 		}
 		name := strings.TrimSpace(item.Name)
 		if name != "" && (!utf8.ValidString(name) || utf8.RuneCountInString(name) > maxKeyNameRunes) {
-			return masked, newItemErr(ErrCodeInvalidField, "key name must be 1 to %d characters", maxKeyNameRunes)
+			return masked, false, newItemErr(ErrCodeInvalidField, "key name must be 1 to %d characters", maxKeyNameRunes)
 		}
 		var appName *string
 		if item.AppName != nil {
 			normApp, aerr := teamsvc.NormalizeKeyAppName(*item.AppName)
 			if aerr != nil {
-				return masked, newItemErr(ErrCodeInvalidField, "invalid app_name")
+				return masked, false, newItemErr(ErrCodeInvalidField, "invalid app_name")
 			}
 			appName = &normApp
 		}
@@ -825,43 +983,43 @@ func (s *Service) syncKey(ctx context.Context, actor teamsvc.Actor, root *domain
 		switch {
 		case err == nil:
 			if err := s.verifyKeyOwnership(ctx, src, existing, item); err != nil {
-				return masked, err
+				return masked, false, err
 			}
 			if name != "" && existing.Name != name && existing.Name != html.EscapeString(name) {
 				n := name
 				if _, uerr := s.apiKeys.Update(ctx, existing.ID, existing.UserID, service.UpdateAPIKeyRequest{Name: &n}); uerr != nil {
-					return masked, uerr
+					return masked, false, uerr
 				}
 			}
 			if appName != nil {
 				if _, aerr := s.team.SetKeyApp(ctx, actor, existing.ID, *appName); aerr != nil {
-					return masked, aerr
+					return masked, false, aerr
 				}
 			}
 			if normStatus != "" && existing.Status != normStatus {
 				if _, serr := s.team.SetKeyStatus(ctx, actor, existing.ID, normStatus); serr != nil {
-					return masked, mapMemberErr(serr)
+					return masked, false, mapMemberErr(serr)
 				}
 			}
-			return masked, nil
+			return masked, false, nil
 
 		case errors.Is(err, service.ErrAPIKeyNotFound):
 			if item.User == nil || strings.TrimSpace(item.User.Account) == "" {
-				return masked, newItemErr(ErrCodeInvalidField, "user.account is required when creating a new api key")
+				return masked, false, newItemErr(ErrCodeInvalidField, "user.account is required when creating a new api key")
 			}
 			_, email, defaultDisplay, aerr := normalizeAccount(item.User.Account, src.cfg.EmailDomain)
 			if aerr != nil {
-				return masked, aerr
+				return masked, false, aerr
 			}
 			userStatus, serr := normalizeEntityStatus(item.User.Status)
 			if serr != nil {
-				return masked, serr
+				return masked, false, serr
 			}
 			if name == "" && appName != nil && *appName != "" {
 				name = *appName
 			}
 			if name == "" {
-				return masked, newItemErr(ErrCodeInvalidField, "key name is required when creating a new api key")
+				return masked, false, newItemErr(ErrCodeInvalidField, "key name is required when creating a new api key")
 			}
 
 			var team *domain.Team
@@ -871,7 +1029,7 @@ func (s *Service) syncKey(ctx context.Context, actor teamsvc.Actor, root *domain
 				team, err = s.ensureTeam(ctx, actor, root, src, item.Team.Code, item.Team.Name, item.Team.ParentCode, item.Team.Status)
 			}
 			if err != nil {
-				return masked, err
+				return masked, false, err
 			}
 
 			displayName := strings.TrimSpace(item.User.DisplayName)
@@ -880,13 +1038,13 @@ func (s *Service) syncKey(ctx context.Context, actor teamsvc.Actor, root *domain
 					displayName = defaultDisplay
 				}
 			}
-			member, _, fresh, merr := s.ensureMember(ctx, actor, src, team, email, displayName, userStatus)
+			member, _, fresh, memberChanged, merr := s.ensureMember(ctx, actor, src, team, email, displayName, userStatus)
 			if merr != nil {
-				return masked, merr
+				return masked, memberChanged, merr
 			}
 			groupID, gerr := s.resolveKeyGroupID(src)
 			if gerr != nil {
-				return masked, gerr
+				return masked, memberChanged, gerr
 			}
 
 			var view *teamsvc.KeyView
@@ -901,68 +1059,77 @@ func (s *Service) syncKey(ctx context.Context, actor teamsvc.Actor, root *domain
 				if ierr == nil || !fresh || errors.Is(ierr, service.ErrAPIKeyExists) || attempt >= keyImportRetryMax || ctx.Err() != nil {
 					break
 				}
-				time.Sleep(time.Duration(attempt+1) * s.retryWait)
+				timer := time.NewTimer(time.Duration(attempt+1) * s.retryWait)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					ierr = ctx.Err()
+				case <-timer.C:
+				}
+				if ctx.Err() != nil {
+					break
+				}
 			}
 			if ierr != nil {
 				if errors.Is(ierr, service.ErrAPIKeyExists) {
-					return masked, newItemErr(ErrCodeKeyOwnerConflict, "api key already belongs to another owner")
+					return masked, memberChanged, newItemErr(ErrCodeKeyOwnerConflict, "api key already belongs to another owner")
 				}
-				return masked, mapMemberErr(ierr)
+				return masked, memberChanged, mapMemberErr(ierr)
 			}
 			if appName != nil && *appName != "" {
 				if _, aerr := s.team.SetKeyApp(ctx, actor, view.ID, *appName); aerr != nil {
-					return masked, aerr
+					return masked, true, aerr
 				}
 			}
 			if normStatus == teamsvc.KeyStatusInactive {
 				if _, serr := s.team.SetKeyStatus(ctx, actor, view.ID, teamsvc.KeyStatusInactive); serr != nil {
-					return masked, mapMemberErr(serr)
+					return masked, true, mapMemberErr(serr)
 				}
 			}
-			return masked, nil
+			return masked, true, nil
 
 		default:
-			return masked, err
+			return masked, false, err
 		}
 
 	case OpDisable:
 		existing, err := s.apiKeys.GetByKey(ctx, plain)
 		if errors.Is(err, service.ErrAPIKeyNotFound) {
-			return masked, newItemErr(ErrCodeKeyNotFound, "api key not found")
+			return masked, false, newItemErr(ErrCodeKeyNotFound, "api key not found")
 		}
 		if err != nil {
-			return masked, err
+			return masked, false, err
 		}
 		if existing.Status != teamsvc.KeyStatusInactive {
 			if _, err := s.team.SetKeyStatus(ctx, actor, existing.ID, teamsvc.KeyStatusInactive); err != nil {
-				return masked, mapMemberErr(err)
+				return masked, false, mapMemberErr(err)
 			}
 		}
-		return masked, nil
+		return masked, false, nil
 
 	case OpDelete:
 		existing, err := s.apiKeys.GetByKey(ctx, plain)
 		if errors.Is(err, service.ErrAPIKeyNotFound) {
-			return masked, newItemErr(ErrCodeKeyNotFound, "api key not found")
+			return masked, false, newItemErr(ErrCodeKeyNotFound, "api key not found")
 		}
 		if err != nil {
-			return masked, err
+			return masked, false, err
 		}
 		if s.keyLocks != nil {
 			if err := s.keyLocks.ClearKeyLock(ctx, existing.ID); err != nil {
-				return masked, err
+				return masked, false, err
 			}
 		}
 		if err := s.apiKeys.Delete(ctx, existing.ID, existing.UserID); err != nil {
 			if errors.Is(err, service.ErrAPIKeyNotFound) {
-				return masked, newItemErr(ErrCodeKeyNotFound, "api key not found")
+				return masked, false, newItemErr(ErrCodeKeyNotFound, "api key not found")
 			}
-			return masked, err
+			return masked, false, err
 		}
-		return masked, nil
+		return masked, true, nil
 
 	default:
-		return masked, newItemErr(ErrCodeInvalidField, "unsupported op")
+		return masked, false, newItemErr(ErrCodeInvalidField, "unsupported op")
 	}
 }
 

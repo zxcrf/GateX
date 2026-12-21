@@ -5,6 +5,7 @@ import (
 	"math"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/spf13/viper"
 
@@ -28,6 +29,19 @@ const (
 	MaxItemsPerRequest = 200
 	// MaxBodyBytes bounds a single HTTP request body (1 MiB).
 	MaxBodyBytes int64 = 1 << 20
+
+	// DefaultRateLimitRPM bounds requests per authenticated source per minute.
+	DefaultRateLimitRPM = 120
+	// MaxRateLimitRPM is the upper bound accepted for rate_limit_rpm.
+	MaxRateLimitRPM = 6000
+	// DefaultLogRetentionDays keeps external sync logs for 30 days by default.
+	DefaultLogRetentionDays = 30
+	// MaxLogRetentionDays is the upper bound accepted for log_retention_days.
+	MaxLogRetentionDays = 3650
+	// DefaultLogCleanupInterval controls how often expired sync logs are pruned.
+	DefaultLogCleanupInterval = 1 * time.Hour
+	defaultLogCleanupBatch    = 2000
+	defaultLogCleanupMaxBatch = 20
 )
 
 var domainRE = regexp.MustCompile(`^[a-z0-9-]+(\.[a-z0-9-]+)+$`)
@@ -47,8 +61,27 @@ type SourceConfig struct {
 
 // Config configures the external sync endpoint.
 type Config struct {
-	Enabled bool           `mapstructure:"enabled" yaml:"enabled"`
-	Sources []SourceConfig `mapstructure:"sources" yaml:"sources"`
+	Enabled          bool           `mapstructure:"enabled" yaml:"enabled"`
+	RateLimitRPM     int            `mapstructure:"rate_limit_rpm" yaml:"rate_limit_rpm"`
+	LogRetentionDays int            `mapstructure:"log_retention_days" yaml:"log_retention_days"`
+	Sources          []SourceConfig `mapstructure:"sources" yaml:"sources"`
+}
+
+// EffectiveRateLimitRPM returns the effective per-source requests-per-minute limit.
+func (c Config) EffectiveRateLimitRPM() int {
+	if c.RateLimitRPM <= 0 {
+		return DefaultRateLimitRPM
+	}
+	return c.RateLimitRPM
+}
+
+// EffectiveLogRetentionDays returns the effective log retention period in days
+// (-1 disables automatic pruning).
+func (c Config) EffectiveLogRetentionDays() int {
+	if c.LogRetentionDays == 0 {
+		return DefaultLogRetentionDays
+	}
+	return c.LogRetentionDays
 }
 
 type compiledSource struct {
@@ -79,6 +112,12 @@ func LoadConfig(v *viper.Viper) (Config, error) {
 func compileConfig(cfg Config) ([]compiledSource, error) {
 	if !cfg.Enabled {
 		return nil, nil
+	}
+	if cfg.RateLimitRPM < 0 || cfg.RateLimitRPM > MaxRateLimitRPM {
+		return nil, fmt.Errorf("%s.rate_limit_rpm: must be between 0 and %d", ConfigKeyPrefix, MaxRateLimitRPM)
+	}
+	if cfg.LogRetentionDays < -1 || cfg.LogRetentionDays > MaxLogRetentionDays {
+		return nil, fmt.Errorf("%s.log_retention_days: must be between -1 and %d", ConfigKeyPrefix, MaxLogRetentionDays)
 	}
 	if len(cfg.Sources) == 0 {
 		return nil, fmt.Errorf("%s.sources: at least one source is required when enabled", ConfigKeyPrefix)

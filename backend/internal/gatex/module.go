@@ -131,11 +131,12 @@ type ModuleDeps struct {
 	KeyManager externalsync.APIKeyManager
 
 	// Upstream middleware and limiters used by the routes.
-	JWTAuth    gin.HandlerFunc
-	AdminAuth  gin.HandlerFunc
-	AuditLog   gin.HandlerFunc // optional
-	LoginLimit gin.HandlerFunc
-	Heavy      gin.HandlerFunc
+	JWTAuth           gin.HandlerFunc
+	AdminAuth         gin.HandlerFunc
+	AuditLog          gin.HandlerFunc // optional
+	LoginLimit        gin.HandlerFunc
+	ExternalSyncLimit gin.HandlerFunc // optional rate limiter for POST /api/v1/external-sync
+	Heavy             gin.HandlerFunc
 	// Global, BackendModeGuard and AdminCompliance: see httpapi.Deps.
 	Global           gin.HandlerFunc
 	BackendModeGuard gin.HandlerFunc
@@ -367,6 +368,9 @@ type Module struct {
 	// CallTrace persists bounded per-request call trace snapshots for troubleshooting.
 	CallTrace *calltrace.Service
 
+	// externalSync backs POST /api/v1/external-sync and its background log pruning.
+	externalSync *externalsync.Service
+
 	// ctxRedis is a single shared context-timeout-enabled Redis client reused across
 	// GateX hot subsystems (rate limits, routing, health store, QoS) to avoid 4x idle pool bloat.
 	ctxRedis *redis.Client
@@ -576,21 +580,23 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 	var extSync httpapi.ExternalSync
 	if o.ExternalSync.Enabled && d.DB != nil && d.KeyManager != nil {
 		extSvc, serr := externalsync.New(o.ExternalSync, externalsync.Deps{
-			DB:          d.DB,
-			Team:        team,
-			Store:       st,
-			APIKeys:     d.KeyManager,
-			Admins:      d.Users,
-			PublicGroup: m.Grants,
-			Logger:      o.Logger,
+			DB:             d.DB,
+			Team:           team,
+			Store:          st,
+			APIKeys:        d.KeyManager,
+			Admins:         d.Users,
+			PublicGroup:    m.Grants,
+			OnMemberChange: func(context.Context) { m.QoS.ScheduleChanged() },
+			Logger:         o.Logger,
 		})
 		if serr != nil {
 			return nil, fmt.Errorf("gatex: external sync: %w", serr)
 		}
+		m.externalSync = extSvc
 		extSync = extSvc
 		o.Logger.Info("gatex.external_sync: enabled", "sources", len(o.ExternalSync.Sources))
 	}
-	m.api, err = httpapi.New(httpapi.Deps{Live: m.liveCluster, LogMirror: m.logMirror, TaskTag: taskTagDeps(m.taskSettings), HigressImport: higress, ExternalSync: extSync, Auth: auth, Team: team, Usage: m.Usage, RateLimits: m.RateLimits, PortalMenus: portalmenu.New(st), Store: st, Users: d.Users,
+	m.api, err = httpapi.New(httpapi.Deps{Live: m.liveCluster, LogMirror: m.logMirror, TaskTag: taskTagDeps(m.taskSettings), HigressImport: higress, ExternalSync: extSync, ExternalSyncLimit: d.ExternalSyncLimit, Auth: auth, Team: team, Usage: m.Usage, RateLimits: m.RateLimits, PortalMenus: portalmenu.New(st), Store: st, Users: d.Users,
 		Captcha: captcha, MathCaptcha: math, Ready: m.ready, Preflight: m.preflight,
 		JWTAuth: d.JWTAuth, AdminAuth: d.AdminAuth, AuditLog: d.AuditLog, LoginLimit: d.LoginLimit, Heavy: d.Heavy,
 		Global: d.Global, BackendModeGuard: d.BackendModeGuard, AdminCompliance: d.AdminCompliance,
@@ -621,6 +627,9 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 	m.startGrants(ctx)
 	m.startRouting(ctx)
 	m.startQoS(ctx)
+	if m.externalSync != nil {
+		m.externalSync.Start()
+	}
 	m.startCallTrace()
 	m.startFixedPassthrough()
 	m.startPauseProbe()
@@ -913,6 +922,9 @@ func (m *Module) Stop(ctx context.Context) {
 		m.stopRateLimits(ctx)
 		m.Grants.Stop(ctx)
 		m.stopQoS(ctx)
+		if m.externalSync != nil {
+			m.externalSync.Stop(ctx)
+		}
 		m.stopRouting(ctx)
 		m.stopCallTrace(ctx)
 		if m.ctxRedis != nil {

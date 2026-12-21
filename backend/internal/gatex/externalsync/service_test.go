@@ -4,8 +4,10 @@ package externalsync
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"html"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,21 +25,27 @@ type fakeEnv struct {
 	nextNativeID int64
 	nextKeyID    int64
 
-	teams   map[int64]*domain.Team
-	users   map[int64]*domain.User
-	members map[int64]*domain.Member
-	keys    map[int64]*service.APIKey
-	apps    map[int64]string
-	locks   map[int64]bool
+	teams    map[int64]*domain.Team
+	users    map[int64]*domain.User
+	members  map[int64]*domain.Member
+	keys     map[int64]*service.APIKey
+	apps     map[int64]string
+	locks    map[int64]bool
 	minted   map[int64]float64
 	mintCnt  map[int64]int
 	mintKeys map[string]struct{}
-	groups  map[int64][]int64
-	logs    []LogEntry
-	pubGID  int64
-	adminID int64
+	groups   map[int64][]int64
+	logs     []LogEntry
+	pubGID   int64
+	adminID  int64
 
-	deleteTeamErr map[int64]error
+	deleteTeamErr       map[int64]error
+	createMemberHook    func(in teamsvc.CreateMemberInput) error
+	importKeyErr        error
+	lastMintIdemKey     string
+	pruneCounts         []int64
+	pruneCalls          atomic.Int32
+	onMemberChangeCalls atomic.Int32
 }
 
 func newFakeEnv() *fakeEnv {
@@ -199,6 +207,11 @@ func (e *fakeEnv) GetMemberByNativeUserIDRaw(_ context.Context, nativeUserID int
 }
 
 func (e *fakeEnv) CreateMember(_ context.Context, _ teamsvc.Actor, in teamsvc.CreateMemberInput) (*teamsvc.CreateMemberResult, error) {
+	if e.createMemberHook != nil {
+		if err := e.createMemberHook(in); err != nil {
+			return nil, err
+		}
+	}
 	t := e.teams[in.TeamID]
 	if t.Status != domain.StatusActive {
 		return nil, domain.ErrTeamDisabled
@@ -217,6 +230,7 @@ func (e *fakeEnv) CreateMember(_ context.Context, _ teamsvc.Actor, in teamsvc.Cr
 	for _, m := range e.members {
 		if m.TeamID == in.TeamID && m.GatexUserID == u.ID && m.Status == domain.StatusRemoved {
 			m.Status = domain.StatusActive
+			m.UpdatedAt = time.Now().UTC()
 			return &teamsvc.CreateMemberResult{
 				Member:      *m,
 				Person:      teamsvc.PersonInfo{ID: u.ID, Email: u.Email, DisplayName: u.DisplayName, Status: u.Status},
@@ -260,6 +274,7 @@ func (e *fakeEnv) SetPersonStatus(_ context.Context, _ teamsvc.Actor, userID int
 }
 
 func (e *fakeEnv) Mint(_ context.Context, _ teamsvc.Actor, in teamsvc.MintInput) (*domain.BalanceTransfer, error) {
+	e.lastMintIdemKey = in.IdempotencyKey
 	if in.IdempotencyKey != "" {
 		if _, dup := e.mintKeys[in.IdempotencyKey]; dup {
 			return &domain.BalanceTransfer{Amount: in.Amount}, nil
@@ -272,6 +287,9 @@ func (e *fakeEnv) Mint(_ context.Context, _ teamsvc.Actor, in teamsvc.MintInput)
 }
 
 func (e *fakeEnv) ImportKey(_ context.Context, _ teamsvc.Actor, in teamsvc.ImportKeyInput) (*teamsvc.KeyView, bool, error) {
+	if e.importKeyErr != nil {
+		return nil, false, e.importKeyErr
+	}
 	m := e.members[in.MemberID]
 	for _, k := range e.keys {
 		if k.Key == in.Key {
@@ -366,6 +384,14 @@ func (e *fakeEnv) PublicGroup() (int64, string, bool) {
 func (e *fakeEnv) Write(_ context.Context, entry LogEntry) error {
 	e.logs = append(e.logs, entry)
 	return nil
+}
+
+func (e *fakeEnv) PruneBefore(_ context.Context, _ time.Time, _ int) (int64, error) {
+	idx := int(e.pruneCalls.Add(1)) - 1
+	if idx < len(e.pruneCounts) {
+		return e.pruneCounts[idx], nil
+	}
+	return 0, nil
 }
 
 func newTestService(t *testing.T, env *fakeEnv, initialBalance *float64) (*Service, string) {
@@ -681,4 +707,191 @@ func TestSyncReactivatedMemberReMintsInitialBalance(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 0, resp.Summary.Failed)
 	require.Equal(t, 2, env.mintCnt[m.ID])
+}
+
+func TestSyncImportKeyRetryRespectsContextCancel(t *testing.T) {
+	env := newFakeEnv()
+	keyB64, _ := genAESKeyB64(t)
+	cfg := Config{
+		Enabled: true,
+		Sources: []SourceConfig{{
+			Name:           "upstream-gw",
+			Tokens:         []string{"sync_secret_token"},
+			EncryptionKeys: []string{keyB64},
+			DefaultTeamID:  2,
+		}},
+	}
+	svc, err := New(cfg, Deps{
+		Team:        env,
+		Store:       env,
+		APIKeys:     env,
+		Admins:      env,
+		PublicGroup: env,
+		Logs:        env,
+		KeyLocks:    env,
+		RetryWait:   500 * time.Millisecond,
+	})
+	require.NoError(t, err)
+
+	env.importKeyErr = errors.New("transient projection delay")
+	encKey, err := Encrypt(keyB64, "sk-cancel-retry-key-1234567890")
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	resp, err := svc.Sync(ctx, "upstream-gw", "req-cancel", SyncRequest{
+		Keys: []KeySyncItem{{
+			Op:     OpUpsert,
+			APIKey: encKey,
+			Name:   "CancelKey",
+			User:   &InlineUser{Account: "canceluser"},
+		}},
+	})
+	elapsed := time.Since(start)
+	require.NoError(t, err)
+	require.Equal(t, 1, resp.Summary.Failed)
+	require.Less(t, elapsed, 200*time.Millisecond)
+}
+
+func TestSyncConcurrentReactivationIdempotency(t *testing.T) {
+	env := newFakeEnv()
+	svc, _ := newTestService(t, env, nil)
+	ctx := context.Background()
+
+	// Create, delete, and reactivate -> deterministic reactivation idempotency key.
+	_, err := svc.Sync(ctx, "upstream-gw", "c1", SyncRequest{Users: []UserSyncItem{{Op: OpUpsert, Account: "race@corp.com"}}})
+	require.NoError(t, err)
+	u, err := env.GetUserByEmail(ctx, "race@corp.com")
+	require.NoError(t, err)
+	m, err := env.GetMemberByTeamUserRaw(ctx, 2, u.ID)
+	require.NoError(t, err)
+	_, err = svc.Sync(ctx, "upstream-gw", "c2", SyncRequest{Users: []UserSyncItem{{Op: OpDelete, Account: "race@corp.com"}}})
+	require.NoError(t, err)
+	_, err = svc.Sync(ctx, "upstream-gw", "c3", SyncRequest{Users: []UserSyncItem{{Op: OpUpsert, Account: "race@corp.com"}}})
+	require.NoError(t, err)
+	require.True(t, len(env.lastMintIdemKey) > 0)
+	require.Contains(t, env.lastMintIdemKey, fmt.Sprintf("extsync-reactivate-%d-", m.ID))
+	require.Equal(t, 2, env.mintCnt[m.ID])
+
+	// Repeated mint with the exact same reactivation key is deduplicated by ledger idempotency.
+	_, err = env.Mint(ctx, teamsvc.Actor{}, teamsvc.MintInput{MemberID: m.ID, Amount: DefaultInitialBalance, IdempotencyKey: env.lastMintIdemKey})
+	require.NoError(t, err)
+	require.Equal(t, 2, env.mintCnt[m.ID])
+
+	// Delete again, then simulate a concurrent winner completing CreateMember first and returning ErrCannotAddPerson.
+	_, err = svc.Sync(ctx, "upstream-gw", "c4", SyncRequest{Users: []UserSyncItem{{Op: OpDelete, Account: "race@corp.com"}}})
+	require.NoError(t, err)
+	env.createMemberHook = func(in teamsvc.CreateMemberInput) error {
+		// Concurrent request flipped the removed member back to active right before returning conflict.
+		env.members[m.ID].Status = domain.StatusActive
+		return teamsvc.ErrCannotAddPerson
+	}
+	resp, err := svc.Sync(ctx, "upstream-gw", "c5", SyncRequest{Users: []UserSyncItem{{Op: OpUpsert, Account: "race@corp.com"}}})
+	require.NoError(t, err)
+	require.Equal(t, 0, resp.Summary.Failed)
+	require.Equal(t, 2, env.mintCnt[m.ID], "loser of concurrent reactivation must adopt existing active member without double-minting")
+}
+
+func TestSyncCallsOnMemberChangeOncePerBatch(t *testing.T) {
+	env := newFakeEnv()
+	keyB64, _ := genAESKeyB64(t)
+	cfg := Config{
+		Enabled: true,
+		Sources: []SourceConfig{{
+			Name:           "upstream-gw",
+			Tokens:         []string{"sync_secret_token"},
+			EncryptionKeys: []string{keyB64},
+			DefaultTeamID:  2,
+		}},
+	}
+	svc, err := New(cfg, Deps{
+		Team:           env,
+		Store:          env,
+		APIKeys:        env,
+		Admins:         env,
+		PublicGroup:    env,
+		Logs:           env,
+		KeyLocks:       env,
+		OnMemberChange: func(context.Context) { env.onMemberChangeCalls.Add(1) },
+	})
+	require.NoError(t, err)
+	ctx := context.Background()
+
+	encKey, err := Encrypt(keyB64, "sk-notify-once-key-1234567890")
+	require.NoError(t, err)
+	resp, err := svc.Sync(ctx, "upstream-gw", "n1", SyncRequest{
+		Users: []UserSyncItem{
+			{Op: OpUpsert, Account: "u1@corp.com"},
+			{Op: OpUpsert, Account: "u2@corp.com"},
+		},
+		Keys: []KeySyncItem{
+			{Op: OpUpsert, APIKey: encKey, Name: "K1", User: &InlineUser{Account: "u1@corp.com"}},
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, 0, resp.Summary.Failed)
+	require.Equal(t, int32(1), env.onMemberChangeCalls.Load())
+
+	// Idempotent replay with no new/reactivated member or created/deleted key does NOT notify again.
+	resp, err = svc.Sync(ctx, "upstream-gw", "n2", SyncRequest{
+		Users: []UserSyncItem{{Op: OpUpsert, Account: "u1@corp.com"}},
+		Keys:  []KeySyncItem{{Op: OpUpsert, APIKey: encKey, Name: "K1", User: &InlineUser{Account: "u1@corp.com"}}},
+	})
+	require.NoError(t, err)
+	require.Equal(t, 0, resp.Summary.Failed)
+	require.Equal(t, int32(1), env.onMemberChangeCalls.Load())
+}
+
+func TestPruneLogsBatchedAndDisabled(t *testing.T) {
+	env := newFakeEnv()
+	keyB64, _ := genAESKeyB64(t)
+	mkSvc := func(retention int, interval time.Duration) *Service {
+		cfg := Config{
+			Enabled:          true,
+			LogRetentionDays: retention,
+			Sources: []SourceConfig{{
+				Name:           "upstream-gw",
+				Tokens:         []string{"sync_secret_token"},
+				EncryptionKeys: []string{keyB64},
+				DefaultTeamID:  2,
+			}},
+		}
+		svc, err := New(cfg, Deps{
+			Team:               env,
+			Store:              env,
+			APIKeys:            env,
+			Logs:               env,
+			LogPruner:          env,
+			LogCleanupInterval: interval,
+		})
+		require.NoError(t, err)
+		return svc
+	}
+
+	// Drains full batch (2000) and stops on partial batch (350).
+	env.pruneCounts = []int64{defaultLogCleanupBatch, 350}
+	svc := mkSvc(30, 15*time.Millisecond)
+	deleted, err := svc.PruneLogs(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, int64(defaultLogCleanupBatch+350), deleted)
+	require.Equal(t, int32(2), env.pruneCalls.Load())
+
+	// Periodic loop starts and stops cleanly under -race.
+	svc.Start()
+	require.Eventually(t, func() bool { return env.pruneCalls.Load() >= 3 }, time.Second, 10*time.Millisecond)
+	stopCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	svc.Stop(stopCtx)
+
+	// Disabled (-1) does not invoke pruner.
+	before := env.pruneCalls.Load()
+	disabledSvc := mkSvc(-1, 10*time.Millisecond)
+	deleted, err = disabledSvc.PruneLogs(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, int64(0), deleted)
+	disabledSvc.Start()
+	time.Sleep(30 * time.Millisecond)
+	disabledSvc.Stop(context.Background())
+	require.Equal(t, before, env.pruneCalls.Load())
 }
