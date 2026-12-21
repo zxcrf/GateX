@@ -554,6 +554,8 @@ func (s *Service) ensureMember(ctx context.Context, actor teamsvc.Actor, src *co
 
 	var member *domain.Member
 	fresh := false
+	reactivated := false
+	needsInitialMint := false
 	if user == nil {
 		res, cerr := s.team.CreateMember(ctx, actor, teamsvc.CreateMemberInput{
 			TeamID:      team.ID,
@@ -576,6 +578,7 @@ func (s *Service) ensureMember(ctx context.Context, actor teamsvc.Actor, src *co
 			Status:      res.Person.Status,
 		}
 		fresh = true
+		needsInitialMint = true
 	} else {
 		if displayName != "" && user.DisplayName != displayName {
 			if uerr := s.store.SetUserDisplayName(ctx, user.ID, displayName); uerr != nil {
@@ -603,18 +606,22 @@ func (s *Service) ensureMember(ctx context.Context, actor teamsvc.Actor, src *co
 			m := res.Member
 			member = &m
 			fresh = !res.Reactivated
+			reactivated = res.Reactivated
+			// teamsvc.RemoveMember reclaims 100% of a removed member's balance, so a
+			// reactivated member always starts back at 0 and needs initial balance re-minted.
+			needsInitialMint = true
 		default:
 			return nil, nil, false, merr
 		}
 	}
 
-	if fresh && src.initialBalance > 0 {
+	if needsInitialMint && src.initialBalance > 0 {
 		mintIn := teamsvc.MintInput{
 			MemberID: member.ID,
 			Amount:   src.initialBalance,
 			Notes:    initialMintNoteTag,
 		}
-		if s.admins != nil {
+		if !reactivated && s.admins != nil {
 			if admin, aerr := s.admins.GetFirstAdmin(ctx); aerr == nil && admin != nil && admin.ID > 0 {
 				mintIn.IdempotencyKey = fmt.Sprintf("extsync-init-%d", member.ID)
 			}

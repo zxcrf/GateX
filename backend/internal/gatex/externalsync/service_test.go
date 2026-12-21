@@ -29,8 +29,9 @@ type fakeEnv struct {
 	keys    map[int64]*service.APIKey
 	apps    map[int64]string
 	locks   map[int64]bool
-	minted  map[int64]float64
-	mintCnt map[int64]int
+	minted   map[int64]float64
+	mintCnt  map[int64]int
+	mintKeys map[string]struct{}
 	groups  map[int64][]int64
 	logs    []LogEntry
 	pubGID  int64
@@ -54,6 +55,7 @@ func newFakeEnv() *fakeEnv {
 		locks:         map[int64]bool{},
 		minted:        map[int64]float64{},
 		mintCnt:       map[int64]int{},
+		mintKeys:      map[string]struct{}{},
 		groups:        map[int64][]int64{},
 		pubGID:        77,
 		adminID:       1,
@@ -258,6 +260,12 @@ func (e *fakeEnv) SetPersonStatus(_ context.Context, _ teamsvc.Actor, userID int
 }
 
 func (e *fakeEnv) Mint(_ context.Context, _ teamsvc.Actor, in teamsvc.MintInput) (*domain.BalanceTransfer, error) {
+	if in.IdempotencyKey != "" {
+		if _, dup := e.mintKeys[in.IdempotencyKey]; dup {
+			return &domain.BalanceTransfer{Amount: in.Amount}, nil
+		}
+		e.mintKeys[in.IdempotencyKey] = struct{}{}
+	}
 	e.minted[in.MemberID] += in.Amount
 	e.mintCnt[in.MemberID]++
 	return &domain.BalanceTransfer{Amount: in.Amount}, nil
@@ -611,4 +619,66 @@ func TestSyncRequestValidationErrors(t *testing.T) {
 	_, err = svc.Sync(ctx, "upstream-gw", "r", SyncRequest{Mode: "invalid", Teams: []TeamSyncItem{{Code: "ab", Name: "AB"}}})
 	require.ErrorAs(t, err, &ie)
 	require.Equal(t, "mode", ie.Field)
+}
+
+func TestSyncReactivatedMemberReMintsInitialBalance(t *testing.T) {
+	env := newFakeEnv()
+	svc, _ := newTestService(t, env, nil)
+	ctx := context.Background()
+
+	// 1. Initial upsert creates member and mints DefaultInitialBalance once.
+	resp, err := svc.Sync(ctx, "upstream-gw", "r1", SyncRequest{
+		Users: []UserSyncItem{{Op: OpUpsert, Account: "rehire@corp.com", DisplayName: "Rehire User"}},
+	})
+	require.NoError(t, err)
+	require.Equal(t, 0, resp.Summary.Failed)
+	u, err := env.GetUserByEmail(ctx, "rehire@corp.com")
+	require.NoError(t, err)
+	m, err := env.GetMemberByTeamUserRaw(ctx, 2, u.ID)
+	require.NoError(t, err)
+	require.Equal(t, 1, env.mintCnt[m.ID])
+	require.Equal(t, DefaultInitialBalance, env.minted[m.ID])
+
+	// 2. Idempotent second upsert does not mint again.
+	resp, err = svc.Sync(ctx, "upstream-gw", "r2", SyncRequest{
+		Users: []UserSyncItem{{Op: OpUpsert, Account: "rehire@corp.com", DisplayName: "Rehire User V2"}},
+	})
+	require.NoError(t, err)
+	require.Equal(t, 0, resp.Summary.Failed)
+	require.Equal(t, 1, env.mintCnt[m.ID])
+
+	// 3. Disable and re-enable (still not removed) does not mint again.
+	resp, err = svc.Sync(ctx, "upstream-gw", "r3", SyncRequest{
+		Users: []UserSyncItem{{Op: OpDisable, Account: "rehire@corp.com"}},
+	})
+	require.NoError(t, err)
+	require.Equal(t, 0, resp.Summary.Failed)
+	resp, err = svc.Sync(ctx, "upstream-gw", "r4", SyncRequest{
+		Users: []UserSyncItem{{Op: OpUpsert, Account: "rehire@corp.com", Status: domain.StatusActive}},
+	})
+	require.NoError(t, err)
+	require.Equal(t, 0, resp.Summary.Failed)
+	require.Equal(t, 1, env.mintCnt[m.ID])
+
+	// 4. Delete (removed -> teamsvc reclaims full balance) and re-upsert (Reactivated=true) re-mints once.
+	resp, err = svc.Sync(ctx, "upstream-gw", "r5", SyncRequest{
+		Users: []UserSyncItem{{Op: OpDelete, Account: "rehire@corp.com"}},
+	})
+	require.NoError(t, err)
+	require.Equal(t, 0, resp.Summary.Failed)
+	resp, err = svc.Sync(ctx, "upstream-gw", "r6", SyncRequest{
+		Users: []UserSyncItem{{Op: OpUpsert, Account: "rehire@corp.com", Status: domain.StatusActive}},
+	})
+	require.NoError(t, err)
+	require.Equal(t, 0, resp.Summary.Failed)
+	require.Equal(t, 2, env.mintCnt[m.ID])
+	require.Equal(t, 2*DefaultInitialBalance, env.minted[m.ID])
+
+	// 5. Subsequent upsert after reactivation does not mint again.
+	resp, err = svc.Sync(ctx, "upstream-gw", "r7", SyncRequest{
+		Users: []UserSyncItem{{Op: OpUpsert, Account: "rehire@corp.com", DisplayName: "Rehire User V3"}},
+	})
+	require.NoError(t, err)
+	require.Equal(t, 0, resp.Summary.Failed)
+	require.Equal(t, 2, env.mintCnt[m.ID])
 }
