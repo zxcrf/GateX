@@ -2842,6 +2842,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			wsRouteModel = decision.UpstreamModel
 		}
 	}
+	c.Request = c.Request.WithContext(service.WithGatexRequestedModel(c.Request.Context(), reqModel)) // GATEX-HOOK
 	ctx = c.Request.Context()
 	if apiKey.Group != nil && apiKey.Group.Platform == service.PlatformComposite {
 		platform, ok := service.ResolvedTargetPlatformFromContext(ctx)

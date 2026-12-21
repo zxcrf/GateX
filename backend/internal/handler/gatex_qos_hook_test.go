@@ -1141,3 +1141,49 @@ func TestApplyGatexQoSBillingToState_Edges(t *testing.T) {
 		require.Equal(t, 1.0, st.QoSBilling().BillingMultiplier, res.Path)
 	}
 }
+
+func TestTryAcquireUserSlotForAPIKey_UsesGatexRequestedModelForNonCompositeWS(t *testing.T) {
+	t.Cleanup(func() { service.SetGatexQoSAdmitter(nil) })
+
+	cache := &qosStubCache{concurrencyCacheMock: &concurrencyCacheMock{}}
+	helper := NewConcurrencyHelper(service.NewConcurrencyService(cache), SSEPingFormatNone, 0)
+
+	var gotReq service.GatexQoSAdmitRequest
+	service.SetGatexQoSAdmitter(&fakeQoSAdmitter{
+		admitFn: func(_ context.Context, req service.GatexQoSAdmitRequest) (service.GatexQoSAdmitResult, error) {
+			gotReq = req
+			return service.GatexQoSAdmitResult{
+				Action:            service.GatexQoSActionAdmitted,
+				Path:              "direct_admit",
+				BillingMultiplier: 1.5,
+				Effective: service.GatexQoSEffectiveContext{
+					QueueID:   2,
+					QueueCode: "realtime",
+				},
+				Release: func() {},
+			}, nil
+		},
+	})
+
+	ctx, st := service.EnsureGatexSlotState(context.Background())
+	ctx = service.WithGatexRequestedModel(ctx, "gpt-5")
+
+	rel, acquired, err := helper.TryAcquireUserSlotForAPIKey(ctx, 10, 2, 55)
+	require.NoError(t, err)
+	require.True(t, acquired)
+	require.NotNil(t, rel)
+	t.Cleanup(rel)
+
+	require.Equal(t, "gpt-5", gotReq.ModelCode)
+	require.True(t, gotReq.NonBlocking)
+	require.Equal(t, int64(55), gotReq.APIKeyID)
+
+	billing := st.QoSBilling()
+	require.True(t, billing.Active)
+	require.Equal(t, int64(2), billing.QueueID)
+	require.Equal(t, "realtime", billing.QueueCode)
+	require.Equal(t, 1.5, billing.BillingMultiplier)
+
+	copied := usageRecordContext(ctx, context.Background())
+	require.Equal(t, 1.5, service.GatexQoSBillingMultiplierFromContext(copied))
+}

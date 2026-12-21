@@ -467,7 +467,7 @@ func TestGatexTripwire_HookMarkerTable(t *testing.T) {
 		"internal/handler/gateway_handler_responses.go":        1,  // QoS 429 system log skip
 		"internal/handler/gateway_systemone.go":                1,  // QoS 429 system log skip
 		"internal/handler/no_account_error.go":                 1,  // gatexClassifyNoAccountError override for fallback/zero-capacity errors
-		"internal/handler/openai_gateway_handler.go":           12, // + member model grants on WS later turns + WS exact-case allowlist + route check + image slot + cross-model fallback + QoS 429 skip + immutable QoS billing snapshot
+		"internal/handler/openai_gateway_handler.go":           13, // + member model grants on WS later turns + WS exact-case allowlist + route check + image slot + cross-model fallback + QoS 429 skip + immutable QoS billing snapshot + WS requested model for QoS
 		"internal/handler/openai_chat_completions.go":          1,  // cross-model fallback on ChatCompletions
 		"internal/handler/ops_error_logger.go":                 6,  // + live in-flight notes + worker cap + QoS 429 folding
 		// QoS concurrency bridge, execution release guard, slot acquisition order, and error rendering.
