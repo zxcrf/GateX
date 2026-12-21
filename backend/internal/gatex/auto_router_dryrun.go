@@ -132,7 +132,7 @@ func (d *autoRouterDryRun) DryRun(ctx context.Context, in autorouter.DryRunInput
 	signals.IsToolTurn = in.IsToolTurn
 	signals.HasToolError = in.HasToolError
 	apiKey := &service.APIKey{Group: evalGroup, GroupID: &evalGroup.ID}
-	ev := servermiddleware.NewAutoRouteCandidateEvaluator(apiKey, d.resolver.Load(), routePath)
+	ev := servermiddleware.NewAutoRouteCandidateEvaluator(apiKey, d.resolver.Load(), routePath, signals.EstimatedInputTokens)
 	r := autorouter.New(simCfg, autorouter.Deps{
 		Store:      nil, // never reads or writes live session state
 		Classifier: classifier,

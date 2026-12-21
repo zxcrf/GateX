@@ -14,6 +14,26 @@ const ShadowCapacity = 500
 // memory only (no database, no cross-instance aggregation).
 const ShadowScope = "instance_memory"
 
+// ShadowScopeCluster is the scope reported when the samples live in the shared
+// Redis instance every replica reads.
+const ShadowScopeCluster = "cluster_redis"
+
+// ShadowStore receives real shadow-mode decisions and answers the observation
+// endpoints. A nil store records nothing. Implementations must never block the
+// request path in Record.
+type ShadowStore interface {
+	Record(sample ShadowSample)
+	Stats(profile string, limit int) ShadowStats
+	Reset(profile string) time.Time
+	// Close flushes buffered samples and stops the background writer. It is
+	// idempotent and safe on a nil receiver.
+	Close() error
+}
+
+// NewMemoryShadowStore returns the per-instance in-memory shadow store. It is
+// the fallback when Redis is not configured.
+func NewMemoryShadowStore() *ShadowRecorder { return NewShadowRecorder() }
+
 // ShadowSample is one real shadow-mode decision. It deliberately carries no
 // prompt, message, API key or user identity.
 type ShadowSample struct {
@@ -293,6 +313,10 @@ func (r *ShadowRecorder) Reset(profile string) time.Time {
 	r.size = len(kept)
 	return now
 }
+
+// Close implements ShadowStore. The in-memory recorder owns no background
+// writer, so closing it only drops the samples.
+func (r *ShadowRecorder) Close() error { return nil }
 
 func (r *ShadowRecorder) summaryLocked(profile string) (total, degraded int, tierCounts map[string]int, suggested, fallback map[string]int, latencySum float64, lastSeen time.Time) {
 	tierCounts = newTierCounts()

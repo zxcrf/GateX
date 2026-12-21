@@ -114,8 +114,10 @@ func (c *HTTPClassifier) Classify(ctx context.Context, text string) (Scores, err
 	}, nil
 }
 
-// breaker is the classifier circuit breaker.
-type breaker struct {
+// Breaker is the classifier circuit breaker. The module keeps one instance
+// alive across configuration hot reloads so a settings change does not reset
+// the classifier's failure history.
+type Breaker struct {
 	mu               sync.Mutex
 	cfg              BreakerConfig
 	failures         int
@@ -123,7 +125,7 @@ type breaker struct {
 	halfOpenInFlight int
 }
 
-func newBreaker(cfg BreakerConfig) *breaker {
+func newBreaker(cfg BreakerConfig) *Breaker {
 	if cfg.Failures < 1 {
 		cfg.Failures = 5
 	}
@@ -133,12 +135,16 @@ func newBreaker(cfg BreakerConfig) *breaker {
 	if cfg.HalfOpenMax < 1 {
 		cfg.HalfOpenMax = 1
 	}
-	return &breaker{cfg: cfg}
+	return &Breaker{cfg: cfg}
 }
+
+// NewBreaker returns a classifier circuit breaker with the given config. The
+// module keeps one instance alive across configuration hot reloads.
+func NewBreaker(cfg BreakerConfig) *Breaker { return newBreaker(cfg) }
 
 // allow reports whether a classifier call may proceed at now. In the
 // half-open state it admits at most HalfOpenMax concurrent probes.
-func (b *breaker) allow(now time.Time) bool {
+func (b *Breaker) allow(now time.Time) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.openUntil.IsZero() {
@@ -156,7 +162,7 @@ func (b *breaker) allow(now time.Time) bool {
 
 // success closes the breaker. A late success while the breaker is still open
 // is ignored.
-func (b *breaker) success(now time.Time) {
+func (b *Breaker) success(now time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if !b.openUntil.IsZero() && now.Before(b.openUntil) {
@@ -168,7 +174,7 @@ func (b *breaker) success(now time.Time) {
 }
 
 // failure records a failed call. A failed half-open probe reopens the breaker.
-func (b *breaker) failure(now time.Time) {
+func (b *Breaker) failure(now time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if !b.openUntil.IsZero() {

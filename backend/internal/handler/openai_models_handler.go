@@ -5,13 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
 
-func (h *GatewayHandler) pinnedOpenAIModels(c *gin.Context, group *service.Group) {
+func (h *GatewayHandler) pinnedOpenAIModels(c *gin.Context, group *service.Group, autoModels []string) {
 	if c.Request.Context().Err() != nil {
 		return
 	}
@@ -22,6 +24,11 @@ func (h *GatewayHandler) pinnedOpenAIModels(c *gin.Context, group *service.Group
 	etag := c.GetHeader("If-None-Match")
 	if c.Param("model") != "" {
 		etag = "" // A collection ETag cannot validate a single-model representation.
+	}
+	if len(autoModels) > 0 {
+		// GATEX-HOOK: appended auto* entries change the body, so a cached
+		// collection ETag cannot validate it.
+		etag = ""
 	}
 	response, account, err := h.openAIGatewayService.FetchPinnedOpenAIModelsList(
 		c.Request.Context(), group, h.maxAccountSwitches, etag,
@@ -38,7 +45,65 @@ func (h *GatewayHandler) pinnedOpenAIModels(c *gin.Context, group *service.Group
 		return
 	}
 	setOpsSelectedAccount(c, account.ID, account.Platform)
+	appendGatexAutoModelsToOpenAIManifest(response, autoModels)
 	writeOpenAIModelsResponse(c, response)
+}
+
+// GATEX-HOOK: append auto* entries to the pinned OpenAI model catalogue body.
+// The body changes, so the upstream ETag no longer applies.
+func appendGatexAutoModelsToOpenAIManifest(manifest *service.OpenAIModelsResponse, autoModels []string) {
+	if manifest == nil || len(autoModels) == 0 || manifest.NotModified {
+		return
+	}
+	var envelope struct {
+		Object string            `json:"object"`
+		Data   []json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(manifest.Body, &envelope); err != nil {
+		return
+	}
+	seen := make(map[string]struct{}, len(envelope.Data))
+	for _, raw := range envelope.Data {
+		var entry struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(raw, &entry); err == nil {
+			seen[entry.ID] = struct{}{}
+		}
+	}
+	changed := false
+	for _, id := range autoModels {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		raw, err := json.Marshal(openai.Model{
+			ID:          id,
+			Object:      "model",
+			Created:     1704067200,
+			OwnedBy:     "openai",
+			Type:        "model",
+			DisplayName: id,
+		})
+		if err != nil {
+			continue
+		}
+		envelope.Data = append(envelope.Data, raw)
+		changed = true
+	}
+	if !changed {
+		return
+	}
+	body, err := json.Marshal(envelope)
+	if err != nil {
+		return
+	}
+	manifest.Body = body
+	manifest.ETag = ""
 }
 
 func writeOpenAIModelsError(c *gin.Context, status int, errorType, message string) {

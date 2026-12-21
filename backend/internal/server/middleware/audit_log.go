@@ -159,6 +159,10 @@ var auditBodyOmittedRoutes = map[string]struct{}{
 	"POST /api/v1/admin/prompt-audit/events/batch-delete":       {},
 	"POST /api/v1/admin/prompt-audit/events/delete-preview":     {},
 	"POST /api/v1/admin/prompt-audit/events/delete-by-filter":   {},
+	// The auto-router test endpoints carry a test prompt; it must never reach
+	// audit_logs.
+	"POST /api/v1/gatex/admin/auto-router/dry-run":  {},
+	"POST /api/v1/gatex/admin/auto-router/diagnose": {},
 }
 
 // NewAuditLogMiddleware 创建审计中间件。

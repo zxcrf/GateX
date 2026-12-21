@@ -21,10 +21,13 @@ import (
 )
 
 type canonHandlerSettingRepoStub struct {
+	mu     sync.Mutex
 	values map[string]string
 }
 
 func (s *canonHandlerSettingRepoStub) Get(_ context.Context, key string) (*service.Setting, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if v, ok := s.values[key]; ok {
 		return &service.Setting{Key: key, Value: v}, nil
 	}
@@ -32,6 +35,8 @@ func (s *canonHandlerSettingRepoStub) Get(_ context.Context, key string) (*servi
 }
 
 func (s *canonHandlerSettingRepoStub) GetValue(_ context.Context, key string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if v, ok := s.values[key]; ok {
 		return v, nil
 	}
@@ -43,6 +48,8 @@ func (s *canonHandlerSettingRepoStub) Set(context.Context, string, string) error
 }
 
 func (s *canonHandlerSettingRepoStub) GetMultiple(_ context.Context, keys []string) (map[string]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	out := make(map[string]string, len(keys))
 	for _, k := range keys {
 		if v, ok := s.values[k]; ok {
@@ -53,6 +60,8 @@ func (s *canonHandlerSettingRepoStub) GetMultiple(_ context.Context, keys []stri
 }
 
 func (s *canonHandlerSettingRepoStub) SetMultiple(_ context.Context, settings map[string]string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.values == nil {
 		s.values = make(map[string]string, len(settings))
 	}

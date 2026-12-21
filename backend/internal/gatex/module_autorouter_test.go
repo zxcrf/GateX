@@ -41,6 +41,8 @@ func TestInstallAutoRouter(t *testing.T) {
 
 func TestStartAutoRouterYAMLOffDBActive(t *testing.T) {
 	defer servermiddleware.SetGatexAutoRouter(nil)
+	defer servermiddleware.SetGatexAutoRouteHealth(nil)
+	defer servermiddleware.SetGatexAutoRouteCapabilities(nil)
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	defer func() { _ = db.Close() }()
@@ -90,6 +92,8 @@ func TestInstallAutoRouterReusesShadowRecorder(t *testing.T) {
 
 func TestStartAutoRouterYAMLOffDBOff(t *testing.T) {
 	defer servermiddleware.SetGatexAutoRouter(nil)
+	defer servermiddleware.SetGatexAutoRouteHealth(nil)
+	defer servermiddleware.SetGatexAutoRouteCapabilities(nil)
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	defer func() { _ = db.Close() }()
@@ -109,6 +113,8 @@ func TestStartAutoRouterYAMLOffDBOff(t *testing.T) {
 
 func TestStartAutoRouterForceOff(t *testing.T) {
 	defer servermiddleware.SetGatexAutoRouter(nil)
+	defer servermiddleware.SetGatexAutoRouteHealth(nil)
+	defer servermiddleware.SetGatexAutoRouteCapabilities(nil)
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	defer func() { _ = db.Close() }()

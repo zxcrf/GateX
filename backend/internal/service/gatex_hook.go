@@ -378,10 +378,11 @@ func (s *GatexRequestSlotState) SetLastFallbackQoSErr(err *GatexQoSError) {
 }
 
 type (
-	gatexRoutingCtxKey   struct{}
-	gatexReqModelCtxKey  struct{}
-	gatexSlotStateCtxKey struct{}
-	gatexExecRelCtxKey   struct{}
+	gatexRoutingCtxKey      struct{}
+	gatexReqModelCtxKey     struct{}
+	gatexSlotStateCtxKey    struct{}
+	gatexExecRelCtxKey      struct{}
+	gatexAutoFallbackCtxKey struct{}
 )
 
 // GatexRoutingContext carries request-scoped routing policy, VIP, QoS,
@@ -573,6 +574,29 @@ func GatexRequestedModelFromContext(ctx context.Context) string {
 	}
 	model, _ := ctx.Value(gatexReqModelCtxKey{}).(string)
 	return model
+}
+
+// WithGatexAutoFallbackModels stores the auto router's cross-model failover
+// candidates for this request. The gateway tries them before the catalog's
+// configured fallback chain.
+func WithGatexAutoFallbackModels(ctx context.Context, models []string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if len(models) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, gatexAutoFallbackCtxKey{}, append([]string(nil), models...))
+}
+
+// GatexAutoFallbackModelsFromContext returns the auto router's failover
+// candidates attached to ctx, or nil when unset.
+func GatexAutoFallbackModelsFromContext(ctx context.Context) []string {
+	if ctx == nil {
+		return nil
+	}
+	models, _ := ctx.Value(gatexAutoFallbackCtxKey{}).([]string)
+	return models
 }
 
 // GatexQoSAdmitAction reports the Stage 2 QoS admitter outcome.

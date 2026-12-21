@@ -1061,3 +1061,67 @@ func TestGatexLogUserSlotAcquireFailed_SkipsOpsSystemLogOnCanceled(t *testing.T)
 	_, hasSkip := entries[1].ContextMap()[logger.OpsSystemLogSkipField]
 	require.False(t, hasSkip)
 }
+
+func TestGatexCrossModelFallback_AutoFallbackModels(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t.Cleanup(func() {
+		service.SetGatexQoSAdmitter(nil)
+		service.SetGatexRoutingEngine(nil)
+	})
+
+	newContext := func(autoModels []string) (*gin.Context, *httptest.ResponseRecorder) {
+		ctx := service.WithGatexRequestedModel(context.Background(), "origin-model")
+		ctx = service.WithGatexAutoFallbackModels(ctx, autoModels)
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(ctx)
+		return c, w
+	}
+	apiKey := &service.APIKey{ID: 1, UserID: 1, Group: &service.Group{ID: 1, Platform: service.PlatformOpenAI}}
+
+	t.Run("auto_candidates_first_and_capped_at_two_switches", func(t *testing.T) {
+		service.SetGatexRoutingEngine(&fakeRoutingEngineForFallback{fallbackModels: []string{"catalog-fb"}})
+		service.SetGatexQoSAdmitter(&fakeQoSAdmitter{
+			switchFn: func(ctx context.Context, req service.GatexQoSAdmitRequest, _ func(), allowCheck func(context.Context, string) error) (service.GatexQoSAdmitResult, error) {
+				if err := allowCheck(ctx, req.ModelCode); err != nil {
+					return service.GatexQoSAdmitResult{}, err
+				}
+				return service.GatexQoSAdmitResult{Action: service.GatexQoSActionAdmitted, Release: func() {}}, nil
+			},
+		})
+
+		c, _ := newContext([]string{"auto-fb-1", "auto-fb-2", "auto-fb-3"})
+		var state gatexCrossModelFallbackState
+
+		sw1, ok1 := gatexTrySwitchCrossModelFallback(c, &state, apiKey, 1, "origin-model", false, service.CompositeRouteEndpointChatCompletions, nil, nil, nil)
+		require.True(t, ok1)
+		require.Equal(t, "auto-fb-1", sw1.Model)
+		require.Equal(t, 1, state.autoSwitches)
+
+		sw2, ok2 := gatexTrySwitchCrossModelFallback(c, &state, apiKey, 1, "origin-model", false, service.CompositeRouteEndpointChatCompletions, nil, nil, nil)
+		require.True(t, ok2)
+		require.Equal(t, "auto-fb-2", sw2.Model)
+		require.Equal(t, 2, state.autoSwitches)
+
+		// Third auto candidate is skipped by the cap; the catalog fallback is used.
+		sw3, ok3 := gatexTrySwitchCrossModelFallback(c, &state, apiKey, 1, "origin-model", false, service.CompositeRouteEndpointChatCompletions, nil, nil, nil)
+		require.True(t, ok3)
+		require.Equal(t, "catalog-fb", sw3.Model)
+		require.Equal(t, 2, state.autoSwitches)
+		require.Equal(t, 3, state.autoCandidates)
+	})
+
+	t.Run("dedup_case_insensitive_and_skip_origin", func(t *testing.T) {
+		service.SetGatexRoutingEngine(&fakeRoutingEngineForFallback{fallbackModels: []string{"auto-fb-1", "origin-model", "catalog-fb"}})
+		service.SetGatexQoSAdmitter(nil)
+
+		c, _ := newContext([]string{"Auto-FB-1", "origin-model", ""})
+		var state gatexCrossModelFallbackState
+		sw, ok := gatexTrySwitchCrossModelFallback(c, &state, apiKey, 1, "origin-model", false, service.CompositeRouteEndpointChatCompletions, nil, nil, nil)
+		require.True(t, ok)
+		require.Equal(t, "Auto-FB-1", sw.Model)
+		require.Equal(t, []string{"Auto-FB-1", "catalog-fb"}, state.candidates)
+		require.Equal(t, 1, state.autoCandidates)
+		require.NotContains(t, state.candidates, "origin-model")
+	})
+}

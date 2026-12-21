@@ -1252,9 +1252,16 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 		platform = forcedPlatform
 	}
 
+	// GATEX-HOOK: auto* entries the auto router exposes for this group/endpoint.
+	autoEndpoint := "/v1/chat/completions"
+	if platform == service.PlatformAnthropic {
+		autoEndpoint = "/v1/messages"
+	}
+	autoModels := h.gatexAutoModelsForListing(c, apiKey, autoEndpoint)
+
 	if platform == service.PlatformOpenAI && apiKey != nil && apiKey.Group != nil &&
 		apiKey.Group.Platform == service.PlatformOpenAI && apiKey.Group.CodexModelsManifestConfig.Enabled {
-		h.pinnedOpenAIModels(c, apiKey.Group)
+		h.pinnedOpenAIModels(c, apiKey.Group, autoModels)
 		return
 	}
 
@@ -1265,14 +1272,14 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 			if len(source) == 0 {
 				source = defaultModelIDsForPlatform(service.PlatformComposite)
 			}
-			writeAllowlistedModelsList(c, service.PlatformComposite, apiKey.Group.ModelAllowlist.FilterForListing(source))
+			writeAllowlistedModelsList(c, service.PlatformComposite, appendUniqueModelIDs(apiKey.Group.ModelAllowlist.FilterForListing(source), autoModels))
 			return
 		}
 		if len(availableModels) > 0 {
-			writeModelsList(c, service.PlatformComposite, availableModels)
+			writeModelsList(c, service.PlatformComposite, appendUniqueModelIDs(availableModels, autoModels))
 			return
 		}
-		writeModelsList(c, service.PlatformComposite, defaultModelIDsForPlatform(service.PlatformComposite))
+		writeModelsList(c, service.PlatformComposite, appendUniqueModelIDs(defaultModelIDsForPlatform(service.PlatformComposite), autoModels))
 		return
 	}
 
@@ -1296,35 +1303,163 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 	}
 	if apiKey != nil && apiKey.Group != nil && apiKey.Group.ModelAllowlistEnabled() {
 		source := modelListingSource(platform, availableModels, defaultModelIDsForPlatform(platform))
-		writeAllowlistedModelsList(c, platform, apiKey.Group.ModelAllowlist.FilterForListing(source))
+		writeAllowlistedModelsList(c, platform, appendUniqueModelIDs(apiKey.Group.ModelAllowlist.FilterForListing(source), autoModels))
 		return
 	}
 
 	if len(availableModels) > 0 || (platform == service.PlatformOpenAI && availableModels != nil) {
-		writeModelsList(c, platform, availableModels)
+		writeModelsList(c, platform, appendUniqueModelIDs(availableModels, autoModels))
 		return
 	}
 
 	// Fallback to default models
 	if platform == service.PlatformOpenAI {
-		writeModelsListResponse(c, openai.DefaultModels)
+		writeModelsListResponse(c, appendGatexAutoOpenAIModels(openai.DefaultModels, autoModels))
 		return
 	}
 
 	if platform == service.PlatformGemini {
-		writeModelsListResponse(c, geminicli.DefaultModels)
+		writeModelsListResponse(c, appendGatexAutoGeminiModels(geminicli.DefaultModels, autoModels))
 		return
 	}
 	if platform == service.PlatformGrok {
-		writeGrokModelsList(c, xai.DefaultModelIDs())
+		writeGrokModelsList(c, appendUniqueModelIDs(xai.DefaultModelIDs(), autoModels))
 		return
 	}
 	if platform == service.PlatformTypeSafe {
-		writeModelsList(c, platform, []string{typesafe.JevLatestModel})
+		writeModelsList(c, platform, appendUniqueModelIDs([]string{typesafe.JevLatestModel}, autoModels))
 		return
 	}
 
-	writeModelsListResponse(c, claude.DefaultModels)
+	writeModelsListResponse(c, appendGatexAutoClaudeModels(claude.DefaultModels, autoModels))
+}
+
+// GATEX-HOOK: auto* entries the auto router exposes for the caller's group on
+// the given endpoint. GatexAutoModelsForGroup already applies the mode,
+// ExposeInModelsList, group and candidate-availability gates.
+func (h *GatewayHandler) gatexAutoModelsForListing(c *gin.Context, apiKey *service.APIKey, endpoint string) []string {
+	if apiKey == nil || apiKey.Group == nil {
+		return nil
+	}
+	return middleware2.GatexAutoModelsForGroup(apiKey.Group.ID, endpoint, apiKey, nil)
+}
+
+// GATEX-HOOK: append auto* model IDs after allowlist filtering, preserving the
+// original order and de-duplicating by ID.
+func appendUniqueModelIDs(base []string, extra []string) []string {
+	if len(extra) == 0 {
+		return base
+	}
+	seen := make(map[string]struct{}, len(base)+len(extra))
+	for _, id := range base {
+		seen[id] = struct{}{}
+	}
+	out := make([]string, 0, len(base)+len(extra))
+	out = append(out, base...)
+	for _, id := range extra {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out
+}
+
+// GATEX-HOOK: append auto* entries to the OpenAI default model catalogue.
+func appendGatexAutoOpenAIModels(base []openai.Model, auto []string) []openai.Model {
+	if len(auto) == 0 {
+		return base
+	}
+	seen := make(map[string]struct{}, len(base)+len(auto))
+	for _, model := range base {
+		seen[model.ID] = struct{}{}
+	}
+	out := make([]openai.Model, 0, len(base)+len(auto))
+	out = append(out, base...)
+	for _, id := range auto {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, openai.Model{
+			ID:          id,
+			Object:      "model",
+			Created:     1704067200,
+			OwnedBy:     "openai",
+			Type:        "model",
+			DisplayName: id,
+		})
+	}
+	return out
+}
+
+// GATEX-HOOK: append auto* entries to the Gemini default model catalogue.
+func appendGatexAutoGeminiModels(base []geminicli.Model, auto []string) []geminicli.Model {
+	if len(auto) == 0 {
+		return base
+	}
+	seen := make(map[string]struct{}, len(base)+len(auto))
+	for _, model := range base {
+		seen[model.ID] = struct{}{}
+	}
+	out := make([]geminicli.Model, 0, len(base)+len(auto))
+	out = append(out, base...)
+	for _, id := range auto {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, geminicli.Model{
+			ID:          id,
+			Type:        "model",
+			DisplayName: id,
+			CreatedAt:   "",
+		})
+	}
+	return out
+}
+
+// GATEX-HOOK: append auto* entries to the Claude default model catalogue.
+func appendGatexAutoClaudeModels(base []claude.Model, auto []string) []claude.Model {
+	if len(auto) == 0 {
+		return base
+	}
+	seen := make(map[string]struct{}, len(base)+len(auto))
+	for _, model := range base {
+		seen[model.ID] = struct{}{}
+	}
+	out := make([]claude.Model, 0, len(base)+len(auto))
+	out = append(out, base...)
+	for _, id := range auto {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, claude.Model{
+			ID:          id,
+			Type:        "model",
+			DisplayName: id,
+			CreatedAt:   "2024-01-01T00:00:00Z",
+		})
+	}
+	return out
 }
 
 // CodexModels returns the effective group model list using the manifest shape

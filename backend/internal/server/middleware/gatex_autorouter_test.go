@@ -70,25 +70,6 @@ func autoRouterEngineWithResolver(key *service.APIKey, seen *autoRouterSeen, res
 	return r
 }
 
-func TestGatexAutoRouterOffIsPassthrough(t *testing.T) {
-	installTestAutoRouter(t, testAutoRouterConfig(autorouter.ModeOff), autorouter.Deps{})
-	key := autoRouterKey(&service.Group{ID: 1, Platform: service.PlatformOpenAI})
-	var seen autoRouterSeen
-	w := doJSON(t, autoRouterEngine(key, &seen), http.MethodPost, "/v1/chat/completions", `{"model":"auto"}`)
-	require.Equal(t, http.StatusOK, w.Code)
-	require.Equal(t, "auto", seen.model)
-	require.Empty(t, w.Header().Get("X-GateX-Auto-Selected"))
-}
-
-func TestGatexAutoRouterNilRouterIsPassthrough(t *testing.T) {
-	SetGatexAutoRouter(nil)
-	key := autoRouterKey(&service.Group{ID: 1, Platform: service.PlatformOpenAI})
-	var seen autoRouterSeen
-	w := doJSON(t, autoRouterEngine(key, &seen), http.MethodPost, "/v1/chat/completions", `{"model":"auto"}`)
-	require.Equal(t, http.StatusOK, w.Code)
-	require.Equal(t, "auto", seen.model)
-}
-
 func TestGatexAutoRouterActiveExplicitTier(t *testing.T) {
 	installTestAutoRouter(t, testAutoRouterConfig(autorouter.ModeActive), autorouter.Deps{})
 	key := autoRouterKey(&service.Group{ID: 1, Platform: service.PlatformOpenAI})

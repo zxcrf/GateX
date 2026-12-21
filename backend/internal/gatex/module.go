@@ -337,9 +337,22 @@ type Module struct {
 	logMirror *logmirror.Mirror
 	// autoRouter routes auto* requests; nil unless the mode is not off.
 	autoRouter *autorouter.Router
-	// shadowRecorder keeps the recent real shadow-mode decisions in memory.
-	// It is created once and reused across configuration hot reloads.
-	shadowRecorder *autorouter.ShadowRecorder
+	// shadowRecorder keeps the recent real shadow-mode decisions (cluster
+	// Redis when available, instance memory otherwise). It is created once and
+	// reused across configuration hot reloads.
+	shadowRecorder autorouter.ShadowStore
+	// autoRouterSessionStore is the session store reused across hot reloads.
+	autoRouterSessionStore autorouter.SessionStore
+	// autoRouterBreaker is the classifier circuit breaker reused across hot
+	// reloads so a settings change does not reset its failure history.
+	autoRouterBreaker *autorouter.Breaker
+	// autoRouterClassifier is reused while the decision service address, path
+	// and timeout stay unchanged.
+	autoRouterClassifier    autorouter.Classifier
+	autoRouterClassifierKey autoRouterClassifierKey
+	autoRouterClassifierSet bool
+	// autoRouterCapabilities is the in-memory catalog capability snapshot.
+	autoRouterCapabilities *autoRouterCapabilitySnapshot
 	// autoRouterSettings are the effective auto-router settings (YAML base
 	// under the DB business-policy layer); nil without a database.
 	autoRouterSettings *autorouter.Settings
@@ -921,6 +934,11 @@ func (m *Module) Stop(ctx context.Context) {
 		m.stopCallTrace(ctx)
 		m.autoRouterSettings.Stop()
 		servermiddleware.SetGatexAutoRouter(nil)
+		servermiddleware.SetGatexAutoRouteCapabilities(nil)
+		servermiddleware.SetGatexAutoRouteHealth(nil)
+		if m.shadowRecorder != nil {
+			_ = m.shadowRecorder.Close()
+		}
 		if m.ctxRedis != nil {
 			_ = m.ctxRedis.Close()
 		}
@@ -1171,14 +1189,22 @@ func (m *Module) startAutoRouter(ctx context.Context, redisHot *redis.Client) {
 		store = autorouter.NewSQLStore(m.deps.DB, m.opt.AutoRouter)
 	}
 	s := autorouter.NewSettings(m.opt.AutoRouter, store, m.log)
-	m.shadowRecorder = autorouter.NewShadowRecorder()
+	m.autoRouterSessionStore = autorouter.NewRedisStore(redisHot, m.opt.AutoRouter.Session)
+	m.shadowRecorder = autorouter.NewRedisShadowStore(redisHot, autorouter.RedisShadowOptions{Logger: m.log})
+	m.autoRouterBreaker = autorouter.NewBreaker(m.opt.AutoRouter.Breaker)
 	if m.opt.AutoRouterPoll > 0 {
 		s.SetPollInterval(m.opt.AutoRouterPoll)
 	}
 	if m.Catalog != nil {
 		s.SetPlatformLookup(m.Catalog.Platforms)
 		s.SetPlatformPresence(m.Catalog.HasPlatform)
+		snap := newAutoRouterCapabilitySnapshot(m.Catalog, m.log)
+		m.autoRouterCapabilities = snap
+		snap.Refresh(ctx)
+		m.Catalog.AddChangeHook(func(ctx context.Context) { snap.Refresh(ctx) })
+		servermiddleware.SetGatexAutoRouteCapabilities(snap.Capability)
 	}
+	servermiddleware.SetGatexAutoRouteHealth(m.autoRouteHealth)
 	s.SetInstaller(func(cfg autorouter.Config) {
 		m.installAutoRouter(cfg, redisHot)
 	})
@@ -1186,10 +1212,20 @@ func (m *Module) startAutoRouter(ctx context.Context, redisHot *redis.Client) {
 	s.Start(ctx)
 }
 
+// autoRouterClassifierKey is the part of the effective configuration that
+// decides which classifier client is built. A hot reload that leaves it
+// unchanged keeps the existing client and its connection pool.
+type autoRouterClassifierKey struct {
+	URL     string
+	Path    string
+	Timeout time.Duration
+}
+
 // installAutoRouter builds and installs the router for cfg, or removes it when
-// the effective mode is off or the deployment's force_off is on. The classifier
-// is rebuilt on every apply so a DB override of the decision service URL or
-// timeout never reuses the old client.
+// the effective mode is off or the deployment's force_off is on. The session
+// store, shadow store and circuit breaker are reused across hot reloads; the
+// classifier is rebuilt only when the decision service address, path or
+// timeout changes.
 func (m *Module) installAutoRouter(cfg autorouter.Config, redisHot *redis.Client) {
 	if m == nil {
 		return
@@ -1200,13 +1236,33 @@ func (m *Module) installAutoRouter(cfg autorouter.Config, redisHot *redis.Client
 		m.log.Info("gatex: auto model router disabled", "mode", string(cfg.Mode), "force_off", cfg.ForceOff)
 		return
 	}
-	var classifier autorouter.Classifier
-	if strings.TrimSpace(cfg.DecisionServiceURL) != "" {
-		classifier = autorouter.NewHTTPClassifier(cfg, nil)
+	if m.autoRouterSessionStore == nil {
+		m.autoRouterSessionStore = autorouter.NewRedisStore(redisHot, cfg.Session)
+	}
+	if m.shadowRecorder == nil {
+		m.shadowRecorder = autorouter.NewRedisShadowStore(redisHot, autorouter.RedisShadowOptions{Logger: m.log})
+	}
+	if m.autoRouterBreaker == nil {
+		m.autoRouterBreaker = autorouter.NewBreaker(cfg.Breaker)
+	}
+	key := autoRouterClassifierKey{
+		URL:     strings.TrimSpace(cfg.DecisionServiceURL),
+		Path:    cfg.DecisionPath,
+		Timeout: cfg.DecisionTimeout,
+	}
+	if !m.autoRouterClassifierSet || m.autoRouterClassifierKey != key {
+		if key.URL != "" {
+			m.autoRouterClassifier = autorouter.NewHTTPClassifier(cfg, nil)
+		} else {
+			m.autoRouterClassifier = nil
+		}
+		m.autoRouterClassifierKey = key
+		m.autoRouterClassifierSet = true
 	}
 	r := autorouter.New(cfg, autorouter.Deps{
-		Store:          autorouter.NewRedisStore(redisHot, cfg.Session),
-		Classifier:     classifier,
+		Store:          m.autoRouterSessionStore,
+		Classifier:     m.autoRouterClassifier,
+		Breaker:        m.autoRouterBreaker,
 		Logger:         m.log,
 		ShadowRecorder: m.shadowRecorder,
 	})
@@ -1233,9 +1289,9 @@ func autoRouterDryRunDeps(d *autoRouterDryRun) httpapi.DryRunService {
 	return d
 }
 
-// shadowStatsDeps is the shadow recorder for the API, nil (no routes) without
-// it: a nil *autorouter.ShadowRecorder in the interface would not be nil.
-func shadowStatsDeps(r *autorouter.ShadowRecorder) httpapi.ShadowStats {
+// shadowStatsDeps is the shadow store for the API, nil (no routes) without it:
+// a nil autorouter.ShadowStore in the interface would not be nil.
+func shadowStatsDeps(r autorouter.ShadowStore) httpapi.ShadowStats {
 	if r == nil {
 		return nil
 	}

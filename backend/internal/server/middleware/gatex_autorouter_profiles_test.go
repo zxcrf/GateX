@@ -238,7 +238,7 @@ func TestAutoRouteCandidateEvaluatorReasons(t *testing.T) {
 
 	publicKey := publicKey(8, 1)
 	publicKey.Group.ModelAllowlist = service.GroupModelAllowlist{Enabled: true, Models: []string{"eco-1"}}
-	ev := NewAutoRouteCandidateEvaluator(publicKey, nil, "/v1/chat/completions")
+	ev := NewAutoRouteCandidateEvaluator(publicKey, nil, "/v1/chat/completions", 0)
 	allowed, reason := ev.Evaluate(t.Context(), "eco-1")
 	require.True(t, allowed)
 	require.Equal(t, autorouter.ReasonOK, reason)
@@ -251,7 +251,7 @@ func TestAutoRouteCandidateEvaluatorReasons(t *testing.T) {
 	// explicit-route reason.
 	repo := &fakeCompositeRepo{}
 	resolver := service.NewCompositeRouteResolver(repo)
-	ev = NewAutoRouteCandidateEvaluator(publicKey, resolver, "/v1/chat/completions")
+	ev = NewAutoRouteCandidateEvaluator(publicKey, resolver, "/v1/chat/completions", 0)
 	allowed, reason = ev.Evaluate(t.Context(), "eco-1")
 	require.False(t, allowed)
 	require.Equal(t, autorouter.ReasonMissingExplicitCompositeRoute, reason)
@@ -260,20 +260,20 @@ func TestAutoRouteCandidateEvaluatorReasons(t *testing.T) {
 	// /v1/messages with its own reason.
 	openAI := &service.Group{ID: 1, Platform: service.PlatformOpenAI}
 	key := &service.APIKey{ID: 9, UserID: 4, GroupID: &openAI.ID, Group: openAI}
-	ev = NewAutoRouteCandidateEvaluator(key, nil, "/v1/messages")
+	ev = NewAutoRouteCandidateEvaluator(key, nil, "/v1/messages", 0)
 	allowed, reason = ev.Evaluate(t.Context(), "gpt-5")
 	require.False(t, allowed)
 	require.Equal(t, autorouter.ReasonMessagesDispatchDisabled, reason)
 
 	// A platform mismatch (an Anthropic model on an OpenAI group) is refused.
-	ev = NewAutoRouteCandidateEvaluator(key, nil, "/v1/chat/completions")
+	ev = NewAutoRouteCandidateEvaluator(key, nil, "/v1/chat/completions", 0)
 	allowed, reason = ev.Evaluate(t.Context(), "claude-sonnet-4-5")
 	require.False(t, allowed)
 	require.Equal(t, autorouter.ReasonEndpointIncompatible, reason)
 }
 
 func TestAutoRouteCandidateEvaluatorNilKeyFailsClosed(t *testing.T) {
-	ev := NewAutoRouteCandidateEvaluator(nil, nil, "/v1/chat/completions")
+	ev := NewAutoRouteCandidateEvaluator(nil, nil, "/v1/chat/completions", 0)
 	allowed, reason := ev.Evaluate(t.Context(), "eco-1")
 	require.False(t, allowed)
 	require.Equal(t, autorouter.ReasonNotInAllowlist, reason)
@@ -299,7 +299,7 @@ func TestGatewaySelectionMatchesEvaluator(t *testing.T) {
 	require.Equal(t, "gpt-5", seen.model)
 
 	// The same evaluator answers the same way when asked directly.
-	ev := NewAutoRouteCandidateEvaluator(key, nil, "/v1/chat/completions")
+	ev := NewAutoRouteCandidateEvaluator(key, nil, "/v1/chat/completions", 0)
 	allowed, reason := ev.Evaluate(t.Context(), "claude-sonnet-4-5")
 	require.False(t, allowed)
 	require.Equal(t, autorouter.ReasonEndpointIncompatible, reason)
@@ -328,7 +328,7 @@ func TestPublicProjectionSelectionMatchesEvaluator(t *testing.T) {
 		`{"model":"auto","messages":[{"role":"user","content":"hi"}]}`)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 
-	ev := NewAutoRouteCandidateEvaluator(publicKey(8, 1), nil, "/v1/chat/completions")
+	ev := NewAutoRouteCandidateEvaluator(publicKey(8, 1), nil, "/v1/chat/completions", 0)
 	allowed, _ := ev.Evaluate(t.Context(), "eco-2")
 	require.False(t, allowed, "the ungranted pool model stays refused")
 }

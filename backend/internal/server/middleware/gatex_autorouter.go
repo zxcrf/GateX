@@ -12,6 +12,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"sort"
 	"strings"
 	"sync/atomic"
 
@@ -41,6 +42,57 @@ func SetGatexAutoRouter(router *autorouter.Router) {
 
 // GatexAutoRouterInstalled reports whether a router is installed.
 func GatexAutoRouterInstalled() bool { return gatexAutoRouter.Load() != nil }
+
+// gatexAutoRouteCapabilities is the in-memory catalog capability snapshot the
+// candidate evaluator reads; nil until the GateX module installs it.
+var gatexAutoRouteCapabilities atomic.Pointer[autorouter.CapabilityFunc]
+
+// gatexAutoRouteHealth is the upstream health predicate the candidate
+// evaluator reads; nil until the GateX module installs it.
+var gatexAutoRouteHealth atomic.Pointer[autorouter.HealthPredicate]
+
+// SetGatexAutoRouteCapabilities installs the in-memory catalog capability
+// snapshot used by the candidate evaluator (nil clears it).
+func SetGatexAutoRouteCapabilities(fn autorouter.CapabilityFunc) {
+	if fn == nil {
+		gatexAutoRouteCapabilities.Store(nil)
+		return
+	}
+	gatexAutoRouteCapabilities.Store(&fn)
+}
+
+// SetGatexAutoRouteHealth installs the upstream health predicate (nil clears it).
+func SetGatexAutoRouteHealth(fn autorouter.HealthPredicate) {
+	if fn == nil {
+		gatexAutoRouteHealth.Store(nil)
+		return
+	}
+	gatexAutoRouteHealth.Store(&fn)
+}
+
+// GatexAutoRouteCapabilitiesInstalled reports whether a capability snapshot is set.
+func GatexAutoRouteCapabilitiesInstalled() bool { return gatexAutoRouteCapabilities.Load() != nil }
+
+// gatexAutoRouteCapability resolves one model code from the installed
+// capability snapshot. ok=false when no snapshot is installed or it has no
+// record: callers fail open.
+func gatexAutoRouteCapability(code string) (autorouter.Capability, bool) {
+	fn := gatexAutoRouteCapabilities.Load()
+	if fn == nil || *fn == nil {
+		return autorouter.Capability{}, false
+	}
+	return (*fn)(code)
+}
+
+// gatexAutoRouteUnhealthy reports whether every account of the model looks
+// unhealthy. A nil predicate or an empty account list says nothing.
+func gatexAutoRouteUnhealthy(ctx context.Context, cap autorouter.Capability) bool {
+	fn := gatexAutoRouteHealth.Load()
+	if fn == nil || *fn == nil || len(cap.AccountIDs) == 0 {
+		return false
+	}
+	return (*fn)(ctx, cap.AccountIDs)
+}
 
 // gatexAutoRequestedKey stores the original auto* name of the request.
 type gatexAutoRequestedKey struct{}
@@ -85,10 +137,6 @@ func gatexAutoRouterSkipsAllowlist(router *autorouter.Router, c *gin.Context, ca
 func GatexAutoRouter(resolver *service.CompositeRouteResolver) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		router := gatexAutoRouter.Load()
-		if router == nil || router.Config().Mode == autorouter.ModeOff {
-			c.Next()
-			return
-		}
 		if c.Request == nil || c.Request.Method != http.MethodPost || !autorouter.SupportedEndpoint(c.FullPath()) {
 			c.Next()
 			return
@@ -109,6 +157,19 @@ func GatexAutoRouter(resolver *service.CompositeRouteResolver) gin.HandlerFunc {
 			}
 		}
 		if len(candidates) == 0 {
+			c.Next()
+			return
+		}
+		// The auto namespace is reserved even when the router is off or not
+		// installed: an auto* request is refused instead of being passed
+		// upstream as a literal model name.
+		if router == nil || router.Config().Mode == autorouter.ModeOff || router.Config().ForceOff {
+			for _, candidate := range candidates {
+				if autorouter.IsAutoNamespace(strings.TrimSpace(candidate)) {
+					gatexAutoRouterReject(c, autorouter.ErrNoCandidate)
+					return
+				}
+			}
 			c.Next()
 			return
 		}
@@ -148,7 +209,7 @@ func GatexAutoRouter(resolver *service.CompositeRouteResolver) gin.HandlerFunc {
 			GroupID:         apiKey.Group.ID,
 			PublicGroup:     gatexIsPublicGroup(loadGatexModelGrantSource(), apiKey.Group),
 			Signals:         signals,
-			Allowlist:       autorouter.AllowlistFromEvaluator(NewAutoRouteCandidateEvaluator(apiKey, resolver, c.FullPath())),
+			Allowlist:       autorouter.AllowlistFromEvaluator(NewAutoRouteCandidateEvaluator(apiKey, resolver, c.FullPath(), signals.EstimatedInputTokens)),
 		})
 		if err != nil {
 			gatexAutoRouterReject(c, err)
@@ -165,9 +226,96 @@ func GatexAutoRouter(resolver *service.CompositeRouteResolver) gin.HandlerFunc {
 		requestmodel.ResetRequestBody(c.Request, rewritten)
 		ctx := context.WithValue(c.Request.Context(), gatexAutoRequestedKey{}, decision.RequestedModel)
 		ctx = service.WithGatexRequestedModel(ctx, decision.SelectedModel)
+		ctx = service.WithGatexAutoFallbackModels(ctx, decision.FallbackModels)
 		c.Request = c.Request.WithContext(ctx)
 		c.Next()
 	}
+}
+
+// GatexAutoModelsForGroup returns the auto* entry names the group may call on
+// endpoint: the builtin "auto" plus every enabled profile whose
+// AllowedGroupIDs allows groupID and that has at least one legal candidate.
+// It returns nil when the router is not installed, the mode is off/force_off,
+// or cfg.ExposeInModelsList is false.
+func GatexAutoModelsForGroup(groupID int64, endpoint string, apiKey *service.APIKey, resolver *service.CompositeRouteResolver) []string {
+	router := gatexAutoRouter.Load()
+	if router == nil {
+		return nil
+	}
+	cfg := router.Config()
+	if cfg.Mode == autorouter.ModeOff || cfg.ForceOff || !cfg.ExposeInModelsList {
+		return nil
+	}
+	ev := NewAutoRouteCandidateEvaluator(apiKey, resolver, endpoint, 0)
+	ctx := context.Background()
+	var out []string
+	seen := make(map[string]struct{}, len(cfg.Profiles))
+	for _, profile := range cfg.Profiles {
+		if !profile.Enabled || !profile.AllowsGroup(groupID) {
+			continue
+		}
+		if !profileHasLegalCandidate(ctx, ev, cfg, profile) {
+			continue
+		}
+		name := strings.TrimSpace(profile.ModelName)
+		if name == "" {
+			continue
+		}
+		if _, ok := seen[name]; ok {
+			continue
+		}
+		seen[name] = struct{}{}
+		out = append(out, name)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i] == "auto" {
+			return true
+		}
+		if out[j] == "auto" {
+			return false
+		}
+		return out[i] < out[j]
+	})
+	return out
+}
+
+// profileHasLegalCandidate reports whether any tier pool of the profile holds
+// at least one candidate the evaluator allows.
+func profileHasLegalCandidate(ctx context.Context, ev autorouter.CandidateEvaluator, cfg autorouter.Config, profile autorouter.Profile) bool {
+	for _, tier := range profileTiers(profile) {
+		pool := cfg.TierPools[tier]
+		if override, ok := profile.TierOverrides[tier]; ok && len(override) > 0 {
+			pool = override
+		}
+		for _, code := range pool {
+			if ok, _ := ev.Evaluate(ctx, code); ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// profileTiers returns the tiers a profile may select: the fixed tier for a
+// fixed profile, the [min_tier, max_tier] range for a dynamic one.
+func profileTiers(profile autorouter.Profile) []autorouter.Tier {
+	if profile.RoutingMode == autorouter.RoutingModeFixed {
+		return []autorouter.Tier{profile.FixedTier}
+	}
+	minRank, maxRank := profile.MinTier.Rank(), profile.MaxTier.Rank()
+	if minRank < 0 || maxRank < 0 || minRank > maxRank {
+		minRank, maxRank = 0, 2
+	}
+	tiers := make([]autorouter.Tier, 0, maxRank-minRank+1)
+	for rank := minRank; rank <= maxRank; rank++ {
+		if tier, ok := autorouter.TierByRank(rank); ok {
+			tiers = append(tiers, tier)
+		}
+	}
+	return tiers
 }
 
 // gatexAutoRewriteModel writes target into the model path of body and verifies
@@ -219,27 +367,72 @@ func gatexClientRequestID(c *gin.Context) string {
 // autorouter.CandidateEvaluator, so a simulation cannot disagree with the
 // gateway about what a candidate is.
 type autoRouteCandidateEvaluator struct {
-	apiKey    *service.APIKey
-	resolver  *service.CompositeRouteResolver
-	routePath string
+	apiKey               *service.APIKey
+	resolver             *service.CompositeRouteResolver
+	routePath            string
+	estimatedInputTokens int
 }
 
 // NewAutoRouteCandidateEvaluator returns the candidate evaluator the gateway
 // and the dry-run service use. A nil apiKey denies every candidate.
-func NewAutoRouteCandidateEvaluator(apiKey *service.APIKey, resolver *service.CompositeRouteResolver, routePath string) autorouter.CandidateEvaluator {
-	return &autoRouteCandidateEvaluator{apiKey: apiKey, resolver: resolver, routePath: routePath}
+func NewAutoRouteCandidateEvaluator(apiKey *service.APIKey, resolver *service.CompositeRouteResolver, routePath string, estimatedInputTokens int) autorouter.CandidateEvaluator {
+	return &autoRouteCandidateEvaluator{apiKey: apiKey, resolver: resolver, routePath: routePath, estimatedInputTokens: estimatedInputTokens}
 }
 
 // Evaluate implements autorouter.CandidateEvaluator.
 func (e *autoRouteCandidateEvaluator) Evaluate(ctx context.Context, code string) (bool, autorouter.RejectReason) {
 	code = strings.TrimSpace(code)
+	if !e.authorized(code) {
+		return false, autorouter.ReasonNotInAllowlist
+	}
+	if ok, reason := e.protocol(ctx, code); !ok {
+		return false, reason
+	}
+	cap, hasCap := gatexAutoRouteCapability(code)
+	if hasCap {
+		if reason, refused := e.capabilityRefused(cap); refused {
+			return false, reason
+		}
+		if gatexAutoRouteUnhealthy(ctx, cap) {
+			return true, autorouter.ReasonUpstreamUnhealthy
+		}
+	}
+	return true, autorouter.ReasonOK
+}
+
+// SoftReject implements autorouter.SoftRejector: a candidate whose accounts
+// all look unhealthy is still legal, but the router tries the other candidates
+// first. It repeats the same authorization and protocol preconditions as
+// Evaluate so a candidate that is not legal is never reported as a soft skip.
+func (e *autoRouteCandidateEvaluator) SoftReject(ctx context.Context, code string) bool {
+	code = strings.TrimSpace(code)
+	if !e.authorized(code) {
+		return false
+	}
+	if ok, _ := e.protocol(ctx, code); !ok {
+		return false
+	}
+	cap, hasCap := gatexAutoRouteCapability(code)
+	if !hasCap {
+		return false
+	}
+	if _, refused := e.capabilityRefused(cap); refused {
+		return false
+	}
+	return gatexAutoRouteUnhealthy(ctx, cap)
+}
+
+// authorized applies the caller's model allowlist.
+func (e *autoRouteCandidateEvaluator) authorized(code string) bool {
 	if e == nil || e.apiKey == nil || e.apiKey.Group == nil || code == "" {
-		return false, autorouter.ReasonNotInAllowlist
+		return false
 	}
+	return gatexAutoModelAllowed(e.apiKey.Group, code)
+}
+
+// protocol applies the endpoint/platform compatibility gate.
+func (e *autoRouteCandidateEvaluator) protocol(ctx context.Context, code string) (bool, autorouter.RejectReason) {
 	group := e.apiKey.Group
-	if !gatexAutoModelAllowed(group, code) {
-		return false, autorouter.ReasonNotInAllowlist
-	}
 	platform, known, refused := e.targetPlatform(ctx, group, code)
 	if refused {
 		if gatexIsPublicGroup(loadGatexModelGrantSource(), group) {
@@ -259,6 +452,19 @@ func (e *autoRouteCandidateEvaluator) Evaluate(ctx context.Context, code string)
 		return false, autorouter.ReasonEndpointIncompatible
 	}
 	return true, autorouter.ReasonOK
+}
+
+// capabilityRefused applies the catalog capability gate: a non-chat model or a
+// prompt that does not fit the context window is refused. Unknown fields are
+// never refused.
+func (e *autoRouteCandidateEvaluator) capabilityRefused(cap autorouter.Capability) (autorouter.RejectReason, bool) {
+	if cap.ModelType != "" && cap.ModelType != "chat" {
+		return autorouter.ReasonModelTypeMismatch, true
+	}
+	if cap.ContextWindow > 0 && e.estimatedInputTokens > int(float64(cap.ContextWindow)*0.9) {
+		return autorouter.ReasonContextWindowExceeded, true
+	}
+	return autorouter.ReasonOK, false
 }
 
 // gatexAutoModelAllowed applies the caller's allowlist: the public group's

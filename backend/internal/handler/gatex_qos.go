@@ -405,6 +405,9 @@ type gatexCrossModelFallbackState struct {
 	loaded      bool
 	lastBanner  string
 	skippedNote []string
+	// GATEX-HOOK: auto router fallback candidates occupy candidates[:autoCandidates].
+	autoCandidates int
+	autoSwitches   int
 }
 
 type gatexCrossModelSwitchResult struct {
@@ -435,8 +438,34 @@ func gatexTrySwitchCrossModelFallback(
 	if !state.loaded {
 		state.loaded = true
 		state.originModel = strings.TrimSpace(originModel)
+		// GATEX-HOOK: auto router fallback models come first, then the routing
+		// engine's catalog fallbacks, de-duplicated case-insensitively.
+		autoModels := service.GatexAutoFallbackModelsFromContext(c.Request.Context())
+		var catalogModels []string
 		if eng := service.LoadGatexRoutingEngine(); eng != nil {
-			state.candidates = eng.ResolveFallbackModels(state.originModel, rc.PolicyID)
+			catalogModels = eng.ResolveFallbackModels(state.originModel, rc.PolicyID)
+		}
+		seen := make(map[string]struct{}, len(autoModels)+len(catalogModels))
+		addCandidate := func(code string) bool {
+			code = strings.TrimSpace(code)
+			if code == "" || strings.EqualFold(code, state.originModel) {
+				return false
+			}
+			key := strings.ToLower(code)
+			if _, ok := seen[key]; ok {
+				return false
+			}
+			seen[key] = struct{}{}
+			state.candidates = append(state.candidates, code)
+			return true
+		}
+		for _, code := range autoModels {
+			if addCandidate(code) {
+				state.autoCandidates++
+			}
+		}
+		for _, code := range catalogModels {
+			addCandidate(code)
 		}
 	}
 	isComposite := apiKey.Group != nil && apiKey.Group.Platform == service.PlatformComposite
@@ -446,6 +475,12 @@ func gatexTrySwitchCrossModelFallback(
 		cand := strings.TrimSpace(state.candidates[state.nextIdx])
 		state.nextIdx++
 		if cand == "" || strings.EqualFold(cand, state.originModel) {
+			continue
+		}
+		// GATEX-HOOK: cap auto-router cross-model switches at 2 per request
+		// before the first response byte.
+		isAutoCandidate := state.nextIdx-1 < state.autoCandidates
+		if isAutoCandidate && state.autoSwitches >= 2 {
 			continue
 		}
 
@@ -570,6 +605,9 @@ func gatexTrySwitchCrossModelFallback(
 			state.skippedNote = nil
 		}
 		state.lastBanner = banner
+		if isAutoCandidate {
+			state.autoSwitches++
+		}
 		return gatexCrossModelSwitchResult{
 			Model:          cand,
 			BodyModel:      bodyModel,

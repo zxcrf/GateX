@@ -72,9 +72,13 @@ type Deps struct {
 	Allowlist  Allowlist        // nil => allow all
 	Logger     *slog.Logger     // nil => discard
 	Now        func() time.Time // nil => time.Now
+	// Breaker is the classifier circuit breaker to use. A nil value gets a
+	// fresh one; the module passes the previous instance so a configuration
+	// hot reload keeps the classifier's failure history.
+	Breaker *Breaker
 	// ShadowRecorder receives real shadow-mode decisions. Nil disables
 	// recording (the dry-run router leaves it nil).
-	ShadowRecorder *ShadowRecorder
+	ShadowRecorder ShadowStore
 }
 
 // Router is the auto model router.
@@ -86,8 +90,8 @@ type Router struct {
 	allowlist  Allowlist
 	logger     *slog.Logger
 	now        func() time.Time
-	breaker    *breaker
-	recorder   *ShadowRecorder
+	breaker    *Breaker
+	recorder   ShadowStore
 }
 
 // New builds a Router. Zero-valued durations/counts are replaced by their
@@ -102,6 +106,12 @@ func New(cfg Config, deps Deps) *Router {
 	if now == nil {
 		now = time.Now
 	}
+	var br *Breaker
+	if deps.Breaker != nil {
+		br = deps.Breaker
+	} else {
+		br = newBreaker(cfg.Breaker)
+	}
 	return &Router{
 		cfg:        cfg,
 		generation: cfg.Generation(),
@@ -110,7 +120,7 @@ func New(cfg Config, deps Deps) *Router {
 		allowlist:  deps.Allowlist,
 		logger:     logger,
 		now:        now,
-		breaker:    newBreaker(cfg.Breaker),
+		breaker:    br,
 		recorder:   deps.ShadowRecorder,
 	}
 }
@@ -638,7 +648,7 @@ func (r *Router) fallbackModels(ctx context.Context, profile Profile, tier Tier,
 			skip[code] = struct{}{}
 		}
 	}
-	add := func(pool []string) {
+	add := func(pool []string, penalized bool) {
 		for _, code := range pool {
 			if len(out) >= maxFallbackModels {
 				return
@@ -649,11 +659,17 @@ func (r *Router) fallbackModels(ctx context.Context, profile Profile, tier Tier,
 			if !r.allowed(ctx, code) {
 				continue
 			}
+			if r.penalized(ctx, code) != penalized {
+				continue
+			}
 			skip[code] = struct{}{}
 			out = append(out, code)
 		}
 	}
-	add(r.poolFor(profile, tier))
+	// Healthy candidates first; the soft-skipped ones are still offered as a
+	// last resort.
+	add(r.poolFor(profile, tier), false)
+	add(r.poolFor(profile, tier), true)
 	minRank, maxRank := profileTierRange(profile)
 	rank := tier.Rank()
 	for d := 1; d <= 2 && len(out) < maxFallbackModels; d++ {
@@ -662,7 +678,8 @@ func (r *Router) fallbackModels(ctx context.Context, profile Profile, tier Tier,
 				continue
 			}
 			if t, ok := TierByRank(candidate); ok {
-				add(r.poolFor(profile, t))
+				add(r.poolFor(profile, t), false)
+				add(r.poolFor(profile, t), true)
 			}
 		}
 	}
@@ -670,12 +687,38 @@ func (r *Router) fallbackModels(ctx context.Context, profile Profile, tier Tier,
 }
 
 func (r *Router) firstAllowed(ctx context.Context, profile Profile, tier Tier) (string, bool) {
-	for _, code := range r.poolFor(profile, tier) {
-		if r.allowed(ctx, code) {
-			return code, true
+	pool := r.poolFor(profile, tier)
+	if code, ok := r.firstIn(ctx, pool, false); ok {
+		return code, true
+	}
+	// Nothing healthy left: an unhealthy candidate is still legal, so a tier
+	// whose whole pool is red fails open instead of answering 404.
+	return r.firstIn(ctx, pool, true)
+}
+
+// firstIn returns the first allowed code of pool whose soft-skip state equals
+// penalized.
+func (r *Router) firstIn(ctx context.Context, pool []string, penalized bool) (string, bool) {
+	for _, code := range pool {
+		if !r.allowed(ctx, code) {
+			continue
 		}
+		if r.penalized(ctx, code) != penalized {
+			continue
+		}
+		return code, true
 	}
 	return "", false
+}
+
+// penalized reports whether the caller's evaluator only offers code as a last
+// resort (an unhealthy upstream). A plain allowlist is never penalized.
+func (r *Router) penalized(ctx context.Context, code string) bool {
+	p, ok := r.allowlist.(Preferencer)
+	if !ok {
+		return false
+	}
+	return p.Penalized(ctx, code)
 }
 
 func (r *Router) allowed(ctx context.Context, code string) bool {
