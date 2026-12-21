@@ -164,13 +164,13 @@ func (d *autoRouterDryRun) DryRun(ctx context.Context, in autorouter.DryRunInput
 	res.Steps.Step3 = autorouter.DryRunStep3{
 		Profile: dec.Profile, SelectedModel: dec.SelectedModel, Tier: dec.Tier, Reason: dec.Reason,
 	}
-	profile, _ := simCfg.Profile(model)
-	if autorouter.EffectiveProfileMode(simCfg, profile) == autorouter.ModeShadow {
-		fallback := autorouter.EffectiveShadowFallback(simCfg, profile)
-		allowed, reason := ev.Evaluate(ctx, fallback)
+	// The shadow answer comes from the same decision the gateway runs: the
+	// router already resolved the first available fallback, honouring the
+	// canary groups and the baseline-pool fallback.
+	if dec.Shadow {
 		res.Steps.Step3.Shadow = autorouter.DryRunShadow{
-			Active: true, ShadowSelected: dec.ShadowCandidate, FallbackModel: fallback,
-			FallbackAllowed: allowed, FallbackReason: reason,
+			Active: true, ShadowSelected: dec.ShadowCandidate, FallbackModel: dec.SelectedModel,
+			FallbackAllowed: true, FallbackReason: autorouter.ReasonOK,
 		}
 	}
 	return res, nil

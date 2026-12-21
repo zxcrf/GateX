@@ -16,7 +16,9 @@ const (
 	keyDecisionServiceURL   = configKeyPrefix + "decision_service.url"
 	keyDecisionServicePath  = configKeyPrefix + "decision_service.path"
 	keyDecisionTimeout      = configKeyPrefix + "decision_service.timeout"
+	keyDecisionAllowedHosts = configKeyPrefix + "decision_service.allowed_hosts"
 	keyShadowFallbackModel  = configKeyPrefix + "shadow_fallback_model"
+	keyShadowFallbackModels = configKeyPrefix + "shadow_fallback_models"
 	keyAllowTierFallback    = configKeyPrefix + "allow_tier_fallback"
 	keyExplicitTierFallback = configKeyPrefix + "explicit_tier_fallback"
 	keyTiersPrefix          = configKeyPrefix + "tiers."
@@ -26,6 +28,7 @@ const (
 	keySessionMemoryEntries = configKeyPrefix + "session.memory_entries"
 	keySessionKeyPrefix     = configKeyPrefix + "session.key_prefix"
 	keyEscalationThreshold  = configKeyPrefix + "escalation.threshold"
+	keyEscalationCooldown   = configKeyPrefix + "escalation.cooldown_turns"
 	keyBreakerFailures      = configKeyPrefix + "circuit_breaker.failures"
 	keyBreakerOpenFor       = configKeyPrefix + "circuit_breaker.open_for"
 	keyBreakerHalfOpenMax   = configKeyPrefix + "circuit_breaker.half_open_max"
@@ -36,16 +39,22 @@ const (
 	keyToolFloor            = configKeyPrefix + "tool_floor"
 	keyToolErrorUpgrade     = configKeyPrefix + "tool_error_upgrade"
 	keyProfiles             = configKeyPrefix + "profiles"
-	keySandboxAgentEnabled  = configKeyPrefix + "sandbox_agent.enabled"
 )
 
 // Config is the auto-router configuration.
 type Config struct {
-	Mode                 Mode
-	DecisionServiceURL   string        // e.g. http://decision-service:8000
-	DecisionPath         string        // default "/v1/classify"
-	DecisionTimeout      time.Duration // default 250ms
-	ShadowFallbackModel  string
+	Mode               Mode
+	DecisionServiceURL string        // e.g. http://decision-service:8000
+	DecisionPath       string        // default "/v1/classify"
+	DecisionTimeout    time.Duration // default 250ms
+	// DecisionServiceAllowedHosts is YAML-only: when non-empty, the probe
+	// client (POST /test-classifier and the health probe) may only reach these
+	// domains or CIDRs.
+	DecisionServiceAllowedHosts []string
+	ShadowFallbackModel         string
+	// ShadowFallbackModels is the multi-model shadow fallback list. It is
+	// tried before the legacy singular ShadowFallbackModel.
+	ShadowFallbackModels []string
 	AllowTierFallback    bool              // dynamic auto tier fallback, default true
 	ExplicitTierFallback bool              // explicit tier fallback, default false
 	TierPools            map[Tier][]string // candidate model codes per tier, preference order
@@ -61,13 +70,6 @@ type Config struct {
 	Profiles           []Profile  // empty => the four presets
 	// ForceOff is YAML-only: when true the runtime router stays nil.
 	ForceOff bool
-	// SandboxAgent is YAML-only (Slice 3); Slice 2a only reports it.
-	SandboxAgent SandboxAgentConfig
-}
-
-// SandboxAgentConfig configures the sandbox agent (Slice 3).
-type SandboxAgentConfig struct {
-	Enabled bool
 }
 
 // SessionConfig configures the per-session state store.
@@ -81,7 +83,8 @@ type SessionConfig struct {
 
 // EscalationConfig configures tool-error escalation.
 type EscalationConfig struct {
-	Threshold int // default 3
+	Threshold     int // default 3
+	CooldownTurns int // default 3; no-error turns the escalated tier is kept
 }
 
 // BreakerConfig configures the classifier circuit breaker.
@@ -107,7 +110,7 @@ func DefaultConfig() Config {
 			MemoryEntries: 4096,
 			KeyPrefix:     "gatex:ar:sess:",
 		},
-		Escalation:         EscalationConfig{Threshold: 3},
+		Escalation:         EscalationConfig{Threshold: 3, CooldownTurns: 3},
 		Breaker:            BreakerConfig{Failures: 5, OpenFor: 10 * time.Second, HalfOpenMax: 1},
 		ResponseHeaders:    true,
 		ExposeInModelsList: true,
@@ -143,8 +146,14 @@ func LoadConfig(v *viper.Viper) (Config, error) {
 	if v.IsSet(keyDecisionTimeout) {
 		c.DecisionTimeout = v.GetDuration(keyDecisionTimeout)
 	}
+	if v.IsSet(keyDecisionAllowedHosts) {
+		c.DecisionServiceAllowedHosts = stringList(v, keyDecisionAllowedHosts)
+	}
 	if v.IsSet(keyShadowFallbackModel) {
 		c.ShadowFallbackModel = strings.TrimSpace(v.GetString(keyShadowFallbackModel))
+	}
+	if v.IsSet(keyShadowFallbackModels) {
+		c.ShadowFallbackModels = stringList(v, keyShadowFallbackModels)
 	}
 	if v.IsSet(keyAllowTierFallback) {
 		c.AllowTierFallback = v.GetBool(keyAllowTierFallback)
@@ -185,6 +194,9 @@ func LoadConfig(v *viper.Viper) (Config, error) {
 	}
 	if v.IsSet(keyEscalationThreshold) {
 		c.Escalation.Threshold = v.GetInt(keyEscalationThreshold)
+	}
+	if v.IsSet(keyEscalationCooldown) {
+		c.Escalation.CooldownTurns = v.GetInt(keyEscalationCooldown)
 	}
 	if v.IsSet(keyBreakerFailures) {
 		c.Breaker.Failures = v.GetInt(keyBreakerFailures)
@@ -229,9 +241,6 @@ func LoadConfig(v *viper.Viper) (Config, error) {
 			return c, fmt.Errorf("gatex.auto_router.profiles: %w", err)
 		}
 		c.Profiles = profiles
-	}
-	if v.IsSet(keySandboxAgentEnabled) {
-		c.SandboxAgent.Enabled = v.GetBool(keySandboxAgentEnabled)
 	}
 	c = canonicalizeConfig(c)
 	if err := c.Validate(); err != nil {
@@ -287,6 +296,9 @@ func (c Config) Validate() error {
 	if c.Escalation.Threshold < 1 {
 		return fmt.Errorf("autorouter: escalation threshold %d must be >= 1", c.Escalation.Threshold)
 	}
+	if c.Escalation.CooldownTurns < 0 {
+		return fmt.Errorf("autorouter: escalation cooldown_turns %d must be >= 0", c.Escalation.CooldownTurns)
+	}
 	if c.Breaker.Failures < 1 {
 		return fmt.Errorf("autorouter: circuit breaker failures %d must be >= 1", c.Breaker.Failures)
 	}
@@ -309,19 +321,21 @@ func (c Config) Validate() error {
 			return fmt.Errorf("autorouter: illegal tool floor %q", c.ToolFloor)
 		}
 	}
-	if c.Mode == ModeShadow {
-		fb := strings.TrimSpace(c.ShadowFallbackModel)
-		if fb == "" {
-			return fmt.Errorf("autorouter: shadow mode requires shadow_fallback_model")
-		}
+	if err := validateAllowedHosts(c.DecisionServiceAllowedHosts); err != nil {
+		return fmt.Errorf("autorouter: decision_service.allowed_hosts: %w", err)
+	}
+	if fb := strings.TrimSpace(c.ShadowFallbackModel); fb != "" && IsAutoNamespace(fb) {
+		return fmt.Errorf("autorouter: shadow_fallback_model %q must not be an auto model", fb)
+	}
+	for _, fb := range c.ShadowFallbackModels {
 		if IsAutoNamespace(fb) {
-			return fmt.Errorf("autorouter: shadow_fallback_model %q must not be an auto model", fb)
+			return fmt.Errorf("autorouter: shadow_fallback_models %q must not be an auto model", fb)
 		}
 	}
 	if err := validateTierPools(c.TierPools); err != nil {
 		return err
 	}
-	if err := validateProfiles(c.Profiles, c.ShadowFallbackModel); err != nil {
+	if err := validateProfiles(c.Profiles); err != nil {
 		return err
 	}
 	return nil

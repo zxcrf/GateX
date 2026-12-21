@@ -341,6 +341,15 @@ SELECT a.alias, m.platform FROM gatex_model_aliases a JOIN gatex_models m ON m.i
 	return out, nil
 }
 
+// HasPlatform reports whether the catalog contains any model of platform.
+func (s *Service) HasPlatform(ctx context.Context, platform string) (bool, error) {
+	var exists bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM gatex_models WHERE platform = $1)`, platform).Scan(&exists); err != nil {
+		return false, fmt.Errorf("gatex catalog: has platform: %w", err)
+	}
+	return exists, nil
+}
+
 // listModels reads the list rows of models by id: the shown version with its
 // sources, the grant count and the aliases.
 func (s *Service) listModels(ctx context.Context, ids []int64) (map[int64]*ListItem, error) {

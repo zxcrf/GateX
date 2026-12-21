@@ -143,12 +143,12 @@ func TestValidateProfileMode(t *testing.T) {
 	require.NoError(t, base(profile(ModeActive, "", true)).Validate())
 	require.NoError(t, base(profile(ModeShadow, "gpt-4o", true)).Validate(), "own fallback")
 
-	// The global fallback is empty in testConfig, so a shadow profile without
-	// its own fallback must be refused.
+	// A shadow profile without its own fallback is accepted: the baseline tier
+	// pools are the last resort, so the router never answers 404 for it.
 	cfg := base(profile(ModeShadow, "", true))
-	require.ErrorContains(t, cfg.Validate(), "shadow mode requires shadow_fallback_model")
+	require.NoError(t, cfg.Validate())
 
-	// A disabled shadow profile needs no fallback.
+	// A disabled shadow profile needs no fallback either.
 	require.NoError(t, base(profile(ModeShadow, "", false)).Validate())
 
 	// "off" is not a profile mode.
@@ -160,8 +160,15 @@ func TestValidateProfileMode(t *testing.T) {
 	cfg.ShadowFallbackModel = "auto:eco"
 	require.ErrorContains(t, cfg.Validate(), "must not be an auto model")
 
-	// A global fallback satisfies a shadow profile that has none of its own.
+	// A global fallback is still used first when present.
 	cfg = base(profile(ModeShadow, "", true))
 	cfg.ShadowFallbackModel = "gpt-4o"
 	require.NoError(t, cfg.Validate())
+	require.Equal(t, "gpt-4o", EffectiveShadowFallback(cfg, cfg.Profiles[len(cfg.Profiles)-1]))
+
+	// The profile's own list comes before every global setting.
+	cfg = base(profile(ModeShadow, "", true))
+	cfg.ShadowFallbackModel = "gpt-4o"
+	cfg.Profiles[len(cfg.Profiles)-1].ShadowFallbackModels = []string{"fb-1", "fb-2"}
+	require.Equal(t, []string{"fb-1", "fb-2", "gpt-4o"}, EffectiveShadowFallbacks(cfg, cfg.Profiles[len(cfg.Profiles)-1]))
 }

@@ -82,3 +82,49 @@ func TestWarningsWithPlatforms(t *testing.T) {
 	// A nil lookup is the static heuristic.
 	require.Equal(t, c.Warnings(), c.WarningsWithPlatforms(context.Background(), nil))
 }
+
+func TestWarningsWithCatalogSuppressesWhenNoAnthropic(t *testing.T) {
+	c := DefaultConfig()
+	c.TierPools = map[Tier][]string{
+		TierEco:      {"gpt-4o"},
+		TierBalanced: {"gpt-4o-mini"},
+		TierQuality:  {"gpt-4o"},
+	}
+	lookup := func(_ context.Context, codes []string) (map[string]string, error) {
+		out := map[string]string{}
+		for _, code := range codes {
+			out[code] = "openai"
+		}
+		return out, nil
+	}
+	missing := []string{
+		"pool_missing_anthropic:eco",
+		"pool_missing_anthropic:balanced",
+		"pool_missing_anthropic:quality",
+	}
+	presence := func(has bool, err error) PlatformPresence {
+		return func(context.Context, string) (bool, error) { return has, err }
+	}
+
+	// No Anthropic model in the catalog: the warning is noise and is suppressed.
+	require.Empty(t, c.WarningsWithCatalog(context.Background(), lookup, presence(false, nil)))
+	// The catalog has an Anthropic model: the warning stands.
+	require.Equal(t, missing, c.WarningsWithCatalog(context.Background(), lookup, presence(true, nil)))
+	// A presence error is unknown catalog truth: nothing is suppressed.
+	require.Equal(t, missing, c.WarningsWithCatalog(context.Background(), lookup, presence(false, errors.New("db down"))))
+
+	// Empty pools still report pool_empty even when the catalog has no Anthropic model.
+	empty := DefaultConfig()
+	require.Equal(t, []string{
+		"pool_empty:eco",
+		"pool_empty:balanced",
+		"pool_empty:quality",
+	}, empty.WarningsWithCatalog(context.Background(), lookup, presence(false, nil)))
+
+	// A lookup error falls back to the static heuristic.
+	require.Equal(t, c.Warnings(), c.WarningsWithCatalog(context.Background(), func(context.Context, []string) (map[string]string, error) {
+		return nil, errors.New("db down")
+	}, presence(false, nil)))
+	// A nil lookup is the static heuristic.
+	require.Equal(t, c.Warnings(), c.WarningsWithCatalog(context.Background(), nil, presence(false, nil)))
+}

@@ -78,6 +78,16 @@ type Profile struct {
 	// ShadowFallbackModel is this entry's shadow fallback; empty reuses the
 	// global ShadowFallbackModel. It must not be an auto model.
 	ShadowFallbackModel string `json:"shadow_fallback_model,omitempty" mapstructure:"shadow_fallback_model"`
+	// ShadowFallbackModels is this entry's multi-model shadow fallback list.
+	// It is tried before the legacy singular ShadowFallbackModel. Entries must
+	// not be auto models; an empty list is allowed.
+	ShadowFallbackModels []string `json:"shadow_fallback_models,omitempty" mapstructure:"shadow_fallback_models"`
+	// CanaryGroupIDs are the groups that skip shadow mode and take the formal
+	// routing path even when this entry's effective mode is shadow.
+	CanaryGroupIDs []int64 `json:"canary_group_ids,omitempty" mapstructure:"canary_group_ids"`
+	// AllowedGroupIDs restricts who may call this entry. Empty means everyone.
+	// The builtin auto entry must not set it.
+	AllowedGroupIDs []int64 `json:"allowed_group_ids,omitempty" mapstructure:"allowed_group_ids"`
 }
 
 // EffectiveProfileMode is the mode a profile actually runs under: the global
@@ -93,13 +103,67 @@ func EffectiveProfileMode(cfg Config, profile Profile) Mode {
 	return cfg.Mode
 }
 
-// EffectiveShadowFallback is the fallback a shadow profile forwards to: the
-// profile's own fallback when set, else the global one.
-func EffectiveShadowFallback(cfg Config, profile Profile) string {
-	if fb := strings.TrimSpace(profile.ShadowFallbackModel); fb != "" {
-		return fb
+// EffectiveShadowFallbacks is the ordered shadow fallback list: the profile's
+// multi-model list, its legacy singular fallback, the global multi-model list,
+// then the global legacy singular fallback. Empty entries and auto models are
+// skipped; duplicates are removed.
+func EffectiveShadowFallbacks(cfg Config, profile Profile) []string {
+	out := make([]string, 0, len(profile.ShadowFallbackModels)+len(cfg.ShadowFallbackModels)+2)
+	seen := make(map[string]struct{}, cap(out))
+	add := func(code string) {
+		code = strings.TrimSpace(code)
+		if code == "" || IsAutoNamespace(code) {
+			return
+		}
+		if _, ok := seen[code]; ok {
+			return
+		}
+		seen[code] = struct{}{}
+		out = append(out, code)
 	}
-	return strings.TrimSpace(cfg.ShadowFallbackModel)
+	for _, code := range profile.ShadowFallbackModels {
+		add(code)
+	}
+	add(profile.ShadowFallbackModel)
+	for _, code := range cfg.ShadowFallbackModels {
+		add(code)
+	}
+	add(cfg.ShadowFallbackModel)
+	return out
+}
+
+// EffectiveShadowFallback is the first effective shadow fallback, or "" when
+// none is configured. The router resolves the full list and falls back to the
+// baseline tier pools when every configured fallback is unavailable.
+func EffectiveShadowFallback(cfg Config, profile Profile) string {
+	if fbs := EffectiveShadowFallbacks(cfg, profile); len(fbs) > 0 {
+		return fbs[0]
+	}
+	return ""
+}
+
+// IsCanaryGroup reports whether groupID is in the entry's canary list.
+func (p Profile) IsCanaryGroup(groupID int64) bool {
+	for _, id := range p.CanaryGroupIDs {
+		if id == groupID {
+			return true
+		}
+	}
+	return false
+}
+
+// AllowsGroup reports whether groupID may call this entry. An empty
+// AllowedGroupIDs allows every group.
+func (p Profile) AllowsGroup(groupID int64) bool {
+	if len(p.AllowedGroupIDs) == 0 {
+		return true
+	}
+	for _, id := range p.AllowedGroupIDs {
+		if id == groupID {
+			return true
+		}
+	}
+	return false
 }
 
 const (
@@ -115,7 +179,7 @@ var profileSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 func DefaultProfiles() []Profile {
 	return []Profile{
 		{
-			ID:               "default",
+			ID:               "auto",
 			ModelName:        "auto",
 			Label:            "自动",
 			Description:      "按请求复杂度在 eco / balanced / quality 之间动态选择",
@@ -129,7 +193,7 @@ func DefaultProfiles() []Profile {
 			ToolErrorUpgrade: true,
 		},
 		{
-			ID:          "preset-eco",
+			ID:          "eco",
 			ModelName:   "auto:eco",
 			Label:       "经济",
 			Description: "固定使用 eco 档位",
@@ -138,7 +202,7 @@ func DefaultProfiles() []Profile {
 			FixedTier:   TierEco,
 		},
 		{
-			ID:          "preset-balanced",
+			ID:          "balanced",
 			ModelName:   "auto:balanced",
 			Label:       "均衡",
 			Description: "固定使用 balanced 档位",
@@ -147,7 +211,7 @@ func DefaultProfiles() []Profile {
 			FixedTier:   TierBalanced,
 		},
 		{
-			ID:          "preset-quality",
+			ID:          "quality",
 			ModelName:   "auto:quality",
 			Label:       "高质量",
 			Description: "固定使用 quality 档位",
@@ -167,9 +231,9 @@ func effectiveProfiles(profiles []Profile) []Profile {
 }
 
 // validateProfiles checks the profile invariants: unique ids and model names,
-// the builtin "auto" profile, the auto:<slug> namespace, tier bounds and the
-// per-pool model cap.
-func validateProfiles(profiles []Profile, globalShadowFallback string) error {
+// the builtin "auto" profile, the auto:<slug> namespace, the id/model_name
+// pairing, tier bounds, group restrictions and the per-pool model cap.
+func validateProfiles(profiles []Profile) error {
 	profiles = effectiveProfiles(profiles)
 	if len(profiles) > maxProfiles {
 		return fmt.Errorf("autorouter: %d profiles exceeds %d", len(profiles), maxProfiles)
@@ -197,6 +261,9 @@ func validateProfiles(profiles []Profile, globalShadowFallback string) error {
 		names[name] = struct{}{}
 		if name == "auto" {
 			autoFound = true
+			if id != "auto" {
+				return fmt.Errorf("autorouter: profile %q: auto profile id must be auto", id)
+			}
 			if !p.Builtin {
 				return fmt.Errorf("autorouter: profile %q: auto must be builtin", id)
 			}
@@ -205,6 +272,9 @@ func validateProfiles(profiles []Profile, globalShadowFallback string) error {
 			}
 			if p.RoutingMode != RoutingModeDynamic {
 				return fmt.Errorf("autorouter: profile %q: auto must be dynamic", id)
+			}
+			if len(p.AllowedGroupIDs) > 0 {
+				return fmt.Errorf("autorouter: profile %q: auto must not set allowed_group_ids", id)
 			}
 		} else {
 			if p.Builtin {
@@ -216,6 +286,9 @@ func validateProfiles(profiles []Profile, globalShadowFallback string) error {
 			slug := strings.TrimPrefix(name, "auto:")
 			if !profileSlug.MatchString(slug) {
 				return fmt.Errorf("autorouter: profile %q: illegal slug %q", id, slug)
+			}
+			if name != "auto:"+id {
+				return fmt.Errorf("autorouter: profile %q: model_name %q must be auto:%s", id, name, id)
 			}
 		}
 		switch p.RoutingMode {
@@ -247,14 +320,19 @@ func validateProfiles(profiles []Profile, globalShadowFallback string) error {
 		if fb := strings.TrimSpace(p.ShadowFallbackModel); fb != "" && IsAutoNamespace(fb) {
 			return fmt.Errorf("autorouter: profile %q: shadow_fallback_model %q must not be an auto model", id, fb)
 		}
-		if p.Enabled && p.Mode == ModeShadow {
-			fb := strings.TrimSpace(p.ShadowFallbackModel)
-			global := strings.TrimSpace(globalShadowFallback)
-			if fb == "" && global == "" {
-				return fmt.Errorf("autorouter: profile %q: shadow mode requires shadow_fallback_model", id)
+		for _, fb := range p.ShadowFallbackModels {
+			if IsAutoNamespace(fb) {
+				return fmt.Errorf("autorouter: profile %q: shadow_fallback_models %q must not be an auto model", id, fb)
 			}
-			if global != "" && IsAutoNamespace(global) {
-				return fmt.Errorf("autorouter: profile %q: shadow_fallback_model %q must not be an auto model", id, global)
+		}
+		for _, gid := range p.CanaryGroupIDs {
+			if gid <= 0 {
+				return fmt.Errorf("autorouter: profile %q: illegal canary_group_ids entry %d", id, gid)
+			}
+		}
+		for _, gid := range p.AllowedGroupIDs {
+			if gid <= 0 {
+				return fmt.Errorf("autorouter: profile %q: illegal allowed_group_ids entry %d", id, gid)
 			}
 		}
 		for tier, pool := range p.TierOverrides {
@@ -320,8 +398,25 @@ func cloneProfiles(profiles []Profile) []Profile {
 				out[i].TierOverrides[tier] = append([]string(nil), pool...)
 			}
 		}
+		out[i].ShadowFallbackModels = cloneStrings(p.ShadowFallbackModels)
+		out[i].CanaryGroupIDs = cloneInt64s(p.CanaryGroupIDs)
+		out[i].AllowedGroupIDs = cloneInt64s(p.AllowedGroupIDs)
 	}
 	return out
+}
+
+func cloneStrings(in []string) []string {
+	if in == nil {
+		return nil
+	}
+	return append([]string(nil), in...)
+}
+
+func cloneInt64s(in []int64) []int64 {
+	if in == nil {
+		return nil
+	}
+	return append([]int64(nil), in...)
 }
 
 // canonicalizeConfig lowercases the enum-like values that ParseTier and
@@ -333,6 +428,8 @@ func canonicalizeConfig(c Config) Config {
 		c.Mode = m
 	}
 	c.ShadowFallbackModel = strings.TrimSpace(c.ShadowFallbackModel)
+	c.ShadowFallbackModels = trimAndDropEmpty(c.ShadowFallbackModels)
+	c.DecisionServiceAllowedHosts = trimAndDropEmpty(c.DecisionServiceAllowedHosts)
 	c.DecisionServiceURL = strings.TrimSpace(c.DecisionServiceURL)
 	if b, ok := ParseBiasPreset(string(c.Bias)); ok {
 		c.Bias = b
@@ -375,6 +472,9 @@ func canonicalizeConfig(c Config) Config {
 				p.Mode = m
 			}
 			p.ShadowFallbackModel = strings.TrimSpace(p.ShadowFallbackModel)
+			p.ShadowFallbackModels = trimAndDropEmpty(p.ShadowFallbackModels)
+			p.CanaryGroupIDs = cloneInt64s(p.CanaryGroupIDs)
+			p.AllowedGroupIDs = cloneInt64s(p.AllowedGroupIDs)
 			if p.TierOverrides != nil {
 				overrides := make(map[Tier][]string, len(p.TierOverrides))
 				for tier, pool := range p.TierOverrides {
@@ -402,6 +502,24 @@ func trimCodes(codes []string) []string {
 	out := make([]string, len(codes))
 	for i, code := range codes {
 		out[i] = strings.TrimSpace(code)
+	}
+	return out
+}
+
+// trimAndDropEmpty trims each entry and drops empty ones. It is used for the
+// optional shadow fallback and allowed-host lists, where an empty entry means
+// "not set".
+func trimAndDropEmpty(codes []string) []string {
+	if codes == nil {
+		return nil
+	}
+	out := make([]string, 0, len(codes))
+	for _, code := range codes {
+		code = strings.TrimSpace(code)
+		if code == "" {
+			continue
+		}
+		out = append(out, code)
 	}
 	return out
 }
@@ -475,6 +593,7 @@ type generationProfile struct {
 	Sticky           bool              `json:"sticky"`
 	ToolErrorUpgrade bool              `json:"tool_error_upgrade"`
 	TierOverrides    map[Tier][]string `json:"tier_overrides,omitempty"`
+	CanaryGroupIDs   []int64           `json:"canary_group_ids,omitempty"`
 }
 
 type generationConfig struct {
@@ -514,6 +633,7 @@ func (c Config) Generation() string {
 			Sticky:           p.Sticky,
 			ToolErrorUpgrade: p.ToolErrorUpgrade,
 			TierOverrides:    p.TierOverrides,
+			CanaryGroupIDs:   p.CanaryGroupIDs,
 		})
 	}
 	sort.Slice(genProfiles, func(i, j int) bool { return genProfiles[i].ModelName < genProfiles[j].ModelName })

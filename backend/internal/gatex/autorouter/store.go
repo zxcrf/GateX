@@ -13,12 +13,13 @@ import (
 
 // State is the per-session auto-router state.
 type State struct {
-	ModelCode       string
-	Tier            Tier
-	ToolErrorStreak int
-	EscalatedAt     time.Time
-	MinDwellUntil   time.Time
-	UpdatedAt       time.Time
+	ModelCode          string
+	Tier               Tier
+	ToolErrorStreak    int
+	EscalatedAt        time.Time
+	MinDwellUntil      time.Time
+	EscalatedTurnsLeft int
+	UpdatedAt          time.Time
 }
 
 // SessionStore persists per-session state.

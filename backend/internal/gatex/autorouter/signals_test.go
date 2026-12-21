@@ -3,7 +3,9 @@
 package autorouter
 
 import (
+	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -55,7 +57,9 @@ func TestExtractSignalsChat(t *testing.T) {
 	require.True(t, sig.HasTools)
 	require.Equal(t, 2, sig.ToolCount)
 	require.True(t, sig.IsToolTurn)
-	require.True(t, sig.HasToolError)
+	// A bare "Error:" line is not a failure: only structured flags and
+	// unambiguous markers count.
+	require.False(t, sig.HasToolError)
 	require.Equal(t, 4, sig.MessageCount)
 	require.Equal(t, 5, sig.UserChars)
 	require.Equal(t, 34, sig.TotalChars)
@@ -66,6 +70,7 @@ func TestExtractSignalsChat(t *testing.T) {
 	require.Equal(t, "You are helpful.", sig.SystemText)
 	require.Equal(t, "You are helpful.\nHello", sig.PromptText)
 	require.Empty(t, sig.SessionHint)
+	require.Equal(t, (sig.TotalChars+3)/4, sig.EstimatedInputTokens)
 }
 
 func TestExtractSignalsMessages(t *testing.T) {
@@ -183,6 +188,8 @@ func TestExtractSignalsBase64ImageSkipped(t *testing.T) {
 	require.NotContains(t, sig.PromptText, "base64")
 	require.NotContains(t, sig.PromptText, "AAAA")
 	require.NotContains(t, sig.PromptText, "BBBB")
+	require.True(t, sig.HasVision)
+	require.False(t, sig.HasAudio)
 }
 
 func TestExtractSignalsHeadTailWindow(t *testing.T) {
@@ -193,6 +200,63 @@ func TestExtractSignalsHeadTailWindow(t *testing.T) {
 	require.True(t, strings.HasPrefix(sig.PromptText, strings.Repeat("A", promptHeadBytes)))
 	require.True(t, strings.HasSuffix(sig.PromptText, strings.Repeat("C", promptTailBytes)))
 	require.Contains(t, sig.PromptText, promptTruncationMarker)
+	// One user message: the first text is the latest text.
+	require.Equal(t, sig.PromptText, sig.FirstUserText)
+}
+
+// TestExtractSignalsFirstUserTextStable: the first user message is kept as the
+// conversation opener even when later turns are much shorter, and it never
+// mixes text from the following messages.
+func TestExtractSignalsFirstUserTextStable(t *testing.T) {
+	first := strings.Repeat("A", 5000) + strings.Repeat("B", 20000)
+	body := []byte(`{"messages":[
+		{"role":"user","content":"` + first + `"},
+		{"role":"assistant","content":"ok"},
+		{"role":"user","content":"and now"}
+	]}`)
+	sig := ExtractSignals("/v1/chat/completions", nil, body)
+	require.Equal(t, promptHeadBytes+len(promptTruncationMarker)+promptTailBytes, len(sig.FirstUserText))
+	require.True(t, strings.HasPrefix(sig.FirstUserText, strings.Repeat("A", promptHeadBytes)))
+	require.True(t, strings.HasSuffix(sig.FirstUserText, strings.Repeat("B", promptTailBytes)))
+	require.NotContains(t, sig.FirstUserText, "and now")
+	require.Equal(t, "and now", sig.PromptText)
+}
+
+// TestExtractSignalsMultiPieceUserText: the window is assembled from the
+// content blocks without materializing the whole text.
+func TestExtractSignalsMultiPieceUserText(t *testing.T) {
+	a := strings.Repeat("A", 20000)
+	b := strings.Repeat("B", 20000)
+	body := []byte(`{"messages":[{"role":"user","content":[
+		{"type":"text","text":"` + a + `"},
+		{"type":"text","text":"` + b + `"}
+	]}]}`)
+	sig := ExtractSignals("/v1/messages", nil, body)
+	require.Equal(t, promptHeadBytes+len(promptTruncationMarker)+promptTailBytes, len(sig.FirstUserText))
+	require.True(t, strings.HasPrefix(sig.FirstUserText, strings.Repeat("A", promptHeadBytes)))
+	require.True(t, strings.HasSuffix(sig.FirstUserText, strings.Repeat("B", promptTailBytes)))
+	require.Equal(t, len(a)+1+len(b), sig.UserChars)
+}
+
+// TestExtractSignalsDetachedFromBody: nothing in Signals may point into the
+// request body.
+func TestExtractSignalsDetachedFromBody(t *testing.T) {
+	body := []byte(`{
+		"instructions": "sys prompt",
+		"input": "hello there",
+		"prompt_cache_key": "c-1"
+	}`)
+	sig := ExtractSignals("/v1/responses", nil, body)
+	require.Equal(t, "hello there", sig.FirstUserText)
+	require.Equal(t, "sys prompt", sig.SystemText)
+	require.Equal(t, "c-1", sig.SessionHint)
+	for i := range body {
+		body[i] = 'Z'
+	}
+	require.Equal(t, "hello there", sig.FirstUserText)
+	require.Equal(t, "sys prompt", sig.SystemText)
+	require.Equal(t, "c-1", sig.SessionHint)
+	require.Equal(t, "sys prompt\nhello there", sig.PromptText)
 }
 
 func TestExtractSignalsSessionHintPrecedence(t *testing.T) {
@@ -313,33 +377,104 @@ func TestExtractSignalsMalformedJSON(t *testing.T) {
 	}
 }
 
-func TestExtractSignalsToolErrorPatterns(t *testing.T) {
+// TestExtractSignalsToolErrorText: a plain text output is a failure only for a
+// non-zero exit code or an unambiguous exception marker.
+func TestExtractSignalsToolErrorText(t *testing.T) {
 	tests := []struct {
 		content string
 		want    bool
 	}{
-		{"error", true},
 		{"Traceback (most recent call last)", true},
 		{"panic: runtime error", true},
 		{"exit code: 3", true},
 		{"exited with code 3", true},
+		{"exit status 1", true},
 		{"command not found", true},
 		{"permission denied", true},
 		{"fatal: not a git repository", true},
-		{"exception occurred", true},
 		{"no such file or directory", true},
 		{"stack trace follows", true},
-		{"all good", false},
+		{"error", false},
+		{"Error: boom", false},
+		{"exception occurred", false},
 		{"exited with code 0", false},
+		{"exit code: 0", false},
+		{"all good", false},
 		{"build succeeded", false},
+		{"if err != nil {\n\treturn err\n}", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.content, func(t *testing.T) {
-			body := []byte(`{"messages":[{"role":"tool","content":"` + tt.content + `"}]}`)
+			body := []byte(`{"messages":[{"role":"user","content":"run"},{"role":"tool","tool_call_id":"c1","content":` +
+				strconv.Quote(tt.content) + `}]}`)
 			sig := ExtractSignals("/v1/chat/completions", nil, body)
+			require.True(t, sig.IsToolTurn)
 			require.Equal(t, tt.want, sig.HasToolError)
 		})
 	}
+}
+
+// TestExtractSignalsToolErrorStructured: a JSON object output is judged by its
+// flags, never by the words it carries.
+func TestExtractSignalsToolErrorStructured(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		want    bool
+	}{
+		{"error null", `{"error": null}`, false},
+		{"errors empty", `{"errors": []}`, false},
+		{"error false", `{"error": false}`, false},
+		{"error empty string", `{"error": ""}`, false},
+		{"error empty object", `{"error": {}}`, false},
+		{"error empty array", `{"error": []}`, false},
+		{"is_error false", `{"is_error": false}`, false},
+		{"success", `{"ok": true}`, false},
+		{"error string", `{"error": "boom"}`, true},
+		{"is_error true", `{"is_error": true}`, true},
+		{"error object", `{"error": {"message": "boom"}}`, true},
+		{"error array", `{"error": [{"message": "boom"}]}`, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body := []byte(`{"messages":[{"role":"user","content":"run"},{"role":"tool","tool_call_id":"c1","content":` +
+				strconv.Quote(tt.content) + `}]}`)
+			sig := ExtractSignals("/v1/chat/completions", nil, body)
+			require.True(t, sig.IsToolTurn)
+			require.Equal(t, tt.want, sig.HasToolError)
+		})
+	}
+}
+
+// TestExtractSignalsAnthropicToolError: only the is_error flag of the current
+// tool_result blocks marks an error; their text is never read.
+func TestExtractSignalsAnthropicToolError(t *testing.T) {
+	flagged := []byte(`{
+		"messages": [
+			{"role": "user", "content": "run"},
+			{"role": "user", "content": [
+				{"type": "tool_result", "tool_use_id": "t1", "is_error": true, "content": "boom"},
+				{"type": "text", "text": "continue"}
+			]}
+		]
+	}`)
+	sig := ExtractSignals("/v1/messages", nil, flagged)
+	require.True(t, sig.IsToolTurn)
+	require.True(t, sig.HasToolError)
+
+	quiet := []byte(`{
+		"messages": [
+			{"role": "user", "content": "run"},
+			{"role": "user", "content": [
+				{"type": "tool_result", "tool_use_id": "t1", "is_error": false, "content": "Traceback (most recent call last): oops"},
+				{"type": "text", "text": "continue"}
+			]}
+		]
+	}`)
+	sig = ExtractSignals("/v1/messages", nil, quiet)
+	require.True(t, sig.IsToolTurn)
+	require.False(t, sig.HasToolError)
+	require.True(t, sig.HasStacktrace)
 }
 
 func TestExtractSignalsToolDetection(t *testing.T) {
@@ -367,6 +502,23 @@ func TestExtractSignalsToolDetection(t *testing.T) {
 	}
 }
 
+// TestExtractSignalsManyToolsTinyPrompt: a long tool list with a one-word
+// prompt is a tools turn, not a long conversation.
+func TestExtractSignalsManyToolsTinyPrompt(t *testing.T) {
+	tools := make([]string, 0, 20)
+	for i := 0; i < 20; i++ {
+		tools = append(tools, fmt.Sprintf(`{"type":"function","function":{"name":"tool_%d"}}`, i))
+	}
+	body := []byte(`{"messages":[{"role":"user","content":"你好"}],"tools":[` + strings.Join(tools, ",") + `]}`)
+	sig := ExtractSignals("/v1/chat/completions", nil, body)
+	require.True(t, sig.HasTools)
+	require.Equal(t, 20, sig.ToolCount)
+	require.Equal(t, 2, sig.UserChars)
+	require.Equal(t, 2, sig.TotalChars)
+	require.False(t, sig.HasToolError)
+	require.NotEmpty(t, sig.Task)
+}
+
 func TestExtractSignalsCodeDiffStacktrace(t *testing.T) {
 	body := []byte(strings.ReplaceAll(`{
 		"messages": [
@@ -374,6 +526,15 @@ func TestExtractSignalsCodeDiffStacktrace(t *testing.T) {
 		]
 	}`, "~~~", "```"))
 	sig := ExtractSignals("/v1/chat/completions", nil, body)
+	require.Equal(t, 2, sig.CodeBlocks)
+
+	// Fence counting stops at the second code block.
+	many := []byte(strings.ReplaceAll(`{
+		"messages": [
+			{"role": "user", "content": "~~~a~~~b~~~c~~~d~~~e~~~"}
+		]
+	}`, "~~~", "```"))
+	sig = ExtractSignals("/v1/chat/completions", nil, many)
 	require.Equal(t, 2, sig.CodeBlocks)
 
 	diffBody := []byte(`{
@@ -391,6 +552,85 @@ func TestExtractSignalsCodeDiffStacktrace(t *testing.T) {
 	}`)
 	sig = ExtractSignals("/v1/chat/completions", nil, stackBody)
 	require.True(t, sig.HasStacktrace)
+
+	// The stack-trace scan is ASCII case-insensitive.
+	upper := []byte(`{"messages":[{"role":"user","content":"TraceBack (Most Recent Call Last): boom"}]}`)
+	sig = ExtractSignals("/v1/chat/completions", nil, upper)
+	require.True(t, sig.HasStacktrace)
+}
+
+func TestExtractSignalsModalities(t *testing.T) {
+	body := []byte(`{
+		"messages": [
+			{"role": "user", "content": [
+				{"type": "input_image", "image_url": "https://example.test/a.png"},
+				{"type": "text", "text": "what is this"}
+			]},
+			{"role": "user", "content": [{"type": "input_audio", "input_audio": {"data": "AAAA", "format": "wav"}}]}
+		],
+		"reasoning_effort": "high",
+		"response_format": {"type": "json_object"},
+		"max_tokens": 1024
+	}`)
+	sig := ExtractSignals("/v1/chat/completions", nil, body)
+	require.True(t, sig.HasVision)
+	require.True(t, sig.HasAudio)
+	require.True(t, sig.HasReasoning)
+	require.True(t, sig.HasStructuredOutput)
+	require.Equal(t, 12, sig.TotalChars)
+	require.Equal(t, 3, sig.EstimatedInputTokens)
+	require.Equal(t, "what is this", sig.FirstUserText)
+}
+
+func TestExtractSignalsOutputShape(t *testing.T) {
+	tests := []struct {
+		name       string
+		body       string
+		reasoning  bool
+		structured bool
+	}{
+		{"reasoning_effort", `{"input":"hi","reasoning_effort":"low"}`, true, false},
+		{"reasoning null", `{"input":"hi","reasoning":null}`, false, false},
+		{"reasoning object", `{"input":"hi","reasoning":{"effort":"low"}}`, true, false},
+		{"thinking", `{"messages":[],"thinking":{"type":"enabled","budget_tokens":1024}}`, true, false},
+		{"include reasoning", `{"input":"hi","include":["reasoning.encrypted_content"]}`, true, false},
+		{"text format", `{"input":"hi","text":{"format":{"type":"json_schema","name":"x"}}}`, false, true},
+		{"output_format", `{"input":"hi","output_format":{"type":"json_schema"}}`, false, true},
+		{"output_config format", `{"input":"hi","output_config":{"format":{"type":"json_schema"}}}`, false, true},
+		{"gemini json", `{"contents":[],"generationConfig":{"responseMimeType":"application/json"}}`, false, true},
+		{"none", `{"input":"hi"}`, false, false},
+		{"null structured", `{"input":"hi","response_format":null}`, false, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sig := ExtractSignals("/v1/responses", nil, []byte(tt.body))
+			require.Equal(t, tt.reasoning, sig.HasReasoning)
+			require.Equal(t, tt.structured, sig.HasStructuredOutput)
+		})
+	}
+}
+
+func TestExtractSignalsTaskAndClient(t *testing.T) {
+	body := []byte(`{
+		"messages": [{"role": "user", "content": "fix the failing test in main.go"}],
+		"tools": [{"name": "bash"}, {"name": "read"}]
+	}`)
+	header := http.Header{"User-Agent": {"claude-cli/1.0"}}
+	sig := ExtractSignals("/v1/messages", header, body)
+	require.NotEmpty(t, sig.Task)
+	require.Equal(t, "claude_code", sig.Client)
+
+	// Without a User-Agent the task is still labelled.
+	sig = ExtractSignals("/v1/messages", nil, body)
+	require.NotEmpty(t, sig.Task)
+	require.Empty(t, sig.Client)
+
+	// A structured-output chat request is still labelled.
+	sig = ExtractSignals("/v1/chat/completions", nil, []byte(`{
+		"messages": [{"role": "user", "content": "extract the invoice total"}],
+		"response_format": {"type": "json_object"}
+	}`))
+	require.NotEmpty(t, sig.Task)
 }
 
 func TestTruncateHeadTailRuneBoundary(t *testing.T) {
@@ -414,6 +654,57 @@ func TestTruncateHeadTailRuneBoundary(t *testing.T) {
 		out = truncateHeadTail(s, 4096, 12288)
 	})
 	require.Contains(t, out, promptTruncationMarker)
+}
+
+func TestBoundedText(t *testing.T) {
+	require.Empty(t, boundedText(""))
+	require.Equal(t, "short", boundedText("short"))
+
+	long := strings.Repeat("a", 20000)
+	out := boundedText(long)
+	require.Equal(t, promptHeadBytes+len(promptTruncationMarker)+promptTailBytes, len(out))
+	require.Equal(t, truncateHeadTail(long, promptHeadBytes, promptTailBytes), out)
+
+	// A rune split by the head cut is dropped, as in truncateHeadTail.
+	runeAtCut := strings.Repeat("a", 4095) + "é" + strings.Repeat("b", 20000)
+	require.Equal(t, truncateHeadTail(runeAtCut, promptHeadBytes, promptTailBytes), boundedText(runeAtCut))
+}
+
+// TestTextScannerStreaming: a pattern that straddles two pieces is found once,
+// and a fence already counted is not counted again.
+func TestTextScannerStreaming(t *testing.T) {
+	sc := textScanner{}
+	sc.feed("```go\nfmt.Println()\n``")
+	sc.feed("`\n```py\nprint()\n```")
+	require.Equal(t, 4, sc.fenceHits)
+	require.Equal(t, 2, sc.fenceHits/2)
+
+	sc = textScanner{}
+	sc.feed("Traceback (most recent call ")
+	sc.feed("last): boom")
+	require.True(t, sc.stacktrace)
+
+	sc = textScanner{}
+	sc.feed("diff --git ")
+	sc.feed("a/x b/x")
+	require.True(t, sc.detectedDiff())
+
+	sc = textScanner{}
+	sc.feed("--- a/x\n+++ b/x\n")
+	sc.feed("@@ -1 +1 @@")
+	require.True(t, sc.detectedDiff())
+}
+
+func TestWindowOf(t *testing.T) {
+	require.Empty(t, windowOf(nil))
+	require.Equal(t, "ab\ncd", windowOf([]string{"ab", "\n", "cd"}))
+
+	a := strings.Repeat("A", 20000)
+	b := strings.Repeat("B", 20000)
+	joined := a + "\n" + b
+	require.Equal(t, truncateHeadTail(joined, promptHeadBytes, promptTailBytes),
+		windowOf([]string{a, "\n", b}))
+	require.Equal(t, truncateHeadTail(a, promptHeadBytes, promptTailBytes), windowOf([]string{a}))
 }
 
 func TestSessionKey(t *testing.T) {
@@ -471,7 +762,7 @@ func TestExtractSignalsToolErrorOnlyCurrentTurn(t *testing.T) {
 			"messages": [
 				{"role": "user", "content": "run"},
 				{"role": "assistant", "content": "", "tool_calls": [{"id": "c1"}]},
-				{"role": "tool", "tool_call_id": "c1", "content": "Error: boom"},
+				{"role": "tool", "tool_call_id": "c1", "content": "{\"is_error\": true}"},
 				{"role": "assistant", "content": "", "tool_calls": [{"id": "c2"}]},
 				{"role": "tool", "tool_call_id": "c2", "content": "ok"}
 			]
@@ -501,7 +792,7 @@ func TestExtractSignalsToolErrorOnlyCurrentTurn(t *testing.T) {
 			"messages": [
 				{"role": "user", "content": "run"},
 				{"role": "assistant", "content": "", "tool_calls": [{"id": "c1"}]},
-				{"role": "tool", "tool_call_id": "c1", "content": "Error: boom"},
+				{"role": "tool", "tool_call_id": "c1", "content": "exit code: 3"},
 				{"role": "user", "content": "never mind, explain it"}
 			]
 		}`)

@@ -115,6 +115,10 @@ func Extract(path string, header http.Header, body []byte) Features {
 	return f
 }
 
+// ClientOf is the client kind the rules use for a request with the given
+// User-Agent translation and system prompt.
+func ClientOf(info ClientInfo, system string) string { return clientOf(info, system) }
+
 func endpointOf(path string) string {
 	p := strings.ToLower(path)
 	switch {

@@ -58,6 +58,10 @@ type classifierHealthCache struct {
 }
 
 func (c *classifierHealthCache) get(url string) classifierHealthDTO {
+	return c.getWithAllowedHosts(url, nil)
+}
+
+func (c *classifierHealthCache) getWithAllowedHosts(url string, allowedHosts []string) classifierHealthDTO {
 	url = strings.TrimSpace(url)
 	if url == "" {
 		return classifierHealthDTO{Status: "unconfigured"}
@@ -74,12 +78,12 @@ func (c *classifierHealthCache) get(url string) classifierHealthDTO {
 	}
 	if c.refreshingURL != url {
 		c.refreshingURL = url
-		go c.refresh(url)
+		go c.refresh(url, allowedHosts)
 	}
 	return classifierHealthDTO{Status: "unknown"}
 }
 
-func (c *classifierHealthCache) refresh(url string) {
+func (c *classifierHealthCache) refresh(url string, allowedHosts []string) {
 	timeout := c.timeout
 	if timeout <= 0 {
 		timeout = classifierHealthTimeout
@@ -87,7 +91,7 @@ func (c *classifierHealthCache) refresh(url string) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	start := time.Now()
-	_, err := autorouter.ProbeHealth(ctx, url, timeout)
+	_, err := autorouter.ProbeHealthWithAllowedHosts(ctx, url, timeout, allowedHosts)
 	latency := float64(time.Since(start).Microseconds()) / 1000.0
 	dto := classifierHealthDTO{Status: "unhealthy", LatencyMS: latency, CheckedAt: time.Now().UTC().Format(time.RFC3339)}
 	if err == nil {
@@ -112,12 +116,11 @@ func (c *classifierHealthCache) refresh(url string) {
 
 // autoRouterConfigDTO is the answer of GET /admin/auto-router/config.
 type autoRouterConfigDTO struct {
-	Config           autorouter.DBConfig           `json:"config"`
-	Source           string                        `json:"source"`
-	Version          int                           `json:"version"`
-	Warnings         []string                      `json:"warnings,omitempty"`
-	ClassifierHealth classifierHealthDTO           `json:"classifier_health"`
-	SandboxAgent     autorouter.SandboxAgentStatus `json:"sandbox_agent"`
+	Config           autorouter.DBConfig `json:"config"`
+	Source           string              `json:"source"`
+	Version          int                 `json:"version"`
+	Warnings         []string            `json:"warnings,omitempty"`
+	ClassifierHealth classifierHealthDTO `json:"classifier_health"`
 }
 
 // autoRouterConfigInput is the body of PUT /admin/auto-router/config.
@@ -177,8 +180,7 @@ func (a *API) getAutoRouterConfig(c *gin.Context) {
 		Source:           v.Source,
 		Version:          v.Version,
 		Warnings:         v.Warnings,
-		ClassifierHealth: a.autoRouterHealth.get(url),
-		SandboxAgent:     v.SandboxAgent,
+		ClassifierHealth: a.autoRouterHealth.getWithAllowedHosts(url, v.AllowedHosts),
 	})
 }
 
@@ -229,7 +231,8 @@ func (a *API) testAutoRouterClassifier(c *gin.Context) {
 	}
 	middleware.SetAuditAction(c, AuditActionAutoRouterTestClassifier)
 	start := time.Now()
-	h, err := autorouter.ProbeHealth(c.Request.Context(), raw, time.Duration(timeoutMS)*time.Millisecond)
+	allowedHosts := a.d.AutoRouter.View(c.Request.Context()).AllowedHosts
+	h, err := autorouter.ProbeHealthWithAllowedHosts(c.Request.Context(), raw, time.Duration(timeoutMS)*time.Millisecond, allowedHosts)
 	latency := float64(time.Since(start).Microseconds()) / 1000.0
 	if err != nil {
 		response.Success(c, autoRouterTestClassifierDTO{OK: false, LatencyMS: latency, Error: err.Error()})

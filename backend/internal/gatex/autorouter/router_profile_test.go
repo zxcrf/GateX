@@ -193,6 +193,44 @@ func TestRouterBiasChangesTier(t *testing.T) {
 	}
 }
 
+// TestRouterHeuristicBiasWithoutClassifier: the local heuristic shares the
+// classifier's bias thresholds, so switching the preset changes the tier of
+// the same prompt even when no decision service is configured.
+func TestRouterHeuristicBiasWithoutClassifier(t *testing.T) {
+	// 3000 total chars + 2000 user chars + 5 messages = 0.42.
+	sig := Signals{TotalChars: 3000, UserChars: 2000, MessageCount: 5}
+	for _, tt := range []struct {
+		bias BiasPreset
+		want string
+	}{
+		{BiasCost, "eco-1"},
+		{BiasBalanced, "bal-1"},
+		{BiasQuality, "bal-1"},
+	} {
+		cfg := profileConfig(Profile{Bias: tt.bias})
+		r := New(cfg, Deps{})
+		dec, err := r.Decide(context.Background(), Input{RequestedModel: "auto:p", Signals: sig})
+		require.NoError(t, err)
+		require.Equal(t, tt.want, dec.SelectedModel, "bias=%s", tt.bias)
+	}
+	// A harder prompt crosses the quality boundary only for the quality preset.
+	hard := Signals{TotalChars: 3000, UserChars: 2000, MessageCount: 5, CodeBlocks: 1, HasDiff: true}
+	for _, tt := range []struct {
+		bias BiasPreset
+		want string
+	}{
+		{BiasCost, "bal-1"},
+		{BiasBalanced, "bal-1"},
+		{BiasQuality, "qual-1"},
+	} {
+		cfg := profileConfig(Profile{Bias: tt.bias})
+		r := New(cfg, Deps{})
+		dec, err := r.Decide(context.Background(), Input{RequestedModel: "auto:p", Signals: hard})
+		require.NoError(t, err)
+		require.Equal(t, tt.want, dec.SelectedModel, "bias=%s", tt.bias)
+	}
+}
+
 func TestRouterToolErrorUpgradeGates(t *testing.T) {
 	sig := Signals{SessionHint: "s1", IsToolTurn: true, HasToolError: true, HasTools: true, ToolCount: 1}
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)

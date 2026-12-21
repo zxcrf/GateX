@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/Wei-Shaw/sub2api/internal/gatex/autorouter"
-	"github.com/Wei-Shaw/sub2api/internal/gatex/autorouter/sandbox"
 	servermiddleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 )
 
@@ -127,28 +126,4 @@ func TestStartAutoRouterForceOff(t *testing.T) {
 
 	require.False(t, servermiddleware.GatexAutoRouterInstalled(), "force_off keeps the router nil")
 	require.Nil(t, m.autoRouter)
-}
-
-func TestInitSandboxAgentStatus(t *testing.T) {
-	settings := autorouter.NewSettings(autorouter.DefaultConfig(), nil, slog.New(slog.DiscardHandler))
-	settings.Start(context.Background())
-	defer settings.Stop()
-	m := &Module{log: slog.New(slog.DiscardHandler), autoRouterSettings: settings}
-
-	// Disabled by default: the stub answers 503 and the console sees the reason.
-	m.initSandboxAgent(Options{}, ModuleDeps{})
-	require.NotNil(t, m.sandbox)
-	require.False(t, m.sandbox.Enabled())
-	v := settings.View(context.Background())
-	require.False(t, v.SandboxAgent.Enabled)
-	require.Equal(t, sandbox.ReasonDisabled, v.SandboxAgent.Reason)
-
-	// Enabled without a model channel: still off, with its own reason.
-	cfg := sandbox.DefaultConfig()
-	cfg.Enabled = true
-	m.initSandboxAgent(Options{SandboxAgent: cfg}, ModuleDeps{})
-	require.False(t, m.sandbox.Enabled())
-	v = settings.View(context.Background())
-	require.False(t, v.SandboxAgent.Enabled)
-	require.Equal(t, sandbox.ReasonNoLLM, v.SandboxAgent.Reason)
 }

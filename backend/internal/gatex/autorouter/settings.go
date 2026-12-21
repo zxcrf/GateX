@@ -66,18 +66,13 @@ type SettingsStore interface {
 // View is the answer of GET /admin/auto-router/config (minus the classifier
 // health, which the HTTP layer probes).
 type View struct {
-	Config       DBConfig           `json:"config"`
-	Source       string             `json:"source"`
-	Version      int                `json:"version"`
-	Warnings     []string           `json:"warnings,omitempty"`
-	SandboxAgent SandboxAgentStatus `json:"sandbox_agent"`
-}
-
-// SandboxAgentStatus reports the YAML sandbox_agent switch. The sandbox itself
-// is Slice 3.
-type SandboxAgentStatus struct {
-	Enabled bool   `json:"enabled"`
-	Reason  string `json:"reason"`
+	Config   DBConfig `json:"config"`
+	Source   string   `json:"source"`
+	Version  int      `json:"version"`
+	Warnings []string `json:"warnings,omitempty"`
+	// AllowedHosts is the YAML-only probe allowlist. It is not part of the
+	// console DTO; the HTTP layer reads it to configure the probe client.
+	AllowedHosts []string `json:"-"`
 }
 
 // UpdateResult is the answer of PUT /admin/auto-router/config.
@@ -88,20 +83,16 @@ type UpdateResult struct {
 	Warnings []string `json:"warnings,omitempty"`
 }
 
-// SandboxAgentStatusFunc answers the sandbox agent's live state. The module
-// installs it; without one the YAML switch is reported.
-type SandboxAgentStatusFunc func() SandboxAgentStatus
-
 // Settings holds the effective auto-router configuration of this instance: the
 // YAML base with the DB business-policy layer over it. A nil *Settings is off.
 type Settings struct {
-	base      Config
-	store     SettingsStore
-	log       *slog.Logger
-	poll      time.Duration
-	install   func(Config)
-	platforms PlatformLookup
-	sandbox   atomic.Pointer[SandboxAgentStatusFunc]
+	base             Config
+	store            SettingsStore
+	log              *slog.Logger
+	poll             time.Duration
+	install          func(Config)
+	platforms        PlatformLookup
+	platformPresence PlatformPresence
 
 	cur     atomic.Pointer[applied]
 	storeMu sync.Mutex
@@ -150,18 +141,9 @@ func (s *Settings) SetInstaller(fn func(Config)) { s.install = fn }
 // before Start.
 func (s *Settings) SetPlatformLookup(fn PlatformLookup) { s.platforms = fn }
 
-// SetSandboxAgentStatus sets the live sandbox agent state. It may be called
-// after Start: the field is read atomically on every View.
-func (s *Settings) SetSandboxAgentStatus(fn SandboxAgentStatusFunc) {
-	if s == nil {
-		return
-	}
-	if fn == nil {
-		s.sandbox.Store(nil)
-		return
-	}
-	s.sandbox.Store(&fn)
-}
+// SetPlatformPresence sets the catalog platform-presence resolver used by
+// warnings; before Start.
+func (s *Settings) SetPlatformPresence(fn PlatformPresence) { s.platformPresence = fn }
 
 // Current is the effective configuration. Zero (off) on nil.
 func (s *Settings) Current() Config {
@@ -292,6 +274,9 @@ func (s *Settings) warningsFor(ctx context.Context, cfg Config) []string {
 	if s.platforms == nil {
 		return cfg.Warnings()
 	}
+	if s.platformPresence != nil {
+		return cfg.WarningsWithCatalog(ctx, s.platforms, s.platformPresence)
+	}
 	return cfg.WarningsWithPlatforms(ctx, s.platforms)
 }
 
@@ -316,7 +301,7 @@ func (s *Settings) View(ctx context.Context) View {
 		Source:       source,
 		Version:      a.version,
 		Warnings:     a.warnings,
-		SandboxAgent: s.sandboxStatus(),
+		AllowedHosts: cloneStrings(s.base.DecisionServiceAllowedHosts),
 	}
 }
 
@@ -372,6 +357,7 @@ func DBConfigFromConfig(c Config) DBConfig {
 	return DBConfig{
 		Mode:                 c.Mode,
 		ShadowFallbackModel:  &fb,
+		ShadowFallbackModels: cloneStrings(c.ShadowFallbackModels),
 		ExposeInModelsList:   &expose,
 		AllowTierFallback:    &allow,
 		ExplicitTierFallback: &explicit,
@@ -384,18 +370,6 @@ func DBConfigFromConfig(c Config) DBConfig {
 		TierPools:            cloneTierPools(c.TierPools),
 		Profiles:             cloneProfiles(c.Profiles),
 	}
-}
-
-// sandboxStatus prefers the live sandbox service; without one it reports the
-// YAML switch (unit tests, embedders without the sandbox).
-func (s *Settings) sandboxStatus() SandboxAgentStatus {
-	if fn := s.sandbox.Load(); fn != nil {
-		return (*fn)()
-	}
-	if !s.base.SandboxAgent.Enabled {
-		return SandboxAgentStatus{Enabled: false, Reason: "disabled"}
-	}
-	return SandboxAgentStatus{Enabled: false, Reason: "unavailable"}
 }
 
 func prependWarning(warnings []string, w string) []string {

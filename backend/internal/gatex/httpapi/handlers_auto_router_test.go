@@ -55,11 +55,10 @@ func TestAutoRouterGetConfig(t *testing.T) {
 
 	url := srv.URL
 	f := &fakeAutoRouter{view: autorouter.View{
-		Config:       autorouter.DBConfig{Mode: autorouter.ModeActive, DecisionServiceURL: &url},
-		Source:       autorouter.SourceDB,
-		Version:      3,
-		Warnings:     []string{"pool_empty:eco"},
-		SandboxAgent: autorouter.SandboxAgentStatus{Enabled: false, Reason: "disabled"},
+		Config:   autorouter.DBConfig{Mode: autorouter.ModeActive, DecisionServiceURL: &url},
+		Source:   autorouter.SourceDB,
+		Version:  3,
+		Warnings: []string{"pool_empty:eco"},
 	}}
 	a, r := autoRouterTestAPI(f)
 	a.autoRouterHealth.ttl = 50 * time.Millisecond
@@ -68,12 +67,11 @@ func TestAutoRouterGetConfig(t *testing.T) {
 	code, env := serveJSON(t, r, "GET", "/config", "")
 	require.Equal(t, 200, code)
 	var got struct {
-		Config           autorouter.DBConfig           `json:"config"`
-		Source           string                        `json:"source"`
-		Version          int                           `json:"version"`
-		Warnings         []string                      `json:"warnings"`
-		ClassifierHealth classifierHealthDTO           `json:"classifier_health"`
-		SandboxAgent     autorouter.SandboxAgentStatus `json:"sandbox_agent"`
+		Config           autorouter.DBConfig `json:"config"`
+		Source           string              `json:"source"`
+		Version          int                 `json:"version"`
+		Warnings         []string            `json:"warnings"`
+		ClassifierHealth classifierHealthDTO `json:"classifier_health"`
 	}
 	require.NoError(t, json.Unmarshal(env.Data, &got))
 	require.Equal(t, autorouter.SourceDB, got.Source)
@@ -81,8 +79,6 @@ func TestAutoRouterGetConfig(t *testing.T) {
 	require.Equal(t, autorouter.ModeActive, got.Config.Mode)
 	require.Equal(t, []string{"pool_empty:eco"}, got.Warnings)
 	require.Equal(t, "unknown", got.ClassifierHealth.Status, "a cold cache answers unknown without blocking")
-	require.False(t, got.SandboxAgent.Enabled)
-	require.Equal(t, "disabled", got.SandboxAgent.Reason)
 
 	require.Eventually(t, func() bool {
 		_, env := serveJSON(t, r, "GET", "/config", "")

@@ -69,7 +69,7 @@ func TestApplyDBConfigOverrides(t *testing.T) {
 		DecisionServiceURL:   strPtr("http://decision-service:8000"),
 		DecisionTimeoutMS:    intPtr(400),
 		TierPools:            map[Tier][]string{TierEco: {"eco-1"}},
-		Profiles:             []Profile{{ID: "default", ModelName: "auto", Builtin: true, Enabled: true, RoutingMode: RoutingModeDynamic, Bias: BiasCost, MinTier: TierEco, MaxTier: TierQuality}},
+		Profiles:             []Profile{{ID: "auto", ModelName: "auto", Builtin: true, Enabled: true, RoutingMode: RoutingModeDynamic, Bias: BiasCost, MinTier: TierEco, MaxTier: TierQuality}},
 	})
 
 	require.Equal(t, ModeShadow, c.Mode)
@@ -134,10 +134,13 @@ func TestDBConfigValidate(t *testing.T) {
 	require.ErrorContains(t, DBConfig{Mode: "bogus"}.Validate(base), "illegal mode")
 	require.ErrorContains(t, DBConfig{Bias: "bogus"}.Validate(base), "illegal bias")
 	require.ErrorContains(t, DBConfig{ToolFloor: "ultra"}.Validate(base), "illegal tool floor")
-	require.ErrorContains(t, DBConfig{Mode: ModeShadow}.Validate(base), "shadow_fallback_model")
+	// Shadow mode without a configured fallback is legal now: the baseline
+	// pools provide the fallback.
+	require.NoError(t, DBConfig{Mode: ModeShadow}.Validate(base))
 	require.ErrorContains(t, DBConfig{TierPools: map[Tier][]string{"ultra": {"x"}}}.Validate(base), "illegal tier pool key")
 	require.ErrorContains(t, DBConfig{Profiles: []Profile{{ID: "p", ModelName: "auto:p", Enabled: true, RoutingMode: RoutingModeFixed, FixedTier: TierEco}}}.Validate(base),
 		"must contain the builtin auto profile")
+	require.ErrorContains(t, DBConfig{ShadowFallbackModels: []string{"auto:eco"}}.Validate(base), "must not be an auto model")
 }
 
 // TestDBConfigValidateUsesBase: a value the router would refuse must be
@@ -151,7 +154,7 @@ func TestDBConfigValidateUsesBase(t *testing.T) {
 
 	// Turning shadow on without a fallback anywhere is refused at save time.
 	off := DefaultConfig()
-	require.ErrorContains(t, DBConfig{Mode: ModeShadow}.Validate(off), "shadow_fallback_model")
+	require.NoError(t, DBConfig{Mode: ModeShadow}.Validate(off))
 
 	// The DB value may also be the one that breaks the rule.
 	require.ErrorContains(t, DBConfig{Mode: ModeShadow, ShadowFallbackModel: strPtr("auto:coding")}.Validate(base), "must not be an auto model")

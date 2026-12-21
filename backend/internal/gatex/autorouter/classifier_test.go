@@ -112,6 +112,16 @@ func TestNewHTTPClassifierNilClientTimeout(t *testing.T) {
 	require.Equal(t, 123*time.Millisecond, c.client.Timeout)
 }
 
+func TestNewHTTPClassifierDefaultClientKeepAlive(t *testing.T) {
+	cfg := DefaultConfig()
+	c := NewHTTPClassifier(cfg, nil)
+	tr, ok := c.client.Transport.(*http.Transport)
+	require.True(t, ok)
+	require.False(t, tr.DisableKeepAlives, "classifier hot path keeps connections alive")
+	require.GreaterOrEqual(t, tr.MaxIdleConnsPerHost, 64)
+	require.True(t, tr.ForceAttemptHTTP2)
+}
+
 func TestNewHTTPClassifierURL(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.DecisionServiceURL = "http://example:8000/"

@@ -26,6 +26,7 @@ func TestDefaultConfig(t *testing.T) {
 	require.Equal(t, 4096, c.Session.MemoryEntries)
 	require.Equal(t, "gatex:ar:sess:", c.Session.KeyPrefix)
 	require.Equal(t, 3, c.Escalation.Threshold)
+	require.Equal(t, 3, c.Escalation.CooldownTurns)
 	require.Equal(t, 5, c.Breaker.Failures)
 	require.Equal(t, 10*time.Second, c.Breaker.OpenFor)
 	require.Equal(t, 1, c.Breaker.HalfOpenMax)
@@ -62,6 +63,7 @@ func TestLoadConfigValues(t *testing.T) {
 	v.Set("gatex.auto_router.session.memory_entries", 128)
 	v.Set("gatex.auto_router.session.key_prefix", "custom:")
 	v.Set("gatex.auto_router.escalation.threshold", 4)
+	v.Set("gatex.auto_router.escalation.cooldown_turns", 5)
 	v.Set("gatex.auto_router.circuit_breaker.failures", 7)
 	v.Set("gatex.auto_router.circuit_breaker.open_for", "20s")
 	v.Set("gatex.auto_router.circuit_breaker.half_open_max", 2)
@@ -85,6 +87,7 @@ func TestLoadConfigValues(t *testing.T) {
 	require.Equal(t, 128, c.Session.MemoryEntries)
 	require.Equal(t, "custom:", c.Session.KeyPrefix)
 	require.Equal(t, 4, c.Escalation.Threshold)
+	require.Equal(t, 5, c.Escalation.CooldownTurns)
 	require.Equal(t, 7, c.Breaker.Failures)
 	require.Equal(t, 20*time.Second, c.Breaker.OpenFor)
 	require.Equal(t, 2, c.Breaker.HalfOpenMax)
@@ -113,36 +116,42 @@ func TestLoadConfigErrors(t *testing.T) {
 		{"illegal tier key", func(v *viper.Viper) { v.Set("gatex.auto_router.tiers.ultra", "x") }},
 		{"illegal bias", func(v *viper.Viper) { v.Set("gatex.auto_router.bias", "bogus") }},
 		{"illegal tool floor", func(v *viper.Viper) { v.Set("gatex.auto_router.tool_floor", "ultra") }},
-		{"shadow without fallback", func(v *viper.Viper) { v.Set("gatex.auto_router.mode", "shadow") }},
 		{"shadow fallback auto", func(v *viper.Viper) {
 			v.Set("gatex.auto_router.mode", "shadow")
 			v.Set("gatex.auto_router.shadow_fallback_model", "auto:eco")
 		}},
+		{"shadow fallback list auto", func(v *viper.Viper) {
+			v.Set("gatex.auto_router.shadow_fallback_models", "gpt-4o,auto:eco")
+		}},
+		{"negative cooldown", func(v *viper.Viper) { v.Set("gatex.auto_router.escalation.cooldown_turns", -1) }},
+		{"illegal allowed host", func(v *viper.Viper) {
+			v.Set("gatex.auto_router.decision_service.allowed_hosts", "bad host,10.0.0.0/8")
+		}},
 		{"profiles missing auto", func(v *viper.Viper) {
 			v.Set("gatex.auto_router.profiles", []map[string]any{
-				{"id": "preset-eco", "model_name": "auto:eco", "enabled": true, "routing_mode": "fixed", "fixed_tier": "eco"},
+				{"id": "eco", "model_name": "auto:eco", "enabled": true, "routing_mode": "fixed", "fixed_tier": "eco"},
 			})
 		}},
 		{"profiles forged builtin", func(v *viper.Viper) {
 			v.Set("gatex.auto_router.profiles", []map[string]any{
-				{"id": "default", "model_name": "auto", "builtin": true, "enabled": true, "routing_mode": "dynamic", "min_tier": "eco", "max_tier": "quality"},
-				{"id": "preset-eco", "model_name": "auto:eco", "builtin": true, "enabled": true, "routing_mode": "fixed", "fixed_tier": "eco"},
+				{"id": "auto", "model_name": "auto", "builtin": true, "enabled": true, "routing_mode": "dynamic", "min_tier": "eco", "max_tier": "quality"},
+				{"id": "eco", "model_name": "auto:eco", "builtin": true, "enabled": true, "routing_mode": "fixed", "fixed_tier": "eco"},
 			})
 		}},
 		{"profiles illegal slug", func(v *viper.Viper) {
 			v.Set("gatex.auto_router.profiles", []map[string]any{
-				{"id": "default", "model_name": "auto", "builtin": true, "enabled": true, "routing_mode": "dynamic", "min_tier": "eco", "max_tier": "quality"},
+				{"id": "auto", "model_name": "auto", "builtin": true, "enabled": true, "routing_mode": "dynamic", "min_tier": "eco", "max_tier": "quality"},
 				{"id": "x", "model_name": "auto:UPPER", "enabled": true, "routing_mode": "fixed", "fixed_tier": "eco"},
 			})
 		}},
 		{"profiles min above max", func(v *viper.Viper) {
 			v.Set("gatex.auto_router.profiles", []map[string]any{
-				{"id": "default", "model_name": "auto", "builtin": true, "enabled": true, "routing_mode": "dynamic", "min_tier": "quality", "max_tier": "eco"},
+				{"id": "auto", "model_name": "auto", "builtin": true, "enabled": true, "routing_mode": "dynamic", "min_tier": "quality", "max_tier": "eco"},
 			})
 		}},
 		{"profiles unknown override tier", func(v *viper.Viper) {
 			v.Set("gatex.auto_router.profiles", []map[string]any{
-				{"id": "default", "model_name": "auto", "builtin": true, "enabled": true, "routing_mode": "dynamic", "min_tier": "eco", "max_tier": "quality",
+				{"id": "auto", "model_name": "auto", "builtin": true, "enabled": true, "routing_mode": "dynamic", "min_tier": "eco", "max_tier": "quality",
 					"tier_overrides": map[string]any{"ultra": []string{"x"}}},
 			})
 		}},
@@ -165,9 +174,9 @@ func TestLoadConfigPhase2Values(t *testing.T) {
 	v.Set("gatex.auto_router.tool_floor", "quality")
 	v.Set("gatex.auto_router.tool_error_upgrade", false)
 	v.Set("gatex.auto_router.profiles", []map[string]any{
-		{"id": "default", "model_name": "auto", "builtin": true, "enabled": true, "routing_mode": "dynamic",
+		{"id": "auto", "model_name": "auto", "builtin": true, "enabled": true, "routing_mode": "dynamic",
 			"bias": "cost", "min_tier": "eco", "max_tier": "quality", "sticky": true, "tool_error_upgrade": true},
-		{"id": "preset-eco", "model_name": "auto:eco", "enabled": true, "routing_mode": "fixed", "fixed_tier": "eco"},
+		{"id": "eco", "model_name": "auto:eco", "enabled": true, "routing_mode": "fixed", "fixed_tier": "eco"},
 	})
 
 	c, err := LoadConfig(v)
@@ -197,6 +206,7 @@ func TestValidate(t *testing.T) {
 		{"zero ttl", func(c *Config) { c.Session.TTL = 0 }},
 		{"negative min dwell", func(c *Config) { c.Session.MinDwell = -time.Second }},
 		{"zero threshold", func(c *Config) { c.Escalation.Threshold = 0 }},
+		{"negative cooldown", func(c *Config) { c.Escalation.CooldownTurns = -1 }},
 		{"zero failures", func(c *Config) { c.Breaker.Failures = 0 }},
 		{"zero open_for", func(c *Config) { c.Breaker.OpenFor = 0 }},
 		{"zero half_open_max", func(c *Config) { c.Breaker.HalfOpenMax = 0 }},

@@ -368,35 +368,56 @@ func TestSettingsWarningsUseCatalogPlatforms(t *testing.T) {
 	require.Contains(t, v.Warnings, "pool_missing_anthropic:quality")
 }
 
-func TestSettingsSandboxAgent(t *testing.T) {
+// TestSettingsAllowedHosts: the YAML-only probe allowlist is exposed to the
+// HTTP layer through View without leaking into the console DTO.
+func TestSettingsAllowedHosts(t *testing.T) {
 	base := testBase()
+	base.DecisionServiceAllowedHosts = []string{"decision-service.internal", "10.0.0.0/8"}
 	s := NewSettings(base, nil, nil)
 	s.Start(context.Background())
 	defer s.Stop()
-	v := s.View(context.Background())
-	require.False(t, v.SandboxAgent.Enabled)
-	require.Equal(t, "disabled", v.SandboxAgent.Reason)
+	require.Equal(t, []string{"decision-service.internal", "10.0.0.0/8"}, s.View(context.Background()).AllowedHosts)
 
-	// Without the live sandbox service (unit tests, embedders) the YAML switch
-	// only says it is enabled, not that it runs.
-	base.SandboxAgent.Enabled = true
-	s2 := NewSettings(base, nil, nil)
+	// The returned slice is a copy: a caller cannot mutate the live config.
+	v := s.View(context.Background())
+	v.AllowedHosts[0] = "mutated"
+	require.Equal(t, "decision-service.internal", s.View(context.Background()).AllowedHosts[0])
+}
+
+// TestSettingsWarningsSuppressAnthropicWithoutCatalogModels: the backend is
+// the single source of truth for the pool_missing_anthropic warning.
+func TestSettingsWarningsSuppressAnthropicWithoutCatalogModels(t *testing.T) {
+	base := testBase() // three claude-* pools
+	store := newMemSettingsStore()
+	s := NewSettings(base, store, nil)
+	s.SetPlatformLookup(func(_ context.Context, codes []string) (map[string]string, error) {
+		out := make(map[string]string, len(codes))
+		for _, code := range codes {
+			out[code] = "openai"
+		}
+		return out, nil
+	})
+	s.SetPlatformPresence(func(context.Context, string) (bool, error) { return false, nil })
+	s.Start(context.Background())
+	defer s.Stop()
+
+	for _, w := range s.View(context.Background()).Warnings {
+		require.NotContains(t, w, WarningPoolMissingAnthropic)
+	}
+
+	// A catalog with an Anthropic model restores the warning.
+	s2 := NewSettings(base, store, nil)
+	s2.SetPlatformLookup(func(_ context.Context, codes []string) (map[string]string, error) {
+		out := make(map[string]string, len(codes))
+		for _, code := range codes {
+			out[code] = "openai"
+		}
+		return out, nil
+	})
+	s2.SetPlatformPresence(func(context.Context, string) (bool, error) { return true, nil })
 	s2.Start(context.Background())
 	defer s2.Stop()
-	v = s2.View(context.Background())
-	require.False(t, v.SandboxAgent.Enabled)
-	require.Equal(t, "unavailable", v.SandboxAgent.Reason)
-
-	// The module installs the live state; it wins over the YAML switch.
-	s3 := NewSettings(base, nil, nil)
-	s3.SetSandboxAgentStatus(func() SandboxAgentStatus {
-		return SandboxAgentStatus{Enabled: true, Reason: "ready"}
-	})
-	s3.Start(context.Background())
-	defer s3.Stop()
-	v = s3.View(context.Background())
-	require.True(t, v.SandboxAgent.Enabled)
-	require.Equal(t, "ready", v.SandboxAgent.Reason)
+	require.Contains(t, s2.View(context.Background()).Warnings, WarningPoolMissingAnthropic+":eco")
 }
 
 func TestDBConfigFromConfigRoundTrip(t *testing.T) {

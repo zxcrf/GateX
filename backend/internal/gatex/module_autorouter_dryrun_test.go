@@ -211,9 +211,17 @@ func TestDryRunToolFlags(t *testing.T) {
 	group := dryRunTestGroup("openai")
 	d := newDryRunForTest(t, cfg, group, &fakeDryRunCatalog{})
 
-	// has_tools applies the tool floor (balanced) to a short prompt.
+	// A very short greeting that merely carries tool definitions keeps its own
+	// (cheap) tier: the tool floor only protects real tool work.
 	res, err := d.DryRun(context.Background(), autorouter.DryRunInput{
 		Prompt: "hi", GroupID: 7, Endpoint: "chat", Model: "auto", HasTools: true,
+	})
+	require.NoError(t, err)
+	require.Equal(t, autorouter.TierEco, res.Steps.Step1.Tier)
+
+	// A non-trivial prompt with tools is lifted to the tool floor (balanced).
+	res, err = d.DryRun(context.Background(), autorouter.DryRunInput{
+		Prompt: strings.Repeat("x", 80), GroupID: 7, Endpoint: "chat", Model: "auto", HasTools: true,
 	})
 	require.NoError(t, err)
 	require.Equal(t, autorouter.TierBalanced, res.Steps.Step1.Tier)
@@ -424,7 +432,7 @@ func TestDryRunShadow(t *testing.T) {
 	require.NotEmpty(t, res.Steps.Step3.Shadow.ShadowSelected)
 }
 
-func TestDryRunShadowFallbackRefused(t *testing.T) {
+func TestDryRunShadowFallbackRollsOver(t *testing.T) {
 	cfg := dryRunActiveConfig()
 	cfg.Mode = autorouter.ModeShadow
 	cfg.ShadowFallbackModel = "fb-1"
@@ -436,8 +444,12 @@ func TestDryRunShadowFallbackRefused(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.True(t, res.Steps.Step3.Shadow.Active)
-	require.False(t, res.Steps.Step3.Shadow.FallbackAllowed)
-	require.Equal(t, autorouter.ReasonNotInAllowlist, res.Steps.Step3.Shadow.FallbackReason)
+	// The configured fallback is refused, so the baseline pool answers instead
+	// of failing the request: shadow mode never returns 404 while a model is
+	// available.
+	require.Equal(t, "qual-1", res.Steps.Step3.Shadow.FallbackModel)
+	require.True(t, res.Steps.Step3.Shadow.FallbackAllowed)
+	require.Equal(t, autorouter.ReasonOK, res.Steps.Step3.Shadow.FallbackReason)
 }
 
 // The fixed-tier profile only evaluates its own tier override plus the global
@@ -445,7 +457,7 @@ func TestDryRunShadowFallbackRefused(t *testing.T) {
 func TestDryRunTierOverrides(t *testing.T) {
 	cfg := dryRunActiveConfig()
 	cfg.Profiles = []autorouter.Profile{
-		{ID: "default", ModelName: "auto", Builtin: true, Enabled: true, RoutingMode: autorouter.RoutingModeDynamic,
+		{ID: "auto", ModelName: "auto", Builtin: true, Enabled: true, RoutingMode: autorouter.RoutingModeDynamic,
 			Bias: autorouter.BiasBalanced, MinTier: autorouter.TierEco, MaxTier: autorouter.TierQuality, Sticky: true,
 			TierOverrides: map[autorouter.Tier][]string{autorouter.TierEco: {"override-eco"}}},
 	}

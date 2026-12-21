@@ -269,12 +269,26 @@ func TestRouterToolFloor(t *testing.T) {
 	r := New(testConfig(), Deps{Classifier: clf})
 	dec, err := r.Decide(context.Background(), Input{
 		RequestedModel: "auto",
-		Signals:        Signals{TotalChars: 100, HasTools: true, ToolCount: 1},
+		Signals:        Signals{TotalChars: 100, UserChars: 120, HasTools: true, ToolCount: 1},
 	})
 	require.NoError(t, err)
 	require.Equal(t, TierBalanced, dec.Tier)
 	require.Equal(t, "bal-1", dec.SelectedModel)
 	require.Equal(t, "classifier", dec.Path)
+}
+
+// A request that only carries tool definitions while the user says hello must
+// not be lifted to the tool floor: the local score keeps it in eco.
+func TestRouterToolFloorSkipsShortChatWithTools(t *testing.T) {
+	clf := &fakeClassifier{scores: scoresFor(TierEco)}
+	r := New(testConfig(), Deps{Classifier: clf})
+	dec, err := r.Decide(context.Background(), Input{
+		RequestedModel: "auto",
+		Signals:        Signals{TotalChars: 2, UserChars: 2, HasTools: true, ToolCount: 20},
+	})
+	require.NoError(t, err)
+	require.Equal(t, TierEco, dec.Tier)
+	require.Equal(t, "eco-1", dec.SelectedModel)
 }
 
 func TestRouterSticky(t *testing.T) {
@@ -376,7 +390,10 @@ func TestRouterEscalation(t *testing.T) {
 	require.Equal(t, now.Add(2*time.Second).Add(60*time.Second), st.MinDwellUntil)
 }
 
-func TestRouterNeverDowngrade(t *testing.T) {
+// TestRouterNoPermanentTierLock: a stored tier only holds the session while a
+// tool-error cooldown is running. Without one, the tier follows this turn's
+// difficulty again, so a simple follow-up is served cheaply.
+func TestRouterNoPermanentTierLock(t *testing.T) {
 	store := newFakeStore()
 	sig := Signals{SessionHint: "sess-1"}
 	cfg := testConfig()
@@ -386,9 +403,57 @@ func TestRouterNeverDowngrade(t *testing.T) {
 	r := New(testConfig(), Deps{Store: store, Classifier: clf})
 	dec, err := r.Decide(context.Background(), Input{RequestedModel: "auto", APIKeyID: 1, Signals: sig})
 	require.NoError(t, err)
-	require.Equal(t, TierQuality, dec.Tier)
-	require.Equal(t, "qual-1", dec.SelectedModel)
+	require.Equal(t, TierEco, dec.Tier)
+	require.Equal(t, "eco-1", dec.SelectedModel)
 	require.Equal(t, "classifier", dec.Path)
+}
+
+// TestRouterCooldownIsBounded: the escalated tier survives the cooldown window
+// and then falls back to this turn's own difficulty even during an agent loop
+// of tool turns (no permanent lock, no leaky counter).
+func TestRouterCooldownIsBounded(t *testing.T) {
+	store := newFakeStore()
+	errSig := Signals{SessionHint: "sess-1", IsToolTurn: true, HasToolError: true, HasTools: true, ToolCount: 1}
+	okSig := Signals{SessionHint: "sess-1", IsToolTurn: true, HasTools: true, ToolCount: 1}
+	plain := Signals{SessionHint: "sess-1", UserChars: 10, TotalChars: 10}
+	cfg := testConfig()
+	cfg.Session.MinDwell = 0
+	cfg.Escalation.CooldownTurns = 2
+	key := keyFor(cfg, 1, errSig, false)
+	r := New(cfg, Deps{Store: store, Classifier: &fakeClassifier{scores: scoresFor(TierEco)}})
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	for i := 0; i < 3; i++ {
+		dec, err := r.Decide(context.Background(), Input{RequestedModel: "auto", APIKeyID: 1, Signals: errSig, Now: now.Add(time.Duration(i) * time.Second)})
+		require.NoError(t, err)
+		if i < 2 {
+			require.Equal(t, TierBalanced, dec.Tier, "turn %d", i)
+		} else {
+			require.Equal(t, TierQuality, dec.Tier, "turn %d escalates", i)
+		}
+	}
+	st := store.states[key]
+	require.Equal(t, TierQuality, st.Tier)
+	require.Equal(t, 2, st.EscalatedTurnsLeft)
+
+	// Cooldown turn 1 (a successful tool turn, hence sticky) keeps the tier.
+	dec, err := r.Decide(context.Background(), Input{RequestedModel: "auto", APIKeyID: 1, Signals: okSig, Now: now.Add(4 * time.Second)})
+	require.NoError(t, err)
+	require.Equal(t, TierQuality, dec.Tier)
+	require.Equal(t, 1, store.states[key].EscalatedTurnsLeft)
+
+	// Cooldown turn 2 (a plain follow-up) still keeps the tier and consumes
+	// the last cooldown turn.
+	dec, err = r.Decide(context.Background(), Input{RequestedModel: "auto", APIKeyID: 1, Signals: plain, Now: now.Add(5 * time.Second)})
+	require.NoError(t, err)
+	require.Equal(t, TierQuality, dec.Tier)
+	require.Zero(t, store.states[key].EscalatedTurnsLeft)
+
+	// The cooldown is over: the next simple follow-up drops to eco.
+	dec, err = r.Decide(context.Background(), Input{RequestedModel: "auto", APIKeyID: 1, Signals: plain, Now: now.Add(6 * time.Second)})
+	require.NoError(t, err)
+	require.Equal(t, TierEco, dec.Tier)
+	require.Equal(t, "eco-1", dec.SelectedModel)
 }
 
 func TestRouterMinDwell(t *testing.T) {
@@ -521,8 +586,11 @@ func TestRouterShadowFallbackNotAllowed(t *testing.T) {
 	cfg.ShadowFallbackModel = "bal-2"
 	allow := &fakeAllowlist{denied: map[string]bool{"bal-2": true}}
 	r := New(cfg, Deps{Allowlist: allow})
-	_, err := r.Decide(context.Background(), Input{RequestedModel: "auto", Signals: Signals{TotalChars: 100}})
-	require.ErrorIs(t, err, ErrNoCandidate)
+	dec, err := r.Decide(context.Background(), Input{RequestedModel: "auto", Signals: Signals{TotalChars: 100}})
+	require.NoError(t, err, "an unavailable fallback rolls over to the baseline pool")
+	require.True(t, dec.Shadow)
+	require.NotEqual(t, "bal-2", dec.SelectedModel)
+	require.NotEmpty(t, dec.SelectedModel)
 }
 
 func TestRouterShadowFallbackNotInPoolIsAllowed(t *testing.T) {
@@ -540,7 +608,30 @@ func TestRouterShadowFallbackEmpty(t *testing.T) {
 	cfg := testConfig()
 	cfg.Mode = ModeShadow
 	r := New(cfg, Deps{})
-	_, err := r.Decide(context.Background(), Input{RequestedModel: "auto", Signals: Signals{TotalChars: 100}})
+	dec, err := r.Decide(context.Background(), Input{RequestedModel: "auto", Signals: Signals{TotalChars: 100}})
+	require.NoError(t, err, "no configured fallback: the baseline pool answers, never a 404")
+	require.True(t, dec.Shadow)
+	require.Equal(t, "qual-1", dec.SelectedModel, "the baseline pool starts at quality")
+	require.Equal(t, "eco-1", dec.ShadowCandidate)
+}
+
+// TestRouterShadowNever404: as long as the caller has one allowed model in any
+// of the three tiers, shadow mode serves it.
+func TestRouterShadowNever404(t *testing.T) {
+	cfg := testConfig()
+	cfg.Mode = ModeShadow
+	cfg.ShadowFallbackModel = "gone"
+	allow := &fakeAllowlist{denied: map[string]bool{"gone": true, "qual-1": true, "qual-2": true, "bal-1": true, "bal-2": true}}
+	r := New(cfg, Deps{Allowlist: allow})
+	dec, err := r.Decide(context.Background(), Input{RequestedModel: "auto", Signals: Signals{TotalChars: 100}})
+	require.NoError(t, err)
+	require.True(t, dec.Shadow)
+	require.Equal(t, "eco-2", dec.SelectedModel, "the formal candidate eco-1 is not its own shadow target")
+
+	// Nothing is allowed at all: the request is refused, exactly once.
+	denyAll := &fakeAllowlist{denied: map[string]bool{"gone": true, "eco-1": true, "eco-2": true, "bal-1": true, "bal-2": true, "qual-1": true, "qual-2": true}}
+	r = New(cfg, Deps{Allowlist: denyAll})
+	_, err = r.Decide(context.Background(), Input{RequestedModel: "auto", Signals: Signals{TotalChars: 100}})
 	require.ErrorIs(t, err, ErrNoCandidate)
 }
 

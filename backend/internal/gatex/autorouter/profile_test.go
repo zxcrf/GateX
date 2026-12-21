@@ -16,7 +16,7 @@ func TestDefaultProfiles(t *testing.T) {
 
 	auto := profiles[0]
 	require.Equal(t, "auto", auto.ModelName)
-	require.Equal(t, "default", auto.ID)
+	require.Equal(t, "auto", auto.ID)
 	require.True(t, auto.Builtin)
 	require.True(t, auto.Enabled)
 	require.Equal(t, RoutingModeDynamic, auto.RoutingMode)
@@ -31,9 +31,9 @@ func TestDefaultProfiles(t *testing.T) {
 		id   string
 		tier Tier
 	}{
-		{"auto:eco", "preset-eco", TierEco},
-		{"auto:balanced", "preset-balanced", TierBalanced},
-		{"auto:quality", "preset-quality", TierQuality},
+		{"auto:eco", "eco", TierEco},
+		{"auto:balanced", "balanced", TierBalanced},
+		{"auto:quality", "quality", TierQuality},
 	} {
 		p := profiles[i+1]
 		require.Equal(t, want.name, p.ModelName)
@@ -181,12 +181,44 @@ func TestValidateProfilesRejects(t *testing.T) {
 			mutate:  func(ps *[]Profile) { *ps = append(*ps, make([]Profile, maxProfiles)...) },
 			wantErr: "exceeds",
 		},
+		{
+			name:    "auto id must be auto",
+			mutate:  func(ps *[]Profile) { (*ps)[0].ID = "default" },
+			wantErr: "auto profile id must be auto",
+		},
+		{
+			name:    "custom id must match model name",
+			mutate:  func(ps *[]Profile) { (*ps)[1].ID = "coding" },
+			wantErr: "must be auto:coding",
+		},
+		{
+			name:    "auto must not restrict groups",
+			mutate:  func(ps *[]Profile) { (*ps)[0].AllowedGroupIDs = []int64{7} },
+			wantErr: "auto must not set allowed_group_ids",
+		},
+		{
+			name:    "illegal allowed group id",
+			mutate:  func(ps *[]Profile) { (*ps)[1].AllowedGroupIDs = []int64{0} },
+			wantErr: "illegal allowed_group_ids entry",
+		},
+		{
+			name:    "illegal canary group id",
+			mutate:  func(ps *[]Profile) { (*ps)[1].CanaryGroupIDs = []int64{-3} },
+			wantErr: "illegal canary_group_ids entry",
+		},
+		{
+			name: "shadow fallback list may not carry an auto model",
+			mutate: func(ps *[]Profile) {
+				(*ps)[1].ShadowFallbackModels = []string{"gpt-4o", "auto:eco"}
+			},
+			wantErr: "shadow_fallback_models",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			profiles := DefaultProfiles()
 			tt.mutate(&profiles)
-			err := validateProfiles(profiles, "")
+			err := validateProfiles(profiles)
 			require.Error(t, err)
 			require.Contains(t, err.Error(), tt.wantErr)
 		})
@@ -194,11 +226,11 @@ func TestValidateProfilesRejects(t *testing.T) {
 }
 
 func TestValidateProfilesAcceptsSlugs(t *testing.T) {
-	for _, name := range []string{"auto:a", "auto:coding", "auto:9-lives", "auto:a_b-c"} {
+	for _, id := range []string{"a", "coding", "9-lives", "a_b-c"} {
 		profiles := DefaultProfiles()
-		profiles = append(profiles, Profile{ID: "x", ModelName: name, Enabled: true,
+		profiles = append(profiles, Profile{ID: id, ModelName: "auto:" + id, Enabled: true,
 			RoutingMode: RoutingModeFixed, FixedTier: TierEco})
-		require.NoError(t, validateProfiles(profiles, ""), name)
+		require.NoError(t, validateProfiles(profiles), id)
 	}
 }
 
@@ -313,11 +345,11 @@ func TestCanonicalizeConfig(t *testing.T) {
 func TestCanonicalizeConfigTrimsProfileNames(t *testing.T) {
 	c := testConfig()
 	c.Profiles[0].ModelName = " auto "
-	c.Profiles[0].ID = " default "
+	c.Profiles[0].ID = " auto "
 	c.Profiles[1].ModelName = " auto:eco "
 	c = canonicalizeConfig(c)
 	require.Equal(t, "auto", c.Profiles[0].ModelName)
-	require.Equal(t, "default", c.Profiles[0].ID)
+	require.Equal(t, "auto", c.Profiles[0].ID)
 	require.Equal(t, "auto:eco", c.Profiles[1].ModelName)
 	require.True(t, c.HasEnabledProfile("auto"))
 	require.True(t, c.HasEnabledProfile("auto:eco"))
@@ -399,7 +431,9 @@ func TestParseRoutingModeAndBias(t *testing.T) {
 func TestConfigValidateShadowFallback(t *testing.T) {
 	c := DefaultConfig()
 	c.Mode = ModeShadow
-	require.ErrorContains(t, c.Validate(), "shadow_fallback_model")
+	// Shadow mode no longer requires a configured fallback: the baseline tier
+	// pools always provide one, so a shadow entry never answers 404.
+	require.NoError(t, c.Validate())
 
 	c.ShadowFallbackModel = "auto"
 	require.ErrorContains(t, c.Validate(), "must not be an auto model")
@@ -408,6 +442,12 @@ func TestConfigValidateShadowFallback(t *testing.T) {
 	require.ErrorContains(t, c.Validate(), "must not be an auto model")
 
 	c.ShadowFallbackModel = "gpt-4o-mini"
+	require.NoError(t, c.Validate())
+
+	// The multi-model list follows the same rule.
+	c.ShadowFallbackModels = []string{"gpt-4o-mini", "auto:quality"}
+	require.ErrorContains(t, c.Validate(), "shadow_fallback_models")
+	c.ShadowFallbackModels = []string{"gpt-4o-mini", "claude-sonnet-4-5"}
 	require.NoError(t, c.Validate())
 }
 
