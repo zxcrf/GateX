@@ -27,6 +27,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/calltrace"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/catalog"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/domain"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/externalsync"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/grants"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/higressimport"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/httpapi"
@@ -125,6 +126,9 @@ type ModuleDeps struct {
 	// import (POST /admin/members/:id/keys). Optional: without it that route
 	// answers 503.
 	KeyImporter teamsvc.KeyImporter
+	// KeyManager is upstream's API key service (*service.APIKeyService), used by
+	// POST /api/v1/external-sync for lookup, in-place update, and deletion.
+	KeyManager externalsync.APIKeyManager
 
 	// Upstream middleware and limiters used by the routes.
 	JWTAuth    gin.HandlerFunc
@@ -208,7 +212,9 @@ type Options struct {
 	// wire.go). Off by default: the routes are not mounted and the team context
 	// tells the console to hide the menu.
 	HigressImport bool
-	Logger        *slog.Logger
+	// ExternalSync configures POST /api/v1/external-sync (off by default).
+	ExternalSync externalsync.Config
+	Logger       *slog.Logger
 }
 
 // QoSOptions are qos.Options without the logger (the module's).
@@ -567,7 +573,24 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		higress = higressimport.New(d.DB, team, m.Grants)
 		o.Logger.Info("gatex.higress_import: enabled")
 	}
-	m.api, err = httpapi.New(httpapi.Deps{Live: m.liveCluster, LogMirror: m.logMirror, TaskTag: taskTagDeps(m.taskSettings), HigressImport: higress, Auth: auth, Team: team, Usage: m.Usage, RateLimits: m.RateLimits, PortalMenus: portalmenu.New(st), Store: st, Users: d.Users,
+	var extSync httpapi.ExternalSync
+	if o.ExternalSync.Enabled && d.DB != nil && d.KeyManager != nil {
+		extSvc, serr := externalsync.New(o.ExternalSync, externalsync.Deps{
+			DB:          d.DB,
+			Team:        team,
+			Store:       st,
+			APIKeys:     d.KeyManager,
+			Admins:      d.Users,
+			PublicGroup: m.Grants,
+			Logger:      o.Logger,
+		})
+		if serr != nil {
+			return nil, fmt.Errorf("gatex: external sync: %w", serr)
+		}
+		extSync = extSvc
+		o.Logger.Info("gatex.external_sync: enabled", "sources", len(o.ExternalSync.Sources))
+	}
+	m.api, err = httpapi.New(httpapi.Deps{Live: m.liveCluster, LogMirror: m.logMirror, TaskTag: taskTagDeps(m.taskSettings), HigressImport: higress, ExternalSync: extSync, Auth: auth, Team: team, Usage: m.Usage, RateLimits: m.RateLimits, PortalMenus: portalmenu.New(st), Store: st, Users: d.Users,
 		Captcha: captcha, MathCaptcha: math, Ready: m.ready, Preflight: m.preflight,
 		JWTAuth: d.JWTAuth, AdminAuth: d.AdminAuth, AuditLog: d.AuditLog, LoginLimit: d.LoginLimit, Heavy: d.Heavy,
 		Global: d.Global, BackendModeGuard: d.BackendModeGuard, AdminCompliance: d.AdminCompliance,

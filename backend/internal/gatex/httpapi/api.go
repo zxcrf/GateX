@@ -114,6 +114,11 @@ type Deps struct {
 	// setting is off; the routes are then not mounted and the team context
 	// reports higress_import false.
 	HigressImport HigressImport
+	// ExternalSync backs POST /api/v1/external-sync (upstream gateway account
+	// and encrypted API key push sync). Optional: nil returns 404 SYNC_DISABLED.
+	ExternalSync ExternalSync
+	// ExternalSyncLimit optionally rate-limits POST /api/v1/external-sync.
+	ExternalSyncLimit gin.HandlerFunc
 	// SystemSettings backs GET/PATCH /admin/settings. Optional: without it the
 	// routes are not mounted.
 	SystemSettings SystemSettings
@@ -387,4 +392,5 @@ func (a *API) Register(r gin.IRouter) {
 	a.registerQoS(ad, mgr)
 	a.registerCallTrace(ad, mgr)
 	a.registerCanonicalize(ad)
+	a.registerExternalSync(r)
 }
