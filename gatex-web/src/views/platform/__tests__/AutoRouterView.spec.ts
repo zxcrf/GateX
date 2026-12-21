@@ -434,12 +434,17 @@ describe('AutoRouterView', () => {
     click(row.querySelector('[data-test=ar-profile-switch-shadow]'))
     await flushPromises()
     expect($$('[data-test=ar-shadow-fallback-row]')).toHaveLength(0)
-    expect(text('[data-test=ar-shadow-inherited]')).toBe('继承全局：gpt-4o，claude-haiku-4-5')
+    // The empty state names the entry's own list and points at the global list below it,
+    // never at the control bar's baseline-pool copy (that would misstate the real落点).
+    expect(text('[data-test=ar-shadow-fallback-empty]')).toBe('本入口未配置（按下方全局兜底 → 基准档位池依次回退）')
+    expect(text('[data-test=ar-shadow-fallback-empty]')).not.toContain('自动回退到基准档位池')
+    expect(text('[data-test=ar-shadow-inherited]')).toBe('全局兜底（拼接在本入口之后）：gpt-4o，claude-haiku-4-5')
 
     // Adding one code edits the entry's own list only: the global codes are not copied into it.
     await addFallback('ar-shadow-fallback', 'Claude Opus 4.1 · anthropic')
     expect($$('[data-test=ar-shadow-fallback-row]')).toHaveLength(1)
-    expect(text('[data-test=ar-shadow-inherited]')).toBe('继承全局：gpt-4o，claude-haiku-4-5')
+    expect($('[data-test=ar-shadow-fallback-empty]')).toBeNull()
+    expect(text('[data-test=ar-shadow-inherited]')).toBe('全局兜底（拼接在本入口之后）：gpt-4o，claude-haiku-4-5')
 
     click($('[data-test=ar-save]'))
     await waitFor(() => toasts().some((x) => x.message.includes('已保存')))
@@ -449,11 +454,12 @@ describe('AutoRouterView', () => {
     expect(put.config.profiles.find((p) => p.model_name === 'auto:eco')!.shadow_fallback_models).toEqual(['claude-opus-4-1'])
     expect(put.config.shadow_fallback_models).toEqual(['gpt-4o', 'claude-haiku-4-5'])
 
-    // Removing the entry's own code falls back to the inherited global list, it does not copy it in.
+    // Removing the entry's own code falls back to the global list, it does not copy it in.
     click($('[data-test=ar-shadow-fallback-remove]'))
     await flushPromises()
     expect($$('[data-test=ar-shadow-fallback-row]')).toHaveLength(0)
-    expect(text('[data-test=ar-shadow-inherited]')).toBe('继承全局：gpt-4o，claude-haiku-4-5')
+    expect($('[data-test=ar-shadow-fallback-empty]')).not.toBeNull()
+    expect(text('[data-test=ar-shadow-inherited]')).toBe('全局兜底（拼接在本入口之后）：gpt-4o，claude-haiku-4-5')
   })
 
   it('switches an entry to local shadow and back to active', async () => {

@@ -49,7 +49,7 @@
               :model-value="shadowFallbacks ?? []"
               :options="fallbackOptions"
               :placeholder="t('autoRouter.topology.shadowCardFallbackPlaceholder')"
-              :empty-label="t('autoRouter.control.shadowFallbacksEmpty')"
+              :empty-label="t('autoRouter.topology.shadowCardOwnEmpty')"
               data-test="ar-shadow-fallback"
               @update:model-value="setFallbacks"
             />
