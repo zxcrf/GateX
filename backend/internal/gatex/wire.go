@@ -13,6 +13,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/aistack"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/catalog"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/externalsync"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/httpapi"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/logmirror"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/pauseprobe"
@@ -118,6 +119,10 @@ func ProvideModule(
 	if d := viper.GetDuration("gatex.qos.strong_sticky_wait_timeout"); d > 0 {
 		service.SetGatexStrongStickyWaitTimeout(d)
 	}
+	extSyncCfg, err := externalsync.LoadConfig(viper.GetViper())
+	if err != nil {
+		return nil, err
+	}
 	panel := servermiddleware.NewPanelRateLimiter(rdb, settings)
 	// Publication writes a composite group, which upstream refuses in simple
 	// mode: there the catalog stays read/write but cannot publish.
@@ -135,7 +140,7 @@ func ProvideModule(
 	}
 	return New(ctx, ModuleDeps{
 		Config: cfg, DB: db, Redis: rdb,
-		Users: users, Admin: admin, Auth: authService, Settings: settings, APIKeys: apiKeys, KeyImporter: apiKeyService,
+		Users: users, Admin: admin, Auth: authService, Settings: settings, APIKeys: apiKeys, KeyImporter: apiKeyService, KeyManager: apiKeyService,
 		AuthCache: authCache, BillingCache: billingCache, Totp: totp, RefreshTokens: refreshTokens,
 		Dashboard: dashboard, RedeemCodes: redeemCodes, Quotas: quotas, QuotaCache: quotaCache,
 		Accounts:        admin,
@@ -169,6 +174,7 @@ func ProvideModule(
 		TaskTag:       tasktag.LoadConfig(viper.GetViper()),
 		LogMirror:     logmirror.LoadConfig(viper.GetViper()),
 		HigressImport: LoadHigressImport(viper.GetViper()),
+		ExternalSync:  extSyncCfg,
 		SharedSession: shared,
 		AIStack:       aistackClient})
 }
