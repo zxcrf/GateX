@@ -227,6 +227,18 @@ func GatexAutoRouter(resolver *service.CompositeRouteResolver) gin.HandlerFunc {
 		ctx := context.WithValue(c.Request.Context(), gatexAutoRequestedKey{}, decision.RequestedModel)
 		ctx = service.WithGatexRequestedModel(ctx, decision.SelectedModel)
 		ctx = service.WithGatexAutoFallbackModels(ctx, decision.FallbackModels)
+		// The attribution recorded next to the response row (gatex_0042).
+		// Outside shadow mode Reason is the real tiering reason; in shadow mode
+		// decision.Reason is only the path, so ShadowReason keeps the real
+		// answer and SuggestedModel the candidate shadow mode would have
+		// served. The served model is already in WithGatexRequestedModel.
+		meta := service.GatexAutoDecision{Profile: decision.Profile, Tier: string(decision.Tier),
+			Reason: decision.Reason, Shadow: decision.Shadow, DegradedReason: decision.DegradedReason}
+		if decision.Shadow {
+			meta.Reason = decision.ShadowReason
+			meta.SuggestedModel = decision.ShadowCandidate
+		}
+		ctx = service.WithGatexAutoDecision(ctx, meta)
 		c.Request = c.Request.WithContext(ctx)
 		c.Next()
 	}

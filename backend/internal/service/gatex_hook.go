@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -383,6 +384,7 @@ type (
 	gatexSlotStateCtxKey    struct{}
 	gatexExecRelCtxKey      struct{}
 	gatexAutoFallbackCtxKey struct{}
+	gatexAutoDecisionCtxKey struct{}
 )
 
 // GatexRoutingContext carries request-scoped routing policy, VIP, QoS,
@@ -597,6 +599,69 @@ func GatexAutoFallbackModelsFromContext(ctx context.Context) []string {
 	}
 	models, _ := ctx.Value(gatexAutoFallbackCtxKey{}).([]string)
 	return models
+}
+
+// GatexAutoDecision is the auto router's attribution for one request: the
+// scalars recorded next to the response row (gatex_response_ids.auto_*). It
+// never carries a prompt, a message or user identity.
+type GatexAutoDecision struct {
+	Profile        string
+	Tier           string
+	Reason         string
+	Shadow         bool
+	SuggestedModel string
+	DegradedReason string
+}
+
+// Length limits of the gatex_response_ids auto_* columns
+// (migrations gatex_0042_response_auto_router.sql).
+const (
+	gatexAutoProfileMax        = 64
+	gatexAutoTierMax           = 16
+	gatexAutoReasonMax         = 200
+	gatexAutoSuggestedModelMax = 200
+	gatexAutoDegradedReasonMax = 200
+)
+
+// WithGatexAutoDecision attaches the auto router's attribution to ctx. The zero
+// value is stored too: a caller may record "decided, but nothing to attribute".
+// The strings are truncated to their column widths (rune-safe) so that one long
+// value cannot fail the whole batch insert.
+func WithGatexAutoDecision(ctx context.Context, d GatexAutoDecision) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	d.Profile = truncateGatexAutoRunes(d.Profile, gatexAutoProfileMax)
+	d.Tier = truncateGatexAutoRunes(d.Tier, gatexAutoTierMax)
+	d.Reason = truncateGatexAutoRunes(d.Reason, gatexAutoReasonMax)
+	d.SuggestedModel = truncateGatexAutoRunes(d.SuggestedModel, gatexAutoSuggestedModelMax)
+	d.DegradedReason = truncateGatexAutoRunes(d.DegradedReason, gatexAutoDegradedReasonMax)
+	return context.WithValue(ctx, gatexAutoDecisionCtxKey{}, d)
+}
+
+// GatexAutoDecisionFromContext returns the auto router's attribution attached to
+// ctx; ok=false when the request carried none (not routed by the auto router).
+func GatexAutoDecisionFromContext(ctx context.Context) (GatexAutoDecision, bool) {
+	if ctx == nil {
+		return GatexAutoDecision{}, false
+	}
+	d, ok := ctx.Value(gatexAutoDecisionCtxKey{}).(GatexAutoDecision)
+	return d, ok
+}
+
+// truncateGatexAutoRunes cuts s to at most max runes without splitting one.
+func truncateGatexAutoRunes(s string, max int) string {
+	if max <= 0 || utf8.RuneCountInString(s) <= max {
+		return s
+	}
+	n := 0
+	for i := range s {
+		if n == max {
+			return s[:i]
+		}
+		n++
+	}
+	return s
 }
 
 // GatexQoSAdmitAction reports the Stage 2 QoS admitter outcome.

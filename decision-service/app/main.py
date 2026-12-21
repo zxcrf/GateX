@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import threading
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -7,6 +9,13 @@ from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field, model_validator
 
 from .classifier import PromptClassifier
+
+
+DEFAULT_MAX_CONCURRENCY = 8
+
+
+def max_concurrency_from_env() -> int:
+    return int(os.getenv("MAX_CONCURRENCY", str(DEFAULT_MAX_CONCURRENCY)))
 
 
 class ClassifyRequest(BaseModel):
@@ -23,10 +32,16 @@ class ClassifyRequest(BaseModel):
         return self
 
 
-def create_app(classifier: PromptClassifier | None = None) -> FastAPI:
+def create_app(
+    classifier: PromptClassifier | None = None,
+    max_concurrency: int | None = None,
+) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.classifier = classifier or PromptClassifier.from_env()
+        limit = max_concurrency if max_concurrency is not None else max_concurrency_from_env()
+        app.state.max_concurrency = limit
+        app.state.semaphore = threading.BoundedSemaphore(limit) if limit > 0 else None
         yield
 
     app = FastAPI(title="GateX Auto-Router Decision Service", lifespan=lifespan)
@@ -49,11 +64,21 @@ def create_app(classifier: PromptClassifier | None = None) -> FastAPI:
     @app.post("/v1/classify")
     def classify(payload: ClassifyRequest, request: Request) -> dict[str, Any]:
         instance = get_classifier(request)
-        return instance.classify(
-            text=payload.text,
-            max_head_tokens=payload.max_head_tokens,
-            max_tail_tokens=payload.max_tail_tokens,
-        )
+        semaphore = getattr(request.app.state, "semaphore", None)
+        acquired = False
+        if semaphore is not None:
+            acquired = semaphore.acquire(blocking=False)
+            if not acquired:
+                raise HTTPException(status_code=503, detail="classifier at capacity")
+        try:
+            return instance.classify(
+                text=payload.text,
+                max_head_tokens=payload.max_head_tokens,
+                max_tail_tokens=payload.max_tail_tokens,
+            )
+        finally:
+            if acquired:
+                semaphore.release()
 
     return app
 

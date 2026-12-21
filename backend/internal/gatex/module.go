@@ -607,7 +607,7 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		higress = higressimport.New(d.DB, team, m.Grants)
 		o.Logger.Info("gatex.higress_import: enabled")
 	}
-	m.api, err = httpapi.New(httpapi.Deps{Live: m.liveCluster, LogMirror: m.logMirror, TaskTag: taskTagDeps(m.taskSettings), AutoRouter: autoRouterDeps(m.autoRouterSettings), DryRun: autoRouterDryRunDeps(m.autoRouterDryRun), ShadowStats: shadowStatsDeps(m.shadowRecorder), HigressImport: higress, Auth: auth, Team: team, Usage: m.Usage, RateLimits: m.RateLimits, PortalMenus: portalmenu.New(st), Store: st, Users: d.Users,
+	m.api, err = httpapi.New(httpapi.Deps{Live: m.liveCluster, LogMirror: m.logMirror, TaskTag: taskTagDeps(m.taskSettings), AutoRouter: autoRouterDeps(m.autoRouterSettings), DryRun: autoRouterDryRunDeps(m.autoRouterDryRun), Diagnose: autoRouterDiagnoseDeps(m.autoRouterDryRun), ShadowStats: shadowStatsDeps(m.shadowRecorder), HigressImport: higress, Auth: auth, Team: team, Usage: m.Usage, RateLimits: m.RateLimits, PortalMenus: portalmenu.New(st), Store: st, Users: d.Users,
 		Captcha: captcha, MathCaptcha: math, Ready: m.ready, Preflight: m.preflight,
 		JWTAuth: d.JWTAuth, AdminAuth: d.AdminAuth, AuditLog: d.AuditLog, LoginLimit: d.LoginLimit, Heavy: d.Heavy,
 		Global: d.Global, BackendModeGuard: d.BackendModeGuard, AdminCompliance: d.AdminCompliance,
@@ -1283,6 +1283,15 @@ func autoRouterDeps(s *autorouter.Settings) httpapi.AutoRouter {
 // autoRouterDryRunDeps is the dry-run service for the API, nil (no routes)
 // without it.
 func autoRouterDryRunDeps(d *autoRouterDryRun) httpapi.DryRunService {
+	if d == nil {
+		return nil
+	}
+	return d
+}
+
+// autoRouterDiagnoseDeps is the diagnosis service for the API, nil (no route)
+// without the dry-run: the diagnosis only ever runs through DryRun.
+func autoRouterDiagnoseDeps(d *autoRouterDryRun) httpapi.DiagnoseService {
 	if d == nil {
 		return nil
 	}

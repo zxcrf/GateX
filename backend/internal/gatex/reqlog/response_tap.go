@@ -9,6 +9,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/gatex/tasktag"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
 // ResponseTap records what the gateway answered each identified request with
@@ -99,6 +100,10 @@ func recordResponse(sink ResponseSink, tagger *tasktag.Tagger, c *gin.Context, t
 	if tagger != nil {
 		res := tagger.Tag(requestPath(c), c.Request.Header, c.Request.Host, prereadBody(c.Request), rec.RequestID, apiKey.ID, at)
 		rec.Task, rec.App = res.Label, res.App
+	}
+	if d, ok := service.GatexAutoDecisionFromContext(c.Request.Context()); ok {
+		rec.Auto = AutoDecision{Profile: d.Profile, Tier: d.Tier, Reason: d.Reason,
+			Shadow: d.Shadow, ShadowKnown: true, SuggestedModel: d.SuggestedModel, DegradedReason: d.DegradedReason}
 	}
 	sink.Record(rec)
 }

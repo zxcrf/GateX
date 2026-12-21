@@ -21,7 +21,14 @@ The model directory must contain `config.json`, `tokenizer.json` and
 | `MODEL_DIR` | `/models/model` | Local model directory |
 | `MODEL_NAME` | directory name | Name returned by `/healthz` |
 | `ONNX_FILE` | `onnx/model_quantized.onnx` | ONNX file relative to `MODEL_DIR` |
-| `ORT_INTRA_OP_THREADS` | `4` | CPU intra-op threads |
+| `ORT_INTRA_OP_THREADS` | `2` | CPU intra-op threads (`<=0` keeps ORT default) |
+| `CLASSIFIER_CACHE_ENABLED` | `1` | Digest-keyed LRU cache (`0`/`false`/`off` disables) |
+| `CLASSIFIER_CACHE_SIZE` | `1024` | Cache capacity in prompts |
+| `MAX_CONCURRENCY` | `8` | In-flight `/v1/classify` requests before `503` (`<=0` unlimited) |
+
+The cache is keyed by `sha256("<max_head_tokens>:<max_tail_tokens>:<text>")`, so
+the token limits are part of the key; the plaintext prompt is never stored as a
+key nor written to logs.
 
 ## API
 
@@ -38,7 +45,9 @@ The model directory must contain `config.json`, `tokenizer.json` and
 ```
 
 The response contains all 17 independent sigmoid scores under `scores`
-(snake_case keys), plus `truncated`, `latency_ms` and `backend`.
+(snake_case keys), plus `truncated`, `latency_ms`, `backend` and `cached`
+(`true` when served from the digest LRU). When the concurrency limit is
+exhausted the endpoint answers `503` with `{"detail":"classifier at capacity"}`.
 
 ## Tests
 

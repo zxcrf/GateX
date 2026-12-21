@@ -2,3 +2,10 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .venv/
+
+# The service ships its pytest suite: keep it versioned even though the root
+# .gitignore ignores every directory named tests/.
+!tests/
+!tests/**
+# ...but never its bytecode caches.
+tests/__pycache__/

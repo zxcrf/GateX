@@ -58,6 +58,28 @@ type ResponseRecord struct {
 	// App is what the request's headers declared of its application
 	// (tasktag.ReadAttribution); empty fields are stored as NULLs.
 	App tasktag.Attribution
+	// Auto is the auto router's attribution (empty for non-auto requests).
+	Auto AutoDecision
+}
+
+// AutoDecision is the auto router attribution of a request (gatex_response_ids
+// auto_* columns). Empty fields are stored as NULLs; it never carries a prompt.
+type AutoDecision struct {
+	Profile        string
+	Tier           string
+	Reason         string
+	Shadow         bool
+	ShadowKnown    bool
+	SuggestedModel string
+	DegradedReason string
+}
+
+// auto reports whether the request was routed by the auto router: a recorded
+// decision (ShadowKnown) or any attribution field set. Only then is
+// auto_shadow written, so a non-auto row keeps NULL there (gatex_0042).
+func (a AutoDecision) auto() bool {
+	return a.ShadowKnown || a.Profile != "" || a.Tier != "" || a.Reason != "" ||
+		a.SuggestedModel != "" || a.DegradedReason != ""
 }
 
 // ResponseSink receives the records; Record must never block.
@@ -257,16 +279,21 @@ func (s *ResponseStore) drain(buf []ResponseRecord) {
 
 // insertResponses writes a batch; a request id seen before keeps its row.
 // The task label (gatex_0035) is NULL when the request was not labelled, the
-// declared application (gatex_0037) when none was declared.
+// declared application (gatex_0037) when none was declared, and the auto
+// router attribution (gatex_0042) on a call the router did not route (there
+// auto_shadow is NULL too: the pointer slice carries no value).
 const insertResponses = `INSERT INTO gatex_response_ids (request_id, api_key_id, response_id, status_code, client_aborted, created_at,
-  task_macro, task_tag, task_source, task_version, app_title, app_referer)
+  task_macro, task_tag, task_source, task_version, app_title, app_referer,
+  auto_profile, auto_tier, auto_reason, auto_shadow, auto_suggested_model, auto_degraded_reason)
 SELECT r.request_id, r.api_key_id, NULLIF(r.response_id, ''), NULLIF(r.status_code, 0), r.client_aborted, r.created_at,
   NULLIF(r.task_macro, ''), NULLIF(r.task_tag, ''), NULLIF(r.task_source, ''), NULLIF(r.task_version, 0)::smallint,
-  NULLIF(r.app_title, ''), NULLIF(r.app_referer, '')
+  NULLIF(r.app_title, ''), NULLIF(r.app_referer, ''),
+  NULLIF(r.auto_profile, ''), NULLIF(r.auto_tier, ''), NULLIF(r.auto_reason, ''), r.auto_shadow,
+  NULLIF(r.auto_suggested_model, ''), NULLIF(r.auto_degraded_reason, '')
 FROM unnest($1::text[], $2::bigint[], $3::text[], $4::int[], $5::bool[], $6::timestamptz[], $7::text[], $8::text[], $9::text[], $10::int[],
-  $11::text[], $12::text[])
+  $11::text[], $12::text[], $13::text[], $14::text[], $15::text[], $16::bool[], $17::text[], $18::text[])
   AS r(request_id, api_key_id, response_id, status_code, client_aborted, created_at, task_macro, task_tag, task_source, task_version,
-    app_title, app_referer)
+    app_title, app_referer, auto_profile, auto_tier, auto_reason, auto_shadow, auto_suggested_model, auto_degraded_reason)
 ON CONFLICT (request_id) DO NOTHING`
 
 func (s *ResponseStore) flush(rows []ResponseRecord) {
@@ -277,8 +304,17 @@ func (s *ResponseStore) flush(rows []ResponseRecord) {
 	status, aborted, at := make([]int64, len(rows)), make([]bool, len(rows)), make([]time.Time, len(rows))
 	macro, tag, source, version := make([]string, len(rows)), make([]string, len(rows)), make([]string, len(rows)), make([]int64, len(rows))
 	title, referer := make([]string, len(rows)), make([]string, len(rows))
+	autoProfile, autoTier, autoReason := make([]string, len(rows)), make([]string, len(rows)), make([]string, len(rows))
+	autoSuggested, autoDegraded := make([]string, len(rows)), make([]string, len(rows))
+	autoShadow := make([]*bool, len(rows))
 	for i, r := range rows {
 		title[i], referer[i] = r.App.Title, r.App.Referer
+		autoProfile[i], autoTier[i], autoReason[i] = r.Auto.Profile, r.Auto.Tier, r.Auto.Reason
+		autoSuggested[i], autoDegraded[i] = r.Auto.SuggestedModel, r.Auto.DegradedReason
+		if r.Auto.auto() {
+			shadow := r.Auto.Shadow
+			autoShadow[i] = &shadow
+		}
 		ids[i], keys[i], resp[i], status[i], aborted[i], at[i] = r.RequestID, r.APIKeyID, r.ResponseID, int64(r.StatusCode), r.ClientAborted, r.At.UTC()
 		if r.Task.Macro != "" {
 			macro[i], tag[i], source[i], version[i] = r.Task.Macro, r.Task.Tag(), r.Task.Source, tasktag.Version
@@ -287,7 +323,9 @@ func (s *ResponseStore) flush(rows []ResponseRecord) {
 	ctx, cancel := context.WithTimeout(context.Background(), s.timeout)
 	defer cancel()
 	if _, err := s.db.ExecContext(ctx, insertResponses, pq.Array(ids), pq.Array(keys), pq.Array(resp), pq.Array(status), pq.Array(aborted), pq.Array(timeStrings(at)),
-		pq.Array(macro), pq.Array(tag), pq.Array(source), pq.Array(version), pq.Array(title), pq.Array(referer)); err != nil {
+		pq.Array(macro), pq.Array(tag), pq.Array(source), pq.Array(version), pq.Array(title), pq.Array(referer),
+		pq.Array(autoProfile), pq.Array(autoTier), pq.Array(autoReason), pq.Array(autoShadow),
+		pq.Array(autoSuggested), pq.Array(autoDegraded)); err != nil {
 		n := s.dropped.Add(uint64(len(rows)))
 		s.warn("gatex reqlog: writing response ids failed; rows dropped", "rows", len(rows), "dropped", n, "error", err)
 		return

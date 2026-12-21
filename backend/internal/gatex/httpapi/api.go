@@ -117,6 +117,9 @@ type Deps struct {
 	// /admin/auto-router/catalog-models. Optional: without it the routes are
 	// not mounted.
 	DryRun DryRunService
+	// Diagnose backs POST /admin/auto-router/diagnose (the 12-scenario ×
+	// 3-protocol matrix). Optional: without it the route is not mounted.
+	Diagnose DiagnoseService
 	// ShadowStats backs GET /admin/auto-router/shadow-stats and POST
 	// /admin/auto-router/shadow-stats/reset. Optional: without it the routes
 	// are not mounted.
@@ -347,6 +350,9 @@ func (a *API) Register(r gin.IRouter) {
 	if a.d.DryRun != nil {
 		ad.POST("/auto-router/dry-run", a.autoRouterDryRun)
 		ad.GET("/auto-router/catalog-models", a.autoRouterCatalogModels)
+	}
+	if a.d.Diagnose != nil {
+		ad.POST("/auto-router/diagnose", a.autoRouterDiagnose)
 	}
 	if a.d.ShadowStats != nil {
 		ad.GET("/auto-router/shadow-stats", a.getAutoRouterShadowStats)

@@ -669,3 +669,226 @@ func TestDryRunForceOffOverridesProfile(t *testing.T) {
 	require.Equal(t, "passthrough", res.Steps.Step1.Path)
 	require.Equal(t, "mode_off", res.Steps.Step1.Reason)
 }
+
+// The prior turns of the conversation are part of the simulated body: a long
+// first message moves the tier of the same short prompt, which can only happen
+// when the prompt is not the only message the decision sees.
+func TestDryRunMultiTurnMessages(t *testing.T) {
+	d := newDryRunForTest(t, dryRunActiveConfig(), dryRunTestGroup("openai"), &fakeDryRunCatalog{})
+
+	single, err := d.DryRun(context.Background(), autorouter.DryRunInput{
+		Prompt: "继续", GroupID: 7, Endpoint: "chat", Model: "auto",
+	})
+	require.NoError(t, err)
+	require.Equal(t, autorouter.TierEco, single.Steps.Step1.Tier)
+
+	multi, err := d.DryRun(context.Background(), autorouter.DryRunInput{
+		Messages: []autorouter.DryRunMessage{
+			{Role: "user", Content: strings.Repeat("x", 5000)},
+			{Role: "assistant", Content: "好"},
+		},
+		Prompt: "继续", GroupID: 7, Endpoint: "chat", Model: "auto",
+	})
+	require.NoError(t, err)
+	require.Empty(t, multi.Error)
+	require.Equal(t, autorouter.TierBalanced, multi.Steps.Step1.Tier,
+		"the long prior turn is scored, so the prompt is not the only message")
+	require.Greater(t, multi.Steps.Step1.Tier.Rank(), single.Steps.Step1.Tier.Rank())
+	require.Contains(t, multi.Steps.Step1.Reason, "long_user", "the prior user turn carries user chars")
+	require.NotEmpty(t, multi.Steps.Step2)
+	require.NotEmpty(t, multi.Steps.Step3.SelectedModel)
+}
+
+// The message and tool-count budgets are validated and reported on their own
+// field, so the console can point at the offending input.
+func TestDryRunMessagesValidation(t *testing.T) {
+	d := newDryRunForTest(t, dryRunActiveConfig(), dryRunTestGroup("openai"), &fakeDryRunCatalog{})
+
+	tooMany := make([]autorouter.DryRunMessage, maxDryRunMessages+1)
+	for i := range tooMany {
+		tooMany[i] = autorouter.DryRunMessage{Role: "user", Content: "x"}
+	}
+	cases := []struct {
+		name  string
+		in    autorouter.DryRunInput
+		field string
+	}{
+		{"too many messages", autorouter.DryRunInput{Messages: tooMany}, "messages"},
+		{"message too large", autorouter.DryRunInput{
+			Messages: []autorouter.DryRunMessage{{Role: "user", Content: strings.Repeat("x", maxDryRunMessageBytes+1)}},
+		}, "messages"},
+		{"illegal role", autorouter.DryRunInput{
+			Messages: []autorouter.DryRunMessage{{Role: "robot", Content: "x"}},
+		}, "messages"},
+		{"tool count over the cap", autorouter.DryRunInput{ToolCount: maxDryRunToolCount + 1}, "tool_count"},
+		{"negative tool count", autorouter.DryRunInput{ToolCount: -1}, "tool_count"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			in := tc.in
+			in.Prompt, in.GroupID, in.Endpoint, in.Model = "x", 7, "chat", "auto"
+			_, err := d.DryRun(context.Background(), in)
+			var ie *autorouter.InvalidError
+			require.ErrorAs(t, err, &ie)
+			require.Equal(t, tc.field, ie.Field)
+		})
+	}
+
+	// Exactly at the budgets still simulates, including an empty role (a user
+	// turn) and a developer turn.
+	atLimit := make([]autorouter.DryRunMessage, maxDryRunMessages)
+	for i := range atLimit {
+		role := "user"
+		switch i {
+		case 0:
+			role = "" // an empty role is a user turn
+		case 1:
+			role = "developer"
+		}
+		atLimit[i] = autorouter.DryRunMessage{Role: role, Content: strings.Repeat("y", maxDryRunMessageBytes)}
+	}
+	res, err := d.DryRun(context.Background(), autorouter.DryRunInput{
+		Messages: atLimit, Prompt: "x", GroupID: 7, Endpoint: "chat", Model: "auto",
+		ToolCount: maxDryRunToolCount,
+	})
+	require.NoError(t, err)
+	require.Empty(t, res.Error)
+}
+
+// The tool count is a real signal: many tool definitions alone stay cheap, and
+// the tool floor lifts real work, so a 20-tool greeting is eco and a 20-tool
+// 100-char prompt is balanced.
+func TestDryRunToolCountDrivesSignals(t *testing.T) {
+	d := newDryRunForTest(t, dryRunActiveConfig(), dryRunTestGroup("openai"), &fakeDryRunCatalog{})
+
+	res, err := d.DryRun(context.Background(), autorouter.DryRunInput{
+		Prompt: "你好", GroupID: 7, Endpoint: "chat", Model: "auto", HasTools: true, ToolCount: 20,
+	})
+	require.NoError(t, err)
+	require.Equal(t, autorouter.TierEco, res.Steps.Step1.Tier,
+		"many tools without real work stay under the balanced threshold")
+
+	res, err = d.DryRun(context.Background(), autorouter.DryRunInput{
+		Prompt: strings.Repeat("x", 100), GroupID: 7, Endpoint: "chat", Model: "auto",
+		HasTools: true, ToolCount: 20,
+	})
+	require.NoError(t, err)
+	require.Equal(t, autorouter.TierBalanced, res.Steps.Step1.Tier, "the tool floor lifts real work")
+}
+
+// Step 2 lists the candidates in the order the entry really tries them and says
+// where each pool came from.
+func TestDryRunPoolOrderAndSource(t *testing.T) {
+	cfg := dryRunActiveConfig()
+	cfg.TierPools = map[autorouter.Tier][]string{
+		autorouter.TierEco:      {"eco-1", "eco-2"},
+		autorouter.TierBalanced: {"bal-1"},
+		autorouter.TierQuality:  {"qual-1"},
+	}
+	group := dryRunTestGroup("openai")
+	group.ModelAllowlist.Models = []string{"eco-1", "eco-2", "bal-1", "qual-1"}
+	d := newDryRunForTest(t, cfg, group, &fakeDryRunCatalog{})
+
+	res, err := d.DryRun(context.Background(), autorouter.DryRunInput{
+		Prompt: "hello", GroupID: 7, Endpoint: "chat", Model: "auto",
+	})
+	require.NoError(t, err)
+	codes := make([]string, 0, len(res.Steps.Step2))
+	selected := 0
+	for i, c := range res.Steps.Step2 {
+		codes = append(codes, c.Code)
+		require.Equal(t, i+1, c.Priority, "priority is the 1-based position in the effective order")
+		require.Equal(t, "global", c.Source)
+		if c.Selected {
+			selected++
+			require.Equal(t, res.Steps.Step3.SelectedModel, c.Code)
+		}
+	}
+	require.Equal(t, []string{"eco-1", "eco-2", "bal-1", "qual-1"}, codes)
+	require.Equal(t, 1, selected, "exactly the served model is marked selected")
+}
+
+// A tier the entry overrides is served from the override pool; the other tiers
+// still come from the deployment's global pools.
+func TestDryRunOverrideSource(t *testing.T) {
+	cfg := dryRunActiveConfig()
+	cfg.Profiles = []autorouter.Profile{{
+		ID: "auto", ModelName: "auto", Builtin: true, Enabled: true,
+		RoutingMode: autorouter.RoutingModeDynamic, Bias: autorouter.BiasBalanced,
+		MinTier: autorouter.TierEco, MaxTier: autorouter.TierQuality,
+		TierOverrides: map[autorouter.Tier][]string{autorouter.TierEco: {"override-eco"}},
+	}}
+	group := dryRunTestGroup("openai")
+	group.ModelAllowlist.Models = []string{"override-eco", "bal-1", "qual-1"}
+	d := newDryRunForTest(t, cfg, group, &fakeDryRunCatalog{})
+
+	res, err := d.DryRun(context.Background(), autorouter.DryRunInput{
+		Prompt: "hello", GroupID: 7, Endpoint: "chat", Model: "auto",
+	})
+	require.NoError(t, err)
+	require.Len(t, res.Steps.Step2, 3)
+	require.Equal(t, "override-eco", res.Steps.Step2[0].Code)
+	require.Equal(t, "override", res.Steps.Step2[0].Source, "the override replaces the global eco pool")
+	require.Equal(t, []autorouter.Tier{autorouter.TierEco}, res.Steps.Step2[0].Tiers)
+	require.Equal(t, "bal-1", res.Steps.Step2[1].Code)
+	require.Equal(t, "global", res.Steps.Step2[1].Source)
+	require.Equal(t, "qual-1", res.Steps.Step2[2].Code)
+	require.Equal(t, "global", res.Steps.Step2[2].Source)
+	for _, c := range res.Steps.Step2 {
+		require.NotEqual(t, "eco-1", c.Code, "the overridden tier does not also list the global pool")
+	}
+}
+
+// Shadow mode keeps the real decision: Path/Reason describe the shadow hop and
+// the pre-shadow answer stays available.
+func TestDryRunShadowKeepsPreShadowReason(t *testing.T) {
+	cfg := dryRunActiveConfig()
+	cfg.Mode = autorouter.ModeShadow
+	cfg.ShadowFallbackModel = "fb-1"
+	d := newDryRunForTest(t, cfg, dryRunTestGroup("openai"), &fakeDryRunCatalog{})
+
+	res, err := d.DryRun(context.Background(), autorouter.DryRunInput{
+		Prompt: "hello", GroupID: 7, Endpoint: "chat", Model: "auto",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "shadow", res.Steps.Step1.Path)
+	require.NotEmpty(t, res.Steps.Step1.ShadowPath)
+	require.Equal(t, "heuristic", res.Steps.Step1.ShadowPath)
+	require.NotEmpty(t, res.Steps.Step1.ShadowReason)
+	require.True(t, strings.HasPrefix(res.Steps.Step1.ShadowReason, "heuristic:"))
+	require.True(t, res.Steps.Step3.Shadow.Active)
+	require.Equal(t, "fb-1", res.Steps.Step3.SelectedModel)
+}
+
+// The modality and reasoning flags reach the decision: on their own they never
+// lower the tier, and together they lift a medium prompt across the balanced
+// threshold.
+func TestDryRunVisionAndReasoningSignals(t *testing.T) {
+	d := newDryRunForTest(t, dryRunActiveConfig(), dryRunTestGroup("openai"), &fakeDryRunCatalog{})
+	run := func(in autorouter.DryRunInput) autorouter.DryRunResult {
+		t.Helper()
+		in.GroupID, in.Endpoint, in.Model = 7, "chat", "auto"
+		res, err := d.DryRun(context.Background(), in)
+		require.NoError(t, err)
+		require.Empty(t, res.Error)
+		require.NotEmpty(t, res.Steps.Step2)
+		return res
+	}
+
+	plain := run(autorouter.DryRunInput{Prompt: "hello"})
+	vision := run(autorouter.DryRunInput{Prompt: "hello", HasVision: true})
+	reasoning := run(autorouter.DryRunInput{Prompt: "hello", HasReasoning: true})
+	require.GreaterOrEqual(t, vision.Steps.Step1.Tier.Rank(), plain.Steps.Step1.Tier.Rank())
+	require.GreaterOrEqual(t, reasoning.Steps.Step1.Tier.Rank(), plain.Steps.Step1.Tier.Rank())
+
+	// A 2000-char prompt scores 0.20; reasoning adds 0.10 and vision 0.05, so
+	// neither alone reaches the 0.35 threshold but both together exactly do.
+	medium := strings.Repeat("x", 2000)
+	base := run(autorouter.DryRunInput{Prompt: medium})
+	require.Equal(t, autorouter.TierEco, base.Steps.Step1.Tier)
+	require.Equal(t, autorouter.TierEco, run(autorouter.DryRunInput{Prompt: medium, HasReasoning: true}).Steps.Step1.Tier)
+	require.Equal(t, autorouter.TierEco, run(autorouter.DryRunInput{Prompt: medium, HasVision: true}).Steps.Step1.Tier)
+	both := run(autorouter.DryRunInput{Prompt: medium, HasVision: true, HasReasoning: true})
+	require.Equal(t, autorouter.TierBalanced, both.Steps.Step1.Tier,
+		"vision and reasoning both add score")
+}

@@ -33,25 +33,45 @@ const MaxDryRunTimeout = 2 * time.Second
 // UserID, when > 0 and the group is a public group, projects the member's
 // allowlist exactly as the gateway does.
 type DryRunInput struct {
-	DraftConfig   json.RawMessage `json:"draft_config,omitempty"`
-	Prompt        string          `json:"prompt"`
-	SystemPrompt  string          `json:"system_prompt,omitempty"`
-	GroupID       int64           `json:"group_id"`
-	UserID        int64           `json:"user_id,omitempty"`
-	Endpoint      string          `json:"endpoint"`
-	Model         string          `json:"model"`
-	HasTools      bool            `json:"has_tools,omitempty"`
-	IsToolTurn    bool            `json:"is_tool_turn,omitempty"`
-	HasToolError  bool            `json:"has_tool_error,omitempty"`
-	UseClassifier *bool           `json:"use_classifier,omitempty"`
-	ModeOverride  Mode            `json:"mode_override,omitempty"`
+	DraftConfig  json.RawMessage `json:"draft_config,omitempty"`
+	Prompt       string          `json:"prompt"`
+	SystemPrompt string          `json:"system_prompt,omitempty"`
+	// Messages are the priors of a multi-turn conversation, oldest first. When
+	// present they are placed before the prompt (which stays the latest user
+	// turn); they let the simulation see a real conversation shape.
+	Messages []DryRunMessage `json:"messages,omitempty"`
+	GroupID  int64           `json:"group_id"`
+	UserID   int64           `json:"user_id,omitempty"`
+	Endpoint string          `json:"endpoint"`
+	Model    string          `json:"model"`
+	HasTools bool            `json:"has_tools,omitempty"`
+	// ToolCount is how many tool definitions the simulated request carries
+	// (0 with has_tools: true means one).
+	ToolCount     int   `json:"tool_count,omitempty"`
+	IsToolTurn    bool  `json:"is_tool_turn,omitempty"`
+	HasToolError  bool  `json:"has_tool_error,omitempty"`
+	HasVision     bool  `json:"has_vision,omitempty"`
+	HasReasoning  bool  `json:"has_reasoning,omitempty"`
+	UseClassifier *bool `json:"use_classifier,omitempty"`
+	ModeOverride  Mode  `json:"mode_override,omitempty"`
+}
+
+// DryRunMessage is one prior message of a simulated conversation.
+type DryRunMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
 }
 
 // DryRunStep1 is the tier decision: the path, the classifier scores and the
 // latency of the simulated decision.
 type DryRunStep1 struct {
-	Path           string             `json:"path"`
-	Reason         string             `json:"reason"`
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
+	// ShadowPath and ShadowReason keep the pre-shadow routing answer when the
+	// entry served shadow mode: Path/Reason then describe the shadow hop
+	// ("shadow"), and these keep what the rules really decided.
+	ShadowPath     string             `json:"shadow_path,omitempty"`
+	ShadowReason   string             `json:"shadow_reason,omitempty"`
 	Tier           Tier               `json:"tier,omitempty"`
 	Scores         map[string]float64 `json:"scores,omitempty"`
 	DegradedReason string             `json:"degraded_reason,omitempty"`
@@ -61,12 +81,23 @@ type DryRunStep1 struct {
 // DryRunCandidate is one candidate's evaluation by the shared
 // CandidateEvaluator. Reason is one of ok | not_in_allowlist |
 // missing_explicit_composite_route | endpoint_incompatible |
-// messages_dispatch_disabled.
+// messages_dispatch_disabled | model_type_mismatch | context_window_exceeded |
+// upstream_unhealthy.
+//
+// The list is ordered by the entry's effective pools: Priority is the
+// 1-based position, Source says where the code came from (override = the
+// entry's tier_overrides, global = the deployment's tier pool), Selected marks
+// the model the decision finally served and SoftSkipped marks a legal
+// candidate only skipped because its upstream looked unhealthy.
 type DryRunCandidate struct {
-	Code    string       `json:"code"`
-	Tiers   []Tier       `json:"tiers,omitempty"`
-	Allowed bool         `json:"allowed"`
-	Reason  RejectReason `json:"reason"`
+	Code        string       `json:"code"`
+	Tiers       []Tier       `json:"tiers,omitempty"`
+	Allowed     bool         `json:"allowed"`
+	Reason      RejectReason `json:"reason"`
+	Priority    int          `json:"priority,omitempty"`
+	Source      string       `json:"source,omitempty"`
+	Selected    bool         `json:"selected,omitempty"`
+	SoftSkipped bool         `json:"soft_skipped,omitempty"`
 }
 
 // DryRunShadow is the shadow-mode answer: the candidate the rules would have

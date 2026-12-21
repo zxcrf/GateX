@@ -192,3 +192,81 @@ func TestGatexAutoRouterSetsFallbackModelsContext(t *testing.T) {
 	require.Equal(t, "eco-1", selected)
 	require.Contains(t, fallbacks, "eco-2")
 }
+
+// TestGatexAutoRouterWritesDecisionMeta: the router records its attribution on
+// the request context (gatex_response_ids.auto_*), so the tap can write it with
+// the response row.
+func TestGatexAutoRouterWritesDecisionMeta(t *testing.T) {
+	cfg := testAutoRouterConfig(autorouter.ModeActive)
+	cfg.TierPools = map[autorouter.Tier][]string{
+		autorouter.TierEco: {"eco-1", "eco-2"},
+	}
+	installTestAutoRouter(t, cfg, autorouter.Deps{})
+
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(func(c *gin.Context) {
+		c.Set(string(ContextKeyAPIKey), autoRouterKey(&service.Group{ID: 1, Platform: service.PlatformOpenAI}))
+		c.Next()
+	})
+	r.Use(GatexAutoRouter(nil))
+	var meta service.GatexAutoDecision
+	var known bool
+	var selected string
+	r.POST("/v1/chat/completions", func(c *gin.Context) {
+		meta, known = service.GatexAutoDecisionFromContext(c.Request.Context())
+		selected = service.GatexRequestedModelFromContext(c.Request.Context())
+		c.Status(http.StatusOK)
+	})
+
+	w := doJSON(t, r, http.MethodPost, "/v1/chat/completions",
+		`{"model":"auto","messages":[{"role":"user","content":"hi"}]}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.True(t, known)
+	require.Equal(t, "auto", meta.Profile)
+	require.Equal(t, string(autorouter.TierEco), meta.Tier)
+	require.Equal(t, "heuristic:simple", meta.Reason)
+	require.False(t, meta.Shadow)
+	require.Empty(t, meta.SuggestedModel)
+	require.Empty(t, meta.DegradedReason)
+	require.Equal(t, "eco-1", selected, "the served model keeps its own context key")
+}
+
+// TestGatexAutoRouterWritesShadowMeta: in shadow mode Reason keeps the
+// pre-shadow routing answer (the decision's own Reason is only the path) and
+// SuggestedModel carries the candidate shadow mode replaced.
+func TestGatexAutoRouterWritesShadowMeta(t *testing.T) {
+	cfg := testAutoRouterConfig(autorouter.ModeShadow)
+	cfg.TierPools = map[autorouter.Tier][]string{
+		autorouter.TierEco: {"eco-1", "eco-2"},
+	}
+	cfg.ShadowFallbackModels = []string{"fb-1"}
+	installTestAutoRouter(t, cfg, autorouter.Deps{})
+
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(func(c *gin.Context) {
+		c.Set(string(ContextKeyAPIKey), autoRouterKey(&service.Group{ID: 1, Platform: service.PlatformOpenAI}))
+		c.Next()
+	})
+	r.Use(GatexAutoRouter(nil))
+	var meta service.GatexAutoDecision
+	var known bool
+	var selected string
+	r.POST("/v1/chat/completions", func(c *gin.Context) {
+		meta, known = service.GatexAutoDecisionFromContext(c.Request.Context())
+		selected = service.GatexRequestedModelFromContext(c.Request.Context())
+		c.Status(http.StatusOK)
+	})
+
+	w := doJSON(t, r, http.MethodPost, "/v1/chat/completions",
+		`{"model":"auto","messages":[{"role":"user","content":"hi"}]}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.True(t, known)
+	require.Equal(t, "auto", meta.Profile)
+	require.True(t, meta.Shadow)
+	require.Equal(t, "fb-1", selected, "shadow mode serves the configured fallback")
+	require.Equal(t, "eco-1", meta.SuggestedModel, "the pre-shadow candidate")
+	require.Equal(t, "heuristic:simple", meta.Reason, "the pre-shadow routing reason, not the path")
+	require.NotContains(t, meta.Reason, "shadow")
+}
