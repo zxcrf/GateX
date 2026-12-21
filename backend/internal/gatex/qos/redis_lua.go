@@ -420,7 +420,7 @@ return resultQIDs
 // ARGV[3] = leaseTtlMs
 // ARGV[4] = ageDelayMs (0 for VIP, min(10s, 0.5*wait) for normal)
 // ARGV[5] = waitExpOffsetMs (waitMs + 2000)
-// ARGV[6] = mode (0=poll/nonblock, 1=arrive/enqueue, 2=shadow)
+// ARGV[6] = mode (0=nonblock/final-probe, 1=arrive/enqueue, 2=shadow, 3=wait-loop poll with seniority-preserving re-enqueue; when mode==3, ARGV[4] carries original absolute vDeadlineMs)
 // ARGV[7..6+N] = passed queue IDs
 var admitOrEnqueueScript = redis.NewScript(`
 redis.replicate_commands()
@@ -578,7 +578,7 @@ if cm <= 0 then
 end
 
 local myWaitScore = redis.call('ZSCORE', tq.waitKey, reqID)
-if tq.state == 'draining' and myWaitScore == false then
+if tq.state == 'draining' and myWaitScore == false and mode ~= 3 then
   return {'need_sync'}
 end
 
@@ -615,6 +615,9 @@ local canRunTarget = availForTarget >= 1
 local ownHeadOK = false
 local myRank = -1
 local myEffectiveScore = nowMs + ageDelayMs
+if mode == 3 and ageDelayMs > 0 then
+  myEffectiveScore = ageDelayMs
+end
 if myWaitScore ~= false then
   myEffectiveScore = tonumber(myWaitScore)
   local r = redis.call('ZRANK', tq.waitKey, reqID)
@@ -626,6 +629,8 @@ if myWaitScore ~= false then
   end
 else
   if tq.waitLen == 0 or (canRunTarget and availForTarget > tq.waitLen) then
+    ownHeadOK = true
+  elseif mode == 3 and canRunTarget and tq.headScore ~= nil and myEffectiveScore <= tq.headScore then
     ownHeadOK = true
   end
 end
@@ -760,6 +765,10 @@ if mode == 2 then
   return {'shadow_would_wait', tostring(tq.u), tostring(tq.minSlots), tostring(tq.maxSlots), tostring(uTotal), tostring(cm), tostring(hrDeficit), tostring(tq.hardReserve)}
 end
 
+if mode == 0 and myWaitScore == false and isFailFast then
+  return {'fail_fast', tostring(tq.u), tostring(tq.minSlots), tostring(tq.maxSlots), tostring(uTotal), tostring(cm), tostring(hrDeficit), tostring(tq.hardReserve)}
+end
+
 if mode == 1 and myWaitScore == false then
   -- Hot-switch safety: only reject NEW arrivals (myWaitScore == false). Already-queued waiters drain naturally below.
   if isFailFast then
@@ -781,6 +790,27 @@ if mode == 1 and myWaitScore == false then
   redis.call('EXPIRE', tq.waitKey, wTTL)
   redis.call('EXPIRE', waitExpKey, wTTL)
   return {'enqueued', tostring(nowMs), tostring(myNewRank), tostring(tq.u), tostring(tq.minSlots), tostring(tq.maxSlots), tostring(uTotal), tostring(cm), tostring(hrDeficit), tostring(tq.hardReserve)}
+end
+
+if mode == 3 and myWaitScore == false then
+  -- Self-heal a live waiter evicted by transient >WaitLivenessTTL jitter or Redis flush:
+  -- re-attach using original virtual deadline, bypassing hot-switched fail_fast / wait_depth.
+  local vDeadline = ageDelayMs
+  if vDeadline <= 0 then
+    vDeadline = nowMs
+  end
+  local waitExp = nowMs + waitExpOffsetMs
+  redis.call('ZADD', tq.waitKey, vDeadline, reqID)
+  redis.call('HSET', waitExpKey, reqID, waitExp)
+  local r = redis.call('ZRANK', tq.waitKey, reqID)
+  local myNewRank = tq.waitLen
+  if r ~= false then
+    myNewRank = tonumber(r)
+  end
+  local wTTL = math.max(math.ceil(waitExpOffsetMs / 1000) * 3, 180)
+  redis.call('EXPIRE', tq.waitKey, wTTL)
+  redis.call('EXPIRE', waitExpKey, wTTL)
+  return {'wait', tostring(myNewRank), tostring(tq.u), tostring(tq.minSlots), tostring(tq.maxSlots), tostring(uTotal), tostring(cm), tostring(hrDeficit), tostring(tq.hardReserve)}
 end
 
 if myWaitScore ~= false then

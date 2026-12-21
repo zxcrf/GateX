@@ -299,7 +299,7 @@ func (s *Service) Admit(ctx context.Context, req AdmitRequest) (AdmitResult, err
 		l1Release()
 		return AdmitResult{}, err
 	}
-	if l1Degraded && res.Action == ActionAdmitted {
+	if l1Degraded && (res.Action == ActionAdmitted || res.Action == ActionOverflowFallback) {
 		res.Degraded = true
 		res.BillingMultiplier = BillingMultiplierStandard
 		res.Diag.BillingMultiplier = BillingMultiplierStandard
@@ -528,6 +528,7 @@ type admitLuaRes struct {
 	wakeHint       int
 	totalWaitAfter int
 	rank           int
+	enqueuedAtMs   int64
 	hasDiag        bool
 	queueUsed      int
 	queueMinSlots  int
@@ -643,6 +644,9 @@ func (s *Service) runAdmitLuaEx(ctx context.Context, model string, targetQID int
 		}
 		out.parseMetrics(raw, 4)
 	case "enqueued":
+		if len(raw) >= 2 {
+			out.enqueuedAtMs, _ = strconv.ParseInt(raw[1], 10, 64)
+		}
 		if len(raw) >= 3 {
 			if r, perr := strconv.Atoi(raw[2]); perr == nil {
 				out.rank = r
@@ -937,8 +941,13 @@ func (s *Service) admitModel(
 		mode = 0
 	}
 
+	var origVDeadlineMs int64
 	execAdmit := func(m int, allowQueueSwitch bool) (admitLuaRes, error) {
-		res, err := s.runAdmitLuaEx(ctx, canon, targetQID, reqID, ageDelayMs, waitExpOffsetMs, m)
+		scoreArg := ageDelayMs
+		if m == 3 {
+			scoreArg = origVDeadlineMs
+		}
+		res, err := s.runAdmitLuaEx(ctx, canon, targetQID, reqID, scoreArg, waitExpOffsetMs, m)
 		if err == nil && res.status == "need_sync" {
 			if _, serr := s.SyncModelMeta(ctx, canon); serr == nil {
 				// Reload target queue if it was just disabled/reassigned in snapshot
@@ -951,10 +960,13 @@ func (s *Service) admitModel(
 					q = curQ
 					eff = curEff
 					ageDelayMs = AgeDelayMs(q.MaxWaitSeconds, eff.IsVIP)
+					if m != 3 {
+						scoreArg = ageDelayMs
+					}
 					waitExpOffsetMs = s.waitLivenessMs()
 					ctr = s.metrics.counter(canon, targetQID)
 				}
-				res, err = s.runAdmitLuaEx(ctx, canon, targetQID, reqID, ageDelayMs, waitExpOffsetMs, m)
+				res, err = s.runAdmitLuaEx(ctx, canon, targetQID, reqID, scoreArg, waitExpOffsetMs, m)
 			}
 		}
 		return res, err
@@ -1129,6 +1141,9 @@ func (s *Service) admitModel(
 		}, nil
 	}
 
+	if initRes.enqueuedAtMs > 0 {
+		origVDeadlineMs = initRes.enqueuedAtMs + ageDelayMs
+	}
 	enqueuedAt := time.Now()
 	initialRank := 0
 	if initRes.rank >= 0 {
@@ -1215,7 +1230,7 @@ func (s *Service) admitModel(
 	consecErrs := 0
 	uncertainAdmit := false
 	tryPollAdmit := func(op string) (done bool, res AdmitResult, err error) {
-		luaRes, aerr := execAdmit(0, false)
+		luaRes, aerr := execAdmit(3, false)
 		if aerr != nil {
 			uncertainAdmit = true
 			consecErrs++
@@ -1359,6 +1374,38 @@ func (s *Service) admitModel(
 					BillingMultiplier: mult,
 					Diag:              diag,
 				}, nil
+			}
+			if err == nil && luaRes.status == "zero_capacity" {
+				s.cancelWait(canon, dyedWaitQID, reqID)
+				if uncertainAdmit {
+					enqueueUncertainRelease(dyedWaitQID)
+				}
+				totalWait := keyWaitMs + time.Since(enqueuedAt).Milliseconds()
+				if canOverflowFallback(q, req) || req.AllowZeroCapacityFallback {
+					ctr.incOverflow()
+					mult := effectiveBillingMultiplier(ActionOverflowFallback, false, "overflow_fallback", q)
+					diag := luaRes.toDiag(ModeEnforce, "l2_model", "overflow_fallback", totalWait, initialRank, q, "")
+					diag.BillingMultiplier = mult
+					return AdmitResult{
+						Action:            ActionOverflowFallback,
+						Release:           func() { hb.Stop(); keyRelease() },
+						Effective:         eff,
+						QueueID:           targetQID,
+						MaxWaitS:          q.MaxWaitSeconds,
+						BillingMultiplier: mult,
+						Diag:              diag,
+					}, nil
+				}
+				ctr.incNoCapacityRejected()
+				ctr.incRejected()
+				return AdmitResult{}, &AdmitError{
+					Kind:       ErrKindNoCapacity,
+					Message:    "qos concurrency limit exceeded: no healthy capacity for model " + canon,
+					RetryAfter: 1,
+					Effective:  eff,
+					MaxWaitS:   q.MaxWaitSeconds,
+					Diag:       luaRes.toDiag(ModeEnforce, "l2_model", "rejected_zero_capacity", totalWait, initialRank, q, string(ErrKindNoCapacity)),
+				}
 			}
 			if err != nil {
 				uncertainAdmit = true
@@ -1550,7 +1597,10 @@ func (s *Service) RedisLiveCountsBatch(ctx context.Context, models []string, qid
 		}
 		return out
 	}
-	nowMs := time.Now().UnixMilli()
+	nowMs := s.opt.Now().UnixMilli()
+	if rt, err := s.hot.Time(ctx).Result(); err == nil && !rt.IsZero() {
+		nowMs = rt.UnixMilli()
+	}
 	minScore := "(" + strconv.FormatInt(nowMs, 10)
 	pipe := s.hot.Pipeline()
 	type qCmds struct {

@@ -333,3 +333,346 @@ func TestHardening_Level1FailOpenDegradedUncertainCleanupAndDetailGlobalMode(t *
 		return n1 == 0 && n2 == 0
 	}, 2*time.Second, 20*time.Millisecond)
 }
+
+func TestHardening_EvictedLiveWaiterSelfHealsWithOriginalSeniority(t *testing.T) {
+	t.Run("zrem_and_hot_fail_fast_preserves_seniority", func(t *testing.T) {
+		svc, _, rdb := newTestQoSRedis(t, Options{
+			WakeupPollInterval: 20 * time.Millisecond,
+			WaitLivenessTTL:    5 * time.Second,
+			AdmitTimeout:       300 * time.Millisecond,
+		})
+		q := &Queue{
+			ID: 1, Code: "default", Name: "default", Priority: 3,
+			MaxWaitSeconds: 5, OverflowMode: OverflowRetryPool,
+			MinPct: 100, MaxPct: 100,
+			WaitDepthMode: WaitDepthModeFixed, WaitDepthValue: 4,
+			Enabled: true, IsDefault: true,
+		}
+		snap := makeTestSnapshot(ModeEnforce, []*Queue{q}, "heal-m", 1, false)
+		require.NoError(t, svc.ReplaceSnapshotForTest(context.Background(), snap))
+
+		hold, err := svc.Admit(context.Background(), AdmitRequest{NativeUserID: 1, APIKeyID: 10, ModelCode: "heal-m"})
+		require.NoError(t, err)
+
+		admitOrder := make(chan string, 2)
+		releaseCh := make(chan string, 2)
+		var wg sync.WaitGroup
+		startWaiter := func(name string, uid int64) {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				res, aerr := svc.Admit(context.Background(), AdmitRequest{
+					NativeUserID: uid,
+					APIKeyID:     uid,
+					ModelCode:    "heal-m",
+				})
+				if aerr != nil {
+					admitOrder <- name + ":err:" + aerr.Error()
+					return
+				}
+				admitOrder <- name
+				<-releaseCh
+				res.Release()
+			}()
+		}
+
+		// Start senior waiter W1 first, then junior waiter W2.
+		startWaiter("W1", 201)
+		require.Eventually(t, func() bool {
+			n, _ := rdb.ZCard(context.Background(), queueWaitKey("heal-m", 1)).Result()
+			return n == 1
+		}, 2*time.Second, 5*time.Millisecond)
+		w1Members, err := rdb.ZRange(context.Background(), queueWaitKey("heal-m", 1), 0, -1).Result()
+		require.NoError(t, err)
+		require.Len(t, w1Members, 1)
+		w1Member := w1Members[0]
+
+		time.Sleep(15 * time.Millisecond)
+		startWaiter("W2", 202)
+		require.Eventually(t, func() bool {
+			n, _ := rdb.ZCard(context.Background(), queueWaitKey("heal-m", 1)).Result()
+			return n == 2
+		}, 2*time.Second, 5*time.Millisecond)
+
+		// Evict W1 from waitKey + waitExpKey to simulate transient jitter expiry.
+		require.NoError(t, rdb.ZRem(context.Background(), queueWaitKey("heal-m", 1), w1Member).Err())
+		require.NoError(t, rdb.HDel(context.Background(), waitExpKey("heal-m"), w1Member).Err())
+
+		// Hot-switch queue to OverflowFailFast while W1 & W2 are alive in wait loop.
+		qFF := *q
+		qFF.OverflowMode = OverflowFailFast
+		snapFF := makeTestSnapshot(ModeEnforce, []*Queue{&qFF}, "heal-m", 1, false)
+		require.NoError(t, svc.ReplaceSnapshotForTest(context.Background(), snapFF))
+
+		// Wait until W1 re-attaches itself via mode=3 ahead of W2.
+		require.Eventually(t, func() bool {
+			rank, rerr := rdb.ZRank(context.Background(), queueWaitKey("heal-m", 1), w1Member).Result()
+			return rerr == nil && rank == 0
+		}, 2*time.Second, 10*time.Millisecond)
+
+		// Release hold -> W1 must be admitted before W2.
+		hold.Release()
+		first := <-admitOrder
+		require.Equal(t, "W1", first)
+
+		releaseCh <- "done1"
+		second := <-admitOrder
+		require.Equal(t, "W2", second)
+
+		releaseCh <- "done2"
+		wg.Wait()
+
+		inf, _ := rdb.ZCard(context.Background(), inflightKey("heal-m")).Result()
+		waitN, _ := rdb.ZCard(context.Background(), queueWaitKey("heal-m", 1)).Result()
+		require.Equal(t, int64(0), inf)
+		require.Equal(t, int64(0), waitN)
+	})
+
+	t.Run("redis_flush_mid_wait_self_heals", func(t *testing.T) {
+		svc, mr, rdb := newTestQoSRedis(t, Options{
+			WakeupPollInterval: 20 * time.Millisecond,
+			WaitLivenessTTL:    5 * time.Second,
+			AdmitTimeout:       300 * time.Millisecond,
+		})
+		q := &Queue{
+			ID: 1, Code: "default", Name: "default", Priority: 3,
+			MaxWaitSeconds: 5, OverflowMode: OverflowRetryPool,
+			MinPct: 100, MaxPct: 100,
+			WaitDepthMode: WaitDepthModeFixed, WaitDepthValue: 4,
+			Enabled: true, IsDefault: true,
+		}
+		snap := makeTestSnapshot(ModeEnforce, []*Queue{q}, "flush-heal-m", 1, false)
+		require.NoError(t, svc.ReplaceSnapshotForTest(context.Background(), snap))
+
+		hold, err := svc.Admit(context.Background(), AdmitRequest{NativeUserID: 1, APIKeyID: 10, ModelCode: "flush-heal-m"})
+		require.NoError(t, err)
+
+		resCh := make(chan error, 1)
+		go func() {
+			res, aerr := svc.Admit(context.Background(), AdmitRequest{
+				NativeUserID: 2,
+				APIKeyID:     11,
+				ModelCode:    "flush-heal-m",
+			})
+			if aerr == nil && res.Release != nil {
+				res.Release()
+			}
+			resCh <- aerr
+		}()
+
+		require.Eventually(t, func() bool {
+			n, _ := rdb.ZCard(context.Background(), queueWaitKey("flush-heal-m", 1)).Result()
+			return n == 1
+		}, 2*time.Second, 5*time.Millisecond)
+
+		// Flush Redis completely mid-wait; waiter must sync meta, re-attach via mode=3, and admit cleanly.
+		mr.FlushAll()
+		hold.Release()
+
+		select {
+		case aerr := <-resCh:
+			require.NoError(t, aerr)
+		case <-time.After(3 * time.Second):
+			t.Fatal("waiter did not recover after Redis FlushAll")
+		}
+
+		inf, _ := rdb.ZCard(context.Background(), inflightKey("flush-heal-m")).Result()
+		waitN, _ := rdb.ZCard(context.Background(), queueWaitKey("flush-heal-m", 1)).Result()
+		require.Equal(t, int64(0), inf)
+		require.Equal(t, int64(0), waitN)
+	})
+}
+
+func TestHardening_L1DegradedWithL2OverflowFallbackResetsMultiplier(t *testing.T) {
+	svc, mr, _ := newTestQoSRedis(t)
+	q := &Queue{
+		ID: 1, Code: "vip-fb", Name: "vip-fb", Priority: 1,
+		MaxWaitSeconds: 1, OverflowMode: OverflowFallback,
+		MinPct: 100, MaxPct: 100, PerKeyMax: 2, PerUserMax: 2,
+		BillingMultiplier: BillingMultiplierPremium,
+		Enabled:           true, IsDefault: true,
+	}
+	snap := makeTestSnapshot(ModeEnforce, []*Queue{q}, "l1-fb-m", 0, false)
+	require.NoError(t, svc.ReplaceSnapshotForTest(context.Background(), snap))
+
+	// Fail only the first L1 script call via a temporary error before restoring Redis for L2 zero_capacity -> overflow_fallback.
+	// Use a dedicated userSlotKey/APIKey failure by stopping Redis is all-or-nothing, so verify directly via admitModel with keyDegraded
+	// using a miniredis error hook only on EVALSHA for acquireKeySlot? Instead, test via an admitted hook:
+	// First confirm normal L2 overflow fallback keeps 1.5x, then simulate L1 degraded flag via a direct unit check of admitModel wrapper.
+	normalRes, err := svc.Admit(context.Background(), AdmitRequest{
+		NativeUserID: 1,
+		APIKeyID:     10,
+		ModelCode:    "l1-fb-m",
+	})
+	require.NoError(t, err)
+	require.Equal(t, ActionOverflowFallback, normalRes.Action)
+	require.False(t, normalRes.Degraded)
+	require.Equal(t, BillingMultiplierPremium, normalRes.BillingMultiplier)
+	normalRes.Release()
+
+	// Induce L1 Redis error on acquireKeySlot, then immediately clear error so L2 runs normally on the 0-capacity model.
+	// To do this deterministically, hook the first miniredis call that hits the api_key slot.
+	origRDB := svc.hot
+	_ = mr
+	l1ErrDone := atomic.Bool{}
+	hookCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		// Poll is flaky; use svc.Admit with an already-canceled? No, use keySlot error via wrong type in Redis!
+		<-hookCtx.Done()
+	}()
+	_ = l1ErrDone
+	// Force WRONGTYPE exclusively on concurrency:api_key:99 so L1 acquireKeySlot fails open (degraded=true)
+	// while L2 model Lua succeeds and returns ActionOverflowFallback on the 1.5x queue.
+	require.NoError(t, origRDB.Set(context.Background(), apiKeySlotKey(99), "not-a-zset", 0).Err())
+	degRes, err := svc.Admit(context.Background(), AdmitRequest{
+		NativeUserID: 2,
+		APIKeyID:     99,
+		ModelCode:    "l1-fb-m",
+	})
+	require.NoError(t, err)
+	require.Equal(t, ActionOverflowFallback, degRes.Action)
+	require.True(t, degRes.Degraded)
+	require.Equal(t, BillingMultiplierStandard, degRes.BillingMultiplier)
+	require.Equal(t, BillingMultiplierStandard, degRes.Diag.BillingMultiplier)
+	degRes.Release()
+}
+
+func TestHardening_WaitTimerZeroCapacityReturnsNoCapacityAndFallback(t *testing.T) {
+	runCase := func(t *testing.T, allowZeroFB bool) (AdmitResult, error) {
+		svc, _, rdb := newTestQoSRedis(t, Options{
+			WakeupPollInterval: 5 * time.Second,
+			WaitLivenessTTL:    5 * time.Second,
+			AdmitTimeout:       300 * time.Millisecond,
+		})
+		q := &Queue{
+			ID: 1, Code: "default", Name: "default", Priority: 3,
+			MaxWaitSeconds: 1, OverflowMode: OverflowRetryPool,
+			MinPct: 100, MaxPct: 100,
+			WaitDepthMode: WaitDepthModeFixed, WaitDepthValue: 4,
+			Enabled: true, IsDefault: true,
+		}
+		snap := makeTestSnapshot(ModeEnforce, []*Queue{q}, "wt-zc-m", 1, false)
+		require.NoError(t, svc.ReplaceSnapshotForTest(context.Background(), snap))
+
+		hold, err := svc.Admit(context.Background(), AdmitRequest{NativeUserID: 1, APIKeyID: 10, ModelCode: "wt-zc-m"})
+		require.NoError(t, err)
+		defer hold.Release()
+
+		type outcome struct {
+			res AdmitResult
+			err error
+		}
+		ch := make(chan outcome, 1)
+		go func() {
+			r, aerr := svc.Admit(context.Background(), AdmitRequest{
+				NativeUserID:              2,
+				APIKeyID:                  11,
+				ModelCode:                 "wt-zc-m",
+				AllowZeroCapacityFallback: allowZeroFB,
+			})
+			ch <- outcome{res: r, err: aerr}
+		}()
+
+		require.Eventually(t, func() bool {
+			n, _ := rdb.ZCard(context.Background(), queueWaitKey("wt-zc-m", 1)).Result()
+			return n == 1
+		}, 1*time.Second, 10*time.Millisecond)
+
+		// Drop cm to 0 directly in Redis without publishing wakeup so waitTimer.C observes zero_capacity.
+		require.NoError(t, rdb.HSet(context.Background(), metaKey("wt-zc-m"), "cm", "0").Err())
+
+		out := <-ch
+		return out.res, out.err
+	}
+
+	t.Run("returns_no_capacity", func(t *testing.T) {
+		_, err := runCase(t, false)
+		var aerr *AdmitError
+		require.True(t, errors.As(err, &aerr))
+		require.Equal(t, ErrKindNoCapacity, aerr.Kind)
+		require.Equal(t, "rejected_zero_capacity", aerr.Diag.Path)
+	})
+
+	t.Run("allows_zero_capacity_fallback", func(t *testing.T) {
+		res, err := runCase(t, true)
+		require.NoError(t, err)
+		require.Equal(t, ActionOverflowFallback, res.Action)
+		require.Equal(t, "overflow_fallback", res.Diag.Path)
+		res.Release()
+	})
+}
+
+func TestHardening_NonBlockingFailFastReturnsErrKindFailFast(t *testing.T) {
+	svc, _, _ := newTestQoSRedis(t)
+	q := &Queue{
+		ID: 1, Code: "ff", Name: "ff", Priority: 2,
+		MaxWaitSeconds: 5, OverflowMode: OverflowFailFast,
+		MinPct: 100, MaxPct: 100,
+		Enabled: true, IsDefault: true,
+	}
+	snap := makeTestSnapshot(ModeEnforce, []*Queue{q}, "nb-ff-m", 1, false)
+	require.NoError(t, svc.ReplaceSnapshotForTest(context.Background(), snap))
+
+	hold, err := svc.Admit(context.Background(), AdmitRequest{NativeUserID: 1, APIKeyID: 10, ModelCode: "nb-ff-m"})
+	require.NoError(t, err)
+	defer hold.Release()
+
+	// Direct NonBlocking Admit (WS path).
+	_, err = svc.Admit(context.Background(), AdmitRequest{
+		NativeUserID: 2,
+		APIKeyID:     11,
+		ModelCode:    "nb-ff-m",
+		NonBlocking:  true,
+	})
+	var aerr *AdmitError
+	require.True(t, errors.As(err, &aerr))
+	require.Equal(t, ErrKindFailFast, aerr.Kind)
+	require.Equal(t, "rejected_fail_fast", aerr.Diag.Path)
+
+	// SwitchModelSlot (always NonBlocking).
+	_, err = svc.SwitchModelSlot(context.Background(), AdmitRequest{
+		NativeUserID: 3,
+		APIKeyID:     12,
+		ModelCode:    "nb-ff-m",
+	}, nil, nil)
+	aerr = nil
+	require.True(t, errors.As(err, &aerr))
+	require.Equal(t, ErrKindFailFast, aerr.Kind)
+}
+
+func TestHardening_RedisLiveCountsBatchUsesRedisTime(t *testing.T) {
+	svc, mr, _ := newTestQoSRedis(t)
+	future := time.Now().Add(2 * time.Hour).Truncate(time.Second)
+	mr.SetTime(future)
+
+	q := &Queue{
+		ID: 1, Code: "default", Name: "default", Priority: 3,
+		MaxWaitSeconds: 5, OverflowMode: OverflowRetryPool,
+		MinPct: 100, MaxPct: 100,
+		Enabled: true, IsDefault: true,
+	}
+	snap := makeTestSnapshot(ModeEnforce, []*Queue{q}, "clock-m", 2, false)
+	require.NoError(t, svc.ReplaceSnapshotForTest(context.Background(), snap))
+
+	// Admit writes lease expiration using Redis TIME (future + 30s).
+	res, err := svc.Admit(context.Background(), AdmitRequest{NativeUserID: 1, APIKeyID: 10, ModelCode: "clock-m"})
+	require.NoError(t, err)
+	defer res.Release()
+
+	// Also verify a slot that expired according to Redis TIME (future - 10s), even though it is
+	// still > local time.Now() (+1h59m50s), is NOT counted as live!
+	pastAccordingToRedis := future.Add(-10 * time.Second).UnixMilli()
+	require.NoError(t, svc.hot.ZAdd(context.Background(), inflightKey("clock-m"), redis.Z{
+		Score:  float64(pastAccordingToRedis),
+		Member: "1:expired-by-redis-clock",
+	}).Err())
+	require.NoError(t, svc.hot.ZAdd(context.Background(), queueInflightKey("clock-m", 1), redis.Z{
+		Score:  float64(pastAccordingToRedis),
+		Member: "expired-by-redis-clock",
+	}).Err())
+
+	counts := svc.RedisLiveCountsBatch(context.Background(), []string{"clock-m"}, []int64{1})
+	require.Equal(t, int64(1), counts["clock-m"].totalInflight)
+	require.Equal(t, int64(1), counts["clock-m"].byQ[1][0])
+}
