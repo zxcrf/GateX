@@ -130,6 +130,7 @@ func TestQoSEndpointsValidationAndTeamIsolation(t *testing.T) {
 	mock.ExpectQuery(`SELECT id FROM gatex_users`).WillReturnRows(sqlmock.NewRows([]string{"id"}))
 	mock.ExpectQuery(`SELECT native_user_id, gatex_user_id, team_id FROM gatex_members`).WillReturnRows(sqlmock.NewRows([]string{"native_user_id", "gatex_user_id", "team_id"}))
 	mock.ExpectQuery(`SELECT api_key_id, queue_id`).WillReturnRows(sqlmock.NewRows([]string{"api_key_id", "queue_id", "is_vip", "per_key_max_override", "routing_policy_id"}))
+	mock.ExpectQuery(`SELECT gatex_user_id, queue_id FROM gatex_user_qos_bindings`).WillReturnRows(sqlmock.NewRows([]string{"gatex_user_id", "queue_id"}))
 	mock.ExpectQuery(`SELECT id, code, status, capped_cm`).WillReturnRows(sqlmock.NewRows([]string{"id", "code", "status", "capped_cm", "qos_mode", "qos_override_enabled", "row_version", "published_version_id"}))
 	mock.ExpectQuery(`SELECT model_id, queue_id`).WillReturnRows(sqlmock.NewRows([]string{"model_id", "queue_id", "min_pct", "max_pct", "wait_depth_mode", "wait_depth_value"}))
 	mock.ExpectQuery(`SELECT id, code, name, sensitive_hard_filter_enabled`).WillReturnRows(sqlmock.NewRows([]string{"id", "code", "name", "sensitive_hard_filter_enabled", "vip_fast_tier_enabled", "vip_fast_tier_action", "is_default"}))
@@ -142,10 +143,84 @@ func TestQoSEndpointsValidationAndTeamIsolation(t *testing.T) {
 	require.Equal(t, http.StatusOK, wVIP.Code)
 	require.Contains(t, wVIP.Body.String(), `"is_vip":true`)
 
-	// 4. GET /admin/qos/keys validates unbound flag and queue_id=0.
+	// 4. GET /admin/qos/keys validates unbound flag and assignable_for_queue_id.
 	wBadKeyFilter := httptest.NewRecorder()
 	router.ServeHTTP(wBadKeyFilter, httptest.NewRequest(http.MethodGet, "/admin/qos/keys?unbound=maybe", nil))
 	require.Equal(t, http.StatusBadRequest, wBadKeyFilter.Code)
+	wBadAssign := httptest.NewRecorder()
+	router.ServeHTTP(wBadAssign, httptest.NewRequest(http.MethodGet, "/admin/qos/keys?assignable_for_queue_id=abc", nil))
+	require.Equal(t, http.StatusBadRequest, wBadAssign.Code)
+
+	// 4b. GET /admin/qos/users validates unbound flag and returns paginated items.
+	wBadUserFilter := httptest.NewRecorder()
+	router.ServeHTTP(wBadUserFilter, httptest.NewRequest(http.MethodGet, "/admin/qos/users?unbound=nope", nil))
+	require.Equal(t, http.StatusBadRequest, wBadUserFilter.Code)
+	mock.ExpectQuery(`SELECT COUNT\(\*\)`).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+	mock.ExpectQuery(`SELECT u\.id, u\.email, u\.display_name`).WillReturnRows(
+		sqlmock.NewRows([]string{"id", "email", "display_name", "status", "is_vip", "teams", "key_count", "qid", "qcode", "qname", "is_default"}).
+			AddRow(int64(9), "alice@example.com", "Alice", "active", true, `{Team A}`, 2, int64(3), "realtime", "实时生产", false),
+	)
+	wUsersOK := httptest.NewRecorder()
+	router.ServeHTTP(wUsersOK, httptest.NewRequest(http.MethodGet, "/admin/qos/users?queue_id=3&page=1&page_size=20", nil))
+	require.Equal(t, http.StatusOK, wUsersOK.Code)
+	require.Contains(t, wUsersOK.Body.String(), `"alice@example.com"`)
+	require.Contains(t, wUsersOK.Body.String(), `"key_count":2`)
+
+	// 4c. POST /admin/qos/queues/:id/users and DELETE /admin/qos/queues/:id/users/:user_id
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT enabled FROM gatex_qos_queues`).WithArgs(int64(3)).WillReturnRows(sqlmock.NewRows([]string{"enabled"}).AddRow(true))
+	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM gatex_users`).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+	mock.ExpectExec(`INSERT INTO gatex_user_qos_bindings`).WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT global_mode FROM gatex_qos_settings`).WillReturnRows(sqlmock.NewRows([]string{"global_mode"}).AddRow(qos.ModeOff))
+	mock.ExpectQuery(`SELECT id, code, name`).WillReturnRows(sqlmock.NewRows([]string{
+		"id", "code", "name", "description", "template_id",
+		"priority", "max_wait_seconds", "overflow_mode", "min_pct", "max_pct", "hard_reserve",
+		"per_key_max", "per_user_max", "wait_depth_mode", "wait_depth_value", "group_tag", "routing_policy_id",
+		"profile_isl", "profile_osl", "profile_cache_hit_pct", "billing_multiplier", "enabled", "is_default",
+		"created_at", "updated_at",
+	}))
+	mock.ExpectQuery(`SELECT id FROM gatex_users`).WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	mock.ExpectQuery(`SELECT native_user_id, gatex_user_id, team_id FROM gatex_members`).WillReturnRows(sqlmock.NewRows([]string{"native_user_id", "gatex_user_id", "team_id"}))
+	mock.ExpectQuery(`SELECT api_key_id, queue_id`).WillReturnRows(sqlmock.NewRows([]string{"api_key_id", "queue_id", "is_vip", "per_key_max_override", "routing_policy_id"}))
+	mock.ExpectQuery(`SELECT gatex_user_id, queue_id FROM gatex_user_qos_bindings`).WillReturnRows(sqlmock.NewRows([]string{"gatex_user_id", "queue_id"}))
+	mock.ExpectQuery(`SELECT id, code, status, capped_cm`).WillReturnRows(sqlmock.NewRows([]string{"id", "code", "status", "capped_cm", "qos_mode", "qos_override_enabled", "row_version", "published_version_id"}))
+	mock.ExpectQuery(`SELECT model_id, queue_id`).WillReturnRows(sqlmock.NewRows([]string{"model_id", "queue_id", "min_pct", "max_pct", "wait_depth_mode", "wait_depth_value"}))
+	mock.ExpectQuery(`SELECT id, code, name, sensitive_hard_filter_enabled`).WillReturnRows(sqlmock.NewRows([]string{"id", "code", "name", "sensitive_hard_filter_enabled", "vip_fast_tier_enabled", "vip_fast_tier_action", "is_default"}))
+	mock.ExpectCommit()
+
+	reqBindUsers := httptest.NewRequest(http.MethodPost, "/admin/qos/queues/3/users", strings.NewReader(`{"user_ids":[9],"mode":"add"}`))
+	reqBindUsers.Header.Set("Content-Type", "application/json")
+	wBindUsers := httptest.NewRecorder()
+	router.ServeHTTP(wBindUsers, reqBindUsers)
+	require.Equal(t, http.StatusOK, wBindUsers.Code)
+	require.Contains(t, wBindUsers.Body.String(), `"bound":true`)
+
+	mock.ExpectQuery(`SELECT EXISTS \(SELECT 1 FROM gatex_qos_queues`).WithArgs(int64(3)).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+	mock.ExpectExec(`UPDATE gatex_user_qos_bindings`).WithArgs(int64(9), int64(3), nil).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT global_mode FROM gatex_qos_settings`).WillReturnRows(sqlmock.NewRows([]string{"global_mode"}).AddRow(qos.ModeOff))
+	mock.ExpectQuery(`SELECT id, code, name`).WillReturnRows(sqlmock.NewRows([]string{
+		"id", "code", "name", "description", "template_id",
+		"priority", "max_wait_seconds", "overflow_mode", "min_pct", "max_pct", "hard_reserve",
+		"per_key_max", "per_user_max", "wait_depth_mode", "wait_depth_value", "group_tag", "routing_policy_id",
+		"profile_isl", "profile_osl", "profile_cache_hit_pct", "billing_multiplier", "enabled", "is_default",
+		"created_at", "updated_at",
+	}))
+	mock.ExpectQuery(`SELECT id FROM gatex_users`).WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	mock.ExpectQuery(`SELECT native_user_id, gatex_user_id, team_id FROM gatex_members`).WillReturnRows(sqlmock.NewRows([]string{"native_user_id", "gatex_user_id", "team_id"}))
+	mock.ExpectQuery(`SELECT api_key_id, queue_id`).WillReturnRows(sqlmock.NewRows([]string{"api_key_id", "queue_id", "is_vip", "per_key_max_override", "routing_policy_id"}))
+	mock.ExpectQuery(`SELECT gatex_user_id, queue_id FROM gatex_user_qos_bindings`).WillReturnRows(sqlmock.NewRows([]string{"gatex_user_id", "queue_id"}))
+	mock.ExpectQuery(`SELECT id, code, status, capped_cm`).WillReturnRows(sqlmock.NewRows([]string{"id", "code", "status", "capped_cm", "qos_mode", "qos_override_enabled", "row_version", "published_version_id"}))
+	mock.ExpectQuery(`SELECT model_id, queue_id`).WillReturnRows(sqlmock.NewRows([]string{"model_id", "queue_id", "min_pct", "max_pct", "wait_depth_mode", "wait_depth_value"}))
+	mock.ExpectQuery(`SELECT id, code, name, sensitive_hard_filter_enabled`).WillReturnRows(sqlmock.NewRows([]string{"id", "code", "name", "sensitive_hard_filter_enabled", "vip_fast_tier_enabled", "vip_fast_tier_action", "is_default"}))
+	mock.ExpectCommit()
+
+	wUnbindUser := httptest.NewRecorder()
+	router.ServeHTTP(wUnbindUser, httptest.NewRequest(http.MethodDelete, "/admin/qos/queues/3/users/9", nil))
+	require.Equal(t, http.StatusOK, wUnbindUser.Code)
+	require.Contains(t, wUnbindUser.Body.String(), `"unbound":true`)
 
 	// 5. GET /team/qos/summary rejects missing Detail (403), and scopes strictly to Scope.Detail.Team.ID even if ?team_id=999 is passed!
 	injectedScope = Scope{}

@@ -34,8 +34,11 @@ func (a *API) registerQoS(ad gin.IRouter, mgr gin.IRoutes) {
 	g.DELETE("/queues/:id", a.deleteQoSQueue)
 	g.POST("/queues/:id/keys", a.bindQoSQueueKeys)
 	g.DELETE("/queues/:id/keys/:key_id", a.unbindQoSQueueKey)
+	g.POST("/queues/:id/users", a.bindQoSQueueUsers)
+	g.DELETE("/queues/:id/users/:user_id", a.unbindQoSQueueUser)
 
 	g.GET("/keys", a.listQoSKeys)
+	g.GET("/users", a.listQoSUsers)
 	g.GET("/templates", a.listQoSTemplates)
 	g.POST("/templates", a.createQoSTemplate)
 	g.PUT("/templates/:id", a.updateQoSTemplate)
@@ -181,6 +184,11 @@ type qosQueueStatusReq struct {
 type qosBindKeysReq struct {
 	APIKeyIDs []int64 `json:"api_key_ids"`
 	Mode      string  `json:"mode"`
+}
+
+type qosBindUsersReq struct {
+	UserIDs []int64 `json:"user_ids"`
+	Mode    string  `json:"mode"`
 }
 
 type qosTemplateCreateReq struct {
@@ -491,9 +499,109 @@ func (a *API) listQoSKeys(c *gin.Context) {
 		failReason(c, http.StatusBadRequest, ReasonInvalidRequest, "invalid unbound flag")
 		return
 	}
+	var assignableForQueueID int64
+	if raw := strings.TrimSpace(c.Query("assignable_for_queue_id")); raw != "" {
+		v, ok := parseID(raw)
+		if !ok {
+			failReason(c, http.StatusBadRequest, ReasonInvalidRequest, "invalid assignable_for_queue_id")
+			return
+		}
+		assignableForQueueID = v
+	}
 
 	items, total, err := a.d.QoS.ListBindableKeys(c.Request.Context(), qos.KeyQuery{
-		TeamID:   teamID,
+		TeamID:               teamID,
+		QueueID:              queueID,
+		Unbound:              unbound,
+		AssignableForQueueID: assignableForQueueID,
+		Search:               search,
+		Page:                 pg.Page,
+		PageSize:             pg.Size,
+	})
+	if err != nil {
+		qosFail(c, err)
+		return
+	}
+	if items == nil {
+		items = []qos.BindableKey{}
+	}
+	response.Paginated(c, items, int64(total), pg.Page, pg.Size)
+}
+
+func (a *API) bindQoSQueueUsers(c *gin.Context) {
+	id, ok := pathID(c, "id")
+	if !ok {
+		return
+	}
+	var req qosBindUsersReq
+	if !bindJSON(c, &req) {
+		return
+	}
+	userIDs := req.UserIDs
+	if userIDs == nil {
+		userIDs = []int64{}
+	}
+	if err := a.d.QoS.BindQueueUsers(c.Request.Context(), actorMemberID(c), id, qos.BindUsersInput{
+		UserIDs: userIDs,
+		Mode:    req.Mode,
+	}); err != nil {
+		qosFail(c, err)
+		return
+	}
+	response.Success(c, gin.H{"bound": true})
+}
+
+func (a *API) unbindQoSQueueUser(c *gin.Context) {
+	id, ok := pathID(c, "id")
+	if !ok {
+		return
+	}
+	userID, ok := pathID(c, "user_id")
+	if !ok {
+		return
+	}
+	if err := a.d.QoS.UnbindQueueUser(c.Request.Context(), actorMemberID(c), id, userID); err != nil {
+		qosFail(c, err)
+		return
+	}
+	response.Success(c, gin.H{"unbound": true})
+}
+
+func (a *API) listQoSUsers(c *gin.Context) {
+	pg, ok := parsePage(c)
+	if !ok {
+		return
+	}
+	search := strings.TrimSpace(c.Query("search"))
+	if len(search) > 100 {
+		failReason(c, http.StatusBadRequest, ReasonInvalidRequest, "invalid search")
+		return
+	}
+	var queueID *int64
+	if raw := strings.TrimSpace(c.Query("queue_id")); raw != "" {
+		if raw == "0" {
+			var zero int64
+			queueID = &zero
+		} else {
+			v, ok := parseID(raw)
+			if !ok {
+				failReason(c, http.StatusBadRequest, ReasonInvalidRequest, "invalid queue_id")
+				return
+			}
+			queueID = &v
+		}
+	}
+	unbound := false
+	switch raw := strings.TrimSpace(strings.ToLower(c.Query("unbound"))); raw {
+	case "", "0", "false":
+	case "1", "true":
+		unbound = true
+	default:
+		failReason(c, http.StatusBadRequest, ReasonInvalidRequest, "invalid unbound flag")
+		return
+	}
+
+	items, total, err := a.d.QoS.ListBindableUsers(c.Request.Context(), qos.UserQuery{
 		QueueID:  queueID,
 		Unbound:  unbound,
 		Search:   search,
@@ -505,7 +613,7 @@ func (a *API) listQoSKeys(c *gin.Context) {
 		return
 	}
 	if items == nil {
-		items = []qos.BindableKey{}
+		items = []qos.BindableUser{}
 	}
 	response.Paginated(c, items, int64(total), pg.Page, pg.Size)
 }

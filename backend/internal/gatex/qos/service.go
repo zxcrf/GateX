@@ -741,6 +741,26 @@ func (s *Service) ListBindableKeys(ctx context.Context, f KeyQuery) ([]BindableK
 	return s.st.listBindableKeys(ctx, f)
 }
 
+func (s *Service) BindQueueUsers(ctx context.Context, actorMemberID, queueID int64, in BindUsersInput) error {
+	if err := s.st.bindQueueUsers(ctx, actorMemberID, queueID, in); err != nil {
+		return err
+	}
+	s.Changed(ctx)
+	return nil
+}
+
+func (s *Service) UnbindQueueUser(ctx context.Context, actorMemberID, queueID, userID int64) error {
+	if err := s.st.unbindQueueUser(ctx, actorMemberID, queueID, userID); err != nil {
+		return err
+	}
+	s.Changed(ctx)
+	return nil
+}
+
+func (s *Service) ListBindableUsers(ctx context.Context, f UserQuery) ([]BindableUser, int, error) {
+	return s.st.listBindableUsers(ctx, f)
+}
+
 func (s *Service) ListTemplates(ctx context.Context) ([]Template, error) {
 	return s.st.listTemplates(ctx)
 }

@@ -269,6 +269,7 @@ type Snapshot struct {
 	UserVIPs               map[int64]bool
 	NativeToGatexUser      map[int64]int64
 	NativeToTeam           map[int64]int64
+	UserBindings           map[int64]int64
 	KeyBindings            map[int64]APIKeyBindingSnapshot
 	RoutingPolicies        map[int64]RoutingPolicySummary
 	DefaultRoutingPolicyID int64
@@ -285,6 +286,7 @@ func newEmptySnapshot() *Snapshot {
 		UserVIPs:          make(map[int64]bool),
 		NativeToGatexUser: make(map[int64]int64),
 		NativeToTeam:      make(map[int64]int64),
+		UserBindings:      make(map[int64]int64),
 		KeyBindings:       make(map[int64]APIKeyBindingSnapshot),
 		RoutingPolicies:   make(map[int64]RoutingPolicySummary),
 		Models:            make(map[string]*ModelSnapshot),
@@ -318,6 +320,11 @@ func (s *Snapshot) ResolveEffectiveContext(nativeUserID, apiKeyID, defaultRoutin
 	if s == nil {
 		return EffectiveContext{RoutingPolicyID: defaultRoutingPolicyID}
 	}
+	var out EffectiveContext
+	if nativeUserID > 0 {
+		out.GatexUserID = s.NativeToGatexUser[nativeUserID]
+	}
+
 	var q *Queue
 	var keyBind APIKeyBindingSnapshot
 	var hasBind bool
@@ -329,13 +336,16 @@ func (s *Snapshot) ResolveEffectiveContext(nativeUserID, apiKeyID, defaultRoutin
 			}
 		}
 	}
+	// Precedence: explicit API key binding > user default binding > built-in default queue.
+	if q == nil && out.GatexUserID > 0 {
+		if uqid, ok := s.UserBindings[out.GatexUserID]; ok && uqid > 0 {
+			if candidate := s.Queues[uqid]; candidate != nil && candidate.Enabled {
+				q = candidate
+			}
+		}
+	}
 	if q == nil && s.DefaultQueueID > 0 {
 		q = s.Queues[s.DefaultQueueID]
-	}
-
-	var out EffectiveContext
-	if nativeUserID > 0 {
-		out.GatexUserID = s.NativeToGatexUser[nativeUserID]
 	}
 	if q != nil {
 		out.QueueID = q.ID

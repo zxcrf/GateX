@@ -184,6 +184,7 @@ type Queue struct {
 	Enabled           bool      `json:"enabled"`
 	IsDefault         bool      `json:"is_default"`
 	BoundKeyCount     int       `json:"bound_key_count"`
+	BoundUserCount    int       `json:"bound_user_count"`
 	CreatedAt         time.Time `json:"created_at"`
 	UpdatedAt         time.Time `json:"updated_at"`
 }
@@ -205,6 +206,9 @@ type BindableKey struct {
 	QueueID           *int64     `json:"queue_id"`
 	QueueCode         string     `json:"queue_code"`
 	QueueName         string     `json:"queue_name"`
+	InheritedFromUser bool       `json:"inherited_from_user,omitempty"`
+	UserQueueID       *int64     `json:"user_queue_id,omitempty"`
+	UserQueueName     string     `json:"user_queue_name,omitempty"`
 	KeyIsVIP          bool       `json:"key_is_vip"`
 	VIPGrantedAt      *time.Time `json:"vip_granted_at,omitempty"`
 	PerKeyMaxOverride *int       `json:"per_key_max_override,omitempty"`
@@ -214,8 +218,33 @@ type BindableKey struct {
 
 // KeyQuery filters bindable key listings.
 type KeyQuery struct {
-	TeamID   int64
-	QueueID  *int64 // 0 filters default/unbound keys when positive pointer == 0
+	TeamID               int64
+	QueueID              *int64 // 0 filters default/unbound keys when positive pointer == 0
+	Unbound              bool
+	AssignableForQueueID int64
+	Search               string
+	Page                 int
+	PageSize             int
+}
+
+// BindableUser describes a GateX user eligible for default queue binding.
+type BindableUser struct {
+	UserID      int64    `json:"user_id"`
+	Email       string   `json:"email"`
+	DisplayName string   `json:"display_name"`
+	Status      string   `json:"status"`
+	IsVIP       bool     `json:"is_vip"`
+	Teams       []string `json:"teams"`
+	KeyCount    int      `json:"key_count"`
+	QueueID     *int64   `json:"queue_id"`
+	QueueCode   string   `json:"queue_code"`
+	QueueName   string   `json:"queue_name"`
+	IsDefault   bool     `json:"is_default"`
+}
+
+// UserQuery filters bindable user listings.
+type UserQuery struct {
+	QueueID  *int64
 	Unbound  bool
 	Search   string
 	Page     int
@@ -525,6 +554,11 @@ type UpdateQueueInput struct {
 type BindKeysInput struct {
 	APIKeyIDs []int64
 	Mode      string // "add" | "replace"
+}
+
+type BindUsersInput struct {
+	UserIDs []int64
+	Mode    string // "add" | "replace"
 }
 
 type CreateTemplateInput struct {

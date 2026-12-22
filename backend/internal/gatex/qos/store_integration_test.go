@@ -23,7 +23,7 @@ func TestQoS_MigrationsConcurrentBalanceAndModelOverrideSync(t *testing.T) {
 	// Migrations gatex_0029, gatex_0031, gatex_0033 and gatex_0034 (QoS) must be safe to re-run idempotently,
 	// even after renaming the default queue / templates or deleting a preset template.
 	// (gatex_0030 no longer runs: gatex_users is a view since gatex_0033_shared_identity.)
-	for _, fname := range []string{"gatex_0029_routing_and_catalog_sources.sql", "gatex_0031_qos_relax_max_wait.sql", "gatex_0033_qos_billing_multiplier.sql", "gatex_0034_qos_queue_code_case.sql", "gatex_0042_qos_v2.sql"} {
+	for _, fname := range []string{"gatex_0029_routing_and_catalog_sources.sql", "gatex_0031_qos_relax_max_wait.sql", "gatex_0033_qos_billing_multiplier.sql", "gatex_0034_qos_queue_code_case.sql", "gatex_0042_qos_v2.sql", "gatex_0044_qos_user_bindings.sql"} {
 		_, err := db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE filename = $1`, fname)
 		require.NoError(t, err)
 	}
@@ -433,4 +433,70 @@ VALUES
 	}
 	require.NoError(t, rows.Err())
 	require.Equal(t, []string{"req-recent-1"}, remaining)
+}
+
+func TestQoS_UserBindingsAndDeleteCleanup(t *testing.T) {
+	db := testharness.New(t)
+	ctx := context.Background()
+	svc := New(db.DB, nil, Options{})
+
+	var teamID, userID, nativeID, key1ID, key2ID int64
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO gatex_teams (code, name) VALUES ('qos-u-team', 'QoS User Team') RETURNING id`).Scan(&teamID))
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO gatex_users (email, password_hash, display_name) VALUES ('qosu@example.com', 'x', 'QoS User') RETURNING id`).Scan(&userID))
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO gatex_gateway_users (email, password_hash, role) VALUES ('qosu@synthetic.test', 'x', 'user') RETURNING id`).Scan(&nativeID))
+	_, err := db.ExecContext(ctx, `INSERT INTO gatex_members (gatex_user_id, team_id, role, native_user_id) VALUES ($1, $2, 'team_member', $3)`, userID, teamID, nativeID)
+	require.NoError(t, err)
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO api_keys (user_id, key, name, status) VALUES ($1, 'sk-qosu-1', 'k1', 'active') RETURNING id`, nativeID).Scan(&key1ID))
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO api_keys (user_id, key, name, status) VALUES ($1, 'sk-qosu-2', 'k2', 'active') RETURNING id`, nativeID).Scan(&key2ID))
+
+	qUser, err := svc.CreateQueue(ctx, 0, CreateQueueInput{
+		Code: "u-rt", Name: "用户实时队列", Priority: 1, MaxWaitSeconds: 5, OverflowMode: OverflowRetryPool, MinPct: 20, MaxPct: 80,
+	})
+	require.NoError(t, err)
+	qKey, err := svc.CreateQueue(ctx, 0, CreateQueueInput{
+		Code: "k-batch", Name: "Key 批量队列", Priority: 4, MaxWaitSeconds: 20, OverflowMode: OverflowFailFast, MinPct: 10, MaxPct: 50,
+	})
+	require.NoError(t, err)
+
+	require.NoError(t, svc.BindQueueUsers(ctx, 0, qUser.ID, BindUsersInput{UserIDs: []int64{userID}, Mode: "add"}))
+	require.NoError(t, svc.BindQueueKeys(ctx, 0, qKey.ID, BindKeysInput{APIKeyIDs: []int64{key2ID}, Mode: "add"}))
+
+	// qUser should report 1 bound user and 1 effective key (key1 inherited; key2 explicitly on qKey).
+	gotU, err := svc.GetQueue(ctx, qUser.ID)
+	require.NoError(t, err)
+	require.Equal(t, 1, gotU.BoundUserCount)
+	require.Equal(t, 1, gotU.BoundKeyCount)
+
+	keys, total, err := svc.ListBindableKeys(ctx, KeyQuery{QueueID: &qUser.ID, Page: 1, PageSize: 20})
+	require.NoError(t, err)
+	require.Equal(t, 1, total)
+	require.Equal(t, key1ID, keys[0].APIKeyID)
+	require.True(t, keys[0].InheritedFromUser)
+	require.NotNil(t, keys[0].UserQueueID)
+	require.Equal(t, qUser.ID, *keys[0].UserQueueID)
+
+	// Assignable list for qUser must include key1 (inherited) and key2 (on qKey).
+	assignable, aTotal, err := svc.ListBindableKeys(ctx, KeyQuery{Unbound: true, AssignableForQueueID: qUser.ID, Page: 1, PageSize: 20})
+	require.NoError(t, err)
+	require.Equal(t, 2, aTotal)
+	require.Len(t, assignable, 2)
+
+	// Snapshot resolves precedence: key2 -> qKey, key1 -> qUser.
+	snap, err := svc.st.loadSnapshot(ctx)
+	require.NoError(t, err)
+	require.Equal(t, qUser.ID, snap.ResolveEffectiveContext(nativeID, key1ID, 0).QueueID)
+	require.Equal(t, qKey.ID, snap.ResolveEffectiveContext(nativeID, key2ID, 0).QueueID)
+
+	// ListBindableUsers returns the bound user with teams and key_count.
+	users, uTotal, err := svc.ListBindableUsers(ctx, UserQuery{QueueID: &qUser.ID, Page: 1, PageSize: 20})
+	require.NoError(t, err)
+	require.Equal(t, 1, uTotal)
+	require.Equal(t, 2, users[0].KeyCount)
+	require.Equal(t, []string{"QoS User Team"}, users[0].Teams)
+
+	// Deleting qUser clears gatex_user_qos_bindings and falls key1 back to default.
+	require.NoError(t, svc.DeleteQueue(ctx, qUser.ID))
+	snap2, err := svc.st.loadSnapshot(ctx)
+	require.NoError(t, err)
+	require.Equal(t, snap2.DefaultQueueID, snap2.ResolveEffectiveContext(nativeID, key1ID, 0).QueueID)
 }

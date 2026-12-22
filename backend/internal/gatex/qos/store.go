@@ -87,7 +87,9 @@ func mapQoSPG(err error) error {
 			return fmt.Errorf("%w: %w", ErrPolicyNotFound, err)
 		case "gatex_qos_queues_template_id_fkey":
 			return fmt.Errorf("%w: %w", ErrTemplateNotFound, err)
-		case "gatex_api_key_qos_bindings_queue_id_fkey", "gatex_qos_model_overrides_queue_id_fkey":
+		case "gatex_api_key_qos_bindings_queue_id_fkey",
+			"gatex_user_qos_bindings_queue_id_fkey",
+			"gatex_qos_model_overrides_queue_id_fkey":
 			return fmt.Errorf("%w: %w", ErrQueueNotFound, err)
 		case "gatex_qos_model_overrides_model_id_fkey":
 			return fmt.Errorf("%w: %w", ErrModelNotFound, err)
@@ -330,16 +332,35 @@ const queueSelectCols = `q.id, q.code, q.name, q.description, q.template_id, COA
     JOIN gatex_members m ON m.native_user_id = k.user_id AND m.deleted_at IS NULL
     JOIN gatex_teams tm ON tm.id = m.team_id AND tm.deleted_at IS NULL
     LEFT JOIN gatex_api_key_qos_bindings b ON b.api_key_id = k.id
-    LEFT JOIN gatex_qos_queues bq ON bq.id = b.queue_id
-    WHERE k.deleted_at IS NULL AND (b.queue_id IS NULL OR b.queue_id = q.id OR bq.enabled = FALSE)
+    LEFT JOIN gatex_qos_queues bq ON bq.id = b.queue_id AND bq.enabled
+    LEFT JOIN gatex_user_qos_bindings ub ON ub.gatex_user_id = m.gatex_user_id
+    LEFT JOIN gatex_qos_queues uq ON uq.id = ub.queue_id AND uq.enabled
+    WHERE k.deleted_at IS NULL AND COALESCE(bq.id, uq.id, q.id) = q.id
   ) ELSE (
     SELECT COUNT(*)
     FROM api_keys k
     JOIN gatex_members m ON m.native_user_id = k.user_id AND m.deleted_at IS NULL
     JOIN gatex_teams tm ON tm.id = m.team_id AND tm.deleted_at IS NULL
-    JOIN gatex_api_key_qos_bindings b ON b.api_key_id = k.id
-    WHERE k.deleted_at IS NULL AND b.queue_id = q.id
+    LEFT JOIN gatex_api_key_qos_bindings b ON b.api_key_id = k.id
+    LEFT JOIN gatex_qos_queues bq ON bq.id = b.queue_id AND bq.enabled
+    LEFT JOIN gatex_user_qos_bindings ub ON ub.gatex_user_id = m.gatex_user_id
+    LEFT JOIN gatex_qos_queues uq ON uq.id = ub.queue_id AND uq.enabled
+    WHERE k.deleted_at IS NULL AND (
+      (b.queue_id = q.id) OR (bq.id IS NULL AND q.enabled AND uq.id = q.id)
+    )
   ) END AS bound_key_count,
+  CASE WHEN q.is_default THEN (
+    SELECT COUNT(*)
+    FROM gatex_users u
+    LEFT JOIN gatex_user_qos_bindings ub ON ub.gatex_user_id = u.id
+    LEFT JOIN gatex_qos_queues uq ON uq.id = ub.queue_id
+    WHERE u.deleted_at IS NULL AND (ub.queue_id IS NULL OR ub.queue_id = q.id OR uq.enabled = FALSE)
+  ) ELSE (
+    SELECT COUNT(*)
+    FROM gatex_users u
+    JOIN gatex_user_qos_bindings ub ON ub.gatex_user_id = u.id
+    WHERE u.deleted_at IS NULL AND ub.queue_id = q.id
+  ) END AS bound_user_count,
   q.created_at, q.updated_at`
 
 func scanQueue(r interface{ Scan(...any) error }) (Queue, error) {
@@ -350,7 +371,7 @@ func scanQueue(r interface{ Scan(...any) error }) (Queue, error) {
 		&q.Priority, &q.MaxWaitSeconds, &q.WaitDepthMode, &q.WaitDepthValue, &q.OverflowMode, &q.MinPct, &q.MaxPct, &q.HardReserve, &q.PerKeyMax, &q.PerUserMax, &q.GroupTag,
 		&polID, &q.RoutingPolicyCode, &q.RoutingPolicyName,
 		&q.ProfileISL, &q.ProfileOSL, &q.ProfileCacheHit, &q.BillingMultiplier, &q.Enabled, &q.IsDefault,
-		&q.BoundKeyCount, &q.CreatedAt, &q.UpdatedAt,
+		&q.BoundKeyCount, &q.BoundUserCount, &q.CreatedAt, &q.UpdatedAt,
 	)
 	if tplID.Valid {
 		v := tplID.Int64
@@ -846,6 +867,9 @@ func (s *pgStore) deleteQueue(ctx context.Context, id int64) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE gatex_api_key_qos_bindings SET queue_id = NULL, updated_at = NOW() WHERE queue_id = $1`, id); err != nil {
 		return mapQoSPG(err)
 	}
+	if _, err := tx.ExecContext(ctx, `UPDATE gatex_user_qos_bindings SET queue_id = NULL, updated_at = NOW() WHERE queue_id = $1`, id); err != nil {
+		return mapQoSPG(err)
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM gatex_qos_queues WHERE id = $1`, id); err != nil {
 		return mapQoSPG(err)
 	}
@@ -939,7 +963,8 @@ WHERE api_key_id = $1 AND queue_id = $2`, keyID, queueID, nullableID(actorMember
 const bindableKeySelectCols = `
 SELECT k.id, k.name, ` + maskedKeyExpr + `, k.status,
   t.id, t.code, t.name, m.id, u.id, u.email, u.display_name, u.is_vip,
-  COALESCE(q.id, dq.id), COALESCE(q.code, dq.code, 'default'), COALESCE(q.name, dq.name, 'default 默认队列'),
+  COALESCE(q.id, uq.id, dq.id), COALESCE(q.code, uq.code, dq.code, 'default'), COALESCE(q.name, uq.name, dq.name, 'default 默认队列'),
+  (q.id IS NULL AND uq.id IS NOT NULL), uq.id, COALESCE(uq.name, ''),
   COALESCE(b.is_vip, FALSE), b.vip_granted_at, b.per_key_max_override, b.routing_policy_id, COALESCE(rp.name, '')`
 
 const bindableKeyFromJoin = `
@@ -949,18 +974,21 @@ JOIN gatex_teams t ON t.id = m.team_id
 JOIN gatex_users u ON u.id = m.gatex_user_id
 LEFT JOIN gatex_api_key_qos_bindings b ON b.api_key_id = k.id
 LEFT JOIN gatex_qos_queues q ON q.id = b.queue_id AND q.enabled
+LEFT JOIN gatex_user_qos_bindings ub ON ub.gatex_user_id = m.gatex_user_id
+LEFT JOIN gatex_qos_queues uq ON uq.id = ub.queue_id AND uq.enabled
 LEFT JOIN gatex_qos_queues dq ON dq.is_default
 LEFT JOIN gatex_routing_policies rp ON rp.id = b.routing_policy_id`
 
 func scanBindableKey(r interface{ Scan(...any) error }) (BindableKey, error) {
 	var item BindableKey
-	var qid, perKeyMax, polID sql.NullInt64
+	var qid, uqid, perKeyMax, polID sql.NullInt64
 	var vipAt sql.NullTime
 	if err := r.Scan(
 		&item.APIKeyID, &item.KeyName, &item.MaskedKey, &item.Status,
 		&item.TeamID, &item.TeamCode, &item.TeamName, &item.MemberID,
 		&item.GatexUserID, &item.UserEmail, &item.UserDisplayName, &item.UserIsVIP,
 		&qid, &item.QueueCode, &item.QueueName,
+		&item.InheritedFromUser, &uqid, &item.UserQueueName,
 		&item.KeyIsVIP, &vipAt, &perKeyMax, &polID, &item.RoutingPolicyName,
 	); err != nil {
 		return BindableKey{}, err
@@ -968,6 +996,10 @@ func scanBindableKey(r interface{ Scan(...any) error }) (BindableKey, error) {
 	if qid.Valid {
 		v := qid.Int64
 		item.QueueID = &v
+	}
+	if uqid.Valid {
+		v := uqid.Int64
+		item.UserQueueID = &v
 	}
 	if vipAt.Valid {
 		v := vipAt.Time
@@ -1019,10 +1051,14 @@ func (s *pgStore) listBindableKeys(ctx context.Context, f KeyQuery) ([]BindableK
 	if f.TeamID > 0 {
 		addArg(`m.team_id = $`, f.TeamID)
 	}
-	if f.Unbound {
-		where += ` AND (b.queue_id IS NULL OR q.id IS NULL OR q.is_default)`
+	if f.Unbound && f.AssignableForQueueID > 0 {
+		args = append(args, f.AssignableForQueueID)
+		where += ` AND (b.queue_id IS NULL OR q.id IS NULL OR q.id <> $` + strconv.Itoa(len(args)) + `)`
+	} else if f.Unbound {
+		where += ` AND (b.queue_id IS NULL OR q.id IS NULL OR q.is_default) AND (uq.id IS NULL OR uq.is_default)`
 	} else if f.QueueID != nil && *f.QueueID > 0 {
-		addArg(`b.queue_id = $`, *f.QueueID)
+		args = append(args, *f.QueueID)
+		where += ` AND COALESCE(q.id, uq.id) = $` + strconv.Itoa(len(args))
 	}
 	if q := strings.TrimSpace(f.Search); q != "" {
 		like := "%" + escapeLike(q) + "%"
@@ -1159,6 +1195,196 @@ SET queue_id = EXCLUDED.queue_id,
 	return s.getBindableKeyByID(ctx, keyID)
 }
 
+func verifyUsersExistTx(ctx context.Context, tx *sql.Tx, ids []int64) ([]int64, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	dedup := make([]int64, 0, len(ids))
+	seen := make(map[int64]struct{}, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			return nil, invalid("user_ids", "must be positive")
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		dedup = append(dedup, id)
+	}
+	var found int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM gatex_users WHERE id = ANY($1) AND deleted_at IS NULL`, pq.Array(dedup)).Scan(&found); err != nil {
+		return nil, fmt.Errorf("gatex qos: verify users: %w", err)
+	}
+	if found != len(dedup) {
+		return nil, ErrUserNotFound
+	}
+	return dedup, nil
+}
+
+func (s *pgStore) bindQueueUsers(ctx context.Context, actorMemberID, queueID int64, in BindUsersInput) error {
+	mode := strings.ToLower(strings.TrimSpace(in.Mode))
+	if mode == "" {
+		mode = "add"
+	}
+	if mode != "add" && mode != "replace" {
+		return invalid("mode", "must be add or replace")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("gatex qos: begin bindQueueUsers: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var enabled bool
+	err = tx.QueryRowContext(ctx, `SELECT enabled FROM gatex_qos_queues WHERE id = $1 FOR UPDATE`, queueID).Scan(&enabled)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrQueueNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("gatex qos: lock queue: %w", err)
+	}
+	if !enabled {
+		return invalid("queue_id", "cannot assign users to a disabled queue")
+	}
+	users, err := verifyUsersExistTx(ctx, tx, in.UserIDs)
+	if err != nil {
+		return err
+	}
+	if mode == "replace" {
+		if _, err := tx.ExecContext(ctx, `
+UPDATE gatex_user_qos_bindings SET queue_id = NULL, updated_by_member_id = $2, updated_at = NOW()
+WHERE queue_id = $1`, queueID, nullableID(actorMemberID)); err != nil {
+			return mapQoSPG(err)
+		}
+	}
+	for _, uid := range users {
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO gatex_user_qos_bindings (gatex_user_id, queue_id, updated_by_member_id, updated_at)
+VALUES ($1, $2, $3, NOW())
+ON CONFLICT (gatex_user_id) DO UPDATE
+SET queue_id = EXCLUDED.queue_id,
+    updated_by_member_id = EXCLUDED.updated_by_member_id,
+    updated_at = NOW()`, uid, queueID, nullableID(actorMemberID)); err != nil {
+			return mapQoSPG(err)
+		}
+	}
+	return mapQoSPG(tx.Commit())
+}
+
+func (s *pgStore) unbindQueueUser(ctx context.Context, actorMemberID, queueID, userID int64) error {
+	var exists bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM gatex_qos_queues WHERE id = $1)`, queueID).Scan(&exists); err != nil {
+		return fmt.Errorf("gatex qos: check queue: %w", err)
+	}
+	if !exists {
+		return ErrQueueNotFound
+	}
+	res, err := s.db.ExecContext(ctx, `
+UPDATE gatex_user_qos_bindings
+SET queue_id = NULL, updated_by_member_id = $3, updated_at = NOW()
+WHERE gatex_user_id = $1 AND queue_id = $2`, userID, queueID, nullableID(actorMemberID))
+	if err != nil {
+		return mapQoSPG(err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		var userExists bool
+		_ = s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM gatex_users WHERE id = $1 AND deleted_at IS NULL)`, userID).Scan(&userExists)
+		if !userExists {
+			return ErrUserNotFound
+		}
+	}
+	return nil
+}
+
+func (s *pgStore) listBindableUsers(ctx context.Context, f UserQuery) ([]BindableUser, int, error) {
+	page, size := f.Page, f.PageSize
+	if page <= 0 {
+		page = 1
+	}
+	if size <= 0 {
+		size = 20
+	}
+	if size > 100 {
+		size = 100
+	}
+	const fromJoin = `
+FROM gatex_users u
+LEFT JOIN gatex_user_qos_bindings ub ON ub.gatex_user_id = u.id
+LEFT JOIN gatex_qos_queues uq ON uq.id = ub.queue_id AND uq.enabled
+LEFT JOIN gatex_qos_queues dq ON dq.is_default`
+	where := ` WHERE u.deleted_at IS NULL`
+	args := make([]any, 0, 4)
+	if f.Unbound {
+		where += ` AND (ub.queue_id IS NULL OR uq.id IS NULL OR uq.is_default)`
+	} else if f.QueueID != nil && *f.QueueID > 0 {
+		args = append(args, *f.QueueID)
+		where += ` AND ub.queue_id = $` + strconv.Itoa(len(args))
+	}
+	if q := strings.TrimSpace(f.Search); q != "" {
+		like := "%" + escapeLike(q) + "%"
+		args = append(args, like)
+		p := strconv.Itoa(len(args))
+		where += ` AND (u.email ILIKE $` + p + ` ESCAPE '\' OR u.display_name ILIKE $` + p + ` ESCAPE '\')`
+	}
+
+	var total int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*)`+fromJoin+where, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("gatex qos: count bindable users: %w", err)
+	}
+
+	limit, offset := size, (page-1)*size
+	args = append(args, limit, offset)
+	limP := strconv.Itoa(len(args) - 1)
+	offP := strconv.Itoa(len(args))
+	rows, err := s.db.QueryContext(ctx, `
+SELECT u.id, u.email, u.display_name, u.status, u.is_vip,
+  COALESCE((
+    SELECT array_agg(DISTINCT t.name ORDER BY t.name)
+    FROM gatex_members m
+    JOIN gatex_teams t ON t.id = m.team_id AND t.deleted_at IS NULL
+    WHERE m.gatex_user_id = u.id AND m.deleted_at IS NULL
+  ), '{}'),
+  COALESCE((
+    SELECT COUNT(*)
+    FROM api_keys k
+    JOIN gatex_members m ON m.native_user_id = k.user_id AND m.deleted_at IS NULL
+    JOIN gatex_teams t ON t.id = m.team_id AND t.deleted_at IS NULL
+    WHERE m.gatex_user_id = u.id AND k.deleted_at IS NULL
+  ), 0),
+  COALESCE(uq.id, dq.id),
+  COALESCE(uq.code, dq.code, 'default'),
+  COALESCE(uq.name, dq.name, 'default 默认队列'),
+  (uq.id IS NULL OR COALESCE(uq.is_default, FALSE))`+
+		fromJoin+where+` ORDER BY u.id DESC LIMIT $`+limP+` OFFSET $`+offP, args...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("gatex qos: list bindable users: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := make([]BindableUser, 0)
+	for rows.Next() {
+		var item BindableUser
+		var teams pq.StringArray
+		var qid sql.NullInt64
+		if err := rows.Scan(
+			&item.UserID, &item.Email, &item.DisplayName, &item.Status, &item.IsVIP,
+			&teams, &item.KeyCount,
+			&qid, &item.QueueCode, &item.QueueName, &item.IsDefault,
+		); err != nil {
+			return nil, 0, fmt.Errorf("gatex qos: scan bindable user: %w", err)
+		}
+		if teams == nil {
+			teams = []string{}
+		}
+		item.Teams = []string(teams)
+		if qid.Valid {
+			v := qid.Int64
+			item.QueueID = &v
+		}
+		out = append(out, item)
+	}
+	return out, total, rows.Err()
+}
+
 /* ---------------- VIP Management ---------------- */
 
 func (s *pgStore) listVIPs(ctx context.Context) (VIPList, error) {
@@ -1201,7 +1427,7 @@ ORDER BY u.vip_granted_at DESC NULLS LAST, u.id ASC`)
 	krows, err := s.db.QueryContext(ctx, `
 SELECT k.id, k.name, `+maskedKeyExpr+`, k.status,
   t.id, t.name, u.email,
-  COALESCE(q.id, dq.id), COALESCE(q.name, dq.name, 'default 默认队列'),
+  COALESCE(q.id, uq.id, dq.id), COALESCE(q.name, uq.name, dq.name, 'default 默认队列'),
   b.is_vip, b.vip_granted_at
 FROM gatex_api_key_qos_bindings b
 JOIN api_keys k ON k.id = b.api_key_id AND k.deleted_at IS NULL
@@ -1209,6 +1435,8 @@ JOIN gatex_members m ON m.native_user_id = k.user_id AND m.deleted_at IS NULL
 JOIN gatex_teams t ON t.id = m.team_id AND t.deleted_at IS NULL
 JOIN gatex_users u ON u.id = m.gatex_user_id
 LEFT JOIN gatex_qos_queues q ON q.id = b.queue_id AND q.enabled
+LEFT JOIN gatex_user_qos_bindings ub ON ub.gatex_user_id = m.gatex_user_id
+LEFT JOIN gatex_qos_queues uq ON uq.id = ub.queue_id AND uq.enabled
 LEFT JOIN gatex_qos_queues dq ON dq.is_default
 WHERE b.is_vip
 ORDER BY b.vip_granted_at DESC NULLS LAST, k.id ASC`)
@@ -1487,17 +1715,19 @@ ORDER BY k.id ASC`, policyID)
 func (s *pgStore) listTeamKeysQoS(ctx context.Context, teamID int64) ([]TeamKeyQoSInfo, error) {
 	rows, err := s.db.QueryContext(ctx, `
 SELECT k.id, k.name, `+maskedKeyExpr+`, k.status,
-  COALESCE(q.id, dq.id), COALESCE(q.code, dq.code, 'default'), COALESCE(q.name, dq.name, 'default 默认队列'),
-  COALESCE(q.priority, dq.priority, 3), (q.id IS NULL OR COALESCE(q.is_default, FALSE)),
+  COALESCE(q.id, uq.id, dq.id), COALESCE(q.code, uq.code, dq.code, 'default'), COALESCE(q.name, uq.name, dq.name, 'default 默认队列'),
+  COALESCE(q.priority, uq.priority, dq.priority, 3), (COALESCE(q.id, uq.id) IS NULL OR COALESCE(q.is_default, uq.is_default, FALSE)),
   (u.is_vip OR COALESCE(b.is_vip, FALSE)),
-  COALESCE(b.per_key_max_override, q.per_key_max, dq.per_key_max, 0),
-  COALESCE(q.per_user_max, dq.per_user_max, 0)
+  COALESCE(b.per_key_max_override, q.per_key_max, uq.per_key_max, dq.per_key_max, 0),
+  COALESCE(q.per_user_max, uq.per_user_max, dq.per_user_max, 0)
 FROM api_keys k
 JOIN gatex_members m ON m.native_user_id = k.user_id AND m.team_id = $1 AND m.deleted_at IS NULL
 JOIN gatex_teams t ON t.id = m.team_id AND t.deleted_at IS NULL
 JOIN gatex_users u ON u.id = m.gatex_user_id
 LEFT JOIN gatex_api_key_qos_bindings b ON b.api_key_id = k.id
 LEFT JOIN gatex_qos_queues q ON q.id = b.queue_id AND q.enabled
+LEFT JOIN gatex_user_qos_bindings ub ON ub.gatex_user_id = m.gatex_user_id
+LEFT JOIN gatex_qos_queues uq ON uq.id = ub.queue_id AND uq.enabled
 LEFT JOIN gatex_qos_queues dq ON dq.is_default
 WHERE k.deleted_at IS NULL
 ORDER BY k.id DESC`, teamID)
@@ -1656,6 +1886,26 @@ FROM gatex_api_key_qos_bindings`)
 		snap.KeyBindings[kid] = b
 	}
 	if err := firstErr(krows.Err(), krows.Close()); err != nil {
+		return nil, err
+	}
+
+	// 4b. User default queue bindings
+	ubrows, err := tx.QueryContext(ctx, `
+SELECT gatex_user_id, queue_id
+FROM gatex_user_qos_bindings
+WHERE queue_id IS NOT NULL`)
+	if err != nil {
+		return nil, fmt.Errorf("gatex qos: snapshot user bindings: %w", err)
+	}
+	for ubrows.Next() {
+		var uid, qid int64
+		if err := ubrows.Scan(&uid, &qid); err != nil {
+			_ = ubrows.Close()
+			return nil, err
+		}
+		snap.UserBindings[uid] = qid
+	}
+	if err := firstErr(ubrows.Err(), ubrows.Close()); err != nil {
 		return nil, err
 	}
 
