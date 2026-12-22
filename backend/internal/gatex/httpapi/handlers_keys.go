@@ -138,6 +138,9 @@ func (a *API) createUser(c *gin.Context) {
 		return
 	}
 	res, err := a.d.Team.CreatePerson(c.Request.Context(), scopeOf(c).Actor, req.input(req.TeamID))
+	if res != nil && a.d.QoS != nil {
+		a.d.QoS.ScheduleChanged()
+	}
 	createdMember(c, res, err)
 }
 

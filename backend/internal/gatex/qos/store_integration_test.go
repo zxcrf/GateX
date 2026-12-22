@@ -487,12 +487,37 @@ func TestQoS_UserBindingsAndDeleteCleanup(t *testing.T) {
 	require.Equal(t, qUser.ID, snap.ResolveEffectiveContext(nativeID, key1ID, 0).QueueID)
 	require.Equal(t, qKey.ID, snap.ResolveEffectiveContext(nativeID, key2ID, 0).QueueID)
 
-	// ListBindableUsers returns the bound user with teams and key_count.
+	// ListBindableUsers returns the bound user with teams and key_count, supports team search and assignable_for_queue_id.
 	users, uTotal, err := svc.ListBindableUsers(ctx, UserQuery{QueueID: &qUser.ID, Page: 1, PageSize: 20})
 	require.NoError(t, err)
 	require.Equal(t, 1, uTotal)
 	require.Equal(t, 2, users[0].KeyCount)
 	require.Equal(t, []string{"QoS User Team"}, users[0].Teams)
+
+	byTeam, btTotal, err := svc.ListBindableUsers(ctx, UserQuery{Search: "QoS User Team", Page: 1, PageSize: 20})
+	require.NoError(t, err)
+	require.Equal(t, 1, btTotal)
+	require.Equal(t, userID, byTeam[0].UserID)
+
+	_, auTotal, err := svc.ListBindableUsers(ctx, UserQuery{AssignableForQueueID: qUser.ID, Search: "qosu@example.com", Page: 1, PageSize: 20})
+	require.NoError(t, err)
+	require.Equal(t, 0, auTotal)
+
+	// Disabling qKey keeps its explicitly bound key visible in listBindableKeys for inspection/unbinding.
+	_, err = svc.SetQueueEnabled(ctx, 0, qKey.ID, false)
+	require.NoError(t, err)
+	disKeys, disTotal, err := svc.ListBindableKeys(ctx, KeyQuery{QueueID: &qKey.ID, Page: 1, PageSize: 20})
+	require.NoError(t, err)
+	require.Equal(t, 1, disTotal)
+	require.Equal(t, key2ID, disKeys[0].APIKeyID)
+	// Disabling qUser hides inherited keys from its list (they fall back to default).
+	_, err = svc.SetQueueEnabled(ctx, 0, qUser.ID, false)
+	require.NoError(t, err)
+	_, disUTotal, err := svc.ListBindableKeys(ctx, KeyQuery{QueueID: &qUser.ID, Page: 1, PageSize: 20})
+	require.NoError(t, err)
+	require.Equal(t, 0, disUTotal)
+	_, err = svc.SetQueueEnabled(ctx, 0, qUser.ID, true)
+	require.NoError(t, err)
 
 	// Deleting qUser clears gatex_user_qos_bindings and falls key1 back to default.
 	require.NoError(t, svc.DeleteQueue(ctx, qUser.ID))

@@ -244,11 +244,12 @@ type BindableUser struct {
 
 // UserQuery filters bindable user listings.
 type UserQuery struct {
-	QueueID  *int64
-	Unbound  bool
-	Search   string
-	Page     int
-	PageSize int
+	QueueID              *int64
+	Unbound              bool
+	AssignableForQueueID int64
+	Search               string
+	Page                 int
+	PageSize             int
 }
 
 // VIPUserItem represents a user with VIP priority enabled.

@@ -1058,7 +1058,8 @@ func (s *pgStore) listBindableKeys(ctx context.Context, f KeyQuery) ([]BindableK
 		where += ` AND (b.queue_id IS NULL OR q.id IS NULL OR q.is_default) AND (uq.id IS NULL OR uq.is_default)`
 	} else if f.QueueID != nil && *f.QueueID > 0 {
 		args = append(args, *f.QueueID)
-		where += ` AND COALESCE(q.id, uq.id) = $` + strconv.Itoa(len(args))
+		p := strconv.Itoa(len(args))
+		where += ` AND (b.queue_id = $` + p + ` OR (q.id IS NULL AND uq.id = $` + p + `))`
 	}
 	if q := strings.TrimSpace(f.Search); q != "" {
 		like := "%" + escapeLike(q) + "%"
@@ -1314,7 +1315,10 @@ LEFT JOIN gatex_qos_queues uq ON uq.id = ub.queue_id AND uq.enabled
 LEFT JOIN gatex_qos_queues dq ON dq.is_default`
 	where := ` WHERE u.deleted_at IS NULL`
 	args := make([]any, 0, 4)
-	if f.Unbound {
+	if f.AssignableForQueueID > 0 {
+		args = append(args, f.AssignableForQueueID)
+		where += ` AND (ub.queue_id IS NULL OR ub.queue_id <> $` + strconv.Itoa(len(args)) + `)`
+	} else if f.Unbound {
 		where += ` AND (ub.queue_id IS NULL OR uq.id IS NULL OR uq.is_default)`
 	} else if f.QueueID != nil && *f.QueueID > 0 {
 		args = append(args, *f.QueueID)
@@ -1324,7 +1328,9 @@ LEFT JOIN gatex_qos_queues dq ON dq.is_default`
 		like := "%" + escapeLike(q) + "%"
 		args = append(args, like)
 		p := strconv.Itoa(len(args))
-		where += ` AND (u.email ILIKE $` + p + ` ESCAPE '\' OR u.display_name ILIKE $` + p + ` ESCAPE '\')`
+		where += ` AND (u.email ILIKE $` + p + ` ESCAPE '\' OR u.display_name ILIKE $` + p + ` ESCAPE '\' OR EXISTS (` +
+			`SELECT 1 FROM gatex_members m JOIN gatex_teams t ON t.id = m.team_id AND t.deleted_at IS NULL ` +
+			`WHERE m.gatex_user_id = u.id AND m.deleted_at IS NULL AND (t.name ILIKE $` + p + ` ESCAPE '\' OR t.code ILIKE $` + p + ` ESCAPE '\')))`
 	}
 
 	var total int

@@ -268,6 +268,9 @@ func (a *API) createMember(c *gin.Context) {
 		return
 	}
 	res, err := a.d.Team.CreateMember(c.Request.Context(), scopeOf(c).Actor, req.input(id))
+	if res != nil && a.d.QoS != nil {
+		a.d.QoS.ScheduleChanged()
+	}
 	createdMember(c, res, err)
 }
 

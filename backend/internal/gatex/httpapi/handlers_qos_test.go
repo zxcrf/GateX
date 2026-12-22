@@ -151,10 +151,14 @@ func TestQoSEndpointsValidationAndTeamIsolation(t *testing.T) {
 	router.ServeHTTP(wBadAssign, httptest.NewRequest(http.MethodGet, "/admin/qos/keys?assignable_for_queue_id=abc", nil))
 	require.Equal(t, http.StatusBadRequest, wBadAssign.Code)
 
-	// 4b. GET /admin/qos/users validates unbound flag and returns paginated items.
+	// 4b. GET /admin/qos/users validates unbound flag, assignable_for_queue_id, and team-name search.
 	wBadUserFilter := httptest.NewRecorder()
 	router.ServeHTTP(wBadUserFilter, httptest.NewRequest(http.MethodGet, "/admin/qos/users?unbound=nope", nil))
 	require.Equal(t, http.StatusBadRequest, wBadUserFilter.Code)
+	wBadUserAssign := httptest.NewRecorder()
+	router.ServeHTTP(wBadUserAssign, httptest.NewRequest(http.MethodGet, "/admin/qos/users?assignable_for_queue_id=abc", nil))
+	require.Equal(t, http.StatusBadRequest, wBadUserAssign.Code)
+
 	mock.ExpectQuery(`SELECT COUNT\(\*\)`).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
 	mock.ExpectQuery(`SELECT u\.id, u\.email, u\.display_name`).WillReturnRows(
 		sqlmock.NewRows([]string{"id", "email", "display_name", "status", "is_vip", "teams", "key_count", "qid", "qcode", "qname", "is_default"}).
@@ -165,6 +169,20 @@ func TestQoSEndpointsValidationAndTeamIsolation(t *testing.T) {
 	require.Equal(t, http.StatusOK, wUsersOK.Code)
 	require.Contains(t, wUsersOK.Body.String(), `"alice@example.com"`)
 	require.Contains(t, wUsersOK.Body.String(), `"key_count":2`)
+
+	mock.ExpectQuery(`SELECT COUNT\(\*\).*ub\.queue_id <> \$1.*EXISTS \(SELECT 1 FROM gatex_members m JOIN gatex_teams t`).
+		WithArgs(int64(3), "%team%").
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+	mock.ExpectQuery(`SELECT u\.id, u\.email, u\.display_name.*ub\.queue_id <> \$1.*EXISTS \(SELECT 1 FROM gatex_members m JOIN gatex_teams t`).
+		WithArgs(int64(3), "%team%", 20, 0).
+		WillReturnRows(
+			sqlmock.NewRows([]string{"id", "email", "display_name", "status", "is_vip", "teams", "key_count", "qid", "qcode", "qname", "is_default"}).
+				AddRow(int64(11), "bob@example.com", "Bob", "active", false, `{Team B}`, 1, int64(1), "default", "default 默认队列", true),
+		)
+	wUsersAssign := httptest.NewRecorder()
+	router.ServeHTTP(wUsersAssign, httptest.NewRequest(http.MethodGet, "/admin/qos/users?assignable_for_queue_id=3&search=team&page=1&page_size=20", nil))
+	require.Equal(t, http.StatusOK, wUsersAssign.Code)
+	require.Contains(t, wUsersAssign.Body.String(), `"bob@example.com"`)
 
 	// 4c. POST /admin/qos/queues/:id/users and DELETE /admin/qos/queues/:id/users/:user_id
 	mock.ExpectBegin()

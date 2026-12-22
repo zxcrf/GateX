@@ -600,13 +600,23 @@ func (a *API) listQoSUsers(c *gin.Context) {
 		failReason(c, http.StatusBadRequest, ReasonInvalidRequest, "invalid unbound flag")
 		return
 	}
+	var assignableForQueueID int64
+	if raw := strings.TrimSpace(c.Query("assignable_for_queue_id")); raw != "" {
+		v, ok := parseID(raw)
+		if !ok {
+			failReason(c, http.StatusBadRequest, ReasonInvalidRequest, "invalid assignable_for_queue_id")
+			return
+		}
+		assignableForQueueID = v
+	}
 
 	items, total, err := a.d.QoS.ListBindableUsers(c.Request.Context(), qos.UserQuery{
-		QueueID:  queueID,
-		Unbound:  unbound,
-		Search:   search,
-		Page:     pg.Page,
-		PageSize: pg.Size,
+		QueueID:              queueID,
+		Unbound:              unbound,
+		AssignableForQueueID: assignableForQueueID,
+		Search:               search,
+		Page:                 pg.Page,
+		PageSize:             pg.Size,
 	})
 	if err != nil {
 		qosFail(c, err)
