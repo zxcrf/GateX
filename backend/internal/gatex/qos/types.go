@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"strings"
 	"time"
@@ -37,11 +38,14 @@ const (
 	MaxWaitDepthPct       = 500
 )
 
-// Billing multiplier tiers a queue can carry (0.5x economy, 1.0x standard default, 1.5x premium).
+// Billing multiplier preset tiers (0.5x economy, 1.0x standard default, 1.5x premium)
+// and custom range bounds (0.10 ~ 10.00, up to 2 decimal places).
 const (
 	BillingMultiplierEconomy  = 0.5
 	BillingMultiplierStandard = 1.0
 	BillingMultiplierPremium  = 1.5
+	BillingMultiplierMin      = 0.10
+	BillingMultiplierMax      = 10.00
 )
 
 // Redis queue metadata states.
@@ -705,15 +709,26 @@ func validateGroupTag(tag string) (string, error) {
 	return t, nil
 }
 
-// ValidBillingMultiplier reports whether v is one of the billing multiplier tiers.
+// ValidBillingMultiplier reports whether v is a finite multiplier in [0.10, 10.00]
+// with at most two decimal places.
 func ValidBillingMultiplier(v float64) bool {
-	return v == BillingMultiplierEconomy || v == BillingMultiplierStandard || v == BillingMultiplierPremium
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return false
+	}
+	if v < BillingMultiplierMin-1e-9 || v > BillingMultiplierMax+1e-9 {
+		return false
+	}
+	return math.Abs(v*100-math.Round(v*100)) < 1e-6
 }
 
 func validateBillingMultiplier(v *float64) error {
-	if v != nil && !ValidBillingMultiplier(*v) {
-		return invalid("billing_multiplier", "must be 0.5, 1.0, or 1.5")
+	if v == nil {
+		return nil
 	}
+	if !ValidBillingMultiplier(*v) {
+		return invalid("billing_multiplier", "must be between 0.10 and 10.00 with at most 2 decimal places")
+	}
+	*v = math.Round(*v*100) / 100
 	return nil
 }
 

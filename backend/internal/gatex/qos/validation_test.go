@@ -3,6 +3,7 @@
 package qos
 
 import (
+	"math"
 	"strings"
 	"testing"
 
@@ -250,7 +251,7 @@ func TestValidateQueue_BillingMultiplierTiers(t *testing.T) {
 	require.NotNil(t, omitted.BillingMultiplier)
 	require.Equal(t, 1.0, *omitted.BillingMultiplier)
 
-	for _, v := range []float64{0.5, 1.0, 1.5} {
+	for _, v := range []float64{0.1, 0.25, 0.5, 0.8, 1.0, 1.25, 1.5, 2.0, 10.0} {
 		in := base
 		in.BillingMultiplier = f(v)
 		require.NoError(t, ValidateCreateQueue(&in), v)
@@ -258,9 +259,10 @@ func TestValidateQueue_BillingMultiplierTiers(t *testing.T) {
 
 		up := UpdateQueueInput{Name: "高优", Priority: 1, MaxWaitSeconds: 10, OverflowMode: OverflowRetryPool, MaxPct: 50, BillingMultiplier: f(v)}
 		require.NoError(t, ValidateUpdateQueue(&up, false), v)
+		require.Equal(t, v, *up.BillingMultiplier)
 	}
 
-	for _, v := range []float64{0, -1, 0.75, 2} {
+	for _, v := range []float64{0, -1, 0.05, 10.01, 1.234, math.NaN(), math.Inf(1)} {
 		in := base
 		in.BillingMultiplier = f(v)
 		var ie *InputError

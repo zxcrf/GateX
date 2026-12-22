@@ -274,11 +274,26 @@ func TestQoS_QueueBillingMultiplierRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 0.5, got.BillingMultiplier)
 
-	// Off-tier values are refused by validation and by the column check.
-	up.BillingMultiplier = f(2)
+	// Custom multipliers (0.75, 2.25) round-trip cleanly; out-of-range values are refused by validation and column check.
+	up.BillingMultiplier = f(0.75)
+	saved, err = svc.UpdateQueue(ctx, 0, premium.ID, up)
+	require.NoError(t, err)
+	require.Equal(t, 0.75, saved.BillingMultiplier)
+
+	up.BillingMultiplier = f(2.25)
+	saved, err = svc.UpdateQueue(ctx, 0, premium.ID, up)
+	require.NoError(t, err)
+	require.Equal(t, 2.25, saved.BillingMultiplier)
+
+	up.BillingMultiplier = f(0.05)
 	_, err = svc.UpdateQueue(ctx, 0, premium.ID, up)
 	require.ErrorIs(t, err, ErrInvalidInput)
-	_, err = db.ExecContext(ctx, `UPDATE gatex_qos_queues SET billing_multiplier = 0.75 WHERE id = $1`, premium.ID)
+	up.BillingMultiplier = f(10.5)
+	_, err = svc.UpdateQueue(ctx, 0, premium.ID, up)
+	require.ErrorIs(t, err, ErrInvalidInput)
+	_, err = db.ExecContext(ctx, `UPDATE gatex_qos_queues SET billing_multiplier = 0.05 WHERE id = $1`, premium.ID)
+	require.Error(t, err)
+	_, err = db.ExecContext(ctx, `UPDATE gatex_qos_queues SET billing_multiplier = 10.50 WHERE id = $1`, premium.ID)
 	require.Error(t, err)
 }
 

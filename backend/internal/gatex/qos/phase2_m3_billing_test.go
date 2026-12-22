@@ -19,8 +19,9 @@ func TestPhase2M3_BillingMultiplierLockingAndEdges(t *testing.T) {
 
 	qPrem := &Queue{ID: 1, Code: "realtime", Name: "realtime", Priority: 1, MaxWaitSeconds: 5, OverflowMode: OverflowFallback, MinPct: 50, MaxPct: 50, BillingMultiplier: 1.5, Enabled: true}
 	qEco := &Queue{ID: 2, Code: "batch", Name: "batch", Priority: 4, MaxWaitSeconds: 5, OverflowMode: OverflowRetryPool, MinPct: 50, MaxPct: 100, BillingMultiplier: 0.5, Enabled: true, IsDefault: true}
+	qCustom := &Queue{ID: 3, Code: "vip-custom", Name: "vip-custom", Priority: 2, MaxWaitSeconds: 5, OverflowMode: OverflowRetryPool, MinPct: 0, MaxPct: 50, BillingMultiplier: 2.25, Enabled: true}
 
-	snap := makePhase2M2Snapshot(ModeEnforce, []*Queue{qPrem, qEco},
+	snap := makePhase2M2Snapshot(ModeEnforce, []*Queue{qPrem, qEco, qCustom},
 		&ModelSnapshot{ID: 1, Code: "m-enforced", Status: "published", PrimarySources: []ModelPrimarySourceState{{AccountID: 1, Status: "active", Schedulable: true, Concurrency: 2}}},
 		&ModelSnapshot{ID: 2, Code: "m-pt", Status: "published", PrimarySources: []ModelPrimarySourceState{{AccountID: 2, Status: "active", Schedulable: true, Concurrency: 0}}},
 		&ModelSnapshot{ID: 3, Code: "m-off", Status: "published", QoSMode: ModeOff, PrimarySources: []ModelPrimarySourceState{{AccountID: 3, Status: "active", Schedulable: true, Concurrency: 2}}},
@@ -28,7 +29,9 @@ func TestPhase2M3_BillingMultiplierLockingAndEdges(t *testing.T) {
 		&ModelSnapshot{ID: 5, Code: "m-zero", Status: "published", PrimarySources: []ModelPrimarySourceState{{AccountID: 5, Status: "error", Schedulable: false, Concurrency: 2}}},
 	)
 	premID := int64(1)
+	customID := int64(3)
 	snap.KeyBindings[101] = APIKeyBindingSnapshot{QueueID: &premID}
+	snap.KeyBindings[103] = APIKeyBindingSnapshot{QueueID: &customID}
 	require.NoError(t, svc.ReplaceSnapshotForTest(ctx, snap))
 
 	// 1. Enforced premium queue -> locks 1.5x.
@@ -38,6 +41,14 @@ func TestPhase2M3_BillingMultiplierLockingAndEdges(t *testing.T) {
 	require.Equal(t, 1.5, rPrem.Effective.BillingMultiplier)
 	require.Equal(t, 1.5, rPrem.Diag.BillingMultiplier)
 	rPrem.Release()
+
+	// 1b. Enforced custom multiplier queue -> locks 2.25x.
+	rCustom, err := svc.Admit(ctx, AdmitRequest{NativeUserID: 3, APIKeyID: 103, ModelCode: "m-enforced", NonBlocking: true})
+	require.NoError(t, err)
+	require.Equal(t, 2.25, rCustom.BillingMultiplier)
+	require.Equal(t, 2.25, rCustom.Effective.BillingMultiplier)
+	require.Equal(t, 2.25, rCustom.Diag.BillingMultiplier)
+	rCustom.Release()
 
 	// 2. Enforced economy queue -> locks 0.5x.
 	rEco, err := svc.Admit(ctx, AdmitRequest{NativeUserID: 2, APIKeyID: 102, ModelCode: "m-enforced", NonBlocking: true})
@@ -110,6 +121,18 @@ func TestPhase2M3_RecordUsageMetaSQL(t *testing.T) {
 		QueueID:           2,
 		QueueCode:         "realtime",
 		BillingMultiplier: 1.5,
+	})
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	// Custom multiplier (2.25) also records cleanly.
+	mock.ExpectExec(`INSERT INTO gatex_qos_usage_meta`).
+		WithArgs("req-custom", int64(3), "vip-custom", 2.25).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	svc.RecordUsageMeta(context.Background(), UsageMetaRecord{
+		RequestID:         "req-custom",
+		QueueID:           3,
+		QueueCode:         "vip-custom",
+		BillingMultiplier: 2.25,
 	})
 	require.NoError(t, mock.ExpectationsWereMet())
 
