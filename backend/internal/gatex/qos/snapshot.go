@@ -583,7 +583,7 @@ func (s *Snapshot) ComputeIsolationWarnings(ms *ModelSnapshot) []IsolationWarnin
 			hasNormal = true
 		}
 	}
-	if !(hasInternal && hasExternal) && !(hasFast && hasNormal) {
+	if (!hasInternal || !hasExternal) && (!hasFast || !hasNormal) {
 		return nil
 	}
 

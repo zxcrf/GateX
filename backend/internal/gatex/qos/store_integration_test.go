@@ -23,7 +23,7 @@ func TestQoS_MigrationsConcurrentBalanceAndModelOverrideSync(t *testing.T) {
 	// Migrations gatex_0029, gatex_0031, gatex_0033 and gatex_0034 (QoS) must be safe to re-run idempotently,
 	// even after renaming the default queue / templates or deleting a preset template.
 	// (gatex_0030 no longer runs: gatex_users is a view since gatex_0033_shared_identity.)
-	for _, fname := range []string{"gatex_0029_routing_and_catalog_sources.sql", "gatex_0031_qos_relax_max_wait.sql", "gatex_0033_qos_billing_multiplier.sql", "gatex_0034_qos_queue_code_case.sql", "gatex_0042_qos_v2.sql", "gatex_0044_qos_user_bindings.sql"} {
+	for _, fname := range []string{"gatex_0029_routing_and_catalog_sources.sql", "gatex_0031_qos_relax_max_wait.sql", "gatex_0033_qos_billing_multiplier.sql", "gatex_0034_qos_queue_code_case.sql", "gatex_0042_qos_v2.sql", "gatex_0044_qos_user_bindings.sql", "gatex_0045_qos_custom_billing_multiplier.sql"} {
 		_, err := db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE filename = $1`, fname)
 		require.NoError(t, err)
 	}
@@ -455,12 +455,18 @@ func TestQoS_UserBindingsAndDeleteCleanup(t *testing.T) {
 	ctx := context.Background()
 	svc := New(db.DB, nil, Options{})
 
-	var teamID, userID, nativeID, key1ID, key2ID int64
-	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO gatex_teams (code, name) VALUES ('qos-u-team', 'QoS User Team') RETURNING id`).Scan(&teamID))
-	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO gatex_users (email, password_hash, display_name) VALUES ('qosu@example.com', 'x', 'QoS User') RETURNING id`).Scan(&userID))
-	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO gatex_gateway_users (email, password_hash, role) VALUES ('qosu@synthetic.test', 'x', 'user') RETURNING id`).Scan(&nativeID))
-	_, err := db.ExecContext(ctx, `INSERT INTO gatex_members (gatex_user_id, team_id, role, native_user_id) VALUES ($1, $2, 'team_member', $3)`, userID, teamID, nativeID)
+	var rootID, teamID, userID, nativeID, key1ID, key2ID int64
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO gatex_teams (id, code, name, kind, path, depth) VALUES (900, 'root', 'Root', 'root', '/900/', 0) RETURNING id`).Scan(&rootID))
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO gatex_teams (id, code, name, parent_id, kind, path, depth) VALUES (901, 'qos-u-team', 'QoS User Team', $1, 'business', '/900/901/', 1) RETURNING id`, rootID).Scan(&teamID))
+	// A GateX-managed user must belong to a live team when the transaction commits (gatex_users_has_team).
+	tx, err := db.BeginTx(ctx, nil)
 	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	require.NoError(t, tx.QueryRowContext(ctx, `INSERT INTO gatex_users (email, password_hash, display_name) VALUES ('qosu@example.com', 'x', 'QoS User') RETURNING id`).Scan(&userID))
+	require.NoError(t, tx.QueryRowContext(ctx, `INSERT INTO gatex_gateway_users (email, password_hash, role) VALUES ('qosu@synthetic.test', 'x', 'user') RETURNING id`).Scan(&nativeID))
+	_, err = tx.ExecContext(ctx, `INSERT INTO gatex_members (gatex_user_id, team_id, role, native_user_id) VALUES ($1, $2, 'team_member', $3)`, userID, teamID, nativeID)
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit())
 	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO api_keys (user_id, key, name, status) VALUES ($1, 'sk-qosu-1', 'k1', 'active') RETURNING id`, nativeID).Scan(&key1ID))
 	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO api_keys (user_id, key, name, status) VALUES ($1, 'sk-qosu-2', 'k2', 'active') RETURNING id`, nativeID).Scan(&key2ID))
 

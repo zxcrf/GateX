@@ -791,14 +791,15 @@ func (s *Service) ensureMember(ctx context.Context, actor teamsvc.Actor, src *co
 		}
 	}
 
-	if status == domain.StatusDisabled {
+	switch status {
+	case domain.StatusDisabled:
 		if member.Status != domain.StatusDisabled {
 			if err := s.team.SetMemberStatus(ctx, actor, member.ID, domain.StatusDisabled); err != nil && !errors.Is(err, teamsvc.ErrProjectionPending) {
 				return nil, nil, false, false, mapMemberErr(err)
 			}
 			member.Status = domain.StatusDisabled
 		}
-	} else if status == domain.StatusActive {
+	case domain.StatusActive:
 		if user.Status == domain.StatusDisabled {
 			if _, err := s.team.SetPersonStatus(ctx, actor, user.ID, domain.StatusActive); err != nil && !errors.Is(err, teamsvc.ErrProjectionPending) {
 				return nil, nil, false, false, mapMemberErr(err)
