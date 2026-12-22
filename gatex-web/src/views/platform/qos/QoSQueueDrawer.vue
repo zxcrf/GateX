@@ -441,7 +441,7 @@
             <!-- Routing policy + live capability preview -->
             <div class="space-y-2">
               <div class="flex flex-wrap items-baseline justify-between gap-2">
-                <label for="qos-policy" class="gx-form-label !mb-0">{{ t('qos.drawer.routingPolicy') }}</label>
+                <label for="qos-policy" class="gx-form-label !pb-0">{{ t('qos.drawer.routingPolicy') }}</label>
                 <span class="text-caption text-fg-muted">{{ t('qos.drawer.routingPolicySub') }}</span>
               </div>
               <GxSelect id="qos-policy" v-model="form.routing_policy_id" :options="policyOptions" clearable data-test="qos-policy" />
