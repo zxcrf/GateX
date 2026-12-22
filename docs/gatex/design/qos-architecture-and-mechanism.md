@@ -1,8 +1,8 @@
 # GateX 分层 QoS 资源队列：架构原理、实现机制与设计边界手册
 
 > **文档定位**：GateX 分层 QoS 资源队列权威原理与实现手册（融合现状代码核实与评审定稿方案）  
-> **版本与状态**：v2.1（涵盖全部 7 项基础设计评审与 2 项扩展评估二轮深审定稿）  
-> **日期**：2026-12-18（二轮深审定稿）  
+> **版本与状态**：v2.2（Phase 1 + Phase 2 已落地，并补充按用户默认绑定队列与自定义计费倍率 0.10–10.00）  
+> **日期**：2026-12-22  
 > **配套文档**：[qos-review-and-improvements.md](./qos-review-and-improvements.md)（7+2 项改造清单与实施路线图）  
 > **历史留档**：[qos-yarn-queue-proposal.md](./qos-yarn-queue-proposal.md)（早期 YARN 业务提案）、[routing-qos-tech-design.md](./routing-qos-tech-design.md)（Stage 1 + Stage 2 初版开发契约）
 
@@ -275,7 +275,8 @@ GateX 把请求的准入拆成前后两道闸门：
 | **网关接入与路由协同** | [gatex_qos.go](../../../backend/internal/handler/gatex_qos.go) / [gateway_helper.go](../../../backend/internal/handler/gateway_helper.go) / [gatex_routing.go](../../../backend/internal/service/gatex_routing.go) | 入口拦截、`IsGatexQoSExecutionRelease` 断连防提前释放、`gatexShouldSkipPerAccountWait` |
 | **计费倍率统一收口** | [group.go](../../../backend/internal/service/group.go) / [billing_token_cost_request.go](../../../backend/internal/service/billing_token_cost_request.go) / [openai_gateway_handler.go](../../../backend/internal/handler/openai_gateway_handler.go) / [store.go](../../../backend/internal/gatex/qos/store.go) | `computePeakAwareMultipliers` 统一乘算、`usageRecordContext` 异步透传快照、`loadSnapshot` 读取 `billing_multiplier` 及在途预扣/利润控制协同 |
 | **实时在途与运维采集** | [tracker.go](../../../backend/internal/gatex/live/tracker.go) / [summary.go](../../../backend/internal/gatex/live/summary.go) / [ops_metrics_collector.go](../../../backend/internal/service/ops_metrics_collector.go) | 运维「实时在途」阶段汇总 与 `concurrency_queue_depth` 采集 |
-| **管理端前端页面** | [QoSQueuesView.vue](../../../gatex-web/src/views/platform/QoSQueuesView.vue) / [QoSQueueDrawer.vue](../../../gatex-web/src/views/platform/qos/QoSQueueDrawer.vue) / [CatalogQoSDrawer.vue](../../../gatex-web/src/views/platform/catalog/CatalogQoSDrawer.vue) / [QoSPanoramaView.vue](../../../gatex-web/src/views/platform/QoSPanoramaView.vue) | 队列管理、排队与溢出表单、单模型配额覆写及并发拓扑全景 |
+| **管理端前端页面** | [QoSQueuesView.vue](../../../gatex-web/src/views/platform/QoSQueuesView.vue) / [QoSQueueDrawer.vue](../../../gatex-web/src/views/platform/qos/QoSQueueDrawer.vue) / [QoSQueueKeysDrawer.vue](../../../gatex-web/src/views/platform/qos/QoSQueueKeysDrawer.vue) / [QoSGuideModal.vue](../../../gatex-web/src/views/platform/qos/QoSGuideModal.vue) / [QoSTemplateDrawer.vue](../../../gatex-web/src/views/platform/qos/QoSTemplateDrawer.vue) / [CatalogQoSDrawer.vue](../../../gatex-web/src/views/platform/catalog/CatalogQoSDrawer.vue) / [QoSPanoramaView.vue](../../../gatex-web/src/views/platform/QoSPanoramaView.vue) | 队列管理、双 Tab 绑定（API Key / 用户）、配置指南弹窗、模板与单模型配额覆写及并发拓扑全景 |
+| **增量数据库迁移** | [gatex_0044_qos_user_bindings.sql](../../../backend/migrations/gatex_0044_qos_user_bindings.sql) / [gatex_0045_qos_custom_billing_multiplier.sql](../../../backend/migrations/gatex_0045_qos_custom_billing_multiplier.sql) | 按用户默认绑定表 `gatex_user_qos_bindings` 与自定义计费倍率 `[0.10, 10.00]` CHECK 约束放宽 |
 
 ---
 
@@ -292,7 +293,7 @@ GateX 把请求的准入拆成前后两道闸门：
 | **5. 多节点容量防抖** | 双版本两步 CAS：轻量 Lua `evaluateCapacityScript` 用 Redis `TIME` 推进防抖返回 `cap_epoch`，Go 复用 `AllocateSlots` 携带 `(cap_epoch, cfg_ver)` CAS 写回 `meta`（并覆盖 `Metrics / TeamSummary / GetModelCapacityDetail`） | 放弃单机内存防抖（3 节点滚动发版互相覆盖）；放弃仅校 `cap_epoch`（容量不变时改配额会被旧快照反写覆盖）；放弃把 `AllocateSlots` 重写进 Lua | `cfg_ver` 落后被拒时触发本节点异步 `Reload`；Redis 不可用时保留本地内存降级兜底 | Phase 1 |
 | **6. 多节点监控与告警** | ① 累计指标与固定分桶直方图每 5 秒异步刷入 `qos:stats:{model}:YYYYMMDD`（固定时区自然日，只存汇总/无高基数/强制 TTL）+ 可选 `/metrics`；② 升级 `concurrency_queue_depth` 汇总 QoS 实时排队（Leader 60s 采样）；③ 同步修复 `Metrics()` 与 `GetModelCapacityDetail()` 的 `HardReserve` 软化展示 | 放弃只露 Prometheus 导致管理台分裂或仅留单机内存；放弃 `qos:stats:{YYYYMMDD}:{model}` 键名（避免 Redis Cluster 单分片热点） | 异步刷盘与并发准入键完全隔离，**监控写入故障绝不影响业务并发判断**；`队列` 卡片与「实时在途」存在最长 60s 采样差；页面标注「今日全集群累计」 | ②③ Phase 1；① Phase 2 |
 | **7. 长短上下文混跑边界** | 维持「1 请求 = 1 并发名额」+ 低借用上限/硬预留/TTFT 溢出规范 + 表单长输入（`profile_isl >= 16384`）高借用温和提示 | 放弃网关按长度动态占多份名额（易造成短请求进不来或大请求饥饿，且长短算力隔离更适合在推理引擎侧解决） | 极端长文与短对话混跑同批 GPU 时，须靠配置低 `max_pct` 或拆分节点隔离，不能单靠并发名额守恒保证 TTFT | 规范即刻生效；提示 Phase 2；多额留远期 |
-| **扩展 A. 队列计费倍率** | 乘法叠加（基础 × 高峰 × 队列倍率）、仅 `enforce`（含同模型备源）生效、`loadSnapshot` 补读倍率、经 `GatexRequestSlotState` + `usageRecordContext` 显式不可变拷贝穿透异步计费池并联动预扣/利润控制、独立旁表 `gatex_qos_usage_meta` 留痕 | 放弃仅静态展示；放弃 Fail-Open/透传/`unmanaged_passthrough` 收高优倍率；放弃直接 `ALTER` 原生 `usage_logs` 表；移除免费的 `openai_live.go` | `off`/`shadow`/`passthrough`/`unmanaged_passthrough`/Fail-Open 回落 `1.0x`；`need_sync` 切队列以最终放行队列为准；免费 `0` 倍率保护；异步任务不乘 | Phase 2 |
+| **扩展 A. 队列计费倍率** | 乘法叠加（基础 × 高峰 × 队列倍率）、仅 `enforce`（含同模型备源）生效、快捷档位 `0.5x / 1.0x / 1.5x` + 自定义范围 `0.10–10.00`（最多两位小数，`gatex_0045`）、`loadSnapshot` 补读倍率、经 `GatexRequestSlotState` + `usageRecordContext` 显式不可变拷贝穿透异步计费池并联动预扣/利润控制、独立旁表 `gatex_qos_usage_meta` 留痕 | 放弃仅静态展示；放弃 Fail-Open/透传/`unmanaged_passthrough` 收高优倍率；放弃直接 `ALTER` 原生 `usage_logs` 表；移除免费的 `openai_live.go` | `off`/`shadow`/`passthrough`/`unmanaged_passthrough`/Fail-Open 回落 `1.0x`；`need_sync` 切队列以最终放行队列为准；免费 `0` 倍率保护；异步任务不乘 | Phase 2（自定义倍率已落地） |
 | **扩展 B. 层级子队列** | 短期保持扁平一级队列，如有按部门分类诉求先用「队列归属部门/分组标签」过渡；中远期按「最多两级（父池管配额+子队列绑 Key）」单独立项 | 放弃短期直接做 YARN 式树形子队列（中小并发下两级百分比会被整数取整切碎，且 Lua/监控/拓扑重构成本极高） | 仅当单模型并发普遍 ≥ 100+ 且确需部门级管理权下放时再启动立项 | 短期标签 Phase 2；两级队列 Phase 3 |
 
 ---
@@ -317,3 +318,25 @@ GateX 把请求的准入拆成前后两道闸门：
 2. **Step 2（开启 `shadow` 试运行）**：将全局或试点模型切换为 `shadow` 模式运行 1~3 个业务高峰周期，在并发拓扑与调用追踪中核对「预计拦截率」、各队列保底分布是否符合预期（此阶段不影响任何真实请求）。
 3. **Step 3（单模型灰度 `enforce`）**：挑 1~2 个非核心或主/备源齐备的模型在「模型目录」单独切为 `enforce`，观察运维卡片 `队列` 指标、503/429 比例、TTFT 与备源溢出情况。
 4. **Step 4（全平台切换 & 应急回退）**：确认稳定后将全平台切为 `enforce`。**紧急应急方案**：若上线后发现任何异常，管理员只需在界面一键将全局或对应模型切回 `off`，数秒内全集群即可无损退回 sub2api 原生链路，无需发版重启。
+
+---
+
+## 八、Phase 2 增量能力补充（2026-12-22 已落地）
+
+### 8.1 按用户默认绑定资源队列（`gatex_0044`）
+
+- **数据表设计**：新增独立表 `gatex_user_qos_bindings`（[gatex_0044_qos_user_bindings.sql](../../../backend/migrations/gatex_0044_qos_user_bindings.sql)），以跨团队自然人 `gatex_user_id` 为主键，不建立指向共享库 `users` 表的跨模块外键；`queue_id` 关联 `gatex_qos_queues(id) ON DELETE SET NULL`，删除队列时自动清空绑定并回落默认队列。
+- **生效优先级**：运行时快照解析（`ResolveEffectiveContext`）严格遵循 **`API Key 显式绑定 > 用户默认绑定（跨团队） > 兜底默认队列`**；用户新建 API Key 零延迟自动继承所属用户的默认队列，单 Key 显式绑定始终可覆盖用户默认绑定。
+- **停用队列行为**：停用队列后，来自用户默认绑定的请求自动向下回落至兜底默认队列；管理台「绑定管理 → 按 API Key 绑定」仍保留**显式绑定**到该停用队列的 Key 列表供管理员查看与移出，同时隐藏继承 Key 以免误导。
+- **成员热刷新**：通过管理台新建团队成员或人员时主动触发 `QoS.ScheduleChanged()`，避免跨团队新建 Key 等待快照周期刷新。
+- **管理员接口**（前缀 `/api/v1/gatex/admin/qos`）：
+  - `GET /users`：支持 `queue_id`、`unbound`、`assignable_for_queue_id` 服务端过滤及按用户姓名 / 邮箱 / 团队名称模糊搜索。
+  - `POST /queues/:id/users`：批量绑定用户默认队列（拒绝绑定停用队列，返回 `400`；不存在用户返回 `404`）。
+  - `DELETE /queues/:id/users/:user_id`：移出用户默认绑定并回落默认队列。
+  - `GET /keys?assignable_for_queue_id=...`：服务端排除已显式绑定本队列的 Key，保留继承自用户绑定或其他队列的 Key 供覆写。
+
+### 8.2 自定义队列计费倍率（`gatex_0045`）
+
+- **范围与精度**：通过 [gatex_0045_qos_custom_billing_multiplier.sql](../../../backend/migrations/gatex_0045_qos_custom_billing_multiplier.sql) 将 `gatex_qos_queues.billing_multiplier` 与 `gatex_qos_usage_meta.qos_billing_multiplier` 的 `CHECK` 约束统一放宽为 **`>= 0.10 AND <= 10.00`**（复用 `NUMERIC(4,2)`，支持最多两位小数）。
+- **前后端校验与规范化**：后端 `ValidBillingMultiplier` / `validateBillingMultiplier` 与前端 `isQoSBillingMultiplier` 校验有限数值、区间 `[0.10, 10.00]` 及最多两位小数，并在校验时统一四舍五入至两位小数；越界或超精度输入返回 `400`。
+- **交互与展示口径**：保留 `0.5x` / `1.0x` / `1.5x` 三个快捷档位并新增「自定义」输入（`0.10 ~ 10.00`）；管理台列表、实时「效果试算」及调用追踪详情均同步展示自定义倍率（如 `1.25x 自定义` / `2.0x 自定义`）。计费倍率仅影响 `enforce` 模式下成本分账与余额预扣/利润控制，不影响调度优先级；`off` / `shadow` / 透传 / Fail-Open 仍回落 `1.0x`。
