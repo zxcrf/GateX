@@ -706,10 +706,11 @@ func (s *Service) ensureMember(ctx context.Context, actor teamsvc.Actor, src *co
 
 	if user == nil {
 		res, cerr := s.team.CreateMember(ctx, actor, teamsvc.CreateMemberInput{
-			TeamID:      team.ID,
-			Email:       email,
-			DisplayName: displayName,
-			Role:        domain.RoleTeamMember,
+			TeamID:            team.ID,
+			Email:             email,
+			DisplayName:       displayName,
+			Role:              domain.RoleTeamMember,
+			AllowDisabledTeam: true,
 		})
 		if cerr != nil && (errors.Is(cerr, teamsvc.ErrCannotAddPerson) || errors.Is(cerr, domain.ErrInvalidState)) && tryRecoverConcurrentMember() {
 			// Concurrent request created or reactivated this member first; adopt without double-minting.
@@ -743,10 +744,11 @@ func (s *Service) ensureMember(ctx context.Context, actor teamsvc.Actor, src *co
 			member = existing
 		case merr == nil || errors.Is(merr, domain.ErrNotFound):
 			res, cerr := s.team.CreateMember(ctx, actor, teamsvc.CreateMemberInput{
-				TeamID:      team.ID,
-				Email:       email,
-				DisplayName: displayName,
-				Role:        domain.RoleTeamMember,
+				TeamID:            team.ID,
+				Email:             email,
+				DisplayName:       displayName,
+				Role:              domain.RoleTeamMember,
+				AllowDisabledTeam: true,
 			})
 			if cerr != nil && (errors.Is(cerr, teamsvc.ErrCannotAddPerson) || errors.Is(cerr, domain.ErrInvalidState)) && tryRecoverConcurrentMember() {
 				// Concurrent request created or reactivated this member first; adopt without double-minting.
@@ -1051,10 +1053,11 @@ func (s *Service) syncKey(ctx context.Context, actor teamsvc.Actor, root *domain
 			var ierr error
 			for attempt := 0; ; attempt++ {
 				view, _, ierr = s.team.ImportKey(ctx, actor, teamsvc.ImportKeyInput{
-					MemberID: member.ID,
-					Name:     name,
-					Key:      plain,
-					GroupID:  groupID,
+					MemberID:      member.ID,
+					Name:          name,
+					Key:           plain,
+					GroupID:       groupID,
+					AllowDisabled: true,
 				})
 				if ierr == nil || !fresh || errors.Is(ierr, service.ErrAPIKeyExists) || attempt >= keyImportRetryMax || ctx.Err() != nil {
 					break
@@ -1206,12 +1209,28 @@ func mapMemberErr(err error) error {
 	}
 }
 
+var internalErrPrefixes = []string{"gatex: ", "teamsvc: ", "externalsync: ", "sub2api: "}
+
 func describeErr(err error) string {
 	msg := err.Error()
 	if ae := new(infraerrors.ApplicationError); errors.As(err, &ae) && ae.Reason != "" {
 		msg = ae.Reason + ": " + ae.Message
 	}
 	msg = strings.Join(strings.Fields(msg), " ")
+	for {
+		lower := strings.ToLower(msg)
+		stripped := false
+		for _, prefix := range internalErrPrefixes {
+			if strings.HasPrefix(lower, prefix) {
+				msg = strings.TrimSpace(msg[len(prefix):])
+				stripped = true
+				break
+			}
+		}
+		if !stripped {
+			break
+		}
+	}
 	if utf8.RuneCountInString(msg) > 200 {
 		msg = string([]rune(msg)[:200]) + "…"
 	}

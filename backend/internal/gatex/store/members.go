@@ -204,6 +204,17 @@ func (s *Store) CreateMember(ctx context.Context, m *domain.Member) error {
 // FOR SHARE until the transaction ends). A disabled ancestor does not reject
 // the insert; the caller must then keep the upstream row disabled.
 func (s *Store) CreateMemberWithChain(ctx context.Context, m *domain.Member) (chainActive bool, err error) {
+	return s.createMemberWithChain(ctx, m, false)
+}
+
+// CreateMemberWithChainAllowDisabled is CreateMemberWithChain that also permits
+// inserting a member directly into a disabled (non-deleted) team. The caller
+// must keep the upstream gateway row disabled until the team chain is active.
+func (s *Store) CreateMemberWithChainAllowDisabled(ctx context.Context, m *domain.Member) (chainActive bool, err error) {
+	return s.createMemberWithChain(ctx, m, true)
+}
+
+func (s *Store) createMemberWithChain(ctx context.Context, m *domain.Member, allowDisabledTeam bool) (chainActive bool, err error) {
 	if !domain.ValidRole(m.Role) {
 		return false, domain.ErrInvalidState
 	}
@@ -222,7 +233,7 @@ func (s *Store) CreateMemberWithChain(ctx context.Context, m *domain.Member) (ch
 			return err
 		}
 		chainActive = active
-		if team.Status != domain.StatusActive {
+		if !allowDisabledTeam && team.Status != domain.StatusActive {
 			return domain.ErrTeamDisabled
 		}
 		got, err := queryOne(ctx, s.ex(ctx), scanMember, `

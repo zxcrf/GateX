@@ -213,7 +213,7 @@ func (e *fakeEnv) CreateMember(_ context.Context, _ teamsvc.Actor, in teamsvc.Cr
 		}
 	}
 	t := e.teams[in.TeamID]
-	if t.Status != domain.StatusActive {
+	if !in.AllowDisabledTeam && t.Status != domain.StatusActive {
 		return nil, domain.ErrTeamDisabled
 	}
 	email := domain.NormalizeEmail(in.Email)
@@ -291,6 +291,13 @@ func (e *fakeEnv) ImportKey(_ context.Context, _ teamsvc.Actor, in teamsvc.Impor
 		return nil, false, e.importKeyErr
 	}
 	m := e.members[in.MemberID]
+	if !in.AllowDisabled {
+		if m.Status != domain.StatusActive {
+			return nil, false, fmt.Errorf("%w: member is not live", domain.ErrInvalidState)
+		}
+	} else if m.Status != domain.StatusActive && m.Status != domain.StatusDisabled {
+		return nil, false, fmt.Errorf("%w: member is removed", domain.ErrInvalidState)
+	}
 	for _, k := range e.keys {
 		if k.Key == in.Key {
 			if k.UserID == m.NativeUserID {
@@ -894,4 +901,167 @@ func TestPruneLogsBatchedAndDisabled(t *testing.T) {
 	time.Sleep(30 * time.Millisecond)
 	disabledSvc.Stop(context.Background())
 	require.Equal(t, before, env.pruneCalls.Load())
+}
+
+func TestSyncKeyForDisabledMemberAndDisabledTeam(t *testing.T) {
+	env := newFakeEnv()
+	svc, keyB64 := newTestService(t, env, nil)
+	ctx := context.Background()
+
+	enc := func(plain string) string {
+		t.Helper()
+		c, err := Encrypt(keyB64, plain)
+		require.NoError(t, err)
+		return c
+	}
+
+	// 1. Pre-existing disabled member -> key upsert succeeds, member stays disabled, key created.
+	resp, err := svc.Sync(ctx, "upstream-gw", "d1", SyncRequest{
+		Teams: []TeamSyncItem{{Op: OpUpsert, Code: "team-active", Name: "Active Team", Status: domain.StatusActive}},
+		Users: []UserSyncItem{{Op: OpUpsert, Account: "huming", DisplayName: "胡明", TeamCode: "team-active", Status: domain.StatusDisabled}},
+	})
+	require.NoError(t, err)
+	require.Equal(t, 0, resp.Summary.Failed)
+
+	u1, err := env.GetUserByEmail(ctx, "huming@aistack.com")
+	require.NoError(t, err)
+	tmActive, err := env.GetTeamByCode(ctx, "team-active")
+	require.NoError(t, err)
+	m1, err := env.GetMemberByTeamUserRaw(ctx, tmActive.ID, u1.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.StatusDisabled, m1.Status)
+
+	k1Plain := "sk-disabled-member-existing-0001"
+	resp, err = svc.Sync(ctx, "upstream-gw", "d2", SyncRequest{
+		Keys: []KeySyncItem{{
+			Op:     OpUpsert,
+			APIKey: enc(k1Plain),
+			Name:   "历史停用成员Key",
+			User:   &InlineUser{Account: "huming", DisplayName: "胡明", Status: domain.StatusDisabled},
+			Team:   &InlineTeam{Code: "team-active"},
+		}},
+	})
+	require.NoError(t, err)
+	require.Equal(t, SyncSummary{Total: 1, Succeeded: 1, Failed: 0}, resp.Summary)
+	m1, _ = env.GetMemberByTeamUserRaw(ctx, tmActive.ID, u1.ID)
+	require.Equal(t, domain.StatusDisabled, m1.Status)
+	k1, err := env.GetByKey(ctx, k1Plain)
+	require.NoError(t, err)
+	require.Equal(t, m1.NativeUserID, k1.UserID)
+
+	// 2. New disabled user + key in single self-contained upsert -> succeeds, member disabled, balance minted once.
+	k2Plain := "sk-disabled-member-new-key-0002"
+	resp, err = svc.Sync(ctx, "upstream-gw", "d3", SyncRequest{
+		Keys: []KeySyncItem{{
+			Op:     OpUpsert,
+			APIKey: enc(k2Plain),
+			Name:   "新停用成员Key",
+			User:   &InlineUser{Account: "zhangxy", DisplayName: "张学友", Status: domain.StatusDisabled},
+			Team:   &InlineTeam{Code: "team-active"},
+		}},
+	})
+	require.NoError(t, err)
+	require.Equal(t, SyncSummary{Total: 1, Succeeded: 1, Failed: 0}, resp.Summary)
+	u2, err := env.GetUserByEmail(ctx, "zhangxy@aistack.com")
+	require.NoError(t, err)
+	m2, err := env.GetMemberByTeamUserRaw(ctx, tmActive.ID, u2.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.StatusDisabled, m2.Status)
+	require.Equal(t, 1, env.mintCnt[m2.ID])
+	require.Equal(t, DefaultInitialBalance, env.minted[m2.ID])
+	k2, err := env.GetByKey(ctx, k2Plain)
+	require.NoError(t, err)
+	require.Equal(t, m2.NativeUserID, k2.UserID)
+
+	// 3. New disabled team + member + key in single upsert -> succeeds, team disabled, member created + balance minted.
+	k3Plain := "sk-disabled-team-new-key-0003"
+	resp, err = svc.Sync(ctx, "upstream-gw", "d4", SyncRequest{
+		Keys: []KeySyncItem{{
+			Op:     OpUpsert,
+			APIKey: enc(k3Plain),
+			Name:   "停用团队新Key",
+			User:   &InlineUser{Account: "cs-agent-1", DisplayName: "客服1", Status: domain.StatusActive},
+			Team:   &InlineTeam{Code: "group-12", Name: "客服组", Status: domain.StatusDisabled},
+		}},
+	})
+	require.NoError(t, err)
+	require.Equal(t, SyncSummary{Total: 1, Succeeded: 1, Failed: 0}, resp.Summary)
+	tmDis, err := env.GetTeamByCode(ctx, "group-12")
+	require.NoError(t, err)
+	require.Equal(t, domain.StatusDisabled, tmDis.Status)
+	u3, err := env.GetUserByEmail(ctx, "cs-agent-1@aistack.com")
+	require.NoError(t, err)
+	m3, err := env.GetMemberByTeamUserRaw(ctx, tmDis.ID, u3.ID)
+	require.NoError(t, err)
+	require.Equal(t, 1, env.mintCnt[m3.ID])
+	require.Equal(t, DefaultInitialBalance, env.minted[m3.ID])
+	k3, err := env.GetByKey(ctx, k3Plain)
+	require.NoError(t, err)
+	require.Equal(t, m3.NativeUserID, k3.UserID)
+
+	// 4. Pre-existing disabled team + new member + key -> succeeds, team stays disabled, member created + balance minted.
+	k4Plain := "sk-disabled-team-preexisting-0004"
+	resp, err = svc.Sync(ctx, "upstream-gw", "d5", SyncRequest{
+		Keys: []KeySyncItem{{
+			Op:     OpUpsert,
+			APIKey: enc(k4Plain),
+			Name:   "停用团队已有组Key",
+			User:   &InlineUser{Account: "cs-agent-2", DisplayName: "客服2", Status: domain.StatusActive},
+			Team:   &InlineTeam{Code: "group-12", Status: domain.StatusDisabled},
+		}},
+	})
+	require.NoError(t, err)
+	require.Equal(t, SyncSummary{Total: 1, Succeeded: 1, Failed: 0}, resp.Summary)
+	tmDis, _ = env.GetTeamByCode(ctx, "group-12")
+	require.Equal(t, domain.StatusDisabled, tmDis.Status)
+	u4, err := env.GetUserByEmail(ctx, "cs-agent-2@aistack.com")
+	require.NoError(t, err)
+	m4, err := env.GetMemberByTeamUserRaw(ctx, tmDis.ID, u4.ID)
+	require.NoError(t, err)
+	require.Equal(t, 1, env.mintCnt[m4.ID])
+	require.Equal(t, DefaultInitialBalance, env.minted[m4.ID])
+	k4, err := env.GetByKey(ctx, k4Plain)
+	require.NoError(t, err)
+	require.Equal(t, m4.NativeUserID, k4.UserID)
+
+	// 5. Disabled team + disabled user + key.status = inactive -> succeeds, key is inactive and locked.
+	k5Plain := "sk-disabled-team-user-inactive-0005"
+	resp, err = svc.Sync(ctx, "upstream-gw", "d6", SyncRequest{
+		Keys: []KeySyncItem{{
+			Op:     OpUpsert,
+			APIKey: enc(k5Plain),
+			Name:   "停用团队停用用户停用Key",
+			Status: teamsvc.KeyStatusInactive,
+			User:   &InlineUser{Account: "cs-agent-3", DisplayName: "客服3", Status: domain.StatusDisabled},
+			Team:   &InlineTeam{Code: "group-12", Status: domain.StatusDisabled},
+		}},
+	})
+	require.NoError(t, err)
+	require.Equal(t, SyncSummary{Total: 1, Succeeded: 1, Failed: 0}, resp.Summary)
+	k5, err := env.GetByKey(ctx, k5Plain)
+	require.NoError(t, err)
+	require.Equal(t, teamsvc.KeyStatusInactive, k5.Status)
+	require.True(t, env.locks[k5.ID])
+	u5, err := env.GetUserByEmail(ctx, "cs-agent-3@aistack.com")
+	require.NoError(t, err)
+	m5, err := env.GetMemberByTeamUserRaw(ctx, tmDis.ID, u5.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.StatusDisabled, m5.Status)
+}
+
+func TestDescribeErrStripsInternalPrefixes(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"gatex: invalid state transition: member is not live", "invalid state transition: member is not live"},
+		{"teamsvc: key import is not available", "key import is not available"},
+		{"externalsync: unknown source", "unknown source"},
+		{"sub2api: something failed", "something failed"},
+		{"GateX: teamsvc: nested internal error", "nested internal error"},
+		{"plain external error message", "plain external error message"},
+	}
+	for _, tc := range cases {
+		require.Equal(t, tc.want, describeErr(errors.New(tc.in)), tc.in)
+	}
 }
