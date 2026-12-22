@@ -16,6 +16,10 @@
         </div>
       </template>
       <template #actions>
+        <GxButton size="md" data-test="qos-open-guide" @click="guideOpen = true">
+          <template #icon><GxIcon name="question" size="14px" /></template>
+          {{ t('qos.openGuide') }}
+        </GxButton>
         <button
           type="button"
           class="gx-btn gx-btn-md qos-topo-btn text-brand-600"
@@ -186,9 +190,15 @@
 
       <RowActionsProvider>
         <div class="overflow-hidden rounded-lg border border-border bg-surface" :aria-busy="queues.loading.value" data-test="qos-queues-table">
-          <GxDataTable :columns="columns" :data="filteredQueueRows" :loading="queues.loading.value && queueRows.length === 0" row-key="id">
+          <GxDataTable
+            :columns="columns"
+            :data="filteredQueueRows"
+            :loading="queues.loading.value && queueRows.length === 0"
+            row-key="id"
+            :row-class="(row) => (!row.enabled ? 'opacity-60' : undefined)"
+          >
             <template #cell-queue="{ row }">
-              <div class="flex max-w-[220px] min-w-0 flex-wrap items-center gap-1.5">
+              <div class="flex max-w-[240px] min-w-0 flex-wrap items-center gap-1.5">
                 <GxTooltip v-if="row.description" width-class="w-64" class="!ml-0 min-w-0">
                   <template #trigger>
                     <button type="button" class="cursor-help truncate font-medium text-fg underline decoration-ink-300 decoration-dotted underline-offset-4 hover:text-brand-600" data-test="qos-open" @click="openQueueForm(row as QoSQueue)">{{ row.name }}</button>
@@ -197,19 +207,19 @@
                 </GxTooltip>
                 <button v-else type="button" class="truncate font-medium text-fg hover:text-brand-600" data-test="qos-open" @click="openQueueForm(row as QoSQueue)">{{ row.name }}</button>
                 <GxTag v-if="row.is_default" tone="brand" data-test="qos-default-tag">{{ t('qos.defaultTag') }}</GxTag>
+                <GxTag v-if="!row.enabled" tone="neutral" data-test="qos-row-disabled-tag">{{ t('qos.disabledNoQuotaTag') }}</GxTag>
                 <GxTag v-if="row.group_tag" tone="neutral" data-test="qos-row-group-tag">{{ row.group_tag }}</GxTag>
               </div>
               <span class="block max-w-[180px] truncate font-mono text-caption text-fg-muted" data-test="qos-row-code">{{ row.code }}</span>
             </template>
 
-            <template #cell-priority="{ row }">
-              <GxTag tone="brand" data-test="qos-row-priority">{{ t('qos.priorityLabel', { n: row.priority }) }}</GxTag>
-            </template>
-
-            <template #cell-billing="{ row }">
-              <GxTag :tone="BILLING_TONES[billingTierOf(row.billing_multiplier)]" class="whitespace-nowrap tabular-nums" data-test="qos-row-billing">
-                {{ formatBillingMultiplier(row.billing_multiplier ?? QOS_DEFAULT_BILLING_MULTIPLIER) }} {{ t(`qos.billingTier.${billingTierOf(row.billing_multiplier)}`) }}
-              </GxTag>
+            <template #cell-tierBilling="{ row }">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <GxTag tone="brand" data-test="qos-row-priority">{{ t('qos.priorityLabel', { n: row.priority }) }}</GxTag>
+                <GxTag :tone="BILLING_TONES[billingTierOf(row.billing_multiplier)]" class="whitespace-nowrap tabular-nums" data-test="qos-row-billing">
+                  {{ formatBillingMultiplier(row.billing_multiplier ?? QOS_DEFAULT_BILLING_MULTIPLIER) }} {{ t(`qos.billingTier.${billingTierOf(row.billing_multiplier)}`) }}
+                </GxTag>
+              </div>
             </template>
 
             <template #cell-quota="{ row }">
@@ -274,14 +284,27 @@
             </template>
 
             <template #cell-keys="{ row }">
-              <button
-                type="button"
-                class="gx-link tabular-nums font-medium"
-                data-test="qos-row-keys"
-                @click="openKeysDrawer(row as QoSQueue)"
-              >
-                {{ row.bound_key_count }}
-              </button>
+              <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <button
+                  type="button"
+                  class="gx-link whitespace-nowrap tabular-nums text-caption font-medium"
+                  :title="row.is_default ? t('qos.boundDefaultTip') : undefined"
+                  data-test="qos-row-keys"
+                  @click="openKeysDrawer(row as QoSQueue, 'keys')"
+                >
+                  {{ t('qos.boundKeysChip', { n: row.bound_key_count }) }}
+                </button>
+                <span class="text-tertiary" aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  class="gx-link whitespace-nowrap tabular-nums text-caption font-medium"
+                  :title="row.is_default ? t('qos.boundDefaultTip') : undefined"
+                  data-test="qos-row-users"
+                  @click="openKeysDrawer(row as QoSQueue, 'users')"
+                >
+                  {{ t('qos.boundUsersChip', { n: row.bound_user_count ?? 0 }) }}
+                </button>
+              </div>
             </template>
 
             <template #cell-enabled="{ row }">
@@ -291,12 +314,42 @@
                 :title="row.is_default ? t('qos.disableBlockedDefault') : undefined"
                 :aria-label="t('qos.statusOf', { name: row.name })"
                 data-test="qos-enabled"
-                @update:model-value="(v) => toggleEnabled(row as QoSQueue, v)"
+                @update:model-value="(v) => requestToggleEnabled(row as QoSQueue, v)"
               />
             </template>
 
             <template #cell-actions="{ row }">
-              <RowActions :inline="{ key: 'edit', label: t('qos.edit'), icon: 'pencil' }" :items="menuItems(row as QoSQueue)" :handler="(k) => onAction(k, row as QoSQueue)" />
+              <div class="flex items-center gap-1 whitespace-nowrap">
+                <GxButton size="sm" variant="text" data-test="qos-action-edit" @click="openQueueForm(row as QoSQueue)">
+                  {{ t('qos.edit') }}
+                </GxButton>
+                <GxButton size="sm" variant="text" data-test="qos-action-bind" @click="openKeysDrawer(row as QoSQueue, 'keys')">
+                  {{ t('qos.bindKeys') }}
+                </GxButton>
+                <GxDropdown align="right" :min-width="120">
+                  <template #trigger="{ triggerAttrs }">
+                    <button
+                      type="button"
+                      class="inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-muted hover:bg-surface-2 hover:text-fg"
+                      :aria-label="t('qos.col.actions')"
+                      data-test="row-more"
+                      v-bind="triggerAttrs"
+                    >
+                      <GxIcon name="moreHorizontal" size="15px" />
+                    </button>
+                  </template>
+                  <GxDropdownItem
+                    danger
+                    :disabled="row.is_default"
+                    :title="row.is_default ? t('qos.deleteBlockedDefault') : undefined"
+                    data-test="qos-action-delete"
+                    @click="askingDelete = row as QoSQueue"
+                  >
+                    <GxIcon name="trash" size="14px" class="mr-1.5" />
+                    {{ t('qos.delete') }}
+                  </GxDropdownItem>
+                </GxDropdown>
+              </div>
             </template>
 
             <template #empty>
@@ -325,16 +378,41 @@
       :queues="queueRows"
       :templates="templates.data.value ?? []"
       :policies="policies.data.value ?? []"
+      :models="modelList"
+      :catalog-models="supply.data.value?.catalogModels ?? []"
       @close="queueDrawer.open = false"
       @saved="onQueueSaved"
+      @saved-and-bind="onQueueSavedAndBind"
     />
 
     <QoSQueueKeysDrawer
       :show="keysDrawer.open"
-      :queue="keysDrawer.target"
+      :queue="activeKeysDrawerQueue"
+      :initial-tab="keysDrawer.tab"
       :default-queue-name="defaultQueueName"
       @close="keysDrawer.open = false"
       @changed="onKeysChanged"
+    />
+
+    <QoSGuideModal :show="guideOpen" @close="guideOpen = false" />
+
+    <GxConfirmDialog
+      :show="pendingDisable !== null"
+      :title="t('qos.disableQueueTitle')"
+      :message="pendingDisable ? t('qos.disableQueueMessage', { name: pendingDisable.name, min: pendingDisable.min_pct, defaultName: defaultQueueName }) : ''"
+      data-test="qos-disable-confirm"
+      @confirm="confirmDisableQueue"
+      @cancel="pendingDisable = null"
+    />
+
+    <GxConfirmDialog
+      :show="askingDelete !== null"
+      :title="t('qos.deleteQueueTitle')"
+      :message="askingDelete ? t('qos.deleteQueueMessage', { name: askingDelete.name, defaultName: defaultQueueName }) : ''"
+      danger
+      data-test="qos-delete-confirm"
+      @confirm="confirmDeleteQueue"
+      @cancel="askingDelete = null"
     />
 
     <GxConfirmDialog
@@ -371,12 +449,13 @@ import {
   type QoSQueue
 } from '@/api/qos'
 import { listRoutingPolicies } from '@/api/routingPolicies'
-import { GxAlert, GxButton, GxConfirmDialog, GxDataTable, GxSelect, GxSpinner, GxTag, GxToggle, GxTooltip, useToast, type Column } from '@/components/base'
-import { MetricCard, Page, PageHeader, RowActions, RowActionsProvider, TableEmpty, type RowMenuItem } from '@/components/house'
+import { GxAlert, GxButton, GxConfirmDialog, GxDataTable, GxDropdown, GxDropdownItem, GxSelect, GxSpinner, GxTag, GxToggle, GxTooltip, useToast, type Column } from '@/components/base'
+import { MetricCard, Page, PageHeader, RowActionsProvider, TableEmpty } from '@/components/house'
 import { GxIcon } from '@/components/icons'
 import { useAsyncResource } from '@/composables/useAsyncResource'
 import { usePolling } from '@/composables/usePolling'
 import { buildPanoramaData, fetchAllProviders, fetchAllPublishedCatalogModels, resolveQueueRejectionBreakdown } from './qos/panoramaModel'
+import QoSGuideModal from './qos/QoSGuideModal.vue'
 import QoSQueueDrawer from './qos/QoSQueueDrawer.vue'
 import QoSQueueKeysDrawer from './qos/QoSQueueKeysDrawer.vue'
 import QoSTemplatesPanel from './qos/QoSTemplatesPanel.vue'
@@ -414,7 +493,15 @@ const manualRefreshing = ref(false)
 const updatedAt = ref('')
 const busyIds = reactive(new Set<number>())
 const queueDrawer = reactive<{ open: boolean; target: QoSQueue | null }>({ open: false, target: null })
-const keysDrawer = reactive<{ open: boolean; target: QoSQueue | null }>({ open: false, target: null })
+const keysDrawer = reactive<{ open: boolean; target: QoSQueue | null; tab: 'keys' | 'users' }>({ open: false, target: null, tab: 'keys' })
+const activeKeysDrawerQueue = computed<QoSQueue | null>(() => {
+  const target = keysDrawer.target
+  if (!target) return null
+  return (queues.data.value ?? []).find((q) => q.id === target.id) ?? target
+})
+const guideOpen = ref(false)
+const pendingDisable = ref<QoSQueue | null>(null)
+const askingDelete = ref<QoSQueue | null>(null)
 const tplPanel = ref<InstanceType<typeof QoSTemplatesPanel> | null>(null)
 
 let liveSeq = 0
@@ -632,12 +719,11 @@ const BILLING_TONES: Record<QoSBillingTier, 'success' | 'neutral' | 'warning'> =
 
 const columns = computed<Column[]>(() => [
   { key: 'queue', label: t('qos.col.queue') },
-  { key: 'priority', label: t('qos.col.priority') },
-  { key: 'billing', label: t('qos.col.billing') },
+  { key: 'tierBilling', label: t('qos.col.tierBilling') },
   { key: 'quota', label: t('qos.col.quota') },
   { key: 'live', label: t('qos.col.live') },
   { key: 'waitOverflow', label: t('qos.col.waitOverflow') },
-  { key: 'policy', label: t('qos.col.policy') },
+  { key: 'policy', label: t('qos.col.policy'), defaultHidden: true },
   { key: 'keys', label: t('qos.col.keys') },
   { key: 'enabled', label: t('qos.col.enabled') },
   { key: 'actions', label: t('qos.col.actions') }
@@ -737,25 +823,26 @@ function openTemplateCreate(): void {
   tplPanel.value?.openCreate()
 }
 
-function openKeysDrawer(q: QoSQueue): void {
+function openKeysDrawer(q: QoSQueue, tab: 'keys' | 'users' = 'keys'): void {
   keysDrawer.target = q
+  keysDrawer.tab = tab
   keysDrawer.open = true
 }
 
-function menuItems(q: QoSQueue): RowMenuItem[] {
-  return [
-    { key: 'bind-keys', label: t('qos.bindKeys'), icon: 'chain' },
-    { key: 'sep', label: '', divider: true },
-    {
-      key: 'delete',
-      label: t('qos.delete'),
-      icon: 'trash',
-      danger: true,
-      disabled: q.is_default,
-      title: q.is_default ? t('qos.deleteBlockedDefault') : undefined,
-      confirm: { title: t('qos.deleteQueueTitle'), message: t('qos.deleteQueueMessage', { name: q.name, defaultName: defaultQueueName.value }) }
-    }
-  ]
+function requestToggleEnabled(q: QoSQueue, next: boolean): void {
+  if (q.is_default || busyIds.has(q.id)) return
+  if (!next && q.enabled) {
+    pendingDisable.value = q
+    return
+  }
+  void toggleEnabled(q, next)
+}
+
+async function confirmDisableQueue(): Promise<void> {
+  const q = pendingDisable.value
+  pendingDisable.value = null
+  if (!q) return
+  await toggleEnabled(q, false)
 }
 
 async function toggleEnabled(q: QoSQueue, next: boolean): Promise<void> {
@@ -772,16 +859,10 @@ async function toggleEnabled(q: QoSQueue, next: boolean): Promise<void> {
   }
 }
 
-async function onAction(key: string, q: QoSQueue): Promise<void> {
-  if (key === 'edit') {
-    openQueueForm(q)
-    return
-  }
-  if (key === 'bind-keys') {
-    openKeysDrawer(q)
-    return
-  }
-  if (key !== 'delete') return
+async function confirmDeleteQueue(): Promise<void> {
+  const q = askingDelete.value
+  askingDelete.value = null
+  if (!q) return
   try {
     await deleteQoSQueue(q.id)
     toast.success(t('qos.toast.queueDeleted'))
@@ -794,6 +875,12 @@ async function onAction(key: string, q: QoSQueue): Promise<void> {
 function onQueueSaved(): void {
   queueDrawer.open = false
   void Promise.all([queues.reload(), metrics.reload()])
+}
+
+function onQueueSavedAndBind(saved: QoSQueue): void {
+  queueDrawer.open = false
+  void Promise.all([queues.reload(), metrics.reload()])
+  openKeysDrawer(saved, 'keys')
 }
 
 function onKeysChanged(): void {

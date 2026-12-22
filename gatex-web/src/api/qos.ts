@@ -123,6 +123,7 @@ export interface QoSQueue {
   enabled: boolean
   is_default: boolean
   bound_key_count: number
+  bound_user_count?: number
   created_at: string
   updated_at: string
 }
@@ -143,6 +144,9 @@ export interface QoSBindableKey {
   queue_id: number | null
   queue_code: string
   queue_name: string
+  inherited_from_user?: boolean
+  user_queue_id?: number | null
+  user_queue_name?: string
   key_is_vip: boolean
   vip_granted_at?: string | null
   per_key_max_override?: number | null
@@ -152,6 +156,29 @@ export interface QoSBindableKey {
 
 export interface QoSKeyQuery {
   team_id?: number
+  queue_id?: number
+  unbound?: boolean
+  assignable_for_queue_id?: number
+  search?: string
+  page?: number
+  page_size?: number
+}
+
+export interface QoSBindableUser {
+  user_id: number
+  email: string
+  display_name: string
+  status: string
+  is_vip: boolean
+  teams: string[]
+  key_count: number
+  queue_id: number | null
+  queue_code: string
+  queue_name: string
+  is_default: boolean
+}
+
+export interface QoSUserQuery {
   queue_id?: number
   unbound?: boolean
   search?: string
@@ -515,11 +542,31 @@ export async function listQoSKeys(p: QoSKeyQuery = {}, signal?: AbortSignal): Pr
     team_id: p.team_id,
     queue_id: p.queue_id,
     unbound: p.unbound ? '1' : undefined,
+    assignable_for_queue_id: p.assignable_for_queue_id,
     search: p.search?.trim() || undefined,
     page: p.page,
     page_size: p.page_size
   })
   return (await http.get<PaginatedResponse<QoSBindableKey>>(`${Q}/keys`, { params, signal })).data
+}
+
+export async function bindQoSQueueUsers(id: number, userIds: number[], mode: 'add' | 'replace' = 'add'): Promise<void> {
+  await http.post(`${Q}/queues/${id}/users`, { user_ids: userIds, mode })
+}
+
+export async function unbindQoSQueueUser(id: number, userId: number): Promise<void> {
+  await http.delete(`${Q}/queues/${id}/users/${userId}`)
+}
+
+export async function listQoSUsers(p: QoSUserQuery = {}, signal?: AbortSignal): Promise<PaginatedResponse<QoSBindableUser>> {
+  const params = clean({
+    queue_id: p.queue_id,
+    unbound: p.unbound ? '1' : undefined,
+    search: p.search?.trim() || undefined,
+    page: p.page,
+    page_size: p.page_size
+  })
+  return (await http.get<PaginatedResponse<QoSBindableUser>>(`${Q}/users`, { params, signal })).data
 }
 
 export async function listQoSTemplates(signal?: AbortSignal): Promise<QoSTemplate[]> {

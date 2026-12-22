@@ -116,41 +116,59 @@
           inputmode="numeric"
           data-test="tpl-max-pct"
         />
-        <div class="sm:col-span-2">
+      </section>
+
+      <section class="rounded-lg border border-border bg-surface-2/40" data-test="tpl-advanced-section">
+        <button
+          type="button"
+          class="flex w-full items-center justify-between px-4 py-2.5 text-left text-body font-medium text-fg"
+          :aria-expanded="advancedOpen"
+          data-test="tpl-advanced-toggle"
+          @click="advancedOpen = !advancedOpen"
+        >
+          <span>{{ t('qos.drawer.advancedSection') }}</span>
+          <span class="inline-flex items-center gap-1 text-caption text-fg-muted">
+            {{ advancedOpen ? t('qos.drawer.collapseAdvanced') : t('qos.drawer.expandAdvanced') }}
+            <GxIcon name="chevronDown" size="14px" :class="['transition-transform', advancedOpen && 'rotate-180']" />
+          </span>
+        </button>
+        <div v-show="advancedOpen" class="grid grid-cols-1 gap-x-4 gap-y-4 border-t border-border p-4 sm:grid-cols-2">
+          <div class="sm:col-span-2">
+            <GxInput
+              id="tpl-per-user"
+              v-model="form.default_per_user_max"
+              :label="t('qos.drawer.perUserMax')"
+              :hint="t('qos.drawer.perUserMaxHint')"
+              :error="msg('default_per_user_max')"
+              inputmode="numeric"
+              data-test="tpl-per-user"
+            />
+          </div>
           <GxInput
-            id="tpl-per-user"
-            v-model="form.default_per_user_max"
-            :label="t('qos.drawer.perUserMax')"
-            :hint="t('qos.drawer.perUserMaxHint')"
-            :error="msg('default_per_user_max')"
+            id="tpl-isl"
+            v-model="form.default_profile_isl"
+            :label="t('qos.drawer.profileISL')"
+            :error="msg('default_profile_isl')"
             inputmode="numeric"
-            data-test="tpl-per-user"
+            data-test="tpl-isl"
+          />
+          <GxInput
+            id="tpl-osl"
+            v-model="form.default_profile_osl"
+            :label="t('qos.drawer.profileOSL')"
+            :error="msg('default_profile_osl')"
+            inputmode="numeric"
+            data-test="tpl-osl"
+          />
+          <GxInput
+            id="tpl-cache"
+            v-model="form.default_profile_cache_hit_pct"
+            :label="t('qos.drawer.profileCacheHit')"
+            :error="msg('default_profile_cache_hit_pct')"
+            inputmode="numeric"
+            data-test="tpl-cache"
           />
         </div>
-        <GxInput
-          id="tpl-isl"
-          v-model="form.default_profile_isl"
-          :label="t('qos.drawer.profileISL')"
-          :error="msg('default_profile_isl')"
-          inputmode="numeric"
-          data-test="tpl-isl"
-        />
-        <GxInput
-          id="tpl-osl"
-          v-model="form.default_profile_osl"
-          :label="t('qos.drawer.profileOSL')"
-          :error="msg('default_profile_osl')"
-          inputmode="numeric"
-          data-test="tpl-osl"
-        />
-        <GxInput
-          id="tpl-cache"
-          v-model="form.default_profile_cache_hit_pct"
-          :label="t('qos.drawer.profileCacheHit')"
-          :error="msg('default_profile_cache_hit_pct')"
-          inputmode="numeric"
-          data-test="tpl-cache"
-        />
       </section>
     </form>
 
@@ -190,6 +208,7 @@ import {
 import type { RoutingPolicy } from '@/api/routingPolicies'
 import { GxAlert, GxButton, GxConfirmDialog, GxDrawer, GxInput, GxSelect, GxTextArea, useToast } from '@/components/base'
 import { Segmented } from '@/components/house'
+import { GxIcon } from '@/components/icons'
 
 interface Props {
   show: boolean
@@ -262,6 +281,7 @@ let initial = ''
 const errors = ref<Record<string, string>>({})
 const submitting = ref(false)
 const confirmDiscard = ref(false)
+const advancedOpen = ref(false)
 
 const priorityOptions = computed(() => QOS_PRIORITIES.map((p) => ({ value: p, label: t('qos.priorityLabel', { n: p }) })))
 const overflowOptions = computed(() => QOS_OVERFLOW_MODES.map((m) => ({ value: m, label: t(`qos.overflow.${m}`) })))
@@ -286,6 +306,7 @@ function reset(next: TplForm): void {
   initial = snapshot()
   errors.value = {}
   confirmDiscard.value = false
+  advancedOpen.value = Boolean(props.editing && (props.editing.default_per_user_max ?? 0) > 0)
 }
 
 watch(
@@ -347,6 +368,9 @@ async function submit(): Promise<void> {
   const e = validate()
   if (Object.keys(e).length) {
     errors.value = e
+    if (['default_per_user_max', 'default_profile_isl', 'default_profile_osl', 'default_profile_cache_hit_pct'].some((k) => k in e)) {
+      advancedOpen.value = true
+    }
     return
   }
   const waitSec = isInt(form.default_max_wait_seconds, QOS_LIMITS.minWaitSeconds, QOS_LIMITS.maxWaitSeconds)

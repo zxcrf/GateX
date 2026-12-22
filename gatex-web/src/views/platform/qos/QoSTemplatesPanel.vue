@@ -24,16 +24,6 @@
             <span class="tabular-nums text-fg">{{ row.default_min_pct }}% ~ {{ row.default_max_pct }}%</span>
           </template>
 
-          <template #cell-profile="{ row }">
-            <span class="text-caption text-fg-muted">{{
-              t('qos.templates.profileFmt', {
-                isl: row.default_profile_isl,
-                osl: row.default_profile_osl,
-                cache: row.default_profile_cache_hit_pct
-              })
-            }}</span>
-          </template>
-
           <template #cell-policy="{ row }">
             <span class="text-fg">{{ policyLabel(row as QoSTemplate) }}</span>
           </template>
@@ -52,16 +42,6 @@
         </GxDataTable>
       </div>
     </RowActionsProvider>
-
-    <section class="space-y-3" data-test="qos-rules-cards">
-      <h3 class="text-body font-medium text-fg">{{ t('qos.templates.rulesTitle') }}</h3>
-      <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
-        <article v-for="n in [1, 2, 3, 4]" :key="n" class="gx-card space-y-1.5 p-4">
-          <h4 class="font-medium text-fg">{{ t(`qos.templates.rule${n}Title`) }}</h4>
-          <p class="text-caption leading-relaxed text-fg-muted">{{ t(`qos.templates.rule${n}Desc`, { defaultName: resolvedDefaultQueueName }) }}</p>
-        </article>
-      </div>
-    </section>
 
     <QoSTemplateDrawer :show="drawer.open" :editing="drawer.target" :policies="policies" @close="drawer.open = false" @saved="onSaved" />
   </div>
@@ -90,13 +70,11 @@ const emit = defineEmits<{ (e: 'reload'): void }>()
 
 const { t } = useI18n()
 const toast = useToast()
-const resolvedDefaultQueueName = computed(() => props.defaultQueueName || t('qos.defaultTag'))
 
 const columns = computed<Column[]>(() => [
   { key: 'template', label: t('qos.templates.col.template') },
   { key: 'defaults', label: t('qos.templates.col.defaults') },
   { key: 'quota', label: t('qos.templates.col.quota') },
-  { key: 'profile', label: t('qos.templates.col.profile') },
   { key: 'policy', label: t('qos.templates.col.policy') },
   { key: 'actions', label: t('qos.templates.col.actions') }
 ])

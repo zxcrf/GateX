@@ -51,9 +51,9 @@ describe('QoSPanoramaView', () => {
     expect($('[data-test=panorama-expand-providers]')).toBeNull()
 
     const kpiTitles = $$('[data-test=panorama-kpis] [data-test=stat-title]').map((el) => el.textContent!.trim())
-    expect(kpiTitles).toEqual(['上游物理并发（在途 / 上限）', '当前排队请求', '高负载 / 排队模型', '今日溢出 / 拒载'])
+    expect(kpiTitles).toEqual(['上游物理并发（执行中 / 上限）', '当前排队请求', '高负载 / 排队模型', '今日切备源 / 拒载'])
     expect($$('[data-test=panorama-kpis] [data-test=stat-sub]')[3]!.textContent).toContain('今日全集群累计')
-    expect($$('[data-test=panorama-kpis] [data-test=stat-sub]')[3]!.textContent).toContain('忙拒')
+    expect($$('[data-test=panorama-kpis] [data-test=stat-sub]')[3]!.textContent).toContain('快拒/超限')
 
     expect($('[data-test=panorama-col-queues]')!.textContent).toContain('资源队列')
     expect($('[data-test=panorama-col-queues]')!.textContent).toContain('未接管')

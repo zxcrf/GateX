@@ -17,6 +17,7 @@ import {
   isQoSBillingMultiplier,
   normalizeQueueCode,
   type QoSBindableKey,
+  type QoSBindableUser,
   type QoSGlobalMode,
   type QoSMetricsSnapshot,
   type QoSModelCapacityDetail,
@@ -272,6 +273,8 @@ let settings: QoSSettings = { global_mode: 'off', updated_at: ago(10) }
 let templates: QoSTemplate[] = seedTemplates()
 let queues: QoSQueue[] = seedQueues()
 let userVIPs = new Map<number, { is_vip: boolean; vip_granted_at: string | null }>()
+/** User-level default queue bindings (empty on seed so legacy key counts stay deterministic). */
+let userBindings = new Map<number, number>()
 /** null until a QoS route touches key bindings, matching rateData.ts so resetMockState() does not shift userData.keysOf() IDs. */
 let keyBindings: Map<number, KeyBindingState> | null = null
 interface MockOverrideEntry {
@@ -285,6 +288,7 @@ let seq = { queue: 20, tpl: 20 }
 
 function initSeeds(): void {
   userVIPs = new Map([[2, { is_vip: true, vip_granted_at: ago(3) }]])
+  userBindings = new Map()
   keyBindings = null
   modelOverrides = new Map()
 }
@@ -381,7 +385,12 @@ function allBindableKeys(): QoSBindableKey[] {
       for (const k of keysOf(mem.member_id)) {
         const b = kb.get(k.id)
         const activeQ = b?.queue_id ? qById.get(b.queue_id) : undefined
-        const resolvedQ = activeQ && activeQ.enabled ? activeQ : defQ
+        const hasEnabledKeyQ = !!(activeQ && activeQ.enabled)
+        const uqid = userBindings.get(person.id)
+        const activeUserQ = uqid ? qById.get(uqid) : undefined
+        const hasEnabledUserQ = !!(activeUserQ && activeUserQ.enabled)
+        const inheritedFromUser = !hasEnabledKeyQ && hasEnabledUserQ
+        const resolvedQ = hasEnabledKeyQ ? activeQ : hasEnabledUserQ ? activeUserQ : defQ
         const pol = b?.routing_policy_id ? pols.find((p) => p.id === b.routing_policy_id) : undefined
         out.push({
           api_key_id: k.id,
@@ -396,9 +405,12 @@ function allBindableKeys(): QoSBindableKey[] {
           user_email: person.email,
           user_display_name: person.display_name,
           user_is_vip: uv.is_vip,
-          queue_id: activeQ && activeQ.enabled ? activeQ.id : null,
+          queue_id: hasEnabledKeyQ ? activeQ!.id : hasEnabledUserQ ? activeUserQ!.id : null,
           queue_code: resolvedQ?.code ?? 'default',
           queue_name: resolvedQ?.name ?? 'default 默认队列',
+          inherited_from_user: inheritedFromUser,
+          user_queue_id: hasEnabledUserQ ? activeUserQ!.id : null,
+          user_queue_name: hasEnabledUserQ ? activeUserQ!.name : '',
           key_is_vip: b?.is_vip ?? false,
           vip_granted_at: b?.vip_granted_at ?? null,
           per_key_max_override: b?.per_key_max_override ?? null,
@@ -411,19 +423,58 @@ function allBindableKeys(): QoSBindableKey[] {
   return out.sort((a, b) => b.api_key_id - a.api_key_id)
 }
 
+function allBindableUsers(): QoSBindableUser[] {
+  const qById = new Map(queues.map((q) => [q.id, q]))
+  const defQ = queues.find((q) => q.is_default)
+  const out: QoSBindableUser[] = []
+  for (const p of mockPersons()) {
+    const uv = getMockUserVIP(p.id)
+    const seedP = people.find((x) => x.id === p.id)
+    const teamNames = [...new Set((seedP?.members ?? []).map((m) => seedTeams[m.team_id]?.name).filter((x): x is string => !!x))].sort()
+    const keyCount = (seedP?.members ?? []).reduce((sum, m) => sum + keysOf(m.member_id).length, 0)
+    const uqid = userBindings.get(p.id)
+    const activeQ = uqid ? qById.get(uqid) : undefined
+    const hasEnabled = !!(activeQ && activeQ.enabled)
+    const resolvedQ = hasEnabled ? activeQ : defQ
+    out.push({
+      user_id: p.id,
+      email: p.email,
+      display_name: p.display_name,
+      status: p.status,
+      is_vip: uv.is_vip,
+      teams: teamNames,
+      key_count: keyCount,
+      queue_id: resolvedQ?.id ?? null,
+      queue_code: resolvedQ?.code ?? 'default',
+      queue_name: resolvedQ?.name ?? 'default 默认队列',
+      is_default: !hasEnabled || !!activeQ?.is_default
+    })
+  }
+  return out.sort((a, b) => b.user_id - a.user_id)
+}
+
 function enrichQueue(q: QoSQueue): QoSQueue {
   const pols = mockRoutingPolicies()
   const p = q.routing_policy_id ? pols.find((x) => x.id === q.routing_policy_id) : undefined
   const tpl = q.template_id ? templates.find((x) => x.id === q.template_id) : undefined
   const keys = allBindableKeys()
   const count = q.is_default ? keys.filter((k) => k.queue_id === null || k.queue_id === q.id).length : keys.filter((k) => k.queue_id === q.id).length
+  const users = allBindableUsers()
+  const userCount = q.is_default
+    ? users.filter((u) => {
+        const bound = userBindings.get(u.user_id)
+        const bq = bound ? queues.find((x) => x.id === bound) : undefined
+        return bound === undefined || bound === q.id || (bq !== undefined && !bq.enabled)
+      }).length
+    : users.filter((u) => userBindings.get(u.user_id) === q.id).length
   return {
     ...q,
     template_code: tpl?.code ?? '',
     template_name: tpl?.name ?? '',
     routing_policy_code: p?.code ?? '',
     routing_policy_name: p?.name ?? '',
-    bound_key_count: count
+    bound_key_count: count,
+    bound_user_count: userCount
   }
 }
 
@@ -600,6 +651,7 @@ export function qosRoutes(ctx: QoSCtx): Record<string, Handler> {
     ctx.fail(400, 'GATEX_QOS_INVALID_INPUT', `invalid ${field}: ${reason}`, { field, reason })
   const firstId = (c: Req, seg: string): number => Number(new RegExp(`/${seg}/(\\d+)`).exec(String(c.url ?? ''))?.[1])
   const secondKeyId = (c: Req): number => Number(/\/keys\/(\d+)/.exec(String(c.url ?? ''))?.[1])
+  const secondUserId = (c: Req): number => Number(/\/users\/(\d+)/.exec(String(c.url ?? ''))?.[1])
   const q = (c: Req) => (c.params ?? {}) as Record<string, unknown>
 
   const checkPolicy = (pid: number | null): void => {
@@ -914,6 +966,9 @@ export function qosRoutes(ctx: QoSCtx): Record<string, Handler> {
       ensureKeyBindings().forEach((b) => {
         if (b.queue_id === id) b.queue_id = null
       })
+      userBindings.forEach((qid, uid) => {
+        if (qid === id) userBindings.delete(uid)
+      })
       modelOverrides.forEach((m) => m.delete(id))
       rebalanceDefault()
       syncPolicyRefsToRoutingMock()
@@ -966,10 +1021,18 @@ export function qosRoutes(ctx: QoSCtx): Record<string, Handler> {
       const search = str(p.search).toLowerCase()
       const teamId = p.team_id !== undefined && p.team_id !== '' ? Number(p.team_id) : 0
       const unbound = p.unbound === '1' || p.unbound === 'true'
+      const assignableFor = p.assignable_for_queue_id !== undefined && p.assignable_for_queue_id !== '' ? Number(p.assignable_for_queue_id) : 0
       const queueId = p.queue_id !== undefined && p.queue_id !== '' ? Number(p.queue_id) : null
+      const kb = ensureKeyBindings()
       let items = allBindableKeys()
       if (teamId > 0) items = items.filter((k) => k.team_id === teamId)
-      if (unbound) {
+      if (unbound && assignableFor > 0) {
+        items = items.filter((k) => {
+          const explicit = kb.get(k.api_key_id)?.queue_id ?? null
+          const eq = explicit ? queues.find((x) => x.id === explicit && x.enabled) : undefined
+          return !eq || eq.id !== assignableFor
+        })
+      } else if (unbound) {
         const defId = queues.find((x) => x.is_default)?.id
         items = items.filter((k) => k.queue_id === null || (defId !== undefined && k.queue_id === defId))
       } else if (queueId === 0) items = items.filter((k) => k.queue_id === null)
@@ -978,6 +1041,63 @@ export function qosRoutes(ctx: QoSCtx): Record<string, Handler> {
         items = items.filter((k) =>
           [k.key_name, k.masked_key, k.user_display_name, k.user_email, k.team_name].some((s) => s.toLowerCase().includes(search))
         )
+      }
+      const page = Math.max(1, Number(p.page) || 1)
+      const pageSize = Math.min(100, Math.max(1, Number(p.page_size) || 20))
+      return {
+        items: items.slice((page - 1) * pageSize, page * pageSize),
+        total: items.length,
+        page,
+        page_size: pageSize,
+        pages: Math.max(1, Math.ceil(items.length / pageSize))
+      }
+    },
+    'POST /gatex/admin/qos/queues/:id/users': (c, raw) => {
+      admin(c)
+      const qid = firstId(c, 'queues')
+      const target = queues.find((x) => x.id === qid)
+      if (!target) ctx.fail(404, 'GATEX_QOS_QUEUE_NOT_FOUND', 'qos queue not found')
+      if (!target!.enabled) invalid('queue_id', 'cannot assign users to disabled queue')
+      const b = isObject(raw) ? raw : {}
+      const mode = str(b.mode || 'add').toLowerCase()
+      if (mode !== 'add' && mode !== 'replace') invalid('mode', 'must be add or replace')
+      const userIDs = Array.isArray(b.user_ids) ? b.user_ids.map(Number) : []
+      const known = new Set(mockPersons().map((u) => u.id))
+      for (const uid of userIDs) {
+        if (!known.has(uid)) ctx.fail(404, 'GATEX_QOS_USER_NOT_FOUND', 'user not found')
+      }
+      if (mode === 'replace') {
+        userBindings.forEach((v, k) => {
+          if (v === qid) userBindings.delete(k)
+        })
+      }
+      for (const uid of userIDs) {
+        userBindings.set(uid, qid)
+      }
+      return { bound: true }
+    },
+    'DELETE /gatex/admin/qos/queues/:id/users/:id': (c) => {
+      admin(c)
+      const qid = firstId(c, 'queues')
+      const uid = secondUserId(c)
+      if (!queues.some((x) => x.id === qid)) ctx.fail(404, 'GATEX_QOS_QUEUE_NOT_FOUND', 'qos queue not found')
+      if (userBindings.get(uid) === qid) userBindings.delete(uid)
+      return { unbound: true }
+    },
+    'GET /gatex/admin/qos/users': (c) => {
+      admin(c)
+      const p = q(c)
+      const search = str(p.search).toLowerCase()
+      const unbound = p.unbound === '1' || p.unbound === 'true'
+      const queueId = p.queue_id !== undefined && p.queue_id !== '' ? Number(p.queue_id) : null
+      let items = allBindableUsers()
+      if (unbound) {
+        items = items.filter((u) => u.is_default)
+      } else if (queueId !== null && queueId > 0) {
+        items = items.filter((u) => userBindings.get(u.user_id) === queueId)
+      }
+      if (search) {
+        items = items.filter((u) => [u.display_name, u.email, ...u.teams].some((s) => s.toLowerCase().includes(search)))
       }
       const page = Math.max(1, Number(p.page) || 1)
       const pageSize = Math.min(100, Math.max(1, Number(p.page_size) || 20))

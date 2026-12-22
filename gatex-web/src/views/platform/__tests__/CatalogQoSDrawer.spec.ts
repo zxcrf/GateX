@@ -143,7 +143,7 @@ describe('CatalogQoSDrawer', () => {
     click($('[data-test=cq-override-toggle]'))
     await waitFor(() => !!$('[data-test=cq-wd-mode-3]'))
     expect($('[data-test=cq-wd-mode-2]')).toBeNull()
-    await pickOption('cq-wd-mode-3', '固定人数')
+    await pickOption('cq-wd-mode-3', '固定请求数')
     await waitFor(() => !!$('[data-test=cq-wd-val-3]'))
     setInput($<HTMLInputElement>('[data-test=cq-wd-val-3]')!, '7')
     await waitFor(() => !!$('[data-test=cq-preview-wait-3]')?.textContent?.includes('7'))
