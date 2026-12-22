@@ -160,6 +160,7 @@ export default {
     basicSection: '基础信息与服务等级',
     queueOverflowSection: '满额处理方式',
     quotaSection: '并发配额分配',
+    quotaRemainingBadge: '剩余可配 {n}%',
     advancedSection: '高级设置',
     advancedSummaryHints: '排队深度 · 限流上限 · 调度策略',
     advancedCustomizedCount: '已自定义 {n} 项',
@@ -392,6 +393,7 @@ export default {
       { scene: '日常办公 / 通用问答', priority: 'P3', reserve: '剩余兜底（自动承接）', wait: '中等 10s → 429', billing: '1.0x 标准' },
       { scene: '离线质检 / 批量跑测', priority: 'P4', reserve: '0%~10%（可借用）', wait: '不排队（快速拒载）', billing: '0.5x 经济' }
     ],
+    scenarioNote: '注：除上述常用档位外，新建或编辑队列时均支持 0.10–10.00 自定义计费倍率（最多两位小数），仅用于成本分账，不影响调度优先级。',
     principles: [
       {
         title: '1. 保底分盘、闲时借用与高峰回补',

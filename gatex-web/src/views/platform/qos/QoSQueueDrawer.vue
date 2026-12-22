@@ -92,8 +92,8 @@
               data-test="qos-name"
             />
             <div>
-              <div class="mb-1.5 flex items-center gap-1">
-                <label for="qos-code" class="gx-form-label !mb-0">
+              <div class="flex items-center pb-2">
+                <label for="qos-code" class="gx-form-label !pb-0">
                   <span class="mr-1 text-danger-500" aria-hidden="true">*</span>{{ t('qos.drawer.code') }}
                 </label>
                 <GxTooltip :content="editing ? t('qos.drawer.queueCodeEditHint') : t('qos.drawer.queueCodeHint')" width-class="w-72">
@@ -113,8 +113,8 @@
               />
             </div>
             <div>
-              <div class="mb-1.5 flex items-center gap-1">
-                <span class="gx-form-label !mb-0">{{ t('qos.drawer.priority') }}</span>
+              <div class="flex items-center pb-2">
+                <span class="gx-form-label !pb-0">{{ t('qos.drawer.priority') }}</span>
                 <GxTooltip :content="t('qos.drawer.priorityHint')" width-class="w-64">
                   <template #trigger>
                     <GxIcon name="question" size="14px" class="cursor-help text-tertiary transition-colors hover:text-brand-500" />
@@ -141,9 +141,9 @@
               </div>
               <p v-if="msg('priority')" class="gx-form-error">{{ msg('priority') }}</p>
             </div>
-            <div class="space-y-2">
-              <div class="mb-1.5 flex items-center gap-1">
-                <span class="gx-form-label !mb-0">{{ t('qos.drawer.billingMultiplier') }}</span>
+            <div>
+              <div class="flex items-center pb-2">
+                <span class="gx-form-label !pb-0">{{ t('qos.drawer.billingMultiplier') }}</span>
                 <GxTooltip :content="t('qos.drawer.billingMultiplierHint')" width-class="w-72">
                   <template #trigger>
                     <GxIcon name="question" size="14px" class="cursor-help text-tertiary transition-colors hover:text-brand-500" />
@@ -186,6 +186,7 @@
                 v-if="customBilling"
                 id="qos-billing-custom"
                 v-model="form.billing_multiplier"
+                class="mt-2"
                 inputmode="decimal"
                 :placeholder="t('qos.drawer.billingCustomPlaceholder')"
                 :hint="t('qos.drawer.billingCustomHint')"
@@ -205,7 +206,7 @@
         <DrawerSection :title="t('qos.drawer.quotaSection')">
           <template #extra>
             <span v-if="!editing?.is_default" class="text-caption tabular-nums text-fg-muted">
-              {{ remainingMinPct }}%
+              {{ t('qos.drawer.quotaRemainingBadge', { n: remainingMinPct }) }}
             </span>
           </template>
           <div class="space-y-4">
@@ -221,8 +222,8 @@
                 data-test="qos-min-pct"
               />
               <div>
-                <div class="mb-1.5 flex items-center gap-1">
-                  <label for="qos-max-pct" class="gx-form-label !mb-0">{{ t('qos.drawer.maxPct') }}</label>
+                <div class="flex items-center pb-2">
+                  <label for="qos-max-pct" class="gx-form-label !pb-0">{{ t('qos.drawer.maxPct') }}</label>
                   <GxTooltip :content="t('qos.drawer.maxPctHint')" width-class="w-64">
                     <template #trigger>
                       <GxIcon name="question" size="14px" class="cursor-help text-tertiary transition-colors hover:text-brand-500" />
@@ -305,8 +306,8 @@
 
             <div v-else class="space-y-3">
               <div>
-                <div class="mb-1.5 flex items-center gap-1">
-                  <label for="qos-wait" class="gx-form-label !mb-0">{{ t('qos.drawer.maxWaitSeconds') }}</label>
+                <div class="flex items-center pb-2">
+                  <label for="qos-wait" class="gx-form-label !pb-0">{{ t('qos.drawer.maxWaitSeconds') }}</label>
                   <GxTooltip :content="t('qos.drawer.maxWaitHint')" width-class="w-72">
                     <template #trigger>
                       <GxIcon name="question" size="14px" class="cursor-help text-tertiary transition-colors hover:text-brand-500" />
@@ -362,8 +363,8 @@
               data-test="qos-wait-depth-block"
             >
               <div class="flex flex-wrap items-center justify-between gap-2">
-                <div class="flex items-center gap-1">
-                  <span class="gx-form-label !mb-0">{{ t('qos.drawer.waitDepthMode') }}</span>
+                <div class="flex items-center">
+                  <span class="gx-form-label !pb-0">{{ t('qos.drawer.waitDepthMode') }}</span>
                   <GxTooltip :content="form.wait_depth_mode === 'fixed' ? t('qos.drawer.waitDepthHintFixed') : t('qos.drawer.waitDepthHintPct')" width-class="w-64">
                     <template #trigger>
                       <GxIcon name="question" size="14px" class="cursor-help text-tertiary transition-colors hover:text-brand-500" />
@@ -402,8 +403,8 @@
             <!-- Per-Key & Per-User caps -->
             <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div>
-                <div class="mb-1.5 flex items-center gap-1">
-                  <label for="qos-per-key" class="gx-form-label !mb-0">{{ t('qos.drawer.perKeyMax') }}</label>
+                <div class="flex items-center pb-2">
+                  <label for="qos-per-key" class="gx-form-label !pb-0">{{ t('qos.drawer.perKeyMax') }}</label>
                   <GxTooltip :content="t('qos.drawer.perKeyMaxHint')" width-class="w-64">
                     <template #trigger>
                       <GxIcon name="question" size="14px" class="cursor-help text-tertiary transition-colors hover:text-brand-500" />
@@ -419,8 +420,8 @@
                 />
               </div>
               <div>
-                <div class="mb-1.5 flex items-center gap-1">
-                  <label for="qos-per-user" class="gx-form-label !mb-0">{{ t('qos.drawer.perUserMax') }}</label>
+                <div class="flex items-center pb-2">
+                  <label for="qos-per-user" class="gx-form-label !pb-0">{{ t('qos.drawer.perUserMax') }}</label>
                   <GxTooltip :content="t('qos.drawer.perUserMaxHint')" width-class="w-64">
                     <template #trigger>
                       <GxIcon name="question" size="14px" class="cursor-help text-tertiary transition-colors hover:text-brand-500" />
@@ -462,8 +463,8 @@
             <!-- Group tag & description -->
             <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div>
-                <div class="mb-1.5 flex items-center gap-1">
-                  <label for="qos-group-tag" class="gx-form-label !mb-0">{{ t('qos.drawer.groupTag') }}</label>
+                <div class="flex items-center pb-2">
+                  <label for="qos-group-tag" class="gx-form-label !pb-0">{{ t('qos.drawer.groupTag') }}</label>
                   <GxTooltip :content="t('qos.drawer.groupTagHint')" width-class="w-64">
                     <template #trigger>
                       <GxIcon name="question" size="14px" class="cursor-help text-tertiary transition-colors hover:text-brand-500" />
@@ -534,7 +535,7 @@
               <span :class="['text-caption font-semibold', simInverted ? 'text-danger-700' : 'text-brand-700']">
                 {{ t('qos.drawer.simTitle') }}
               </span>
-              <div class="w-56 max-w-full">
+              <div class="w-64 max-w-full">
                 <GxSelect
                   id="qos-sim-model"
                   v-model="simModelKey"
@@ -561,10 +562,10 @@
           <template v-else>
             <p class="mt-1.5 text-caption leading-relaxed text-fg" data-test="qos-sim-text">
               <template v-if="simSummary.unlimited">
-                当前样本模型不限并发上限，请求直通上游；按 <strong class="font-semibold tabular-nums text-brand-700">{{ simSummary.billing }}</strong> 计费。
+                当前样本模型不限并发上限，请求直通上游；按 <strong class="whitespace-nowrap font-semibold tabular-nums text-brand-700">{{ simSummary.billing }}</strong> 计费。
               </template>
               <template v-else>
-                保底 <strong class="font-semibold tabular-nums text-brand-700">{{ simSummary.min }} 个并发</strong>（{{ simSummary.reserve }}），闲时最多用到 <strong class="font-semibold tabular-nums text-brand-700">{{ simSummary.max }} 个并发</strong>；<template v-if="simSummary.waitMode === 'fail_fast'">不排队，满额直接返回 429</template><template v-else-if="simSummary.waitMode === 'none'">不排队（深度 0），满额直接处理</template><template v-else>满载最多排 <strong class="font-semibold tabular-nums text-brand-700">{{ simSummary.depth }} 个请求</strong> 等 <strong class="font-semibold tabular-nums text-brand-700">{{ simSummary.sec }} 秒</strong>，{{ simSummary.overflow }}</template>；按 <strong class="font-semibold tabular-nums text-brand-700">{{ simSummary.billing }}</strong> 计费。
+                保底 <strong class="whitespace-nowrap font-semibold tabular-nums text-brand-700">{{ simSummary.min }} 个并发</strong>（{{ simSummary.reserve }}），闲时最多用到 <strong class="whitespace-nowrap font-semibold tabular-nums text-brand-700">{{ simSummary.max }} 个并发</strong>；<template v-if="simSummary.waitMode === 'fail_fast'">不排队，满额直接返回 429</template><template v-else-if="simSummary.waitMode === 'none'">不排队（深度 0），满额直接处理</template><template v-else>满载最多排 <strong class="whitespace-nowrap font-semibold tabular-nums text-brand-700">{{ simSummary.depth }} 个请求</strong> 等 <strong class="whitespace-nowrap font-semibold tabular-nums text-brand-700">{{ simSummary.sec }} 秒</strong>，{{ simSummary.overflow }}</template>；按 <strong class="whitespace-nowrap font-semibold tabular-nums text-brand-700">{{ simSummary.billing }}</strong> 计费。
               </template>
             </p>
             <p v-if="activeSimSample.overrideEnabled" class="mt-1 text-caption text-warning-700" data-test="qos-sim-override-notice">

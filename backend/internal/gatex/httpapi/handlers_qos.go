@@ -94,7 +94,7 @@ type qosQueueCreateReq struct {
 	Enabled         *bool   `json:"enabled"`
 	APIKeyIDs       []int64 `json:"api_key_ids"`
 
-	// BillingMultiplier: 0.5 | 1.0 | 1.5; omitted means 1.0.
+	// BillingMultiplier: 0.10..10.00 (up to 2 decimal places); omitted means 1.0.
 	BillingMultiplier *float64 `json:"billing_multiplier"`
 }
 
@@ -147,7 +147,7 @@ type qosQueueUpdateReq struct {
 	ProfileOSL      int     `json:"profile_osl"`
 	ProfileCacheHit int     `json:"profile_cache_hit_pct"`
 
-	// BillingMultiplier: 0.5 | 1.0 | 1.5; omitted keeps the queue's current one.
+	// BillingMultiplier: 0.10..10.00 (up to 2 decimal places); omitted keeps the queue's current one.
 	BillingMultiplier *float64 `json:"billing_multiplier"`
 }
 

@@ -67,6 +67,7 @@
               </tbody>
             </table>
           </div>
+          <p class="text-caption text-fg-muted" data-test="qos-guide-scenario-note">{{ t('qos.guide.scenarioNote') }}</p>
         </section>
       </div>
 

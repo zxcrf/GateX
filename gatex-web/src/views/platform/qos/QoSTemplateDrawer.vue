@@ -18,17 +18,27 @@
           maxlength="100"
           data-test="tpl-name"
         />
-        <GxInput
-          id="tpl-code"
-          v-model="form.code"
-          :label="t('qos.drawer.code')"
-          :placeholder="t('qos.drawer.codePlaceholder')"
-          :hint="t('qos.drawer.codeHint')"
-          :error="msg('code')"
-          required
-          maxlength="64"
-          data-test="tpl-code"
-        />
+        <div>
+          <div class="flex items-center pb-2">
+            <label for="tpl-code" class="gx-form-label !pb-0">
+              <span class="mr-1 text-danger-500" aria-hidden="true">*</span>{{ t('qos.drawer.code') }}
+            </label>
+            <GxTooltip :content="t('qos.drawer.codeHint')" width-class="w-72">
+              <template #trigger>
+                <GxIcon name="question" size="14px" class="cursor-help text-tertiary transition-colors hover:text-brand-500" />
+              </template>
+            </GxTooltip>
+          </div>
+          <GxInput
+            id="tpl-code"
+            v-model="form.code"
+            :placeholder="t('qos.drawer.codePlaceholder')"
+            :error="msg('code')"
+            required
+            maxlength="64"
+            data-test="tpl-code"
+          />
+        </div>
         <div class="sm:col-span-2">
           <GxTextArea
             id="tpl-desc"
@@ -44,8 +54,25 @@
       <section class="space-y-4 border-t border-border pt-4" data-test="tpl-queue-overflow-section">
         <div class="grid grid-cols-1 gap-x-4 gap-y-4 sm:grid-cols-2">
           <div>
-            <label for="tpl-priority" class="gx-form-label">{{ t('qos.drawer.priority') }}</label>
-            <GxSelect id="tpl-priority" v-model="form.default_priority" :options="priorityOptions" data-test="tpl-priority" />
+            <span class="gx-form-label">{{ t('qos.drawer.priority') }}</span>
+            <div class="grid grid-cols-4 gap-1.5" role="group" :aria-label="t('qos.drawer.priority')" data-test="tpl-priority">
+              <button
+                v-for="p in QOS_PRIORITIES"
+                :key="p"
+                type="button"
+                :data-value="String(p)"
+                :aria-pressed="form.default_priority === p"
+                :class="[
+                  'h-ctl rounded-md border text-body tabular-nums transition-colors',
+                  form.default_priority === p
+                    ? 'border-brand-600 bg-brand-50 font-semibold text-brand-700'
+                    : 'border-border bg-surface text-fg-muted hover:border-brand-400 hover:text-fg'
+                ]"
+                @click="form.default_priority = p"
+              >
+                {{ t('qos.priorityLabel', { n: p }) }}
+              </button>
+            </div>
             <p v-if="msg('default_priority')" class="gx-form-error">{{ msg('default_priority') }}</p>
           </div>
           <div>
@@ -55,9 +82,15 @@
         </div>
 
         <div>
-          <label for="tpl-overflow" class="gx-form-label">{{ t('qos.drawer.overflowMode') }}</label>
+          <div class="flex items-center pb-2">
+            <label for="tpl-overflow" class="gx-form-label !pb-0">{{ t('qos.drawer.overflowMode') }}</label>
+            <GxTooltip :content="t('qos.drawer.overflowHint')" width-class="w-72">
+              <template #trigger>
+                <GxIcon name="question" size="14px" class="cursor-help text-tertiary transition-colors hover:text-brand-500" />
+              </template>
+            </GxTooltip>
+          </div>
           <GxSelect id="tpl-overflow" v-model="form.default_overflow_mode" :options="overflowOptions" data-test="tpl-overflow" />
-          <p class="gx-form-help">{{ t('qos.drawer.overflowHint') }}</p>
         </div>
 
         <GxAlert v-if="form.default_overflow_mode === 'fail_fast'" type="info" data-test="tpl-failfast-note">
@@ -145,11 +178,17 @@
         </button>
         <div v-show="advancedOpen" class="grid grid-cols-1 gap-x-4 gap-y-4 border-t border-border p-4 sm:grid-cols-2">
           <div class="sm:col-span-2">
+            <div class="flex items-center pb-2">
+              <label for="tpl-per-user" class="gx-form-label !pb-0">{{ t('qos.drawer.perUserMax') }}</label>
+              <GxTooltip :content="t('qos.drawer.perUserMaxHint')" width-class="w-72">
+                <template #trigger>
+                  <GxIcon name="question" size="14px" class="cursor-help text-tertiary transition-colors hover:text-brand-500" />
+                </template>
+              </GxTooltip>
+            </div>
             <GxInput
               id="tpl-per-user"
               v-model="form.default_per_user_max"
-              :label="t('qos.drawer.perUserMax')"
-              :hint="t('qos.drawer.perUserMaxHint')"
               :error="msg('default_per_user_max')"
               inputmode="numeric"
               data-test="tpl-per-user"
@@ -217,7 +256,7 @@ import {
   type QoSWaitDepthMode
 } from '@/api/qos'
 import type { RoutingPolicy } from '@/api/routingPolicies'
-import { GxAlert, GxButton, GxConfirmDialog, GxDrawer, GxInput, GxSelect, GxTextArea, useToast } from '@/components/base'
+import { GxAlert, GxButton, GxConfirmDialog, GxDrawer, GxInput, GxSelect, GxTextArea, GxTooltip, useToast } from '@/components/base'
 import { GxIcon } from '@/components/icons'
 
 interface Props {
@@ -293,7 +332,6 @@ const submitting = ref(false)
 const confirmDiscard = ref(false)
 const advancedOpen = ref(false)
 
-const priorityOptions = computed(() => QOS_PRIORITIES.map((p) => ({ value: p, label: t('qos.priorityLabel', { n: p }) })))
 const overflowOptions = computed(() => QOS_OVERFLOW_MODES.map((m) => ({ value: m, label: t(`qos.overflow.${m}`) })))
 const waitDepthModeOptions = computed<Array<{ value: QoSWaitDepthMode; label: string }>>(() => [
   { value: 'pct', label: t('qos.drawer.waitDepthPct') },
