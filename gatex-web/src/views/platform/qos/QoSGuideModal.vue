@@ -2,7 +2,7 @@
   <GxModal
     :show="show"
     :title="t('qos.guide.title')"
-    :width="760"
+    size="xl"
     @close="emit('close')"
   >
     <div class="space-y-4" data-test="qos-guide-modal">

@@ -181,6 +181,7 @@ export interface QoSBindableUser {
 export interface QoSUserQuery {
   queue_id?: number
   unbound?: boolean
+  assignable_for_queue_id?: number
   search?: string
   page?: number
   page_size?: number
@@ -562,6 +563,7 @@ export async function listQoSUsers(p: QoSUserQuery = {}, signal?: AbortSignal): 
   const params = clean({
     queue_id: p.queue_id,
     unbound: p.unbound ? '1' : undefined,
+    assignable_for_queue_id: p.assignable_for_queue_id,
     search: p.search?.trim() || undefined,
     page: p.page,
     page_size: p.page_size

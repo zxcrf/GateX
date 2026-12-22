@@ -1036,7 +1036,13 @@ export function qosRoutes(ctx: QoSCtx): Record<string, Handler> {
         const defId = queues.find((x) => x.is_default)?.id
         items = items.filter((k) => k.queue_id === null || (defId !== undefined && k.queue_id === defId))
       } else if (queueId === 0) items = items.filter((k) => k.queue_id === null)
-      else if (queueId !== null && queueId > 0) items = items.filter((k) => k.queue_id === queueId)
+      else if (queueId !== null && queueId > 0) {
+        items = items.filter((k) => {
+          const explicit = kb.get(k.api_key_id)?.queue_id ?? null
+          if (explicit === queueId) return true
+          return !!(k.inherited_from_user && k.queue_id === queueId)
+        })
+      }
       if (search) {
         items = items.filter((k) =>
           [k.key_name, k.masked_key, k.user_display_name, k.user_email, k.team_name].some((s) => s.toLowerCase().includes(search))
@@ -1089,9 +1095,12 @@ export function qosRoutes(ctx: QoSCtx): Record<string, Handler> {
       const p = q(c)
       const search = str(p.search).toLowerCase()
       const unbound = p.unbound === '1' || p.unbound === 'true'
+      const assignableFor = p.assignable_for_queue_id !== undefined && p.assignable_for_queue_id !== '' ? Number(p.assignable_for_queue_id) : 0
       const queueId = p.queue_id !== undefined && p.queue_id !== '' ? Number(p.queue_id) : null
       let items = allBindableUsers()
-      if (unbound) {
+      if (assignableFor > 0) {
+        items = items.filter((u) => userBindings.get(u.user_id) !== assignableFor)
+      } else if (unbound) {
         items = items.filter((u) => u.is_default)
       } else if (queueId !== null && queueId > 0) {
         items = items.filter((u) => userBindings.get(u.user_id) === queueId)

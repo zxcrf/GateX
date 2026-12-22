@@ -181,6 +181,7 @@ export default {
     codeHint: '以小写字母开头，2–64 位（a-z、0-9、下划线或连字符），保存前可用于路由标识',
     queueCodePlaceholder: '例如 Tier 1',
     queueCodeHint: '以字母开头，2–64 位，可含大小写字母、数字、空格、下划线或连字符（如 Tier 1）；保存后仅作标识，修改编码不影响已绑定的 Key 或用户',
+    queueCodeEditHint: '修改编码仅影响后续新请求与对账记录，历史账单仍保留原编码，不影响已绑定的 Key 或用户。',
     groupTag: '归属部门 / 业务分组（可选）',
     groupTagPlaceholder: '例如 研发部、客服中心',
     groupTagHint: '仅用于分类筛选与对账标签，不影响并发调度算法（最多 64 字）',
@@ -210,11 +211,11 @@ export default {
         desc: '队满或超时后，自动切入同模型备用渠道承接。'
       },
       fail_fast: {
-        title: '直接 429',
-        desc: '不排队（快速拒载），名额不足立刻返回 429。'
+        title: '不排队（快速拒载）',
+        desc: '名额不足时不进入等待队列，立刻返回 429 由调用方重试。'
       }
     },
-    overflowHint: '选择「直接 429」时满额不排队立刻返回 429；选「队满/超时切备源」在队满或超时后切入同模型备源；选「排队等待」则进入等待队列。如需主用变慢时提前切备源，请在「调度策略」中开启慢响应自动溢出。',
+    overflowHint: '选择「不排队（快速拒载）」时满额不排队立刻返回 429；选「队满/超时切备源」在队满或超时后切入同模型备源；选「排队等待」则进入等待队列。如需主用变慢时提前切备源，请在「调度策略」中开启慢响应自动溢出。',
     overflowFallbackGuide: '需在「模型目录 → 编辑模型 → 兜底策略 → 1. 同模型弹性兜底」中添加备用渠道（且渠道并发上限需 > 0）后才可切入。',
     overflowCatalogLink: '去模型目录配置备源',
     routingPolicy: '关联调度策略',
@@ -222,6 +223,11 @@ export default {
     routingPolicyGlobalDefault: '沿用全平台默认调度策略',
     policySummaryTitle: '当前策略能力预览',
     policyViewLink: '查看调度策略 ↗',
+    policyModeDefault: '会话缓存亲和',
+    policyModeTtft: '首字最快优先',
+    policyModeTpot: '输出吞吐优先',
+    policyModeWeight: '权重分流',
+    policyCapFallback: '允许兜底回退',
     policyCapRegion: '区域隔离硬过滤',
     policyCapVip: 'VIP 高速通道',
     policyCapSlow: '慢响应自动溢出',
@@ -256,10 +262,12 @@ export default {
     simTitle: '效果试算',
     simSampleUnlimited: '不限并发',
     simCapSuffix: '（封顶 {n}）',
+    simOverrideSuffix: '（已单独覆写）',
+    simOverrideNotice: '该模型已在模型目录单独覆写并发比例，本页修改全局比例不会覆盖该模型的独立配比。',
     simAdjustWaitDepth: '调整排队深度',
     simErrorInverted: '最高并发上限（{max}%）不能低于保底比例（{min}%），请调整后再保存。',
     simUnlimitedText: '当前样本模型不限并发上限，请求直通上游；按 {billing} 计费。',
-    simLine: '保底 {min} 路（{reserve}），闲时最多用到 {max} 路；{waitText}；按 {billing} 计费。',
+    simLine: '保底 {min} 个并发（{reserve}），闲时最多用到 {max} 个并发；{waitText}；按 {billing} 计费。',
     simReserveHard: '闲时不借出',
     simReserveSoft: '闲时可借出',
     simWaitFailFast: '不排队，满额直接返回 429',
@@ -290,6 +298,7 @@ export default {
     colKeyCap: '单 Key 并发覆写',
     colVip: 'VIP 优先',
     inheritedTag: '来自用户绑定',
+    inheritedActionHint: '按用户继承',
     inheritedTooltip: '该 Key 未单独绑定队列，当前继承自所属用户的默认队列「{name}」',
     keyCapInherit: '沿用队列（{n}）',
     keyCapInheritUser: '按用户继承（{n}）',
@@ -313,6 +322,7 @@ export default {
     unbind: '移出队列',
     unbindTitle: '移出队列',
     unbindMessage: '确定将「{name}」移出当前队列吗？移出后将自动回到所属用户的默认队列或兜底默认队列「{defaultName}」。',
+    unbindMessageToUserQueue: '确定将「{name}」移出当前队列吗？移出后将自动回退至所属用户的默认队列「{userQueueName}」。',
     empty: '该队列暂未绑定 API Key',
     emptyDefault: '当前没有归属兜底默认队列「{name}」的 API Key',
     addTitle: '添加 API Key · {name}',
@@ -369,7 +379,7 @@ export default {
       { scene: '在线客服 / 实时对话', priority: 'P1', reserve: '40%~50%（独占保底）', wait: '短等 5s → 切备源', billing: '1.5x 高优' },
       { scene: '智能体 / 工具调用', priority: 'P2', reserve: '20%~30%（可借用）', wait: '中长等 20s → 429', billing: '1.0x 标准' },
       { scene: '日常办公 / 通用问答', priority: 'P3', reserve: '剩余兜底（自动承接）', wait: '中等 10s → 429', billing: '1.0x 标准' },
-      { scene: '离线质检 / 批量跑测', priority: 'P4', reserve: '0%~10%（可借用）', wait: '不排队直接 429', billing: '0.5x 经济' }
+      { scene: '离线质检 / 批量跑测', priority: 'P4', reserve: '0%~10%（可借用）', wait: '不排队（快速拒载）', billing: '0.5x 经济' }
     ],
     principles: [
       {
@@ -378,7 +388,7 @@ export default {
       },
       {
         title: '2. 独占保底与小容量自适应保护',
-        desc: '开启「独占保底」的队列平时也不借出名额，适合极低延迟的核心在线业务。当某个模型可用总并发极小（如只剩 1 路）时，系统会自动软化独占限制，避免其他队列完全饿死。'
+        desc: '开启「独占保底」的队列平时也不借出名额，适合极低延迟的核心在线业务。当某个模型可用总并发极小（如只剩 1 个并发）时，系统会自动软化独占限制，避免其他队列完全饿死。'
       },
       {
         title: '3. 绑定优先级与 VIP 防饿死',
@@ -391,7 +401,7 @@ export default {
     ],
     troubleTitle: '常见 429 / 503 排查速查',
     troubles: [
-      { code: '队满 / 不排队 429', desc: '本队列当前并发已满且排队深度已满（或选择了「直接 429」）。可适当提高最高并发上限、开启排队等待或调高备源容量。' },
+      { code: '队满 / 不排队 429', desc: '本队列当前并发已满且排队深度已满（或选择了「不排队（快速拒载）」）。可适当提高最高并发上限、开启排队等待或调高备源容量。' },
       { code: '排队超时 429', desc: '请求等待超过了「最大排队等待秒数」。建议核对上游响应耗时、增加同模型备源，或调大该队列保底比例。' },
       { code: '单 Key / 单用户超限 429', desc: '该 Key 或该用户在本队列（含执行中 + 排队中）已达到并发上限。可在队列设置或「绑定管理」中调整对应上限。' },
       { code: '无可用容量 503', desc: '当前模型没有健康可用的主用渠道，请先前往「模型供应商」或「模型目录」排查上游节点健康与调度状态。' }

@@ -95,7 +95,7 @@
               v-model="form.code"
               :label="t('qos.drawer.code')"
               :placeholder="t('qos.drawer.queueCodePlaceholder')"
-              :hint="t('qos.drawer.queueCodeHint')"
+              :hint="editing ? t('qos.drawer.queueCodeEditHint') : t('qos.drawer.queueCodeHint')"
               :error="msg('code')"
               required
               maxlength="64"
@@ -381,55 +381,64 @@
           </div>
         </section>
       </form>
-
-      <!-- Live Effect Simulation Strip (sticky bottom inside drawer) -->
-      <div
-        :class="[
-          'sticky bottom-0 z-10 rounded-lg border px-3.5 py-2.5 shadow-sm',
-          simInverted ? 'border-danger-300 bg-danger-50' : 'border-border bg-surface'
-        ]"
-        data-test="qos-sim-strip"
-      >
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div class="flex flex-wrap items-center gap-2">
-            <span class="text-caption font-semibold text-fg">{{ t('qos.drawer.simTitle') }}</span>
-            <select
-              v-model="simModelKey"
-              class="rounded border border-border bg-surface-2 px-2 py-0.5 text-caption text-fg"
-              aria-label="Sample model"
-              data-test="qos-sim-model"
-            >
-              <option v-for="opt in simSampleOptions" :key="opt.key" :value="opt.key">{{ opt.label }}</option>
-            </select>
-          </div>
-          <button
-            v-if="form.overflow_mode !== 'fail_fast' && !simInverted"
-            type="button"
-            class="gx-link text-caption"
-            data-test="qos-sim-jump-wait-depth"
-            @click="jumpToWaitDepth"
-          >
-            {{ t('qos.drawer.simAdjustWaitDepth') }}
-          </button>
-        </div>
-        <p v-if="simInverted" class="mt-1.5 text-caption font-medium text-danger-700" data-test="qos-sim-error">
-          {{ t('qos.drawer.simErrorInverted', { max: simMaxPct, min: simMinPct }) }}
-        </p>
-        <p v-else class="mt-1.5 text-caption leading-relaxed text-fg-muted" data-test="qos-sim-text">
-          {{ simText }}
-        </p>
-      </div>
     </div>
 
     <template #footer>
-      <span class="mr-auto text-caption text-fg-muted">{{ t('qos.drawer.hotReloadHint') }}</span>
-      <GxButton @click="requestClose">{{ t('common.cancel') }}</GxButton>
-      <GxButton :variant="editing ? 'primary' : 'default'" :loading="submitting && !saveAndBindIntent" data-test="qos-save" @click="submit(false)">
-        {{ t('qos.drawer.save') }}
-      </GxButton>
-      <GxButton v-if="!editing" variant="primary" :loading="submitting && saveAndBindIntent" data-test="qos-save-and-bind" @click="submit(true)">
-        {{ t('qos.drawer.saveAndBind') }}
-      </GxButton>
+      <div class="w-full space-y-2.5">
+        <!-- Live Effect Simulation Strip (pinned cleanly inside drawer footer) -->
+        <div
+          :class="[
+            'rounded-lg border px-3.5 py-2.5',
+            simInverted ? 'border-danger-300 bg-danger-50' : 'border-border bg-surface-2/60'
+          ]"
+          data-test="qos-sim-strip"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-caption font-semibold text-fg">{{ t('qos.drawer.simTitle') }}</span>
+              <select
+                v-model="simModelKey"
+                class="rounded border border-border bg-surface px-2 py-0.5 text-caption text-fg"
+                aria-label="Sample model"
+                data-test="qos-sim-model"
+              >
+                <option v-for="opt in simSampleOptions" :key="opt.key" :value="opt.key">{{ opt.label }}</option>
+              </select>
+            </div>
+            <button
+              v-if="form.overflow_mode !== 'fail_fast' && !simInverted"
+              type="button"
+              class="gx-link text-caption"
+              data-test="qos-sim-jump-wait-depth"
+              @click="jumpToWaitDepth"
+            >
+              {{ t('qos.drawer.simAdjustWaitDepth') }}
+            </button>
+          </div>
+          <p v-if="simInverted" class="mt-1.5 text-caption font-medium text-danger-700" data-test="qos-sim-error">
+            {{ t('qos.drawer.simErrorInverted', { max: simMaxPct, min: simMinPct }) }}
+          </p>
+          <template v-else>
+            <p class="mt-1.5 text-caption leading-relaxed text-fg-muted" data-test="qos-sim-text">
+              {{ simText }}
+            </p>
+            <p v-if="activeSimSample.overrideEnabled" class="mt-1 text-caption text-warning-700" data-test="qos-sim-override-notice">
+              {{ t('qos.drawer.simOverrideNotice') }}
+            </p>
+          </template>
+        </div>
+
+        <div class="flex flex-wrap items-center justify-end gap-2">
+          <span class="mr-auto text-caption text-fg-muted">{{ t('qos.drawer.hotReloadHint') }}</span>
+          <GxButton @click="requestClose">{{ t('common.cancel') }}</GxButton>
+          <GxButton :variant="editing ? 'primary' : 'default'" :loading="submitting && !saveAndBindIntent" data-test="qos-save" @click="submit(false)">
+            {{ t('qos.drawer.save') }}
+          </GxButton>
+          <GxButton v-if="!editing" variant="primary" :loading="submitting && saveAndBindIntent" data-test="qos-save-and-bind" @click="submit(true)">
+            {{ t('qos.drawer.saveAndBind') }}
+          </GxButton>
+        </div>
+      </div>
     </template>
 
     <GxConfirmDialog
@@ -647,10 +656,19 @@ const selectedPolicyCaps = computed<Array<{ label: string; tone: 'brand' | 'warn
   const p = selectedPolicy.value
   if (!p) return []
   const out: Array<{ label: string; tone: 'brand' | 'warning' | 'success' | 'neutral' }> = []
+  const modeKey =
+    p.selection_mode === 'ttft'
+      ? 'qos.drawer.policyModeTtft'
+      : p.selection_mode === 'tpot'
+        ? 'qos.drawer.policyModeTpot'
+        : p.selection_mode === 'weight'
+          ? 'qos.drawer.policyModeWeight'
+          : 'qos.drawer.policyModeDefault'
+  out.push({ label: t(modeKey), tone: p.selection_mode === 'default' ? 'neutral' : 'brand' })
   if (p.sensitive_hard_filter_enabled) out.push({ label: t('qos.drawer.policyCapRegion'), tone: 'warning' })
   if (p.vip_fast_tier_enabled) out.push({ label: t('qos.drawer.policyCapVip'), tone: 'brand' })
   if (p.ttft_p99_fallback_enabled) out.push({ label: t('qos.drawer.policyCapSlow'), tone: 'success' })
-  if (out.length === 0) out.push({ label: t('qos.drawer.policyCapBalanced'), tone: 'neutral' })
+  if (p.model_fallback_enabled) out.push({ label: t('qos.drawer.policyCapFallback'), tone: 'neutral' })
   return out
 })
 
@@ -724,6 +742,7 @@ interface SimSample {
   label: string
   cm: number
   passthrough: boolean
+  overrideEnabled: boolean
 }
 
 const simSampleOptions = computed<SimSample[]>(() => {
@@ -732,14 +751,16 @@ const simSampleOptions = computed<SimSample[]>(() => {
   for (const m of props.models) {
     const cat = catByCode.get(m.model_code.toLowerCase())
     const cap = cat?.capped_cm ?? 0
+    const overrideEnabled = Boolean(cat?.qos_override_enabled)
     const capSuffix = cap > 0 ? t('qos.drawer.simCapSuffix', { n: cap }) : ''
+    const overrideSuffix = overrideEnabled ? t('qos.drawer.simOverrideSuffix') : ''
     const label = m.passthrough || m.effective_cm <= 0
-      ? `${m.model_code} · ${t('qos.drawer.simSampleUnlimited')}`
-      : `${m.model_code} · ${m.effective_cm}${capSuffix}`
-    out.push({ key: `m:${m.model_code}`, label, cm: m.effective_cm, passthrough: m.passthrough })
+      ? `${m.model_code} · ${t('qos.drawer.simSampleUnlimited')}${overrideSuffix}`
+      : `${m.model_code} · ${m.effective_cm}${capSuffix}${overrideSuffix}`
+    out.push({ key: `m:${m.model_code}`, label, cm: m.effective_cm, passthrough: m.passthrough, overrideEnabled })
   }
   if (out.length === 0) {
-    out.push({ key: 'std:20', label: '标准样本 · 20', cm: 20, passthrough: false })
+    out.push({ key: 'std:20', label: '标准样本 · 20', cm: 20, passthrough: false, overrideEnabled: false })
   }
   return out
 })

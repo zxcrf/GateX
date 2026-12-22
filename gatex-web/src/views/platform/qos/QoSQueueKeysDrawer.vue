@@ -2,7 +2,7 @@
   <GxDrawer
     :show="show"
     :title="queue ? t('qos.keysDrawer.title', { name: queue.name }) : ''"
-    :width="840"
+    :width="900"
     @close="emit('close')"
   >
     <div v-if="queue" class="space-y-4">
@@ -65,6 +65,7 @@
             :loading="loading && items.length === 0"
             row-key="api_key_id"
             :column-settings="false"
+            :sticky-actions-column="false"
             dense
           >
             <template #header-vip="{ column }">
@@ -79,7 +80,7 @@
             </template>
 
             <template #cell-key="{ row }">
-              <div class="min-w-0">
+              <div class="max-w-[190px] min-w-0">
                 <div class="flex min-w-0 flex-wrap items-center gap-1.5">
                   <span class="truncate font-medium text-fg">{{ row.key_name }}</span>
                   <GxTag v-if="row.key_is_vip" tone="brand" data-test="qos-key-vip-badge">
@@ -107,7 +108,7 @@
             </template>
 
             <template #cell-owner="{ row }">
-              <div class="min-w-0">
+              <div class="max-w-[190px] min-w-0">
                 <p class="truncate text-fg">{{ ownerTitle(row as QoSBindableKey) }} · {{ row.team_name }}</p>
                 <p v-if="row.user_display_name && row.user_display_name !== row.user_email" class="truncate text-caption text-fg-muted">
                   {{ row.user_email }}
@@ -196,7 +197,7 @@
 
             <template v-if="!isDefault" #cell-actions="{ row }">
               <GxButton
-                v-if="!row.inherited_from_user"
+                v-if="!row.inherited_from_user || isDisabled"
                 size="sm"
                 variant="text"
                 danger
@@ -206,7 +207,9 @@
               >
                 {{ t('qos.keysDrawer.unbind') }}
               </GxButton>
-              <span v-else class="text-caption text-fg-muted">—</span>
+              <span v-else class="whitespace-nowrap text-caption text-fg-muted" data-test="qos-key-inherited-action">
+                {{ t('qos.keysDrawer.inheritedActionHint') }}
+              </span>
             </template>
 
             <template #empty>
@@ -259,6 +262,7 @@
             :loading="usersLoading && userItems.length === 0"
             row-key="user_id"
             :column-settings="false"
+            :sticky-actions-column="false"
             dense
           >
             <template #cell-user="{ row }">
@@ -317,7 +321,13 @@
     <GxConfirmDialog
       :show="askingUnbind !== null"
       :title="t('qos.keysDrawer.unbindTitle')"
-      :message="askingUnbind ? t('qos.keysDrawer.unbindMessage', { name: askingUnbind.key_name, defaultName: resolvedDefaultQueueName }) : ''"
+      :message="
+        askingUnbind
+          ? askingUnbind.user_queue_id && askingUnbind.user_queue_name && askingUnbind.user_queue_id !== queue?.id
+            ? t('qos.keysDrawer.unbindMessageToUserQueue', { name: askingUnbind.key_name, userQueueName: askingUnbind.user_queue_name })
+            : t('qos.keysDrawer.unbindMessage', { name: askingUnbind.key_name, defaultName: resolvedDefaultQueueName })
+          : ''
+      "
       danger
       data-test="qos-unbind-confirm"
       @confirm="confirmUnbind"
@@ -339,7 +349,7 @@
     <GxModal
       :show="addOpen"
       :title="queue ? t('qos.keysDrawer.addTitle', { name: queue.name }) : ''"
-      :width="760"
+      size="xl"
       @close="addOpen = false"
     >
       <div class="space-y-3" data-test="qos-add-keys-modal">
@@ -373,7 +383,7 @@
             dense
           >
             <template #cell-key="{ row }">
-              <div class="min-w-0">
+              <div class="max-w-[190px] min-w-0">
                 <div class="flex items-center gap-1.5">
                   <span class="truncate font-medium text-fg">{{ row.key_name }}</span>
                   <GxTag v-if="row.inherited_from_user" tone="neutral">{{ t('qos.keysDrawer.inheritedTag') }}</GxTag>
@@ -414,7 +424,7 @@
     <GxModal
       :show="addUsersOpen"
       :title="queue ? t('qos.keysDrawer.users.addTitle', { name: queue.name }) : ''"
-      :width="720"
+      size="lg"
       @close="addUsersOpen = false"
     >
       <div class="space-y-3" data-test="qos-add-users-modal">
@@ -625,10 +635,10 @@ const columns = computed<Column[]>(() => {
   const cols: Column[] = [
     { key: 'key', label: t('qos.keysDrawer.colKey') },
     { key: 'owner', label: t('qos.keysDrawer.colOwner') },
-    { key: 'keyCap', label: t('qos.keysDrawer.colKeyCap'), width: 220 },
-    { key: 'vip', label: t('qos.keysDrawer.colVip'), width: 130 }
+    { key: 'keyCap', label: t('qos.keysDrawer.colKeyCap'), width: 204 },
+    { key: 'vip', label: t('qos.keysDrawer.colVip'), width: 108 }
   ]
-  if (!isDefault.value) cols.push({ key: 'actions', label: t('qos.keysDrawer.colActions'), width: 84 })
+  if (!isDefault.value) cols.push({ key: 'actions', label: t('qos.keysDrawer.colActions'), width: 92 })
   return cols
 })
 
@@ -883,13 +893,13 @@ async function loadAddUsers(): Promise<void> {
   addUsersError.value = null
   try {
     const res = await listQoSUsers({
+      assignable_for_queue_id: props.queue.id,
       search: addUsersAppliedSearch.value || undefined,
       page: addUsersPage.value,
       page_size: addPageSize
     })
     if (seq !== addUsersSeq) return
-    const qid = props.queue.id
-    addUserItems.value = (res.items ?? []).filter((u) => u.is_default || u.queue_id !== qid)
+    addUserItems.value = res.items ?? []
     addUsersTotal.value = res.total ?? 0
   } catch (err) {
     if (seq !== addUsersSeq) return

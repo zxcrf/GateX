@@ -88,9 +88,11 @@ describe('QoSQueuesView', () => {
     const text = $('[data-test=qos-guide-modal]')!.textContent!
     expect(text).toContain('保底分盘')
     expect(text).toContain('API Key 显式绑定 > 用户默认绑定 > 兜底默认队列')
-    for (const jargon of ['Redis', 'Nginx', 'Lua', 'ZSET', 'gatex_user_id', 'max_slots', 'Prefill', 'ISL', 'OSL']) {
+    for (const jargon of ['Redis', 'Nginx', 'Lua', 'ZSET', 'gatex_user_id', 'max_slots', 'Prefill', 'ISL', 'OSL', '直接 429']) {
       expect(text).not.toContain(jargon)
     }
+    expect(text).not.toContain('1 路')
+    expect($('.modal-content')!.getAttribute('style')).toContain('896px')
     click(btn('关闭', $('.modal-content')!))
     await waitFor(() => !$('[data-test=qos-guide-modal]'))
   })
@@ -239,6 +241,7 @@ describe('QoSQueuesView', () => {
     await waitFor(() => !!$('[data-test=qos-bound-users-table]'))
     click($('[data-test=qos-users-open-add]'))
     await waitFor(() => !!$('[data-test=qos-add-users-modal]') && $$('[data-test=qos-add-users-modal] tbody tr[data-row-id]').length > 0)
+    expect(cap.where('GET', '/gatex/admin/qos/users').some((r) => Number(r.params.assignable_for_queue_id) === 2)).toBe(true)
 
     setInput($<HTMLInputElement>('#qos-add-users-search')!, 'Alice')
     await waitFor(() => {
@@ -255,9 +258,10 @@ describe('QoSQueuesView', () => {
     expect(cap.where('POST', '/gatex/admin/qos/queues/2/users')[0].body).toEqual({ user_ids: [addedUserId], mode: 'add' })
     await waitFor(() => $$('[data-test=qos-bound-users-table] tbody tr[data-row-id]').length === 1)
 
-    // Switch back to Keys tab -> inherited keys show 来自用户绑定 tag
+    // Switch back to Keys tab -> inherited keys show 来自用户绑定 tag and 按用户继承 action hint
     click($('[data-test=qos-bindings-tabs] [data-value=keys]'))
     await waitFor(() => $$('[data-test=qos-bound-keys-table] [data-test=qos-key-inherited-badge]').length > 0)
+    expect($$('[data-test=qos-bound-keys-table] [data-test=qos-key-inherited-action]')[0].textContent!.trim()).toBe('按用户继承')
 
     // Unbind user cleanly
     click($('[data-test=qos-bindings-tabs] [data-value=users]'))
@@ -326,7 +330,11 @@ describe('QoSQueuesView', () => {
     setInput($<HTMLInputElement>('[data-test=qos-wait-depth-value]')!, '12')
     setInput($<HTMLInputElement>('#qos-per-user')!, '4')
     setInput($<HTMLInputElement>('#qos-group-tag')!, '研发部')
+    await pickOption('qos-policy', '极速低延迟策略（TTFT 优先）')
+    await waitFor(() => $('[data-test=qos-policy-summary]')!.textContent!.includes('首字最快优先'))
     expect($('[data-test=qos-policy-summary]')!.textContent).toContain('查看调度策略')
+    expect($('[data-test=qos-sim-text]')!.textContent).toContain('个并发')
+    expect($('[data-test=qos-sim-text]')!.textContent).not.toContain('路')
 
     click($('[data-test=qos-save]'))
     await waitFor(() => cap.where('POST', '/gatex/admin/qos/queues').length === 1)

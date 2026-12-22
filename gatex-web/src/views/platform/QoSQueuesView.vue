@@ -195,6 +195,7 @@
             :data="filteredQueueRows"
             :loading="queues.loading.value && queueRows.length === 0"
             row-key="id"
+            dense
             :row-class="(row) => (!row.enabled ? 'opacity-60' : undefined)"
           >
             <template #cell-queue="{ row }">
@@ -284,7 +285,7 @@
             </template>
 
             <template #cell-keys="{ row }">
-              <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <div class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                 <button
                   type="button"
                   class="gx-link whitespace-nowrap tabular-nums text-caption font-medium"
@@ -319,7 +320,7 @@
             </template>
 
             <template #cell-actions="{ row }">
-              <div class="flex items-center gap-1 whitespace-nowrap">
+              <div class="flex items-center gap-0.5 whitespace-nowrap">
                 <GxButton size="sm" variant="text" data-test="qos-action-edit" @click="openQueueForm(row as QoSQueue)">
                   {{ t('qos.edit') }}
                 </GxButton>
@@ -719,14 +720,14 @@ const BILLING_TONES: Record<QoSBillingTier, 'success' | 'neutral' | 'warning'> =
 
 const columns = computed<Column[]>(() => [
   { key: 'queue', label: t('qos.col.queue') },
-  { key: 'tierBilling', label: t('qos.col.tierBilling') },
+  { key: 'tierBilling', label: t('qos.col.tierBilling'), width: 132 },
   { key: 'quota', label: t('qos.col.quota') },
-  { key: 'live', label: t('qos.col.live') },
+  { key: 'live', label: t('qos.col.live'), width: 124 },
   { key: 'waitOverflow', label: t('qos.col.waitOverflow') },
   { key: 'policy', label: t('qos.col.policy'), defaultHidden: true },
-  { key: 'keys', label: t('qos.col.keys') },
-  { key: 'enabled', label: t('qos.col.enabled') },
-  { key: 'actions', label: t('qos.col.actions') }
+  { key: 'keys', label: t('qos.col.keys'), width: 128 },
+  { key: 'enabled', label: t('qos.col.enabled'), width: 76 },
+  { key: 'actions', label: t('qos.col.actions'), width: 148 }
 ])
 
 function requestToggleMode(nextEnabled: boolean): void {
