@@ -618,10 +618,13 @@ export function formatStage3View(s3: CallTraceStage3): Stage3View {
   const rank = s3.rank ?? 0
   const waitText = `${waitMs}ms${maxWaitMs > 0 ? ` / 上限 ${maxWaitMs}ms` : ''}${rank > 0 ? `（排队第 ${rank} 位）` : ''}`
   const multRaw = s3.billing_multiplier
-  const billingMultiplierText =
-    typeof multRaw === 'number' && Number.isFinite(multRaw) && multRaw > 0
-      ? `${multRaw.toFixed(1)}x${multRaw === 0.5 ? ' 经济' : multRaw === 1.5 ? ' 高优' : ' 标准'}`
-      : ''
+  const billingMultiplierText = (() => {
+    if (typeof multRaw !== 'number' || !Number.isFinite(multRaw) || multRaw <= 0) return ''
+    const r = Math.round(multRaw * 100) / 100
+    const num = Math.abs(r * 10 - Math.round(r * 10)) < 1e-6 ? `${r.toFixed(1)}x` : `${r.toFixed(2)}x`
+    const label = r === 0.5 ? '经济' : r === 1 ? '标准' : r === 1.5 ? '高优' : '自定义'
+    return `${num} ${label}`
+  })()
 
   let meter: Stage3MeterView | null = null
   if ((s3.queue_max_slots ?? 0) > 0 || (s3.pool_capacity ?? 0) > 0) {

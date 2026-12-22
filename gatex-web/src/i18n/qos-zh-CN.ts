@@ -96,7 +96,8 @@ export default {
   billingTier: {
     economy: '经济',
     standard: '标准',
-    premium: '高优'
+    premium: '高优',
+    custom: '自定义'
   },
   defaultTag: '兜底默认',
   disabledNoQuotaTag: '已停用不占额',
@@ -234,11 +235,15 @@ export default {
     policyCapBalanced: '通用均衡选路',
     policyEmptySummary: '沿用全平台默认策略：对同一模型的多个健康供应商按默认权重与亲和规则选路。',
     billingMultiplier: '计费倍率',
-    billingMultiplierHint: '请求按「模型标准价 × 倍率」计费：高优档更贵，经济档更优惠，用于区分不同服务等级成本。',
+    billingMultiplierHint: '请求按「模型标准价 × 倍率」计费，支持快捷档位或 0.10–10.00 自定义倍率（最多两位小数）；仅用于成本分账，不影响调度优先级。',
+    billingCustomLabel: '自定义',
+    billingCustomPlaceholder: '0.10 ~ 10.00，如 1.25',
+    billingCustomHint: '范围 0.10 ~ 10.00，最多两位小数',
     billingTierDesc: {
       economy: '经济档：适合离线批处理、可容忍排队的低优先业务，按标准价 0.5 倍计费',
       standard: '标准档：常规业务，按标准价计费',
-      premium: '高优档：适合实时交互、低延迟保障的核心业务，按标准价 1.5 倍计费'
+      premium: '高优档：适合实时交互、低延迟保障的核心业务，按标准价 1.5 倍计费',
+      custom: '自定义档：按填报倍率（0.10–10.00）计费，仅影响成本分账'
     },
     planningRefTitle: '容量规划参考（可选）',
     planningRefHint: '仅用于容量评估与调度提醒，不影响请求拦截或计费',
@@ -250,11 +255,12 @@ export default {
     profileLongInputWarning: '预估平均输入较长（≥16K Tokens）且最高并发上限超过 50%：长短上下文混跑时容易挤兑实时请求，建议适当调低上限或配合独占保底 / 独立节点部署。',
     minPct: '保底比例（%）',
     minPctHint: '保存后「{defaultName}」自动承接剩余 {afterDefault}%（当前可配 0 ~ {remain}%）。',
-    defaultMinLockedHint: '当前为兜底默认队列，自动吸收剩余保底配额（当前 {n}%），无需手工设定',
+    minPctShortHint: '可配 0 ~ {remain}%，默认队列自动承接剩余 {afterDefault}%',
+    defaultMinLockedHint: '兜底默认队列自动吸收剩余保底配额（当前 {n}%）',
     maxPct: '最高并发上限（含借用）',
     maxPctHint: '空闲时最多可借用其他队列余量至此比例。',
     hardReserve: '独占保底额度（闲时不借出）',
-    hardReserveHint: '开启后其他队列不可借用本队列的保底名额，适合核心实时业务保障低延迟',
+    hardReserveHint: '闲时不借给其他队列，适合低延迟核心在线业务',
     perKeyMax: '单 Key 并发上限（0 = 不限）',
     perKeyMaxHint: '单个 API Key 在本队列跨模型合计共享（包含执行中 + 排队中请求）；超限立刻返回 HTTP 429。',
     perUserMax: '单用户并发上限（0 = 不限）',
@@ -279,6 +285,11 @@ export default {
     simBillingEconomy: '0.5x 经济价',
     simBillingStandard: '1.0x 标准价',
     simBillingPremium: '1.5x 高优价',
+    simBillingCustom: '{mult} 自定义价',
+    simLabelReserve: '保底 {n} 个并发',
+    simLabelMax: '{n} 个并发',
+    simLabelQueue: '{n} 个请求',
+    simLabelWait: '{n} 秒',
     save: '保存队列',
     saveAndBind: '保存并去绑定',
     hotReloadHint: '保存后约数秒内全局生效',
@@ -288,7 +299,7 @@ export default {
     title: '绑定管理 · {name}',
     tabKeys: '按 API Key 绑定',
     tabUsers: '按用户绑定',
-    precedenceBanner: '生效优先级：API Key 显式绑定 > 用户默认绑定 > 兜底默认队列。若希望某位用户新建的所有 Key 都自动走本队列，请在「按用户绑定」中添加。',
+    precedenceBanner: '生效优先级：API Key 显式绑定 > 用户默认绑定 > 兜底默认队列（新 Key 自动继承所属用户队列）',
     defaultBanner: '未绑定到其他队列的 API Key 与用户自动归属当前兜底默认队列「{name}」；可在此搜索并直接开关 VIP 优先。',
     disabledBanner: '当前队列已停用，启用后才可添加绑定或调整 VIP 优先。',
     searchPlaceholder: '搜索用户姓名、邮箱、团队或 API Key',
@@ -669,6 +680,6 @@ export default {
     maxPctInvalid: '上限必须 >= 保底比例且 <= 100',
     nonNegInt: '请输入不小于 0 的整数',
     pctInvalid: '请输入 0–100 的整数',
-    billingMultiplierInvalid: '计费倍率只能为 0.5x、1.0x 或 1.5x'
+    billingMultiplierInvalid: '计费倍率需在 0.10 ~ 10.00 之间，最多支持两位小数'
   }
 }

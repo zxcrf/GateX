@@ -6,13 +6,20 @@
     @close="emit('close')"
   >
     <div class="space-y-4" data-test="qos-guide-modal">
-      <Segmented
-        v-model="tab"
-        :label="t('qos.guide.title')"
-        :options="tabOptions"
-        size="sm"
-        data-test="qos-guide-tabs"
-      />
+      <div role="tablist" class="gx-tabs gx-tabs-sm" :aria-label="t('qos.guide.title')" data-test="qos-guide-tabs">
+        <button
+          v-for="opt in tabOptions"
+          :key="opt.value"
+          type="button"
+          role="tab"
+          :aria-selected="tab === opt.value"
+          :data-value="opt.value"
+          :class="['gx-tab font-medium transition-colors', tab === opt.value && 'is-selected']"
+          @click="tab = opt.value"
+        >
+          {{ opt.label }}
+        </button>
+      </div>
 
       <div v-if="tab === 'setup'" class="space-y-4" data-test="qos-guide-setup">
         <GxAlert type="info">
@@ -103,7 +110,6 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { GxAlert, GxButton, GxModal, GxTag } from '@/components/base'
-import { Segmented } from '@/components/house'
 
 interface Props {
   show: boolean

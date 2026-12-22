@@ -682,8 +682,8 @@ export function qosRoutes(ctx: QoSCtx): Record<string, Handler> {
   }
   const billingMultiplier = (raw: unknown, current: number): number => {
     if (raw === undefined || raw === null) return current
-    if (!isQoSBillingMultiplier(raw)) invalid('billing_multiplier', 'must be 0.5, 1.0, or 1.5')
-    return raw as number
+    if (!isQoSBillingMultiplier(raw)) invalid('billing_multiplier', 'must be between 0.10 and 10.00 with at most 2 decimal places')
+    return Math.round((raw as number) * 100) / 100
   }
 
   return {

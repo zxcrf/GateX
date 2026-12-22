@@ -217,7 +217,7 @@
             <template #cell-tierBilling="{ row }">
               <div class="flex flex-wrap items-center gap-1.5">
                 <GxTag tone="brand" data-test="qos-row-priority">{{ t('qos.priorityLabel', { n: row.priority }) }}</GxTag>
-                <GxTag :tone="BILLING_TONES[billingTierOf(row.billing_multiplier)]" class="whitespace-nowrap tabular-nums" data-test="qos-row-billing">
+                <GxTag :tone="billingToneOf(row.billing_multiplier)" class="whitespace-nowrap tabular-nums" data-test="qos-row-billing">
                   {{ formatBillingMultiplier(row.billing_multiplier ?? QOS_DEFAULT_BILLING_MULTIPLIER) }} {{ t(`qos.billingTier.${billingTierOf(row.billing_multiplier)}`) }}
                 </GxTag>
               </div>
@@ -436,6 +436,7 @@ import { errorMessage } from '@/api/errors'
 import {
   QOS_DEFAULT_BILLING_MULTIPLIER,
   billingTierOf,
+  billingToneOf,
   deleteQoSQueue,
   formatBillingMultiplier,
   getQoSMetrics,
@@ -445,7 +446,6 @@ import {
   setQoSQueueStatus,
   updateQoSSettings,
   type QoSGlobalMode,
-  type QoSBillingTier,
   type QoSModelMetrics,
   type QoSQueue
 } from '@/api/qos'
@@ -714,9 +714,6 @@ const balanceSegments = computed(() => {
   }
   return out
 })
-
-/** Economy reads green (cheaper), premium amber (costlier), standard neutral. */
-const BILLING_TONES: Record<QoSBillingTier, 'success' | 'neutral' | 'warning'> = { economy: 'success', standard: 'neutral', premium: 'warning' }
 
 const columns = computed<Column[]>(() => [
   { key: 'queue', label: t('qos.col.queue') },

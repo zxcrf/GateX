@@ -124,6 +124,10 @@ describe('QoSQueuesView', () => {
     expect($$('[data-test=qos-preset-grid] button')).toHaveLength(4)
 
     // Pick agent preset -> applies defaults and enables simulation strip
+    const presetText = $('[data-test=qos-preset-grid]')!.textContent!
+    for (const emoji of ['⚡', '🧠', '💬', '📦']) expect(presetText).not.toContain(emoji)
+    click($('[data-test=qos-priority] [data-value="1"]'))
+    await waitFor(() => $('[data-test=qos-priority] [data-value="1"]')!.getAttribute('aria-pressed') === 'true')
     click($('[data-test=qos-preset-agent]'))
     await waitFor(() => $('[data-test=qos-preset-current]')!.textContent!.includes('Agent'))
 
@@ -165,7 +169,7 @@ describe('QoSQueuesView', () => {
     expect($('[data-test=qos-keys-precedence-banner]')).not.toBeNull()
   })
 
-  it('shows each queue billing multiplier and saves a new tier from the edit drawer', async () => {
+  it('shows each queue billing multiplier, supports custom multiplier validation/save/re-open, and updates table badge', async () => {
     await mount()
     const billingOf = (code: string) => rowOf(code).querySelector('[data-test=qos-row-billing]')!.textContent!.trim()
     expect(billingOf('realtime')).toBe('1.5x 高优')
@@ -182,6 +186,34 @@ describe('QoSQueuesView', () => {
     await waitFor(() => cap.where('PUT', '/gatex/admin/qos/queues/1').length === 1)
     expect(cap.where('PUT', '/gatex/admin/qos/queues/1')[0].body).toMatchObject({ billing_multiplier: 1.5 })
     await waitFor(() => billingOf('default') === '1.5x 高优')
+
+    // Switch to custom multiplier: validate bounds & decimals, then save 1.25
+    click(rowEdit('default'))
+    await waitFor(() => !!$('[data-test=qos-billing-multiplier]'))
+    click(tier('custom'))
+    await waitFor(() => !!$('[data-test=qos-billing-custom]'))
+    setInput($<HTMLInputElement>('[data-test=qos-billing-custom]')!, '0.05')
+    click($('[data-test=qos-save]'))
+    await waitFor(() => !!$('.drawer-panel')!.textContent!.includes('0.10 ~ 10.00'))
+    expect(cap.where('PUT', '/gatex/admin/qos/queues/1')).toHaveLength(1)
+
+    setInput($<HTMLInputElement>('[data-test=qos-billing-custom]')!, '1.234')
+    click($('[data-test=qos-save]'))
+    await waitFor(() => !!$('.drawer-panel')!.textContent!.includes('最多支持两位小数'))
+    expect(cap.where('PUT', '/gatex/admin/qos/queues/1')).toHaveLength(1)
+
+    setInput($<HTMLInputElement>('[data-test=qos-billing-custom]')!, '1.25')
+    await waitFor(() => $('[data-test=qos-sim-text]')!.textContent!.includes('1.25x 自定义价'))
+    click($('[data-test=qos-save]'))
+    await waitFor(() => cap.where('PUT', '/gatex/admin/qos/queues/1').length === 2)
+    expect(cap.where('PUT', '/gatex/admin/qos/queues/1')[1].body).toMatchObject({ billing_multiplier: 1.25 })
+    await waitFor(() => billingOf('default') === '1.25x 自定义')
+
+    // Re-opening edit drawer auto-activates custom input with stored value
+    click(rowEdit('default'))
+    await waitFor(() => !!$('[data-test=qos-billing-custom]'))
+    expect(tier('custom').getAttribute('aria-pressed')).toBe('true')
+    expect($<HTMLInputElement>('[data-test=qos-billing-custom]')!.value).toBe('1.25')
   })
 
   it('saves a queue code keeping case ("Tier 1") and rejects case-only duplicates', async () => {
@@ -234,6 +266,8 @@ describe('QoSQueuesView', () => {
     click(rowBind('realtime'))
     await waitFor(() => $$('[data-test=qos-bound-keys-table] tbody tr[data-row-id]').length === 1)
     expect($('[data-test=qos-keys-precedence-banner]')).not.toBeNull()
+    expect($('[data-test=qos-keys-vip-note]')).toBeNull()
+    expect($('[data-test=qos-bindings-tabs]')!.className).toContain('gx-tabs')
     expect($('[data-test=qos-bound-keys-table] tbody tr[data-row-id]')!.getAttribute('data-row-id')).toBe('1001')
 
     // Switch to Users tab and add a user

@@ -76,13 +76,24 @@
             />
             <div class="space-y-2">
               <span class="gx-form-label block">{{ t('qos.drawer.waitDepthMode') }}</span>
-              <Segmented
-                v-model="form.default_wait_depth_mode"
-                :label="t('qos.drawer.waitDepthMode')"
-                :options="waitDepthModeOptions"
-                size="sm"
-                data-test="tpl-wait-depth-mode"
-              />
+              <div class="grid grid-cols-2 gap-1.5" role="group" :aria-label="t('qos.drawer.waitDepthMode')" data-test="tpl-wait-depth-mode">
+                <button
+                  v-for="opt in waitDepthModeOptions"
+                  :key="opt.value"
+                  type="button"
+                  :data-value="opt.value"
+                  :aria-pressed="form.default_wait_depth_mode === opt.value"
+                  :class="[
+                    'h-ctl rounded-md border px-2 text-caption transition-colors',
+                    form.default_wait_depth_mode === opt.value
+                      ? 'border-brand-600 bg-brand-50 font-semibold text-brand-700'
+                      : 'border-border bg-surface text-fg-muted hover:border-brand-400 hover:text-fg'
+                  ]"
+                  @click="form.default_wait_depth_mode = opt.value"
+                >
+                  {{ opt.label }}
+                </button>
+              </div>
               <GxInput
                 id="tpl-wait-depth-value"
                 v-model="form.default_wait_depth_value"
@@ -207,7 +218,6 @@ import {
 } from '@/api/qos'
 import type { RoutingPolicy } from '@/api/routingPolicies'
 import { GxAlert, GxButton, GxConfirmDialog, GxDrawer, GxInput, GxSelect, GxTextArea, useToast } from '@/components/base'
-import { Segmented } from '@/components/house'
 import { GxIcon } from '@/components/icons'
 
 interface Props {

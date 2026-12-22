@@ -6,6 +6,22 @@
     @close="emit('close')"
   >
     <div v-if="queue" class="space-y-4">
+      <div role="tablist" class="gx-tabs gx-tabs-sm" :aria-label="t('qos.keysDrawer.title', { name: queue.name })" data-test="qos-bindings-tabs">
+        <button
+          v-for="tab in tabOptions"
+          :key="tab.value"
+          type="button"
+          role="tab"
+          :aria-selected="activeTab === tab.value"
+          :data-value="tab.value"
+          :class="['gx-tab inline-flex items-center gap-1.5 font-medium transition-colors', activeTab === tab.value && 'is-selected']"
+          @click="activeTab = tab.value"
+        >
+          <span>{{ tab.label }}</span>
+          <span class="text-caption font-normal tabular-nums text-fg-muted">({{ tab.count }})</span>
+        </button>
+      </div>
+
       <GxAlert v-if="isDisabled" type="warning" data-test="qos-keys-disabled-banner">
         {{ t('qos.keysDrawer.disabledBanner') }}
       </GxAlert>
@@ -15,14 +31,6 @@
       <GxAlert v-else type="info" data-test="qos-keys-precedence-banner">
         {{ t('qos.keysDrawer.precedenceBanner') }}
       </GxAlert>
-
-      <Segmented
-        v-model="activeTab"
-        :label="t('qos.keysDrawer.title', { name: queue.name })"
-        :options="tabOptions"
-        size="sm"
-        data-test="qos-bindings-tabs"
-      />
 
       <!-- ==================== TAB 1: API KEYS ==================== -->
       <template v-if="activeTab === 'keys'">
@@ -47,10 +55,6 @@
             {{ t('qos.keysDrawer.addKeys') }}
           </GxButton>
         </div>
-
-        <p class="text-caption text-fg-muted" data-test="qos-keys-vip-note">
-          {{ t('qos.keysDrawer.vipNote') }}
-        </p>
 
         <div
           class="space-y-3"
@@ -530,7 +534,7 @@ import {
   useToast,
   type Column
 } from '@/components/base'
-import { Segmented, TableEmpty } from '@/components/house'
+import { TableEmpty } from '@/components/house'
 import { GxIcon } from '@/components/icons'
 
 interface Props {
@@ -551,9 +555,9 @@ const isDefault = computed(() => Boolean(props.queue?.is_default))
 const isDisabled = computed(() => Boolean(props.queue && !props.queue.enabled))
 const resolvedDefaultQueueName = computed(() => props.defaultQueueName || t('qos.defaultTag'))
 
-const tabOptions = computed<Array<{ value: 'keys' | 'users'; label: string }>>(() => [
-  { value: 'keys', label: t('qos.keysDrawer.tabKeys') },
-  { value: 'users', label: t('qos.keysDrawer.tabUsers') }
+const tabOptions = computed<Array<{ value: 'keys' | 'users'; label: string; count: number }>>(() => [
+  { value: 'keys', label: t('qos.keysDrawer.tabKeys'), count: props.queue?.bound_key_count ?? 0 },
+  { value: 'users', label: t('qos.keysDrawer.tabUsers'), count: props.queue?.bound_user_count ?? 0 }
 ])
 
 const ownerTitle = (row: QoSBindableKey): string => row.user_display_name || row.user_email

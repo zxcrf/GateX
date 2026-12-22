@@ -434,6 +434,8 @@ describe('callTraceFormat backward compatibility & v2 mapping', () => {
       ['rejected_fail_fast', 1.5, '满额快速拒载（429）', '1.5x 高优'],
       ['rejected_l1_key_limit', 1, '单 Key 并发达上限（429）', '1.0x 标准'],
       ['rejected_l1_user_limit', 0.5, '单用户并发达上限（429）', '0.5x 经济'],
+      ['rejected_fail_fast', 1.25, '满额快速拒载（429）', '1.25x 自定义'],
+      ['rejected_fail_fast', 2, '满额快速拒载（429）', '2.0x 自定义'],
       ['shadow_fail_fast', undefined, '观察模式命中阈值（未拦截）', ''],
       ['shadow_user_would_block', 1.5, '观察模式命中阈值（未拦截）', '1.5x 高优']
     ]

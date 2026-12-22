@@ -4,6 +4,7 @@
     :title="editing ? t('qos.drawer.editTitle', { name: editing.name }) : t('qos.drawer.createTitle')"
     :width="720"
     :close-on-click-outside="false"
+    canvas
     @close="requestClose"
   >
     <div class="flex min-h-0 flex-col gap-4">
@@ -41,12 +42,12 @@
               :data-test="`qos-preset-${tpl.code}`"
               @click="applyTemplate(tpl)"
             >
-              <div class="flex items-center gap-1.5 font-medium text-fg">
-                <span aria-hidden="true">{{ presetIcon(tpl.code) }}</span>
-                <span class="truncate text-body">{{ tpl.name }}</span>
+              <div class="flex min-w-0 items-center gap-1.5">
+                <GxTag tone="brand" class="shrink-0">{{ t('qos.priorityLabel', { n: tpl.default_priority }) }}</GxTag>
+                <span class="truncate text-body font-semibold text-fg">{{ tpl.name }}</span>
               </div>
-              <p class="mt-1 text-caption font-medium tabular-nums text-brand-600">{{ presetMeta(tpl) }}</p>
-              <p v-if="tpl.description" class="mt-1 line-clamp-2 text-caption leading-snug text-fg-muted">{{ tpl.description }}</p>
+              <p class="mt-1.5 text-caption font-medium tabular-nums text-brand-600">{{ presetMeta(tpl) }}</p>
+              <p v-if="tpl.description" class="mt-1 truncate text-caption text-tertiary" :title="tpl.description">{{ tpl.description }}</p>
             </button>
           </div>
 
@@ -90,34 +91,112 @@
               maxlength="100"
               data-test="qos-name"
             />
-            <GxInput
-              id="qos-code"
-              v-model="form.code"
-              :label="t('qos.drawer.code')"
-              :placeholder="t('qos.drawer.queueCodePlaceholder')"
-              :hint="editing ? t('qos.drawer.queueCodeEditHint') : t('qos.drawer.queueCodeHint')"
-              :error="msg('code')"
-              required
-              maxlength="64"
-              data-test="qos-code"
-            />
             <div>
-              <label for="qos-priority" class="gx-form-label">{{ t('qos.drawer.priority') }}</label>
-              <GxSelect id="qos-priority" v-model="form.priority" :options="priorityOptions" data-test="qos-priority" />
-              <p class="gx-form-help">{{ t('qos.drawer.priorityHint') }}</p>
-              <p v-if="msg('priority')" class="gx-form-error">{{ msg('priority') }}</p>
+              <div class="mb-1.5 flex items-center gap-1">
+                <label for="qos-code" class="gx-form-label !mb-0">
+                  <span class="mr-1 text-danger-500" aria-hidden="true">*</span>{{ t('qos.drawer.code') }}
+                </label>
+                <GxTooltip :content="editing ? t('qos.drawer.queueCodeEditHint') : t('qos.drawer.queueCodeHint')" width-class="w-72">
+                  <template #trigger>
+                    <GxIcon name="question" size="14px" class="cursor-help text-tertiary transition-colors hover:text-brand-500" />
+                  </template>
+                </GxTooltip>
+              </div>
+              <GxInput
+                id="qos-code"
+                v-model="form.code"
+                :placeholder="t('qos.drawer.queueCodePlaceholder')"
+                :error="msg('code')"
+                required
+                maxlength="64"
+                data-test="qos-code"
+              />
             </div>
             <div>
-              <span class="gx-form-label block">{{ t('qos.drawer.billingMultiplier') }}</span>
-              <Segmented
+              <div class="mb-1.5 flex items-center gap-1">
+                <span class="gx-form-label !mb-0">{{ t('qos.drawer.priority') }}</span>
+                <GxTooltip :content="t('qos.drawer.priorityHint')" width-class="w-64">
+                  <template #trigger>
+                    <GxIcon name="question" size="14px" class="cursor-help text-tertiary transition-colors hover:text-brand-500" />
+                  </template>
+                </GxTooltip>
+              </div>
+              <div class="grid grid-cols-4 gap-1.5" role="group" :aria-label="t('qos.drawer.priority')" data-test="qos-priority">
+                <button
+                  v-for="p in QOS_PRIORITIES"
+                  :key="p"
+                  type="button"
+                  :data-value="String(p)"
+                  :aria-pressed="form.priority === p"
+                  :class="[
+                    'h-ctl rounded-md border text-body tabular-nums transition-colors',
+                    form.priority === p
+                      ? 'border-brand-600 bg-brand-50 font-semibold text-brand-700'
+                      : 'border-border bg-surface text-fg-muted hover:border-brand-400 hover:text-fg'
+                  ]"
+                  @click="form.priority = p"
+                >
+                  {{ t('qos.priorityLabel', { n: p }) }}
+                </button>
+              </div>
+              <p v-if="msg('priority')" class="gx-form-error">{{ msg('priority') }}</p>
+            </div>
+            <div class="space-y-2">
+              <div class="mb-1.5 flex items-center gap-1">
+                <span class="gx-form-label !mb-0">{{ t('qos.drawer.billingMultiplier') }}</span>
+                <GxTooltip :content="t('qos.drawer.billingMultiplierHint')" width-class="w-72">
+                  <template #trigger>
+                    <GxIcon name="question" size="14px" class="cursor-help text-tertiary transition-colors hover:text-brand-500" />
+                  </template>
+                </GxTooltip>
+              </div>
+              <div class="grid grid-cols-4 gap-1.5" role="group" :aria-label="t('qos.drawer.billingMultiplier')" data-test="qos-billing-multiplier">
+                <button
+                  v-for="opt in billingPresetOptions"
+                  :key="opt.value"
+                  type="button"
+                  :data-value="opt.value"
+                  :aria-pressed="!customBilling && Number(form.billing_multiplier) === Number(opt.value)"
+                  :class="[
+                    'h-ctl rounded-md border text-caption tabular-nums transition-colors',
+                    !customBilling && Number(form.billing_multiplier) === Number(opt.value)
+                      ? 'border-brand-600 bg-brand-50 font-semibold text-brand-700'
+                      : 'border-border bg-surface text-fg-muted hover:border-brand-400 hover:text-fg'
+                  ]"
+                  @click="selectBillingPreset(opt.value)"
+                >
+                  {{ opt.label }}
+                </button>
+                <button
+                  type="button"
+                  data-value="custom"
+                  :aria-pressed="customBilling"
+                  :class="[
+                    'h-ctl rounded-md border text-caption transition-colors',
+                    customBilling
+                      ? 'border-brand-600 bg-brand-50 font-semibold text-brand-700'
+                      : 'border-border bg-surface text-fg-muted hover:border-brand-400 hover:text-fg'
+                  ]"
+                  @click="selectBillingCustom"
+                >
+                  {{ t('qos.drawer.billingCustomLabel') }}
+                </button>
+              </div>
+              <GxInput
+                v-if="customBilling"
+                id="qos-billing-custom"
                 v-model="form.billing_multiplier"
-                :label="t('qos.drawer.billingMultiplier')"
-                :options="billingOptions"
-                size="sm"
-                data-test="qos-billing-multiplier"
-              />
-              <p class="gx-form-help">{{ t('qos.drawer.billingMultiplierHint') }}</p>
-              <p v-if="msg('billing_multiplier')" class="gx-form-error">{{ msg('billing_multiplier') }}</p>
+                inputmode="decimal"
+                :placeholder="t('qos.drawer.billingCustomPlaceholder')"
+                :hint="t('qos.drawer.billingCustomHint')"
+                :error="msg('billing_multiplier')"
+                data-test="qos-billing-custom"
+              >
+                <template #suffix>
+                  <span class="text-caption font-medium text-fg-muted">x</span>
+                </template>
+              </GxInput>
+              <p v-else-if="msg('billing_multiplier')" class="gx-form-error">{{ msg('billing_multiplier') }}</p>
             </div>
           </div>
         </DrawerSection>
@@ -141,15 +220,23 @@
                 inputmode="numeric"
                 data-test="qos-min-pct"
               />
-              <GxInput
-                id="qos-max-pct"
-                v-model="form.max_pct"
-                :label="t('qos.drawer.maxPct')"
-                :hint="t('qos.drawer.maxPctHint')"
-                :error="msg('max_pct')"
-                inputmode="numeric"
-                data-test="qos-max-pct"
-              />
+              <div>
+                <div class="mb-1.5 flex items-center gap-1">
+                  <label for="qos-max-pct" class="gx-form-label !mb-0">{{ t('qos.drawer.maxPct') }}</label>
+                  <GxTooltip :content="t('qos.drawer.maxPctHint')" width-class="w-64">
+                    <template #trigger>
+                      <GxIcon name="question" size="14px" class="cursor-help text-tertiary transition-colors hover:text-brand-500" />
+                    </template>
+                  </GxTooltip>
+                </div>
+                <GxInput
+                  id="qos-max-pct"
+                  v-model="form.max_pct"
+                  :error="msg('max_pct')"
+                  inputmode="numeric"
+                  data-test="qos-max-pct"
+                />
+              </div>
             </div>
 
             <div class="rounded-md border border-border bg-surface-2/50 p-3 space-y-2" data-test="qos-drawer-balance">
@@ -217,15 +304,23 @@
             </GxAlert>
 
             <div v-else class="space-y-3">
-              <GxInput
-                id="qos-wait"
-                v-model="form.max_wait_seconds"
-                :label="t('qos.drawer.maxWaitSeconds')"
-                :hint="t('qos.drawer.maxWaitHint')"
-                :error="msg('max_wait_seconds')"
-                inputmode="numeric"
-                data-test="qos-wait"
-              />
+              <div>
+                <div class="mb-1.5 flex items-center gap-1">
+                  <label for="qos-wait" class="gx-form-label !mb-0">{{ t('qos.drawer.maxWaitSeconds') }}</label>
+                  <GxTooltip :content="t('qos.drawer.maxWaitHint')" width-class="w-72">
+                    <template #trigger>
+                      <GxIcon name="question" size="14px" class="cursor-help text-tertiary transition-colors hover:text-brand-500" />
+                    </template>
+                  </GxTooltip>
+                </div>
+                <GxInput
+                  id="qos-wait"
+                  v-model="form.max_wait_seconds"
+                  :error="msg('max_wait_seconds')"
+                  inputmode="numeric"
+                  data-test="qos-wait"
+                />
+              </div>
               <GxAlert v-if="waitOver45" type="warning" data-test="qos-wait-over45-warning">
                 {{ t('qos.drawer.waitOver45Warning') }}
               </GxAlert>
@@ -267,20 +362,37 @@
               data-test="qos-wait-depth-block"
             >
               <div class="flex flex-wrap items-center justify-between gap-2">
-                <span class="gx-form-label !mb-0">{{ t('qos.drawer.waitDepthMode') }}</span>
-                <Segmented
-                  v-model="form.wait_depth_mode"
-                  :label="t('qos.drawer.waitDepthMode')"
-                  :options="waitDepthModeOptions"
-                  size="sm"
-                  data-test="qos-wait-depth-mode"
-                />
+                <div class="flex items-center gap-1">
+                  <span class="gx-form-label !mb-0">{{ t('qos.drawer.waitDepthMode') }}</span>
+                  <GxTooltip :content="form.wait_depth_mode === 'fixed' ? t('qos.drawer.waitDepthHintFixed') : t('qos.drawer.waitDepthHintPct')" width-class="w-64">
+                    <template #trigger>
+                      <GxIcon name="question" size="14px" class="cursor-help text-tertiary transition-colors hover:text-brand-500" />
+                    </template>
+                  </GxTooltip>
+                </div>
+                <div class="grid w-48 grid-cols-2 gap-1.5" role="group" :aria-label="t('qos.drawer.waitDepthMode')" data-test="qos-wait-depth-mode">
+                  <button
+                    v-for="opt in waitDepthModeOptions"
+                    :key="opt.value"
+                    type="button"
+                    :data-value="opt.value"
+                    :aria-pressed="form.wait_depth_mode === opt.value"
+                    :class="[
+                      'h-ctl rounded-md border px-2 text-caption transition-colors',
+                      form.wait_depth_mode === opt.value
+                        ? 'border-brand-600 bg-brand-50 font-semibold text-brand-700'
+                        : 'border-border bg-surface text-fg-muted hover:border-brand-400 hover:text-fg'
+                    ]"
+                    @click="form.wait_depth_mode = opt.value"
+                  >
+                    {{ opt.label }}
+                  </button>
+                </div>
               </div>
               <GxInput
                 id="qos-wait-depth-value"
                 v-model="form.wait_depth_value"
                 :label="form.wait_depth_mode === 'fixed' ? t('qos.drawer.waitDepthValueFixed') : t('qos.drawer.waitDepthValuePct')"
-                :hint="form.wait_depth_mode === 'fixed' ? t('qos.drawer.waitDepthHintFixed') : t('qos.drawer.waitDepthHintPct')"
                 :error="msg('wait_depth_value')"
                 inputmode="numeric"
                 data-test="qos-wait-depth-value"
@@ -289,24 +401,40 @@
 
             <!-- Per-Key & Per-User caps -->
             <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <GxInput
-                id="qos-per-key"
-                v-model="form.per_key_max"
-                :label="t('qos.drawer.perKeyMax')"
-                :hint="t('qos.drawer.perKeyMaxHint')"
-                :error="msg('per_key_max')"
-                inputmode="numeric"
-                data-test="qos-per-key"
-              />
-              <GxInput
-                id="qos-per-user"
-                v-model="form.per_user_max"
-                :label="t('qos.drawer.perUserMax')"
-                :hint="t('qos.drawer.perUserMaxHint')"
-                :error="msg('per_user_max')"
-                inputmode="numeric"
-                data-test="qos-per-user"
-              />
+              <div>
+                <div class="mb-1.5 flex items-center gap-1">
+                  <label for="qos-per-key" class="gx-form-label !mb-0">{{ t('qos.drawer.perKeyMax') }}</label>
+                  <GxTooltip :content="t('qos.drawer.perKeyMaxHint')" width-class="w-64">
+                    <template #trigger>
+                      <GxIcon name="question" size="14px" class="cursor-help text-tertiary transition-colors hover:text-brand-500" />
+                    </template>
+                  </GxTooltip>
+                </div>
+                <GxInput
+                  id="qos-per-key"
+                  v-model="form.per_key_max"
+                  :error="msg('per_key_max')"
+                  inputmode="numeric"
+                  data-test="qos-per-key"
+                />
+              </div>
+              <div>
+                <div class="mb-1.5 flex items-center gap-1">
+                  <label for="qos-per-user" class="gx-form-label !mb-0">{{ t('qos.drawer.perUserMax') }}</label>
+                  <GxTooltip :content="t('qos.drawer.perUserMaxHint')" width-class="w-64">
+                    <template #trigger>
+                      <GxIcon name="question" size="14px" class="cursor-help text-tertiary transition-colors hover:text-brand-500" />
+                    </template>
+                  </GxTooltip>
+                </div>
+                <GxInput
+                  id="qos-per-user"
+                  v-model="form.per_user_max"
+                  :error="msg('per_user_max')"
+                  inputmode="numeric"
+                  data-test="qos-per-user"
+                />
+              </div>
             </div>
 
             <!-- Routing policy + live capability preview -->
@@ -333,16 +461,24 @@
 
             <!-- Group tag & description -->
             <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <GxInput
-                id="qos-group-tag"
-                v-model="form.group_tag"
-                :label="t('qos.drawer.groupTag')"
-                :placeholder="t('qos.drawer.groupTagPlaceholder')"
-                :hint="t('qos.drawer.groupTagHint')"
-                :error="msg('group_tag')"
-                maxlength="64"
-                data-test="qos-group-tag"
-              />
+              <div>
+                <div class="mb-1.5 flex items-center gap-1">
+                  <label for="qos-group-tag" class="gx-form-label !mb-0">{{ t('qos.drawer.groupTag') }}</label>
+                  <GxTooltip :content="t('qos.drawer.groupTagHint')" width-class="w-64">
+                    <template #trigger>
+                      <GxIcon name="question" size="14px" class="cursor-help text-tertiary transition-colors hover:text-brand-500" />
+                    </template>
+                  </GxTooltip>
+                </div>
+                <GxInput
+                  id="qos-group-tag"
+                  v-model="form.group_tag"
+                  :placeholder="t('qos.drawer.groupTagPlaceholder')"
+                  :error="msg('group_tag')"
+                  maxlength="64"
+                  data-test="qos-group-tag"
+                />
+              </div>
               <div class="sm:col-span-2">
                 <GxTextArea
                   id="qos-desc"
@@ -389,21 +525,25 @@
         <div
           :class="[
             'rounded-lg border px-3.5 py-2.5',
-            simInverted ? 'border-danger-300 bg-danger-50' : 'border-border bg-surface-2/60'
+            simInverted ? 'border-danger-300 bg-danger-50' : 'border-brand-200 bg-brand-50/50'
           ]"
           data-test="qos-sim-strip"
         >
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex flex-wrap items-center gap-2">
-              <span class="text-caption font-semibold text-fg">{{ t('qos.drawer.simTitle') }}</span>
-              <select
-                v-model="simModelKey"
-                class="rounded border border-border bg-surface px-2 py-0.5 text-caption text-fg"
-                aria-label="Sample model"
-                data-test="qos-sim-model"
-              >
-                <option v-for="opt in simSampleOptions" :key="opt.key" :value="opt.key">{{ opt.label }}</option>
-              </select>
+              <span :class="['text-caption font-semibold', simInverted ? 'text-danger-700' : 'text-brand-700']">
+                {{ t('qos.drawer.simTitle') }}
+              </span>
+              <div class="w-56 max-w-full">
+                <GxSelect
+                  id="qos-sim-model"
+                  v-model="simModelKey"
+                  :options="simSelectOptions"
+                  :searchable="false"
+                  aria-label="Sample model"
+                  data-test="qos-sim-model"
+                />
+              </div>
             </div>
             <button
               v-if="form.overflow_mode !== 'fail_fast' && !simInverted"
@@ -419,8 +559,13 @@
             {{ t('qos.drawer.simErrorInverted', { max: simMaxPct, min: simMinPct }) }}
           </p>
           <template v-else>
-            <p class="mt-1.5 text-caption leading-relaxed text-fg-muted" data-test="qos-sim-text">
-              {{ simText }}
+            <p class="mt-1.5 text-caption leading-relaxed text-fg" data-test="qos-sim-text">
+              <template v-if="simSummary.unlimited">
+                当前样本模型不限并发上限，请求直通上游；按 <strong class="font-semibold tabular-nums text-brand-700">{{ simSummary.billing }}</strong> 计费。
+              </template>
+              <template v-else>
+                保底 <strong class="font-semibold tabular-nums text-brand-700">{{ simSummary.min }} 个并发</strong>（{{ simSummary.reserve }}），闲时最多用到 <strong class="font-semibold tabular-nums text-brand-700">{{ simSummary.max }} 个并发</strong>；<template v-if="simSummary.waitMode === 'fail_fast'">不排队，满额直接返回 429</template><template v-else-if="simSummary.waitMode === 'none'">不排队（深度 0），满额直接处理</template><template v-else>满载最多排 <strong class="font-semibold tabular-nums text-brand-700">{{ simSummary.depth }} 个请求</strong> 等 <strong class="font-semibold tabular-nums text-brand-700">{{ simSummary.sec }} 秒</strong>，{{ simSummary.overflow }}</template>；按 <strong class="font-semibold tabular-nums text-brand-700">{{ simSummary.billing }}</strong> 计费。
+              </template>
             </p>
             <p v-if="activeSimSample.overrideEnabled" class="mt-1 text-caption text-warning-700" data-test="qos-sim-override-notice">
               {{ t('qos.drawer.simOverrideNotice') }}
@@ -467,14 +612,13 @@ import {
   QOS_PRIORITIES,
   QOS_QUEUE_CODE_RE,
   allocateSlotsPreview,
-  billingTierOf,
   computeWaitDepthPreview,
   createQoSQueue,
   formatBillingMultiplier,
+  isPresetBillingMultiplier,
   isQoSBillingMultiplier,
   normalizeQueueCode,
   updateQoSQueue,
-  type QoSBillingMultiplier,
   type QoSModelMetrics,
   type QoSOverflowMode,
   type QoSQueue,
@@ -483,8 +627,8 @@ import {
 } from '@/api/qos'
 import type { RoutingPolicy } from '@/api/routingPolicies'
 import type { ApiError } from '@/api/types'
-import { GxAlert, GxButton, GxConfirmDialog, GxDrawer, GxDropdown, GxDropdownItem, GxInput, GxSelect, GxTag, GxTextArea, GxToggle, useToast } from '@/components/base'
-import { DrawerSection, Segmented } from '@/components/house'
+import { GxAlert, GxButton, GxConfirmDialog, GxDrawer, GxDropdown, GxDropdownItem, GxInput, GxSelect, GxTag, GxTextArea, GxToggle, GxTooltip, useToast } from '@/components/base'
+import { DrawerSection } from '@/components/house'
 import { GxIcon } from '@/components/icons'
 
 interface Props {
@@ -596,10 +740,10 @@ const presetClampInfo = ref<{ remain: number; suggested: number; applied: number
 const waitDepthRef = ref<HTMLElement | null>(null)
 const highlightWaitDepth = ref(false)
 const simModelKey = ref('')
+const customBilling = ref(false)
 
-const priorityOptions = computed(() => QOS_PRIORITIES.map((p) => ({ value: p, label: t('qos.priorityLabel', { n: p }) })))
-const billingOptions = computed(() =>
-  QOS_BILLING_MULTIPLIERS.map((m) => ({ value: String(m), label: `${formatBillingMultiplier(m)} ${t(`qos.billingTier.${billingTierOf(m)}`)}` }))
+const billingPresetOptions = computed(() =>
+  QOS_BILLING_MULTIPLIERS.map((m) => ({ value: String(m), label: formatBillingMultiplier(m) }))
 )
 const overflowCardOptions = computed<Array<{ value: QoSOverflowMode; title: string; desc: string }>>(() => [
   { value: 'retry_pool', title: t('qos.drawer.overflowOptions.retry_pool.title'), desc: t('qos.drawer.overflowOptions.retry_pool.desc') },
@@ -632,17 +776,9 @@ function presetDefaultsByCode(code: string): { multiplier: string; hardReserve: 
   return { multiplier: '1', hardReserve: false }
 }
 
-function presetIcon(code: string): string {
-  const c = code.trim().toLowerCase()
-  if (c === 'realtime') return '⚡'
-  if (c === 'agent' || c === 'long_agent') return '🧠'
-  if (c === 'batch') return '📦'
-  return '💬'
-}
-
 function presetMeta(tpl: QoSTemplate): string {
   const rec = presetDefaultsByCode(tpl.code)
-  const parts = [`P${tpl.default_priority}`, `${formatBillingMultiplier(Number(rec.multiplier))}`]
+  const parts = [`${formatBillingMultiplier(Number(rec.multiplier))}`]
   parts.push(rec.hardReserve ? t('qos.hardReserveTag') : t('qos.softQuotaTag'))
   if (tpl.default_overflow_mode === 'fail_fast') parts.push(t('qos.drawer.overflowOptions.fail_fast.title'))
   else parts.push(`${tpl.default_max_wait_seconds}s`)
@@ -721,7 +857,7 @@ const defaultQueueName = computed(() => {
 })
 const minHint = computed(() => {
   if (props.editing?.is_default) return t('qos.drawer.defaultMinLockedHint', { n: previewDefaultPct.value })
-  return t('qos.drawer.minPctHint', { remain: remainingMinPct.value, afterDefault: previewDefaultPct.value, defaultName: defaultQueueName.value })
+  return t('qos.drawer.minPctShortHint', { remain: remainingMinPct.value, afterDefault: previewDefaultPct.value })
 })
 
 const balanceSegments = computed(() => {
@@ -765,6 +901,7 @@ const simSampleOptions = computed<SimSample[]>(() => {
   return out
 })
 
+const simSelectOptions = computed(() => simSampleOptions.value.map((s) => ({ value: s.key, label: s.label })))
 const activeSimSample = computed<SimSample>(() => simSampleOptions.value.find((s) => s.key === simModelKey.value) ?? simSampleOptions.value[0])
 const simMinPct = computed(() => (props.editing?.is_default ? previewDefaultPct.value : currentMinNum.value))
 const simMaxPct = computed(() => {
@@ -773,17 +910,35 @@ const simMaxPct = computed(() => {
 })
 const simInverted = computed(() => simMaxPct.value < simMinPct.value)
 
-const simText = computed(() => {
-  const billingNum = Number(form.billing_multiplier)
-  const billingLabel =
-    billingNum === 0.5
+interface SimSummary {
+  unlimited: boolean
+  min: number
+  max: number
+  reserve: string
+  waitMode: 'fail_fast' | 'none' | 'queue'
+  depth: number
+  sec: number
+  overflow: string
+  billing: string
+}
+
+const simSummary = computed<SimSummary>(() => {
+  const rawMult = Number(form.billing_multiplier.trim())
+  const billingLabel = !isQoSBillingMultiplier(rawMult)
+    ? t('qos.drawer.simBillingCustom', { mult: '—' })
+    : Math.round(rawMult * 100) / 100 === 0.5
       ? t('qos.drawer.simBillingEconomy')
-      : billingNum === 1.5
-        ? t('qos.drawer.simBillingPremium')
-        : t('qos.drawer.simBillingStandard')
+      : Math.round(rawMult * 100) / 100 === 1
+        ? t('qos.drawer.simBillingStandard')
+        : Math.round(rawMult * 100) / 100 === 1.5
+          ? t('qos.drawer.simBillingPremium')
+          : t('qos.drawer.simBillingCustom', { mult: formatBillingMultiplier(rawMult) })
   const sample = activeSimSample.value
+  const reserve = form.hard_reserve ? t('qos.drawer.simReserveHard') : t('qos.drawer.simReserveSoft')
+  const sec = Number(form.max_wait_seconds) || 10
+  const overflow = form.overflow_mode === 'fallback' ? t('qos.drawer.simOverflowFallback') : t('qos.drawer.simOverflowRetry')
   if (sample.passthrough || sample.cm <= 0) {
-    return t('qos.drawer.simUnlimitedText', { billing: billingLabel })
+    return { unlimited: true, min: 0, max: 0, reserve, waitMode: 'none', depth: 0, sec, overflow, billing: billingLabel }
   }
   const simID = props.editing?.id ?? -1
   const specs = props.queues
@@ -804,28 +959,24 @@ const simText = computed(() => {
   })
   const alloc = allocateSlotsPreview(sample.cm, specs).get(simID) ?? { min_slots: 0, max_slots: 0 }
   const depth = computeWaitDepthPreview(alloc.max_slots, form.wait_depth_mode, Number(form.wait_depth_value), form.overflow_mode)
-  const waitSec = Number(form.max_wait_seconds) || 10
-  const overflowLabel = form.overflow_mode === 'fallback' ? t('qos.drawer.simOverflowFallback') : t('qos.drawer.simOverflowRetry')
-  let waitText = ''
-  if (form.overflow_mode === 'fail_fast') {
-    waitText = t('qos.drawer.simWaitFailFast')
-  } else if (depth <= 0) {
-    waitText = t('qos.drawer.simWaitNone')
-  } else {
-    waitText = t(form.wait_depth_mode === 'fixed' ? 'qos.drawer.simWaitFixed' : 'qos.drawer.simWaitPct', {
-      depth,
-      sec: waitSec,
-      overflow: overflowLabel
-    })
-  }
-  return t('qos.drawer.simLine', {
-    min: alloc.min_slots,
-    max: alloc.max_slots,
-    reserve: form.hard_reserve ? t('qos.drawer.simReserveHard') : t('qos.drawer.simReserveSoft'),
-    waitText,
-    billing: billingLabel
-  })
+  const waitMode: 'fail_fast' | 'none' | 'queue' =
+    form.overflow_mode === 'fail_fast' ? 'fail_fast' : depth <= 0 ? 'none' : 'queue'
+  return { unlimited: false, min: alloc.min_slots, max: alloc.max_slots, reserve, waitMode, depth, sec, overflow, billing: billingLabel }
 })
+
+function selectBillingPreset(val: string): void {
+  customBilling.value = false
+  form.billing_multiplier = val
+}
+
+async function selectBillingCustom(): Promise<void> {
+  customBilling.value = true
+  if (!form.billing_multiplier.trim() || isPresetBillingMultiplier(Number(form.billing_multiplier))) {
+    form.billing_multiplier = '1.25'
+  }
+  await nextTick()
+  document.getElementById('qos-billing-custom')?.focus()
+}
 
 async function jumpToWaitDepth(): Promise<void> {
   advancedOpen.value = true
@@ -842,6 +993,7 @@ const isDirty = () => snapshot() !== initialForm
 
 function reset(next: QueueForm): void {
   Object.assign(form, next)
+  customBilling.value = !isPresetBillingMultiplier(Number(next.billing_multiplier))
   initialForm = snapshot()
   errors.value = {}
   confirmDiscard.value = false
@@ -877,6 +1029,7 @@ function resetToDefaults(): void {
     name: form.name,
     code: form.code
   })
+  customBilling.value = false
   presetClampInfo.value = null
   toast.info(t('qos.drawer.resetDefaultsToast'))
 }
@@ -898,6 +1051,7 @@ function applyTemplate(tpl: QoSTemplate): void {
   form.max_pct = String(Math.max(tpl.default_max_pct, appliedMin))
   form.per_user_max = String(tpl.default_per_user_max ?? 0)
   form.billing_multiplier = rec.multiplier
+  customBilling.value = false
   form.hard_reserve = rec.hardReserve
 
   if (tpl.default_min_pct > remainingMinPct.value) {
@@ -950,7 +1104,8 @@ function validate(): Record<string, string> {
   if (!isInt(form.profile_isl, 0, 1_000_000)) e.profile_isl = 'nonNegInt'
   if (!isInt(form.profile_osl, 0, 1_000_000)) e.profile_osl = 'nonNegInt'
   if (!isInt(form.profile_cache_hit_pct, 0, 100)) e.profile_cache_hit_pct = 'pctInvalid'
-  if (!isQoSBillingMultiplier(Number(form.billing_multiplier))) e.billing_multiplier = 'billingMultiplierInvalid'
+  const multRaw = form.billing_multiplier.trim()
+  if (!/^\d+(?:\.\d{1,2})?$/.test(multRaw) || !isQoSBillingMultiplier(Number(multRaw))) e.billing_multiplier = 'billingMultiplierInvalid'
   return e
 }
 
@@ -991,7 +1146,7 @@ async function submit(andBind: boolean): Promise<void> {
     profile_isl: Number(form.profile_isl.trim()),
     profile_osl: Number(form.profile_osl.trim()),
     profile_cache_hit_pct: Number(form.profile_cache_hit_pct.trim()),
-    billing_multiplier: Number(form.billing_multiplier) as QoSBillingMultiplier
+    billing_multiplier: Math.round(Number(form.billing_multiplier.trim()) * 100) / 100
   }
   submitting.value = true
   saveAndBindIntent.value = andBind

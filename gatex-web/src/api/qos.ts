@@ -19,23 +19,48 @@ export const QOS_WAIT_DEPTH_MODES = ['pct', 'fixed'] as const
 export type QoSWaitDepthMode = (typeof QOS_WAIT_DEPTH_MODES)[number]
 
 /**
- * Billing multiplier tiers of a queue: 0.5x economy, 1.0x standard (default), 1.5x premium.
+ * Billing multiplier presets of a queue: 0.5x economy, 1.0x standard (default), 1.5x premium,
+ * plus custom values in [0.10, 10.00] with at most 2 decimal places.
  * Applied to token billing, inflight balance reservations, and profit control when enforced.
  */
 export const QOS_BILLING_MULTIPLIERS = [0.5, 1, 1.5] as const
-export type QoSBillingMultiplier = (typeof QOS_BILLING_MULTIPLIERS)[number]
-export const QOS_DEFAULT_BILLING_MULTIPLIER: QoSBillingMultiplier = 1
+export type QoSBillingMultiplier = number
+export const QOS_DEFAULT_BILLING_MULTIPLIER = 1
+export const QOS_BILLING_MULTIPLIER_MIN = 0.1
+export const QOS_BILLING_MULTIPLIER_MAX = 10
 
-export const isQoSBillingMultiplier = (v: unknown): v is QoSBillingMultiplier =>
-  typeof v === 'number' && (QOS_BILLING_MULTIPLIERS as readonly number[]).includes(v)
+export const isQoSBillingMultiplier = (v: unknown): v is number =>
+  typeof v === 'number' &&
+  Number.isFinite(v) &&
+  v >= QOS_BILLING_MULTIPLIER_MIN - 1e-9 &&
+  v <= QOS_BILLING_MULTIPLIER_MAX + 1e-9 &&
+  Math.abs(v * 100 - Math.round(v * 100)) < 1e-6
 
-/** "0.5x", "1.0x", "1.5x". */
-export const formatBillingMultiplier = (v: number): string => `${v.toFixed(1)}x`
+export const isPresetBillingMultiplier = (v: number): boolean =>
+  (QOS_BILLING_MULTIPLIERS as readonly number[]).includes(Math.round(v * 100) / 100)
 
-export type QoSBillingTier = 'economy' | 'standard' | 'premium'
+/** "0.5x", "1.0x", "1.5x", "2.0x", "1.25x". */
+export const formatBillingMultiplier = (v: number): string => {
+  const r = Math.round(v * 100) / 100
+  return Math.abs(r * 10 - Math.round(r * 10)) < 1e-6 ? `${r.toFixed(1)}x` : `${r.toFixed(2)}x`
+}
 
-/** The tier name of a multiplier (i18n key under qos.billingTier); anything unknown reads as standard. */
-export const billingTierOf = (v: number | undefined): QoSBillingTier => (v === 0.5 ? 'economy' : v === 1.5 ? 'premium' : 'standard')
+export type QoSBillingTier = 'economy' | 'standard' | 'premium' | 'custom'
+
+/** The tier name of a multiplier (i18n key under qos.billingTier). */
+export const billingTierOf = (v: number | undefined): QoSBillingTier => {
+  if (v === undefined || v === null) return 'standard'
+  const r = Math.round(v * 100) / 100
+  if (r === 0.5) return 'economy'
+  if (r === 1) return 'standard'
+  if (r === 1.5) return 'premium'
+  return 'custom'
+}
+
+export const billingToneOf = (v: number | undefined): 'success' | 'neutral' | 'warning' => {
+  if (v === undefined || v === null || Math.round(v * 100) / 100 === 1) return 'neutral'
+  return v < 1 ? 'success' : 'warning'
+}
 
 export const QOS_PRIORITIES = [1, 2, 3, 4] as const
 export type QoSPriority = (typeof QOS_PRIORITIES)[number]
@@ -61,7 +86,9 @@ export const QOS_LIMITS = {
   maxWaitSeconds: 300,
   waitWarnSeconds: 45,
   maxWaitDepthPct: 500,
-  streamPingDelaySeconds: 12
+  streamPingDelaySeconds: 12,
+  billingMultiplierMin: QOS_BILLING_MULTIPLIER_MIN,
+  billingMultiplierMax: QOS_BILLING_MULTIPLIER_MAX
 } as const
 
 export interface QoSSettings {
