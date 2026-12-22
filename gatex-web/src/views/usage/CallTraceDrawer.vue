@@ -393,6 +393,10 @@
                       <span class="ct-kv-k">溢出策略：</span>
                       <span class="ct-kv-v">{{ model.stage3.overflowText }}</span>
                     </div>
+                    <div v-if="model.stage3.billingMultiplierText" class="ct-kv-row" data-test="ct-stage3-billing-mult">
+                      <span class="ct-kv-k">计费倍率：</span>
+                      <span class="ct-kv-v ct-num">{{ model.stage3.billingMultiplierText }}</span>
+                    </div>
                   </div>
 
                   <div v-if="model.stage3.meter" class="ct-meter-box">

@@ -74,30 +74,31 @@ type Stage2Security struct {
 
 // Stage3Admission captures QoS queue admission + billing eligibility / inflight balance reservation.
 type Stage3Admission struct {
-	DurationMs      int64  `json:"duration_ms"`
-	Tone            string `json:"tone"`
-	Summary         string `json:"summary"`
-	QueueID         int64  `json:"queue_id,omitempty"`
-	QueueCode       string `json:"queue_code,omitempty"`
-	IsVIP           bool   `json:"is_vip"`
-	Mode            string `json:"mode,omitempty"` // enforce | shadow | off
-	Level           string `json:"level,omitempty"`
-	Path            string `json:"path,omitempty"`
-	PathTone        string `json:"path_tone,omitempty"`
-	WaitMs          int64  `json:"wait_ms"`
-	MaxWaitMs       int64  `json:"max_wait_ms,omitempty"`
-	Rank            int    `json:"rank,omitempty"`
-	QueueUsed       int    `json:"queue_used,omitempty"`
-	QueueMinSlots   int    `json:"queue_min_slots,omitempty"`
-	QueueMaxSlots   int    `json:"queue_max_slots,omitempty"`
-	PoolUsed        int    `json:"pool_used,omitempty"`
-	PoolCapacity    int    `json:"pool_capacity,omitempty"`
-	HardReserveNote string `json:"hard_reserve_note,omitempty"`
-	OverflowPolicy  string `json:"overflow_policy,omitempty"`
-	RejectKind      string `json:"reject_kind,omitempty"`
-	BillingChecked  bool   `json:"billing_checked"`
-	BillingOK       bool   `json:"billing_ok"`
-	BillingDetail   string `json:"billing_detail,omitempty"`
+	DurationMs        int64   `json:"duration_ms"`
+	Tone              string  `json:"tone"`
+	Summary           string  `json:"summary"`
+	QueueID           int64   `json:"queue_id,omitempty"`
+	QueueCode         string  `json:"queue_code,omitempty"`
+	IsVIP             bool    `json:"is_vip"`
+	Mode              string  `json:"mode,omitempty"` // enforce | shadow | off
+	Level             string  `json:"level,omitempty"`
+	Path              string  `json:"path,omitempty"`
+	PathTone          string  `json:"path_tone,omitempty"`
+	WaitMs            int64   `json:"wait_ms"`
+	MaxWaitMs         int64   `json:"max_wait_ms,omitempty"`
+	Rank              int     `json:"rank,omitempty"`
+	QueueUsed         int     `json:"queue_used,omitempty"`
+	QueueMinSlots     int     `json:"queue_min_slots,omitempty"`
+	QueueMaxSlots     int     `json:"queue_max_slots,omitempty"`
+	PoolUsed          int     `json:"pool_used,omitempty"`
+	PoolCapacity      int     `json:"pool_capacity,omitempty"`
+	HardReserveNote   string  `json:"hard_reserve_note,omitempty"`
+	OverflowPolicy    string  `json:"overflow_policy,omitempty"`
+	RejectKind        string  `json:"reject_kind,omitempty"`
+	BillingMultiplier float64 `json:"billing_multiplier,omitempty"`
+	BillingChecked    bool    `json:"billing_checked"`
+	BillingOK         bool    `json:"billing_ok"`
+	BillingDetail     string  `json:"billing_detail,omitempty"`
 }
 
 // Stage4Routing holds one or more routing rounds (initial primary, fallback switch, profit veto re-select, cross-model).

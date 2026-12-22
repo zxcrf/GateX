@@ -221,6 +221,28 @@ func (t *CapacityTracker) Peek(modelCode string) (effectiveCM int, passthrough b
 	return st.current.cm, st.current.passthrough, st.hasPending, true
 }
 
+// SyncFromCluster mirrors the Redis-coordinated effective capacity into the
+// local fallback tracker so Redis outages degrade from a warm state.
+func (t *CapacityTracker) SyncFromCluster(modelCode string, effectiveCM int, passthrough bool, debouncePending bool) {
+	code := strings.ToLower(strings.TrimSpace(modelCode))
+	if effectiveCM < 0 {
+		effectiveCM = 0
+	}
+	if passthrough {
+		effectiveCM = 0
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	st := t.states[code]
+	if st == nil {
+		st = &modelCapacityState{}
+		t.states[code] = st
+	}
+	st.initialized = true
+	st.current = capTarget{cm: effectiveCM, passthrough: passthrough}
+	st.hasPending = debouncePending
+}
+
 // Prune removes tracking entries for models no longer present in the catalog.
 func (t *CapacityTracker) Prune(activeCodes map[string]struct{}) {
 	t.mu.Lock()

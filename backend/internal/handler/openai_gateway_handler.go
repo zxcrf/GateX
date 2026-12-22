@@ -258,6 +258,9 @@ func usageRecordContext(parent context.Context, base context.Context) context.Co
 	if requestID, _ := parent.Value(ctxkey.RequestID).(string); strings.TrimSpace(requestID) != "" {
 		base = context.WithValue(base, ctxkey.RequestID, strings.TrimSpace(requestID))
 	}
+	if qosBill := service.GatexQoSBillingFromContext(parent); qosBill.Active { // GATEX-HOOK
+		base = service.WithGatexQoSBillingSnapshot(base, qosBill)
+	}
 	return base
 }
 
@@ -2839,6 +2842,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			wsRouteModel = decision.UpstreamModel
 		}
 	}
+	c.Request = c.Request.WithContext(service.WithGatexRequestedModel(c.Request.Context(), reqModel)) // GATEX-HOOK
 	ctx = c.Request.Context()
 	if apiKey.Group != nil && apiKey.Group.Platform == service.PlatformComposite {
 		platform, ok := service.ResolvedTargetPlatformFromContext(ctx)

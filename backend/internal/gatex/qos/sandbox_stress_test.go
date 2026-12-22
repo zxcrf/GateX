@@ -286,6 +286,7 @@ func TestSandbox_HardReserveZeroQueueWaitAndVIPZeroMs(t *testing.T) {
 
 	// Node shrink 20 -> 10 applies immediately; upward recovery debounces 30s.
 	now = now.Add(time.Second)
+	mr.SetTime(now)
 	snapShrink := makeTestSnapshot(ModeEnforce, qs, "deepseek-r1", 10, false)
 	snapShrink.KeyBindings = snap.KeyBindings
 	require.NoError(t, svc.ReplaceSnapshotForTest(context.Background(), snapShrink))
@@ -294,6 +295,7 @@ func TestSandbox_HardReserveZeroQueueWaitAndVIPZeroMs(t *testing.T) {
 	require.Equal(t, 10, detail.EffectiveCM)
 
 	now = now.Add(time.Second)
+	mr.SetTime(now)
 	snapRecover := makeTestSnapshot(ModeEnforce, qs, "deepseek-r1", 20, false)
 	snapRecover.KeyBindings = snap.KeyBindings
 	require.NoError(t, svc.ReplaceSnapshotForTest(context.Background(), snapRecover))
@@ -303,6 +305,7 @@ func TestSandbox_HardReserveZeroQueueWaitAndVIPZeroMs(t *testing.T) {
 	require.True(t, pending)
 
 	now = now.Add(30 * time.Second)
+	mr.SetTime(now)
 	svc.reconcileCapacities(context.Background())
 	cmPeek, _, pending, ok = svc.capTracker.Peek("deepseek-r1")
 	require.True(t, ok)

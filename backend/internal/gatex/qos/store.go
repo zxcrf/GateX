@@ -38,6 +38,13 @@ func nullableID(id int64) any {
 	return id
 }
 
+func nullableStr(s string) any {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	return s
+}
+
 func nullableIDPtr(p *int64) any {
 	if p == nil || *p <= 0 {
 		return nil
@@ -80,7 +87,9 @@ func mapQoSPG(err error) error {
 			return fmt.Errorf("%w: %w", ErrPolicyNotFound, err)
 		case "gatex_qos_queues_template_id_fkey":
 			return fmt.Errorf("%w: %w", ErrTemplateNotFound, err)
-		case "gatex_api_key_qos_bindings_queue_id_fkey", "gatex_qos_model_overrides_queue_id_fkey":
+		case "gatex_api_key_qos_bindings_queue_id_fkey",
+			"gatex_user_qos_bindings_queue_id_fkey",
+			"gatex_qos_model_overrides_queue_id_fkey":
 			return fmt.Errorf("%w: %w", ErrQueueNotFound, err)
 		case "gatex_qos_model_overrides_model_id_fkey":
 			return fmt.Errorf("%w: %w", ErrModelNotFound, err)
@@ -135,6 +144,7 @@ RETURNING global_mode, updated_at`,
 /* ---------------- Templates ---------------- */
 
 const templateSelectCols = `t.id, t.code, t.name, t.description, t.default_priority, t.default_max_wait_seconds,
+  t.default_wait_depth_mode, t.default_wait_depth_value, t.default_per_user_max,
   t.default_overflow_mode, t.default_routing_policy_id, COALESCE(p.code, ''), COALESCE(p.name, ''),
   t.default_profile_isl, t.default_profile_osl, t.default_profile_cache_hit_pct,
   t.default_min_pct, t.default_max_pct, t.is_builtin, t.created_at, t.updated_at`
@@ -144,7 +154,9 @@ func scanTemplate(r interface{ Scan(...any) error }) (Template, error) {
 	var polID sql.NullInt64
 	err := r.Scan(
 		&t.ID, &t.Code, &t.Name, &t.Description,
-		&t.DefaultPriority, &t.DefaultMaxWaitSeconds, &t.DefaultOverflowMode,
+		&t.DefaultPriority, &t.DefaultMaxWaitSeconds,
+		&t.DefaultWaitDepthMode, &t.DefaultWaitDepthValue, &t.DefaultPerUserMax,
+		&t.DefaultOverflowMode,
 		&polID, &t.DefaultRoutingPolicyCode, &t.DefaultRoutingPolicyName,
 		&t.DefaultProfileISL, &t.DefaultProfileOSL, &t.DefaultProfileCacheHit,
 		&t.DefaultMinPct, &t.DefaultMaxPct, &t.IsBuiltin, &t.CreatedAt, &t.UpdatedAt,
@@ -216,13 +228,15 @@ func (s *pgStore) createTemplate(ctx context.Context, actorMemberID int64, in Cr
 	var id int64
 	err = tx.QueryRowContext(ctx, `
 INSERT INTO gatex_qos_templates (
-  code, name, description, default_priority, default_max_wait_seconds, default_overflow_mode,
+  code, name, description, default_priority, default_max_wait_seconds,
+  default_wait_depth_mode, default_wait_depth_value, default_per_user_max, default_overflow_mode,
   default_routing_policy_id, default_profile_isl, default_profile_osl, default_profile_cache_hit_pct,
   default_min_pct, default_max_pct, is_builtin, created_by_member_id, updated_by_member_id
 )
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,FALSE,$13,$13)
+VALUES ($1,$2,$3,$4,$5,COALESCE($6,'pct'),COALESCE($7,50),$8,$9,$10,$11,$12,$13,$14,$15,FALSE,$16,$16)
 RETURNING id`,
-		in.Code, in.Name, in.Description, in.DefaultPriority, in.DefaultMaxWaitSeconds, in.DefaultOverflowMode,
+		in.Code, in.Name, in.Description, in.DefaultPriority, in.DefaultMaxWaitSeconds,
+		nullableStr(in.DefaultWaitDepthMode), in.DefaultWaitDepthValue, in.DefaultPerUserMax, in.DefaultOverflowMode,
 		nullableIDPtr(in.DefaultRoutingPolicyID), in.DefaultProfileISL, in.DefaultProfileOSL, in.DefaultProfileCacheHit,
 		in.DefaultMinPct, in.DefaultMaxPct, nullableID(actorMemberID),
 	).Scan(&id)
@@ -263,13 +277,17 @@ func (s *pgStore) updateTemplate(ctx context.Context, actorMemberID, id int64, i
 	if _, err := tx.ExecContext(ctx, `
 UPDATE gatex_qos_templates SET
   code = $2, name = $3, description = $4,
-  default_priority = $5, default_max_wait_seconds = $6, default_overflow_mode = $7,
-  default_routing_policy_id = $8, default_profile_isl = $9, default_profile_osl = $10,
-  default_profile_cache_hit_pct = $11, default_min_pct = $12, default_max_pct = $13,
-  updated_by_member_id = $14, updated_at = NOW()
+  default_priority = $5, default_max_wait_seconds = $6,
+  default_wait_depth_mode = COALESCE($7, default_wait_depth_mode),
+  default_wait_depth_value = COALESCE($8, default_wait_depth_value),
+  default_per_user_max = $9, default_overflow_mode = $10,
+  default_routing_policy_id = $11, default_profile_isl = $12, default_profile_osl = $13,
+  default_profile_cache_hit_pct = $14, default_min_pct = $15, default_max_pct = $16,
+  updated_by_member_id = $17, updated_at = NOW()
 WHERE id = $1`,
 		id, nextCode, in.Name, in.Description,
-		in.DefaultPriority, in.DefaultMaxWaitSeconds, in.DefaultOverflowMode,
+		in.DefaultPriority, in.DefaultMaxWaitSeconds,
+		in.DefaultWaitDepthMode, in.DefaultWaitDepthValue, in.DefaultPerUserMax, in.DefaultOverflowMode,
 		nullableIDPtr(in.DefaultRoutingPolicyID), in.DefaultProfileISL, in.DefaultProfileOSL,
 		in.DefaultProfileCacheHit, in.DefaultMinPct, in.DefaultMaxPct,
 		nullableID(actorMemberID),
@@ -305,7 +323,7 @@ func (s *pgStore) deleteTemplate(ctx context.Context, id int64) error {
 /* ---------------- Queues & Balance Invariants ---------------- */
 
 const queueSelectCols = `q.id, q.code, q.name, q.description, q.template_id, COALESCE(t.code, ''), COALESCE(t.name, ''),
-  q.priority, q.max_wait_seconds, q.overflow_mode, q.min_pct, q.max_pct, q.hard_reserve, q.per_key_max,
+  q.priority, q.max_wait_seconds, q.wait_depth_mode, q.wait_depth_value, q.overflow_mode, q.min_pct, q.max_pct, q.hard_reserve, q.per_key_max, q.per_user_max, q.group_tag,
   q.routing_policy_id, COALESCE(p.code, ''), COALESCE(p.name, ''),
   q.profile_isl, q.profile_osl, q.profile_cache_hit_pct, q.billing_multiplier::float8, q.enabled, q.is_default,
   CASE WHEN q.is_default THEN (
@@ -314,16 +332,35 @@ const queueSelectCols = `q.id, q.code, q.name, q.description, q.template_id, COA
     JOIN gatex_members m ON m.native_user_id = k.user_id AND m.deleted_at IS NULL
     JOIN gatex_teams tm ON tm.id = m.team_id AND tm.deleted_at IS NULL
     LEFT JOIN gatex_api_key_qos_bindings b ON b.api_key_id = k.id
-    LEFT JOIN gatex_qos_queues bq ON bq.id = b.queue_id
-    WHERE k.deleted_at IS NULL AND (b.queue_id IS NULL OR b.queue_id = q.id OR bq.enabled = FALSE)
+    LEFT JOIN gatex_qos_queues bq ON bq.id = b.queue_id AND bq.enabled
+    LEFT JOIN gatex_user_qos_bindings ub ON ub.gatex_user_id = m.gatex_user_id
+    LEFT JOIN gatex_qos_queues uq ON uq.id = ub.queue_id AND uq.enabled
+    WHERE k.deleted_at IS NULL AND COALESCE(bq.id, uq.id, q.id) = q.id
   ) ELSE (
     SELECT COUNT(*)
     FROM api_keys k
     JOIN gatex_members m ON m.native_user_id = k.user_id AND m.deleted_at IS NULL
     JOIN gatex_teams tm ON tm.id = m.team_id AND tm.deleted_at IS NULL
-    JOIN gatex_api_key_qos_bindings b ON b.api_key_id = k.id
-    WHERE k.deleted_at IS NULL AND b.queue_id = q.id
+    LEFT JOIN gatex_api_key_qos_bindings b ON b.api_key_id = k.id
+    LEFT JOIN gatex_qos_queues bq ON bq.id = b.queue_id AND bq.enabled
+    LEFT JOIN gatex_user_qos_bindings ub ON ub.gatex_user_id = m.gatex_user_id
+    LEFT JOIN gatex_qos_queues uq ON uq.id = ub.queue_id AND uq.enabled
+    WHERE k.deleted_at IS NULL AND (
+      (b.queue_id = q.id) OR (bq.id IS NULL AND q.enabled AND uq.id = q.id)
+    )
   ) END AS bound_key_count,
+  CASE WHEN q.is_default THEN (
+    SELECT COUNT(*)
+    FROM gatex_users u
+    LEFT JOIN gatex_user_qos_bindings ub ON ub.gatex_user_id = u.id
+    LEFT JOIN gatex_qos_queues uq ON uq.id = ub.queue_id
+    WHERE u.deleted_at IS NULL AND (ub.queue_id IS NULL OR ub.queue_id = q.id OR uq.enabled = FALSE)
+  ) ELSE (
+    SELECT COUNT(*)
+    FROM gatex_users u
+    JOIN gatex_user_qos_bindings ub ON ub.gatex_user_id = u.id
+    WHERE u.deleted_at IS NULL AND ub.queue_id = q.id
+  ) END AS bound_user_count,
   q.created_at, q.updated_at`
 
 func scanQueue(r interface{ Scan(...any) error }) (Queue, error) {
@@ -331,10 +368,10 @@ func scanQueue(r interface{ Scan(...any) error }) (Queue, error) {
 	var tplID, polID sql.NullInt64
 	err := r.Scan(
 		&q.ID, &q.Code, &q.Name, &q.Description, &tplID, &q.TemplateCode, &q.TemplateName,
-		&q.Priority, &q.MaxWaitSeconds, &q.OverflowMode, &q.MinPct, &q.MaxPct, &q.HardReserve, &q.PerKeyMax,
+		&q.Priority, &q.MaxWaitSeconds, &q.WaitDepthMode, &q.WaitDepthValue, &q.OverflowMode, &q.MinPct, &q.MaxPct, &q.HardReserve, &q.PerKeyMax, &q.PerUserMax, &q.GroupTag,
 		&polID, &q.RoutingPolicyCode, &q.RoutingPolicyName,
 		&q.ProfileISL, &q.ProfileOSL, &q.ProfileCacheHit, &q.BillingMultiplier, &q.Enabled, &q.IsDefault,
-		&q.BoundKeyCount, &q.CreatedAt, &q.UpdatedAt,
+		&q.BoundKeyCount, &q.BoundUserCount, &q.CreatedAt, &q.UpdatedAt,
 	)
 	if tplID.Valid {
 		v := tplID.Int64
@@ -626,16 +663,17 @@ func (s *pgStore) createQueue(ctx context.Context, actorMemberID int64, in Creat
 	var id int64
 	err = tx.QueryRowContext(ctx, `
 INSERT INTO gatex_qos_queues (
-  code, name, description, template_id, priority, max_wait_seconds, overflow_mode,
-  min_pct, max_pct, hard_reserve, per_key_max, routing_policy_id,
+  code, name, description, template_id, priority, max_wait_seconds,
+  wait_depth_mode, wait_depth_value, overflow_mode,
+  min_pct, max_pct, hard_reserve, per_key_max, per_user_max, group_tag, routing_policy_id,
   profile_isl, profile_osl, profile_cache_hit_pct, enabled, is_default,
   created_by_member_id, updated_by_member_id, billing_multiplier
 )
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,FALSE,$17,$17,COALESCE($18::numeric, 1.00))
+VALUES ($1,$2,$3,$4,$5,$6,COALESCE($7,'pct'),COALESCE($8,50),$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,FALSE,$21,$21,COALESCE($22::numeric, 1.00))
 RETURNING id`,
 		in.Code, in.Name, in.Description, nullableIDPtr(in.TemplateID),
-		in.Priority, in.MaxWaitSeconds, in.OverflowMode,
-		in.MinPct, in.MaxPct, in.HardReserve, in.PerKeyMax, nullableIDPtr(in.RoutingPolicyID),
+		in.Priority, in.MaxWaitSeconds, nullableStr(in.WaitDepthMode), in.WaitDepthValue, in.OverflowMode,
+		in.MinPct, in.MaxPct, in.HardReserve, in.PerKeyMax, in.PerUserMax, in.GroupTag, nullableIDPtr(in.RoutingPolicyID),
 		in.ProfileISL, in.ProfileOSL, in.ProfileCacheHit, enabled,
 		nullableID(actorMemberID), in.BillingMultiplier,
 	).Scan(&id)
@@ -719,15 +757,20 @@ FROM gatex_qos_queues WHERE id = $1 FOR UPDATE`, id).Scan(&curCode, &curMin, &cu
 	if _, err := tx.ExecContext(ctx, `
 UPDATE gatex_qos_queues SET
   code = $2, name = $3, description = $4, template_id = $5,
-  priority = $6, max_wait_seconds = $7, overflow_mode = $8,
-  min_pct = $9, max_pct = $10, hard_reserve = $11, per_key_max = $12,
-  routing_policy_id = $13, profile_isl = $14, profile_osl = $15,
-  profile_cache_hit_pct = $16, updated_by_member_id = $17,
-  billing_multiplier = COALESCE($18::numeric, billing_multiplier), updated_at = NOW()
+  priority = $6, max_wait_seconds = $7,
+  wait_depth_mode = COALESCE($8, wait_depth_mode),
+  wait_depth_value = COALESCE($9, wait_depth_value),
+  overflow_mode = $10,
+  min_pct = $11, max_pct = $12, hard_reserve = $13, per_key_max = $14,
+  per_user_max = $15, group_tag = $16,
+  routing_policy_id = $17, profile_isl = $18, profile_osl = $19,
+  profile_cache_hit_pct = $20, updated_by_member_id = $21,
+  billing_multiplier = COALESCE($22::numeric, billing_multiplier), updated_at = NOW()
 WHERE id = $1`,
 		id, nextCode, in.Name, in.Description, nullableIDPtr(in.TemplateID),
-		in.Priority, in.MaxWaitSeconds, in.OverflowMode,
+		in.Priority, in.MaxWaitSeconds, in.WaitDepthMode, in.WaitDepthValue, in.OverflowMode,
 		nextMin, in.MaxPct, in.HardReserve, in.PerKeyMax,
+		in.PerUserMax, in.GroupTag,
 		nullableIDPtr(in.RoutingPolicyID), in.ProfileISL, in.ProfileOSL,
 		in.ProfileCacheHit, nullableID(actorMemberID), in.BillingMultiplier,
 	); err != nil {
@@ -824,6 +867,9 @@ func (s *pgStore) deleteQueue(ctx context.Context, id int64) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE gatex_api_key_qos_bindings SET queue_id = NULL, updated_at = NOW() WHERE queue_id = $1`, id); err != nil {
 		return mapQoSPG(err)
 	}
+	if _, err := tx.ExecContext(ctx, `UPDATE gatex_user_qos_bindings SET queue_id = NULL, updated_at = NOW() WHERE queue_id = $1`, id); err != nil {
+		return mapQoSPG(err)
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM gatex_qos_queues WHERE id = $1`, id); err != nil {
 		return mapQoSPG(err)
 	}
@@ -917,7 +963,8 @@ WHERE api_key_id = $1 AND queue_id = $2`, keyID, queueID, nullableID(actorMember
 const bindableKeySelectCols = `
 SELECT k.id, k.name, ` + maskedKeyExpr + `, k.status,
   t.id, t.code, t.name, m.id, u.id, u.email, u.display_name, u.is_vip,
-  COALESCE(q.id, dq.id), COALESCE(q.code, dq.code, 'default'), COALESCE(q.name, dq.name, 'default 默认队列'),
+  COALESCE(q.id, uq.id, dq.id), COALESCE(q.code, uq.code, dq.code, 'default'), COALESCE(q.name, uq.name, dq.name, 'default 默认队列'),
+  (q.id IS NULL AND uq.id IS NOT NULL), uq.id, COALESCE(uq.name, ''),
   COALESCE(b.is_vip, FALSE), b.vip_granted_at, b.per_key_max_override, b.routing_policy_id, COALESCE(rp.name, '')`
 
 const bindableKeyFromJoin = `
@@ -927,18 +974,21 @@ JOIN gatex_teams t ON t.id = m.team_id
 JOIN gatex_users u ON u.id = m.gatex_user_id
 LEFT JOIN gatex_api_key_qos_bindings b ON b.api_key_id = k.id
 LEFT JOIN gatex_qos_queues q ON q.id = b.queue_id AND q.enabled
+LEFT JOIN gatex_user_qos_bindings ub ON ub.gatex_user_id = m.gatex_user_id
+LEFT JOIN gatex_qos_queues uq ON uq.id = ub.queue_id AND uq.enabled
 LEFT JOIN gatex_qos_queues dq ON dq.is_default
 LEFT JOIN gatex_routing_policies rp ON rp.id = b.routing_policy_id`
 
 func scanBindableKey(r interface{ Scan(...any) error }) (BindableKey, error) {
 	var item BindableKey
-	var qid, perKeyMax, polID sql.NullInt64
+	var qid, uqid, perKeyMax, polID sql.NullInt64
 	var vipAt sql.NullTime
 	if err := r.Scan(
 		&item.APIKeyID, &item.KeyName, &item.MaskedKey, &item.Status,
 		&item.TeamID, &item.TeamCode, &item.TeamName, &item.MemberID,
 		&item.GatexUserID, &item.UserEmail, &item.UserDisplayName, &item.UserIsVIP,
 		&qid, &item.QueueCode, &item.QueueName,
+		&item.InheritedFromUser, &uqid, &item.UserQueueName,
 		&item.KeyIsVIP, &vipAt, &perKeyMax, &polID, &item.RoutingPolicyName,
 	); err != nil {
 		return BindableKey{}, err
@@ -946,6 +996,10 @@ func scanBindableKey(r interface{ Scan(...any) error }) (BindableKey, error) {
 	if qid.Valid {
 		v := qid.Int64
 		item.QueueID = &v
+	}
+	if uqid.Valid {
+		v := uqid.Int64
+		item.UserQueueID = &v
 	}
 	if vipAt.Valid {
 		v := vipAt.Time
@@ -997,10 +1051,15 @@ func (s *pgStore) listBindableKeys(ctx context.Context, f KeyQuery) ([]BindableK
 	if f.TeamID > 0 {
 		addArg(`m.team_id = $`, f.TeamID)
 	}
-	if f.Unbound {
-		where += ` AND (b.queue_id IS NULL OR q.id IS NULL OR q.is_default)`
+	if f.Unbound && f.AssignableForQueueID > 0 {
+		args = append(args, f.AssignableForQueueID)
+		where += ` AND (b.queue_id IS NULL OR q.id IS NULL OR q.id <> $` + strconv.Itoa(len(args)) + `)`
+	} else if f.Unbound {
+		where += ` AND (b.queue_id IS NULL OR q.id IS NULL OR q.is_default) AND (uq.id IS NULL OR uq.is_default)`
 	} else if f.QueueID != nil && *f.QueueID > 0 {
-		addArg(`b.queue_id = $`, *f.QueueID)
+		args = append(args, *f.QueueID)
+		p := strconv.Itoa(len(args))
+		where += ` AND (b.queue_id = $` + p + ` OR (q.id IS NULL AND uq.id = $` + p + `))`
 	}
 	if q := strings.TrimSpace(f.Search); q != "" {
 		like := "%" + escapeLike(q) + "%"
@@ -1137,6 +1196,201 @@ SET queue_id = EXCLUDED.queue_id,
 	return s.getBindableKeyByID(ctx, keyID)
 }
 
+func verifyUsersExistTx(ctx context.Context, tx *sql.Tx, ids []int64) ([]int64, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	dedup := make([]int64, 0, len(ids))
+	seen := make(map[int64]struct{}, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			return nil, invalid("user_ids", "must be positive")
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		dedup = append(dedup, id)
+	}
+	var found int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM gatex_users WHERE id = ANY($1) AND deleted_at IS NULL`, pq.Array(dedup)).Scan(&found); err != nil {
+		return nil, fmt.Errorf("gatex qos: verify users: %w", err)
+	}
+	if found != len(dedup) {
+		return nil, ErrUserNotFound
+	}
+	return dedup, nil
+}
+
+func (s *pgStore) bindQueueUsers(ctx context.Context, actorMemberID, queueID int64, in BindUsersInput) error {
+	mode := strings.ToLower(strings.TrimSpace(in.Mode))
+	if mode == "" {
+		mode = "add"
+	}
+	if mode != "add" && mode != "replace" {
+		return invalid("mode", "must be add or replace")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("gatex qos: begin bindQueueUsers: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var enabled bool
+	err = tx.QueryRowContext(ctx, `SELECT enabled FROM gatex_qos_queues WHERE id = $1 FOR UPDATE`, queueID).Scan(&enabled)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrQueueNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("gatex qos: lock queue: %w", err)
+	}
+	if !enabled {
+		return invalid("queue_id", "cannot assign users to a disabled queue")
+	}
+	users, err := verifyUsersExistTx(ctx, tx, in.UserIDs)
+	if err != nil {
+		return err
+	}
+	if mode == "replace" {
+		if _, err := tx.ExecContext(ctx, `
+UPDATE gatex_user_qos_bindings SET queue_id = NULL, updated_by_member_id = $2, updated_at = NOW()
+WHERE queue_id = $1`, queueID, nullableID(actorMemberID)); err != nil {
+			return mapQoSPG(err)
+		}
+	}
+	for _, uid := range users {
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO gatex_user_qos_bindings (gatex_user_id, queue_id, updated_by_member_id, updated_at)
+VALUES ($1, $2, $3, NOW())
+ON CONFLICT (gatex_user_id) DO UPDATE
+SET queue_id = EXCLUDED.queue_id,
+    updated_by_member_id = EXCLUDED.updated_by_member_id,
+    updated_at = NOW()`, uid, queueID, nullableID(actorMemberID)); err != nil {
+			return mapQoSPG(err)
+		}
+	}
+	return mapQoSPG(tx.Commit())
+}
+
+func (s *pgStore) unbindQueueUser(ctx context.Context, actorMemberID, queueID, userID int64) error {
+	var exists bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM gatex_qos_queues WHERE id = $1)`, queueID).Scan(&exists); err != nil {
+		return fmt.Errorf("gatex qos: check queue: %w", err)
+	}
+	if !exists {
+		return ErrQueueNotFound
+	}
+	res, err := s.db.ExecContext(ctx, `
+UPDATE gatex_user_qos_bindings
+SET queue_id = NULL, updated_by_member_id = $3, updated_at = NOW()
+WHERE gatex_user_id = $1 AND queue_id = $2`, userID, queueID, nullableID(actorMemberID))
+	if err != nil {
+		return mapQoSPG(err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		var userExists bool
+		_ = s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM gatex_users WHERE id = $1 AND deleted_at IS NULL)`, userID).Scan(&userExists)
+		if !userExists {
+			return ErrUserNotFound
+		}
+	}
+	return nil
+}
+
+func (s *pgStore) listBindableUsers(ctx context.Context, f UserQuery) ([]BindableUser, int, error) {
+	page, size := f.Page, f.PageSize
+	if page <= 0 {
+		page = 1
+	}
+	if size <= 0 {
+		size = 20
+	}
+	if size > 100 {
+		size = 100
+	}
+	const fromJoin = `
+FROM gatex_users u
+LEFT JOIN gatex_user_qos_bindings ub ON ub.gatex_user_id = u.id
+LEFT JOIN gatex_qos_queues uq ON uq.id = ub.queue_id AND uq.enabled
+LEFT JOIN gatex_qos_queues dq ON dq.is_default`
+	where := ` WHERE u.deleted_at IS NULL`
+	args := make([]any, 0, 4)
+	if f.AssignableForQueueID > 0 {
+		args = append(args, f.AssignableForQueueID)
+		where += ` AND (ub.queue_id IS NULL OR ub.queue_id <> $` + strconv.Itoa(len(args)) + `)`
+	} else if f.Unbound {
+		where += ` AND (ub.queue_id IS NULL OR uq.id IS NULL OR uq.is_default)`
+	} else if f.QueueID != nil && *f.QueueID > 0 {
+		args = append(args, *f.QueueID)
+		where += ` AND ub.queue_id = $` + strconv.Itoa(len(args))
+	}
+	if q := strings.TrimSpace(f.Search); q != "" {
+		like := "%" + escapeLike(q) + "%"
+		args = append(args, like)
+		p := strconv.Itoa(len(args))
+		where += ` AND (u.email ILIKE $` + p + ` ESCAPE '\' OR u.display_name ILIKE $` + p + ` ESCAPE '\' OR EXISTS (` +
+			`SELECT 1 FROM gatex_members m JOIN gatex_teams t ON t.id = m.team_id AND t.deleted_at IS NULL ` +
+			`WHERE m.gatex_user_id = u.id AND m.deleted_at IS NULL AND (t.name ILIKE $` + p + ` ESCAPE '\' OR t.code ILIKE $` + p + ` ESCAPE '\')))`
+	}
+
+	var total int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*)`+fromJoin+where, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("gatex qos: count bindable users: %w", err)
+	}
+
+	limit, offset := size, (page-1)*size
+	args = append(args, limit, offset)
+	limP := strconv.Itoa(len(args) - 1)
+	offP := strconv.Itoa(len(args))
+	rows, err := s.db.QueryContext(ctx, `
+SELECT u.id, u.email, u.display_name, u.status, u.is_vip,
+  COALESCE((
+    SELECT array_agg(DISTINCT t.name ORDER BY t.name)
+    FROM gatex_members m
+    JOIN gatex_teams t ON t.id = m.team_id AND t.deleted_at IS NULL
+    WHERE m.gatex_user_id = u.id AND m.deleted_at IS NULL
+  ), '{}'),
+  COALESCE((
+    SELECT COUNT(*)
+    FROM api_keys k
+    JOIN gatex_members m ON m.native_user_id = k.user_id AND m.deleted_at IS NULL
+    JOIN gatex_teams t ON t.id = m.team_id AND t.deleted_at IS NULL
+    WHERE m.gatex_user_id = u.id AND k.deleted_at IS NULL
+  ), 0),
+  COALESCE(uq.id, dq.id),
+  COALESCE(uq.code, dq.code, 'default'),
+  COALESCE(uq.name, dq.name, 'default 默认队列'),
+  (uq.id IS NULL OR COALESCE(uq.is_default, FALSE))`+
+		fromJoin+where+` ORDER BY u.id DESC LIMIT $`+limP+` OFFSET $`+offP, args...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("gatex qos: list bindable users: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := make([]BindableUser, 0)
+	for rows.Next() {
+		var item BindableUser
+		var teams pq.StringArray
+		var qid sql.NullInt64
+		if err := rows.Scan(
+			&item.UserID, &item.Email, &item.DisplayName, &item.Status, &item.IsVIP,
+			&teams, &item.KeyCount,
+			&qid, &item.QueueCode, &item.QueueName, &item.IsDefault,
+		); err != nil {
+			return nil, 0, fmt.Errorf("gatex qos: scan bindable user: %w", err)
+		}
+		if teams == nil {
+			teams = []string{}
+		}
+		item.Teams = []string(teams)
+		if qid.Valid {
+			v := qid.Int64
+			item.QueueID = &v
+		}
+		out = append(out, item)
+	}
+	return out, total, rows.Err()
+}
+
 /* ---------------- VIP Management ---------------- */
 
 func (s *pgStore) listVIPs(ctx context.Context) (VIPList, error) {
@@ -1179,7 +1433,7 @@ ORDER BY u.vip_granted_at DESC NULLS LAST, u.id ASC`)
 	krows, err := s.db.QueryContext(ctx, `
 SELECT k.id, k.name, `+maskedKeyExpr+`, k.status,
   t.id, t.name, u.email,
-  COALESCE(q.id, dq.id), COALESCE(q.name, dq.name, 'default 默认队列'),
+  COALESCE(q.id, uq.id, dq.id), COALESCE(q.name, uq.name, dq.name, 'default 默认队列'),
   b.is_vip, b.vip_granted_at
 FROM gatex_api_key_qos_bindings b
 JOIN api_keys k ON k.id = b.api_key_id AND k.deleted_at IS NULL
@@ -1187,6 +1441,8 @@ JOIN gatex_members m ON m.native_user_id = k.user_id AND m.deleted_at IS NULL
 JOIN gatex_teams t ON t.id = m.team_id AND t.deleted_at IS NULL
 JOIN gatex_users u ON u.id = m.gatex_user_id
 LEFT JOIN gatex_qos_queues q ON q.id = b.queue_id AND q.enabled
+LEFT JOIN gatex_user_qos_bindings ub ON ub.gatex_user_id = m.gatex_user_id
+LEFT JOIN gatex_qos_queues uq ON uq.id = ub.queue_id AND uq.enabled
 LEFT JOIN gatex_qos_queues dq ON dq.is_default
 WHERE b.is_vip
 ORDER BY b.vip_granted_at DESC NULLS LAST, k.id ASC`)
@@ -1356,6 +1612,12 @@ WHERE id = $1`, modelID, in.QoSOverrideEnabled); err != nil {
 		if ov.MaxPct < ov.MinPct || ov.MaxPct > 100 {
 			return invalid("max_pct", "must be between min_pct and 100")
 		}
+		wdMode, wdVal, err := validateOptionalWaitDepth("wait_depth_mode", "wait_depth_value", ov.WaitDepthMode, ov.WaitDepthValue)
+		if err != nil {
+			return err
+		}
+		ov.WaitDepthMode = wdMode
+		ov.WaitDepthValue = wdVal
 		if !qm.isDefault {
 			nonDefaultMinSum += ov.MinPct
 		}
@@ -1384,8 +1646,8 @@ WHERE id = $1`, modelID, in.QoSOverrideEnabled); err != nil {
 	}
 	for _, ov := range byQ {
 		if _, err := tx.ExecContext(ctx, `
-INSERT INTO gatex_qos_model_overrides (model_id, queue_id, min_pct, max_pct, updated_at)
-VALUES ($1, $2, $3, $4, NOW())`, modelID, ov.QueueID, ov.MinPct, ov.MaxPct); err != nil {
+INSERT INTO gatex_qos_model_overrides (model_id, queue_id, min_pct, max_pct, wait_depth_mode, wait_depth_value, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, NOW())`, modelID, ov.QueueID, ov.MinPct, ov.MaxPct, ov.WaitDepthMode, ov.WaitDepthValue); err != nil {
 			return mapQoSPG(err)
 		}
 	}
@@ -1459,16 +1721,19 @@ ORDER BY k.id ASC`, policyID)
 func (s *pgStore) listTeamKeysQoS(ctx context.Context, teamID int64) ([]TeamKeyQoSInfo, error) {
 	rows, err := s.db.QueryContext(ctx, `
 SELECT k.id, k.name, `+maskedKeyExpr+`, k.status,
-  COALESCE(q.id, dq.id), COALESCE(q.code, dq.code, 'default'), COALESCE(q.name, dq.name, 'default 默认队列'),
-  COALESCE(q.priority, dq.priority, 3), (q.id IS NULL OR COALESCE(q.is_default, FALSE)),
+  COALESCE(q.id, uq.id, dq.id), COALESCE(q.code, uq.code, dq.code, 'default'), COALESCE(q.name, uq.name, dq.name, 'default 默认队列'),
+  COALESCE(q.priority, uq.priority, dq.priority, 3), (COALESCE(q.id, uq.id) IS NULL OR COALESCE(q.is_default, uq.is_default, FALSE)),
   (u.is_vip OR COALESCE(b.is_vip, FALSE)),
-  COALESCE(b.per_key_max_override, q.per_key_max, dq.per_key_max, 0)
+  COALESCE(b.per_key_max_override, q.per_key_max, uq.per_key_max, dq.per_key_max, 0),
+  COALESCE(q.per_user_max, uq.per_user_max, dq.per_user_max, 0)
 FROM api_keys k
 JOIN gatex_members m ON m.native_user_id = k.user_id AND m.team_id = $1 AND m.deleted_at IS NULL
 JOIN gatex_teams t ON t.id = m.team_id AND t.deleted_at IS NULL
 JOIN gatex_users u ON u.id = m.gatex_user_id
 LEFT JOIN gatex_api_key_qos_bindings b ON b.api_key_id = k.id
 LEFT JOIN gatex_qos_queues q ON q.id = b.queue_id AND q.enabled
+LEFT JOIN gatex_user_qos_bindings ub ON ub.gatex_user_id = m.gatex_user_id
+LEFT JOIN gatex_qos_queues uq ON uq.id = ub.queue_id AND uq.enabled
 LEFT JOIN gatex_qos_queues dq ON dq.is_default
 WHERE k.deleted_at IS NULL
 ORDER BY k.id DESC`, teamID)
@@ -1483,7 +1748,7 @@ ORDER BY k.id DESC`, teamID)
 		if err := rows.Scan(
 			&info.APIKeyID, &info.KeyName, &info.MaskedKey, &info.Status,
 			&qid, &info.QueueCode, &info.QueueName,
-			&info.Priority, &info.IsDefault, &info.IsVIP, &info.PerKeyMax,
+			&info.Priority, &info.IsDefault, &info.IsVIP, &info.PerKeyMax, &info.PerUserMax,
 		); err != nil {
 			return nil, fmt.Errorf("gatex qos: scan team key: %w", err)
 		}
@@ -1518,8 +1783,8 @@ func (s *pgStore) loadSnapshot(ctx context.Context) (*Snapshot, error) {
 	// 2. Queues
 	qrows, err := tx.QueryContext(ctx, `
 SELECT id, code, name, description, template_id, priority, max_wait_seconds, overflow_mode,
-  min_pct, max_pct, hard_reserve, per_key_max, routing_policy_id,
-  profile_isl, profile_osl, profile_cache_hit_pct, enabled, is_default, created_at, updated_at
+  min_pct, max_pct, hard_reserve, per_key_max, per_user_max, wait_depth_mode, wait_depth_value, group_tag, routing_policy_id,
+  profile_isl, profile_osl, profile_cache_hit_pct, billing_multiplier::float8, enabled, is_default, created_at, updated_at
 FROM gatex_qos_queues
 ORDER BY is_default ASC, priority ASC, id ASC`)
 	if err != nil {
@@ -1531,12 +1796,15 @@ ORDER BY is_default ASC, priority ASC, id ASC`)
 		if err := qrows.Scan(
 			&q.ID, &q.Code, &q.Name, &q.Description, &tplID,
 			&q.Priority, &q.MaxWaitSeconds, &q.OverflowMode,
-			&q.MinPct, &q.MaxPct, &q.HardReserve, &q.PerKeyMax, &polID,
-			&q.ProfileISL, &q.ProfileOSL, &q.ProfileCacheHit, &q.Enabled, &q.IsDefault,
+			&q.MinPct, &q.MaxPct, &q.HardReserve, &q.PerKeyMax, &q.PerUserMax, &q.WaitDepthMode, &q.WaitDepthValue, &q.GroupTag, &polID,
+			&q.ProfileISL, &q.ProfileOSL, &q.ProfileCacheHit, &q.BillingMultiplier, &q.Enabled, &q.IsDefault,
 			&q.CreatedAt, &q.UpdatedAt,
 		); err != nil {
 			_ = qrows.Close()
 			return nil, fmt.Errorf("gatex qos: snapshot scan queue: %w", err)
+		}
+		if !ValidBillingMultiplier(q.BillingMultiplier) {
+			q.BillingMultiplier = BillingMultiplierStandard
 		}
 		if tplID.Valid {
 			v := tplID.Int64
@@ -1627,6 +1895,26 @@ FROM gatex_api_key_qos_bindings`)
 		return nil, err
 	}
 
+	// 4b. User default queue bindings
+	ubrows, err := tx.QueryContext(ctx, `
+SELECT gatex_user_id, queue_id
+FROM gatex_user_qos_bindings
+WHERE queue_id IS NOT NULL`)
+	if err != nil {
+		return nil, fmt.Errorf("gatex qos: snapshot user bindings: %w", err)
+	}
+	for ubrows.Next() {
+		var uid, qid int64
+		if err := ubrows.Scan(&uid, &qid); err != nil {
+			_ = ubrows.Close()
+			return nil, err
+		}
+		snap.UserBindings[uid] = qid
+	}
+	if err := firstErr(ubrows.Err(), ubrows.Close()); err != nil {
+		return nil, err
+	}
+
 	// 5. Catalog models & primary source capacities (excludes fallback sources)
 	modRows, err := tx.QueryContext(ctx, `
 SELECT id, code, status, capped_cm, qos_mode, qos_override_enabled, row_version, published_version_id
@@ -1674,11 +1962,13 @@ ORDER BY id ASC`)
 		}
 		srows, err := tx.QueryContext(ctx, `
 SELECT s.version_id, a.id, a.name, a.status, a.schedulable, a.concurrency,
+  COALESCE(p.region, 'internal'), COALESCE(p.performance_tier, 'normal'),
   a.rate_limit_reset_at, a.overload_until, a.temp_unschedulable_until,
   s.upstream_model,
   CASE WHEN jsonb_typeof(a.extra -> 'model_rate_limits') = 'object' THEN a.extra -> 'model_rate_limits' ELSE '{}'::jsonb END
 FROM gatex_model_sources s
 JOIN accounts a ON a.id = s.account_id
+LEFT JOIN gatex_providers p ON p.account_id = a.id
 WHERE s.version_id = ANY($1)
   AND s.enabled
   AND COALESCE(s.source_role, 'primary') <> 'fallback'
@@ -1694,6 +1984,7 @@ ORDER BY s.id ASC`, pq.Array(vids))
 			var rawModelLimits []byte
 			if err := srows.Scan(
 				&vid, &ps.AccountID, &ps.AccountName, &ps.Status, &ps.Schedulable, &ps.Concurrency,
+				&ps.Region, &ps.PerformanceTier,
 				&rlAt, &ovAt, &tuAt, &ps.UpstreamModel, &rawModelLimits,
 			); err != nil {
 				_ = srows.Close()
@@ -1722,22 +2013,56 @@ ORDER BY s.id ASC`, pq.Array(vids))
 	}
 
 	// 6. Per-model overrides
-	ovRows, err := tx.QueryContext(ctx, `SELECT model_id, queue_id, min_pct, max_pct FROM gatex_qos_model_overrides`)
+	ovRows, err := tx.QueryContext(ctx, `SELECT model_id, queue_id, min_pct, max_pct, wait_depth_mode, wait_depth_value FROM gatex_qos_model_overrides`)
 	if err != nil {
 		return nil, fmt.Errorf("gatex qos: snapshot model overrides: %w", err)
 	}
 	for ovRows.Next() {
 		var mid, qid int64
 		var mn, mx int
-		if err := ovRows.Scan(&mid, &qid, &mn, &mx); err != nil {
+		var wdMode sql.NullString
+		var wdVal sql.NullInt64
+		if err := ovRows.Scan(&mid, &qid, &mn, &mx, &wdMode, &wdVal); err != nil {
 			_ = ovRows.Close()
 			return nil, err
 		}
 		if ms := snap.ModelsByID[mid]; ms != nil {
-			ms.Overrides[qid] = OverrideQuota{MinPct: mn, MaxPct: mx}
+			oq := OverrideQuota{MinPct: mn, MaxPct: mx}
+			if wdMode.Valid && wdVal.Valid {
+				m := wdMode.String
+				v := int(wdVal.Int64)
+				oq.WaitDepthMode = &m
+				oq.WaitDepthValue = &v
+			}
+			ms.Overrides[qid] = oq
 		}
 	}
 	if err := firstErr(ovRows.Err(), ovRows.Close()); err != nil {
+		return nil, err
+	}
+
+	// 7. Routing policy flags for mixed hard-isolation checks
+	prows, err := tx.QueryContext(ctx, `
+SELECT id, code, name, sensitive_hard_filter_enabled, vip_fast_tier_enabled,
+  COALESCE(strategy_params ->> 'vip_fast_tier_action', 'prefer_only'), is_default
+FROM gatex_routing_policies
+WHERE enabled
+ORDER BY id ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("gatex qos: snapshot routing policies: %w", err)
+	}
+	for prows.Next() {
+		var p RoutingPolicySummary
+		if err := prows.Scan(&p.ID, &p.Code, &p.Name, &p.SensitiveHardFilter, &p.VIPFastTierEnabled, &p.VIPFastTierAction, &p.IsDefault); err != nil {
+			_ = prows.Close()
+			return nil, err
+		}
+		snap.RoutingPolicies[p.ID] = p
+		if p.IsDefault {
+			snap.DefaultRoutingPolicyID = p.ID
+		}
+	}
+	if err := firstErr(prows.Err(), prows.Close()); err != nil {
 		return nil, err
 	}
 
@@ -1745,4 +2070,31 @@ ORDER BY s.id ASC`, pq.Array(vids))
 		return nil, fmt.Errorf("gatex qos: snapshot commit: %w", err)
 	}
 	return snap, nil
+}
+
+func (s *pgStore) recordUsageMeta(ctx context.Context, rec UsageMetaRecord) error {
+	_, err := s.db.ExecContext(ctx, `
+INSERT INTO gatex_qos_usage_meta (request_id, qos_queue_id, qos_queue_code, qos_billing_multiplier)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (request_id) DO NOTHING`,
+		strings.TrimSpace(rec.RequestID), rec.QueueID, strings.TrimSpace(rec.QueueCode), rec.BillingMultiplier)
+	return err
+}
+
+func (s *pgStore) pruneUsageMetaBatch(ctx context.Context, cutoff time.Time, limit int) (int64, error) {
+	if limit <= 0 {
+		limit = defaultUsageMetaCleanupBatch
+	}
+	res, err := s.db.ExecContext(ctx, `
+DELETE FROM gatex_qos_usage_meta
+WHERE request_id IN (
+  SELECT request_id FROM gatex_qos_usage_meta
+  WHERE created_at < $1
+  LIMIT $2
+  FOR UPDATE SKIP LOCKED
+)`, cutoff, limit)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }

@@ -499,7 +499,7 @@ func (s *OpenAIGatewayService) selectAccountByPreviousResponseIDForCapability(
 			WaitPlan: &AccountWaitPlan{
 				AccountID:      accountID,
 				MaxConcurrency: account.Concurrency,
-				Timeout:        cfg.StickySessionWaitTimeout,
+				Timeout:        gatexStrongStickyWaitTimeout(ctx, cfg.StickySessionWaitTimeout), // GATEX-HOOK
 				MaxWaiting:     cfg.StickySessionMaxWaiting,
 			},
 		}), nil

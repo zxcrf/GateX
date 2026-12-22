@@ -1866,6 +1866,14 @@ func (r *accountRepository) SetGrokOAuthRefreshTempUnschedulableIfCredentialsUnc
 // unschedulable, or temporarily unschedulable, ensuring scheduler and sticky session
 // logic can promptly detect the latest account state and avoid using unavailable accounts.
 func (r *accountRepository) syncSchedulerAccountSnapshot(ctx context.Context, accountID int64) {
+	if r == nil || accountID <= 0 {
+		return
+	}
+	service.NotifyGatexAccountChanged(ctx) // GATEX-HOOK
+	r.syncSchedulerAccountSnapshotCacheOnly(ctx, accountID)
+}
+
+func (r *accountRepository) syncSchedulerAccountSnapshotCacheOnly(ctx context.Context, accountID int64) {
 	if r == nil || r.schedulerCache == nil || accountID <= 0 {
 		return
 	}
@@ -1890,7 +1898,11 @@ func (r *accountRepository) syncSchedulerAccountSnapshotDetached(ctx context.Con
 }
 
 func (r *accountRepository) deleteSchedulerAccountSnapshot(ctx context.Context, accountID int64) {
-	if r == nil || r.schedulerCache == nil || accountID <= 0 {
+	if r == nil || accountID <= 0 {
+		return
+	}
+	service.NotifyGatexAccountChanged(ctx) // GATEX-HOOK
+	if r.schedulerCache == nil {
 		return
 	}
 	if err := r.schedulerCache.DeleteAccount(ctx, accountID); err != nil {
@@ -1899,7 +1911,21 @@ func (r *accountRepository) deleteSchedulerAccountSnapshot(ctx context.Context, 
 }
 
 func (r *accountRepository) syncSchedulerAccountSnapshots(ctx context.Context, accountIDs []int64) {
-	if r == nil || r.schedulerCache == nil || len(accountIDs) == 0 {
+	if r == nil || len(accountIDs) == 0 {
+		return
+	}
+	hasValidID := false
+	for _, id := range accountIDs {
+		if id > 0 {
+			hasValidID = true
+			break
+		}
+	}
+	if !hasValidID {
+		return
+	}
+	service.NotifyGatexAccountChanged(ctx) // GATEX-HOOK
+	if r.schedulerCache == nil {
 		return
 	}
 
@@ -2893,6 +2919,8 @@ func (r *accountRepository) SetSchedulable(ctx context.Context, id int64, schedu
 	}
 	if !schedulable {
 		r.syncSchedulerAccountSnapshot(ctx, id)
+	} else {
+		service.NotifyGatexAccountChanged(ctx) // GATEX-HOOK
 	}
 	return nil
 }
@@ -2934,6 +2962,7 @@ func (r *accountRepository) AutoPauseExpiredAccounts(ctx context.Context, now ti
 		if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountBulkChanged, nil, nil, payload); err != nil {
 			logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue auto pause account changes failed: err=%v", err)
 		}
+		service.NotifyGatexAccountChanged(ctx) // GATEX-HOOK
 	}
 	return int64(len(accountIDs)), nil
 }
@@ -3012,7 +3041,7 @@ func (r *accountRepository) UpdateExtra(ctx context.Context, id int64, updates m
 		// 让 sticky session / GetAccount 命中缓存时也能读到最新数据，
 		// 同时避免缓存局部 patch 覆盖掉并发写入的其它账号字段。
 		if dbent.TxFromContext(ctx) == nil {
-			r.syncSchedulerAccountSnapshot(ctx, id)
+			r.syncSchedulerAccountSnapshotCacheOnly(ctx, id)
 		}
 	}
 	return nil

@@ -166,30 +166,31 @@ type GatexTraceStage2 struct {
 }
 
 type GatexTraceStage3 struct {
-	DurationMs      int64
-	Tone            string
-	Summary         string
-	QueueID         int64
-	QueueCode       string
-	IsVIP           bool
-	Mode            string
-	Level           string
-	Path            string
-	PathTone        string
-	WaitMs          int64
-	MaxWaitMs       int64
-	Rank            int
-	QueueUsed       int
-	QueueMinSlots   int
-	QueueMaxSlots   int
-	PoolUsed        int
-	PoolCapacity    int
-	HardReserveNote string
-	OverflowPolicy  string
-	RejectKind      string
-	BillingChecked  bool
-	BillingOK       bool
-	BillingDetail   string
+	DurationMs        int64
+	Tone              string
+	Summary           string
+	QueueID           int64
+	QueueCode         string
+	IsVIP             bool
+	Mode              string
+	Level             string
+	Path              string
+	PathTone          string
+	WaitMs            int64
+	MaxWaitMs         int64
+	Rank              int
+	QueueUsed         int
+	QueueMinSlots     int
+	QueueMaxSlots     int
+	PoolUsed          int
+	PoolCapacity      int
+	HardReserveNote   string
+	OverflowPolicy    string
+	RejectKind        string
+	BillingMultiplier float64
+	BillingChecked    bool
+	BillingOK         bool
+	BillingDetail     string
 }
 
 type GatexTraceStage4 struct {

@@ -123,6 +123,8 @@ type openAIProfitControlGate struct {
 	platform string
 	// threshold = D(pricingAt) × (1 − margin − buffer)，账号倍率必须 <= 它。
 	threshold float64
+	// qosMultiplier 是装门时锁定的 QoS 队列倍率，切换跨模型回退导致倍率变化时重算阈值。
+	qosMultiplier float64
 	// pricingAt 是本请求的统一定价时刻（D 侧）。
 	pricingAt time.Time
 }
@@ -195,8 +197,9 @@ func (s *OpenAIGatewayService) withOpenAIProfitControlGate(ctx context.Context, 
 	if _, suppressed := ctx.Value(openAIProfitControlSuppressCtxKey{}).(struct{}); suppressed {
 		return ctx
 	}
+	qosMult := GatexQoSBillingMultiplierFromContext(ctx) // GATEX-HOOK
 	if groupID != nil {
-		if existing, ok := ctx.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate); ok && existing != nil && existing.groupID == *groupID {
+		if existing, ok := ctx.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate); ok && existing != nil && existing.groupID == *groupID && normalizeQoSBillingMultiplier(existing.qosMultiplier) == qosMult {
 			return ctx
 		}
 	}
@@ -257,15 +260,17 @@ func (s *OpenAIGatewayService) resolveOpenAIProfitControlGate(ctx context.Contex
 	if userID, _ := ctx.Value(ctxkey.UserID).(int64); userID > 0 {
 		downstream = s.ResolveUserGroupRateMultiplier(ctx, userID, billingGroup.ID, billingGroup.RateMultiplier)
 	}
-	downstream *= billingGroup.PeakMultiplierAt(pricingAt)
+	qosMult := GatexQoSBillingMultiplierFromContext(ctx) // GATEX-HOOK
+	downstream *= billingGroup.PeakMultiplierAt(pricingAt) * qosMult
 
 	deduction := group.ProfitMinMargin + group.ProfitSafetyBuffer
 	threshold := clampProfitControlThreshold(downstream * (1 - deduction))
 	return &openAIProfitControlGate{
-		groupID:   *groupID,
-		platform:  group.Platform,
-		threshold: threshold,
-		pricingAt: pricingAt,
+		groupID:       *groupID,
+		platform:      group.Platform,
+		threshold:     threshold,
+		qosMultiplier: qosMult,
+		pricingAt:     pricingAt,
 	}
 }
 

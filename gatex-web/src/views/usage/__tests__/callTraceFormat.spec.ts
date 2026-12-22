@@ -417,4 +417,52 @@ describe('callTraceFormat backward compatibility & v2 mapping', () => {
     ])
     expect(vm.latencySegs.some((s) => s.color === 'var(--color-success)')).toBe(false)
   })
+
+  it('formats Phase 2 QoS rejection paths and billing_multiplier', () => {
+    const base = {
+      request_id: 'p2-1',
+      native_user_id: 1,
+      api_key_id: 2,
+      requested_model: 'gpt-5',
+      routing_mode: 'ModeDefault',
+      status_code: 429,
+      total_ms: 5,
+      created_at: '2026-12-19T12:00:00Z'
+    }
+
+    const cases: Array<[string, number | undefined, string, string]> = [
+      ['rejected_fail_fast', 1.5, '满额快速拒载（429）', '1.5x 高优'],
+      ['rejected_l1_key_limit', 1, '单 Key 并发达上限（429）', '1.0x 标准'],
+      ['rejected_l1_user_limit', 0.5, '单用户并发达上限（429）', '0.5x 经济'],
+      ['rejected_fail_fast', 1.25, '满额快速拒载（429）', '1.25x 自定义'],
+      ['rejected_fail_fast', 2, '满额快速拒载（429）', '2.0x 自定义'],
+      ['shadow_fail_fast', undefined, '观察模式命中阈值（未拦截）', ''],
+      ['shadow_user_would_block', 1.5, '观察模式命中阈值（未拦截）', '1.5x 高优']
+    ]
+
+    for (const [path, mult, expectedText, expectedMult] of cases) {
+      const vm = buildTraceViewModel(
+        {
+          ...base,
+          stage3: {
+            duration_ms: 1,
+            tone: path.startsWith('shadow_') ? 'warn' : 'err',
+            summary: '',
+            queue_code: 'realtime',
+            is_vip: false,
+            mode: path.startsWith('shadow_') ? 'shadow' : 'enforce',
+            path,
+            wait_ms: 0,
+            billing_checked: true,
+            billing_ok: true,
+            billing_multiplier: mult
+          }
+        },
+        null,
+        false
+      )
+      expect(vm.stage3?.pathText, path).toContain(expectedText)
+      expect(vm.stage3?.billingMultiplierText ?? '', path).toBe(expectedMult)
+    }
+  })
 })

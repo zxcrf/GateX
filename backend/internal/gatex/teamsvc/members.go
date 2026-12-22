@@ -23,6 +23,11 @@ type CreateMemberInput struct {
 	// TempPassword optionally fixes the initial password of a NEW human
 	// (8-72 bytes); otherwise one is generated.
 	TempPassword string
+	// AllowDisabledTeam is a platform-only opt-in (used by external sync) to
+	// create or reactivate a member inside a disabled, non-deleted team chain.
+	// The upstream gateway user row is created disabled and stays disabled until
+	// the team chain is re-enabled.
+	AllowDisabledTeam bool
 }
 
 // CreateMemberResult is the outcome of CreateMember.
@@ -60,6 +65,11 @@ func (s *Service) CreateMember(ctx context.Context, a Actor, in CreateMemberInpu
 	if err := a.requireAdmin(); err != nil {
 		return nil, err
 	}
+	if in.AllowDisabledTeam {
+		if err := a.requirePlatform(); err != nil {
+			return nil, err
+		}
+	}
 	team, err := s.teamInScope(ctx, a, in.TeamID)
 	if err != nil {
 		return nil, err
@@ -93,7 +103,7 @@ func (s *Service) CreateMember(ctx context.Context, a Actor, in CreateMemberInpu
 		if err != nil {
 			return nil, err
 		}
-		res, err := s.addExisting(ctx, a, team, person, synthetic, role)
+		res, err := s.addExisting(ctx, a, team, person, synthetic, role, in.AllowDisabledTeam)
 		if err != nil {
 			return nil, err
 		}
@@ -149,7 +159,7 @@ func (s *Service) addNew(ctx context.Context, a Actor, team *domain.Team, email,
 		return nil, err
 	}
 	person := &domain.User{Email: email, PasswordHash: hash, DisplayName: in.DisplayName, MustChangePassword: true}
-	m, err := s.createMembership(ctx, a, team, person, synthetic, role, true)
+	m, err := s.createMembership(ctx, a, team, person, synthetic, role, true, in.AllowDisabledTeam)
 	if err != nil {
 		return nil, err
 	}
@@ -167,7 +177,7 @@ func (s *Service) finishCreate(ctx context.Context, a Actor, memberID int64) err
 	return nil
 }
 
-func (s *Service) addExisting(ctx context.Context, a Actor, team *domain.Team, person *domain.User, synthetic, role string) (*CreateMemberResult, error) {
+func (s *Service) addExisting(ctx context.Context, a Actor, team *domain.Team, person *domain.User, synthetic, role string, allowDisabledTeam bool) (*CreateMemberResult, error) {
 	existing, err := s.st.GetMemberByTeamUserRaw(ctx, team.ID, person.ID)
 	switch {
 	case err == nil:
@@ -191,16 +201,18 @@ func (s *Service) addExisting(ctx context.Context, a Actor, team *domain.Team, p
 		if existing.Status != domain.StatusRemoved {
 			return nil, errCannotAdd()
 		}
-		if chain, err := s.teamChainActive(ctx, team); err != nil {
-			return nil, err
-		} else if !chain {
-			return nil, domain.ErrTeamDisabled
+		if !allowDisabledTeam {
+			if chain, err := s.teamChainActive(ctx, team); err != nil {
+				return nil, err
+			} else if !chain {
+				return nil, domain.ErrTeamDisabled
+			}
 		}
 		return s.reactivate(ctx, a, existing, person, role)
 	case !errors.Is(err, domain.ErrNotFound):
 		return nil, err
 	}
-	m, err := s.createMembership(ctx, a, team, person, synthetic, role, false)
+	m, err := s.createMembership(ctx, a, team, person, synthetic, role, false, allowDisabledTeam)
 	if err != nil {
 		return nil, err
 	}
@@ -215,7 +227,7 @@ func (s *Service) addExisting(ctx context.Context, a Actor, team *domain.Team, p
 // createMembership writes user (when newPerson), upstream row and member in
 // one transaction, retried on deadlock/serialization failures. Everything the
 // new rows depend on (person status, chain, grants) is read after the locks.
-func (s *Service) createMembership(ctx context.Context, a Actor, team *domain.Team, person *domain.User, synthetic, role string, newPerson bool) (*domain.Member, error) {
+func (s *Service) createMembership(ctx context.Context, a Actor, team *domain.Team, person *domain.User, synthetic, role string, newPerson, allowDisabledTeam bool) (*domain.Member, error) {
 	pwHash, err := unusableHash()
 	if err != nil {
 		return nil, err
@@ -237,13 +249,16 @@ func (s *Service) createMembership(ctx context.Context, a Actor, team *domain.Te
 		if err != nil {
 			return err
 		}
-		if !mc.ChainActive {
+		if !allowDisabledTeam && !mc.ChainActive {
 			return domain.ErrTeamDisabled
 		}
 		// A person disabled for lack of a team comes back with this
 		// membership; an admin-disabled person stays disabled (ruling 13).
+		// When creating inside a disabled team chain (platform opt-in), the
+		// upstream gateway row starts disabled atomically so there is no active
+		// exposure window.
 		upstreamStatus := service.StatusActive
-		if mc.User != nil && mc.User.Status != domain.StatusActive && mc.User.DisabledReason != domain.DisabledNoTeam {
+		if !mc.ChainActive || (mc.User != nil && mc.User.Status != domain.StatusActive && mc.User.DisabledReason != domain.DisabledNoTeam) {
 			upstreamStatus = service.StatusDisabled
 		}
 		grants, err := s.st.ListTeamGroups(txCtx, team.ID)
@@ -276,11 +291,16 @@ func (s *Service) createMembership(ctx context.Context, a Actor, team *domain.Te
 		}
 		m.GatexUserID = person.ID
 		m.NativeUserID = native.ID
-		chain, err := s.st.CreateMemberWithChain(txCtx, m)
+		var chain bool
+		if allowDisabledTeam {
+			chain, err = s.st.CreateMemberWithChainAllowDisabled(txCtx, m)
+		} else {
+			chain, err = s.st.CreateMemberWithChain(txCtx, m)
+		}
 		if err != nil {
 			return err
 		}
-		if !chain {
+		if !allowDisabledTeam && !chain {
 			return domain.ErrTeamDisabled // the chain changed after the first look
 		}
 		return s.st.EnqueueProjectionMember(txCtx, m.ID, "member_created")

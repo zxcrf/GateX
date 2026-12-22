@@ -354,6 +354,9 @@ func TestConcurrencyErrorResponseAndOpsClassifier_QoS(t *testing.T) {
 	}{
 		{service.GatexQoSCodeTimeout, http.StatusTooManyRequests, "rate_limit_error"},
 		{service.GatexQoSCodeQueueFull, http.StatusTooManyRequests, "rate_limit_error"},
+		{service.GatexQoSCodeFailFast, http.StatusTooManyRequests, "rate_limit_error"},
+		{service.GatexQoSCodeKeyLimit, http.StatusTooManyRequests, "rate_limit_error"},
+		{service.GatexQoSCodeUserLimit, http.StatusTooManyRequests, "rate_limit_error"},
 		{service.GatexQoSCodeNoCapacity, http.StatusServiceUnavailable, "api_error"},
 	}
 	for _, tc := range cases {
@@ -1044,6 +1047,25 @@ func TestGatexQoSErrorFolder_ZeroBlindSpotAndNonQoSUntouched(t *testing.T) {
 			require.Equal(t, int64(0), folded)
 		}
 	}
+
+	// New Phase 2 Milestone 1 QoS 429 codes must also be recognized as foldable.
+	for _, c := range []string{service.GatexQoSCodeFailFast, service.GatexQoSCodeKeyLimit, service.GatexQoSCodeUserLimit} {
+		require.True(t, isFoldableQoS429(http.StatusTooManyRequests, c, ""), c)
+	}
+	for _, path := range []string{"shadow_fail_fast", "shadow_user_would_block"} {
+		tone, _, summary := gatexStage3PathStyle(path, nil)
+		require.Equal(t, "warn", tone, path)
+		require.NotEqual(t, "准入放行", summary, path)
+	}
+	toneFF, _, summaryFF := gatexStage3PathStyle("rejected_fail_fast", errors.New("boom"))
+	require.Equal(t, "err", toneFF)
+	require.Contains(t, summaryFF, "429")
+	toneK, _, summaryK := gatexStage3PathStyle("rejected_l1_key_limit", errors.New("boom"))
+	require.Equal(t, "err", toneK)
+	require.Contains(t, summaryK, "Key")
+	toneU, _, summaryU := gatexStage3PathStyle("rejected_l1_user_limit", errors.New("boom"))
+	require.Equal(t, "err", toneU)
+	require.Contains(t, summaryU, "用户")
 }
 
 func TestGatexLogUserSlotAcquireFailed_SkipsOpsSystemLogOnCanceled(t *testing.T) {
@@ -1060,4 +1082,108 @@ func TestGatexLogUserSlotAcquireFailed_SkipsOpsSystemLogOnCanceled(t *testing.T)
 	require.Equal(t, zapcore.WarnLevel, entries[1].Level)
 	_, hasSkip := entries[1].ContextMap()[logger.OpsSystemLogSkipField]
 	require.False(t, hasSkip)
+}
+
+func TestUsageRecordContext_CopiesImmutableQoSBillingSnapshot(t *testing.T) {
+	parent, st := service.EnsureGatexSlotState(context.Background())
+	st.SetQoSBilling(2, "realtime", 1.5, true)
+
+	copied := usageRecordContext(parent, context.Background())
+	// Mutate original mutable slot state AFTER snapshot copy (simulates cross-model switch or reuse).
+	st.SetQoSBilling(3, "batch", 0.5, true)
+
+	snap := service.GatexQoSBillingFromContext(copied)
+	require.True(t, snap.Active)
+	require.Equal(t, int64(2), snap.QueueID)
+	require.Equal(t, "realtime", snap.QueueCode)
+	require.Equal(t, 1.5, snap.BillingMultiplier)
+	require.Equal(t, 1.5, service.GatexQoSBillingMultiplierFromContext(copied))
+
+	// Inactive slot state is not copied.
+	parentInactive, st2 := service.EnsureGatexSlotState(context.Background())
+	st2.SetQoSBilling(0, "", 1.0, false)
+	copiedInactive := usageRecordContext(parentInactive, context.Background())
+	require.False(t, service.GatexQoSBillingFromContext(copiedInactive).Active)
+	require.Equal(t, 1.0, service.GatexQoSBillingMultiplierFromContext(copiedInactive))
+}
+
+func TestApplyGatexQoSBillingToState_Edges(t *testing.T) {
+	_, st := service.EnsureGatexSlotState(context.Background())
+
+	applyGatexQoSBillingToState(st, service.GatexQoSAdmitResult{
+		Action:            service.GatexQoSActionAdmitted,
+		Path:              "direct_admit",
+		BillingMultiplier: 1.5,
+		Effective:         service.GatexQoSEffectiveContext{QueueID: 2, QueueCode: "realtime"},
+	})
+	require.True(t, st.QoSBilling().Active)
+	require.Equal(t, 1.5, st.QoSBilling().BillingMultiplier)
+
+	// Overflow fallback keeps the admitted queue's multiplier.
+	applyGatexQoSBillingToState(st, service.GatexQoSAdmitResult{
+		Action:            service.GatexQoSActionOverflowFallback,
+		Path:              "overflow_fallback",
+		BillingMultiplier: 0.5,
+		Effective:         service.GatexQoSEffectiveContext{QueueID: 3, QueueCode: "batch"},
+	})
+	require.True(t, st.QoSBilling().Active)
+	require.Equal(t, 0.5, st.QoSBilling().BillingMultiplier)
+
+	// Passthrough / degraded / legacy reset active=false and 1.0x.
+	for _, res := range []service.GatexQoSAdmitResult{
+		{Action: service.GatexQoSActionAdmitted, Path: "passthrough", BillingMultiplier: 1.5, Effective: service.GatexQoSEffectiveContext{QueueID: 2}},
+		{Action: service.GatexQoSActionAdmitted, Path: "unmanaged_passthrough", BillingMultiplier: 1.5, Effective: service.GatexQoSEffectiveContext{QueueID: 2}},
+		{Action: service.GatexQoSActionAdmitted, Degraded: true, Path: "fail_open_degraded", BillingMultiplier: 1.5, Effective: service.GatexQoSEffectiveContext{QueueID: 2}},
+		{Action: service.GatexQoSActionLegacy, Path: "legacy_off", BillingMultiplier: 1.5, Effective: service.GatexQoSEffectiveContext{QueueID: 2}},
+	} {
+		applyGatexQoSBillingToState(st, res)
+		require.False(t, st.QoSBilling().Active, res.Path)
+		require.Equal(t, 1.0, st.QoSBilling().BillingMultiplier, res.Path)
+	}
+}
+
+func TestTryAcquireUserSlotForAPIKey_UsesGatexRequestedModelForNonCompositeWS(t *testing.T) {
+	t.Cleanup(func() { service.SetGatexQoSAdmitter(nil) })
+
+	cache := &qosStubCache{concurrencyCacheMock: &concurrencyCacheMock{}}
+	helper := NewConcurrencyHelper(service.NewConcurrencyService(cache), SSEPingFormatNone, 0)
+
+	var gotReq service.GatexQoSAdmitRequest
+	service.SetGatexQoSAdmitter(&fakeQoSAdmitter{
+		admitFn: func(_ context.Context, req service.GatexQoSAdmitRequest) (service.GatexQoSAdmitResult, error) {
+			gotReq = req
+			return service.GatexQoSAdmitResult{
+				Action:            service.GatexQoSActionAdmitted,
+				Path:              "direct_admit",
+				BillingMultiplier: 1.5,
+				Effective: service.GatexQoSEffectiveContext{
+					QueueID:   2,
+					QueueCode: "realtime",
+				},
+				Release: func() {},
+			}, nil
+		},
+	})
+
+	ctx, st := service.EnsureGatexSlotState(context.Background())
+	ctx = service.WithGatexRequestedModel(ctx, "gpt-5")
+
+	rel, acquired, err := helper.TryAcquireUserSlotForAPIKey(ctx, 10, 2, 55)
+	require.NoError(t, err)
+	require.True(t, acquired)
+	require.NotNil(t, rel)
+	t.Cleanup(rel)
+
+	require.Equal(t, "gpt-5", gotReq.ModelCode)
+	require.True(t, gotReq.NonBlocking)
+	require.Equal(t, int64(55), gotReq.APIKeyID)
+
+	billing := st.QoSBilling()
+	require.True(t, billing.Active)
+	require.Equal(t, int64(2), billing.QueueID)
+	require.Equal(t, "realtime", billing.QueueCode)
+	require.Equal(t, 1.5, billing.BillingMultiplier)
+
+	copied := usageRecordContext(ctx, context.Background())
+	require.Equal(t, 1.5, service.GatexQoSBillingMultiplierFromContext(copied))
 }

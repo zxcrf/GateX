@@ -34,8 +34,11 @@ func (a *API) registerQoS(ad gin.IRouter, mgr gin.IRoutes) {
 	g.DELETE("/queues/:id", a.deleteQoSQueue)
 	g.POST("/queues/:id/keys", a.bindQoSQueueKeys)
 	g.DELETE("/queues/:id/keys/:key_id", a.unbindQoSQueueKey)
+	g.POST("/queues/:id/users", a.bindQoSQueueUsers)
+	g.DELETE("/queues/:id/users/:user_id", a.unbindQoSQueueUser)
 
 	g.GET("/keys", a.listQoSKeys)
+	g.GET("/users", a.listQoSUsers)
 	g.GET("/templates", a.listQoSTemplates)
 	g.POST("/templates", a.createQoSTemplate)
 	g.PUT("/templates/:id", a.updateQoSTemplate)
@@ -75,11 +78,15 @@ type qosQueueCreateReq struct {
 	TemplateID      *int64  `json:"template_id"`
 	Priority        int     `json:"priority"`
 	MaxWaitSeconds  int     `json:"max_wait_seconds"`
+	WaitDepthMode   string  `json:"wait_depth_mode"`
+	WaitDepthValue  *int    `json:"wait_depth_value"`
 	OverflowMode    string  `json:"overflow_mode"`
 	MinPct          int     `json:"min_pct"`
 	MaxPct          int     `json:"max_pct"`
 	HardReserve     bool    `json:"hard_reserve"`
 	PerKeyMax       int     `json:"per_key_max"`
+	PerUserMax      int     `json:"per_user_max"`
+	GroupTag        string  `json:"group_tag"`
 	RoutingPolicyID *int64  `json:"routing_policy_id"`
 	ProfileISL      int     `json:"profile_isl"`
 	ProfileOSL      int     `json:"profile_osl"`
@@ -87,7 +94,7 @@ type qosQueueCreateReq struct {
 	Enabled         *bool   `json:"enabled"`
 	APIKeyIDs       []int64 `json:"api_key_ids"`
 
-	// BillingMultiplier: 0.5 | 1.0 | 1.5; omitted means 1.0.
+	// BillingMultiplier: 0.10..10.00 (up to 2 decimal places); omitted means 1.0.
 	BillingMultiplier *float64 `json:"billing_multiplier"`
 }
 
@@ -99,11 +106,15 @@ func (r qosQueueCreateReq) input() qos.CreateQueueInput {
 		TemplateID:      r.TemplateID,
 		Priority:        r.Priority,
 		MaxWaitSeconds:  r.MaxWaitSeconds,
+		WaitDepthMode:   r.WaitDepthMode,
+		WaitDepthValue:  r.WaitDepthValue,
 		OverflowMode:    r.OverflowMode,
 		MinPct:          r.MinPct,
 		MaxPct:          r.MaxPct,
 		HardReserve:     r.HardReserve,
 		PerKeyMax:       r.PerKeyMax,
+		PerUserMax:      r.PerUserMax,
+		GroupTag:        r.GroupTag,
 		RoutingPolicyID: r.RoutingPolicyID,
 		ProfileISL:      r.ProfileISL,
 		ProfileOSL:      r.ProfileOSL,
@@ -122,17 +133,21 @@ type qosQueueUpdateReq struct {
 	TemplateID      *int64  `json:"template_id"`
 	Priority        int     `json:"priority"`
 	MaxWaitSeconds  int     `json:"max_wait_seconds"`
+	WaitDepthMode   *string `json:"wait_depth_mode"`
+	WaitDepthValue  *int    `json:"wait_depth_value"`
 	OverflowMode    string  `json:"overflow_mode"`
 	MinPct          *int    `json:"min_pct"`
 	MaxPct          int     `json:"max_pct"`
 	HardReserve     bool    `json:"hard_reserve"`
 	PerKeyMax       int     `json:"per_key_max"`
+	PerUserMax      int     `json:"per_user_max"`
+	GroupTag        string  `json:"group_tag"`
 	RoutingPolicyID *int64  `json:"routing_policy_id"`
 	ProfileISL      int     `json:"profile_isl"`
 	ProfileOSL      int     `json:"profile_osl"`
 	ProfileCacheHit int     `json:"profile_cache_hit_pct"`
 
-	// BillingMultiplier: 0.5 | 1.0 | 1.5; omitted keeps the queue's current one.
+	// BillingMultiplier: 0.10..10.00 (up to 2 decimal places); omitted keeps the queue's current one.
 	BillingMultiplier *float64 `json:"billing_multiplier"`
 }
 
@@ -144,11 +159,15 @@ func (r qosQueueUpdateReq) input() qos.UpdateQueueInput {
 		TemplateID:      r.TemplateID,
 		Priority:        r.Priority,
 		MaxWaitSeconds:  r.MaxWaitSeconds,
+		WaitDepthMode:   r.WaitDepthMode,
+		WaitDepthValue:  r.WaitDepthValue,
 		OverflowMode:    r.OverflowMode,
 		MinPct:          r.MinPct,
 		MaxPct:          r.MaxPct,
 		HardReserve:     r.HardReserve,
 		PerKeyMax:       r.PerKeyMax,
+		PerUserMax:      r.PerUserMax,
+		GroupTag:        r.GroupTag,
 		RoutingPolicyID: r.RoutingPolicyID,
 		ProfileISL:      r.ProfileISL,
 		ProfileOSL:      r.ProfileOSL,
@@ -167,12 +186,20 @@ type qosBindKeysReq struct {
 	Mode      string  `json:"mode"`
 }
 
+type qosBindUsersReq struct {
+	UserIDs []int64 `json:"user_ids"`
+	Mode    string  `json:"mode"`
+}
+
 type qosTemplateCreateReq struct {
 	Code                   string `json:"code" binding:"required"`
 	Name                   string `json:"name" binding:"required"`
 	Description            string `json:"description"`
 	DefaultPriority        int    `json:"default_priority"`
 	DefaultMaxWaitSeconds  int    `json:"default_max_wait_seconds"`
+	DefaultWaitDepthMode   string `json:"default_wait_depth_mode"`
+	DefaultWaitDepthValue  *int   `json:"default_wait_depth_value"`
+	DefaultPerUserMax      int    `json:"default_per_user_max"`
 	DefaultOverflowMode    string `json:"default_overflow_mode"`
 	DefaultRoutingPolicyID *int64 `json:"default_routing_policy_id"`
 	DefaultProfileISL      int    `json:"default_profile_isl"`
@@ -189,6 +216,9 @@ func (r qosTemplateCreateReq) input() qos.CreateTemplateInput {
 		Description:            r.Description,
 		DefaultPriority:        r.DefaultPriority,
 		DefaultMaxWaitSeconds:  r.DefaultMaxWaitSeconds,
+		DefaultWaitDepthMode:   r.DefaultWaitDepthMode,
+		DefaultWaitDepthValue:  r.DefaultWaitDepthValue,
+		DefaultPerUserMax:      r.DefaultPerUserMax,
 		DefaultOverflowMode:    r.DefaultOverflowMode,
 		DefaultRoutingPolicyID: r.DefaultRoutingPolicyID,
 		DefaultProfileISL:      r.DefaultProfileISL,
@@ -205,6 +235,9 @@ type qosTemplateUpdateReq struct {
 	Description            string  `json:"description"`
 	DefaultPriority        int     `json:"default_priority"`
 	DefaultMaxWaitSeconds  int     `json:"default_max_wait_seconds"`
+	DefaultWaitDepthMode   *string `json:"default_wait_depth_mode"`
+	DefaultWaitDepthValue  *int    `json:"default_wait_depth_value"`
+	DefaultPerUserMax      int     `json:"default_per_user_max"`
 	DefaultOverflowMode    string  `json:"default_overflow_mode"`
 	DefaultRoutingPolicyID *int64  `json:"default_routing_policy_id"`
 	DefaultProfileISL      int     `json:"default_profile_isl"`
@@ -221,6 +254,9 @@ func (r qosTemplateUpdateReq) input() qos.UpdateTemplateInput {
 		Description:            r.Description,
 		DefaultPriority:        r.DefaultPriority,
 		DefaultMaxWaitSeconds:  r.DefaultMaxWaitSeconds,
+		DefaultWaitDepthMode:   r.DefaultWaitDepthMode,
+		DefaultWaitDepthValue:  r.DefaultWaitDepthValue,
+		DefaultPerUserMax:      r.DefaultPerUserMax,
 		DefaultOverflowMode:    r.DefaultOverflowMode,
 		DefaultRoutingPolicyID: r.DefaultRoutingPolicyID,
 		DefaultProfileISL:      r.DefaultProfileISL,
@@ -244,9 +280,11 @@ type qosAPIKeyUpdateReq struct {
 }
 
 type qosModelOverrideItemReq struct {
-	QueueID int64 `json:"queue_id" binding:"required"`
-	MinPct  int   `json:"min_pct"`
-	MaxPct  int   `json:"max_pct"`
+	QueueID        int64   `json:"queue_id" binding:"required"`
+	MinPct         int     `json:"min_pct"`
+	MaxPct         int     `json:"max_pct"`
+	WaitDepthMode  *string `json:"wait_depth_mode"`
+	WaitDepthValue *int    `json:"wait_depth_value"`
 }
 
 type qosModelOverridesReq struct {
@@ -461,14 +499,24 @@ func (a *API) listQoSKeys(c *gin.Context) {
 		failReason(c, http.StatusBadRequest, ReasonInvalidRequest, "invalid unbound flag")
 		return
 	}
+	var assignableForQueueID int64
+	if raw := strings.TrimSpace(c.Query("assignable_for_queue_id")); raw != "" {
+		v, ok := parseID(raw)
+		if !ok {
+			failReason(c, http.StatusBadRequest, ReasonInvalidRequest, "invalid assignable_for_queue_id")
+			return
+		}
+		assignableForQueueID = v
+	}
 
 	items, total, err := a.d.QoS.ListBindableKeys(c.Request.Context(), qos.KeyQuery{
-		TeamID:   teamID,
-		QueueID:  queueID,
-		Unbound:  unbound,
-		Search:   search,
-		Page:     pg.Page,
-		PageSize: pg.Size,
+		TeamID:               teamID,
+		QueueID:              queueID,
+		Unbound:              unbound,
+		AssignableForQueueID: assignableForQueueID,
+		Search:               search,
+		Page:                 pg.Page,
+		PageSize:             pg.Size,
 	})
 	if err != nil {
 		qosFail(c, err)
@@ -476,6 +524,106 @@ func (a *API) listQoSKeys(c *gin.Context) {
 	}
 	if items == nil {
 		items = []qos.BindableKey{}
+	}
+	response.Paginated(c, items, int64(total), pg.Page, pg.Size)
+}
+
+func (a *API) bindQoSQueueUsers(c *gin.Context) {
+	id, ok := pathID(c, "id")
+	if !ok {
+		return
+	}
+	var req qosBindUsersReq
+	if !bindJSON(c, &req) {
+		return
+	}
+	userIDs := req.UserIDs
+	if userIDs == nil {
+		userIDs = []int64{}
+	}
+	if err := a.d.QoS.BindQueueUsers(c.Request.Context(), actorMemberID(c), id, qos.BindUsersInput{
+		UserIDs: userIDs,
+		Mode:    req.Mode,
+	}); err != nil {
+		qosFail(c, err)
+		return
+	}
+	response.Success(c, gin.H{"bound": true})
+}
+
+func (a *API) unbindQoSQueueUser(c *gin.Context) {
+	id, ok := pathID(c, "id")
+	if !ok {
+		return
+	}
+	userID, ok := pathID(c, "user_id")
+	if !ok {
+		return
+	}
+	if err := a.d.QoS.UnbindQueueUser(c.Request.Context(), actorMemberID(c), id, userID); err != nil {
+		qosFail(c, err)
+		return
+	}
+	response.Success(c, gin.H{"unbound": true})
+}
+
+func (a *API) listQoSUsers(c *gin.Context) {
+	pg, ok := parsePage(c)
+	if !ok {
+		return
+	}
+	search := strings.TrimSpace(c.Query("search"))
+	if len(search) > 100 {
+		failReason(c, http.StatusBadRequest, ReasonInvalidRequest, "invalid search")
+		return
+	}
+	var queueID *int64
+	if raw := strings.TrimSpace(c.Query("queue_id")); raw != "" {
+		if raw == "0" {
+			var zero int64
+			queueID = &zero
+		} else {
+			v, ok := parseID(raw)
+			if !ok {
+				failReason(c, http.StatusBadRequest, ReasonInvalidRequest, "invalid queue_id")
+				return
+			}
+			queueID = &v
+		}
+	}
+	unbound := false
+	switch raw := strings.TrimSpace(strings.ToLower(c.Query("unbound"))); raw {
+	case "", "0", "false":
+	case "1", "true":
+		unbound = true
+	default:
+		failReason(c, http.StatusBadRequest, ReasonInvalidRequest, "invalid unbound flag")
+		return
+	}
+	var assignableForQueueID int64
+	if raw := strings.TrimSpace(c.Query("assignable_for_queue_id")); raw != "" {
+		v, ok := parseID(raw)
+		if !ok {
+			failReason(c, http.StatusBadRequest, ReasonInvalidRequest, "invalid assignable_for_queue_id")
+			return
+		}
+		assignableForQueueID = v
+	}
+
+	items, total, err := a.d.QoS.ListBindableUsers(c.Request.Context(), qos.UserQuery{
+		QueueID:              queueID,
+		Unbound:              unbound,
+		AssignableForQueueID: assignableForQueueID,
+		Search:               search,
+		Page:                 pg.Page,
+		PageSize:             pg.Size,
+	})
+	if err != nil {
+		qosFail(c, err)
+		return
+	}
+	if items == nil {
+		items = []qos.BindableUser{}
 	}
 	response.Paginated(c, items, int64(total), pg.Page, pg.Size)
 }
@@ -639,9 +787,11 @@ func (a *API) putQoSModelOverrides(c *gin.Context) {
 	overrides := make([]qos.ModelOverrideInput, 0, len(req.Overrides))
 	for _, ov := range req.Overrides {
 		overrides = append(overrides, qos.ModelOverrideInput{
-			QueueID: ov.QueueID,
-			MinPct:  ov.MinPct,
-			MaxPct:  ov.MaxPct,
+			QueueID:        ov.QueueID,
+			MinPct:         ov.MinPct,
+			MaxPct:         ov.MaxPct,
+			WaitDepthMode:  ov.WaitDepthMode,
+			WaitDepthValue: ov.WaitDepthValue,
 		})
 	}
 	detail, err := a.d.QoS.SetModelOverrides(c.Request.Context(), id, qos.SetModelOverridesInput{
