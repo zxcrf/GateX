@@ -739,6 +739,10 @@ input[type='radio'].gx-radio:disabled {
 .gx-tabs-sm > .gx-tab {
   padding: 8px 0;
 }
+/* 页签是页面/容器第一行（PageHeader 页头行不渲染）时，顶部 12px 由外层容器的 padding 承担 */
+.gx-tabs-first > .gx-tab {
+  padding-top: 0;
+}
 
 /* ===== 卡片（AIStack .card + CardHeader） ===== */
 .gx-card {

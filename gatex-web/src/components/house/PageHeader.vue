@@ -1,6 +1,6 @@
 <template>
   <div class="flex flex-col gap-2">
-    <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+    <div v-if="hasHeaderRow" class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
       <div class="flex min-w-0 items-center gap-3">
         <!-- AIStack PageHeaderBack: an icon-only 32px button; its name is the label and the tooltip -->
         <RouterLink
@@ -21,7 +21,7 @@
       </div>
     </div>
     <!-- antd Tabs (AIStack: the selected tab and its ink bar in brand-600) -->
-    <div v-if="tabs && tabs.length" role="tablist" class="gx-tabs" data-test="page-tabs" @keydown="onKeydown">
+    <div v-if="tabs && tabs.length" role="tablist" :class="['gx-tabs', !hasHeaderRow && 'gx-tabs-first']" data-test="page-tabs" @keydown="onKeydown">
       <button
         v-for="tab in tabs"
         :key="tab.key"
@@ -41,7 +41,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, inject, nextTick } from 'vue'
+import { computed, inject, nextTick, useSlots } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { routeLocationKey, routerKey, type RouteLocationRaw } from 'vue-router'
 import { GxIcon } from '@/components/icons'
@@ -64,6 +64,9 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{ (e: 'update:activeTab', key: string): void }>()
+const slots = useSlots()
+/** 页头行不渲染时页签就是页面第一行：`gx-tabs-first` 收起它自带的顶部 12px，间距交给外层容器（Page py-5 / drawer-body） */
+const hasHeaderRow = computed(() => Boolean(props.backTo || props.scope || slots.scope || slots.actions))
 const { t } = useI18n()
 const route = inject(routeLocationKey, null)
 const router = inject(routerKey, null)

@@ -1,7 +1,7 @@
 <template>
   <div class="flex flex-col gap-4" data-test="plans-panel">
-    <div class="flex flex-wrap items-start justify-between gap-3">
-      <p class="max-w-3xl text-body text-fg-muted">{{ t('billing.plans.intro') }}</p>
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <p class="text-body text-fg-muted">{{ t('billing.plans.intro') }}</p>
       <GxButton variant="primary" :disabled="busy || !!loadError" data-test="plan-add" @click="add">
         <template #icon><GxIcon name="plus" /></template>
         {{ t('billing.plans.add') }}
