@@ -2,7 +2,7 @@
   <GxDrawer
     :show="show"
     :title="queue ? t('qos.keysDrawer.title', { name: queue.name }) : ''"
-    :width="900"
+    :width="920"
     @close="emit('close')"
   >
     <div v-if="queue" class="space-y-4">
@@ -80,7 +80,7 @@
             </template>
 
             <template #cell-key="{ row }">
-              <div class="max-w-[190px] min-w-0">
+              <div class="max-w-[170px] min-w-0 whitespace-normal">
                 <div class="flex min-w-0 flex-wrap items-center gap-1.5">
                   <span class="truncate font-medium text-fg">{{ row.key_name }}</span>
                   <GxTag v-if="row.key_is_vip" tone="brand" data-test="qos-key-vip-badge">
@@ -108,7 +108,7 @@
             </template>
 
             <template #cell-owner="{ row }">
-              <div class="max-w-[190px] min-w-0">
+              <div class="max-w-[175px] min-w-0">
                 <p class="truncate text-fg">{{ ownerTitle(row as QoSBindableKey) }} · {{ row.team_name }}</p>
                 <p v-if="row.user_display_name && row.user_display_name !== row.user_email" class="truncate text-caption text-fg-muted">
                   {{ row.user_email }}
@@ -117,7 +117,7 @@
             </template>
 
             <template #cell-keyCap="{ row }">
-              <div v-if="editingCapId === row.api_key_id" class="flex flex-wrap items-center gap-1.5">
+              <div v-if="editingCapId === row.api_key_id" class="flex max-w-[230px] flex-wrap items-center gap-1.5 whitespace-normal">
                 <div class="w-24">
                   <GxInput
                     v-model="editingCapVal"
@@ -149,7 +149,7 @@
                   {{ t('common.cancel') }}
                 </GxButton>
               </div>
-              <div v-else class="space-y-0.5">
+              <div v-else class="max-w-[230px] space-y-0.5 whitespace-normal">
                 <div class="flex flex-wrap items-center gap-1.5">
                   <GxTag v-if="row.per_key_max_override != null" tone="brand" :data-test="`qos-key-cap-tag-${row.api_key_id}`">
                     {{
@@ -383,7 +383,7 @@
             dense
           >
             <template #cell-key="{ row }">
-              <div class="max-w-[190px] min-w-0">
+              <div class="max-w-[170px] min-w-0 whitespace-normal">
                 <div class="flex items-center gap-1.5">
                   <span class="truncate font-medium text-fg">{{ row.key_name }}</span>
                   <GxTag v-if="row.inherited_from_user" tone="neutral">{{ t('qos.keysDrawer.inheritedTag') }}</GxTag>
@@ -635,10 +635,10 @@ const columns = computed<Column[]>(() => {
   const cols: Column[] = [
     { key: 'key', label: t('qos.keysDrawer.colKey') },
     { key: 'owner', label: t('qos.keysDrawer.colOwner') },
-    { key: 'keyCap', label: t('qos.keysDrawer.colKeyCap'), width: 204 },
-    { key: 'vip', label: t('qos.keysDrawer.colVip'), width: 108 }
+    { key: 'keyCap', label: t('qos.keysDrawer.colKeyCap'), width: 210 },
+    { key: 'vip', label: t('qos.keysDrawer.colVip'), width: 104 }
   ]
-  if (!isDefault.value) cols.push({ key: 'actions', label: t('qos.keysDrawer.colActions'), width: 92 })
+  if (!isDefault.value) cols.push({ key: 'actions', label: t('qos.keysDrawer.colActions'), width: 96 })
   return cols
 })
 
