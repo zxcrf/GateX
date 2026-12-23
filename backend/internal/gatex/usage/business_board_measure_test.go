@@ -39,7 +39,7 @@ func TestMeasureBusinessBoard(t *testing.T) {
 	}
 	_, err := e.db.Exec(`INSERT INTO api_keys (user_id, key, name) SELECT nid, 'sk-measure-'||nid, 'k' FROM unnest($1::bigint[]) AS nid`, pq.Array(natives))
 	require.NoError(t, err)
-	const rows = 300_000
+	const rows = 1_000_000
 	now := time.Now().UTC().Truncate(time.Minute)
 	start := now.AddDate(0, 0, -100)
 	t0 := time.Now()

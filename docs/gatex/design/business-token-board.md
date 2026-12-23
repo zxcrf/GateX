@@ -1,7 +1,7 @@
 # 业务用量看板（Business Token Board）开发设计文档
 
 > **文档状态**：v1.1 定稿待开发（已吸收首轮开发评审全部 6 项 P0、8 项 P1 与 2 处仓库遗漏；开发完成后依据第 9 节 Checklist 逐项验收）
-> **UI 参考原型**：[`docs/gatex/design/business-token-board-prototype.html`](business-token-board-prototype.html)（**方案 A · 运营工作台** 为默认实现基准；接口与布局解耦）
+> **UI 参考原型**：`docs/gatex/design/business-token-board-prototype.html`（本地设计产物，不入库；**方案 A · 运营工作台** 为默认实现基准；接口与布局解耦）
 > **设计原则**：100% 网关真实硬数据 · 零猜测 · 零技术排障噪声 · 零业务表结构变更
 
 ---
@@ -142,7 +142,7 @@ gatex-web (/business-board)
 - **从团队/在编成员出发（解决零用量部门遗漏）**：部门榜必须以范围内未软删 `gatex_teams`（按直接子团队子树聚合）及其在编 `gatex_members` 作为主集合，再 **`LEFT JOIN`** 窗口内的 `usage_logs` 聚合结果。因此 `total_members > 0` 但 `requests = 0`、`penetration = 0` 的活部门**必须**出现，并在 `dept_sort=low_penetration` 下排在最前。
 - **兜底项**：存在兜底用量（补集）时，额外追加 1 条 `is_fallback = true` 行（`team_id = 0`）。
 - **守恒与截断分离**：
-  - `rankings.departments` 返回独立字段 `totals`（当前范围全量，不受 `dept_limit` 和 `q` 影响）、`total_departments`、`truncated`（是否因 `dept_limit` 截断）、`others`（仅当 `q == ""` 且 `truncated == true` 时汇总被截断部门的 `{ team_count, requests, total_tokens, cost }`，否则为 `null`）。
+  - `rankings.departments` 返回独立字段 `totals`（当前范围全量，不受 `dept_limit` 和 `q` 影响）、`total_departments`（命中的具名部门数，随 `q` 变化、不含兜底行）、`truncated`（是否因 `dept_limit` 截断）、`others`（仅当 `q == ""` 且 `truncated == true` 时汇总被截断部门的 `{ team_count, requests, total_tokens, cost }`，否则为 `null`）。
   - **守恒公式**：仅当 `q == ""` 时满足 `SUM(items) + COALESCE(others, 0) === departments.totals === summary.totals`；带 `q` 搜索时严禁宣称与全量总计守恒。
 
 ### 3.4 组织渗透率
@@ -204,7 +204,7 @@ output_tokens        = output_tokens                           （前端：模�
 
 ### 3.9 服务健康度（P0-6：诚实口径 + 排除客户端 4xx）
 
-- **`avg_duration_ms`**：`AVG(ul.duration_ms) FILTER (WHERE ul.duration_ms > 0)`，另返回样本数 `duration_sample_count`（无样本为 `null`）。
+- **`avg_duration_ms`**：`AVG(ul.duration_ms) FILTER (WHERE ul.duration_ms > 0)`（无样本为 `null`）；样本数 `duration_sample_count` 为 `int64`，无样本时为 `0`。
 - **平台视图**：并发调用既有 `GET /api/v1/gatex/admin/dashboard/error-summary`，**必须传齐全参**：
   - `start_time = window.start`
   - `end_time = window.effective_end`
@@ -358,6 +358,7 @@ output_tokens        = output_tokens                           （前端：模�
 
 - `daily` 仅补齐 `start` 至 `effective_end` 所在自然日之间的已过日期（升序零填充，进行中周期**不补未来日期**）。
 - `peak_hour`（`*int`）：当窗口内 `total_tokens == 0` 时返回 **`null`**（绝不把 0 点当成峰值）；`peak_date`（`*string`）同理全零时返回 `null`。
+- `peak_date`：窗口内 `total_tokens` 最大的自然日（与 `peak_hour` 同口径），不是 `peak_dau` 所在日。
 - `weekdays` 固定输出 7 项（`dow = 1..7`，1=周一..7=周日）；`hours` 固定输出 24 项（`hour = 0..23`）。
 
 ---
@@ -408,6 +409,7 @@ output_tokens        = output_tokens                           （前端：模�
         "team_name": "网管中心",
         "path": "/1/12/",
         "depth": 1,
+        "is_self": false,
         "is_fallback": false,
         "requests": 84200,
         "total_tokens": 4120000000,
@@ -666,11 +668,12 @@ ON CONFLICT (key) DO NOTHING;
 - **性能验收基准**（在代表性测试库如 `usage_logs` 百万行级、并发 5 路请求下验证，而非仅靠 15s 超时兜底）：
   - 对 3 个接口执行 `EXPLAIN (ANALYZE, BUFFERS)`，确认命中 `created_at` / `user_created` / `api_key_created_at` 索引。
   - 目标响应时间：30 天窗口 P95 < **1.5s**，93 天窗口 P95 < **5s**。若不达标，单独评审补复合索引迁移。
-- **已完成的实测**（开发机，`usage_logs` 30 万行 / 100 天 / 20 名成员 / 3 个部门及子团队 / 5 个模型，单次冷读）：
-  - 30 天：`summary` 155ms、`activity` 259ms、`rankings` 617ms
-  - 93 天：`summary` 396ms、`activity` 788ms、`rankings` 1.88s
+- **已完成的实测**（开发机 Docker 容器，`usage_logs` **100 万行** / 100 天 / 20 名成员 / 3 个部门及子团队 / 5 个模型，单次冷读）：
+  - 30 天：`summary` 471ms、`activity` 502ms、`rankings` 337ms（目标 <1.5s ✅）
+  - 93 天：`summary` 1.69s、`activity` 1.78s、`rankings` 1.23s（目标 <5s ✅）
+  - 扫描次数：`activity` 1 次、`rankings` 2 次全量扫 `usage_logs`（`GROUPING SETS` 一次拿多维度，Key/用户/模型构成均在 Go 侧汇总），`summary` 4 次（对比窗口另计）。
   - 复现：`cd backend && GATEX_MEASURE=1 go test -tags=integration -run TestMeasureBusinessBoard -v ./internal/gatex/usage/`（`business_board_measure_test.go`，未设置 `GATEX_MEASURE` 时自动跳过）。
-  - 结论：当前查询结构在 30 万行量级满足目标；百万行级与并发 5 路仍建议在预发库补一次 `EXPLAIN (ANALYZE, BUFFERS)`。
+  - 结论：百万行级单次冷读满足目标；并发 5 路与真实预发库的 `EXPLAIN (ANALYZE, BUFFERS)` 仍建议在上线前补一次（容器内未跑 `ANALYZE`，生产有统计信息时不应更差）。
 - **验证命令**：
 
 ```bash
@@ -707,5 +710,5 @@ make build-gatex-web
 - [ ] 保存应用名后清前端 `memo` 并刷新 `rankings` / `summary`；4 个面板通过 `runPanel` 独立加载/失败/重试。
 
 ### 测试、性能与构建
-- [ ] 后端 16 项、前端 10 项必测用例全部通过，已完成 30d/93d `EXPLAIN ANALYZE` 与响应时间验收。
+- [ ] 后端 16 项、前端 10 项必测用例全部通过；已完成 100 万行 30d/93d 响应时间实测（§8.3），`EXPLAIN (ANALYZE, BUFFERS)` 与并发 5 路验收在预发库补跑。
 - [ ] `make test-backend`、`golangci-lint`、`make test-gatex-web`、`make build-gatex-web` 全部通过，无夹带无关文件。

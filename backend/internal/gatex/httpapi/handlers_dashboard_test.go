@@ -86,3 +86,48 @@ func TestDashboardServeLoadSurvivesCallerCancel(t *testing.T) {
 	require.Equal(t, 200, first.Code)
 	require.Equal(t, 200, second.Code, second.Body.String())
 }
+
+// A load that began before invalidatePrefix must not store what it read: the
+// rows changed while it ran, and the answer would stay stale for its whole TTL.
+func TestDashboardCacheDropsAnAnswerInvalidatedWhileLoading(t *testing.T) {
+	var c dashboardCache
+	loads := 0
+	v, hit, err := c.get("biz:summary", func() (any, error) {
+		loads++
+		c.invalidatePrefix("biz:")
+		return loads, nil
+	})
+	require.NoError(t, err)
+	require.False(t, hit)
+	require.Equal(t, 1, v)
+
+	// Nothing was kept: the next read loads (and this one is stored).
+	v, hit, err = c.get("biz:summary", func() (any, error) { loads++; return loads, nil })
+	require.NoError(t, err)
+	require.False(t, hit)
+	require.Equal(t, 2, v)
+	_, hit, err = c.get("biz:summary", func() (any, error) { loads++; return loads, nil })
+	require.NoError(t, err)
+	require.True(t, hit)
+	require.Equal(t, 2, loads)
+}
+
+// invalidatePrefix drops the entries under its prefix and no others.
+func TestDashboardCacheInvalidatePrefixOnlyDropsItsPrefix(t *testing.T) {
+	var c dashboardCache
+	answer := func(v int) func() (any, error) { return func() (any, error) { return v, nil } }
+	_, _, err := c.get("biz:a", answer(1))
+	require.NoError(t, err)
+	_, _, err = c.get("other:b", answer(2))
+	require.NoError(t, err)
+
+	c.invalidatePrefix("biz:")
+
+	_, hit, err := c.get("biz:a", answer(3))
+	require.NoError(t, err)
+	require.False(t, hit, "the invalidated entry is read again")
+	v, hit, err := c.get("other:b", answer(4))
+	require.NoError(t, err)
+	require.True(t, hit, "other prefixes keep their answers")
+	require.Equal(t, 2, v)
+}

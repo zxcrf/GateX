@@ -56,7 +56,9 @@ const responseText = computed(() => {
   const totals = props.summary?.totals
   const ms = totals?.avg_duration_ms ?? null
   const n = totals?.duration_sample_count ?? null
-  return t('businessBoard.health.response', { seconds: ms === null ? DASH : `${(ms / 1000).toFixed(1)}s`, n: n === null ? DASH : formatNumber(n) })
+  // No sample at all: the line names neither a duration nor a count (never "基于 0 次调用").
+  if (ms === null || n === null || n === 0) return t('businessBoard.health.responseNone')
+  return t('businessBoard.health.response', { seconds: `${(ms / 1000).toFixed(1)}s`, n: formatNumber(n) })
 })
 
 /** The day a half-open window's end falls on is the day after its last (`effective_end` is the first instant after it). */

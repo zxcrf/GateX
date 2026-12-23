@@ -171,7 +171,7 @@ const props = defineProps<{
   mask: boolean
   /** rankings.model_palette_order: the colour of a model is its index in it, the same in every bar of the page. */
   palette: string[]
-  /** The word for the models folded into `__other__` (the i18n gap noted in the report). */
+  /** The word for the models folded into `__other__` (`businessBoard.model.other`). */
   otherLabel: string
   /** 搜索 (the rankings' `q`), owned by the page. */
   q: string

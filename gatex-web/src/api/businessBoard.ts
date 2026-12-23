@@ -218,7 +218,7 @@ export interface BusinessActivity {
   daily: BusinessDailyPoint[]
   /** The highest DAU of the window (0 when it has no calls). */
   peak_dau: number
-  /** The day of `peak_dau`; null when the window has no tokens at all (never the first day by default). */
+  /** The day with the most tokens in the window (the same basis as `peak_hour`); null without tokens (never the first day). */
   peak_date: string | null
   activity_tiers: { mode: BusinessTierMode; tiers: BusinessActivityTier[] }
   weekdays: BusinessWeekdayPoint[]

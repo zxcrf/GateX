@@ -29,6 +29,10 @@ type dashboardCache struct {
 	mu    sync.Mutex
 	items map[string]dashboardEntry
 	sf    singleflight.Group
+	// epoch is bumped by invalidatePrefix: a load that began before the bump
+	// read rows that changed meanwhile, and must not store them (a stale
+	// answer would then live for the rest of its TTL).
+	epoch uint64
 }
 
 // get returns the cached value of key or loads it; hit says it came from the
@@ -42,12 +46,18 @@ func (c *dashboardCache) get(key string, load func() (any, error)) (v any, hit b
 	}
 	c.mu.Unlock()
 	v, err, _ = c.sf.Do(key, func() (any, error) {
+		c.mu.Lock()
+		epoch := c.epoch
+		c.mu.Unlock()
 		val, err := load()
 		if err != nil {
 			return nil, err
 		}
 		c.mu.Lock()
 		defer c.mu.Unlock()
+		if c.epoch != epoch {
+			return val, nil
+		}
 		if c.items == nil {
 			c.items = map[string]dashboardEntry{}
 		}
@@ -73,6 +83,7 @@ func (c *dashboardCache) get(key string, load func() (any, error)) (v any, hit b
 func (c *dashboardCache) invalidatePrefix(prefix string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.epoch++
 	for key := range c.items {
 		if strings.HasPrefix(key, prefix) {
 			delete(c.items, key)

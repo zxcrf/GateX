@@ -144,6 +144,7 @@ export default {
     availability: '可用率 {rate}（不含客户端错误）',
     unavailable: '可用率暂不可用',
     response: '平均响应 {seconds}（基于 {n} 次调用）',
+    responseNone: '平均响应 —',
     ops: '查看运维详情 →'
   },
 
