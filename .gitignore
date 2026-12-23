@@ -187,3 +187,7 @@ scripts/*
 
 # 本地 Deepwork 进度状态
 .slim/deepwork/
+
+# BEGIN oh-my-dsh-slim clonedeps
+.slim/clonedeps/repos/
+# END oh-my-dsh-slim clonedeps
