@@ -120,11 +120,7 @@ func (s *Service) scanPage(ctx context.Context, path string, q map[string]any, f
 	}
 	ctx, cancel := context.WithTimeout(ctx, scanPageTimeout)
 	defer cancel()
-	req, err := s.newRequest(ctx, http.MethodPost, path, raw, "application/json")
-	if err != nil {
-		return 0, nil, err
-	}
-	resp, err := s.client.Do(req)
+	resp, err := s.doES(ctx, http.MethodPost, path, raw, "application/json", nil)
 	if err != nil {
 		if ctx.Err() != nil {
 			return 0, nil, fmt.Errorf("%w: elasticsearch scan timed out", ErrUnavailable)

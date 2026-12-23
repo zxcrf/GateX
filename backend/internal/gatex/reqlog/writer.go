@@ -105,13 +105,18 @@ func newHTTPClient(es ESConfig) (*http.Client, error) {
 		}
 		proxy = http.ProxyURL(u)
 	}
+	dialTimeout := 5 * time.Second
+	if len(es.endpoints()) > 1 {
+		dialTimeout = 2 * time.Second
+	}
+	maxIdle := max(4, 4*len(es.endpoints()))
 	return &http.Client{
 		Transport: &http.Transport{
 			Proxy:               proxy,
-			DialContext:         (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+			DialContext:         (&net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}).DialContext,
 			TLSClientConfig:     tlsConfig,
 			TLSHandshakeTimeout: 5 * time.Second,
-			MaxIdleConns:        4,
+			MaxIdleConns:        maxIdle,
 			MaxIdleConnsPerHost: 4,
 			IdleConnTimeout:     90 * time.Second,
 			ForceAttemptHTTP2:   true,
@@ -124,8 +129,8 @@ func newHTTPClient(es ESConfig) (*http.Client, error) {
 // newRequest builds an authenticated Elasticsearch request. The writer and the
 // reader share it, and the client it is sent with: same credentials, TLS
 // settings and proxy rule, and no redirects.
-func (s *Service) newRequest(ctx context.Context, method, path string, body []byte, contentType string) (*http.Request, error) {
-	req, err := http.NewRequestWithContext(ctx, method, s.cfg.ES.URL+path, bytes.NewReader(body))
+func (s *Service) newRequest(ctx context.Context, baseURL, method, path string, body []byte, contentType string) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, method, baseURL+path, bytes.NewReader(body))
 	if err != nil {
 		return nil, errors.New("building the Elasticsearch request failed")
 	}
@@ -134,16 +139,64 @@ func (s *Service) newRequest(ctx context.Context, method, path string, body []by
 	return req, nil
 }
 
+func (s *Service) esURLsInOrder() []string {
+	urls := s.cfg.ES.endpoints()
+	if len(urls) <= 1 {
+		return urls
+	}
+	start := int((s.nextES.Add(1) - 1) % uint64(len(urls)))
+	ordered := make([]string, len(urls))
+	for i := range urls {
+		ordered[i] = urls[(start+i)%len(urls)]
+	}
+	return ordered
+}
+
+func shouldFailoverStatus(code int) bool {
+	return code == http.StatusTooManyRequests || code >= 500
+}
+
+// doES executes an Elasticsearch request across configured endpoints using
+// round-robin selection, failing over on transport errors, 429, or 5xx.
+// Callers own ctx lifetime and close the returned response body.
+func (s *Service) doES(ctx context.Context, method, path string, body []byte, contentType string, headers map[string]string) (*http.Response, error) {
+	urls := s.esURLsInOrder()
+	if len(urls) == 0 {
+		return nil, errors.New("no Elasticsearch URL configured")
+	}
+	var lastErr error
+	for i, base := range urls {
+		req, err := s.newRequest(ctx, base, method, path, body, contentType)
+		if err != nil {
+			return nil, err
+		}
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		resp, err := s.client.Do(req)
+		if err == nil {
+			if shouldFailoverStatus(resp.StatusCode) && i+1 < len(urls) && ctx.Err() == nil {
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
+				_ = resp.Body.Close()
+				continue
+			}
+			return resp, nil
+		}
+		lastErr = err
+		if i+1 < len(urls) && ctx.Err() == nil {
+			continue
+		}
+		return nil, err
+	}
+	return nil, lastErr
+}
+
 // post sends one request. The error and the returned values never contain the
 // request body or credentials.
 func (s *Service) post(method, path string, body []byte, contentType string) (status int, respBody []byte, retryAfter time.Duration, err error) {
 	ctx, cancel := context.WithTimeout(s.runCtx, s.requestTimeout(len(body)))
 	defer cancel()
-	req, err := s.newRequest(ctx, method, path, body, contentType)
-	if err != nil {
-		return 0, nil, 0, err
-	}
-	resp, err := s.client.Do(req)
+	resp, err := s.doES(ctx, method, path, body, contentType, nil)
 	if err != nil {
 		return 0, nil, 0, err
 	}

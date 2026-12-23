@@ -285,11 +285,7 @@ func (s *Service) Fetch(ctx context.Context, id string, at time.Time) (*Document
 		return fmt.Errorf("%w: %s", ErrUnavailable, what)
 	}
 
-	req, err := s.newRequest(ctx, http.MethodPost, path, body, "application/json")
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
-	}
-	resp, err := s.client.Do(req)
+	resp, err := s.doES(ctx, http.MethodPost, path, body, "application/json", nil)
 	if err != nil {
 		return nil, failed("request failed")
 	}

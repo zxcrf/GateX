@@ -276,14 +276,11 @@ func (s *Service) esJSON(ctx context.Context, method, path, opaque string, body,
 			return err
 		}
 	}
-	req, err := s.newRequest(ctx, method, path, raw, "application/json")
-	if err != nil {
-		return err
-	}
+	var headers map[string]string
 	if opaque != "" {
-		req.Header.Set("X-Opaque-Id", opaque)
+		headers = map[string]string{"X-Opaque-Id": opaque}
 	}
-	resp, err := s.client.Do(req)
+	resp, err := s.doES(ctx, method, path, raw, "application/json", headers)
 	if err != nil {
 		return errors.New("elasticsearch request failed")
 	}
