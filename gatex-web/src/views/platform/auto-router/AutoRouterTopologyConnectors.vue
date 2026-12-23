@@ -12,10 +12,10 @@
       :key="p.key"
       :d="p.d"
       fill="none"
-      stroke-width="2"
+      :stroke-width="p.kind === 'preview' ? 1.75 : 2"
       stroke-linecap="round"
-      :class="p.kind === 'shadow-forward' ? 'stroke-warning-500' : 'stroke-brand-500'"
-      :stroke-dasharray="p.kind === 'shadow-log' ? '6 5' : undefined"
+      :class="p.kind === 'shadow-forward' ? 'stroke-warning-500' : p.kind === 'preview' ? 'stroke-fg-muted opacity-60' : 'stroke-brand-500'"
+      :stroke-dasharray="p.kind === 'shadow-log' || p.kind === 'preview' ? '6 5' : undefined"
       :data-kind="p.kind"
       data-test="ar-connector"
     />
@@ -29,7 +29,7 @@
  */
 export interface ConnectorPath {
   key: string
-  kind: 'active' | 'shadow-log' | 'shadow-forward'
+  kind: 'active' | 'shadow-log' | 'shadow-forward' | 'preview'
   d: string
 }
 

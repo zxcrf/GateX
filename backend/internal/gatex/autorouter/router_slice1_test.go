@@ -226,3 +226,80 @@ func TestRouterEscalationCooldownStarts(t *testing.T) {
 	require.Equal(t, 4, st.EscalatedTurnsLeft)
 	require.Equal(t, now.Add(cfg.Session.MinDwell), st.MinDwellUntil)
 }
+
+type fakePreferencerAllowlist struct {
+	denied    map[string]bool
+	penalized map[string]bool
+}
+
+func (f *fakePreferencerAllowlist) Allows(_ context.Context, code string) bool {
+	return !f.denied[code]
+}
+
+func (f *fakePreferencerAllowlist) Penalized(_ context.Context, code string) bool {
+	return f.penalized[code]
+}
+
+func TestFallbackModelsRespectCrossTierFlags(t *testing.T) {
+	cfg := testConfig()
+	cfg.TierPools = map[Tier][]string{
+		TierEco:      {"eco-1", "eco-2"},
+		TierBalanced: {"bal-1"},
+		TierQuality:  {"qual-1"},
+	}
+
+	// Fixed auto:eco with ExplicitTierFallback=false (default) stays within eco.
+	cfg.ExplicitTierFallback = false
+	r := New(cfg, Deps{})
+	dec, err := r.Decide(context.Background(), Input{RequestedModel: "auto:eco", Signals: Signals{TotalChars: 10}})
+	require.NoError(t, err)
+	require.Equal(t, "eco-1", dec.SelectedModel)
+	require.Equal(t, []string{"eco-2"}, dec.FallbackModels)
+
+	// Fixed auto:eco with ExplicitTierFallback=true includes neighbouring tiers.
+	cfg.ExplicitTierFallback = true
+	r = New(cfg, Deps{})
+	dec, err = r.Decide(context.Background(), Input{RequestedModel: "auto:eco", Signals: Signals{TotalChars: 10}})
+	require.NoError(t, err)
+	require.Equal(t, []string{"eco-2", "bal-1", "qual-1"}, dec.FallbackModels)
+
+	// Dynamic auto with AllowTierFallback=false stays within chosen tier.
+	cfg.AllowTierFallback = false
+	r = New(cfg, Deps{})
+	dec, err = r.Decide(context.Background(), Input{RequestedModel: "auto", Signals: Signals{TotalChars: 10}})
+	require.NoError(t, err)
+	require.Equal(t, "eco-1", dec.SelectedModel)
+	require.Equal(t, []string{"eco-2"}, dec.FallbackModels)
+}
+
+func TestShadowFallbackIsolationAndPenalizedPreference(t *testing.T) {
+	cfg := testConfig()
+	cfg.Mode = ModeShadow
+	cfg.ShadowFallbackModels = []string{"fb-1", "fb-2"}
+	cfg.TierPools = map[Tier][]string{
+		TierEco:      {"eco-1", "eco-2"},
+		TierBalanced: {"bal-1"},
+		TierQuality:  {"qual-1"},
+	}
+
+	// Configured shadow fallbacks lead; formal eco-2 never leaks ahead of fb-2.
+	r := New(cfg, Deps{})
+	dec, err := r.Decide(context.Background(), Input{RequestedModel: "auto", Signals: Signals{TotalChars: 10}})
+	require.NoError(t, err)
+	require.True(t, dec.Shadow)
+	require.Equal(t, "eco-1", dec.ShadowCandidate)
+	require.Equal(t, "fb-1", dec.SelectedModel)
+	require.GreaterOrEqual(t, len(dec.FallbackModels), 1)
+	require.Equal(t, "fb-2", dec.FallbackModels[0])
+
+	// Penalized fb-1 is soft-skipped behind healthy fb-2.
+	allow := &fakePreferencerAllowlist{penalized: map[string]bool{"fb-1": true}}
+	r = New(cfg, Deps{Allowlist: allow})
+	dec, err = r.Decide(context.Background(), Input{RequestedModel: "auto", Signals: Signals{TotalChars: 10}})
+	require.NoError(t, err)
+	require.Equal(t, "fb-2", dec.SelectedModel)
+	require.Contains(t, dec.FallbackModels, "fb-1")
+	target, ok := r.ShadowTarget(context.Background(), "auto", 1)
+	require.True(t, ok)
+	require.Equal(t, "fb-2", target)
+}

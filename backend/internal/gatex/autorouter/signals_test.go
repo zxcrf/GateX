@@ -801,3 +801,30 @@ func TestExtractSignalsToolErrorOnlyCurrentTurn(t *testing.T) {
 		require.False(t, sig.HasToolError)
 	})
 }
+
+func TestContainsFoldASCII(t *testing.T) {
+	cases := []struct {
+		s, sub string
+		want   bool
+	}{
+		{"hello", "", true},
+		{"", "a", false},
+		{"abc", "abcd", false},
+		{"Hello World", "hello", true},
+		{"Hello World", "WORLD", true},
+		{"prefix\n    AT foo.js:1", "\n    at ", true},
+		{"prefix Traceback (Most Recent Call Last):", "traceback (most recent call last)", true},
+		{"no match here", "panic:", false},
+		{"PANIC:", "panic:", true},
+		{"aBcDeF", "cde", true},
+		{"aBcDeF", "cdf", false},
+		{"trailing x", "x", true},
+		{"xy", "xy", true},
+		{"XY", "xy", true},
+		{"xyz", "yz", true},
+		{"中文 Exception In Thread main", "exception in thread", true},
+	}
+	for _, tc := range cases {
+		require.Equal(t, tc.want, containsFoldASCII(tc.s, tc.sub), "s=%q sub=%q", tc.s, tc.sub)
+	}
+}

@@ -451,6 +451,47 @@ func TestDBConfigFromConfigRoundTrip(t *testing.T) {
 	require.Equal(t, base.Profiles, got.Profiles)
 }
 
+func TestDBConfigFromConfigSurfacesLegacyYAMLAndClearsAcrossReload(t *testing.T) {
+	base := testBase()
+	base.Mode = ModeShadow
+	base.ShadowFallbackModel = "legacy-yaml-fb"
+	base.ShadowFallbackModels = []string{"yaml-fb-1"}
+	base.Profiles[1].ShadowFallbackModel = "profile-legacy-fb"
+
+	db := DBConfigFromConfig(base)
+	require.NotNil(t, db.ShadowFallbackModels)
+	require.Equal(t, []string{"yaml-fb-1", "legacy-yaml-fb"}, *db.ShadowFallbackModels)
+	require.Equal(t, []string{"profile-legacy-fb"}, db.Profiles[1].ShadowFallbackModels)
+
+	store := newMemSettingsStore()
+	s := NewSettings(base, store, nil)
+	s.Start(context.Background())
+	defer s.Stop()
+
+	// Clear global shadow fallbacks explicitly and reload into a fresh instance
+	// (simulating another pod or a restart against the same YAML base).
+	empty := []string{}
+	_, err := s.Update(context.Background(), DBConfig{
+		Mode:                 ModeShadow,
+		ShadowFallbackModels: &empty,
+		TierPools:            base.TierPools,
+	}, 0)
+	require.NoError(t, err)
+
+	s2 := NewSettings(base, store, nil)
+	s2.Start(context.Background())
+	defer s2.Stop()
+
+	eff := s2.cur.Load().cfg
+	require.Empty(t, eff.ShadowFallbackModels)
+	require.Empty(t, eff.ShadowFallbackModel)
+	view := s2.View(context.Background()).Config
+	require.NotNil(t, view.ShadowFallbackModels)
+	require.Empty(t, *view.ShadowFallbackModels)
+	require.NotNil(t, view.ShadowFallbackModel)
+	require.Empty(t, *view.ShadowFallbackModel)
+}
+
 func TestSQLStoreSave(t *testing.T) {
 	ctx := context.Background()
 	insertSQL := regexp.QuoteMeta(`INSERT INTO settings (key, value, updated_at) VALUES ($1, $2, NOW())

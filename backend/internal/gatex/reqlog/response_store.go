@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/lib/pq"
 
@@ -309,8 +310,11 @@ func (s *ResponseStore) flush(rows []ResponseRecord) {
 	autoShadow := make([]*bool, len(rows))
 	for i, r := range rows {
 		title[i], referer[i] = r.App.Title, r.App.Referer
-		autoProfile[i], autoTier[i], autoReason[i] = r.Auto.Profile, r.Auto.Tier, r.Auto.Reason
-		autoSuggested[i], autoDegraded[i] = r.Auto.SuggestedModel, r.Auto.DegradedReason
+		autoProfile[i] = truncateUTF8(r.Auto.Profile, 64)
+		autoTier[i] = truncateUTF8(r.Auto.Tier, 16)
+		autoReason[i] = truncateUTF8(r.Auto.Reason, 200)
+		autoSuggested[i] = truncateUTF8(r.Auto.SuggestedModel, 200)
+		autoDegraded[i] = truncateUTF8(r.Auto.DegradedReason, 200)
 		if r.Auto.auto() {
 			shadow := r.Auto.Shadow
 			autoShadow[i] = &shadow
@@ -416,4 +420,19 @@ func (s *ResponseStore) warn(msg string, args ...any) {
 	if s.warnLast.CompareAndSwap(prev, now) {
 		s.log.Warn(msg, args...)
 	}
+}
+
+// truncateUTF8 cuts s to at most maxBytes without splitting a UTF-8 rune.
+func truncateUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	n := maxBytes
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }

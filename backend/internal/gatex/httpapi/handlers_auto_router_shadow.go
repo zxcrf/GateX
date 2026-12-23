@@ -17,7 +17,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 )
 
-// ShadowStats backs the in-memory shadow observation endpoints.
+// ShadowStats backs the shadow observation endpoints (cluster Redis or instance fallback).
 type ShadowStats interface {
 	Stats(profile string, limit int) autorouter.ShadowStats
 	Reset(profile string) time.Time
@@ -28,7 +28,7 @@ type ShadowStats interface {
 const AuditActionAutoRouterShadowStatsReset = "gatex.auto_router.shadow_stats.reset"
 
 // getAutoRouterShadowStats serves GET /admin/auto-router/shadow-stats: the
-// instance-memory shadow observation aggregate and recent samples.
+// shadow observation aggregate and recent samples.
 func (a *API) getAutoRouterShadowStats(c *gin.Context) {
 	profile := strings.TrimSpace(c.Query("profile"))
 	limit := 20

@@ -49,18 +49,34 @@ func newSafeDialer(timeout time.Duration) *net.Dialer {
 	}
 }
 
+func dialContextForAllowedHosts(dialer *net.Dialer, allowedHosts []string) func(context.Context, string, string) (net.Conn, error) {
+	set, err := parseAllowedHosts(allowedHosts)
+	if err != nil {
+		// Fail closed: an invalid allowlist must not widen the dial surface.
+		return func(context.Context, string, string) (net.Conn, error) {
+			return nil, err
+		}
+	}
+	if !set.empty() {
+		return set.dialContext(dialer)
+	}
+	return dialer.DialContext
+}
+
 // NewClassifierHTTPClient returns the HTTP client used on the classifier hot
 // path. It keeps connections alive and allows HTTP/2, while still refusing
 // redirects, ignoring proxy environment variables and blocking link-local
-// (cloud metadata), multicast and unspecified addresses at dial time.
-func NewClassifierHTTPClient(timeout time.Duration) *http.Client {
+// (cloud metadata), multicast and unspecified addresses at dial time. When
+// allowedHosts is non-empty, dials are restricted to the listed domains and
+// IPs/CIDRs.
+func NewClassifierHTTPClient(timeout time.Duration, allowedHosts []string) *http.Client {
 	if timeout <= 0 {
 		timeout = 250 * time.Millisecond
 	}
 	dialer := newSafeDialer(timeout)
 	tr := &http.Transport{
 		Proxy:                 nil,
-		DialContext:           dialer.DialContext,
+		DialContext:           dialContextForAllowedHosts(dialer, allowedHosts),
 		TLSHandshakeTimeout:   timeout,
 		ResponseHeaderTimeout: timeout,
 		DisableKeepAlives:     false,
@@ -88,19 +104,9 @@ func NewProbeHTTPClient(timeout time.Duration, allowedHosts []string) *http.Clie
 		timeout = 250 * time.Millisecond
 	}
 	dialer := newSafeDialer(timeout)
-	dialContext := dialer.DialContext
-	set, err := parseAllowedHosts(allowedHosts)
-	if err != nil {
-		// Fail closed: an invalid allowlist must not widen the dial surface.
-		dialContext = func(context.Context, string, string) (net.Conn, error) {
-			return nil, err
-		}
-	} else if !set.empty() {
-		dialContext = set.dialContext(dialer)
-	}
 	tr := &http.Transport{
 		Proxy:                 nil,
-		DialContext:           dialContext,
+		DialContext:           dialContextForAllowedHosts(dialer, allowedHosts),
 		TLSHandshakeTimeout:   timeout,
 		ResponseHeaderTimeout: timeout,
 		DisableKeepAlives:     true,

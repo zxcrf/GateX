@@ -186,7 +186,9 @@ func DefaultProfiles() []Profile {
 			Builtin:          true,
 			Enabled:          true,
 			RoutingMode:      RoutingModeDynamic,
-			Bias:             BiasBalanced,
+			// Empty inherits cfg.Bias (default balanced) so the top-level
+			// bias switch controls the main auto entry out of the box.
+			Bias:             "",
 			MinTier:          TierEco,
 			MaxTier:          TierQuality,
 			Sticky:           true,

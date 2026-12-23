@@ -91,9 +91,14 @@ func newRedisShadowStore(rdb *redis.Client, opt RedisShadowOptions) *redisShadow
 	return s
 }
 
-func (s *redisShadowStore) samplesKey() string   { return s.opt.KeyPrefix + "samples" }
+func (s *redisShadowStore) profilesKey() string  { return s.opt.KeyPrefix + "profiles" }
 func (s *redisShadowStore) startedAtKey() string { return s.opt.KeyPrefix + "started_at" }
-func (s *redisShadowStore) aggKey() string       { return s.opt.KeyPrefix + "agg" }
+func (s *redisShadowStore) profileSamplesKey(profile string) string {
+	return s.opt.KeyPrefix + "samples:p:" + profile
+}
+func (s *redisShadowStore) profileAggKey(profile string) string {
+	return s.opt.KeyPrefix + "agg:p:" + profile
+}
 
 // Dropped reports how many samples were discarded because the queue was full
 // or a Redis write failed. It exists for tests and diagnostics.
@@ -158,54 +163,61 @@ func (s *redisShadowStore) flush(batch []ShadowSample) {
 	defer cancel()
 
 	pipe := s.rdb.Pipeline()
+	touched := make(map[string]struct{}, 4)
+	enqueued := 0
 	for _, sample := range batch {
 		raw, err := json.Marshal(sample)
 		if err != nil {
 			s.dropped.Add(1)
 			continue
 		}
+		enqueued++
+		touched[sample.Profile] = struct{}{}
+		pipe.SAdd(ctx, s.profilesKey(), sample.Profile)
 		// LPUSH in arrival (chronological) order keeps the newest at the head.
-		pipe.LPush(ctx, s.samplesKey(), raw)
-		s.addAggregate(pipe, ctx, sample)
+		pipe.LPush(ctx, s.profileSamplesKey(sample.Profile), raw)
+		s.addProfileAggregate(pipe, ctx, sample)
 	}
-	pipe.LTrim(ctx, s.samplesKey(), 0, int64(s.opt.Capacity-1))
-	pipe.Expire(ctx, s.samplesKey(), s.opt.TTL)
-	pipe.Expire(ctx, s.aggKey(), s.opt.TTL)
+	if enqueued == 0 {
+		return
+	}
+	for profile := range touched {
+		pipe.LTrim(ctx, s.profileSamplesKey(profile), 0, int64(s.opt.Capacity-1))
+		pipe.Expire(ctx, s.profileSamplesKey(profile), s.opt.TTL)
+		pipe.Expire(ctx, s.profileAggKey(profile), s.opt.TTL)
+	}
+	pipe.Expire(ctx, s.profilesKey(), s.opt.TTL)
 	pipe.SetNX(ctx, s.startedAtKey(), s.opt.Now().UTC().Format(time.RFC3339), 0)
 
 	if _, err := pipe.Exec(ctx); err != nil {
-		s.dropped.Add(int64(len(batch)))
+		s.dropped.Add(int64(enqueued))
 		s.opt.Logger.Warn("autorouter shadow store flush failed", slog.String("error", err.Error()))
 	}
 }
 
-// addAggregate queues the shared aggregate Hash updates for one sample. The
-// Hash keeps the true totals (the sample list is capped at Capacity) and is
-// written in the same pipeline as the list so both stay consistent.
-func (s *redisShadowStore) addAggregate(pipe redis.Pipeliner, ctx context.Context, sample ShadowSample) {
+// addProfileAggregate queues per-profile aggregate Hash updates for one sample.
+// Keeping each profile in its own Hash avoids cross-profile contention and
+// lets single-profile Reset delete keys atomically without read-modify-write.
+func (s *redisShadowStore) addProfileAggregate(pipe redis.Pipeliner, ctx context.Context, sample ShadowSample) {
+	aggKey := s.profileAggKey(sample.Profile)
 	degraded := int64(0)
 	if sample.DegradedReason != "" {
 		degraded = 1
 	}
-	ms := sample.Timestamp.UnixMilli()
-	update := func(prefix string) {
-		pipe.HIncrBy(ctx, s.aggKey(), prefix+"total", 1)
-		pipe.HIncrBy(ctx, s.aggKey(), prefix+"degraded", degraded)
-		pipe.HIncrByFloat(ctx, s.aggKey(), prefix+"latency_sum", sample.LatencyMS)
-		pipe.HSet(ctx, s.aggKey(), prefix+"last_seen_ms", ms)
-		pipe.HIncrBy(ctx, s.aggKey(), prefix+"tier|"+sample.Tier, 1)
-		if sample.SuggestedModel != "" {
-			pipe.HIncrBy(ctx, s.aggKey(), prefix+"suggested|"+sample.SuggestedModel, 1)
-		}
-		if sample.ActualModel != "" {
-			pipe.HIncrBy(ctx, s.aggKey(), prefix+"fallback|"+sample.ActualModel, 1)
-		}
+	pipe.HIncrBy(ctx, aggKey, "total", 1)
+	pipe.HIncrBy(ctx, aggKey, "degraded", degraded)
+	pipe.HIncrByFloat(ctx, aggKey, "latency_sum", sample.LatencyMS)
+	pipe.HSet(ctx, aggKey, "last_seen_ms", sample.Timestamp.UnixMilli())
+	pipe.HIncrBy(ctx, aggKey, "tier|"+sample.Tier, 1)
+	if sample.SuggestedModel != "" {
+		pipe.HIncrBy(ctx, aggKey, "suggested|"+sample.SuggestedModel, 1)
 	}
-	update("")
-	update("p|" + sample.Profile + "|")
+	if sample.ActualModel != "" {
+		pipe.HIncrBy(ctx, aggKey, "fallback|"+sample.ActualModel, 1)
+	}
 }
 
-// Stats reads the shared sample list and aggregates it. On a Redis read error
+// Stats reads per-profile Redis keys and aggregates them. On a Redis read error
 // it returns the last successful snapshot for this profile (or an empty result
 // shaped like emptyShadowStats) while still reporting cluster_redis scope.
 func (s *redisShadowStore) Stats(profile string, limit int) ShadowStats {
@@ -216,147 +228,164 @@ func (s *redisShadowStore) Stats(profile string, limit int) ShadowStats {
 		limit = 100
 	}
 
-	samples, startedAt, agg, err := s.load()
+	stats, err := s.loadAndBuild(profile, limit)
 	if err != nil {
 		s.opt.Logger.Warn("autorouter shadow store read failed", slog.String("error", err.Error()))
 		return s.fallbackStats(profile, limit)
 	}
-
-	stats := s.buildStats(samples, startedAt, agg, profile, limit)
 	s.storeSnapshot(profile, stats)
 	return stats
 }
 
-func (s *redisShadowStore) load() ([]ShadowSample, time.Time, map[string]string, error) {
+type profileLoadCmds struct {
+	aggCmd   *redis.MapStringStringCmd
+	lenCmd   *redis.IntCmd
+	rangeCmd *redis.StringSliceCmd
+}
+
+func (s *redisShadowStore) loadAndBuild(profile string, limit int) (ShadowStats, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 
-	pipe := s.rdb.Pipeline()
-	rangeCmd := pipe.LRange(ctx, s.samplesKey(), 0, int64(s.opt.Capacity-1))
-	startedCmd := pipe.Get(ctx, s.startedAtKey())
-	aggCmd := pipe.HGetAll(ctx, s.aggKey())
-	if _, err := pipe.Exec(ctx); err != nil && !errors.Is(err, redis.Nil) {
-		return nil, time.Time{}, nil, err
+	metaPipe := s.rdb.Pipeline()
+	membersCmd := metaPipe.SMembers(ctx, s.profilesKey())
+	startedCmd := metaPipe.Get(ctx, s.startedAtKey())
+	if _, err := metaPipe.Exec(ctx); err != nil && !errors.Is(err, redis.Nil) {
+		return ShadowStats{}, err
 	}
-
-	raws, err := rangeCmd.Result()
-	if err != nil {
-		return nil, time.Time{}, nil, err
+	members, err := membersCmd.Result()
+	if err != nil && !errors.Is(err, redis.Nil) {
+		return ShadowStats{}, err
 	}
-	samples := make([]ShadowSample, 0, len(raws))
-	for _, raw := range raws {
-		var sample ShadowSample
-		if json.Unmarshal([]byte(raw), &sample) != nil {
-			continue
-		}
-		samples = append(samples, sample)
-	}
-
 	var startedAt time.Time
 	if raw, err := startedCmd.Result(); err == nil {
 		if t, err := time.Parse(time.RFC3339, raw); err == nil {
 			startedAt = t
 		}
 	}
-	agg, _ := aggCmd.Result()
-	return samples, startedAt, agg, nil
-}
+	if len(members) == 0 {
+		stats := emptyShadowStats(limit)
+		stats.Scope = ShadowScopeCluster
+		stats.Capacity = s.opt.Capacity
+		stats.StartedAt = formatShadowTime(startedAt)
+		return stats, nil
+	}
+	sort.Strings(members)
 
-func (s *redisShadowStore) buildStats(samples []ShadowSample, startedAt time.Time, agg map[string]string, profile string, limit int) ShadowStats {
-	aggs := map[string]*shadowProfileAgg{}
-	recent := make([]ShadowSampleView, 0, limit)
-	buffered := 0
-
-	for _, sample := range samples {
-		pa := aggs[sample.Profile]
-		if pa == nil {
-			pa = newShadowProfileAgg()
-			aggs[sample.Profile] = pa
+	dataPipe := s.rdb.Pipeline()
+	cmds := make(map[string]profileLoadCmds, len(members))
+	for _, p := range members {
+		pc := profileLoadCmds{
+			aggCmd: dataPipe.HGetAll(ctx, s.profileAggKey(p)),
 		}
-		pa.add(sample)
-
-		if profile != "" && sample.Profile != profile {
-			continue
+		if profile == "" || p == profile {
+			pc.lenCmd = dataPipe.LLen(ctx, s.profileSamplesKey(p))
+			pc.rangeCmd = dataPipe.LRange(ctx, s.profileSamplesKey(p), 0, int64(limit-1))
 		}
-		buffered++
-		if len(recent) < limit {
-			recent = append(recent, shadowSampleView(sample))
-		}
+		cmds[p] = pc
+	}
+	if _, err := dataPipe.Exec(ctx); err != nil && !errors.Is(err, redis.Nil) {
+		return ShadowStats{}, err
 	}
 
-	total, degraded := 0, 0
+	profiles := make([]ShadowProfileStats, 0, len(members))
+	recentSamples := make([]ShadowSample, 0, limit)
+	total, degraded, buffered := 0, 0, 0
 	tierCounts := newTierCounts()
 	suggested := map[string]int{}
 	fallback := map[string]int{}
 	latencySum := 0.0
 	var lastSeen time.Time
 
-	add := func(pa *shadowProfileAgg) {
-		total += pa.total
-		degraded += pa.degraded
-		latencySum += pa.latencySum
-		for tier, count := range pa.tierCounts {
+	for _, p := range members {
+		pc := cmds[p]
+		agg, _ := pc.aggCmd.Result()
+		var listLen int
+		var samples []ShadowSample
+		if pc.lenCmd != nil {
+			n, _ := pc.lenCmd.Result()
+			listLen = int(n)
+		}
+		if pc.rangeCmd != nil {
+			raws, _ := pc.rangeCmd.Result()
+			samples = make([]ShadowSample, 0, len(raws))
+			for _, raw := range raws {
+				var sample ShadowSample
+				if json.Unmarshal([]byte(raw), &sample) != nil {
+					continue
+				}
+				samples = append(samples, sample)
+			}
+		}
+
+		pt, pd, ptc, ps, pf, pls, plseen, hasAgg := aggSummary(agg, "")
+		if !hasAgg && listLen == 0 && len(samples) == 0 {
+			continue
+		}
+		if !hasAgg {
+			pa := newShadowProfileAgg()
+			for _, sample := range samples {
+				pa.add(sample)
+			}
+			pt, pd, ptc, ps, pf, pls, plseen = pa.total, pa.degraded, pa.tierCounts, pa.suggested, pa.fallback, pa.latencySum, pa.lastSeen
+		}
+		if pt == 0 && listLen == 0 {
+			continue
+		}
+
+		profiles = append(profiles, ShadowProfileStats{
+			Profile:       p,
+			Total:         pt,
+			DegradedCount: pd,
+			TierCounts:    copyTierCounts(ptc),
+			LastSeenAt:    formatShadowTime(plseen),
+		})
+
+		if profile != "" && p != profile {
+			continue
+		}
+		total += pt
+		degraded += pd
+		buffered += listLen
+		latencySum += pls
+		for tier, count := range ptc {
 			tierCounts[tier] += count
 		}
-		for model, count := range pa.suggested {
+		for model, count := range ps {
 			suggested[model] += count
 		}
-		for model, count := range pa.fallback {
+		for model, count := range pf {
 			fallback[model] += count
 		}
-		if pa.lastSeen.After(lastSeen) {
-			lastSeen = pa.lastSeen
+		if plseen.After(lastSeen) {
+			lastSeen = plseen
 		}
+		recentSamples = append(recentSamples, samples...)
 	}
 
-	// The shared aggregate Hash keeps the true totals (the sample list is
-	// capped at Capacity). Fall back to the list when the Hash is absent.
-	usedAgg := false
-	if len(agg) > 0 {
-		prefix := ""
-		if profile != "" {
-			prefix = "p|" + profile + "|"
-		}
-		if t, d, tc, s, f, ls, lseen, ok := aggSummary(agg, prefix); ok {
-			total, degraded, tierCounts, suggested, fallback, latencySum, lastSeen = t, d, tc, s, f, ls, lseen
-			usedAgg = true
-		}
+	sort.SliceStable(recentSamples, func(i, j int) bool {
+		return recentSamples[i].Timestamp.After(recentSamples[j].Timestamp)
+	})
+	if len(recentSamples) > limit {
+		recentSamples = recentSamples[:limit]
 	}
-	if !usedAgg {
-		if profile != "" {
-			if pa := aggs[profile]; pa != nil {
-				add(pa)
-			}
-		} else {
-			for _, pa := range aggs {
-				add(pa)
-			}
-		}
+	recent := make([]ShadowSampleView, 0, len(recentSamples))
+	for _, sample := range recentSamples {
+		recent = append(recent, shadowSampleView(sample))
 	}
 
 	avg := 0.0
 	if total > 0 {
 		avg = math.Round((latencySum/float64(total))*10) / 10
 	}
-
-	profiles := profilesFromAgg(agg)
-	if len(profiles) == 0 {
-		profiles = make([]ShadowProfileStats, 0, len(aggs))
-		for name, pa := range aggs {
-			profiles = append(profiles, ShadowProfileStats{
-				Profile:       name,
-				Total:         pa.total,
-				DegradedCount: pa.degraded,
-				TierCounts:    copyTierCounts(pa.tierCounts),
-				LastSeenAt:    formatShadowTime(pa.lastSeen),
-			})
-		}
-		sort.Slice(profiles, func(i, j int) bool { return profiles[i].Profile < profiles[j].Profile })
+	capacity := s.opt.Capacity
+	if profile == "" && len(profiles) > 1 {
+		capacity = s.opt.Capacity * len(profiles)
 	}
 
 	return ShadowStats{
 		Scope:     ShadowScopeCluster,
-		Capacity:  s.opt.Capacity,
+		Capacity:  capacity,
 		StartedAt: formatShadowTime(startedAt),
 		Summary: ShadowSummary{
 			Total:           total,
@@ -370,7 +399,7 @@ func (s *redisShadowStore) buildStats(samples []ShadowSample, startedAt time.Tim
 		},
 		Profiles: profiles,
 		Recent:   recent,
-	}
+	}, nil
 }
 
 func parseAggInt(agg map[string]string, key string) int {
@@ -403,8 +432,8 @@ func parseAggTime(agg map[string]string, key string) time.Time {
 	return time.UnixMilli(ms).UTC()
 }
 
-// aggSummary reads one aggregate scope (global when prefix is "", otherwise
-// "p|<profile>|") from the shared Hash. ok=false when the scope has no total.
+// aggSummary reads one profile's aggregate Hash. ok=false when the Hash has no
+// total field.
 func aggSummary(agg map[string]string, prefix string) (total, degraded int, tierCounts map[string]int, suggested, fallback map[string]int, latencySum float64, lastSeen time.Time, ok bool) {
 	if _, exists := agg[prefix+"total"]; !exists {
 		return 0, 0, nil, nil, nil, 0, time.Time{}, false
@@ -420,9 +449,6 @@ func aggSummary(agg map[string]string, prefix string) (total, degraded int, tier
 	suggested = map[string]int{}
 	fallback = map[string]int{}
 	for k, v := range agg {
-		if prefix == "" && strings.HasPrefix(k, "p|") {
-			continue
-		}
 		if !strings.HasPrefix(k, prefix) {
 			continue
 		}
@@ -439,37 +465,6 @@ func aggSummary(agg map[string]string, prefix string) (total, degraded int, tier
 		}
 	}
 	return total, degraded, tierCounts, suggested, fallback, latencySum, lastSeen, true
-}
-
-// profilesFromAgg lists the per-profile aggregates stored in the shared Hash.
-func profilesFromAgg(agg map[string]string) []ShadowProfileStats {
-	names := map[string]struct{}{}
-	for k := range agg {
-		if !strings.HasPrefix(k, "p|") || !strings.HasSuffix(k, "|total") {
-			continue
-		}
-		rest := strings.TrimPrefix(k, "p|")
-		if i := strings.Index(rest, "|"); i > 0 {
-			names[rest[:i]] = struct{}{}
-		}
-	}
-	out := make([]ShadowProfileStats, 0, len(names))
-	for name := range names {
-		prefix := "p|" + name + "|"
-		tierCounts := newTierCounts()
-		for _, tier := range []string{string(TierEco), string(TierBalanced), string(TierQuality)} {
-			tierCounts[tier] = parseAggInt(agg, prefix+"tier|"+tier)
-		}
-		out = append(out, ShadowProfileStats{
-			Profile:       name,
-			Total:         parseAggInt(agg, prefix+"total"),
-			DegradedCount: parseAggInt(agg, prefix+"degraded"),
-			TierCounts:    tierCounts,
-			LastSeenAt:    formatShadowTime(parseAggTime(agg, prefix+"last_seen_ms")),
-		})
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Profile < out[j].Profile })
-	return out
 }
 
 func (s *redisShadowStore) fallbackStats(profile string, limit int) ShadowStats {
@@ -497,130 +492,43 @@ func (s *redisShadowStore) clearSnapshots() {
 	s.snapMu.Unlock()
 }
 
-// Reset clears all samples (profile empty) or only one profile's samples. A
-// full reset also deletes started_at; a per-profile reset keeps it.
+// Reset clears all samples (profile empty) or only one profile's samples.
+// Each Redis key is deleted individually in a pipeline so Reset stays atomic
+// per profile without read-modify-write races and stays compatible with Redis
+// Cluster. A full reset also deletes started_at; a per-profile reset keeps it.
 func (s *redisShadowStore) Reset(profile string) time.Time {
 	now := s.opt.Now().UTC()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 
 	if profile == "" {
-		if err := s.rdb.Del(ctx, s.samplesKey(), s.startedAtKey(), s.aggKey()).Err(); err != nil {
+		members, err := s.rdb.SMembers(ctx, s.profilesKey()).Result()
+		if err != nil && !errors.Is(err, redis.Nil) {
+			s.opt.Logger.Warn("autorouter shadow store reset read failed", slog.String("error", err.Error()))
+		}
+		pipe := s.rdb.Pipeline()
+		pipe.Del(ctx, s.startedAtKey())
+		pipe.Del(ctx, s.profilesKey())
+		for _, p := range members {
+			pipe.Del(ctx, s.profileSamplesKey(p))
+			pipe.Del(ctx, s.profileAggKey(p))
+		}
+		if _, err := pipe.Exec(ctx); err != nil {
 			s.opt.Logger.Warn("autorouter shadow store reset failed", slog.String("error", err.Error()))
 		}
 		s.clearSnapshots()
 		return now
 	}
 
-	raws, err := s.rdb.LRange(ctx, s.samplesKey(), 0, int64(s.opt.Capacity-1)).Result()
-	if err != nil {
-		s.opt.Logger.Warn("autorouter shadow store reset read failed", slog.String("error", err.Error()))
-		return now
-	}
-
-	// LRANGE returns newest first. RPUSH in that same order rebuilds the list
-	// with the newest sample back at the head.
-	kept := make([]interface{}, 0, len(raws))
-	for _, raw := range raws {
-		var sample ShadowSample
-		if json.Unmarshal([]byte(raw), &sample) != nil {
-			continue
-		}
-		if sample.Profile == profile {
-			continue
-		}
-		kept = append(kept, raw)
-	}
-
 	pipe := s.rdb.Pipeline()
-	pipe.Del(ctx, s.samplesKey())
-	if len(kept) > 0 {
-		pipe.RPush(ctx, s.samplesKey(), kept...)
-		pipe.Expire(ctx, s.samplesKey(), s.opt.TTL)
-	}
-	if agg, err := s.rdb.HGetAll(ctx, s.aggKey()).Result(); err == nil && len(agg) > 0 {
-		newAgg := subtractProfileAgg(agg, profile)
-		pipe.Del(ctx, s.aggKey())
-		if len(newAgg) > 0 {
-			vals := make(map[string]interface{}, len(newAgg))
-			for k, v := range newAgg {
-				vals[k] = v
-			}
-			pipe.HSet(ctx, s.aggKey(), vals)
-			pipe.Expire(ctx, s.aggKey(), s.opt.TTL)
-		}
-	}
+	pipe.Del(ctx, s.profileSamplesKey(profile))
+	pipe.Del(ctx, s.profileAggKey(profile))
+	pipe.SRem(ctx, s.profilesKey(), profile)
 	if _, err := pipe.Exec(ctx); err != nil {
 		s.opt.Logger.Warn("autorouter shadow store reset write failed", slog.String("error", err.Error()))
 	}
 	s.clearSnapshots()
 	return now
-}
-
-// subtractProfileAgg removes one profile's aggregate fields from the shared
-// Hash and subtracts its counters from the global fields. The global
-// last_seen_ms is recomputed from the remaining profiles.
-func subtractProfileAgg(agg map[string]string, profile string) map[string]string {
-	if len(agg) == 0 {
-		return nil
-	}
-	prefix := "p|" + profile + "|"
-	out := make(map[string]string, len(agg))
-	for k, v := range agg {
-		if strings.HasPrefix(k, prefix) {
-			continue
-		}
-		out[k] = v
-	}
-	for k, v := range agg {
-		if !strings.HasPrefix(k, prefix) {
-			continue
-		}
-		suffix := strings.TrimPrefix(k, prefix)
-		if suffix == "last_seen_ms" {
-			continue
-		}
-		globalKey := suffix
-		if _, ok := out[globalKey]; !ok {
-			continue
-		}
-		switch {
-		case suffix == "total" || suffix == "degraded" ||
-			strings.HasPrefix(suffix, "tier|") ||
-			strings.HasPrefix(suffix, "suggested|") ||
-			strings.HasPrefix(suffix, "fallback|"):
-			pv, _ := strconv.Atoi(v)
-			gv, _ := strconv.Atoi(out[globalKey])
-			if nv := gv - pv; nv > 0 {
-				out[globalKey] = strconv.Itoa(nv)
-			} else {
-				delete(out, globalKey)
-			}
-		case suffix == "latency_sum":
-			pv, _ := strconv.ParseFloat(v, 64)
-			gv, _ := strconv.ParseFloat(out[globalKey], 64)
-			if nv := gv - pv; nv > 0 {
-				out[globalKey] = strconv.FormatFloat(nv, 'f', -1, 64)
-			} else {
-				delete(out, globalKey)
-			}
-		}
-	}
-	var maxMs int64
-	for k, v := range out {
-		if !strings.HasPrefix(k, "p|") || !strings.HasSuffix(k, "|last_seen_ms") {
-			continue
-		}
-		if ms, err := strconv.ParseInt(v, 10, 64); err == nil && ms > maxMs {
-			maxMs = ms
-		}
-	}
-	if maxMs > 0 {
-		out["last_seen_ms"] = strconv.FormatInt(maxMs, 10)
-	} else {
-		delete(out, "last_seen_ms")
-	}
-	return out
 }
 
 // Close stops the background writer and flushes the remaining queued samples

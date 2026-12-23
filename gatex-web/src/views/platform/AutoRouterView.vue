@@ -71,6 +71,18 @@
           </GxAlert>
         </div>
 
+        <div v-if="dirty && !conflict" class="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-warning-50 px-4 py-2.5 text-caption text-warning-700 ring-1 ring-warning-300" data-test="ar-dirty-banner">
+          <span class="font-medium">{{ t('autoRouter.dirtyBanner.title') }}</span>
+          <div class="flex items-center gap-2">
+            <GxButton size="sm" :disabled="saving" data-test="ar-discard" @click="discard">
+              {{ t('autoRouter.dirtyBanner.discard') }}
+            </GxButton>
+            <GxButton variant="primary" size="sm" :disabled="saving || !globalValid" :loading="saving" data-test="ar-dirty-save" @click="save">
+              {{ t('autoRouter.dirtyBanner.save') }}
+            </GxButton>
+          </div>
+        </div>
+
         <AutoRouterControlBar
           :config="draft"
           :catalog="catalogModels"
@@ -107,6 +119,7 @@
           :focus-id="focusId"
           :focus-state="focusState"
           :hit-tiers="hitTiers"
+          :preview-hit-tiers="previewHitTiers"
           :shadow-fallbacks="focusedOwnShadowFallbacks"
           :global-fallbacks="draft.shadow_fallback_models ?? []"
           :override-tiers="overrideTiers"
@@ -122,7 +135,10 @@
           @delete="deleteProfile"
           @switch-shadow="switchShadow"
           @switch-active="switchActive"
+          @reset-follow="resetProfileFollow"
           @update:pools="onPoolsUpdate"
+          @update:override="onOverrideUpdate"
+          @clear-override="onOverrideClear"
           @update:fallbacks="onShadowFallbacksUpdate"
           @open-shadow-observe="openShadowObserve"
         />
@@ -313,10 +329,10 @@ const focusState = computed<'off' | 'disabled' | 'active' | 'shadow'>(() => {
   return 'off'
 })
 
-/** Tiers the focused entry can hit: fixed → [fixed_tier]; dynamic → [min, max] inclusive. */
-const hitTiers = computed<Tier[]>(() => {
-  if (focusState.value === 'off' || focusState.value === 'disabled') return []
+/** Tiers the focused entry structurally maps to (kept even when off/disabled for preview wires). */
+const previewHitTiers = computed<Tier[]>(() => {
   const p = focusedProfile.value
+  if (!p.id) return []
   if (p.routing_mode === 'fixed') {
     const tier = p.fixed_tier || 'balanced'
     return TIERS.includes(tier) ? [tier] : []
@@ -327,6 +343,12 @@ const hitTiers = computed<Tier[]>(() => {
   const hi = TIERS.indexOf(max)
   if (lo < 0 || hi < 0 || lo > hi) return []
   return TIERS.slice(lo, hi + 1)
+})
+
+/** Tiers the focused entry can hit: fixed → [fixed_tier]; dynamic → [min, max] inclusive. */
+const hitTiers = computed<Tier[]>(() => {
+  if (focusState.value === 'off' || focusState.value === 'disabled') return []
+  return previewHitTiers.value
 })
 
 const hitTierLabels = computed(() => hitTiers.value.map((tier) => t(`autoRouter.step1.tier.${tier}`)))
@@ -497,6 +519,13 @@ async function save(): Promise<void> {
   } finally {
     saving.value = false
   }
+}
+
+function discard(): void {
+  if (!server.value) return
+  draft.value = cloneConfig(server.value.config)
+  conflict.value = false
+  toast.info(t('autoRouter.action.discard'))
 }
 
 /** 丢弃草稿，重新取服务端配置。 */
@@ -670,6 +699,28 @@ function onShadowFallbacksUpdate(codes: string[]): void {
   if (!d) return
   const target = d.profiles.find((x) => x.id === focusId.value)
   if (target) target.shadow_fallback_models = [...codes]
+}
+
+function resetProfileFollow(id: string): void {
+  const target = draft.value?.profiles.find((x) => x.id === id)
+  if (target) target.mode = ''
+}
+
+function onOverrideUpdate(tier: Tier, models: string[]): void {
+  const target = draft.value?.profiles.find((x) => x.id === focusId.value)
+  if (!target) return
+  const next = { ...(target.tier_overrides ?? {}) }
+  if (models.length) next[tier] = [...models]
+  else delete next[tier]
+  target.tier_overrides = next
+}
+
+function onOverrideClear(tier: Tier): void {
+  const target = draft.value?.profiles.find((x) => x.id === focusId.value)
+  if (!target || !target.tier_overrides) return
+  const next = { ...target.tier_overrides }
+  delete next[tier]
+  target.tier_overrides = next
 }
 
 function onPoolsUpdate(pools: Partial<Record<Tier, string[]>>): void {

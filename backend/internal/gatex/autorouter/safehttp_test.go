@@ -54,7 +54,7 @@ func TestSafeHTTPClientSettings(t *testing.T) {
 }
 
 func TestClassifierHTTPClientSettings(t *testing.T) {
-	c := NewClassifierHTTPClient(time.Second)
+	c := NewClassifierHTTPClient(time.Second, nil)
 	tr, ok := c.Transport.(*http.Transport)
 	require.True(t, ok)
 	require.False(t, tr.DisableKeepAlives, "classifier hot path keeps connections alive")

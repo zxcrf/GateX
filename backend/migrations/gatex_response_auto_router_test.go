@@ -52,7 +52,7 @@ func TestResponseAutoRouterIndexIsBuiltConcurrently(t *testing.T) {
 
 	require.Contains(t, sql, "DROP INDEX CONCURRENTLY IF EXISTS idx_gatex_response_ids_auto_profile")
 	require.Contains(t, sql, "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_gatex_response_ids_auto_profile")
-	require.Contains(t, sql, "ON gatex_response_ids (auto_profile) WHERE auto_profile IS NOT NULL")
+	require.Contains(t, sql, "ON gatex_response_ids (auto_profile, created_at) WHERE auto_profile IS NOT NULL")
 	require.NotContains(t, strings.ToUpper(ddl), "ALTER TABLE")
 	require.NotContains(t, strings.ToUpper(ddl), "BEGIN")
 }

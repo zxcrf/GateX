@@ -19,7 +19,7 @@ const maxDBConfigBytes = 32 * 1024
 type DBConfig struct {
 	Mode                 Mode              `json:"mode,omitempty"`
 	ShadowFallbackModel  *string           `json:"shadow_fallback_model,omitempty"`
-	ShadowFallbackModels []string          `json:"shadow_fallback_models,omitempty"`
+	ShadowFallbackModels *[]string         `json:"shadow_fallback_models,omitempty"`
 	ExposeInModelsList   *bool             `json:"expose_in_models_list,omitempty"`
 	AllowTierFallback    *bool             `json:"allow_tier_fallback,omitempty"`
 	ExplicitTierFallback *bool             `json:"explicit_tier_fallback,omitempty"`
@@ -54,7 +54,13 @@ func ApplyDBConfig(base Config, db DBConfig) Config {
 		c.ShadowFallbackModel = *db.ShadowFallbackModel
 	}
 	if db.ShadowFallbackModels != nil {
-		c.ShadowFallbackModels = cloneStrings(db.ShadowFallbackModels)
+		c.ShadowFallbackModels = cloneStrings(*db.ShadowFallbackModels)
+		// An explicit multi-model list (including empty []) supersedes the
+		// legacy singular fallback inherited from YAML unless the caller also
+		// passed shadow_fallback_model.
+		if db.ShadowFallbackModel == nil {
+			c.ShadowFallbackModel = ""
+		}
 	}
 	if db.ExposeInModelsList != nil {
 		c.ExposeInModelsList = *db.ExposeInModelsList

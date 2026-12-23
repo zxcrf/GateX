@@ -135,22 +135,24 @@ func ExtractSignals(routePath string, header http.Header, body []byte) Signals {
 		return Signals{}
 	}
 
+	rf := parseRootFields(root)
+
 	sig := Signals{Endpoint: endpointKind(routePath)}
-	sig.SessionHint = extractSessionHint(routePath, header, root)
-	toolNames, maxTokens := collectTools(&sig, root)
-	sig.HasReasoning = hasReasoning(root)
-	sig.HasStructuredOutput = hasStructuredOutput(root)
+	sig.SessionHint = extractSessionHint(routePath, header, &rf)
+	toolNames, maxTokens := collectTools(&sig, &rf)
+	sig.HasReasoning = hasReasoning(&rf)
+	sig.HasStructuredOutput = hasStructuredOutput(&rf)
 
 	sc := textScanner{}
 	var firstPieces, latestPieces []string
 	userTexts := 0
 	switch sig.Endpoint {
 	case EndpointMessages:
-		firstPieces, latestPieces, userTexts = extractMessages(&sig, root, &sc)
+		firstPieces, latestPieces, userTexts = extractMessages(&sig, &rf, &sc)
 	case EndpointChat:
-		firstPieces, latestPieces, userTexts = extractChat(&sig, root, &sc)
+		firstPieces, latestPieces, userTexts = extractChat(&sig, &rf, &sc)
 	case EndpointResponses:
-		firstPieces, latestPieces, userTexts = extractResponses(&sig, root, &sc)
+		firstPieces, latestPieces, userTexts = extractResponses(&sig, &rf, &sc)
 	}
 
 	sig.CodeBlocks = sc.fenceHits / 2
@@ -252,28 +254,181 @@ func SessionKey(apiKeyID int64, sig Signals, shadow bool, profile, generation st
 }
 
 // ---------------------------------------------------------------------------
+// Single-pass top-level and message field extraction
+// ---------------------------------------------------------------------------
+
+type rootFields struct {
+	messages              gjson.Result
+	system                gjson.Result
+	instructions          gjson.Result
+	input                 gjson.Result
+	tools                 gjson.Result
+	maxTokens             gjson.Result
+	maxCompletionTokens   gjson.Result
+	maxOutputTokens       gjson.Result
+	reasoningEffort       gjson.Result
+	reasoning             gjson.Result
+	thinking              gjson.Result
+	include               gjson.Result
+	responseFormat        gjson.Result
+	text                  gjson.Result
+	outputFormat          gjson.Result
+	outputConfig          gjson.Result
+	generationConfig      gjson.Result
+	generationConfigSnake gjson.Result
+	promptCacheKey        gjson.Result
+	metadata              gjson.Result
+}
+
+func parseRootFields(root gjson.Result) rootFields {
+	var rf rootFields
+	root.ForEach(func(k, v gjson.Result) bool {
+		switch k.Str {
+		case "messages":
+			if !rf.messages.Exists() {
+				rf.messages = v
+			}
+		case "system":
+			if !rf.system.Exists() {
+				rf.system = v
+			}
+		case "instructions":
+			if !rf.instructions.Exists() {
+				rf.instructions = v
+			}
+		case "input":
+			if !rf.input.Exists() {
+				rf.input = v
+			}
+		case "tools":
+			if !rf.tools.Exists() {
+				rf.tools = v
+			}
+		case "max_tokens":
+			if !rf.maxTokens.Exists() {
+				rf.maxTokens = v
+			}
+		case "max_completion_tokens":
+			if !rf.maxCompletionTokens.Exists() {
+				rf.maxCompletionTokens = v
+			}
+		case "max_output_tokens":
+			if !rf.maxOutputTokens.Exists() {
+				rf.maxOutputTokens = v
+			}
+		case "reasoning_effort":
+			if !rf.reasoningEffort.Exists() {
+				rf.reasoningEffort = v
+			}
+		case "reasoning":
+			if !rf.reasoning.Exists() {
+				rf.reasoning = v
+			}
+		case "thinking":
+			if !rf.thinking.Exists() {
+				rf.thinking = v
+			}
+		case "include":
+			if !rf.include.Exists() {
+				rf.include = v
+			}
+		case "response_format":
+			if !rf.responseFormat.Exists() {
+				rf.responseFormat = v
+			}
+		case "text":
+			if !rf.text.Exists() {
+				rf.text = v
+			}
+		case "output_format":
+			if !rf.outputFormat.Exists() {
+				rf.outputFormat = v
+			}
+		case "output_config":
+			if !rf.outputConfig.Exists() {
+				rf.outputConfig = v
+			}
+		case "generationConfig":
+			if !rf.generationConfig.Exists() {
+				rf.generationConfig = v
+			}
+		case "generation_config":
+			if !rf.generationConfigSnake.Exists() {
+				rf.generationConfigSnake = v
+			}
+		case "prompt_cache_key":
+			if !rf.promptCacheKey.Exists() {
+				rf.promptCacheKey = v
+			}
+		case "metadata":
+			if !rf.metadata.Exists() {
+				rf.metadata = v
+			}
+		}
+		return true
+	})
+	return rf
+}
+
+type msgFields struct {
+	role    gjson.Result
+	content gjson.Result
+	typ     gjson.Result
+	output  gjson.Result
+}
+
+func parseMessageFields(m gjson.Result) msgFields {
+	var mf msgFields
+	m.ForEach(func(k, v gjson.Result) bool {
+		switch k.Str {
+		case "role":
+			if !mf.role.Exists() {
+				mf.role = v
+			}
+		case "content":
+			if !mf.content.Exists() {
+				mf.content = v
+			}
+		case "type":
+			if !mf.typ.Exists() {
+				mf.typ = v
+			}
+		case "output":
+			if !mf.output.Exists() {
+				mf.output = v
+			}
+		}
+		return true
+	})
+	return mf
+}
+
+// ---------------------------------------------------------------------------
 // Protocol extraction
 // ---------------------------------------------------------------------------
 
 // extractMessages reads the Anthropic Messages protocol. It returns the text of
 // the first and of the last user message that carries text (as pieces) and how
 // many such messages it saw.
-func extractMessages(sig *Signals, root gjson.Result, sc *textScanner) (first, latest []string, userTexts int) {
-	sig.SystemText = boundedSystemText(collectSystemText(root.Get("system"), &sig.TotalChars, sc, sig))
+func extractMessages(sig *Signals, rf *rootFields, sc *textScanner) (first, latest []string, userTexts int) {
+	sig.SystemText = boundedSystemText(collectSystemText(rf.system, &sig.TotalChars, sc, sig))
 
-	messages := root.Get("messages")
+	messages := rf.messages
 	if !messages.IsArray() {
 		return nil, nil, 0
 	}
-	var last gjson.Result
+	var lastRole string
+	var lastContent gjson.Result
 	count := 0
 	messages.ForEach(func(_, m gjson.Result) bool {
 		count++
-		last = m
+		mf := parseMessageFields(m)
+		lastRole = mf.role.Str
+		lastContent = mf.content
 		sc.feed("\n")
-		text := m.Get("content")
+		text := mf.content
 		collectText(text, true, &sig.TotalChars, sc, sig)
-		if m.Get("role").Str != "user" {
+		if mf.role.Str != "user" {
 			return true
 		}
 		// The user's own words: tool results are not the user typing.
@@ -292,12 +447,11 @@ func extractMessages(sig *Signals, root gjson.Result, sc *textScanner) (first, l
 
 	// Only the current turn counts: the last message must be the user's
 	// tool_result message, and only its is_error flag marks an error.
-	if last.Exists() && last.Get("role").Str == "user" {
-		content := last.Get("content")
-		if !content.IsArray() {
+	if count > 0 && lastRole == "user" {
+		if !lastContent.IsArray() {
 			return first, latest, userTexts
 		}
-		content.ForEach(func(_, block gjson.Result) bool {
+		lastContent.ForEach(func(_, block gjson.Result) bool {
 			if block.Get("type").Str != "tool_result" {
 				return true
 			}
@@ -312,8 +466,8 @@ func extractMessages(sig *Signals, root gjson.Result, sc *textScanner) (first, l
 }
 
 // extractChat reads the OpenAI Chat Completions protocol.
-func extractChat(sig *Signals, root gjson.Result, sc *textScanner) (first, latest []string, userTexts int) {
-	messages := root.Get("messages")
+func extractChat(sig *Signals, rf *rootFields, sc *textScanner) (first, latest []string, userTexts int) {
+	messages := rf.messages
 	if !messages.IsArray() {
 		return nil, nil, 0
 	}
@@ -324,9 +478,10 @@ func extractChat(sig *Signals, root gjson.Result, sc *textScanner) (first, lates
 	messages.ForEach(func(_, m gjson.Result) bool {
 		count++
 		sc.feed("\n")
-		role := m.Get("role").Str
+		mf := parseMessageFields(m)
+		role := mf.role.Str
 		if role == "tool" {
-			trailingTools = append(trailingTools, m)
+			trailingTools = append(trailingTools, mf.content)
 		} else {
 			// Parallel tool results are consecutive trailing messages; an
 			// earlier turn's result is not part of this turn.
@@ -338,7 +493,7 @@ func extractChat(sig *Signals, root gjson.Result, sc *textScanner) (first, lates
 			sc.feed(p)
 			pieces = append(pieces, p)
 		})
-		walkContentText(m.Get("content"), true, ts, sig)
+		walkContentText(mf.content, true, ts, sig)
 		switch role {
 		case "system", "developer":
 			if systemHasText {
@@ -366,17 +521,17 @@ func extractChat(sig *Signals, root gjson.Result, sc *textScanner) (first, lates
 	sig.SystemText = boundedSystemText(systemPieces)
 	sig.MessageCount = count
 	sig.IsToolTurn = len(trailingTools) > 0
-	sig.HasToolError = toolOutputsHaveError(trailingTools, "content")
+	sig.HasToolError = toolOutputValuesHaveError(trailingTools)
 	return first, latest, userTexts
 }
 
 // extractResponses reads the OpenAI Responses protocol.
-func extractResponses(sig *Signals, root gjson.Result, sc *textScanner) (first, latest []string, userTexts int) {
+func extractResponses(sig *Signals, rf *rootFields, sc *textScanner) (first, latest []string, userTexts int) {
 	// The system prompt is instructions plus any system / developer item.
 	var systemPieces []string
 	systemHasText := false
 	defer func() { sig.SystemText = boundedSystemText(systemPieces) }()
-	if instructions := root.Get("instructions"); instructions.Exists() {
+	if instructions := rf.instructions; instructions.Exists() {
 		pieces := collectSystemText(instructions, &sig.TotalChars, sc, sig)
 		if len(pieces) > 0 {
 			systemPieces = append(systemPieces, pieces...)
@@ -384,7 +539,7 @@ func extractResponses(sig *Signals, root gjson.Result, sc *textScanner) (first, 
 		}
 	}
 
-	input := root.Get("input")
+	input := rf.input
 	if input.Type == gjson.String {
 		sig.MessageCount = 1
 		text := input.Str
@@ -406,15 +561,16 @@ func extractResponses(sig *Signals, root gjson.Result, sc *textScanner) (first, 
 	input.ForEach(func(_, item gjson.Result) bool {
 		count++
 		sc.feed("\n")
-		typ := item.Get("type").Str
+		mf := parseMessageFields(item)
+		typ := mf.typ.Str
 		if isToolOutputType(typ) {
 			// Only the trailing run of tool outputs is this turn.
-			trailingTools = append(trailingTools, item)
-			collectText(item.Get("output"), true, &sig.TotalChars, sc, sig)
+			trailingTools = append(trailingTools, mf.output)
+			collectText(mf.output, true, &sig.TotalChars, sc, sig)
 			return true
 		}
 		trailingTools = trailingTools[:0]
-		role := item.Get("role").Str
+		role := mf.role.Str
 		if role == "system" || role == "developer" {
 			var pieces []string
 			ts := newTextStream(func(p string) {
@@ -422,7 +578,7 @@ func extractResponses(sig *Signals, root gjson.Result, sc *textScanner) (first, 
 				sc.feed(p)
 				pieces = append(pieces, p)
 			})
-			walkContentText(item.Get("content"), true, ts, sig)
+			walkContentText(mf.content, true, ts, sig)
 			if systemHasText {
 				systemPieces = append(systemPieces, "\n")
 			}
@@ -438,7 +594,7 @@ func extractResponses(sig *Signals, root gjson.Result, sc *textScanner) (first, 
 			sc.feed(p)
 			pieces = append(pieces, p)
 		})
-		walkContentText(item.Get("content"), true, ts, sig)
+		walkContentText(mf.content, true, ts, sig)
 		if role != "user" || len(pieces) == 0 {
 			return true
 		}
@@ -454,7 +610,7 @@ func extractResponses(sig *Signals, root gjson.Result, sc *textScanner) (first, 
 	})
 	sig.MessageCount = count
 	sig.IsToolTurn = len(trailingTools) > 0
-	sig.HasToolError = toolOutputsHaveError(trailingTools, "output")
+	sig.HasToolError = toolOutputValuesHaveError(trailingTools)
 	return first, latest, userTexts
 }
 
@@ -474,8 +630,8 @@ func isToolOutputType(typ string) bool {
 // rules, and reads the output cap. A tool is a Chat-style function.name, a
 // top-level name (Anthropic / Responses), or a built-in type other than
 // "function" and "custom".
-func collectTools(sig *Signals, root gjson.Result) (names []string, maxTokens int64) {
-	if tools := root.Get("tools"); tools.IsArray() {
+func collectTools(sig *Signals, rf *rootFields) (names []string, maxTokens int64) {
+	if tools := rf.tools; tools.IsArray() {
 		seen := make(map[string]bool)
 		tools.ForEach(func(_, tool gjson.Result) bool {
 			if !tool.IsObject() {
@@ -503,8 +659,8 @@ func collectTools(sig *Signals, root gjson.Result) (names []string, maxTokens in
 		})
 	}
 	sig.HasTools = sig.ToolCount > 0
-	for _, key := range []string{"max_tokens", "max_completion_tokens", "max_output_tokens"} {
-		if v := root.Get(key); v.Type == gjson.Number && v.Int() > 0 {
+	for _, v := range []gjson.Result{rf.maxTokens, rf.maxCompletionTokens, rf.maxOutputTokens} {
+		if v.Type == gjson.Number && v.Int() > 0 {
 			maxTokens = v.Int()
 			break
 		}
@@ -519,15 +675,15 @@ func collectTools(sig *Signals, root gjson.Result) (names []string, maxTokens in
 func present(v gjson.Result) bool { return v.Type != gjson.Null && v.Raw != "" }
 
 // hasReasoning reports whether the request asked the model to reason.
-func hasReasoning(root gjson.Result) bool {
-	if root.Get("reasoning_effort").String() != "" {
+func hasReasoning(rf *rootFields) bool {
+	if rf.reasoningEffort.String() != "" {
 		return true
 	}
-	if present(root.Get("reasoning")) || present(root.Get("thinking")) {
+	if present(rf.reasoning) || present(rf.thinking) {
 		return true
 	}
 	found := false
-	include := root.Get("include")
+	include := rf.include
 	if !include.IsArray() {
 		return false
 	}
@@ -546,14 +702,20 @@ func hasReasoning(root gjson.Result) bool {
 
 // hasStructuredOutput reports whether the request asked for a JSON / schema
 // shaped answer.
-func hasStructuredOutput(root gjson.Result) bool {
-	for _, path := range []string{"response_format", "text.format", "output_format", "output_config.format"} {
-		if present(root.Get(path)) {
-			return true
-		}
+func hasStructuredOutput(rf *rootFields) bool {
+	if present(rf.responseFormat) || present(rf.outputFormat) {
+		return true
 	}
-	return strings.EqualFold(root.Get("generationConfig.responseMimeType").Str, "application/json") ||
-		strings.EqualFold(root.Get("generation_config.responseMimeType").Str, "application/json")
+	if rf.text.Exists() && present(rf.text.Get("format")) {
+		return true
+	}
+	if rf.outputConfig.Exists() && present(rf.outputConfig.Get("format")) {
+		return true
+	}
+	if rf.generationConfig.Exists() && strings.EqualFold(rf.generationConfig.Get("responseMimeType").Str, "application/json") {
+		return true
+	}
+	return rf.generationConfigSnake.Exists() && strings.EqualFold(rf.generationConfigSnake.Get("responseMimeType").Str, "application/json")
 }
 
 // ---------------------------------------------------------------------------
@@ -578,11 +740,11 @@ var toolErrorMarkers = []string{
 	"stack trace",
 }
 
-// toolOutputsHaveError inspects the trailing tool outputs of a turn. field is
-// the key holding the output text ("content", "output").
-func toolOutputsHaveError(items []gjson.Result, field string) bool {
+// toolOutputValuesHaveError inspects the already-extracted trailing tool
+// output values of a turn.
+func toolOutputValuesHaveError(items []gjson.Result) bool {
 	for _, item := range items {
-		if toolOutputResultIsError(item.Get(field)) {
+		if toolOutputResultIsError(item) {
 			return true
 		}
 	}
@@ -1017,7 +1179,7 @@ func cutBytes(s string, n int) string {
 }
 
 // containsFoldASCII reports whether s contains sub, comparing ASCII letters
-// case-insensitively. It never allocates.
+// case-insensitively. It uses stdlib SIMD IndexByte and never allocates.
 func containsFoldASCII(s, sub string) bool {
 	n := len(sub)
 	if n == 0 {
@@ -1026,20 +1188,72 @@ func containsFoldASCII(s, sub string) bool {
 	if n > len(s) {
 		return false
 	}
-	first := lowerASCII(sub[0])
-	for i := 0; i+n <= len(s); i++ {
-		if lowerASCII(s[i]) != first {
+	// Prefer a non-letter, non-space byte as the SIMD anchor; fall back to any
+	// non-letter byte (e.g. ' ').
+	anchorIdx := -1
+	for i := 0; i < n; i++ {
+		c := sub[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
 			continue
 		}
+		if c != ' ' {
+			anchorIdx = i
+			break
+		}
+		if anchorIdx < 0 {
+			anchorIdx = i
+		}
+	}
+	limit := len(s) - n
+	if anchorIdx >= 0 {
+		anchor := sub[anchorIdx]
+		for pos := 0; pos <= limit; {
+			idx := strings.IndexByte(s[pos+anchorIdx:limit+anchorIdx+1], anchor)
+			if idx < 0 {
+				return false
+			}
+			cand := pos + idx
+			j := 0
+			for ; j < n; j++ {
+				if lowerASCII(s[cand+j]) != lowerASCII(sub[j]) {
+					break
+				}
+			}
+			if j == n {
+				return true
+			}
+			pos = cand + 1
+		}
+		return false
+	}
+	lo := lowerASCII(sub[0])
+	hi := upperASCII(sub[0])
+	for pos := 0; pos <= limit; {
+		hay := s[pos : limit+1]
+		idx := strings.IndexByte(hay, lo)
+		if hi != lo {
+			search := hay
+			if idx >= 0 {
+				search = hay[:idx]
+			}
+			if hiIdx := strings.IndexByte(search, hi); hiIdx >= 0 {
+				idx = hiIdx
+			}
+		}
+		if idx < 0 {
+			return false
+		}
+		cand := pos + idx
 		j := 1
 		for ; j < n; j++ {
-			if lowerASCII(s[i+j]) != lowerASCII(sub[j]) {
+			if lowerASCII(s[cand+j]) != lowerASCII(sub[j]) {
 				break
 			}
 		}
 		if j == n {
 			return true
 		}
+		pos = cand + 1
 	}
 	return false
 }
@@ -1047,6 +1261,13 @@ func containsFoldASCII(s, sub string) bool {
 func lowerASCII(c byte) byte {
 	if c >= 'A' && c <= 'Z' {
 		return c + 'a' - 'A'
+	}
+	return c
+}
+
+func upperASCII(c byte) byte {
+	if c >= 'a' && c <= 'z' {
+		return c - ('a' - 'A')
 	}
 	return c
 }
@@ -1169,7 +1390,7 @@ func (s *textScanner) scan(w string, newFrom int, boundary bool) {
 // X-Session-Id, X-Claude-Code-Session-Id, Conversation_id, prompt_cache_key
 // (query parameter, header, or body field), then metadata.user_id only when it
 // contains "_session_". Responses previous_response_id is never used.
-func extractSessionHint(routePath string, header http.Header, root gjson.Result) string {
+func extractSessionHint(routePath string, header http.Header, rf *rootFields) string {
 	for _, name := range []string{"X-Session-Id", "X-Claude-Code-Session-Id", "Conversation_id"} {
 		if v := strings.TrimSpace(headerValue(header, name)); v != "" {
 			return strings.Clone(v)
@@ -1181,11 +1402,13 @@ func extractSessionHint(routePath string, header http.Header, root gjson.Result)
 	if v := strings.TrimSpace(headerValue(header, "prompt_cache_key")); v != "" {
 		return strings.Clone(v)
 	}
-	if v := strings.TrimSpace(root.Get("prompt_cache_key").String()); v != "" {
+	if v := strings.TrimSpace(rf.promptCacheKey.String()); v != "" {
 		return strings.Clone(v)
 	}
-	if v := strings.TrimSpace(root.Get("metadata.user_id").String()); v != "" && strings.Contains(v, "_session_") {
-		return strings.Clone(v)
+	if rf.metadata.Exists() {
+		if v := strings.TrimSpace(rf.metadata.Get("user_id").String()); v != "" && strings.Contains(v, "_session_") {
+			return strings.Clone(v)
+		}
 	}
 	return ""
 }

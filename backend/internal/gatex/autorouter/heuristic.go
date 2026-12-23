@@ -29,6 +29,7 @@ type HeuristicResult struct {
 //	HasAudio      -> 0.05
 //	HasReasoning  -> 0.10
 //	HasStructuredOutput -> 0.05
+//	Task          -> heavy +0.35, coding +0.28, light -0.08
 //
 // EstimatedInputTokens is deliberately not scored: it would double-count
 // TotalChars.
@@ -41,7 +42,7 @@ type HeuristicResult struct {
 // and bias always produce the same result.
 func ScoreHeuristic(sig Signals, bias BiasPreset) HeuristicResult {
 	score := 0.0
-	tags := make([]string, 0, 16)
+	tags := make([]string, 0, 17)
 
 	if sig.TotalChars > 8000 {
 		score += 0.45
@@ -128,7 +129,23 @@ func ScoreHeuristic(sig Signals, bias BiasPreset) HeuristicResult {
 		score += 0.05
 	}
 
-	if score > 1 {
+	switch sig.Task {
+	case "software:architecture", "software:security", "software:debugging",
+		"information:math", "information:planning", "information:research":
+		score += 0.35
+		tags = append(tags, "task_heavy")
+	case "software:implementation", "software:code_review", "software:testing", "software:infrastructure":
+		score += 0.28
+		tags = append(tags, "task_coding")
+	case "writing:translation", "information:summarization",
+		"data:classification", "data:extraction", "writing:editing":
+		score -= 0.08
+		tags = append(tags, "task_light")
+	}
+
+	if score < 0 {
+		score = 0
+	} else if score > 1 {
 		score = 1
 	}
 

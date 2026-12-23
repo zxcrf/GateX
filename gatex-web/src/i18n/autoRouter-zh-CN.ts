@@ -16,8 +16,8 @@ export default {
 
   status: {
     version: 'v{version}',
-    classifier: '分类服务',
-    classifierUnconfigured: '未配置',
+    classifier: '分档引擎',
+    classifierUnconfigured: '内置规则（开箱可用）',
     classifierUnknown: '探测中',
     classifierHealthy: '正常',
     classifierUnhealthy: '不可用',
@@ -49,13 +49,24 @@ export default {
     biasCost: '省钱优先',
     biasBalanced: '均衡',
     biasQuality: '质量优先',
-    shadowFallbacks: '全局影子兜底模型（按顺序尝试）',
+    biasExplain: {
+      cost: '省钱优先：得分 < 0.45 走经济档，0.45–0.80 走均衡档，≥ 0.80 走高质量档；复杂推理和工具报错仍会升档，不会锁死在经济档（锁死请用 auto:eco）。',
+      balanced: '均衡：得分 < 0.35 走经济档，0.35–0.65 走均衡档，≥ 0.65 走高质量档；兼顾成本与效果，适合作为默认策略。',
+      quality: '质量优先：得分 < 0.25 走经济档，0.25–0.55 走均衡档，≥ 0.55 走高质量档；更容易升档，优先保障回答质量。'
+    },
+    shadowFallbacks: '全局影子兜底模型',
     shadowFallbacksPlaceholder: '选择或输入模型 code，回车加入',
-    shadowFallbacksHint: '可留空：留空时影子模式按分组授权模型自动回退到基准档位池（quality → balanced → eco），不会返回 404。',
+    shadowFallbacksHint: '按顺序尝试；留空时按分组授权模型从基准档位池兜底（quality → balanced → eco），不会返回 404。',
     shadowFallbacksEmpty: '未配置（自动回退到基准档位池）',
     shadowFallbacksAuto: '兜底模型不能是 auto 系列',
     forceOff: '当前由系统配置强制关闭（force_off），配置可编辑保存但不会生效。',
     refresh: '刷新'
+  },
+
+  dirtyBanner: {
+    title: '有未保存的修改（尚未对线上生效）',
+    discard: '放弃修改',
+    save: '保存并生效'
   },
 
   advanced: {
@@ -63,29 +74,41 @@ export default {
     subtitle: '默认值已适配大多数场景；修改后随「保存配置」提交。',
     toolFloor: '带工具调用时的最低档位',
     toolFloorHint: '带工具的请求至少落到该档位',
-    decisionServiceUrl: '分类服务地址',
+    decisionServiceUrl: '外部分类服务地址（可选）',
     decisionServiceUrlPlaceholder: 'http://decision-service:8000',
+    decisionServiceUrlHint: '不填则使用内置规则引擎（开箱可用）；填写后优先由分类服务打分，超时自动降级回内置规则。',
+    testClassifier: '测试连通',
+    testingClassifier: '探测中…',
+    testClassifierOk: '连通正常 · {ms} ms{backend}',
+    testClassifierFail: '连通失败：{error}',
+    testClassifierEmpty: '请先输入 http:// 或 https:// 分类服务地址',
     decisionTimeoutMs: '分类超时（毫秒）',
-    sessionTtlSec: '会话粘滞 TTL（秒）',
-    exposeInModelsList: '在模型列表中展示 auto 系列',
-    allowTierFallback: '允许档位回退',
+    sessionTtlSec: '多轮会话粘滞时长（秒）',
+    sessionTtlHint: '多轮对话或连续工具调用时，在此时间内尽量复用同一模型，减少中途切换抖动',
+    exposeInModelsList: '在 /v1/models 接口中展示 auto 系列',
+    allowTierFallback: '动态入口跨档借用',
     allowTierFallbackHint: '当前档位没有可用模型时，允许自动尝试其他档位',
-    explicitTierFallback: '显式档位回退',
+    explicitTierFallback: '固定入口跨档借用',
     explicitTierFallbackHint: '用户直接指定固定档位（如 auto:eco）但该档无可用模型时，也允许跨档回退',
-    toolErrorUpgrade: '工具报错时升档',
+    toolErrorUpgrade: '工具连续报错时自动升档',
+    toolErrorUpgradeHint: '工具调用连续失败达到阈值后自动升级一档，提升任务成功率',
     rangeError: '取值范围 {min}–{max}'
   },
 
   focus: {
     title: '当前聚焦',
-    off: '总闸已关闭，不执行智能路由',
+    usagePrefix: '业务调用传入',
+    copy: '复制',
+    copied: '已复制 "{model}"',
+    off: '总闸已关闭，以下为开启后的预期流向',
     disabled: '当前入口已停用',
     active: '业务传 {model} → 蓝色实线：在 {tiers} 算分并分流 → 命中档位按顺序选出真实模型',
     shadow: '业务传 {model} → 蓝色虚线：在 {tiers} 算分并记日志 → 橙色实线：线上真实流量全部转发给 {fallback}',
     legend: {
       active: '正式分流',
       shadowLog: '影子仅记日志',
-      shadowForward: '影子实际转发'
+      shadowForward: '影子实际转发',
+      preview: '关闭时流向预览'
     }
   },
 
@@ -93,10 +116,23 @@ export default {
     entriesTitle: '一级路由 · 对外入口',
     entriesSubtitle: '点击入口聚焦，右侧实时显示命中档位与影子转发路径',
     create: '新建入口',
+    presetGroupTitle: '预置固定档位快捷入口',
     poolsTitle: '二级路由 · 三档模型池',
     poolsSubtitle: '每档按从上到下的顺序优先选用第一个可用模型',
+    overrideBadge: '本入口专属池（已覆写全局）',
+    reuseGlobalBadge: '复用全局池',
+    clearOverride: '恢复复用全局',
+    previewHit: '预览命中',
     shadowCardTitle: '实际转发目标（影子兜底模型）',
     shadowCardHint: '影子观察期间，线上真实流量全部转发给该模型；不会影响正式分流。',
+    shadowChainTitle: '线上实际转发顺序',
+    shadowChainOwn: '本入口单独指定',
+    shadowChainGlobal: '全局兜底模型',
+    shadowChainBaseline: '自动兜底（quality → balanced → eco）',
+    shadowChainUnset: '未指定',
+    shadowChainCurrent: '当前首推：{model}',
+    shadowLocalToggleOpen: '为本入口单独指定兜底',
+    shadowLocalToggleClose: '收起单独指定',
     shadowCardFallback: '本入口兜底模型（按顺序尝试）',
     shadowCardOwnEmpty: '本入口未配置（按下方全局兜底 → 基准档位池依次回退）',
     shadowCardInherited: '全局兜底（拼接在本入口之后）：{list}',
@@ -126,12 +162,18 @@ export default {
       enabled: '启用',
       disabledTag: '已停用',
       ruleDynamic: '动态 · {min} → {max}',
+      ruleDynamicWithBias: '动态 · {bias} · {min} → {max}',
+      biasFollow: '跟随全局（{bias}）',
+      biasOwn: '独立偏好（{bias}）',
+      resetFollow: '恢复跟随全局',
       ruleFixed: '固定 · {tier}',
       status: {
         off: '总闸已关闭',
         disabled: '已停用',
         active: '正式分流',
+        activeOverride: '正式分流（局部覆盖）',
         shadowLocal: '局部影子',
+        shadowOverride: '局部影子（覆盖全局）',
         shadowGlobal: '跟随全局影子'
       },
       deleteTitle: '删除对外入口',
@@ -351,6 +393,25 @@ export default {
       endpoint: '接口协议',
       prompt: '测试消息',
       promptPlaceholder: '粘贴一段真实请求便于观察分档',
+      presetsTitle: '一键示例',
+      presets: {
+        greeting: {
+          label: '简单问候',
+          prompt: '你好，请用一句话介绍一下你自己。'
+        },
+        goCode: {
+          label: '写 Go 并发代码',
+          prompt: '用 Go 实现一个带超时控制、最大并发限制和指数退避重试的 HTTP 客户端，并附简要说明。\n```go\nfunc Fetch(ctx context.Context, url string) ([]byte, error) { return nil, nil }\n```'
+        },
+        stacktrace: {
+          label: 'Python 堆栈报错',
+          prompt: '下面是一段运行报错日志，请定位根因并给出修复方案：\nTraceback (most recent call last):\n  File "worker.py", line 42, in run\n    return payload["items"][0]\nKeyError: \'items\''
+        },
+        toolCall: {
+          label: '带工具调用',
+          prompt: '请调用查询工具拉取最近 24 小时订单失败率，并按错误原因分类汇总。'
+        }
+      },
       systemPrompt: '系统提示（可选）',
       toolsSection: '工具轮',
       hasTools: '带工具定义',
@@ -485,7 +546,10 @@ export default {
           tool_error: '工具报错',
           tools: '带工具',
           many_tools: '工具较多',
-          tool_turn: '工具轮'
+          tool_turn: '工具轮',
+          task_heavy: '复杂任务',
+          task_coding: '编程任务',
+          task_light: '轻量任务'
         }
       },
       degraded: {

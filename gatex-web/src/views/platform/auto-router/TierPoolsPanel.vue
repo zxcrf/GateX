@@ -7,25 +7,51 @@
       :data-test="`ar-pool-${tier}`"
       :data-hit="hitTiers.includes(tier) ? 'true' : 'false'"
       :class="[
-        'flex min-w-0 flex-col rounded-lg border bg-surface-2 p-3 transition-opacity',
-        hitTiers.includes(tier) ? 'border-brand-400 ring-1 ring-brand-400' : 'border-border',
+        'flex min-w-0 flex-col rounded-lg border p-3 transition-opacity',
+        isOverridden(tier) ? 'bg-surface' : 'bg-surface-2',
+        hitTiers.includes(tier)
+          ? (previewMode ? 'border-dashed border-brand-400' : 'border-brand-400 ring-1 ring-brand-400')
+          : 'border-border',
         dimmed || !hitTiers.includes(tier) ? 'opacity-60' : ''
       ]"
     >
       <div class="mb-2 space-y-1">
-        <div class="flex flex-wrap items-baseline gap-x-1.5">
-          <h4 class="text-body font-medium text-fg">{{ t(`autoRouter.step1.tier.${tier}`) }}</h4>
-          <span class="font-mono text-caption text-fg-muted">{{ tier }}</span>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-baseline gap-x-1.5">
+            <h4 class="text-body font-medium text-fg">{{ t(`autoRouter.step1.tier.${tier}`) }}</h4>
+            <span class="font-mono text-caption text-fg-muted">{{ tier }}</span>
+          </div>
+          <GxButton
+            v-if="isOverridden(tier)"
+            variant="text"
+            size="sm"
+            data-test="ar-pool-clear-override"
+            @click="emit('clear-override', tier)"
+          >
+            {{ t('autoRouter.topology.clearOverride') }}
+          </GxButton>
         </div>
         <p class="text-caption text-fg-muted">{{ t(`autoRouter.step1.tierHint.${tier}`) }}</p>
-        <GxTag v-if="!dimmed" :tone="hitTiers.includes(tier) ? 'brand' : 'neutral'" data-test="ar-pool-state">
-          {{ hitTiers.includes(tier) ? (shadowMode ? t('autoRouter.topology.shadowHit') : t('autoRouter.topology.hit')) : t('autoRouter.topology.miss') }}
-        </GxTag>
+        <div class="flex flex-wrap items-center gap-1.5">
+          <GxTag v-if="!dimmed" :tone="hitTiers.includes(tier) ? (previewMode ? 'neutral' : 'brand') : 'neutral'" data-test="ar-pool-state">
+            {{
+              hitTiers.includes(tier)
+                ? (previewMode
+                  ? t('autoRouter.topology.previewHit')
+                  : shadowMode
+                    ? t('autoRouter.topology.shadowHit')
+                    : t('autoRouter.topology.hit'))
+                : t('autoRouter.topology.miss')
+            }}
+          </GxTag>
+          <GxTag v-if="isOverridden(tier)" tone="brand" data-test="ar-pool-override">
+            {{ t('autoRouter.topology.overrideBadge') }}
+          </GxTag>
+          <GxTag v-else tone="neutral">
+            {{ t('autoRouter.topology.reuseGlobalBadge') }}
+          </GxTag>
+        </div>
       </div>
-
-      <p v-if="overrideTiers.includes(tier)" class="mb-2 rounded-md border border-border bg-surface px-2 py-1 text-caption text-fg-muted" data-test="ar-pool-override">
-        {{ t('autoRouter.topology.overrideNote') }}
-      </p>
 
       <p class="mb-2 text-caption text-fg-muted">{{ t('autoRouter.step1.dragHint') }}</p>
 
@@ -142,10 +168,14 @@ import { catalogLabel } from './catalog'
  */
 const props = defineProps<{
   pools: Partial<Record<Tier, string[]>>
+  /** Per-tier local override pools for the focused entry; non-empty replaces the global pool shown and edited. */
+  overrides?: Partial<Record<Tier, string[]>>
   catalog: CatalogModel[]
   /** Tiers the focused entry can hit. */
   hitTiers: Tier[]
-  /** The master switch is off or the focused entry is disabled: dim every pool. */
+  /** The master switch is off or the focused entry is disabled: show dashed preview hits without dimming hit tiers. */
+  previewMode?: boolean
+  /** Dim every pool unconditionally. */
   dimmed: boolean
   /** The focused entry is in shadow: hit tiers are labelled as a shadow exercise. */
   shadowMode: boolean
@@ -153,7 +183,11 @@ const props = defineProps<{
   overrideTiers: Tier[]
 }>()
 
-const emit = defineEmits<{ (e: 'update:pools', pools: Partial<Record<Tier, string[]>>): void }>()
+const emit = defineEmits<{
+  (e: 'update:pools', pools: Partial<Record<Tier, string[]>>): void
+  (e: 'update:override', tier: Tier, models: string[]): void
+  (e: 'clear-override', tier: Tier): void
+}>()
 
 const { t } = useI18n()
 
@@ -164,7 +198,14 @@ const byCode = computed(() => new Map(props.catalog.map((m) => [m.code, m])))
 /** The drag in flight: which tier, from which row, over which row. */
 const drag = reactive<{ tier: Tier | ''; from: number; over: number }>({ tier: '', from: -1, over: -1 })
 
-const poolOf = (tier: Tier): string[] => props.pools[tier] ?? []
+const isOverridden = (tier: Tier): boolean =>
+  (props.overrides?.[tier]?.length ?? 0) > 0 || props.overrideTiers.includes(tier)
+
+const poolOf = (tier: Tier): string[] => {
+  const ov = props.overrides?.[tier]
+  if (ov && ov.length > 0) return ov
+  return props.pools[tier] ?? []
+}
 
 function protocolsOf(code: string): string {
   return (byCode.value.get(code)?.supported_protocols ?? []).join('+')
@@ -187,7 +228,8 @@ function addOptions(tier: Tier): Array<{ value: string; label: string }> {
 }
 
 function commit(tier: Tier, models: string[]): void {
-  emit('update:pools', { ...props.pools, [tier]: models })
+  if (isOverridden(tier)) emit('update:override', tier, models)
+  else emit('update:pools', { ...props.pools, [tier]: models })
 }
 
 function addModel(tier: Tier, value: string | number | boolean | null): void {

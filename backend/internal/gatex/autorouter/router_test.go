@@ -524,6 +524,153 @@ func TestRouterToolErrorStreakReset(t *testing.T) {
 	require.Equal(t, 0, store.states[key].ToolErrorStreak)
 }
 
+func TestRouterStickyHoldsThroughSubThresholdToolErrors(t *testing.T) {
+	userSig := Signals{SessionHint: "sess-1", UserChars: 100, TotalChars: 100, HasTools: true, ToolCount: 1}
+	errSig := Signals{
+		SessionHint:   "sess-1",
+		IsToolTurn:    true,
+		HasToolError:  true,
+		HasStacktrace: true,
+		HasTools:      true,
+		ToolCount:     1,
+		TotalChars:    12000,
+	}
+	okSig := Signals{SessionHint: "sess-1", IsToolTurn: true, HasTools: true, ToolCount: 1}
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	t.Run("heuristic balanced floor holds then escalates to quality", func(t *testing.T) {
+		store := newFakeStore()
+		cfg := testConfig()
+		key := keyFor(cfg, 1, userSig, false)
+		r := New(cfg, Deps{Store: store})
+
+		dec, err := r.Decide(context.Background(), Input{RequestedModel: "auto", APIKeyID: 1, Signals: userSig, Now: now})
+		require.NoError(t, err)
+		require.Equal(t, TierBalanced, dec.Tier)
+		require.Equal(t, "bal-1", dec.SelectedModel)
+
+		for i := 1; i <= 2; i++ {
+			dec, err = r.Decide(context.Background(), Input{RequestedModel: "auto", APIKeyID: 1, Signals: errSig, Now: now.Add(time.Duration(i) * time.Second)})
+			require.NoError(t, err)
+			require.Equal(t, "sticky", dec.Path)
+			require.Equal(t, TierBalanced, dec.Tier)
+			require.Equal(t, "bal-1", dec.SelectedModel)
+			require.Equal(t, i, store.states[key].ToolErrorStreak)
+		}
+
+		dec, err = r.Decide(context.Background(), Input{RequestedModel: "auto", APIKeyID: 1, Signals: errSig, Now: now.Add(3 * time.Second)})
+		require.NoError(t, err)
+		require.Equal(t, "escalated", dec.Path)
+		require.Equal(t, TierQuality, dec.Tier)
+		require.Equal(t, "qual-1", dec.SelectedModel)
+		require.Equal(t, 0, store.states[key].ToolErrorStreak)
+	})
+
+	t.Run("heuristic eco floor steps up exactly one tier to balanced", func(t *testing.T) {
+		store := newFakeStore()
+		cfg := testConfig()
+		cfg.ToolFloor = TierEco
+		key := keyFor(cfg, 1, userSig, false)
+		r := New(cfg, Deps{Store: store})
+
+		dec, err := r.Decide(context.Background(), Input{RequestedModel: "auto", APIKeyID: 1, Signals: userSig, Now: now})
+		require.NoError(t, err)
+		require.Equal(t, TierEco, dec.Tier)
+		require.Equal(t, "eco-1", dec.SelectedModel)
+
+		for i := 1; i <= 2; i++ {
+			dec, err = r.Decide(context.Background(), Input{RequestedModel: "auto", APIKeyID: 1, Signals: errSig, Now: now.Add(time.Duration(i) * time.Second)})
+			require.NoError(t, err)
+			require.Equal(t, "sticky", dec.Path)
+			require.Equal(t, TierEco, dec.Tier)
+			require.Equal(t, "eco-1", dec.SelectedModel)
+			require.Equal(t, i, store.states[key].ToolErrorStreak)
+		}
+
+		dec, err = r.Decide(context.Background(), Input{RequestedModel: "auto", APIKeyID: 1, Signals: errSig, Now: now.Add(3 * time.Second)})
+		require.NoError(t, err)
+		require.Equal(t, "escalated", dec.Path)
+		require.Equal(t, TierBalanced, dec.Tier)
+		require.Equal(t, "bal-1", dec.SelectedModel)
+		require.Equal(t, 0, store.states[key].ToolErrorStreak)
+	})
+
+	t.Run("external classifier not re-called during tool errors or escalation", func(t *testing.T) {
+		store := newFakeStore()
+		cfg := testConfig()
+		clf := &fakeClassifier{scores: scoresFor(TierEco)}
+		r := New(cfg, Deps{Store: store, Classifier: clf})
+
+		dec, err := r.Decide(context.Background(), Input{RequestedModel: "auto", APIKeyID: 1, Signals: userSig, Now: now})
+		require.NoError(t, err)
+		require.Equal(t, TierBalanced, dec.Tier)
+		require.Equal(t, 1, clf.callCount())
+
+		for i := 1; i <= 2; i++ {
+			dec, err = r.Decide(context.Background(), Input{RequestedModel: "auto", APIKeyID: 1, Signals: errSig, Now: now.Add(time.Duration(i) * time.Second)})
+			require.NoError(t, err)
+			require.Equal(t, "sticky", dec.Path)
+			require.Equal(t, "bal-1", dec.SelectedModel)
+			require.Equal(t, 1, clf.callCount())
+		}
+
+		dec, err = r.Decide(context.Background(), Input{RequestedModel: "auto", APIKeyID: 1, Signals: errSig, Now: now.Add(3 * time.Second)})
+		require.NoError(t, err)
+		require.Equal(t, "escalated", dec.Path)
+		require.Equal(t, TierQuality, dec.Tier)
+		require.Equal(t, "qual-1", dec.SelectedModel)
+		require.Equal(t, 1, clf.callCount())
+	})
+
+	t.Run("clean tool turn resets streak mid-sequence", func(t *testing.T) {
+		store := newFakeStore()
+		cfg := testConfig()
+		key := keyFor(cfg, 1, userSig, false)
+		r := New(cfg, Deps{Store: store})
+
+		_, err := r.Decide(context.Background(), Input{RequestedModel: "auto", APIKeyID: 1, Signals: userSig, Now: now})
+		require.NoError(t, err)
+
+		for i := 1; i <= 2; i++ {
+			dec, err := r.Decide(context.Background(), Input{RequestedModel: "auto", APIKeyID: 1, Signals: errSig, Now: now.Add(time.Duration(i) * time.Second)})
+			require.NoError(t, err)
+			require.Equal(t, "sticky", dec.Path)
+			require.Equal(t, i, store.states[key].ToolErrorStreak)
+		}
+
+		dec, err := r.Decide(context.Background(), Input{RequestedModel: "auto", APIKeyID: 1, Signals: okSig, Now: now.Add(3 * time.Second)})
+		require.NoError(t, err)
+		require.Equal(t, "sticky", dec.Path)
+		require.Equal(t, 0, store.states[key].ToolErrorStreak)
+
+		dec, err = r.Decide(context.Background(), Input{RequestedModel: "auto", APIKeyID: 1, Signals: errSig, Now: now.Add(4 * time.Second)})
+		require.NoError(t, err)
+		require.Equal(t, "sticky", dec.Path)
+		require.Equal(t, "bal-1", dec.SelectedModel)
+		require.Equal(t, 1, store.states[key].ToolErrorStreak)
+	})
+
+	t.Run("upgrade disabled keeps sticky on repeated tool errors", func(t *testing.T) {
+		store := newFakeStore()
+		cfg := testConfig()
+		cfg.ToolErrorUpgrade = false
+		r := New(cfg, Deps{Store: store})
+
+		dec, err := r.Decide(context.Background(), Input{RequestedModel: "auto", APIKeyID: 1, Signals: userSig, Now: now})
+		require.NoError(t, err)
+		require.Equal(t, TierBalanced, dec.Tier)
+		require.Equal(t, "bal-1", dec.SelectedModel)
+
+		for i := 1; i <= 5; i++ {
+			dec, err = r.Decide(context.Background(), Input{RequestedModel: "auto", APIKeyID: 1, Signals: errSig, Now: now.Add(time.Duration(i) * time.Second)})
+			require.NoError(t, err)
+			require.Equal(t, "sticky", dec.Path)
+			require.Equal(t, TierBalanced, dec.Tier)
+			require.Equal(t, "bal-1", dec.SelectedModel)
+		}
+	})
+}
+
 func TestRouterShadow(t *testing.T) {
 	cfg := testConfig()
 	cfg.Mode = ModeShadow

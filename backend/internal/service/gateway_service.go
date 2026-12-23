@@ -1635,6 +1635,16 @@ func explicitModelMappingClaims(account Account, model string) bool {
 	return ok && strings.TrimSpace(mapped) != ""
 }
 
+// GATEX-HOOK: expose the composite route resolver so /v1/models can evaluate
+// auto-router candidate eligibility for public composite groups with the same
+// explicit-route check used on the request hot path.
+func (s *GatewayService) CompositeResolver() *CompositeRouteResolver {
+	if s == nil {
+		return nil
+	}
+	return s.compositeResolver
+}
+
 // GetCompositeRouteModels returns public IDs from enabled exact composite routes.
 func (s *GatewayService) GetCompositeRouteModels(ctx context.Context, groupID *int64, endpoint string, includeSystemOne bool) ([]string, error) {
 	if s == nil || s.compositeResolver == nil || groupID == nil {

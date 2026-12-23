@@ -179,7 +179,11 @@ func (d *autoRouterDryRun) DryRun(ctx context.Context, in autorouter.DryRunInput
 		step1.ShadowReason = dec.ShadowReason
 	}
 	res.Steps.Step1 = step1
-	res.Steps.Step2 = d.candidates(ctx, simCfg, model, ev, dec.SelectedModel)
+	selected := dec.SelectedModel
+	if dec.Shadow {
+		selected = dec.ShadowCandidate
+	}
+	res.Steps.Step2 = d.candidates(ctx, simCfg, model, ev, selected)
 	res.Steps.Step3 = autorouter.DryRunStep3{
 		Profile: dec.Profile, SelectedModel: dec.SelectedModel, Tier: dec.Tier, Reason: dec.Reason,
 	}

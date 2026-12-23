@@ -4,6 +4,7 @@ package autorouter
 
 import (
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -155,4 +156,44 @@ func TestRedisShadowStoreReadFailureFallsBackToSnapshot(t *testing.T) {
 	after := store.Stats("", 20)
 	require.Equal(t, ShadowScopeCluster, after.Scope)
 	require.Equal(t, before.Summary.Total, after.Summary.Total)
+}
+
+func TestRedisShadowStoreConcurrentResetDoesNotLoseOtherProfiles(t *testing.T) {
+	_, rdb := newTestRedis(t)
+	opt := RedisShadowOptions{FlushEvery: 5 * time.Millisecond, BatchSize: 5, Capacity: 500}
+	writer := newRedisShadowStore(rdb, opt)
+	resetter := newRedisShadowStore(rdb, opt)
+	t.Cleanup(func() {
+		_ = writer.Close()
+		_ = resetter.Close()
+	})
+
+	const keepCount = 120
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < keepCount; i++ {
+			writer.Record(ShadowSample{Profile: "auto:keep", RequestID: fmt.Sprintf("k%d", i), Tier: string(TierEco)})
+			writer.Record(ShadowSample{Profile: "auto:drop", RequestID: fmt.Sprintf("d%d", i), Tier: string(TierBalanced)})
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 15; i++ {
+			resetter.Reset("auto:drop")
+			time.Sleep(3 * time.Millisecond)
+		}
+	}()
+	wg.Wait()
+
+	require.Eventually(t, func() bool {
+		return resetter.Stats("auto:keep", 20).Summary.Total == keepCount
+	}, 3*time.Second, 10*time.Millisecond)
+	require.Equal(t, 0, int(writer.Dropped()))
+	keepStats := resetter.Stats("auto:keep", 20)
+	require.Equal(t, keepCount, keepStats.Summary.Total)
+	require.Equal(t, keepCount, keepStats.Summary.Buffered)
+	require.Equal(t, keepCount, keepStats.Summary.TierCounts[string(TierEco)])
 }

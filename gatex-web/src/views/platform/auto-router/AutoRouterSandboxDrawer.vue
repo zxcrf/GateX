@@ -82,11 +82,11 @@ const { t } = useI18n()
 
 type TabKey = 'dry-run' | 'diagnose'
 const tabs = computed<Array<{ key: TabKey; label: string }>>(() => [
-  { key: 'dry-run', label: t('autoRouter.sandbox.tabDryRun') },
-  { key: 'diagnose', label: t('autoRouter.sandbox.tabDiagnose') }
+  { key: 'diagnose', label: t('autoRouter.sandbox.tabDiagnose') },
+  { key: 'dry-run', label: t('autoRouter.sandbox.tabDryRun') }
 ])
 
-const active = ref<TabKey>('dry-run')
+const active = ref<TabKey>('diagnose')
 const draftUsed = ref(false)
 
 function select(key: TabKey): void {

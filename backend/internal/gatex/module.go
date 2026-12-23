@@ -1216,9 +1216,10 @@ func (m *Module) startAutoRouter(ctx context.Context, redisHot *redis.Client) {
 // decides which classifier client is built. A hot reload that leaves it
 // unchanged keeps the existing client and its connection pool.
 type autoRouterClassifierKey struct {
-	URL     string
-	Path    string
-	Timeout time.Duration
+	URL          string
+	Path         string
+	Timeout      time.Duration
+	AllowedHosts string
 }
 
 // installAutoRouter builds and installs the router for cfg, or removes it when
@@ -1246,9 +1247,10 @@ func (m *Module) installAutoRouter(cfg autorouter.Config, redisHot *redis.Client
 		m.autoRouterBreaker = autorouter.NewBreaker(cfg.Breaker)
 	}
 	key := autoRouterClassifierKey{
-		URL:     strings.TrimSpace(cfg.DecisionServiceURL),
-		Path:    cfg.DecisionPath,
-		Timeout: cfg.DecisionTimeout,
+		URL:          strings.TrimSpace(cfg.DecisionServiceURL),
+		Path:         cfg.DecisionPath,
+		Timeout:      cfg.DecisionTimeout,
+		AllowedHosts: strings.Join(cfg.DecisionServiceAllowedHosts, ","),
 	}
 	if !m.autoRouterClassifierSet || m.autoRouterClassifierKey != key {
 		if key.URL != "" {

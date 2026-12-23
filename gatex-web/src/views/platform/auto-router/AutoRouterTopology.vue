@@ -17,6 +17,7 @@
           @delete="emit('delete', $event)"
           @switch-shadow="emit('switch-shadow', $event)"
           @switch-active="emit('switch-active', $event)"
+          @reset-follow="emit('reset-follow', $event)"
         />
       </div>
 
@@ -38,12 +39,53 @@
           data-test="ar-shadow-card"
           class="space-y-3 rounded-lg bg-warning-50 p-3 ring-1 ring-warning-400"
         >
-          <div>
-            <h4 class="text-body font-medium text-fg">{{ t('autoRouter.topology.shadowCardTitle') }}</h4>
-            <p class="text-caption text-fg-muted">{{ t('autoRouter.topology.shadowCardHint') }}</p>
+          <div class="flex flex-wrap items-start justify-between gap-2">
+            <div class="min-w-0">
+              <h4 class="text-body font-medium text-fg">{{ t('autoRouter.topology.shadowCardTitle') }}</h4>
+              <p class="text-caption text-fg-muted">{{ t('autoRouter.topology.shadowCardHint') }}</p>
+            </div>
+            <GxTag v-if="shadowChain.effective" tone="warning" data-test="ar-shadow-effective">
+              {{ t('autoRouter.topology.shadowChainCurrent', { model: shadowChain.effective }) }}
+            </GxTag>
           </div>
 
-          <div class="space-y-1">
+          <div class="space-y-1.5 rounded-md border border-warning-200 bg-surface p-2.5 text-caption" data-test="ar-shadow-chain">
+            <p class="font-medium text-fg">{{ t('autoRouter.topology.shadowChainTitle') }}</p>
+            <div :class="['flex items-baseline gap-2', shadowChain.activeStep === 1 ? 'font-medium text-fg' : 'text-fg-muted']">
+              <span :class="['inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[11px] tabular-nums', shadowChain.activeStep === 1 ? 'bg-warning-500 text-white' : 'bg-surface-2 text-fg-muted']">1</span>
+              <span class="min-w-0 break-all">
+                {{ t('autoRouter.topology.shadowChainOwn') }}：
+                <code v-if="shadowChain.own.length" class="font-mono">{{ shadowChain.own.join(' → ') }}</code>
+                <template v-else>{{ t('autoRouter.topology.shadowChainUnset') }}</template>
+              </span>
+            </div>
+            <div :class="['flex items-baseline gap-2', shadowChain.activeStep === 2 ? 'font-medium text-fg' : 'text-fg-muted']">
+              <span :class="['inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[11px] tabular-nums', shadowChain.activeStep === 2 ? 'bg-warning-500 text-white' : 'bg-surface-2 text-fg-muted']">2</span>
+              <span class="min-w-0 break-all">
+                {{ t('autoRouter.topology.shadowChainGlobal') }}：
+                <code v-if="shadowChain.global.length" class="font-mono">{{ shadowChain.global.join(' → ') }}</code>
+                <template v-else>{{ t('autoRouter.topology.shadowChainUnset') }}</template>
+              </span>
+            </div>
+            <div :class="['flex items-baseline gap-2', shadowChain.activeStep === 3 ? 'font-medium text-fg' : 'text-fg-muted']">
+              <span :class="['inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[11px] tabular-nums', shadowChain.activeStep === 3 ? 'bg-warning-500 text-white' : 'bg-surface-2 text-fg-muted']">3</span>
+              <span class="min-w-0 break-all">
+                {{ t('autoRouter.topology.shadowChainBaseline') }}：
+                <code class="font-mono">{{ shadowChain.baseline[0] || '—' }}</code>
+              </span>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2">
+            <GxButton size="sm" data-test="ar-shadow-local-toggle" @click="localFallbackOpen = !localFallbackOpen">
+              {{ showLocalFallback ? t('autoRouter.topology.shadowLocalToggleClose') : t('autoRouter.topology.shadowLocalToggleOpen') }}
+            </GxButton>
+            <GxButton variant="primary" size="sm" data-test="ar-shadow-switch-active" @click="emit('switch-active', focusedProfile)">
+              {{ t('autoRouter.topology.shadowCardSwitchActive') }}
+            </GxButton>
+          </div>
+
+          <div v-if="showLocalFallback" class="space-y-1 border-t border-warning-200 pt-2.5">
             <span class="gx-form-label">{{ t('autoRouter.topology.shadowCardFallback') }}</span>
             <OrderedModelPicker
               :model-value="shadowFallbacks ?? []"
@@ -75,20 +117,20 @@
               </GxButton>
             </div>
           </div>
-
-          <GxButton variant="primary" size="sm" data-test="ar-shadow-switch-active" @click="emit('switch-active', focusedProfile)">
-            {{ t('autoRouter.topology.shadowCardSwitchActive') }}
-          </GxButton>
         </section>
 
         <TierPoolsPanel
           :pools="config.tier_pools"
+          :overrides="focusedProfile.tier_overrides ?? {}"
           :catalog="catalog"
-          :hit-tiers="hitTiers"
-          :dimmed="focusState === 'off' || focusState === 'disabled'"
+          :hit-tiers="isPreviewMode ? previewHitTiers : hitTiers"
+          :preview-mode="isPreviewMode"
+          :dimmed="false"
           :shadow-mode="focusState === 'shadow'"
           :override-tiers="overrideTiers"
           @update:pools="emit('update:pools', $event)"
+          @update:override="(tier, models) => emit('update:override', tier, models)"
+          @clear-override="emit('clear-override', $event)"
         />
       </div>
     </div>
@@ -99,7 +141,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { AutoRouterConfig, CatalogModel, Profile, ShadowStats, Tier } from '@/api/autoRouter'
-import { GxButton } from '@/components/base'
+import { GxButton, GxTag } from '@/components/base'
 import AutoRouterProfiles from './AutoRouterProfiles.vue'
 import AutoRouterTopologyConnectors, { type ConnectorPath } from './AutoRouterTopologyConnectors.vue'
 import OrderedModelPicker from './OrderedModelPicker.vue'
@@ -118,6 +160,8 @@ const props = defineProps<{
   focusId: string
   focusState: 'off' | 'disabled' | 'active' | 'shadow'
   hitTiers: Tier[]
+  /** Structural hit tiers kept visible as dashed preview wires when off/disabled. */
+  previewHitTiers: Tier[]
   /** The focused entry's own shadow fallbacks, in order (the editable list). */
   shadowFallbacks: string[]
   /** The global shadow fallbacks, shown as inherited context and never copied into the entry. */
@@ -127,7 +171,7 @@ const props = defineProps<{
   maxProfiles: number
   /** Toggling the advanced panel moves the topology: re-measure after it. */
   advancedOpen: boolean
-  /** The instance-memory shadow observation aggregate (all profiles). */
+  /** The shadow observation aggregate across all profiles (cluster Redis or instance fallback). */
   shadowStats: ShadowStats | null
   shadowLoading: boolean
   shadowError: string
@@ -141,7 +185,10 @@ const emit = defineEmits<{
   (e: 'delete', id: string): void
   (e: 'switch-shadow', profile: Profile): void
   (e: 'switch-active', profile: Profile): void
+  (e: 'reset-follow', id: string): void
   (e: 'update:pools', pools: Partial<Record<Tier, string[]>>): void
+  (e: 'update:override', tier: Tier, models: string[]): void
+  (e: 'clear-override', tier: Tier): void
   (e: 'update:fallbacks', value: string[]): void
   (e: 'open-shadow-observe', profile?: string): void
 }>()
@@ -172,6 +219,32 @@ const shadowSummaryText = computed(() => {
     degraded: s?.degraded_count ?? 0
   })
 })
+
+const isPreviewMode = computed(() => props.focusState === 'off' || props.focusState === 'disabled')
+const localFallbackOpen = ref(false)
+watch(() => props.focusId, () => {
+  localFallbackOpen.value = false
+})
+
+const shadowChain = computed(() => {
+  const own = (props.shadowFallbacks ?? []).map((s) => s.trim()).filter(Boolean)
+  const global = (props.globalFallbacks ?? []).map((s) => s.trim()).filter(Boolean)
+  const baseline: string[] = []
+  const overrides = focusedProfile.value.tier_overrides ?? {}
+  for (const tier of ['quality', 'balanced', 'eco'] as const) {
+    const pool = (overrides[tier]?.length ?? 0) > 0 ? overrides[tier]! : (props.config.tier_pools[tier] ?? [])
+    for (const code of pool) {
+      if (code && !baseline.includes(code)) baseline.push(code)
+    }
+  }
+  const activeStep = own.length ? 1 : global.length ? 2 : 3
+  const effective = own[0] || global[0] || baseline[0] || ''
+  return { own, global, baseline, activeStep, effective }
+})
+
+const showLocalFallback = computed(
+  () => localFallbackOpen.value || (props.shadowFallbacks?.length ?? 0) > 0 || !!fallbackError.value
+)
 
 const fallbackOptions = computed(() =>
   props.catalog.filter((m) => m.code !== 'auto' && !m.code.startsWith('auto:')).map((m) => ({ value: m.code, label: catalogLabel(m) }))
@@ -221,11 +294,26 @@ function measure(): void {
   const next: ConnectorPath[] = []
 
   const entryEl = root.querySelector(`[data-anchor="entry-${props.focusId}"]`)
-  if (!entryEl || props.focusState === 'off' || props.focusState === 'disabled') {
+  if (!entryEl) {
     paths.value = next
     return
   }
   const from = anchorPoint(rootRect, entryEl, 'right')
+
+  if (isPreviewMode.value) {
+    for (const tier of props.previewHitTiers) {
+      const tierEl = root.querySelector(`[data-anchor="tier-${tier}"]`)
+      if (!tierEl) continue
+      const to = anchorPoint(rootRect, tierEl, 'left')
+      next.push({
+        key: `preview-${tier}`,
+        kind: 'preview',
+        d: bezier(from.x, from.y, to.x, to.y)
+      })
+    }
+    paths.value = next
+    return
+  }
 
   for (const tier of props.hitTiers) {
     const tierEl = root.querySelector(`[data-anchor="tier-${tier}"]`)
@@ -274,8 +362,10 @@ watch(
       props.focusId,
       props.focusState,
       props.hitTiers.join(','),
+      props.previewHitTiers.join(','),
       (props.shadowFallbacks ?? []).join(','),
       (props.globalFallbacks ?? []).join(','),
+      showLocalFallback.value,
       props.advancedOpen,
       props.profiles.length
     ] as const,

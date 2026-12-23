@@ -27,6 +27,7 @@ async function mount(setup?: () => Promise<void>) {
 async function openSandbox() {
   click($('[data-test=ar-sandbox-open]'))
   await waitFor(() => !!$('[data-test=ar-sandbox-panel]'))
+  click($('[data-test=ar-sandbox-tab-dry-run]'))
   await waitFor(() => text('[data-test=ar-run-group]').includes('Claude 标准') || !!$('[data-test=ar-run-group-fallback]'))
   await flushPromises()
 }
@@ -105,6 +106,19 @@ afterEach(() => {
 })
 
 describe('AutoRouter sandbox · Tab A (dry-run)', () => {
+  it('opens on the 12-scenario diagnose tab by default and fills dry-run presets', async () => {
+    await mount()
+    click($('[data-test=ar-sandbox-open]'))
+    await waitFor(() => !!$('[data-test=ar-sandbox-panel]'))
+    expect($('[data-test=ar-sandbox-tab-diagnose]')?.getAttribute('aria-selected')).toBe('true')
+
+    click($('[data-test=ar-sandbox-tab-dry-run]'))
+    await waitFor(() => !!$('[data-test=ar-run-preset-toolCall]'))
+    click($('[data-test=ar-run-preset-toolCall]'))
+    await flushPromises()
+    expect(($('[data-test=ar-run-prompt] textarea') as HTMLTextAreaElement).value).toContain('24 小时订单失败率')
+  })
+
   it('runs a simulation and shows the three steps', async () => {
     await mount()
     await openSandbox()

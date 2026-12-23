@@ -291,7 +291,7 @@ func (r *Router) decideFixed(ctx context.Context, profile Profile, req Request, 
 	if ok {
 		dec.SelectedModel = model
 		dec.Tier = chosenTier
-		dec.FallbackModels = r.fallbackModels(ctx, profile, chosenTier, model)
+		dec.FallbackModels = r.fallbackModels(ctx, profile, chosenTier, r.cfg.ExplicitTierFallback, 0, 2, model)
 		if req.Kind == KindExplicitTier {
 			dec.Path = "explicit_tier"
 			dec.Reason = "explicit_tier"
@@ -342,71 +342,6 @@ func (r *Router) decideDynamic(ctx context.Context, in Input, profile Profile, n
 	}
 	minRank, maxRank := profileTierRange(profile)
 
-	// Sticky reuse on a tool turn without a tool error.
-	if profile.Sticky && in.Signals.IsToolTurn && !in.Signals.HasToolError && hasState && st.ModelCode != "" {
-		stTier := clampTier(st.Tier, profile.MinTier, profile.MaxTier)
-		if stTier == st.Tier && r.allowed(ctx, st.ModelCode) && r.inPool(profile, st.Tier, st.ModelCode) {
-			st.ToolErrorStreak = 0
-			st.EscalatedTurnsLeft = decrementTurns(st.EscalatedTurnsLeft)
-			save(st)
-			dec.SelectedModel = st.ModelCode
-			dec.Tier = st.Tier
-			dec.FallbackModels = r.fallbackModels(ctx, profile, st.Tier, st.ModelCode)
-			dec.Path = "sticky"
-			dec.Reason = "sticky"
-			if shadow {
-				if err := r.applyShadow(ctx, &dec, profile); err != nil {
-					return dec, err
-				}
-			}
-			return dec, nil
-		}
-		// Revalidation failed: reselect at the same tier (clamped) and overwrite state.
-		origTier := clampTier(st.Tier, profile.MinTier, profile.MaxTier)
-		model, tier, fallback, ok := r.selectModel(ctx, origTier, r.cfg.AllowTierFallback, profile, minRank, maxRank)
-		if !ok {
-			if !shadow {
-				return dec, ErrNoCandidate
-			}
-			if err := r.applyShadow(ctx, &dec, profile); err != nil {
-				return dec, err
-			}
-			return dec, nil
-		}
-		tier = clampTier(tier, profile.MinTier, profile.MaxTier)
-		st.ModelCode = model
-		st.Tier = tier
-		st.ToolErrorStreak = 0
-		st.EscalatedTurnsLeft = decrementTurns(st.EscalatedTurnsLeft)
-		save(st)
-		dec.SelectedModel = model
-		dec.Tier = tier
-		dec.FallbackModels = r.fallbackModels(ctx, profile, tier, model)
-		dec.Path = "sticky"
-		dec.Reason = "sticky_reselect"
-		if fallback {
-			dec.Reason = "sticky_reselect:" + tierFallbackReason(origTier, tier)
-		}
-		if shadow {
-			if err := r.applyShadow(ctx, &dec, profile); err != nil {
-				return dec, err
-			}
-		}
-		return dec, nil
-	}
-
-	// Decide the tier from the classifier or the local heuristic.
-	tier, degraded, scores, path, reason := r.decideTier(ctx, in.Signals, now, profile)
-	if r.toolFloorApplies(in.Signals) {
-		floor := r.cfg.ToolFloor
-		if floor.Rank() < 0 {
-			floor = TierBalanced
-		}
-		if tier.Rank() < floor.Rank() {
-			tier = floor
-		}
-	}
-
 	streak, minDwellUntil, escalatedAt, turnsLeft := 0, time.Time{}, time.Time{}, 0
 	if hasState {
 		streak = st.ToolErrorStreak
@@ -421,28 +356,130 @@ func (r *Router) decideDynamic(ctx context.Context, in Input, profile Profile, n
 	}
 	minDwellActive := now.Before(minDwellUntil)
 	cooldownActive := turnsLeft > 0 || minDwellActive
-	escalated := false
-	if in.Signals.HasToolError && escalationOn && streak >= r.cfg.Escalation.Threshold && !minDwellActive {
+	shouldEscalate := in.Signals.HasToolError && escalationOn && streak >= r.cfg.Escalation.Threshold && !minDwellActive
+
+	var (
+		tier     Tier
+		degraded string
+		scores   map[string]float64
+		path     string
+		reason   string
+	)
+
+	// Sticky reuse on tool turns until tool errors reach the escalation
+	// threshold (or while escalation is disabled / MinDwell is active).
+	if profile.Sticky && in.Signals.IsToolTurn && hasState && st.ModelCode != "" {
+		if !shouldEscalate {
+			st.ToolErrorStreak = streak
+			if !in.Signals.HasToolError {
+				st.EscalatedTurnsLeft = decrementTurns(st.EscalatedTurnsLeft)
+			}
+			stTier := clampTier(st.Tier, profile.MinTier, profile.MaxTier)
+			if stTier == st.Tier && r.allowed(ctx, st.ModelCode) && r.inPool(profile, st.Tier, st.ModelCode) {
+				save(st)
+				dec.SelectedModel = st.ModelCode
+				dec.Tier = st.Tier
+				dec.FallbackModels = r.fallbackModels(ctx, profile, st.Tier, r.cfg.AllowTierFallback, minRank, maxRank, st.ModelCode)
+				dec.Path = "sticky"
+				dec.Reason = "sticky"
+				if shadow {
+					if err := r.applyShadow(ctx, &dec, profile); err != nil {
+						return dec, err
+					}
+				}
+				return dec, nil
+			}
+			// Revalidation failed: reselect at the same tier (clamped) and overwrite state.
+			origTier := stTier
+			model, selTier, fallback, ok := r.selectModel(ctx, origTier, r.cfg.AllowTierFallback, profile, minRank, maxRank)
+			if !ok {
+				if !shadow {
+					return dec, ErrNoCandidate
+				}
+				dec.Tier = origTier
+				dec.Path = "sticky"
+				if err := r.applyShadow(ctx, &dec, profile); err != nil {
+					return dec, err
+				}
+				return dec, nil
+			}
+			selTier = clampTier(selTier, profile.MinTier, profile.MaxTier)
+			st.ModelCode = model
+			st.Tier = selTier
+			save(st)
+			dec.SelectedModel = model
+			dec.Tier = selTier
+			dec.FallbackModels = r.fallbackModels(ctx, profile, selTier, r.cfg.AllowTierFallback, minRank, maxRank, model)
+			dec.Path = "sticky"
+			dec.Reason = "sticky_reselect"
+			if fallback {
+				dec.Reason = "sticky_reselect:" + tierFallbackReason(origTier, selTier)
+			}
+			if shadow {
+				if err := r.applyShadow(ctx, &dec, profile); err != nil {
+					return dec, err
+				}
+			}
+			return dec, nil
+		}
+
+		// Threshold reached on a sticky tool turn: step up one tier directly
+		// from the pinned tier without re-running the classifier or heuristic.
+		tier = clampTier(st.Tier, profile.MinTier, profile.MaxTier)
 		if next, ok := TierByRank(tier.Rank() + 1); ok {
 			tier = next
+		}
+		if r.toolFloorApplies(in.Signals) {
+			floor := r.cfg.ToolFloor
+			if floor.Rank() < 0 {
+				floor = TierBalanced
+			}
+			if tier.Rank() < floor.Rank() {
+				tier = floor
+			}
 		}
 		path = "escalated"
 		reason = "escalated"
 		streak = 0
-		escalated = true
 		minDwellUntil = now.Add(r.cfg.Session.MinDwell)
 		escalatedAt = now
 		turnsLeft = r.cfg.Escalation.CooldownTurns
-	}
-	if !escalated && cooldownActive && hasState && st.Tier.Rank() > tier.Rank() {
-		// Cooling down: the escalated tier is a floor, still bounded by the
-		// profile's min_tier/max_tier below.
-		tier = st.Tier
-	}
-	// Every no-error turn consumes one turn of the cooldown, so a session
-	// cannot stay escalated forever.
-	if !escalated && !in.Signals.HasToolError {
-		turnsLeft = decrementTurns(turnsLeft)
+	} else {
+		// Decide the tier from the classifier or the local heuristic.
+		tier, degraded, scores, path, reason = r.decideTier(ctx, in.Signals, now, profile)
+		if r.toolFloorApplies(in.Signals) {
+			floor := r.cfg.ToolFloor
+			if floor.Rank() < 0 {
+				floor = TierBalanced
+			}
+			if tier.Rank() < floor.Rank() {
+				tier = floor
+			}
+		}
+
+		escalated := false
+		if shouldEscalate {
+			if next, ok := TierByRank(tier.Rank() + 1); ok {
+				tier = next
+			}
+			path = "escalated"
+			reason = "escalated"
+			streak = 0
+			escalated = true
+			minDwellUntil = now.Add(r.cfg.Session.MinDwell)
+			escalatedAt = now
+			turnsLeft = r.cfg.Escalation.CooldownTurns
+		}
+		if !escalated && cooldownActive && hasState && st.Tier.Rank() > tier.Rank() {
+			// Cooling down: the escalated tier is a floor, still bounded by the
+			// profile's min_tier/max_tier below.
+			tier = st.Tier
+		}
+		// Every no-error turn consumes one turn of the cooldown, so a session
+		// cannot stay escalated forever.
+		if !escalated && !in.Signals.HasToolError {
+			turnsLeft = decrementTurns(turnsLeft)
+		}
 	}
 
 	tier = clampTier(tier, profile.MinTier, profile.MaxTier)
@@ -454,7 +491,7 @@ func (r *Router) decideDynamic(ctx context.Context, in Input, profile Profile, n
 		}
 		dec.SelectedModel = model
 		dec.Tier = chosenTier
-		dec.FallbackModels = r.fallbackModels(ctx, profile, chosenTier, model)
+		dec.FallbackModels = r.fallbackModels(ctx, profile, chosenTier, r.cfg.AllowTierFallback, minRank, maxRank, model)
 	} else if !shadow {
 		return dec, ErrNoCandidate
 	} else {
@@ -636,11 +673,11 @@ func (r *Router) selectModel(ctx context.Context, tier Tier, allowFallback bool,
 	return "", "", false, false
 }
 
-// fallbackModels lists the remaining allowed candidates for tier, then the
-// allowed candidates of the neighbouring tiers (cheaper first), at most
-// maxFallbackModels. exclude holds models already chosen (the selected one and
-// a shadow target).
-func (r *Router) fallbackModels(ctx context.Context, profile Profile, tier Tier, exclude ...string) []string {
+// fallbackModels lists the remaining allowed candidates for tier and, when
+// allowCrossTier is true, the allowed candidates of the neighbouring tiers
+// within [minRank, maxRank] (cheaper first), at most maxFallbackModels.
+// exclude holds models already chosen (the selected one and a shadow target).
+func (r *Router) fallbackModels(ctx context.Context, profile Profile, tier Tier, allowCrossTier bool, minRank, maxRank int, exclude ...string) []string {
 	out := make([]string, 0, maxFallbackModels)
 	skip := make(map[string]struct{}, len(exclude))
 	for _, code := range exclude {
@@ -670,7 +707,9 @@ func (r *Router) fallbackModels(ctx context.Context, profile Profile, tier Tier,
 	// last resort.
 	add(r.poolFor(profile, tier), false)
 	add(r.poolFor(profile, tier), true)
-	minRank, maxRank := profileTierRange(profile)
+	if !allowCrossTier {
+		return out
+	}
 	rank := tier.Rank()
 	for d := 1; d <= 2 && len(out) < maxFallbackModels; d++ {
 		for _, candidate := range []int{rank - d, rank + d} {
@@ -757,21 +796,26 @@ func (r *Router) save(ctx context.Context, key string, st State) {
 	r.store.Save(ctx, key, st, r.cfg.Session.TTL)
 }
 
-// applyShadow replaces the selected model with the first available shadow
-// target. The underlying path is kept in Reason and the pre-shadow reason in
+// applyShadow replaces the selected model and its failover list strictly with
+// legal shadow targets so formal candidates never leak into runtime failover.
+// The underlying path is kept in Reason and the pre-shadow reason in
 // ShadowReason.
 func (r *Router) applyShadow(ctx context.Context, dec *Decision, profile Profile) error {
-	fb, ok := r.resolveShadowModel(ctx, profile)
-	if !ok {
+	cands := r.shadowCandidates(ctx, profile)
+	if len(cands) == 0 {
 		return ErrNoCandidate
 	}
 	dec.Shadow = true
 	dec.ShadowCandidate = dec.SelectedModel
-	dec.SelectedModel = fb
+	dec.SelectedModel = cands[0]
 	dec.ShadowReason = dec.Reason
 	dec.Reason = dec.Path
 	dec.Path = "shadow"
-	dec.FallbackModels = removeCode(dec.FallbackModels, fb)
+	if len(cands) > 1 {
+		dec.FallbackModels = cands[1:]
+	} else {
+		dec.FallbackModels = []string{}
+	}
 	return nil
 }
 
@@ -786,36 +830,52 @@ func (r *Router) ShadowTarget(ctx context.Context, profileName string, groupID i
 	return r.resolveShadowModel(ctx, profile)
 }
 
-// resolveShadowModel returns the first allowed shadow target: the configured
-// fallbacks in order, then the baseline pools from quality down to eco. The
-// formal candidate is not excluded: an explicit fallback that equals the
-// candidate is still the configured target, and a restricted caller with only
-// one allowed model must still be served instead of getting a 404.
+// resolveShadowModel returns the first legal shadow target.
 func (r *Router) resolveShadowModel(ctx context.Context, profile Profile) (string, bool) {
-	for _, code := range EffectiveShadowFallbacks(r.cfg, profile) {
-		if r.allowed(ctx, code) {
-			return code, true
-		}
+	cands := r.shadowCandidates(ctx, profile)
+	if len(cands) == 0 {
+		return "", false
 	}
-	for _, tier := range []Tier{TierQuality, TierBalanced, TierEco} {
-		for _, code := range r.poolFor(profile, tier) {
-			if r.allowed(ctx, code) {
-				return code, true
-			}
-		}
-	}
-	return "", false
+	return cands[0], true
 }
 
-func removeCode(codes []string, code string) []string {
-	if len(codes) == 0 {
-		return []string{}
-	}
-	out := make([]string, 0, len(codes))
-	for _, c := range codes {
-		if c != code {
-			out = append(out, c)
+// shadowCandidates returns the ordered, deduplicated legal shadow targets
+// (primary plus up to maxFallbackModels failovers): healthy configured
+// fallbacks, soft-skipped configured fallbacks, healthy baseline pools
+// (quality down to eco), then soft-skipped baseline pools. The formal
+// candidate is not excluded: an explicit fallback that equals the candidate is
+// still the configured target, and a restricted caller with only one allowed
+// model must still be served instead of getting a 404.
+func (r *Router) shadowCandidates(ctx context.Context, profile Profile) []string {
+	const maxShadowCandidates = 1 + maxFallbackModels
+	out := make([]string, 0, maxShadowCandidates)
+	seen := make(map[string]struct{}, maxShadowCandidates)
+	add := func(pool []string, penalized bool) {
+		for _, code := range pool {
+			if len(out) >= maxShadowCandidates {
+				return
+			}
+			if _, ok := seen[code]; ok {
+				continue
+			}
+			if !r.allowed(ctx, code) {
+				continue
+			}
+			if r.penalized(ctx, code) != penalized {
+				continue
+			}
+			seen[code] = struct{}{}
+			out = append(out, code)
 		}
+	}
+	fallbacks := EffectiveShadowFallbacks(r.cfg, profile)
+	add(fallbacks, false)
+	add(fallbacks, true)
+	for _, tier := range []Tier{TierQuality, TierBalanced, TierEco} {
+		add(r.poolFor(profile, tier), false)
+	}
+	for _, tier := range []Tier{TierQuality, TierBalanced, TierEco} {
+		add(r.poolFor(profile, tier), true)
 	}
 	return out
 }

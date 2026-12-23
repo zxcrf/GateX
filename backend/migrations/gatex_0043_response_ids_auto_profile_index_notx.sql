@@ -11,4 +11,4 @@
 DROP INDEX CONCURRENTLY IF EXISTS idx_gatex_response_ids_auto_profile;
 
 CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_gatex_response_ids_auto_profile
-    ON gatex_response_ids (auto_profile) WHERE auto_profile IS NOT NULL;
+    ON gatex_response_ids (auto_profile, created_at) WHERE auto_profile IS NOT NULL;

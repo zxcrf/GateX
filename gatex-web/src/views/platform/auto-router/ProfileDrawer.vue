@@ -219,36 +219,13 @@
                   <GxTag v-if="form.tier_overrides[tier].length === 0" tone="neutral">{{ t('autoRouter.drawer.overrideEmpty') }}</GxTag>
                 </div>
 
-                <ol v-if="form.tier_overrides[tier].length" class="mb-2 space-y-1">
-                  <li
-                    v-for="(code, index) in form.tier_overrides[tier]"
-                    :key="code"
-                    class="flex items-center gap-2 rounded-md border border-border bg-surface px-2 py-1"
-                    data-test="ar-override-row"
-                  >
-                    <span class="w-4 shrink-0 text-caption tabular-nums text-fg-muted">{{ index + 1 }}</span>
-                    <code class="min-w-0 flex-1 truncate font-mono text-caption text-fg">{{ code }}</code>
-                    <GxButton
-                      variant="text"
-                      size="sm"
-                      :aria-label="t('autoRouter.action.remove')"
-                      data-test="ar-override-remove"
-                      @click="removeOverride(tier, index)"
-                    >
-                      <template #icon><GxIcon name="trash" /></template>
-                    </GxButton>
-                  </li>
-                </ol>
-
-                <GxSelect
-                  :model-value="''"
+                <OrderedModelPicker
+                  :model-value="form.tier_overrides[tier]"
                   :options="overrideOptions(tier)"
                   :placeholder="t('autoRouter.action.addModel')"
-                  :disabled="form.tier_overrides[tier].length >= maxPoolModels"
-                  :searchable="true"
-                  :aria-label="`${t('autoRouter.action.addModel')} · ${t(`autoRouter.step1.tier.${tier}`)}`"
-                  :data-test="`ar-override-add-${tier}`"
-                  @update:model-value="(v) => addOverride(tier, v)"
+                  :empty-label="t('autoRouter.drawer.overrideEmpty')"
+                  :data-test="`ar-override-${tier}`"
+                  @update:model-value="(v) => (form.tier_overrides[tier] = v.slice(0, maxPoolModels))"
                 />
               </div>
             </div>
@@ -529,17 +506,6 @@ function tierOf(value: string | number | boolean | null): Tier {
 function overrideOptions(tier: Tier): Array<{ value: string; label: string }> {
   const held = form.tier_overrides[tier]
   return props.catalog.filter((m) => !held.includes(m.code)).map((m) => ({ value: m.code, label: catalogLabel(m) }))
-}
-
-function addOverride(tier: Tier, value: string | number | boolean | null): void {
-  const code = typeof value === 'string' ? value : ''
-  const held = form.tier_overrides[tier]
-  if (!code || held.includes(code) || held.length >= maxPoolModels) return
-  form.tier_overrides[tier] = [...held, code]
-}
-
-function removeOverride(tier: Tier, index: number): void {
-  form.tier_overrides[tier] = form.tier_overrides[tier].filter((_, i) => i !== index)
 }
 
 function validate(): boolean {

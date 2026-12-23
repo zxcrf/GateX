@@ -1341,7 +1341,11 @@ func (h *GatewayHandler) gatexAutoModelsForListing(c *gin.Context, apiKey *servi
 	if apiKey == nil || apiKey.Group == nil {
 		return nil
 	}
-	return middleware2.GatexAutoModelsForGroup(apiKey.Group.ID, endpoint, apiKey, nil)
+	var resolver *service.CompositeRouteResolver
+	if h.gatewayService != nil {
+		resolver = h.gatewayService.CompositeResolver()
+	}
+	return middleware2.GatexAutoModelsForGroup(apiKey.Group.ID, endpoint, apiKey, resolver)
 }
 
 // GATEX-HOOK: append auto* model IDs after allowlist filtering, preserving the

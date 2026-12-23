@@ -18,13 +18,34 @@
       </div>
       <div>
         <label for="ar-global-decision-url" class="gx-form-label">{{ t('autoRouter.advanced.decisionServiceUrl') }}</label>
-        <GxInput
-          id="ar-global-decision-url"
-          :model-value="config.decision_service_url ?? ''"
-          :placeholder="t('autoRouter.advanced.decisionServiceUrlPlaceholder')"
-          data-test="ar-global-decision-url"
-          @update:model-value="setDecisionURL"
-        />
+        <div class="flex items-start gap-2">
+          <GxInput
+            id="ar-global-decision-url"
+            class="min-w-0 flex-1"
+            :model-value="config.decision_service_url ?? ''"
+            :placeholder="t('autoRouter.advanced.decisionServiceUrlPlaceholder')"
+            data-test="ar-global-decision-url"
+            @update:model-value="setDecisionURL"
+          />
+          <GxButton
+            size="sm"
+            class="shrink-0"
+            :loading="testingClassifier"
+            :disabled="testingClassifier"
+            data-test="ar-test-classifier"
+            @click="runTestClassifier"
+          >
+            {{ testingClassifier ? t('autoRouter.advanced.testingClassifier') : t('autoRouter.advanced.testClassifier') }}
+          </GxButton>
+        </div>
+        <p
+          v-if="classifierTestMsg"
+          :class="['mt-1 text-caption', classifierTestOk ? 'text-success-600' : 'text-danger-600']"
+          data-test="ar-test-classifier-result"
+        >
+          {{ classifierTestMsg }}
+        </p>
+        <p v-else class="mt-1 text-caption text-fg-muted">{{ t('autoRouter.advanced.decisionServiceUrlHint') }}</p>
       </div>
       <div>
         <label for="ar-global-decision-timeout" class="gx-form-label">{{ t('autoRouter.advanced.decisionTimeoutMs') }}</label>
@@ -53,6 +74,7 @@
           @update:model-value="(v) => setNumber('session_ttl_sec', v)"
         />
         <p v-if="ttlError" class="gx-form-error" data-test="ar-global-ttl-error">{{ ttlError }}</p>
+        <p v-else class="mt-1 text-caption text-fg-muted">{{ t('autoRouter.advanced.sessionTtlHint') }}</p>
       </div>
     </div>
 
@@ -79,24 +101,29 @@
           {{ t('autoRouter.advanced.explicitTierFallbackHint') }}
         </p>
       </div>
-      <label class="gx-check-label">
-        <GxToggle :model-value="!!config.tool_error_upgrade" data-test="ar-global-tool-upgrade" @update:model-value="(v) => patch({ tool_error_upgrade: v })" />
-        <span>{{ t('autoRouter.advanced.toolErrorUpgrade') }}</span>
-      </label>
+      <div>
+        <label class="gx-check-label">
+          <GxToggle :model-value="!!config.tool_error_upgrade" data-test="ar-global-tool-upgrade" @update:model-value="(v) => patch({ tool_error_upgrade: v })" />
+          <span>{{ t('autoRouter.advanced.toolErrorUpgrade') }}</span>
+        </label>
+        <p class="mt-1 text-caption text-fg-muted">{{ t('autoRouter.advanced.toolErrorUpgradeHint') }}</p>
+      </div>
     </div>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   AUTO_ROUTER_LIMITS,
   TIERS,
+  testAutoRouterClassifier,
   type AutoRouterConfig,
   type Tier
 } from '@/api/autoRouter'
-import { GxInput, GxSelect, GxToggle } from '@/components/base'
+import { errorMessage } from '@/api/errors'
+import { GxButton, GxInput, GxSelect, GxToggle } from '@/components/base'
 import { CardHeader } from '@/components/house'
 
 /**
@@ -127,9 +154,47 @@ function setToolFloor(value: string | number | boolean | null): void {
   patch({ tool_floor: tier as Tier })
 }
 
+const testingClassifier = ref(false)
+const classifierTestMsg = ref('')
+const classifierTestOk = ref(false)
+
 function setDecisionURL(value: string): void {
   const url = value.trim()
+  classifierTestMsg.value = ''
+  classifierTestOk.value = false
   patch({ decision_service_url: url || null })
+}
+
+async function runTestClassifier(): Promise<void> {
+  const raw = (props.config.decision_service_url ?? '').trim()
+  if (!/^https?:\/\/[^/\s]+/i.test(raw)) {
+    classifierTestOk.value = false
+    classifierTestMsg.value = t('autoRouter.advanced.testClassifierEmpty')
+    return
+  }
+  const timeout = Math.min(2000, Math.max(50, Math.round(props.config.decision_timeout_ms ?? 1000)))
+  testingClassifier.value = true
+  classifierTestMsg.value = ''
+  try {
+    const res = await testAutoRouterClassifier(raw, timeout)
+    classifierTestOk.value = res.ok
+    if (res.ok) {
+      const backend = res.backend ? `（${res.backend}）` : ''
+      classifierTestMsg.value = t('autoRouter.advanced.testClassifierOk', {
+        ms: Math.round(res.latency_ms),
+        backend
+      })
+    } else {
+      classifierTestMsg.value = t('autoRouter.advanced.testClassifierFail', {
+        error: res.error || res.status || 'unknown'
+      })
+    }
+  } catch (e) {
+    classifierTestOk.value = false
+    classifierTestMsg.value = t('autoRouter.advanced.testClassifierFail', { error: errorMessage(e) })
+  } finally {
+    testingClassifier.value = false
+  }
 }
 
 function setNumber(field: 'session_ttl_sec' | 'decision_timeout_ms', raw: string): void {

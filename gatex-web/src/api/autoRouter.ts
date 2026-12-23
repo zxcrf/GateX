@@ -544,6 +544,28 @@ export async function getAutoRouterShadowStats(query: ShadowStatsQuery = {}, sig
   }
 }
 
+export interface ClassifierTestResult {
+  ok: boolean
+  status?: string
+  backend?: string
+  model?: string
+  latency_ms: number
+  error?: string
+}
+
+/** POST /gatex/admin/auto-router/test-classifier: probe the classifier /healthz endpoint. */
+export async function testAutoRouterClassifier(url: string, timeoutMs = 1000): Promise<ClassifierTestResult> {
+  const res = (await http.post<ClassifierTestResult>(`${A}/test-classifier`, { url, timeout_ms: timeoutMs })).data
+  return {
+    ok: !!res?.ok,
+    status: res?.status,
+    backend: res?.backend,
+    model: res?.model,
+    latency_ms: Number(res?.latency_ms ?? 0),
+    error: res?.error
+  }
+}
+
 /** POST /gatex/admin/auto-router/shadow-stats/reset: clear all samples or one profile's. */
 export async function resetAutoRouterShadowStats(profile?: string): Promise<{ ok: boolean; reset_at: string }> {
   const body = profile ? { profile } : {}

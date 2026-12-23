@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -344,7 +345,8 @@ func (s *Settings) Update(ctx context.Context, db DBConfig, expectedVersion int)
 
 // DBConfigFromConfig extracts the business-policy layer from an effective
 // configuration. Every field is populated, so the console always sees the
-// values that apply.
+// values that apply (including any legacy singular YAML fallback surfaced in
+// shadow_fallback_models).
 func DBConfigFromConfig(c Config) DBConfig {
 	expose := c.ExposeInModelsList
 	allow := c.AllowTierFallback
@@ -353,11 +355,18 @@ func DBConfigFromConfig(c Config) DBConfig {
 	ttl := int(c.Session.TTL / time.Second)
 	timeout := int(c.DecisionTimeout / time.Millisecond)
 	fb := c.ShadowFallbackModel
+	fallbacks := mergeFallbackList(c.ShadowFallbackModels, c.ShadowFallbackModel)
+	profiles := cloneProfiles(c.Profiles)
+	for i := range profiles {
+		if pfb := strings.TrimSpace(profiles[i].ShadowFallbackModel); pfb != "" {
+			profiles[i].ShadowFallbackModels = mergeFallbackList(profiles[i].ShadowFallbackModels, pfb)
+		}
+	}
 	url := c.DecisionServiceURL
 	return DBConfig{
 		Mode:                 c.Mode,
 		ShadowFallbackModel:  &fb,
-		ShadowFallbackModels: cloneStrings(c.ShadowFallbackModels),
+		ShadowFallbackModels: &fallbacks,
 		ExposeInModelsList:   &expose,
 		AllowTierFallback:    &allow,
 		ExplicitTierFallback: &explicit,
@@ -368,8 +377,28 @@ func DBConfigFromConfig(c Config) DBConfig {
 		DecisionServiceURL:   &url,
 		DecisionTimeoutMS:    &timeout,
 		TierPools:            cloneTierPools(c.TierPools),
-		Profiles:             cloneProfiles(c.Profiles),
+		Profiles:             profiles,
 	}
+}
+
+func mergeFallbackList(list []string, legacy string) []string {
+	out := cloneStrings(list)
+	if out == nil {
+		out = []string{}
+	}
+	if fb := strings.TrimSpace(legacy); fb != "" {
+		found := false
+		for _, existing := range out {
+			if existing == fb {
+				found = true
+				break
+			}
+		}
+		if !found {
+			out = append(out, fb)
+		}
+	}
+	return out
 }
 
 func prependWarning(warnings []string, w string) []string {

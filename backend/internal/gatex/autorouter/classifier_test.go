@@ -136,3 +136,24 @@ func TestHTTPClassifierBadURL(t *testing.T) {
 	_, err := NewHTTPClassifier(cfg, nil).Classify(context.Background(), "x")
 	require.Error(t, err)
 }
+
+func TestHTTPClassifierAllowedHosts(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"scores":{"complexity":0.5},"backend":"test"}`))
+	}))
+	defer srv.Close()
+
+	blocked := DefaultConfig()
+	blocked.DecisionServiceURL = srv.URL
+	blocked.DecisionServiceAllowedHosts = []string{"allowed.example.com"}
+	_, err := NewHTTPClassifier(blocked, nil).Classify(context.Background(), "hello")
+	require.Error(t, err)
+
+	allowed := DefaultConfig()
+	allowed.DecisionServiceURL = srv.URL
+	allowed.DecisionServiceAllowedHosts = []string{"127.0.0.1"}
+	sc, err := NewHTTPClassifier(allowed, nil).Classify(context.Background(), "hello")
+	require.NoError(t, err)
+	require.Equal(t, 0.5, sc.Values["complexity"])
+}

@@ -59,7 +59,7 @@ type HTTPClassifier struct {
 // keep-alive SSRF-safe classifier client with cfg.DecisionTimeout.
 func NewHTTPClassifier(cfg Config, client *http.Client) *HTTPClassifier {
 	if client == nil {
-		client = NewClassifierHTTPClient(cfg.DecisionTimeout)
+		client = NewClassifierHTTPClient(cfg.DecisionTimeout, cfg.DecisionServiceAllowedHosts)
 	}
 	path := cfg.DecisionPath
 	if path == "" {

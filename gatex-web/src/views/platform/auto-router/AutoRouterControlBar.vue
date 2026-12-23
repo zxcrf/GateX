@@ -1,6 +1,6 @@
 <template>
   <section class="gx-card space-y-3 px-4 py-3" data-test="ar-control">
-    <div class="flex flex-wrap items-center gap-x-5 gap-y-3">
+    <div class="flex flex-wrap items-center gap-x-5 gap-y-2">
       <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
         <span class="text-caption text-fg-muted">{{ t('autoRouter.control.mode') }}</span>
         <div class="inline-flex overflow-hidden rounded-md border border-border" role="radiogroup" :aria-label="t('autoRouter.control.mode')">
@@ -43,20 +43,6 @@
         </div>
       </div>
 
-      <div v-if="config.mode === 'shadow'" class="min-w-[260px] flex-1 space-y-1">
-        <span class="text-caption text-fg-muted">{{ t('autoRouter.control.shadowFallbacks') }}</span>
-        <OrderedModelPicker
-          :model-value="config.shadow_fallback_models ?? []"
-          :options="fallbackOptions"
-          :placeholder="t('autoRouter.control.shadowFallbacksPlaceholder')"
-          :empty-label="t('autoRouter.control.shadowFallbacksEmpty')"
-          :hint="t('autoRouter.control.shadowFallbacksHint')"
-          data-test="ar-global-shadow"
-          @update:model-value="setShadowFallbacks"
-        />
-        <p v-if="shadowError" class="gx-form-error w-full" data-test="ar-global-shadow-error">{{ shadowError }}</p>
-      </div>
-
       <div class="ml-auto flex flex-wrap items-center gap-x-4 gap-y-1 text-caption">
         <span class="inline-flex items-center gap-1.5" data-test="ar-source">
           <span class="text-fg-muted">{{ t('autoRouter.source.label') }}</span>
@@ -77,6 +63,27 @@
         <GxButton size="sm" :disabled="reloading" :loading="reloading" data-test="ar-reload" @click="emit('reload')">
           {{ t('autoRouter.control.refresh') }}
         </GxButton>
+      </div>
+    </div>
+
+    <p class="rounded-md bg-brand-50 px-3 py-1.5 text-caption text-fg ring-1 ring-brand-200" data-test="ar-bias-explain">
+      {{ t(`autoRouter.control.biasExplain.${config.bias}`) }}
+    </p>
+
+    <div v-if="config.mode === 'shadow'" class="flex flex-col gap-2 border-t border-border pt-3 sm:flex-row sm:items-start sm:gap-4" data-test="ar-global-shadow-bar">
+      <span class="shrink-0 text-caption font-medium text-fg sm:pt-1.5">{{ t('autoRouter.control.shadowFallbacks') }}</span>
+      <div class="min-w-0 flex-1 space-y-1">
+        <OrderedModelPicker
+          layout="inline"
+          :model-value="config.shadow_fallback_models ?? []"
+          :options="fallbackOptions"
+          :placeholder="t('autoRouter.control.shadowFallbacksPlaceholder')"
+          :empty-label="t('autoRouter.control.shadowFallbacksEmpty')"
+          :hint="t('autoRouter.control.shadowFallbacksHint')"
+          data-test="ar-global-shadow"
+          @update:model-value="setShadowFallbacks"
+        />
+        <p v-if="shadowError" class="gx-form-error" data-test="ar-global-shadow-error">{{ shadowError }}</p>
       </div>
     </div>
 
@@ -128,7 +135,7 @@ const emit = defineEmits<{
 const { t } = useI18n()
 
 const CLASSIFIER_TONE: Record<ClassifierStatus, 'neutral' | 'success' | 'danger'> = {
-  unconfigured: 'neutral',
+  unconfigured: 'success',
   unknown: 'neutral',
   healthy: 'success',
   unhealthy: 'danger'

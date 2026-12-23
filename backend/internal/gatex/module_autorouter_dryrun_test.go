@@ -963,3 +963,31 @@ func TestDryRunFixedProfileWithoutFallbackKeepsItsTier(t *testing.T) {
 	require.Equal(t, "eco-1", res.Steps.Step2[0].Code)
 	require.True(t, res.Steps.Step2[0].Selected)
 }
+
+func TestDryRunShadowMarksSuggestedCandidateInStep2(t *testing.T) {
+	cfg := dryRunActiveConfig()
+	cfg.Mode = autorouter.ModeShadow
+	cfg.ShadowFallbackModel = "fb-1"
+	cfg.TierPools = map[autorouter.Tier][]string{
+		autorouter.TierEco:      {"eco-1"},
+		autorouter.TierBalanced: {"fb-1"},
+		autorouter.TierQuality:  {"qual-1"},
+	}
+	d := newDryRunForTest(t, cfg, dryRunTestGroup("openai"), &fakeDryRunCatalog{})
+
+	res, err := d.DryRun(context.Background(), autorouter.DryRunInput{
+		Prompt: "hello", GroupID: 7, Endpoint: "chat", Model: "auto",
+	})
+	require.NoError(t, err)
+	require.True(t, res.Steps.Step3.Shadow.Active)
+	require.Equal(t, "eco-1", res.Steps.Step3.Shadow.ShadowSelected)
+	require.Equal(t, "fb-1", res.Steps.Step3.Shadow.FallbackModel)
+
+	selected := map[string]bool{}
+	for _, cand := range res.Steps.Step2 {
+		if cand.Selected {
+			selected[cand.Code] = true
+		}
+	}
+	require.Equal(t, map[string]bool{"eco-1": true}, selected, "Step2 must highlight the formal shadow suggestion, not the fallback")
+}

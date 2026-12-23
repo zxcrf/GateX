@@ -126,10 +126,11 @@ describe('AutoRouterView', () => {
     expect(rows[0].textContent).toContain('主入口')
     expect(rows[0].textContent).toContain('正式分流')
     expect(rows[0].textContent).toContain('经济档 → 高质量档')
-    expect(rows[1].textContent).toContain('预置快捷')
+    // The backend's built-in fixed-tier shortcuts live in the compact preset group.
+    const presetGroup = $('[data-test=ar-preset-group]')!
+    expect(presetGroup.textContent).toContain('预置固定档位快捷入口')
     expect(rows[1].textContent).toContain('固定 · 经济档')
-    // The backend's built-in ids are matched by id, not by a preset- prefix.
-    expect([rows[1], rows[2], rows[3]].every((r) => r.textContent?.includes('预置快捷'))).toBe(true)
+    expect([rows[1], rows[2], rows[3]].every((r) => presetGroup.contains(r))).toBe(true)
     // The preset's description would repeat the rule line, so it is not shown.
     expect(rows[1].textContent).not.toContain('固定使用 eco 档位')
     // The builtin auto switch cannot be turned off.
@@ -433,6 +434,9 @@ describe('AutoRouterView', () => {
     const row = $$('[data-test=ar-profile-row]')[1]
     click(row.querySelector('[data-test=ar-profile-switch-shadow]'))
     await flushPromises()
+    expect(text('[data-test=ar-shadow-chain]')).toContain('gpt-4o')
+    click($('[data-test=ar-shadow-local-toggle]'))
+    await flushPromises()
     expect($$('[data-test=ar-shadow-fallback-row]')).toHaveLength(0)
     // The empty state names the entry's own list and points at the global list below it,
     // never at the control bar's baseline-pool copy (that would misstate the real落点).
@@ -597,27 +601,30 @@ describe('AutoRouterView', () => {
     expect($$('[data-test=ar-connector]')).toHaveLength(1)
   })
 
-  it('hides connectors and dims pools when the master switch is off', async () => {
+  it('shows dashed preview connectors and keeps hit pools readable when the master switch is off', async () => {
     await mount()
     click($('[data-test=ar-mode-off]'))
     await flushPromises()
     expect(text('[data-test=ar-focus-text]')).toContain('总闸已关闭')
-    expect($$('[data-test=ar-connector]')).toHaveLength(0)
+    const kinds = $$('[data-test=ar-connector]').map((p) => p.getAttribute('data-kind'))
+    expect(kinds).toEqual(['preview', 'preview', 'preview'])
     expect($('[data-test=ar-shadow-card]')).toBeNull()
-    expect($('[data-test=ar-pool-eco]')?.className).toContain('opacity-60')
+    expect($('[data-test=ar-pool-eco]')?.className).not.toContain('opacity-60')
+    expect($('[data-test=ar-pool-eco] [data-test=ar-pool-state]')?.textContent).toContain('预览命中')
   })
 
-  it('hides connectors and dims pools under force_off', async () => {
+  it('shows dashed preview connectors and keeps hit pools readable under force_off', async () => {
     await mount(async () => {
       setMockAutoRouterState({ source: 'force_off', warnings: ['force_off_active'] })
     })
     expect(text('[data-test=ar-focus-text]')).toContain('总闸已关闭')
-    expect($$('[data-test=ar-connector]')).toHaveLength(0)
+    const kinds = $$('[data-test=ar-connector]').map((p) => p.getAttribute('data-kind'))
+    expect(kinds).toEqual(['preview', 'preview', 'preview'])
     expect($('[data-test=ar-shadow-card]')).toBeNull()
-    expect($('[data-test=ar-pool-eco]')?.className).toContain('opacity-60')
+    expect($('[data-test=ar-pool-eco]')?.className).not.toContain('opacity-60')
   })
 
-  it('shows the disabled hint for a disabled entry', async () => {
+  it('shows the disabled hint and preview connector for a disabled entry', async () => {
     await mount()
     const row = $$('[data-test=ar-profile-row]')[1]
     click(row.querySelector('[data-test=ar-profile-enabled]'))
@@ -625,8 +632,77 @@ describe('AutoRouterView', () => {
     click(row)
     await flushPromises()
     expect(text('[data-test=ar-focus-text]')).toContain('当前入口已停用')
-    expect($$('[data-test=ar-connector]')).toHaveLength(0)
+    expect($$('[data-test=ar-connector]').map((p) => p.getAttribute('data-kind'))).toEqual(['preview'])
     expect($('[data-test=ar-shadow-card]')).toBeNull()
+  })
+
+  it('updates bias explanation live, makes auto follow global bias, and discards unsaved changes', async () => {
+    await mount()
+    expect($('[data-test=ar-dirty-banner]')).toBeNull()
+    expect(text('[data-test=ar-profile-rule]')).toContain('跟随全局（均衡）')
+    click($('[data-test=ar-bias-cost]'))
+    await flushPromises()
+    expect(text('[data-test=ar-bias-explain]')).toContain('省钱优先')
+    expect(text('[data-test=ar-profile-rule]')).toContain('跟随全局（省钱优先）')
+    expect($('[data-test=ar-dirty-banner]')).not.toBeNull()
+
+    click($('[data-test=ar-discard]'))
+    await flushPromises()
+    expect($('[data-test=ar-dirty-banner]')).toBeNull()
+    expect(text('[data-test=ar-profile-rule]')).toContain('跟随全局（均衡）')
+  })
+
+  it('tests classifier connectivity from the advanced panel and resets local mode override', async () => {
+    await mount()
+    click($('[data-test=ar-advanced-toggle]'))
+    await flushPromises()
+    setInput($('[data-test=ar-global-decision-url]') as HTMLInputElement, 'http://decision-service:8000')
+    await flushPromises()
+    click($('[data-test=ar-test-classifier]'))
+    await waitFor(() => !!$('[data-test=ar-test-classifier-result]'))
+    expect(text('[data-test=ar-test-classifier-result]')).toContain('连通正常')
+    expect(cap.where('POST', '/auto-router/test-classifier')).toHaveLength(1)
+
+    // Switch auto to local shadow, verify override label, then reset to follow global.
+    const autoRow = $$('[data-test=ar-profile-row]')[0]
+    click(autoRow.querySelector('[data-test=ar-profile-switch-shadow]'))
+    await flushPromises()
+    expect(autoRow.querySelector('[data-test=ar-profile-mode-tag]')?.textContent).toContain('局部影子')
+    click(autoRow.querySelector('[data-test=ar-profile-reset-follow]'))
+    await flushPromises()
+    expect(autoRow.querySelector('[data-test=ar-profile-mode-tag]')?.textContent).toContain('正式分流')
+  })
+
+  it('edits the focused entry override pool honestly and restores global pool on clear', async () => {
+    await mount(async () => {
+      const state = await getAutoRouterConfig()
+      await putAutoRouterConfig(
+        {
+          ...state.config,
+          profiles: state.config.profiles.map((p) =>
+            p.model_name === 'auto' ? { ...p, tier_overrides: { eco: ['gpt-4o'] } } : p
+          )
+        },
+        state.version
+      )
+    })
+    expect(text('[data-test=ar-pool-eco] [data-test=ar-pool-override]')).toContain('本入口专属池')
+    expect(text('[data-test=ar-pool-eco] [data-test=ar-pool-code]')).toBe('gpt-4o')
+
+    click($('[data-test=ar-pool-eco] [data-test=ar-pool-clear-override]'))
+    await flushPromises()
+    expect($('[data-test=ar-pool-eco] [data-test=ar-pool-override]')).toBeNull()
+    expect(text('[data-test=ar-pool-eco] [data-test=ar-pool-code]')).toBe('gpt-4o-mini')
+  })
+
+  it('shows built-in rule engine status as healthy when classifier URL is empty', async () => {
+    await mount(async () => {
+      const state = await getAutoRouterConfig()
+      await putAutoRouterConfig({ ...state.config, decision_service_url: null }, state.version)
+      setMockAutoRouterState({ classifier_health: { status: 'unconfigured' } })
+    })
+    expect(text('[data-test=ar-classifier]')).toContain('分档引擎')
+    expect(text('[data-test=ar-classifier]')).toContain('内置规则（开箱可用）')
   })
 
   it('keeps a local shadow entry\'s own fallback list across focus changes', async () => {
@@ -701,6 +777,7 @@ describe('autoRouterData mock', () => {
       'POST /gatex/admin/auto-router/diagnose',
       'POST /gatex/admin/auto-router/dry-run',
       'POST /gatex/admin/auto-router/shadow-stats/reset',
+      'POST /gatex/admin/auto-router/test-classifier',
       'PUT /gatex/admin/auto-router/config'
     ])
   })

@@ -16,6 +16,14 @@ func intPtr(v int) *int { return &v }
 
 func strPtr(v string) *string { return &v }
 
+func strSlicePtr(v ...string) *[]string {
+	if v == nil {
+		empty := []string{}
+		return &empty
+	}
+	return &v
+}
+
 func TestApplyDBConfigDefaults(t *testing.T) {
 	base := DefaultConfig()
 	base.Mode = ModeActive
@@ -140,7 +148,7 @@ func TestDBConfigValidate(t *testing.T) {
 	require.ErrorContains(t, DBConfig{TierPools: map[Tier][]string{"ultra": {"x"}}}.Validate(base), "illegal tier pool key")
 	require.ErrorContains(t, DBConfig{Profiles: []Profile{{ID: "p", ModelName: "auto:p", Enabled: true, RoutingMode: RoutingModeFixed, FixedTier: TierEco}}}.Validate(base),
 		"must contain the builtin auto profile")
-	require.ErrorContains(t, DBConfig{ShadowFallbackModels: []string{"auto:eco"}}.Validate(base), "must not be an auto model")
+	require.ErrorContains(t, DBConfig{ShadowFallbackModels: strSlicePtr("auto:eco")}.Validate(base), "must not be an auto model")
 }
 
 // TestDBConfigValidateUsesBase: a value the router would refuse must be
@@ -187,4 +195,38 @@ func TestStoredConfigJSON(t *testing.T) {
 	out, err := json.Marshal(StoredConfig{Version: 4, Config: DBConfig{Mode: ModeOff}})
 	require.NoError(t, err)
 	require.JSONEq(t, `{"version":4,"config":{"mode":"off"}}`, string(out))
+}
+
+func TestDBConfigShadowFallbackModelsEmptyClearPersists(t *testing.T) {
+	base := DefaultConfig()
+	base.Mode = ModeShadow
+	base.ShadowFallbackModel = "legacy-yaml-fb"
+	base.ShadowFallbackModels = []string{"yaml-fb-1", "yaml-fb-2"}
+
+	// Explicitly clearing the list persists `"shadow_fallback_models":[]` and
+	// supersedes both YAML multi-model and legacy singular fallbacks.
+	cleared := StoredConfig{
+		Version: 2,
+		Config: DBConfig{
+			Mode:                 ModeShadow,
+			ShadowFallbackModels: strSlicePtr(),
+		},
+	}
+	raw, err := json.Marshal(cleared)
+	require.NoError(t, err)
+	require.Contains(t, string(raw), `"shadow_fallback_models":[]`)
+
+	var reloaded StoredConfig
+	require.NoError(t, json.Unmarshal(raw, &reloaded))
+	require.NotNil(t, reloaded.Config.ShadowFallbackModels)
+	require.Empty(t, *reloaded.Config.ShadowFallbackModels)
+
+	eff := ApplyDBConfig(base, reloaded.Config)
+	require.Empty(t, eff.ShadowFallbackModels)
+	require.Empty(t, eff.ShadowFallbackModel)
+
+	// Omitting the field (nil) still inherits YAML base.
+	inherited := ApplyDBConfig(base, DBConfig{Mode: ModeShadow})
+	require.Equal(t, []string{"yaml-fb-1", "yaml-fb-2"}, inherited.ShadowFallbackModels)
+	require.Equal(t, "legacy-yaml-fb", inherited.ShadowFallbackModel)
 }

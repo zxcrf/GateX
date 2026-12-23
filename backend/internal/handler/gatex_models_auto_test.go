@@ -121,3 +121,59 @@ func TestAppendGatexAutoModelsToOpenAIManifest(t *testing.T) {
 	require.Len(t, got.Data, 3)
 	require.Equal(t, []string{"gpt-5.4", "auto", "auto:eco"}, []string{got.Data[0].ID, got.Data[1].ID, got.Data[2].ID})
 }
+
+func TestGatewayModels_AutoEntriesPublicCompositeRequiresExplicitRoute(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const groupID int64 = 9102
+	installGatexAutoRouterForModelsTest(t, gatexAutoModelsTestConfig(autorouter.ModeActive))
+
+	listModels := func(t *testing.T, routes []service.CompositeModelRoute) []string {
+		t.Helper()
+		h := newGatewayModelsHandlerForTest(
+			&gatewayModelsAccountRepoStub{
+				byGroup: map[int64][]service.Account{
+					groupID: {{
+						ID:       1,
+						Platform: service.PlatformOpenAI,
+						Credentials: map[string]any{
+							"model_mapping": map[string]any{"eco-1": "eco-1"},
+						},
+					}},
+				},
+			},
+			&gatewayModelsRouteRepoStub{routes: routes},
+		)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+		c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{
+			Group: &service.Group{
+				ID:       groupID,
+				Name:     "gatex-public",
+				Platform: service.PlatformComposite,
+				Status:   service.StatusActive,
+				ModelAllowlist: service.GroupModelAllowlist{
+					Enabled: true,
+					Models:  []string{"eco-1"},
+				},
+			},
+		})
+		h.Models(c)
+		require.Equal(t, http.StatusOK, rec.Code)
+		var got gatewayModelsResponseForTest
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+		return modelIDsForTest(got.Data)
+	}
+
+	withoutExplicit := listModels(t, nil)
+	require.NotContains(t, withoutExplicit, "auto")
+	require.NotContains(t, withoutExplicit, "auto:eco")
+
+	withExplicit := listModels(t, []service.CompositeModelRoute{{
+		ID: 1, GroupID: groupID, PublicModel: "eco-1", MatchType: service.CompositeRouteMatchExact,
+		TargetPlatform: service.PlatformOpenAI, UpstreamModel: "eco-1",
+		Endpoint: service.CompositeRouteEndpointAny, Enabled: true,
+	}})
+	require.Contains(t, withExplicit, "auto")
+	require.Contains(t, withExplicit, "auto:eco")
+}

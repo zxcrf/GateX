@@ -53,6 +53,18 @@
         </div>
 
         <div class="sm:col-span-2">
+          <div class="mb-2 flex flex-wrap items-center gap-1.5">
+            <span class="text-caption text-fg-muted">{{ t('autoRouter.sandbox.dryRun.presetsTitle') }}</span>
+            <GxButton
+              v-for="preset in DRY_RUN_PRESETS"
+              :key="preset.key"
+              size="sm"
+              :data-test="`ar-run-preset-${preset.key}`"
+              @click="applyPreset(preset)"
+            >
+              {{ t(`autoRouter.sandbox.dryRun.presets.${preset.key}.label`) }}
+            </GxButton>
+          </div>
           <GxTextArea
             id="ar-run-prompt"
             v-model="form.prompt"
@@ -515,6 +527,30 @@ const draftAutoHint = ref(false)
 const groups = ref<Group[]>([])
 const groupsLoading = ref(false)
 const groupsFailed = ref(false)
+
+interface DryRunPreset {
+  key: 'greeting' | 'goCode' | 'stacktrace' | 'toolCall'
+  hasTools: boolean
+  toolCount: string
+  isToolTurn: boolean
+}
+
+const DRY_RUN_PRESETS: DryRunPreset[] = [
+  { key: 'greeting', hasTools: false, toolCount: '', isToolTurn: false },
+  { key: 'goCode', hasTools: false, toolCount: '', isToolTurn: false },
+  { key: 'stacktrace', hasTools: false, toolCount: '', isToolTurn: false },
+  { key: 'toolCall', hasTools: true, toolCount: '2', isToolTurn: true }
+]
+
+function applyPreset(preset: DryRunPreset): void {
+  form.prompt = t(`autoRouter.sandbox.dryRun.presets.${preset.key}.prompt`)
+  form.hasTools = preset.hasTools
+  form.toolCount = preset.toolCount
+  form.isToolTurn = preset.isToolTurn
+  form.hasToolError = false
+  errors.prompt = undefined
+  errors.toolCount = undefined
+}
 const groupOptions = computed(() => groups.value.map((g) => ({ value: String(g.id), label: `${g.name} (#${g.id})` })))
 const groupPlaceholder = computed(() =>
   groupsFailed.value

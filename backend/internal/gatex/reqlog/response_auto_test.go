@@ -106,3 +106,52 @@ func TestRecordResponseCopiesAutoDecision(t *testing.T) {
 		})
 	}
 }
+
+func TestTruncateUTF8(t *testing.T) {
+	require.Equal(t, "abc", truncateUTF8("abc", 5))
+	require.Equal(t, "abc", truncateUTF8("abc", 3))
+	require.Equal(t, "ab", truncateUTF8("abcde", 2))
+	require.Equal(t, "", truncateUTF8("abc", 0))
+	// "中" is 3 bytes in UTF-8; cutting at 5 bytes keeps only 1 rune (3 bytes).
+	require.Equal(t, "中", truncateUTF8("中文测试", 5))
+	require.Equal(t, "中文", truncateUTF8("中文测试", 6))
+}
+
+func TestResponseStoreFlushTruncatesAutoColumns(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	longProfile := strings.Repeat("p", 80)
+	longTier := strings.Repeat("t", 30)
+	longReason := strings.Repeat("中", 80) // 240 bytes -> 66 runes = 198 bytes
+	longSuggested := strings.Repeat("m", 250)
+	longDegraded := strings.Repeat("错", 80) // 240 bytes -> 66 runes = 198 bytes
+
+	wantProfile := strings.Repeat("p", 64)
+	wantTier := strings.Repeat("t", 16)
+	wantReason := strings.Repeat("中", 66)
+	wantSuggested := strings.Repeat("m", 200)
+	wantDegraded := strings.Repeat("错", 66)
+
+	mock.ExpectExec(regexp.QuoteMeta(insertResponses)).
+		WithArgs(
+			`{"client:trunc"}`, `{7}`, `{"resp-trunc"}`, `{200}`, `{f}`, sqlmock.AnyArg(),
+			`{""}`, `{""}`, `{""}`, `{0}`, `{""}`, `{""}`,
+			`{"`+wantProfile+`"}`, `{"`+wantTier+`"}`, `{"`+wantReason+`"}`,
+			`{false}`,
+			`{"`+wantSuggested+`"}`, `{"`+wantDegraded+`"}`,
+		).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	store := NewResponseStore(db, nil)
+	store.flush([]ResponseRecord{{
+		RequestID: "client:trunc", APIKeyID: 7, ResponseID: "resp-trunc",
+		StatusCode: http.StatusOK, At: time.Date(2025, 3, 4, 5, 6, 7, 0, time.UTC),
+		Auto: AutoDecision{
+			Profile: longProfile, Tier: longTier, Reason: longReason,
+			Shadow: false, ShadowKnown: true, SuggestedModel: longSuggested, DegradedReason: longDegraded,
+		},
+	}})
+	require.NoError(t, mock.ExpectationsWereMet())
+}

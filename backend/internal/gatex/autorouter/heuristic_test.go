@@ -202,3 +202,32 @@ func TestScoreHeuristicDeterministic(t *testing.T) {
 		require.Equal(t, first, ScoreHeuristic(sig, BiasBalanced))
 	}
 }
+
+func TestScoreHeuristicTaskPriors(t *testing.T) {
+	// Heavy task lifts a short prompt into balanced tier.
+	arch := ScoreHeuristic(Signals{TotalChars: 40, UserChars: 40, MessageCount: 1, Task: "software:architecture"}, BiasBalanced)
+	require.Equal(t, TierBalanced, arch.Tier)
+	require.InDelta(t, 0.35, arch.Score, 1e-9)
+	require.Equal(t, "heuristic:task_heavy", arch.Reason)
+
+	math := ScoreHeuristic(Signals{TotalChars: 40, UserChars: 40, MessageCount: 1, HasReasoning: true, Task: "information:math"}, BiasBalanced)
+	require.Equal(t, TierBalanced, math.Tier)
+	require.InDelta(t, 0.45, math.Score, 1e-9)
+
+	// Coding task raises score and stays deterministic.
+	code := ScoreHeuristic(Signals{TotalChars: 40, UserChars: 40, MessageCount: 1, CodeBlocks: 1, Task: "software:implementation"}, BiasBalanced)
+	require.Equal(t, TierBalanced, code.Tier)
+	require.InDelta(t, 0.35, code.Score, 1e-9)
+	require.Equal(t, "heuristic:code,task_coding", code.Reason)
+
+	// Light task subtracts and clamps cleanly at 0.
+	trans := ScoreHeuristic(Signals{TotalChars: 40, UserChars: 40, MessageCount: 1, Task: "writing:translation"}, BiasBalanced)
+	require.Equal(t, TierEco, trans.Tier)
+	require.Equal(t, 0.0, trans.Score)
+	require.Equal(t, "heuristic:task_light", trans.Reason)
+
+	// Light task lowers a medium prompt back toward eco.
+	summary := ScoreHeuristic(Signals{TotalChars: 500, UserChars: 400, MessageCount: 1, Task: "information:summarization"}, BiasBalanced)
+	require.Equal(t, TierEco, summary.Tier)
+	require.InDelta(t, 0.0, summary.Score, 1e-9)
+}

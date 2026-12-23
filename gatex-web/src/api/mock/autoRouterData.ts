@@ -41,7 +41,7 @@ const defaultProfiles = (): Profile[] => [
     builtin: true,
     enabled: true,
     routing_mode: 'dynamic',
-    bias: 'balanced',
+    bias: '',
     min_tier: 'eco',
     max_tier: 'quality',
     fixed_tier: '',
@@ -344,6 +344,21 @@ export function autoRouterRoutes(ctx: AutoRouterCtx): Record<string, Handler> {
       const profile = isObject(body) ? String(body.profile ?? '').trim() : ''
       resetShadow(profile)
       return { ok: true, reset_at: new Date().toISOString() }
+    },
+
+    'POST /gatex/admin/auto-router/test-classifier': (c, body) => {
+      guard(c)
+      const b = isObject(body) ? body : {}
+      const raw = String(b.url ?? '').trim()
+      if (!/^https?:\/\/[^/\s]+/i.test(raw)) invalid('url', 'url must be an http or https address')
+      const timeoutMs = Number(b.timeout_ms ?? 1000)
+      if (!Number.isFinite(timeoutMs) || timeoutMs < 50 || timeoutMs > 2000) {
+        invalid('timeout_ms', 'timeout_ms must be within [50, 2000]')
+      }
+      if (/fail|unreachable/i.test(raw)) {
+        return { ok: false, latency_ms: 12, error: 'connection refused' }
+      }
+      return { ok: true, status: 'ok', backend: 'onnxruntime', model: 'mock-classifier', latency_ms: 14 }
     }
   }
 }
