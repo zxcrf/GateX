@@ -6,8 +6,9 @@
   "scripts": {
     "dev": "node scripts/dev-portal.mjs",
     "build:micro-gatex": "vite build --config vite.gatex-micro.config.ts",
+    "build:classic": "vite build --config vite.gatex-classic.config.ts",
     "dev:micro-gatex": "vite preview --config vite.gatex-micro.config.ts",
-    "build": "vue-tsc --noEmit && vite build",
+    "build": "vue-tsc --noEmit && vite build && pnpm run build:classic",
     "preview": "vite preview",
     "typecheck": "vue-tsc --noEmit",
     "test": "vitest run",

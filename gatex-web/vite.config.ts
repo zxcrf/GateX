@@ -132,9 +132,11 @@ export default defineConfig(({ mode, command }) => {
     build: {
       outDir: '../backend/internal/web/gatexdist',
       emptyOutDir: true,
+      target: ['es2020', 'chrome109', 'firefox115'],
       rollupOptions: {
         input: {
-          main: resolve(__dirname, 'index.html'),
+          // GateX index.html is built as Classic UMD by vite.gatex-classic.config.ts so qiankun 3
+          // avoids ESM multi-importmap capability checks on Chrome 109 / Firefox 115 ESR.
           portal: resolve(__dirname, 'portal/index.html')
         }
       }
