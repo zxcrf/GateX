@@ -107,3 +107,89 @@ func TestRealEmbed_ConsoleGuardPresent(t *testing.T) {
 	requireRealEmbed(t)
 	readEmbedded(t, gatexFS, "gatexdist/console-guard.js")
 }
+
+func TestRealEmbed_GateXAppUsesClassicEntry(t *testing.T) {
+	requireRealEmbed(t)
+	html := readEmbedded(t, gatexFS, "gatexdist/index.html")
+	lowerHTML := strings.ToLower(html)
+	if strings.Contains(lowerHTML, `type="module"`) || strings.Contains(lowerHTML, `type='module'`) {
+		t.Fatalf("gatexdist/index.html must not contain a module script:\n%s", html)
+	}
+	if strings.Contains(lowerHTML, `rel="modulepreload"`) || strings.Contains(lowerHTML, `rel='modulepreload'`) {
+		t.Fatalf("gatexdist/index.html must not contain modulepreload links:\n%s", html)
+	}
+
+	scriptTagRe := regexp.MustCompile(`(?is)<script\b[^>]*>`)
+	entryAttrRe := regexp.MustCompile(`(?i)(?:\s|^)entry(?:\s*=|\s|>|/)`)
+	srcAttrRe := regexp.MustCompile(`(?i)\bsrc=["']([^"']+)["']`)
+	typeModuleRe := regexp.MustCompile(`(?i)\btype=["']?module["']?(?:\s|>|/)`)
+
+	scripts := scriptTagRe.FindAllString(html, -1)
+	var entrySrcs []string
+	for _, tag := range scripts {
+		if typeModuleRe.MatchString(tag) {
+			t.Fatalf("gatexdist/index.html has module script tag %q", tag)
+		}
+		if entryAttrRe.MatchString(tag) {
+			m := srcAttrRe.FindStringSubmatch(tag)
+			if len(m) < 2 {
+				t.Fatalf("entry script tag %q is missing src", tag)
+			}
+			entrySrcs = append(entrySrcs, m[1])
+		}
+	}
+	if len(entrySrcs) != 1 {
+		t.Fatalf("expected exactly 1 entry script in gatexdist/index.html, got %d: %v", len(entrySrcs), entrySrcs)
+	}
+
+	entrySrc := entrySrcs[0]
+	wantPrefix := ContextPathPlaceholder + "assets/"
+	if !strings.HasPrefix(entrySrc, wantPrefix) || !strings.HasSuffix(entrySrc, ".js") {
+		t.Fatalf("entry script src %q must start with %q and end with .js", entrySrc, wantPrefix)
+	}
+
+	jsRel := strings.TrimPrefix(entrySrc, ContextPathPlaceholder)
+	if !isFingerprintedEmbeddedAssetPath(jsRel) {
+		t.Fatalf("entry script %q does not match immutable asset fingerprint pattern", jsRel)
+	}
+	js := readEmbedded(t, gatexFS, "gatexdist/"+jsRel)
+	if strings.Contains(js, "gxs_mock_") {
+		t.Fatalf("%s leaked dev mock code (gxs_mock_)", jsRel)
+	}
+	if strings.Contains(js, "process.env.NODE_ENV") {
+		t.Fatalf("%s contains unreplaced process.env.NODE_ENV", jsRel)
+	}
+	if !strings.Contains(js, ContextPathPlaceholder) {
+		t.Fatalf("%s does not contain context path placeholder %s", jsRel, ContextPathPlaceholder)
+	}
+	if strings.Contains(js, "import.meta") {
+		t.Fatalf("%s contains uncompiled import.meta syntax", jsRel)
+	}
+
+	linkTagRe := regexp.MustCompile(`(?is)<link\b[^>]*>`)
+	relStylesheetRe := regexp.MustCompile(`(?i)\brel=["']stylesheet["']`)
+	hrefAttrRe := regexp.MustCompile(`(?i)\bhref=["']([^"']+)["']`)
+	cssCount := 0
+	for _, tag := range linkTagRe.FindAllString(html, -1) {
+		if !relStylesheetRe.MatchString(tag) {
+			continue
+		}
+		m := hrefAttrRe.FindStringSubmatch(tag)
+		if len(m) < 2 {
+			t.Fatalf("stylesheet link %q is missing href", tag)
+		}
+		href := m[1]
+		if !strings.HasPrefix(href, wantPrefix) || !strings.HasSuffix(href, ".css") {
+			t.Fatalf("stylesheet href %q must start with %q and end with .css", href, wantPrefix)
+		}
+		cssRel := strings.TrimPrefix(href, ContextPathPlaceholder)
+		if !isFingerprintedEmbeddedAssetPath(cssRel) {
+			t.Fatalf("stylesheet %q does not match immutable asset fingerprint pattern", cssRel)
+		}
+		readEmbedded(t, gatexFS, "gatexdist/"+cssRel)
+		cssCount++
+	}
+	if cssCount == 0 {
+		t.Fatalf("expected at least 1 stylesheet link in gatexdist/index.html:\n%s", html)
+	}
+}
