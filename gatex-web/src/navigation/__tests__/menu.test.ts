@@ -21,7 +21,7 @@ describe('visibleMenu (docs/gatex/v1-plan.md section 2)', () => {
   })
 
   it('a team admin adds 限流策略 and 团队管理 and nothing that has no page', () => {
-    expect(keys(['team_admin'])).toEqual(['overview', 'dashboard', 'keys', 'models', 'catalog', 'playground', 'billing', 'usage', 'pivot', 'bills', 'team', 'team-manage', 'model-grants'])
+    expect(keys(['team_admin'])).toEqual(['overview', 'dashboard', 'business-board', 'keys', 'models', 'catalog', 'playground', 'billing', 'usage', 'pivot', 'bills', 'team', 'team-manage', 'model-grants'])
   })
 
   it('a platform admin (who is also a team admin) sees every section; there is no 高级控制台 section', () => {
