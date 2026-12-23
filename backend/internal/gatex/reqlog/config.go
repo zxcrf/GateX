@@ -59,6 +59,7 @@ const (
 
 	KeyEnabled            = keyPrefix + "enabled"
 	KeyESURL              = keyPrefix + "es.url"
+	KeyESURLs             = keyPrefix + "es.urls"
 	KeyESUsername         = keyPrefix + "es.username"
 	KeyESPassword         = keyPrefix + "es.password"
 	KeyESAPIKey           = keyPrefix + "es.api_key"
@@ -102,6 +103,7 @@ const (
 // ESConfig is the Elasticsearch connection. APIKey wins over basic auth.
 type ESConfig struct {
 	URL           string
+	URLs          []string
 	Username      string
 	Password      string
 	APIKey        string
@@ -126,6 +128,16 @@ type ESConfig struct {
 	// primary shard per month far past the size Elasticsearch handles well;
 	// spread it over more. Same scope as NumberOfReplicas: new indices only.
 	NumberOfShards *int
+}
+
+func (e ESConfig) endpoints() []string {
+	if len(e.URLs) > 0 {
+		return e.URLs
+	}
+	if e.URL != "" {
+		return []string{e.URL}
+	}
+	return nil
 }
 
 // Config is the request-log configuration. It holds credentials: never log it.
@@ -216,6 +228,9 @@ func LoadConfig(v *viper.Viper) Config {
 	}
 	c.Enabled = v.GetBool(KeyEnabled)
 	c.ES.URL = strings.TrimSpace(v.GetString(KeyESURL))
+	if v.IsSet(KeyESURLs) {
+		c.ES.URLs = rawURLList(v.Get(KeyESURLs))
+	}
 	c.ES.Username = v.GetString(KeyESUsername)
 	c.ES.Password = v.GetString(KeyESPassword)
 	c.ES.APIKey = strings.TrimSpace(v.GetString(KeyESAPIKey))
@@ -304,6 +319,32 @@ func stringList(v *viper.Viper, key string) []string {
 	return out
 }
 
+// rawURLList extracts trimmed non-empty URL entries without lowercasing paths.
+func rawURLList(raw any) []string {
+	var items []string
+	switch x := raw.(type) {
+	case string:
+		items = strings.Split(x, ",")
+	case []string:
+		items = x
+	case []any:
+		for _, v := range x {
+			if s, ok := v.(string); ok {
+				items = append(items, s)
+			}
+		}
+	}
+	out := []string{}
+	for _, item := range items {
+		for _, part := range strings.Split(item, ",") {
+			if p := strings.TrimSpace(part); p != "" {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
 // Limits a misconfiguration cannot exceed.
 //
 // maxBodyCapBytes: a document carries both bodies, JSON-escaped, and one
@@ -320,17 +361,42 @@ const (
 	maxInflightBytes = 4 << 30
 	maxReplicas      = 10
 	maxShards        = 64
+	maxESURLs        = 16
 )
 
 // validate checks the configuration of an enabled feature and replaces
 // non-positive sizes by their defaults. Its errors never contain credentials.
 func (c *Config) validate() error {
 	d := DefaultConfig()
-	esURL, err := validateURL("es.url", c.ES.URL)
-	if err != nil {
-		return err
+	var rawURLs []string
+	if strings.TrimSpace(c.ES.URL) != "" {
+		rawURLs = append(rawURLs, strings.Split(c.ES.URL, ",")...)
 	}
-	c.ES.URL = esURL
+	for _, u := range c.ES.URLs {
+		rawURLs = append(rawURLs, strings.Split(u, ",")...)
+	}
+	urls := make([]string, 0, len(rawURLs))
+	for _, part := range rawURLs {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		norm, err := validateURL("es.url", part)
+		if err != nil {
+			return err
+		}
+		if !slices.Contains(urls, norm) {
+			urls = append(urls, norm)
+		}
+	}
+	if len(urls) == 0 {
+		return errors.New("es.url is empty")
+	}
+	if len(urls) > maxESURLs {
+		return fmt.Errorf("es.url lists more than %d addresses", maxESURLs)
+	}
+	c.ES.URLs = urls
+	c.ES.URL = urls[0]
 	if strings.TrimSpace(c.ES.ProxyURL) != "" {
 		proxyURL, err := validateURL("es.proxy_url", c.ES.ProxyURL)
 		if err != nil {

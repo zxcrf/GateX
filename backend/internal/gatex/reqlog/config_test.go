@@ -440,3 +440,62 @@ func TestConfiguredRequestHeaders(t *testing.T) {
 	require.NoError(t, d.validateCapture())
 	require.Equal(t, BodyScopeAll, d.BodyScope)
 }
+
+func TestMultipleESURLsConfig(t *testing.T) {
+	t.Run("comma-separated ES_URL deduplicates and trims", func(t *testing.T) {
+		t.Setenv("GATEX_REQUEST_LOG_ENABLED", "true")
+		t.Setenv("GATEX_REQUEST_LOG_ES_URL", " http://es1:9201 , http://es2:9201/, http://es1:9201 ")
+		c := LoadConfig(newViper())
+		require.NoError(t, c.validate())
+		require.Equal(t, []string{"http://es1:9201", "http://es2:9201"}, c.ES.URLs)
+		require.Equal(t, "http://es1:9201", c.ES.URL)
+	})
+
+	t.Run("ES_URLS env", func(t *testing.T) {
+		t.Setenv("GATEX_REQUEST_LOG_ENABLED", "true")
+		t.Setenv("GATEX_REQUEST_LOG_ES_URL", "")
+		t.Setenv("GATEX_REQUEST_LOG_ES_URLS", "http://es-a:9201/ES, https://es-b:9201/")
+		c := LoadConfig(newViper())
+		require.NoError(t, c.validate())
+		require.Equal(t, []string{"http://es-a:9201/ES", "https://es-b:9201"}, c.ES.URLs)
+		require.Equal(t, "http://es-a:9201/ES", c.ES.URL)
+	})
+
+	t.Run("yaml urls list", func(t *testing.T) {
+		v := newViper()
+		v.SetConfigType("yaml")
+		require.NoError(t, v.ReadConfig(strings.NewReader(`
+gatex:
+  request_log:
+    enabled: true
+    es:
+      urls:
+        - http://node1:9201
+        - http://node2:9201/
+`)))
+		yc := LoadConfig(v)
+		require.NoError(t, yc.validate())
+		require.Equal(t, []string{"http://node1:9201", "http://node2:9201"}, yc.ES.URLs)
+	})
+
+	t.Run("rejects invalid, empty, or too many URLs without leaking credentials", func(t *testing.T) {
+		c := DefaultConfig()
+		c.Enabled = true
+		c.ES.URL = "http://es1:9201, https://elastic:SECRET@es2:9201"
+		_, err := New(c, nil)
+		require.Error(t, err)
+		require.NotContains(t, err.Error(), "SECRET")
+
+		c.ES.URL = " , , "
+		c.ES.URLs = nil
+		require.ErrorContains(t, c.validate(), "es.url is empty")
+
+		tooMany := make([]string, maxESURLs+1)
+		for i := range tooMany {
+			tooMany[i] = fmt.Sprintf("http://es-%d:9201", i)
+		}
+		c.ES.URL = ""
+		c.ES.URLs = tooMany
+		require.ErrorContains(t, c.validate(), "more than")
+	})
+}

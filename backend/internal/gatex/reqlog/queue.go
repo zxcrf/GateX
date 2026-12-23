@@ -91,6 +91,7 @@ type Service struct {
 	warnFull, warnRejected, warnOverload, warnEncode atomic.Int64
 
 	client    *http.Client
+	nextES    atomic.Uint64
 	runCtx    context.Context // parent of every Elasticsearch request
 	cancelRun context.CancelFunc
 
