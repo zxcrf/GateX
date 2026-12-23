@@ -21,5 +21,5 @@
     },
     "types": ["vite/client"]
   },
-  "include": ["src/**/*.ts", "src/**/*.tsx", "src/**/*.vue", "env.d.ts", "tailwind.config.ts", "vite.config.ts", "vitest.config.ts"]
+  "include": ["src/**/*.ts", "src/**/*.tsx", "src/**/*.vue", "env.d.ts", "tailwind.config.ts", "vite.config.ts", "vite.gatex-classic.config.ts", "vite.gatex-micro.config.ts", "vitest.config.ts"]
 }
