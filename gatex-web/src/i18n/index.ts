@@ -1,4 +1,5 @@
 import { createI18n } from 'vue-i18n'
+import businessBoard from './businessBoard-zh-CN'
 import catalogAdmin, { catalogApiErrors } from './catalog-zh-CN'
 import callTrace, { callTraceApiErrors } from './callTrace-zh-CN'
 import canonicalize from './canonicalize-zh-CN'
@@ -29,6 +30,7 @@ export const i18n = createI18n({
       modelGrants,
       usageAll,
       pivot,
+      businessBoard,
       higress,
       finops
     }

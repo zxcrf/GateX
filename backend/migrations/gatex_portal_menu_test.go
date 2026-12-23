@@ -58,7 +58,9 @@ func TestPortalMenuMigrationSeedsEverything(t *testing.T) {
 	require.NoError(t, err)
 	raw0041, err := FS.ReadFile("gatex_0041_portal_menu_aistack_feat.sql")
 	require.NoError(t, err)
-	seedSQL := sql + "\n" + string(raw0036) + "\n" + string(raw0039) + "\n" + string(raw0040) + "\n" + string(raw0041)
+	raw0046, err := FS.ReadFile("gatex_0046_portal_menu_business_board.sql")
+	require.NoError(t, err)
+	seedSQL := sql + "\n" + string(raw0036) + "\n" + string(raw0039) + "\n" + string(raw0040) + "\n" + string(raw0041) + "\n" + string(raw0046)
 
 	statements := strings.Split(seedSQL, "ON CONFLICT (key) DO NOTHING")
 	requireSeed := func(key, icon string) {

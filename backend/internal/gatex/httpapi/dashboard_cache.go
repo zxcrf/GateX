@@ -1,6 +1,8 @@
 package httpapi
 
 import (
+	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -28,6 +30,10 @@ type dashboardCache struct {
 	mu    sync.Mutex
 	items map[string]dashboardEntry
 	sf    singleflight.Group
+	// epoch is bumped by invalidatePrefix: a load that began before the bump
+	// read rows that changed meanwhile, and must not store them (a stale
+	// answer would then live for the rest of its TTL).
+	epoch uint64
 }
 
 // get returns the cached value of key or loads it; hit says it came from the
@@ -39,14 +45,21 @@ func (c *dashboardCache) get(key string, load func() (any, error)) (v any, hit b
 		c.mu.Unlock()
 		return e.value, true, nil
 	}
+	// The flight is keyed by the epoch as well: a load that began before an
+	// invalidation is not the load a caller after it wants, so the latter must
+	// not join it and be handed rows that changed meanwhile.
+	epoch := c.epoch
 	c.mu.Unlock()
-	v, err, _ = c.sf.Do(key, func() (any, error) {
+	v, err, _ = c.sf.Do(fmt.Sprintf("%d\x00%s", epoch, key), func() (any, error) {
 		val, err := load()
 		if err != nil {
 			return nil, err
 		}
 		c.mu.Lock()
 		defer c.mu.Unlock()
+		if c.epoch != epoch {
+			return val, nil
+		}
 		if c.items == nil {
 			c.items = map[string]dashboardEntry{}
 		}
@@ -64,4 +77,18 @@ func (c *dashboardCache) get(key string, load func() (any, error)) (v any, hit b
 		return val, nil
 	})
 	return v, false, err
+}
+
+// invalidatePrefix drops every cached answer whose key begins with prefix: the
+// rows they show changed elsewhere (a key's application name), so they are stale
+// before their TTL runs out.
+func (c *dashboardCache) invalidatePrefix(prefix string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.epoch++
+	for key := range c.items {
+		if strings.HasPrefix(key, prefix) {
+			delete(c.items, key)
+		}
+	}
 }

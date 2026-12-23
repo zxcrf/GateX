@@ -1,6 +1,7 @@
 [
   {"key":"overview","label_key":"nav.sectionOverview","icon":"home","children":[
     {"key":"dashboard","label_key":"nav.dashboard","icon":"dashboard","path":"/app/gatex/dashboard","path_for":{"platform_admin":"/app/gatex/platform/dashboard","team_admin":"/app/gatex/team/dashboard"},"active_for":["/app/gatex/dashboard","/app/gatex/team/dashboard","/app/gatex/platform/dashboard"]},
+    {"key":"business-board","label_key":"nav.businessBoard","icon":"chartBar","roles":["platform_admin","team_admin"],"path":"/app/gatex/business-board","active_for":["/app/gatex/business-board"]},
     {"key":"p-ops","label_key":"nav.platformOps","icon":"monitorService","roles":["platform_admin"],"path":"/app/gatex/platform/ops"},
     {"key":"keys","label_key":"nav.keys","icon":"key","path":"/app/gatex/keys","active_for":["/app/gatex/keys"]}
   ]},

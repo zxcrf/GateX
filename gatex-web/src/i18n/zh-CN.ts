@@ -67,6 +67,7 @@ export default {
     notFound: '页面不存在',
     showcase: '组件展示',
     dashboard: '仪表盘',
+    businessBoard: '业务用量看板',
     keys: 'API 密钥',
     usage: '调用明细',
     sectionOverview: '总览',
@@ -146,6 +147,7 @@ export default {
   // The one-line descriptions of the pages, behind the ⓘ of the top bar (as AIStack's TopBar subtitles).
   navDesc: {
     dashboard: '网关全局请求与 Token 指标',
+    businessBoard: '业务视角的 Token 采用度、部门 / 应用 / 用户排行与使用形态',
     teamDashboard: '网关全局请求与 Token 指标',
     keys: '调用凭证管理',
     usage: '查看用量明细与错误请求',
