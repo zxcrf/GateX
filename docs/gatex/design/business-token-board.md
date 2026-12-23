@@ -581,6 +581,7 @@ ON CONFLICT (key) DO NOTHING;
   5. `BoardRankings.vue`：三 Tab（`部门排行` | `应用 / API Key 排行` | `活跃用户排行`）：
      - 部门：支持 `高消耗` / `低渗透待推广`；截断时显示 `展示 Top N / 共 M 个部门` 与 `其他部门合计` 行；`total_members === 0` 显示 `—`。
      - 应用 / API Key：支持 `按单个 API Key` / `按应用合并`；**仅** `editable === true` 的单 Key 行渲染 `KeyAppCell.vue`（无备注），`@saved` 后清空 `rankings` 和 `summary` 的前端 memo 并重新拉取（服务端 `putKeyApp` 已清 `"biz:"` 缓存，零延迟生效）；多 Key 合并行显示 `N 个 Key · M 人 · K 个部门`，不渲染编辑按钮。
+     - 未标注应用的单 Key 行以 **Key 名称**作标题并加「待标注应用」标签（不再显示「未填写」）；Key 名称也缺失时回退为「负责人 的 API Key」，再退到脱敏 Key；负责人/部门仍由独立列展示。
      - 活跃用户：顶部展示 `Top 5 / Top 10` 占比，支持 `均衡缩放 / 线性缩放` 与 `StackedBar`。
   6. `BoardModelAndProfile.vue`：左「模型占比环 + 明细表」（列：模型 / 调用数 / Token / 单次均耗 / **输入复用率** / 费用可选，无「适用定位」）；右「请求规模分布（`≤2K / 2K–10K / 10K–50K / ＞50K`）+ Token 读写构成三段条（`新输入内容 / 复用占比 / 模型生成输出`，精确求和 = 100%）+ 周几 & 24h」。
   7. `BoardFooter.vue`：平台视图显示 `可用率 XX%（不含客户端错误）· 平均响应 Xs（基于 N 次调用）`（`errors.available === false` 时显示「可用率暂不可用」），**不渲染运维跳链**；团队视图**仅**显示 `平均响应 Xs（基于 N 次调用）`，不写状态结论。底部自动输出数据口径说明。

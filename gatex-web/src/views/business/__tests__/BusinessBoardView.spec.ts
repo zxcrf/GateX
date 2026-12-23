@@ -424,6 +424,27 @@ describe('业务用量看板 · 原地标注应用名 (§8.2-6)', () => {
   })
 })
 
+describe('业务用量看板 · 未标注应用的 Key 标题 (§6.2)', () => {
+  it('用 Key 名称作标题并标注待标注，不再只显示「未填写」', async () => {
+    await mount(monthUrl('&tab=key'))
+    await waitFor(() => !!$('[data-test=key-table]'))
+    const row = text('[data-test=key-row]')
+    expect(row).toContain('alice-main')
+    expect(row).toContain('待标注应用')
+    expect(row).not.toContain('未填写')
+    // The name is the title now: the sub-line carries the masked value alone, not the name twice.
+    expect(row).toContain('sk-****abcd')
+    expect(row).not.toContain('alice-main · sk-****abcd')
+  })
+
+  it('Key 名称也缺失时，回退到「负责人 的 API Key」', async () => {
+    api.rankings.mockResolvedValue(rankingsOf({ keys: { ...KEYS, items: [{ ...KEYS.items[0], key_name: '', key_names: [] }] } }))
+    await mount(monthUrl('&tab=key'))
+    await waitFor(() => !!$('[data-test=key-table]'))
+    expect(text('[data-test=key-row]')).toContain('Alice 的 API Key')
+  })
+})
+
 describe('业务用量看板 · 姓名脱敏 (§8.2-7)', () => {
   it('页面与导出的 CSV 都是首尾保留的脱敏姓名', async () => {
     const blobs: Blob[] = []
