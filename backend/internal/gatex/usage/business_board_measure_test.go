@@ -16,7 +16,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/usage"
 )
 
-// TestMeasureBusinessBoard times the three board reads over 300k usage_logs
+// TestMeasureBusinessBoard times the three board reads over 1,000,000 usage_logs
 // rows (100 days, 20 members of 3 departments with their sub-teams, five
 // models, every request carrying the four token kinds) at 30 and 93 days, and
 // prints how long each read takes. Each read must end within

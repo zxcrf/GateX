@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -44,11 +45,12 @@ func (c *dashboardCache) get(key string, load func() (any, error)) (v any, hit b
 		c.mu.Unlock()
 		return e.value, true, nil
 	}
+	// The flight is keyed by the epoch as well: a load that began before an
+	// invalidation is not the load a caller after it wants, so the latter must
+	// not join it and be handed rows that changed meanwhile.
+	epoch := c.epoch
 	c.mu.Unlock()
-	v, err, _ = c.sf.Do(key, func() (any, error) {
-		c.mu.Lock()
-		epoch := c.epoch
-		c.mu.Unlock()
+	v, err, _ = c.sf.Do(fmt.Sprintf("%d\x00%s", epoch, key), func() (any, error) {
 		val, err := load()
 		if err != nil {
 			return nil, err

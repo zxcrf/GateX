@@ -60,8 +60,17 @@ const daily = computed(() => props.data?.daily ?? [])
 /** `MM-DD` of the window's own days (the response's `date` is a day of the server's zone; no time zone is applied twice). */
 const label = (date: string): string => date.slice(5)
 
-/** The largest day of the trend, and its value: what the card names beside the title. */
-const peak = computed(() => daily.value.reduce<{ label: string; value: number } | null>((best, d) => (!best || d.total_tokens > best.value ? { label: label(d.date), value: d.total_tokens } : best), null))
+/**
+ * The peak day the server named (`peak_date`, the same basis as `peak_hour`), and the tokens it holds in `daily`. The page
+ * never picks the largest day itself: a window whose requests all recorded zero tokens has no peak (`null` → `—`), and a
+ * day missing from `daily` is still the server's peak, with `0`.
+ */
+const peak = computed(() => {
+  const date = props.data?.peak_date
+  if (!date) return null
+  const day = daily.value.find((d) => d.date === date)
+  return { label: label(date), value: day?.total_tokens ?? 0 }
+})
 /** 峰值: the busiest day of the trend and its tokens, in the card's subtitle (§6.2). */
 const peakText = computed(() => t('businessBoard.trends.peakDay', { day: peak.value ? `${peak.value.label}（${formatCompact(peak.value.value)}）` : DASH }))
 /** 日均: the window's tokens over the days it has passed (§3.1); null when it has passed none. */

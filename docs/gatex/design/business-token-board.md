@@ -83,7 +83,7 @@ gatex-web (/business-board)
 |---|---|---|
 | API Key 应用名编辑 | `backend/internal/gatex/httpapi/handlers_keys.go` (`putKeyApp`)、`backend/internal/gatex/teamsvc/key_apps.go` (`SetKeyApp`)、`gatex-web/src/api/teamKeys.ts` (`setKeyApp`)、`gatex-web/src/views/keys/KeyAppCell.vue` | 直接复用 `PUT /api/v1/gatex/team/keys/:id/app` 与 `KeyAppCell.vue`，服务端成功后主动清 `"biz:"` 缓存 |
 | 服务可用率错误数据 | `backend/internal/gatex/usage/error_summary.go` (`ErrorSummary`)、`backend/internal/gatex/usage/model_providers.go` (`Availability` 口径) | 仅全平台视图调用 `GET /api/v1/gatex/admin/dashboard/error-summary`，**必传** `start_time`、`end_time`、`timezone`、`granularity=day` |
-| 周期与窗口底层计算 | `backend/internal/gatex/usage/pivot.go` (`PeriodWindow` / `CustomWindow`)、`backend/internal/gatex/httpapi/handlers_dashboard.go` (`dashboardRange`)、`backend/internal/gatex/httpapi/httputil.go` (`strictLocation`) | 新增薄封装 `businessWindow(c)`（不直接复用 `pivotWindow`，因本页缺省 `month`、拒绝 `day`、且需处理进行中周期截断） |
+| 周期与窗口底层计算 | `backend/internal/gatex/usage/pivot.go` (`PeriodWindow` / `CustomWindow`)、`backend/internal/gatex/httpapi/handlers_dashboard.go` (`dashboardRange`)、`backend/internal/gatex/httpapi/httputil.go` (`strictLocation`) | handler 的 `businessWindow(c)` 只解析参数；裁切与等长前缀在 `usage.BusinessWindowOf`（不直接复用 `pivotWindow`，因本页缺省 `month`、拒绝 `day`、且需处理进行中周期截断） |
 | 30s 并发去重缓存 | `backend/internal/gatex/httpapi/handlers_dashboard.go` (`dashboardServe`)、`backend/internal/gatex/httpapi/dashboard_cache.go` | 全平台 3 接口走 `dashboardServe`（key 以 `"biz:"` 开头），新增 `invalidatePrefix` 供 `putKeyApp` 主动失效 |
 | 模糊搜索转义 / Key 脱敏 | `backend/internal/gatex/usage/records.go` (`likeEscape`, `readTx`)、`backend/internal/gatex/store/upstream_views.go` (`MaskedKeyExpr`) | SQL 必须使用 `store.MaskedKeyExpr`，严禁明文 Key 离开数据库 |
 | 数字/比例格式化 | `gatex-web/src/components/house/format.ts` (`formatCompact`, `formatHitRate`, `formatNumber`, `formatMoney`) | 全页统一复用 `formatCompact`（`K/M/B`）与 `formatHitRate`（保留 1 位小数，仅精确 0/100 才显示 `0%`/`100%`），严禁自造 `万/亿/M` 混用规则 |
@@ -96,7 +96,7 @@ gatex-web (/business-board)
 
 ### 3.1 时间窗口与进行中周期处理（P0-1）
 
-在 `handlers_business_board.go` 实现薄封装 **`businessWindow(c)`**：
+参数解析由 `handlers_business_board.go` 的 **`businessWindow(c)`** 完成（只负责 `period` / `date` / `start_time` / `end_time` 与错误映射）；**裁切、等长前缀与 `elapsed_days` 计算集中在 `usage.BusinessWindowOf(period, start, end, prevStart, prevEnd, now, loc)`**，便于复用与单测：
 - `period` 缺省值为 **`month`**，仅允许 `month` \| `week` \| `custom`（显式拒绝 `day`，返回 `400 GATEX_INVALID_REQUEST`；这与 `pivotWindow` 缺省 `custom` 且允许 `day` 不同，故不直接复用 `pivotWindow`）。
 - 基于 `usage.PeriodWindow` / `usage.CustomWindow` 算出自然周期 `[start, end)` 与 `[prev_start, prev_end)` 后，与快照时刻 `now`（`time.Now().In(loc)`）比较：
   - **进行中周期（`is_partial = true`，即 `end.After(now)` 且 `start.Before(now)`）**：
@@ -105,7 +105,7 @@ gatex-web (/business-board)
     - **对比窗口改为等长前缀**：`prev_effective_end = min(prev_end, prev_start.Add(effective_end.Sub(start)))`（注意跨月天数不同如上月 28 天而本月第 30 天时用 `min` 截断）；前端环比文案显示「**较上月同期**」/「**较上周同期**」。
     - **日均计算**：`daily_avg = total / elapsed_days`（而非整月 30/31 天）。
     - **`daily` 数组**：仅补齐 `start` 到 `now` 当天的已过自然日，**绝不补出未来零值柱子**。
-    - **快照按分钟截断**：`effective_end = now.Truncate(time.Minute)`（窗口开始晚于该分钟时退回精确 `now`），使同一窗口的缓存键稳定、30s 缓存可命中；`elapsed_days` 仍按自然日计算，不受影响。
+    - **快照按分钟截断**：`effective_end = now.Truncate(time.Minute)`（窗口开始晚于该分钟、或截断落到本地当天 `00:00:00` 时退回精确 `now`），使同一窗口的缓存键稳定、30s 缓存可命中且午夜首分钟不漏算当天；`elapsed_days` 仍按自然日计算。
   - **已结束完整周期（`is_partial = false`，即 `!end.After(now)`）**：
     - `effective_end = end`，`prev_effective_end = prev_end`。
     - `elapsed_days` = 完整自然日数；前端环比文案显示「较上月」/「较上周」/「较上期」。
@@ -606,7 +606,7 @@ ON CONFLICT (key) DO NOTHING;
 | 后端 | 修改 | `backend/internal/gatex/httpapi/portal_menu.json` | 同步 `overview.children` 菜单夹具 |
 | 后端 | 修改 | `backend/internal/gatex/httpapi/dashboard_cache.go` | 新增 `invalidatePrefix(prefix string)` |
 | 后端 | 修改 | `backend/internal/gatex/httpapi/handlers_keys.go` | `putKeyApp` 成功后调用 `a.dash.invalidatePrefix("biz:")` |
-| 后端 | 新增 | `backend/internal/gatex/usage/business_board.go` | `BusinessSummary` / `BusinessActivity` / `BusinessRankings` 查询、唯一在编谓词与 DTO |
+| 后端 | 新增 | `backend/internal/gatex/usage/business_board.go` | `BusinessWindowOf` 窗口裁切、`BusinessSummary` / `BusinessActivity` / `BusinessRankings` 查询、唯一在编谓词与 DTO |
 | 后端 | 新增 | `backend/internal/gatex/httpapi/handlers_business_board.go` | `businessWindow` 薄封装 + 6 个 handler + `"biz:"` cache key |
 | 后端 | 修改 | `backend/internal/gatex/httpapi/api.go` | 注册 6 条路由 |
 | 后端 | 修改 | `backend/internal/gatex/httpapi/errors.go` | 若新增导出 `Err*` 则登记映射 |
@@ -633,7 +633,7 @@ ON CONFLICT (key) DO NOTHING;
 
 1. **进行中周期截断（MTD/WTD）**：当月第 3 日查询时，`is_partial = true`、`elapsed_days = 3`、`daily` 仅 3 个日期无未来零值、环比为上月等长前缀（前 3 日）。
 2. **完整周期对比**：查询上月整月时，`is_partial = false`，环比对比再上一个整月。
-3. **`businessWindow` 参数边界**：缺省 `period` 为 `month`；传 `period=day` 返回 `400`；自定义纯未来窗口返回 `400`；超 93 天返回 `400 GATEX_RANGE_TOO_LARGE`。
+3. **窗口参数与裁切边界**：缺省 `period` 为 `month`；传 `period=day` 返回 `400`；自定义纯未来窗口返回 `400`；超 93 天返回 `400 GATEX_RANGE_TOO_LARGE`；`BusinessWindowOf` 单测覆盖整月/进行中/自定义/未来/94 天/本地午夜首分钟（`00:00–00:59` 不漏当天）。
 4. **零用量部门可见性**：存在在编成员但 `0` 请求的活部门必须出现在 `dept_sort=low_penetration` 首位（`penetration = 0`）。
 5. **部门截断与搜索守恒边界**：无搜索且 `dept_limit=1` 时，`SUM(items) + others == departments.totals == summary.totals`、`truncated = true`；带 `q` 搜索时不错误宣称与全量守恒、`others = null`。
 6. **`removed` 成员统一归入兜底**：仅有 `status = 'removed'`（`deleted_at IS NULL`）的成员用量必须进入 `is_fallback = true`，不出现在在编部门榜和 `total_members` 分母中。
@@ -653,10 +653,10 @@ ON CONFLICT (key) DO NOTHING;
 1. **进行中周期文案**：`is_partial = true` 时环比显示「较上月同期」/「较上周同期」，日均按 `elapsed_days` 显示。
 2. **零计费自适应**：`totals.cost === 0 && prev_totals.cost === 0` 时隐藏费用 KPI 卡与费用列。
 3. **可用率口径与降级**：平台视图调用 `error-summary` 必带 `start_time`、`end_time`、`timezone`、`granularity=day`；计算可用率排除 `classes.client`；`errors.available === false` 显示「可用率暂不可用」。
-4. **团队视图诚实边界**：不请求 `error-summary`，不出现可用率、“运行平稳”、“未发生重大中断”及运维详情链接。
+4. **团队视图诚实边界**：不请求 `error-summary`，不出现可用率、“运行平稳”、“未发生重大中断”及运维详情链接；平台管理员切换到团队视图时同样按「当前视图」而非角色判断。
 5. **单一面板失败隔离**：`activity` 返回 `503` 时展示错误与重试，不影响 `summary` 和 `rankings`。
 6. **原地编辑 `app_name` 与清缓存**：单 Key 且 `editable === true` 可打开 `KeyAppCell`，保存后清除前端 memo 并刷新 `rankings` 与 `summary`；合并多 Key 行不显示编辑按钮。
-7. **姓名脱敏**：开启后页面姓名与导出 CSV 均脱敏。
+7. **姓名脱敏**：开启后页面姓名、无显示名账号的邮箱回退，以及导出 CSV 的姓名与邮箱列均脱敏（邮箱保留域名）。
 8. **复用率与占比标签区分**：KPI/模型表使用 `context_reuse_rate`（`52.7%`），三段条使用 `context_reuse_share`（`49.4%`）。
 9. **空态与 `null` 展示**：`total_members === 0` 显示 `—`；`peak_hour === null` 显示 `—`；`truncated === true` 显示 `展示 Top N / 共 M`。
 10. **URL 状态回放与统一格式化**：刷新保留全部筛选状态；统一走 `formatCompact` / `formatHitRate`。
@@ -702,7 +702,8 @@ make build-gatex-web
 - [ ] 唯一在编谓词含 `status <> 'removed'`，`removed` 成员统一进入兜底；部门榜从在编团队出发 `LEFT JOIN` 用量，零用量部门进入低渗透首位。
 - [ ] `departments` 含 `totals` / `truncated` / `others`，仅无搜索时声明守恒。
 - [ ] `context_reuse_rate`（输入侧）与 `context_reuse_share`（总 Token 侧）严格区分；活跃三档覆盖 7/8/9/10/14/15 天；全零 `peak_hour` 为 `null`。
-- [ ] 平台健康度传同窗口/时区调用 `error-summary` 并排除客户端 4xx，`errors.available=false` 不显示 100%；团队视图无可用率、“运行平稳”及运维跳链。
+- [ ] 平台健康度传同窗口/时区调用 `error-summary` 并排除客户端 4xx，`errors.available=false` 不显示 100%；团队视图（含平台管理员切到团队）无可用率、“运行平稳”及运维跳链。
+- [ ] 姓名脱敏同时覆盖页面邮箱回退与 CSV 邮箱列；`peak_date` 全零时为 `null`、前端显示「—」。
 
 ### 前端体验与规范
 - [ ] 零计费自动隐藏费用；`null` 与零成员渗透率统一显示 `—`；截断显示 `Top N / 共 M`。

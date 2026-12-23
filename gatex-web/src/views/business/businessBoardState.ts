@@ -193,6 +193,18 @@ export function maskDisplayName(name: string, enabled: boolean): string {
   return `${chars[0]}${'*'.repeat(chars.length - 2)}${chars[chars.length - 1]}`
 }
 
+/**
+ * 邮箱脱敏: the local part follows the same first-and-last rule as a name, the `@domain` is kept (`z**g@example.com`), so a
+ * reader still sees the domain while the address no longer names the person. Empty stays empty (the page then writes `—`).
+ */
+export function maskEmail(email: string, enabled: boolean): string {
+  const text = String(email ?? '')
+  if (!enabled || text === '') return text
+  const at = text.lastIndexOf('@')
+  if (at <= 0) return maskDisplayName(text, true)
+  return `${maskDisplayName(text.slice(0, at), true)}${text.slice(at)}`
+}
+
 export type BoardCompareDirection = 'up' | 'down' | 'flat'
 
 export interface BoardCompare {
@@ -380,7 +392,7 @@ export function boardCsv(input: BoardCsvInput): BoardCsv {
       k.app_name || copy.rankings.unnamed,
       (k.key_names.length ? k.key_names : [k.key_name]).filter(Boolean).join(' / ') || DASH,
       k.key_count,
-      k.owner_count > 1 ? fill(head.people, { n: k.owner_count }) : maskDisplayName(k.owner_name, mask) || DASH,
+      k.owner_count > 1 ? fill(head.people, { n: k.owner_count }) : maskDisplayName(k.owner_name, mask) || maskEmail(k.owner_email, mask) || DASH,
       k.team_count > 1 ? fill(head.teams, { n: k.team_count }) : k.team_name || DASH,
       k.requests,
       k.total_tokens,
@@ -391,8 +403,8 @@ export function boardCsv(input: BoardCsvInput): BoardCsv {
     [head.userSection],
     [uh.name, uh.email, uh.team, uh.requests, uh.tokens, uh.avg, uh.activeDays, uh.models, uh.cost, uh.type],
     ...rankings.users.items.map((u): Cell[] => [
-      u.display_name ? maskDisplayName(u.display_name, mask) : u.email,
-      u.email,
+      maskDisplayName(u.display_name, mask) || maskEmail(u.email, mask) || DASH,
+      maskEmail(u.email, mask),
       u.team_name || DASH,
       u.requests,
       u.total_tokens,

@@ -143,13 +143,76 @@ func (w BusinessWindow) elapsedDays() int {
 	if w.ElapsedDays > 0 {
 		return w.ElapsedDays
 	}
-	loc := w.Location()
-	year, month, day := w.Start.In(loc).Date()
+	return businessElapsedDays(w.Start, w.effectiveEnd(), w.Location())
+}
+
+// businessElapsedDays counts the natural days of loc that [start, end) has
+// begun, the day of start included: the denominator of the daily average, and
+// the number of daily buckets of the activity answer.
+func businessElapsedDays(start, end time.Time, loc *time.Location) int {
+	year, month, day := start.In(loc).Date()
 	days := 0
-	for d := time.Date(year, month, day, 0, 0, 0, 0, loc); d.Before(w.effectiveEnd().In(loc)); d = d.AddDate(0, 0, 1) {
+	for d := time.Date(year, month, day, 0, 0, 0, 0, loc); d.Before(end.In(loc)); d = d.AddDate(0, 0, 1) {
 		days++
 	}
 	return days
+}
+
+// BusinessWindowOf is the window of a board read computed once, here, rather
+// than at every caller: the calendar bounds are the caller's (usage.PeriodWindow
+// or usage.CustomWindow), the cut is this function's.
+//
+// A period still running (end after now) is aggregated to the snapshot instant
+// and compared with the same elapsed stretch of the period before it — cut by
+// that period's own end, which may be shorter (28 days against the 30th day). A
+// window that has not begun has nothing to compare and is ErrInvalidRange; both
+// halves are bounded by MaxRange (ErrRangeTooLarge). loc nil means UTC.
+func BusinessWindowOf(period string, start, end, prevStart, prevEnd, now time.Time, loc *time.Location) (BusinessWindow, error) {
+	if loc == nil {
+		loc = time.UTC
+	}
+	// A window that has not begun has nothing to compare: the board never
+	// guesses, it refuses.
+	if !now.After(start) {
+		return BusinessWindow{}, ErrInvalidRange
+	}
+	if end.Sub(start) > MaxRange || prevEnd.Sub(prevStart) > MaxRange {
+		return BusinessWindow{}, ErrRangeTooLarge
+	}
+	w := BusinessWindow{
+		Period: period, Start: start, End: end,
+		PrevStart: prevStart, PrevEnd: prevEnd, Loc: loc,
+		IsPartial: end.After(now),
+	}
+	w.EffectiveEnd, w.PrevEffectiveEnd = end, prevEnd
+	if w.IsPartial {
+		w.EffectiveEnd = businessSnapshot(start, now, loc)
+		if cut := prevStart.Add(w.EffectiveEnd.Sub(start)); cut.Before(prevEnd) {
+			w.PrevEffectiveEnd = cut
+		}
+	}
+	w.ElapsedDays = businessElapsedDays(w.Start, w.EffectiveEnd, loc)
+	return w, nil
+}
+
+// businessSnapshot is the instant a running period is cut at. It is cut to the
+// minute, not to the microsecond: the instant is part of the window and of its
+// cache key, and two reads of the same window must share one answer.
+//
+// Two cuts are refused and the exact instant kept instead:
+//   - a cut that falls on today's midnight would leave today out of the elapsed
+//     days, and the daily average and the activity series with it;
+//   - a cut that does not move past start is not a cut of the window at all.
+func businessSnapshot(start, now time.Time, loc *time.Location) time.Time {
+	snapshot := now.Truncate(time.Minute)
+	if !snapshot.After(start) {
+		return now
+	}
+	year, month, day := now.In(loc).Date()
+	if !snapshot.After(time.Date(year, month, day, 0, 0, 0, 0, loc)) {
+		return now
+	}
+	return snapshot
 }
 
 // prevEffectiveEnd is PrevEffectiveEnd, or PrevEnd when the caller set no cut.
@@ -487,6 +550,13 @@ func (q *BusinessRankingsQuery) normalize() error {
 	return nil
 }
 
+// Normalize fills the defaults in and checks every field, as the reads do
+// (ErrInvalidBusinessQuery), so a caller that keys a cache by the query can
+// normalize it first and key by the values the read will actually see.
+func (q *BusinessRankingsQuery) Normalize() error {
+	return q.normalize()
+}
+
 // businessScope is a resolved BusinessScope: nil team is the platform view.
 type businessScope struct {
 	platform bool
@@ -626,7 +696,7 @@ func (s *Service) BusinessSummary(ctx context.Context, sc BusinessScope, w Busin
 	res := &BusinessSummaryResult{
 		Window:     w,
 		Timezone:   w.Location().String(),
-		SnapshotAt: time.Now().UTC(),
+		SnapshotAt: s.now().UTC(),
 		Models:     []BusinessModelRow{},
 	}
 	err = s.readTx(ctx, DashboardQueryTimeout, func(ctx context.Context, tx *sql.Tx) error {
@@ -1016,9 +1086,10 @@ func businessTierDefs(mode string) []businessTierDef {
 //   - GROUP BY ul.api_key_id, ul.model: every key's usage, every key's model
 //     split and the model palette.
 //
-// The chosen users then take two small reads bounded by their ids (their active
-// natural days and their model split); every other read is of the team tree,
-// the member rows or api_keys, never of the window's usage_logs.
+// The chosen users take no read of their own: the first scan already carries
+// each account's active natural days and model split, so the ranking is summed
+// up in Go. Every other read is of the team tree, the member rows or api_keys,
+// never of the window's usage_logs.
 func (s *Service) BusinessRankings(ctx context.Context, sc BusinessScope, w BusinessWindow, q BusinessRankingsQuery) (*BusinessRankingsResult, error) {
 	if err := w.validate(); err != nil {
 		return nil, err
@@ -1863,9 +1934,9 @@ func (r *businessUserRow) email(upstream map[int64]string) string {
 }
 
 // businessUsers builds the user ranking from the per-account scan: the heaviest
-// accounts with their active days and model breakdown (two small reads bounded
-// by their ids) and the top 5 / top 10 concentration of the whole window, which
-// does not follow the keyword.
+// accounts with their active days and model breakdown, both read by that same
+// scan and only summed up here, and the top 5 / top 10 concentration of the
+// whole window, which does not follow the keyword.
 func businessUsers(ctx context.Context, tx *sql.Tx, bs *businessScope, w BusinessWindow, q BusinessRankingsQuery, res *BusinessRankingsResult, usage []businessUserUsage, members map[int64]*businessMember) error {
 	rows := make([]*businessUserRow, 0, len(usage))
 	var missing []int64

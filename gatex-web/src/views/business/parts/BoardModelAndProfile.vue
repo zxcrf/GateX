@@ -56,7 +56,13 @@
     <section class="min-w-0 rounded-lg border border-border bg-surface p-4 xl:col-span-5" data-test="profile-panel">
       <CardHeader :title="t('businessBoard.model.sizeTitle')" :subtitle="t('businessBoard.model.readWriteTitle')" />
 
-      <template v-if="data">
+      <!-- 请求规模与读写构成同属 summary：它失败时这一栏也清空旧数据、说明原因并给独立重试 (§6.3) -->
+      <GxAlert v-if="error" type="error" data-test="profile-error">
+        <span class="text-fg">{{ error }}</span>
+        <template #action><GxButton size="sm" @click="emit('retry')">{{ t('businessBoard.error.retry') }}</GxButton></template>
+      </GxAlert>
+      <GxSkeleton v-else-if="loading && !data" height="180px" />
+      <template v-else-if="data">
         <!-- §3.6: 1..2000 / 2001..10000 / 10001..50000 / > 50000, no-token requests counted apart -->
         <div class="space-y-2" data-test="size-buckets">
           <div v-for="b in sizes" :key="b.key" class="grid grid-cols-[72px_1fr_52px] items-center gap-2 text-caption" data-test="size-bucket">
@@ -87,7 +93,6 @@
           <p class="mt-1.5 text-caption text-fg-muted">{{ t('businessBoard.model.readWriteNote') }}</p>
         </div>
       </template>
-      <GxSkeleton v-else-if="loading" height="180px" />
       <GxEmpty v-else data-test="profile-empty">{{ t('businessBoard.empty.panel') }}</GxEmpty>
 
       <!-- 周几 & 24h（activity 面板的数据；未就绪时这里不猜 0） -->
@@ -205,12 +210,9 @@ const weekdayItems = computed<ChartPoint[]>(() =>
   (props.activity?.weekdays ?? []).map((d) => ({ label: t(`businessBoard.trends.weekday.d${d.dow}`), value: d.total_tokens }))
 )
 const hourItems = computed<ChartPoint[]>(() => (props.activity?.hours ?? []).map((h) => ({ label: String(h.hour), value: h.total_tokens })))
-/** The busiest hour the server answered (`peak_hour`); null is `—`, never 0:00 (an older server: read off the 24 buckets). */
+/** The busiest hour the server answered (`peak_hour`); null is `—`, never 0:00. */
 const peakHourText = computed(() => {
   const h = props.activity?.peak_hour
-  if (h !== undefined) return h === null ? DASH : `${String(h).padStart(2, '0')}:00`
-  const hours = props.activity?.hours ?? []
-  const best = hours.reduce<{ hour: number; requests: number } | null>((b, x) => (!b || x.requests > b.requests ? { hour: x.hour, requests: x.requests } : b), null)
-  return best && best.requests > 0 ? `${String(best.hour).padStart(2, '0')}:00` : DASH
+  return h === null || h === undefined ? DASH : `${String(h).padStart(2, '0')}:00`
 })
 </script>

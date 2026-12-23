@@ -40,16 +40,13 @@ const (
 )
 
 // businessWindow reads the window of a board read and the stretch it is compared
-// with (usage.BusinessWindow): period (month by default, never day), the date
-// that period holds, or start_time/end_time for a custom window, in timezone.
-//
-// The snapshot instant is cut to the minute: a running period is aggregated to
-// it and the answer states it (window.effective_end), so two reads of the same
-// window share one cache entry instead of differing by the microsecond.
-func businessWindow(c *gin.Context) (usage.BusinessWindow, *time.Location, bool) {
+// with: period (month by default, never day), the date that period holds, or
+// start_time/end_time for a custom window, in timezone. The calendar bounds are
+// computed here, the cut of a running period in usage.BusinessWindowOf.
+func businessWindow(c *gin.Context) (usage.BusinessWindow, bool) {
 	loc, ok := strictLocation(c)
 	if !ok {
-		return usage.BusinessWindow{}, nil, false
+		return usage.BusinessWindow{}, false
 	}
 	period := strings.TrimSpace(c.Query("period"))
 	switch period {
@@ -60,18 +57,18 @@ func businessWindow(c *gin.Context) (usage.BusinessWindow, *time.Location, bool)
 		// day is refused on purpose, unlike the pivot: this board answers a
 		// period and the same stretch of the one before it.
 		failReason(c, http.StatusBadRequest, ReasonInvalidRequest, "invalid period")
-		return usage.BusinessWindow{}, nil, false
+		return usage.BusinessWindow{}, false
 	}
 	var w usage.PivotWindow
 	if period == businessPeriodCustom {
 		start, end, _, ok := dashboardRange(c)
 		if !ok {
-			return usage.BusinessWindow{}, nil, false
+			return usage.BusinessWindow{}, false
 		}
 		custom, err := usage.CustomWindow(start, end)
 		if err != nil {
 			fail(c, err, nil)
-			return usage.BusinessWindow{}, nil, false
+			return usage.BusinessWindow{}, false
 		}
 		w = custom
 	} else {
@@ -80,62 +77,22 @@ func businessWindow(c *gin.Context) (usage.BusinessWindow, *time.Location, bool)
 			var err error
 			if anchor, err = time.ParseInLocation("2006-01-02", raw, loc); err != nil {
 				failReason(c, http.StatusBadRequest, ReasonInvalidRequest, "invalid date")
-				return usage.BusinessWindow{}, nil, false
+				return usage.BusinessWindow{}, false
 			}
 		}
 		calendar, err := usage.PeriodWindow(period, anchor, loc)
 		if err != nil {
 			fail(c, err, nil)
-			return usage.BusinessWindow{}, nil, false
+			return usage.BusinessWindow{}, false
 		}
 		w = calendar
 	}
-	now := time.Now().In(loc)
-	// A window that has not begun has nothing to compare: the board never
-	// guesses, it refuses.
-	if !now.After(w.Start) {
-		fail(c, usage.ErrInvalidRange, nil)
-		return usage.BusinessWindow{}, nil, false
+	bw, err := usage.BusinessWindowOf(w.Period, w.Start, w.End, w.PrevStart, w.PrevEnd, time.Now(), loc)
+	if err != nil {
+		fail(c, err, nil)
+		return usage.BusinessWindow{}, false
 	}
-	if w.End.Sub(w.Start) > usage.MaxRange || w.PrevEnd.Sub(w.PrevStart) > usage.MaxRange {
-		fail(c, usage.ErrRangeTooLarge, nil)
-		return usage.BusinessWindow{}, nil, false
-	}
-	// A running period is cut to the minute, not to the microsecond: the
-	// snapshot instant is part of the window and of its cache key, and two reads
-	// of the same window must share one answer.
-	snapshot := now.Truncate(time.Minute)
-	if !snapshot.After(w.Start) { // the window began within this minute
-		snapshot = now
-	}
-	bw := usage.BusinessWindow{
-		Period: w.Period, Start: w.Start, End: w.End,
-		PrevStart: w.PrevStart, PrevEnd: w.PrevEnd, Loc: loc,
-		IsPartial: w.End.After(now),
-	}
-	bw.EffectiveEnd, bw.PrevEffectiveEnd = w.End, w.PrevEnd
-	if bw.IsPartial {
-		bw.EffectiveEnd = snapshot
-		// The comparison is the elapsed stretch, not the whole period; the
-		// previous period may be shorter (28 days against the 30th day).
-		if cut := w.PrevStart.Add(bw.EffectiveEnd.Sub(w.Start)); cut.Before(w.PrevEnd) {
-			bw.PrevEffectiveEnd = cut
-		}
-	}
-	bw.ElapsedDays = businessElapsedDays(bw.Start, bw.EffectiveEnd, loc)
-	return bw, loc, true
-}
-
-// businessElapsedDays counts the natural days of loc that [start, end) has
-// begun, the day of start included: the denominator of the daily average, and
-// the number of daily buckets the activity answer fills.
-func businessElapsedDays(start, end time.Time, loc *time.Location) int {
-	year, month, day := start.In(loc).Date()
-	days := 0
-	for d := time.Date(year, month, day, 0, 0, 0, 0, loc); d.Before(end.In(loc)); d = d.AddDate(0, 0, 1) {
-		days++
-	}
-	return days
+	return bw, true
 }
 
 // businessCacheKey is the cache key of a platform answer: every input of it,
@@ -217,7 +174,7 @@ func businessLimit(c *gin.Context, name string) (int, bool) {
 }
 
 func (a *API) businessSummary(c *gin.Context) {
-	w, _, ok := businessWindow(c)
+	w, ok := businessWindow(c)
 	if !ok {
 		return
 	}
@@ -227,7 +184,7 @@ func (a *API) businessSummary(c *gin.Context) {
 }
 
 func (a *API) businessActivity(c *gin.Context) {
-	w, _, ok := businessWindow(c)
+	w, ok := businessWindow(c)
 	if !ok {
 		return
 	}
@@ -237,12 +194,18 @@ func (a *API) businessActivity(c *gin.Context) {
 }
 
 func (a *API) businessRankings(c *gin.Context) {
-	w, _, ok := businessWindow(c)
+	w, ok := businessWindow(c)
 	if !ok {
 		return
 	}
 	q, ok := businessRankingsQuery(c)
 	if !ok {
+		return
+	}
+	// The key is built from the values the read will see: the defaults the
+	// query leaves empty are filled in before it is keyed.
+	if err := q.Normalize(); err != nil {
+		fail(c, err, nil)
 		return
 	}
 	key := businessCacheKey("rankings", w, q.DeptSort, q.KeyMode, q.DeptLimit, q.KeyLimit, q.UserLimit, q.Q)
@@ -256,7 +219,7 @@ func (a *API) teamBusinessSummary(c *gin.Context) {
 	if !ok {
 		return
 	}
-	w, _, ok := businessWindow(c)
+	w, ok := businessWindow(c)
 	if !ok {
 		return
 	}
@@ -273,7 +236,7 @@ func (a *API) teamBusinessActivity(c *gin.Context) {
 	if !ok {
 		return
 	}
-	w, _, ok := businessWindow(c)
+	w, ok := businessWindow(c)
 	if !ok {
 		return
 	}
@@ -290,7 +253,7 @@ func (a *API) teamBusinessRankings(c *gin.Context) {
 	if !ok {
 		return
 	}
-	w, _, ok := businessWindow(c)
+	w, ok := businessWindow(c)
 	if !ok {
 		return
 	}

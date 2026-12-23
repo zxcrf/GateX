@@ -112,7 +112,7 @@
                     {{ keySub(row) }}
                   </span>
                 </td>
-                <td class="truncate">{{ row.owner_count > 1 ? t('businessBoard.csv.people', { n: row.owner_count }) : maskDisplayName(row.owner_name, mask) || DASH }}</td>
+                <td class="truncate">{{ row.owner_count > 1 ? t('businessBoard.csv.people', { n: row.owner_count }) : maskDisplayName(row.owner_name, mask) || maskEmail(row.owner_email, mask) || DASH }}</td>
                 <td class="truncate">{{ row.team_count > 1 ? t('businessBoard.csv.teams', { n: row.team_count }) : row.team_name || DASH }}</td>
                 <td class="text-right tabular-nums">{{ formatNumber(row.requests) }}</td>
                 <td class="text-right tabular-nums font-medium">{{ formatCompact(row.total_tokens) }}</td>
@@ -156,7 +156,7 @@ import { StackedBar } from '@/components/charts'
 import { SERIES_CLASSES } from '@/components/charts/scale'
 import { formatCompact, formatHitRate, formatMoney, formatNumber, Segmented } from '@/components/house'
 import KeyAppCell from '@/views/keys/KeyAppCell.vue'
-import { DASH, maskDisplayName, type BoardDeptSort, type BoardKeyMode, type BoardScale, type BoardTab } from '../businessBoardState'
+import { DASH, maskDisplayName, maskEmail, type BoardDeptSort, type BoardKeyMode, type BoardScale, type BoardTab } from '../businessBoardState'
 
 const props = defineProps<{
   data: BusinessRankings | null
@@ -348,10 +348,10 @@ const userRows = computed(() => {
     const ratio = row.total_tokens > 0 ? (props.scale === 'sqrt' ? Math.sqrt(row.total_tokens / max) : row.total_tokens / max) : 0
     return {
       ...row,
-      name: maskDisplayName(row.display_name, props.mask) || row.email || DASH,
+      name: maskDisplayName(row.display_name, props.mask) || maskEmail(row.email, props.mask) || DASH,
       segments,
       ratio,
-      barLabel: `${maskDisplayName(row.display_name, props.mask) || row.email || DASH} ${t('businessBoard.col.model')}`
+      barLabel: `${maskDisplayName(row.display_name, props.mask) || maskEmail(row.email, props.mask) || DASH} ${t('businessBoard.col.model')}`
     }
   })
 })

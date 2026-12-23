@@ -24,7 +24,7 @@ import type {
 import type { ErrorSummary } from '@/api/dashboardAdmin'
 import { cleanup } from '@/components/base/__tests__/real'
 import BusinessBoardView from '../BusinessBoardView.vue'
-import { $, $$, btn, captureRequests, click, mountView, setInput, spyConsole, waitFor } from '../../team/__tests__/helpers'
+import { $, $$, btn, captureRequests, click, mountView, pickSegment, setInput, spyConsole, waitFor } from '../../team/__tests__/helpers'
 
 vi.setConfig({ testTimeout: 15000 })
 
@@ -333,6 +333,36 @@ describe('业务用量看板 · 团队视图的诚实边界 (§8.2-4)', () => {
   })
 })
 
+describe('业务用量看板 · 平台管理员切到团队视图 (§3.9)', () => {
+  it('切到团队后不再请求 error-summary，页脚没有可用率与运维跳链', async () => {
+    // The team read is its own window (truncated at another instant): if the availability followed the role rather than
+    // the view, that second window would be a second question to the error summary.
+    api.summary
+      .mockResolvedValueOnce(summaryOf())
+      .mockResolvedValueOnce(summaryOf({ window: { ...WINDOW, effective_end: '2026-11-16T02:00:00+08:00', prev_effective_end: '2026-10-16T02:00:00+08:00' } }))
+    await mount()
+    await waitFor(() => !!$('[data-test=health-availability]'))
+    expect(errApi.getErrorSummary).toHaveBeenCalledTimes(1)
+
+    // The scope is part of the address: from the switch on, the platform administrator reads one team.
+    await pickSegment('board-scope', '团队')
+    await waitFor(() => api.summary.mock.calls.length === 2)
+    await flushPromises()
+
+    expect(api.summary.mock.calls[1][1]).toEqual({ platform: false, teamId: 1, subtree: true })
+    // The availability is of the platform view alone: it is neither asked again nor kept from the platform read.
+    expect(errApi.getErrorSummary).toHaveBeenCalledTimes(1)
+    expect($('[data-test=health-availability]')).toBeNull()
+    expect($('[data-test=health-ops]')).toBeNull()
+    const footer = text('[data-test=board-footer]')
+    expect(footer).not.toContain('可用率')
+    expect(footer).toContain('平均响应')
+    // The scope switch itself is still the role's (the administrator may go back to the platform).
+    expect($('[data-test=board-scope]')).not.toBeNull()
+    expect($('#board-team')).not.toBeNull()
+  })
+})
+
 describe('业务用量看板 · 单一面板失败隔离 (§8.2-5)', () => {
   it('activity 503 只清空趋势卡并给独立重试，KPI 与三榜照常', async () => {
     api.activity.mockRejectedValueOnce({ status: 503, reason: 'GATEX_USAGE_QUERY_TIMEOUT' })
@@ -348,6 +378,23 @@ describe('业务用量看板 · 单一面板失败隔离 (§8.2-5)', () => {
     expect(api.activity).toHaveBeenCalledTimes(2)
     expect(api.summary).toHaveBeenCalledTimes(1)
     expect($('[data-test=trend-tokens-error]')).toBeNull()
+  })
+})
+
+describe('业务用量看板 · summary 失败时两栏都可重试 (§6.3)', () => {
+  it('请求规模与读写构成清空旧数据并给出错误与独立重试', async () => {
+    api.summary.mockRejectedValueOnce({ status: 503, reason: 'GATEX_USAGE_QUERY_TIMEOUT' })
+    await mount()
+    await waitFor(() => !!$('[data-test=profile-error]'))
+    expect(text('[data-test=profile-error]')).toContain('查询超时')
+    expect($('[data-test=size-buckets]')).toBeNull()
+    expect(text('[data-test=model-error]')).toContain('查询超时')
+
+    // 右栏的重试重读 summary，成功后两栏一起回来。
+    click($('[data-test=profile-error] button'))
+    await waitFor(() => !!$('[data-test=size-buckets]'))
+    expect(api.summary).toHaveBeenCalledTimes(2)
+    expect($('[data-test=profile-error]')).toBeNull()
   })
 })
 
@@ -396,6 +443,42 @@ describe('业务用量看板 · 姓名脱敏 (§8.2-7)', () => {
     expect(csv).toContain('张*丰')
     expect(csv).not.toContain('张三丰')
   })
+
+  it('没有姓名的账号以脱敏邮箱出现，页面与 CSV 都没有明文地址', async () => {
+    const blobs: Blob[] = []
+    URL.createObjectURL = vi.fn((b: Blob) => (blobs.push(b), 'blob:mock')) as never
+    api.rankings.mockResolvedValue(
+      rankingsOf({
+        keys: {
+          ...KEYS,
+          items: [{ ...KEYS.items[0], key_name: 'nameless-main', key_names: ['nameless-main'], owner_name: '', owner_email: 'owner-alone@gatex.dev' }]
+        },
+        users: { ...USERS, total_users: 1, items: [{ ...USERS.items[0], display_name: '', email: 'noname@gatex.dev' }] }
+      })
+    )
+    await mount(monthUrl('&tab=user&mask=1'))
+    await waitFor(() => !!$('[data-test=user-row]'))
+    expect(text('[data-test=user-row]')).toContain('n****e@gatex.dev')
+    expect(text('[data-test=board-rankings]')).not.toContain('noname@gatex.dev')
+
+    click($('[data-test=board-export]'))
+    await waitFor(() => blobs.length > 0)
+    const csv = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(String(reader.result))
+      reader.onerror = () => reject(reader.error)
+      reader.readAsText(blobs[0])
+    })
+    expect(csv).toContain('n****e@gatex.dev')
+    expect(csv).not.toContain('noname@gatex.dev')
+    expect(csv).not.toContain('owner-alone@gatex.dev')
+
+    // The owner column of the key ranking falls back to the masked address too.
+    await pickSegment('board-tabs', '应用 / API Key 排行')
+    await waitFor(() => !!$('[data-test=key-table]'))
+    expect(text('[data-test=key-row]')).toContain(`o${'*'.repeat(9)}e@gatex.dev`)
+    expect(text('[data-test=board-rankings]')).not.toContain('owner-alone@gatex.dev')
+  })
 })
 
 describe('业务用量看板 · 两个复用口径 (§8.2-8)', () => {
@@ -412,6 +495,41 @@ describe('业务用量看板 · 两个复用口径 (§8.2-8)', () => {
     // The three parts of 总 Token sum to 100% (44.3 + 49.4 + 6.3).
     expect(readWrite).toContain('6.3%')
     expect(readWrite).toContain('占总 Token 比例')
+  })
+})
+
+describe('业务用量看板 · 峰值取自服务端 peak_date (§6.2)', () => {
+  it('有请求但全为零 Token 的窗口没有峰值（—），不伪造第 1 天', async () => {
+    api.activity.mockResolvedValue(
+      activityOf({
+        daily: [
+          { date: '2026-11-01', requests: 10, total_tokens: 0, cost: 0, dau: 2 },
+          { date: '2026-11-02', requests: 5, total_tokens: 0, cost: 0, dau: 1 }
+        ],
+        peak_dau: 2,
+        peak_date: null
+      })
+    )
+    await mount()
+    await waitFor(() => !!$('[data-test=trend-tokens] [data-test=card-subtitle]'))
+    const subtitle = text('[data-test=trend-tokens] [data-test=card-subtitle]')
+    expect(subtitle).toContain('峰值 —')
+    expect(subtitle).not.toContain('11-01')
+  })
+
+  it('peak_date 指向的那一天给出它的 Token（不是遍历取最大日）', async () => {
+    api.activity.mockResolvedValue(activityOf({ peak_date: '2026-11-02' }))
+    await mount()
+    await waitFor(() => !!$('[data-test=trend-tokens] [data-test=card-subtitle]'))
+    expect(text('[data-test=trend-tokens] [data-test=card-subtitle]')).toContain('峰值 11-02（1.4B）')
+  })
+
+  it('peak_date 的那一天不在 daily 里时，仍显示该日期与 0', async () => {
+    api.activity.mockResolvedValue(activityOf({ peak_date: '2026-11-09' }))
+    await mount()
+    await waitFor(() => !!$('[data-test=trend-tokens] [data-test=card-subtitle]'))
+    const subtitle = text('[data-test=trend-tokens] [data-test=card-subtitle]')
+    expect(subtitle).toContain('峰值 11-09（0）')
   })
 })
 

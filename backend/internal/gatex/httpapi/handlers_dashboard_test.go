@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -130,4 +131,69 @@ func TestDashboardCacheInvalidatePrefixOnlyDropsItsPrefix(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, hit, "other prefixes keep their answers")
 	require.Equal(t, 2, v)
+}
+
+// A caller that arrives after invalidatePrefix must not join a load that began
+// before it: that load read the rows as they were, so the newcomer would be
+// handed the very answer the invalidation was meant to drop.
+func TestDashboardCacheInvalidateWhileLoadingDoesNotShareTheFlight(t *testing.T) {
+	var c dashboardCache
+	loads := 0
+	type loadResult struct {
+		v   any
+		hit bool
+		err error
+	}
+	started, blocked := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	release := func() { once.Do(func() { close(blocked) }) }
+	defer release() // a failed case must not leave the first load blocked
+
+	first := make(chan loadResult, 1)
+	go func() {
+		v, hit, err := c.get("biz:a", func() (any, error) {
+			loads++
+			close(started)
+			<-blocked
+			return "before", nil
+		})
+		first <- loadResult{v, hit, err}
+	}()
+	<-started
+
+	// The rows change while the first load is still running.
+	c.invalidatePrefix("biz:")
+
+	second := make(chan loadResult, 1)
+	go func() {
+		v, hit, err := c.get("biz:a", func() (any, error) {
+			loads++
+			return "after", nil
+		})
+		second <- loadResult{v, hit, err}
+	}()
+	var got loadResult
+	select {
+	case got = <-second:
+	case <-time.After(5 * time.Second):
+		release()
+		<-second
+		t.Fatal("the second caller joined the load that began before the invalidation")
+	}
+	require.NoError(t, got.err)
+	require.False(t, got.hit)
+	require.Equal(t, "after", got.v, "the second caller reads the new rows")
+
+	release()
+	firstGot := <-first
+	require.NoError(t, firstGot.err)
+	require.Equal(t, "before", firstGot.v)
+	require.Equal(t, 2, loads, "the second caller loaded its own answer")
+
+	// The answer of the load that began after the invalidation is the one kept:
+	// the first must not write its stale rows back over it.
+	v, hit, err := c.get("biz:a", func() (any, error) { loads++; return "third", nil })
+	require.NoError(t, err)
+	require.True(t, hit)
+	require.Equal(t, "after", v)
 }

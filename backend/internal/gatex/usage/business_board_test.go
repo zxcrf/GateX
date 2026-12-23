@@ -486,8 +486,8 @@ func TestBusinessBoardValidationAndScope(t *testing.T) {
 	require.Equal(t, usage.BusinessKeyModeKey, res.Keys.Mode)
 
 	// A team outside the actor's scope is not found, like a missing one.
-	_, err = e.svc.BusinessSummary(ctx, bizTeamScope(alpha, true), w)
-	require.Equal(t, alpha.Path, alpha.Path)
+	_, err = e.svc.BusinessSummary(ctx, usage.BusinessScope{ActorScopePath: alpha.Path, TeamID: beta.ID, Subtree: true}, w)
+	require.ErrorIs(t, err, domain.ErrNotFound)
 	_, err = e.svc.BusinessRankings(ctx, usage.BusinessScope{ActorScopePath: alpha.Path, TeamID: beta.ID, Subtree: true}, w, usage.BusinessRankingsQuery{})
 	require.ErrorIs(t, err, domain.ErrNotFound)
 	_, err = e.svc.BusinessSummary(ctx, usage.BusinessScope{ActorScopePath: alpha.Path, TeamID: 999999}, w)
@@ -1097,4 +1097,73 @@ func TestBusinessBoardJSONContract(t *testing.T) {
 	require.Equal(t, []string{"active_days", "avg_tokens_per_request", "cost", "display_name", "email",
 		"is_fallback", "member_id", "model_breakdown", "model_count", "native_user_id", "requests", "team_id",
 		"team_name", "total_tokens"}, keys(usage.BusinessUser{ModelBreakdown: []usage.BusinessModelTokens{}}))
+}
+
+// The window of a board read, computed once in the usage layer
+// (usage.BusinessWindowOf): the cut of a running period, the comparison stretch
+// that goes with it, the elapsed natural days and the refusals. No read is made.
+func TestBusinessWindowOf(t *testing.T) {
+	loc := bizLocation(t)
+	at := func(y int, m time.Month, d, h, min, s int) time.Time {
+		return time.Date(y, m, d, h, min, s, 0, loc)
+	}
+	// The 3rd of the month at 10:00: the month is running, cut to the minute,
+	// and compared with the first three days of the previous month.
+	now := at(2026, time.October, 3, 10, 0, 30)
+	month, err := usage.PeriodWindow(usage.PivotPeriodMonth, now, loc)
+	require.NoError(t, err)
+	w, err := usage.BusinessWindowOf(month.Period, month.Start, month.End, month.PrevStart, month.PrevEnd, now, loc)
+	require.NoError(t, err)
+	require.True(t, w.IsPartial)
+	require.Equal(t, 3, w.ElapsedDays)
+	require.Equal(t, at(2026, time.October, 1, 0, 0, 0), w.Start)
+	require.Equal(t, at(2026, time.October, 3, 10, 0, 0), w.EffectiveEnd, "cut to the minute")
+	require.Equal(t, at(2026, time.September, 3, 10, 0, 0), w.PrevEffectiveEnd,
+		"the comparison is the same elapsed stretch of the previous month")
+
+	// A month that ended: whole, and compared with the whole month before it.
+	last, err := usage.PeriodWindow(usage.PivotPeriodMonth, at(2026, time.September, 15, 12, 0, 0), loc)
+	require.NoError(t, err)
+	w, err = usage.BusinessWindowOf(last.Period, last.Start, last.End, last.PrevStart, last.PrevEnd, at(2026, time.October, 20, 9, 0, 0), loc)
+	require.NoError(t, err)
+	require.False(t, w.IsPartial)
+	require.Equal(t, w.End, w.EffectiveEnd)
+	require.Equal(t, w.PrevEnd, w.PrevEffectiveEnd)
+	require.Equal(t, 30, w.ElapsedDays)
+
+	// A window that has not begun has nothing to compare, and never begins at
+	// the snapshot instant itself.
+	for _, start := range []time.Time{now, now.Add(time.Hour)} {
+		_, err = usage.BusinessWindowOf("custom", start, start.Add(24*time.Hour), start.Add(-48*time.Hour), start.Add(-24*time.Hour), now, loc)
+		require.ErrorIs(t, err, usage.ErrInvalidRange, start.String())
+	}
+
+	// Both halves are bounded by usage.MaxRange.
+	_, err = usage.BusinessWindowOf("custom", now.AddDate(0, 0, -94), now,
+		now.AddDate(0, 0, -188), now.AddDate(0, 0, -94), now, loc)
+	require.ErrorIs(t, err, usage.ErrRangeTooLarge)
+
+	// The first minute of a day keeps the exact instant: a cut to 00:00:00 would
+	// leave today out of the elapsed days (and the daily average with it).
+	midnight := at(2026, time.October, 3, 0, 0, 30)
+	october, err := usage.PeriodWindow(usage.PivotPeriodMonth, midnight, loc)
+	require.NoError(t, err)
+	w, err = usage.BusinessWindowOf(october.Period, october.Start, october.End, october.PrevStart, october.PrevEnd, midnight, loc)
+	require.NoError(t, err)
+	require.Equal(t, midnight, w.EffectiveEnd, "not cut back to midnight")
+	require.Equal(t, 3, w.ElapsedDays)
+
+	// A minute later the cut is a cut again.
+	minute := at(2026, time.October, 3, 0, 1, 30)
+	w, err = usage.BusinessWindowOf(october.Period, october.Start, october.End, october.PrevStart, october.PrevEnd, minute, loc)
+	require.NoError(t, err)
+	require.Equal(t, at(2026, time.October, 3, 0, 1, 0), w.EffectiveEnd)
+	require.Equal(t, 3, w.ElapsedDays)
+
+	// No zone means UTC.
+	w, err = usage.BusinessWindowOf(last.Period, last.Start.UTC(), last.End.UTC(),
+		last.PrevStart.UTC(), last.PrevEnd.UTC(), at(2026, time.October, 20, 9, 0, 0), nil)
+	require.NoError(t, err)
+	require.Equal(t, time.UTC, w.Loc)
+	require.False(t, w.IsPartial)
 }

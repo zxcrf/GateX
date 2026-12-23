@@ -18,6 +18,7 @@ import {
   dailyAverage,
   hasCost,
   maskDisplayName,
+  maskEmail,
   presetOf,
   rankingsQuery,
   readBoardState,
@@ -343,6 +344,15 @@ describe('业务用量看板 · 姓名脱敏 (§8.2-7)', () => {
     expect(maskDisplayName('', true)).toBe('')
     expect(maskDisplayName('曾为民', false)).toBe('曾为民')
   })
+
+  it('masks the local part of an address by the same rule and keeps the domain', () => {
+    expect(maskEmail('zeng@example.com', true)).toBe('z**g@example.com')
+    expect(maskEmail('zs@example.com', true)).toBe('z*@example.com')
+    expect(maskEmail('a@example.com', true)).toBe('a*@example.com')
+    expect(maskEmail('', true)).toBe('')
+    // off, the address is shown as it is (the page and the CSV never mask in only one of them)
+    expect(maskEmail('zeng@example.com', false)).toBe('zeng@example.com')
+  })
 })
 
 describe('业务用量看板 · 速览只写事实 (§8.2-9)', () => {
@@ -420,5 +430,30 @@ describe('业务用量看板 · 导出 CSV (§8.2-7)', () => {
     expect(text).toContain(',张*,监控室,')
     expect(text).not.toContain('曾为民')
     expect(text).not.toContain('张三')
+  })
+
+  it('writes no plaintext address of a nameless account: the name column and the email column are masked', () => {
+    const nameless: BusinessRankings = {
+      ...RANKINGS,
+      keys: {
+        ...RANKINGS.keys,
+        items: [{ ...RANKINGS.keys.items[0], owner_name: '', owner_email: 'owner-alone@example.com' }]
+      },
+      users: {
+        ...RANKINGS.users,
+        total_users: 1,
+        items: [{ ...RANKINGS.users.items[0], display_name: '', email: 'noname@example.com' }]
+      }
+    }
+    const masked = boardCsv({ summary: SUMMARY, rankings: nameless, mask: true }).text
+    // local part masked by the same first-and-last rule, the domain kept
+    expect(masked).toContain('n****e@example.com')
+    expect(masked).toContain(`o${'*'.repeat(9)}e@example.com`)
+    expect(masked).not.toContain('noname@example.com')
+    expect(masked).not.toContain('owner-alone@example.com')
+    // masking off: the addresses are written as they are
+    const plain = boardCsv({ summary: SUMMARY, rankings: nameless, mask: false }).text
+    expect(plain).toContain('noname@example.com')
+    expect(plain).toContain('owner-alone@example.com')
   })
 })

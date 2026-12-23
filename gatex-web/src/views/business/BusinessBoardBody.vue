@@ -82,7 +82,7 @@
     />
 
     <BoardFooter
-      :platform="platform"
+      :platform="viewPlatform"
       :summary="summary.data"
       :errors="errors.data"
       :errors-loading="errors.loading"
@@ -148,8 +148,8 @@ import BoardTrends from './parts/BoardTrends.vue'
  * Each read is its own panel (dashboard/panel.ts runPanel): it aborts the read it replaces (a new window never mixes two),
  * keeps what it read until a refresh (a switch back asks nothing), and a failure clears that panel alone (§6.3). The
  * error summary is asked only once the summary has answered: its window ends at the snapshot the server truncated the
- * running period at. A team administrator reads their own team and asks nothing for availability (§3.9) — the response
- * of a team route carries no error log.
+ * running period at. Only the platform view asks it (§3.9) — a team view, including a platform administrator's own switch
+ * to a team, reads no error log and so shows no availability.
  */
 const { t } = useI18n()
 const route = useRoute()
@@ -172,13 +172,14 @@ const issue = computed(() => (state.value.period === 'custom' ? customWindowIssu
 
 const window = computed(() => windowParams(state.value))
 const scope = computed(() => scopeOf(state.value))
+/** The view the page reads now (the scope switch is of the address): only a platform view has an availability line. */
+const viewPlatform = computed(() => scopeOf(state.value).platform)
 /** 搜索: the rankings' `q`, of the panels only (the design keeps it out of the address). */
 const q = ref('')
 const query = computed(() => ({ ...rankingsQuery(state.value), ...(q.value.trim() ? { q: q.value.trim() } : {}) }))
 /**
- * `其他`: the i18n namespace of this page has no short word for the models folded outside the palette (`__other__`, the
- * read / write legend, the ring's remainder). The catalogue's own name for them is used; see the report (i18n is out of
- * this lane's write scope).
+ * `其他`: the word for the models folded outside the palette (`__other__`, the read / write legend, the ring's
+ * remainder) is the catalogue's own `businessBoard.model.other`.
  */
 const otherLabel = computed(() => t('businessBoard.model.other'))
 /** §3.8: money shows when either window has a charge, so the ranking column and the KPI card agree. */
@@ -231,7 +232,13 @@ async function loadRankings(): Promise<void> {
  */
 function loadErrors(): void {
   const data = summary.data
-  if (!platform.value || !data) {
+  // §3.9: a team view asks nothing for availability — a platform administrator looking at a team is a team view.
+  if (!viewPlatform.value) {
+    memo.errors.clear()
+    idlePanel(errors)
+    return
+  }
+  if (!data) {
     idlePanel(errors)
     return
   }
