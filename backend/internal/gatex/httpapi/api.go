@@ -264,6 +264,9 @@ func (a *API) Register(r gin.IRouter) {
 	mgr.GET("/teams/:id/usage/models", a.d.Heavy, a.usageModels)
 	mgr.GET("/teams/:id/usage/ranking", a.d.Heavy, a.teamRanking)
 	mgr.GET("/teams/:id/usage/pivot", a.d.Heavy, a.teamPivot)
+	mgr.GET("/teams/:id/usage/business/summary", a.d.Heavy, a.teamBusinessSummary)
+	mgr.GET("/teams/:id/usage/business/activity", a.d.Heavy, a.teamBusinessActivity)
+	mgr.GET("/teams/:id/usage/business/rankings", a.d.Heavy, a.teamBusinessRankings)
 	mgr.GET("/teams/:id/usage-records", a.d.Heavy, a.usageRecords)
 	mgr.GET("/teams/:id/usage-records/summary", a.d.Heavy, a.usageRecordsSummary)
 	mgr.GET("/usage-records/:id", a.usageRecord)
@@ -379,6 +382,11 @@ func (a *API) Register(r gin.IRouter) {
 	ad.GET("/dashboard/error-summary", a.d.Heavy, a.errorSummary)
 	ad.GET("/dashboard/ranking", a.d.Heavy, a.dashboardRanking)
 	ad.GET("/dashboard/pivot", a.d.Heavy, a.dashboardPivot)
+	// Business usage board (docs/gatex/design/business-token-board.md): the
+	// platform answers are cached under the "biz:" prefix (putKeyApp drops them).
+	ad.GET("/dashboard/business/summary", a.d.Heavy, a.businessSummary)
+	ad.GET("/dashboard/business/activity", a.d.Heavy, a.businessActivity)
+	ad.GET("/dashboard/business/rankings", a.d.Heavy, a.businessRankings)
 	ad.GET("/dashboard/users/:user_id/performance", a.d.Heavy, a.userPerformance)
 	if a.d.Live != nil {
 		// Not Heavy: a few minutes of rows and a Redis read, polled by the pages.

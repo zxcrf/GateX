@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"strings"
 	"sync"
 	"time"
 
@@ -64,4 +65,17 @@ func (c *dashboardCache) get(key string, load func() (any, error)) (v any, hit b
 		return val, nil
 	})
 	return v, false, err
+}
+
+// invalidatePrefix drops every cached answer whose key begins with prefix: the
+// rows they show changed elsewhere (a key's application name), so they are stale
+// before their TTL runs out.
+func (c *dashboardCache) invalidatePrefix(prefix string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for key := range c.items {
+		if strings.HasPrefix(key, prefix) {
+			delete(c.items, key)
+		}
+	}
 }

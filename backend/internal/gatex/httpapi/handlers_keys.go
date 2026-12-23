@@ -320,6 +320,9 @@ func (a *API) putKeyApp(c *gin.Context) {
 		fail(c, err, nil)
 		return
 	}
+	// The application name is shown by the business board's platform answers,
+	// which are cached: drop them so the new name is read at once.
+	a.dash.invalidatePrefix(businessCachePrefix)
 	response.Success(c, gin.H{"api_key_id": id, "app_name": name})
 }
 
