@@ -71,6 +71,7 @@ export default {
     tokens: '每日 Token 消耗走势',
     calls: '每日调用次数走势',
     dailyAverage: '日均（虚线）',
+    dailyAverageShort: '日均',
     peakDay: '峰值 {day}',
     dau: '每日活跃人数与活跃分档',
     peakDau: '单日峰值 {n} 人',
@@ -82,7 +83,8 @@ export default {
     weekdays: '周内分布',
     weekday: { d1: '周一', d2: '周二', d3: '周三', d4: '周四', d5: '周五', d6: '周六', d7: '周日' },
     hours: '24 小时分布',
-    peakHour: '高峰时段'
+    peakHour: '高峰时段',
+    peakHourShort: '高峰'
   },
 
   rankings: {
@@ -132,6 +134,7 @@ export default {
     reuseRate: '输入复用率',
     other: '其他模型',
     sizeTitle: '请求规模分布',
+    profileSubtitle: '单次请求 Token 分档',
     size: { light: '≤ 2K', medium: '2K–10K', heavy: '10K–50K', ultra: '＞ 50K', zero: '零 Token 请求' },
     readWriteTitle: 'Token 读写构成',
     readWrite: { newInput: '新输入内容', reuse: '复用 Token', output: '模型生成输出' },
@@ -144,8 +147,7 @@ export default {
     availability: '可用率 {rate}（不含客户端错误）',
     unavailable: '可用率暂不可用',
     response: '平均响应 {seconds}（基于 {n} 次调用）',
-    responseNone: '平均响应 —',
-    ops: '查看运维详情 →'
+    responseNone: '平均响应 —'
   },
 
   method: {

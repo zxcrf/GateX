@@ -16,7 +16,6 @@
       <GxButton v-if="platform && errorsError" size="sm" variant="link" data-test="health-retry" @click="emit('retry-health')">
         {{ t('businessBoard.error.retry') }}
       </GxButton>
-      <RouterLink v-if="platform" to="/platform/ops" class="gx-link" data-test="health-ops">{{ t('businessBoard.health.ops') }}</RouterLink>
     </div>
     <p class="leading-5" data-test="board-method">
       <span class="font-medium text-fg">{{ t('businessBoard.method.title') }}</span>{{ methodParts.join(' · ') }}

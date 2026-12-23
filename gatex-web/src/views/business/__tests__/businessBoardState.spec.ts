@@ -342,6 +342,8 @@ describe('业务用量看板 · 姓名脱敏 (§8.2-7)', () => {
     expect(maskDisplayName('张三', true)).toBe('张*')
     expect(maskDisplayName('王', true)).toBe('王*')
     expect(maskDisplayName('', true)).toBe('')
+    // A nameless account's display_name is its address (the server's fallback): the domain must stay visible.
+    expect(maskDisplayName('noname@gatex.dev', true)).toBe('n****e@gatex.dev')
     expect(maskDisplayName('曾为民', false)).toBe('曾为民')
   })
 

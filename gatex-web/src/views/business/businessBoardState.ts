@@ -187,8 +187,12 @@ export function rankingsQuery(s: Pick<BoardState, 'deptSort' | 'keyMode'>): Busi
  * one and a `*`. The page and the exported CSV both go through this, so a name is never masked in only one of them.
  */
 export function maskDisplayName(name: string, enabled: boolean): string {
-  const chars = [...String(name ?? '')]
-  if (!enabled || chars.length === 0) return chars.join('')
+  const text = String(name ?? '')
+  if (!enabled || text.length === 0) return text
+  // A nameless account falls back to its address (the server fills display_name with it): mask it as an address, so the
+  // domain stays and the hint "邮箱保留域名" holds.
+  if (text.includes('@')) return maskEmail(text, true)
+  const chars = [...text]
   if (chars.length <= 2) return `${chars[0]}*`
   return `${chars[0]}${'*'.repeat(chars.length - 2)}${chars[chars.length - 1]}`
 }

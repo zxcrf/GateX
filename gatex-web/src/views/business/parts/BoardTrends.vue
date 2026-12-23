@@ -78,7 +78,7 @@ const average = computed(() => (props.data ? dailyAverage(daily.value.reduce((s,
 const tokenSubtitle = computed(() => {
   // A window with no call says so once, under the title: a subtitle of 0 / — would only repeat it.
   if (!props.data || empty.value) return ''
-  return [`${t('businessBoard.trends.dailyAverage')} ${average.value === null ? DASH : formatCompact(average.value)}`, peakText.value, t('businessBoard.trends.elapsed', { days: props.data.window.elapsed_days })].join(' · ')
+  return [`${t('businessBoard.trends.dailyAverageShort')} ${average.value === null ? DASH : formatCompact(average.value)}`, peakText.value, t('businessBoard.trends.elapsed', { days: props.data.window.elapsed_days })].join(' · ')
 })
 const dauSubtitle = computed(() => {
   if (!props.data || empty.value) return ''
@@ -102,7 +102,8 @@ const series = computed<ChartSeries[]>(() => {
   return out
 })
 
-const dauItems = computed<ChartPoint[]>(() => daily.value.map((d) => ({ label: label(d.date), value: d.dau })))
+// Day numbers, not MM-DD: 23 slots of a month are too narrow for the full date and the row's last tick would be cut.
+const dauItems = computed<ChartPoint[]>(() => daily.value.map((d) => ({ label: String(Number(d.date.slice(8, 10))), value: d.dau })))
 
 /** §3.7: low / regular / high, with the bounds the server chose for the window's own length and each one's share. */
 const tiers = computed(() =>

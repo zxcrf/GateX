@@ -124,6 +124,12 @@
       </template>
 
       <template v-else>
+        <!-- The colour of a user row's bar is its model: name the palette here, or a reader has to hover every bar. -->
+        <div v-if="legendItems.length > 0" class="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-caption text-fg-muted" data-test="user-legend">
+          <span v-for="item in legendItems" :key="item.label" class="inline-flex items-center gap-1.5">
+            <span :class="['h-2 w-2 shrink-0 rounded-full', item.cls]" aria-hidden="true"></span>{{ item.label }}
+          </span>
+        </div>
         <ul class="space-y-2.5" data-test="user-table">
           <li v-for="(row, i) in userRows" :key="row.native_user_id" class="min-w-0" data-test="user-row">
             <div class="flex items-center justify-between gap-2">
@@ -327,6 +333,11 @@ const colourOf = (model: string): string => {
   const i = props.palette.indexOf(model)
   return SERIES_CLASSES[(i >= 0 ? i : SERIES_CLASSES.length - 1) % SERIES_CLASSES.length].bg
 }
+/** The palette named above the user rows: the models the server folded the bars into, then 其他. */
+const legendItems = computed(() => [
+  ...props.palette.map((model) => ({ label: model, cls: colourOf(model) })),
+  { label: props.otherLabel, cls: colourOf('__other__') }
+])
 const modelLabel = (model: string): string => (model === '__other__' ? props.otherLabel : model)
 
 const userRows = computed(() => {

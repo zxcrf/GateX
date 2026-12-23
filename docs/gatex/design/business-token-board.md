@@ -29,7 +29,7 @@
 | `/platform/dashboard` | SRE / 平台运维 | 延迟分位、错误分布、南向供应商账号、实时在途排障 | 本页不展示技术排障与推理性能指标 |
 | `/team/dashboard` | 团队管理员 | 单团队基础用量趋势与成员账单明细 | 本页侧重业务采用度、渗透率、读写构成与三榜联动 |
 | `/pivot` | 分析/管理员 | 自由维度交叉透视与导出 | 本页为开箱即用的运营总览工作台 |
-| `/platform/ops` | 运维管理员 | 实时监控、告警规则与事件处理 | 本页仅在平台视图底部保留一行可用率与跳链 |
+| `/platform/ops` | 运维管理员 | 实时监控、告警规则与事件处理 | 本页仅在平台视图底部保留一行可用率（不含运维跳链，避免业务视角被引向排障页） |
 | **`/business-board`（本页）** | **业务运营 / 管理员** | **业务视角采用度、部门/应用/用户排行、读写/规模/时段形态** | 严格遵循下方「明确不做清单」 |
 
 ### 1.3 明确不做清单（评审红线）
@@ -214,8 +214,8 @@ output_tokens        = output_tokens                           （前端：模�
     - `service_failed = classes.upstream + classes.upstream_429 + classes.upstream_529 + classes.platform`（即 `sla - classes.client`）
     - `denominator = totals.requests + service_failed`
     - `availability = denominator > 0 ? totals.requests / denominator : null`
-  - 当 `errors.available === false` 时显示「可用率暂不可用」，**绝不显示 `100%`**；右侧「查看运维详情 →」跳转 `/platform/ops`。
-- **团队视图**：**不请求** `error-summary`；底部仅展示 `平均响应 Xs（基于 N 次调用）`（无样本显示 `—`），**不展示**“运行平稳 / 未发生重大中断”文案，**不展示**「查看运维详情 →」链接。
+  - 当 `errors.available === false` 时显示「可用率暂不可用」，**绝不显示 `100%`**；**不提供**「查看运维详情 →」快捷链接（运维入口在侧栏「运维监控」，运营页不引导排障）。
+- **团队视图**：**不请求** `error-summary`；底部仅展示 `平均响应 Xs（基于 N 次调用）`（无样本显示 `—`），**不展示**“运行平稳 / 未发生重大中断”文案，**不展示**任何运维跳转入口。
 
 ---
 
@@ -583,7 +583,7 @@ ON CONFLICT (key) DO NOTHING;
      - 应用 / API Key：支持 `按单个 API Key` / `按应用合并`；**仅** `editable === true` 的单 Key 行渲染 `KeyAppCell.vue`（无备注），`@saved` 后清空 `rankings` 和 `summary` 的前端 memo 并重新拉取（服务端 `putKeyApp` 已清 `"biz:"` 缓存，零延迟生效）；多 Key 合并行显示 `N 个 Key · M 人 · K 个部门`，不渲染编辑按钮。
      - 活跃用户：顶部展示 `Top 5 / Top 10` 占比，支持 `均衡缩放 / 线性缩放` 与 `StackedBar`。
   6. `BoardModelAndProfile.vue`：左「模型占比环 + 明细表」（列：模型 / 调用数 / Token / 单次均耗 / **输入复用率** / 费用可选，无「适用定位」）；右「请求规模分布（`≤2K / 2K–10K / 10K–50K / ＞50K`）+ Token 读写构成三段条（`新输入内容 / 复用占比 / 模型生成输出`，精确求和 = 100%）+ 周几 & 24h」。
-  7. `BoardFooter.vue`：平台视图显示 `可用率 XX%（不含客户端错误）· 平均响应 Xs（基于 N 次调用）` + `查看运维详情 →`（`errors.available === false` 时显示「可用率暂不可用」）；团队视图**仅**显示 `平均响应 Xs（基于 N 次调用）`，不写状态结论、不渲染运维跳链。底部自动输出数据口径说明。
+  7. `BoardFooter.vue`：平台视图显示 `可用率 XX%（不含客户端错误）· 平均响应 Xs（基于 N 次调用）`（`errors.available === false` 时显示「可用率暂不可用」），**不渲染运维跳链**；团队视图**仅**显示 `平均响应 Xs（基于 N 次调用）`，不写状态结论。底部自动输出数据口径说明。
 
 ### 6.3 空态、加载、错误与 `null` 展示规范
 
@@ -653,7 +653,7 @@ ON CONFLICT (key) DO NOTHING;
 1. **进行中周期文案**：`is_partial = true` 时环比显示「较上月同期」/「较上周同期」，日均按 `elapsed_days` 显示。
 2. **零计费自适应**：`totals.cost === 0 && prev_totals.cost === 0` 时隐藏费用 KPI 卡与费用列。
 3. **可用率口径与降级**：平台视图调用 `error-summary` 必带 `start_time`、`end_time`、`timezone`、`granularity=day`；计算可用率排除 `classes.client`；`errors.available === false` 显示「可用率暂不可用」。
-4. **团队视图诚实边界**：不请求 `error-summary`，不出现可用率、“运行平稳”、“未发生重大中断”及运维详情链接；平台管理员切换到团队视图时同样按「当前视图」而非角色判断。
+4. **团队视图诚实边界**：不请求 `error-summary`，不出现可用率、“运行平稳”、“未发生重大中断”及运维入口；平台管理员切换到团队视图时同样按「当前视图」而非角色判断；平台视图也不渲染运维跳链。
 5. **单一面板失败隔离**：`activity` 返回 `503` 时展示错误与重试，不影响 `summary` 和 `rankings`。
 6. **原地编辑 `app_name` 与清缓存**：单 Key 且 `editable === true` 可打开 `KeyAppCell`，保存后清除前端 memo 并刷新 `rankings` 与 `summary`；合并多 Key 行不显示编辑按钮。
 7. **姓名脱敏**：开启后页面姓名、无显示名账号的邮箱回退，以及导出 CSV 的姓名与邮箱列均脱敏（邮箱保留域名）。
@@ -702,7 +702,7 @@ make build-gatex-web
 - [ ] 唯一在编谓词含 `status <> 'removed'`，`removed` 成员统一进入兜底；部门榜从在编团队出发 `LEFT JOIN` 用量，零用量部门进入低渗透首位。
 - [ ] `departments` 含 `totals` / `truncated` / `others`，仅无搜索时声明守恒。
 - [ ] `context_reuse_rate`（输入侧）与 `context_reuse_share`（总 Token 侧）严格区分；活跃三档覆盖 7/8/9/10/14/15 天；全零 `peak_hour` 为 `null`。
-- [ ] 平台健康度传同窗口/时区调用 `error-summary` 并排除客户端 4xx，`errors.available=false` 不显示 100%；团队视图（含平台管理员切到团队）无可用率、“运行平稳”及运维跳链。
+- [ ] 平台健康度传同窗口/时区调用 `error-summary` 并排除客户端 4xx，`errors.available=false` 不显示 100%，且不渲染运维跳链；团队视图（含平台管理员切到团队）无可用率、“运行平稳”及运维入口。
 - [ ] 姓名脱敏同时覆盖页面邮箱回退与 CSV 邮箱列；`peak_date` 全零时为 `null`、前端显示「—」。
 
 ### 前端体验与规范

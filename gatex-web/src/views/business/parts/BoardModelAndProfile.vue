@@ -54,7 +54,7 @@
     </section>
 
     <section class="min-w-0 rounded-lg border border-border bg-surface p-4 xl:col-span-5" data-test="profile-panel">
-      <CardHeader :title="t('businessBoard.model.sizeTitle')" :subtitle="t('businessBoard.model.readWriteTitle')" />
+      <CardHeader :title="t('businessBoard.model.sizeTitle')" :subtitle="t('businessBoard.model.profileSubtitle')" />
 
       <!-- 请求规模与读写构成同属 summary：它失败时这一栏也清空旧数据、说明原因并给独立重试 (§6.3) -->
       <GxAlert v-if="error" type="error" data-test="profile-error">
@@ -109,7 +109,7 @@
             <BarChart v-else :items="weekdayItems" :height="96" :tone="METRIC_COLOURS.tokens" :aria-label="t('businessBoard.trends.weekdays')" :format-value="formatCompact" :format-tick="formatCompact" />
           </div>
           <div data-test="hours">
-            <p class="gx-card-section mb-1">{{ t('businessBoard.trends.hours') }} · {{ peakHourText }}</p>
+            <p class="gx-card-section mb-1">{{ t('businessBoard.trends.hours') }} · {{ t('businessBoard.trends.peakHourShort') }} {{ peakHourText }}</p>
             <GxSkeleton v-if="activityLoading && !activity" height="96px" />
             <div v-else-if="activityError" class="flex items-center gap-2 text-caption text-fg-muted" data-test="hours-error">
               <span>{{ t('businessBoard.error.panel') }}</span>

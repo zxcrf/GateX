@@ -171,6 +171,8 @@ func BusinessWindowOf(period string, start, end, prevStart, prevEnd, now time.Ti
 	if loc == nil {
 		loc = time.UTC
 	}
+	// The instant is stated in the window's own zone, like start/end: the answer's effective_end reads +08:00 there too.
+	now = now.In(loc)
 	// A window that has not begun has nothing to compare: the board never
 	// guesses, it refuses.
 	if !now.After(start) {

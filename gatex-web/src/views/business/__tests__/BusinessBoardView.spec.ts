@@ -309,6 +309,8 @@ describe('业务用量看板 · 可用率的口径与降级 (§8.2-3)', () => {
     await waitFor(() => !!$('[data-test=health-availability]'))
     expect(text('[data-test=health-availability]')).toBe('可用率暂不可用')
     expect(text('[data-test=board-footer]')).not.toContain('100%')
+    // No 运维 shortcut: the board is the operator's page, the ops console is a menu entry of its own.
+    expect($('[data-test=health-ops]')).toBeNull()
   })
 })
 
@@ -453,13 +455,21 @@ describe('业务用量看板 · 姓名脱敏 (§8.2-7)', () => {
           ...KEYS,
           items: [{ ...KEYS.items[0], key_name: 'nameless-main', key_names: ['nameless-main'], owner_name: '', owner_email: 'owner-alone@gatex.dev' }]
         },
-        users: { ...USERS, total_users: 1, items: [{ ...USERS.items[0], display_name: '', email: 'noname@gatex.dev' }] }
+        users: { ...USERS, total_users: 2, items: [
+          { ...USERS.items[0], display_name: '', email: 'noname@gatex.dev' },
+          // The server fills a nameless account's display_name with its address: masking must read it as an address.
+          { ...USERS.items[1], native_user_id: 9999, display_name: 'boss@gatex.dev', email: 'boss@gatex.dev' }
+        ] }
       })
     )
     await mount(monthUrl('&tab=user&mask=1'))
     await waitFor(() => !!$('[data-test=user-row]'))
-    expect(text('[data-test=user-row]')).toContain('n****e@gatex.dev')
+    const users = text('[data-test=user-table]')
+    expect(users).toContain('n****e@gatex.dev')
+    expect(users).toContain('b**s@gatex.dev')
+    expect($('[data-test=user-legend]')).not.toBeNull()
     expect(text('[data-test=board-rankings]')).not.toContain('noname@gatex.dev')
+    expect(text('[data-test=board-rankings]')).not.toContain('boss@gatex.dev')
 
     click($('[data-test=board-export]'))
     await waitFor(() => blobs.length > 0)
@@ -470,7 +480,9 @@ describe('业务用量看板 · 姓名脱敏 (§8.2-7)', () => {
       reader.readAsText(blobs[0])
     })
     expect(csv).toContain('n****e@gatex.dev')
+    expect(csv).toContain('b**s@gatex.dev')
     expect(csv).not.toContain('noname@gatex.dev')
+    expect(csv).not.toContain('boss@gatex.dev')
     expect(csv).not.toContain('owner-alone@gatex.dev')
 
     // The owner column of the key ranking falls back to the masked address too.
