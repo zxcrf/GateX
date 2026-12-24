@@ -316,6 +316,58 @@ func TestBusinessBoardCacheAndKeyAppInvalidation(t *testing.T) {
 	require.Contains(t, k.call("GET", summary, k.adm, nil).raw, `"named_keys":1`)
 }
 
+// Team answers are cached under the "biz:" prefix too, scope is checked before
+// reading the cache (an out-of-scope caller still gets 404 on a warm entry),
+// platform and team-admin views keep distinct keys, and putKeyApp invalidates
+// team entries as well.
+func TestBusinessBoardTeamCacheAndScopeIsolation(t *testing.T) {
+	k := newKeysEnv(t)
+	defer k.noRawKeys()
+	acct := boardAccount(t, k)
+	at := boardAt()
+	boardUsage(t, k, acct, k.bob.NativeUserID, k.bobKey, at, 800, 100, 100)
+	// Upstream admin in alpha: platform admin sees their rows, team admin does not.
+	ops := k.createMember(k.adm, k.alpha, "ops-cache@example.com", "team_member")
+	_, err := k.db.Exec(`UPDATE gatex_gateway_users SET role = 'admin' WHERE id = $1`, ops.NativeUserID)
+	require.NoError(t, err)
+	opsKey := k.key(ops.NativeUserID, "ops cache", "active", &k.group)
+	boardUsage(t, k, acct, ops.NativeUserID, opsKey, at, 8000, 0, 2000)
+
+	win := "period=custom&" + boardRange(at)
+	teamPath := func(section string) string {
+		return fmt.Sprintf("/team/teams/%d/usage/business/%s?%s", k.alpha, section, win)
+	}
+	for _, section := range []string{"summary", "activity", "rankings"} {
+		p := teamPath(section)
+		first := k.call("GET", p, k.as, nil)
+		require.Equal(t, 200, first.Status, first.raw)
+		require.Equal(t, "miss", first.Header.Get("X-Dashboard-Cache"), section)
+		second := k.call("GET", p, k.as, nil)
+		require.Equal(t, 200, second.Status, second.raw)
+		require.Equal(t, "hit", second.Header.Get("X-Dashboard-Cache"), section)
+
+		// Out-of-scope team admin must still get 404 even when alpha's entry is warm.
+		denied := k.call("GET", p, k.cs, nil)
+		require.Equal(t, []any{404, httpapi.ReasonNotFound}, []any{denied.Status, denied.Reason}, section)
+	}
+
+	// Platform admin viewing the same team must not reuse the team admin's cache entry.
+	admTeam := k.call("GET", teamPath("summary"), k.adm, nil)
+	require.Equal(t, "miss", admTeam.Header.Get("X-Dashboard-Cache"))
+	require.EqualValues(t, 2, boardTotals(t, admTeam)["requests"])
+	require.EqualValues(t, 1, boardTotals(t, k.call("GET", teamPath("summary"), k.as, nil))["requests"])
+
+	// Default and explicit rankings query values share one normalized cache entry.
+	require.Equal(t, "hit", k.call("GET", teamPath("rankings")+"&dept_sort=tokens&key_mode=key&dept_limit=20&key_limit=20&user_limit=20", k.as, nil).Header.Get("X-Dashboard-Cache"))
+
+	// putKeyApp drops team cache entries under "biz:" too.
+	put := k.call("PUT", fmt.Sprintf("/team/keys/%d/app", k.bobKey), k.adm, map[string]string{"app_name": "team-app-1"})
+	require.Equal(t, 200, put.Status, put.raw)
+	after := k.call("GET", teamPath("rankings"), k.as, nil)
+	require.Equal(t, "miss", after.Header.Get("X-Dashboard-Cache"))
+	require.Contains(t, after.raw, `"app_name":"team-app-1"`)
+}
+
 // A team view hides the upstream administrators' usage; the platform view does
 // not. Both read the same rows.
 func TestBusinessBoardTeamViewHidesUpstreamAdmins(t *testing.T) {

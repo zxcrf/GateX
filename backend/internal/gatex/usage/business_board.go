@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math/bits"
 	"sort"
 	"strconv"
 	"strings"
@@ -43,17 +44,24 @@ import (
 //
 // Reads (scans of the window's usage_logs; every answer is one read-only
 // snapshot, and nothing else touches usage_logs):
-//   - BusinessSummary: three — the totals with the size buckets, the comparison
-//     window's totals, and the models — plus one read of the keys and
-//     applications of the window and one of the member rows (adoption).
-//   - BusinessActivity: one — the daily, weekday, hour and per-account grouping
-//     sets of a single statement — plus one read of the member rows (the
-//     account set's days are filtered to the onboarded members in Go).
-//   - BusinessRankings: two — per account and model (the department roll-up,
-//     its totals, the user ranking and the top 5 / top 10), and per key and
-//     model (the key/application rows, their model split and the model palette)
-//     — plus small reads that never touch usage_logs: the member rows, the keys'
-//     labels, and the addresses of the accounts without a member row.
+//   - BusinessSummary: one pure-HashAggregate scan of the current window
+//     (GROUPING SETS over model, user_id and api_key_id; zero COUNT(DISTINCT))
+//     plus one plain aggregate of the comparison window, one read of the member
+//     rows and one lookup of gatex_api_key_apps by active key ids.
+//   - BusinessActivity: two simple single-GROUP BY scans (zero COUNT(DISTINCT)
+//     and zero multi-set Sort): date_trunc('hour', created_at AT TIME ZONE $tz)
+//     for daily, weekday and 24-hour rollups, plus GROUP BY user_id with two
+//     62-bit BIT_OR day bitmasks for exact per-user active days and per-day DAU,
+//     plus one read of the member rows.
+//   - BusinessRankings: one pure-HashAggregate scan over base columns
+//     (GROUPING SETS over (user_id, model) and (api_key_id, model)) using the
+//     same 124-bit BIT_OR day bitmasks for exact per-user active days (zero
+//     COUNT(DISTINCT), zero Sort), plus small reads of the team tree, member
+//     rows, api_keys and fallback user emails.
+//
+// For team scopes, usage_logs is filtered by a pre-resolved sorted slice of
+// member native_user_ids (ul.user_id = ANY($3::bigint[])) rather than a
+// correlated subquery or admin anti-join, enabling idx_usage_logs_user_created.
 
 // Business board constants: the accepted department sorts and key modes, the
 // limits, and the folding of a model breakdown.
@@ -582,6 +590,14 @@ func (s *Service) businessScope(ctx context.Context, sc BusinessScope) (*busines
 	return &businessScope{platform: sc.Platform, team: team, subtree: sc.Subtree}, nil
 }
 
+// CheckBusinessScope verifies that sc.TeamID exists and lies within
+// sc.ActorScopePath (returning domain.ErrNotFound otherwise). Handlers call
+// this before looking up the shared dashboard cache.
+func (s *Service) CheckBusinessScope(ctx context.Context, sc BusinessScope) error {
+	_, err := s.businessScope(ctx, sc)
+	return err
+}
+
 // memberCond is the team condition over gatex_members m joined to gatex_teams t
 // ("" for the platform view); its values are parameters.
 func (b *businessScope) memberCond(param func(any) string) string {
@@ -594,25 +610,42 @@ func (b *businessScope) memberCond(param func(any) string) string {
 	return `m.team_id = ` + param(b.team.ID)
 }
 
-// usageCond is the predicate over usage_logs ul that limits the rows to the
-// scope: the users holding a member row (of any state) of the team(s), and for
-// every caller but the platform administrator no upstream admin's rows.
-func (b *businessScope) usageCond(param func(any) string) string {
-	var conds []string
-	if b.team != nil {
-		var team string
-		if b.subtree {
-			team = `bt.path LIKE ` + param(likeEscape(b.team.Path)) + ` || '%'`
-		} else {
-			team = `bm.team_id = ` + param(b.team.ID)
+// businessScopeUserIDs collects the deduplicated, sorted native user ids of a
+// team scope from its member rows (including removed/deleted rows), excluding
+// upstream administrators for non-platform callers. Returns nil for the
+// platform-wide view (no team filter).
+func businessScopeUserIDs(bs *businessScope, memberList []*businessMember) []int64 {
+	if bs.team == nil {
+		return nil
+	}
+	seen := make(map[int64]struct{}, len(memberList))
+	ids := make([]int64, 0, len(memberList))
+	for _, m := range memberList {
+		if !bs.platform && m.isAdmin {
+			continue
 		}
-		conds = append(conds, `ul.user_id IN (SELECT bm.native_user_id FROM gatex_members bm
-  JOIN gatex_teams bt ON bt.id = bm.team_id WHERE `+team+`)`)
+		if _, dup := seen[m.nativeUserID]; dup {
+			continue
+		}
+		seen[m.nativeUserID] = struct{}{}
+		ids = append(ids, m.nativeUserID)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	return ids
+}
+
+// usageCondFor is the predicate over usage_logs ul that limits the rows to the
+// scope: for team scopes it filters by the pre-resolved member native user ids
+// (avoiding a subquery and admin anti-join so idx_usage_logs_user_created can
+// be used); for platform-wide non-platform callers it keeps the admin filter.
+func (b *businessScope) usageCondFor(param func(any) string, userIDs []int64) string {
+	if b.team != nil {
+		return `ul.user_id = ANY(` + param(pq.Array(userIDs)) + `::bigint[])`
 	}
 	if !b.platform {
-		conds = append(conds, businessNotAdminOfUsage)
+		return businessNotAdminOfUsage
 	}
-	return strings.Join(conds, " AND ")
+	return ""
 }
 
 // listedCond is the onboarded-member predicate over m and t, with the upstream
@@ -637,9 +670,6 @@ const businessNotAdmin = `NOT EXISTS (SELECT 1 FROM gatex_gateway_users ua WHERE
 // reads that join no member row.
 const businessNotAdminOfUsage = `NOT EXISTS (SELECT 1 FROM gatex_gateway_users ua WHERE ua.id = ul.user_id AND ua.role = 'admin')`
 
-// businessAppName is the application name of a key, trimmed; empty when unnamed.
-const businessAppName = `COALESCE(btrim(ka.app_name), '')`
-
 // businessWindowCond is the window predicate over usage_logs ul: $1 start
 // (inclusive), $2 end (exclusive).
 const businessWindowCond = `ul.created_at >= $1 AND ul.created_at < $2`
@@ -652,6 +682,17 @@ const businessTokenSum = `COALESCE(SUM(ul.input_tokens + ul.output_tokens + ul.c
 
 // businessCostSum follows upstream's success filter (actual_cost > 0).
 const businessCostSum = `COALESCE(SUM(ul.actual_cost) FILTER (WHERE ul.actual_cost > 0), 0)`
+
+// businessDayBitmasks returns the two SQL BIT_OR expressions encoding which
+// calendar days (offset 0..123 from startDate in loc) each group was active on.
+// Using bits 0..61 per signed bigint avoids sign-bit shift overflow and covers
+// well beyond MaxRange (93 days), while AT TIME ZONE keeps DST exact.
+func businessDayBitmasks(tzParam, startDateParam string) (string, string) {
+	diff := `((ul.created_at AT TIME ZONE ` + tzParam + `)::date - ` + startDateParam + `::date)`
+	m0 := `COALESCE(BIT_OR(1::bigint << ` + diff + `) FILTER (WHERE ` + diff + ` >= 0 AND ` + diff + ` < 62), 0)`
+	m1 := `COALESCE(BIT_OR(1::bigint << (` + diff + ` - 62)) FILTER (WHERE ` + diff + ` >= 62 AND ` + diff + ` < 124), 0)`
+	return m0, m1
+}
 
 // businessWhere joins the non-empty predicates into a WHERE clause.
 func businessWhere(conds ...string) string {
@@ -702,19 +743,46 @@ func (s *Service) BusinessSummary(ctx context.Context, sc BusinessScope, w Busin
 		Models:     []BusinessModelRow{},
 	}
 	err = s.readTx(ctx, DashboardQueryTimeout, func(ctx context.Context, tx *sql.Tx) error {
-		if err := businessSummaryTotals(ctx, tx, bs, w, res); err != nil {
+		_, memberList, err := businessMemberRows(ctx, tx, bs)
+		if err != nil {
 			return err
 		}
-		if err := businessSummaryPrevTotals(ctx, tx, bs, w, res); err != nil {
+		listedUsers := make(map[int64]struct{}, len(memberList))
+		for _, m := range memberList {
+			if m.listed {
+				listedUsers[m.nativeUserID] = struct{}{}
+			}
+		}
+		res.Adoption.TotalMembers = int64(len(listedUsers))
+
+		scopeUserIDs := businessScopeUserIDs(bs, memberList)
+		if bs.team != nil && len(scopeUserIDs) == 0 {
+			return nil
+		}
+		activeUsers, activeKeyIDs, err := businessSummaryCurrent(ctx, tx, bs, scopeUserIDs, w, res)
+		if err != nil {
 			return err
 		}
-		if err := businessSummaryModels(ctx, tx, bs, w, res); err != nil {
-			return err
+		activeListed := make(map[int64]struct{}, len(activeUsers))
+		coveredTeams := make(map[int64]struct{})
+		for _, m := range memberList {
+			if !m.listed {
+				continue
+			}
+			if _, ok := activeUsers[m.nativeUserID]; !ok {
+				continue
+			}
+			activeListed[m.nativeUserID] = struct{}{}
+			coveredTeams[m.teamID] = struct{}{}
 		}
-		if err := businessSummaryAdoption(ctx, tx, bs, w, res); err != nil {
-			return err
+		res.Adoption.ActiveMembers = int64(len(activeListed))
+		res.Adoption.CoveredTeams = int64(len(coveredTeams))
+		if len(activeKeyIDs) > 0 {
+			if err := businessSummaryKeysApps(ctx, tx, activeKeyIDs, res); err != nil {
+				return err
+			}
 		}
-		return businessSummaryKeysApps(ctx, tx, bs, w, res)
+		return businessSummaryPrevTotals(ctx, tx, bs, scopeUserIDs, w, res)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("gatex usage: business summary: %w", err)
@@ -740,116 +808,137 @@ func (t *BusinessTotals) finish() {
 	t.OutputShare = businessShare(t.OutputTokens, t.TotalTokens)
 }
 
-// businessSummaryTotals reads the window's sums, the size buckets and the
-// distinct accounts and keys in one scan.
-func businessSummaryTotals(ctx context.Context, tx *sql.Tx, bs *businessScope, w BusinessWindow, res *BusinessSummaryResult) error {
+// businessSummaryCurrent reads the current window's totals, size buckets,
+// models, active users and active keys in ONE pure-HashAggregate scan (no
+// COUNT(DISTINCT) sorts).
+func businessSummaryCurrent(ctx context.Context, tx *sql.Tx, bs *businessScope, scopeUserIDs []int64, w BusinessWindow, res *BusinessSummaryResult) (map[int64]struct{}, []int64, error) {
 	a := newSQLArgs(w.Start, w.effectiveEnd())
-	cond := businessWhere(businessWindowCond, bs.usageCond(a.param))
-	var (
-		in, cacheCreation, cacheRead, out int64
-		avgDuration                       sql.NullFloat64
-	)
-	query := `SELECT COUNT(*),
-       COALESCE(SUM(ul.input_tokens), 0), COALESCE(SUM(ul.cache_creation_tokens), 0),
-       COALESCE(SUM(ul.cache_read_tokens), 0), COALESCE(SUM(ul.output_tokens), 0),
+	cond := businessWhere(businessWindowCond, bs.usageCondFor(a.param, scopeUserIDs))
+	query := `SELECT GROUPING(ul.model, ul.user_id, ul.api_key_id),
+       ul.model,
+       ul.user_id,
+       ul.api_key_id,
+       COUNT(*),
+       COALESCE(SUM(ul.input_tokens), 0),
+       COALESCE(SUM(ul.cache_creation_tokens), 0),
+       COALESCE(SUM(ul.cache_read_tokens), 0),
+       COALESCE(SUM(ul.output_tokens), 0),
        ` + businessCostSum + `,
-       AVG(ul.duration_ms) FILTER (WHERE ul.duration_ms > 0),
+       COALESCE(SUM(ul.duration_ms::bigint) FILTER (WHERE ul.duration_ms > 0), 0),
        COUNT(*) FILTER (WHERE ul.duration_ms > 0),
        COUNT(*) FILTER (WHERE ` + businessTokenOf + ` BETWEEN 1 AND 2000),
        COUNT(*) FILTER (WHERE ` + businessTokenOf + ` BETWEEN 2001 AND 10000),
        COUNT(*) FILTER (WHERE ` + businessTokenOf + ` BETWEEN 10001 AND 50000),
        COUNT(*) FILTER (WHERE ` + businessTokenOf + ` > 50000),
-       COUNT(*) FILTER (WHERE ` + businessTokenOf + ` = 0),
-       COUNT(DISTINCT ul.user_id), COUNT(DISTINCT ul.api_key_id)
-FROM usage_logs ul` + cond
+       COUNT(*) FILTER (WHERE ` + businessTokenOf + ` = 0)
+FROM usage_logs ul` + cond + `
+GROUP BY GROUPING SETS ((ul.model), (ul.user_id), (ul.api_key_id))`
+	var (
+		totalIn, totalCacheCreation, totalCacheRead, totalOut int64
+		totalDurSum, totalDurCnt                              int64
+	)
+	activeUsers := map[int64]struct{}{}
+	var activeKeyIDs []int64
 	b := &res.RequestSizeBuckets
-	if err := tx.QueryRowContext(ctx, query, a.args...).Scan(&res.Totals.Requests, &in, &cacheCreation, &cacheRead, &out,
-		&res.Totals.Cost, &avgDuration, &res.Totals.DurationSampleCount,
-		&b.Light, &b.Medium, &b.Heavy, &b.Ultra, &b.ZeroTokenRequests,
-		&res.Adoption.ActiveUsersTotal, &res.Adoption.ActiveKeys); err != nil {
-		return err
-	}
 	t := &res.Totals
-	t.NewInputTokens = in + cacheCreation
-	t.ContextReuseTokens = cacheRead
-	t.OutputTokens = out
-	t.TotalTokens = in + cacheCreation + cacheRead + out
-	if avgDuration.Valid {
-		v := avgDuration.Float64
-		t.AvgDurationMs = &v
+	err := eachRow(ctx, tx, func(rows *sql.Rows) error {
+		var (
+			gid                                int
+			model                              sql.NullString
+			uid, kid                           sql.NullInt64
+			reqs                               int64
+			in, cacheCreation, cacheRead, out  int64
+			cost                               float64
+			durSum, durCnt                     int64
+			light, medium, heavy, ultra, zeros int64
+		)
+		if err := rows.Scan(&gid, &model, &uid, &kid, &reqs, &in, &cacheCreation, &cacheRead, &out,
+			&cost, &durSum, &durCnt, &light, &medium, &heavy, &ultra, &zeros); err != nil {
+			return err
+		}
+		switch gid {
+		case 3: // 0b011: (ul.model)
+			row := BusinessModelRow{
+				Model:       model.String,
+				Requests:    reqs,
+				TotalTokens: in + cacheCreation + cacheRead + out,
+				Cost:        cost,
+			}
+			row.ContextReuseRate = businessRatio(cacheRead, in+cacheCreation+cacheRead)
+			row.AvgTokensPerRequest = businessRatio(row.TotalTokens, row.Requests)
+			if durCnt > 0 {
+				avg := float64(durSum) / float64(durCnt)
+				row.AvgDurationMs = &avg
+			}
+			res.Models = append(res.Models, row)
+			t.Requests += reqs
+			totalIn += in
+			totalCacheCreation += cacheCreation
+			totalCacheRead += cacheRead
+			totalOut += out
+			t.Cost += cost
+			totalDurSum += durSum
+			totalDurCnt += durCnt
+			b.Light += light
+			b.Medium += medium
+			b.Heavy += heavy
+			b.Ultra += ultra
+			b.ZeroTokenRequests += zeros
+		case 5: // 0b101: (ul.user_id)
+			if uid.Valid {
+				activeUsers[uid.Int64] = struct{}{}
+			}
+		case 6: // 0b110: (ul.api_key_id)
+			if kid.Valid {
+				activeKeyIDs = append(activeKeyIDs, kid.Int64)
+			}
+		}
+		return nil
+	}, query, a.args...)
+	if err != nil {
+		return nil, nil, err
 	}
-	return nil
+	sort.Slice(res.Models, func(i, j int) bool {
+		if res.Models[i].TotalTokens != res.Models[j].TotalTokens {
+			return res.Models[i].TotalTokens > res.Models[j].TotalTokens
+		}
+		if res.Models[i].Requests != res.Models[j].Requests {
+			return res.Models[i].Requests > res.Models[j].Requests
+		}
+		return res.Models[i].Model < res.Models[j].Model
+	})
+	t.NewInputTokens = totalIn + totalCacheCreation
+	t.ContextReuseTokens = totalCacheRead
+	t.OutputTokens = totalOut
+	t.TotalTokens = totalIn + totalCacheCreation + totalCacheRead + totalOut
+	t.DurationSampleCount = totalDurCnt
+	if totalDurCnt > 0 {
+		avg := float64(totalDurSum) / float64(totalDurCnt)
+		t.AvgDurationMs = &avg
+	}
+	res.Adoption.ActiveUsersTotal = int64(len(activeUsers))
+	res.Adoption.ActiveKeys = int64(len(activeKeyIDs))
+	return activeUsers, activeKeyIDs, nil
 }
 
 // businessSummaryPrevTotals reads the comparison window's sums.
-func businessSummaryPrevTotals(ctx context.Context, tx *sql.Tx, bs *businessScope, w BusinessWindow, res *BusinessSummaryResult) error {
+func businessSummaryPrevTotals(ctx context.Context, tx *sql.Tx, bs *businessScope, scopeUserIDs []int64, w BusinessWindow, res *BusinessSummaryResult) error {
 	a := newSQLArgs(w.PrevStart, w.prevEffectiveEnd())
-	cond := businessWhere(businessWindowCond, bs.usageCond(a.param))
+	cond := businessWhere(businessWindowCond, bs.usageCondFor(a.param, scopeUserIDs))
 	query := `SELECT COUNT(*), ` + businessTokenSum + `, ` + businessCostSum + `
 FROM usage_logs ul` + cond
 	p := &res.PrevTotals
 	return tx.QueryRowContext(ctx, query, a.args...).Scan(&p.Requests, &p.TotalTokens, &p.Cost)
 }
 
-// businessSummaryModels reads the window's per-model sums.
-func businessSummaryModels(ctx context.Context, tx *sql.Tx, bs *businessScope, w BusinessWindow, res *BusinessSummaryResult) error {
-	a := newSQLArgs(w.Start, w.effectiveEnd())
-	cond := businessWhere(businessWindowCond, bs.usageCond(a.param))
-	query := `SELECT ul.model, COUNT(*), ` + businessTokenSum + `,
-       COALESCE(SUM(ul.input_tokens), 0), COALESCE(SUM(ul.cache_creation_tokens), 0), COALESCE(SUM(ul.cache_read_tokens), 0),
-       ` + businessCostSum + `,
-       AVG(ul.duration_ms) FILTER (WHERE ul.duration_ms > 0)
-FROM usage_logs ul` + cond + `
-GROUP BY ul.model
-ORDER BY 3 DESC, 2 DESC, ul.model ASC`
-	return eachRow(ctx, tx, func(rows *sql.Rows) error {
-		var (
-			m                 BusinessModelRow
-			in, cacheCreation int64
-			cacheRead         int64
-			avgDuration       sql.NullFloat64
-		)
-		if err := rows.Scan(&m.Model, &m.Requests, &m.TotalTokens, &in, &cacheCreation, &cacheRead,
-			&m.Cost, &avgDuration); err != nil {
-			return err
-		}
-		m.ContextReuseRate = businessRatio(cacheRead, in+cacheCreation+cacheRead)
-		m.AvgTokensPerRequest = businessRatio(m.TotalTokens, m.Requests)
-		if avgDuration.Valid {
-			v := avgDuration.Float64
-			m.AvgDurationMs = &v
-		}
-		res.Models = append(res.Models, m)
-		return nil
-	}, query, a.args...)
-}
-
-// businessSummaryAdoption reads the onboarded member figures: how many there
-// are, how many were active, and in how many teams.
-func businessSummaryAdoption(ctx context.Context, tx *sql.Tx, bs *businessScope, w BusinessWindow, res *BusinessSummaryResult) error {
-	a := newSQLArgs(w.Start, w.effectiveEnd())
-	active := `EXISTS (SELECT 1 FROM usage_logs u2 WHERE u2.user_id = m.native_user_id
-  AND u2.created_at >= $1 AND u2.created_at < $2)`
-	cond := businessWhere(bs.listedCond(), bs.memberCond(a.param))
-	query := `SELECT COUNT(DISTINCT m.native_user_id),
-       COUNT(DISTINCT m.native_user_id) FILTER (WHERE ` + active + `),
-       COUNT(DISTINCT t.id) FILTER (WHERE ` + active + `)
-FROM gatex_members m
-JOIN gatex_teams t ON t.id = m.team_id` + cond
-	ad := &res.Adoption
-	return tx.QueryRowContext(ctx, query, a.args...).Scan(&ad.TotalMembers, &ad.ActiveMembers, &ad.CoveredTeams)
-}
-
-// businessSummaryKeysApps reads how many keys and applications the window's
-// usage comes from; a key is named when it has an application name.
-func businessSummaryKeysApps(ctx context.Context, tx *sql.Tx, bs *businessScope, w BusinessWindow, res *BusinessSummaryResult) error {
-	a := newSQLArgs(w.Start, w.effectiveEnd())
-	named := businessAppName + ` <> ''`
-	cond := businessWhere(businessWindowCond, `ul.api_key_id IS NOT NULL`, named, bs.usageCond(a.param))
-	query := `SELECT COUNT(DISTINCT ul.api_key_id), COUNT(DISTINCT ` + businessAppName + `)
-FROM usage_logs ul
-LEFT JOIN gatex_api_key_apps ka ON ka.api_key_id = ul.api_key_id` + cond
-	return tx.QueryRowContext(ctx, query, a.args...).Scan(&res.Adoption.NamedKeys, &res.Adoption.DistinctApps)
+// businessSummaryKeysApps counts how many of the window's active keys carry an
+// application name and how many distinct application names exist, reading only
+// gatex_api_key_apps (never usage_logs).
+func businessSummaryKeysApps(ctx context.Context, tx *sql.Tx, activeKeyIDs []int64, res *BusinessSummaryResult) error {
+	query := `SELECT COUNT(DISTINCT ka.api_key_id), COUNT(DISTINCT btrim(ka.app_name))
+FROM gatex_api_key_apps ka
+WHERE ka.api_key_id = ANY($1::bigint[]) AND btrim(ka.app_name) <> ''`
+	return tx.QueryRowContext(ctx, query, pq.Array(activeKeyIDs)).Scan(&res.Adoption.NamedKeys, &res.Adoption.DistinctApps)
 }
 
 // BusinessActivity is the daily, weekly and hourly shape of the window: the
@@ -880,11 +969,12 @@ func (s *Service) BusinessActivity(ctx context.Context, sc BusinessScope, w Busi
 		res.Hours[i].Hour = i
 	}
 	err = s.readTx(ctx, DashboardQueryTimeout, func(ctx context.Context, tx *sql.Tx) error {
-		members, _, err := businessMemberRows(ctx, tx, bs)
+		members, memberList, err := businessMemberRows(ctx, tx, bs)
 		if err != nil {
 			return err
 		}
-		days, err := businessActivityCalendar(ctx, tx, bs, w, res)
+		scopeUserIDs := businessScopeUserIDs(bs, memberList)
+		days, err := businessActivityCalendar(ctx, tx, bs, scopeUserIDs, w, res)
 		if err != nil {
 			return err
 		}
@@ -921,78 +1011,112 @@ func (s *Service) BusinessActivity(ctx context.Context, sc BusinessScope, w Busi
 	return res, nil
 }
 
-// businessActivityCalendar reads the daily, weekday, hour and per-account sums
-// of the window in ONE scan of its usage rows: the four GROUPING SETS of the
-// statement share the read — the daily rows carry the DAU, the weekday and hour
-// sets their sums, the account set each account's active natural days (the
-// activity tiers' input). The series are then filled for the elapsed natural
-// days in Go.
-func businessActivityCalendar(ctx context.Context, tx *sql.Tx, bs *businessScope, w BusinessWindow, res *BusinessActivityResult) (map[int64]int, error) {
-	a := newSQLArgs(w.Start, w.effectiveEnd())
-	tz := a.param(w.Location().String())
-	local := `(ul.created_at AT TIME ZONE ` + tz + `)`
-	day := local + `::date`
-	dow := `EXTRACT(ISODOW FROM ` + local + `)::int`
-	hour := `EXTRACT(HOUR FROM ` + local + `)::int`
-	cond := businessWhere(businessWindowCond, bs.usageCond(a.param))
-	query := `SELECT ` + day + `, ` + dow + `, ` + hour + `, ul.user_id, COUNT(*),
-       ` + businessTokenSum + `, ` + businessCostSum + `, COUNT(DISTINCT ul.user_id),
-       COUNT(DISTINCT ` + day + `)
-FROM usage_logs ul` + cond + `
-GROUP BY GROUPING SETS ((` + day + `), (` + dow + `), (` + hour + `), (ul.user_id))`
+// businessActivityCalendar reads the daily, weekday, hour and per-account
+// active-day figures of the window in two simple single-GROUP BY scans (zero
+// COUNT(DISTINCT) and zero multi-set Sort):
+//   - date_trunc('hour', created_at AT TIME ZONE $tz): at most 93×24 groups
+//     yielding daily totals, ISO weekdays and 24-hour distribution in Go.
+//   - GROUP BY ul.user_id with 124-bit BIT_OR day bitmasks: pure HashAggregate
+//     yielding both each account's unique active natural days and each day's
+//     DAU.
+//
+// The daily series is then zero-filled for the elapsed natural days in Go.
+func businessActivityCalendar(ctx context.Context, tx *sql.Tx, bs *businessScope, scopeUserIDs []int64, w BusinessWindow, res *BusinessActivityResult) (map[int64]int, error) {
 	byDate := map[string]*BusinessDaily{}
 	days := map[int64]int{}
-	err := eachRow(ctx, tx, func(rows *sql.Rows) error {
-		var (
-			date        sql.NullTime
-			weekday     sql.NullInt64
-			hourOfDay   sql.NullInt64
-			uid         sql.NullInt64
-			requests    int64
-			totalTokens int64
-			cost        float64
-			dau         int64
-			activeDays  int
-		)
-		if err := rows.Scan(&date, &weekday, &hourOfDay, &uid, &requests, &totalTokens, &cost, &dau, &activeDays); err != nil {
-			return err
+	var dauByOffset [124]int64
+	loc := w.Location()
+	if bs.team == nil || len(scopeUserIDs) > 0 {
+		a := newSQLArgs(w.Start, w.effectiveEnd())
+		tz := a.param(loc.String())
+		cond := businessWhere(businessWindowCond, bs.usageCondFor(a.param, scopeUserIDs))
+		// Query 1: hourly buckets in the window's local zone (safe across DST).
+		bucketQuery := `SELECT date_trunc('hour', ul.created_at AT TIME ZONE ` + tz + `),
+       COUNT(*), ` + businessTokenSum + `, ` + businessCostSum + `
+FROM usage_logs ul` + cond + `
+GROUP BY 1`
+		err := eachRow(ctx, tx, func(rows *sql.Rows) error {
+			var (
+				ts          time.Time
+				requests    int64
+				totalTokens int64
+				cost        float64
+			)
+			if err := rows.Scan(&ts, &requests, &totalTokens, &cost); err != nil {
+				return err
+			}
+			key := ts.Format("2006-01-02")
+			d := byDate[key]
+			if d == nil {
+				d = &BusinessDaily{Date: key}
+				byDate[key] = d
+			}
+			d.Requests += requests
+			d.TotalTokens += totalTokens
+			d.Cost += cost
+			dow := int(ts.Weekday())
+			if dow == 0 {
+				dow = 7
+			}
+			res.Weekdays[dow-1].Requests += requests
+			res.Weekdays[dow-1].TotalTokens += totalTokens
+			if h := ts.Hour(); h >= 0 && h <= 23 {
+				res.Hours[h].Requests += requests
+				res.Hours[h].TotalTokens += totalTokens
+			}
+			return nil
+		}, bucketQuery, a.args...)
+		if err != nil {
+			return nil, err
 		}
-		switch {
-		case date.Valid:
-			key := date.Time.Format("2006-01-02")
-			byDate[key] = &BusinessDaily{
-				Date: key, Requests: requests, TotalTokens: totalTokens, Cost: cost, DAU: dau,
+
+		// Query 2: plain-column GROUP BY user_id with 124-bit day bitmasks.
+		ua := newSQLArgs(w.Start, w.effectiveEnd())
+		utz := ua.param(loc.String())
+		startDate := ua.param(w.Start.In(loc).Format("2006-01-02"))
+		mask0, mask1 := businessDayBitmasks(utz, startDate)
+		ucond := businessWhere(businessWindowCond, bs.usageCondFor(ua.param, scopeUserIDs))
+		userQuery := `SELECT ul.user_id, ` + mask0 + `, ` + mask1 + `
+FROM usage_logs ul` + ucond + `
+GROUP BY ul.user_id`
+		err = eachRow(ctx, tx, func(rows *sql.Rows) error {
+			var (
+				uid    int64
+				m0, m1 int64
+			)
+			if err := rows.Scan(&uid, &m0, &m1); err != nil {
+				return err
 			}
-		case weekday.Valid:
-			if weekday.Int64 >= 1 && weekday.Int64 <= 7 {
-				res.Weekdays[weekday.Int64-1].Requests = requests
-				res.Weekdays[weekday.Int64-1].TotalTokens = totalTokens
+			u0, u1 := uint64(m0), uint64(m1)
+			days[uid] = bits.OnesCount64(u0) + bits.OnesCount64(u1)
+			for m := u0; m != 0; m &= m - 1 {
+				dauByOffset[bits.TrailingZeros64(m)]++
 			}
-		case hourOfDay.Valid:
-			if hourOfDay.Int64 >= 0 && hourOfDay.Int64 <= 23 {
-				res.Hours[hourOfDay.Int64].Requests = requests
-				res.Hours[hourOfDay.Int64].TotalTokens = totalTokens
+			for m := u1; m != 0; m &= m - 1 {
+				dauByOffset[62+bits.TrailingZeros64(m)]++
 			}
-		case uid.Valid:
-			days[uid.Int64] = activeDays
+			return nil
+		}, userQuery, ua.args...)
+		if err != nil {
+			return nil, err
 		}
-		return nil
-	}, query, a.args...)
-	if err != nil {
-		return nil, err
 	}
 	// The elapsed natural days of the window: [start, effective_end) contains
 	// the instant of each of them, so a day that has not begun has no bar.
-	loc := w.Location()
 	year, month, date := w.Start.In(loc).Date()
 	dayStart := time.Date(year, month, date, 0, 0, 0, 0, loc)
-	for end := w.effectiveEnd().In(loc); dayStart.Before(end); dayStart = dayStart.AddDate(0, 0, 1) {
+	for offset, end := 0, w.effectiveEnd().In(loc); dayStart.Before(end); offset, dayStart = offset+1, dayStart.AddDate(0, 0, 1) {
 		key := dayStart.Format("2006-01-02")
+		var item BusinessDaily
 		if d, ok := byDate[key]; ok {
-			res.Daily = append(res.Daily, *d)
-			continue
+			item = *d
+		} else {
+			item = BusinessDaily{Date: key}
 		}
-		res.Daily = append(res.Daily, BusinessDaily{Date: key})
+		if offset < len(dauByOffset) {
+			item.DAU = dauByOffset[offset]
+		}
+		res.Daily = append(res.Daily, item)
 	}
 	return days, nil
 }
@@ -1080,18 +1204,16 @@ func businessTierDefs(mode string) []businessTierDef {
 // the root's own members and the fallback), the applications or API keys, and
 // the users with their model breakdown, plus the model palette order.
 //
-// Two scans of the window's usage rows serve all three rankings (the grouping
-// sets keep each read down to one pass):
-//   - GROUP BY ul.user_id: every account's requests, tokens and cost — the
-//     department roll-up, the department totals (the sum of these rows), the
-//     user ranking and the top 5 / top 10 concentration.
-//   - GROUP BY ul.api_key_id, ul.model: every key's usage, every key's model
-//     split and the model palette.
+// ONE pure-HashAggregate scan of the window's usage rows over base columns
+// serves all three rankings (zero COUNT(DISTINCT) and zero Sort; see
+// businessRankingsScan):
+//   - (ul.user_id, ul.model): every account's totals, model split and 124-bit
+//     day bitmasks for unique active natural days.
+//   - (COALESCE(ul.api_key_id, 0), ul.model): every key's totals, model split
+//     and the model palette.
 //
-// The chosen users take no read of their own: the first scan already carries
-// each account's active natural days and model split, so the ranking is summed
-// up in Go. Every other read is of the team tree, the member rows or api_keys,
-// never of the window's usage_logs.
+// Every other read is of the team tree, the member rows, api_keys or fallback
+// email addresses, never of the window's usage_logs.
 func (s *Service) BusinessRankings(ctx context.Context, sc BusinessScope, w BusinessWindow, q BusinessRankingsQuery) (*BusinessRankingsResult, error) {
 	if err := w.validate(); err != nil {
 		return nil, err
@@ -1116,15 +1238,12 @@ func (s *Service) BusinessRankings(ctx context.Context, sc BusinessScope, w Busi
 		if err != nil {
 			return err
 		}
-		keys, models, err := businessKeyScan(ctx, tx, bs, w)
+		scopeUserIDs := businessScopeUserIDs(bs, memberList)
+		usage, keys, models, err := businessRankingsScan(ctx, tx, bs, scopeUserIDs, w)
 		if err != nil {
 			return err
 		}
 		res.ModelPaletteOrder = businessModelPaletteOrder(models)
-		usage, err := businessUserScan(ctx, tx, bs, w)
-		if err != nil {
-			return err
-		}
 		if err := businessDepartments(ctx, tx, bs, w, q, res, usage, members, memberList); err != nil {
 			return err
 		}
@@ -1151,6 +1270,7 @@ type businessMember struct {
 	gatexEmail    string
 	upstreamEmail string
 	listed        bool
+	isAdmin       bool
 }
 
 // name is what the ranking shows for the member: the display name, else the
@@ -1186,7 +1306,8 @@ func businessMemberRows(ctx context.Context, tx *sql.Tx, bs *businessScope) (map
 	cond := businessWhere(bs.memberCond(a.param))
 	query := `SELECT m.native_user_id, m.id, m.team_id, COALESCE(t.name, ''), COALESCE(t.path, ''),
        COALESCE(gu.display_name, ''), COALESCE(gu.email, ''), COALESCE(gus.email, ''),
-       (` + bs.listedCond() + `)
+       (` + bs.listedCond() + `),
+       COALESCE(gus.role = 'admin', false)
 FROM gatex_members m
 JOIN gatex_teams t ON t.id = m.team_id
 LEFT JOIN gatex_users gu ON gu.id = m.gatex_user_id
@@ -1196,7 +1317,7 @@ LEFT JOIN gatex_gateway_users gus ON gus.id = m.native_user_id` + cond
 	err := eachRow(ctx, tx, func(rows *sql.Rows) error {
 		var m businessMember
 		if err := rows.Scan(&m.nativeUserID, &m.memberID, &m.teamID, &m.teamName, &m.path,
-			&m.displayName, &m.gatexEmail, &m.upstreamEmail, &m.listed); err != nil {
+			&m.displayName, &m.gatexEmail, &m.upstreamEmail, &m.listed, &m.isAdmin); err != nil {
 			return err
 		}
 		mem := m
@@ -1207,62 +1328,17 @@ LEFT JOIN gatex_gateway_users gus ON gus.id = m.native_user_id` + cond
 	return by, list, err
 }
 
-// businessUserUsage is one account's usage of the window: the first of the two
-// scans of its usage rows, its active natural days and its models included.
+// businessUserUsage is one account's usage of the window, its active natural
+// days and its models included.
 type businessUserUsage struct {
 	uid        int64
 	requests   int64
 	tokens     int64
 	cost       float64
 	activeDays int
+	dayMask0   uint64
+	dayMask1   uint64
 	models     map[string]int64
-}
-
-// businessUserScan reads the window's usage per account and per model in one
-// pass: the two GROUPING SETS of the statement give each account's totals (with
-// its active natural days) and its model split, so the user ranking needs no
-// second read of the window.
-func businessUserScan(ctx context.Context, tx *sql.Tx, bs *businessScope, w BusinessWindow) ([]businessUserUsage, error) {
-	a := newSQLArgs(w.Start, w.effectiveEnd())
-	tz := a.param(w.Location().String())
-	cond := businessWhere(businessWindowCond, bs.usageCond(a.param))
-	query := `SELECT ul.user_id, ul.model, COUNT(*), ` + businessTokenSum + `, ` + businessCostSum + `,
-       COUNT(DISTINCT (ul.created_at AT TIME ZONE ` + tz + `)::date)
-FROM usage_logs ul` + cond + `
-GROUP BY GROUPING SETS ((ul.user_id), (ul.user_id, ul.model))`
-	by := map[int64]*businessUserUsage{}
-	err := eachRow(ctx, tx, func(rows *sql.Rows) error {
-		var (
-			uid      int64
-			model    sql.NullString
-			requests int64
-			tokens   int64
-			cost     float64
-			days     int
-		)
-		if err := rows.Scan(&uid, &model, &requests, &tokens, &cost, &days); err != nil {
-			return err
-		}
-		u := by[uid]
-		if u == nil {
-			u = &businessUserUsage{uid: uid, models: map[string]int64{}}
-			by[uid] = u
-		}
-		if model.Valid {
-			u.models[model.String] += tokens
-			return nil
-		}
-		u.requests, u.tokens, u.cost, u.activeDays = requests, tokens, cost, days
-		return nil
-	}, query, a.args...)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]businessUserUsage, 0, len(by))
-	for _, u := range by {
-		out = append(out, *u)
-	}
-	return out, nil
 }
 
 // businessKeyUsage is one key's usage of the window, its models included.
@@ -1280,48 +1356,106 @@ type businessModelUsage struct {
 	tokens   int64
 }
 
-// businessKeyScan reads the window's usage per key and model in one pass: every
-// key's row, every key's model split and the model totals of the palette. The
-// group 0 is the usage without a key (it counts for the palette only).
-func businessKeyScan(ctx context.Context, tx *sql.Tx, bs *businessScope, w BusinessWindow) (map[int64]*businessKeyUsage, map[string]*businessModelUsage, error) {
-	a := newSQLArgs(w.Start, w.effectiveEnd())
-	cond := businessWhere(businessWindowCond, bs.usageCond(a.param))
+// businessRankingsScan reads the window's usage for all three rankings in ONE
+// pure-HashAggregate scan over base columns (zero COUNT(DISTINCT) and zero
+// Sort):
+//   - (ul.user_id, ul.model): per-account totals, model breakdown and 124-bit
+//     day bitmasks for activeDays.
+//   - (COALESCE(ul.api_key_id, 0), ul.model): per-key totals, model breakdown
+//     and the palette totals (key 0 holds keyless rows, counted for the palette
+//     only).
+func businessRankingsScan(ctx context.Context, tx *sql.Tx, bs *businessScope, scopeUserIDs []int64, w BusinessWindow) ([]businessUserUsage, map[int64]*businessKeyUsage, map[string]*businessModelUsage, error) {
 	keys := map[int64]*businessKeyUsage{}
 	models := map[string]*businessModelUsage{}
+	if bs.team != nil && len(scopeUserIDs) == 0 {
+		return nil, keys, models, nil
+	}
+	a := newSQLArgs(w.Start, w.effectiveEnd())
+	loc := w.Location()
+	tz := a.param(loc.String())
+	startDate := a.param(w.Start.In(loc).Format("2006-01-02"))
+	mask0, mask1 := businessDayBitmasks(tz, startDate)
+	cond := businessWhere(businessWindowCond, bs.usageCondFor(a.param, scopeUserIDs))
+	query := `SELECT GROUPING(ul.user_id, COALESCE(ul.api_key_id, 0), ul.model),
+       ul.user_id,
+       COALESCE(ul.api_key_id, 0),
+       ul.model,
+       COUNT(*),
+       ` + businessTokenSum + `,
+       ` + businessCostSum + `,
+       ` + mask0 + `,
+       ` + mask1 + `
+FROM usage_logs ul` + cond + `
+GROUP BY GROUPING SETS ((ul.user_id, ul.model), (COALESCE(ul.api_key_id, 0), ul.model))`
+	byUser := map[int64]*businessUserUsage{}
+	ensureUser := func(uid int64) *businessUserUsage {
+		u := byUser[uid]
+		if u == nil {
+			u = &businessUserUsage{uid: uid, models: map[string]int64{}}
+			byUser[uid] = u
+		}
+		return u
+	}
 	err := eachRow(ctx, tx, func(rows *sql.Rows) error {
 		var (
-			kid      int64
-			model    string
+			gid      int
+			uid      sql.NullInt64
+			kid      sql.NullInt64
+			model    sql.NullString
 			requests int64
 			tokens   int64
 			cost     float64
+			m0, m1   int64
 		)
-		if err := rows.Scan(&kid, &model, &requests, &tokens, &cost); err != nil {
+		if err := rows.Scan(&gid, &uid, &kid, &model, &requests, &tokens, &cost, &m0, &m1); err != nil {
 			return err
 		}
-		if kid > 0 {
-			u := keys[kid]
-			if u == nil {
-				u = &businessKeyUsage{models: map[string]int64{}}
-				keys[kid] = u
+		switch gid {
+		case 2: // 0b010: (ul.user_id, ul.model)
+			if !uid.Valid {
+				return nil
 			}
+			u := ensureUser(uid.Int64)
 			u.requests += requests
 			u.tokens += tokens
 			u.cost += cost
-			u.models[model] += tokens
+			u.dayMask0 |= uint64(m0)
+			u.dayMask1 |= uint64(m1)
+			if model.Valid {
+				u.models[model.String] += tokens
+			}
+		case 4: // 0b100: (COALESCE(ul.api_key_id, 0), ul.model)
+			mName := model.String
+			if kid.Valid && kid.Int64 > 0 {
+				ku := keys[kid.Int64]
+				if ku == nil {
+					ku = &businessKeyUsage{models: map[string]int64{}}
+					keys[kid.Int64] = ku
+				}
+				ku.requests += requests
+				ku.tokens += tokens
+				ku.cost += cost
+				ku.models[mName] += tokens
+			}
+			mu := models[mName]
+			if mu == nil {
+				mu = &businessModelUsage{}
+				models[mName] = mu
+			}
+			mu.requests += requests
+			mu.tokens += tokens
 		}
-		m := models[model]
-		if m == nil {
-			m = &businessModelUsage{}
-			models[model] = m
-		}
-		m.requests += requests
-		m.tokens += tokens
 		return nil
-	}, `SELECT COALESCE(ul.api_key_id, 0), ul.model, COUNT(*), `+businessTokenSum+`, `+businessCostSum+`
-FROM usage_logs ul`+cond+`
-GROUP BY 1, 2`, a.args...)
-	return keys, models, err
+	}, query, a.args...)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	out := make([]businessUserUsage, 0, len(byUser))
+	for _, u := range byUser {
+		u.activeDays = bits.OnesCount64(u.dayMask0) + bits.OnesCount64(u.dayMask1)
+		out = append(out, *u)
+	}
+	return out, keys, models, nil
 }
 
 // businessModelPaletteOrder is the window's heaviest models — tokens, then

@@ -60,7 +60,7 @@ gatex-web (/business-board)
         └── runPanel #4 ──▶ GET /api/v1/gatex/admin/dashboard/error-summary  (仅全平台视图复用，传同窗口与时区)
                                   │
                                   ▼
-             httpapi (AdminAuth / TeamScope + Heavy + dashboardServe 30s single-flight cache, key 前缀 "biz:")
+             httpapi (AdminAuth / TeamScope + Heavy + dashboardServe 30s single-flight cache, key 前缀 "biz:"; 团队视图先校验 scope 再查缓存)
                                   │
                                   ▼
              gatex/usage Service (只读 CQRS，readTx 15s 超时，参数化 SQL)
@@ -75,7 +75,7 @@ gatex-web (/business-board)
 - 严格单向：`handler → service → repository/store`，`internal/service` 从不 import `internal/repository`。
 - 全部只读查询集中在 `backend/internal/gatex/usage/`，不修改 `usage_logs` 写入路径，不修改上游业务表结构。
 - 若新增任何导出 `Err*` 变量，**必须同步登记在 `backend/internal/gatex/httpapi/errors.go` 的 `errTable`**（`errors_test.go` 有强制断言）。
-- **应用名编辑即刻生效**：在 `backend/internal/gatex/httpapi/dashboard_cache.go` 新增 `invalidatePrefix(prefix string)`；全平台业务看板 3 个接口缓存 key 统一以 `"biz:"` 为前缀；`handlers_keys.go` 的 `putKeyApp` 成功写入后调用 `a.dash.invalidatePrefix("biz:")`。前端保存成功时清空 `rankings` 与 `summary` 的 `runPanel` `Memo` 缓存后立即重发请求。
+- **应用名编辑即刻生效**：在 `backend/internal/gatex/httpapi/dashboard_cache.go` 新增 `invalidatePrefix(prefix string)`；全平台与团队业务看板 6 个接口缓存 key 统一以 `"biz:"` 为前缀（团队路由先经 `CheckBusinessScope` 校验越界 404，key 含 `team_id` / `subtree` / `platform`）；`handlers_keys.go` 的 `putKeyApp` 成功写入后调用 `a.dash.invalidatePrefix("biz:")`。前端保存成功时清空 `rankings` 与 `summary` 的 `runPanel` `Memo` 缓存后立即重发请求。
 
 ### 2.2 既有能力复用清单
 
@@ -84,7 +84,7 @@ gatex-web (/business-board)
 | API Key 应用名编辑 | `backend/internal/gatex/httpapi/handlers_keys.go` (`putKeyApp`)、`backend/internal/gatex/teamsvc/key_apps.go` (`SetKeyApp`)、`gatex-web/src/api/teamKeys.ts` (`setKeyApp`)、`gatex-web/src/views/keys/KeyAppCell.vue` | 直接复用 `PUT /api/v1/gatex/team/keys/:id/app` 与 `KeyAppCell.vue`，服务端成功后主动清 `"biz:"` 缓存 |
 | 服务可用率错误数据 | `backend/internal/gatex/usage/error_summary.go` (`ErrorSummary`)、`backend/internal/gatex/usage/model_providers.go` (`Availability` 口径) | 仅全平台视图调用 `GET /api/v1/gatex/admin/dashboard/error-summary`，**必传** `start_time`、`end_time`、`timezone`、`granularity=day` |
 | 周期与窗口底层计算 | `backend/internal/gatex/usage/pivot.go` (`PeriodWindow` / `CustomWindow`)、`backend/internal/gatex/httpapi/handlers_dashboard.go` (`dashboardRange`)、`backend/internal/gatex/httpapi/httputil.go` (`strictLocation`) | handler 的 `businessWindow(c)` 只解析参数；裁切与等长前缀在 `usage.BusinessWindowOf`（不直接复用 `pivotWindow`，因本页缺省 `month`、拒绝 `day`、且需处理进行中周期截断） |
-| 30s 并发去重缓存 | `backend/internal/gatex/httpapi/handlers_dashboard.go` (`dashboardServe`)、`backend/internal/gatex/httpapi/dashboard_cache.go` | 全平台 3 接口走 `dashboardServe`（key 以 `"biz:"` 开头），新增 `invalidatePrefix` 供 `putKeyApp` 主动失效 |
+| 30s 并发去重缓存 | `backend/internal/gatex/httpapi/handlers_dashboard.go` (`dashboardServe`)、`backend/internal/gatex/httpapi/dashboard_cache.go` | 全平台与团队 6 接口均走 `dashboardServe`（key 以 `"biz:"` 开头；团队路由先做 `CheckBusinessScope`），新增 `invalidatePrefix` 供 `putKeyApp` 主动失效 |
 | 模糊搜索转义 / Key 脱敏 | `backend/internal/gatex/usage/records.go` (`likeEscape`, `readTx`)、`backend/internal/gatex/store/upstream_views.go` (`MaskedKeyExpr`) | SQL 必须使用 `store.MaskedKeyExpr`，严禁明文 Key 离开数据库 |
 | 数字/比例格式化 | `gatex-web/src/components/house/format.ts` (`formatCompact`, `formatHitRate`, `formatNumber`, `formatMoney`) | 全页统一复用 `formatCompact`（`K/M/B`）与 `formatHitRate`（保留 1 位小数，仅精确 0/100 才显示 `0%`/`100%`），严禁自造 `万/亿/M` 混用规则 |
 | 折线图与趋势 | `gatex-web/src/components/charts/LineChart.vue`、`BarChart.vue`、`DonutChart.vue` | `LineChart.vue` **原生支持 `dashed: true` 多系列**，日均线直接作为第二条虚线系列传入，峰值日信息放在卡片副标题栏，**零改动 `LineChart.vue`** |
@@ -223,7 +223,7 @@ output_tokens        = output_tokens                           （前端：模�
 
 ### 4.1 路由与公共参数
 
-共 6 条只读路由，均挂 `a.d.Heavy` 限流；全平台路由位于 `ad` 组且经 `a.dashboardServe`（缓存 key 前缀 `"biz:"`，30s TTL，single-flight）；团队路由位于 `mgr` 组（`TeamScope` + `RequireTeamAdmin`）。
+共 6 条只读路由，均挂 `a.d.Heavy` 限流且均经 `a.dashboardServe`（缓存 key 前缀 `"biz:"`，30s TTL，single-flight，`putKeyApp` 统一失效）；全平台路由位于 `ad` 组，团队路由位于 `mgr` 组（`TeamScope` + `RequireTeamAdmin`，查缓存前必先调用 `CheckBusinessScope` 防止越界读热缓存，key 含 `team_id` / `subtree` / `platform`）。
 
 | 路由 | 权限 | 用途 |
 |---|---|---|
@@ -512,24 +512,28 @@ output_tokens        = output_tokens                           （前端：模�
 
 ---
 
-### 4.5 核心 SQL 设计要点（避免笛卡尔爆炸与口径漂移）
+### 4.5 核心 SQL 设计要点（纯 `HashAggregate` + 124 位日期位图，零 `COUNT(DISTINCT)` 排序）
 
-1. **`summary` 单次扫描**（上界 `$2 = effective_end`，对比期用 `prev_start, prev_effective_end`）：
-   - 一条 SQL 同步算出 `requests`、`new_input_tokens`、`context_reuse_tokens`、`output_tokens`、`cost`、`avg_duration_ms`、`duration_sample_count`、规模分桶 4 档 + `b_zero`、`active_users_total`、`active_keys`。
-   - 一条 SQL 按 `ul.model` 聚合模型表。
-   - 一条 SQL 基于唯一「在编有效成员」谓词算 `total_members`、`active_members`、`covered_teams`、`named_keys`、`distinct_apps`。
-2. **`activity` 时区对齐聚合**：
-   - `TO_CHAR(ul.created_at AT TIME ZONE $tz, 'YYYY-MM-DD')`、`EXTRACT(ISODOW ...)`、`EXTRACT(HOUR ...)`，上界严格使用 `effective_end`。
-   - 活跃天数直方图使用同一「在编有效成员」谓词，保证与 `adoption.active_members` 完全一致。
-3. **`rankings` 两步 CTE**：
-   - 部门榜从 `gatex_teams`（活团队）+ 在编 `gatex_members` 出发 `LEFT JOIN` 用量汇总，在 Go 侧按 `path` 前缀上卷到根下直接子团队（与 `usage/usage.go` `ByTeam` 同构）；补集归入 `is_fallback = true`。
-   - 用户榜与 Key/App 榜 Step 1 仅按 `user_id` / `api_key_id`（或 `btrim(app_name)`）取 Top N IDs；Step 2 **仅对 Step 1 命中的 Top N IDs** 回查 `usage_logs` 按 `(entity, model)` 聚合得到真实 `model_breakdown`，超出 `model_palette_order`（Top 4）的折叠入 `"__other__"`。
+- **团队范围预解析**：所有接口先查 `gatex_members` + `gatex_teams`（含 `removed`/软删行与 `gatex_gateway_users.role = 'admin'`），在 Go 侧算出排序去重的 `native_user_id[]`，查询 `usage_logs` 时统一使用 `ul.user_id = ANY($p::bigint[])` 替代相关子查询与 `NOT EXISTS` 反连接，便于命中 `idx_usage_logs_user_id` / `idx_usage_logs_user_created`。空成员团队直接跳过 `usage_logs` 扫描。
+- **124 位日期位图（`businessDayBitmasks`）**：利用 `MaxRange = 93` 天，用两个非负 62 位 `bigint`（`BIT_OR(1::bigint << diff)`，分别覆盖偏移 `0..61` 和 `62..123`，`diff` 经 `AT TIME ZONE $tz` 计算以保证夏令时准确）替代 `COUNT(DISTINCT day)` 与 `(user_id, day)` 交叉分组，消除 PostgreSQL 在低 `work_mem` 下的 `external merge Disk` 排序溢出。
+
+1. **`summary` 单次当前窗口扫描**（上界 `$2 = effective_end`，对比期用 `prev_start, prev_effective_end`）：
+   - 1 次 `GROUPING SETS ((ul.model), (ul.user_id), (ul.api_key_id))` 纯 `HashAggregate`（零 `COUNT(DISTINCT)`），同步算出模型表、总量、时长（`duration_ms::bigint` 防溢出）、规模四档+零 Token、活跃用户集合与活跃 Key 列表；
+   - `total_members` / `active_members` / `covered_teams` 在 Go 侧由成员表与活跃用户集合求交；
+   - `named_keys` / `distinct_apps` 仅按活跃 Key ID 查 `gatex_api_key_apps`（不扫 `usage_logs`）；
+   - 对比期保留 1 次简单聚合扫描。
+2. **`activity` 两次单 `GROUP BY` 扫描**（零 `COUNT(DISTINCT)`、零多集合 `Sort`）：
+   - Query 1：`GROUP BY date_trunc('hour', ul.created_at AT TIME ZONE $tz)`（最多 `93×24 = 2,232` 组），在 Go 侧同时汇总 `daily`、ISO 周几与 24h；
+   - Query 2：`GROUP BY ul.user_id` + 124 位 `BIT_OR` 位图，在 Go 侧同时得出每名用户的去重活跃天数与每日 `DAU`。
+3. **`rankings` 单次纯 `HashAggregate` 扫描**：
+   - 仅对基础列做 `GROUPING SETS ((ul.user_id, ul.model), (COALESCE(ul.api_key_id, 0), ul.model))`，同时附带 124 位 `BIT_OR` 位图算出每名用户的 `active_days`（`api_key_id = 0` 保留无 Key 记录用于 `model_palette_order`）；
+   - 部门榜从活团队 + 在编成员出发在 Go 侧按 `path` 前缀上卷，补集归入 `is_fallback = true`；
    - `top5_token_share` / `top10_token_share` 的分母为当前范围全量 `total_tokens`，不受搜索框 `q` 影响。
 
 ### 4.6 性能与安全护栏
 
 - 全部读查询走 `s.readTx(ctx, DashboardQueryTimeout, ...)`（`15s` 超时，超限返回 **`503 GATEX_USAGE_QUERY_TIMEOUT`**）。
-- 全部路由挂 `a.d.Heavy`；全平台 3 接口走 `a.dashboardServe`（key 以 `"biz:"` 为前缀，30s 缓存 + `putKeyApp` 主动失效）。
+- 全部 6 条路由挂 `a.d.Heavy` 并走 `a.dashboardServe`（key 以 `"biz:"` 为前缀，30s 缓存 + `putKeyApp` 主动失效；团队路由先经 `CheckBusinessScope` 校验 404）。
 - `q` 经 `likeEscape(q)` + `ILIKE $p ESCAPE '\'`；Key 脱敏强制走 `store.MaskedKeyExpr`。
 - 越界 `team_id` 返回 `404 GATEX_NOT_FOUND`。
 
@@ -668,12 +672,13 @@ ON CONFLICT (key) DO NOTHING;
 - **性能验收基准**（在代表性测试库如 `usage_logs` 百万行级、并发 5 路请求下验证，而非仅靠 15s 超时兜底）：
   - 对 3 个接口执行 `EXPLAIN (ANALYZE, BUFFERS)`，确认命中 `created_at` / `user_created` / `api_key_created_at` 索引。
   - 目标响应时间：30 天窗口 P95 < **1.5s**，93 天窗口 P95 < **5s**。若不达标，单独评审补复合索引迁移。
-- **已完成的实测**（开发机 Docker 容器，`usage_logs` **100 万行** / 100 天 / 20 名成员 / 3 个部门及子团队 / 5 个模型，单次冷读）：
-  - 30 天：`summary` 471ms、`activity` 502ms、`rankings` 337ms（目标 <1.5s ✅）
-  - 93 天：`summary` 1.69s、`activity` 1.78s、`rankings` 1.23s（目标 <5s ✅）
-  - 扫描次数：`activity` 1 次、`rankings` 2 次全量扫 `usage_logs`（`GROUPING SETS` 一次拿多维度，Key/用户/模型构成均在 Go 侧汇总），`summary` 4 次（对比窗口另计）。
-  - 复现：`cd backend && GATEX_MEASURE=1 go test -tags=integration -run TestMeasureBusinessBoard -v ./internal/gatex/usage/`（`business_board_measure_test.go`，未设置 `GATEX_MEASURE` 时自动跳过）。
-  - 结论：百万行级单次冷读满足目标；并发 5 路与真实预发库的 `EXPLAIN (ANALYZE, BUFFERS)` 仍建议在上线前补一次（容器内未跑 `ANALYZE`，生产有统计信息时不应更差）。
+- **已完成的内网画像基准与 `EXPLAIN (ANALYZE, BUFFERS)` 实测**（开发机 Docker PostgreSQL 17，`usage_logs` **30 万行** / 100 天 / **400 名成员（含 120 人大部门子树）** / **450 个 Key** / **6 个模型**，`ANALYZE usage_logs` + 保守 `work_mem = '4MB'`，优化前 vs 优化后同机对照）：
+  - **93 天单次**：全平台 `summary` 375ms→**340ms**、`activity` 1.159s→**191ms（−84%）**、`rankings` 248ms→**229ms**；120 人团队 `summary` 293ms→**91ms（−69%）**、`activity` 273ms→**101ms（−63%）**、`rankings` 218ms→**102ms（−53%）**。
+  - **30 天单次**：全平台 `summary` 134ms→**104ms**、`activity` 167ms→**70ms（−58%）**、`rankings` 117ms→**83ms（−29%）**；120 人团队 `summary` 106ms→**64ms**、`activity` 79ms→**59ms**、`rankings` 67ms→73ms（容器抖动量级，且团队路由已接入 30s 缓存）。
+  - **93 天 5 路并发（Service 层直打 DB）**：全平台 `summary` 797ms→**513ms**、`activity` 1.24s→**451ms（−64%）**、`rankings` 475ms→**396ms**；120 人团队 `summary` 455ms→**155ms（−66%）**、`activity` 418ms→**292ms**、`rankings` 343ms→**170ms（−50%）**。
+  - **`EXPLAIN (ANALYZE, BUFFERS)`（`work_mem = '4MB'`）**：7 条核心查询（全平台 + 120 人团队）全部走 **`HashAggregate` / `Parallel HashAggregate`（`Batches: 1`，内存 45 kB–1.8 MB）**，**零 `external merge Disk` 磁盘溢出**（`temp read=0 written=0`）；团队查询命中 `idx_usage_logs_user_id`（`Bitmap Index Scan`）。此前版本在 `activity` 与初版 `(user_id, day)` `rankings` 上曾分别产生 17.2 MB 与 21.6 MB 临时磁盘排序，现已彻底消除。
+  - **历史百万行参考**（PR #127 时期，20 成员 / 5 模型单次冷读）：30d 337–502ms、93d 1.23–1.78s（优化前）。
+  - 复现：`cd backend && GATEX_MEASURE=1 go test -tags=integration -run TestMeasureBusinessBoard -v ./internal/gatex/usage/`（可用 `GATEX_MEASURE_ROWS` 覆盖行数，未设置 `GATEX_MEASURE` 时自动跳过）。
 - **验证命令**：
 
 ```bash

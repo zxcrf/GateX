@@ -10,7 +10,6 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/Wei-Shaw/sub2api/internal/gatex/usage"
-	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 )
 
 // Business usage board (docs/gatex/design/business-token-board.md):
@@ -24,10 +23,11 @@ import (
 // period before it, so a month read on the 3rd is compared with the first 3 days
 // of the previous month.
 //
-// The platform answers go through the dashboard's 30 s cache (dashboardServe,
-// every key prefixed "biz:"), so a renamed application is dropped from it the
-// moment it is saved (putKeyApp). The team answers are not cached: they are read
-// in the caller's own scope.
+// The platform and team answers go through the dashboard's 30 s cache
+// (dashboardServe, every key prefixed "biz:"), so a renamed application is
+// dropped from both the moment it is saved (putKeyApp). Team routes verify
+// scope via CheckBusinessScope before looking up the cache so an out-of-scope
+// caller never reads another team's cached answer.
 
 const (
 	// businessCachePrefix prefixes every key of the board in the dashboard
@@ -223,12 +223,14 @@ func (a *API) teamBusinessSummary(c *gin.Context) {
 	if !ok {
 		return
 	}
-	res, err := a.d.Usage.BusinessSummary(c.Request.Context(), sc, w)
-	if err != nil {
+	if err := a.d.Usage.CheckBusinessScope(c.Request.Context(), sc); err != nil {
 		fail(c, err, nil)
 		return
 	}
-	response.Success(c, res)
+	key := businessCacheKey("team-summary", w, sc.TeamID, sc.Subtree, sc.Platform)
+	a.dashboardServe(c, key, func(ctx context.Context) (any, error) {
+		return a.d.Usage.BusinessSummary(ctx, sc, w)
+	})
 }
 
 func (a *API) teamBusinessActivity(c *gin.Context) {
@@ -240,12 +242,14 @@ func (a *API) teamBusinessActivity(c *gin.Context) {
 	if !ok {
 		return
 	}
-	res, err := a.d.Usage.BusinessActivity(c.Request.Context(), sc, w)
-	if err != nil {
+	if err := a.d.Usage.CheckBusinessScope(c.Request.Context(), sc); err != nil {
 		fail(c, err, nil)
 		return
 	}
-	response.Success(c, res)
+	key := businessCacheKey("team-activity", w, sc.TeamID, sc.Subtree, sc.Platform)
+	a.dashboardServe(c, key, func(ctx context.Context) (any, error) {
+		return a.d.Usage.BusinessActivity(ctx, sc, w)
+	})
 }
 
 func (a *API) teamBusinessRankings(c *gin.Context) {
@@ -261,10 +265,16 @@ func (a *API) teamBusinessRankings(c *gin.Context) {
 	if !ok {
 		return
 	}
-	res, err := a.d.Usage.BusinessRankings(c.Request.Context(), sc, w, q)
-	if err != nil {
+	if err := q.Normalize(); err != nil {
 		fail(c, err, nil)
 		return
 	}
-	response.Success(c, res)
+	if err := a.d.Usage.CheckBusinessScope(c.Request.Context(), sc); err != nil {
+		fail(c, err, nil)
+		return
+	}
+	key := businessCacheKey("team-rankings", w, sc.TeamID, sc.Subtree, sc.Platform, q.DeptSort, q.KeyMode, q.DeptLimit, q.KeyLimit, q.UserLimit, q.Q)
+	a.dashboardServe(c, key, func(ctx context.Context) (any, error) {
+		return a.d.Usage.BusinessRankings(ctx, sc, w, q)
+	})
 }
