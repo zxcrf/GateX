@@ -548,6 +548,15 @@ func TestPivotKeywordNarrowsTheTableNotTheShares(t *testing.T) {
 	require.Equal(t, "Second", p.Items[0].Name)
 	require.Equal(t, "beta", p.Items[0].Detail)
 
+	// A key is identified by its name, its application and its owner's e-mail:
+	// User Story #16 asks for all three.
+	p = f.platform(t, usage.PivotQuery{Dim: usage.PivotDimKey, Q: "cli"})
+	require.Equal(t, []string{fmt.Sprint(f.catCli)}, pivotKeys(p))
+	p = f.platform(t, usage.PivotQuery{Dim: usage.PivotDimKey, Q: "cat@x.co"})
+	require.Equal(t, []string{fmt.Sprint(f.catCli), fmt.Sprint(f.catNoAp)}, pivotKeys(p), "the owner's e-mail names the key")
+	p = f.platform(t, usage.PivotQuery{Dim: usage.PivotDimKey, Q: "web"})
+	require.Equal(t, []string{fmt.Sprint(f.annWeb), fmt.Sprint(f.bobWeb)}, pivotKeys(p), "and so does the application")
+
 	// Nothing matches: an empty table, with the slice's totals still answered.
 	p = f.platform(t, usage.PivotQuery{Q: "nothing-matches-this"})
 	require.Empty(t, p.Items)
@@ -721,11 +730,13 @@ func TestPivotFilterLabels(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, adm.FilterLabels, "team_id")
 	require.Empty(t, adm.Items)
-	// Nor the name of a person or a key outside their teams.
+	// Nor the name of a person or a key outside their teams. A group is not
+	// another team's secret — a team administrator drills into one and shares the
+	// link — so its name is resolved for them too.
 	adm, err = f.e.svc.TeamPivot(context.Background(), f.alpha.Path, false, f.alpha.ID, true, f.window,
 		usage.PivotQuery{Filter: usage.PivotFilter{UserID: f.cat.NativeUserID, APIKeyID: f.catCli, GroupID: f.gA}})
 	require.NoError(t, err)
-	require.Equal(t, map[string]string{}, adm.FilterLabels)
+	require.Equal(t, map[string]string{"group_id": "g-a"}, adm.FilterLabels)
 }
 
 // The slice the cache holds and the page the store orders answer the same: the
@@ -908,4 +919,35 @@ func TestPivotSortKeysAreAcceptedInBothDirections(t *testing.T) {
 			}
 		}
 	}
+}
+
+// A window still running is compared with the same elapsed stretch of the period
+// before it. The days between that cut and the current window's start belong to
+// neither half: the two narrow ranges of the statement leave them out, so a
+// spike that happened in the gap cannot appear in either figure.
+func TestPivotRunningWindowLeavesTheGapOut(t *testing.T) {
+	f := newPivotFleet(t)
+	ctx := context.Background()
+	start := t0.AddDate(0, 0, -14)
+	prevStart := start.AddDate(0, 0, -1)
+	prevCut := prevStart.Add(30 * time.Minute)
+	cut := start.Add(30 * time.Minute)
+	call := func(model string, tokens int, cost float64, at time.Time) {
+		f.e.pivotCall(f.ann.NativeUserID, f.annWeb, model, [4]int{tokens, 0, 0, 0}, cost, nil, at)
+	}
+	call("gap-cur", 7, 0.7, start.Add(10*time.Minute))
+	call("gap-prev", 3, 0.3, prevStart.Add(10*time.Minute))
+	call("gap-mid", 999, 9.9, prevCut.Add(time.Minute))
+
+	w := usage.BusinessWindow{
+		Period: usage.PivotPeriodCustom, Start: start, End: start.Add(time.Hour),
+		EffectiveEnd: cut, PrevStart: prevStart, PrevEnd: start, PrevEffectiveEnd: prevCut,
+		IsPartial: true, Loc: time.UTC,
+	}
+	p, err := f.e.svc.PlatformPivot(ctx, w, usage.PivotQuery{Presence: usage.PivotPresenceAll})
+	require.NoError(t, err)
+	require.Equal(t, []string{"gap-cur", "gap-prev"}, pivotKeys(p), "the gap belongs to neither window")
+	require.EqualValues(t, 7, p.Totals.TotalTokens)
+	require.EqualValues(t, 3, p.PrevTotals.TotalTokens)
+	require.EqualValues(t, 1, p.DroppedCount, "the previous window's row dropped to zero")
 }

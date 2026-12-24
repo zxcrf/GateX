@@ -6,6 +6,7 @@ import (
 	"errors"
 	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/gatex/domain"
 )
@@ -108,7 +109,7 @@ func shapeSnapshot(res *Pivot, snap *PivotSnapshot, q PivotQuery) {
 
 	kept := make([]PivotItem, 0, len(items))
 	for _, it := range items {
-		if !pivotPresenceKeeps(q.Presence, it.Dropped) || !pivotMatchesKeyword(q.Q, it) {
+		if !pivotPresenceKeeps(q.Presence, it.Dropped) || !pivotMatchesKeyword(q.Q, it, q.Dim) {
 			continue
 		}
 		kept = append(kept, it)
@@ -217,47 +218,31 @@ func pivotPresenceKeeps(presence string, dropped bool) bool {
 	}
 }
 
-// pivotMatchesKeyword matches the keyword against the row's label and its
-// detail (a team's code, a user's e-mail), case insensitively, as the store's
-// statement does.
-func pivotMatchesKeyword(q string, it PivotItem) bool {
+// pivotMatchesKeyword matches the keyword against the text that identifies the
+// row in its dimension — the label plus the detail a call list can be narrowed
+// by (a team's code, a user's e-mail, a key's application and owner) — case
+// insensitively, as the store's statement does with lower() and strpos().
+func pivotMatchesKeyword(q string, it PivotItem, dim string) bool {
 	if q == "" {
 		return true
 	}
-	k := lowerASCII(q)
-	return containsFold(it.Name, k) || containsFold(it.Detail, k)
+	k := strings.ToLower(q)
+	return strings.Contains(strings.ToLower(pivotMatchText(it, dim)), k)
 }
 
-// lowerASCII lowercases the ASCII letters of s: a keyword the client types is
-// in practice ASCII or CJK, and both the store's lower() and this match agree on
-// those.
-func lowerASCII(s string) string {
-	b := []byte(s)
-	for i, c := range b {
-		if c >= 'A' && c <= 'Z' {
-			b[i] = c + ('a' - 'A')
-		}
+// pivotMatchText is the text pivotMatchesKeyword searches: the same columns the
+// store's lmatch concatenates, read off the shaped row.
+func pivotMatchText(it PivotItem, dim string) string {
+	switch dim {
+	case PivotDimTeam:
+		return it.Name + " " + it.Detail
+	case PivotDimUser:
+		return it.Name + " " + it.Detail
+	case PivotDimKey:
+		return it.Name + " " + it.AppName + " " + it.OwnerEmail
+	default: // model, app, group
+		return it.Name
 	}
-	return string(b)
-}
-
-// containsFold reports whether s contains the already lowercased k, ignoring
-// case.
-func containsFold(s, k string) bool {
-	if k == "" {
-		return true
-	}
-	return indexFold(s, k) >= 0
-}
-
-func indexFold(s, k string) int {
-	n := len(k)
-	for i := 0; i+n <= len(s); i++ {
-		if lowerASCII(s[i:i+n]) == k {
-			return i
-		}
-	}
-	return -1
 }
 
 // sortPivotItems orders the slice the way the store's ORDER BY would: the sort
@@ -375,27 +360,6 @@ func rankPrev(items []PivotItem, sortBy, order string) {
 	}
 }
 
-// prevOrderOf is the SQL of rankPrev: the same metric read from the previous
-// window, with the same tiebreak.
-func prevOrderOf(sortBy, dir, alias string) string {
-	col := alias + `.prev_total_tokens`
-	switch sortBy {
-	case "requests", "delta_requests":
-		col = alias + `.prev_requests`
-	case "cost", "delta_cost":
-		col = alias + `.prev_cost`
-	}
-	return col + " " + upperDir(dir) + ` NULLS LAST,
-    ` + alias + `.prev_total_tokens DESC, ` + alias + `.prev_requests DESC, ` + alias + `.kid ASC, ` + alias + `.kname ASC`
-}
-
-func upperDir(dir string) string {
-	if dir == "asc" {
-		return "ASC"
-	}
-	return "DESC"
-}
-
 // pivotPrevValue is pivotSortValue's previous-window counterpart.
 func pivotPrevValue(it *PivotItem, sortBy string) float64 {
 	switch sortBy {
@@ -432,7 +396,7 @@ func pivotFilterLabels(ctx context.Context, tx *sql.Tx, f PivotFilter, actorScop
 	if f.App != "" {
 		out["app"] = f.App
 	}
-	lookup := func(label, query string, id int64) (string, bool, error) {
+	lookup := func(query string, id int64) (string, bool, error) {
 		var name sql.NullString
 		err := tx.QueryRowContext(ctx, query, id).Scan(&name)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -469,7 +433,7 @@ func pivotFilterLabels(ctx context.Context, tx *sql.Tx, f PivotFilter, actorScop
 		return false
 	}
 	if f.UserID > 0 && inMembers(f.UserID) {
-		name, ok, err := lookup("pivot_user", `SELECT COALESCE(NULLIF(uu.display_name, ''), NULLIF(uu.email, ''),
+		name, ok, err := lookup(`SELECT COALESCE(NULLIF(uu.display_name, ''), NULLIF(uu.email, ''),
   NULLIF(us.username, ''), us.email, '') AS name
   FROM gatex_gateway_users us
   LEFT JOIN gatex_members um ON um.native_user_id = us.id
@@ -483,13 +447,13 @@ func pivotFilterLabels(ctx context.Context, tx *sql.Tx, f PivotFilter, actorScop
 		}
 	}
 	if f.APIKeyID > 0 {
-		owner, ok, err := lookup("pivot_key_owner", `SELECT user_id::text AS name FROM api_keys WHERE id = $1`, f.APIKeyID)
+		owner, ok, err := lookup(`SELECT user_id::text AS name FROM api_keys WHERE id = $1`, f.APIKeyID)
 		if err != nil {
 			return nil, err
 		}
 		if ok {
 			if native, err := strconv.ParseInt(owner, 10, 64); err == nil && inMembers(native) {
-				if name, ok, err := lookup("pivot_key", `SELECT name AS name FROM api_keys WHERE id = $1`, f.APIKeyID); err != nil {
+				if name, ok, err := lookup(`SELECT name AS name FROM api_keys WHERE id = $1`, f.APIKeyID); err != nil {
 					return nil, err
 				} else if ok {
 					out["api_key_id"] = name
@@ -497,8 +461,10 @@ func pivotFilterLabels(ctx context.Context, tx *sql.Tx, f PivotFilter, actorScop
 			}
 		}
 	}
-	if f.GroupID > 0 && platform {
-		name, ok, err := lookup("pivot_group", `SELECT name FROM groups WHERE id = $1`, f.GroupID)
+	// A group is not another team's secret: a team administrator drills into one
+	// and shares the link, so its name is resolved for them too.
+	if f.GroupID > 0 {
+		name, ok, err := lookup(`SELECT name FROM groups WHERE id = $1`, f.GroupID)
 		if err != nil {
 			return nil, err
 		}

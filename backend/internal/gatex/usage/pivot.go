@@ -24,7 +24,8 @@ import (
 //
 // Unlike the ranking it starts from usage_logs, but it lists the rows with usage
 // in EITHER window: a row that fell to zero is dropped, never hidden, so the
-// previous window's totals stay explainable.
+// previous window's totals stay explainable. Both windows are summed by ONE scan
+// of the usage rows, as conditional aggregates.
 //
 // The team of a usage row is its user's CURRENT member row
 // (gatex_members.native_user_id is unique): usage_logs keeps no team, so the
@@ -68,10 +69,10 @@ const (
 const (
 	DefaultPivotSortBy   = "total_tokens"
 	DefaultPivotPageSize = 20
-	// MaxPivotKeyword is the longest keyword the search takes.
+	// MaxPivotKeyword is the longest keyword the search takes, in characters.
 	MaxPivotKeyword = 100
-	// MaxPivotAppNameLen is the longest application name a filter takes: the
-	// longest one gatex_api_key_apps stores.
+	// MaxPivotAppNameLen is the longest application name a filter takes, in
+	// characters: the longest one gatex_api_key_apps stores.
 	MaxPivotAppNameLen = 64
 	// MaxPivotSliceRows is the most rows one cached slice snapshot holds. A
 	// wider slice is ordered, filtered and paged by the store instead.
@@ -164,16 +165,6 @@ func CustomWindow(start, end time.Time) (PivotWindow, error) {
 		return PivotWindow{}, err
 	}
 	return PivotWindow{Period: PivotPeriodCustom, Start: start, End: end, PrevStart: start.Add(-end.Sub(start)), PrevEnd: start}, nil
-}
-
-// PivotScope is the team a pivot read covers: that team (or, when Subtree, it
-// and its descendants) inside the actor's own scope path, upstream admins'
-// usage excluded for a caller that is not the platform administrator.
-type PivotScope struct {
-	ActorScopePath string
-	Platform       bool
-	TeamID         int64
-	Subtree        bool
 }
 
 // PivotPrev is a row's usage in the previous window. Rank is its place there
@@ -274,11 +265,12 @@ var pivotSumNames = []string{"requests", "input_tokens", "output_tokens", "cache
 
 // pivotKeyExpr: the grouping columns (kid, kname) of each dimension over the
 // usage rows ul, the member row gm of their user and the application row ka of
-// their key.
+// their key. The application's blank names are one bucket, so a name of only
+// spaces never becomes a dimension of its own.
 var pivotKeyExpr = map[string]string{
 	PivotDimModel: `0::bigint, ul.model`,
 	PivotDimTeam:  `COALESCE(gm.team_id, 0), ''::text`,
-	PivotDimApp:   `0::bigint, COALESCE(ka.app_name, '')`,
+	PivotDimApp:   `0::bigint, COALESCE(NULLIF(btrim(ka.app_name), ''), '')`,
 	PivotDimUser:  `ul.user_id, ''::text`,
 	PivotDimKey:   `COALESCE(ul.api_key_id, 0), ''::text`,
 	PivotDimGroup: `COALESCE(ul.group_id, 0), ''::text`,
@@ -305,33 +297,27 @@ var pivotSortCols = map[string]string{
 	"cost_per_million_tokens": `(%[1]s.cur_cost * 1000000 / NULLIF(%[1]s.cur_total_tokens, 0))`,
 }
 
-// pivotAgg sums the usage rows of one window, named for the pivot rows.
-const pivotAgg = `COUNT(*) AS requests,
-    COALESCE(SUM(ul.input_tokens), 0) AS input_tokens,
-    COALESCE(SUM(ul.output_tokens), 0) AS output_tokens,
-    COALESCE(SUM(ul.cache_creation_tokens), 0) AS cache_creation_tokens,
-    COALESCE(SUM(ul.cache_read_tokens), 0) AS cache_read_tokens,
-    COALESCE(SUM(ul.input_tokens + ul.output_tokens + ul.cache_creation_tokens + ul.cache_read_tokens), 0) AS total_tokens,
-    COALESCE(SUM(ul.actual_cost) FILTER (WHERE ul.actual_cost > 0), 0) AS cost`
-
 // pivotLabels: the display columns of a dimension over the joined row, aliased
-// lid..lapp_name, and the joins they need.
+// lid..lmatch, and the joins they need. lmatch is the text the keyword searches:
+// the label plus what identifies the row in the call lists (a team's code, a
+// user's e-mail, a key's application and owner), as the row's own record has it.
 var pivotLabels = map[string]struct{ cols, joins string }{
 	PivotDimModel: {
 		cols: `0::bigint AS lid, COALESCE(p.kname, '') AS lname, ''::text AS ldetail, false AS ldeleted,
        0::bigint AS lowner_user_id, ''::text AS lowner_email, 0::bigint AS lteam_id, ''::text AS lteam_name,
-       0::bigint AS lmember_id, ''::text AS lapp_name`,
+       0::bigint AS lmember_id, ''::text AS lapp_name, COALESCE(p.kname, '') AS lmatch`,
 	},
 	PivotDimTeam: {
 		cols: `COALESCE(p.kid, 0) AS lid, COALESCE(tt.name, '') AS lname, COALESCE(tt.code, '') AS ldetail,
        COALESCE(tt.deleted_at IS NOT NULL, false) AS ldeleted, 0::bigint AS lowner_user_id, ''::text AS lowner_email,
-       0::bigint AS lteam_id, ''::text AS lteam_name, 0::bigint AS lmember_id, ''::text AS lapp_name`,
+       0::bigint AS lteam_id, ''::text AS lteam_name, 0::bigint AS lmember_id, ''::text AS lapp_name,
+       COALESCE(tt.name, '') || ' ' || COALESCE(tt.code, '') AS lmatch`,
 		joins: `LEFT JOIN gatex_teams tt ON tt.id = p.kid`,
 	},
 	PivotDimApp: {
 		cols: `0::bigint AS lid, COALESCE(p.kname, '') AS lname, ''::text AS ldetail, false AS ldeleted,
        0::bigint AS lowner_user_id, ''::text AS lowner_email, 0::bigint AS lteam_id, ''::text AS lteam_name,
-       0::bigint AS lmember_id, ''::text AS lapp_name`,
+       0::bigint AS lmember_id, ''::text AS lapp_name, COALESCE(p.kname, '') AS lmatch`,
 	},
 	PivotDimKey: {
 		cols: `COALESCE(p.kid, 0) AS lid, COALESCE(k.name, '') AS lname,
@@ -339,7 +325,8 @@ var pivotLabels = map[string]struct{ cols, joins string }{
        COALESCE(k.deleted_at IS NOT NULL, false) AS ldeleted, COALESCE(k.user_id, 0) AS lowner_user_id,
        COALESCE(ku.email, kus.email, '') AS lowner_email, COALESCE(km.team_id, 0) AS lteam_id,
        COALESCE(kt.name, '') AS lteam_name, COALESCE(km.id, 0) AS lmember_id,
-       COALESCE(kap.app_name, '') AS lapp_name`,
+       COALESCE(kap.app_name, '') AS lapp_name,
+       COALESCE(k.name, '') || ' ' || COALESCE(kap.app_name, '') || ' ' || COALESCE(ku.email, kus.email, '') AS lmatch`,
 		joins: `
 LEFT JOIN api_keys k ON k.id = p.kid
 LEFT JOIN gatex_gateway_users kus ON kus.id = k.user_id
@@ -354,7 +341,9 @@ LEFT JOIN gatex_api_key_apps kap ON kap.api_key_id = k.id`,
        COALESCE(uu.email, us.email, '') AS ldetail,
        COALESCE(um.deleted_at IS NOT NULL OR us.deleted_at IS NOT NULL, false) AS ldeleted,
        0::bigint AS lowner_user_id, ''::text AS lowner_email, COALESCE(um.team_id, 0) AS lteam_id,
-       COALESCE(ut.name, '') AS lteam_name, COALESCE(um.id, 0) AS lmember_id, ''::text AS lapp_name`,
+       COALESCE(ut.name, '') AS lteam_name, COALESCE(um.id, 0) AS lmember_id, ''::text AS lapp_name,
+       COALESCE(uu.display_name, '') || ' ' || COALESCE(uu.email, '') || ' ' ||
+       COALESCE(us.username, '') || ' ' || COALESCE(us.email, '') AS lmatch`,
 		joins: `
 LEFT JOIN gatex_gateway_users us ON us.id = p.kid
 LEFT JOIN gatex_members um ON um.native_user_id = p.kid
@@ -364,7 +353,8 @@ LEFT JOIN gatex_teams ut ON ut.id = um.team_id`,
 	PivotDimGroup: {
 		cols: `COALESCE(p.kid, 0) AS lid, COALESCE(g.name, '') AS lname, ''::text AS ldetail,
        COALESCE(g.deleted_at IS NOT NULL, false) AS ldeleted, 0::bigint AS lowner_user_id, ''::text AS lowner_email,
-       0::bigint AS lteam_id, ''::text AS lteam_name, 0::bigint AS lmember_id, ''::text AS lapp_name`,
+       0::bigint AS lteam_id, ''::text AS lteam_name, 0::bigint AS lmember_id, ''::text AS lapp_name,
+       COALESCE(g.name, '') AS lmatch`,
 		joins: `LEFT JOIN groups g ON g.id = p.kid`,
 	},
 }
@@ -399,11 +389,12 @@ func (q *PivotQuery) normalize() error {
 	}
 	// A keyword the table can match: no NUL byte (PostgreSQL refuses one in a
 	// text value) and no broken UTF-8, which would make lower() disagree with
-	// the in-memory match.
-	if len(q.Q) > MaxPivotKeyword || !utf8.ValidString(q.Q) || strings.ContainsRune(q.Q, 0) {
+	// the in-memory match. The bounds are in characters, not bytes: a search
+	// term is a name, and names are not ASCII.
+	if utf8.RuneCountInString(q.Q) > MaxPivotKeyword || !utf8.ValidString(q.Q) || strings.ContainsRune(q.Q, 0) {
 		return ErrInvalidPivot
 	}
-	if len(f.App) > MaxPivotAppNameLen {
+	if utf8.RuneCountInString(f.App) > MaxPivotAppNameLen {
 		return ErrInvalidPivot
 	}
 	_, dimOK := pivotKeyExpr[q.Dim]
@@ -429,6 +420,20 @@ func orderOf(sortBy, dir, alias string) string {
     ` + alias + `.cur_total_tokens DESC, ` + alias + `.cur_requests DESC, ` + alias + `.kid ASC, ` + alias + `.kname ASC`
 }
 
+// prevOrderOf is the same order over the previous window's figures: the only
+// ones a dropped row has.
+func prevOrderOf(sortBy, dir, alias string) string {
+	col := alias + `.prev_total_tokens`
+	switch sortBy {
+	case "requests", "delta_requests":
+		col = alias + `.prev_requests`
+	case "cost", "delta_cost":
+		col = alias + `.prev_cost`
+	}
+	return col + " " + strings.ToUpper(dir) + ` NULLS LAST,
+    ` + alias + `.prev_total_tokens DESC, ` + alias + `.prev_requests DESC, ` + alias + `.kid ASC, ` + alias + `.kname ASC`
+}
+
 // pivotScope is the predicate over the usage rows ul that a pivot covers ("" for
 // every row); it binds its values through param.
 type pivotScope func(param func(any) string) string
@@ -447,6 +452,9 @@ func planPivot(scope pivotScope, q PivotQuery, a *sqlArgs) pivotPlan {
 	param := a.param
 	f := q.Filter
 	var conds []string
+	// The member row is only joined when the answer reads a team out of it. A
+	// team pivot's scope is a member-id array (ul.user_id = ANY(...)) resolved
+	// before the statement, so it never needs the join for the scope alone.
 	needMember := q.Dim == PivotDimTeam
 	needApp := q.Dim == PivotDimApp
 	add := func(expr string, v any) { conds = append(conds, expr+" = "+param(v)) }
@@ -463,7 +471,7 @@ func planPivot(scope pivotScope, q PivotQuery, a *sqlArgs) pivotPlan {
 		add("ul.group_id", f.GroupID)
 	}
 	if f.NoGroup {
-		conds = append(conds, "ul.group_id IS NULL")
+		conds = append(conds, "COALESCE(ul.group_id, 0) = 0")
 	}
 	if f.TeamID > 0 {
 		add("gm.team_id", f.TeamID)
@@ -474,17 +482,16 @@ func planPivot(scope pivotScope, q PivotQuery, a *sqlArgs) pivotPlan {
 		needMember = true
 	}
 	if f.App != "" {
-		add("ka.app_name", f.App)
+		add("NULLIF(btrim(ka.app_name), '')", f.App)
 		needApp = true
 	}
 	if f.AppUnnamed {
-		conds = append(conds, "ka.api_key_id IS NULL")
+		conds = append(conds, "NULLIF(btrim(ka.app_name), '') IS NULL")
 		needApp = true
 	}
 	if scope != nil {
 		if s := scope(param); s != "" {
 			conds = append(conds, s)
-			needMember = true
 		}
 	}
 	from := `usage_logs ul`
@@ -501,57 +508,49 @@ func planPivot(scope pivotScope, q PivotQuery, a *sqlArgs) pivotPlan {
 	return pivotPlan{from: from, filter: filter}
 }
 
-// pivotCTEs is the common part of both statements: the two window aggregates,
-// their key union, the joined rows, and the three slice aggregates (the current
-// window's totals, the previous one's, and the rows that dropped).
-func pivotCTEs(plan pivotPlan, q PivotQuery, w BusinessWindow) string {
-	win := func(s, e string) string {
-		return `SELECT ` + pivotKeyExpr[q.Dim] + `, ` + pivotAgg + `
-  FROM ` + plan.from + `
-  WHERE ul.created_at >= ` + s + ` AND ul.created_at < ` + e + plan.filter + `
-  GROUP BY 1, 2`
+// pivotRange is the one predicate both windows are read through: a single range
+// when the previous window ends where the current one begins (a completed
+// period), and two narrow ranges with the gap between them left out when the
+// current window is still running.
+func pivotRange(w BusinessWindow) string {
+	if !w.prevEffectiveEnd().Before(w.Start) {
+		return `ul.created_at >= $3 AND ul.created_at < $2`
 	}
-	sums := func(alias string) string {
-		parts := make([]string, 0, len(pivotSumNames))
-		for _, c := range pivotSumNames {
-			parts = append(parts, "COALESCE(SUM("+alias+"."+c+"), 0)")
-		}
-		return strings.Join(parts, ", ")
-	}
-	joined := `SELECT k.kid AS kid, k.kname AS kname,
-       ` + pivotCurCols("c", "cur") + `,
-       COALESCE(p.requests, 0) AS prev_requests, COALESCE(p.total_tokens, 0) AS prev_total_tokens, COALESCE(p.cost, 0) AS prev_cost,
-       c.kid IS NOT NULL AS has_cur, p.kid IS NOT NULL AS has_prev
-  FROM keys k
-  LEFT JOIN cur c ON c.kid = k.kid AND c.kname = k.kname
-  LEFT JOIN prev p ON p.kid = k.kid AND p.kname = k.kname`
-	sumCols := strings.Join(pivotSumNames, ", ")
-	return `WITH cur(kid, kname, ` + sumCols + `) AS (
-  ` + win("$1", "$2") + `
-), prev(kid, kname, ` + sumCols + `) AS (
-  ` + win("$3", "$4") + `
-), keys(kid, kname) AS (
-  SELECT kid, kname FROM cur UNION SELECT kid, kname FROM prev
-), j AS (
-  ` + joined + `
-), tot(` + sumCols + `) AS (
-  SELECT ` + sums("cur") + ` FROM cur
-), ptot(` + sumCols + `) AS (
-  SELECT ` + sums("prev") + ` FROM prev
-), drp(n, ` + sumCols + `) AS (
-  SELECT COUNT(*), ` + sums("p") + ` FROM prev p
-  WHERE NOT EXISTS (SELECT 1 FROM cur c WHERE c.kid = p.kid AND c.kname = p.kname)
-)`
+	return `((ul.created_at >= $3 AND ul.created_at < $4) OR (ul.created_at >= $1 AND ul.created_at < $2))`
 }
 
-// pivotCurCols: one window's contribution to a joined row, prefix_<column>.
-func pivotCurCols(alias, prefix string) string {
-	parts := make([]string, 0, len(pivotSumNames))
-	for _, c := range pivotSumNames {
-		parts = append(parts, fmt.Sprintf("COALESCE(%s.%s, 0) AS %s_%s", alias, c, prefix, c))
+// pivotAggCols sums both windows in one pass: the same rows are aggregated once
+// and the FILTER splits each figure between the two windows, so the scan reads
+// the usage rows a single time (no COUNT(DISTINCT), which a small work_mem would
+// spill to disk).
+func pivotAggCols() string {
+	parts := make([]string, 0, 2*len(pivotSumNames))
+	sum := func(prefix, cond string) {
+		parts = append(parts,
+			"COUNT(*) FILTER (WHERE "+cond+") AS "+prefix+"requests",
+			"COALESCE(SUM(ul.input_tokens) FILTER (WHERE "+cond+"), 0) AS "+prefix+"input_tokens",
+			"COALESCE(SUM(ul.output_tokens) FILTER (WHERE "+cond+"), 0) AS "+prefix+"output_tokens",
+			"COALESCE(SUM(ul.cache_creation_tokens) FILTER (WHERE "+cond+"), 0) AS "+prefix+"cache_creation_tokens",
+			"COALESCE(SUM(ul.cache_read_tokens) FILTER (WHERE "+cond+"), 0) AS "+prefix+"cache_read_tokens",
+			"COALESCE(SUM(ul.input_tokens + ul.output_tokens + ul.cache_creation_tokens + ul.cache_read_tokens) FILTER (WHERE "+cond+"), 0) AS "+prefix+"total_tokens",
+			"COALESCE(SUM(ul.actual_cost) FILTER (WHERE "+cond+" AND ul.actual_cost > 0), 0) AS "+prefix+"cost",
+		)
 	}
-	return strings.Join(parts, ", ")
+	sum("cur_", "ul.created_at >= $1 AND ul.created_at < $2")
+	sum("prev_", "ul.created_at >= $3 AND ul.created_at < $4")
+	return strings.Join(parts, ",\n    ")
 }
+
+// pivotAggNames are the columns of the aggregate CTE, in order.
+var pivotAggNames = func() []string {
+	out := make([]string, 0, 2*len(pivotSumNames))
+	for _, prefix := range []string{"cur_", "prev_"} {
+		for _, c := range pivotSumNames {
+			out = append(out, prefix+c)
+		}
+	}
+	return out
+}()
 
 // pivotSelectSums reads a slice aggregate named by pivotCTEs.
 func pivotSelectSums(alias string) string {
@@ -560,6 +559,33 @@ func pivotSelectSums(alias string) string {
 		parts = append(parts, alias+"."+c)
 	}
 	return strings.Join(parts, ", ")
+}
+
+// pivotCTEs is the common part of both statements: one conditional aggregation
+// over both windows, and the three slice aggregates derived from it.
+func pivotCTEs(plan pivotPlan, q PivotQuery, rng string) string {
+	sums := func(prefix string) string {
+		parts := make([]string, 0, len(pivotSumNames))
+		for _, c := range pivotSumNames {
+			parts = append(parts, "COALESCE(SUM("+prefix+c+"), 0)")
+		}
+		return strings.Join(parts, ", ")
+	}
+	sumCols := strings.Join(pivotSumNames, ", ")
+	return `WITH agg(kid, kname, ` + strings.Join(pivotAggNames, ", ") + `) AS (
+  SELECT ` + pivotKeyExpr[q.Dim] + `,
+    ` + pivotAggCols() + `
+  FROM ` + plan.from + `
+  WHERE ` + rng + plan.filter + `
+  GROUP BY 1, 2
+), tot(` + sumCols + `) AS (
+  SELECT ` + sums("cur_") + ` FROM agg
+), ptot(` + sumCols + `) AS (
+  SELECT ` + sums("prev_") + ` FROM agg
+), drp(n, ` + sumCols + `) AS (
+  SELECT COUNT(*), ` + sums("prev_") + ` FROM agg
+  WHERE cur_requests = 0 AND prev_requests > 0
+)`
 }
 
 // pivotSummaryCols is the head of every pivot row: the three slice aggregates
@@ -571,14 +597,14 @@ func pivotSummaryCols(total string) string {
        ` + total
 }
 
-// pivotRowCols is the rest of a pivot row: the joined row itself, coalesced so
-// a statement that matched nothing still yields one row carrying the summary,
-// and every column in the order scanPivotRow reads it.
+// pivotRowCols is the rest of a pivot row: the aggregated row itself, coalesced
+// so a statement that matched nothing still yields one row carrying the summary,
+// and every column in the order scanPivotRow reads it. has_cur stays nullable:
+// the statement's LEFT JOIN LATERAL yields one row with no joined row at all
+// when it matched none, and that is how the reader tells "the slice is empty"
+// from "this row is dropped".
 func pivotRowCols(alias, rank, prevRank string) string {
-	// has_cur stays nullable: the statement's LEFT JOIN LATERAL yields one row
-	// with no joined row at all when it matched none, and that is how the reader
-	// tells "the slice is empty" from "this row is dropped".
-	parts := []string{alias + `.has_cur`, `COALESCE(` + alias + `.has_prev, FALSE)`}
+	parts := []string{alias + `.cur_requests > 0`, `COALESCE(` + alias + `.prev_requests > 0, FALSE)`}
 	for _, c := range pivotSumNames {
 		parts = append(parts, "COALESCE("+alias+".cur_"+c+", 0)")
 	}
@@ -602,13 +628,13 @@ func pivotSnapshotSQL(scope pivotScope, q PivotQuery, w BusinessWindow, limit in
 	plan := planPivot(scope, q, args)
 	lb := pivotLabels[q.Dim]
 	lim := args.param(limit)
-	return pivotCTEs(plan, q, w) + `
+	return pivotCTEs(plan, q, pivotRange(w)) + `
 SELECT ` + pivotSummaryCols(`0::bigint`) + `,
        ` + pivotRowCols("r", `0::bigint`, `0::bigint`) + `
 FROM tot CROSS JOIN ptot CROSS JOIN drp
 LEFT JOIN LATERAL (
   SELECT p.*, ` + lb.cols + `
-  FROM j p ` + strings.TrimSpace(lb.joins) + `
+  FROM agg p ` + strings.TrimSpace(lb.joins) + `
   LIMIT ` + lim + `
 ) r ON TRUE`, args.args
 }
@@ -630,15 +656,16 @@ func pivotPageSQL(scope pivotScope, q PivotQuery, w BusinessWindow) (string, []a
 	keyword := `TRUE`
 	if q.Q != "" {
 		k := param(strings.ToLower(q.Q))
-		keyword = `(strpos(lower(lname), ` + k + `) > 0 OR strpos(lower(ldetail), ` + k + `) > 0)`
+		keyword = `strpos(lower(lmatch), ` + k + `) > 0`
 	}
 	limit := param(q.PageSize)
 	offset := param((q.Page - 1) * q.PageSize)
-	return pivotCTEs(plan, q, w) + `, ranked AS (
+	return pivotCTEs(plan, q, pivotRange(w)) + `, ranked AS (
   SELECT p.*, ` + lb.cols + `,
-         CASE WHEN p.has_cur THEN row_number() OVER (PARTITION BY p.has_cur ORDER BY ` + orderOf(q.SortBy, q.SortOrder, "p") + `) END AS rnk,
-         CASE WHEN p.has_prev THEN row_number() OVER (PARTITION BY p.has_prev ORDER BY ` + prevOrderOf(q.SortBy, q.SortOrder, "p") + `) END AS prnk
-  FROM j p ` + strings.TrimSpace(lb.joins) + `
+         p.cur_requests > 0 AS has_cur, p.prev_requests > 0 AS has_prev,
+         CASE WHEN p.cur_requests > 0 THEN row_number() OVER (PARTITION BY (p.cur_requests > 0) ORDER BY ` + orderOf(q.SortBy, q.SortOrder, "p") + `) END AS rnk,
+         CASE WHEN p.prev_requests > 0 THEN row_number() OVER (PARTITION BY (p.prev_requests > 0) ORDER BY ` + prevOrderOf(q.SortBy, q.SortOrder, "p") + `) END AS prnk
+  FROM agg p ` + strings.TrimSpace(lb.joins) + `
 ), vis(n) AS (
   SELECT COUNT(*) FROM ranked WHERE ` + presence + ` AND ` + keyword + `
 )
@@ -651,6 +678,19 @@ LEFT JOIN LATERAL (
   LIMIT ` + limit + ` OFFSET ` + offset + `
 ) r ON TRUE
 ORDER BY ` + orderOf(q.SortBy, q.SortOrder, "r"), args.args
+}
+
+// PlatformPivot pivots every usage row of the window (and the previous one)
+// matching q.Filter.
+func (s *Service) PlatformPivot(ctx context.Context, w BusinessWindow, q PivotQuery) (*Pivot, error) {
+	if err := q.normalize(); err != nil {
+		return nil, err
+	}
+	snap, err := s.PlatformPivotSnapshot(ctx, w, q)
+	if err != nil {
+		return nil, err
+	}
+	return ShapePivot(w, snap, q), nil
 }
 
 // PivotSnapshot is one slice read: the aggregates of both windows (and of the
@@ -675,19 +715,6 @@ type PivotSnapshot struct {
 
 // Paged reports whether the snapshot already is one shaped page.
 func (s *PivotSnapshot) Paged() bool { return s != nil && s.paged }
-
-// PlatformPivot pivots every usage row of the window (and the previous one)
-// matching q.Filter.
-func (s *Service) PlatformPivot(ctx context.Context, w BusinessWindow, q PivotQuery) (*Pivot, error) {
-	if err := q.normalize(); err != nil {
-		return nil, err
-	}
-	snap, err := s.PlatformPivotSnapshot(ctx, w, q)
-	if err != nil {
-		return nil, err
-	}
-	return ShapePivot(w, snap, q), nil
-}
 
 // PlatformPivotSnapshot reads the slice of a platform pivot.
 func (s *Service) PlatformPivotSnapshot(ctx context.Context, w BusinessWindow, q PivotQuery) (*PivotSnapshot, error) {

@@ -164,9 +164,19 @@ func pivotSliceKey(scopeKey string, w usage.BusinessWindow, q usage.PivotQuery) 
 		q.Dim, f.APIKeyID, f.UserID, f.TeamID, f.GroupID, f.Unassigned, f.NoGroup, f.Model, f.App, f.AppUnnamed)
 }
 
+// pivotShapeKey names the shaping of one request: everything the slice cache
+// does not hold. It is only needed for a slice too wide to hold, where the store
+// already applied it.
+func pivotShapeKey(q usage.PivotQuery) string {
+	return fmt.Sprintf("%s|%s|%d|%d|%s|%q", q.SortBy, strings.ToUpper(q.SortOrder), q.Page, q.PageSize, q.Presence, q.Q)
+}
+
 // pivotRead reads the slice of a pivot through the dashboard's 30 s cache. A
-// slice too wide to hold is not cached: it already carries one shaping.
-func (a *API) pivotRead(ctx context.Context, key string, load func(context.Context) (*usage.PivotSnapshot, error)) (*usage.PivotSnapshot, bool, error) {
+// slice small enough to hold is cached once and answers every shaping; a slice
+// too wide to hold comes back already shaped, so it is cached under the whole
+// request instead — never under the shape-free key, which would hand one order
+// or page to another.
+func (a *API) pivotRead(ctx context.Context, key, shapeKey string, load func(context.Context) (*usage.PivotSnapshot, error)) (*usage.PivotSnapshot, bool, error) {
 	var wide *usage.PivotSnapshot
 	v, hit, err := a.dash.get(key, func() (any, error) {
 		snap, err := load(context.WithoutCancel(ctx))
@@ -179,21 +189,30 @@ func (a *API) pivotRead(ctx context.Context, key string, load func(context.Conte
 		}
 		return snap, nil
 	})
-	if errors.Is(err, errPivotWide) {
-		if wide != nil {
-			return wide, false, nil
+	if err == nil {
+		snap, _ := v.(*usage.PivotSnapshot)
+		if snap == nil {
+			return nil, false, errors.New("gatex httpapi: pivot cache answered no snapshot")
 		}
+		return snap, hit, nil
+	}
+	if !errors.Is(err, errPivotWide) {
+		return nil, false, err
+	}
+	if wide == nil {
 		// A caller that joined another's flight gets no wide snapshot of its
 		// own: it reads the page itself.
-		snap, err := load(ctx)
-		return snap, false, err
+		if wide, err = load(ctx); err != nil {
+			return nil, false, err
+		}
 	}
+	v, hit, err = a.dash.get(key+"|wide|"+shapeKey, func() (any, error) { return wide, nil })
 	if err != nil {
 		return nil, false, err
 	}
 	snap, _ := v.(*usage.PivotSnapshot)
 	if snap == nil {
-		return nil, false, errors.New("gatex httpapi: pivot cache answered no snapshot")
+		return wide, false, nil
 	}
 	return snap, hit, nil
 }
@@ -261,7 +280,7 @@ func pivotServe(c *gin.Context, a *API, key string, w usage.BusinessWindow, q us
 		response.Success(c, usage.ShapePivot(w, snap, q))
 		return
 	}
-	snap, hit, err := a.pivotRead(c.Request.Context(), key, load)
+	snap, hit, err := a.pivotRead(c.Request.Context(), key, pivotShapeKey(q), load)
 	if err != nil {
 		fail(c, err, nil)
 		return
