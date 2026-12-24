@@ -102,11 +102,13 @@
                 <td class="min-w-0">
                   <div class="flex min-w-0 items-center gap-1">
                     <!-- 只有单 Key 且可编辑的行原地标注应用名；合并行切回「按单个 API Key」逐个编辑 -->
-                    <KeyAppCell v-if="row.editable && row.key_count === 1" :key-id="row.key_id" :key-name="row.key_name" :name="row.app_name" editable @saved="emit('saved')" />
+                    <KeyAppCell v-if="row.editable && row.key_count === 1" :key-id="row.key_id" :key-name="row.key_name" :name="row.app_name" :placeholder="keyTitle(row)" editable @saved="emit('saved')" />
                     <template v-else>
                       <span v-if="row.app_name" class="truncate font-medium text-fg" :title="row.app_name">{{ row.app_name }}</span>
-                      <GxTag v-else tone="warning">{{ t('businessBoard.rankings.unnamed') }}</GxTag>
+                      <span v-else class="truncate font-medium text-fg" :title="keyTitle(row)">{{ keyTitle(row) }}</span>
                     </template>
+                    <!-- An application name is what the row ranks by when it has one; without one it says so, in a tag. -->
+                    <GxTag v-if="!row.app_name" tone="warning">{{ t('businessBoard.rankings.unnamed') }}</GxTag>
                   </div>
                   <span class="block max-w-[280px] truncate text-caption text-fg-muted" :title="row.key_count > 1 ? t('businessBoard.rankings.multiKeyEdit') : row.key_name">
                     {{ keySub(row) }}
@@ -304,9 +306,22 @@ const truncatedText = computed(() => {
   return d.users.truncated ? t('businessBoard.rankings.topN', { shown: d.users.items.length, total: d.users.total_users, unit: t('businessBoard.rankings.unit.user') }) : ''
 })
 
+/**
+ * The row's name when it has no application name: the key's own name, else its owner ("曾为民 的 API Key"), else the
+ * masked key. The owner column still shows who it is; this only keeps the first column from saying 未填写.
+ */
+function keyTitle(row: BusinessKeyRow): string {
+  if (row.key_name) return row.key_name
+  const owner = maskDisplayName(row.owner_name, props.mask) || maskEmail(row.owner_email, props.mask)
+  if (owner) return t('businessBoard.rankings.ownerKey', { name: owner })
+  return row.masked_key || t('businessBoard.rankings.unnamed')
+}
+
 /** A merged application row names how many keys, people and departments it holds; a single key its name and masked key. */
 function keySub(row: BusinessKeyRow): string {
   if (row.key_count > 1) return t('businessBoard.rankings.multiKey', { n: row.key_count, people: row.owner_count, teams: row.team_count })
+  // Without an application name the title is already the key's name: the sub-line keeps the masked value alone.
+  if (!row.app_name && row.key_name) return row.masked_key || DASH
   return [row.key_name, row.masked_key].filter(Boolean).join(' · ') || DASH
 }
 const unnamedText = computed(() => {

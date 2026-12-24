@@ -1,6 +1,9 @@
 <template>
   <span class="inline-flex max-w-[180px] items-center gap-1">
     <span v-if="name" class="truncate" :title="name" data-test="key-app-name">{{ name }}</span>
+    <!-- An explicit placeholder lets a caller name the row by something else (the business board names an unnamed key by
+         its key name, not by 未填写); the keys page passes none and keeps its own 未填写. -->
+    <span v-else-if="placeholder" class="truncate" :title="placeholder" data-test="key-app-name">{{ placeholder }}</span>
     <span v-else class="text-fg-muted" data-test="key-app-name">{{ t('keys.app.none') }}</span>
     <button
       v-if="editable"
@@ -38,7 +41,7 @@ import { GxIcon } from '@/components/icons'
  * Key 应用名: the application a key belongs to, shown in a key list and edited in place (the owner for their own key,
  * an administrator for the keys in scope; the server decides). Emits the saved name.
  */
-const props = defineProps<{ keyId: number; keyName: string; name: string; editable?: boolean }>()
+const props = defineProps<{ keyId: number; keyName: string; name: string; placeholder?: string; editable?: boolean }>()
 const emit = defineEmits<{ (e: 'saved', name: string): void }>()
 const { t } = useI18n()
 const toast = useToast()

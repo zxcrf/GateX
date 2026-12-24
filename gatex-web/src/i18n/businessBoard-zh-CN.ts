@@ -99,6 +99,7 @@ export default {
     fallback: '历史兜底',
     self: '直属成员',
     unnamed: '待标注应用',
+    ownerKey: '{name} 的 API Key',
     allNamed: '全部活跃 Key 已标注',
     unnamedCount: '{n} 个活跃 Key 待标注应用',
     multiKey: '{n} 个 Key · {people} 人 · {teams} 个部门',
