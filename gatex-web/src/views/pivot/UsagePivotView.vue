@@ -103,7 +103,7 @@
         @row-click="onRowClick"
       >
         <template #cell-rank="{ row }">
-          <span v-if="row.dropped" class="text-fg-muted" :title="t('pivot.rankDropped')" data-test="pivot-rank-dropped">—</span>
+          <span v-if="row.dropped" class="text-fg-muted" :title="row.prev.rank === null ? t('pivot.rankDropped') : t('pivot.rankDroppedAt', { n: row.prev.rank })" data-test="pivot-rank-dropped">—</span>
           <span v-else class="inline-flex items-center gap-1 tabular-nums">
             <span class="font-semibold text-fg">{{ row.rank }}</span>
             <span v-if="row.prev.rank === null" class="text-caption text-brand-500" :title="t('pivot.rankNew')" data-test="pivot-rank-new">NEW</span>
@@ -136,7 +136,10 @@
           </span>
         </template>
         <template #cell-change="{ row }">
-          <span :class="['tabular-nums', changeClass(row)]" data-test="pivot-change">{{ changeText(row) }}</span>
+          <span class="flex flex-col items-end tabular-nums" data-test="pivot-change">
+            <span :class="deltaClass(row)" data-test="pivot-change-delta">{{ deltaText(row) }}</span>
+            <span v-if="percentText(row)" class="text-caption" :class="percentClass(row)" data-test="pivot-change-percent">{{ percentText(row) }}</span>
+          </span>
         </template>
         <template #cell-cost="{ row }"><span class="tabular-nums">{{ formatMoney(row.cost, 4) }}</span></template>
         <template #cell-cost_per_million_tokens="{ row }"><span class="tabular-nums">{{ ratioText(row.cost_per_million_tokens, 4) }}</span></template>
@@ -180,7 +183,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { errorMessage } from '@/api/errors'
 import { getPlatformPivot, getTeamPivot, PIVOT_EXPORT_ROWS, PIVOT_QUERY_MAX, type PivotDim, type PivotItem, type PivotPresence, type PivotQuery, type PivotSortBy, type UsagePivot } from '@/api/usagePivot'
 import { GxButton, GxDataTable, GxDropdown, GxDropdownItem, GxPagination, GxSearchInput, GxSkeleton, GxStatCard, GxTag, type Column } from '@/components/base'
-import { formatCompact, formatMoney, formatNumber, Page, Segmented, TableEmpty, TeamPicker } from '@/components/house'
+import { decodeEntities, formatCompact, formatMoney, formatNumber, Page, Segmented, TableEmpty, TeamPicker } from '@/components/house'
 import { GxIcon } from '@/components/icons'
 import { useTeamScope } from '@/composables/useTeamScope'
 import { useSessionStore } from '@/stores/session'
@@ -227,7 +230,8 @@ const teams = useTeamScope()
 const { ready } = useServerZone()
 const pageSize = 20
 
-const today = computed(() => dayText(Date.now(), getZone()))
+/** Today in the zone the page reads in: the UTC fallback until the server's zone is known (the read waits for it). */
+const today = computed(() => (ready.value ? dayText(Date.now(), getZone()) : dayText(Date.now(), 'UTC')))
 const state = computed<PivotState>(() => readState(route.query, { platform: session.isPlatformAdmin, ownTeam: session.member?.team.id ?? 0, today: today.value }))
 
 function update(patch: Partial<PivotState>): void {
@@ -339,15 +343,18 @@ function onRowClick(row: PivotItem): void {
   drill(row, state.value.dim)
 }
 
+// A name comes from upstream, which escapes HTML entities on write (a key's name): decode it for display.
 function nameOf(row: PivotItem): string {
-  if (row.name) return row.name
+  if (row.name) return decodeEntities(row.name)
   if (row.key === '0') return state.value.dim === 'team' ? t('pivot.unassigned') : state.value.dim === 'app' ? t('pivot.facet.unnamed') : t('pivot.facet.noGroup')
-  return row.detail || `#${row.key}`
+  return decodeEntities(row.detail) || `#${row.key}`
 }
 function subOf(row: PivotItem): string {
   const parts: string[] = []
-  if (row.detail && row.detail !== nameOf(row)) parts.push(row.detail)
-  if (row.app_name) parts.push(row.app_name)
+  const detail = decodeEntities(row.detail)
+  if (detail && detail !== nameOf(row)) parts.push(detail)
+  const app = decodeEntities(row.app_name ?? '')
+  if (app) parts.push(app)
   if ((state.value.dim === 'api_key' || state.value.dim === 'user') && row.team_name) parts.push(row.team_name)
   return parts.join(' · ')
 }
@@ -392,22 +399,32 @@ const changeOf = (now: number, prev: number): { change?: number; changeType?: 'u
   if (c === null) return {}
   return { change: c, changeType: c > 0 ? 'up' : c < 0 ? 'down' : 'neutral' }
 }
-/** The row's change in its family's own figure: what the share bar above it is a share of. */
-const changeValue = (row: PivotItem): number | null => {
+/** The row's change in the metric family of the order: the absolute delta, and its percent when there was a base. */
+const rowDelta = (row: PivotItem): number => {
+  const family = sortFamily(sort.value)
+  return family === 'requests' ? row.delta_requests : family === 'cost' ? row.delta_cost : row.delta_tokens
+}
+const rowPercent = (row: PivotItem): number | null => {
   const family = sortFamily(sort.value)
   const now = family === 'requests' ? row.requests : family === 'cost' ? row.cost : row.total_tokens
   const prev = family === 'requests' ? row.prev.requests : family === 'cost' ? row.prev.cost : row.prev.total_tokens
-  return row.dropped ? (prev > 0 ? -100 : null) : percentChange(now, prev)
+  return percentChange(now, prev)
 }
-function changeText(row: PivotItem): string {
-  const c = changeValue(row)
-  if (c === null) return '—'
-  return `${c > 0 ? '+' : ''}${c}%`
+const signed = (v: number): string => (v > 0 ? '+' : '')
+/** The delta in the family's own unit: `+1,204` requests, `+12.4M` tokens, `-¥12.34`. Shown even with no percentage (a NEW row). */
+function deltaText(row: PivotItem): string {
+  const family = sortFamily(sort.value)
+  const d = rowDelta(row)
+  const text = family === 'cost' ? formatMoney(d, 2) : family === 'requests' ? formatNumber(d) : formatCompact(d)
+  return `${signed(d)}${text}`
 }
-function changeClass(row: PivotItem): string {
-  const c = changeValue(row)
-  return c === null || c === 0 ? 'text-fg-muted' : c > 0 ? 'text-success-600' : 'text-danger-500'
+function percentText(row: PivotItem): string {
+  const p = rowPercent(row)
+  return p === null ? '' : `${signed(p)}${p}%`
 }
+const toneOf = (v: number): string => (v === 0 ? 'text-fg-muted' : v > 0 ? 'text-success-600' : 'text-danger-500')
+const deltaClass = (row: PivotItem): string => toneOf(rowDelta(row))
+const percentClass = (row: PivotItem): string => toneOf(rowPercent(row) ?? 0)
 const ratioText = (v: number | null, digits: number): string => (v === null ? '—' : formatNumber(Math.round(v * 10 ** digits) / 10 ** digits))
 const rateText = (v: number | null): string => (v === null ? '—' : percent(v))
 const contributionText = (row: PivotItem): string => {
@@ -483,9 +500,11 @@ function drillBlock(row: PivotItem): string | null {
   if ((s.dim === 'team' ? row.key : s.filters.team) === '0') return 'pivot.drillBlocked.unassigned'
   if ((s.dim === 'group' ? row.key : s.filters.group) === '0') return 'pivot.drillBlocked.noGroup'
   if (s.scope === 'team') {
+    // the team call list has no group filter: neither a group row nor an active group facet can be carried over
     if (s.dim === 'group') return 'pivot.drillBlocked.teamGroup'
-    // a user's or a key's calls are that member's; a team row is the team's own list
-    if (s.dim !== 'team' && !row.member_id) return 'pivot.drillBlocked.noMember'
+    if (s.filters.group !== undefined) return 'pivot.drillBlocked.teamGroupFacet'
+    // only a user row needs the member; a model or a key row is expressible as it is
+    if (s.dim === 'user' && !row.member_id) return 'pivot.drillBlocked.noMember'
   }
   return null
 }
@@ -498,11 +517,13 @@ function callTarget(row: PivotItem): { path: string; query: Record<string, strin
   const start = Date.parse(d.window.start)
   const last = Date.parse(d.window.effective_end) - 1000
   if (s.scope === 'team') {
-    const query: Record<string, string> = { team: s.dim === 'team' ? row.key : String(s.team), range_from: dayText(start, browserZone()), range_to: dayText(last, browserZone()) }
-    if (s.subtree) query.subtree = '1'
+    // a team row is that team itself, a narrowed page its facet's team: neither is the page's subtree
+    const team = s.dim === 'team' ? row.key : (s.filters.team ?? String(s.team))
+    const query: Record<string, string> = { team, range_from: dayText(start, browserZone()), range_to: dayText(last, browserZone()) }
+    if (s.dim !== 'team' && s.filters.team === undefined && s.subtree) query.subtree = '1'
     if (facets.model) query.model = facets.model
     if (facets.api_key) query.key = facets.api_key
-    if (s.dim !== 'team' && row.member_id) query.member = String(row.member_id)
+    if (s.dim === 'user' && row.member_id) query.member = String(row.member_id)
     return { path: '/usage/team', query }
   }
   const query: Record<string, string> = { time_from: wallSeconds(new Date(start)), time_to: wallSeconds(new Date(last)) }
@@ -542,7 +563,8 @@ async function exportCsv(): Promise<void> {
         if (mine === exportCtrl) exportProgress.value = p
       },
       onWait: (seconds: number) => {
-        if (mine === exportCtrl && seconds > 0) exportNote.value = t('pivot.exportWaiting', { n: seconds })
+        // a 0 says the wait is over and the retry is on its way: the countdown goes with it
+        if (mine === exportCtrl) exportNote.value = seconds > 0 ? t('pivot.exportWaiting', { n: seconds }) : ''
       }
     })
     if (mine !== exportCtrl) return

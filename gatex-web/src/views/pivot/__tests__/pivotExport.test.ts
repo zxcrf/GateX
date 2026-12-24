@@ -116,6 +116,14 @@ describe('pivotExport', () => {
     expect(text.split('\r\n').filter(Boolean)).toHaveLength(2)
   })
 
+  it('decodes the HTML entities an upstream key name carries', () => {
+    const text = pivotCsv(answer([row({ name: 'R&amp;D &lt;key&gt;', detail: 'sk-&#39;x&#39;', app_name: '客服&amp;机器人' })]))
+    expect(text).toContain('R&D <key>')
+    expect(text).toContain("sk-'x'")
+    expect(text).toContain('客服&机器人')
+    expect(text).not.toMatch(/&amp;|&lt;|&gt;|&#39;/)
+  })
+
   it('names the file after the dimension, the days and the facets, with nothing a file system refuses', () => {
     const name = pivotFileName(state, answer([row()]), ['a/b\\c:d*e?f"g<h>i|j', '张三'])
     expect(name).toContain('用量透视')

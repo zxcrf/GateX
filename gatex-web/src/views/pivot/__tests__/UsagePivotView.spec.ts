@@ -2,20 +2,79 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import { cleanup } from '@/components/base/__tests__/real'
 import { clearMockFaults, setMockFault } from '@/api/mock'
-import type { UsagePivot } from '@/api/usagePivot'
+import { setMockServerTimezone } from '@/api/mock/zone'
+import type { PivotItem, UsagePivot } from '@/api/usagePivot'
+import { setServerZone } from '@/utils/serverZone'
+import { dayText } from '@/utils/zoned'
 import { $, $$, answered, captureRequests, click, mountView, pickSegment, spyConsole, waitFor } from '@/views/team/__tests__/helpers'
 import UsagePivotView from '../UsagePivotView.vue'
 
 vi.setConfig({ testTimeout: 15000 })
 
-/** The zero-billing answer a test can put in place of the platform read (the mock always bills something). */
+/** The answers a test can put in place of the platform and the team read (the mock always bills something). */
 const platformOverride = vi.hoisted(() => ({ value: null as UsagePivot | null }))
+const teamOverride = vi.hoisted(() => ({ value: null as UsagePivot | null }))
 vi.mock('@/api/usagePivot', async (importOriginal) => {
   const real = await importOriginal<typeof import('@/api/usagePivot')>()
   return {
     ...real,
-    getPlatformPivot: async (q: import('@/api/usagePivot').PivotQuery, signal?: AbortSignal) => platformOverride.value ?? (await real.getPlatformPivot(q, signal))
+    getPlatformPivot: async (q: import('@/api/usagePivot').PivotQuery, signal?: AbortSignal) => platformOverride.value ?? (await real.getPlatformPivot(q, signal)),
+    getTeamPivot: async (id: number, q: import('@/api/usagePivot').PivotQuery & { subtree?: boolean }, signal?: AbortSignal) => teamOverride.value ?? (await real.getTeamPivot(id, q, signal))
   }
+})
+
+/** A day's window and its before, and the zero the server writes where nothing was billed. */
+const DAY_WINDOW: UsagePivot['window'] = { period: 'day', start: '2026-11-20T00:00:00Z', end: '2026-11-21T00:00:00Z', prev_start: '2026-11-19T00:00:00Z', prev_end: '2026-11-20T00:00:00Z', effective_end: '2026-11-21T00:00:00Z', prev_effective_end: '2026-11-20T00:00:00Z', is_partial: false, elapsed_days: 1 }
+const ZERO_TOTALS = { requests: 0, input_tokens: 0, output_tokens: 0, cache_creation_tokens: 0, cache_read_tokens: 0, total_tokens: 0, cost: 0 }
+
+/** A row of the fixture answers, its figures and its before figures to be overridden. */
+const item = (over: Partial<PivotItem> = {}): PivotItem => ({
+  rank: 1,
+  key: 'gpt-5',
+  id: 0,
+  name: 'gpt-5',
+  detail: '',
+  deleted: false,
+  requests: 10,
+  input_tokens: 100,
+  output_tokens: 50,
+  cache_creation_tokens: 0,
+  cache_read_tokens: 0,
+  total_tokens: 150,
+  cost: 1,
+  total_input_tokens: 100,
+  token_share: 1,
+  request_share: 1,
+  cost_share: 1,
+  context_reuse_rate: 0,
+  avg_tokens_per_request: 15,
+  cost_per_million_tokens: 6666.67,
+  delta_requests: 0,
+  delta_tokens: 0,
+  delta_cost: 0,
+  token_contribution: 0,
+  cost_contribution: 0,
+  dropped: false,
+  prev: { rank: 1, requests: 10, total_tokens: 150, cost: 1 },
+  ...over
+})
+
+/** A whole answer around some rows. */
+const answer = (items: PivotItem[], over: Partial<UsagePivot> = {}): UsagePivot => ({
+  dim: 'model',
+  window: DAY_WINDOW,
+  items,
+  total: items.length,
+  page: 1,
+  page_size: 20,
+  sort_by: 'total_tokens',
+  sort_order: 'desc',
+  totals: ZERO_TOTALS,
+  prev_totals: ZERO_TOTALS,
+  dropped_count: 0,
+  dropped_prev_totals: ZERO_TOTALS,
+  filter_labels: {},
+  ...over
 })
 
 let cap: ReturnType<typeof captureRequests>
@@ -68,12 +127,15 @@ async function remount(email: string, url: string) {
 beforeEach(() => {
   con = spyConsole()
   platformOverride.value = null
+  teamOverride.value = null
 })
 afterEach(() => {
   cap?.stop()
   con.restore()
   clearMockFaults()
   cleanup()
+  setMockServerTimezone(null)
+  setServerZone(null)
 })
 
 describe('用量透视 (platform administrator)', () => {
@@ -191,6 +253,32 @@ describe('用量透视 (platform administrator)', () => {
     expect(router.currentRoute.value.query.sort).toBe('delta_cost')
   })
 
+  it('shows the change as an absolute delta of the sort family and its percentage', async () => {
+    await mount('admin@gatex.dev')
+    const delta = () => text(rowNamed('gpt-5')!.querySelector('[data-test=pivot-change-delta]'))
+    const percent = () => text(rowNamed('gpt-5')!.querySelector('[data-test=pivot-change-percent]'))
+    // the default order is by tokens: a compact token figure and the signed percentage
+    expect(delta()).toMatch(/^[+-]?[\d.,]+[KM]?$/)
+    expect(percent()).toMatch(/^[+-]?[\d.]+%$/)
+
+    await act(() => click($$('[data-test=pivot-table] thead th').find((h) => text(h) === '请求数')))
+    expect(delta()).toMatch(/^[+-]?[\d,]+$/)
+
+    // the cost family is money, not a token count
+    await act(() => click($$('[data-test=pivot-table] thead th').find((h) => text(h) === '花费')))
+    expect(delta()).toMatch(/^[+-]?¥[\d,]+\.\d{2}$/)
+  })
+
+  it('shows the absolute delta and no percentage for a row without previous usage (NEW)', async () => {
+    platformOverride.value = answer([item({ total_tokens: 1500, delta_tokens: 1500, prev: { rank: null, requests: 0, total_tokens: 0, cost: 0 } })])
+    await mount('admin@gatex.dev', `${DAY}&sort=delta_tokens`)
+    const row = rows()[0]
+    expect(text(row.querySelector('[data-test=pivot-rank-new]'))).toBe('NEW')
+    expect(text(row.querySelector('[data-test=pivot-change-delta]'))).toBe('+1.5K')
+    // nothing to take a percentage of: the row is not left with a bare dash
+    expect(row.querySelector('[data-test=pivot-change-percent]')).toBeNull()
+  })
+
   it('shows the columns the settings list, and the ones it keeps hidden', async () => {
     await mount('admin@gatex.dev')
     expect(headers()).toContain('输入')
@@ -290,8 +378,14 @@ describe('用量透视 (platform administrator)', () => {
     await mount('admin@gatex.dev', `${DAY}&presence=all`)
     const row = rows()[0]
     expect(text(row.querySelector('[data-test=pivot-rank-dropped]'))).toBe('—')
+    // the previous rank is not lost: the dash's tooltip names it
+    expect(row.querySelector('[data-test=pivot-rank-dropped]')!.getAttribute('title')).toBe('本期已清零；上期第 2 名')
     expect(text(row.querySelector('[data-test=pivot-dropped-tag]'))).toBe('已清零')
-    expect(text(row.querySelector('[data-test=pivot-change]'))).toBe('-100%')
+    // the change of a dropped row is its previous usage, in the danger tone: the magnitude and the percentage
+    const delta = row.querySelector('[data-test=pivot-change-delta]')!
+    expect(text(delta)).toBe('-100')
+    expect(delta.className).toContain('text-danger-500')
+    expect(text(row.querySelector('[data-test=pivot-change-percent]'))).toBe('-100%')
     expect(text($('[data-test=pivot-stat-rows]'))).toContain('1')
   })
 
@@ -311,6 +405,95 @@ describe('用量透视 (platform administrator)', () => {
     await mount('admin@gatex.dev', `${DAY}&scope=team&team=2&subtree=1`)
     expect(lastRead('/gatex/team/teams/2/usage/pivot')).toMatchObject({ dim: 'model', subtree: 1 })
     expect(reads('/gatex/admin/dashboard/pivot')).toHaveLength(0)
+  })
+
+  it('decodes the HTML entities an upstream name carries', async () => {
+    platformOverride.value = answer([item({ key: '14', id: 14, name: 'Alice 旧版 &amp; 备份', detail: 'sk-&#39;a&#39;' })])
+    await mount('admin@gatex.dev', `${DAY}&dim=api_key`)
+    expect(names()).toEqual(['Alice 旧版 & 备份'])
+    expect(text($('[data-test=pivot-table] tbody'))).not.toMatch(/&amp;|&#39;/)
+  })
+
+  it('takes today from the server zone once it is known, not from the UTC fallback', async () => {
+    const now = Date.now()
+    const utc = dayText(now, 'UTC')
+    // a zone whose calendar day is not UTC's at any hour of the day
+    const server = ['Pacific/Kiritimati', 'Etc/GMT+12'].find((z) => dayText(now, z) !== utc)!
+    cap = captureRequests()
+    await mountView(UsagePivotView, '/pivot', 'admin@gatex.dev', 0, '/pivot?period=day&dim=model', async () => setMockServerTimezone(server))
+    await settle()
+    expect(lastRead('/gatex/admin/dashboard/pivot').date).toBe(dayText(now, server))
+    expect(lastRead('/gatex/admin/dashboard/pivot').date).not.toBe(utc)
+  })
+
+  it('stops saying it is waiting for the rate limit once the retry is on its way', async () => {
+    await mount('admin@gatex.dev')
+    setMockFault({ method: 'GET', path: '/gatex/admin/dashboard/pivot', status: 429, headers: { 'retry-after': '1' }, times: 1 })
+    setMockFault({ method: 'GET', path: '/gatex/admin/dashboard/pivot', delayMs: 3000, times: 1 })
+    await click($('[data-test=pivot-export]'))
+    await waitFor(() => text($('[data-test=pivot-export-note]')) === '触发限流，1 秒后重试…')
+    // the wait is over and the read is in flight again: the countdown goes with it
+    await waitFor(() => text($('[data-test=pivot-export-note]')) === '')
+    expect(($('[data-test=pivot-export]') as HTMLButtonElement).disabled).toBe(true)
+    await click($('[data-test=pivot-export-cancel]'))
+    await waitFor(() => text($('[data-test=pivot-export-note]')) === '导出已取消')
+  })
+})
+
+describe('用量透视 查看调用明细 (team scope)', () => {
+  it('opens a model row in the team call list as it is, with no member', async () => {
+    const { router } = await mount('admin@gatex.dev', `${DAY}&scope=team&team=2&dim=model`)
+    router.addRoute({ path: '/usage/team', component: { template: '<i/>' } })
+    const row = rows()[0]
+    const model = text(row.querySelector('[data-test=pivot-name]'))
+    await more(row)
+    const calls = await menuAction('pivot-row-calls')
+    expect((calls as HTMLButtonElement).disabled).toBe(false)
+    click(calls)
+    await waitFor(() => router.currentRoute.value.path === '/usage/team')
+    expect(router.currentRoute.value.query).toMatchObject({ team: '2', range_from: '2026-11-20', range_to: '2026-11-20', model })
+    expect(router.currentRoute.value.query.member).toBeUndefined()
+  })
+
+  it('blocks a user row that has no member record', async () => {
+    teamOverride.value = answer([item({ key: '1004', id: 1004, name: 'Bob', detail: 'bob@gatex.dev' })])
+    await mount('admin@gatex.dev', `${DAY}&scope=team&team=2&dim=user`)
+    await more(rows()[0])
+    const calls = await menuAction('pivot-row-calls')
+    expect((calls as HTMLButtonElement).disabled).toBe(true)
+    expect(calls.getAttribute('title')).toContain('成员记录')
+  })
+
+  it('blocks the drill-through while a group facet is active: the team call list has no group filter', async () => {
+    teamOverride.value = answer([item()])
+    await mount('admin@gatex.dev', `${DAY}&scope=team&team=2&dim=model&group_id=2`)
+    await more(rows()[0])
+    const calls = await menuAction('pivot-row-calls')
+    expect((calls as HTMLButtonElement).disabled).toBe(true)
+    expect(calls.getAttribute('title')).toContain('分组')
+  })
+
+  it('opens a team row as that team itself, never as its subtree', async () => {
+    teamOverride.value = answer([item({ key: '5', id: 5, name: '子团队', detail: 'SUB' })], { dim: 'team' })
+    const { router } = await mount('admin@gatex.dev', `${DAY}&scope=team&team=2&subtree=1&dim=team`)
+    router.addRoute({ path: '/usage/team', component: { template: '<i/>' } })
+    await more(rows()[0])
+    click(await menuAction('pivot-row-calls'))
+    await waitFor(() => router.currentRoute.value.path === '/usage/team')
+    expect(router.currentRoute.value.query).toMatchObject({ team: '5' })
+    expect(String(router.currentRoute.value.query.range_from)).toMatch(/^2026-11-2\d$/)
+    expect(router.currentRoute.value.query.subtree).toBeUndefined()
+  })
+
+  it('opens the calls of the team facet the page is narrowed to, not of the page team', async () => {
+    teamOverride.value = answer([item()])
+    const { router } = await mount('admin@gatex.dev', `${DAY}&scope=team&team=2&subtree=1&dim=model&team_id=5`)
+    router.addRoute({ path: '/usage/team', component: { template: '<i/>' } })
+    await more(rows()[0])
+    click(await menuAction('pivot-row-calls'))
+    await waitFor(() => router.currentRoute.value.path === '/usage/team')
+    expect(router.currentRoute.value.query).toMatchObject({ team: '5', model: 'gpt-5' })
+    expect(router.currentRoute.value.query.subtree).toBeUndefined()
   })
 })
 

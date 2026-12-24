@@ -116,7 +116,7 @@ function readFacets(q: Query, truthy: (s: string) => boolean): PivotFacets {
 const truthy = (s: string): boolean => s === '1' || s === 'true'
 
 /** The state of an address; what is absent or invalid takes its default. A legacy `path` is read as facets. */
-export function readState(q: Query, opts: { platform: boolean; ownTeam: number; today: string; pageSize?: number }): PivotState {
+export function readState(q: Query, opts: { platform: boolean; ownTeam: number; today: string }): PivotState {
   const scope: PivotScope = opts.platform && first(q.scope) !== 'team' ? 'all' : 'team'
   const team = Number(first(q.team)) || opts.ownTeam
   const period = (['day', 'week', 'month', 'custom'].includes(first(q.period)) ? first(q.period) : 'week') as PivotPeriod
@@ -261,7 +261,11 @@ export function percentChange(now: number, prev: number): number | null {
 export type PivotFamily = 'requests' | 'cost' | 'tokens'
 
 export const sortFamily = (sort: PivotSortBy): PivotFamily =>
-  sort === 'requests' || sort === 'delta_requests' ? 'requests' : sort === 'cost' || sort === 'delta_cost' ? 'cost' : 'tokens'
+  sort === 'requests' || sort === 'delta_requests'
+    ? 'requests'
+    : sort === 'cost' || sort === 'delta_cost' || sort === 'cost_per_million_tokens'
+      ? 'cost'
+      : 'tokens'
 
 /** The change column of a family. */
 export const familyDelta = (family: PivotFamily): PivotSortBy => (family === 'requests' ? 'delta_requests' : family === 'cost' ? 'delta_cost' : 'delta_tokens')

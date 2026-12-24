@@ -37,7 +37,7 @@ export default {
   presence: { label: '数据范围', active: '本期活跃', all: '含清零项', dropped: '仅看清零（{n}）' },
   deleted: '已删除',
   dropped: '已清零',
-  droppedNote: '仅列出上期有用量、本期已清零的行；「本期」列为空，「上期」列保留。',
+  droppedNote: '仅列出上期有用量、本期已清零的行：本期指标为 0，变化列是上期用量的负值，名次悬停显示上期名次。',
   stats: { requests: '请求数', tokens: 'Token 总量', cost: '花费', rows: '{dim}数' },
   col: {
     rank: '名次',
@@ -61,7 +61,7 @@ export default {
   colHelp: {
     input: '输入 + 缓存写入 + 缓存读取',
     share: '随当前排序指标切换：请求数 / Token / 花费',
-    change: '与上期相比的变化，随当前排序指标切换',
+    change: '绝对值随当前排序指标切换（请求数 / Token / 花费），百分比是相对上期的变化；上期无用量时只有绝对值',
     costPer1m: '花费 / 总 Token × 1000000',
     contextReuseRate: '缓存读取 / 总输入',
     contribution: '本行变化 / 整体变化'
@@ -71,6 +71,7 @@ export default {
   rankSame: '名次与上期相同',
   rankNew: '上期无用量',
   rankDropped: '本期已清零，无名次',
+  rankDroppedAt: '本期已清零；上期第 {n} 名',
   drillHint: '点击行下钻到{dim}',
   noDrill: '已无可下钻的维度',
   empty: '这个周期没有用量',
@@ -78,6 +79,7 @@ export default {
   drillBlocked: {
     app: '应用维度来自 API Key 的应用名，调用明细没有这一维，无法按应用筛选',
     teamGroup: '团队调用明细不支持按分组筛选',
+    teamGroupFacet: '当前按分组筛选，团队调用明细没有分组条件，无法带入',
     unassigned: '未归属团队的用量无法在调用明细中单独筛出',
     noGroup: '无分组的调用无法在调用明细中单独筛出',
     unnamedApp: '未命名应用无法在调用明细中单独筛出',

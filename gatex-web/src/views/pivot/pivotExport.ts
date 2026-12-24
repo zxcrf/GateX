@@ -1,5 +1,6 @@
 import type { PivotItem, PivotQuery, UsagePivot } from '@/api/usagePivot'
 import { PIVOT_EXPORT_ROWS } from '@/api/usagePivot'
+import { decodeEntities } from '@/components/house/entities'
 import { i18n } from '@/i18n'
 import { abortableSleep, csvText, downloadText, exportCancelled, isRateLimited, RATE_LIMIT_MAX_HITS, rateLimitWait } from '@/utils/exportFile'
 import { getZone } from '@/utils/serverZone'
@@ -81,9 +82,10 @@ function cells(r: PivotItem): Cell[] {
   return [
     r.rank || null,
     r.key,
-    r.name,
-    r.detail,
-    r.app_name ?? '',
+    // a name comes from upstream, which escapes HTML entities on write
+    decodeEntities(r.name),
+    decodeEntities(r.detail),
+    decodeEntities(r.app_name ?? ''),
     r.requests,
     r.delta_requests,
     r.total_input_tokens,

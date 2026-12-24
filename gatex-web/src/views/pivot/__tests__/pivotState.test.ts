@@ -161,6 +161,8 @@ describe('pivotState', () => {
     expect(sortFamily('delta_requests')).toBe('requests')
     expect(sortFamily('cost')).toBe('cost')
     expect(sortFamily('delta_cost')).toBe('cost')
+    // the unit price is money: the change column and the share bar follow the cost family for it
+    expect(sortFamily('cost_per_million_tokens')).toBe('cost')
     expect(sortFamily('total_input_tokens')).toBe('tokens')
     expect(familyDelta('requests')).toBe('delta_requests')
     expect(familyDelta('cost')).toBe('delta_cost')
