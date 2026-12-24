@@ -53,11 +53,25 @@ type OpsErrorTrendResponse struct {
 	Points []*OpsErrorTrendPoint `json:"points"`
 }
 
+// OpsErrorDistributionItem is one client-visible status code (what the gateway
+// answered), with the upstream status codes behind it split out.
 type OpsErrorDistributionItem struct {
 	StatusCode      int   `json:"status_code"`
 	Total           int64 `json:"total"`
 	SLA             int64 `json:"sla"`
 	BusinessLimited int64 `json:"business_limited"`
+	// UpstreamStatusCodes splits this client status by the upstream status
+	// (largest first). An entry with upstream_status_code 0 holds the requests
+	// that recorded no upstream status.
+	UpstreamStatusCodes []*OpsErrorDistributionUpstreamItem `json:"upstream_status_codes"`
+}
+
+// OpsErrorDistributionUpstreamItem is one upstream status code inside a client status group.
+type OpsErrorDistributionUpstreamItem struct {
+	UpstreamStatusCode int   `json:"upstream_status_code"`
+	Total              int64 `json:"total"`
+	SLA                int64 `json:"sla"`
+	BusinessLimited    int64 `json:"business_limited"`
 }
 
 type OpsErrorDistributionResponse struct {

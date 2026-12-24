@@ -38,7 +38,7 @@
         />
       </template>
       <template #field-status>
-        <GxSelect :model-value="draft.status" :options="statusOptions" :placeholder="t('usageAll.filter.status')" :aria-label="t('usageAll.filter.status')" :searchable="false" clearable data-test="errors-status" @update:model-value="(v) => (draft.status = typeof v === 'number' ? v : null)" />
+        <GxSelect :model-value="draft.status" :options="statusOptions" :placeholder="t('usageAll.filter.clientStatus')" :aria-label="t('usageAll.filter.clientStatus')" :searchable="false" clearable data-test="errors-status" @update:model-value="(v) => (draft.status = typeof v === 'number' ? v : null)" />
       </template>
       <template #field-phase>
         <GxSelect :model-value="draft.phase || null" :options="phaseOptions" :placeholder="t('usageAll.filter.phase')" :aria-label="t('usageAll.filter.phase')" :searchable="false" clearable data-test="errors-phase" @update:model-value="(v) => (draft.phase = choice<F['phase']>(v))" />
@@ -74,7 +74,12 @@
           @sort="(by: string, order: 'asc' | 'desc') => list.setSort(by, order)"
         >
           <template #cell-created_at="{ row }"><span class="tabular-nums">{{ formatDateTime(row.created_at) }}</span></template>
-          <template #cell-status_code="{ row }"><GxTag :tone="row.status_code >= 500 ? 'danger' : row.status_code >= 400 ? 'warning' : 'neutral'">{{ row.status_code }}</GxTag></template>
+          <!-- What the client got (the list sorts and filters on it), and beside it what the upstream answered, when it did. -->
+          <template #cell-status_code="{ row }"><GxTag :tone="statusTone(row.status_code)" data-test="error-client-status">{{ row.status_code }}</GxTag></template>
+          <template #cell-upstream_status_code="{ row }">
+            <GxTag v-if="row.upstream_status_code" :tone="statusTone(row.upstream_status_code)" data-test="error-upstream-status">{{ row.upstream_status_code }}</GxTag>
+            <span v-else class="text-fg-muted">-</span>
+          </template>
           <template #cell-who="{ row }"><PersonCell :id="row.user_id" :email="row.user_email" :people="people.people.value" /></template>
           <template #cell-model="{ row }">{{ row.model || '-' }}</template>
           <template #cell-account="{ row }"><span class="block truncate" :title="row.account_name">{{ row.account_name || '-' }}</span></template>
@@ -157,6 +162,7 @@ type F = PlatformErrorFilterValues
 const USUAL_CODES = [400, 401, 403, 404, 409, 413, 422, 429, 500, 502, 503, 504, 529]
 const choice = <T extends string>(v: unknown): T => (v === null || v === undefined ? '' : String(v)) as T
 const num = (v: unknown): number | null => (typeof v === 'number' ? v : null)
+const statusTone = (code: number | null | undefined): 'danger' | 'warning' | 'neutral' => ((code ?? 0) >= 500 ? 'danger' : (code ?? 0) >= 400 ? 'warning' : 'neutral')
 
 /** The ops log is off (OPS_DISABLED), from the list or from the detail. */
 const disabled = ref(false)
@@ -295,7 +301,8 @@ const columns = computed<Column[]>(() => [
   { key: 'created_at', label: t('usageAll.col.time'), sortable: true },
   { key: 'who', label: t('usageAll.col.user') },
   { key: 'model', label: t('usageAll.col.model'), sortable: true },
-  { key: 'status_code', label: t('usageAll.filter.status'), sortable: true },
+  { key: 'status_code', label: t('usageAll.col.clientStatus'), sortable: true },
+  { key: 'upstream_status_code', label: t('usageAll.col.upstreamStatus') },
   { key: 'account', label: t('usageAll.col.account') },
   { key: 'group', label: t('usageAll.col.group') },
   { key: 'phase', label: t('usageAll.filter.phase') },

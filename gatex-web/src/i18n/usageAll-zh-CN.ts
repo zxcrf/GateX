@@ -61,6 +61,8 @@ export default {
     rangeInvalid: '{name} 的最小值大于最大值',
     keyword: '请求 ID 或错误信息',
     status: '状态码',
+    /** 错误请求 filters on what the client got, not on the upstream's status. */
+    clientStatus: '客户端状态码',
     phase: '阶段',
     owner: '责任方',
     view: '统计口径'
@@ -82,6 +84,8 @@ export default {
     ttft: '首字',
     duration: '耗时',
     ip: '来源 IP',
+    clientStatus: '客户端状态码',
+    upstreamStatus: '上游状态码',
     actions: '操作'
   },
   /** The 调用明细 table's headers (AIStack's call list), by column key (platformColumns.ts). */
