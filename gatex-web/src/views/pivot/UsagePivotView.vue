@@ -298,7 +298,7 @@ function facetLabel(dim: PivotDim): string {
   if (key === undefined) return ''
   const labels = data.value?.filter_labels ?? {}
   const fromServer = labels[FACET_PARAM[dim]] ?? labels[dim]
-  if (fromServer) return fromServer
+  if (fromServer) return decodeEntities(fromServer)
   if (key === '0') return dim === 'app' ? t('pivot.facet.unnamed') : dim === 'team' ? t('pivot.unassigned') : t('pivot.facet.noGroup')
   return clickedLabels.value[dim] || key
 }
@@ -503,6 +503,9 @@ function drillBlock(row: PivotItem): string | null {
     // the team call list has no group filter: neither a group row nor an active group facet can be carried over
     if (s.dim === 'group') return 'pivot.drillBlocked.teamGroup'
     if (s.filters.group !== undefined) return 'pivot.drillBlocked.teamGroupFacet'
+    // a person is narrowed by the member, which only a user row (and a key row, whose owner it is) gives: any other
+    // listing would drop the user condition silently
+    if (s.filters.user !== undefined && s.dim !== 'user' && s.dim !== 'api_key') return 'pivot.drillBlocked.teamUserFacet'
     // only a user row needs the member; a model or a key row is expressible as it is
     if (s.dim === 'user' && !row.member_id) return 'pivot.drillBlocked.noMember'
   }

@@ -31,10 +31,6 @@ import (
 // the pivot, can clear it together with the business board's.
 const pivotCachePrefix = "pivot:"
 
-// errPivotWide marks a slice too wide to hold in memory: it is shaped once and
-// not cached, so it never answers a different sort, page or keyword.
-var errPivotWide = errors.New("gatex httpapi: pivot slice too wide to cache")
-
 // pivotWindow reads the window of a pivot, cut to the snapshot instant when it
 // is still running.
 func pivotWindow(c *gin.Context) (usage.BusinessWindow, *time.Location, bool) {
@@ -171,48 +167,61 @@ func pivotShapeKey(q usage.PivotQuery) string {
 	return fmt.Sprintf("%s|%s|%d|%d|%s|%q", q.SortBy, strings.ToUpper(q.SortOrder), q.Page, q.PageSize, q.Presence, q.Q)
 }
 
+// pivotLoader reads one slice of a pivot; wide says the slice is too big to
+// hold, so the answer already carries one shaping.
+type pivotLoader func(ctx context.Context) (*usage.PivotSnapshot, bool, error)
+
+// pivotWideMarker stands in the slice cache for a slice too wide to hold. The
+// answer of each shaping of it is cached under its own shape key, and the marker
+// keeps a repeat request from reading the slice — a full scan of the window —
+// just to find out it is still too wide.
+type pivotWideMarker struct{}
+
 // pivotRead reads the slice of a pivot through the dashboard's 30 s cache. A
 // slice small enough to hold is cached once and answers every shaping; a slice
-// too wide to hold comes back already shaped, so it is cached under the whole
-// request instead — never under the shape-free key, which would hand one order
-// or page to another.
-func (a *API) pivotRead(ctx context.Context, key, shapeKey string, load func(context.Context) (*usage.PivotSnapshot, error)) (*usage.PivotSnapshot, bool, error) {
+// too wide to hold answers one shaping, cached under the shape key, and leaves
+// the marker behind so the next request of any shaping reads no SQL at all.
+func (a *API) pivotRead(ctx context.Context, key, shapeKey string, load pivotLoader) (*usage.PivotSnapshot, bool, error) {
 	var wide *usage.PivotSnapshot
 	v, hit, err := a.dash.get(key, func() (any, error) {
-		snap, err := load(context.WithoutCancel(ctx))
+		snap, isWide, err := load(context.WithoutCancel(ctx))
 		if err != nil {
 			return nil, err
 		}
-		if snap.Paged() {
+		if isWide {
 			wide = snap
-			return nil, errPivotWide
+			return pivotWideMarker{}, nil
 		}
 		return snap, nil
 	})
-	if err == nil {
-		snap, _ := v.(*usage.PivotSnapshot)
-		if snap == nil {
-			return nil, false, errors.New("gatex httpapi: pivot cache answered no snapshot")
-		}
-		return snap, hit, nil
-	}
-	if !errors.Is(err, errPivotWide) {
+	if err != nil {
 		return nil, false, err
 	}
-	if wide == nil {
-		// A caller that joined another's flight gets no wide snapshot of its
-		// own: it reads the page itself.
-		if wide, err = load(ctx); err != nil {
-			return nil, false, err
-		}
+	if snap, ok := v.(*usage.PivotSnapshot); ok {
+		return snap, hit, nil
 	}
-	v, hit, err = a.dash.get(key+"|wide|"+shapeKey, func() (any, error) { return wide, nil })
+	if _, ok := v.(pivotWideMarker); !ok {
+		return nil, false, errors.New("gatex httpapi: pivot cache answered an unknown entry")
+	}
+	wideKey := key + "|wide|" + shapeKey
+	if wide != nil {
+		// This request read the slice that found it too wide: keep its answer
+		// for this shaping instead of reading it a second time.
+		if _, _, err := a.dash.get(wideKey, func() (any, error) { return wide, nil }); err != nil {
+			return wide, false, nil
+		}
+		return wide, false, nil
+	}
+	v, hit, err = a.dash.get(wideKey, func() (any, error) {
+		snap, _, err := load(ctx)
+		return snap, err
+	})
 	if err != nil {
 		return nil, false, err
 	}
 	snap, _ := v.(*usage.PivotSnapshot)
 	if snap == nil {
-		return wide, false, nil
+		return nil, false, errors.New("gatex httpapi: pivot cache answered no snapshot")
 	}
 	return snap, hit, nil
 }
@@ -229,8 +238,8 @@ func (a *API) dashboardPivot(c *gin.Context) {
 	if !ok {
 		return
 	}
-	pivotServe(c, a, pivotSliceKey("all", w, q), w, q, func(ctx context.Context) (*usage.PivotSnapshot, error) {
-		return a.d.Usage.PlatformPivotSnapshot(ctx, w, q)
+	pivotServe(c, a, pivotSliceKey("all", w, q), w, q, func(ctx context.Context) (*usage.PivotSnapshot, bool, error) {
+		return pivotSnapshotOf(a.d.Usage.PlatformPivotSnapshot(ctx, w, q))
 	})
 }
 
@@ -261,8 +270,8 @@ func (a *API) teamPivot(c *gin.Context) {
 		return
 	}
 	scopeKey := fmt.Sprintf("team|%d|%t|%t|%s", id, sub, sc.Platform, sc.Actor.Scope())
-	pivotServe(c, a, pivotSliceKey(scopeKey, w, q), w, q, func(ctx context.Context) (*usage.PivotSnapshot, error) {
-		return a.d.Usage.TeamPivotSnapshot(ctx, sc.Actor.Scope(), sc.Platform, id, sub, w, q)
+	pivotServe(c, a, pivotSliceKey(scopeKey, w, q), w, q, func(ctx context.Context) (*usage.PivotSnapshot, bool, error) {
+		return pivotSnapshotOf(a.d.Usage.TeamPivotSnapshot(ctx, sc.Actor.Scope(), sc.Platform, id, sub, w, q))
 	})
 }
 
@@ -270,9 +279,9 @@ func (a *API) teamPivot(c *gin.Context) {
 // reads on its own context and is never cached, so a caller that cancels
 // cancels its read and one download never pins a cache slot; every other page
 // is shaped from the cached slice.
-func pivotServe(c *gin.Context, a *API, key string, w usage.BusinessWindow, q usage.PivotQuery, load func(context.Context) (*usage.PivotSnapshot, error)) {
+func pivotServe(c *gin.Context, a *API, key string, w usage.BusinessWindow, q usage.PivotQuery, load pivotLoader) {
 	if q.PageSize > usage.MaxRankViewPageSize {
-		snap, err := load(c.Request.Context())
+		snap, _, err := load(c.Request.Context())
 		if err != nil {
 			fail(c, err, nil)
 			return
@@ -291,4 +300,13 @@ func pivotServe(c *gin.Context, a *API, key string, w usage.BusinessWindow, q us
 		c.Header("X-Dashboard-Cache", "miss")
 	}
 	response.Success(c, usage.ShapePivot(w, snap, q))
+}
+
+// pivotSnapshotOf adapts a service read to a pivotLoader: the snapshot says
+// whether it already carries one shaping.
+func pivotSnapshotOf(snap *usage.PivotSnapshot, err error) (*usage.PivotSnapshot, bool, error) {
+	if err != nil {
+		return nil, false, err
+	}
+	return snap, snap.Paged(), nil
 }

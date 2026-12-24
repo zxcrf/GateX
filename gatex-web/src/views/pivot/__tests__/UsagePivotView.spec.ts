@@ -414,6 +414,14 @@ describe('用量透视 (platform administrator)', () => {
     expect(text($('[data-test=pivot-table] tbody'))).not.toMatch(/&amp;|&#39;/)
   })
 
+  it('decodes the HTML entities a facet chip label carries', async () => {
+    platformOverride.value = answer([item()], { filter_labels: { user_id: 'Alice 旧版 &amp; 备份' } })
+    await mount('admin@gatex.dev', `${DAY}&dim=user&user_id=1004`)
+    const chip = $('[data-test=pivot-chip-user]')
+    expect(text(chip)).toContain('Alice 旧版 & 备份')
+    expect(text(chip)).not.toContain('&amp;')
+  })
+
   it('takes today from the server zone once it is known, not from the UTC fallback', async () => {
     const now = Date.now()
     const utc = dayText(now, 'UTC')
@@ -471,6 +479,45 @@ describe('用量透视 查看调用明细 (team scope)', () => {
     const calls = await menuAction('pivot-row-calls')
     expect((calls as HTMLButtonElement).disabled).toBe(true)
     expect(calls.getAttribute('title')).toContain('分组')
+  })
+
+  it('blocks the drill-through while a user facet is active and the listing is not at the user level', async () => {
+    teamOverride.value = answer([item()])
+    const { router } = await mount('admin@gatex.dev', `${DAY}&scope=team&team=2&dim=model&user_id=1004`)
+    router.addRoute({ path: '/usage/team', component: { template: '<i/>' } })
+    await more(rows()[0])
+    const calls = await menuAction('pivot-row-calls')
+    expect((calls as HTMLButtonElement).disabled).toBe(true)
+    expect(calls.getAttribute('title')).toContain('按用户')
+    click(calls)
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/pivot')
+  })
+
+  it('opens an API key row with a user facet active: the key already names its owner', async () => {
+    teamOverride.value = answer([item({ key: '14', id: 14, name: 'Alice' })], { dim: 'api_key' })
+    const { router } = await mount('admin@gatex.dev', `${DAY}&scope=team&team=2&dim=api_key&user_id=1004`)
+    router.addRoute({ path: '/usage/team', component: { template: '<i/>' } })
+    await more(rows()[0])
+    const calls = await menuAction('pivot-row-calls')
+    expect((calls as HTMLButtonElement).disabled).toBe(false)
+    click(calls)
+    await waitFor(() => router.currentRoute.value.path === '/usage/team')
+    expect(router.currentRoute.value.query).toMatchObject({ team: '2', key: '14' })
+    expect(router.currentRoute.value.query.member).toBeUndefined()
+  })
+
+  it('opens a user row with its member, no user facet needed', async () => {
+    teamOverride.value = answer([item({ key: '1004', id: 1004, name: 'Bob', detail: 'bob@gatex.dev', member_id: 4 })], { dim: 'user' })
+    const { router } = await mount('admin@gatex.dev', `${DAY}&scope=team&team=2&dim=user`)
+    router.addRoute({ path: '/usage/team', component: { template: '<i/>' } })
+    await more(rows()[0])
+    const calls = await menuAction('pivot-row-calls')
+    expect((calls as HTMLButtonElement).disabled).toBe(false)
+    click(calls)
+    await waitFor(() => router.currentRoute.value.path === '/usage/team')
+    expect(router.currentRoute.value.query).toMatchObject({ team: '2', member: '4' })
+    expect(router.currentRoute.value.query.user).toBeUndefined()
   })
 
   it('opens a team row as that team itself, never as its subtree', async () => {

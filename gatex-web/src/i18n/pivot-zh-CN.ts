@@ -80,6 +80,7 @@ export default {
     app: '应用维度来自 API Key 的应用名，调用明细没有这一维，无法按应用筛选',
     teamGroup: '团队调用明细不支持按分组筛选',
     teamGroupFacet: '当前按分组筛选，团队调用明细没有分组条件，无法带入',
+    teamUserFacet: '团队调用明细只能在按用户（或 API Key）列出时把范围缩小到某个人，当前按用户筛选无法带入',
     unassigned: '未归属团队的用量无法在调用明细中单独筛出',
     noGroup: '无分组的调用无法在调用明细中单独筛出',
     unnamedApp: '未命名应用无法在调用明细中单独筛出',
