@@ -120,7 +120,7 @@ export function mergeColumns(cols: Column[], max: number): Column[] {
  * answer), its platform and group, its columns by the dashboard's default for a window of its length
  * (`defaultGranularity`: a minute up to 6 hours, an hour up to 2 days, a day beyond).
  */
-export function summaryQuery(f: OpsFilters, now = new Date()): DashboardWindow & { granularity: Granularity; platform?: string; group_id?: number } {
+export function summaryQuery(f: OpsFilters, now = new Date()): DashboardWindow & { granularity: Granularity; platform?: string; group_id?: number; model?: string } {
   const end = isCustom(f) ? Date.parse(f.end!) : Math.ceil(now.getTime() / 60_000) * 60_000
   const start = isCustom(f) ? Date.parse(f.start!) : end - rangeMinutes(f) * 60_000
   return {
@@ -128,7 +128,8 @@ export function summaryQuery(f: OpsFilters, now = new Date()): DashboardWindow &
     end_time: new Date(end).toISOString(),
     granularity: defaultGranularity({ start: new Date(start), end: new Date(end) }),
     ...(f.platform ? { platform: f.platform } : {}),
-    ...(f.groupId ? { group_id: f.groupId } : {})
+    ...(f.groupId ? { group_id: f.groupId } : {}),
+    ...(f.model ? { model: f.model } : {})
   }
 }
 

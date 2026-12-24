@@ -6,6 +6,9 @@
     <div class="w-[190px] max-w-full">
       <GxSelect :model-value="filters.groupId ?? 0" :options="groupOptions" :aria-label="t('ops.group')" data-test="ops-group" @update:model-value="(v) => emit('update:filters', { ...filters, groupId: typeof v === 'number' && v > 0 ? v : null })" />
     </div>
+    <div class="w-[200px] max-w-full">
+      <GxSelect :model-value="filters.model" :options="modelOptions" :aria-label="t('ops.model')" data-test="ops-model" @update:model-value="(v) => emit('update:filters', { ...filters, model: String(v ?? '') })" />
+    </div>
     <Segmented size="md" :model-value="filters.range" :options="rangeOptions" :label="t('ops.window')" data-test="ops-range" @update:model-value="pickRange" />
     <!-- The custom window is named beside the switch (wrapping on a narrow screen), not inside its button. -->
     <span v-if="filters.range === 'custom' && filters.start && filters.end" class="max-w-full text-caption tabular-nums text-fg-muted" data-test="ops-custom-range">{{ bucketLabel(filters.start, true) }} ~ {{ bucketLabel(filters.end, true) }}</span>
@@ -41,10 +44,10 @@ import { Segmented } from '@/components/house'
 import { bucketLabel, toLocalInput, type OpsFilters, type OpsRangeKey } from './opsFilters'
 
 /**
- * The filters of the page: platform, group (only those of the platform), and the window: a preset or a custom
+ * The filters of the page: platform, group (only those of the platform), model (those with traffic in the window), and the window: a preset or a custom
  * start and end (asked for in a dialog; applied only when the end is after the start).
  */
-const props = defineProps<{ filters: OpsFilters; groups: GroupOption[] }>()
+const props = defineProps<{ filters: OpsFilters; groups: GroupOption[]; models: string[] }>()
 const emit = defineEmits<{ (e: 'update:filters', f: OpsFilters): void }>()
 const { t } = useI18n()
 
@@ -62,6 +65,11 @@ const groupOptions = computed(() => [
   { value: 0, label: t('ops.allGroups') },
   ...props.groups.filter((g) => !props.filters.platform || g.platform === props.filters.platform).map((g) => ({ value: g.id, label: g.name }))
 ])
+/** The models with traffic in the window (GET /admin/ops/dashboard/models), and the one picked even when it has none now (a link, or traffic that stopped). */
+const modelOptions = computed(() => {
+  const names = props.filters.model && !props.models.includes(props.filters.model) ? [props.filters.model, ...props.models] : props.models
+  return [{ value: '', label: t('ops.allModels') }, ...names.map((m) => ({ value: m, label: m }))]
+})
 /** A group of another platform than the one picked is dropped from the filter. */
 const groupStays = (platform: string): boolean => !platform || props.groups.find((g) => g.id === props.filters.groupId)?.platform === platform
 

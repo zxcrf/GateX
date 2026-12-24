@@ -21,6 +21,9 @@ type opsDashboardSnapshotV2Response struct {
 	Overview        *service.OpsDashboardOverview       `json:"overview"`
 	ThroughputTrend *service.OpsThroughputTrendResponse `json:"throughput_trend"`
 	ErrorTrend      *service.OpsErrorTrendResponse      `json:"error_trend"`
+
+	// FilterApplied is set only for a model-filtered snapshot (see service.OpsDashboardFilterApplied).
+	FilterApplied *service.OpsDashboardFilterApplied `json:"filter_applied,omitempty"`
 }
 
 type opsDashboardSnapshotV2CacheKey struct {
@@ -28,6 +31,7 @@ type opsDashboardSnapshotV2CacheKey struct {
 	EndTime      string               `json:"end_time"`
 	Platform     string               `json:"platform"`
 	GroupID      *int64               `json:"group_id"`
+	Model        string               `json:"model,omitempty"`
 	QueryMode    service.OpsQueryMode `json:"mode"`
 	BucketSecond int                  `json:"bucket_second"`
 }
@@ -54,6 +58,7 @@ func (h *OpsHandler) GetDashboardSnapshotV2(c *gin.Context) {
 		StartTime: startTime,
 		EndTime:   endTime,
 		Platform:  strings.TrimSpace(c.Query("platform")),
+		Model:     strings.TrimSpace(c.Query("model")),
 		QueryMode: parseOpsQueryMode(c),
 	}
 	if v := strings.TrimSpace(c.Query("group_id")); v != "" {
@@ -71,6 +76,7 @@ func (h *OpsHandler) GetDashboardSnapshotV2(c *gin.Context) {
 		EndTime:      endTime.UTC().Format(time.RFC3339),
 		Platform:     filter.Platform,
 		GroupID:      filter.GroupID,
+		Model:        filter.Model,
 		QueryMode:    filter.QueryMode,
 		BucketSecond: bucketSeconds,
 	})
@@ -133,6 +139,7 @@ func (h *OpsHandler) GetDashboardSnapshotV2(c *gin.Context) {
 		Overview:        overview,
 		ThroughputTrend: trend,
 		ErrorTrend:      errTrend,
+		FilterApplied:   service.FilterAppliedOf(filter),
 	}
 
 	cached := opsDashboardSnapshotV2Cache.Set(cacheKey, resp)
