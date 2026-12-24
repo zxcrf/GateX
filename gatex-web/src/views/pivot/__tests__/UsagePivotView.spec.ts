@@ -189,6 +189,19 @@ describe('用量透视 (platform administrator)', () => {
     expect(lastRead('/gatex/admin/dashboard/pivot').period).toBeUndefined()
   })
 
+  it('names the window steps: a calendar period by name, a custom window by its own span', async () => {
+    await mount('admin@gatex.dev', DAY)
+    expect(text($('[data-test=pivot-today]'))).toBe('本日')
+    expect($('[data-test=pivot-prev]')?.getAttribute('aria-label')).toBe('上一日')
+    expect($('[data-test=pivot-next]')?.getAttribute('aria-label')).toBe('下一日')
+
+    await remount('admin@gatex.dev', '/pivot?period=custom&start=2026-11-01&end=2026-11-07&dim=model')
+    // "本自定义" / "上一自定义" would be nonsense: a custom window steps by its own span
+    expect(text($('[data-test=pivot-today]'))).toBe('回到最近')
+    expect($('[data-test=pivot-prev]')?.getAttribute('aria-label')).toBe('上一区间')
+    expect($('[data-test=pivot-next]')?.getAttribute('aria-label')).toBe('下一区间')
+  })
+
   it('says the window is still running, and compares like for like', async () => {
     await mount('admin@gatex.dev', '/pivot?period=day')
     expect($('[data-test=pivot-cutoff]')).not.toBeNull()

@@ -18,10 +18,10 @@
       <div class="flex flex-wrap items-center gap-3">
         <Segmented :model-value="state.period" :options="periodOptions" :label="t('pivot.period.label')" data-test="pivot-period" @update:model-value="setPeriod" />
         <div class="flex items-center gap-1">
-          <GxButton size="sm" :aria-label="t('pivot.prev', { period: periodName })" data-test="pivot-prev" @click="step(-1)"><GxIcon name="chevronLeft" /></GxButton>
+          <GxButton size="sm" :aria-label="nav.prev" data-test="pivot-prev" @click="step(-1)"><GxIcon name="chevronLeft" /></GxButton>
           <span class="min-w-[180px] px-2 text-center text-body tabular-nums text-fg" data-test="pivot-window">{{ windowText }}</span>
-          <GxButton size="sm" :aria-label="t('pivot.next', { period: periodName })" :disabled="!canNext" data-test="pivot-next" @click="step(1)"><GxIcon name="chevronRight" /></GxButton>
-          <GxButton size="sm" :disabled="!canNext" data-test="pivot-today" @click="stepToday">{{ t('pivot.current', { period: periodName }) }}</GxButton>
+          <GxButton size="sm" :aria-label="nav.next" :disabled="!canNext" data-test="pivot-next" @click="step(1)"><GxIcon name="chevronRight" /></GxButton>
+          <GxButton size="sm" :disabled="!canNext" data-test="pivot-today" @click="stepToday">{{ nav.current }}</GxButton>
         </div>
         <template v-if="state.period === 'custom'">
           <label class="gx-form-label flex items-center gap-1 whitespace-nowrap !pb-0">
@@ -244,6 +244,12 @@ const scopeOptions = computed(() => [
 ])
 const periodOptions = computed(() => (['day', 'week', 'month', 'custom'] as const).map((p) => ({ value: p, label: t(`pivot.period.${p}`) })))
 const periodName = computed(() => t(`pivot.period.${state.value.period}`))
+/** The three window steps: a calendar period is named after itself, a custom window steps by its own span. */
+const nav = computed(() =>
+  state.value.period === 'custom'
+    ? { prev: t('pivot.custom.prev'), next: t('pivot.custom.next'), current: t('pivot.custom.current') }
+    : { prev: t('pivot.prev', { period: periodName.value }), next: t('pivot.next', { period: periodName.value }), current: t('pivot.current', { period: periodName.value }) }
+)
 const dimOptions = computed(() => remainingDims(state.value.filters).map((d) => ({ value: d, label: t(`pivot.dim.${d}`) })))
 
 /** The facets in force, in the dimensions' order. */

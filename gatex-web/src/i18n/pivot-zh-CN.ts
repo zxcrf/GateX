@@ -15,6 +15,10 @@ export default {
   compareText: '较上期（{start} 至 {end}）',
   compareTextPartial: '较上期同期（{start} 至 {end}）',
   custom: {
+    /** A custom window has no calendar name to step by: the arrows move by its own span. */
+    prev: '上一区间',
+    next: '下一区间',
+    current: '回到最近',
     start: '开始日期',
     end: '结束日期',
     invalid: '请填写开始和结束日期',
