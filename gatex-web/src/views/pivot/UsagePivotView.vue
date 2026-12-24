@@ -368,24 +368,26 @@ function onSort(key: string, dir: 'asc' | 'desc'): void {
 }
 
 const columns = computed<Column[]>(() => {
-  const num = (key: string, label: string, extra: Partial<Column> = {}): Column => ({ key, label, sortable: true, firstSort: 'desc', class: 'text-right', ...extra })
+  const num = (key: string, label: string, extra: Partial<Column> = {}): Column => ({ key, label, sortable: true, firstSort: 'desc', class: 'text-right', width: 76, ...extra })
   const cols: Column[] = [
-    { key: 'rank', label: t('pivot.col.rank'), width: 96 },
-    { key: 'name', label: t(`pivot.dim.${state.value.dim}`), width: 280 },
-    num('requests', t('pivot.col.requests')),
-    num('total_input_tokens', t('pivot.col.input'), { help: t('pivot.colHelp.input') }),
+    { key: 'rank', label: t('pivot.col.rank'), width: 64 },
+    { key: 'name', label: t(`pivot.dim.${state.value.dim}`), width: 168 },
+    num('requests', t('pivot.col.requests'), { width: 84 }),
+    num('total_input_tokens', t('pivot.col.input'), { width: 80, help: t('pivot.colHelp.input') }),
     num('input_tokens', t('pivot.col.inputUncached'), { defaultHidden: true }),
     num('cache_creation_tokens', t('pivot.col.cacheCreation'), { defaultHidden: true }),
     num('cache_read_tokens', t('pivot.col.cacheRead'), { defaultHidden: true }),
     num('output_tokens', t('pivot.col.output')),
-    num('total_tokens', t('pivot.col.tokens')),
-    { key: 'share', label: t('pivot.col.share'), width: 150, help: t('pivot.colHelp.share') },
-    { ...num('change', t('pivot.col.change')), help: t('pivot.colHelp.change') },
+    num('total_tokens', t('pivot.col.tokens'), { width: 96 }),
+    { key: 'share', label: t('pivot.col.share'), width: 104, help: t('pivot.colHelp.share') },
+    // the two lines of the change need their own width: a flexible column loses them to the
+    // numbers on either side as soon as the window is narrow
+    { ...num('change', t('pivot.col.change')), width: 112, help: t('pivot.colHelp.change') },
     num('context_reuse_rate', t('pivot.col.contextReuseRate'), { defaultHidden: true, help: t('pivot.colHelp.contextReuseRate') }),
     num('avg_tokens_per_request', t('pivot.col.avgTokensPerRequest'), { defaultHidden: true }),
     num('cost_per_million_tokens', t('pivot.col.costPer1m'), { defaultHidden: true, help: t('pivot.colHelp.costPer1m') }),
     num('contribution', t('pivot.col.contribution'), { defaultHidden: true, help: t('pivot.colHelp.contribution'), sortable: false }),
-    { key: 'actions', label: t('pivot.col.actions'), width: 120 }
+    { key: 'actions', label: t('pivot.col.actions'), width: 72 }
   ]
   // the spend sits with the token figures it is derived from
   cols.splice(9, 0, num('cost', t('pivot.col.cost')))
