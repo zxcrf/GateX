@@ -25,7 +25,8 @@ import { mockServerZone } from './zone'
 import { mockTeamOf } from './teamData'
 import { userPerformance } from './userPerformanceData'
 import { maskKey, NO_LATENCY, rankAnswer, rankMetrics, rankQuery, type MockRankDirectory, type MockRankRow } from './rankingData'
-import { pivotAnswer, pivotQuery, pivotWindow, type PivotDirectory } from './pivotData'
+import { pivotAnswer, pivotCut, pivotQuery, pivotWindow, type PivotDirectory } from './pivotData'
+import { GROUPS, keyApps } from './userData'
 
 type Req = { url?: string; headers: unknown; params?: unknown }
 type Handler = (config: Req, body: unknown) => unknown
@@ -64,14 +65,15 @@ export const MOCK_USERS: Record<number, { email: string; username: string }> = {
   9001: { email: 'legacy@upstream.invalid', username: '' }
 }
 /** Their API keys (name by id). */
-export const MOCK_KEYS: Record<number, { user: number; name: string; status: string; deleted?: boolean }> = {
+/** The application name and the group a mock key was given (the pivot's app and group dimensions). */
+export const MOCK_KEYS: Record<number, { user: number; name: string; status: string; deleted?: boolean; app?: string; group?: number }> = {
   // The statuses are upstream's (service/api_key.go: active, disabled, quota_exhausted, expired).
-  11: { user: 1002, name: 'Alice 主密钥', status: 'active' },
-  12: { user: 1002, name: 'Alice 脚本', status: 'disabled' },
-  13: { user: 1002, name: 'Alice 试用', status: 'quota_exhausted' },
+  11: { user: 1002, name: 'Alice 主密钥', status: 'active', app: '数据分析', group: 1 },
+  12: { user: 1002, name: 'Alice 脚本', status: 'disabled', group: 2 },
+  13: { user: 1002, name: 'Alice 试用', status: 'quota_exhausted', app: '客服机器人', group: 3 },
   14: { user: 1002, name: 'Alice 旧版 &amp; 备份', status: 'expired' },
-  21: { user: 1004, name: 'Bob 密钥', status: 'active' },
-  1: { user: 1001, name: 'Admin 密钥', status: 'active' },
+  21: { user: 1004, name: 'Bob 密钥', status: 'active', app: '知识库助手', group: 2 },
+  1: { user: 1001, name: 'Admin 密钥', status: 'active', group: 1 },
   91: { user: 9001, name: '旧密钥', status: 'active', deleted: true }
 }
 
@@ -567,7 +569,8 @@ export function dashboardRoutes(ctx: DashboardCtx): Record<string, Handler> {
       admin(c)
       const w = pivotWindow(q(c), ctx.fail, wall)
       const qy = pivotQuery(q(c), ctx.fail)
-      return pivotAnswer(rows(w.start, w.end, w.zone), rows(w.prevStart, w.prevEnd, w.zone), qy, pivotDirectory(ctx.directory?.() ?? { members: [], keys: [] }), w)
+      const cut = pivotCut(w, Date.now(), ctx.fail)
+      return pivotAnswer(rows(w.start, cut.effectiveEnd, w.zone), rows(w.prevStart, cut.prevEffectiveEnd, w.zone), qy, pivotDirectory(ctx.directory?.() ?? { members: [], keys: [] }), w, cut)
     },
 
     'GET /gatex/admin/dashboard/ranking': (c) => {
@@ -614,27 +617,35 @@ export function dashboardRoutes(ctx: DashboardCtx): Record<string, Handler> {
   }
 }
 
-/** Who the pivot's rows are (the live member rows and their keys, else upstream's users and the request rows' keys). */
+/**
+ * Who the pivot's rows are (the live member rows and their keys, else upstream's users and the request rows' keys), with
+ * the application name (`gatex_api_key_apps`) and the group (`api_keys.group_id`) of a key.
+ */
 export function pivotDirectory(dir: MockRankDirectory): PivotDirectory {
   const byNative = new Map(dir.members.map((m) => [m.native_user_id, m]))
   const former = new Map((dir.former ?? []).map((m) => [m.native_user_id, m]))
+  const groupName = (id: number): string => GROUPS.find((g) => g.id === id)?.name ?? ''
   return {
     user: (native) => {
       const m = byNative.get(native) ?? former.get(native)
       const u = MOCK_USERS[native]
       if (!m && !u) return undefined
       const email = m?.email || u?.email || ''
-      return { name: m?.display_name || email || u?.username || '', email, deleted: !byNative.has(native) && !!m, team_id: m?.team_id ?? 0, team_name: m?.team_name ?? '' }
+      return { name: m?.display_name || email || u?.username || '', email, deleted: !byNative.has(native) && !!m, team_id: m?.team_id ?? 0, team_name: m?.team_name ?? '', member_id: m?.member_id }
     },
     key: (id) => {
       const k = dir.keys.find((x) => x.key_id === id)
-      if (k) return { name: k.key_name, masked: k.masked_key, deleted: k.key_deleted, user: k.user }
       const mk = MOCK_KEYS[id]
-      return mk ? { name: mk.name, masked: maskKey(`sk-mock-${id}-abcdefghijklmnopqr`), deleted: !!mk.deleted, user: mk.user } : undefined
+      const app = keyApps.get(id) ?? mk?.app ?? ''
+      const group = k?.group_id ?? mk?.group ?? 0
+      const extra = { app_name: app, group_id: group, group_name: groupName(group) }
+      if (k) return { name: k.key_name, masked: k.masked_key, deleted: k.key_deleted, user: k.user, ...extra }
+      return mk ? { name: mk.name, masked: maskKey(`sk-mock-${id}-abcdefghijklmnopqr`), deleted: !!mk.deleted, user: mk.user, ...extra } : undefined
     },
     team: (id) => {
       const m = [...dir.members, ...(dir.former ?? [])].find((x) => x.team_id === id)
       return m ? { name: m.team_name, code: m.team_code, deleted: m.team_deleted } : undefined
-    }
+    },
+    group: groupName
   }
 }
