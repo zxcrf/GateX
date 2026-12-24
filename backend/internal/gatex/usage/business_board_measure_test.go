@@ -4,8 +4,12 @@ package usage_test
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"os"
+	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,64 +20,229 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/usage"
 )
 
-// TestMeasureBusinessBoard times the three board reads over 1,000,000 usage_logs
-// rows (100 days, 20 members of 3 departments with their sub-teams, five
-// models, every request carrying the four token kinds) at 30 and 93 days, and
-// prints how long each read takes. Each read must end within
-// DashboardQueryTimeout. GATEX_MEASURE=1 runs it.
+// TestMeasureBusinessBoard times the three board reads over a realistic
+// intranet workload (default 300k usage_logs rows, 100 days, 400 members with
+// a 120-member department, 450 keys, 6 models, ANALYZE + work_mem=4MB) for both
+// platform and large-team views at 30 and 93 days, plus 5-way concurrency.
+// Set GATEX_MEASURE=1 to run; GATEX_MEASURE_ROWS overrides the row count.
 func TestMeasureBusinessBoard(t *testing.T) {
 	if os.Getenv("GATEX_MEASURE") == "" {
 		t.Skip("set GATEX_MEASURE=1")
 	}
+	rows := 300_000
+	if raw := strings.TrimSpace(os.Getenv("GATEX_MEASURE_ROWS")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		require.NoError(t, err)
+		require.Positive(t, n)
+		rows = n
+	}
+
 	e := newEnv(t)
 	ctx := context.Background()
 	root := e.team(0, "")
-	teams := []*domain.Team{e.team(root.ID, "alpha"), e.team(root.ID, "beta"), e.team(root.ID, "gamma")}
-	for _, tm := range teams {
-		e.team(tm.ID, tm.Code+"-child")
+	// Four departments modeled after the intranet profile: one 120-member
+	// department (plus child teams) and three smaller ones totaling 400 users.
+	alpha := e.team(root.ID, "alpha")
+	alphaChild := e.team(alpha.ID, "alpha-child")
+	beta := e.team(root.ID, "beta")
+	gamma := e.team(root.ID, "gamma")
+	delta := e.team(root.ID, "delta")
+
+	const totalMembers = 400
+	const totalKeys = 450
+	type seededKey struct {
+		uid int64
+		kid int64
 	}
-	natives := make([]int64, 0, 20)
-	for i := 0; i < 20; i++ {
-		m := e.first(teams[i%len(teams)].ID, fmt.Sprintf("measure%d@x.co", i))
+	natives := make([]int64, 0, totalMembers)
+	alphaNatives := make([]int64, 0, 120)
+	teamPlan := func(i int) *domain.Team {
+		switch {
+		case i < 80:
+			return alpha
+		case i < 120:
+			return alphaChild
+		case i < 220:
+			return beta
+		case i < 320:
+			return gamma
+		default:
+			return delta
+		}
+	}
+	for i := 0; i < totalMembers; i++ {
+		tm := teamPlan(i)
+		m := e.first(tm.ID, fmt.Sprintf("measure%d@x.co", i))
 		natives = append(natives, m.NativeUserID)
+		if i < 120 {
+			alphaNatives = append(alphaNatives, m.NativeUserID)
+		}
 	}
-	_, err := e.db.Exec(`INSERT INTO api_keys (user_id, key, name) SELECT nid, 'sk-measure-'||nid, 'k' FROM unnest($1::bigint[]) AS nid`, pq.Array(natives))
+	// Seed 450 keys (400 one-per-user + 50 extra keys on the first 50 users).
+	keyUsers := make([]int64, 0, totalKeys)
+	keyUsers = append(keyUsers, natives...)
+	keyUsers = append(keyUsers, natives[:totalKeys-totalMembers]...)
+	_, err := e.db.Exec(`INSERT INTO api_keys (user_id, key, name)
+SELECT uid, 'sk-measure-'||ord, 'k-'||ord
+FROM unnest($1::bigint[]) WITH ORDINALITY AS u(uid, ord)`, pq.Array(keyUsers))
 	require.NoError(t, err)
-	const rows = 1_000_000
+
+	keyRows, err := e.db.Query(`SELECT user_id, id FROM api_keys WHERE key LIKE 'sk-measure-%' ORDER BY id`)
+	require.NoError(t, err)
+	keys := make([]seededKey, 0, totalKeys)
+	for keyRows.Next() {
+		var sk seededKey
+		require.NoError(t, keyRows.Scan(&sk.uid, &sk.kid))
+		keys = append(keys, sk)
+	}
+	require.NoError(t, keyRows.Close())
+	require.Len(t, keys, totalKeys)
+
 	now := time.Now().UTC().Truncate(time.Minute)
 	start := now.AddDate(0, 0, -100)
 	t0 := time.Now()
 	_, err = e.db.Exec(`
 INSERT INTO usage_logs (user_id, api_key_id, account_id, model, input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens,
   actual_cost, total_cost, duration_ms, created_at)
-SELECT k.user_id, k.id, $3, (ARRAY['model-a','model-b','model-c','model-d','model-e'])[1 + (g % 5)],
+SELECT k.user_id, k.id, $3, (ARRAY['model-a','model-b','model-c','model-d','model-e','model-f'])[1 + (g % 6)],
   1000 + g % 500, 200 + g % 50, 100 + g % 20, 5000 + g % 1000, 0.01, 0.01, 1200 + g % 3000,
   $1::timestamptz + ((g * $2::double precision) * interval '1 second')
 FROM generate_series(1, $4::int) g
 JOIN (SELECT id, user_id, row_number() OVER (ORDER BY id) AS rn FROM api_keys WHERE key LIKE 'sk-measure-%') k
-  ON k.rn = 1 + (g % 20)`, start, now.Sub(start).Seconds()/rows, e.acct, rows)
+  ON k.rn = 1 + (g % $5::int)`, start, now.Sub(start).Seconds()/float64(rows), e.acct, rows, totalKeys)
 	require.NoError(t, err)
-	t.Logf("seeded %d usage rows (20 members, 3 departments, 5 models) in %s", rows, time.Since(t0).Round(time.Millisecond))
+
+	// Match typical conservative production defaults and populate planner stats.
+	var dbName string
+	require.NoError(t, e.db.QueryRow(`SELECT current_database()`).Scan(&dbName))
+	_, err = e.db.Exec(fmt.Sprintf(`ALTER DATABASE %s SET work_mem = '4MB'`, pq.QuoteIdentifier(dbName)))
+	require.NoError(t, err)
+	_, err = e.db.Exec(`ANALYZE usage_logs`)
+	require.NoError(t, err)
+	t.Logf("seeded %d usage rows (%d members, %d in alpha subtree, %d keys, 6 models, work_mem=4MB) in %s",
+		rows, totalMembers, len(alphaNatives), totalKeys, time.Since(t0).Round(time.Millisecond))
 
 	loc := time.UTC
-	for _, days := range []int{30, 93} {
-		start := now.AddDate(0, 0, -days)
+	scopes := []struct {
+		name string
+		sc   usage.BusinessScope
+	}{
+		{"platform", usage.BusinessScope{Platform: true}},
+		{"team120", usage.BusinessScope{ActorScopePath: alpha.Path, TeamID: alpha.ID, Subtree: true}},
+	}
+	for _, s := range scopes {
+		for _, days := range []int{30, 93} {
+			wStart := now.AddDate(0, 0, -days)
+			w := usage.BusinessWindow{
+				Period: usage.PivotPeriodCustom, Start: wStart, End: now, EffectiveEnd: now,
+				PrevStart: wStart.AddDate(0, 0, -days), PrevEnd: wStart, PrevEffectiveEnd: wStart,
+				ElapsedDays: days, Loc: loc,
+			}
+			for name, call := range map[string]func() error{
+				"summary":  func() error { _, err := e.svc.BusinessSummary(ctx, s.sc, w); return err },
+				"activity": func() error { _, err := e.svc.BusinessActivity(ctx, s.sc, w); return err },
+				"rankings": func() error { _, err := e.svc.BusinessRankings(ctx, s.sc, w, usage.BusinessRankingsQuery{}); return err },
+			} {
+				began := time.Now()
+				require.NoError(t, call(), "%s %dd %s", s.name, days, name)
+				spent := time.Since(began)
+				t.Logf("%-8s %2dd %-8s %s", s.name, days, name, spent.Round(time.Millisecond))
+				require.Less(t, spent, usage.DashboardQueryTimeout, "%s %dd %s", s.name, days, name)
+			}
+		}
+	}
+
+	// 5-way concurrent check for 93d platform and 120-member team views.
+	for _, s := range scopes {
+		wStart := now.AddDate(0, 0, -93)
 		w := usage.BusinessWindow{
-			Period: usage.PivotPeriodCustom, Start: start, End: now, EffectiveEnd: now,
-			PrevStart: start.AddDate(0, 0, -days), PrevEnd: start, PrevEffectiveEnd: start,
-			ElapsedDays: days, Loc: loc,
+			Period: usage.PivotPeriodCustom, Start: wStart, End: now, EffectiveEnd: now,
+			PrevStart: wStart.AddDate(0, 0, -93), PrevEnd: wStart, PrevEffectiveEnd: wStart,
+			ElapsedDays: 93, Loc: loc,
 		}
-		sc := usage.BusinessScope{Platform: true}
 		for name, call := range map[string]func() error{
-			"summary":  func() error { _, err := e.svc.BusinessSummary(ctx, sc, w); return err },
-			"activity": func() error { _, err := e.svc.BusinessActivity(ctx, sc, w); return err },
-			"rankings": func() error { _, err := e.svc.BusinessRankings(ctx, sc, w, usage.BusinessRankingsQuery{}); return err },
+			"summary":  func() error { _, err := e.svc.BusinessSummary(ctx, s.sc, w); return err },
+			"activity": func() error { _, err := e.svc.BusinessActivity(ctx, s.sc, w); return err },
+			"rankings": func() error { _, err := e.svc.BusinessRankings(ctx, s.sc, w, usage.BusinessRankingsQuery{}); return err },
 		} {
+			const workers = 5
+			errs := make([]error, workers)
 			began := time.Now()
-			require.NoError(t, call(), name)
+			var wg sync.WaitGroup
+			for i := 0; i < workers; i++ {
+				wg.Add(1)
+				go func(idx int) {
+					defer wg.Done()
+					errs[idx] = call()
+				}(i)
+			}
+			wg.Wait()
 			spent := time.Since(began)
-			t.Logf("%dd %-8s %s", days, name, spent.Round(time.Millisecond))
-			require.Less(t, spent, usage.DashboardQueryTimeout, "%dd %s", days, name)
+			for _, e := range errs {
+				require.NoError(t, e, "concurrent %s 93d %s", s.name, name)
+			}
+			t.Logf("conc5 %-8s 93d %-8s %s", s.name, name, spent.Round(time.Millisecond))
 		}
+	}
+
+	// Log EXPLAIN (ANALYZE, BUFFERS) summaries under work_mem=4MB (93d).
+	if os.Getenv("GATEX_MEASURE_EXPLAIN") != "0" {
+		wStart := now.AddDate(0, 0, -93)
+		const (
+			tokenSum = `COALESCE(SUM(ul.input_tokens + ul.output_tokens + ul.cache_creation_tokens + ul.cache_read_tokens), 0)`
+			tokenOf  = `(ul.input_tokens + ul.output_tokens + ul.cache_creation_tokens + ul.cache_read_tokens)`
+			costSum  = `COALESCE(SUM(ul.actual_cost) FILTER (WHERE ul.actual_cost > 0), 0)`
+			dayDiff  = `((ul.created_at AT TIME ZONE $3)::date - $4::date)`
+			mask0    = `COALESCE(BIT_OR(1::bigint << ` + dayDiff + `) FILTER (WHERE ` + dayDiff + ` >= 0 AND ` + dayDiff + ` < 62), 0)`
+			mask1    = `COALESCE(BIT_OR(1::bigint << (` + dayDiff + ` - 62)) FILTER (WHERE ` + dayDiff + ` >= 62 AND ` + dayDiff + ` < 124), 0)`
+		)
+		startDate := wStart.UTC().Format("2006-01-02")
+		explain := func(label, q string, args ...any) {
+			tx, err := e.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+			require.NoError(t, err)
+			defer func() { _ = tx.Rollback() }()
+			_, err = tx.ExecContext(ctx, `SET LOCAL work_mem = '4MB'`)
+			require.NoError(t, err)
+			erows, err := tx.QueryContext(ctx, "EXPLAIN (ANALYZE, BUFFERS) "+q, args...)
+			require.NoError(t, err, label)
+			defer func() { _ = erows.Close() }()
+			var b strings.Builder
+			for erows.Next() {
+				var line string
+				require.NoError(t, erows.Scan(&line))
+				b.WriteString("  ")
+				b.WriteString(line)
+				b.WriteByte('\n')
+			}
+			require.NoError(t, erows.Err())
+			t.Logf("EXPLAIN %s:\n%s", label, b.String())
+		}
+		explain("platform-summary-93d", `SELECT GROUPING(ul.model, ul.user_id, ul.api_key_id), ul.model, ul.user_id, ul.api_key_id, COUNT(*),
+  COALESCE(SUM(ul.input_tokens), 0), COALESCE(SUM(ul.cache_creation_tokens), 0), COALESCE(SUM(ul.cache_read_tokens), 0), COALESCE(SUM(ul.output_tokens), 0),
+  `+costSum+`, COALESCE(SUM(ul.duration_ms::bigint) FILTER (WHERE ul.duration_ms > 0), 0), COUNT(*) FILTER (WHERE ul.duration_ms > 0),
+  COUNT(*) FILTER (WHERE `+tokenOf+` BETWEEN 1 AND 2000), COUNT(*) FILTER (WHERE `+tokenOf+` BETWEEN 2001 AND 10000),
+  COUNT(*) FILTER (WHERE `+tokenOf+` BETWEEN 10001 AND 50000), COUNT(*) FILTER (WHERE `+tokenOf+` > 50000), COUNT(*) FILTER (WHERE `+tokenOf+` = 0)
+FROM usage_logs ul WHERE ul.created_at >= $1 AND ul.created_at < $2
+GROUP BY GROUPING SETS ((ul.model), (ul.user_id), (ul.api_key_id))`, wStart, now)
+		explain("platform-activity-buckets-93d", `SELECT date_trunc('hour', ul.created_at AT TIME ZONE $3), COUNT(*), `+tokenSum+`, `+costSum+`
+FROM usage_logs ul WHERE ul.created_at >= $1 AND ul.created_at < $2
+GROUP BY 1`, wStart, now, "UTC")
+		explain("platform-activity-users-93d", `SELECT ul.user_id, `+mask0+`, `+mask1+`
+FROM usage_logs ul WHERE ul.created_at >= $1 AND ul.created_at < $2
+GROUP BY ul.user_id`, wStart, now, "UTC", startDate)
+		explain("platform-rankings-93d", `SELECT GROUPING(ul.user_id, COALESCE(ul.api_key_id, 0), ul.model),
+  ul.user_id, COALESCE(ul.api_key_id, 0), ul.model, COUNT(*), `+tokenSum+`, `+costSum+`, `+mask0+`, `+mask1+`
+FROM usage_logs ul WHERE ul.created_at >= $1 AND ul.created_at < $2
+GROUP BY GROUPING SETS ((ul.user_id, ul.model), (COALESCE(ul.api_key_id, 0), ul.model))`, wStart, now, "UTC", startDate)
+		explain("team120-activity-buckets-93d", `SELECT date_trunc('hour', ul.created_at AT TIME ZONE $3), COUNT(*), `+tokenSum+`, `+costSum+`
+FROM usage_logs ul WHERE ul.created_at >= $1 AND ul.created_at < $2 AND ul.user_id = ANY($4::bigint[])
+GROUP BY 1`, wStart, now, "UTC", pq.Array(alphaNatives))
+		explain("team120-activity-users-93d", `SELECT ul.user_id, `+mask0+`, `+mask1+`
+FROM usage_logs ul WHERE ul.created_at >= $1 AND ul.created_at < $2 AND ul.user_id = ANY($5::bigint[])
+GROUP BY ul.user_id`, wStart, now, "UTC", startDate, pq.Array(alphaNatives))
+		explain("team120-rankings-93d", `SELECT GROUPING(ul.user_id, COALESCE(ul.api_key_id, 0), ul.model),
+  ul.user_id, COALESCE(ul.api_key_id, 0), ul.model, COUNT(*), `+tokenSum+`, `+costSum+`, `+mask0+`, `+mask1+`
+FROM usage_logs ul WHERE ul.created_at >= $1 AND ul.created_at < $2 AND ul.user_id = ANY($5::bigint[])
+GROUP BY GROUPING SETS ((ul.user_id, ul.model), (COALESCE(ul.api_key_id, 0), ul.model))`, wStart, now, "UTC", startDate, pq.Array(alphaNatives))
 	}
 }
