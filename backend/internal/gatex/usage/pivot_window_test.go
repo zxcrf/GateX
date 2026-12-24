@@ -3,6 +3,7 @@
 package usage
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -65,10 +66,33 @@ func TestPeriodWindow(t *testing.T) {
 func TestPivotQueryNormalize(t *testing.T) {
 	q := PivotQuery{}
 	require.NoError(t, q.Normalize())
-	require.Equal(t, PivotQuery{Dim: PivotDimModel, SortBy: "total_tokens", SortOrder: "desc", Page: 1, PageSize: DefaultPivotPageSize}, q)
+	require.Equal(t, PivotQuery{Dim: PivotDimModel, Presence: PivotPresenceActive, SortBy: "total_tokens", SortOrder: "desc", Page: 1, PageSize: DefaultPivotPageSize}, q)
 	require.NoError(t, q.Normalize())
 	q = PivotQuery{Dim: PivotDimKey, SortBy: "cost", SortOrder: "asc"}
-	order, err := q.normalize()
-	require.NoError(t, err)
-	require.Equal(t, "cost ASC, total_tokens DESC, requests DESC, kid ASC, kname ASC", order)
+	require.NoError(t, q.normalize())
+	require.Equal(t, "p.cur_cost ASC NULLS LAST,\n    p.cur_total_tokens DESC, p.cur_requests DESC, p.kid ASC, p.kname ASC", orderOf(q.SortBy, q.SortOrder, "p"))
+}
+
+func TestPivotQueryNormalizeRefusesBadFields(t *testing.T) {
+	long := strings.Repeat("m", MaxPivotKeyword+1)
+	for name, q := range map[string]PivotQuery{
+		"dim":         {Dim: "year"},
+		"sort":        {SortBy: "rank"},
+		"order":       {SortOrder: "up"},
+		"page":        {Page: -1},
+		"page size":   {PageSize: MaxRankPageSize + 1},
+		"presence":    {Presence: "gone"},
+		"long q":      {Q: long},
+		"nul q":       {Q: "a\x00b"},
+		"long app":    {Filter: PivotFilter{App: strings.Repeat("a", MaxPivotAppNameLen+1)}},
+		"team+none":   {Filter: PivotFilter{TeamID: 1, Unassigned: true}},
+		"group+none":  {Filter: PivotFilter{GroupID: 1, NoGroup: true}},
+		"app+unnamed": {Filter: PivotFilter{App: "x", AppUnnamed: true}},
+	} {
+		require.ErrorIs(t, q.Normalize(), ErrInvalidPivot, name)
+	}
+	// Every dimension the pivot groups by is accepted.
+	for _, dim := range []string{PivotDimModel, PivotDimTeam, PivotDimApp, PivotDimUser, PivotDimKey, PivotDimGroup} {
+		require.NoError(t, (&PivotQuery{Dim: dim}).Normalize(), dim)
+	}
 }
