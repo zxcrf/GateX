@@ -2167,14 +2167,20 @@ func isKnownOpsErrorType(t string) bool {
 }
 
 func normalizeOpsErrorType(errType string, code string) string {
-	if errType != "" && isKnownOpsErrorType(errType) {
-		return errType
+	trimmedType := strings.TrimSpace(errType)
+	if trimmedType == "rate_limit_exceeded" {
+		return "rate_limit_error"
+	}
+	if trimmedType != "" && isKnownOpsErrorType(trimmedType) {
+		return trimmedType
 	}
 	switch strings.TrimSpace(code) {
 	case opsCodeInsufficientBalance:
 		return "billing_error"
 	case opsCodeUsageLimitExceeded, opsCodeSubscriptionNotFound, opsCodeSubscriptionInvalid:
 		return "subscription_error"
+	case "rate_limit_exceeded":
+		return "rate_limit_error"
 	default:
 		return "api_error"
 	}
