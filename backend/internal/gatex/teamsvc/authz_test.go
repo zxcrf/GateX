@@ -494,7 +494,7 @@ func TestAuthorizationMatrix(t *testing.T) {
 	for _, op := range memberOps() {
 		covered[methodOf[op.name]] = true
 	}
-	exempt := map[string]string{"Preflight": "no actor, reads settings only", "ProjectionLimit": "no actor, reports a number", "DrainPending": "infrastructure called by the wiring, no actor", "DrainPendingWith": "infrastructure called by the wiring, no actor", "PendingStats": "infrastructure called by the wiring, no actor"}
+	exempt := map[string]string{"Preflight": "no actor, reads settings only", "ProjectionLimit": "no actor, reports a number", "DrainPending": "infrastructure called by the wiring, no actor", "DrainPendingWith": "infrastructure called by the wiring, no actor", "PendingStats": "infrastructure called by the wiring, no actor", "SetOnKeyAppChanged": "no actor, the wiring installs the cache-invalidation hook"}
 	typ := reflect.TypeOf(e.svc)
 	for i := 0; i < typ.NumMethod(); i++ {
 		name := typ.Method(i).Name
