@@ -34,6 +34,10 @@ func NormalizeKeyAppName(name string) (string, error) {
 // the keys of the members in their scope (memberInScope, as SetKeyStatus), the
 // platform administrator any member's key. Anyone else, or a key that is not a
 // member's, is domain.ErrNotFound, like a key that does not exist.
+//
+// Once the store write succeeds the registered onKeyAppChanged callback runs:
+// the application name labels cached dashboard answers, and every walk to this
+// method (the key page and external sync alike) must drop them.
 func (s *Service) SetKeyApp(ctx context.Context, a Actor, keyID int64, name string) (string, error) {
 	if err := a.valid(); err != nil {
 		return "", err
@@ -68,7 +72,34 @@ func (s *Service) SetKeyApp(ctx context.Context, a Actor, keyID int64, name stri
 	if err := s.st.SetKeyApp(ctx, keyID, name, by); err != nil {
 		return "", err
 	}
+	s.notifyKeyAppChanged()
 	return name, nil
+}
+
+// SetOnKeyAppChanged installs a callback run after SetKeyApp writes a key's
+// application name (both setting and clearing one). The composition root wires
+// it to the dashboard cache invalidation; without it every write is a no-op.
+func (s *Service) SetOnKeyAppChanged(fn func()) {
+	if s == nil {
+		return
+	}
+	s.keyAppMu.Lock()
+	defer s.keyAppMu.Unlock()
+	s.onKeyAppChanged = fn
+}
+
+// notifyKeyAppChanged runs the callback, if any, outside the lock: it reads a
+// cache and must not be able to block a later SetOnKeyAppChanged.
+func (s *Service) notifyKeyAppChanged() {
+	if s == nil {
+		return
+	}
+	s.keyAppMu.RLock()
+	fn := s.onKeyAppChanged
+	s.keyAppMu.RUnlock()
+	if fn != nil {
+		fn()
+	}
 }
 
 // OwnKeyApps answers the application names of the actor's own keys.

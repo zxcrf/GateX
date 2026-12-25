@@ -25,13 +25,15 @@ import (
 //
 // The platform and team answers go through the dashboard's 30 s cache
 // (dashboardServe, every key prefixed "biz:"), so a renamed application is
-// dropped from both the moment it is saved (putKeyApp). Team routes verify
-// scope via CheckBusinessScope before looking up the cache so an out-of-scope
-// caller never reads another team's cached answer.
+// dropped from both the moment it is saved (teamsvc.SetKeyApp, which any write
+// path goes through). Team routes verify scope via CheckBusinessScope before
+// looking up the cache so an out-of-scope caller never reads another team's
+// cached answer.
 
 const (
 	// businessCachePrefix prefixes every key of the board in the dashboard
-	// cache; putKeyApp drops them all when an application name changes.
+	// cache; they are dropped when an application name changes
+	// (API.InvalidateKeyAppCache, called from teamsvc.SetKeyApp).
 	businessCachePrefix = "biz:"
 
 	businessPeriodMonth  = usage.PivotPeriodMonth

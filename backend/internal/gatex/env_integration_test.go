@@ -328,7 +328,11 @@ func newEnv(t *testing.T, eo envOpts) *env {
 		Providers:       accounts,
 	}
 	// The platform admin's key import goes through upstream's key creation.
-	e.deps.KeyImporter = service.NewAPIKeyService(apiKeys, users, repository.NewGroupRepository(ent, svcDB), nil, nil, nil, &config.Config{})
+	keySvc := service.NewAPIKeyService(apiKeys, users, repository.NewGroupRepository(ent, svcDB), nil, nil, nil, &config.Config{})
+	e.deps.KeyImporter = keySvc
+	// External sync (envOpts.opt.ExternalSync) looks a key up and renames it
+	// through upstream's key service.
+	e.deps.KeyManager = keySvc
 	if eo.catalogUpstream {
 		e.deps.CatalogUpstream = newCatalogUpstream(cfg, ent, svcDB, users, apiKeys, redeem, cache)
 	}

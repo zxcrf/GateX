@@ -65,7 +65,7 @@
 - 常规列表（`page_size` ≤ 100）缓存的是整个切片（单切片行数上限 5000）：翻页、改排序、搜索、切清零态都在内存里完成，零 SQL 命中。
 - 切片超过 5000 行，以及导出（`page_size` > 100）改由 Store 排序、过滤、分页，不占缓存槽位；导出沿用请求 context，调用方取消即可中断查询。
 - 团队接口先校验范围（越界 `404 GATEX_NOT_FOUND`）再查缓存，取不到他队的热缓存。
-- 修改 Key 应用名（`PUT /team/keys/:id/app`）后同步清理 `biz:` 与 `pivot:` 两个前缀。
+- 应用名一旦成功落库（`teamsvc.SetKeyApp`，覆盖 `PUT /team/keys/:id/app` 与外部同步的批量导入/改名/清空），立即清理 `biz:` 与 `pivot:` 两个前缀。失效由服务层回调触发、`gatex.Module` 装配（`team.SetOnKeyAppChanged(m.api.InvalidateKeyAppCache)`），与写入来源无关。
 
 ## 接口
 
