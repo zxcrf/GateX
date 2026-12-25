@@ -1,5 +1,5 @@
 <template>
-  <div class="flex flex-col gap-2">
+  <div v-if="hasHeaderRow || (tabs && tabs.length)" class="flex flex-col gap-2">
     <div v-if="hasHeaderRow" class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
       <div class="flex min-w-0 items-center gap-3">
         <!-- AIStack PageHeaderBack: an icon-only 32px button; its name is the label and the tooltip -->

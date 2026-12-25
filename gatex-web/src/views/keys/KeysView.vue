@@ -1,7 +1,7 @@
 <template>
   <Page fill>
     <KeyTabs />
-    <PageHeader :scope="t('keys.scope')" />
+    <PageHeader />
 
     <GxAlert v-if="groups.error.value" type="warning" data-test="groups-error">
       <span>{{ t('keys.groupsFailed', { message: groups.error.value }) }}</span>
