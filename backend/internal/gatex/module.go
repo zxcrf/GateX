@@ -608,6 +608,11 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 	if err != nil {
 		return nil, fmt.Errorf("gatex: http api: %w", err)
 	}
+	// A key's application name labels cached dashboard answers (the business
+	// board and the usage pivot): invalidate them from the team service, so
+	// every write path — PUT /team/keys/:id/app and external sync alike — drops
+	// them, not just the HTTP handler.
+	team.SetOnKeyAppChanged(m.api.InvalidateKeyAppCache)
 
 	if err := m.backfill(ctx); err != nil {
 		return nil, err

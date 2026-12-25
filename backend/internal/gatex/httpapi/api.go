@@ -383,7 +383,8 @@ func (a *API) Register(r gin.IRouter) {
 	ad.GET("/dashboard/ranking", a.d.Heavy, a.dashboardRanking)
 	ad.GET("/dashboard/pivot", a.d.Heavy, a.dashboardPivot)
 	// Business usage board (docs/gatex/design/business-token-board.md): the
-	// platform answers are cached under the "biz:" prefix (putKeyApp drops them).
+	// platform answers are cached under the "biz:" prefix (dropped when a key's
+	// application name changes, see InvalidateKeyAppCache).
 	ad.GET("/dashboard/business/summary", a.d.Heavy, a.businessSummary)
 	ad.GET("/dashboard/business/activity", a.d.Heavy, a.businessActivity)
 	ad.GET("/dashboard/business/rankings", a.d.Heavy, a.businessRankings)

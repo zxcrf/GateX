@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -143,6 +144,11 @@ type Service struct {
 	st      *store.Store
 	d       Deps
 	projSem chan struct{} // bounds concurrently held per-row projection locks (sized from the pool)
+
+	// keyAppMu guards onKeyAppChanged, installed after construction by the
+	// composition root (SetOnKeyAppChanged).
+	keyAppMu        sync.RWMutex
+	onKeyAppChanged func()
 }
 
 // The pool size must be FINAL before New: the projection limit is computed once.

@@ -298,6 +298,18 @@ func (a *API) memberLimits(c *gin.Context) {
 	response.Success(c, a.memberLimitsRow(*l))
 }
 
+// InvalidateKeyAppCache drops the cached dashboard answers labelled with a
+// key's application name: the business board (biz:) and the usage pivot
+// (pivot:). teamsvc.SetKeyApp calls it through gatex.Module, so every write
+// path invalidates — this handler's PUT and external sync's batch rename alike.
+func (a *API) InvalidateKeyAppCache() {
+	if a == nil {
+		return
+	}
+	a.dash.invalidatePrefix(businessCachePrefix)
+	a.dash.invalidatePrefix(pivotCachePrefix)
+}
+
 // keyAppReq names the application of a key; "" removes the name.
 type keyAppReq struct {
 	AppName *string `json:"app_name" binding:"required"`
@@ -320,10 +332,8 @@ func (a *API) putKeyApp(c *gin.Context) {
 		fail(c, err, nil)
 		return
 	}
-	// The application name labels rows of the business board and of the usage
-	// pivot, both cached: drop them so the new name is read at once.
-	a.dash.invalidatePrefix(businessCachePrefix)
-	a.dash.invalidatePrefix(pivotCachePrefix)
+	// SetKeyApp dropped the cached rows labelled with the application name
+	// (InvalidateKeyAppCache), so the new name is read at once.
 	response.Success(c, gin.H{"api_key_id": id, "app_name": name})
 }
 
