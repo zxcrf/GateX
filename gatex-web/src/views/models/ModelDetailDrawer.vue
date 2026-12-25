@@ -54,13 +54,8 @@
             ]"
             @click="copyModelCode"
           >
-            <svg v-if="copiedCodeId" class="h-3 w-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <polyline points="20 6 9 17 4 12" />
-            </svg>
-            <svg v-else class="h-3 w-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <rect x="9" y="9" width="13" height="13" rx="2" />
-              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-            </svg>
+            <GxIcon v-if="copiedCodeId" name="check" size="12" />
+            <GxIcon v-else name="copy" size="12" />
             <span>{{ copiedCodeId ? t('models.copiedShort') : t('models.copyCodeId') }}</span>
           </button>
         </div>
@@ -79,13 +74,8 @@
               class="inline-flex items-center text-fg-muted transition-colors hover:text-brand-600"
               @click="copyAlias(alias)"
             >
-              <svg v-if="copiedAlias === alias" class="h-[11px] w-[11px] text-success-600" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <polyline points="20 6 9 17 4 12" />
-              </svg>
-              <svg v-else class="h-[11px] w-[11px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <rect x="9" y="9" width="13" height="13" rx="2" />
-                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-              </svg>
+              <GxIcon v-if="copiedAlias === alias" name="check" size="11" class="text-success-600" />
+              <GxIcon v-else name="copy" size="11" />
             </button>
           </span>
         </div>
@@ -206,13 +196,8 @@
               data-test="model-detail-copy-code"
               @click="copySnippet"
             >
-              <svg v-if="copiedSnippet" class="h-3 w-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <polyline points="20 6 9 17 4 12" />
-              </svg>
-              <svg v-else class="h-3 w-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <rect x="9" y="9" width="13" height="13" rx="2" />
-                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-              </svg>
+              <GxIcon v-if="copiedSnippet" name="check" size="12" />
+              <GxIcon v-else name="copy" size="12" />
               <span>{{ copiedSnippet ? t('models.copiedShort') : t('models.copyCode') }}</span>
             </button>
           </div>
@@ -221,11 +206,7 @@
         </div>
 
         <p class="flex items-center gap-1.5 text-caption text-fg-muted" data-test="model-detail-base-url-hint">
-          <svg class="h-3.5 w-3.5 shrink-0 text-brand-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="12" cy="12" r="10" />
-            <line x1="12" y1="16" x2="12" y2="12" />
-            <line x1="12" y1="8" x2="12.01" y2="8" />
-          </svg>
+          <GxIcon name="information" size="14" class="text-brand-500" />
           <span>{{ t('models.apiBaseUrlHint', { url: apiBaseUrl }) }}</span>
         </p>
       </section>
@@ -234,19 +215,15 @@
     <template #footer>
       <RouterLink
         to="/keys"
-        class="inline-flex h-8 items-center gap-1.5 rounded-[7px] bg-brand-500 px-3 text-body font-medium text-white shadow-card transition-colors hover:bg-brand-600"
+        class="gx-btn gx-btn-md gx-btn-primary inline-flex"
         data-test="model-detail-keys-link"
       >
-        <svg class="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="7.5" cy="15.5" r="4.5" />
-          <path d="m21 2-9.6 9.6" />
-          <path d="m15.5 7.5 3 3L22 7l-3-3" />
-        </svg>
+        <GxIcon name="key" size="14" />
         <span>{{ t('models.manageKeys') }}</span>
       </RouterLink>
       <button
         type="button"
-        class="inline-flex h-8 items-center rounded-[7px] border border-border bg-surface px-3 text-body font-medium text-ink-700 transition-colors hover:border-border-strong hover:text-fg"
+        class="gx-btn gx-btn-md gx-btn-default inline-flex"
         @click="emit('close')"
       >
         {{ t('models.close') }}
@@ -261,6 +238,7 @@ import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
 import type { CallableModel } from '@/api/modelPlaza'
 import { GxDrawer, GxTag, useToast } from '@/components/base'
+import { GxIcon } from '@/components/icons'
 import { copyText } from '@/components/house'
 import { platformName } from '../platform/providers/labels'
 import {

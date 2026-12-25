@@ -1,7 +1,7 @@
 <template>
   <article
     :data-test="`catalog-card-${item.code}`"
-    class="group flex cursor-pointer flex-col rounded-[10px] border border-border bg-surface px-[18px] pb-3.5 pt-4 shadow-card transition-all duration-150 hover:-translate-y-0.5 hover:border-brand-200 hover:shadow-popover"
+    class="group flex cursor-pointer flex-col rounded-[8px] border border-border bg-surface px-[18px] pb-3.5 pt-4 shadow-card transition-all duration-150 hover:border-brand-200 hover:shadow-popover"
     @click="onCardClick"
   >
     <!-- Header: Vendor badge + Display name & copy chip + Status dot pill -->
@@ -24,50 +24,23 @@
           </RouterLink>
           <div class="mt-0.5 flex items-center gap-1.5" data-test="card-code">
             <code class="truncate font-mono text-caption text-fg-muted">{{ item.code }}</code>
-            <button
-              type="button"
-              :aria-label="t('models.modelCode')"
-              :title="t('models.copyCodeId')"
-              data-test="copy-button"
-              :class="[
-                'inline-flex shrink-0 items-center gap-1 rounded-[4px] border px-1.5 py-[1px] text-caption leading-tight transition-colors',
-                copied
-                  ? 'border-border bg-success-50 text-success-600'
-                  : 'border-border bg-canvas text-fg-muted group-hover:border-brand-200 group-hover:bg-brand-50 group-hover:text-brand-600'
-              ]"
-              @click.stop="copyModelCode"
-            >
-              <svg
-                v-if="copied"
-                class="h-[11px] w-[11px] shrink-0"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2.2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                aria-hidden="true"
-              >
-                <polyline points="20 6 9 17 4 12" />
-              </svg>
-              <svg
-                v-else
-                class="h-[11px] w-[11px] shrink-0"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.9"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                aria-hidden="true"
-              >
-                <rect x="9" y="9" width="13" height="13" rx="2" />
-                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-              </svg>
-              <span :class="[copied ? 'inline' : 'hidden group-hover:inline']">
-                {{ copied ? t('models.copiedShort') : t('models.copyShort') }}
-              </span>
-            </button>
+            <GxTooltip :content="copied ? t('models.copiedShort') : t('models.copyCodeId')">
+              <template #trigger>
+                <button
+                  type="button"
+                  :aria-label="copied ? t('models.copiedShort') : t('models.copyCodeId')"
+                  data-test="copy-button"
+                  :class="[
+                    'inline-flex shrink-0 items-center text-caption leading-tight transition-colors',
+                    copied ? 'text-success-600' : 'text-fg-muted group-hover:text-brand-600 hover:text-brand-600'
+                  ]"
+                  @click.stop="copyModelCode"
+                >
+                  <GxIcon v-if="copied" name="check" size="11" />
+                  <GxIcon v-else name="copy" size="11" />
+                </button>
+              </template>
+            </GxTooltip>
           </div>
         </div>
       </div>
@@ -195,51 +168,32 @@
     <div v-if="showActions" class="mt-auto grid grid-cols-2 gap-2 pt-3">
       <RouterLink
         :to="detailRoute"
-        class="inline-flex h-8 items-center justify-center gap-1.5 rounded-[7px] border border-border bg-surface text-body font-medium text-ink-700 transition-colors hover:border-border-strong hover:bg-canvas hover:text-fg"
+        class="gx-btn gx-btn-md gx-btn-default inline-flex"
         data-test="card-detail-btn"
         @click.stop
       >
-        <svg class="h-[13px] w-[13px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <polyline points="16 18 22 12 16 6" />
-          <polyline points="8 6 2 12 8 18" />
-        </svg>
+        <GxIcon name="chevronRight" size="13" />
         <span>{{ t('models.detailAndCode') }}</span>
       </RouterLink>
 
       <RouterLink
         v-if="canTryOnline"
         :to="playgroundRoute"
-        class="inline-flex h-8 items-center justify-center gap-1.5 rounded-[7px] border border-brand-100 bg-brand-50 text-body font-medium text-brand-600 transition-all group-hover:border-brand-500 group-hover:bg-brand-500 group-hover:text-white hover:border-brand-600 hover:bg-brand-600 hover:text-white"
+        class="gx-btn gx-btn-md gx-btn-primary inline-flex"
         data-test="card-try-btn"
         @click.stop
       >
-        <svg v-if="mode === 'image'" class="h-[13px] w-[13px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <rect x="3" y="3" width="18" height="18" rx="2" />
-          <circle cx="9" cy="9" r="2" />
-          <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />
-        </svg>
-        <svg v-else-if="mode === 'embedding'" class="h-[13px] w-[13px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <line x1="6" y1="3" x2="6" y2="15" />
-          <circle cx="18" cy="6" r="3" />
-          <circle cx="6" cy="18" r="3" />
-          <path d="M18 9a9 9 0 0 1-9 9" />
-        </svg>
-        <svg v-else-if="mode === 'rerank'" class="h-[13px] w-[13px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <line x1="3" y1="6" x2="17" y2="6" />
-          <line x1="3" y1="12" x2="13" y2="12" />
-          <line x1="3" y1="18" x2="9" y2="18" />
-          <polyline points="17 15 20 18 23 15" />
-        </svg>
-        <svg v-else class="h-[13px] w-[13px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-        </svg>
+        <GxIcon v-if="mode === 'image'" name="brush" size="13" />
+        <GxIcon v-else-if="mode === 'embedding'" name="branch" size="13" />
+        <GxIcon v-else-if="mode === 'rerank'" name="sort" size="13" />
+        <GxIcon v-else name="message2" size="13" />
         <span>{{ tryLabel }}</span>
       </RouterLink>
       <button
         v-else
         type="button"
         disabled
-        class="inline-flex h-8 cursor-not-allowed items-center justify-center gap-1.5 rounded-[7px] border border-border bg-ink-100 text-body font-medium text-ink-400"
+        class="gx-btn gx-btn-md gx-btn-default inline-flex"
         :title="tryDisabledHint"
         data-test="card-try-btn"
         @click.stop
@@ -255,7 +209,8 @@ import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRouter } from 'vue-router'
 import type { CallableModel } from '@/api/modelPlaza'
-import { useToast } from '@/components/base'
+import { GxTooltip, useToast } from '@/components/base'
+import { GxIcon } from '@/components/icons'
 import { copyText } from '@/components/house'
 import { platformName } from '../platform/providers/labels'
 import {

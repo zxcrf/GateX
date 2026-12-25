@@ -1,6 +1,6 @@
 <template>
   <Page>
-    <section v-if="catalog.error.value" class="rounded-[10px] border border-border bg-surface shadow-card" data-test="catalog-error">
+    <section v-if="catalog.error.value" class="rounded-[8px] border border-border bg-surface shadow-card" data-test="catalog-error">
       <TableEmpty :error="catalog.error.value" @retry="catalog.reload" />
     </section>
 
@@ -42,12 +42,7 @@
               data-test="view-switch-cards"
               @click="viewMode = 'cards'"
             >
-              <svg class="h-[13px] w-[13px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <rect x="3" y="3" width="7" height="7" rx="1" />
-                <rect x="14" y="3" width="7" height="7" rx="1" />
-                <rect x="3" y="14" width="7" height="7" rx="1" />
-                <rect x="14" y="14" width="7" height="7" rx="1" />
-              </svg>
+              <GxIcon name="appstore" size="13" />
               <span>{{ t('models.viewCards') }}</span>
             </button>
             <button
@@ -60,42 +55,32 @@
               data-test="view-switch-table"
               @click="viewMode = 'table'"
             >
-              <svg class="h-[13px] w-[13px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <line x1="3" y1="6" x2="21" y2="6" />
-                <line x1="3" y1="12" x2="21" y2="12" />
-                <line x1="3" y1="18" x2="21" y2="18" />
-              </svg>
+              <GxIcon name="menu" size="13" />
               <span>{{ t('models.viewTable') }}</span>
             </button>
           </div>
 
           <RouterLink
             to="/keys"
-            class="inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-border bg-surface px-3 text-body font-medium text-ink-700 shadow-card transition-colors hover:border-border-strong hover:text-fg"
+            class="gx-btn gx-btn-md gx-btn-default inline-flex"
             data-test="catalog-keys-link"
           >
-            <svg class="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="7.5" cy="15.5" r="4.5" />
-              <path d="m21 2-9.6 9.6" />
-              <path d="m15.5 7.5 3 3L22 7l-3-3" />
-            </svg>
+            <GxIcon name="key" size="14" />
             <span>{{ t('models.apiKeysBtn') }}</span>
           </RouterLink>
           <RouterLink
             to="/playground"
-            class="inline-flex h-8 items-center gap-1.5 rounded-[7px] bg-brand-500 px-3 text-body font-medium text-white shadow-card transition-colors hover:bg-brand-600"
+            class="gx-btn gx-btn-md gx-btn-primary inline-flex"
             data-test="catalog-playground-link"
           >
-            <svg class="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-            </svg>
+            <GxIcon name="message2" size="14" />
             <span>{{ t('models.playgroundBtn') }}</span>
           </RouterLink>
         </div>
       </div>
 
       <!-- Integrated Category + Search Filter Bar Card -->
-      <div class="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-border bg-surface px-4 shadow-card">
+      <div class="flex flex-wrap items-center justify-between gap-3 rounded-[8px] border border-border bg-surface px-4 shadow-card">
         <div class="flex flex-wrap items-stretch gap-5" role="tablist" :aria-label="t('models.allTypes')" data-test="catalog-type-pills">
           <button
             v-for="pill in typePills"
@@ -158,12 +143,12 @@
       </div>
 
       <!-- Empty Catalog -->
-      <section v-else-if="items.length === 0" class="rounded-[10px] border border-border bg-surface shadow-card" data-test="catalog-empty">
+      <section v-else-if="items.length === 0" class="rounded-[8px] border border-border bg-surface shadow-card" data-test="catalog-empty">
         <GxEmptyState :title="t('models.emptyCatalogTitle')" :description="t('models.emptyCatalogDesc')" />
       </section>
 
       <!-- Empty Filter Match -->
-      <section v-else-if="filtered.length === 0" class="rounded-[10px] border border-border bg-surface shadow-card" data-test="catalog-no-match">
+      <section v-else-if="filtered.length === 0" class="rounded-[8px] border border-border bg-surface shadow-card" data-test="catalog-no-match">
         <GxEmptyState :title="t('house.list.noResults')" :description="t('models.noMatchDesc')">
           <template #action>
             <GxButton data-test="catalog-reset-btn" @click="resetFilters">{{ t('models.resetFilter') }}</GxButton>
@@ -182,7 +167,7 @@
           <span class="text-caption text-fg-muted">{{ t('models.compareNote') }}</span>
         </div>
 
-        <div class="gx-table-frame overflow-x-auto rounded-[10px] bg-surface shadow-card">
+        <div class="gx-table-frame overflow-x-auto rounded-[8px] bg-surface shadow-card">
           <table class="gx-table tabular-nums" data-test="catalog-compare-table">
             <thead>
               <tr>
@@ -302,6 +287,7 @@ import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
 import { getOwnCatalog, type CallableModel } from '@/api/modelPlaza'
 import { GxButton, GxEmptyState, GxSearchInput, GxSelect, GxSkeleton } from '@/components/base'
+import { GxIcon } from '@/components/icons'
 import { Page, TableEmpty } from '@/components/house'
 import { useAsyncResource } from '@/composables/useAsyncResource'
 import { platformName } from '../platform/providers/labels'
