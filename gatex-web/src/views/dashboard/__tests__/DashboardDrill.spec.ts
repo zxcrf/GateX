@@ -1,13 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises } from '@vue/test-utils'
+import { flushPromises, type VueWrapper } from '@vue/test-utils'
 import { cleanup } from '@/components/base/__tests__/real'
+import GxDateTimeRangePicker from '@/components/base/GxDateTimeRangePicker.vue'
 import { setMockFault } from '@/api/mock'
 import { setMockProviderErrors } from '@/api/mock/providersData'
 import { routes } from '@/router/routes'
 import DashboardModelView from '../DashboardModelView.vue'
 import DashboardUserModelView from '../DashboardUserModelView.vue'
 import DashboardUserView from '../DashboardUserView.vue'
-import { $, $$, btn, captureRequests, click, mountView, pickOption, pickSegment, setInput, spyConsole, waitFor } from '../../team/__tests__/helpers'
+import { $, $$, btn, captureRequests, click, mountView, pickOption, pickSegment, spyConsole, waitFor } from '../../team/__tests__/helpers'
 import { onWall } from './wallParams'
 
 vi.setConfig({ testTimeout: 15000 })
@@ -20,12 +21,12 @@ const gx = (name: string) => cap.where('GET', `/gatex/admin/dashboard/${name}`).
 const WIN = 'start=2026-11-20T09:00&end=2026-11-20T10:00&granularity=hour'
 const text = (sel: string) => ($(sel)?.textContent ?? '').replace(/\s+/g, ' ').trim()
 const value = (card: string) => text(`[data-test=drill-card-${card}] [data-test=stat-value]`)
-/** A native date-time field: the value, then `change` (the browser fires it once the value is whole), and the field left. */
-const setField = (el: HTMLInputElement | null, v: string) => {
-  setInput(el, v)
-  el!.dispatchEvent(new Event('change', { bubbles: true }))
-  el!.dispatchEvent(new FocusEvent('blur'))
+/** A window picked in the date-time panel, as its Apply would emit it. */
+const pick = (w: VueWrapper, r: { startDate: string; endDate: string }) => {
+  w.findComponent(GxDateTimeRangePicker).vm.$emit('change', { ...r, preset: null })
 }
+/** The window the picker shows on its trigger. */
+const pickerText = () => text('.date-time-value')
 
 /** The page has started (the zone is known) and nothing is reading. */
 const ready = async () => {
@@ -179,11 +180,10 @@ describe('model page', () => {
   })
 
   it('a window applied here: everything is read again, the address follows; by day reads the chart again, the figures are not read again', async () => {
-    const { router } = await mountModel()
+    const { w, router } = await mountModel()
     // the window of the address (09:00 ~ 10:00) shows its hours; picking the start applies at once
-    expect(($('[data-test=dash-start]') as HTMLInputElement).value).toBe('2026-11-20T09:00')
-    expect(($('[data-test=dash-end]') as HTMLInputElement).value).toBe('2026-11-20T10:00')
-    setField($('[data-test=dash-start]') as HTMLInputElement, '2026-11-19T00:00')
+    expect(pickerText()).toBe('2026-11-20 09:00 ~ 2026-11-20 10:00')
+    pick(w, { startDate: '2026-11-19T00:00', endDate: '2026-11-20T10:00' })
     await waitFor(() => gx('latency-summary').length === 2)
     await ready()
     // the drill-down reads no comparison: one read of each, for the window
@@ -275,14 +275,14 @@ describe('model page', () => {
   })
 
   it('a window and a granularity picked together are ONE round of reads', async () => {
-    await mountModel()
+    const { w } = await mountModel()
     const before = { summary: gx('latency-summary').length, trend: up('trend').length }
     // a window over 7 days cannot be hourly: the granularity falls back to day in the same move
     // (an end before the start waits: it is not a window)
-    setField($('[data-test=dash-end]') as HTMLInputElement, '2026-10-31T00:00')
+    pick(w, { startDate: '2026-11-20T09:00', endDate: '2026-10-31T00:00' })
     await flushPromises()
     expect(gx('latency-summary')).toHaveLength(before.summary)
-    setField($('[data-test=dash-start]') as HTMLInputElement, '2026-10-01T00:00')
+    pick(w, { startDate: '2026-10-01T00:00', endDate: '2026-10-31T00:00' })
     await waitFor(() => gx('latency-summary').length === before.summary + 1)
     await ready()
     expect(up('trend').length).toBe(before.trend + 1)

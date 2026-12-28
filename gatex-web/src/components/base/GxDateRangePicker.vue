@@ -390,12 +390,42 @@ onBeforeUnmount(() => {
   @apply flex justify-end px-3 py-2;
   border-top: 1px solid var(--border);
 }
-.date-picker-dropdown-enter-active,
-.date-picker-dropdown-leave-active {
-  transition: opacity 0.15s ease;
+/* antd DatePicker dropdown motion (ant-slide-up): scaleY reveal from the panel's top edge + fade, 200ms. */
+.date-picker-dropdown-enter-active {
+  animation: date-picker-slide-up-in 0.2s cubic-bezier(0.23, 1, 0.32, 1) both;
 }
-.date-picker-dropdown-enter-from,
-.date-picker-dropdown-leave-to {
-  opacity: 0;
+.date-picker-dropdown-leave-active {
+  animation: date-picker-slide-up-out 0.2s cubic-bezier(0.755, 0.05, 0.855, 0.06) both;
+  pointer-events: none;
+}
+@keyframes date-picker-slide-up-in {
+  0% {
+    transform: scaleY(0.8);
+    transform-origin: 0% 0%;
+    opacity: 0;
+  }
+  100% {
+    transform: scaleY(1);
+    transform-origin: 0% 0%;
+    opacity: 1;
+  }
+}
+@keyframes date-picker-slide-up-out {
+  0% {
+    transform: scaleY(1);
+    transform-origin: 0% 0%;
+    opacity: 1;
+  }
+  100% {
+    transform: scaleY(0.8);
+    transform-origin: 0% 0%;
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .date-picker-dropdown-enter-active,
+  .date-picker-dropdown-leave-active {
+    animation: none;
+  }
 }
 </style>

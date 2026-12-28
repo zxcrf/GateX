@@ -5,10 +5,15 @@
     <GxButton :disabled="!earlier" :aria-label="t('dash.previousPeriod')" :title="t('dash.previousPeriod')" data-test="dash-prev" @click="shift(-1)">
       <template #icon><GxIcon name="chevronLeft" /></template>
     </GxButton>
-    <div class="gx-field h-ctl w-auto gap-2 px-[11px]" data-test="dash-window">
-      <input v-model="from" type="datetime-local" step="3600" :max="latest" :aria-label="t('dash.start')" class="dash-range-input" data-test="dash-start" @change="edit('start')" @blur="flush" @keydown.enter="flush" />
-      <GxIcon name="arrowRight" class="shrink-0 text-ink-300" aria-hidden="true" />
-      <input v-model="to" type="datetime-local" step="3600" :max="latestEnd" :aria-label="t('dash.end')" class="dash-range-input" data-test="dash-end" @change="edit('end')" @blur="flush" @keydown.enter="flush" />
+    <div class="w-[320px] max-w-full" data-test="dash-window">
+      <GxDateTimeRangePicker
+        :start-date="from"
+        :end-date="to"
+        :granularity="granularity"
+        :max-range-days="MAX_RANGE_DAYS"
+        data-test="dash-picker"
+        @change="onPicked"
+      />
     </div>
     <span :title="later ? t('dash.nextPeriod') : t('dash.latestPeriod')">
       <GxButton :disabled="!later" :aria-label="later ? t('dash.nextPeriod') : t('dash.latestPeriod')" data-test="dash-next" @click="shift(1)">
@@ -30,9 +35,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { GxButton } from '@/components/base'
+import { GxButton, GxDateTimeRangePicker } from '@/components/base'
 import { Segmented } from '@/components/house'
 import { GxIcon } from '@/components/icons'
 import { zoneNote } from '@/utils/serverZone'
@@ -50,7 +55,6 @@ import {
   presetRange,
   rangeIssue,
   shiftRange,
-  startOfHour,
   type DashRange,
   type Granularity,
   type PresetKey
@@ -72,7 +76,6 @@ const emit = defineEmits<{ (e: 'update:range', r: DashRange): void; (e: 'update:
 const { t } = useI18n()
 
 const SEGMENTED: PresetKey[] = ['last1h', 'last6h', 'today', 'yesterday', 'last7d', 'last30d']
-const HOUR = 3_600_000
 const zone = zoneNote()
 const from = ref(localInput(props.range.start))
 const to = ref(localInput(props.range.end))
@@ -80,52 +83,42 @@ const issue = ref<'' | 'future' | 'order' | 'long'>('')
 const issueText = computed(() => (issue.value === 'long' ? t('dash.rangeTooLong', { days: MAX_RANGE_DAYS }) : issue.value === 'future' ? t('dash.rangeFuture') : t('dash.rangeOrder')))
 
 /**
- * Typed in, a date-time field changes a part at a time (the day, the month, the hour), each a whole value with its own
- * `change`: the window is applied DEBOUNCE_MS after the last one, so typing it reads once, not at every part; at once
- * when the field is left or Enter is pressed.
+ * A window picked in the date-time panel. The picker already snapped the touched ends to the hour, validated the
+ * window and offered an open end up to now; here it becomes the DashRange, with the granularity a window of this
+ * kind opens with.
  */
-const DEBOUNCE_MS = 400
-const edited = new Set<'start' | 'end'>()
-let pending: ReturnType<typeof setTimeout> | undefined
-function edit(which: 'start' | 'end'): void {
-  edited.add(which)
-  clearTimeout(pending)
-  pending = setTimeout(flush, DEBOUNCE_MS)
+function onPicked(r: { startDate: string; endDate: string }): void {
+  const now = new Date()
+  const s = parseLocal(r.startDate)
+  const e = parseLocal(r.endDate)
+  if (!s || !e) return
+  const win = fieldRange(s, e, now)
+  issue.value = rangeIssue(win, now)
+  if (issue.value) return
+  if (win.start.getTime() === props.range.start.getTime() && win.end.getTime() === props.range.end.getTime()) {
+    from.value = localInput(props.range.start)
+    to.value = localInput(props.range.end)
+    return
+  }
+  const g = granularityFor(win, props.range, props.granularity)
+  if (g !== props.granularity) emit('update:granularity', g)
+  emit('update:range', win)
 }
-function flush(): void {
-  clearTimeout(pending)
-  if (!edited.size) return
-  const which = new Set(edited)
-  edited.clear()
-  apply(which)
-}
-onBeforeUnmount(() => clearTimeout(pending))
 
 watch(
   () => props.range,
   (r) => {
-    // a window from elsewhere (a quick range, an arrow, the address) replaces what was being typed
-    clearTimeout(pending)
-    edited.clear()
+    // a window from elsewhere (a quick range, an arrow, the address) replaces what was being picked
     from.value = localInput(r.start)
     to.value = localInput(r.end)
     issue.value = ''
   }
 )
-
-/** The clock of the page, to the minute: the latest the fields offer and whether the arrow on has anywhere to go move with it. */
-const clock = ref(Date.now())
-let timer: ReturnType<typeof setInterval> | undefined
-onMounted(() => (timer = setInterval(() => (clock.value = Date.now()), 15_000)))
-onBeforeUnmount(() => clearInterval(timer))
-/** A start is at most now; an end may name the hour after now (the window then runs up to now). */
-const latest = computed(() => localInput(new Date(clock.value)))
-const latestEnd = computed(() => localInput(new Date(startOfHour(clock.value + HOUR))))
 /** The quick range the window IS (it came from one): after an arrow or a picked hour it is a custom window, nothing is pressed (as AIStack). */
 const active = computed(() => (props.range.preset && SEGMENTED.includes(props.range.preset) ? props.range.preset : ''))
 // Only for whether the arrows are enabled; a click works out its window from the clock at that moment.
-const earlier = computed(() => shiftRange(props.range, -1, new Date(clock.value)))
-const later = computed(() => shiftRange(props.range, 1, new Date(clock.value)))
+const earlier = computed(() => shiftRange(props.range, -1, new Date()))
+const later = computed(() => shiftRange(props.range, 1, new Date()))
 const byMinute = computed(() => minuteAllowed(props.range))
 const hourly = computed(() => hourlyAllowed(props.range))
 const presetOptions = computed(() => SEGMENTED.map((p) => ({ value: p, label: t(`dash.presets.${p}`) })))
@@ -153,59 +146,7 @@ function pickGranularity(g: Granularity): void {
 }
 
 function shift(dir: -1 | 1): void {
-  clock.value = Date.now()
-  const r = shiftRange(props.range, dir, new Date(clock.value))
+  const r = shiftRange(props.range, dir, new Date())
   if (r) emit('update:range', r)
 }
-
-/**
- * The ends picked (`flush`): the window, or the reason it is not one. An end picked is put on its hour (the picker
- * offers whole hours; a minute typed in is dropped); an end not picked keeps its own, and an end that ran up to now
- * still does. Where that is the window already (a minute typed into its own hour), the fields show it again: nothing
- * is left in them that is not the window.
- */
-function apply(which: Set<'start' | 'end'>): void {
-  clock.value = Date.now()
-  const s = parseLocal(from.value)
-  const e = parseLocal(to.value)
-  if (!s || !e) {
-    issue.value = ''
-    return
-  }
-  const onHour = (d: Date): Date => new Date(startOfHour(d.getTime()))
-  const start = which.has('start') ? onHour(s) : s
-  const end = which.has('end') ? onHour(e) : props.range.open ? new Date(clock.value) : e
-  const r = fieldRange(start, end, new Date(clock.value))
-  issue.value = rangeIssue(r, new Date(clock.value))
-  if (issue.value) return
-  if (localInput(r.start) === localInput(props.range.start) && localInput(r.end) === localInput(props.range.end)) {
-    from.value = localInput(props.range.start)
-    to.value = localInput(props.range.end)
-    return
-  }
-  const g = granularityFor(r, props.range, props.granularity)
-  if (g !== props.granularity) emit('update:granularity', g)
-  emit('update:range', r)
-}
 </script>
-
-<style scoped>
-.dash-range-input {
-  min-width: 0;
-  border: 0;
-  padding: 0;
-  background: transparent;
-  color: var(--text);
-  font-size: var(--font-size);
-  line-height: 20px;
-  font-variant-numeric: tabular-nums;
-  outline: none;
-}
-.dash-range-input::-webkit-calendar-picker-indicator {
-  cursor: pointer;
-  opacity: 0.35;
-}
-.dash-range-input::-webkit-calendar-picker-indicator:hover {
-  opacity: 0.7;
-}
-</style>

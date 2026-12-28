@@ -57,8 +57,10 @@ export default {
     thisMonth: '本月',
     startDate: '开始日期',
     endDate: '结束日期',
-    apply: '应用',
-    selectDateRange: '选择日期范围'
+    apply: '确定',
+    selectDateRange: '选择日期范围',
+    week: { mon: '一', tue: '二', wed: '三', thu: '四', fri: '五', sat: '六', sun: '日' },
+    endsAtNow: '结束时间晚于当前时间时，窗口运行至当前时间'
   },
   nav: {
     login: '登录',

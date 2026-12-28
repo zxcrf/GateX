@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises } from '@vue/test-utils'
+import { flushPromises, type VueWrapper } from '@vue/test-utils'
 import { cleanup } from '@/components/base/__tests__/real'
+import GxDateTimeRangePicker from '@/components/base/GxDateTimeRangePicker.vue'
 import { getLatencySummary, getLatencyTrend, getModelStats, getTaskApps, getTaskBreakdown, getTaskStats } from '@/api/dashboardAdmin'
 import { getPlatformRanking } from '@/api/usageRanking'
 import { getPlatformTrend } from '@/api/adminDashboard'
@@ -39,16 +40,13 @@ const WIN = { start_time: '2026-11-20T00:00', end_time: '2026-11-21T00:00' }
 const PREV = { start_time: '2026-11-19T00:00', end_time: '2026-11-20T00:00' }
 /** The reads of the page's own window only. */
 const gxw = (name: string, win: { start_time: string; end_time: string } = WIN) => gx(name).filter((c) => c.params.start_time === win.start_time && c.params.end_time === win.end_time)
-/** A native date-time field: the value, then `change` (the browser fires it once the value is whole). Applied after a pause. */
-const typeField = (el: HTMLInputElement | null, v: string) => {
-  setInput(el, v)
-  el!.dispatchEvent(new Event('change', { bubbles: true }))
+
+/** A window picked in the date-time panel, as its Apply would emit it. */
+const pick = (w: VueWrapper, r: { startDate: string; endDate: string }) => {
+  w.findComponent(GxDateTimeRangePicker).vm.$emit('change', { ...r, preset: null })
 }
-/** The value, and the field left: applied at once. */
-const setField = (el: HTMLInputElement | null, v: string) => {
-  typeField(el, v)
-  el!.dispatchEvent(new FocusEvent('blur'))
-}
+/** The window the picker shows on its trigger. */
+const pickerText = () => text('.date-time-value')
 
 /** Every block has answered: nothing is reading (the refresh button is not busy) and the data blocks show. */
 const ready = async () => {
@@ -344,11 +342,9 @@ describe('PlatformDashboardView: what is asked, and of whom', () => {
 
 describe('PlatformDashboardView: the filters', () => {
   it('the window is two instants to the hour: picking one applies it at once, every block asks again (the window and its comparison), the address follows', async () => {
-    const { router } = await mount()
-    expect(($('[data-test=dash-start]') as HTMLInputElement).value).toBe('2026-11-20T00:00')
-    expect(($('[data-test=dash-end]') as HTMLInputElement).value).toBe('2026-11-21T00:00')
-    expect($('[data-test=dash-start]')!.getAttribute('step')).toBe('3600')
-    setField($('[data-test=dash-start]') as HTMLInputElement, '2026-11-18T00:00')
+    const { w, router } = await mount()
+    expect(pickerText()).toBe('2026-11-20 00:00 ~ 2026-11-21 00:00')
+    pick(w, { startDate: '2026-11-18T00:00', endDate: '2026-11-21T00:00' })
     await waitFor(() => gx('latency-summary').length === 4)
     await ready()
     const win = { start_time: '2026-11-18T00:00', end_time: '2026-11-21T00:00' }
@@ -362,15 +358,12 @@ describe('PlatformDashboardView: the filters', () => {
   })
 
   it('a few hours picked by hand: the end on its hour, read by the minute (a window of another kind opens with its default), the address keeps the hours', async () => {
-    const { router } = await mount()
-    // a minute typed into the end is dropped: the picker offers whole hours
-    setField($('[data-test=dash-start]') as HTMLInputElement, '2026-11-20T09:00')
-    await waitFor(() => router.currentRoute.value.query.start === '2026-11-20T09:00')
-    setField($('[data-test=dash-end]') as HTMLInputElement, '2026-11-20T12:40')
+    const { w, router } = await mount()
+    pick(w, { startDate: '2026-11-20T09:00', endDate: '2026-11-20T12:00' })
     await waitFor(() => router.currentRoute.value.query.end === '2026-11-20T12:00')
     await ready()
     expect(router.currentRoute.value.query).toMatchObject({ start: '2026-11-20T09:00', end: '2026-11-20T12:00', granularity: 'minute' })
-    expect(($('[data-test=dash-end]') as HTMLInputElement).value).toBe('2026-11-20T12:00')
+    expect(pickerText()).toContain('2026-11-20 12:00')
     const win = { start_time: '2026-11-20T09:00', end_time: '2026-11-20T12:00' }
     expect(gx('usage-trend').at(-1)!.params).toMatchObject({ ...win, granularity: 'minute' })
     expect(gx('latency-trend').at(-1)!.params).toMatchObject({ ...win, granularity: 'minute' })
@@ -391,80 +384,62 @@ describe('PlatformDashboardView: the filters', () => {
     expect(router.currentRoute.value.query).toMatchObject({ end: '2026-11-20T09:00', granularity: 'minute' })
   })
 
-  it('typing a date a part at a time reads once, a moment after the last part; Enter applies at once', async () => {
-    const { router } = await mount()
-    const start = $('[data-test=dash-start]') as HTMLInputElement
+  it('a window applied reads once: the window and its comparison, nothing for an earlier one', async () => {
+    const { w, router } = await mount()
     const reads = gx('latency-summary').length
-    // the day, then the hour, then the day again: each a whole value with its own change
-    typeField(start, '2026-11-10T00:00')
-    typeField(start, '2026-11-10T06:00')
-    typeField(start, '2026-11-18T06:00')
-    await flushPromises()
-    expect(router.currentRoute.value.query.start).toBe('2026-11-20T00:00')
-    expect(gx('latency-summary')).toHaveLength(reads)
+    pick(w, { startDate: '2026-11-18T06:00', endDate: '2026-11-21T00:00' })
     await waitFor(() => router.currentRoute.value.query.start === '2026-11-18T06:00')
     await ready()
-    // one round: the window and its comparison, nothing for the parts typed before
+    // one round: the window and its comparison, nothing for the earlier one
     expect(gx('latency-summary')).toHaveLength(reads + 2)
     expect(gx('latency-summary').some((c) => String(c.params.start_time).startsWith('2026-11-10'))).toBe(false)
-    // Enter does not wait
-    typeField(start, '2026-11-19T00:00')
-    start.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
-    await flushPromises()
-    expect(router.currentRoute.value.query.start).toBe('2026-11-19T00:00')
   })
 
-  it('a minute typed into the hour the window already has changes nothing, and the field shows the window again', async () => {
-    const { router } = await mount()
-    const start = $('[data-test=dash-start]') as HTMLInputElement
-    const end = $('[data-test=dash-end]') as HTMLInputElement
+  it('applying the window it already has changes nothing, and the trigger shows it again', async () => {
+    const { w, router } = await mount()
     const reads = gx('latency-summary').length
-    setField(start, '2026-11-20T00:40')
+    pick(w, { startDate: '2026-11-20T00:00', endDate: '2026-11-21T00:00' })
     await flushPromises()
-    expect(start.value).toBe('2026-11-20T00:00')
-    setField(end, '2026-11-21T00:25')
-    await flushPromises()
-    expect(end.value).toBe('2026-11-21T00:00')
+    expect(pickerText()).toBe('2026-11-20 00:00 ~ 2026-11-21 00:00')
     expect($('[data-test=dash-range-error]')).toBeNull()
     expect(gx('latency-summary')).toHaveLength(reads)
     expect(router.currentRoute.value.query).toMatchObject({ start: '2026-11-20T00:00', end: '2026-11-21T00:00' })
   })
 
-  it('a window from an address keeps its minutes until another is picked; the fields show them', async () => {
+  it('a window from an address keeps its minutes until another is picked; the trigger shows them', async () => {
     await mount('/platform/dashboard?start=2026-11-19T08:15&end=2026-11-20T20:45&granularity=hour')
-    expect(($('[data-test=dash-start]') as HTMLInputElement).value).toBe('2026-11-19T08:15')
-    expect(($('[data-test=dash-end]') as HTMLInputElement).value).toBe('2026-11-20T20:45')
+    expect(pickerText()).toBe('2026-11-19 08:15 ~ 2026-11-20 20:45')
     expect(gxw('latency-summary', { start_time: '2026-11-19T08:15', end_time: '2026-11-20T20:45' })).toHaveLength(1)
     // and its comparison is the same length straight before it
     expect(gxw('latency-summary', { start_time: '2026-11-17T19:45', end_time: '2026-11-19T08:15' })).toHaveLength(1)
   })
 
   it('an end not after the start, a start later than now, or a window over 93 days, is refused with its reason and asks nothing', async () => {
-    await mount()
-    const end = $('[data-test=dash-end]') as HTMLInputElement
-    const start = $('[data-test=dash-start]') as HTMLInputElement
-    setField(end, '2026-11-18T00:00')
+    const { w } = await mount()
+    const start = '2026-11-20T00:00'
+    const end = '2026-11-21T00:00'
+    pick(w, { startDate: start, endDate: '2026-11-18T00:00' })
     await flushPromises()
     expect(text('[data-test=dash-range-error]')).toBe('结束时间必须晚于开始时间')
-    // the start's own hour: no window either
-    setField(end, '2026-11-20T00:30')
+    // the end on the start's own hour: no window either
+    pick(w, { startDate: start, endDate: '2026-11-20T00:00' })
     await flushPromises()
     expect(text('[data-test=dash-range-error]')).toBe('结束时间必须晚于开始时间')
-    setField(end, '2026-11-21T00:00')
+    pick(w, { startDate: start, endDate: end })
     await flushPromises()
     expect($('[data-test=dash-range-error]')).toBeNull()
     // a start that has not come yet is said as such, whatever the end
-    setField(start, '2099-01-01T00:00')
+    pick(w, { startDate: '2099-01-01T00:00', endDate: end })
     await flushPromises()
     expect(text('[data-test=dash-range-error]')).toBe('开始时间不能晚于现在')
-    setField(start, '2026-01-01T00:00')
+    pick(w, { startDate: '2026-01-01T00:00', endDate: end })
     await flushPromises()
     expect(text('[data-test=dash-range-error]')).toBe('时间范围不能超过 93 天')
     expect(gx('latency-summary')).toHaveLength(2)
   })
 
   it('the quick ranges: the last hour and 6 hours, today, yesterday, the last 7 and 30 days; the one the window is is pressed; none for another window', async () => {
-    await mount()
+    const { w } = await mount()
     const presets = () => $$('[data-test=dash-presets] button').map((b) => [b.textContent!.trim(), b.getAttribute('aria-pressed')])
     expect(presets()).toEqual([['近 1 小时', 'false'], ['近 6 小时', 'false'], ['今日', 'false'], ['昨日', 'false'], ['近 7 天', 'false'], ['近 30 天', 'false']])
     click($('[data-test=dash-presets] [data-value=yesterday]'))
@@ -482,8 +457,9 @@ describe('PlatformDashboardView: the filters', () => {
     await waitFor(() => gx('latency-summary').length === 6)
     await ready()
     expect(presets().map((p) => p[1])).toEqual(['false', 'false', 'false', 'false', 'true', 'false'])
-    // a typed start makes it none
-    setField($('[data-test=dash-start]') as HTMLInputElement, '2026-11-18T00:00')
+    // a picked start makes it none
+    const currentEnd = pickerText().split('~')[1]!.trim().replace(' ', 'T')
+    pick(w, { startDate: '2026-11-18T00:00', endDate: currentEnd })
     await waitFor(() => gx('latency-summary').length === 8)
     expect(presets().map((p) => p[1])).toEqual(['false', 'false', 'false', 'false', 'false', 'false'])
   })
@@ -594,7 +570,7 @@ describe('PlatformDashboardView: the filters', () => {
   })
 
   it('by the minute only up to 24 hours: disabled with its reason past it, and a window that grows past it falls back to its default', async () => {
-    const { router } = await mount('/platform/dashboard?start=2026-11-20T00:00&end=2026-11-21T00:00&granularity=minute')
+    const { w, router } = await mount('/platform/dashboard?start=2026-11-20T00:00&end=2026-11-21T00:00&granularity=minute')
     expect(granularity()).toBe('按分钟')
     expect(gx('usage-trend')[0].params).toMatchObject({ ...WIN, granularity: 'minute' })
     expect(gx('latency-trend')[0].params).toMatchObject({ ...WIN, granularity: 'minute' })
@@ -605,7 +581,7 @@ describe('PlatformDashboardView: the filters', () => {
     expect(text('[data-test=dash-token-trend] [data-test=chart-x-ticks]')).toMatch(/^00:00/)
     expect($('[data-test=dash-granularity-box]')!.getAttribute('title')).toBeNull()
     // two days: by the minute is not allowed, the window's default (by the hour) is read, in the same round
-    setField($('[data-test=dash-end]') as HTMLInputElement, '2026-11-22T00:00')
+    pick(w, { startDate: '2026-11-20T00:00', endDate: '2026-11-22T00:00' })
     await waitFor(() => router.currentRoute.value.query.end === '2026-11-22T00:00')
     await ready()
     expect(router.currentRoute.value.query.granularity).toBe('hour')

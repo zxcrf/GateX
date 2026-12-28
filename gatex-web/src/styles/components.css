@@ -681,7 +681,7 @@ input[type='radio'].gx-radio:disabled {
   justify-content: center;
   gap: 8px;
   min-height: calc(var(--control-height) - 4px);
-  padding: 0 11px;
+  padding: 0 8px;
   border-radius: var(--border-radius-sm);
   font-size: var(--font-size);
   /* antd Segmented label: line-height = item height (26px; small 20px) */
