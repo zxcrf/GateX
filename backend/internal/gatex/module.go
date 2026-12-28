@@ -31,6 +31,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/grants"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/higressimport"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/httpapi"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/jobs"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/live"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/logincaptcha"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/logmirror"
@@ -215,7 +216,11 @@ type Options struct {
 	HigressImport bool
 	// ExternalSync configures POST /api/v1/external-sync (off by default).
 	ExternalSync externalsync.Config
-	Logger       *slog.Logger
+	// Jobs configures the platform job queue (gatex.jobs.*). The zero value is
+	// disabled so unit and unrelated integration tests never start River;
+	// wire.go enables it for the real process.
+	Jobs   jobs.Options
+	Logger *slog.Logger
 }
 
 // QoSOptions are qos.Options without the logger (the module's).
@@ -370,6 +375,11 @@ type Module struct {
 
 	// externalSync backs POST /api/v1/external-sync and its background log pruning.
 	externalSync *externalsync.Service
+
+	// Jobs is the platform-wide asynchronous queue and periodic scheduler
+	// (gatex/jobs). Nil only when a test builds the module without it.
+	Jobs       *jobs.Service
+	jobsCancel context.CancelFunc
 
 	// ctxRedis is a single shared context-timeout-enabled Redis client reused across
 	// GateX hot subsystems (rate limits, routing, health store, QoS) to avoid 4x idle pool bloat.
@@ -614,6 +624,17 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 	// them, not just the HTTP handler.
 	team.SetOnKeyAppChanged(m.api.InvalidateKeyAppCache)
 
+	// The job queue is built (not started) here: business services exist, so
+	// jobs_wiring.go can register their handlers; Start happens after
+	// registration and runs on its own long-lived context (see startJobs).
+	if o.Jobs.Logger == nil {
+		o.Jobs.Logger = o.Logger
+	}
+	m.Jobs, err = jobs.New(d.DB, o.Jobs)
+	if err != nil {
+		return nil, fmt.Errorf("gatex: job queue: %w", err)
+	}
+
 	if err := m.backfill(ctx); err != nil {
 		return nil, err
 	}
@@ -638,6 +659,9 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 	m.startCallTrace()
 	m.startFixedPassthrough()
 	m.startPauseProbe()
+	if err := m.startJobs(ctx); err != nil {
+		return nil, err
+	}
 
 	if m.unavailable.Load() != nil {
 		close(m.done)
@@ -900,8 +924,13 @@ func (m *Module) runPlanChanges(ctx context.Context) {
 	}
 }
 
-// closeTimeout bounds Close.
-const closeTimeout = 10 * time.Second
+// closeTimeout bounds Close. It covers the two-phase job drain (20s graceful +
+// 5s hard stop) plus the remaining subsystems (10s), still far below the 660s
+// terminationGracePeriodSeconds of gatex-k8s.yaml.
+const closeTimeout = 35 * time.Second
+
+// jobsDrainBudget is the graceful phase of the job drain inside Stop.
+const jobsDrainBudget = 20 * time.Second
 
 // Close is Stop with the standard shutdown bound; it is what main defers.
 func (m *Module) Close() {
@@ -917,6 +946,9 @@ func (m *Module) Stop(ctx context.Context) {
 		return
 	}
 	m.stopOnce.Do(func() {
+		// Jobs drain first: in-flight work must finish before the downstream
+		// resources (DB, ES, Redis) it uses go away.
+		m.stopJobs(ctx)
 		if m.cancel != nil {
 			m.cancel()
 		}

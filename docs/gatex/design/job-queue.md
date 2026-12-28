@@ -1,0 +1,132 @@
+# 全平台异步作业队列与定时调度（gatex/jobs）
+
+> Issue: [#136](https://github.com/zxcrf/GateX/issues/136) · Slice 2 [ #139 ](https://github.com/zxcrf/GateX/issues/139)
+> 状态：已落地（Slice 2）。后续 Slice 3A/3B（运维 HTTP API #141、业务接入 #140）复用本文件定义的契约。
+
+## 1. 目标与不变量
+
+GateX 需要一个**不新增中间件**的可靠异步执行底座：周期任务（含 `#115` 小时预聚合、既有手写 ticker 收编）与业务异步作业（导出、审计、通知、重试、死信）共用一套队列与调度语义。
+
+设计不变量：
+
+1. **River 只出现在一个文件**：`backend/internal/gatex/jobs/river_bridge.go` 是仓库内（除 `internal/repository/migrations_runner_river.go` 迁移底座外）唯一 `import github.com/riverqueue/river*` 的位置。业务包零 River 依赖，River 0.x 升级只改这一个文件。
+2. **jobs 包永不 import 业务包**：业务通过 `Schedule`（周期）与 `Register[T]`（异步作业）两个注册点接入。
+3. **同事务入队**：原生 `*sql.Tx` 路径用 `EnqueueTx` 与业务写同事务原子提交；Ent 的 `Store.WithTx`（`*dbent.Tx`）**不得**「先提交再塞任务」，确需原子异步走 `*sql.Tx` 或 Outbox。
+4. **单 Leader 调度**：调度扫描由持有 PostgreSQL session advisory lock（`694208311321144028`）的副本独占，窗口插入与调度表水位推进在同一个 `*sql.Tx` 内提交。
+5. **停机先排空作业，再关下游资源**。排空与网关 `closeTimeout` 解耦。
+
+## 2. 运行时拓扑
+
+```
+业务包（零 river import）
+  │  Schedule(spec, func(ctx, Window) error)        ← 周期任务
+  │  Register[T Payload](func(ctx, T) error)        ← 异步作业
+  │  Enqueue / EnqueueTx(ctx, *sql.Tx, payload, …)  ← 入队
+  ▼
+gatex/jobs.Service ── Store（gatex_job_schedules CRUD）
+  │                └─ Dispatcher（单 Leader，5s 扫描到期窗口）
+  ▼
+river_bridge.go ── River client（lib/pq *sql.DB 为主，pgx LISTEN 池仅唤醒）
+  ├─ queue default      MaxWorkers=4   短快任务
+  ├─ queue maintenance  MaxWorkers=2   清理/聚合/审计
+  └─ queue catchup      MaxWorkers=2   历史补齐
+```
+
+连接预算：8 个 worker + 每个 worker 副本 **1 条**专用 `pgxpool(MaxConns=1)`（LISTEN/NOTIFY；驱动会 hijack 连接，**禁止多 client 共享 listener pool**）。生产 `database.max_open_conns ≥ 24`（推荐 80），`teamsvc.poolLimit` 不受影响。
+
+## 3. 数据库
+
+### 3.1 River 自建表（`rivermigrate`，Slice 1 落地）
+
+`river_job` / `river_leader`（UNLOGGED）/ `river_queue` / `river_notification` / `river_migration`。启动期在 GateX advisory lock（`694208311321144027`）临界区内由 `repository.ApplyMigrations` 串行执行，多副本安全；`river_migration` 固定 8 行。
+
+保留期由 `Options` 显式配置（默认 completed 7 天 / discarded 30 天 / cancelled 24 小时），防止 `river_job` 膨胀。
+
+### 3.2 GateX 薄调度表 `gatex_job_schedules`（`gatex_0047_job_schedules.sql`）
+
+| 列组 | 列 | 说明 |
+|---|---|---|
+| 声明 | `id` / `kind` / `queue` | `id` 是稳定主键；`kind` 是业务名（日志/运维展示） |
+| 节奏 | `schedule_type` + `interval_seconds` / `cron_expr` / `timezone` | `interval` 与 `cron` 互斥（CHECK）；cron 为 5 字段，默认 `Asia/Shanghai` |
+| 补全 | `catchup_policy` / `misfire_grace_seconds` / `max_catchup_windows` / `max_catchup_age_seconds` | 见第 5 节；枚举由 CHECK 约束 |
+| 水位 | `next_run_at` / `last_dispatched_window` / `last_completed_window` | 调度派发与完成水位 |
+| 运行态 | `last_started_at` / `last_finished_at` / `last_status` / `last_error` / `last_warning` / `last_duration_ms` / `consecutive_failures` | `last_status ∈ {idle,running,succeeded,failed,blocked}` |
+| 运维 | `enabled` / `config_overridden` | `config_overridden=TRUE` 后部署默认值不再覆盖参数 |
+
+索引：`idx_gatex_job_schedules_due (next_run_at) WHERE enabled = TRUE`（部分索引，迁移文件全文无 `CONCURRENTLY`）。
+
+启动同步：`Service.SyncDefaults` 对每个已注册 schedule 执行 `INSERT … ON CONFLICT (id) DO UPDATE … WHERE config_overridden = FALSE`。**行为**：
+
+- 新行：`next_run_at` = cron 下一个触发点 / interval 的当前时刻；
+- 已有且未覆盖：仅刷新参数，**不重置** `next_run_at` 与水位（重启不丢进度、不重复补跑）；
+- 已有且已覆盖：整行不动，运维人工配置长期生效。
+
+## 4. 启动与停机
+
+`module.go` 顺序（`jobs_wiring.go` 承载注册与生命周期）：
+
+1. 构造业务服务 → `jobs.New`（不连接）；
+2. `m.registerJobs()`：**全平台唯一注册总表**，重复 ID/Kind 直接拒绝启动；
+3. `m.Jobs.SyncDefaults(ctx)`：同步声明（短 DB 操作，可用 startup ctx）；
+4. `m.Jobs.Start(jobsCtx)`：`jobsCtx = context.WithCancel(context.Background())`，**严禁**传入 `New` 的 startup ctx（`wire.go:91` 的 `defer cancel()` 会立刻取消并让 River 硬停）；
+5. `WorkerEnabled=false`（`gatex.jobs.worker_enabled`）时以 insert-only 模式启动：建立 client 供入队，不 `Start`、不跑 dispatcher/listener。
+
+停机：`Module.Stop(ctx)` **最先**调用 `m.stopJobs(ctx)`：
+
+1. 停 dispatcher → `client.Stop(ctx)` 优雅排空（预算 `min(20s, 调用方剩余 deadline)`）；
+2. 超时后 `StopAndCancel(5s)`，在途任务收到 `ctx.Done()` 协作退出并退回 `available`；
+3. 关闭 listener pool，最后 `jobsCancel()`；
+4. 之后才关 ES/DB/Redis 等下游。`Module.Close()` 预算 35s（20+5+10），远小于 `gatex-k8s.yaml` 的 `terminationGracePeriodSeconds: 660`。
+
+## 5. 四种补全策略（`CatchupPolicy`）
+
+窗口语义：`Window = [Start, End)`；interval 的窗口以 `next_run_at` 为锚逐段推进，cron 的窗口为 `[fire, next fire)`，时区取 schedule 的 `timezone`（默认 `Asia/Shanghai`，与报表口径一致）。
+
+| 策略 | 停机恢复行为 |
+|---|---|
+| `skip` | 到期且在 `misfire_grace`（默认 60s，**必须大于** River 最坏 15s 切主耗时）内 → 正常派发 1 个窗口；超过宽限期 → 不派发，`next_run_at` 直接推进到下一个自然触发点 |
+| `latest_only` | 无论错过多少窗口，只派发**最新**的 1 个窗口 `Wk`，然后推进 |
+| `newest_first` | 保留最新 `max_catchup_windows`（默认 30）个窗口，按 `Wk → … → W1` 倒序一次性 `InsertManyTx`：最新窗口进 `queue` 且 `Priority=1`，历史窗口进 `catchup` 队列 `Priority=4`；超限缺口写入 `last_warning`，不塞爆队列 |
+| `oldest_first` | **严禁一次性入队**。严格链式：只派发最老未完成窗口 `W1`；成功同事务推进 `last_completed_window` 并在**同一回调内立即派发** `W2`（不空转一个扫描周期）；超过 `max_catchup_age` 的窗口跳过并告警；`W1` 耗尽重试进入死信（`discarded`）时置 `last_status='blocked'`，**绝不跳过**跑 `W2`，待运维 `RetryBlocked`（重投死信 + 清 blocked）后自动续跑 |
+
+去重：所有窗口作业以 `(schedule_id, window_start)`（encoded args 的 `UniqueOpts.ByArgs`）为唯一键；重复派发为 no-op，不会产生重复执行。
+
+手动回填 `Backfill(ctx, id, start, end, order)` 复用同一套窗口切片与唯一键，不推进水位（纯追加回放）；`TriggerNow` 立即插入当前窗口且不改水位。
+
+## 6. 事务入队边界（红线）
+
+| 场景 | 允许 | 禁止 |
+|---|---|---|
+| 原生 `*sql.Tx` 内的业务写 | `Service.EnqueueTx(ctx, tx, payload, …)` 同事务 | 提交后再 `Enqueue`（崩溃窗口产生孤儿） |
+| Ent `Store.WithTx`（`*dbent.Tx`） | 先落 Outbox 行，事务提交后由投影/作业补偿 | 调用 `EnqueueTx`（类型不兼容）；先提交再塞任务 |
+| 只读/非关键异步 | 直接 `Enqueue` | 假定投递成功即业务成功 |
+
+`EnqueueTx` 只接受 `*sql.Tx`，`tx` 为 nil 直接报错。
+
+## 7. Payload 演进（滚动升级 Expand-and-Contract）
+
+River 以 JSON 反序列化历史 args，`kind` 是跨版本契约：
+
+1. **Expand**：新增字段必须可选（零值可解析），先发「能读新字段」的版本；
+2. **Observe**：等所有副本都升级、旧队列清空；
+3. **Contract**：下一版本才可删除字段或改语义。
+
+**禁止**重命名 kind（会留下无法消费的旧作业）；确需更名走 `JobArgsWithKindAliases` 的多版本流程。Payload 结构体字段带 `json` tag，删除字段前确认 `river_job` 中没有历史行。
+
+## 8. 可观测与运维能力
+
+- 结构化日志：派发（schedule/windows）、失败尝试、死信、blocked、停机排空；
+- 事件订阅：`river.EventKindJobFailed` → warn，`discarded` → error（死信告警）；
+- `last_warning`：截断的补全缺口、超龄跳过等；
+- 运维面（Slice 3A `httpapi` 消费）：`ListQueues` / `ListJobs` / `ListSchedules` / `UpdateSchedule` / `TriggerNow` / `Backfill` / `RetryJob` / `CancelJob` / `PauseQueue` / `ResumeQueue`，外加 `RetryBlocked` 恢复 `oldest_first` 链。
+
+## 9. 测试
+
+- 单元（`-tags=unit`）：4 种补全策略（宽限期内/外、截断与优先级、串行与 blocked 等待、超龄跳过）、`Asia/Shanghai` cron 窗口、注册重复拒绝、spec 校验；
+- 集成（`-tags=integration`，真实 PG）：`EnqueueTx` 回滚不入队/提交立即可消费、`NewWithPgxListener` 跨副本唤醒（5s poll 下的 NOTIFY 实测）、双副本选主与停机接管、`UniqueOpts` 去重、4 种策略端到端（`oldest_first` 严格串行 + 死信 blocked + `RetryBlocked` 续跑）、`config_overridden` 覆盖保留、优雅停机（短任务完成、长任务收到 `ctx.Done()` 并退回 `available`）。
+
+## 10. 已知边界
+
+- `newest_first` 的优先级只在「同一次派发」内区分（River priority 1..4 是队列内排序），历史窗口并发仍受 `catchup` 队列 `MaxWorkers=2` 约束；
+- cron 为 5 字段（分钟精度），秒级周期请用 interval；
+- 本 Slice 不提供 HTTP 运维面（#141）与具体业务任务（#140）；`registerJobs` 目前为空表。
