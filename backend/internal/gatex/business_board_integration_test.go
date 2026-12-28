@@ -300,10 +300,13 @@ func TestBusinessBoardCacheAndKeyAppInvalidation(t *testing.T) {
 		require.Equal(t, "miss", k.call("GET", path, k.adm, nil).Header.Get("X-Dashboard-Cache"), name)
 		require.Equal(t, "hit", k.call("GET", path, k.adm, nil).Header.Get("X-Dashboard-Cache"), name)
 	}
-	// the rankings' own parameters are part of the key
-	require.Equal(t, "miss", k.call("GET", rankings+"&key_mode=app", k.adm, nil).Header.Get("X-Dashboard-Cache"))
-	require.Equal(t, "hit", k.call("GET", rankings+"&key_mode=app", k.adm, nil).Header.Get("X-Dashboard-Cache"))
-	require.Equal(t, "miss", k.call("GET", rankings+"&q=bob", k.adm, nil).Header.Get("X-Dashboard-Cache"))
+	// The rankings' own parameters are not part of the key: their shaping (sort,
+	// app grouping, keyword, limits) is applied to the cached snapshot, so
+	// switching them answers from it without reading usage_logs again.
+	app := k.call("GET", rankings+"&key_mode=app", k.adm, nil)
+	require.Equal(t, "hit", app.Header.Get("X-Dashboard-Cache"))
+	require.Contains(t, app.raw, `"mode":"app"`)
+	require.Equal(t, "hit", k.call("GET", rankings+"&q=bob", k.adm, nil).Header.Get("X-Dashboard-Cache"))
 
 	// naming the key is visible in the next answer, not after the TTL
 	put := k.call("PUT", fmt.Sprintf("/team/keys/%d/app", k.bobKey), k.adm, map[string]string{"app_name": "board-app-1"})
