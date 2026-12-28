@@ -1081,6 +1081,14 @@ func (s *RateLimitService) handleOpenAI403(ctx context.Context, account *Account
 		)
 		return false
 	}
+	if gatexIsProxyDisconnect403(responseBody) { // GATEX-HOOK: gatex_403_policy.go
+		slog.Warn(
+			"openai_403_proxy_disconnect_skips_account_penalty",
+			"account_id", account.ID,
+			"upstream_message", upstreamMsg,
+		)
+		return false
+	}
 	msg := buildForbiddenErrorMessage(
 		"Access forbidden (403):",
 		upstreamMsg,
@@ -1090,6 +1098,10 @@ func (s *RateLimitService) handleOpenAI403(ctx context.Context, account *Account
 
 	if s.openAI403CounterCache == nil {
 		s.handleAuthError(ctx, account, msg)
+		return true
+	}
+
+	if !s.gatexAcquireOpenAI403CooldownGate(ctx, account) { // GATEX-HOOK: gatex_403_policy.go
 		return true
 	}
 

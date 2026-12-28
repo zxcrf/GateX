@@ -100,6 +100,9 @@ type ModuleDeps struct {
 	// (service.AdminService). Optional: without it the provider routes are not
 	// mounted.
 	Providers providers.Accounts
+	// ProviderRecoveryCleaner clears Redis/in-process caches after manual
+	// provider recovery ("恢复调度"). Optional.
+	ProviderRecoveryCleaner providers.RecoveryCacheCleaner
 	// ModelFetcher reads the models an upstream offers for the provider form
 	// (service.AccountTestService). Optional: without it that route answers 503.
 	ModelFetcher providers.ModelFetcher
@@ -546,6 +549,9 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		}
 		if d.ModelFetcher != nil {
 			m.Providers.SetModelFetcher(d.ModelFetcher)
+		}
+		if d.ProviderRecoveryCleaner != nil {
+			m.Providers.SetRecoveryCacheCleaner(d.ProviderRecoveryCleaner)
 		}
 		m.Providers.SetChangeHook(m.Routing.Changed)
 		m.Providers.AddChangeHook(m.QoS.Changed)

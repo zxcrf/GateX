@@ -143,6 +143,35 @@ func TestGatexClearTempUnschedulable(t *testing.T) {
 	}
 }
 
+func TestGatexClearTempUnschedulable_ResetsOpenAI403CounterOnlyFor403Reason(t *testing.T) {
+	ctx := context.Background()
+
+	// Non-403 reason must not reset the 403 counter.
+	until := time.Now().Add(5 * time.Minute)
+	non403Reason := `{"until_unix":1,"rule_index":0}`
+	svc, _, _, _ := gatexProbeRig(&Account{ID: 21, Platform: PlatformOpenAI, TempUnschedulableUntil: &until, TempUnschedulableReason: non403Reason})
+	non403Counter := &openAI403CounterCacheStub{}
+	svc.SetOpenAI403CounterCache(non403Counter)
+	if ok, err := svc.GatexClearTempUnschedulable(ctx, 21, until, non403Reason); !ok || err != nil {
+		t.Fatalf("clear non-403: %v %v", ok, err)
+	}
+	if len(non403Counter.resetCalls) != 0 {
+		t.Fatalf("non-403 reason unexpectedly reset 403 counter: %v", non403Counter.resetCalls)
+	}
+
+	// OpenAI 403 cooldown reason must reset the 403 counter.
+	reason403 := GatexOpenAI403CooldownReasonPrefix + "1/3): Access forbidden (403): temporary edge rejection"
+	svc2, _, _, _ := gatexProbeRig(&Account{ID: 22, Platform: PlatformOpenAI, TempUnschedulableUntil: &until, TempUnschedulableReason: reason403})
+	counter403 := &openAI403CounterCacheStub{}
+	svc2.SetOpenAI403CounterCache(counter403)
+	if ok, err := svc2.GatexClearTempUnschedulable(ctx, 22, until, reason403); !ok || err != nil {
+		t.Fatalf("clear 403: %v %v", ok, err)
+	}
+	if len(counter403.resetCalls) != 1 || counter403.resetCalls[0] != 22 {
+		t.Fatalf("403 reason resetCalls=%v, want [22]", counter403.resetCalls)
+	}
+}
+
 func TestGatexClearFallbackRateLimit(t *testing.T) {
 	since, reset := time.Now().Add(-time.Minute), time.Now().Add(5*time.Minute)
 	over := time.Now().Add(5 * time.Minute)

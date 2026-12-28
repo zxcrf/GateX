@@ -94,6 +94,9 @@ func (s *RateLimitService) GatexClearTempUnschedulable(ctx context.Context, id i
 	if s.tempUnschedCache != nil {
 		_ = s.tempUnschedCache.DeleteTempUnsched(ctx, id)
 	}
+	if strings.HasPrefix(observedReason, GatexOpenAI403CooldownReasonPrefix) {
+		s.ResetOpenAI403Counter(ctx, id)
+	}
 	s.notifyAccountSchedulingBlockCleared(id)
 	return true, nil
 }

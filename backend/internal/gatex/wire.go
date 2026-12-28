@@ -18,6 +18,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/jobs"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/logmirror"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/pauseprobe"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/providers"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/reqlog"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/sharedsession"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/tasktag"
@@ -177,16 +178,21 @@ func ProvideModule(
 	if accountTest != nil && rateLimit != nil && accountRepo != nil {
 		probeTester, probeClearer, probeAccounts = accountTest, rateLimit, accountRepo
 	}
+	var providerRecoveryCleaner providers.RecoveryCacheCleaner
+	if rateLimit != nil {
+		providerRecoveryCleaner = rateLimit
+	}
 	return New(ctx, ModuleDeps{
 		Config: cfg, DB: db, Redis: rdb,
 		Users: users, Admin: admin, Auth: authService, Settings: settings, APIKeys: apiKeys, KeyImporter: apiKeyService, KeyManager: apiKeyService,
 		AuthCache: authCache, BillingCache: billingCache, Totp: totp, RefreshTokens: refreshTokens,
 		Dashboard: dashboard, RedeemCodes: redeemCodes, Quotas: quotas, QuotaCache: quotaCache,
-		Accounts:        admin,
-		CatalogUpstream: catalogUp,
-		PlanAdmin:       admin,
-		Providers:       admin,
-		ModelFetcher:    accountTest,
+		Accounts:                admin,
+		CatalogUpstream:         catalogUp,
+		PlanAdmin:               admin,
+		Providers:               admin,
+		ProviderRecoveryCleaner: providerRecoveryCleaner,
+		ModelFetcher:            accountTest,
 		// The provider list shows each account's in-flight requests, read from
 		// the same Redis slots the gateway's concurrency limiter keeps.
 		AccountLoad:          service.NewConcurrencyService(repository.ProvideConcurrencyCache(rdb, cfg)),
