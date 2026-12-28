@@ -167,6 +167,10 @@ type Deps struct {
 	// Live is the deployment's in-flight requests. Optional: without it
 	// /admin/dashboard/live is not mounted.
 	Live LiveSource
+	// Jobs is the platform job queue's operation surface (gatex/jobs). Optional:
+	// without it the /admin/jobs routes are not mounted; a queue that is wired
+	// but switched off answers 503.
+	Jobs Jobs
 }
 
 // API registers the GateX routes.
@@ -410,4 +414,5 @@ func (a *API) Register(r gin.IRouter) {
 	a.registerCallTrace(ad, mgr)
 	a.registerCanonicalize(ad)
 	a.registerExternalSync(r)
+	a.registerJobs(ad)
 }

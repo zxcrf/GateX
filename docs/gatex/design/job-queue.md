@@ -1,7 +1,7 @@
 # 全平台异步作业队列与定时调度（gatex/jobs）
 
-> Issue: [#136](https://github.com/zxcrf/GateX/issues/136) · Slice 2 [ #139 ](https://github.com/zxcrf/GateX/issues/139) · Slice 3B [#140](https://github.com/zxcrf/GateX/issues/140)
-> 状态：Slice 2/3B 已落地。Slice 3A（运维 HTTP API #141）复用本文件定义的契约。
+> Issue: [#136](https://github.com/zxcrf/GateX/issues/136) · Slice 2 [ #139 ](https://github.com/zxcrf/GateX/issues/139) · Slice 3A [#141](https://github.com/zxcrf/GateX/issues/141) · Slice 3B [#140](https://github.com/zxcrf/GateX/issues/140)
+> 状态：Slice 2 / 3A / 3B 均已落地（核心队列与调度、运维 HTTP API、业务周期任务接入）。
 
 ## 1. 目标与不变量
 
@@ -139,7 +139,26 @@ River 以 JSON 反序列化历史 args，`kind` 是跨版本契约：
   - `ScheduleUpdate` 支持 `Every` / `Cron` / `Timezone`（互斥切换，落库时清空另一列），`Validate` 在落库前强校验 cron 语法、IANA 时区（空串直接拒——`time.LoadLocation("")` 会静默当成 UTC，而空 timezone 在 cadence 里表示默认 `Asia/Shanghai`）、数值 CHECK 边界（`misfire_grace ≥ 0`、`max_catchup_windows ≥ 1`、`timeout ≥ 1s`、周期 ≥ 1s）与队列是否已注册；`RowsAffected()==0` 返回 `ErrUnknownSchedule`；
   - `RetryJob` 重投的是 `oldest_first` schedule 的窗口且该 schedule 处于 `blocked` 时，一并清 blocked 恢复链（`RetryBlocked` 内部即走它）。运行中的作业 River 不会重投（静默跳过），所以 `RetryJob` 在重投前后都核对作业状态：仍为 `running` 或重投后没回到 `available` 时返回 `ErrJobNotRetryable` 且**不清** blocked——否则一次无效重投会把 blocked 抹掉、链却停在「有在飞」状态再也推不动；
   - `RetryBlocked`（「恢复被 block 的链」）同时看 `discarded` 与 `cancelled` 两种窗口：取消导致的 blocked 与死信导致的 blocked 必须能被同一个运维动作恢复；
-  - 窗口作业统一带 tag `schedule-<净化 id>-<8 位 hash>`（`jobs.ScheduleTag` 导出给 #141 拼过滤条件；River 的 tag 只接受 `[\w-]`，冒号/点会被拒；hash 保证「净化后同名」的两个 id 不共享死信），死信检索先按 tag 在 SQL 里收窄、再按 args 精确过滤，不被相邻 schedule 的死信挤出分页。
+   - 窗口作业统一带 tag `schedule-<净化 id>-<8 位 hash>`（`jobs.ScheduleTag` 导出给 #141 拼过滤条件；River 的 tag 只接受 `[\w-]`，冒号/点会被拒；hash 保证「净化后同名」的两个 id 不共享死信），死信检索先按 tag 在 SQL 里收窄、再按 args 精确过滤，不被相邻 schedule 的死信挤出分页。
+
+### 8.1 运维 HTTP 面（Slice 3A `#141`）
+
+挂在 `/api/v1/gatex/admin/jobs`，仅平台管理员（复用 `/admin` 的 AdminAuth + AdminCompliance + AdminScope 守卫）。`httpapi.Deps.Jobs` 是可选窄接口，`nil` 时不挂载路由；接了但未启用（`ErrDisabled` / `ErrNotStarted`）时全部返回 `503`。`httpapi` 不 import River。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/queues` | 队列、`max_workers`、`paused`/`paused_at`、各状态计数 |
+| GET | `/items` | `queue`/`kind`/`state`/`tag`/`schedule`+`limit`+`cursor` 过滤分页；`schedule=<id>` 即 `jobs.ScheduleTag(id)` |
+| GET | `/schedules` | 节奏、补全策略、启停、`config_overridden`、`last_status`/`last_error`/`last_warning`、`last_completed_window`、`next_run_at`、`lag_seconds` |
+| PUT | `/schedules/:id` | 启停 / 周期 / 补全参数，落库前强校验并置 `config_overridden`；全 `nil` 空更新体与越界秒数（`> math.MaxInt32`，PG `INTEGER` 上限）直接 400，避免空 PUT 静默锁死默认值刷新 |
+| POST | `/schedules/:id/trigger` | 立即触发一次（`manual`，不改水位） |
+| POST | `/schedules/:id/backfill` | `[start,end)` 回填，`order` 默认 `oldest_first` |
+| POST | `/schedules/:id/retry-blocked` | 重投死信/取消窗口并清 `blocked`，恢复 `oldest_first` 链 |
+| POST | `/items/:id/retry` | 重试 `discarded`/`cancelled` 作业（同时清链上 blocked） |
+| POST | `/items/:id/cancel` | 取消待执行/运行中作业 |
+| POST | `/queues/:name/pause` `/resume` | 队列级暂停/恢复（名称须为已配置 bulkhead；`river_queue` 行尚未创建时归一为 503） |
+
+错误映射（`httpapi/errors.go`）：`ErrUnknownSchedule`/`ErrJobNotFound` → 404（含 `retry-blocked` 对未知 schedule）；`ErrJobNotRetryable` → 409；`ErrDisabled`/`ErrNotStarted` → 503；参数解析、`ScheduleUpdate.Validate`（含 `Local` 时区与 `math.MaxInt32` 上限）、非法回填区间、非法游标 → 400（`jobs.ErrInvalidArgument`）。400 需要的判别点是 Slice 2 补齐的窄哨兵：`ErrInvalidArgument`（游标解码 / 回填参数 / 覆盖校验）与 `ErrJobNotFound`（River `ErrNotFound` 归一），否则这些调用方错误只能落 500。
 
 ## 9. 测试
 
@@ -152,4 +171,4 @@ River 以 JSON 反序列化历史 args，`kind` 是跨版本契约：
 - cron 为 5 字段（分钟精度），秒级周期请用 interval；
 - `ScheduleUpdate` 改周期/cron/时区只改声明，**不重算 `next_run_at`**：改完后由下一轮派发按新节奏继续推进水位；
 - `TriggerNow` 的窗口起点是调用时刻（不是 period 对齐边界），因此不会与自然窗口撞唯一键，两次手动触发各跑一次；
-- HTTP 运维面由 Slice 3A（#141）提供；`registerJobs` 已含 `subplans.downgrade` 与 `reqlog.retention` 两条真实 schedule。
+- HTTP 运维面由 Slice 3A（#141）提供（见 §8.1）；`registerJobs` 已含 `subplans.downgrade` 与 `reqlog.retention` 两条真实 schedule。

@@ -607,6 +607,18 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		extSync = extSvc
 		o.Logger.Info("gatex.external_sync: enabled", "sources", len(o.ExternalSync.Sources))
 	}
+	// The job queue is built (not started) before the HTTP API: the operation
+	// surface (#141 /admin/jobs) consumes it as an optional narrow port, so the
+	// container has to exist first. It only needs d.DB and o.Jobs (no cycle).
+	// Start happens after registration, on its own long-lived context (see
+	// startJobs).
+	if o.Jobs.Logger == nil {
+		o.Jobs.Logger = o.Logger
+	}
+	m.Jobs, err = jobs.New(d.DB, o.Jobs)
+	if err != nil {
+		return nil, fmt.Errorf("gatex: job queue: %w", err)
+	}
 	m.api, err = httpapi.New(httpapi.Deps{Live: m.liveCluster, LogMirror: m.logMirror, TaskTag: taskTagDeps(m.taskSettings), HigressImport: higress, ExternalSync: extSync, ExternalSyncLimit: d.ExternalSyncLimit, Auth: auth, Team: team, Usage: m.Usage, RateLimits: m.RateLimits, PortalMenus: portalmenu.New(st), Store: st, Users: d.Users,
 		Captcha: captcha, MathCaptcha: math, Ready: m.ready, Preflight: m.preflight,
 		JWTAuth: d.JWTAuth, AdminAuth: d.AdminAuth, AuditLog: d.AuditLog, LoginLimit: d.LoginLimit, Heavy: d.Heavy,
@@ -615,7 +627,7 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		RequestLogRetention: m.retentionStore, SystemSettings: sys, SMTP: smtp, UsageAudit: usageAudit, Catalog: m.Catalog,
 		Providers: m.Providers, AccountLoad: d.AccountLoad, PauseProbes: probes, Grants: m.Grants, Plans: m.Plans,
 		Routing: m.Routing, RoutingHealthDropped: m.RoutingHealth.DroppedSamples, QoS: m.QoS, SharedSession: o.SharedSession, AIStack: o.AIStack, CallTrace: m.CallTrace,
-		CanonicalizeSettings: d.CanonicalizeSettings})
+		CanonicalizeSettings: d.CanonicalizeSettings, Jobs: m.Jobs})
 	if err != nil {
 		return nil, fmt.Errorf("gatex: http api: %w", err)
 	}
@@ -624,17 +636,6 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 	// every write path — PUT /team/keys/:id/app and external sync alike — drops
 	// them, not just the HTTP handler.
 	team.SetOnKeyAppChanged(m.api.InvalidateKeyAppCache)
-
-	// The job queue is built (not started) here: business services exist, so
-	// jobs_wiring.go can register their handlers; Start happens after
-	// registration and runs on its own long-lived context (see startJobs).
-	if o.Jobs.Logger == nil {
-		o.Jobs.Logger = o.Logger
-	}
-	m.Jobs, err = jobs.New(d.DB, o.Jobs)
-	if err != nil {
-		return nil, fmt.Errorf("gatex: job queue: %w", err)
-	}
 
 	if err := m.backfill(ctx); err != nil {
 		return nil, err

@@ -323,7 +323,7 @@ func (s *Store) SetBlocked(ctx context.Context, id, message string) error {
 // reported as ErrUnknownSchedule instead of silently doing nothing.
 func (s *Store) UpdateOverride(ctx context.Context, id string, upd ScheduleUpdate) error {
 	if err := upd.Validate(s.queueRegistered); err != nil {
-		return err
+		return fmt.Errorf("%w: %v", ErrInvalidArgument, err)
 	}
 	sets := []string{"config_overridden = TRUE", "updated_at = NOW()"}
 	args := []any{id}
