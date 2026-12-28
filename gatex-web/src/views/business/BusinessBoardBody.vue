@@ -14,6 +14,7 @@
       :issue="issue"
       :busy="busy"
       :window-text="windowText"
+      :window-short="windowShort"
       :exportable="!!summary.data && !!rankings.data"
       @scope="update({ scope: $event })"
       @team="update({ team: $event ?? ownTeam })"
@@ -279,6 +280,15 @@ const windowText = computed(() => {
   const end = dayText(Date.parse(d.window.effective_end) - 1, zone)
   const periodText = d.window.is_partial ? t('businessBoard.window.partial', { days: d.window.elapsed_days }) : t('businessBoard.window.complete')
   return `${t('businessBoard.window.range', { start, end })} · ${periodText}`
+})
+/** The same window on the dock's one line (`12-01 ~ 12-29 · 已过 29 天`); `windowText` is its tooltip. */
+const windowShort = computed(() => {
+  const d = summary.data
+  if (!d) return ''
+  const start = dayText(Date.parse(d.window.start), d.timezone).slice(5)
+  const end = dayText(Date.parse(d.window.effective_end) - 1, d.timezone).slice(5)
+  const period = d.window.is_partial ? t('businessBoard.window.shortPartial', { days: d.window.elapsed_days }) : t('businessBoard.window.complete')
+  return `${t('businessBoard.window.shortRange', { start, end })} · ${period}`
 })
 
 /** §6.3: whether the window has any call at all — the panels then share one empty sentence. */

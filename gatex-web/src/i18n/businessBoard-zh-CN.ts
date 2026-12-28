@@ -11,7 +11,7 @@ export default {
   subtitle: 'Token 采用度、部门 / 应用 / 用户排行与使用形态',
 
   scope: { label: '范围', platform: '全平台', team: '团队', subtree: '含下级团队' },
-  period: { label: '周期', mtd: '本月至今', lastMonth: '上月', wtd: '本周至今', custom: '自定义', start: '开始日期', end: '结束日期' },
+  period: { label: '周期', mtd: '本月至今', lastMonth: '上月', wtd: '本周至今', custom: '自定义', start: '开始日期', end: '结束日期', edit: '调整自定义日期范围' },
 
   /** What the picker says before it leaves a custom window alone. */
   customError: { order: '结束日期不能早于开始日期', long: '自定义范围最多 93 天' },
@@ -19,7 +19,7 @@ export default {
   /** 环比: 同期 while the period still runs, the whole one before it once it has ended. */
   compare: { monthPartial: '较上月同期', month: '较上月', weekPartial: '较上周同期', week: '较上周', custom: '较上期' },
 
-  window: { range: '{start} 至 {end}', partial: '进行中，已过 {days} 天', complete: '完整周期', snapshot: '快照 {at}' },
+  window: { range: '{start} 至 {end}', partial: '进行中，已过 {days} 天', complete: '完整周期', snapshot: '快照 {at}', shortRange: '{start} ~ {end}', shortPartial: '已过 {days} 天' },
 
   actions: {
     refresh: '刷新',
@@ -28,16 +28,22 @@ export default {
     copyBrief: '复制速览',
     copied: '已复制本期数据事实速览',
     copyFailed: '当前环境不支持自动复制',
-    search: '搜索部门、应用、Key 或人员'
+    search: '搜索部门、应用、Key 或人员',
+    exportShort: '导出',
+    copyShort: '复制'
   },
 
-  mask: { on: '已开启姓名脱敏', off: '姓名脱敏', hint: '开启后页面与导出 CSV 中的姓名与邮箱均按首尾保留脱敏，邮箱保留域名' },
+  mask: { off: '姓名脱敏', onShort: '已脱敏', hint: '开启后页面与导出 CSV 中的姓名与邮箱均按首尾保留脱敏，邮箱保留域名' },
 
   brief: {
     title: '本期数据事实速览',
-    expand: '展开 ▼',
-    collapse: '收起 ▲',
+    expand: '展开全部',
+    collapse: '收起',
     empty: '当前范围与周期内暂无调用记录。',
+    prev: '上一条事实',
+    next: '下一条事实',
+    pause: '暂停轮播',
+    resume: '继续轮播',
     total: '累计 {tokens} Token（{compare}），调用 {calls} 次，单次均耗 {avg} Token。',
     adoption: '在编活跃 {active} / {total} 人（渗透率 {penetration}），覆盖 {teams} 个部门，单日峰值 {peak} 人。',
     reuse: '输入复用率 {rate}，复用 Token 占总量 {share}。',
