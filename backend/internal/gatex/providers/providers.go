@@ -462,7 +462,7 @@ func validFillMissingUser(platform string, on bool) error {
 }
 
 func supportsReasoningMapping(platform, protocol string) bool {
-	return service.GatexSupportsReasoningMapping(platform) && !(platform == domain.PlatformOpenAI && protocol == ProtocolPassthrough)
+	return service.GatexSupportsReasoningMapping(platform) && (platform != domain.PlatformOpenAI || protocol != ProtocolPassthrough)
 }
 
 func validReasoningMappings(platform, protocol string, models []ModelInput, raw map[string]reasoning.Config) (map[string]reasoning.Config, error) {

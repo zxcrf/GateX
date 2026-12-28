@@ -786,7 +786,7 @@ func (s *Service) edit(ctx context.Context, q catalog.Querier, acc *service.Acco
 	var mappings map[string]reasoning.Config
 	if in.ReasoningMappings != nil {
 		mappings = *in.ReasoningMappings
-	} else if !(acc.Platform == service.PlatformOpenAI && proto == ProtocolPassthrough) {
+	} else if acc.Platform != service.PlatformOpenAI || proto != ProtocolPassthrough {
 		mappings = filterReasoningMappingsToChatModels(reasoningMappingsOf(acc.Extra), in.Models)
 	}
 	ci := CreateInput{Kind: row.Kind, Name: in.Name, Platform: acc.Platform, AccountMode: mode, OpenAIProtocol: proto,
@@ -830,7 +830,7 @@ func (s *Service) edit(ctx context.Context, q catalog.Querier, acc *service.Acco
 	if err := withReasoningMappings(next, acc.Platform, proto, ci.ReasoningMappings); err != nil {
 		return nil, ci, invalid("reasoning_mappings", err.Error())
 	}
-	if !(len(acc.Extra) == 0 && len(next) == 0) && !reflect.DeepEqual(next, acc.Extra) {
+	if (len(acc.Extra) > 0 || len(next) > 0) && !reflect.DeepEqual(next, acc.Extra) {
 		upd.Extra = next
 	}
 	return upd, ci, nil
