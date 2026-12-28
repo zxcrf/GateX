@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/Wei-Shaw/sub2api/internal/gatex/catalog"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/reasoning"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -315,4 +316,91 @@ func TestUpdateRoutingAttrsOnlyAndChangeHook(t *testing.T) {
 	require.ErrorAs(t, err, &ie)
 	require.Equal(t, "region", ie.Field)
 	require.NoError(t, f.mock.ExpectationsWereMet())
+}
+
+func TestUpdateReasoningMappings_SetKeepClearAndPassthrough(t *testing.T) {
+	f := newEditFixture(t, nil)
+	rm := map[string]reasoning.Config{
+		"deepseek-chat": {
+			Rules: map[string]reasoning.Rule{
+				reasoning.ConditionDisabled: {Mode: reasoning.ModeStrip},
+			},
+		},
+	}
+
+	// Set mapping on DeepSeek (non-OpenAI platform!)
+	f.mock.ExpectBegin()
+	f.mock.ExpectQuery(selectRowLocked).WithArgs(int64(7)).WillReturnRows(f.row(f.version))
+	f.mock.ExpectExec(updateRowSQL).WillReturnResult(sqlmock.NewResult(0, 1))
+	f.mock.ExpectCommit()
+	f.mock.ExpectQuery(selectRow).WithArgs(int64(7)).WillReturnRows(f.row(f.version.Add(time.Second)))
+
+	in := f.input(chat)
+	in.ReasoningMappings = &rm
+	_, err := f.svc.Update(context.Background(), 1, 7, in)
+	require.NoError(t, err)
+	require.Len(t, f.accs.updates, 1)
+	require.NotNil(t, f.accs.updates[0].Extra)
+	require.Contains(t, f.accs.updates[0].Extra, reasoning.ExtraKey)
+
+	// Clearing with non-nil empty map sends non-nil Extra without reasoning_mappings
+	f.accs.acc.Extra = f.accs.updates[0].Extra
+	empty := map[string]reasoning.Config{}
+	f.mock.ExpectBegin()
+	f.mock.ExpectQuery(selectRowLocked).WithArgs(int64(7)).WillReturnRows(f.row(f.version))
+	f.mock.ExpectExec(updateRowSQL).WillReturnResult(sqlmock.NewResult(0, 1))
+	f.mock.ExpectCommit()
+	f.mock.ExpectQuery(selectRow).WithArgs(int64(7)).WillReturnRows(f.row(f.version.Add(2 * time.Second)))
+
+	clearIn := f.input(chat)
+	clearIn.ReasoningMappings = &empty
+	_, err = f.svc.Update(context.Background(), 1, 7, clearIn)
+	require.NoError(t, err)
+	require.Len(t, f.accs.updates, 2)
+	require.NotNil(t, f.accs.updates[1].Extra)
+	require.NotContains(t, f.accs.updates[1].Extra, reasoning.ExtraKey)
+
+	// Switching an OpenAI account to passthrough clears stored reasoning_mappings
+	f2 := newEditFixture(t, nil)
+	f2.accs.acc.Platform = service.PlatformOpenAI
+	f2.accs.acc.Credentials = map[string]any{
+		"base_url":      "http://10.0.0.5:8000/v1",
+		"api_key":       "sk-old",
+		"model_mapping": map[string]any{"qwen3": "Qwen/Qwen3-32B"},
+	}
+	f2.accs.acc.Extra = map[string]any{
+		extraResponsesMode: modeChatOnly,
+		reasoning.ExtraKey: map[string]any{
+			"Qwen/Qwen3-32B": map[string]any{
+				"schema_version": 1,
+				"rules":          map[string]any{"disabled": map[string]any{"mode": "strip"}},
+			},
+		},
+	}
+	rowWithQwen := sqlmock.NewRows(rowColumns).AddRow(int64(7), KindSelfHosted, "", "",
+		[]byte(`[{"code":"qwen3","model_type":"chat","context_window":32768}]`), "",
+		RegionInternal, TierNormal, 0, 0, f2.version, f2.version)
+	f2.mock.ExpectBegin()
+	f2.mock.ExpectQuery(selectRowLocked).WithArgs(int64(7)).WillReturnRows(rowWithQwen)
+	f2.mock.ExpectExec(updateRowSQL).WillReturnResult(sqlmock.NewResult(0, 1))
+	f2.mock.ExpectCommit()
+	f2.mock.ExpectQuery(selectRow).WithArgs(int64(7)).WillReturnRows(
+		sqlmock.NewRows(rowColumns).AddRow(int64(7), KindSelfHosted, "", "",
+			[]byte(`[{"code":"qwen3","model_type":"chat","context_window":32768}]`), "",
+			RegionInternal, TierNormal, 0, 0, f2.version, f2.version.Add(time.Second)),
+	)
+
+	_, err = f2.svc.Update(context.Background(), 1, 7, UpdateInput{
+		Credentials:    true,
+		Version:        versionOf(f2.version),
+		Name:           "qwen3",
+		OpenAIProtocol: ProtocolPassthrough,
+		BaseURL:        "http://10.0.0.5:8000/v1",
+		Models:         []ModelInput{{Code: "qwen3", Upstream: "Qwen/Qwen3-32B", ModelType: "chat", ContextWindow: 32768}},
+	})
+	require.NoError(t, err)
+	require.Len(t, f2.accs.updates, 1)
+	require.NotNil(t, f2.accs.updates[0].Extra)
+	require.NotContains(t, f2.accs.updates[0].Extra, reasoning.ExtraKey)
+	require.NoError(t, f2.mock.ExpectationsWereMet())
 }
