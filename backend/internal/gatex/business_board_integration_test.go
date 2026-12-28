@@ -303,10 +303,21 @@ func TestBusinessBoardCacheAndKeyAppInvalidation(t *testing.T) {
 	// The rankings' own parameters are not part of the key: their shaping (sort,
 	// app grouping, keyword, limits) is applied to the cached snapshot, so
 	// switching them answers from it without reading usage_logs again.
-	app := k.call("GET", rankings+"&key_mode=app", k.adm, nil)
-	require.Equal(t, "hit", app.Header.Get("X-Dashboard-Cache"))
-	require.Contains(t, app.raw, `"mode":"app"`)
-	require.Equal(t, "hit", k.call("GET", rankings+"&q=bob", k.adm, nil).Header.Get("X-Dashboard-Cache"))
+	for name, shaping := range map[string]string{
+		"key_mode":  "&key_mode=app",
+		"dept_sort": "&dept_sort=low_penetration",
+		"q":         "&q=bob",
+	} {
+		got := k.call("GET", rankings+shaping, k.adm, nil)
+		require.Equal(t, 200, got.Status, name+": "+got.raw)
+		require.Equal(t, "hit", got.Header.Get("X-Dashboard-Cache"), name)
+	}
+	// The cached snapshot is still shaped by each request's own values: the app
+	// mode reports its mode, the keyword drops every department but keeps bob.
+	require.Contains(t, k.call("GET", rankings+"&key_mode=app", k.adm, nil).raw, `"mode":"app"`)
+	searched := k.call("GET", rankings+"&q=bob", k.adm, nil)
+	require.Contains(t, searched.raw, `"total_departments":0`)
+	require.Contains(t, searched.raw, `"total_users":1`)
 
 	// naming the key is visible in the next answer, not after the TTL
 	put := k.call("PUT", fmt.Sprintf("/team/keys/%d/app", k.bobKey), k.adm, map[string]string{"app_name": "board-app-1"})
