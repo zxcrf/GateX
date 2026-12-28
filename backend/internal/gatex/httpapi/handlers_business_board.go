@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -282,6 +283,143 @@ func (a *API) teamBusinessActivity(c *gin.Context) {
 	key := businessCacheKey("team-activity", w, sc.TeamID, sc.Subtree, sc.Platform)
 	a.dashboardServe(c, key, func(ctx context.Context) (any, error) {
 		return a.d.Usage.BusinessActivity(ctx, sc, w)
+	})
+}
+
+// businessPivotQuery reads the level to expand and the exact filters of the
+// levels above. The whole query is validated by the service
+// (usage.BusinessPivotQuery.Normalize): an unaccepted dims, level or filter is
+// usage.ErrInvalidBusinessQuery, a 400.
+func businessPivotQuery(c *gin.Context) (usage.BusinessPivotQuery, bool) {
+	q := usage.BusinessPivotQuery{
+		Dims:      strings.Split(strings.TrimSpace(c.Query("dims")), ","),
+		SortBy:    strings.TrimSpace(c.Query("sort_by")),
+		SortOrder: strings.ToLower(strings.TrimSpace(c.Query("sort_order"))),
+	}
+	if raw := strings.TrimSpace(c.Query("level")); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 0 {
+			failReason(c, http.StatusBadRequest, ReasonInvalidRequest, "invalid level")
+			return q, false
+		}
+		q.Level = v
+	}
+	f := &q.Filter
+	var ok bool
+	if f.DeptID, ok = queryID(c, "dept_id"); !ok {
+		return q, false
+	}
+	if f.DeptSelf, ok = queryBool(c, "dept_self"); !ok {
+		return q, false
+	}
+	if f.DeptFallback, ok = queryBool(c, "dept_fallback"); !ok {
+		return q, false
+	}
+	if f.UserID, ok = queryID(c, "user_id"); !ok {
+		return q, false
+	}
+	if f.APIKeyID, ok = queryID(c, "api_key_id"); !ok {
+		return q, false
+	}
+	if f.APIKeyNone, ok = queryBool(c, "api_key_none"); !ok {
+		return q, false
+	}
+	if f.Model, ok = queryText(c, "model", usage.MaxBusinessPivotModelLen); !ok {
+		return q, false
+	}
+	if f.Day, ok = queryText(c, "day", 10); !ok {
+		return q, false
+	}
+	var limit int64
+	if limit, ok = queryID(c, "limit"); !ok {
+		return q, false
+	}
+	q.Limit = int(limit)
+	if q.Q, ok = queryText(c, "q", usage.MaxBusinessQueryLen); !ok {
+		return q, false
+	}
+	if err := q.Normalize(); err != nil {
+		fail(c, err, nil)
+		return q, false
+	}
+	return q, true
+}
+
+// businessPivotCacheExtra is everything the level's aggregation reads: the
+// hierarchy, the level and the parent filters. The request's own sort, keyword
+// and limit are not part of it and shape the cached level.
+func businessPivotCacheExtra(q usage.BusinessPivotQuery) []any {
+	f := q.Filter
+	return []any{
+		strings.Join(q.Dims, ","), q.Level,
+		f.DeptID, f.DeptSelf, f.DeptFallback, f.UserID, f.APIKeyID, f.APIKeyNone, f.Model, f.Day,
+	}
+}
+
+// businessPivotServe answers a level from the cached read of its scope, window,
+// hierarchy and parent filters, applying the request's own sort, keyword and
+// limit to it.
+func (a *API) businessPivotServe(c *gin.Context, key string, q usage.BusinessPivotQuery, load func(ctx context.Context) (*usage.BusinessPivotSnapshot, error)) {
+	v, hit, err := a.dash.get(key, func() (any, error) {
+		return load(context.WithoutCancel(c.Request.Context()))
+	})
+	if err != nil {
+		fail(c, err, nil)
+		return
+	}
+	snap, ok := v.(*usage.BusinessPivotSnapshot)
+	if !ok {
+		fail(c, errors.New("gatex httpapi: business pivot cache answered no snapshot"), nil)
+		return
+	}
+	if hit {
+		c.Header("X-Dashboard-Cache", "hit")
+	} else {
+		c.Header("X-Dashboard-Cache", "miss")
+	}
+	response.Success(c, usage.ShapeBusinessPivot(snap, q))
+}
+
+// businessPivot is GET /admin/dashboard/business/pivot: one level of the
+// platform's multi-level tree pivot.
+func (a *API) businessPivot(c *gin.Context) {
+	w, ok := businessWindow(c)
+	if !ok {
+		return
+	}
+	q, ok := businessPivotQuery(c)
+	if !ok {
+		return
+	}
+	key := businessCacheKey("pivot", w, businessPivotCacheExtra(q)...)
+	a.businessPivotServe(c, key, q, func(ctx context.Context) (*usage.BusinessPivotSnapshot, error) {
+		return a.d.Usage.BusinessPivotSnapshot(ctx, usage.BusinessScope{Platform: true}, w, q)
+	})
+}
+
+// teamBusinessPivot is GET /team/teams/:id/usage/business/pivot: the same level
+// inside one team (and, by default, its subtree). The scope is checked before
+// the cache, so an out-of-scope caller never reads another team's warm level.
+func (a *API) teamBusinessPivot(c *gin.Context) {
+	sc, ok := teamBusinessScope(c)
+	if !ok {
+		return
+	}
+	w, ok := businessWindow(c)
+	if !ok {
+		return
+	}
+	q, ok := businessPivotQuery(c)
+	if !ok {
+		return
+	}
+	if err := a.d.Usage.CheckBusinessScope(c.Request.Context(), sc); err != nil {
+		fail(c, err, nil)
+		return
+	}
+	key := businessCacheKey("team-pivot", w, append([]any{sc.TeamID, sc.Subtree, sc.Platform}, businessPivotCacheExtra(q)...)...)
+	a.businessPivotServe(c, key, q, func(ctx context.Context) (*usage.BusinessPivotSnapshot, error) {
+		return a.d.Usage.BusinessPivotSnapshot(ctx, sc, w, q)
 	})
 }
 
