@@ -52,6 +52,28 @@ func TestMigratedCloneRerunIsNoop(t *testing.T) {
 	require.Equal(t, before, countMigrations(t, e.db))
 }
 
+// GATEX-HOOK: River OSS 的 5 张表与 gatex_job_schedules 必须随 testharness 模板库一起克隆。
+func TestRiverSchemaIsClonedIntoHarnessDatabases(t *testing.T) {
+	db := testharness.New(t)
+
+	for _, table := range []string{
+		"river_job",
+		"river_leader",
+		"river_queue",
+		"river_notification",
+		"river_migration",
+		"gatex_job_schedules",
+	} {
+		var reg *string
+		require.NoError(t, db.QueryRow(`SELECT to_regclass($1)::text`, table).Scan(&reg))
+		require.NotNilf(t, reg, "cloned test databases must contain %s", table)
+	}
+
+	var versions int
+	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM river_migration`).Scan(&versions))
+	require.Equal(t, 8, versions)
+}
+
 func pqCode(err error) string {
 	var pe *pq.Error
 	if errors.As(err, &pe) {
