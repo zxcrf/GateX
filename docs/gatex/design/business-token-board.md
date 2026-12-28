@@ -514,8 +514,9 @@ output_tokens        = output_tokens                           （前端：模�
 
 ### 4.5 核心 SQL 设计要点（纯 `HashAggregate` + 124 位日期位图，零 `COUNT(DISTINCT)` 排序）
 
-- **团队范围预解析**：所有接口先查 `gatex_members` + `gatex_teams`（含 `removed`/软删行与 `gatex_gateway_users.role = 'admin'`），在 Go 侧算出排序去重的 `native_user_id[]`，查询 `usage_logs` 时统一使用 `ul.user_id = ANY($p::bigint[])` 替代相关子查询与 `NOT EXISTS` 反连接，便于命中 `idx_usage_logs_user_id` / `idx_usage_logs_user_created`。空成员团队直接跳过 `usage_logs` 扫描。
-- **124 位日期位图（`businessDayBitmasks`）**：利用 `MaxRange = 93` 天，用两个非负 62 位 `bigint`（`BIT_OR(1::bigint << diff)`，分别覆盖偏移 `0..61` 和 `62..123`，`diff` 经 `AT TIME ZONE $tz` 计算以保证夏令时准确）替代 `COUNT(DISTINCT day)` 与 `(user_id, day)` 交叉分组，消除 PostgreSQL 在低 `work_mem` 下的 `external merge Disk` 排序溢出。
+- **团队范围预解析**：所有接口先查 `gatex_members` + `gatex_teams`（含 `removed`/软删行与 `gatex_gateway_users.role = 'admin'`），在 Go 侧算出排序去重的 `native_user_id[]`，查询 `usage_logs` 时统一使用 `ul.user_id = ANY($p::bigint[])` 替代相关子查询与 `NOT EXISTS` 反连接，便于命中窗口覆盖索引 / `idx_usage_logs_user_created`。空成员团队直接跳过 `usage_logs` 扫描。
+- **窗口覆盖索引**：`gatex_0049_usage_logs_business_board_cover_index_notx.sql` 建 `idx_usage_logs_biz_board_cover ON usage_logs (created_at) INCLUDE (user_id, api_key_id, model, input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens, actual_cost, duration_ms)`，看板三类扫描只读该索引（`Index Only Scan`，`Heap Fetches: 0`），不再回表。
+- **124 位日期位图（`businessDayBitmasks`）**：利用 `MaxRange = 93` 天，用两个非负 62 位 `bigint`（`BIT_OR(1::bigint << diff)`，分别覆盖偏移 `0..61` 和 `62..123`）替代 `COUNT(DISTINCT day)` 与 `(user_id, day)` 交叉分组，消除 PostgreSQL 在低 `work_mem` 下的 `external merge Disk` 排序溢出。`diff` 仍为 `((ul.created_at AT TIME ZONE $tz)::date - $start_date::date)`：实测（500k 行、`work_mem=4MB`）整数偏移写法 `FLOOR(EXTRACT(EPOCH FROM ul.created_at - $start_utc)/86400)::int` 需 449–463ms，而日期相减仅 238–276ms（`EXTRACT(EPOCH FROM interval)` 是任意精度 numeric），故不采用整数偏移，DST 也继续精确。
 
 1. **`summary` 单次当前窗口扫描**（上界 `$2 = effective_end`，对比期用 `prev_start, prev_effective_end`）：
    - 1 次 `GROUPING SETS ((ul.model), (ul.user_id), (ul.api_key_id))` 纯 `HashAggregate`（零 `COUNT(DISTINCT)`），同步算出模型表、总量、时长（`duration_ms::bigint` 防溢出）、规模四档+零 Token、活跃用户集合与活跃 Key 列表；
@@ -525,15 +526,16 @@ output_tokens        = output_tokens                           （前端：模�
 2. **`activity` 两次单 `GROUP BY` 扫描**（零 `COUNT(DISTINCT)`、零多集合 `Sort`）：
    - Query 1：`GROUP BY date_trunc('hour', ul.created_at AT TIME ZONE $tz)`（最多 `93×24 = 2,232` 组），在 Go 侧同时汇总 `daily`、ISO 周几与 24h；
    - Query 2：`GROUP BY ul.user_id` + 124 位 `BIT_OR` 位图，在 Go 侧同时得出每名用户的去重活跃天数与每日 `DAU`。
-3. **`rankings` 单次纯 `HashAggregate` 扫描**：
-   - 仅对基础列做 `GROUPING SETS ((ul.user_id, ul.model), (COALESCE(ul.api_key_id, 0), ul.model))`，同时附带 124 位 `BIT_OR` 位图算出每名用户的 `active_days`（`api_key_id = 0` 保留无 Key 记录用于 `model_palette_order`）；
+3. **`rankings` 单次纯 `HashAggregate` 扫描 + 快照/塑形解耦**：
+   - 仅对基础列做 `GROUP BY ul.user_id, COALESCE(ul.api_key_id, 0), ul.model`，一次遍历在 Go 侧同时上卷出账号榜、Key 榜与 `model_palette_order`，并附带 124 位 `BIT_OR` 位图算出每名用户的 `active_days`（`api_key_id = 0` 保留无 Key 记录用于 `model_palette_order`）；
+   - `BusinessRankingsSnapshot` 一次性读出扫描结果、成员/团队/Key 元数据与兜底邮箱；`ShapeBusinessRankings` 在内存完成排序（`dept_sort`）、按应用合并（`key_mode`）、关键词过滤、截断与 `others` 计算，30s 缓存 key 只含 scope + window，切换这些参数零 DB 重扫；
    - 部门榜从活团队 + 在编成员出发在 Go 侧按 `path` 前缀上卷，补集归入 `is_fallback = true`；
    - `top5_token_share` / `top10_token_share` 的分母为当前范围全量 `total_tokens`，不受搜索框 `q` 影响。
 
 ### 4.6 性能与安全护栏
 
 - 全部读查询走 `s.readTx(ctx, DashboardQueryTimeout, ...)`（`15s` 超时，超限返回 **`503 GATEX_USAGE_QUERY_TIMEOUT`**）。
-- 全部 6 条路由挂 `a.d.Heavy` 并走 `a.dashboardServe`（key 以 `"biz:"` 为前缀，30s 缓存 + `putKeyApp` 主动失效；团队路由先经 `CheckBusinessScope` 校验 404）。
+- 全部 6 条路由挂 `a.d.Heavy` 并走 dashboard 的 30s 缓存（key 以 `"biz:"` 为前缀，single-flight + `putKeyApp` 主动失效；团队路由先经 `CheckBusinessScope` 校验 404）。`summary` / `activity` 缓存完整答案；`rankings` 缓存 `BusinessRankingsSnapshot`，同一 scope + window 的不同 `dept_sort` / `key_mode` / 限额 / `q` 命中同一快照。
 - `q` 经 `likeEscape(q)` + `ILIKE $p ESCAPE '\'`；Key 脱敏强制走 `store.MaskedKeyExpr`。
 - 越界 `team_id` 返回 `404 GATEX_NOT_FOUND`。
 
@@ -541,7 +543,7 @@ output_tokens        = output_tokens                           （前端：模�
 
 ## 5. 数据库与菜单迁移（最小改动）
 
-- **业务表零改动**：是否需补复合索引须先以第 8.3 节压测结果为准；若 93 天压测不达标再单独评审索引迁移。
+- **业务表零改动**：不新增业务表/列。压测后仅新增 1 个读覆盖索引迁移 `backend/migrations/gatex_0049_usage_logs_business_board_cover_index_notx.sql`（`_notx` + `CONCURRENTLY` 幂等写法，见 4.5）。
 - **新增 1 个 Portal 菜单迁移**：`backend/migrations/gatex_0046_portal_menu_business_board.sql`（参照 `gatex_0040_portal_menu_usage_pivot.sql`，`sort_order = 5` 置于 `dashboard` 与 `p-ops` 之间）：
 
 ```sql
@@ -680,6 +682,12 @@ ON CONFLICT (key) DO NOTHING;
   - **`EXPLAIN (ANALYZE, BUFFERS)`（`work_mem = '4MB'`）**：7 条核心查询（全平台 + 120 人团队）全部走 **`HashAggregate` / `Parallel HashAggregate`（`Batches: 1`，内存 45 kB–1.8 MB）**，**零 `external merge Disk` 磁盘溢出**（`temp read=0 written=0`）；团队查询命中 `idx_usage_logs_user_id`（`Bitmap Index Scan`）。此前版本在 `activity` 与初版 `(user_id, day)` `rankings` 上曾分别产生 17.2 MB 与 21.6 MB 临时磁盘排序，现已彻底消除。
   - **历史百万行参考**（PR #127 时期，20 成员 / 5 模型单次冷读）：30d 337–502ms、93d 1.23–1.78s（优化前）。
   - 复现：`cd backend && GATEX_MEASURE=1 go test -tags=integration -run TestMeasureBusinessBoard -v ./internal/gatex/usage/`（可用 `GATEX_MEASURE_ROWS` 覆盖行数，未设置 `GATEX_MEASURE` 时自动跳过）。
+- **#153 覆盖索引与快照实测**（本机 Homebrew PostgreSQL 18.4，`usage_logs` **50 万行** / 100 天 / 400 成员（含 120 人大部门子树）/ 450 Key / 6 模型，`work_mem = '4MB'`，`VACUUM (FREEZE, ANALYZE)` 两遍后同机对照，`GATEX_MEASURE_ROWS=500000`）：
+  - 堆 95.3MB / `idx_usage_logs_biz_board_cover` 42.8MB；7 条核心查询全部 **`Index Only Scan`（`Heap Fetches: 0`，`Batches: 1`）**：`summary`、`rankings`、`activity` 小时桶走覆盖索引，只取 `user_id` 的 `activity` 日位图走既有 `idx_usage_logs_user_created`；团队 `ul.user_id = ANY(...)` 查询同样零回表，未误走全历史堆扫。
+  - 93 天单次：全平台 `summary` 359→**313ms**、`activity` 433→**295ms（−32%）**、`rankings` 332→**250ms（−25%）**；120 人团队 `summary` 156→**150ms**、`activity` 196→**147ms（−25%）**、`rankings` 162→**136ms（−16%）**。
+  - 93 天 5 路并发：全平台 `summary` 410→**334ms**、`activity` 481→**298ms（−38%）**、`rankings` 366→**284ms（−22%）**；120 人团队 `activity` 229→**160ms（−30%）**、`rankings` 169→**150ms（−11%）**。
+  - 排序 / 按应用合并 / 关键词 / 限额由 `ShapeBusinessRankings` 在内存完成，30s 缓存 key 只含 scope + window，UI 切参零 DB 重扫（`TestBusinessRankingsCacheSharedAcrossShaping`）。
+  - 注：本机 `postgresql.conf` 关闭了 `track_counts`，普通 `VACUUM` 不会写可见性映射，`ANALYZE` 后仍需 `VACUUM (FREEZE)` 才可复现 `Index Only Scan`；生产由 autovacuum 维持可见性映射。
 - **验证命令**：
 
 ```bash

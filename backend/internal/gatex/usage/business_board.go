@@ -54,14 +54,22 @@ import (
 //     62-bit BIT_OR day bitmasks for exact per-user active days and per-day DAU,
 //     plus one read of the member rows.
 //   - BusinessRankings: one pure-HashAggregate scan over base columns
-//     (GROUPING SETS over (user_id, model) and (api_key_id, model)) using the
-//     same 124-bit BIT_OR day bitmasks for exact per-user active days (zero
-//     COUNT(DISTINCT), zero Sort), plus small reads of the team tree, member
-//     rows, api_keys and fallback user emails.
+//     (GROUP BY user_id, COALESCE(api_key_id, 0), model, rolled up in Go to the
+//     three rankings) using the same 124-bit BIT_OR day bitmasks for exact
+//     per-user active days (zero COUNT(DISTINCT), zero Sort), plus small reads of
+//     the team tree, member rows, api_keys and fallback user emails. The scan is
+//     read once as a snapshot (BusinessRankingsSnapshot) and every ordering,
+//     grouping, keyword and limit is shaped from it in Go
+//     (ShapeBusinessRankings).
+//
+// The board's read of a window is covered by idx_usage_logs_biz_board_cover
+// (created_at with the aggregated columns included), so it is an Index Only Scan
+// of one index instead of a heap scan of the window's rows.
 //
 // For team scopes, usage_logs is filtered by a pre-resolved sorted slice of
-// member native_user_ids (ul.user_id = ANY($3::bigint[])) rather than a
-// correlated subquery or admin anti-join, enabling idx_usage_logs_user_created.
+// member native_user_ids (ul.user_id = ANY($N::bigint[])) rather than a
+// correlated subquery or admin anti-join, so the planner has both the window's
+// cover index and idx_usage_logs_user_created to choose from.
 
 // Business board constants: the accepted department sorts and key modes, the
 // limits, and the folding of a model breakdown.
@@ -687,6 +695,12 @@ const businessCostSum = `COALESCE(SUM(ul.actual_cost) FILTER (WHERE ul.actual_co
 // calendar days (offset 0..123 from startDate in loc) each group was active on.
 // Using bits 0..61 per signed bigint avoids sign-bit shift overflow and covers
 // well beyond MaxRange (93 days), while AT TIME ZONE keeps DST exact.
+//
+// The zone conversion stays: an integer offset from the first local midnight
+// (FLOOR(EXTRACT(EPOCH FROM created_at - $start_utc) / 86400)) was measured at
+// 449-463ms against 238-276ms for this date subtraction over 500k rows, because
+// EXTRACT(EPOCH FROM interval) is arbitrary-precision numeric; see
+// TestMeasureBusinessBoard.
 func businessDayBitmasks(tzParam, startDateParam string) (string, string) {
 	diff := `((ul.created_at AT TIME ZONE ` + tzParam + `)::date - ` + startDateParam + `::date)`
 	m0 := `COALESCE(BIT_OR(1::bigint << ` + diff + `) FILTER (WHERE ` + diff + ` >= 0 AND ` + diff + ` < 62), 0)`
@@ -1072,9 +1086,7 @@ GROUP BY 1`
 
 		// Query 2: plain-column GROUP BY user_id with 124-bit day bitmasks.
 		ua := newSQLArgs(w.Start, w.effectiveEnd())
-		utz := ua.param(loc.String())
-		startDate := ua.param(w.Start.In(loc).Format("2006-01-02"))
-		mask0, mask1 := businessDayBitmasks(utz, startDate)
+		mask0, mask1 := businessDayBitmasks(ua.param(loc.String()), ua.param(w.Start.In(loc).Format("2006-01-02")))
 		ucond := businessWhere(businessWindowCond, bs.usageCondFor(ua.param, scopeUserIDs))
 		userQuery := `SELECT ul.user_id, ` + mask0 + `, ` + mask1 + `
 FROM usage_logs ul` + ucond + `
@@ -1204,58 +1216,106 @@ func businessTierDefs(mode string) []businessTierDef {
 // the root's own members and the fallback), the applications or API keys, and
 // the users with their model breakdown, plus the model palette order.
 //
-// ONE pure-HashAggregate scan of the window's usage rows over base columns
-// serves all three rankings (zero COUNT(DISTINCT) and zero Sort; see
-// businessRankingsScan):
-//   - (ul.user_id, ul.model): every account's totals, model split and 124-bit
-//     day bitmasks for unique active natural days.
-//   - (COALESCE(ul.api_key_id, 0), ul.model): every key's totals, model split
-//     and the model palette.
-//
-// Every other read is of the team tree, the member rows, api_keys or fallback
-// email addresses, never of the window's usage_logs.
+// It is a snapshot read followed by ShapeBusinessRankings, so a caller holding
+// one cached snapshot answers every shaping of it without reading again.
 func (s *Service) BusinessRankings(ctx context.Context, sc BusinessScope, w BusinessWindow, q BusinessRankingsQuery) (*BusinessRankingsResult, error) {
-	if err := w.validate(); err != nil {
+	if err := q.normalize(); err != nil {
 		return nil, err
 	}
-	if err := q.normalize(); err != nil {
+	snap, err := s.BusinessRankingsSnapshot(ctx, sc, w)
+	if err != nil {
+		return nil, err
+	}
+	return ShapeBusinessRankings(snap, q), nil
+}
+
+// BusinessRankingsSnapshot is the slice of a rankings read before the request's
+// own shaping: the window's usage aggregated per (account, key, model) in one
+// scan, the scope's members and teams, the keys' labels and the upstream
+// addresses of the accounts without a member row. It is what the 30 s dashboard
+// cache holds, so re-sorting the departments, switching the key/application
+// rows, searching or limiting a list cost no SQL.
+type BusinessRankingsSnapshot struct {
+	Window            BusinessWindow
+	ModelPaletteOrder []string
+
+	usage      []businessUserUsage
+	keys       map[int64]*businessKeyUsage
+	members    map[int64]*businessMember
+	memberList []*businessMember
+	teams      []businessTeam
+	root       *businessTeam
+	keyMetas   map[int64]*businessKeyMeta
+	upstream   map[int64]string
+}
+
+// BusinessRankingsSnapshot reads the slice of a rankings read: one transaction,
+// one usage_logs scan for all three rankings, everything else from the team
+// tree, the member rows, api_keys or the upstream accounts.
+func (s *Service) BusinessRankingsSnapshot(ctx context.Context, sc BusinessScope, w BusinessWindow) (*BusinessRankingsSnapshot, error) {
+	if err := w.validate(); err != nil {
 		return nil, err
 	}
 	bs, err := s.businessScope(ctx, sc)
 	if err != nil {
 		return nil, err
 	}
-	res := &BusinessRankingsResult{
+	snap := &BusinessRankingsSnapshot{
 		Window:            w,
-		Timezone:          w.Location().String(),
 		ModelPaletteOrder: []string{},
-		Departments:       BusinessDepartments{Items: []BusinessDepartment{}},
-		Keys:              BusinessKeys{Mode: q.KeyMode, Items: []BusinessKey{}},
-		Users:             BusinessUsers{Items: []BusinessUser{}},
+		keys:              map[int64]*businessKeyUsage{},
+		keyMetas:          map[int64]*businessKeyMeta{},
+		upstream:          map[int64]string{},
 	}
 	err = s.readTx(ctx, DashboardQueryTimeout, func(ctx context.Context, tx *sql.Tx) error {
 		members, memberList, err := businessMemberRows(ctx, tx, bs)
 		if err != nil {
 			return err
 		}
+		snap.members, snap.memberList = members, memberList
 		scopeUserIDs := businessScopeUserIDs(bs, memberList)
 		usage, keys, models, err := businessRankingsScan(ctx, tx, bs, scopeUserIDs, w)
 		if err != nil {
 			return err
 		}
-		res.ModelPaletteOrder = businessModelPaletteOrder(models)
-		if err := businessDepartments(ctx, tx, bs, w, q, res, usage, members, memberList); err != nil {
+		snap.usage, snap.keys = usage, keys
+		snap.ModelPaletteOrder = businessModelPaletteOrder(models)
+		if snap.teams, snap.root, err = businessTeams(ctx, tx, bs); err != nil {
 			return err
 		}
-		if err := businessKeys(ctx, tx, bs, w, q, res, keys, members); err != nil {
+		if snap.keyMetas, err = businessKeyMetaRows(ctx, tx, bs, businessKeyIDs(keys)); err != nil {
 			return err
 		}
-		return businessUsers(ctx, tx, bs, w, q, res, usage, members)
+		snap.upstream, err = businessUpstreamEmails(ctx, tx, usage, members)
+		return err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("gatex usage: business rankings: %w", err)
 	}
-	return res, nil
+	return snap, nil
+}
+
+// ShapeBusinessRankings shapes a slice into the answer of one request: the
+// department rows with their order, limits and fallback, the key or application
+// rows, the keyword and the user rows. It only reads the snapshot, so one cached
+// slice answers many requests. q must be normalized
+// (BusinessRankingsQuery.Normalize).
+func ShapeBusinessRankings(snap *BusinessRankingsSnapshot, q BusinessRankingsQuery) *BusinessRankingsResult {
+	res := &BusinessRankingsResult{
+		Window:            snap.Window,
+		Timezone:          snap.Window.Location().String(),
+		ModelPaletteOrder: snap.ModelPaletteOrder,
+		Departments:       BusinessDepartments{Items: []BusinessDepartment{}},
+		Keys:              BusinessKeys{Mode: q.KeyMode, Items: []BusinessKey{}},
+		Users:             BusinessUsers{Items: []BusinessUser{}},
+	}
+	if res.ModelPaletteOrder == nil {
+		res.ModelPaletteOrder = []string{}
+	}
+	businessDepartments(res, q, snap.usage, snap.members, snap.memberList, snap.teams, snap.root)
+	businessKeys(res, q, snap.keys, snap.keyMetas)
+	businessUsers(res, q, snap.usage, snap.members, snap.upstream)
+	return res
 }
 
 // businessMember is one member row the rankings read: the account's row, its
@@ -1358,12 +1418,12 @@ type businessModelUsage struct {
 
 // businessRankingsScan reads the window's usage for all three rankings in ONE
 // pure-HashAggregate scan over base columns (zero COUNT(DISTINCT) and zero
-// Sort):
-//   - (ul.user_id, ul.model): per-account totals, model breakdown and 124-bit
-//     day bitmasks for activeDays.
-//   - (COALESCE(ul.api_key_id, 0), ul.model): per-key totals, model breakdown
-//     and the palette totals (key 0 holds keyless rows, counted for the palette
-//     only).
+// Sort): GROUP BY (ul.user_id, COALESCE(ul.api_key_id, 0), ul.model), rolled up
+// in this pass to
+//   - each account's totals, model breakdown and 124-bit day bitmasks
+//     (activeDays);
+//   - each key's totals and model breakdown (key 0 is the keyless rows);
+//   - each model's whole-window totals, keyless rows included (the palette).
 func businessRankingsScan(ctx context.Context, tx *sql.Tx, bs *businessScope, scopeUserIDs []int64, w BusinessWindow) ([]businessUserUsage, map[int64]*businessKeyUsage, map[string]*businessModelUsage, error) {
 	keys := map[int64]*businessKeyUsage{}
 	models := map[string]*businessModelUsage{}
@@ -1372,12 +1432,9 @@ func businessRankingsScan(ctx context.Context, tx *sql.Tx, bs *businessScope, sc
 	}
 	a := newSQLArgs(w.Start, w.effectiveEnd())
 	loc := w.Location()
-	tz := a.param(loc.String())
-	startDate := a.param(w.Start.In(loc).Format("2006-01-02"))
-	mask0, mask1 := businessDayBitmasks(tz, startDate)
+	mask0, mask1 := businessDayBitmasks(a.param(loc.String()), a.param(w.Start.In(loc).Format("2006-01-02")))
 	cond := businessWhere(businessWindowCond, bs.usageCondFor(a.param, scopeUserIDs))
-	query := `SELECT GROUPING(ul.user_id, COALESCE(ul.api_key_id, 0), ul.model),
-       ul.user_id,
+	query := `SELECT ul.user_id,
        COALESCE(ul.api_key_id, 0),
        ul.model,
        COUNT(*),
@@ -1386,7 +1443,7 @@ func businessRankingsScan(ctx context.Context, tx *sql.Tx, bs *businessScope, sc
        ` + mask0 + `,
        ` + mask1 + `
 FROM usage_logs ul` + cond + `
-GROUP BY GROUPING SETS ((ul.user_id, ul.model), (COALESCE(ul.api_key_id, 0), ul.model))`
+GROUP BY ul.user_id, COALESCE(ul.api_key_id, 0), ul.model`
 	byUser := map[int64]*businessUserUsage{}
 	ensureUser := func(uid int64) *businessUserUsage {
 		u := byUser[uid]
@@ -1398,57 +1455,48 @@ GROUP BY GROUPING SETS ((ul.user_id, ul.model), (COALESCE(ul.api_key_id, 0), ul.
 	}
 	err := eachRow(ctx, tx, func(rows *sql.Rows) error {
 		var (
-			gid      int
-			uid      sql.NullInt64
-			kid      sql.NullInt64
+			uid      int64
+			kid      int64
 			model    sql.NullString
 			requests int64
 			tokens   int64
 			cost     float64
 			m0, m1   int64
 		)
-		if err := rows.Scan(&gid, &uid, &kid, &model, &requests, &tokens, &cost, &m0, &m1); err != nil {
+		if err := rows.Scan(&uid, &kid, &model, &requests, &tokens, &cost, &m0, &m1); err != nil {
 			return err
 		}
-		switch gid {
-		case 2: // 0b010: (ul.user_id, ul.model)
-			if !uid.Valid {
-				return nil
-			}
-			u := ensureUser(uid.Int64)
-			u.requests += requests
-			u.tokens += tokens
-			u.cost += cost
-			u.dayMask0 |= uint64(m0)
-			u.dayMask1 |= uint64(m1)
-			if model.Valid {
-				u.models[model.String] += tokens
-			}
-		case 4: // 0b100: (COALESCE(ul.api_key_id, 0), ul.model)
-			mName := model.String
-			if kid.Valid && kid.Int64 > 0 {
-				ku := keys[kid.Int64]
-				if ku == nil {
-					ku = &businessKeyUsage{models: map[string]int64{}}
-					keys[kid.Int64] = ku
-				}
-				ku.requests += requests
-				ku.tokens += tokens
-				ku.cost += cost
-				ku.models[mName] += tokens
-			}
-			mu := models[mName]
-			if mu == nil {
-				mu = &businessModelUsage{}
-				models[mName] = mu
-			}
-			mu.requests += requests
-			mu.tokens += tokens
+		u := ensureUser(uid)
+		u.requests += requests
+		u.tokens += tokens
+		u.cost += cost
+		u.dayMask0 |= uint64(m0)
+		u.dayMask1 |= uint64(m1)
+		if model.Valid {
+			u.models[model.String] += tokens
 		}
+		if kid > 0 {
+			ku := keys[kid]
+			if ku == nil {
+				ku = &businessKeyUsage{models: map[string]int64{}}
+				keys[kid] = ku
+			}
+			ku.requests += requests
+			ku.tokens += tokens
+			ku.cost += cost
+			ku.models[model.String] += tokens
+		}
+		mu := models[model.String]
+		if mu == nil {
+			mu = &businessModelUsage{}
+			models[model.String] = mu
+		}
+		mu.requests += requests
+		mu.tokens += tokens
 		return nil
 	}, query, a.args...)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, keys, models, err
 	}
 	out := make([]businessUserUsage, 0, len(byUser))
 	for _, u := range byUser {
@@ -1456,6 +1504,49 @@ GROUP BY GROUPING SETS ((ul.user_id, ul.model), (COALESCE(ul.api_key_id, 0), ul.
 		out = append(out, *u)
 	}
 	return out, keys, models, nil
+}
+
+// businessKeyIDs is a scan's keys in ascending order, the order their labels are
+// read and their rows grouped in.
+func businessKeyIDs(keys map[int64]*businessKeyUsage) []int64 {
+	ids := make([]int64, 0, len(keys))
+	for kid := range keys {
+		ids = append(ids, kid)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	return ids
+}
+
+// businessUpstreamEmails reads the upstream addresses of the accounts that hold
+// no member row, the label the user ranking shows for them.
+func businessUpstreamEmails(ctx context.Context, tx *sql.Tx, usage []businessUserUsage, members map[int64]*businessMember) (map[int64]string, error) {
+	out := map[int64]string{}
+	var missing []int64
+	for i := range usage {
+		if uid := usage[i].uid; members[uid] == nil {
+			missing = append(missing, uid)
+		}
+	}
+	if len(missing) == 0 {
+		return out, nil
+	}
+	a := &sqlArgs{}
+	list := a.param(pq.Array(missing))
+	err := eachRow(ctx, tx, func(rows *sql.Rows) error {
+		var (
+			uid   int64
+			email string
+		)
+		if err := rows.Scan(&uid, &email); err != nil {
+			return err
+		}
+		out[uid] = email
+		return nil
+	}, `SELECT id, COALESCE(email, '') FROM gatex_gateway_users WHERE id = ANY(`+list+`::bigint[])`, a.args...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // businessModelPaletteOrder is the window's heaviest models — tokens, then
@@ -1507,7 +1598,7 @@ type businessDept struct {
 // rolled up, the root's own members, and the fallback of the usage no onboarded
 // member row owns (the totals minus the onboarded part, so the parts add up to
 // the totals). The items plus Others equal the totals without a keyword.
-func businessDepartments(ctx context.Context, tx *sql.Tx, bs *businessScope, w BusinessWindow, q BusinessRankingsQuery, res *BusinessRankingsResult, usage []businessUserUsage, members map[int64]*businessMember, memberList []*businessMember) error {
+func businessDepartments(res *BusinessRankingsResult, q BusinessRankingsQuery, usage []businessUserUsage, members map[int64]*businessMember, memberList []*businessMember, teams []businessTeam, root *businessTeam) {
 	// The scope's whole usage: the totals every department is a part of, and
 	// the sum of the per-account rows of the scan.
 	totals := &res.Departments.Totals
@@ -1516,12 +1607,8 @@ func businessDepartments(ctx context.Context, tx *sql.Tx, bs *businessScope, w B
 		totals.TotalTokens += u.tokens
 		totals.Cost += u.cost
 	}
-	teams, root, err := businessTeams(ctx, tx, bs)
-	if err != nil {
-		return err
-	}
 	if root == nil {
-		return nil
+		return
 	}
 	byPath := make(map[string]*businessTeam, len(teams))
 	byID := make(map[int64]*businessTeam, len(teams))
@@ -1661,7 +1748,6 @@ func businessDepartments(ctx context.Context, tx *sql.Tx, bs *businessScope, w B
 	if q.Q == "" && hasFallback {
 		res.Departments.Items = append(res.Departments.Items, fallback)
 	}
-	return nil
 }
 
 // businessSums sums the department usage that onboarded member rows own.
@@ -1854,17 +1940,9 @@ type businessKeyGroup struct {
 // and the keys' labels: the top rows by tokens, each with its keys, its owners
 // and its model breakdown. The keyword selects the rows (any of their keys
 // matches); a selected application keeps the usage of every key it carries.
-func businessKeys(ctx context.Context, tx *sql.Tx, bs *businessScope, w BusinessWindow, q BusinessRankingsQuery, res *BusinessRankingsResult, keys map[int64]*businessKeyUsage, members map[int64]*businessMember) error {
+func businessKeys(res *BusinessRankingsResult, q BusinessRankingsQuery, keys map[int64]*businessKeyUsage, metas map[int64]*businessKeyMeta) {
 	app := q.KeyMode == BusinessKeyModeApp
-	ids := make([]int64, 0, len(keys))
-	for kid := range keys {
-		ids = append(ids, kid)
-	}
-	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-	metas, err := businessKeyMetaRows(ctx, tx, bs, ids)
-	if err != nil {
-		return err
-	}
+	ids := businessKeyIDs(keys)
 	groups := map[string]*businessKeyGroup{}
 	var order []string
 	for _, kid := range ids {
@@ -1986,7 +2064,6 @@ func businessKeys(ctx context.Context, tx *sql.Tx, bs *businessScope, w Business
 		}
 	}
 	res.Keys.UnnamedKeyCount = unnamed
-	return nil
 }
 
 // businessKeyGroupMatches reports whether any key of the group carries the
@@ -2073,36 +2150,11 @@ func (r *businessUserRow) email(upstream map[int64]string) string {
 // accounts with their active days and model breakdown, both read by that same
 // scan and only summed up here, and the top 5 / top 10 concentration of the
 // whole window, which does not follow the keyword.
-func businessUsers(ctx context.Context, tx *sql.Tx, bs *businessScope, w BusinessWindow, q BusinessRankingsQuery, res *BusinessRankingsResult, usage []businessUserUsage, members map[int64]*businessMember) error {
+func businessUsers(res *BusinessRankingsResult, q BusinessRankingsQuery, usage []businessUserUsage, members map[int64]*businessMember, upstream map[int64]string) {
 	rows := make([]*businessUserRow, 0, len(usage))
-	var missing []int64
 	for i := range usage {
 		u := &usage[i]
-		m := members[u.uid]
-		if m == nil {
-			missing = append(missing, u.uid)
-		}
-		rows = append(rows, &businessUserRow{usage: u, member: m})
-	}
-	// The upstream addresses of the accounts without a member row.
-	upstream := map[int64]string{}
-	if len(missing) > 0 {
-		a := &sqlArgs{}
-		list := a.param(pq.Array(missing))
-		err := eachRow(ctx, tx, func(rows *sql.Rows) error {
-			var (
-				uid   int64
-				email string
-			)
-			if err := rows.Scan(&uid, &email); err != nil {
-				return err
-			}
-			upstream[uid] = email
-			return nil
-		}, `SELECT id, COALESCE(email, '') FROM gatex_gateway_users WHERE id = ANY(`+list+`::bigint[])`, a.args...)
-		if err != nil {
-			return err
-		}
+		rows = append(rows, &businessUserRow{usage: u, member: members[u.uid]})
 	}
 	sort.SliceStable(rows, func(i, j int) bool {
 		a, b := rows[i].usage, rows[j].usage
@@ -2144,7 +2196,7 @@ func businessUsers(ctx context.Context, tx *sql.Tx, bs *businessScope, w Busines
 		matched = matched[:q.UserLimit]
 	}
 	if len(matched) == 0 {
-		return nil
+		return
 	}
 
 	// The chosen accounts' active days and models come from the same scan.
@@ -2166,5 +2218,4 @@ func businessUsers(ctx context.Context, tx *sql.Tx, bs *businessScope, w Busines
 		}
 		res.Users.Items = append(res.Users.Items, item)
 	}
-	return nil
 }
