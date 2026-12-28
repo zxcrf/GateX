@@ -12,7 +12,7 @@ GateX 需要一个**不新增中间件**的可靠异步执行底座：周期任�
 1. **River 只出现在一个文件**：`backend/internal/gatex/jobs/river_bridge.go` 是仓库内（除 `internal/repository/migrations_runner_river.go` 迁移底座外）唯一 `import github.com/riverqueue/river*` 的位置。业务包零 River 依赖，River 0.x 升级只改这一个文件。
 2. **jobs 包永不 import 业务包**：业务通过 `Schedule`（周期）与 `Register[T]`（异步作业）两个注册点接入。
 3. **同事务入队**：原生 `*sql.Tx` 路径用 `EnqueueTx` 与业务写同事务原子提交；Ent 的 `Store.WithTx`（`*dbent.Tx`）**不得**「先提交再塞任务」，确需原子异步走 `*sql.Tx` 或 Outbox。
-4. **单 Leader 调度**：调度扫描由持有 PostgreSQL session advisory lock（`694208311321144028`）的副本独占，窗口插入与调度表水位推进在同一个 `*sql.Tx` 内提交。
+4. **单 Leader 调度**：调度扫描由持有 PostgreSQL session advisory lock（`694208311321144028`）的副本独占，窗口插入与调度表水位推进在同一个 `*sql.Tx` 内提交。持锁连接每轮 tick 前做一次 3s 超时的探活（`PingContext`）：任何报错即 `pg_advisory_unlock` 尽力解锁、关闭连接、置 nil、`setLeader(false)`、跳过本轮，下一轮重新竞争锁——否则 PG 重启或连接被掐断后服务端已释放锁、其他副本会持锁上任，而原副本仍以为自己独占，形成静默双 Leader。先解锁再关闭是必需的：探活也可能因「服务端慢、撞上 3s 超时」失败，此时会话仍活着且持锁，直接还给连接池会让本副本（或池里同会话的后续请求）再也拿不到锁。
 5. **停机先排空作业，再关下游资源**。排空与网关 `closeTimeout` 解耦。
 
 ## 2. 运行时拓扑
@@ -78,20 +78,24 @@ river_bridge.go ── River client（lib/pq *sql.DB 为主，pgx LISTEN 池仅�
 3. 关闭 listener pool，最后 `jobsCancel()`；
 4. 之后才关 ES/DB/Redis 等下游。`Module.Close()` 预算 35s（20+5+10），远小于 `gatex-k8s.yaml` 的 `terminationGracePeriodSeconds: 660`。
 
+停机与取消的区分靠 `Service.stopping`（`Stop` 入口置位）：只有 `stopping` 为真时，处理器返回的 `context.Canceled` 才算「停机打断」——River 不消耗重试次数直接退回 `available`，窗口既不算失败也不置 blocked。**非停机**的 `context.Canceled`（运维 `CancelJob`、他人取消）走失败路径：`oldest_first` 直接置 `blocked`（其余策略记 `failed`）。此外，被取消的窗口若还没被 worker 取到（`available`/`scheduled`），它不会经过完成回调，所以 `CancelJob` 自己补这一步：取消后作业状态为 `cancelled` 且属于 `oldest_first` 时置 blocked；`manual` 窗口与运行中作业（由完成回调负责）不在此列。
+
 ## 5. 四种补全策略（`CatchupPolicy`）
 
 窗口语义：`Window = [Start, End)`；interval 的窗口以 `next_run_at` 为锚逐段推进，cron 的窗口为 `[fire, next fire)`，时区取 schedule 的 `timezone`（默认 `Asia/Shanghai`，与报表口径一致）。
 
 | 策略 | 停机恢复行为 |
 |---|---|
-| `skip` | 到期且在 `misfire_grace`（默认 60s，**必须大于** River 最坏 15s 切主耗时）内 → 正常派发 1 个窗口；超过宽限期 → 不派发，`next_run_at` 直接推进到下一个自然触发点 |
+| `skip` | 只派发**最新到期窗口** `Wn`：宽限期（`misfire_grace`，默认 60s，**必须大于** River 最坏 15s 切主耗时）按 `Wn.Start` 判定。停机 3 小时后在 `03:00:05` 恢复（60s 宽限）时，`00:00`/`01:00`/`02:00` 早已过期丢弃，但 `03:00` 在宽限期内必须照常派发；`now - Wn.Start` 超出宽限期才 0 派发并把 `next_run_at` 推进到下一个自然触发点 |
 | `latest_only` | 无论错过多少窗口，只派发**最新**的 1 个窗口 `Wk`，然后推进 |
 | `newest_first` | 保留最新 `max_catchup_windows`（默认 30）个窗口，按 `Wk → … → W1` 倒序一次性 `InsertManyTx`：最新窗口进 `queue` 且 `Priority=1`，历史窗口进 `catchup` 队列 `Priority=4`；超限缺口写入 `last_warning`，不塞爆队列 |
-| `oldest_first` | **严禁一次性入队**。严格链式：只派发最老未完成窗口 `W1`；成功后推进 `last_completed_window` 并在**同一回调内立即派发** `W2`（两次各自原子的写入，靠 `(schedule_id, window_start)` 唯一键幂等，不空转一个扫描周期）；超过 `max_catchup_age` 的窗口跳过并告警；`W1` 耗尽重试进入死信（`discarded`）时置 `last_status='blocked'`，**绝不跳过**跑 `W2`，待运维 `RetryBlocked`（重投死信 + 清 blocked）后自动续跑 |
+| `oldest_first` | **严禁一次性入队**。严格链式：只派发最老未完成窗口 `W1`；成功后推进 `last_completed_window` 并在**同一回调内立即派发** `W2`（两次各自原子的写入，靠 `(schedule_id, window_start)` 唯一键幂等，不空转一个扫描周期）；`max_catchup_age` **只裁剪超龄前缀**——逐个判断 `now - win.End > max_catchup_age`，跳过满足条件的窗口、从最老的未超龄窗口开始补，跳过的数量与起止写入 `last_warning`；只有全部到期窗口都超龄（积压深于 100000 窗口的走查上限）时才 0 派发并跳到下一个未来窗口。`W1` 进入死信（`discarded`）或**非停机取消**时置 `last_status='blocked'`，**绝不跳过**跑 `W2`，待运维 `RetryJob`/`RetryBlocked`（重投 + 清 blocked）后自动续跑 |
 
-去重：所有窗口作业以 `(schedule_id, window_start)`（encoded args 的 `UniqueOpts.ByArgs`）为唯一键；重复派发为 no-op，不会产生重复执行。
+去重：所有窗口作业以 `(schedule_id, window_start)` 为唯一键——`scheduleWindowArgs` 的这两个字段带 `river:"unique"`，所以改 `timeout_seconds`、`job_kind` 或 `manual` 标记都不会改变去重哈希。去重状态集显式取 **live 态**（`available` / `pending` / `retryable` / `running` / `scheduled`），**不含 `completed`**：River 默认状态集含 `completed`（保留 7 天），若不覆盖会让「已完成的同窗口」在 7 天内无法重投，`Backfill` 与手动触发会被静默吞掉。`WithUnique(period>0)` 的周期去重仍保留默认状态集（周期内防重正是要包含 `completed`）。
 
-手动回填 `Backfill(ctx, id, start, end, order)` 复用同一套窗口切片与唯一键，不推进水位（纯追加回放）；`TriggerNow` 立即插入当前窗口且不改水位。
+手动回填 `Backfill(ctx, id, start, end, order)` 复用同一套窗口切片与唯一键，不推进水位（纯追加回放）；已完成的窗口可以重复回填（live 态去重，`inserted` 不再恒为 0）。
+
+`TriggerNow(ctx, id)` 插入**以当前时刻为起点的窗口**并打 `manual=true` 标记：它的完成回调**不写任何水位**（`next_run_at` / `last_dispatched_window` / `last_completed_window` / `last_status` 全部不动），也不触发 `oldest_first` 的链式续跑。这样「下一次自然触发在明天 02:00」时手动触发不会把明天的起点写成已完成窗口、污染水位，也不会让链把 `last_completed_window` 推到 `last_dispatched_window` 之后而误判「无在飞」。同一时刻重复触发各自插入一次（手动动作按次执行）。
 
 ## 6. 事务入队边界（红线）
 
@@ -118,15 +122,23 @@ River 以 JSON 反序列化历史 args，`kind` 是跨版本契约：
 - 结构化日志：派发（schedule/windows）、失败尝试、死信、blocked、停机排空；
 - 事件订阅：`river.EventKindJobFailed` → warn，`discarded` → error（死信告警）；
 - `last_warning`：截断的补全缺口、超龄跳过等；
-- 运维面（Slice 3A `httpapi` 消费）：`ListQueues` / `ListJobs` / `ListSchedules` / `UpdateSchedule` / `TriggerNow` / `Backfill` / `RetryJob` / `CancelJob` / `PauseQueue` / `ResumeQueue`，外加 `RetryBlocked` 恢复 `oldest_first` 链。
+- 运维面（Slice 3A `httpapi` 消费）：`ListQueues` / `ListJobs` / `ListSchedules` / `UpdateSchedule` / `TriggerNow` / `Backfill` / `RetryJob` / `CancelJob` / `PauseQueue` / `ResumeQueue`，外加 `RetryBlocked` 恢复 `oldest_first` 链。契约要点：
+  - `QueueInfo` 带 `Paused` / `PausedAt` 与 `StateCounts`（按 `river_job` 聚合各状态计数），队列集合以配置的 bulkhead 为准；
+  - `JobFilter` 支持 `Queues` / `Kinds` / `States` / `Tags`（AND 语义）与游标分页 `After`；`ListJobs` 返回 `JobPage{Jobs, NextCursor}`，只有本页填满时才给出 `NextCursor`（为空即末页；River 对任何非空页都会给游标，这里刻意收窄），`JobInfo` 带 `Tags` / `Unique`；
+  - `ScheduleUpdate` 支持 `Every` / `Cron` / `Timezone`（互斥切换，落库时清空另一列），`Validate` 在落库前强校验 cron 语法、IANA 时区（空串直接拒——`time.LoadLocation("")` 会静默当成 UTC，而空 timezone 在 cadence 里表示默认 `Asia/Shanghai`）、数值 CHECK 边界（`misfire_grace ≥ 0`、`max_catchup_windows ≥ 1`、`timeout ≥ 1s`、周期 ≥ 1s）与队列是否已注册；`RowsAffected()==0` 返回 `ErrUnknownSchedule`；
+  - `RetryJob` 重投的是 `oldest_first` schedule 的窗口且该 schedule 处于 `blocked` 时，一并清 blocked 恢复链（`RetryBlocked` 内部即走它）。运行中的作业 River 不会重投（静默跳过），所以 `RetryJob` 在重投前后都核对作业状态：仍为 `running` 或重投后没回到 `available` 时返回 `ErrJobNotRetryable` 且**不清** blocked——否则一次无效重投会把 blocked 抹掉、链却停在「有在飞」状态再也推不动；
+  - `RetryBlocked`（「恢复被 block 的链」）同时看 `discarded` 与 `cancelled` 两种窗口：取消导致的 blocked 与死信导致的 blocked 必须能被同一个运维动作恢复；
+  - 窗口作业统一带 tag `schedule-<净化 id>-<8 位 hash>`（`jobs.ScheduleTag` 导出给 #141 拼过滤条件；River 的 tag 只接受 `[\w-]`，冒号/点会被拒；hash 保证「净化后同名」的两个 id 不共享死信），死信检索先按 tag 在 SQL 里收窄、再按 args 精确过滤，不被相邻 schedule 的死信挤出分页。
 
 ## 9. 测试
 
-- 单元（`-tags=unit`）：4 种补全策略（宽限期内/外、截断与优先级、串行与 blocked 等待、超龄跳过）、`Asia/Shanghai` cron 窗口、注册重复拒绝、spec 校验；
-- 集成（`-tags=integration`，真实 PG）：`EnqueueTx` 回滚不入队/提交立即可消费、`NewWithPgxListener` 跨副本唤醒（5s poll 下的 NOTIFY 实测）、双副本选主与停机接管、`UniqueOpts` 去重、4 种策略端到端（`oldest_first` 严格串行 + 死信 blocked + `RetryBlocked` 续跑）、`config_overridden` 覆盖保留、优雅停机（短任务完成、长任务收到 `ctx.Done()` 并退回 `available`）。
+- 单元（`-tags=unit`）：4 种补全策略（宽限期内/外、**长停机后最新窗口仍在宽限期内**、**超龄前缀裁剪与全超龄**、截断与优先级、串行与 blocked 等待）、`Asia/Shanghai` cron 窗口、注册重复拒绝、spec 校验、`ScheduleUpdate.Validate` 全部非法输入；
+- 集成（`-tags=integration`，真实 PG）：`EnqueueTx` 回滚不入队/提交立即可消费、`NewWithPgxListener` 跨副本唤醒（5s poll 下的 NOTIFY 实测）、双副本选主与停机接管、`UniqueOpts` live 态去重与**完成后可再次入队**、4 种策略端到端（`oldest_first` 严格串行 + 死信 blocked + `RetryBlocked` 续跑）、**`Backfill` 重跑已完成窗口**、**`TriggerNow` 不改水位/不续链**、**取消未开始与运行中的 `oldest_first` 窗口均置 blocked 且 `RetryJob` 恢复**、运维面（队列计数与 pause、tag 过滤与游标分页、override 校验与 `ErrUnknownSchedule`）、`config_overridden` 覆盖保留、优雅停机（短任务完成、长任务收到 `ctx.Done()` 并退回 `available`）。
 
 ## 10. 已知边界
 
 - `newest_first` 的优先级只在「同一次派发」内区分（River priority 1..4 是队列内排序），历史窗口并发仍受 `catchup` 队列 `MaxWorkers=2` 约束；
 - cron 为 5 字段（分钟精度），秒级周期请用 interval；
+- `ScheduleUpdate` 改周期/cron/时区只改声明，**不重算 `next_run_at`**：改完后由下一轮派发按新节奏继续推进水位；
+- `TriggerNow` 的窗口起点是调用时刻（不是 period 对齐边界），因此不会与自然窗口撞唯一键，两次手动触发各跑一次；
 - 本 Slice 不提供 HTTP 运维面（#141）与具体业务任务（#140）；`registerJobs` 目前为空表。
