@@ -1,7 +1,7 @@
 # 全平台异步作业队列与定时调度（gatex/jobs）
 
-> Issue: [#136](https://github.com/zxcrf/GateX/issues/136) · Slice 2 [ #139 ](https://github.com/zxcrf/GateX/issues/139)
-> 状态：已落地（Slice 2）。后续 Slice 3A/3B（运维 HTTP API #141、业务接入 #140）复用本文件定义的契约。
+> Issue: [#136](https://github.com/zxcrf/GateX/issues/136) · Slice 2 [ #139 ](https://github.com/zxcrf/GateX/issues/139) · Slice 3B [#140](https://github.com/zxcrf/GateX/issues/140)
+> 状态：Slice 2/3B 已落地。Slice 3A（运维 HTTP API #141）复用本文件定义的契约。
 
 ## 1. 目标与不变量
 
@@ -97,6 +97,17 @@ river_bridge.go ── River client（lib/pq *sql.DB 为主，pgx LISTEN 池仅�
 
 `TriggerNow(ctx, id)` 插入**以当前时刻为起点的窗口**并打 `manual=true` 标记：它的完成回调**不写任何水位**（`next_run_at` / `last_dispatched_window` / `last_completed_window` / `last_status` 全部不动），也不触发 `oldest_first` 的链式续跑。这样「下一次自然触发在明天 02:00」时手动触发不会把明天的起点写成已完成窗口、污染水位，也不会让链把 `last_completed_window` 推到 `last_dispatched_window` 之后而误判「无在飞」。同一时刻重复触发各自插入一次（手动动作按次执行）。
 
+### 5.1 业务接入（Slice 3B）
+
+`jobs_wiring.go` 是全平台唯一注册总表，目前登记两个真实周期任务，旧的手写 ticker 已全部移除：
+
+| schedule ID | 节奏 | 队列 | 补全 | 处理器 |
+|---|---|---|---|---|
+| `subplans.downgrade` | `interval = 15s` | `default` | `skip` | `m.Plans.RunDue(ctx)`；每成员行锁保证一次只应用一次 |
+| `reqlog.retention` | `cron = 0 2 * * *`（`Asia/Shanghai`） | `maintenance` | `latest_only` | `Retention.StartDailyRound`：任意时刻都能发起（补跑）一轮，已在跑的轮次只观察不覆盖 |
+
+`reqlog.retention` 的 ES `_delete_by_query` 是异步任务，因此拆成「每日发起」+「进行中轮询」：`StartDailyRound` / `Poll` 返回「是否仍在运行」，运行中则由 `reqlog.retention.poll`（`maintenance` 队列）在 `+15s` 带 `Unique(0)` 自续派，直到任务结束。payload 带 `scheduled_for` 只用于让后继作业与正在运行的自身不撞 River 的 live 去重（running 也在去重状态集内）。`RetentionState` 字段与系统设置页读取路径不变；`NextRetentionRun` 仍表示下一个 02:00。
+
 ## 6. 事务入队边界（红线）
 
 | 场景 | 允许 | 禁止 |
@@ -141,4 +152,4 @@ River 以 JSON 反序列化历史 args，`kind` 是跨版本契约：
 - cron 为 5 字段（分钟精度），秒级周期请用 interval；
 - `ScheduleUpdate` 改周期/cron/时区只改声明，**不重算 `next_run_at`**：改完后由下一轮派发按新节奏继续推进水位；
 - `TriggerNow` 的窗口起点是调用时刻（不是 period 对齐边界），因此不会与自然窗口撞唯一键，两次手动触发各跑一次；
-- 本 Slice 不提供 HTTP 运维面（#141）与具体业务任务（#140）；`registerJobs` 目前为空表。
+- HTTP 运维面由 Slice 3A（#141）提供；`registerJobs` 已含 `subplans.downgrade` 与 `reqlog.retention` 两条真实 schedule。

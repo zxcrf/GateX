@@ -316,19 +316,127 @@ func TestRetentionOutcomes(t *testing.T) {
 	})
 }
 
-// The worker loop starts, ticks and stops promptly.
-func TestRetentionLoopStops(t *testing.T) {
-	r := &retentionES{indices: monthIndices(), tsType: "date"}
-	w, _, _ := newRetentionCase(t, r, RetentionState{Enabled: true, Days: 7})
-	w.every = 5 * time.Millisecond
-	w.Start()
-	time.Sleep(30 * time.Millisecond)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	start := time.Now()
-	w.Stop(ctx)
-	require.Less(t, time.Since(start), 500*time.Millisecond)
-	w.Stop(ctx) // idempotent
-	var nilWorker *Retention
-	nilWorker.Stop(ctx)
+// StartDailyRound is the gatex/jobs daily trigger: it starts the round at any
+// time of day (a latest_only catch-up runs it in the morning) and observes a
+// round a previous process left running instead of overwriting it.
+func TestStartDailyRound(t *testing.T) {
+	ctx := context.Background()
+	t.Run("starts at any time of day", func(t *testing.T) {
+		r := &retentionES{indices: monthIndices("gatex-body-log-2026.11"), tsType: "date"}
+		w, store, _ := newRetentionCase(t, r, RetentionState{Enabled: true, Days: 7})
+		running, err := w.StartDailyRound(ctx, at02(0).Add(9*time.Hour))
+		require.NoError(t, err)
+		require.True(t, running)
+		require.EqualValues(t, 1, r.deletes.Load())
+		st := store.state()
+		require.True(t, st.Running)
+		require.Equal(t, "node1:5", st.TaskID)
+	})
+	t.Run("off starts nothing", func(t *testing.T) {
+		r := &retentionES{indices: monthIndices("gatex-body-log-2026.11"), tsType: "date"}
+		w, store, es := newRetentionCase(t, r, RetentionState{Enabled: false, Days: 7})
+		running, err := w.StartDailyRound(ctx, at02(0))
+		require.NoError(t, err)
+		require.False(t, running)
+		require.Zero(t, r.deletes.Load())
+		require.Empty(t, es.otherCalls())
+		require.False(t, store.state().Running)
+	})
+	t.Run("observes a round left running instead of starting another", func(t *testing.T) {
+		r := &retentionES{indices: monthIndices("gatex-body-log-2026.11"), tsType: "date",
+			pollReply: pollJSON(`{"completed":true,"response":{"deleted":4,"version_conflicts":0,"timed_out":false,"failures":[]}}`)}
+		started := at02(0)
+		w, store, _ := newRetentionCase(t, r, RetentionState{Enabled: true, Days: 7,
+			Running: true, TaskID: "node1:5", StartedAt: &started})
+		running, err := w.StartDailyRound(ctx, at02(0).Add(9*time.Hour))
+		require.NoError(t, err)
+		require.False(t, running)
+		require.Zero(t, r.deletes.Load(), "the running task is observed, never submitted again")
+		st := store.state()
+		require.False(t, st.Running)
+		require.EqualValues(t, 4, st.Deleted)
+	})
+	t.Run("another instance starting a round keeps the observer alive", func(t *testing.T) {
+		r := &retentionES{indices: monthIndices("gatex-body-log-2026.11"), tsType: "date"}
+		started := at02(0)
+		w, store, es := newRetentionCase(t, r, RetentionState{Enabled: true, Days: 7,
+			Running: true, TaskID: "node1:5", StartedAt: &started})
+		store.busy = true
+		running, err := w.StartDailyRound(ctx, at02(0))
+		require.NoError(t, err)
+		require.True(t, running)
+		require.Empty(t, es.otherCalls())
+	})
+	t.Run("another instance's policy write is retried, not skipped", func(t *testing.T) {
+		r := &retentionES{indices: monthIndices("gatex-body-log-2026.11"), tsType: "date"}
+		w, store, _ := newRetentionCase(t, r, RetentionState{Enabled: true, Days: 7})
+		store.busy = true
+		running, err := w.StartDailyRound(ctx, at02(0))
+		require.ErrorIs(t, err, errRetentionBusy)
+		require.False(t, running)
+		require.Zero(t, r.deletes.Load())
+	})
+}
+
+// Poll only observes: it never starts a round, stops when none runs, and keeps
+// the chain alive across an advisory-lock collision.
+func TestRetentionPoll(t *testing.T) {
+	ctx := context.Background()
+	t.Run("nothing running: stops", func(t *testing.T) {
+		r := &retentionES{indices: monthIndices("gatex-body-log-2026.11"), tsType: "date"}
+		w, _, es := newRetentionCase(t, r, RetentionState{Enabled: true, Days: 7})
+		running, err := w.Poll(ctx, at02(20))
+		require.NoError(t, err)
+		require.False(t, running)
+		require.Empty(t, es.otherCalls())
+	})
+	t.Run("running: observes and continues", func(t *testing.T) {
+		started := at02(0)
+		r := &retentionES{indices: monthIndices("gatex-body-log-2026.11"), tsType: "date",
+			pollReply: pollJSON(`{"completed":false}`)}
+		w, store, _ := newRetentionCase(t, r, RetentionState{Enabled: true, Days: 7,
+			Running: true, TaskID: "node1:5", StartedAt: &started})
+		running, err := w.Poll(ctx, at02(20))
+		require.NoError(t, err)
+		require.True(t, running)
+		require.Zero(t, r.deletes.Load())
+		require.True(t, store.state().Running)
+	})
+	t.Run("completed: stores the counts and stops", func(t *testing.T) {
+		started := at02(0)
+		r := &retentionES{indices: monthIndices("gatex-body-log-2026.11"), tsType: "date",
+			pollReply: pollJSON(`{"completed":true,"response":{"deleted":6,"version_conflicts":1,"timed_out":false,"failures":[]}}`)}
+		w, store, _ := newRetentionCase(t, r, RetentionState{Enabled: true, Days: 7,
+			Running: true, TaskID: "node1:5", StartedAt: &started})
+		running, err := w.Poll(ctx, at02(20))
+		require.NoError(t, err)
+		require.False(t, running)
+		st := store.state()
+		require.False(t, st.Running)
+		require.EqualValues(t, 6, st.Deleted)
+		require.Equal(t, retentionMsgPartial, st.Error)
+	})
+	t.Run("a lost submission closes the round once", func(t *testing.T) {
+		started := at02(0)
+		r := &retentionES{indices: monthIndices("gatex-body-log-2026.11"), tsType: "date"}
+		w, store, _ := newRetentionCase(t, r, RetentionState{Enabled: true, Days: 7,
+			Running: true, OpaqueID: "op-lost", StartedAt: &started})
+		running, err := w.Poll(ctx, at02(20))
+		require.NoError(t, err)
+		require.False(t, running)
+		st := store.state()
+		require.False(t, st.Running)
+		require.Equal(t, retentionMsgUnconfirmed, st.Error)
+	})
+	t.Run("a lock collision keeps polling a running round", func(t *testing.T) {
+		started := at02(0)
+		r := &retentionES{indices: monthIndices("gatex-body-log-2026.11"), tsType: "date"}
+		w, store, es := newRetentionCase(t, r, RetentionState{Enabled: true, Days: 7,
+			Running: true, TaskID: "node1:5", StartedAt: &started})
+		store.busy = true
+		running, err := w.Poll(ctx, at02(20))
+		require.NoError(t, err)
+		require.True(t, running)
+		require.Empty(t, es.otherCalls())
+	})
 }
