@@ -87,7 +87,7 @@ river_bridge.go ── River client（lib/pq *sql.DB 为主，pgx LISTEN 池仅�
 | `skip` | 到期且在 `misfire_grace`（默认 60s，**必须大于** River 最坏 15s 切主耗时）内 → 正常派发 1 个窗口；超过宽限期 → 不派发，`next_run_at` 直接推进到下一个自然触发点 |
 | `latest_only` | 无论错过多少窗口，只派发**最新**的 1 个窗口 `Wk`，然后推进 |
 | `newest_first` | 保留最新 `max_catchup_windows`（默认 30）个窗口，按 `Wk → … → W1` 倒序一次性 `InsertManyTx`：最新窗口进 `queue` 且 `Priority=1`，历史窗口进 `catchup` 队列 `Priority=4`；超限缺口写入 `last_warning`，不塞爆队列 |
-| `oldest_first` | **严禁一次性入队**。严格链式：只派发最老未完成窗口 `W1`；成功同事务推进 `last_completed_window` 并在**同一回调内立即派发** `W2`（不空转一个扫描周期）；超过 `max_catchup_age` 的窗口跳过并告警；`W1` 耗尽重试进入死信（`discarded`）时置 `last_status='blocked'`，**绝不跳过**跑 `W2`，待运维 `RetryBlocked`（重投死信 + 清 blocked）后自动续跑 |
+| `oldest_first` | **严禁一次性入队**。严格链式：只派发最老未完成窗口 `W1`；成功后推进 `last_completed_window` 并在**同一回调内立即派发** `W2`（两次各自原子的写入，靠 `(schedule_id, window_start)` 唯一键幂等，不空转一个扫描周期）；超过 `max_catchup_age` 的窗口跳过并告警；`W1` 耗尽重试进入死信（`discarded`）时置 `last_status='blocked'`，**绝不跳过**跑 `W2`，待运维 `RetryBlocked`（重投死信 + 清 blocked）后自动续跑 |
 
 去重：所有窗口作业以 `(schedule_id, window_start)`（encoded args 的 `UniqueOpts.ByArgs`）为唯一键；重复派发为 no-op，不会产生重复执行。
 
