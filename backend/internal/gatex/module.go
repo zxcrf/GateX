@@ -329,8 +329,9 @@ type Module struct {
 	// database.
 	taskSampler *tasktag.SamplerOne
 	// retentionStore holds the body-log retention policy and round state (nil
-	// in unit tests without a database); retention runs the daily rounds while
-	// the request log is on.
+	// in unit tests without a database); retention is the daily round worker
+	// registered by jobs_wiring.go while the request log and the job queue are
+	// on.
 	retentionStore reqlog.RetentionStore
 	retention      *reqlog.Retention
 	// logMirror is the site log mirror (always built by New; its tap costs one
@@ -782,13 +783,6 @@ func (m *Module) run(ctx context.Context, startupDone chan<- struct{}) {
 			m.Catalog.WatchDrift(ctx, m.opt.DriftInterval)
 		}()
 	}
-	if m.Plans != nil {
-		watchers.Add(1)
-		go func() {
-			defer watchers.Done()
-			m.runPlanChanges(ctx)
-		}()
-	}
 	for {
 		timer := time.NewTimer(jitter(m.opt.DrainInterval))
 		select {
@@ -901,29 +895,6 @@ func (m *Module) UseSubscriptions(subs subplans.Subscriptions) {
 	m.Plans.UseSubscriptions(subs)
 }
 
-// planChangeInterval is how often due plan downgrades are applied (each one
-// is due dueAhead before its subscription ends, longer than this).
-const planChangeInterval = 15 * time.Second
-
-// runPlanChanges applies the due plan downgrades until ctx ends. Every
-// replica runs it; the per-member lock keeps one change applied once.
-func (m *Module) runPlanChanges(ctx context.Context) {
-	t := time.NewTicker(planChangeInterval)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-		}
-		if n, err := m.Plans.RunDue(ctx); err != nil {
-			m.log.Error("gatex: plan changes", "error", err)
-		} else if n > 0 {
-			m.log.Info("gatex: plan downgrades applied", "count", n)
-		}
-	}
-}
-
 // closeTimeout bounds Close. It covers the two-phase job drain (20s graceful +
 // 5s hard stop) plus the remaining subsystems (10s), still far below the 660s
 // terminationGracePeriodSeconds of gatex-k8s.yaml.
@@ -1010,7 +981,6 @@ func (m *Module) startRequestLog() {
 	}
 	if m.retentionStore != nil {
 		m.retention = svc.NewRetention(m.retentionStore)
-		m.retention.Start()
 	}
 	m.log.Info("gatex: request log enabled", "index_pattern", cfg.IndexPattern, "legacy_index_patterns", cfg.LegacyIndexPatterns, "team_admin_read", cfg.TeamAdminRead,
 		"body_scope", cfg.BodyScope, "request_headers", cfg.RequestHeaders, "request_header_prefixes", cfg.RequestHeaderPrefixes)
@@ -1269,7 +1239,6 @@ func (m *Module) stopRequestLog(ctx context.Context) {
 		return
 	}
 	servermiddleware.SetGatexGatewayTap(nil)
-	m.retention.Stop(ctx)
 	m.audit.Stop(ctx)
 	m.reqlog.Stop(ctx)
 	// The response store stops after it (stopResponses): a request still in
