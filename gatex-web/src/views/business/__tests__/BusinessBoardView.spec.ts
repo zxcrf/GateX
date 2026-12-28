@@ -15,6 +15,7 @@ import type {
   BusinessDepartments,
   BusinessKeys,
   BusinessPrevTotals,
+  BusinessPivotResult,
   BusinessSummary,
   BusinessTotals,
   BusinessRankings,
@@ -31,7 +32,8 @@ vi.setConfig({ testTimeout: 15000 })
 const api = vi.hoisted(() => ({
   summary: vi.fn(),
   activity: vi.fn(),
-  rankings: vi.fn()
+  rankings: vi.fn(),
+  pivot: vi.fn()
 }))
 /** The platform error summary the data layer's wrapper asks (getBusinessErrorSummary: same window, `granularity=day`). */
 const errApi = vi.hoisted(() => ({ getErrorSummary: vi.fn() }))
@@ -43,7 +45,8 @@ vi.mock('@/api/businessBoard', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   getBusinessSummary: api.summary,
   getBusinessActivity: api.activity,
-  getBusinessRankings: api.rankings
+  getBusinessRankings: api.rankings,
+  getBusinessPivot: api.pivot
 }))
 vi.mock('@/api/dashboardAdmin', () => ({ getErrorSummary: errApi.getErrorSummary }))
 vi.mock('@/api/teamKeys', async (importOriginal) => ({
@@ -191,6 +194,21 @@ function errorsOf(over: Partial<ErrorSummary> = {}): ErrorSummary {
   }
 }
 
+function pivotOf(over: Partial<BusinessPivotResult> = {}): BusinessPivotResult {
+  return {
+    window: WINDOW,
+    timezone: 'Asia/Shanghai',
+    dims: ['dept', 'user', 'model'],
+    level: 0,
+    dim: 'dept',
+    totals: { requests: 1000, total_tokens: 7_047_120_000, new_input_tokens: 3_120_500_000, context_reuse_tokens: 3_480_120_000, output_tokens: 446_500_000, cost: 12_450.32, context_reuse_rate: 0.5272, avg_tokens_per_request: 7_047_120, active_users: 111 },
+    total_rows: 0,
+    truncated: false,
+    items: [],
+    ...over
+  }
+}
+
 /* ---- mounting ---- */
 
 const text = (sel: string): string => ($(sel)?.textContent ?? '').replace(/\s+/g, ' ').trim()
@@ -212,6 +230,7 @@ beforeEach(() => {
   api.summary.mockResolvedValue(summaryOf())
   api.activity.mockResolvedValue(activityOf())
   api.rankings.mockResolvedValue(rankingsOf())
+  api.pivot.mockResolvedValue(pivotOf())
   errApi.getErrorSummary.mockResolvedValue(errorsOf())
   keysApi.setKeyApp.mockImplementation(async (id: number, name: string) => ({ api_key_id: id, app_name: name }))
 })
@@ -726,5 +745,23 @@ describe('业务用量看板 · 地址回放与统一格式化 (§8.2-10)', () =
     await flushPromises()
     expect(pressed('[data-test=board-tabs]')).toBe('部门排行')
     expect(btn('高消耗')).toBeTruthy()
+  })
+})
+
+describe('业务用量看板 · 数据透视 Tab (#154)', () => {
+  it('第 4 个 Tab 挂载透视树，隐藏三榜的排序子控件，用当前窗口与范围读第 0 层', async () => {
+    await mount(monthUrl('&tab=pivot'))
+    await waitFor(() => !!$('[data-test=board-pivot]'))
+    expect($('[data-test=pivot-presets]')).not.toBeNull()
+    // 排序 / Key 模式 / 缩放 belong to the three leaderboards, not to the pivot.
+    expect($('[data-test=dept-sort]')).toBeNull()
+    expect($('[data-test=key-mode]')).toBeNull()
+    expect($('[data-test=user-scale]')).toBeNull()
+    expect(pressed('[data-test=board-tabs]')).toBe('数据透视')
+    // The root level is read with the page's window and scope and the default 部门 → 用户 → 模型 hierarchy.
+    expect(api.pivot).toHaveBeenCalled()
+    expect(api.pivot.mock.calls[0][0]).toEqual({ period: 'month', date: '2026-11-09' })
+    expect(api.pivot.mock.calls[0][1]).toEqual({ platform: true })
+    expect(api.pivot.mock.calls[0][2]).toMatchObject({ dims: ['dept', 'user', 'model'], level: 0 })
   })
 })

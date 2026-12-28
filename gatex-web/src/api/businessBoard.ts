@@ -371,6 +371,99 @@ export interface BusinessRankings {
   users: BusinessUsers
 }
 
+/* ---- 5 维多层树形透视 (#152 / #154) ————————————————————————————————————————————— */
+
+/** The five dimensions a row hierarchy is built from (backend usage/business_pivot.go). */
+export type BusinessPivotDim = 'dept' | 'user' | 'api_key' | 'model' | 'day'
+/** The orders the server accepts for one level; nulls (a ratio) sink last in both directions. */
+export type BusinessPivotSortBy = 'total_tokens' | 'requests' | 'cost' | 'context_reuse_rate' | 'avg_tokens_per_request' | 'active_users' | 'label'
+export type BusinessPivotOrder = 'asc' | 'desc'
+
+/** The query of one level: the hierarchy, the level being expanded, the parent filter and the ordering. */
+export interface BusinessPivotQuery {
+  /** 1..4 distinct dimensions, the hierarchy from the root. */
+  dims: BusinessPivotDim[]
+  /** 0..dims.length - 1: the level being read. */
+  level: number
+  /** The exact parent filter a node returned (its `filter`), passed back unchanged. */
+  filter?: Record<string, string>
+  sort_by?: BusinessPivotSortBy
+  sort_order?: BusinessPivotOrder
+  /** 1..200; the server's default is 50. */
+  limit?: number
+  /** ≤100 characters; the server filters its cached level by label, never re-scanning. */
+  q?: string
+}
+
+/** The sums of the current parent filter: the whole scope of the level, not narrowed by limit or q. */
+export interface BusinessPivotTotals {
+  requests: number
+  total_tokens: number
+  new_input_tokens: number
+  context_reuse_tokens: number
+  output_tokens: number
+  cost: number
+  context_reuse_rate: number | null
+  avg_tokens_per_request: number | null
+  active_users: number
+}
+
+/** One node of a level. `filter` is the exact parent filter the next level is read with. */
+export interface BusinessPivotItem {
+  key: string
+  label: string
+  sub_label: string
+  dim: BusinessPivotDim
+  has_children: boolean
+  filter: Record<string, string>
+  requests: number
+  total_tokens: number
+  input_tokens: number
+  cache_creation_tokens: number
+  cache_read_tokens: number
+  output_tokens: number
+  cost: number
+  /** Of the level's whole scope (0..1). */
+  token_share: number
+  context_reuse_rate: number | null
+  avg_tokens_per_request: number | null
+  active_users: number
+  // dept
+  team_id: number
+  team_code: string
+  total_members: number
+  penetration: number | null
+  is_self: boolean
+  is_fallback: boolean
+  // user
+  native_user_id: number
+  display_name: string
+  email: string
+  team_name: string
+  // api_key
+  key_id: number
+  key_name: string
+  app_name: string
+  masked_key: string
+  owner_name: string
+  // model / day
+  model: string
+  date: string
+}
+
+/** The answer of one level. */
+export interface BusinessPivotResult {
+  window: BusinessWindow
+  timezone: string
+  dims: BusinessPivotDim[]
+  level: number
+  dim: BusinessPivotDim
+  totals: BusinessPivotTotals
+  total_rows: number
+  truncated: boolean
+  items: BusinessPivotItem[]
+}
+
 /** What `getBusinessErrorSummary` answers: the platform's error summary (api/dashboardAdmin.ts ErrorSummary). */
 export type BusinessErrorSummary = ErrorSummary
 
@@ -437,6 +530,30 @@ export async function getBusinessActivity(w: BusinessWindowParams, scope: Busine
 export async function getBusinessRankings(w: BusinessWindowParams, scope: BusinessScope, query: BusinessRankingsQuery = {}, signal?: AbortSignal): Promise<BusinessRankings> {
   const { data } = await http.get<BusinessRankings>(`${base(scope)}/rankings`, { params: withZone(paramsOf(w, scope, query)), signal })
   return rankingsOf(data)
+}
+
+const pivotOf = (r: BusinessPivotResult): BusinessPivotResult => ({
+  ...r,
+  dims: arrays(r.dims),
+  items: arrays(r.items).map((i) => ({ ...i, filter: i.filter ?? {} }))
+})
+
+/**
+ * One level of the 5-dim tree pivot (`/business/pivot`): `query.dims` names the whole hierarchy, `query.level` the one
+ * being read, and `query.filter` is the parent node's own `filter` passed back unchanged. `dims` and the parent filter's
+ * fields go flat on the wire, as the server reads them.
+ */
+export async function getBusinessPivot(w: BusinessWindowParams, scope: BusinessScope, query: BusinessPivotQuery, signal?: AbortSignal): Promise<BusinessPivotResult> {
+  const params: Record<string, string | number> = { ...paramsOf(w, scope) }
+  params.dims = query.dims.join(',')
+  params.level = query.level
+  for (const [k, v] of Object.entries(query.filter ?? {})) if (v !== '') params[k] = v
+  if (query.sort_by) params.sort_by = query.sort_by
+  if (query.sort_order) params.sort_order = query.sort_order
+  if (query.limit) params.limit = query.limit
+  if (query.q) params.q = query.q.trim()
+  const { data } = await http.get<BusinessPivotResult>(`${base(scope)}/pivot`, { params: withZone(params), signal })
+  return pivotOf(data)
 }
 
 /**
