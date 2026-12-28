@@ -25,7 +25,7 @@ import { installIconTooltips } from './internal/iconTooltip'
  * with a hairline border and a faint shadow, brand primary, red danger, a minimal text button and a link.
  * Icon-only, it shows its title / aria-label in the antd tooltip (internal/iconTooltip.ts).
  */
-type Variant = 'primary' | 'default' | 'danger' | 'text' | 'link' | 'filled'
+type Variant = 'primary' | 'primary-outline' | 'default' | 'danger' | 'text' | 'link' | 'filled'
 type Size = 'sm' | 'md' | 'lg'
 
 const props = withDefaults(
@@ -67,6 +67,7 @@ const variantClass = computed(
   () =>
     ({
       primary: 'gx-btn-primary',
+      'primary-outline': 'gx-btn-primary-outline',
       default: 'gx-btn-default',
       danger: 'gx-btn-danger',
       text: 'gx-btn-text',

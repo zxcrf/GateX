@@ -34,7 +34,7 @@
             :checked="allVisibleSelected"
             :indeterminate="someVisibleSelected"
             data-test="select-all-mobile"
-            @change="toggleAllVisible(($event.target as HTMLInputElement).checked)"
+            @change="onAllCheckboxChange($event)"
           />
           <span>{{ t('common.selectAll') }}</span>
         </label>
@@ -55,10 +55,12 @@
               type="checkbox"
               class="gx-checkbox"
               :checked="isRowSelected(row, index)"
+              :disabled="!isRowSelectable(row)"
+              :title="getRowSelectDisabledTitle(row)"
               :aria-label="getRowSelectionLabel(row, index)"
               data-test="select-row"
               @click.stop
-              @change="toggleRowSelection(row, index, ($event.target as HTMLInputElement).checked)"
+              @change="onRowCheckboxChange(row, index, $event)"
             />
           </div>
           <div
@@ -110,7 +112,7 @@
               :indeterminate="someVisibleSelected"
               :aria-label="t('common.selectAll')"
               data-test="select-all"
-              @change="toggleAllVisible(($event.target as HTMLInputElement).checked)"
+              @change="onAllCheckboxChange($event)"
             />
           </th>
           <th
@@ -268,10 +270,12 @@
                 type="checkbox"
                 class="gx-checkbox"
                 :checked="isRowSelected(item.row, item.index)"
+                :disabled="!isRowSelectable(item.row)"
+                :title="getRowSelectDisabledTitle(item.row)"
                 :aria-label="getRowSelectionLabel(item.row, item.index)"
                 data-test="select-row"
                 @click.stop
-                @change="toggleRowSelection(item.row, item.index, ($event.target as HTMLInputElement).checked)"
+                @change="onRowCheckboxChange(item.row, item.index, $event)"
               />
             </td>
             <td
@@ -530,6 +534,10 @@ interface Props {
   selectedKeys?: Array<string | number>
   /** Accessible label for a row selection checkbox. */
   selectionLabel?: string | ((row: any) => string)
+  /** Optional predicate to disable selection checkboxes for specific rows. */
+  rowSelectable?: (row: any) => boolean
+  /** Optional tooltip shown when a row's selection checkbox is disabled. */
+  rowSelectDisabledTitle?: (row: any) => string | undefined
   /** The tighter cell padding (12px) whatever the column count, for a wide table that must fit its box. */
   dense?: boolean
   /**
@@ -883,10 +891,25 @@ const sortedData = computed(() => {
     .map(item => item.row)
 })
 
+const isRowSelectable = (row: any): boolean => (props.rowSelectable ? props.rowSelectable(row) : true)
+const getRowSelectDisabledTitle = (row: any): string | undefined =>
+  isRowSelectable(row) ? undefined : props.rowSelectDisabledTitle?.(row)
+
 const tableColumnCount = computed(() => visibleColumns.value.length + (props.selectable ? 1 : 0))
-const selectedKeySet = computed(() => new Set(props.selectedKeys))
+const liveSelectedKeys = ref<Array<string | number>>([...props.selectedKeys])
+watch(
+  () => props.selectedKeys,
+  (v) => {
+    liveSelectedKeys.value = [...v]
+  },
+  { deep: true }
+)
+const selectedKeySet = computed(() => new Set(liveSelectedKeys.value))
 const visibleRowKeys = computed(() =>
-  (sortedData.value ?? []).map((row, index) => resolveRowKey(row, index))
+  (sortedData.value ?? [])
+    .map((row, index) => ({ row, key: resolveRowKey(row, index) }))
+    .filter(({ row }) => isRowSelectable(row))
+    .map(({ key }) => key)
 )
 const allVisibleSelected = computed(() =>
   visibleRowKeys.value.length > 0
@@ -899,8 +922,12 @@ const someVisibleSelected = computed(() => {
 
 const emitSelection = (next: Set<string | number>) => {
   const keys = Array.from(next)
+  liveSelectedKeys.value = keys
   emit('update:selectedKeys', keys)
   emit('selectionChange', keys)
+  void nextTick(() => {
+    liveSelectedKeys.value = [...props.selectedKeys]
+  })
 }
 
 const isRowSelected = (row: any, index: number) =>
@@ -913,7 +940,8 @@ const getRowSelectionLabel = (row: any, index: number) => {
 }
 
 const toggleRowSelection = (row: any, index: number, checked: boolean) => {
-  const next = new Set(props.selectedKeys)
+  if (!isRowSelectable(row)) return
+  const next = new Set(liveSelectedKeys.value)
   const key = resolveRowKey(row, index)
   if (checked) next.add(key)
   else next.delete(key)
@@ -921,12 +949,29 @@ const toggleRowSelection = (row: any, index: number, checked: boolean) => {
 }
 
 const toggleAllVisible = (checked: boolean) => {
-  const next = new Set(props.selectedKeys)
+  const next = new Set(liveSelectedKeys.value)
   for (const key of visibleRowKeys.value) {
     if (checked) next.add(key)
     else next.delete(key)
   }
   emitSelection(next)
+}
+
+const onRowCheckboxChange = (row: any, index: number, event: Event) => {
+  const target = event.target as HTMLInputElement
+  toggleRowSelection(row, index, target.checked)
+  void nextTick(() => {
+    target.checked = isRowSelected(row, index)
+  })
+}
+
+const onAllCheckboxChange = (event: Event) => {
+  const target = event.target as HTMLInputElement
+  toggleAllVisible(target.checked)
+  void nextTick(() => {
+    target.checked = allVisibleSelected.value
+    target.indeterminate = someVisibleSelected.value
+  })
 }
 
 // --- Virtual scrolling ---
