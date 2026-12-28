@@ -117,10 +117,20 @@ JOIN (SELECT id, user_id, row_number() OVER (ORDER BY id) AS rn FROM api_keys WH
 	require.NoError(t, e.db.QueryRow(`SELECT current_database()`).Scan(&dbName))
 	_, err = e.db.Exec(fmt.Sprintf(`ALTER DATABASE %s SET work_mem = '4MB'`, pq.QuoteIdentifier(dbName)))
 	require.NoError(t, err)
-	_, err = e.db.Exec(`ANALYZE usage_logs`)
+	// VACUUM (FREEZE), not only ANALYZE: it fills the visibility map the covering
+	// index reads through, without which no page is all-visible and an Index Only
+	// Scan would fetch the heap on every row. A second pass clears the pages the
+	// first one scanned after writing them.
+	_, err = e.db.Exec(`VACUUM (FREEZE, ANALYZE) usage_logs`)
 	require.NoError(t, err)
+	_, err = e.db.Exec(`VACUUM (FREEZE, ANALYZE) usage_logs`)
+	require.NoError(t, err)
+	var heapBytes, indexBytes int64
+	require.NoError(t, e.db.QueryRow(`SELECT pg_relation_size('usage_logs'),
+  pg_relation_size('idx_usage_logs_biz_board_cover')`).Scan(&heapBytes, &indexBytes))
 	t.Logf("seeded %d usage rows (%d members, %d in alpha subtree, %d keys, 6 models, work_mem=4MB) in %s",
 		rows, totalMembers, len(alphaNatives), totalKeys, time.Since(t0).Round(time.Millisecond))
+	t.Logf("usage_logs heap %.1fMB, cover index %.1fMB", float64(heapBytes)/1e6, float64(indexBytes)/1e6)
 
 	loc := time.UTC
 	scopes := []struct {
@@ -141,7 +151,10 @@ JOIN (SELECT id, user_id, row_number() OVER (ORDER BY id) AS rn FROM api_keys WH
 			for name, call := range map[string]func() error{
 				"summary":  func() error { _, err := e.svc.BusinessSummary(ctx, s.sc, w); return err },
 				"activity": func() error { _, err := e.svc.BusinessActivity(ctx, s.sc, w); return err },
-				"rankings": func() error { _, err := e.svc.BusinessRankings(ctx, s.sc, w, usage.BusinessRankingsQuery{}); return err },
+				"rankings": func() error {
+					_, err := e.svc.BusinessRankings(ctx, s.sc, w, usage.BusinessRankingsQuery{})
+					return err
+				},
 			} {
 				began := time.Now()
 				require.NoError(t, call(), "%s %dd %s", s.name, days, name)
@@ -163,7 +176,10 @@ JOIN (SELECT id, user_id, row_number() OVER (ORDER BY id) AS rn FROM api_keys WH
 		for name, call := range map[string]func() error{
 			"summary":  func() error { _, err := e.svc.BusinessSummary(ctx, s.sc, w); return err },
 			"activity": func() error { _, err := e.svc.BusinessActivity(ctx, s.sc, w); return err },
-			"rankings": func() error { _, err := e.svc.BusinessRankings(ctx, s.sc, w, usage.BusinessRankingsQuery{}); return err },
+			"rankings": func() error {
+				_, err := e.svc.BusinessRankings(ctx, s.sc, w, usage.BusinessRankingsQuery{})
+				return err
+			},
 		} {
 			const workers = 5
 			errs := make([]error, workers)
@@ -185,7 +201,9 @@ JOIN (SELECT id, user_id, row_number() OVER (ORDER BY id) AS rn FROM api_keys WH
 		}
 	}
 
-	// Log EXPLAIN (ANALYZE, BUFFERS) summaries under work_mem=4MB (93d).
+	// Log EXPLAIN (ANALYZE, BUFFERS) summaries under work_mem=4MB (93d), the
+	// query shape each read uses: the single GROUP BY of the rankings and the
+	// per-row natural-day subtraction of the 124-bit masks.
 	if os.Getenv("GATEX_MEASURE_EXPLAIN") != "0" {
 		wStart := now.AddDate(0, 0, -93)
 		const (
@@ -197,12 +215,19 @@ JOIN (SELECT id, user_id, row_number() OVER (ORDER BY id) AS rn FROM api_keys WH
 			mask1    = `COALESCE(BIT_OR(1::bigint << (` + dayDiff + ` - 62)) FILTER (WHERE ` + dayDiff + ` >= 62 AND ` + dayDiff + ` < 124), 0)`
 		)
 		startDate := wStart.UTC().Format("2006-01-02")
-		explain := func(label, q string, args ...any) {
+		run := func(label, settings, q string, args ...any) {
 			tx, err := e.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 			require.NoError(t, err)
 			defer func() { _ = tx.Rollback() }()
 			_, err = tx.ExecContext(ctx, `SET LOCAL work_mem = '4MB'`)
 			require.NoError(t, err)
+			if settings != "" {
+				for _, s := range strings.Split(settings, ",") {
+					if _, err = tx.ExecContext(ctx, "SET LOCAL "+strings.TrimSpace(s)); err != nil {
+						require.NoError(t, err)
+					}
+				}
+			}
 			erows, err := tx.QueryContext(ctx, "EXPLAIN (ANALYZE, BUFFERS) "+q, args...)
 			require.NoError(t, err, label)
 			defer func() { _ = erows.Close() }()
@@ -217,6 +242,13 @@ JOIN (SELECT id, user_id, row_number() OVER (ORDER BY id) AS rn FROM api_keys WH
 			require.NoError(t, erows.Err())
 			t.Logf("EXPLAIN %s:\n%s", label, b.String())
 		}
+		explain := func(label, q string, args ...any) { run(label, "", q, args...) }
+		platformRankings := `SELECT ul.user_id, COALESCE(ul.api_key_id, 0), ul.model, COUNT(*), ` + tokenSum + `, ` + costSum + `, ` + mask0 + `, ` + mask1 + `
+FROM usage_logs ul WHERE ul.created_at >= $1 AND ul.created_at < $2
+GROUP BY ul.user_id, COALESCE(ul.api_key_id, 0), ul.model`
+		platformActivityUsers := `SELECT ul.user_id, ` + mask0 + `, ` + mask1 + `
+FROM usage_logs ul WHERE ul.created_at >= $1 AND ul.created_at < $2
+GROUP BY ul.user_id`
 		explain("platform-summary-93d", `SELECT GROUPING(ul.model, ul.user_id, ul.api_key_id), ul.model, ul.user_id, ul.api_key_id, COUNT(*),
   COALESCE(SUM(ul.input_tokens), 0), COALESCE(SUM(ul.cache_creation_tokens), 0), COALESCE(SUM(ul.cache_read_tokens), 0), COALESCE(SUM(ul.output_tokens), 0),
   `+costSum+`, COALESCE(SUM(ul.duration_ms::bigint) FILTER (WHERE ul.duration_ms > 0), 0), COUNT(*) FILTER (WHERE ul.duration_ms > 0),
@@ -227,22 +259,16 @@ GROUP BY GROUPING SETS ((ul.model), (ul.user_id), (ul.api_key_id))`, wStart, now
 		explain("platform-activity-buckets-93d", `SELECT date_trunc('hour', ul.created_at AT TIME ZONE $3), COUNT(*), `+tokenSum+`, `+costSum+`
 FROM usage_logs ul WHERE ul.created_at >= $1 AND ul.created_at < $2
 GROUP BY 1`, wStart, now, "UTC")
-		explain("platform-activity-users-93d", `SELECT ul.user_id, `+mask0+`, `+mask1+`
-FROM usage_logs ul WHERE ul.created_at >= $1 AND ul.created_at < $2
-GROUP BY ul.user_id`, wStart, now, "UTC", startDate)
-		explain("platform-rankings-93d", `SELECT GROUPING(ul.user_id, COALESCE(ul.api_key_id, 0), ul.model),
-  ul.user_id, COALESCE(ul.api_key_id, 0), ul.model, COUNT(*), `+tokenSum+`, `+costSum+`, `+mask0+`, `+mask1+`
-FROM usage_logs ul WHERE ul.created_at >= $1 AND ul.created_at < $2
-GROUP BY GROUPING SETS ((ul.user_id, ul.model), (COALESCE(ul.api_key_id, 0), ul.model))`, wStart, now, "UTC", startDate)
+		explain("platform-activity-users-93d", platformActivityUsers, wStart, now, "UTC", startDate)
+		explain("platform-rankings-93d", platformRankings, wStart, now, "UTC", startDate)
 		explain("team120-activity-buckets-93d", `SELECT date_trunc('hour', ul.created_at AT TIME ZONE $3), COUNT(*), `+tokenSum+`, `+costSum+`
 FROM usage_logs ul WHERE ul.created_at >= $1 AND ul.created_at < $2 AND ul.user_id = ANY($4::bigint[])
 GROUP BY 1`, wStart, now, "UTC", pq.Array(alphaNatives))
 		explain("team120-activity-users-93d", `SELECT ul.user_id, `+mask0+`, `+mask1+`
 FROM usage_logs ul WHERE ul.created_at >= $1 AND ul.created_at < $2 AND ul.user_id = ANY($5::bigint[])
 GROUP BY ul.user_id`, wStart, now, "UTC", startDate, pq.Array(alphaNatives))
-		explain("team120-rankings-93d", `SELECT GROUPING(ul.user_id, COALESCE(ul.api_key_id, 0), ul.model),
-  ul.user_id, COALESCE(ul.api_key_id, 0), ul.model, COUNT(*), `+tokenSum+`, `+costSum+`, `+mask0+`, `+mask1+`
+		explain("team120-rankings-93d", `SELECT ul.user_id, COALESCE(ul.api_key_id, 0), ul.model, COUNT(*), `+tokenSum+`, `+costSum+`, `+mask0+`, `+mask1+`
 FROM usage_logs ul WHERE ul.created_at >= $1 AND ul.created_at < $2 AND ul.user_id = ANY($5::bigint[])
-GROUP BY GROUPING SETS ((ul.user_id, ul.model), (COALESCE(ul.api_key_id, 0), ul.model))`, wStart, now, "UTC", startDate, pq.Array(alphaNatives))
+GROUP BY ul.user_id, COALESCE(ul.api_key_id, 0), ul.model`, wStart, now, "UTC", startDate, pq.Array(alphaNatives))
 	}
 }

@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/Wei-Shaw/sub2api/internal/gatex/usage"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 )
 
 // Business usage board (docs/gatex/design/business-token-board.md):
@@ -26,9 +28,11 @@ import (
 // The platform and team answers go through the dashboard's 30 s cache
 // (dashboardServe, every key prefixed "biz:"), so a renamed application is
 // dropped from both the moment it is saved (teamsvc.SetKeyApp, which any write
-// path goes through). Team routes verify scope via CheckBusinessScope before
-// looking up the cache so an out-of-scope caller never reads another team's
-// cached answer.
+// path goes through). The rankings cache one snapshot of the scope and window and
+// shape it per request (ShapeBusinessRankings), so switching the department
+// order, the key/application rows, the keyword or a limit reads no SQL. Team
+// routes verify scope via CheckBusinessScope before looking up the cache so an
+// out-of-scope caller never reads another team's cached answer.
 
 const (
 	// businessCachePrefix prefixes every key of the board in the dashboard
@@ -97,8 +101,9 @@ func businessWindow(c *gin.Context) (usage.BusinessWindow, bool) {
 	return bw, true
 }
 
-// businessCacheKey is the cache key of a platform answer: every input of it,
-// the window's own instant included.
+// businessCacheKey is the cache key of a board answer: every input of the read
+// behind it, the window's own instant included. A rankings snapshot is keyed
+// without the query, whose shapings are applied to the cached snapshot.
 func businessCacheKey(section string, w usage.BusinessWindow, extra ...any) string {
 	return fmt.Sprintf("%s%s|%s|%d|%d|%d|%d|%d|%t|%s|%v", businessCachePrefix, section, w.Period,
 		w.Start.UnixNano(), w.End.UnixNano(), w.EffectiveEnd.UnixNano(), w.PrevStart.UnixNano(),
@@ -204,16 +209,42 @@ func (a *API) businessRankings(c *gin.Context) {
 	if !ok {
 		return
 	}
-	// The key is built from the values the read will see: the defaults the
-	// query leaves empty are filled in before it is keyed.
+	// The query is validated here (a 400 before any read) and applied after the
+	// cached snapshot: it is not part of the key.
 	if err := q.Normalize(); err != nil {
 		fail(c, err, nil)
 		return
 	}
-	key := businessCacheKey("rankings", w, q.DeptSort, q.KeyMode, q.DeptLimit, q.KeyLimit, q.UserLimit, q.Q)
-	a.dashboardServe(c, key, func(ctx context.Context) (any, error) {
-		return a.d.Usage.BusinessRankings(ctx, usage.BusinessScope{Platform: true}, w, q)
+	key := businessCacheKey("rankings", w)
+	a.businessRankingsServe(c, key, q, func(ctx context.Context) (*usage.BusinessRankingsSnapshot, error) {
+		return a.d.Usage.BusinessRankingsSnapshot(ctx, usage.BusinessScope{Platform: true}, w)
 	})
+}
+
+// businessRankingsServe answers a rankings read from the cached snapshot of its
+// scope and window: the request's own shaping (department order, key or
+// application rows, keyword, limits) is applied to the snapshot, so switching
+// any of them reads no SQL. A key's application rename drops the snapshot with
+// the rest of the "biz:" answers (InvalidateKeyAppCache).
+func (a *API) businessRankingsServe(c *gin.Context, key string, q usage.BusinessRankingsQuery, load func(ctx context.Context) (*usage.BusinessRankingsSnapshot, error)) {
+	v, hit, err := a.dash.get(key, func() (any, error) {
+		return load(context.WithoutCancel(c.Request.Context()))
+	})
+	if err != nil {
+		fail(c, err, nil)
+		return
+	}
+	snap, ok := v.(*usage.BusinessRankingsSnapshot)
+	if !ok {
+		fail(c, errors.New("gatex httpapi: business rankings cache answered no snapshot"), nil)
+		return
+	}
+	if hit {
+		c.Header("X-Dashboard-Cache", "hit")
+	} else {
+		c.Header("X-Dashboard-Cache", "miss")
+	}
+	response.Success(c, usage.ShapeBusinessRankings(snap, q))
 }
 
 func (a *API) teamBusinessSummary(c *gin.Context) {
@@ -275,8 +306,8 @@ func (a *API) teamBusinessRankings(c *gin.Context) {
 		fail(c, err, nil)
 		return
 	}
-	key := businessCacheKey("team-rankings", w, sc.TeamID, sc.Subtree, sc.Platform, q.DeptSort, q.KeyMode, q.DeptLimit, q.KeyLimit, q.UserLimit, q.Q)
-	a.dashboardServe(c, key, func(ctx context.Context) (any, error) {
-		return a.d.Usage.BusinessRankings(ctx, sc, w, q)
+	key := businessCacheKey("team-rankings", w, sc.TeamID, sc.Subtree, sc.Platform)
+	a.businessRankingsServe(c, key, q, func(ctx context.Context) (*usage.BusinessRankingsSnapshot, error) {
+		return a.d.Usage.BusinessRankingsSnapshot(ctx, sc, w)
 	})
 }
