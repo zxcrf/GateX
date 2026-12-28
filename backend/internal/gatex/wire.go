@@ -15,6 +15,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/catalog"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/externalsync"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/httpapi"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/jobs"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/logmirror"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/pauseprobe"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/reqlog"
@@ -56,6 +57,37 @@ const HigressImportKey = "gatex.higress_import.enabled"
 // LoadHigressImport reads HigressImportKey: true only when it is set to true.
 func LoadHigressImport(v *viper.Viper) bool {
 	return v != nil && v.GetBool(HigressImportKey)
+}
+
+// JobsWorkerEnabledKey switches the job workers and the schedule dispatcher
+// (gatex.jobs.worker_enabled, env GATEX_JOBS_WORKER_ENABLED). It defaults to
+// true; false keeps the queue usable for inserts only, for a future split
+// between gateway replicas and worker replicas.
+const JobsWorkerEnabledKey = "gatex.jobs.worker_enabled"
+
+// LoadJobsWorkerEnabled reads JobsWorkerEnabledKey with its documented default.
+func LoadJobsWorkerEnabled(v *viper.Viper) bool {
+	if v == nil || !v.IsSet(JobsWorkerEnabledKey) {
+		return true
+	}
+	return v.GetBool(JobsWorkerEnabledKey)
+}
+
+// Retention keys bound the growth of river_job. They are explicit so an
+// operator can raise the window for audit, not silent defaults.
+const (
+	JobsCompletedRetentionKey = "gatex.jobs.completed_retention"
+	JobsDiscardedRetentionKey = "gatex.jobs.discarded_retention"
+)
+
+// LoadJobRetention reads a retention duration, falling back to the default.
+func LoadJobRetention(v *viper.Viper, key string, fallback time.Duration) time.Duration {
+	if v != nil {
+		if d := v.GetDuration(key); d > 0 {
+			return d
+		}
+	}
+	return fallback
 }
 
 // moduleStartTimeout bounds the construction-time database work (backfill).
@@ -178,6 +210,15 @@ func ProvideModule(
 		Global:           panel.Global(),
 		BackendModeGuard: servermiddleware.BackendModeUserGuard(settings),
 	}, Options{LoginCaptcha: mode, LoginCaptchaExpire: captchaExpire,
+		Jobs: jobs.Options{
+			Enabled:       true,
+			WorkerEnabled: LoadJobsWorkerEnabled(viper.GetViper()),
+			// The LISTEN pool connects directly to PostgreSQL with pgx while the
+			// queue keeps using the shared lib/pq pool.
+			ListenerDSN:        cfg.Database.DSN(),
+			CompletedRetention: LoadJobRetention(viper.GetViper(), JobsCompletedRetentionKey, jobs.DefaultCompletedRetention),
+			DiscardedRetention: LoadJobRetention(viper.GetViper(), JobsDiscardedRetentionKey, jobs.DefaultDiscardedRetention),
+		},
 		RequestLog:    reqlog.LoadConfig(viper.GetViper()),
 		TaskTag:       tasktag.LoadConfig(viper.GetViper()),
 		LogMirror:     logmirror.LoadConfig(viper.GetViper()),
