@@ -48,10 +48,24 @@
                 <label for="vd-protocol" class="gx-form-label">{{ t('platform.providers.onboard.protocol') }}</label>
                 <GxSelect id="vd-protocol" v-model="form.openai_protocol" :options="protocolOptions" :searchable="false" data-test="vd-protocol" />
               </div>
-              <label v-if="form.preset && takesFillMissingUser(platform, form.openai_protocol)" class="gx-check-label sm:col-span-2">
-                <GxToggle v-model="form.fill_missing_user" data-test="vd-fill-user" />
-                {{ t('platform.providers.onboard.fillMissingUser') }}
-              </label>
+              <div v-if="form.preset && takesFillMissingUser(platform, form.openai_protocol)" class="flex items-center gap-1 sm:col-span-2">
+                <label class="gx-check-label">
+                  <GxToggle v-model="form.fill_missing_user" data-test="vd-fill-user" />
+                  {{ t('platform.providers.onboard.fillMissingUser') }}
+                </label>
+                <GxTooltip :content="t('platform.providers.onboard.fillMissingUserTooltip')">
+                  <template #trigger>
+                    <button
+                      type="button"
+                      :aria-label="t('platform.providers.onboard.fillMissingUserTooltip')"
+                      class="inline-flex cursor-help items-center text-tertiary transition-colors hover:text-brand-500 focus-visible:text-brand-500"
+                      data-test="vd-fill-user-tip"
+                    >
+                      <GxIcon name="questionCircle" size="14px" />
+                    </button>
+                  </template>
+                </GxTooltip>
+              </div>
             </div>
           </div>
 
@@ -88,6 +102,23 @@
                   <th>{{ t('platform.providers.onboard.code') }}</th>
                   <th class="w-[130px]">{{ t('catalogAdmin.form.modelType') }}</th>
                   <th class="w-[130px]">{{ t('catalogAdmin.form.contextWindow') }}</th>
+                  <th v-if="showReasoningCol" class="w-[116px]" data-test="vd-rm-col">
+                    <span class="inline-flex items-center gap-1">
+                      {{ t('platform.providers.onboard.reasoningMapping.col') }}
+                      <GxTooltip :content="t('platform.providers.onboard.reasoningMapping.tooltip')" width-class="w-72">
+                        <template #trigger>
+                          <button
+                            type="button"
+                            :aria-label="t('platform.providers.onboard.reasoningMapping.tooltip')"
+                            class="inline-flex cursor-help items-center text-tertiary transition-colors hover:text-brand-500 focus-visible:text-brand-500"
+                            data-test="vd-rm-tip"
+                          >
+                            <GxIcon name="questionCircle" size="14px" />
+                          </button>
+                        </template>
+                      </GxTooltip>
+                    </span>
+                  </th>
                   <th class="w-10"><span class="sr-only">{{ t('team.col.actions') }}</span></th>
                 </tr>
               </thead>
@@ -108,13 +139,31 @@
                   <td class="align-top">
                     <GxInput v-model="m.context_window" :aria-label="t('catalogAdmin.form.contextWindow')" :error="msg(`models.${i}.context_window`)" :disabled="!m.on" inputmode="numeric" data-test="vd-context" />
                   </td>
+                  <td v-if="showReasoningCol" class="align-top">
+                    <GxButton
+                      v-if="m.on && m.model_type === 'chat' && m.upstream.trim()"
+                      size="sm"
+                      :variant="rowMappingCount(m) > 0 ? 'default' : 'text'"
+                      :data-test="`vd-rm-btn-${i}`"
+                      @click="openMappingModal(m)"
+                    >
+                      <span :class="rowMappingCount(m) > 0 ? 'font-medium text-brand-600' : 'text-fg-muted'">
+                        {{ rowMappingCount(m) > 0 ? t('platform.providers.onboard.reasoningMapping.shortCount', { n: rowMappingCount(m) }) : t('platform.providers.onboard.reasoningMapping.notConfigured') }}
+                      </span>
+                    </GxButton>
+                    <span
+                      v-else
+                      class="mt-2 inline-block px-2 text-caption text-tertiary"
+                      :title="m.model_type !== 'chat' ? t('platform.providers.onboard.reasoningMapping.nonChatHint') : t('platform.providers.onboard.reasoningMapping.needUpstream')"
+                    >—</span>
+                  </td>
                   <td class="align-top">
                     <span v-if="m.locked" class="mt-2 inline-flex px-1 text-fg-muted" role="img" :title="t('platform.providers.onboard.locked')" :aria-label="t('platform.providers.onboard.locked')" data-test="vd-locked"><GxIcon name="lock" size="14px" /></span>
                     <button v-else-if="m.manual" type="button" class="gx-btn gx-btn-text gx-btn-sm gx-btn-icon-only mt-1 text-tertiary hover:text-fg" :aria-label="t('platform.providers.form.remove', { name: m.upstream || m.code })" data-test="vd-remove" @click="form.models.splice(i, 1)">×</button>
                   </td>
                 </tr>
                 <tr v-if="form.models.length === 0">
-                  <td colspan="6" class="py-3" data-test="vd-no-models">{{ t('platform.providers.onboard.noModels') }}</td>
+                  <td :colspan="showReasoningCol ? 7 : 6" class="py-3" data-test="vd-no-models">{{ t('platform.providers.onboard.noModels') }}</td>
                 </tr>
               </tbody>
             </table>
@@ -165,18 +214,27 @@
     @confirm="onConfirmLive"
     @cancel="confirmLive = false"
   />
+  <ReasoningMappingModal
+    :show="!!mappingTargetUpstream"
+    :upstream-model="mappingTargetUpstream"
+    :config="mappingTargetUpstream ? form.reasoning_mappings[mappingTargetUpstream] : undefined"
+    @close="mappingTargetUpstream = ''"
+    @apply="onApplyMapping"
+  />
 </template>
 
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { errorKey, errorMessage } from '@/api/errors'
-import { createProvider, getProvider, MODEL_TYPES, OPENAI_PROTOCOLS, PROVIDER_REGIONS, PROVIDER_TIERS, updateProvider, type DiscoverModelsBody, type ProviderDraft, type ProviderItem } from '@/api/providers'
+import { createProvider, getProvider, MODEL_TYPES, OPENAI_PROTOCOLS, PROVIDER_REGIONS, PROVIDER_TIERS, updateProvider, type DiscoverModelsBody, type ProviderDraft, type ProviderItem, type ReasoningModelConfig } from '@/api/providers'
 import type { ApiError } from '@/api/types'
-import { GxButton, GxConfirmDialog, GxDrawer, GxInput, GxSelect, GxToggle, useToast } from '@/components/base'
+import { GxButton, GxConfirmDialog, GxDrawer, GxInput, GxSelect, GxToggle, GxTooltip, useToast } from '@/components/base'
 import { GxIcon } from '@/components/icons'
 import ConnectionTest from './ConnectionTest.vue'
 import DiscoverModels from './DiscoverModels.vue'
+import ReasoningMappingModal from './ReasoningMappingModal.vue'
+import { activeRuleCount, takesReasoningMapping } from './reasoningMapping'
 import {
   applyPreset,
   blankModel,
@@ -224,7 +282,30 @@ const errors = ref<FormErrors>({})
 const submitting = ref(false)
 const confirmDiscard = ref(false)
 const confirmLive = ref(false)
+const mappingTargetUpstream = ref('')
 let nameTouched = false
+
+const showReasoningCol = computed(() => takesReasoningMapping(platform.value, form.openai_protocol))
+
+function rowMappingCount(m: ModelRow): number {
+  const key = m.upstream.trim()
+  return key ? activeRuleCount(form.reasoning_mappings[key]) : 0
+}
+
+function openMappingModal(m: ModelRow): void {
+  const key = m.upstream.trim()
+  if (!key) return
+  mappingTargetUpstream.value = key
+}
+
+function onApplyMapping(cfg: ReasoningModelConfig | null): void {
+  const key = mappingTargetUpstream.value
+  if (key) {
+    if (cfg) form.reasoning_mappings[key] = cfg
+    else delete form.reasoning_mappings[key]
+  }
+  mappingTargetUpstream.value = ''
+}
 
 const title = computed(() => (current.value ? t('platform.providers.form.editTitle', { name: current.value.name }) : t('platform.providers.onboard.vendorTitle')))
 const platform = computed(() => vendorTarget(form, current.value).platform)
@@ -312,6 +393,15 @@ function onName(v: string): void {
 }
 
 function onUpstream(m: ModelRow, v: string): void {
+  const prev = m.upstream.trim()
+  const next = v.trim()
+  if (prev && next && prev !== next && form.reasoning_mappings[prev] && !form.reasoning_mappings[next]) {
+    const usedElsewhere = form.models.some((row) => row !== m && row.upstream.trim() === prev)
+    if (!usedElsewhere) {
+      form.reasoning_mappings[next] = form.reasoning_mappings[prev]
+      delete form.reasoning_mappings[prev]
+    }
+  }
   m.upstream = v
   if (!m.codeTouched) m.code = codeOf(v)
 }

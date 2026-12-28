@@ -70,7 +70,44 @@ interface Row {
 
 const VENDOR_RE = /^[a-z0-9-]{1,32}$/
 const SCHEDULE = ['priority', 'concurrency', 'load_factor', 'proxy_id']
-const CREDENTIAL_FIELDS = ['version', 'name', 'account_mode', 'openai_protocol', 'vendor', 'vendor_name', 'base_url', 'api_key', 'metrics_url', 'models']
+const CREDENTIAL_FIELDS = ['version', 'name', 'account_mode', 'openai_protocol', 'reasoning_mappings', 'vendor', 'vendor_name', 'base_url', 'api_key', 'metrics_url', 'models']
+const REASONING_PLATFORMS = ['openai', 'anthropic', 'kimi', 'zhipu', 'deepseek', 'minimax']
+
+function supportsReasoningMapping(platform: string, protocol: string): boolean {
+  return REASONING_PLATFORMS.includes(platform) && !(platform === 'openai' && protocol === 'passthrough')
+}
+
+function pruneReasoningMappings(raw: unknown): Record<string, unknown> | undefined {
+  if (!isObject(raw)) return undefined
+  const out: Record<string, unknown> = {}
+  for (const [model, cfg] of Object.entries(raw)) {
+    const key = model.trim()
+    if (!key || !isObject(cfg) || !isObject(cfg.rules)) continue
+    const rules: Record<string, unknown> = {}
+    for (const [cond, r] of Object.entries(cfg.rules)) {
+      if (!isObject(r) || typeof r.mode !== 'string' || r.mode === 'default' || !r.mode) continue
+      rules[cond] = r.mode === 'strip' ? { mode: 'strip' } : { mode: 'replace', params: Array.isArray(r.params) ? r.params : [] }
+    }
+    if (Object.keys(rules).length > 0) out[key] = { schema_version: 1, rules }
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
+function withReasoningMappings(
+  extra: Record<string, unknown>,
+  platform: string,
+  protocol: string,
+  raw: unknown
+): Record<string, unknown> {
+  const out = { ...extra }
+  const pruned = pruneReasoningMappings(raw)
+  if (!supportsReasoningMapping(platform, protocol) || !pruned) {
+    delete out.reasoning_mappings
+  } else {
+    out.reasoning_mappings = pruned
+  }
+  return out
+}
 
 /** The models an upstream's list answers with, by platform (POST .../discover-models). */
 const DISCOVERED: Record<string, string[]> = {
@@ -275,6 +312,9 @@ function item(a: MockStoredAccount) {
       version: row.version,
       openai_protocol: protocolOf(a),
       fill_missing_user: a.extra.gatex_fill_missing_user === true,
+      ...(isObject(a.extra.reasoning_mappings) && Object.keys(a.extra.reasoning_mappings).length > 0
+        ? { reasoning_mappings: JSON.parse(JSON.stringify(a.extra.reasoning_mappings)) }
+        : {}),
       published_codes: { ...row.published },
       probe: probes.has(a.id) ? { ...probes.get(a.id)! } : null
     }
@@ -482,11 +522,20 @@ export function providerOnboardRoutes(ctx: ProvidersCtx): Record<string, Handler
       if (n.mode) credentials.account_mode = n.mode
       const protocol = n.protocol || (official(n.baseUrl) ? 'responses' : 'chat_completions')
       if (platform === 'openai') withProtocolCreds(credentials, protocol)
+      const prunedMappings = pruneReasoningMappings(b.reasoning_mappings)
+      if (prunedMappings) {
+        if (!supportsReasoningMapping(platform, protocol)) invalid('reasoning_mappings', 'only for supported non-passthrough platforms')
+        const chatUpstreams = new Set(n.models.filter((x) => x.model_type === 'chat').map((x) => x.upstream))
+        for (const k of Object.keys(prunedMappings)) {
+          if (!chatUpstreams.has(k)) invalid('reasoning_mappings', `unknown or non-chat upstream model ${k}`)
+        }
+      }
+      const baseExtra = platform === 'openai' ? withFillMissingUser(openAIExtra({}, n.baseUrl, protocol), protocol, b.fill_missing_user === true) : {}
       const a = mockAccountStore.create({
         name: n.name,
         platform,
         credentials,
-        extra: platform === 'openai' ? withFillMissingUser(openAIExtra({}, n.baseUrl, protocol), protocol, b.fill_missing_user === true) : {},
+        extra: withReasoningMappings(baseExtra, platform, protocol, prunedMappings),
         concurrency: n.sched.concurrency ?? 3,
         priority: n.sched.priority ?? 1,
         load_factor: n.sched.load_factor ? n.sched.load_factor : null
@@ -582,12 +631,25 @@ export function providerOnboardRoutes(ctx: ProvidersCtx): Record<string, Handler
       const credentials: Record<string, unknown> = { ...a.credentials, model_mapping: m, base_url: n.baseUrl }
       if (n.apiKey) credentials.api_key = n.apiKey
       if (n.mode) credentials.account_mode = n.mode
+      const effectiveProtocol = a.platform === 'openai' ? n.protocol || protocolOf(a) : ''
       if (a.platform === 'openai') {
-        const protocol = n.protocol || protocolOf(a)
-        if (protocol !== protocolOf(a) || official(str(a.credentials.base_url)) !== official(n.baseUrl)) a.extra = openAIExtra(a.extra, n.baseUrl, protocol)
+        if (effectiveProtocol !== protocolOf(a) || official(str(a.credentials.base_url)) !== official(n.baseUrl)) a.extra = openAIExtra(a.extra, n.baseUrl, effectiveProtocol)
         // fill_missing_user absent keeps the stored switch.
-        a.extra = withFillMissingUser(a.extra, protocol, typeof b.fill_missing_user === 'boolean' ? b.fill_missing_user : a.extra.gatex_fill_missing_user === true)
-        withProtocolCreds(credentials, protocol)
+        a.extra = withFillMissingUser(a.extra, effectiveProtocol, typeof b.fill_missing_user === 'boolean' ? b.fill_missing_user : a.extra.gatex_fill_missing_user === true)
+        withProtocolCreds(credentials, effectiveProtocol)
+      }
+      if (b.reasoning_mappings !== undefined) {
+        const prunedMappings = pruneReasoningMappings(b.reasoning_mappings)
+        if (prunedMappings) {
+          if (!supportsReasoningMapping(a.platform, effectiveProtocol)) invalid('reasoning_mappings', 'only for supported non-passthrough platforms')
+          const chatUpstreams = new Set(n.models.filter((x) => x.model_type === 'chat').map((x) => x.upstream))
+          for (const k of Object.keys(prunedMappings)) {
+            if (!chatUpstreams.has(k)) invalid('reasoning_mappings', `unknown or non-chat upstream model ${k}`)
+          }
+        }
+        a.extra = withReasoningMappings(a.extra, a.platform, effectiveProtocol, prunedMappings)
+      } else if (a.platform === 'openai' && effectiveProtocol === 'passthrough') {
+        a.extra = withReasoningMappings(a.extra, a.platform, effectiveProtocol, undefined)
       }
       a.credentials = credentials
       a.name = n.name
