@@ -2,7 +2,8 @@
 // periodic scheduler. It is a deep module: business packages never import River
 // and never see its types.
 //
-// Boundary rules (enforced by review and by depguard):
+// Boundary rules (enforced by review; a depguard rule for this package is a
+// follow-up, .golangci.yml has none yet):
 //   - Only river_bridge.go imports github.com/riverqueue/river*.
 //   - This package never imports a GateX business package. Business code
 //     registers plain handlers (func(context.Context, Window) error) and plain
