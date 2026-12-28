@@ -226,6 +226,13 @@ describe('业务用量看板 · 地址回放 (§8.2-10)', () => {
     expect(writeBoardState({ ...s, subtree: true })).not.toHaveProperty('subtree')
   })
 
+  it('地址里的数据透视 Tab 被重放并写回 (#154)', () => {
+    const s = readBoardState({ tab: 'pivot', period: 'month', date: '2026-10-03' }, OPTS)
+    expect(s.tab).toBe('pivot')
+    expect(writeBoardState(s)).toMatchObject({ tab: 'pivot' })
+    expect(readBoardState(writeBoardState(s), OPTS).tab).toBe('pivot')
+  })
+
   it('never puts a team administrator on the platform, and drops what it cannot read', () => {
     expect(readBoardState({ scope: 'platform' }, { ...OPTS, platform: false }).scope).toBe('team')
     expect(

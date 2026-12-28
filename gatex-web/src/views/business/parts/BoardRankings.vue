@@ -11,7 +11,7 @@
       </div>
     </div>
 
-    <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-2">
+    <div v-if="tab !== 'pivot'" class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-2">
       <div class="flex flex-wrap items-center gap-3">
         <Segmented v-if="tab === 'dept'" :model-value="deptSort" :options="deptSortOptions" :label="t('businessBoard.rankings.tab.dept')" data-test="dept-sort" @update:model-value="setDeptSort" />
         <Segmented v-else-if="tab === 'key'" :model-value="keyMode" :options="keyModeOptions" :label="t('businessBoard.rankings.tab.key')" data-test="key-mode" @update:model-value="setKeyMode" />
@@ -25,7 +25,10 @@
     </div>
 
     <div class="px-4 pb-4">
-      <GxAlert v-if="error" type="error" data-test="rankings-error">
+      <!-- 数据透视 reads its own levels; the rankings' three panels are not its question. -->
+      <BoardPivotTree v-if="tab === 'pivot'" :window="window" :scope="scope" :mask="mask" :q="q" :cost-visible="costVisible" />
+
+      <GxAlert v-else-if="error" type="error" data-test="rankings-error">
         <span class="text-fg">{{ error }}</span>
         <template #action><GxButton size="sm" @click="emit('retry')">{{ t('businessBoard.error.retry') }}</GxButton></template>
       </GxAlert>
@@ -158,18 +161,22 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { BusinessDeptRow, BusinessKeyRow, BusinessRankings, BusinessUserRow } from '@/api/businessBoard'
+import type { BusinessDeptRow, BusinessKeyRow, BusinessRankings, BusinessScope, BusinessUserRow, BusinessWindowParams } from '@/api/businessBoard'
 import { GxAlert, GxButton, GxEmpty, GxSearchInput, GxSkeleton, GxTag } from '@/components/base'
 import { StackedBar } from '@/components/charts'
 import { SERIES_CLASSES } from '@/components/charts/scale'
 import { formatCompact, formatHitRate, formatMoney, formatNumber, Segmented } from '@/components/house'
 import KeyAppCell from '@/views/keys/KeyAppCell.vue'
 import { DASH, maskDisplayName, maskEmail, type BoardDeptSort, type BoardKeyMode, type BoardScale, type BoardTab } from '../businessBoardState'
+import BoardPivotTree from './BoardPivotTree.vue'
 
 const props = defineProps<{
   data: BusinessRankings | null
   loading: boolean
   error: string
+  /** The window and scope the 数据透视 tab reads its levels with (the page owns them). */
+  window: BusinessWindowParams
+  scope: BusinessScope
   /** The window's calls (§6.3): 0 shows one empty sentence (except 低渗透, which lists the staffed departments at 0%). */
   requests: number | null
   tab: BoardTab
@@ -219,7 +226,8 @@ const setScale = (v: BoardScale): void => emit('update:scale', v)
 const tabOptions = computed(() => [
   { value: 'dept' as BoardTab, label: t('businessBoard.rankings.tab.dept') },
   { value: 'key' as BoardTab, label: t('businessBoard.rankings.tab.key') },
-  { value: 'user' as BoardTab, label: t('businessBoard.rankings.tab.user') }
+  { value: 'user' as BoardTab, label: t('businessBoard.rankings.tab.user') },
+  { value: 'pivot' as BoardTab, label: t('businessBoard.rankings.tab.pivot') }
 ])
 const deptSortOptions = computed(() => [
   { value: 'tokens' as BoardDeptSort, label: t('businessBoard.rankings.deptSort.tokens') },

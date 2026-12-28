@@ -21,7 +21,7 @@ export const BOARD_MAX_DAYS = 93
 
 export const BOARD_PERIODS = ['month', 'week', 'custom'] as const
 export type BoardPeriod = (typeof BOARD_PERIODS)[number]
-export const BOARD_TABS = ['dept', 'key', 'user'] as const
+export const BOARD_TABS = ['dept', 'key', 'user', 'pivot'] as const
 export type BoardTab = (typeof BOARD_TABS)[number]
 export const BOARD_DEPT_SORTS = ['tokens', 'low_penetration'] as const
 export type BoardDeptSort = (typeof BOARD_DEPT_SORTS)[number]

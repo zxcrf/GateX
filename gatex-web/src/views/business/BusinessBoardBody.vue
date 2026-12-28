@@ -49,6 +49,8 @@
       :data="rankings.data"
       :loading="rankings.loading"
       :error="rankings.error"
+      :window="window"
+      :scope="scope"
       :requests="requests"
       :tab="state.tab"
       :dept-sort="state.deptSort"

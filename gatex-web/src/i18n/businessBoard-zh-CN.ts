@@ -94,7 +94,7 @@ export default {
   },
 
   rankings: {
-    tab: { dept: '部门排行', key: '应用 / API Key 排行', user: '活跃用户排行' },
+    tab: { dept: '部门排行', key: '应用 / API Key 排行', user: '活跃用户排行', pivot: '数据透视' },
     deptSort: { tokens: '高消耗', lowPenetration: '低渗透待推广' },
     keyMode: { key: '按单个 API Key', app: '按应用合并' },
     scale: { sqrt: '均衡缩放', linear: '线性缩放' },
@@ -113,6 +113,33 @@ export default {
     editApp: '编辑应用名称',
     editHint: '复用现有应用名字段（最长 64 字），保存后排行榜立即更新',
     saved: '已保存应用名'
+  },
+
+  /** 数据透视 (#154): 快捷预设、5 维编排器、按层懒展开的树形表与导出。 */
+  pivot: {
+    presetLabel: '快捷预设',
+    preset: {
+      deptUserModel: '部门 → 用户 → 模型',
+      modelDeptUser: '模型 → 部门 → 用户',
+      deptKeyDay: '部门 → API Key → 日',
+      dayDeptModel: '日 → 部门 → 模型',
+      custom: '自定义层级'
+    },
+    dim: { dept: '部门', user: '用户', api_key: 'API Key', model: '模型', day: '时间（日）' },
+    add: '添加维度',
+    addHint: '最多 4 层，至少 1 层',
+    remove: '移除该维度',
+    up: '上移',
+    down: '下移',
+    expand: '展开下一层',
+    collapse: '收起',
+    empty: '当前范围与周期内暂无透视数据',
+    emptyChildren: '该节点下无更细数据',
+    truncated: '本层展示前 {shown} / 共 {total}',
+    total: '合计',
+    export: '导出当前透视',
+    retry: '重试',
+    col: { name: '名称', sub: '辅助信息', owner: '负责人', activeUsers: '活跃人数' }
   },
 
   col: {
@@ -190,6 +217,9 @@ export default {
     staffed: '在编',
     fallback: '历史兜底',
     people: '{n} 人',
-    teams: '{n} 个部门'
+    teams: '{n} 个部门',
+    pivotFilename: '业务用量透视-{start}至{end}-{dims}.csv',
+    pivotTitle: '业务用量透视 · {dims}',
+    pivotHead: { level: '层级', dim: '维度', name: '名称', sub: '辅助信息', owner: '负责人', requests: '调用次数', tokens: 'Token 总量', share: 'Token 占比', reuse: '输入复用率', avg: '单次均耗', active: '活跃人数', cost: '费用' }
   }
 }
