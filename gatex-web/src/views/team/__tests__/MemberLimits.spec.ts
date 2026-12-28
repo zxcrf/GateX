@@ -16,7 +16,7 @@ let cap: ReturnType<typeof captureRequests>
 let con: ReturnType<typeof spyConsole>
 
 const rows = () => $$('[data-test=members-table] tbody tr').filter((r) => r.querySelector('td') && !r.querySelector('.gx-skeleton') && !r.querySelector('[data-test^=list-]'))
-const rowOf = (email: string) => rows().find((r) => r.querySelector('td')!.textContent === email)!
+const rowOf = (email: string) => rows().find((r) => r.querySelector('[data-test=member-email]')?.textContent === email)!
 const more = (email: string) => rowOf(email).querySelector('[data-test=row-more]')!
 const limitsItem = async (email: string) => menuItem(more(email), '限额')
 const reads = () => cap.calls.filter((c) => c.method === 'GET' && /^\/gatex\/team\/members\/\d+\/limits$/.test(c.url))

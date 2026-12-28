@@ -117,6 +117,8 @@ type memberViewDTO struct {
 	// the latter also when the person, the team or an ancestor is what is off).
 	DisplayStatus string  `json:"display_status"`
 	Balance       float64 `json:"balance"`
+	Concurrency   int     `json:"concurrency"`
+	RPMLimit      int     `json:"rpm_limit"`
 }
 
 // displayStatus: a removed row is "removed" whatever its upstream row must be.
@@ -129,7 +131,7 @@ func displayStatus(v teamsvc.MemberView) string {
 
 func toMemberView(v teamsvc.MemberView) memberViewDTO {
 	return memberViewDTO{memberDTO: toMember(v.Member), Person: toPerson(v.Person), Team: toTeam(v.Team), EffectiveStatus: v.EffectiveStatus,
-		DisplayStatus: displayStatus(v), Balance: v.Balance}
+		DisplayStatus: displayStatus(v), Balance: v.Balance, Concurrency: v.Concurrency, RPMLimit: v.RPMLimit}
 }
 
 type createMemberResp struct {

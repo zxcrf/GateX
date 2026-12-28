@@ -2,7 +2,9 @@
 import type { AxiosResponse } from 'axios'
 import { http } from './http'
 import type {
+  ActiveKeyBrief,
   ApiWarning,
+  BatchResult,
   CreateMemberResult,
   GrantResult,
   GroupOption,
@@ -11,10 +13,12 @@ import type {
   MemberRole,
   MemberStatus,
   MemberView,
+  MovePrecheckResult,
   PaginatedResponse,
   PatchTeamResult,
   PurgeReport,
   RemoveResult,
+  RolePolicy,
   TeamGroup,
   TeamListItem,
   TeamNode,
@@ -126,6 +130,66 @@ export async function forceLogoutMember(id: number): Promise<void> {
 
 export async function memberKeys(id: number, p: { page?: number; page_size?: number }, signal?: AbortSignal): Promise<PaginatedResponse<MemberKey>> {
   return (await http.get<PaginatedResponse<MemberKey>>(`${T}/members/${id}/keys`, { params: p, signal })).data
+}
+
+/* ---- batch operations & member move ---- */
+
+export async function precheckMoveMembers(
+  body: { member_ids: number[]; target_team_id: number; role_policy?: RolePolicy },
+  signal?: AbortSignal
+): Promise<MovePrecheckResult> {
+  return (await http.post<MovePrecheckResult>(`${T}/members/batch-move/precheck`, body, { signal })).data
+}
+
+export async function moveMember(
+  id: number,
+  body: { target_team_id: number; role_policy?: RolePolicy }
+): Promise<Outcome<MemberView>> {
+  return outcome(await http.post<MemberView>(`${T}/members/${id}/move`, body))
+}
+
+export async function batchMoveMembers(body: {
+  member_ids: number[]
+  target_team_id: number
+  role_policy?: RolePolicy
+}): Promise<BatchResult> {
+  return (await http.post<BatchResult>(`${T}/members/batch-move`, body)).data
+}
+
+export async function batchMintMembers(
+  body: { member_ids: number[]; amount: number; notes: string },
+  idempotencyKey: string
+): Promise<BatchResult> {
+  return (await http.post<BatchResult>('/gatex/admin/members/batch-mint', body, { headers: { 'Idempotency-Key': idempotencyKey } })).data
+}
+
+export async function batchTransferMembers(
+  body: { member_ids: number[]; amount: number; notes: string },
+  idempotencyKey: string
+): Promise<BatchResult> {
+  return (await http.post<BatchResult>(`${T}/members/batch-transfer`, body, { headers: { 'Idempotency-Key': idempotencyKey } })).data
+}
+
+export async function batchSetMemberLimits(body: {
+  member_ids: number[]
+  concurrency?: number
+  rpm_limit?: number
+}): Promise<BatchResult> {
+  return (await http.post<BatchResult>(`${T}/members/batch-limits`, body)).data
+}
+
+export async function batchSetMemberStatus(body: {
+  member_ids: number[]
+  status: 'active' | 'disabled'
+}): Promise<BatchResult> {
+  return (await http.post<BatchResult>(`${T}/members/batch-status`, body)).data
+}
+
+export async function getMembersActiveKeys(
+  memberIds: number[],
+  signal?: AbortSignal
+): Promise<Record<string, ActiveKeyBrief[]>> {
+  return (await http.post<Record<string, ActiveKeyBrief[]>>(`${T}/members/active-keys`, { member_ids: memberIds }, { signal })).data
 }
 
 /* ---- balance ---- */

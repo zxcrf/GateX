@@ -66,7 +66,7 @@ describe('transfer history parties are native user ids (review 1)', () => {
       await api.transferBalance(4, { amount: 1, direction: 'reclaim' }, 'v2')
     })
     await waitFor(() => rows('tbody tr').length === 4)
-    const row = rows('tbody tr').find((r) => r.querySelector('td')!.textContent === 'bob@gatex.dev')!
+    const row = rows('tbody tr').find((r) => r.querySelector('[data-test=member-email]')?.textContent === 'bob@gatex.dev')!
     click(await menuItem(row.querySelector('[data-test=row-more]')!, '调拨记录'))
     await waitFor(() => rows('.drawer-panel tbody tr').length === 2)
     const text = rows('.drawer-panel tbody tr').map((r) => [...r.querySelectorAll('td')].map((c) => c.textContent!.trim()).slice(1, 5))
@@ -177,7 +177,7 @@ describe('balance / mint gating (review 3)', () => {
     await mountView(MembersView, '/team/members', 'admin@gatex.dev', 0, '/team/members?team=4&status=all')
     await waitFor(() => rows('tbody tr').length === 1)
     const erin = rows('tbody tr')[0]
-    expect(erin.querySelector('td')!.textContent).toBe('erin@gatex.dev')
+    expect(erin.querySelector('[data-test=member-email]')!.textContent).toBe('erin@gatex.dev')
     click(erin.querySelector('[data-test=row-more]'))
     await waitFor(() => $$('[role=menuitem]').length > 0)
     const item = (label: string) => $$('[role=menuitem]').find((e) => e.querySelector('.truncate')!.textContent!.trim() === label)!
@@ -194,7 +194,7 @@ describe('balance / mint gating (review 3)', () => {
   it('active members can be targeted; a removed member says so', async () => {
     await mountView(MembersView, '/team/members', 'admin@gatex.dev', 0, '/team/members?team=3&status=all')
     await waitFor(() => rows('tbody tr').length >= 3)
-    const frank = rows('tbody tr').find((r) => r.querySelector('td')!.textContent === 'frank@gatex.dev')!
+    const frank = rows('tbody tr').find((r) => r.querySelector('[data-test=member-email]')?.textContent === 'frank@gatex.dev')!
     click(frank.querySelector('[data-test=row-more]'))
     await waitFor(() => $$('[role=menuitem]').length > 0)
     expect($$('[role=menuitem]').find((e) => e.textContent!.includes('额度调拨'))!.textContent).toContain('该成员已被移除')
@@ -203,7 +203,7 @@ describe('balance / mint gating (review 3)', () => {
 
 describe('indeterminate balance failures keep the idempotency key (review 6)', () => {
   const open = async (email: string) => {
-    const row = rows('tbody tr').find((r) => r.querySelector('td')!.textContent === email)!
+    const row = rows('tbody tr').find((r) => r.querySelector('[data-test=member-email]')?.textContent === email)!
     click(await menuItem(row.querySelector('[data-test=row-more]')!, '额度调拨'))
     await waitFor(() => !!$('#balance-amount'))
   }
