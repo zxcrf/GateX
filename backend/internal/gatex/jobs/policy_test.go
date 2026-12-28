@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"context"
+	"math"
 	"regexp"
 	"testing"
 	"time"
@@ -343,6 +344,16 @@ func TestScheduleUpdateValidate(t *testing.T) {
 		{"empty_queue", ScheduleUpdate{Queue: pointerTo("  ")}},
 		{"unregistered_queue", ScheduleUpdate{Queue: pointerTo("bulkhead-nobody-works")}},
 		{"empty_timezone", ScheduleUpdate{Timezone: pointerTo("  ")}},
+		{"container_local_timezone", ScheduleUpdate{Timezone: pointerTo("Local")}},
+		{"lowercase_local_timezone", ScheduleUpdate{Timezone: pointerTo("local")}},
+		// The gatex_job_schedules columns are PostgreSQL INTEGER: anything above
+		// math.MaxInt32 seconds would be refused by the database (a 500) or
+		// silently overflow time.Duration.
+		{"huge_period", ScheduleUpdate{Every: pointerTo(time.Duration(math.MaxInt32+1) * time.Second)}},
+		{"huge_grace", ScheduleUpdate{MisfireGrace: pointerTo(time.Duration(math.MaxInt32+1) * time.Second)}},
+		{"huge_catchup_age", ScheduleUpdate{MaxCatchupAge: pointerTo(time.Duration(math.MaxInt32+1) * time.Second)}},
+		{"huge_timeout", ScheduleUpdate{Timeout: pointerTo(time.Duration(math.MaxInt32+1) * time.Second)}},
+		{"huge_catchup_windows", ScheduleUpdate{MaxCatchupWindows: pointerTo(int(math.MaxInt32) + 1)}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

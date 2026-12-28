@@ -136,10 +136,10 @@ func (s *Service) Backfill(ctx context.Context, id string, start, end time.Time,
 		return 0, ErrDisabled
 	}
 	if !order.Valid() {
-		return 0, errors.New("jobs: unknown backfill order " + string(order))
+		return 0, fmt.Errorf("%w: unknown backfill order %s", ErrInvalidArgument, order)
 	}
 	if !end.After(start) {
-		return 0, errors.New("jobs: backfill end must be after start")
+		return 0, fmt.Errorf("%w: backfill end must be after start", ErrInvalidArgument)
 	}
 	s.mu.Lock()
 	b := s.bridge
@@ -165,7 +165,7 @@ func (s *Service) Backfill(ctx context.Context, id string, start, end time.Time,
 		}
 		cur = next
 		if len(windows) >= 100000 {
-			return 0, errors.New("jobs: backfill range is too large")
+			return 0, fmt.Errorf("%w: backfill range is too large", ErrInvalidArgument)
 		}
 	}
 	if len(windows) == 0 {
@@ -334,6 +334,11 @@ func (s *Service) RetryBlocked(ctx context.Context, scheduleID string) (int64, e
 	if b == nil {
 		return 0, ErrNotStarted
 	}
+	// An unknown schedule is a not-found, like every other schedule endpoint;
+	// only a known schedule can be out of windows to retry.
+	if _, err := s.store.Get(ctx, scheduleID); err != nil {
+		return 0, err
+	}
 	// A blocked chain comes from either a dead letter or a cancelled window, so
 	// the operator's "retry the blocked schedule" action has to see both.
 	jobs, err := b.scheduleJobs(ctx, scheduleID, []string{"discarded", "cancelled"}, 50)
@@ -341,7 +346,7 @@ func (s *Service) RetryBlocked(ctx context.Context, scheduleID string) (int64, e
 		return 0, err
 	}
 	if len(jobs) == 0 {
-		return 0, fmt.Errorf("jobs: schedule %s has no discarded or cancelled window to retry", scheduleID)
+		return 0, fmt.Errorf("%w: schedule %s has no discarded or cancelled window to retry", ErrJobNotRetryable, scheduleID)
 	}
 	sort.Slice(jobs, func(i, j int) bool { return jobs[i].ID > jobs[j].ID })
 	jobID := jobs[0].ID

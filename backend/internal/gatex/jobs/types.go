@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"math"
 	"strings"
 	"time"
 )
@@ -334,6 +335,13 @@ var (
 	ErrNotStarted = errors.New("jobs: the job queue is not started")
 	// ErrUnknownSchedule is returned for an ID that is not declared.
 	ErrUnknownSchedule = errors.New("jobs: unknown schedule")
+	// ErrJobNotFound is returned for a River job ID that does not exist.
+	ErrJobNotFound = errors.New("jobs: unknown job")
+	// ErrInvalidArgument is returned for a caller-supplied value the operation
+	// surface refuses before or instead of persisting it (an undecodable list
+	// cursor, a backfill range that cannot be replayed, a schedule override that
+	// fails Validate). The HTTP layer maps it to 400.
+	ErrInvalidArgument = errors.New("jobs: invalid argument")
 	// ErrJobNotRetryable is returned when a job cannot be made runnable again
 	// (it is still running, so its cancellation has not been finalized).
 	ErrJobNotRetryable = errors.New("jobs: job is not retryable")
@@ -445,6 +453,9 @@ func (u ScheduleUpdate) Validate(queueRegistered func(string) bool) error {
 	if u.Every != nil && *u.Every < time.Second {
 		return fmt.Errorf("jobs: update period %s is below the one-second resolution of interval schedules", *u.Every)
 	}
+	if u.Every != nil && *u.Every/time.Second > math.MaxInt32 {
+		return fmt.Errorf("jobs: update period %s exceeds the maximum of %d seconds", *u.Every, math.MaxInt32)
+	}
 	if u.Cron != nil {
 		if strings.TrimSpace(*u.Cron) == "" {
 			return errors.New("jobs: update cron expression is empty")
@@ -461,6 +472,11 @@ func (u ScheduleUpdate) Validate(queueRegistered func(string) bool) error {
 		if zone == "" {
 			return errors.New("jobs: update timezone is empty")
 		}
+		// Same rule as httpapi's namedLocation: "Local" resolves to whatever
+		// zone the container happens to have, so it is never a stable schedule.
+		if strings.EqualFold(zone, "Local") {
+			return errors.New("jobs: update timezone must be an IANA zone, not Local")
+		}
 		if _, err := time.LoadLocation(zone); err != nil {
 			return errors.New("jobs: update has an unknown timezone " + zone)
 		}
@@ -471,14 +487,26 @@ func (u ScheduleUpdate) Validate(queueRegistered func(string) bool) error {
 	if u.MisfireGrace != nil && *u.MisfireGrace < 0 {
 		return errors.New("jobs: update has a negative MisfireGrace")
 	}
+	if u.MisfireGrace != nil && *u.MisfireGrace/time.Second > math.MaxInt32 {
+		return fmt.Errorf("jobs: update MisfireGrace exceeds the maximum of %d seconds", math.MaxInt32)
+	}
 	if u.MaxCatchupWindows != nil && *u.MaxCatchupWindows < 1 {
 		return errors.New("jobs: update needs at least one catch-up window")
+	}
+	if u.MaxCatchupWindows != nil && int64(*u.MaxCatchupWindows) > math.MaxInt32 {
+		return fmt.Errorf("jobs: update MaxCatchupWindows exceeds the maximum of %d", math.MaxInt32)
 	}
 	if u.MaxCatchupAge != nil && *u.MaxCatchupAge < 0 {
 		return errors.New("jobs: update has a negative MaxCatchupAge")
 	}
+	if u.MaxCatchupAge != nil && *u.MaxCatchupAge/time.Second > math.MaxInt32 {
+		return fmt.Errorf("jobs: update MaxCatchupAge exceeds the maximum of %d seconds", math.MaxInt32)
+	}
 	if u.Timeout != nil && *u.Timeout < time.Second {
 		return errors.New("jobs: update timeout must be at least one second")
+	}
+	if u.Timeout != nil && *u.Timeout/time.Second > math.MaxInt32 {
+		return fmt.Errorf("jobs: update timeout exceeds the maximum of %d seconds", math.MaxInt32)
 	}
 	if u.Queue != nil {
 		name := strings.TrimSpace(*u.Queue)

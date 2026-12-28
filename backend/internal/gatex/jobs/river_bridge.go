@@ -467,7 +467,7 @@ func (b *bridge) listJobs(ctx context.Context, filter JobFilter) (JobPage, error
 	if filter.After != "" {
 		var cursor river.JobListCursor
 		if err := cursor.UnmarshalText([]byte(filter.After)); err != nil {
-			return JobPage{}, fmt.Errorf("jobs: decode job list cursor: %w", err)
+			return JobPage{}, fmt.Errorf("%w: decode job list cursor: %v", ErrInvalidArgument, err)
 		}
 		params = params.After(&cursor)
 	}
@@ -536,7 +536,7 @@ func (b *bridge) windowJob(ctx context.Context, id int64) (scheduleWindowArgs, s
 	var args scheduleWindowArgs
 	job, err := b.client.JobGet(ctx, id)
 	if err != nil {
-		return args, "", false, fmt.Errorf("jobs: get job %d: %w", id, err)
+		return args, "", false, jobGetError(err, id)
 	}
 	state := string(job.State)
 	if job.Kind != KindScheduleWindow {
@@ -555,30 +555,50 @@ func (b *bridge) windowJob(ctx context.Context, id int64) (scheduleWindowArgs, s
 func (b *bridge) retryJob(ctx context.Context, id int64) (string, error) {
 	job, err := b.client.JobRetry(ctx, id)
 	if err != nil {
-		return "", fmt.Errorf("jobs: retry job %d: %w", id, err)
+		return "", jobGetError(fmt.Errorf("jobs: retry job %d: %w", id, err), id)
 	}
 	return string(job.State), nil
 }
 
 func (b *bridge) cancelJob(ctx context.Context, id int64) error {
 	if _, err := b.client.JobCancel(ctx, id); err != nil {
-		return fmt.Errorf("jobs: cancel job %d: %w", id, err)
+		return jobGetError(fmt.Errorf("jobs: cancel job %d: %w", id, err), id)
 	}
 	return nil
 }
 
+// jobGetError reports a missing River job as ErrJobNotFound so the operation
+// surface can answer 404 instead of a generic failure.
+func jobGetError(err error, id int64) error {
+	if errors.Is(err, rivertype.ErrNotFound) {
+		return fmt.Errorf("%w: job %d", ErrJobNotFound, id)
+	}
+	return err
+}
+
 func (b *bridge) pauseQueue(ctx context.Context, name string) error {
 	if err := b.client.QueuePause(ctx, name, nil); err != nil {
-		return fmt.Errorf("jobs: pause queue %s: %w", name, err)
+		return queueOpError(fmt.Errorf("jobs: pause queue %s: %w", name, err))
 	}
 	return nil
 }
 
 func (b *bridge) resumeQueue(ctx context.Context, name string) error {
 	if err := b.client.QueueResume(ctx, name, nil); err != nil {
-		return fmt.Errorf("jobs: resume queue %s: %w", name, err)
+		return queueOpError(fmt.Errorf("jobs: resume queue %s: %w", name, err))
 	}
 	return nil
+}
+
+// queueOpError reports a bulkhead River has no row for as "not started": the
+// client only creates river_queue rows when it starts its workers, so pausing a
+// bulkhead on an insert-only replica (or before any client started) is a 503,
+// not a 500.
+func queueOpError(err error) error {
+	if errors.Is(err, rivertype.ErrNotFound) {
+		return fmt.Errorf("%w: the queue has not been created yet", ErrNotStarted)
+	}
+	return err
 }
 
 // alertErrorHandler turns every failed attempt and panic into one structured
