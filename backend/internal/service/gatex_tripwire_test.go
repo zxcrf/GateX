@@ -529,6 +529,16 @@ func TestGatexTripwire_HookMarkerTable(t *testing.T) {
 		// Missing user message (gatex_fill_user.go): an account that asks for it gets an empty user
 		// message on a Chat Completions request that has none, before any protocol routing.
 		"internal/service/openai_gateway_chat_completions.go": 1,
+		// Reasoning alias normalization & per-model parameter mapping (gatex_reasoning.go).
+		"internal/handler/composite_platform.go":                       5,
+		"internal/service/openai_gateway_messages.go":                  1,
+		"internal/service/openai_gateway_messages_chat_fallback.go":    1,
+		"internal/service/openai_gateway_cc_pipeline.go":               1,
+		"internal/service/openai_gateway_forward.go":                   1,
+		"internal/service/openai_gateway_passthrough.go":               1,
+		"internal/service/openai_gateway_messages_anthropic_native.go": 1,
+		"internal/service/gateway_upstream_request.go":                 1,
+		"internal/service/gateway_anthropic_passthrough.go":            1,
 		// Automatic pauses (gatex_auto_pause.go): every pause the system sets by itself lasts at most
 		// 5 minutes; the call sites cap the deadline once so the runtime block, caches and logs agree
 		// with the stored one, and the administrator threshold writes are marked exempt.

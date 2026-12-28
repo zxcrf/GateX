@@ -134,12 +134,20 @@ func stampForwardRequestedReasoningEffort(result *service.ForwardResult, request
 }
 
 func applyOpenAIReasoningEffortPolicyForRequest(c *gin.Context, apiKey *service.APIKey, body []byte) ([]byte, bool, error) {
+	body, normalized := service.GatexNormalizeAndCaptureOpenAIReasoning(c, body) // GATEX-HOOK
 	bindRequestedReasoningEffort(c, body, strings.TrimSpace(gjson.GetBytes(body, "model").String()))
 	maxEffort, mappings, overLimit, ok := openAIReasoningEffortPolicyForRequest(c, apiKey)
 	if !ok {
-		return body, false, nil
+		return body, normalized, nil
 	}
-	return service.ApplyOpenAIReasoningEffortPolicy(body, maxEffort, mappings, overLimit)
+	next, changed, err := service.ApplyOpenAIReasoningEffortPolicy(body, maxEffort, mappings, overLimit)
+	if err != nil {
+		return nil, false, err
+	}
+	if changed {
+		service.GatexUpdateReasoningIntentAfterPolicy(c, next, "openai") // GATEX-HOOK
+	}
+	return next, normalized || changed, nil
 }
 
 func respondOpenAIReasoningEffortPolicyError(c *gin.Context, err error, write func(*gin.Context, int, string, string)) {
@@ -151,17 +159,26 @@ func respondOpenAIReasoningEffortPolicyError(c *gin.Context, err error, write fu
 }
 
 func applyAnthropicReasoningEffortPolicyForRequest(c *gin.Context, apiKey *service.APIKey, body []byte) ([]byte, bool, error) {
+	service.GatexCaptureMessagesReasoningIntent(c, body) // GATEX-HOOK
 	maxEffort, mappings, overLimit, ok := anthropicReasoningEffortPolicyForRequest(c, apiKey)
 	if !ok {
 		return body, false, nil
 	}
-	return service.ApplyReasoningEffortPolicy(body, maxEffort, mappings, overLimit)
+	next, changed, err := service.ApplyReasoningEffortPolicy(body, maxEffort, mappings, overLimit)
+	if err != nil {
+		return nil, false, err
+	}
+	if changed {
+		service.GatexUpdateReasoningIntentAfterPolicy(c, next, "messages") // GATEX-HOOK
+	}
+	return next, changed, nil
 }
 
 func bindOpenAIReasoningEffortPolicyForMessagesRequest(c *gin.Context, apiKey *service.APIKey, body []byte) {
 	if c == nil || c.Request == nil {
 		return
 	}
+	service.GatexCaptureMessagesReasoningIntent(c, body) // GATEX-HOOK
 	bindRequestedReasoningEffort(c, body, strings.TrimSpace(gjson.GetBytes(body, "model").String()))
 	isCNTarget := service.IsCNProvider(effectiveAPIKeyPlatform(c, apiKey))
 	if isCNTarget {

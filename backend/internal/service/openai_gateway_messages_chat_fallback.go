@@ -103,6 +103,7 @@ func (s *OpenAIGatewayService) forwardAnthropicViaRawChatCompletions(
 		}
 		if changed {
 			chatBody = policyBody
+			GatexUpdateReasoningIntentAfterPolicy(c, chatBody, "openai") // GATEX-HOOK
 		}
 	}
 	if err := validateGPT61CompatRequest(chatBody, upstreamModel); err != nil {
