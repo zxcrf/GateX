@@ -155,6 +155,18 @@ JOIN (SELECT id, user_id, row_number() OVER (ORDER BY id) AS rn FROM api_keys WH
 					_, err := e.svc.BusinessRankings(ctx, s.sc, w, usage.BusinessRankingsQuery{})
 					return err
 				},
+				"pivot-dept": func() error {
+					_, err := e.svc.BusinessPivotSnapshot(ctx, s.sc, w, usage.BusinessPivotQuery{Dims: []string{"dept", "user"}})
+					return err
+				},
+				"pivot-model": func() error {
+					_, err := e.svc.BusinessPivotSnapshot(ctx, s.sc, w, usage.BusinessPivotQuery{Dims: []string{"model", "user"}})
+					return err
+				},
+				"pivot-day": func() error {
+					_, err := e.svc.BusinessPivotSnapshot(ctx, s.sc, w, usage.BusinessPivotQuery{Dims: []string{"day", "model"}})
+					return err
+				},
 			} {
 				began := time.Now()
 				require.NoError(t, call(), "%s %dd %s", s.name, days, name)
@@ -270,5 +282,25 @@ GROUP BY ul.user_id`, wStart, now, "UTC", startDate, pq.Array(alphaNatives))
 		explain("team120-rankings-93d", `SELECT ul.user_id, COALESCE(ul.api_key_id, 0), ul.model, COUNT(*), `+tokenSum+`, `+costSum+`, `+mask0+`, `+mask1+`
 FROM usage_logs ul WHERE ul.created_at >= $1 AND ul.created_at < $2 AND ul.user_id = ANY($5::bigint[])
 GROUP BY ul.user_id, COALESCE(ul.api_key_id, 0), ul.model`, wStart, now, "UTC", startDate, pq.Array(alphaNatives))
+		// The tree pivot (#152): one level's GROUP BY (target dimension, user),
+		// the shape the handler reads. The dept level groups by user alone.
+		pivotSums := `COUNT(*),
+  COALESCE(SUM(ul.input_tokens), 0), COALESCE(SUM(ul.cache_creation_tokens), 0),
+  COALESCE(SUM(ul.cache_read_tokens), 0), COALESCE(SUM(ul.output_tokens), 0), ` + costSum
+		explain("platform-pivot-dept-93d", `SELECT '0', ul.user_id, `+pivotSums+`
+FROM usage_logs ul WHERE ul.created_at >= $1 AND ul.created_at < $2
+GROUP BY 1, 2`, wStart, now)
+		explain("platform-pivot-model-93d", `SELECT COALESCE(ul.model, ''), ul.user_id, `+pivotSums+`
+FROM usage_logs ul WHERE ul.created_at >= $1 AND ul.created_at < $2
+GROUP BY 1, 2`, wStart, now)
+		explain("platform-pivot-day-sums-93d", `SELECT ((ul.created_at AT TIME ZONE $3)::date)::text, `+pivotSums+`
+FROM usage_logs ul WHERE ul.created_at >= $1 AND ul.created_at < $2
+GROUP BY 1`, wStart, now, "UTC")
+		explain("platform-pivot-day-users-93d", `SELECT ((ul.created_at AT TIME ZONE $3)::date)::text, ul.user_id
+FROM usage_logs ul WHERE ul.created_at >= $1 AND ul.created_at < $2
+GROUP BY 1, 2`, wStart, now, "UTC")
+		explain("team120-pivot-model-93d", `SELECT COALESCE(ul.model, ''), ul.user_id, `+pivotSums+`
+FROM usage_logs ul WHERE ul.created_at >= $1 AND ul.created_at < $2 AND ul.user_id = ANY($3::bigint[])
+GROUP BY 1, 2`, wStart, now, pq.Array(alphaNatives))
 	}
 }
