@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"context"
+	"regexp"
 	"testing"
 	"time"
 
@@ -33,6 +34,8 @@ func ist(t *testing.T, value string) time.Time {
 	return parsed
 }
 
+func pointerTo[T any](v T) *T { return &v }
+
 func TestPlanDispatchSkipWithinGraceDispatchesOneWindow(t *testing.T) {
 	spec := ScheduleSpec{ID: "s", Kind: "k", Every: time.Hour, Catchup: CatchupSkip, MisfireGrace: time.Minute}
 	next := ist(t, "2026-01-01 00:00:00")
@@ -53,9 +56,40 @@ func TestPlanDispatchSkipPastGraceAdvancesWithoutDispatch(t *testing.T) {
 	row := testRow(t, spec)
 	row.NextRunAt = next
 
-	// 3h30m of downtime: windows 00,01,02,03 are due; the 00 window is past its
-	// grace, so everything is skipped and the next natural trigger is 04:00.
+	// 3h30m of downtime: windows 00,01,02,03 are due and the newest one (03:00)
+	// is already 30m past its 60s grace, so nothing is dispatched and the next
+	// natural trigger is 04:00.
 	plan, err := planDispatch(row, next.Add(3*time.Hour+30*time.Minute))
+	require.NoError(t, err)
+	require.Empty(t, plan.Windows)
+	require.Equal(t, next.Add(4*time.Hour), plan.NextRunAt)
+}
+
+// The grace belongs to the newest due window: a replica that comes back 5s after
+// the hour still runs the 03:00 window, even though the 00/01/02 windows are long
+// past their grace.
+func TestPlanDispatchSkipAfterLongDowntimeRunsNewestWindowInsideGrace(t *testing.T) {
+	spec := ScheduleSpec{ID: "s", Kind: "k", Every: time.Hour, Catchup: CatchupSkip, MisfireGrace: time.Minute}
+	next := ist(t, "2026-01-01 00:00:00")
+	row := testRow(t, spec)
+	row.NextRunAt = next
+
+	plan, err := planDispatch(row, next.Add(3*time.Hour+5*time.Second))
+	require.NoError(t, err)
+	require.Len(t, plan.Windows, 1)
+	require.Equal(t, next.Add(3*time.Hour), plan.Windows[0].Window.Start, "the newest due window, not the oldest")
+	require.Equal(t, next.Add(4*time.Hour), plan.Windows[0].Window.End)
+	require.Equal(t, next.Add(4*time.Hour), plan.NextRunAt)
+}
+
+func TestPlanDispatchSkipAfterLongDowntimeOutsideGraceStillSkips(t *testing.T) {
+	spec := ScheduleSpec{ID: "s", Kind: "k", Every: time.Hour, Catchup: CatchupSkip, MisfireGrace: time.Minute}
+	next := ist(t, "2026-01-01 00:00:00")
+	row := testRow(t, spec)
+	row.NextRunAt = next
+
+	// The newest due window started 5m ago: past the 60s grace, so skip it too.
+	plan, err := planDispatch(row, next.Add(3*time.Hour+5*time.Minute))
 	require.NoError(t, err)
 	require.Empty(t, plan.Windows)
 	require.Equal(t, next.Add(4*time.Hour), plan.NextRunAt)
@@ -140,13 +174,36 @@ func TestPlanDispatchOldestFirstMaxCatchupAgeSkipsWithWarning(t *testing.T) {
 	row := testRow(t, spec)
 	row.NextRunAt = next
 
-	// The first window ended 3h ago: too old, skip it (and the whole backlog)
-	// and record why.
+	// 3h of downtime with max_catchup_age=1h: every window that ended before
+	// 02:00 aged out (00:00..01:59, 119 windows); the replay must start at the
+	// oldest window that is still fresh instead of throwing the backlog away.
 	plan, err := planDispatch(row, next.Add(3*time.Hour))
+	require.NoError(t, err)
+	require.Len(t, plan.Windows, 1)
+	require.Equal(t, next.Add(119*time.Minute), plan.Windows[0].Window.Start)
+	require.Equal(t, next.Add(120*time.Minute), plan.NextRunAt, "the next window after the dispatched one")
+	require.Contains(t, plan.Warning, "max_catchup_age")
+	require.Contains(t, plan.Warning, "119 window(s)")
+	require.Contains(t, plan.Warning, "2026-01-01T00:00:00")
+	require.Contains(t, plan.Warning, "2026-01-01T01:58:00")
+}
+
+// A backlog deeper than the walk cap has no fresh window left to dispatch: the
+// chain must record why and wait for the next natural trigger instead of
+// dispatching a stale window or spinning.
+func TestPlanDispatchOldestFirstAllWindowsAgedOut(t *testing.T) {
+	spec := ScheduleSpec{ID: "s", Kind: "k", Every: time.Minute, Catchup: CatchupOldestFirst,
+		MaxCatchupAge: time.Hour}
+	next := ist(t, "2026-01-01 00:00:00")
+	row := testRow(t, spec)
+	row.NextRunAt = next
+
+	now := next.Add(2 * maxDueWindowsWalk * time.Minute)
+	plan, err := planDispatch(row, now)
 	require.NoError(t, err)
 	require.Empty(t, plan.Windows)
 	require.Contains(t, plan.Warning, "max_catchup_age")
-	require.Equal(t, next.Add(3*time.Hour+time.Minute), plan.NextRunAt)
+	require.True(t, plan.NextRunAt.After(now), "jumps to the next natural trigger, got %s", plan.NextRunAt)
 }
 
 func TestCadenceCronUsesAsiaShanghai(t *testing.T) {
@@ -244,4 +301,67 @@ func TestSyncDefaultsUsesOverridePreservingUpsert(t *testing.T) {
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	require.NoError(t, svc.SyncDefaults(context.Background()))
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// The override surface is what the operator API calls, so every illegal value
+// must be refused before it reaches PostgreSQL: the table CHECK constraints would
+// otherwise turn a typo into a 500.
+func TestScheduleUpdateValidate(t *testing.T) {
+	queues := map[string]struct{}{QueueDefault: {}, QueueMaintenance: {}, QueueCatchup: {}}
+	known := func(name string) bool { _, ok := queues[name]; return ok }
+
+	require.NoError(t, ScheduleUpdate{}.Validate(known), "an empty override is a no-op")
+
+	valid := ScheduleUpdate{
+		Enabled:           pointerTo(false),
+		Every:             pointerTo(time.Hour),
+		Timezone:          pointerTo(DefaultTimezone),
+		Catchup:           pointerTo(CatchupOldestFirst),
+		MisfireGrace:      pointerTo(2 * time.Minute),
+		MaxCatchupWindows: pointerTo(3),
+		MaxCatchupAge:     pointerTo(24 * time.Hour),
+		Timeout:           pointerTo(30 * time.Second),
+		Queue:             pointerTo(QueueCatchup),
+	}
+	require.NoError(t, valid.Validate(known))
+	require.NoError(t, ScheduleUpdate{Cron: pointerTo("*/5 * * * *")}.Validate(known))
+
+	cases := []struct {
+		name string
+		upd  ScheduleUpdate
+	}{
+		{"both_cadences", ScheduleUpdate{Every: pointerTo(time.Minute), Cron: pointerTo("* * * * *")}},
+		{"sub_second_period", ScheduleUpdate{Every: pointerTo(500 * time.Millisecond)}},
+		{"empty_cron", ScheduleUpdate{Cron: pointerTo("  ")}},
+		{"bad_cron", ScheduleUpdate{Cron: pointerTo("every hour")}},
+		{"bad_timezone", ScheduleUpdate{Timezone: pointerTo("Mars/Olympus")}},
+		{"bad_policy", ScheduleUpdate{Catchup: pointerTo(CatchupPolicy("sometimes"))}},
+		{"negative_grace", ScheduleUpdate{MisfireGrace: pointerTo(-time.Second)}},
+		{"zero_catchup_windows", ScheduleUpdate{MaxCatchupWindows: pointerTo(0)}},
+		{"negative_catchup_age", ScheduleUpdate{MaxCatchupAge: pointerTo(-time.Second)}},
+		{"sub_second_timeout", ScheduleUpdate{Timeout: pointerTo(200 * time.Millisecond)}},
+		{"empty_queue", ScheduleUpdate{Queue: pointerTo("  ")}},
+		{"unregistered_queue", ScheduleUpdate{Queue: pointerTo("bulkhead-nobody-works")}},
+		{"empty_timezone", ScheduleUpdate{Timezone: pointerTo("  ")}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Error(t, tc.upd.Validate(known))
+		})
+	}
+}
+
+// schedule tags must satisfy River's tag rule \A[\w][\w\-]+[\w]\z (and 255 chars)
+// while staying distinct for IDs that sanitize alike.
+func TestScheduleTagIsRiverSafeAndDistinct(t *testing.T) {
+	tagRE := regexp.MustCompile(`\A[\w][\w\-]+[\w]\z`)
+	for _, id := range []string{"usage.hourly", "usage-hourly", "a/b:c d", "", "x"} {
+		tag := ScheduleTag(id)
+		require.LessOrEqual(t, len(tag), 255, id)
+		require.Regexp(t, tagRE, tag, "id %q", id)
+		require.Equal(t, tag, ScheduleTag(id), "the tag is stable")
+	}
+	require.NotEqual(t, ScheduleTag("usage.hourly"), ScheduleTag("usage-hourly"),
+		"two ids that sanitize to the same base must not share jobs")
+	require.Contains(t, ScheduleTag("usage.hourly"), "usage-hourly")
 }

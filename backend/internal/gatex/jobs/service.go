@@ -133,7 +133,11 @@ type Service struct {
 	dispatchCancel context.CancelFunc
 	leader         atomic.Bool
 	started        atomic.Bool
-	stopOnce       sync.Once
+	// stopping is set at the entry of Stop. Only then is a context.Canceled
+	// handler error an interruption (River re-queues it without an attempt);
+	// any other cancellation is an operator cancel and must be recorded.
+	stopping atomic.Bool
+	stopOnce sync.Once
 }
 
 // New builds the container. It does not connect; Start does.
@@ -155,14 +159,28 @@ func New(db *sql.DB, opt Options) (*Service, error) {
 		}
 		seen[q.Name] = struct{}{}
 	}
-	return &Service{
+	svc := &Service{
 		db:        db,
 		opt:       opt,
 		log:       opt.Logger,
 		store:     NewStore(db),
 		schedules: make(map[string]registeredSchedule),
 		kinds:     make(map[string]struct{}),
-	}, nil
+	}
+	// An operator override must not point a schedule at a queue this deployment
+	// never works; the store asks the container's bulkhead table.
+	svc.store.queueRegistered = svc.queueKnown
+	return svc, nil
+}
+
+// queueKnown reports whether name is one of the configured bulkheads.
+func (s *Service) queueKnown(name string) bool {
+	for _, q := range s.opt.Queues {
+		if q.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 // Enabled reports whether the subsystem was switched on.
@@ -334,6 +352,7 @@ func (s *Service) Stop(ctx context.Context) error {
 	}
 	var err error
 	s.stopOnce.Do(func() {
+		s.stopping.Store(true)
 		s.mu.Lock()
 		d := s.dispatcher
 		cancel := s.dispatchCancel
@@ -417,14 +436,26 @@ func (s *Service) runSchedule(ctx context.Context, args scheduleWindowArgs, win 
 }
 
 // onWindowFinished records the watermark, terminal failure and dead-letter
-// state of one finished window. For an oldest-first chain it immediately
+// state of one finished window. A handler must not return context.Canceled for
+// its own reasons: it means "this window was cancelled", and on an oldest-first
+// chain that blocks the chain until an operator retries the window.
+// For an oldest-first chain it immediately
 // dispatches the next window on success, so the replay never idles a scan
 // period between windows.
 func (s *Service) onWindowFinished(ctx context.Context, args scheduleWindowArgs, duration time.Duration, runErr error, final bool) {
-	if runErr != nil && ctx.Err() != nil && errors.Is(runErr, context.Canceled) {
+	cancelled := runErr != nil && errors.Is(runErr, context.Canceled)
+	if cancelled && s.stopping.Load() {
 		// Shutdown interruption: River re-queues the job without consuming an
 		// attempt, so the window is not a failure and must not block a chain.
 		s.log.Info("gatex.jobs: schedule window interrupted by shutdown", "schedule", args.ScheduleID, "window", args.WindowStart)
+		return
+	}
+	if args.Manual {
+		// An operator TriggerNow window is an additive replay: it must never
+		// move the watermarks (a later window start would poison the chain
+		// watermarks) nor resume an oldest-first chain. River keeps its state.
+		s.log.Info("gatex.jobs: manual schedule window finished", "schedule", args.ScheduleID,
+			"window", args.WindowStart, "error", runErr)
 		return
 	}
 	row, err := s.store.Get(ctx, args.ScheduleID)
@@ -449,8 +480,11 @@ func (s *Service) onWindowFinished(ctx context.Context, args scheduleWindowArgs,
 		}
 		return
 	}
-	block := final && row.Catchup == CatchupOldestFirst
-	if err := s.store.RecordFailure(ctx, args.ScheduleID, runErr.Error(), duration, final, block); err != nil {
+	// A cancelled oldest-first window blocks the chain exactly like a dead
+	// letter: its slot was consumed, so the next window must not run past it.
+	// The operator either retries the window or the chain stays halted.
+	block := (final || cancelled) && row.Catchup == CatchupOldestFirst
+	if err := s.store.RecordFailure(ctx, args.ScheduleID, runErr.Error(), duration, block); err != nil {
 		s.log.Error("gatex.jobs: record window failure", "schedule", args.ScheduleID, "error", err)
 	}
 	if final {
@@ -458,7 +492,7 @@ func (s *Service) onWindowFinished(ctx context.Context, args scheduleWindowArgs,
 			"schedule", args.ScheduleID, "kind", args.JobKind, "window", args.WindowStart, "error", runErr)
 	}
 	if block {
-		s.log.Error("gatex.jobs: oldest-first chain blocked until an operator retries the dead letter",
+		s.log.Error("gatex.jobs: oldest-first chain blocked until an operator retries the window",
 			"schedule", args.ScheduleID, "window", args.WindowStart)
 	}
 }

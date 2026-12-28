@@ -23,11 +23,18 @@ import (
 // window. The business kind travels inside the arguments so schedule renames
 // never need a River kind migration.
 type scheduleWindowArgs struct {
-	ScheduleID     string    `json:"schedule_id"`
+	// ScheduleID and WindowStart are the window's identity and the only fields
+	// tagged river:"unique": they form the (schedule_id, window_start) unique
+	// key, so changing the timeout, the display kind or the manual flag can
+	// never fork the dedupe hash of an already dispatched window.
+	ScheduleID     string    `json:"schedule_id" river:"unique"`
 	JobKind        string    `json:"job_kind"`
-	WindowStart    time.Time `json:"window_start"`
+	WindowStart    time.Time `json:"window_start" river:"unique"`
 	WindowEnd      time.Time `json:"window_end"`
 	TimeoutSeconds int       `json:"timeout_seconds"`
+	// Manual marks an operator TriggerNow run: it is an additive replay that
+	// must never move the schedule watermarks or resume an oldest-first chain.
+	Manual bool `json:"manual,omitempty"`
 }
 
 // Kind implements Payload.
@@ -54,10 +61,10 @@ func (w *scheduleWorker) Work(ctx context.Context, job *river.Job[scheduleWindow
 	started := w.svc.now()
 	defer func() {
 		if p := recover(); p != nil {
-			w.svc.onWindowFinished(context.WithoutCancel(ctx), args, time.Since(started), fmt.Errorf("panic: %v", p), final)
+			w.svc.onWindowFinished(context.WithoutCancel(ctx), args, w.svc.now().Sub(started), fmt.Errorf("panic: %v", p), final)
 			panic(p)
 		}
-		w.svc.onWindowFinished(context.WithoutCancel(ctx), args, time.Since(started), err, final)
+		w.svc.onWindowFinished(context.WithoutCancel(ctx), args, w.svc.now().Sub(started), err, final)
 	}()
 	return w.svc.runSchedule(ctx, args, win)
 }
@@ -288,15 +295,45 @@ func (b *bridge) insertOpts(o enqueueOptions) *river.InsertOpts {
 		opts.MaxAttempts = b.svc.opt.MaxAttempts
 	}
 	if o.Unique {
-		opts.UniqueOpts = river.UniqueOpts{ByArgs: true, ByPeriod: o.UniquePeriod}
+		// A period bucket keeps River's default unique states (which include
+		// completed, the whole point of "at most once per period"). Period 0
+		// dedupes live jobs only, so a finished job never blocks the next
+		// enqueue of the same payload.
+		if o.UniquePeriod > 0 {
+			opts.UniqueOpts = river.UniqueOpts{ByArgs: true, ByPeriod: o.UniquePeriod}
+		} else {
+			opts.UniqueOpts = liveUnique()
+		}
 	}
 	return opts
 }
 
+// liveJobStates are the River states in which a job is still going to run, or is
+// running right now. Dedupe over exactly these states (never over completed,
+// cancelled or discarded) is what "one live job per key" means.
+func liveJobStates() []rivertype.JobState {
+	return []rivertype.JobState{
+		rivertype.JobStateAvailable,
+		rivertype.JobStatePending,
+		rivertype.JobStateRetryable,
+		rivertype.JobStateRunning,
+		rivertype.JobStateScheduled,
+	}
+}
+
+// liveUnique is the unique configuration of a live-only dedupe. River's default
+// states also contain completed, which would silently swallow a re-dispatch of a
+// window that already ran (backfill and manual trigger both rely on re-running).
+func liveUnique() river.UniqueOpts {
+	return river.UniqueOpts{ByArgs: true, ByState: liveJobStates()}
+}
+
 // insertScheduleWindowsTx inserts the windows of one schedule inside the
 // dispatcher transaction. The unique key (schedule_id, window_start) makes a
-// re-dispatch of the same window a no-op instead of a duplicate.
-func (b *bridge) insertScheduleWindowsTx(ctx context.Context, tx *sql.Tx, spec ScheduleSpec, windows []dispatchWindow) (int, error) {
+// re-dispatch of the same window a no-op instead of a duplicate while a job for
+// it is still live; a window that already completed can be dispatched again on
+// purpose (backfill and manual replay both rely on that).
+func (b *bridge) insertScheduleWindowsTx(ctx context.Context, tx *sql.Tx, spec ScheduleSpec, windows []dispatchWindow, manual bool) (int, error) {
 	if len(windows) == 0 {
 		return 0, nil
 	}
@@ -309,12 +346,14 @@ func (b *bridge) insertScheduleWindowsTx(ctx context.Context, tx *sql.Tx, spec S
 				WindowStart:    w.Window.Start.UTC(),
 				WindowEnd:      w.Window.End.UTC(),
 				TimeoutSeconds: int(spec.Timeout / time.Second),
+				Manual:         manual,
 			},
 			InsertOpts: &river.InsertOpts{
 				Queue:       w.Queue,
 				Priority:    w.Priority,
 				MaxAttempts: b.svc.opt.MaxAttempts,
-				UniqueOpts:  river.UniqueOpts{ByArgs: true},
+				Tags:        []string{ScheduleTag(spec.ID)},
+				UniqueOpts:  liveUnique(),
 			},
 		})
 	}
@@ -333,34 +372,90 @@ func (b *bridge) insertScheduleWindowsTx(ctx context.Context, tx *sql.Tx, spec S
 
 // ---- operation surface ----
 
-func (b *bridge) listQueues(ctx context.Context) []QueueInfo {
-	opt := b.svc.opt
-	paused := map[string]bool{}
-	rows, err := b.svc.db.QueryContext(ctx, `SELECT name, paused_at FROM river_queue`)
-	if err == nil {
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			var name string
-			var pausedAt sql.NullTime
-			if err := rows.Scan(&name, &pausedAt); err == nil {
-				paused[name] = pausedAt.Valid
-			}
+// listQueues reports the configured bulkheads with their pause state and the
+// per-state job counts of the queue. The configured set is the truth: a
+// river_queue row left behind by a retired queue is not reported.
+func (b *bridge) listQueues(ctx context.Context) ([]QueueInfo, error) {
+	out := make([]QueueInfo, 0, len(b.svc.opt.Queues))
+	index := make(map[string]int, len(b.svc.opt.Queues))
+	for _, q := range b.svc.opt.Queues {
+		index[q.Name] = len(out)
+		out = append(out, QueueInfo{Name: q.Name, MaxWorkers: q.MaxWorkers, StateCounts: map[string]int64{}})
+	}
+	pausedRows, err := b.svc.db.QueryContext(ctx, `SELECT name, paused_at FROM river_queue`)
+	if err != nil {
+		return nil, fmt.Errorf("jobs: list queues: %w", err)
+	}
+	for pausedRows.Next() {
+		var (
+			name     string
+			pausedAt sql.NullTime
+		)
+		if err := pausedRows.Scan(&name, &pausedAt); err != nil {
+			_ = pausedRows.Close()
+			return nil, fmt.Errorf("jobs: scan queue: %w", err)
+		}
+		i, ok := index[name]
+		if !ok {
+			continue
+		}
+		if pausedAt.Valid {
+			at := pausedAt.Time
+			out[i].Paused = true
+			out[i].PausedAt = &at
 		}
 	}
-	out := make([]QueueInfo, 0, len(opt.Queues))
-	for _, q := range opt.Queues {
-		out = append(out, QueueInfo{Name: q.Name, MaxWorkers: q.MaxWorkers, Paused: paused[q.Name]})
+	if err := pausedRows.Err(); err != nil {
+		_ = pausedRows.Close()
+		return nil, fmt.Errorf("jobs: list queues: %w", err)
 	}
-	return out
+	if err := pausedRows.Close(); err != nil {
+		return nil, fmt.Errorf("jobs: close queue rows: %w", err)
+	}
+
+	countRows, err := b.svc.db.QueryContext(ctx, `SELECT queue, state, COUNT(*) FROM river_job GROUP BY queue, state`)
+	if err != nil {
+		return nil, fmt.Errorf("jobs: count queue jobs: %w", err)
+	}
+	for countRows.Next() {
+		var (
+			queue, state string
+			count        int64
+		)
+		if err := countRows.Scan(&queue, &state, &count); err != nil {
+			_ = countRows.Close()
+			return nil, fmt.Errorf("jobs: scan queue count: %w", err)
+		}
+		if i, ok := index[queue]; ok {
+			out[i].StateCounts[state] = count
+		}
+	}
+	if err := countRows.Err(); err != nil {
+		_ = countRows.Close()
+		return nil, fmt.Errorf("jobs: count queue jobs: %w", err)
+	}
+	if err := countRows.Close(); err != nil {
+		return nil, fmt.Errorf("jobs: close queue count rows: %w", err)
+	}
+	return out, nil
 }
 
-func (b *bridge) listJobs(ctx context.Context, filter JobFilter) ([]JobInfo, error) {
-	params := river.NewJobListParams().First(int(filter.Limit))
+// listJobs returns one page of River jobs. The cursor is opaque and round-trips
+// through JobPage.NextCursor / JobFilter.After.
+func (b *bridge) listJobs(ctx context.Context, filter JobFilter) (JobPage, error) {
+	limit := filter.Limit
+	if limit <= 0 {
+		limit = DefaultJobListLimit
+	}
+	params := river.NewJobListParams().First(limit)
 	if len(filter.Queues) > 0 {
 		params = params.Queues(filter.Queues...)
 	}
 	if len(filter.Kinds) > 0 {
 		params = params.Kinds(filter.Kinds...)
+	}
+	if len(filter.Tags) > 0 {
+		params = params.TagsAll(filter.Tags...)
 	}
 	if len(filter.States) > 0 {
 		states := make([]rivertype.JobState, 0, len(filter.States))
@@ -369,30 +464,49 @@ func (b *bridge) listJobs(ctx context.Context, filter JobFilter) ([]JobInfo, err
 		}
 		params = params.States(states...)
 	}
+	if filter.After != "" {
+		var cursor river.JobListCursor
+		if err := cursor.UnmarshalText([]byte(filter.After)); err != nil {
+			return JobPage{}, fmt.Errorf("jobs: decode job list cursor: %w", err)
+		}
+		params = params.After(&cursor)
+	}
 	res, err := b.client.JobList(ctx, params)
 	if err != nil {
-		return nil, fmt.Errorf("jobs: list jobs: %w", err)
+		return JobPage{}, fmt.Errorf("jobs: list jobs: %w", err)
 	}
-	out := make([]JobInfo, 0, len(res.Jobs))
+	page := JobPage{Jobs: make([]JobInfo, 0, len(res.Jobs))}
 	for _, job := range res.Jobs {
 		info := JobInfo{
 			ID: job.ID, Kind: job.Kind, Queue: job.Queue, State: string(job.State),
 			Priority: int(job.Priority), Attempt: job.Attempt, MaxAttempts: job.MaxAttempts,
 			CreatedAt: job.CreatedAt, ScheduledAt: job.ScheduledAt, FinalizedAt: job.FinalizedAt,
-			EncodedArgs: job.EncodedArgs,
+			EncodedArgs: job.EncodedArgs, Tags: job.Tags, Unique: len(job.UniqueKey) > 0,
 		}
 		for _, attempt := range job.Errors {
 			info.Errors = append(info.Errors, attempt.Error)
 		}
-		out = append(out, info)
+		page.Jobs = append(page.Jobs, info)
 	}
-	return out, nil
+	// River always returns a cursor for a non-empty page, so only hand one out
+	// when the page was actually filled: an empty NextCursor means "last page"
+	// and saves the caller a trailing empty request.
+	if res.LastCursor != nil && len(res.Jobs) >= limit {
+		text, err := res.LastCursor.MarshalText()
+		if err != nil {
+			return JobPage{}, fmt.Errorf("jobs: encode job list cursor: %w", err)
+		}
+		page.NextCursor = string(text)
+	}
+	return page, nil
 }
 
-// scheduleJobs finds the latest job of one schedule (by encoded arguments), for
-// operator retry of a dead letter.
+// scheduleJobs lists the jobs of one schedule in the given states, for operator
+// retry of a dead letter. The schedule tag narrows the query in Postgres, so a
+// neighbouring schedule's dead letters can never crowd this one's out of the
+// page.
 func (b *bridge) scheduleJobs(ctx context.Context, scheduleID string, states []string, limit int) ([]rivertype.JobRow, error) {
-	params := river.NewJobListParams().Kinds(KindScheduleWindow).First(limit)
+	params := river.NewJobListParams().Kinds(KindScheduleWindow).TagsAll(ScheduleTag(scheduleID)).First(limit)
 	if len(states) > 0 {
 		converted := make([]rivertype.JobState, 0, len(states))
 		for _, state := range states {
@@ -404,7 +518,7 @@ func (b *bridge) scheduleJobs(ctx context.Context, scheduleID string, states []s
 	if err != nil {
 		return nil, fmt.Errorf("jobs: list schedule jobs: %w", err)
 	}
-	var out []rivertype.JobRow
+	out := make([]rivertype.JobRow, 0, len(res.Jobs))
 	for _, job := range res.Jobs {
 		var args scheduleWindowArgs
 		if err := json.Unmarshal(job.EncodedArgs, &args); err != nil || args.ScheduleID != scheduleID {
@@ -415,19 +529,35 @@ func (b *bridge) scheduleJobs(ctx context.Context, scheduleID string, states []s
 	return out, nil
 }
 
-// JobFilter narrows ListJobs.
-type JobFilter struct {
-	Queues []string
-	Kinds  []string
-	States []string
-	Limit  int
+// windowJob returns the River state of one job plus the schedule window it
+// carries; ok is false for a job of another kind. Operations use it to tell a
+// window that never ran from one that is still running.
+func (b *bridge) windowJob(ctx context.Context, id int64) (scheduleWindowArgs, string, bool, error) {
+	var args scheduleWindowArgs
+	job, err := b.client.JobGet(ctx, id)
+	if err != nil {
+		return args, "", false, fmt.Errorf("jobs: get job %d: %w", id, err)
+	}
+	state := string(job.State)
+	if job.Kind != KindScheduleWindow {
+		return args, state, false, nil
+	}
+	if err := json.Unmarshal(job.EncodedArgs, &args); err != nil {
+		return args, state, false, fmt.Errorf("jobs: decode job %d arguments: %w", id, err)
+	}
+	return args, state, true, nil
 }
 
-func (b *bridge) retryJob(ctx context.Context, id int64) error {
-	if _, err := b.client.JobRetry(ctx, id); err != nil {
-		return fmt.Errorf("jobs: retry job %d: %w", id, err)
+// retryJob makes the job available again and reports the state it ended up in.
+// River leaves a running job untouched (its cancellation is not final yet) and
+// still returns a row, so the caller has to inspect the state instead of
+// assuming the retry took effect.
+func (b *bridge) retryJob(ctx context.Context, id int64) (string, error) {
+	job, err := b.client.JobRetry(ctx, id)
+	if err != nil {
+		return "", fmt.Errorf("jobs: retry job %d: %w", id, err)
 	}
-	return nil
+	return string(job.State), nil
 }
 
 func (b *bridge) cancelJob(ctx context.Context, id int64) error {

@@ -54,19 +54,20 @@ func (s *Service) ListQueues(ctx context.Context) ([]QueueInfo, error) {
 	if b == nil {
 		return nil, ErrNotStarted
 	}
-	return b.listQueues(ctx), nil
+	return b.listQueues(ctx)
 }
 
-// ListJobs returns River jobs filtered by queue, kind and state.
-func (s *Service) ListJobs(ctx context.Context, filter JobFilter) ([]JobInfo, error) {
+// ListJobs returns one page of River jobs filtered by queue, kind, state and tag.
+// Pass JobPage.NextCursor back as JobFilter.After to continue.
+func (s *Service) ListJobs(ctx context.Context, filter JobFilter) (JobPage, error) {
 	if s == nil || !s.opt.Enabled {
-		return nil, ErrDisabled
+		return JobPage{}, ErrDisabled
 	}
 	s.mu.Lock()
 	b := s.bridge
 	s.mu.Unlock()
 	if b == nil {
-		return nil, ErrNotStarted
+		return JobPage{}, ErrNotStarted
 	}
 	return b.listJobs(ctx, filter)
 }
@@ -87,8 +88,14 @@ func (s *Service) UpdateSchedule(ctx context.Context, id string, upd ScheduleUpd
 	return scheduleInfo(row, s.now()), nil
 }
 
-// TriggerNow inserts the schedule's current window without waiting for its
-// natural trigger or moving watermarks; the unique key makes it idempotent.
+// TriggerNow runs the schedule once for the window that starts at the current
+// instant, without waiting for its natural trigger.
+//
+// The inserted window is marked manual: its completion never moves next_run_at,
+// last_completed_window or last_dispatched_window, so triggering a schedule whose
+// next natural window is still in the future cannot poison the watermarks nor
+// break an oldest-first chain. Uniqueness covers live jobs only, so repeated
+// triggers each insert a run.
 func (s *Service) TriggerNow(ctx context.Context, id string) (int, error) {
 	if s == nil || !s.opt.Enabled {
 		return 0, ErrDisabled
@@ -107,17 +114,14 @@ func (s *Service) TriggerNow(ctx context.Context, id string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	start := row.NextRunAt
-	if start.IsZero() {
-		start = s.now()
-	}
-	win := cad.windowAt(start)
+	win := cad.windowAt(s.now())
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	inserted, err := b.insertScheduleWindowsTx(ctx, tx, row.spec(), []dispatchWindow{{Window: win, Queue: row.Queue, Priority: 1}})
+	inserted, err := b.insertScheduleWindowsTx(ctx, tx, row.spec(),
+		[]dispatchWindow{{Window: win, Queue: row.Queue, Priority: 1}}, true)
 	if err != nil {
 		return 0, err
 	}
@@ -175,14 +179,16 @@ func (s *Service) Backfill(ctx context.Context, id string, start, end time.Time,
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	inserted, err := b.insertScheduleWindowsTx(ctx, tx, row.spec(), windows)
+	inserted, err := b.insertScheduleWindowsTx(ctx, tx, row.spec(), windows, false)
 	if err != nil {
 		return 0, err
 	}
 	return inserted, tx.Commit()
 }
 
-// RetryJob re-enqueues a discarded or failed River job.
+// RetryJob re-enqueues a discarded or cancelled River job. Retrying an
+// oldest-first window whose schedule is blocked clears the block, so the chain
+// resumes and catches up instead of waiting for a second operator action.
 func (s *Service) RetryJob(ctx context.Context, id int64) error {
 	if s == nil || !s.opt.Enabled {
 		return ErrDisabled
@@ -193,10 +199,34 @@ func (s *Service) RetryJob(ctx context.Context, id int64) error {
 	if b == nil {
 		return ErrNotStarted
 	}
-	return b.retryJob(ctx, id)
+	// Read the window identity before the retry: after it the job is
+	// available and may already be running again.
+	args, state, isWindow, err := b.windowJob(ctx, id)
+	if err != nil {
+		return err
+	}
+	if state == jobStateRunning {
+		// River refuses to touch a running job, so the retry would be a silent
+		// no-op that leaves a blocked chain blocked forever.
+		return fmt.Errorf("%w: job %d is still running", ErrJobNotRetryable, id)
+	}
+	if state, err = b.retryJob(ctx, id); err != nil {
+		return err
+	}
+	if state != jobStateAvailable {
+		return fmt.Errorf("%w: job %d stayed %s", ErrJobNotRetryable, id, state)
+	}
+	if isWindow && !args.Manual {
+		s.clearBlockedChain(ctx, args.ScheduleID)
+	}
+	return nil
 }
 
 // CancelJob cancels a pending or running River job.
+//
+// A schedule window cancelled before a worker picked it up never reaches the
+// finish callback, so an oldest-first chain would wait on it forever: the block
+// is recorded here instead. A running window reports its own cancellation.
 func (s *Service) CancelJob(ctx context.Context, id int64) error {
 	if s == nil || !s.opt.Enabled {
 		return ErrDisabled
@@ -207,7 +237,61 @@ func (s *Service) CancelJob(ctx context.Context, id int64) error {
 	if b == nil {
 		return ErrNotStarted
 	}
-	return b.cancelJob(ctx, id)
+	if err := b.cancelJob(ctx, id); err != nil {
+		return err
+	}
+	args, state, isWindow, err := b.windowJob(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !isWindow || args.Manual || state != jobStateCancelled {
+		// Not a schedule window, a manual replay, or still running (the
+		// finish callback records that one).
+		return nil
+	}
+	if err := s.blockChain(ctx, args.ScheduleID, "window cancelled before it ran"); err != nil {
+		return err
+	}
+	return nil
+}
+
+// River's job states as plain strings, so operations never import River.
+const (
+	jobStateAvailable = "available"
+	jobStateCancelled = "cancelled"
+	jobStateRunning   = "running"
+)
+
+// blockChain marks an oldest-first chain blocked so it stops dispatching behind a
+// consumed window. Other policies simply record the failure.
+func (s *Service) blockChain(ctx context.Context, scheduleID, message string) error {
+	row, err := s.store.Get(ctx, scheduleID)
+	if err != nil {
+		if errors.Is(err, ErrUnknownSchedule) {
+			return nil
+		}
+		return err
+	}
+	if row.Catchup != CatchupOldestFirst {
+		return s.store.RecordFailure(ctx, scheduleID, message, 0, false)
+	}
+	return s.store.SetBlocked(ctx, scheduleID, message)
+}
+
+// clearBlockedChain resumes an oldest-first chain whose retried window is live
+// again. It is a no-op for every other policy and for an unblocked schedule.
+func (s *Service) clearBlockedChain(ctx context.Context, scheduleID string) {
+	row, err := s.store.Get(ctx, scheduleID)
+	if err != nil {
+		s.log.Warn("gatex.jobs: load schedule after retry", "schedule", scheduleID, "error", err)
+		return
+	}
+	if row.Catchup != CatchupOldestFirst || row.LastStatus != "blocked" {
+		return
+	}
+	if err := s.store.ClearBlocked(ctx, scheduleID); err != nil {
+		s.log.Warn("gatex.jobs: clear blocked chain", "schedule", scheduleID, "error", err)
+	}
 }
 
 // PauseQueue stops fetching from one bulkhead.
@@ -250,19 +334,18 @@ func (s *Service) RetryBlocked(ctx context.Context, scheduleID string) (int64, e
 	if b == nil {
 		return 0, ErrNotStarted
 	}
-	jobs, err := b.scheduleJobs(ctx, scheduleID, []string{"discarded"}, 50)
+	// A blocked chain comes from either a dead letter or a cancelled window, so
+	// the operator's "retry the blocked schedule" action has to see both.
+	jobs, err := b.scheduleJobs(ctx, scheduleID, []string{"discarded", "cancelled"}, 50)
 	if err != nil {
 		return 0, err
 	}
 	if len(jobs) == 0 {
-		return 0, fmt.Errorf("jobs: schedule %s has no discarded window to retry", scheduleID)
+		return 0, fmt.Errorf("jobs: schedule %s has no discarded or cancelled window to retry", scheduleID)
 	}
 	sort.Slice(jobs, func(i, j int) bool { return jobs[i].ID > jobs[j].ID })
 	jobID := jobs[0].ID
-	if err := b.retryJob(ctx, jobID); err != nil {
-		return 0, err
-	}
-	if err := s.store.ClearBlocked(ctx, scheduleID); err != nil {
+	if err := s.RetryJob(ctx, jobID); err != nil {
 		return 0, err
 	}
 	return jobID, nil

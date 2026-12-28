@@ -19,6 +19,8 @@ package jobs
 import (
 	"context"
 	"errors"
+	"fmt"
+	"hash/fnv"
 	"strings"
 	"time"
 )
@@ -38,6 +40,40 @@ const (
 // business identity travels in the arguments (ScheduleID / JobKind) so one
 // stable kind survives schedule renames across releases.
 const KindScheduleWindow = "gatex_schedule_window"
+
+// ScheduleTag is the tag every job of one schedule carries, so the operation
+// surface finds a schedule's own jobs (and dead letters) directly. Filtering
+// through a shared list page instead would let a busy neighbour push them out of
+// the page.
+//
+// River only accepts tags matching \A[\w][\w\-]+[\w]\z (no colon, no dot), so the
+// schedule ID is sanitized for readability and suffixed with a hash of the raw ID:
+// two IDs that sanitize alike must never share jobs.
+func ScheduleTag(scheduleID string) string {
+	const (
+		prefix  = "schedule-"
+		maxBase = 48
+	)
+	hash := fnv.New32a()
+	_, _ = hash.Write([]byte(scheduleID))
+	base := make([]rune, 0, len(scheduleID))
+	for _, r := range scheduleID {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_':
+			base = append(base, r)
+		default:
+			base = append(base, '-')
+		}
+	}
+	safe := strings.Trim(string(base), "-_")
+	if safe == "" {
+		safe = "job"
+	}
+	if len(safe) > maxBase {
+		safe = safe[:maxBase]
+	}
+	return prefix + safe + "-" + fmt.Sprintf("%08x", hash.Sum32())
+}
 
 // Payload is a strongly typed asynchronous job argument set. Its Kind is the
 // stable name that routes the job to its registered handler; renaming a kind
@@ -104,6 +140,9 @@ const (
 	DefaultCompletedRetention = 7 * 24 * time.Hour
 	DefaultDiscardedRetention = 30 * 24 * time.Hour
 	DefaultCancelledRetention = 24 * time.Hour
+	// DefaultJobListLimit is the page size ListJobs uses when the filter leaves
+	// it unset.
+	DefaultJobListLimit = 100
 )
 
 // ScheduleSpec is the durable declaration of a periodic job. Every field except
@@ -246,14 +285,21 @@ func WithScheduledAt(at time.Time) EnqueueOption {
 	return func(o *enqueueOptions) { o.ScheduledAt = at }
 }
 
-// WithTags attaches searchable tags.
+// WithTags attaches searchable tags. River only accepts ASCII word characters and
+// hyphens (`\A[\w][\w\-]+[\w]\z`, at most 255 characters), so a tag with a colon
+// or a dot is rejected when the job is inserted.
 func WithTags(tags ...string) EnqueueOption {
 	return func(o *enqueueOptions) { o.Tags = append(o.Tags, tags...) }
 }
 
-// WithUnique enforces a single live job per encoded payload while any job with
-// the same arguments is pending, scheduled, available or running. The period
-// variant additionally dedupes per period bucket.
+// WithUnique enforces a single live job per encoded payload: a new job is
+// deduplicated while an identical one is pending, scheduled, available, retryable
+// or running. A completed, cancelled or discarded job never blocks the next
+// enqueue, so the same work can always be requested again.
+//
+// A non-zero period additionally dedupes per period bucket. That variant keeps
+// River's default unique states (including completed, which is retained for
+// DefaultCompletedRetention), so "at most once per period" survives completion.
 func WithUnique(period time.Duration) EnqueueOption {
 	return func(o *enqueueOptions) {
 		o.Unique = true
@@ -288,13 +334,18 @@ var (
 	ErrNotStarted = errors.New("jobs: the job queue is not started")
 	// ErrUnknownSchedule is returned for an ID that is not declared.
 	ErrUnknownSchedule = errors.New("jobs: unknown schedule")
+	// ErrJobNotRetryable is returned when a job cannot be made runnable again
+	// (it is still running, so its cancellation has not been finalized).
+	ErrJobNotRetryable = errors.New("jobs: job is not retryable")
 )
 
 // QueueInfo is the operation surface's view of one bulkhead.
 type QueueInfo struct {
-	Name       string
-	MaxWorkers int
-	Paused     bool
+	Name        string
+	MaxWorkers  int
+	Paused      bool
+	PausedAt    *time.Time
+	StateCounts map[string]int64
 }
 
 // JobInfo is the operation surface's view of one River job.
@@ -311,7 +362,27 @@ type JobInfo struct {
 	FinalizedAt *time.Time
 	EncodedArgs []byte
 	Errors      []string
+	Tags        []string
 	Unique      bool
+}
+
+// JobPage is one page of ListJobs. NextCursor is opaque and empty when this page
+// was not filled, which is the last page: pass it back as JobFilter.After to
+// continue.
+type JobPage struct {
+	Jobs       []JobInfo
+	NextCursor string
+}
+
+// JobFilter narrows ListJobs. Everything set is ANDed: queues, kinds, states and
+// tags must all match, After continues a previous page.
+type JobFilter struct {
+	Queues []string
+	Kinds  []string
+	States []string
+	Tags   []string
+	Limit  int
+	After  string
 }
 
 // ScheduleInfo is the operation surface's view of one schedule row.
@@ -346,6 +417,9 @@ type ScheduleInfo struct {
 // ScheduleUpdate is the operator override applied by UpdateSchedule. Nil fields
 // are left untouched; any applied update flips config_overridden to true so the
 // deployment defaults stop overwriting it.
+//
+// Every and Cron are mutually exclusive: setting one switches the cadence type
+// and clears the other column. Timezone applies to a cron expression.
 type ScheduleUpdate struct {
 	Enabled           *bool
 	Catchup           *CatchupPolicy
@@ -354,6 +428,68 @@ type ScheduleUpdate struct {
 	MaxCatchupAge     *time.Duration
 	Timeout           *time.Duration
 	Queue             *string
+	Every             *time.Duration
+	Cron              *string
+	Timezone          *string
+}
+
+// Validate checks an override before it is persisted: the cadence stays mutually
+// exclusive and parseable, every numeric field stays inside the table's CHECK
+// constraints, and the queue must be a registered bulkhead. queueRegistered is
+// the deployment's bulkhead table; nil skips the queue check (defence in depth
+// for a caller without one).
+func (u ScheduleUpdate) Validate(queueRegistered func(string) bool) error {
+	if u.Every != nil && u.Cron != nil {
+		return errors.New("jobs: update sets both Every and Cron")
+	}
+	if u.Every != nil && *u.Every < time.Second {
+		return fmt.Errorf("jobs: update period %s is below the one-second resolution of interval schedules", *u.Every)
+	}
+	if u.Cron != nil {
+		if strings.TrimSpace(*u.Cron) == "" {
+			return errors.New("jobs: update cron expression is empty")
+		}
+		if _, err := parseCronSpec(strings.TrimSpace(*u.Cron)); err != nil {
+			return errors.New("jobs: update has an invalid cron expression: " + err.Error())
+		}
+	}
+	if u.Timezone != nil {
+		zone := strings.TrimSpace(*u.Timezone)
+		// time.LoadLocation("") quietly means UTC, while a blank schedule
+		// timezone means DefaultTimezone: refuse the blank one instead of storing
+		// a value that runs differently from what it says.
+		if zone == "" {
+			return errors.New("jobs: update timezone is empty")
+		}
+		if _, err := time.LoadLocation(zone); err != nil {
+			return errors.New("jobs: update has an unknown timezone " + zone)
+		}
+	}
+	if u.Catchup != nil && !u.Catchup.Valid() {
+		return errors.New("jobs: update has an unknown catchup policy " + string(*u.Catchup))
+	}
+	if u.MisfireGrace != nil && *u.MisfireGrace < 0 {
+		return errors.New("jobs: update has a negative MisfireGrace")
+	}
+	if u.MaxCatchupWindows != nil && *u.MaxCatchupWindows < 1 {
+		return errors.New("jobs: update needs at least one catch-up window")
+	}
+	if u.MaxCatchupAge != nil && *u.MaxCatchupAge < 0 {
+		return errors.New("jobs: update has a negative MaxCatchupAge")
+	}
+	if u.Timeout != nil && *u.Timeout < time.Second {
+		return errors.New("jobs: update timeout must be at least one second")
+	}
+	if u.Queue != nil {
+		name := strings.TrimSpace(*u.Queue)
+		if name == "" {
+			return errors.New("jobs: update queue is empty")
+		}
+		if queueRegistered != nil && !queueRegistered(name) {
+			return errors.New("jobs: update names an unregistered queue " + name)
+		}
+	}
+	return nil
 }
 
 // Handler is the business body of one periodic schedule.

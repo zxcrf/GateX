@@ -7,6 +7,11 @@ import (
 	"github.com/robfig/cron/v3"
 )
 
+// maxDueWindowsWalk bounds how many due windows one dispatch decision walks. A
+// downtime of weeks must not materialize every window; the bound is far above
+// any realistic backlog.
+const maxDueWindowsWalk = 100000
+
 // cadence turns a schedule spec into window boundaries. Interval schedules are
 // anchored at next_run_at; cron schedules are absolute instants in the
 // schedule's timezone.
@@ -82,10 +87,9 @@ func (c *cadence) firstStartAfter(t, anchor time.Time) time.Time {
 }
 
 // dueWindows walks the windows starting at nextRunAt whose Start is not after
-// now. It keeps the first window, the newest window and the newest keep windows
-// (newest first), so a long downtime never materializes every window.
+// now. It keeps the newest window and the newest keep windows (newest first), so
+// a long downtime never materializes every window.
 type dueWindows struct {
-	First  Window
 	Last   Window
 	Newest []Window
 	Total  int
@@ -100,9 +104,6 @@ func (c *cadence) collect(nextRunAt, now time.Time, keep int) dueWindows {
 	for !start.After(now) {
 		win := c.windowAt(start)
 		due.Total++
-		if due.First.IsZero() {
-			due.First = win
-		}
 		due.Last = win
 		if keep > 0 {
 			if len(due.Newest) == keep {
@@ -119,9 +120,50 @@ func (c *cadence) collect(nextRunAt, now time.Time, keep int) dueWindows {
 			break
 		}
 		start = next
-		if due.Total >= 100000 {
+		if due.Total >= maxDueWindowsWalk {
 			break
 		}
 	}
 	return due
+}
+
+// ageSkip summarizes the due windows an oldest-first replay dropped because they
+// were older than max_catchup_age.
+type ageSkip struct {
+	Count int
+	From  Window
+	To    Window
+}
+
+// oldestWithinAge walks the due windows from nextRunAt and returns the oldest one
+// that is not older than maxAge at now. Only the stale prefix is skipped: a
+// stopped replica that missed more than maxAge must still replay the part of the
+// backlog that has not aged out. ok is false when every walked window has aged
+// out (a backlog deeper than maxDueWindowsWalk).
+func (c *cadence) oldestWithinAge(nextRunAt, now time.Time, maxAge time.Duration) (Window, ageSkip, bool) {
+	var skips ageSkip
+	start := nextRunAt
+	if start.IsZero() || start.After(now) {
+		return Window{}, skips, false
+	}
+	for !start.After(now) {
+		win := c.windowAt(start)
+		if maxAge <= 0 || now.Sub(win.End) <= maxAge {
+			return win, skips, true
+		}
+		if skips.Count == 0 {
+			skips.From = win
+		}
+		skips.To = win
+		skips.Count++
+		next := win.End
+		if !next.After(start) {
+			break
+		}
+		start = next
+		if skips.Count >= maxDueWindowsWalk {
+			break
+		}
+	}
+	return Window{}, skips, false
 }

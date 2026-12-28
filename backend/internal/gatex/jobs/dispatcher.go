@@ -13,6 +13,10 @@ import (
 // construction (any stable, unused int64 works).
 const dispatcherAdvisoryLockID int64 = 694208311321144028
 
+// lockProbeTimeout bounds the per-tick health check of the lock connection. It
+// is short so a dead connection costs one scan period, not a stalled loop.
+const lockProbeTimeout = 3 * time.Second
+
 // dispatchWindow is one window to insert, with its bulkhead and priority.
 type dispatchWindow struct {
 	Window   Window
@@ -89,12 +93,16 @@ func planDispatch(row scheduleRow, now time.Time) (dispatchPlan, error) {
 
 	switch spec.Catchup {
 	case CatchupSkip:
-		if now.Sub(due.First.Start) > spec.MisfireGrace {
+		// The grace window belongs to the newest due window: a replica that
+		// comes back inside it must still run that window, even when the older
+		// missed ones are long past their grace ("skip" drops those by
+		// definition).
+		if now.Sub(due.Last.Start) > spec.MisfireGrace {
 			plan.NextRunAt = cad.firstStartAfter(now, row.NextRunAt)
 			return plan, nil
 		}
-		plan.Windows = []dispatchWindow{{Window: due.First, Queue: spec.Queue, Priority: 1}}
-		plan.NextRunAt = due.First.End
+		plan.Windows = []dispatchWindow{{Window: due.Last, Queue: spec.Queue, Priority: 1}}
+		plan.NextRunAt = due.Last.End
 
 	case CatchupLatestOnly:
 		plan.Windows = []dispatchWindow{{Window: due.Last, Queue: spec.Queue, Priority: 1}}
@@ -117,10 +125,16 @@ func planDispatch(row scheduleRow, now time.Time) (dispatchPlan, error) {
 		plan.NextRunAt = due.Last.End
 
 	case CatchupOldestFirst:
-		candidate := due.First
-		if spec.MaxCatchupAge > 0 && now.Sub(candidate.End) > spec.MaxCatchupAge {
-			plan.Warning = fmt.Sprintf("catch-up age: window %s exceeded max_catchup_age=%s and was skipped",
-				candidate.Start.Format(time.RFC3339), spec.MaxCatchupAge)
+		// Age out only the stale prefix of the backlog: the windows that are
+		// still fresh must be replayed, not discarded with it.
+		candidate, aged, ok := cad.oldestWithinAge(row.NextRunAt, now, spec.MaxCatchupAge)
+		if aged.Count > 0 {
+			plan.Warning = fmt.Sprintf("catch-up age: %d window(s) %s..%s were older than max_catchup_age=%s and were skipped",
+				aged.Count, aged.From.Start.Format(time.RFC3339), aged.To.Start.Format(time.RFC3339), spec.MaxCatchupAge)
+		}
+		if !ok {
+			// Every due window aged out (a backlog deeper than the walk cap):
+			// dispatch nothing and wait for the next natural trigger.
 			plan.NextRunAt = cad.firstStartAfter(now, row.NextRunAt)
 			return plan, nil
 		}
@@ -173,10 +187,7 @@ func (d *dispatcher) run(ctx context.Context) {
 			return
 		}
 		d.svc.setLeader(false)
-		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_, _ = lockConn.ExecContext(unlockCtx, `SELECT pg_advisory_unlock($1)`, dispatcherAdvisoryLockID)
-		cancel()
-		_ = lockConn.Close()
+		releaseLock(lockConn)
 	}()
 	for {
 		select {
@@ -192,11 +203,42 @@ func (d *dispatcher) run(ctx context.Context) {
 			lockConn = conn
 			d.svc.setLeader(true)
 			d.svc.log.Info("gatex.jobs: schedule dispatcher elected leader")
+		} else if err := probeConn(ctx, lockConn); err != nil {
+			// The session lock probably died with its connection (a PostgreSQL
+			// restart, a network blip, an idle-session kill); another replica may
+			// lead now. Step down before dispatching, otherwise two dispatchers
+			// run concurrently and the row locks only hide it.
+			d.svc.log.Warn("gatex.jobs: dispatcher lock connection is dead; stepping down", "error", err)
+			releaseLock(lockConn)
+			lockConn = nil
+			d.svc.setLeader(false)
+			continue
 		}
 		if _, err := d.dispatchDue(ctx, d.svc.now()); err != nil {
 			d.svc.log.Error("gatex.jobs: dispatch pass", "error", err)
 		}
 	}
+}
+
+// probeConn checks that the connection holding the session advisory lock is
+// still usable, so a silent disconnect can never leave a stale leader.
+func probeConn(ctx context.Context, conn *sql.Conn) error {
+	probeCtx, cancel := context.WithTimeout(ctx, lockProbeTimeout)
+	defer cancel()
+	return conn.PingContext(probeCtx)
+}
+
+// releaseLock gives the session advisory lock back and closes the connection.
+// The unlock is best effort and must run before the close: a probe that failed
+// for a reason other than a dead socket (a slow server hitting the probe timeout)
+// leaves a live session behind, and returning it to the pool still holding the
+// lock would make this replica — or a later one on the same session — unable to
+// become leader.
+func releaseLock(conn *sql.Conn) {
+	unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	_, _ = conn.ExecContext(unlockCtx, `SELECT pg_advisory_unlock($1)`, dispatcherAdvisoryLockID)
+	cancel()
+	_ = conn.Close()
 }
 
 func (d *dispatcher) tryAcquire(ctx context.Context) (*sql.Conn, bool) {
@@ -271,7 +313,7 @@ func (d *dispatcher) dispatchRow(ctx context.Context, scheduleID string, now tim
 	if d.svc.bridge == nil {
 		return 0, ErrDisabled
 	}
-	inserted, err := d.svc.bridge.insertScheduleWindowsTx(ctx, tx, row.spec(), plan.Windows)
+	inserted, err := d.svc.bridge.insertScheduleWindowsTx(ctx, tx, row.spec(), plan.Windows, false)
 	if err != nil {
 		return 0, err
 	}

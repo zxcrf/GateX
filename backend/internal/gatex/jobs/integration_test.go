@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -96,6 +97,18 @@ func waitFor(t *testing.T, timeout time.Duration, what string, cond func() bool)
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for %s", what)
+}
+
+func ptrTo[T any](v T) *T { return &v }
+
+func waitRun(t *testing.T, got <-chan string, want string) {
+	t.Helper()
+	select {
+	case id := <-got:
+		require.Equal(t, want, id)
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the job %q was never worked", want)
+	}
 }
 
 // ---- enqueue semantics ----
@@ -214,6 +227,43 @@ func TestDispatcherElectsOneLeaderAndHandsOver(t *testing.T) {
 
 // ---- catch-up policies end-to-end ----
 
+// advisoryLockPID returns the pid of the session holding the dispatcher's
+// advisory lock in this database, when one holds it.
+func advisoryLockPID(t *testing.T, db *testharness.DB) (int64, bool) {
+	t.Helper()
+	var pid int64
+	err := db.QueryRow(`SELECT pid FROM pg_locks WHERE locktype = 'advisory'
+		AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+		LIMIT 1`).Scan(&pid)
+	if err != nil {
+		return 0, false
+	}
+	return pid, true
+}
+
+// A leader whose lock connection dies must step down: PostgreSQL releases the
+// session lock with the connection, so another replica can lead while the stale
+// one keeps dispatching — a silent double leader. The proof that the fix works is
+// the lock being taken again on a *new* backend.
+func TestDispatcherStepsDownWhenItsLockConnectionDies(t *testing.T) {
+	db := testharness.New(t)
+	svc := newService(t, db, func(o *jobs.Options) { o.DispatcherInterval = 50 * time.Millisecond })
+	startService(t, svc)
+	waitFor(t, 10*time.Second, "the dispatcher to lead", svc.IsDispatcherLeader)
+
+	stalePID, ok := advisoryLockPID(t, db)
+	require.True(t, ok, "the leader holds the session advisory lock")
+
+	var terminated bool
+	require.NoError(t, db.QueryRow(`SELECT pg_terminate_backend($1)`, stalePID).Scan(&terminated))
+	require.True(t, terminated)
+
+	waitFor(t, 15*time.Second, "the dispatcher to lead on a fresh lock connection", func() bool {
+		pid, held := advisoryLockPID(t, db)
+		return held && pid != stalePID && svc.IsDispatcherLeader()
+	})
+}
+
 func TestSkipPolicyDoesNotReplayPastGrace(t *testing.T) {
 	db := testharness.New(t)
 	var runs int
@@ -229,17 +279,48 @@ func TestSkipPolicyDoesNotReplayPastGrace(t *testing.T) {
 		})
 	startService(t, svc)
 	now := time.Now()
-	setNextRun(t, db, "skip", now.Add(-3*time.Hour))
+	// Anchored half an hour before the last boundary, so the newest due window is
+	// the one that started 30m ago: past the 60s grace, like every older one.
+	setNextRun(t, db, "skip", now.Add(-3*time.Hour-30*time.Minute))
 
 	n, err := svc.DispatchDue(context.Background())
 	require.NoError(t, err)
 	require.Zero(t, n)
 	next, _, _, _ := scheduleRow(t, db, "skip")
-	require.True(t, next.After(now.Add(30*time.Minute)), "advanced to the next natural trigger")
+	require.True(t, next.After(now.Add(10*time.Minute)), "advanced to the next natural trigger, got %s", next)
 	time.Sleep(300 * time.Millisecond)
 	mu.Lock()
 	defer mu.Unlock()
 	require.Zero(t, runs)
+}
+
+// A replica that comes back 5s after a boundary it missed by hours must still run
+// that boundary's window: the grace belongs to the newest due window.
+func TestSkipPolicyRunsTheNewestWindowInsideItsGrace(t *testing.T) {
+	db := testharness.New(t)
+	got := make(chan time.Time, 4)
+	svc := newService(t, db, nil)
+	declare(t, svc, jobs.ScheduleSpec{ID: "skipgrace", Kind: "skipgrace", Every: time.Hour,
+		Catchup: jobs.CatchupSkip, MisfireGrace: 60 * time.Second},
+		func(_ context.Context, win jobs.Window) error {
+			got <- win.Start
+			return nil
+		})
+	startService(t, svc)
+	// The newest due window started 5s ago; the two before it started hours ago.
+	now := time.Now().Truncate(time.Second)
+	newest := now.Add(-5 * time.Second)
+	setNextRun(t, db, "skipgrace", newest.Add(-2*time.Hour))
+
+	n, err := svc.DispatchDue(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	select {
+	case start := <-got:
+		require.True(t, newest.Equal(start), "newest %s, got %s", newest, start)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the window inside its grace was never worked")
+	}
 }
 
 func TestLatestOnlyCollapsesTheBacklog(t *testing.T) {
@@ -513,6 +594,313 @@ func TestStopDrainsShortJobAndReturnsLongJobToAvailable(t *testing.T) {
 	require.NoError(t, db.QueryRow(`SELECT attempt FROM river_job WHERE kind = 'test.ping'
 		AND args->>'id' = 'long' ORDER BY id DESC LIMIT 1`).Scan(&attempt))
 	require.Zero(t, attempt, "an interruption does not consume an attempt")
+}
+
+// ---- enqueue dedupe scope and manual replay (#144 review items 4) ----
+
+// WithUnique(0) is a live-only dedupe: once the job is completed, the same payload
+// must be insertable again instead of being silently swallowed for seven days.
+func TestEnqueueUniqueWithoutPeriodRunsAgainAfterCompletion(t *testing.T) {
+	db := testharness.New(t)
+	got := make(chan string, 8)
+	svc := newService(t, db, nil)
+	require.NoError(t, jobs.Register(svc, func(_ context.Context, a pingArgs) error {
+		got <- a.ID
+		return nil
+	}))
+	startService(t, svc)
+	ctx := context.Background()
+
+	require.NoError(t, svc.Enqueue(ctx, pingArgs{ID: "again"}, jobs.WithUnique(0)))
+	waitRun(t, got, "again")
+	waitFor(t, 5*time.Second, "the first unique job to complete", func() bool {
+		return jobState(t, db, "again") == "completed"
+	})
+
+	require.NoError(t, svc.Enqueue(ctx, pingArgs{ID: "again"}, jobs.WithUnique(0)))
+	waitRun(t, got, "again")
+}
+
+func TestBackfillReplaysCompletedWindows(t *testing.T) {
+	db := testharness.New(t)
+	svc := newService(t, db, nil)
+	declare(t, svc, jobs.ScheduleSpec{ID: "replay", Kind: "replay", Every: time.Hour},
+		func(_ context.Context, _ jobs.Window) error { return nil })
+	startService(t, svc)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	start := now.Add(-3 * time.Hour)
+	end := start.Add(2 * time.Hour)
+
+	inserted, err := svc.Backfill(ctx, "replay", start, end, jobs.BackfillOldestFirst)
+	require.NoError(t, err)
+	require.Equal(t, 2, inserted)
+	waitFor(t, 10*time.Second, "both backfilled windows to complete", func() bool {
+		return finishedWindows(t, db, "replay") == 2
+	})
+
+	// A completed window must not be treated as a duplicate: an operator re-runs
+	// the same range to repair it.
+	again, err := svc.Backfill(ctx, "replay", start, end, jobs.BackfillOldestFirst)
+	require.NoError(t, err)
+	require.Equal(t, 2, again)
+	waitFor(t, 10*time.Second, "the replayed windows to complete", func() bool {
+		return finishedWindows(t, db, "replay") == 4
+	})
+}
+
+func TestTriggerNowIsManualAndLeavesTheWatermarksAlone(t *testing.T) {
+	db := testharness.New(t)
+	worked := make(chan jobs.Window, 4)
+	svc := newService(t, db, nil)
+	declare(t, svc, jobs.ScheduleSpec{ID: "manual", Kind: "manual", Every: time.Hour},
+		func(_ context.Context, win jobs.Window) error {
+			worked <- win
+			return nil
+		})
+	startService(t, svc)
+	ctx := context.Background()
+
+	// The natural next window is in the future and the chain already completed an
+	// older one; a manual run must move neither.
+	future := time.Now().Add(2 * time.Hour).Truncate(time.Second)
+	past := time.Now().Add(-5 * time.Hour).Truncate(time.Second)
+	_, err := db.Exec(`UPDATE gatex_job_schedules SET next_run_at = $2, last_dispatched_window = $3,
+		last_completed_window = $3, last_status = 'succeeded' WHERE id = $1`, "manual", future, past)
+	require.NoError(t, err)
+
+	before := time.Now()
+	inserted, err := svc.TriggerNow(ctx, "manual")
+	require.NoError(t, err)
+	require.Equal(t, 1, inserted)
+	select {
+	case win := <-worked:
+		require.False(t, win.Start.After(before.Add(time.Second)), "the manual window starts at the current instant, got %s", win.Start)
+		require.False(t, win.End.Before(before.Add(30*time.Minute)), "and spans a full hour, got %s", win.End)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the manual window was never worked")
+	}
+	waitFor(t, 10*time.Second, "the manual window to complete", func() bool {
+		return finishedWindows(t, db, "manual") == 1
+	})
+
+	next, status, completed, _ := scheduleRow(t, db, "manual")
+	require.True(t, future.Equal(next), "next_run_at must not move, got %s", next)
+	require.NotNil(t, completed)
+	require.True(t, past.Equal(*completed), "last_completed_window must not move, got %s", *completed)
+	require.Equal(t, "succeeded", status, "the manual run must not rewrite last_status")
+
+	// A second trigger is a second explicit run, not a duplicate.
+	inserted, err = svc.TriggerNow(ctx, "manual")
+	require.NoError(t, err)
+	require.Equal(t, 1, inserted)
+}
+
+// finishedWindows counts the completed schedule windows of one schedule.
+func finishedWindows(t *testing.T, db *testharness.DB, scheduleID string) int {
+	t.Helper()
+	var n int
+	err := db.QueryRow(`SELECT COUNT(*) FROM river_job WHERE kind = 'gatex_schedule_window'
+		AND state = 'completed' AND args->>'schedule_id' = $1`, scheduleID).Scan(&n)
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+// ---- operator cancel / retry (#144 review item 5) ----
+
+// lastWindowFor returns the newest schedule window job of one schedule.
+func lastWindowFor(t *testing.T, db *testharness.DB, scheduleID string) (int64, string) {
+	t.Helper()
+	var (
+		id    int64
+		state string
+	)
+	err := db.QueryRow(`SELECT id, state FROM river_job WHERE kind = 'gatex_schedule_window'
+		AND args->>'schedule_id' = $1 ORDER BY id DESC LIMIT 1`, scheduleID).Scan(&id, &state)
+	require.NoError(t, err)
+	return id, state
+}
+
+// Cancelling a window that never ran must block the chain: the slot was consumed,
+// so the next window must not run past it, and the operator has to retry it.
+func TestOldestFirstCancelBeforeItRunsBlocksThenRetryResumes(t *testing.T) {
+	db := testharness.New(t)
+	var runs int32
+	svc := newService(t, db, nil)
+	declare(t, svc, jobs.ScheduleSpec{ID: "cancel", Kind: "cancel", Every: time.Hour,
+		Catchup: jobs.CatchupOldestFirst},
+		func(_ context.Context, _ jobs.Window) error {
+			atomic.AddInt32(&runs, 1)
+			return nil
+		})
+	startService(t, svc)
+	ctx := context.Background()
+
+	// Keep the dispatched window available so it is cancelled before any worker
+	// picks it up.
+	require.NoError(t, svc.PauseQueue(ctx, jobs.QueueDefault))
+	now := time.Now().Truncate(time.Second)
+	first := now.Add(-3 * time.Hour)
+	setNextRun(t, db, "cancel", first)
+
+	n, err := svc.DispatchDue(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	jobID, state := lastWindowFor(t, db, "cancel")
+	require.Equal(t, "available", state)
+
+	require.NoError(t, svc.CancelJob(ctx, jobID))
+	waitFor(t, 10*time.Second, "the oldest-first chain to block", func() bool {
+		_, status, _, _ := scheduleRow(t, db, "cancel")
+		return status == "blocked"
+	})
+	n, err = svc.DispatchDue(ctx)
+	require.NoError(t, err)
+	require.Zero(t, n, "a blocked chain dispatches nothing")
+	require.Zero(t, atomic.LoadInt32(&runs))
+
+	require.NoError(t, svc.ResumeQueue(ctx, jobs.QueueDefault))
+	// The documented recovery for a blocked chain has to find a cancelled window,
+	// not only a dead letter.
+	retried, err := svc.RetryBlocked(ctx, "cancel")
+	require.NoError(t, err)
+	require.Equal(t, jobID, retried)
+	waitFor(t, 20*time.Second, "the chain to catch up after the retry", func() bool {
+		_, status, completed, _ := scheduleRow(t, db, "cancel")
+		return status == "succeeded" && completed != nil && now.Equal(*completed)
+	})
+	require.Equal(t, int32(4), atomic.LoadInt32(&runs), "W1 retried plus W2..W4")
+}
+
+// Cancelling a running window is not a shutdown: it must block the chain too, so a
+// future scan cannot step over the consumed window.
+func TestOldestFirstCancelRunningWindowBlocksThenRetryResumes(t *testing.T) {
+	db := testharness.New(t)
+	var calls int32
+	svc := newService(t, db, nil)
+	declare(t, svc, jobs.ScheduleSpec{ID: "cancelrun", Kind: "cancelrun", Every: time.Hour,
+		Catchup: jobs.CatchupOldestFirst},
+		func(ctx context.Context, _ jobs.Window) error {
+			if atomic.AddInt32(&calls, 1) == 1 {
+				<-ctx.Done() // only the cancelled first attempt parks here
+				return ctx.Err()
+			}
+			return nil
+		})
+	startService(t, svc)
+	ctx := context.Background()
+
+	now := time.Now().Truncate(time.Second)
+	first := now.Add(-3 * time.Hour)
+	setNextRun(t, db, "cancelrun", first)
+	n, err := svc.DispatchDue(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	jobID, _ := lastWindowFor(t, db, "cancelrun")
+	waitFor(t, 10*time.Second, "the window to start running", func() bool {
+		_, state := lastWindowFor(t, db, "cancelrun")
+		return state == "running"
+	})
+
+	// River refuses to touch a running job, so the retry must say so instead of
+	// silently doing nothing.
+	require.ErrorIs(t, svc.RetryJob(ctx, jobID), jobs.ErrJobNotRetryable)
+
+	require.NoError(t, svc.CancelJob(ctx, jobID))
+	waitFor(t, 20*time.Second, "the cancelled chain to block", func() bool {
+		_, status, _, _ := scheduleRow(t, db, "cancelrun")
+		return status == "blocked"
+	})
+	// A cancelled running job is finalized by the completer slightly after the
+	// handler returns; retrying before that is a no-op River never reports.
+	waitFor(t, 20*time.Second, "the job to be finalized as cancelled", func() bool {
+		_, state := lastWindowFor(t, db, "cancelrun")
+		return state == "cancelled"
+	})
+
+	require.NoError(t, svc.RetryJob(ctx, jobID))
+	waitFor(t, 20*time.Second, "the chain to catch up after the retry", func() bool {
+		_, status, completed, _ := scheduleRow(t, db, "cancelrun")
+		return status == "succeeded" && completed != nil && now.Equal(*completed)
+	})
+}
+
+// ---- operation surface contracts (#144 review item 6) ----
+
+func TestOperationalSurfaceQueuesJobsAndOverrides(t *testing.T) {
+	db := testharness.New(t)
+	svc := newService(t, db, nil)
+	require.NoError(t, jobs.Register(svc, func(_ context.Context, _ pingArgs) error { return nil }))
+	declare(t, svc, jobs.ScheduleSpec{ID: "ops", Kind: "ops", Every: time.Hour, Queue: jobs.QueueDefault},
+		func(_ context.Context, _ jobs.Window) error { return nil })
+	startService(t, svc)
+	ctx := context.Background()
+
+	require.NoError(t, svc.Enqueue(ctx, pingArgs{ID: "tagged"}, jobs.WithTags("ops-e2e")))
+	require.NoError(t, svc.Enqueue(ctx, pingArgs{ID: "untagged"}))
+	waitFor(t, 10*time.Second, "the tagged job to complete", func() bool {
+		return jobState(t, db, "tagged") == "completed" && jobState(t, db, "untagged") == "completed"
+	})
+
+	// Queues report their pause state and per-state counts.
+	queues, err := svc.ListQueues(ctx)
+	require.NoError(t, err)
+	require.Len(t, queues, 3)
+	defaultQueue := queues[0]
+	require.Equal(t, jobs.QueueDefault, defaultQueue.Name)
+	require.False(t, defaultQueue.Paused)
+	require.Nil(t, defaultQueue.PausedAt)
+	require.Positive(t, defaultQueue.StateCounts["completed"])
+	require.NoError(t, svc.PauseQueue(ctx, jobs.QueueDefault))
+	queues, err = svc.ListQueues(ctx)
+	require.NoError(t, err)
+	require.True(t, queues[0].Paused)
+	require.NotNil(t, queues[0].PausedAt)
+	require.NoError(t, svc.ResumeQueue(ctx, jobs.QueueDefault))
+
+	// Jobs filter by tag and page through the cursor.
+	page, err := svc.ListJobs(ctx, jobs.JobFilter{Tags: []string{"ops-e2e"}})
+	require.NoError(t, err)
+	require.Len(t, page.Jobs, 1)
+	require.Equal(t, "test.ping", page.Jobs[0].Kind)
+	require.Equal(t, []string{"ops-e2e"}, page.Jobs[0].Tags)
+	first, err := svc.ListJobs(ctx, jobs.JobFilter{Limit: 1})
+	require.NoError(t, err)
+	require.Len(t, first.Jobs, 1)
+	require.NotEmpty(t, first.NextCursor)
+	second, err := svc.ListJobs(ctx, jobs.JobFilter{Limit: 1, After: first.NextCursor})
+	require.NoError(t, err)
+	require.Len(t, second.Jobs, 1)
+	require.NotEqual(t, first.Jobs[0].ID, second.Jobs[0].ID)
+	all, err := svc.ListJobs(ctx, jobs.JobFilter{Limit: 10})
+	require.NoError(t, err)
+	require.Empty(t, all.NextCursor, "a page that was not filled is the last one")
+	_, err = svc.ListJobs(ctx, jobs.JobFilter{After: "not-a-cursor"})
+	require.Error(t, err)
+
+	// The override surface validates before persisting and reports a missing row.
+	interval := 5 * time.Minute
+	info, err := svc.UpdateSchedule(ctx, "ops", jobs.ScheduleUpdate{Every: &interval})
+	require.NoError(t, err)
+	require.Equal(t, jobs.ScheduleInterval, info.ScheduleType)
+	require.Equal(t, interval, info.Interval)
+	cron := "0 3 * * *"
+	zone := "UTC"
+	info, err = svc.UpdateSchedule(ctx, "ops", jobs.ScheduleUpdate{Cron: &cron, Timezone: &zone})
+	require.NoError(t, err)
+	require.Equal(t, jobs.ScheduleCron, info.ScheduleType)
+	require.Equal(t, cron, info.Cron)
+	require.Zero(t, info.Interval, "the cron override clears the interval column")
+	require.Equal(t, zone, info.Timezone)
+
+	_, err = svc.UpdateSchedule(ctx, "ops", jobs.ScheduleUpdate{Queue: ptrTo("bulkhead-nobody-works")})
+	require.Error(t, err, "an unregistered queue is refused")
+	_, err = svc.UpdateSchedule(ctx, "ops", jobs.ScheduleUpdate{Cron: ptrTo("not a cron")})
+	require.Error(t, err)
+	_, err = svc.UpdateSchedule(ctx, "missing-schedule", jobs.ScheduleUpdate{Catchup: ptrTo(jobs.CatchupLatestOnly)})
+	require.ErrorIs(t, err, jobs.ErrUnknownSchedule)
 }
 
 func jobState(t *testing.T, db *testharness.DB, id string) string {

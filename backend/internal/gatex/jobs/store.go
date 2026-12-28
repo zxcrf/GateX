@@ -13,6 +13,10 @@ import (
 // the table's SQL shape.
 type Store struct {
 	db *sql.DB
+	// queueRegistered reports whether a queue name is a configured bulkhead. The
+	// container sets it so UpdateOverride refuses an unknown queue before the
+	// UPDATE reaches PostgreSQL.
+	queueRegistered func(string) bool
 }
 
 // NewStore wraps a PostgreSQL pool.
@@ -283,11 +287,11 @@ func (s *Store) RecordSuccess(ctx context.Context, id string, windowStart time.T
 	return nil
 }
 
-// RecordFailure records a failed attempt; final marks the schedule blocked (the
-// oldest-first chain must not skip a dead letter).
-func (s *Store) RecordFailure(ctx context.Context, id, message string, duration time.Duration, final, block bool) error {
+// RecordFailure records a failed or cancelled attempt; block marks the schedule
+// blocked (an oldest-first chain must never step over a consumed window).
+func (s *Store) RecordFailure(ctx context.Context, id, message string, duration time.Duration, block bool) error {
 	status := "failed"
-	if final && block {
+	if block {
 		status = "blocked"
 	}
 	_, err := s.db.ExecContext(ctx, `
@@ -308,25 +312,42 @@ func (s *Store) RecordFailure(ctx context.Context, id, message string, duration 
 // SetBlocked marks the schedule blocked without an attempt (operator cancel of
 // a schedule window, or a dead letter observed out of band).
 func (s *Store) SetBlocked(ctx context.Context, id, message string) error {
-	return s.RecordFailure(ctx, id, message, 0, true, true)
+	return s.RecordFailure(ctx, id, message, 0, true)
 }
 
 // UpdateOverride applies an operator override and sets config_overridden so the
 // deployment defaults never overwrite it again.
+//
+// The override is validated (cadence exclusivity and syntax, numeric CHECK
+// bounds, registered queue) before the UPDATE, and a row that does not exist is
+// reported as ErrUnknownSchedule instead of silently doing nothing.
 func (s *Store) UpdateOverride(ctx context.Context, id string, upd ScheduleUpdate) error {
+	if err := upd.Validate(s.queueRegistered); err != nil {
+		return err
+	}
 	sets := []string{"config_overridden = TRUE", "updated_at = NOW()"}
 	args := []any{id}
 	add := func(column string, value any) {
 		args = append(args, value)
 		sets = append(sets, fmt.Sprintf("%s = $%d", column, len(args)))
 	}
+	if upd.Every != nil {
+		// An interval override also clears the cron column: the table's CHECK
+		// constraint keeps the two cadences mutually exclusive.
+		sets = append(sets, "schedule_type = 'interval'", "cron_expr = NULL")
+		add("interval_seconds", int64(*upd.Every/time.Second))
+	}
+	if upd.Cron != nil {
+		sets = append(sets, "schedule_type = 'cron'", "interval_seconds = NULL")
+		add("cron_expr", strings.TrimSpace(*upd.Cron))
+	}
+	if upd.Timezone != nil {
+		add("timezone", strings.TrimSpace(*upd.Timezone))
+	}
 	if upd.Enabled != nil {
 		add("enabled", *upd.Enabled)
 	}
 	if upd.Catchup != nil {
-		if !upd.Catchup.Valid() {
-			return errors.New("jobs: unknown catchup policy " + string(*upd.Catchup))
-		}
 		add("catchup_policy", string(*upd.Catchup))
 	}
 	if upd.MisfireGrace != nil {
@@ -342,10 +363,14 @@ func (s *Store) UpdateOverride(ctx context.Context, id string, upd ScheduleUpdat
 		add("timeout_seconds", int64(*upd.Timeout/time.Second))
 	}
 	if upd.Queue != nil {
-		add("queue", *upd.Queue)
+		add("queue", strings.TrimSpace(*upd.Queue))
 	}
-	if _, err := s.db.ExecContext(ctx, `UPDATE gatex_job_schedules SET `+strings.Join(sets, ", ")+` WHERE id = $1`, args...); err != nil {
+	res, err := s.db.ExecContext(ctx, `UPDATE gatex_job_schedules SET `+strings.Join(sets, ", ")+` WHERE id = $1`, args...)
+	if err != nil {
 		return fmt.Errorf("jobs: update schedule %s: %w", id, err)
+	}
+	if affected, err := res.RowsAffected(); err == nil && affected == 0 {
+		return fmt.Errorf("%w: %s", ErrUnknownSchedule, id)
 	}
 	return nil
 }
