@@ -657,6 +657,53 @@ describe('业务用量看板 · 整板无流量 (§6.3)', () => {
   })
 })
 
+describe('业务用量看板 · 顶部单行工具条与窗口胶囊 (§155)', () => {
+  it('窗口胶囊一行给出 MM-DD 区间与已过天数，完整句子在 title', async () => {
+    await mount()
+    await waitFor(() => !!$('[data-test=board-window]'))
+    const pill = $('[data-test=board-window]')!
+    expect(text('[data-test=board-window]')).toBe('11-01 ~ 11-16 · 已过 16 天')
+    expect(pill.getAttribute('title')).toBe('2026-11-01 至 2026-11-16 · 进行中，已过 16 天')
+  })
+
+  it('自定义日期的两端起止默认收在浮层里；点「自定义」打开，Escape 关闭并回到胶囊', async () => {
+    await mount()
+    await waitFor(() => !!$('[data-test=board-window]'))
+    // The two ends are not in the toolbar: the row stays one line until they are asked for.
+    expect($('[data-test=board-custom]')).toBeNull()
+    expect($('[data-test=board-start]')).toBeNull()
+
+    // The pill opens the same popover from any period.
+    click($('[data-test=board-window]'))
+    await waitFor(() => !!$('[data-test=board-custom]'))
+    expect($$('[data-test=board-custom] input[type=date]').length).toBe(2)
+    expect(text('[data-test=board-custom]')).not.toContain('结束日期不能早于开始日期')
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await flushPromises()
+    expect($('[data-test=board-custom]')).toBeNull()
+    expect(document.activeElement).toBe($('[data-test=board-window]'))
+
+    await pickSegment('board-period', '自定义')
+    await waitFor(() => !!$('[data-test=board-custom]'))
+  })
+
+  it('说不通的自定义窗口在浮层里说清楚，且一列数字都不发请求', async () => {
+    await mount('/business-board?period=custom&start=2026-11-10&end=2026-11-01')
+    await waitFor(() => !!$('[data-test=board-window]'))
+    expect(text('[data-test=board-window]')).toBe('11-10 ~ 11-01')
+    expect(api.summary).not.toHaveBeenCalled()
+    click($('[data-test=board-window]'))
+    await waitFor(() => !!$('[data-test=board-custom-error]'))
+    expect(text('[data-test=board-custom-error]')).toBe('结束日期不能早于开始日期')
+    // The pill says the same in red as a tooltip once the popover is closed.
+    expect($('[data-test=board-custom]')).not.toBeNull()
+    setInput($('[data-test=board-start]') as HTMLInputElement, '2026-11-01')
+    await waitFor(() => $('[data-test=board-custom-error]') === null)
+    expect(api.summary).toHaveBeenCalled()
+  })
+})
+
 describe('业务用量看板 · 地址回放与统一格式化 (§8.2-10)', () => {
   it('地址里的窗口、范围、Tab、排序、缩放与脱敏都被重放，切换后又写回地址', async () => {
     const { router } = await mount('/business-board?scope=platform&period=week&date=2026-11-05&tab=user&dept_sort=low_penetration&key_mode=app&scale=linear&mask=1')
