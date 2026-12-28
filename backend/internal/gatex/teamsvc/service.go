@@ -211,6 +211,9 @@ type MemberView struct {
 	// Balance is the balance of the member's upstream users row (0 when the
 	// row no longer exists).
 	Balance float64
+	// Concurrency and RPMLimit are the upstream row's request limits (0 RPM = unlimited).
+	Concurrency int
+	RPMLimit    int
 }
 
 // ---- scope resolution ------------------------------------------------------

@@ -336,17 +336,20 @@ func (s *Service) reactivate(ctx context.Context, a Actor, m *domain.Member, per
 	return &CreateMemberResult{Member: *fresh, Person: personInfo(*p), Reactivated: true}, nil
 }
 
-func (s *Service) views(rows []domain.MemberDetail, idx teamIndex, balances map[int64]float64) []MemberView {
+func (s *Service) views(rows []domain.MemberDetail, idx teamIndex, balances map[int64]float64, limits map[int64]store.NativeLimits) []MemberView {
 	out := make([]MemberView, len(rows))
 	for i, r := range rows {
 		t := r.Team
 		if cur, ok := idx[t.ID]; ok {
 			t = cur
 		}
+		lim := limits[r.NativeUserID]
 		out[i] = MemberView{
 			Member: r.Member, Person: personInfo(r.User), Team: t,
 			EffectiveStatus: desiredStatus(r.Member, r.User, idx.chainActive(t)),
 			Balance:         balances[r.NativeUserID],
+			Concurrency:     lim.Concurrency,
+			RPMLimit:        lim.RPMLimit,
 		}
 	}
 	return out
@@ -410,7 +413,11 @@ func (s *Service) ListMembers(ctx context.Context, a Actor, teamID int64, q Memb
 	if err != nil {
 		return nil, 0, err
 	}
-	return s.views(rows, idx, balances), total, nil
+	limits, err := s.st.NativeLimitsByIDs(ctx, nativeIDs)
+	if err != nil {
+		return nil, 0, err
+	}
+	return s.views(rows, idx, balances, limits), total, nil
 }
 
 // GetMember returns one member inside scope.
@@ -430,8 +437,14 @@ func (s *Service) GetMember(ctx context.Context, a Actor, id int64) (*MemberView
 	if err != nil {
 		return nil, err
 	}
+	limits, err := s.st.NativeLimitsByIDs(ctx, []int64{md.NativeUserID})
+	if err != nil {
+		return nil, err
+	}
+	lim := limits[md.NativeUserID]
 	return &MemberView{Member: md.Member, Person: personInfo(md.User), Team: md.Team,
-		EffectiveStatus: desiredStatus(md.Member, md.User, chain), Balance: balances[md.NativeUserID]}, nil
+		EffectiveStatus: desiredStatus(md.Member, md.User, chain), Balance: balances[md.NativeUserID],
+		Concurrency: lim.Concurrency, RPMLimit: lim.RPMLimit}, nil
 }
 
 // SetMemberRole changes a member's role (not yourself). There is deliberately
