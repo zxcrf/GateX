@@ -75,10 +75,94 @@
           <GxInput id="sh-ttft-p99" v-model="form.ttft_p99_threshold_ms" :label="t('platform.providers.onboard.ttftP99ThresholdMs')" :error="msg('ttft_p99_threshold_ms')" :placeholder="t('platform.providers.onboard.ttftP99Placeholder')" inputmode="numeric" data-test="sh-ttft-p99" />
           <GxInput id="sh-data-level" v-model="form.max_data_level" :label="t('platform.providers.onboard.maxDataLevel')" :error="msg('max_data_level')" :placeholder="t('platform.providers.onboard.maxDataLevelPlaceholder')" inputmode="numeric" data-test="sh-data-level" />
           <GxInput id="sh-metrics" v-model="form.metrics_url" class="sm:col-span-2" :label="t('platform.providers.onboard.metricsUrl')" :error="msg('metrics_url')" placeholder="http://10.0.0.5:8000/metrics" maxlength="500" data-test="sh-metrics" />
-          <label v-if="takesFillMissingUser(form.platform, form.openai_protocol)" class="gx-check-label sm:col-span-2">
-            <GxToggle v-model="form.fill_missing_user" data-test="sh-fill-user" />
-            {{ t('platform.providers.onboard.fillMissingUser') }}
-          </label>
+          <div v-if="takesFillMissingUser(form.platform, form.openai_protocol)" class="flex items-center gap-1 sm:col-span-2">
+            <label class="gx-check-label">
+              <GxToggle v-model="form.fill_missing_user" data-test="sh-fill-user" />
+              {{ t('platform.providers.onboard.fillMissingUser') }}
+            </label>
+            <GxTooltip :content="t('platform.providers.onboard.fillMissingUserTooltip')">
+              <template #trigger>
+                <button
+                  type="button"
+                  :aria-label="t('platform.providers.onboard.fillMissingUserTooltip')"
+                  class="inline-flex cursor-help items-center text-tertiary transition-colors hover:text-brand-500 focus-visible:text-brand-500"
+                  data-test="sh-fill-user-tip"
+                >
+                  <GxIcon name="questionCircle" size="14px" />
+                </button>
+              </template>
+            </GxTooltip>
+          </div>
+
+          <!-- Compact Reasoning Mapping summary card -->
+          <div v-if="takesReasoningMapping(form.platform, form.openai_protocol)" class="space-y-2.5 rounded-lg border border-border bg-surface-2 p-3 sm:col-span-2" data-test="sh-rm-card">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="text-body font-medium text-fg">{{ t('platform.providers.onboard.reasoningMapping.title') }}</span>
+                <GxTooltip :content="t('platform.providers.onboard.reasoningMapping.tooltip')" width-class="w-72">
+                  <template #trigger>
+                    <button
+                      type="button"
+                      :aria-label="t('platform.providers.onboard.reasoningMapping.tooltip')"
+                      class="inline-flex cursor-help items-center text-tertiary transition-colors hover:text-brand-500 focus-visible:text-brand-500"
+                      data-test="sh-rm-tip"
+                    >
+                      <GxIcon name="questionCircle" size="14px" />
+                    </button>
+                  </template>
+                </GxTooltip>
+                <GxTag :tone="mappingEntries.length > 0 ? 'brand' : 'neutral'" data-test="sh-rm-count">
+                  {{ mappingEntries.length > 0 ? t('platform.providers.onboard.reasoningMapping.configuredCount', { n: mappingEntries.length }) : t('platform.providers.onboard.reasoningMapping.notConfigured') }}
+                </GxTag>
+              </div>
+              <div class="flex items-center gap-2">
+                <GxButton v-if="mappingEntries.length > 0" variant="text" size="sm" data-test="sh-rm-clear" @click="clearCurrentMapping">
+                  <span class="text-danger-500">{{ t('platform.providers.onboard.reasoningMapping.clearAll') }}</span>
+                </GxButton>
+                <GxButton size="sm" :disabled="!canEditMapping" data-test="sh-rm-edit" @click="showMappingModal = true">
+                  {{ mappingEntries.length > 0 ? t('platform.providers.onboard.reasoningMapping.edit') : t('platform.providers.onboard.reasoningMapping.configure') }}
+                </GxButton>
+              </div>
+            </div>
+
+            <p v-if="!canEditMapping" class="text-caption text-fg-muted" data-test="sh-rm-disabled-hint">
+              {{ mappingDisabledHint }}
+            </p>
+
+            <GxAlert v-if="orphanedMappingKey" type="warning" :title="t('platform.providers.onboard.reasoningMapping.upstreamChangedTitle')" data-test="sh-rm-orphan">
+              <span>{{ t('platform.providers.onboard.reasoningMapping.upstreamChangedDesc', { old: orphanedMappingKey, next: currentUpstream }) }}</span>
+              <template #action>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <GxButton size="sm" data-test="sh-rm-migrate" @click="migrateOrphanMapping">{{ t('platform.providers.onboard.reasoningMapping.migrateRules') }}</GxButton>
+                  <GxButton variant="text" size="sm" data-test="sh-rm-drop-orphan" @click="dropOrphanMapping">{{ t('platform.providers.onboard.reasoningMapping.clearOldRules') }}</GxButton>
+                </div>
+              </template>
+            </GxAlert>
+
+            <div v-if="mappingEntries.length > 0" class="flex flex-col gap-2" data-test="sh-rm-summary">
+              <div
+                v-for="entry in mappingEntries"
+                :key="entry.condition"
+                class="flex flex-wrap items-start gap-2 rounded border border-border bg-surface px-2.5 py-2"
+              >
+                <span class="shrink-0 pt-0.5 text-caption font-semibold text-fg">{{ t(`platform.providers.onboard.reasoningMapping.conditionShort.${entry.condition}`) }}</span>
+                <span class="shrink-0 pt-0.5 text-caption text-tertiary">→</span>
+                <span v-if="entry.rule.mode === 'strip'" class="text-caption text-warning-700">
+                  {{ t('platform.providers.onboard.reasoningMapping.summaryModeStrip') }}
+                </span>
+                <div v-else class="flex min-w-0 flex-1 flex-col gap-1">
+                  <span class="text-caption text-fg-muted">{{ t('platform.providers.onboard.reasoningMapping.summaryModeReplace') }}</span>
+                  <div class="flex flex-col items-start gap-1">
+                    <code
+                      v-for="(p, pIdx) in entry.rule.params"
+                      :key="pIdx"
+                      class="max-w-full overflow-x-auto whitespace-nowrap rounded border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-caption text-fg"
+                    >{{ formatParamChip(p) }}</code>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -110,21 +194,30 @@
     @confirm="onConfirmLive"
     @cancel="confirmLive = false"
   />
+  <ReasoningMappingModal
+    :show="showMappingModal"
+    :upstream-model="currentUpstream"
+    :config="currentMappingConfig"
+    @close="showMappingModal = false"
+    @apply="onApplyMapping"
+  />
 </template>
 
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { errorKey, errorMessage } from '@/api/errors'
-import { createProvider, getProvider, MODEL_TYPES, PROVIDER_REGIONS, PROVIDER_TIERS, updateProvider, type ProviderItem } from '@/api/providers'
+import { createProvider, getProvider, MODEL_TYPES, PROVIDER_REGIONS, PROVIDER_TIERS, updateProvider, type ProviderItem, type ReasoningModelConfig } from '@/api/providers'
 import type { ApiError } from '@/api/types'
-import { GxButton, GxConfirmDialog, GxDrawer, GxInput, GxSelect, GxToggle, useToast } from '@/components/base'
+import { GxAlert, GxButton, GxConfirmDialog, GxDrawer, GxInput, GxSelect, GxTag, GxToggle, GxTooltip, useToast } from '@/components/base'
 import { GxIcon } from '@/components/icons'
 import type { AIStackDeployment } from '@/api/aistack'
 import AIStackSource from './AIStackSource.vue'
 import ConnectionTest from './ConnectionTest.vue'
+import ReasoningMappingModal from './ReasoningMappingModal.vue'
 import { blankSelfHosted, changesCredentials, groupCount, selfHostedCreate, selfHostedFrom, selfHostedUpdate, takesFillMissingUser, validateSelfHosted, type FormErrors, type SelfHostedForm } from './onboardForm'
 import { codeOf } from './presets'
+import { activeRuleEntries, formatParamChip, takesReasoningMapping } from './reasoningMapping'
 
 /**
  * 私有化部署: one model served by one OpenAI- (Chat Completions or Responses), Anthropic- or Gemini-compatible
@@ -146,6 +239,47 @@ const errors = ref<FormErrors>({})
 const submitting = ref(false)
 const confirmDiscard = ref(false)
 const confirmLive = ref(false)
+const showMappingModal = ref(false)
+
+const currentUpstream = computed(() => form.model.upstream.trim())
+const currentMappingConfig = computed(() => (currentUpstream.value ? form.reasoning_mappings[currentUpstream.value] : undefined))
+const mappingEntries = computed(() => activeRuleEntries(currentMappingConfig.value))
+const canEditMapping = computed(() => takesReasoningMapping(form.platform, form.openai_protocol) && form.model.model_type === 'chat' && !!currentUpstream.value)
+const mappingDisabledHint = computed(() => {
+  if (form.model.model_type !== 'chat') return t('platform.providers.onboard.reasoningMapping.nonChatHint')
+  if (!currentUpstream.value) return t('platform.providers.onboard.reasoningMapping.needUpstream')
+  return ''
+})
+const orphanedMappingKey = computed(() => {
+  const keys = Object.keys(form.reasoning_mappings).filter((k) => activeRuleEntries(form.reasoning_mappings[k]).length > 0)
+  return keys.find((k) => k !== currentUpstream.value) ?? ''
+})
+
+function onApplyMapping(cfg: ReasoningModelConfig | null): void {
+  const key = currentUpstream.value
+  if (key) {
+    if (cfg) form.reasoning_mappings[key] = cfg
+    else delete form.reasoning_mappings[key]
+  }
+  showMappingModal.value = false
+}
+
+function clearCurrentMapping(): void {
+  if (currentUpstream.value) delete form.reasoning_mappings[currentUpstream.value]
+}
+
+function migrateOrphanMapping(): void {
+  const oldKey = orphanedMappingKey.value
+  const nextKey = currentUpstream.value
+  if (!oldKey || !nextKey) return
+  form.reasoning_mappings[nextKey] = form.reasoning_mappings[oldKey]
+  delete form.reasoning_mappings[oldKey]
+}
+
+function dropOrphanMapping(): void {
+  const oldKey = orphanedMappingKey.value
+  if (oldKey) delete form.reasoning_mappings[oldKey]
+}
 
 /** One select for platform and OpenAI protocol: chat_completions, responses, passthrough (all openai), anthropic, gemini. */
 const PROTOCOLS = ['chat_completions', 'responses', 'passthrough', 'anthropic', 'gemini'] as const
@@ -176,7 +310,8 @@ const SHOWN = [
   'performance_tier',
   'ttft_p99_threshold_ms',
   'max_data_level',
-  'metrics_url'
+  'metrics_url',
+  'reasoning_mappings'
 ]
 
 const snapshot = (): string => JSON.stringify(form)

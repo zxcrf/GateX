@@ -38,6 +38,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/catalog"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai_compat"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/reasoning"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -245,7 +246,10 @@ type CreateInput struct {
 	// message is sent with an empty one (service.AccountExtraFillMissingUser),
 	// for upstreams whose chat template refuses a system-only conversation
 	// (Qwen 3.5 and later). A passthrough account never takes it.
-	FillMissingUser    bool
+	FillMissingUser bool
+	// ReasoningMappings maps upstream chat model IDs to per-condition outbound
+	// reasoning parameter rewrite rules (accounts.extra["reasoning_mappings"]).
+	ReasoningMappings  map[string]reasoning.Config
 	Vendor             string
 	VendorName         string
 	BaseURL            string
@@ -264,7 +268,8 @@ type CreateInput struct {
 
 // UpdateInput edits a provider. APIKey empty keeps the stored key,
 // AccountMode and OpenAIProtocol empty keep the stored ones, FillMissingUser
-// nil keeps the stored switch.
+// nil keeps the stored switch, ReasoningMappings nil keeps the stored rules
+// (non-nil empty map clears all rules).
 type UpdateInput struct {
 	// Credentials says the body carries the credential and model fields below
 	// (false: a scheduling/routing-attribute-only edit).
@@ -276,6 +281,7 @@ type UpdateInput struct {
 	AccountMode        string
 	OpenAIProtocol     string
 	FillMissingUser    *bool
+	ReasoningMappings  *map[string]reasoning.Config
 	Vendor             string
 	VendorName         string
 	BaseURL            string
@@ -455,6 +461,35 @@ func validFillMissingUser(platform string, on bool) error {
 	return nil
 }
 
+func supportsReasoningMapping(platform, protocol string) bool {
+	return service.GatexSupportsReasoningMapping(platform) && (platform != domain.PlatformOpenAI || protocol != ProtocolPassthrough)
+}
+
+func validReasoningMappings(platform, protocol string, models []ModelInput, raw map[string]reasoning.Config) (map[string]reasoning.Config, error) {
+	pruned := reasoning.PruneAll(raw)
+	if len(pruned) == 0 {
+		return nil, nil
+	}
+	if !supportsReasoningMapping(platform, protocol) {
+		return nil, invalid("reasoning_mappings", "only for non-passthrough openai, anthropic, kimi, zhipu, deepseek and minimax")
+	}
+	chatUpstreams := make(map[string]bool, len(models))
+	for _, m := range models {
+		if m.ModelType == "chat" {
+			chatUpstreams[m.Upstream] = true
+		}
+	}
+	for modelKey, cfg := range pruned {
+		if !chatUpstreams[modelKey] {
+			return nil, invalid("reasoning_mappings", fmt.Sprintf("unknown or non-chat upstream model %q", modelKey))
+		}
+		if err := reasoning.Validate(cfg); err != nil {
+			return nil, invalid("reasoning_mappings", fmt.Sprintf("%s: %v", modelKey, err))
+		}
+	}
+	return pruned, nil
+}
+
 // normalizeModels trims, lower-cases the codes and checks the list: at least
 // one model (exactly one for a private deployment), unique codes, valid fields.
 func normalizeModels(kind, platform string, in []ModelInput) ([]ModelInput, error) {
@@ -542,6 +577,15 @@ func (in *CreateInput) normalize() (string, error) {
 		return "", err
 	}
 	in.Models = models
+	effectiveProto := in.OpenAIProtocol
+	if in.Platform == domain.PlatformOpenAI && effectiveProto == "" {
+		effectiveProto = defaultProtocol(in.BaseURL)
+	}
+	prunedMappings, err := validReasoningMappings(in.Platform, effectiveProto, in.Models, in.ReasoningMappings)
+	if err != nil {
+		return "", err
+	}
+	in.ReasoningMappings = prunedMappings
 	return mode, nil
 }
 
@@ -725,4 +769,55 @@ func withFillMissingUser(extra map[string]any, protocol string, on bool) {
 func fillMissingUserOf(extra map[string]any) bool {
 	on, _ := extra[service.AccountExtraFillMissingUser].(bool)
 	return on
+}
+
+func withReasoningMappings(extra map[string]any, platform, protocol string, mappings map[string]reasoning.Config) error {
+	if !supportsReasoningMapping(platform, protocol) || len(mappings) == 0 {
+		delete(extra, reasoning.ExtraKey)
+		return nil
+	}
+	encoded, err := reasoning.EncodeAll(mappings)
+	if err != nil {
+		return err
+	}
+	if len(encoded) == 0 {
+		delete(extra, reasoning.ExtraKey)
+		return nil
+	}
+	extra[reasoning.ExtraKey] = encoded
+	return nil
+}
+
+func reasoningMappingsOf(extra map[string]any) map[string]reasoning.Config {
+	all, err := reasoning.DecodeAll(extra)
+	if err != nil || len(all) == 0 {
+		return nil
+	}
+	return all
+}
+
+func filterReasoningMappingsToChatModels(raw map[string]reasoning.Config, models []ModelInput) map[string]reasoning.Config {
+	if len(raw) == 0 {
+		return nil
+	}
+	chatUpstreams := make(map[string]bool, len(models))
+	for _, m := range models {
+		t := strings.TrimSpace(m.ModelType)
+		if t == "" {
+			t = catalog.ModelTypes[0]
+		}
+		if t == "chat" {
+			chatUpstreams[strings.TrimSpace(m.Upstream)] = true
+		}
+	}
+	out := make(map[string]reasoning.Config)
+	for k, v := range raw {
+		if chatUpstreams[k] {
+			out[k] = v
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }

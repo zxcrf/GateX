@@ -13,6 +13,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/pauseprobe"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/providers"
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/reasoning"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
@@ -82,6 +83,9 @@ type providerInfoDTO struct {
 	// FillMissingUser: Chat Completions requests without a user message are
 	// sent with an empty one.
 	FillMissingUser bool `json:"fill_missing_user"`
+	// ReasoningMappings maps upstream chat model IDs to per-condition outbound
+	// reasoning parameter rewrite rules.
+	ReasoningMappings map[string]reasoning.Config `json:"reasoning_mappings,omitempty"`
 	// PublishedCodes: code -> upstream model of the catalog codes published
 	// from the account; an edit cannot remove them or change their upstream.
 	PublishedCodes map[string]string `json:"published_codes"`
@@ -128,7 +132,7 @@ type providerCreatedDTO struct {
 func toProvider(p *providers.Provider, load map[int64]int) providerDTO {
 	out := providerDTO{Account: dto.AccountFromService(p.Account), CurrentConcurrency: load[p.Account.ID],
 		Provider: providerInfoDTO{Kind: p.Kind, Models: make([]providerModelDTO, 0, len(p.Models)), NeedsRecovery: p.NeedsRecovery(),
-			Version: p.Version(), OpenAIProtocol: p.Protocol, FillMissingUser: p.FillMissingUser, PublishedCodes: p.Published}}
+			Version: p.Version(), OpenAIProtocol: p.Protocol, FillMissingUser: p.FillMissingUser, ReasoningMappings: p.ReasoningMappings, PublishedCodes: p.Published}}
 	if out.Provider.PublishedCodes == nil {
 		out.Provider.PublishedCodes = map[string]string{}
 	}
@@ -233,17 +237,18 @@ type providerCreateReq struct {
 	OpenAIProtocol string `json:"openai_protocol"`
 	// FillMissingUser (openai only): send Chat Completions requests without a
 	// user message with an empty one (Qwen 3.5+ templates refuse them).
-	FillMissingUser    bool               `json:"fill_missing_user"`
-	Vendor             string             `json:"vendor"`
-	VendorName         string             `json:"vendor_name"`
-	BaseURL            string             `json:"base_url"`
-	APIKey             string             `json:"api_key"`
-	MetricsURL         string             `json:"metrics_url"`
-	Region             string             `json:"region"`
-	PerformanceTier    string             `json:"performance_tier"`
-	TTFTP99ThresholdMs int                `json:"ttft_p99_threshold_ms"`
-	MaxDataLevel       int                `json:"max_data_level"`
-	Models             []providerModelReq `json:"models"`
+	FillMissingUser    bool                        `json:"fill_missing_user"`
+	ReasoningMappings  map[string]reasoning.Config `json:"reasoning_mappings"`
+	Vendor             string                      `json:"vendor"`
+	VendorName         string                      `json:"vendor_name"`
+	BaseURL            string                      `json:"base_url"`
+	APIKey             string                      `json:"api_key"`
+	MetricsURL         string                      `json:"metrics_url"`
+	Region             string                      `json:"region"`
+	PerformanceTier    string                      `json:"performance_tier"`
+	TTFTP99ThresholdMs int                         `json:"ttft_p99_threshold_ms"`
+	MaxDataLevel       int                         `json:"max_data_level"`
+	Models             []providerModelReq          `json:"models"`
 	providerScheduleReq
 	CreateDrafts bool `json:"create_drafts"`
 	// AIStack takes base_url and api_key from a GPUStack deployment in
@@ -257,21 +262,22 @@ type providerCreateReq struct {
 // key), account_mode and openai_protocol (absent or empty keep the stored ones)
 // and fill_missing_user (absent keeps the stored switch).
 type providerUpdateReq struct {
-	Version            *string             `json:"version"`
-	Name               *string             `json:"name"`
-	AccountMode        *string             `json:"account_mode"`
-	OpenAIProtocol     *string             `json:"openai_protocol"`
-	FillMissingUser    *bool               `json:"fill_missing_user"`
-	Vendor             *string             `json:"vendor"`
-	VendorName         *string             `json:"vendor_name"`
-	BaseURL            *string             `json:"base_url"`
-	APIKey             *string             `json:"api_key"`
-	MetricsURL         *string             `json:"metrics_url"`
-	Region             *string             `json:"region"`
-	PerformanceTier    *string             `json:"performance_tier"`
-	TTFTP99ThresholdMs *int                `json:"ttft_p99_threshold_ms"`
-	MaxDataLevel       *int                `json:"max_data_level"`
-	Models             *[]providerModelReq `json:"models"`
+	Version            *string                      `json:"version"`
+	Name               *string                      `json:"name"`
+	AccountMode        *string                      `json:"account_mode"`
+	OpenAIProtocol     *string                      `json:"openai_protocol"`
+	FillMissingUser    *bool                        `json:"fill_missing_user"`
+	ReasoningMappings  *map[string]reasoning.Config `json:"reasoning_mappings"`
+	Vendor             *string                      `json:"vendor"`
+	VendorName         *string                      `json:"vendor_name"`
+	BaseURL            *string                      `json:"base_url"`
+	APIKey             *string                      `json:"api_key"`
+	MetricsURL         *string                      `json:"metrics_url"`
+	Region             *string                      `json:"region"`
+	PerformanceTier    *string                      `json:"performance_tier"`
+	TTFTP99ThresholdMs *int                         `json:"ttft_p99_threshold_ms"`
+	MaxDataLevel       *int                         `json:"max_data_level"`
+	Models             *[]providerModelReq          `json:"models"`
 	providerScheduleReq
 }
 
@@ -284,9 +290,9 @@ func str(p *string) string {
 
 func (r providerUpdateReq) input() providers.UpdateInput {
 	in := providers.UpdateInput{Schedule: r.providerScheduleReq.input(),
-		Credentials: r.Name != nil || r.AccountMode != nil || r.OpenAIProtocol != nil || r.FillMissingUser != nil || r.Vendor != nil || r.VendorName != nil ||
+		Credentials: r.Name != nil || r.AccountMode != nil || r.OpenAIProtocol != nil || r.FillMissingUser != nil || r.ReasoningMappings != nil || r.Vendor != nil || r.VendorName != nil ||
 			r.BaseURL != nil || r.APIKey != nil || r.MetricsURL != nil || r.Models != nil,
-		Version: str(r.Version), Name: str(r.Name), AccountMode: str(r.AccountMode), OpenAIProtocol: str(r.OpenAIProtocol), FillMissingUser: r.FillMissingUser,
+		Version: str(r.Version), Name: str(r.Name), AccountMode: str(r.AccountMode), OpenAIProtocol: str(r.OpenAIProtocol), FillMissingUser: r.FillMissingUser, ReasoningMappings: r.ReasoningMappings,
 		Vendor: str(r.Vendor), VendorName: str(r.VendorName), BaseURL: str(r.BaseURL), APIKey: str(r.APIKey), MetricsURL: str(r.MetricsURL),
 		Region: r.Region, PerformanceTier: r.PerformanceTier, TTFTP99ThresholdMs: r.TTFTP99ThresholdMs, MaxDataLevel: r.MaxDataLevel}
 	if r.Models != nil {
@@ -379,7 +385,7 @@ func (a *API) createProvider(c *gin.Context) {
 		return
 	}
 	p, drafts, err := a.d.Providers.Create(c.Request.Context(), actorMemberID(c), providers.CreateInput{Kind: req.Kind, Name: req.Name,
-		Platform: req.Platform, AccountMode: req.AccountMode, OpenAIProtocol: req.OpenAIProtocol, FillMissingUser: req.FillMissingUser, Vendor: req.Vendor, VendorName: req.VendorName, BaseURL: req.BaseURL,
+		Platform: req.Platform, AccountMode: req.AccountMode, OpenAIProtocol: req.OpenAIProtocol, FillMissingUser: req.FillMissingUser, ReasoningMappings: req.ReasoningMappings, Vendor: req.Vendor, VendorName: req.VendorName, BaseURL: req.BaseURL,
 		APIKey: req.APIKey, MetricsURL: req.MetricsURL, Region: req.Region, PerformanceTier: req.PerformanceTier,
 		TTFTP99ThresholdMs: req.TTFTP99ThresholdMs, MaxDataLevel: req.MaxDataLevel,
 		Models: modelInputs(req.Models), Schedule: req.input(),

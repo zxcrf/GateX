@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/reasoning"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -305,4 +306,67 @@ func TestCredsWithoutSecrets(t *testing.T) {
 	out := credsWithoutSecrets(in)
 	require.Equal(t, map[string]any{"base_url": "http://x", "model_mapping": map[string]any{"a": "b"}}, out)
 	require.Equal(t, "sk", in["api_key"], "the input is not changed")
+}
+
+func TestNormalizeCreate_ReasoningMappings(t *testing.T) {
+	validCfg := reasoning.Config{
+		Rules: map[string]reasoning.Rule{
+			reasoning.ConditionDisabled: {
+				Mode: reasoning.ModeReplace,
+				Params: []reasoning.Parameter{
+					{Path: "chat_template_kwargs.enable_thinking", Type: reasoning.TypeBoolean, Value: false},
+				},
+			},
+			reasoning.ConditionLow: {Mode: reasoning.ModeDefault},
+		},
+	}
+
+	// OpenAI self-hosted: accepted and default rules pruned
+	in := selfHosted()
+	in.ReasoningMappings = map[string]reasoning.Config{"Qwen/Qwen3-32B": validCfg}
+	_, err := in.normalize()
+	require.NoError(t, err)
+	require.Equal(t, 1, len(in.ReasoningMappings["Qwen/Qwen3-32B"].Rules))
+	require.Contains(t, in.ReasoningMappings["Qwen/Qwen3-32B"].Rules, reasoning.ConditionDisabled)
+
+	// DeepSeek vendor: accepted
+	v := vendor()
+	v.ReasoningMappings = map[string]reasoning.Config{"deepseek-reasoner": {Rules: map[string]reasoning.Rule{reasoning.ConditionDisabled: {Mode: reasoning.ModeStrip}}}}
+	_, err = v.normalize()
+	require.NoError(t, err)
+
+	// Rejected on passthrough
+	pt := selfHosted()
+	pt.OpenAIProtocol = ProtocolPassthrough
+	pt.ReasoningMappings = map[string]reasoning.Config{"Qwen/Qwen3-32B": validCfg}
+	_, err = pt.normalize()
+	require.Equal(t, "reasoning_mappings", field(t, err))
+
+	// Rejected on gemini
+	gm := selfHosted()
+	gm.Platform = "gemini"
+	gm.ReasoningMappings = map[string]reasoning.Config{"Qwen/Qwen3-32B": validCfg}
+	_, err = gm.normalize()
+	require.Equal(t, "reasoning_mappings", field(t, err))
+
+	// Rejected for non-chat model
+	emb := selfHosted()
+	emb.Models[0].ModelType = "embedding"
+	emb.ReasoningMappings = map[string]reasoning.Config{"Qwen/Qwen3-32B": validCfg}
+	_, err = emb.normalize()
+	require.Equal(t, "reasoning_mappings", field(t, err))
+
+	// Rejected for unknown upstream model
+	unk := selfHosted()
+	unk.ReasoningMappings = map[string]reasoning.Config{"other-model": validCfg}
+	_, err = unk.normalize()
+	require.Equal(t, "reasoning_mappings", field(t, err))
+
+	// Default-only map is pruned cleanly even on gemini
+	gmEmpty := selfHosted()
+	gmEmpty.Platform = "gemini"
+	gmEmpty.ReasoningMappings = map[string]reasoning.Config{"Qwen/Qwen3-32B": {Rules: map[string]reasoning.Rule{reasoning.ConditionLow: {Mode: reasoning.ModeDefault}}}}
+	_, err = gmEmpty.normalize()
+	require.NoError(t, err)
+	require.Nil(t, gmEmpty.ReasoningMappings)
 }
