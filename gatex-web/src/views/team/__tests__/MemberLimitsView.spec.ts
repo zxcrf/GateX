@@ -29,11 +29,17 @@ async function mount(url = '/team/member-limits?subtree=1', email = 'alice@gatex
   return r
 }
 
+/** Pin the clock (Date only: async helpers keep real timers). 04:00Z is 12:00 in Asia/Shanghai, outside 高频's 22:00–08:00 schedule. */
+const NOON = new Date('2026-12-08T04:00:00Z')
+
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(NOON)
   useToast().clear()
   con = spyConsole()
 })
 afterEach(() => {
+  vi.useRealTimers()
   cap?.stop()
   con.restore()
   cleanup()
