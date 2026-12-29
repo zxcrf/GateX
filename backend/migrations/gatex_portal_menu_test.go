@@ -60,7 +60,9 @@ func TestPortalMenuMigrationSeedsEverything(t *testing.T) {
 	require.NoError(t, err)
 	raw0046, err := FS.ReadFile("gatex_0046_portal_menu_business_board.sql")
 	require.NoError(t, err)
-	seedSQL := sql + "\n" + string(raw0036) + "\n" + string(raw0039) + "\n" + string(raw0040) + "\n" + string(raw0041) + "\n" + string(raw0046)
+	raw0052, err := FS.ReadFile("gatex_0052_portal_menu_jobs.sql")
+	require.NoError(t, err)
+	seedSQL := sql + "\n" + string(raw0036) + "\n" + string(raw0039) + "\n" + string(raw0040) + "\n" + string(raw0041) + "\n" + string(raw0046) + "\n" + string(raw0052)
 
 	statements := strings.Split(seedSQL, "ON CONFLICT (key) DO NOTHING")
 	requireSeed := func(key, icon string) {
@@ -168,4 +170,25 @@ func TestAddPlaygroundMenuMigration(t *testing.T) {
 	} {
 		require.Contains(t, sql, fragment)
 	}
+}
+
+func TestPortalMenuJobsMigration(t *testing.T) {
+	raw, err := FS.ReadFile("gatex_0052_portal_menu_jobs.sql")
+	require.NoError(t, err)
+	sql := string(raw)
+	for _, fragment := range []string{
+		"INSERT INTO portal_menu_items",
+		"WHERE key = 'system'",
+		"'p-jobs'",
+		`"后台任务与调度"`,
+		`"Jobs & Schedules"`,
+		"'calendarClock'",
+		"'/platform/jobs'",
+		"'[\"platform_admin\"]'",
+		"45,TRUE",
+		"ON CONFLICT (key) DO NOTHING",
+	} {
+		require.Contains(t, sql, fragment)
+	}
+	require.NotContains(t, sql, "/app/gatex/")
 }

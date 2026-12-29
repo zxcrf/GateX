@@ -314,6 +314,13 @@ export const routes: RouteRecordRaw[] = [
     meta: { titleKey: 'nav.modelManage', descKey: 'navDesc.modelManage', access: 'member', roles: PLATFORM_ROLES, layout: 'app' }
   },
   {
+    // 后台任务与调度: the platform job queue (schedules, catch-up, dead letters, bulkheads).
+    path: '/platform/jobs',
+    name: 'platform-jobs',
+    component: () => import('@/views/platform/JobsView.vue'),
+    meta: { titleKey: 'nav.jobs', descKey: 'navDesc.jobs', access: 'member', roles: PLATFORM_ROLES, layout: 'app' }
+  },
+  {
     path: '/platform/system',
     name: 'platform-system',
     component: () => import('@/views/platform/SystemView.vue'),
