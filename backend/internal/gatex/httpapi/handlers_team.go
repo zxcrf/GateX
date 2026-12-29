@@ -406,12 +406,13 @@ func (a *API) memberKeys(c *gin.Context) {
 	if !ok {
 		return
 	}
-	ks, total, err := a.d.Team.ListMemberKeys(c.Request.Context(), scopeOf(c).Actor, id, pg.Page, pg.Size)
+	sc := scopeOf(c)
+	ks, total, err := a.d.Team.ListMemberKeys(c.Request.Context(), sc.Actor, id, pg.Page, pg.Size)
 	if err != nil {
 		fail(c, err, nil)
 		return
 	}
-	response.Paginated(c, mapSlice(ks, toKey), total, pg.Page, pg.Size)
+	response.Paginated(c, a.enrichTeamKeys(c.Request.Context(), ks, sc.Platform), total, pg.Page, pg.Size)
 }
 
 type balanceReq struct {

@@ -55,7 +55,9 @@ func (a *API) teamKeys(c *gin.Context) {
 		q.ApplyGovernanceFilter = true
 		switch gov {
 		case "key_policy":
-			q.GovernanceKeyIDs = a.d.RateLimits.BoundKeyIDs()
+			if a.d.RateLimits != nil {
+				q.GovernanceKeyIDs = a.d.RateLimits.BoundKeyIDs()
+			}
 		case "vip", "key_queue":
 			if a.d.QoS != nil {
 				q.GovernanceKeyIDs, q.GovernanceGatexUserIDs = a.d.QoS.Snapshot().GovernanceKeyFilter(gov)
@@ -85,12 +87,13 @@ func (a *API) patchKey(c *gin.Context) {
 	if !bindJSON(c, &req) {
 		return
 	}
-	k, err := a.d.Team.SetKeyStatus(c.Request.Context(), scopeOf(c).Actor, id, req.Status)
+	sc := scopeOf(c)
+	k, err := a.d.Team.SetKeyStatus(c.Request.Context(), sc.Actor, id, req.Status)
 	if err != nil {
 		fail(c, err, nil)
 		return
 	}
-	response.Success(c, toKey(*k))
+	response.Success(c, a.enrichTeamKeys(c.Request.Context(), []teamsvc.KeyView{*k}, sc.Platform)[0])
 }
 
 type importKeyReq struct {
@@ -112,17 +115,19 @@ func (a *API) importKey(c *gin.Context) {
 	if !bindJSON(c, &req) {
 		return
 	}
-	k, created, err := a.d.Team.ImportKey(c.Request.Context(), scopeOf(c).Actor, teamsvc.ImportKeyInput{
+	sc := scopeOf(c)
+	k, created, err := a.d.Team.ImportKey(c.Request.Context(), sc.Actor, teamsvc.ImportKeyInput{
 		MemberID: id, Name: req.Name, Key: req.Key, GroupID: req.GroupID, Quota: req.Quota})
 	if err != nil {
 		fail(c, err, nil)
 		return
 	}
+	dto := a.enrichTeamKeys(c.Request.Context(), []teamsvc.KeyView{*k}, sc.Platform)[0]
 	if created {
-		response.Created(c, toKey(*k))
+		response.Created(c, dto)
 		return
 	}
-	response.Success(c, toKey(*k))
+	response.Success(c, dto)
 }
 
 // ownTransfers is the caller's own ledger; open to team members.
@@ -243,10 +248,13 @@ func (a *API) teamLimits(c *gin.Context) {
 		response.Paginated(c, a.enrichMemberLimits(ctx, ls, sc.Platform), int64(total), pg.Page, pg.Size)
 		return
 	}
-	if gov == "explicit_policy" {
+	switch gov {
+	case "explicit_policy":
 		lq.ApplyIDFilter = true
-		lq.NativeUserIDs = a.d.RateLimits.BoundMemberNativeIDs()
-	} else if gov == "vip" {
+		if a.d.RateLimits != nil {
+			lq.NativeUserIDs = a.d.RateLimits.BoundMemberNativeIDs()
+		}
+	case "vip":
 		lq.ApplyIDFilter = true
 		if a.d.QoS != nil {
 			lq.GatexUserIDs = a.d.QoS.Snapshot().VIPGatexUserIDs()
@@ -307,12 +315,13 @@ func (a *API) resetMemberQuota(c *gin.Context) {
 	if !bindJSON(c, &req) {
 		return
 	}
-	l, err := a.d.Team.ResetMemberQuotaWindow(c.Request.Context(), scopeOf(c).Actor, id, req.Platform, req.Window)
+	sc := scopeOf(c)
+	l, err := a.d.Team.ResetMemberQuotaWindow(c.Request.Context(), sc.Actor, id, req.Platform, req.Window)
 	if err != nil {
 		fail(c, err, nil)
 		return
 	}
-	response.Success(c, toMemberLimits(*l))
+	response.Success(c, a.enrichMemberLimits(c.Request.Context(), []teamsvc.MemberLimits{*l}, sc.Platform)[0])
 }
 
 func (a *API) patchMemberLimits(c *gin.Context) {
@@ -333,18 +342,19 @@ func (a *API) patchMemberLimits(c *gin.Context) {
 		}
 		in.Quotas = &qs
 	}
-	l, err := a.d.Team.SetMemberLimits(c.Request.Context(), scopeOf(c).Actor, id, in)
+	sc := scopeOf(c)
+	l, err := a.d.Team.SetMemberLimits(c.Request.Context(), sc.Actor, id, in)
 	if err != nil {
 		// A stale limits_version: the refusal carries the current item.
 		var changed *teamsvc.LimitsChangedError
 		if errors.As(err, &changed) && changed.Current != nil {
-			fail(c, err, toMemberLimits(*changed.Current))
+			fail(c, err, a.enrichMemberLimits(c.Request.Context(), []teamsvc.MemberLimits{*changed.Current}, sc.Platform)[0])
 			return
 		}
 		fail(c, err, nil)
 		return
 	}
-	response.Success(c, toMemberLimits(*l))
+	response.Success(c, a.enrichMemberLimits(c.Request.Context(), []teamsvc.MemberLimits{*l}, sc.Platform)[0])
 }
 
 // memberLimits: GET /team/members/:id/limits, one item of the limits list (rate_policy included).
@@ -353,12 +363,13 @@ func (a *API) memberLimits(c *gin.Context) {
 	if !ok {
 		return
 	}
-	l, err := a.d.Team.GetMemberLimits(c.Request.Context(), scopeOf(c).Actor, id)
+	sc := scopeOf(c)
+	l, err := a.d.Team.GetMemberLimits(c.Request.Context(), sc.Actor, id)
 	if err != nil {
 		fail(c, err, nil)
 		return
 	}
-	response.Success(c, a.memberLimitsRow(*l))
+	response.Success(c, a.enrichMemberLimits(c.Request.Context(), []teamsvc.MemberLimits{*l}, sc.Platform)[0])
 }
 
 // InvalidateKeyAppCache drops the cached dashboard answers labelled with a

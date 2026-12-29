@@ -197,7 +197,7 @@ type keyDTO struct {
 	TeamCode          string `json:"team_code"`
 	TeamName          string `json:"team_name"`
 
-	// Governance is the static rate-limit and queue summary (list rows only; zero Redis calls).
+	// Governance is the static rate-limit and queue summary (zero Redis calls).
 	Governance *keyGovernanceSummaryDTO `json:"governance,omitempty"`
 }
 

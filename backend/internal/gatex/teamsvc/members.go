@@ -883,6 +883,7 @@ func orEmpty(in []string) []string {
 }
 
 func (v *KeyView) setMember(md *domain.MemberDetail) {
+	v.NativeUserID, v.GatexUserID = md.NativeUserID, md.GatexUserID
 	v.MemberID, v.MemberEmail, v.MemberDisplayName, v.MemberStatus = md.ID, md.User.Email, md.User.DisplayName, md.Status
 	v.TeamID, v.TeamCode, v.TeamName = md.Team.ID, md.Team.Code, md.Team.Name
 }
