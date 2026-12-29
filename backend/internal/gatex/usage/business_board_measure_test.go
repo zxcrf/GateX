@@ -20,9 +20,9 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/usage"
 )
 
-// TestMeasureBusinessBoard times the three board reads over a realistic
-// intranet workload (default 300k usage_logs rows, 100 days, 400 members with
-// a 120-member department, 450 keys, 6 models, ANALYZE + work_mem=4MB) for both
+// TestMeasureBusinessBoard times the board's reads over a realistic intranet
+// workload (default 300k usage_logs rows, 100 days, 400 members with a
+// 120-member department, 450 keys, 6 models, ANALYZE + work_mem=4MB) for both
 // platform and large-team views at 30 and 93 days, plus 5-way concurrency.
 // Set GATEX_MEASURE=1 to run; GATEX_MEASURE_ROWS overrides the row count.
 func TestMeasureBusinessBoard(t *testing.T) {
@@ -151,10 +151,6 @@ JOIN (SELECT id, user_id, row_number() OVER (ORDER BY id) AS rn FROM api_keys WH
 			for name, call := range map[string]func() error{
 				"summary":  func() error { _, err := e.svc.BusinessSummary(ctx, s.sc, w); return err },
 				"activity": func() error { _, err := e.svc.BusinessActivity(ctx, s.sc, w); return err },
-				"rankings": func() error {
-					_, err := e.svc.BusinessRankings(ctx, s.sc, w, usage.BusinessRankingsQuery{})
-					return err
-				},
 				"pivot-dept": func() error {
 					_, err := e.svc.BusinessPivotSnapshot(ctx, s.sc, w, usage.BusinessPivotQuery{Dims: []string{"dept", "user"}})
 					return err
@@ -167,16 +163,8 @@ JOIN (SELECT id, user_id, row_number() OVER (ORDER BY id) AS rn FROM api_keys WH
 					_, err := e.svc.BusinessPivotSnapshot(ctx, s.sc, w, usage.BusinessPivotQuery{Dims: []string{"day", "model"}})
 					return err
 				},
-				"pivot-dept-model": func() error {
-					_, err := e.svc.BusinessPivotSnapshot(ctx, s.sc, w, usage.BusinessPivotQuery{Dims: []string{"dept", "user"}, ColDim: "model"})
-					return err
-				},
-				"pivot-dept-day": func() error {
-					_, err := e.svc.BusinessPivotSnapshot(ctx, s.sc, w, usage.BusinessPivotQuery{Dims: []string{"dept", "user"}, ColDim: "day"})
-					return err
-				},
-				"pivot-model-dept": func() error {
-					_, err := e.svc.BusinessPivotSnapshot(ctx, s.sc, w, usage.BusinessPivotQuery{Dims: []string{"model", "user"}, ColDim: "dept"})
+				"pivot-task-category": func() error {
+					_, err := e.svc.BusinessPivotSnapshot(ctx, s.sc, w, usage.BusinessPivotQuery{Dims: []string{"task_category", "user"}})
 					return err
 				},
 			} {
@@ -200,10 +188,6 @@ JOIN (SELECT id, user_id, row_number() OVER (ORDER BY id) AS rn FROM api_keys WH
 		for name, call := range map[string]func() error{
 			"summary":  func() error { _, err := e.svc.BusinessSummary(ctx, s.sc, w); return err },
 			"activity": func() error { _, err := e.svc.BusinessActivity(ctx, s.sc, w); return err },
-			"rankings": func() error {
-				_, err := e.svc.BusinessRankings(ctx, s.sc, w, usage.BusinessRankingsQuery{})
-				return err
-			},
 		} {
 			const workers = 5
 			errs := make([]error, workers)
@@ -226,17 +210,21 @@ JOIN (SELECT id, user_id, row_number() OVER (ORDER BY id) AS rn FROM api_keys WH
 	}
 
 	// Log EXPLAIN (ANALYZE, BUFFERS) summaries under work_mem=4MB (93d), the
-	// query shape each read uses: the single GROUP BY of the rankings and the
-	// per-row natural-day subtraction of the 124-bit masks.
+	// query shape each read uses and the per-row natural-day subtraction of the
+	// 124-bit masks.
 	if os.Getenv("GATEX_MEASURE_EXPLAIN") != "0" {
 		wStart := now.AddDate(0, 0, -93)
 		const (
 			tokenSum = `COALESCE(SUM(ul.input_tokens + ul.output_tokens + ul.cache_creation_tokens + ul.cache_read_tokens), 0)`
-			tokenOf  = `(ul.input_tokens + ul.output_tokens + ul.cache_creation_tokens + ul.cache_read_tokens)`
-			costSum  = `COALESCE(SUM(ul.actual_cost) FILTER (WHERE ul.actual_cost > 0), 0)`
-			dayDiff  = `((ul.created_at AT TIME ZONE $3)::date - $4::date)`
-			mask0    = `COALESCE(BIT_OR(1::bigint << ` + dayDiff + `) FILTER (WHERE ` + dayDiff + ` >= 0 AND ` + dayDiff + ` < 62), 0)`
-			mask1    = `COALESCE(BIT_OR(1::bigint << (` + dayDiff + ` - 62)) FILTER (WHERE ` + dayDiff + ` >= 62 AND ` + dayDiff + ` < 124), 0)`
+			// The report's shared latency expressions (dashboard.go, #166).
+			censoredTTFTSQL  = `CASE WHEN ul.first_token_ms > 0 THEN ul.first_token_ms::float8 WHEN ul.stream AND ul.duration_ms > 0 THEN ul.duration_ms::float8 END`
+			censoredRowSQL   = `(ul.stream AND COALESCE(ul.first_token_ms, 0) <= 0 AND COALESCE(ul.duration_ms, 0) > 0)`
+			latencySampleSQL = `ul.stream AND ul.first_token_ms > 0 AND ul.output_tokens >= 10 AND ul.duration_ms > ul.first_token_ms`
+			tokenOf          = `(ul.input_tokens + ul.output_tokens + ul.cache_creation_tokens + ul.cache_read_tokens)`
+			costSum          = `COALESCE(SUM(ul.actual_cost) FILTER (WHERE ul.actual_cost > 0), 0)`
+			dayDiff          = `((ul.created_at AT TIME ZONE $3)::date - $4::date)`
+			mask0            = `COALESCE(BIT_OR(1::bigint << ` + dayDiff + `) FILTER (WHERE ` + dayDiff + ` >= 0 AND ` + dayDiff + ` < 62), 0)`
+			mask1            = `COALESCE(BIT_OR(1::bigint << (` + dayDiff + ` - 62)) FILTER (WHERE ` + dayDiff + ` >= 62 AND ` + dayDiff + ` < 124), 0)`
 		)
 		startDate := wStart.UTC().Format("2006-01-02")
 		run := func(label, settings, q string, args ...any) {
@@ -267,9 +255,6 @@ JOIN (SELECT id, user_id, row_number() OVER (ORDER BY id) AS rn FROM api_keys WH
 			t.Logf("EXPLAIN %s:\n%s", label, b.String())
 		}
 		explain := func(label, q string, args ...any) { run(label, "", q, args...) }
-		platformRankings := `SELECT ul.user_id, COALESCE(ul.api_key_id, 0), ul.model, COUNT(*), ` + tokenSum + `, ` + costSum + `, ` + mask0 + `, ` + mask1 + `
-FROM usage_logs ul WHERE ul.created_at >= $1 AND ul.created_at < $2
-GROUP BY ul.user_id, COALESCE(ul.api_key_id, 0), ul.model`
 		platformActivityUsers := `SELECT ul.user_id, ` + mask0 + `, ` + mask1 + `
 FROM usage_logs ul WHERE ul.created_at >= $1 AND ul.created_at < $2
 GROUP BY ul.user_id`
@@ -284,21 +269,23 @@ GROUP BY GROUPING SETS ((ul.model), (ul.user_id), (ul.api_key_id))`, wStart, now
 FROM usage_logs ul WHERE ul.created_at >= $1 AND ul.created_at < $2
 GROUP BY 1`, wStart, now, "UTC")
 		explain("platform-activity-users-93d", platformActivityUsers, wStart, now, "UTC", startDate)
-		explain("platform-rankings-93d", platformRankings, wStart, now, "UTC", startDate)
 		explain("team120-activity-buckets-93d", `SELECT date_trunc('hour', ul.created_at AT TIME ZONE $3), COUNT(*), `+tokenSum+`, `+costSum+`
 FROM usage_logs ul WHERE ul.created_at >= $1 AND ul.created_at < $2 AND ul.user_id = ANY($4::bigint[])
 GROUP BY 1`, wStart, now, "UTC", pq.Array(alphaNatives))
 		explain("team120-activity-users-93d", `SELECT ul.user_id, `+mask0+`, `+mask1+`
 FROM usage_logs ul WHERE ul.created_at >= $1 AND ul.created_at < $2 AND ul.user_id = ANY($5::bigint[])
 GROUP BY ul.user_id`, wStart, now, "UTC", startDate, pq.Array(alphaNatives))
-		explain("team120-rankings-93d", `SELECT ul.user_id, COALESCE(ul.api_key_id, 0), ul.model, COUNT(*), `+tokenSum+`, `+costSum+`, `+mask0+`, `+mask1+`
-FROM usage_logs ul WHERE ul.created_at >= $1 AND ul.created_at < $2 AND ul.user_id = ANY($5::bigint[])
-GROUP BY ul.user_id, COALESCE(ul.api_key_id, 0), ul.model`, wStart, now, "UTC", startDate, pq.Array(alphaNatives))
 		// The tree pivot (#152): one level's GROUP BY (target dimension, user),
 		// the shape the handler reads. The dept level groups by user alone.
 		pivotSums := `COUNT(*),
   COALESCE(SUM(ul.input_tokens), 0), COALESCE(SUM(ul.cache_creation_tokens), 0),
-  COALESCE(SUM(ul.cache_read_tokens), 0), COALESCE(SUM(ul.output_tokens), 0), ` + costSum
+  COALESCE(SUM(ul.cache_read_tokens), 0), COALESCE(SUM(ul.output_tokens), 0), ` + costSum + `,
+  COUNT(*) FILTER (WHERE ` + tokenOf + ` > 0),
+  COALESCE(SUM(ul.output_tokens) FILTER (WHERE ` + latencySampleSQL + `), 0),
+  COALESCE(SUM((ul.duration_ms - ul.first_token_ms)::bigint) FILTER (WHERE ` + latencySampleSQL + `), 0),
+  COALESCE(SUM(` + censoredTTFTSQL + `), 0), COUNT(` + censoredTTFTSQL + `),
+  COUNT(*) FILTER (WHERE ` + censoredRowSQL + `)`
+		taskJoin := ` LEFT JOIN gatex_response_ids x ON x.request_id = ul.request_id`
 		explain("platform-pivot-dept-93d", `SELECT '0', ul.user_id, `+pivotSums+`
 FROM usage_logs ul WHERE ul.created_at >= $1 AND ul.created_at < $2
 GROUP BY 1, 2`, wStart, now)
@@ -315,59 +302,32 @@ GROUP BY 1, 2`, wStart, now, "UTC")
 FROM usage_logs ul WHERE ul.created_at >= $1 AND ul.created_at < $2 AND ul.user_id = ANY($3::bigint[])
 GROUP BY 1, 2`, wStart, now, pq.Array(alphaNatives))
 
-		// The matrix of a level (#161): the two narrow aggregations the handler
-		// runs, a department axis being the bucket its user rolls up into
-		// (businessPivotMatrixRead). The sums query groups (row, column), the
-		// users query (row, column, user) without the sums. The department join
-		// is the one wide step of the board, and the statement reads with the
-		// 32MB it asks for locally: at the database's 4MB the join's hash table
-		// alone spills ~23MB.
-		bucketIDs := make([]int64, 0, totalMembers)
-		bucketNames := make([]string, 0, totalMembers)
-		for i, uid := range natives {
-			bucketIDs = append(bucketIDs, uid)
-			switch {
-			case i < 120:
-				bucketNames = append(bucketNames, "alpha/")
-			case i < 220:
-				bucketNames = append(bucketNames, "beta/")
-			case i < 320:
-				bucketNames = append(bucketNames, "gamma/")
-			default:
-				bucketNames = append(bucketNames, "delta/")
-			}
-		}
-		const (
-			matrixJoin34 = ` LEFT JOIN (SELECT unnest($3::bigint[]) AS uid, unnest($4::text[]) AS bucket) b ON b.uid = ul.user_id`
-			matrixJoin45 = ` LEFT JOIN (SELECT unnest($4::bigint[]) AS uid, unnest($5::text[]) AS bucket) b ON b.uid = ul.user_id`
-			matrixMemory = "work_mem = '32MB'"
-			deptKey      = `COALESCE(b.bucket, 'fallback:')`
-			modelKey     = `COALESCE(ul.model, '')`
-			dayKey       = `((ul.created_at AT TIME ZONE `
-		)
-		run("platform-pivot-matrix-dept-model-sums-93d", matrixMemory, `SELECT `+deptKey+`, `+modelKey+`, `+pivotSums+`
-FROM usage_logs ul`+matrixJoin34+`
+		// The operations report (#167): the summary's plain aggregate with the
+		// censored TTFT P50/P90, its GROUPING SETS pass over accounts and keys, the
+		// activity's day-level percentile, and the task category's left join. The
+		// pivot keeps AVG(censoredTTFT) and the token-weighted rate (#166), so it
+		// stays one HashAggregate.
+		explain("platform-summary-93d", `SELECT `+pivotSums+`,
+  percentile_cont(0.50) WITHIN GROUP (ORDER BY `+censoredTTFTSQL+`) FILTER (WHERE (`+censoredTTFTSQL+`) IS NOT NULL),
+  percentile_cont(0.90) WITHIN GROUP (ORDER BY `+censoredTTFTSQL+`) FILTER (WHERE (`+censoredTTFTSQL+`) IS NOT NULL),
+  AVG(`+censoredTTFTSQL+`) FILTER (WHERE (`+censoredTTFTSQL+`) IS NOT NULL)
+FROM usage_logs ul WHERE ul.created_at >= $1 AND ul.created_at < $2`, wStart, now)
+		explain("platform-summary-groups-93d", `SELECT GROUPING(ul.user_id), ul.user_id, COALESCE(ul.api_key_id, 0)
+FROM usage_logs ul WHERE ul.created_at >= $1 AND ul.created_at < $2
+GROUP BY GROUPING SETS ((ul.user_id), (ul.api_key_id))`, wStart, now)
+		explain("platform-activity-experience-93d", `SELECT ((ul.created_at AT TIME ZONE $3)::date)::text,
+  percentile_cont(0.50) WITHIN GROUP (ORDER BY `+censoredTTFTSQL+`) FILTER (WHERE (`+censoredTTFTSQL+`) IS NOT NULL),
+  COUNT(`+censoredTTFTSQL+`),
+  COALESCE(SUM(ul.output_tokens) FILTER (WHERE `+latencySampleSQL+`), 0),
+  COALESCE(SUM((ul.duration_ms - ul.first_token_ms)::bigint) FILTER (WHERE `+latencySampleSQL+`), 0)
+FROM usage_logs ul WHERE ul.created_at >= $1 AND ul.created_at < $2
+GROUP BY 1`, wStart, now, "UTC")
+		explain("platform-pivot-task-category-93d", `SELECT COALESCE(x.task_macro, 'unlabelled'), ul.user_id, `+pivotSums+`
+FROM usage_logs ul`+taskJoin+`
 WHERE ul.created_at >= $1 AND ul.created_at < $2
-GROUP BY 1, 2`, wStart, now, pq.Array(bucketIDs), pq.Array(bucketNames))
-		run("platform-pivot-matrix-dept-model-users-93d", matrixMemory, `SELECT `+deptKey+`, `+modelKey+`, ul.user_id
-FROM usage_logs ul`+matrixJoin34+`
-WHERE ul.created_at >= $1 AND ul.created_at < $2
-GROUP BY 1, 2, 3`, wStart, now, pq.Array(bucketIDs), pq.Array(bucketNames))
-		run("platform-pivot-matrix-dept-day-sums-93d", matrixMemory, `SELECT `+deptKey+`, `+dayKey+`$3)::date)::text, `+pivotSums+`
-FROM usage_logs ul`+matrixJoin45+`
-WHERE ul.created_at >= $1 AND ul.created_at < $2
-GROUP BY 1, 2`, wStart, now, "UTC", pq.Array(bucketIDs), pq.Array(bucketNames))
-		run("platform-pivot-matrix-dept-day-users-93d", matrixMemory, `SELECT `+deptKey+`, `+dayKey+`$3)::date)::text, ul.user_id
-FROM usage_logs ul`+matrixJoin45+`
-WHERE ul.created_at >= $1 AND ul.created_at < $2
-GROUP BY 1, 2, 3`, wStart, now, "UTC", pq.Array(bucketIDs), pq.Array(bucketNames))
-		run("platform-pivot-matrix-model-dept-sums-93d", matrixMemory, `SELECT `+modelKey+`, `+deptKey+`, `+pivotSums+`
-FROM usage_logs ul`+matrixJoin34+`
-WHERE ul.created_at >= $1 AND ul.created_at < $2
-GROUP BY 1, 2`, wStart, now, pq.Array(bucketIDs), pq.Array(bucketNames))
-		run("platform-pivot-matrix-model-dept-users-93d", matrixMemory, `SELECT `+modelKey+`, `+deptKey+`, ul.user_id
-FROM usage_logs ul`+matrixJoin34+`
-WHERE ul.created_at >= $1 AND ul.created_at < $2
-GROUP BY 1, 2, 3`, wStart, now, pq.Array(bucketIDs), pq.Array(bucketNames))
+GROUP BY 1, 2`, wStart, now)
+		explain("platform-pivot-day-sums-experience-93d", `SELECT ((ul.created_at AT TIME ZONE $3)::date)::text, `+pivotSums+`
+FROM usage_logs ul WHERE ul.created_at >= $1 AND ul.created_at < $2
+GROUP BY 1`, wStart, now, "UTC")
 	}
 }

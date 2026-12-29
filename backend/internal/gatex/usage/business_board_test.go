@@ -1,11 +1,9 @@
 //go:build integration
 
 // The business board reads (docs/gatex/design/business-token-board.md 8.1): the
-// window cut, the unique onboarded predicate and its fallback, the department
-// roll-up with zero-usage teams, the key/application and user rankings with
-// their model breakdown, the two token reuse rates and the time zone buckets.
-// The data path is real: usage_logs, the team tree and the keys are seeded with
-// SQL (as pivot_test.go and ranking_test.go do).
+// window cut, the unique onboarded predicate, the two token reuse rates and the
+// time zone buckets. The data path is real: usage_logs, the team tree and the
+// keys are seeded with SQL (as pivot_test.go does).
 package usage_test
 
 import (
@@ -20,7 +18,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/Wei-Shaw/sub2api/internal/gatex/domain"
-	"github.com/Wei-Shaw/sub2api/internal/gatex/teamsvc"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/usage"
 )
 
@@ -50,13 +47,6 @@ func (e *env) bizUse(native, key int64, model string, tok [4]int, cost float64, 
   cache_creation_tokens, cache_read_tokens, actual_cost, total_cost, duration_ms, created_at)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10,$11)`,
 		native, key, e.acct, model, tok[0], tok[1], tok[2], tok[3], cost, duration, at)
-	require.NoError(e.t, err)
-}
-
-// bizAdmin makes an upstream user an administrator, as the upstream console can.
-func (e *env) bizAdmin(native int64) {
-	e.t.Helper()
-	_, err := e.db.Exec(`UPDATE gatex_gateway_users SET role = 'admin' WHERE id = $1`, native)
 	require.NoError(e.t, err)
 }
 
@@ -122,21 +112,26 @@ func TestBusinessSummaryTokenIdentityAndReuseRates(t *testing.T) {
 	require.EqualValues(t, 1, totals.DurationSampleCount)
 	require.InDelta(t, 4, totals.Cost, 1e-9)
 
+	// The shared semantics of business_metrics.go: the whole input, the mean
+	// prompt/output tokens of the requests with usage and the per-million price.
+	require.EqualValues(t, 6600, totals.PromptTokens)
+	require.NotNil(t, totals.ISL)
+	require.InDelta(t, 6600, *totals.ISL, 1e-9)
+	require.NotNil(t, totals.OSL)
+	require.InDelta(t, 446, *totals.OSL, 1e-9)
+	require.NotNil(t, totals.CostPerMillionToken)
+	require.InDelta(t, 4e6/7046, *totals.CostPerMillionToken, 1e-9)
+	// This row is not streamed and carries no first token: no TTFT sample and no
+	// decode sample, so the percentiles and the rate stay null.
+	require.Zero(t, totals.TTFTSamples)
+	require.Nil(t, totals.TTFTMs)
+	require.Nil(t, totals.TTFTP50Ms)
+	require.Nil(t, totals.TTFTP90Ms)
+	require.Nil(t, totals.OutputTPS)
+
 	// No usage in the comparison window: the previous sums are zero, not null.
 	require.Zero(t, res.PrevTotals.Requests)
 	require.Zero(t, res.PrevTotals.TotalTokens)
-
-	// The model table follows the totals.
-	require.Len(t, res.Models, 1)
-	model := res.Models[0]
-	require.Equal(t, "model-a", model.Model)
-	require.EqualValues(t, 7046, model.TotalTokens)
-	require.InDelta(t, 1, model.CallShare, 1e-9)
-	require.InDelta(t, 1, model.TokenShare, 1e-9)
-	require.NotNil(t, model.AvgTokensPerRequest)
-	require.InDelta(t, 7046, *model.AvgTokensPerRequest, 1e-9)
-	require.NotNil(t, model.ContextReuseRate)
-	require.InDelta(t, 3480.0/6600, *model.ContextReuseRate, 1e-9)
 
 	// Adoption: the member is onboarded and active; the request had a duration.
 	require.EqualValues(t, 1, res.Adoption.TotalMembers)
@@ -194,35 +189,6 @@ func TestBusinessSummaryPenetrationBoundaries(t *testing.T) {
 	require.InDelta(t, 1, *res.Adoption.Penetration, 1e-9)
 	require.LessOrEqual(t, res.Adoption.ActiveMembers, res.Adoption.TotalMembers)
 	require.LessOrEqual(t, *res.Adoption.Penetration, 1.0)
-}
-
-// Test 8: the request size buckets cover every request including the zero-token
-// ones, on the exact boundaries of the document.
-func TestBusinessSummaryRequestSizeBuckets(t *testing.T) {
-	e := newEnv(t)
-	loc := bizLocation(t)
-	root := e.team(0, "")
-	alpha := e.team(root.ID, "alpha")
-	ann := e.person(alpha.ID, "ann@x.co", "Ann")
-	key := e.apiKey(ann.NativeUserID, "ann", "sk-ann-abcdefghijklmnopqrstuvwxyz")
-
-	start := time.Date(2026, 3, 1, 0, 0, 0, 0, loc)
-	end := time.Date(2026, 4, 1, 0, 0, 0, 0, loc)
-	at := start.Add(24 * time.Hour)
-	for _, size := range []int{0, 2000, 2001, 10000, 10001, 50000, 50001} {
-		e.bizUse(ann.NativeUserID, key, "model-a", [4]int{size, 0, 0, 0}, 0, 0, at)
-	}
-
-	res, err := e.svc.BusinessSummary(context.Background(), bizPlatform(), bizWindow(loc, start, end))
-	require.NoError(t, err)
-	b := res.RequestSizeBuckets
-	require.EqualValues(t, 1, b.Light) // 2000
-	require.EqualValues(t, 2, b.Medium)
-	require.EqualValues(t, 2, b.Heavy)
-	require.EqualValues(t, 1, b.Ultra)
-	require.EqualValues(t, 1, b.ZeroTokenRequests)
-	require.EqualValues(t, 7, res.Totals.Requests)
-	require.Equal(t, res.Totals.Requests, b.Light+b.Medium+b.Heavy+b.Ultra+b.ZeroTokenRequests)
 }
 
 // Test 1: a period still running is cut at its effective end — no future day, no
@@ -459,7 +425,7 @@ func TestBusinessBoardValidationAndScope(t *testing.T) {
 	require.ErrorIs(t, err, usage.ErrInvalidRange)
 
 	tooLarge := bizWindow(loc, start, start.Add(94*24*time.Hour))
-	_, err = e.svc.BusinessRankings(ctx, bizPlatform(), tooLarge, usage.BusinessRankingsQuery{})
+	_, err = e.svc.BusinessSummary(ctx, bizPlatform(), tooLarge)
 	require.ErrorIs(t, err, usage.ErrRangeTooLarge)
 	// The comparison window is bounded too.
 	badPrev := w
@@ -467,28 +433,8 @@ func TestBusinessBoardValidationAndScope(t *testing.T) {
 	_, err = e.svc.BusinessSummary(ctx, bizPlatform(), badPrev)
 	require.ErrorIs(t, err, usage.ErrRangeTooLarge)
 
-	longQ := strings.Repeat("x", usage.MaxBusinessQueryLen+1)
-	for _, q := range []usage.BusinessRankingsQuery{
-		{DeptSort: "size"},
-		{KeyMode: "team"},
-		{DeptLimit: -1},
-		{DeptLimit: usage.MaxBusinessLimit + 1},
-		{KeyLimit: usage.MaxBusinessLimit + 1},
-		{UserLimit: usage.MaxBusinessLimit + 1},
-		{Q: longQ},
-	} {
-		_, err := e.svc.BusinessRankings(ctx, bizPlatform(), w, q)
-		require.ErrorIs(t, err, usage.ErrInvalidBusinessQuery, "%+v", q)
-	}
-	// The defaults are filled in.
-	res, err := e.svc.BusinessRankings(ctx, bizPlatform(), w, usage.BusinessRankingsQuery{})
-	require.NoError(t, err)
-	require.Equal(t, usage.BusinessKeyModeKey, res.Keys.Mode)
-
 	// A team outside the actor's scope is not found, like a missing one.
 	_, err = e.svc.BusinessSummary(ctx, usage.BusinessScope{ActorScopePath: alpha.Path, TeamID: beta.ID, Subtree: true}, w)
-	require.ErrorIs(t, err, domain.ErrNotFound)
-	_, err = e.svc.BusinessRankings(ctx, usage.BusinessScope{ActorScopePath: alpha.Path, TeamID: beta.ID, Subtree: true}, w, usage.BusinessRankingsQuery{})
 	require.ErrorIs(t, err, domain.ErrNotFound)
 	_, err = e.svc.BusinessSummary(ctx, usage.BusinessScope{ActorScopePath: alpha.Path, TeamID: 999999}, w)
 	require.ErrorIs(t, err, domain.ErrNotFound)
@@ -497,542 +443,8 @@ func TestBusinessBoardValidationAndScope(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// boardFixture: the team tree root > (alpha > sub, beta, legal), the onboarded
-// members ann and bob (alpha), cat (sub), dan (beta), idle (legal, no usage),
-// boss (root, an upstream admin), adm (alpha, an upstream admin), gone (alpha,
-// removed) and the account ghost, which has no member row.
-//
-// Usage in the window: ann 100, bob 200, cat 400, dan 50, boss 30, adm 1000,
-// gone 10, ghost 5 tokens — so the platform sees 1,795 tokens in 8 requests and
-// a team administrator of alpha sees 710 in 4 (no upstream admin, no ghost).
-type boardFixture struct {
-	e                             *env
-	loc                           *time.Location
-	root, alpha, beta, legal, sub *domain.Team
-	ann, bob, cat, dan            *domain.Member
-	boss, adm, gone, idle         *domain.Member
-	ghost                         int64
-	keys                          map[int64]int64 // native user id -> key
-	window                        usage.BusinessWindow
-}
-
-func newBoardFixture(t *testing.T) *boardFixture {
-	e := newEnv(t)
-	ctx := context.Background()
-	f := &boardFixture{e: e, loc: bizLocation(t), keys: map[int64]int64{}}
-	f.root = e.team(0, "")
-	f.alpha = e.team(f.root.ID, "alpha")
-	f.beta = e.team(f.root.ID, "beta")
-	f.legal = e.team(f.root.ID, "legal")
-	f.sub = e.team(f.alpha.ID, "sub")
-	f.ann = e.person(f.alpha.ID, "ann@x.co", "Ann")
-	f.bob = e.person(f.alpha.ID, "bob@x.co", "Bob")
-	f.cat = e.person(f.sub.ID, "cat@x.co", "Cat")
-	f.dan = e.person(f.beta.ID, "dan@x.co", "Dan")
-	f.idle = e.person(f.legal.ID, "idle@x.co", "Idle")
-	f.boss = e.person(f.root.ID, "boss@x.co", "Boss")
-	f.adm = e.person(f.alpha.ID, "adm@x.co", "Adm")
-	f.gone = e.person(f.alpha.ID, "gone@x.co", "Gone")
-	f.ghost = e.native(ctx, "ghost@native.test")
-	e.bizAdmin(f.boss.NativeUserID)
-	e.bizAdmin(f.adm.NativeUserID)
-
-	start := time.Date(2026, 3, 1, 0, 0, 0, 0, f.loc)
-	f.window = bizWindow(f.loc, start, time.Date(2026, 4, 1, 0, 0, 0, 0, f.loc))
-	at := start.Add(36 * time.Hour)
-	for _, x := range []struct {
-		name   string
-		native int64
-		tokens int
-		cost   float64
-	}{
-		{"ann", f.ann.NativeUserID, 100, 1},
-		{"bob", f.bob.NativeUserID, 200, 2},
-		{"cat", f.cat.NativeUserID, 400, 4},
-		{"dan", f.dan.NativeUserID, 50, 0.5},
-		{"boss", f.boss.NativeUserID, 30, 0.3},
-		{"adm", f.adm.NativeUserID, 1000, 10},
-		{"gone", f.gone.NativeUserID, 10, 0.1},
-		{"ghost", f.ghost, 5, 0.05},
-	} {
-		key := e.apiKey(x.native, "key-"+x.name, fmt.Sprintf("sk-%s-%s", x.name, strings.Repeat("k", 24)))
-		f.keys[x.native] = key
-		e.bizUse(x.native, key, "model-a", [4]int{x.tokens, 0, 0, 0}, x.cost, 100, at)
-	}
-	// idle has a key but no usage.
-	f.keys[f.idle.NativeUserID] = e.apiKey(f.idle.NativeUserID, "idle", "sk-"+strings.Repeat("i", 24))
-	_, err := e.st.RemoveMember(ctx, f.gone.ID)
-	require.NoError(t, err)
-	return f
-}
-
-// Test 4, 5, 6: the department ranking starts from the onboarded teams (a
-// staffed team without usage is listed and leads low_penetration), the fallback
-// row takes the removed member's usage, and the items plus the truncation
-// account for the whole window without a keyword.
-func TestBusinessDepartmentsRanking(t *testing.T) {
-	f := newBoardFixture(t)
-	e := f.e
-	ctx := context.Background()
-
-	rank := func(sc usage.BusinessScope, q usage.BusinessRankingsQuery) *usage.BusinessRankingsResult {
-		t.Helper()
-		res, err := e.svc.BusinessRankings(ctx, sc, f.window, q)
-		require.NoError(t, err)
-		return res
-	}
-	sum, err := e.svc.BusinessSummary(ctx, bizPlatform(), f.window)
-	require.NoError(t, err)
-
-	res := rank(bizPlatform(), usage.BusinessRankingsQuery{})
-	d := res.Departments
-	require.EqualValues(t, 8, d.Totals.Requests)
-	require.EqualValues(t, 1795, d.Totals.TotalTokens)
-	require.InDelta(t, 17.95, d.Totals.Cost, 1e-9)
-	require.False(t, d.Truncated)
-	require.Nil(t, d.Others)
-	require.Equal(t, 4, d.TotalDepartments, "alpha, beta, legal and the root's own members")
-	require.Len(t, d.Items, 5, "the four departments and the fallback")
-
-	byCode := map[string]usage.BusinessDepartment{}
-	for _, item := range d.Items {
-		if item.IsFallback {
-			require.Zero(t, item.TeamID)
-			continue
-		}
-		byCode[item.TeamCode] = item
-	}
-	alpha := byCode["alpha"]
-	require.EqualValues(t, f.alpha.ID, alpha.TeamID)
-	require.Equal(t, f.alpha.Path, alpha.Path)
-	require.EqualValues(t, 1700, alpha.TotalTokens, "ann, bob, cat (sub) and the upstream admin adm")
-	require.EqualValues(t, 4, alpha.Requests)
-	require.EqualValues(t, 4, alpha.TotalMembers)
-	require.EqualValues(t, 4, alpha.ActiveMembers)
-	require.NotNil(t, alpha.Penetration)
-	require.InDelta(t, 1, *alpha.Penetration, 1e-9)
-	require.InDelta(t, 1700.0/1795, alpha.TokenShare, 1e-9)
-	require.LessOrEqual(t, len(alpha.TopUsers), 3)
-	require.Equal(t, "Adm", alpha.TopUsers[0].DisplayName, "the heaviest user first")
-	require.EqualValues(t, 1000, alpha.TopUsers[0].TotalTokens)
-	require.Equal(t, "Cat", alpha.TopUsers[1].DisplayName)
-	require.Equal(t, []int64{1000, 400, 200}, []int64{alpha.TopUsers[0].TotalTokens, alpha.TopUsers[1].TotalTokens, alpha.TopUsers[2].TotalTokens})
-
-	legal := byCode["legal"]
-	require.Zero(t, legal.Requests, "a staffed team without a request is listed")
-	require.EqualValues(t, 1, legal.TotalMembers)
-	require.Zero(t, legal.ActiveMembers)
-	require.NotNil(t, legal.Penetration)
-	require.Zero(t, *legal.Penetration)
-
-	// The root's own members (the platform administrator) are a row of their own,
-	// otherwise the totals would not add up.
-	self := byCode["root"]
-	require.True(t, self.IsSelf)
-	require.False(t, self.IsFallback)
-	require.EqualValues(t, f.root.ID, self.TeamID)
-	require.EqualValues(t, 30, self.TotalTokens)
-
-	fallback := d.Items[len(d.Items)-1]
-	require.True(t, fallback.IsFallback)
-	require.EqualValues(t, 2, fallback.Requests, "the removed member and the account without a member row")
-	require.EqualValues(t, 15, fallback.TotalTokens)
-	require.Zero(t, fallback.TotalMembers)
-
-	// Conservation without a keyword.
-	var requests, tokens int64
-	for _, item := range d.Items {
-		requests += item.Requests
-		tokens += item.TotalTokens
-	}
-	require.Equal(t, d.Totals.Requests, requests)
-	require.Equal(t, d.Totals.TotalTokens, tokens)
-	require.Equal(t, sum.Totals.Requests, d.Totals.Requests)
-	require.Equal(t, sum.Totals.TotalTokens, d.Totals.TotalTokens)
-
-	// The adoption does not count the removed member nor a fallback account.
-	require.EqualValues(t, 7, sum.Adoption.TotalMembers)
-	require.EqualValues(t, 6, sum.Adoption.ActiveMembers, "the idle member is onboarded but not active")
-
-	// Test 4: low penetration lists the staffed team without usage first.
-	low := rank(bizPlatform(), usage.BusinessRankingsQuery{DeptSort: usage.BusinessDeptSortLowPenetration})
-	require.Equal(t, "legal", low.Departments.Items[0].TeamCode)
-	require.Zero(t, low.Departments.Items[0].Requests)
-	require.NotNil(t, low.Departments.Items[0].Penetration)
-	require.Zero(t, *low.Departments.Items[0].Penetration)
-	require.True(t, low.Departments.Items[len(low.Departments.Items)-1].IsFallback)
-
-	// Test 5: the limit truncates, Others carries the rest, the sum is exact.
-	trunc := rank(bizPlatform(), usage.BusinessRankingsQuery{DeptLimit: 1})
-	td := trunc.Departments
-	require.True(t, td.Truncated)
-	require.NotNil(t, td.Others)
-	require.Equal(t, 3, td.Others.TeamCount, "beta, the root's own members and legal")
-	var gotReq, gotTok int64
-	for i, item := range td.Items {
-		if i == len(td.Items)-1 && item.IsFallback {
-			continue
-		}
-		gotReq += item.Requests
-		gotTok += item.TotalTokens
-	}
-	gotReq += td.Others.Requests
-	gotTok += td.Others.TotalTokens
-	for _, item := range td.Items {
-		if item.IsFallback {
-			gotReq += item.Requests
-			gotTok += item.TotalTokens
-		}
-	}
-	require.Equal(t, td.Totals.Requests, gotReq)
-	require.Equal(t, td.Totals.TotalTokens, gotTok)
-	require.Equal(t, sum.Totals.TotalTokens, gotTok)
-
-	// A keyword narrows the named departments, never the fallback, and no
-	// conservation is claimed (Others is null).
-	searched := rank(bizPlatform(), usage.BusinessRankingsQuery{Q: "lega"})
-	require.Len(t, searched.Departments.Items, 1)
-	require.Equal(t, "legal", searched.Departments.Items[0].TeamCode)
-	require.Nil(t, searched.Departments.Others)
-	require.False(t, searched.Departments.Truncated)
-	require.Equal(t, 1, searched.Departments.TotalDepartments)
-	require.Equal(t, sum.Totals.TotalTokens, searched.Departments.Totals.TotalTokens, "the totals do not follow the keyword")
-
-	// Test 16: a team administrator of alpha sees no upstream admin, no ghost
-	// and no other team; the removed member stays in the fallback.
-	team := rank(bizTeamScope(f.alpha, true), usage.BusinessRankingsQuery{})
-	require.EqualValues(t, 4, team.Departments.Totals.Requests)
-	require.EqualValues(t, 710, team.Departments.Totals.TotalTokens)
-	// The view root is alpha: sub is its child department and alpha's own
-	// members are the self row; the removed member is the fallback.
-	require.Len(t, team.Departments.Items, 3)
-	teamByCode := map[string]usage.BusinessDepartment{}
-	for _, item := range team.Departments.Items {
-		if !item.IsFallback {
-			teamByCode[item.TeamCode] = item
-		}
-	}
-	sub := teamByCode["sub"]
-	require.EqualValues(t, f.sub.ID, sub.TeamID)
-	require.EqualValues(t, 1, sub.Requests)
-	require.EqualValues(t, 400, sub.TotalTokens)
-	require.False(t, sub.IsSelf)
-	ownSelf := teamByCode["alpha"]
-	require.True(t, ownSelf.IsSelf)
-	require.EqualValues(t, f.alpha.ID, ownSelf.TeamID)
-	require.EqualValues(t, 2, ownSelf.Requests, "ann and bob, not adm (an upstream admin)")
-	require.EqualValues(t, 2, ownSelf.TotalMembers)
-	teamFallback := team.Departments.Items[len(team.Departments.Items)-1]
-	require.True(t, teamFallback.IsFallback)
-	require.EqualValues(t, 1, teamFallback.Requests)
-	require.EqualValues(t, 10, teamFallback.TotalTokens)
-
-	// Without the subtree only alpha's own members count.
-	own := rank(bizTeamScope(f.alpha, false), usage.BusinessRankingsQuery{})
-	require.EqualValues(t, 3, own.Departments.Totals.Requests, "ann, bob and the removed member")
-	require.Len(t, own.Departments.Items, 2, "the team's own members and the fallback")
-	require.True(t, own.Departments.Items[0].IsSelf)
-	require.EqualValues(t, f.alpha.ID, own.Departments.Items[0].TeamID)
-	require.EqualValues(t, 2, own.Departments.Items[0].Requests)
-	require.True(t, own.Departments.Items[1].IsFallback)
-}
-
-// Test 12, 13: the key and application rankings, the merge of one application
-// name across keys, owners and teams, the editing rule and the folded model
-// breakdown.
-func TestBusinessKeysRanking(t *testing.T) {
-	e := newEnv(t)
-	ctx := context.Background()
-	loc := bizLocation(t)
-	root := e.team(0, "")
-	alpha := e.team(root.ID, "alpha")
-	beta := e.team(root.ID, "beta")
-	ann := e.person(alpha.ID, "ann@x.co", "Ann")
-	bob := e.person(beta.ID, "bob@x.co", "Bob")
-	dan := e.person(beta.ID, "dan@x.co", "Dan")
-	gone := e.person(alpha.ID, "gone@x.co", "Gone")
-
-	start := time.Date(2026, 3, 1, 0, 0, 0, 0, loc)
-	window := bizWindow(loc, start, time.Date(2026, 4, 1, 0, 0, 0, 0, loc))
-	at := start.Add(36 * time.Hour)
-
-	k1 := e.apiKey(ann.NativeUserID, "ann-prod", "sk-ann1-abcdefghijklmnopqrstuvwx")
-	k2 := e.apiKey(bob.NativeUserID, "bob-batch", "sk-bob2-abcdefghijklmnopqrstuvwx")
-	k3 := e.apiKey(dan.NativeUserID, "dan-lower", "sk-dan3-abcdefghijklmnopqrstuvwx")
-	k4 := e.apiKey(ann.NativeUserID, "", "sk-ann4-abcdefghijklmnopqrstuvwx")
-	k5 := e.apiKey(bob.NativeUserID, "", "sk-bob5-abcdefghijklmnopqrstuvwx")
-	k6 := e.apiKey(gone.NativeUserID, "gone-old", "sk-gon6-abcdefghijklmnopqrstuvwx")
-	k7 := e.apiKey(dan.NativeUserID, "dan-deleted", "sk-dan7-abcdefghijklmnopqrstuvwx")
-	e.bizApp(k1, "Report")
-	e.bizApp(k2, "Report")
-	e.bizApp(k3, "report")
-
-	// k1 carries five models so one of them folds into "__other__".
-	e.bizUse(ann.NativeUserID, k1, "m1", [4]int{500, 0, 0, 0}, 1, 0, at)
-	e.bizUse(ann.NativeUserID, k1, "m2", [4]int{400, 0, 0, 0}, 1, 0, at)
-	e.bizUse(ann.NativeUserID, k1, "m3", [4]int{300, 0, 0, 0}, 1, 0, at)
-	e.bizUse(ann.NativeUserID, k1, "m4", [4]int{200, 0, 0, 0}, 1, 0, at)
-	e.bizUse(ann.NativeUserID, k1, "m5", [4]int{100, 0, 0, 0}, 1, 0, at)
-	e.bizUse(bob.NativeUserID, k2, "m1", [4]int{500, 0, 0, 0}, 1, 0, at)
-	e.bizUse(bob.NativeUserID, k2, "m6", [4]int{200, 0, 0, 0}, 1, 0, at)
-	e.bizUse(dan.NativeUserID, k3, "m1", [4]int{100, 0, 0, 0}, 1, 0, at)
-	e.bizUse(ann.NativeUserID, k4, "m1", [4]int{10, 0, 0, 0}, 1, 0, at)
-	e.bizUse(bob.NativeUserID, k5, "m1", [4]int{5, 0, 0, 0}, 1, 0, at)
-	e.bizUse(gone.NativeUserID, k6, "m1", [4]int{7, 0, 0, 0}, 1, 0, at)
-	e.bizUse(dan.NativeUserID, k7, "m1", [4]int{9, 0, 0, 0}, 1, 0, at)
-	// The deleted key keeps its window usage; upstream overwrites its value.
-	_, err := e.db.Exec(`UPDATE api_keys SET key = '__deleted__' || id || '__1765090000123456789', deleted_at = NOW() WHERE id = $1`, k7)
-	require.NoError(t, err)
-	_, err = e.st.RemoveMember(ctx, gone.ID)
-	require.NoError(t, err)
-
-	rank := func(q usage.BusinessRankingsQuery) *usage.BusinessRankingsResult {
-		t.Helper()
-		res, err := e.svc.BusinessRankings(ctx, bizPlatform(), window, q)
-		require.NoError(t, err)
-		return res
-	}
-	// The model palette is the window's four heaviest models.
-	palette := rank(usage.BusinessRankingsQuery{}).ModelPaletteOrder
-	require.Equal(t, []string{"m1", "m2", "m3", "m4"}, palette)
-
-	keys := rank(usage.BusinessRankingsQuery{})
-	require.Equal(t, usage.BusinessKeyModeKey, keys.Keys.Mode)
-	require.EqualValues(t, 7, keys.Keys.TotalItems)
-	require.False(t, keys.Keys.Truncated)
-	require.Len(t, keys.Keys.Items, 7)
-	require.EqualValues(t, 4, keys.Keys.UnnamedKeyCount, "four keys have no application name")
-	byID := map[int64]usage.BusinessKey{}
-	for _, item := range keys.Keys.Items {
-		byID[item.KeyID] = item
-		require.Equal(t, item.TotalTokens, businessBreakdownSum(item.ModelBreakdown), item.KeyName)
-		require.NotContains(t, item.MaskedKey, "abcdefghij", "the key value never leaves the database")
-	}
-	k1Item := byID[k1]
-	require.EqualValues(t, 1, k1Item.KeyCount)
-	require.Equal(t, []int64{k1}, k1Item.KeyIDs)
-	require.Equal(t, teamsvc.MaskKey("sk-ann1-abcdefghijklmnopqrstuvwx"), k1Item.MaskedKey)
-	require.Equal(t, "Report", k1Item.AppName)
-	require.EqualValues(t, 1, k1Item.OwnerCount)
-	require.Equal(t, ann.NativeUserID, k1Item.OwnerUserID)
-	require.Equal(t, "Ann", k1Item.OwnerName)
-	require.Equal(t, "ann@x.co", k1Item.OwnerEmail)
-	require.EqualValues(t, 1, k1Item.TeamCount)
-	require.Equal(t, alpha.ID, k1Item.TeamID)
-	require.Equal(t, "alpha", k1Item.TeamName)
-	require.True(t, k1Item.Editable)
-	// One model is outside the palette: it folds into "__other__" and the parts
-	// still sum to the row's tokens.
-	require.Len(t, k1Item.ModelBreakdown, 5)
-	require.Equal(t, usage.BusinessModelOther, k1Item.ModelBreakdown[4].Model)
-	require.EqualValues(t, 100, k1Item.ModelBreakdown[4].TotalTokens)
-	require.EqualValues(t, 1500, businessBreakdownSum(k1Item.ModelBreakdown))
-
-	// A key of a removed member cannot be edited; a deleted key neither, and it
-	// shows no mask at all.
-	require.False(t, byID[k6].Editable)
-	require.False(t, byID[k7].Editable)
-	require.Empty(t, byID[k7].MaskedKey)
-
-	// App mode merges the two keys of one application across owners and teams.
-	apps := rank(usage.BusinessRankingsQuery{KeyMode: usage.BusinessKeyModeApp})
-	require.Equal(t, usage.BusinessKeyModeApp, apps.Keys.Mode)
-	require.EqualValues(t, 6, apps.Keys.TotalItems, "Report, report and the four unnamed keys")
-	require.Len(t, apps.Keys.Items, 6)
-	reports := 0
-	for _, item := range apps.Keys.Items {
-		require.Equal(t, item.TotalTokens, businessBreakdownSum(item.ModelBreakdown))
-		if item.AppName == "Report" {
-			reports++
-			require.EqualValues(t, 2, item.KeyCount)
-			require.Equal(t, []int64{k1, k2}, item.KeyIDs)
-			require.ElementsMatch(t, []string{"ann-prod", "bob-batch"}, item.KeyNames)
-			require.Zero(t, item.KeyID, "a merged row has no single key")
-			require.Empty(t, item.KeyName)
-			require.Empty(t, item.MaskedKey)
-			require.EqualValues(t, 2, item.OwnerCount)
-			require.Zero(t, item.OwnerUserID)
-			require.Empty(t, item.OwnerName)
-			require.EqualValues(t, 2, item.TeamCount, "Ann is in alpha, Bob in beta")
-			require.Zero(t, item.TeamID)
-			require.False(t, item.Editable, "several keys: edit them one by one")
-			require.EqualValues(t, 2200, item.TotalTokens)
-			require.EqualValues(t, 7, item.Requests)
-			// m1, m2, m3 and m4 are the palette; m5 and m6 fold together.
-			require.Len(t, item.ModelBreakdown, 5)
-			require.Equal(t, usage.BusinessModelOther, item.ModelBreakdown[4].Model)
-			require.EqualValues(t, 300, item.ModelBreakdown[4].TotalTokens)
-		}
-	}
-	require.Equal(t, 1, reports, "the lower-case application name is a group of its own")
-
-	// A single key of one application keeps its mask and stays editable.
-	singles := 0
-	for _, item := range apps.Keys.Items {
-		if item.KeyCount == 1 && item.AppName == "report" {
-			singles++
-			require.EqualValues(t, k3, item.KeyID)
-			require.Equal(t, teamsvc.MaskKey("sk-dan3-abcdefghijklmnopqrstuvwx"), item.MaskedKey)
-			require.True(t, item.Editable)
-		}
-		if item.KeyCount == 1 && item.AppName == "" {
-			require.NotZero(t, item.KeyID, "an unnamed key is a group of its own")
-		}
-	}
-	require.Equal(t, 1, singles)
-
-	// The limit truncates the groups, not the totals of the window.
-	limited := rank(usage.BusinessRankingsQuery{KeyMode: usage.BusinessKeyModeApp, KeyLimit: 2})
-	require.True(t, limited.Keys.Truncated)
-	require.Len(t, limited.Keys.Items, 2)
-	require.EqualValues(t, 6, limited.Keys.TotalItems)
-	require.Equal(t, "Report", limited.Keys.Items[0].AppName)
-	require.EqualValues(t, 2200, limited.Keys.Items[0].TotalTokens)
-
-	// Key mode never merges: every key is a row of its own.
-	byKey := rank(usage.BusinessRankingsQuery{KeyLimit: 2})
-	require.True(t, byKey.Keys.Truncated)
-	require.EqualValues(t, 7, byKey.Keys.TotalItems)
-	require.EqualValues(t, 1500, byKey.Keys.Items[0].TotalTokens)
-
-	// The keyword selects the groups by key name, application or owner; a
-	// selected application keeps the usage of every key it carries.
-	search := rank(usage.BusinessRankingsQuery{KeyMode: usage.BusinessKeyModeApp, Q: " bob "})
-	require.Len(t, search.Keys.Items, 2, "the Report application and Bob's unnamed key")
-	require.Equal(t, "Report", search.Keys.Items[0].AppName)
-	require.EqualValues(t, 2, search.Keys.Items[0].KeyCount)
-	require.EqualValues(t, 2200, search.Keys.Items[0].TotalTokens, "a selected application keeps all its keys' usage")
-	require.EqualValues(t, 2200, businessBreakdownSum(search.Keys.Items[0].ModelBreakdown))
-	require.EqualValues(t, 2, search.Keys.TotalItems, "the count follows the keyword")
-	require.Empty(t, rank(usage.BusinessRankingsQuery{Q: "sk-ann1"}).Keys.Items, "never the key value")
-}
-
-// businessBreakdownSum is the tokens of a model breakdown.
-func businessBreakdownSum(models []usage.BusinessModelTokens) int64 {
-	var sum int64
-	for _, m := range models {
-		sum += m.TotalTokens
-	}
-	return sum
-}
-
-// Test 13, 14: the user ranking with its real model breakdown, active days and
-// the concentration shares that do not follow the keyword.
-func TestBusinessUsersRanking(t *testing.T) {
-	e := newEnv(t)
-	ctx := context.Background()
-	loc := bizLocation(t)
-	root := e.team(0, "")
-	alpha := e.team(root.ID, "alpha")
-	ann := e.person(alpha.ID, "ann@x.co", "Ann")
-	bob := e.person(alpha.ID, "bob@x.co", "Bob")
-	cat := e.person(alpha.ID, "cat@x.co", "Cat")
-	dave := e.person(alpha.ID, "dave@x.co", "Dave")
-	erin := e.person(alpha.ID, "erin@x.co", "Erin")
-	frank := e.person(alpha.ID, "frank@x.co", "Frank")
-	ghost := e.native(ctx, "ghost@native.test")
-
-	start := time.Date(2026, 3, 1, 0, 0, 0, 0, loc)
-	window := bizWindow(loc, start, time.Date(2026, 4, 1, 0, 0, 0, 0, loc))
-	at := start.Add(36 * time.Hour)
-
-	// ann: five models over three days, 100 tokens.
-	annKey := e.apiKey(ann.NativeUserID, "ann", "sk-ann-abcdefghijklmnopqrstuvwxyz")
-	for i, tokens := range []int{40, 25, 15, 12, 8} {
-		e.bizUse(ann.NativeUserID, annKey, "m"+string(rune('1'+i)), [4]int{tokens, 0, 0, 0}, 1, 0,
-			at.Add(time.Duration(i%3)*24*time.Hour))
-	}
-	use := func(native int64, model string, tokens int) {
-		e.seq++
-		key := e.apiKey(native, "k", fmt.Sprintf("sk-user-%d-%d-%s", native, e.seq, strings.Repeat("u", 20)))
-		e.bizUse(native, key, model, [4]int{tokens, 0, 0, 0}, 1, 0, at)
-	}
-	use(bob.NativeUserID, "m1", 60)
-	use(bob.NativeUserID, "m6", 30)
-	use(cat.NativeUserID, "m1", 80)
-	use(dave.NativeUserID, "m2", 70)
-	use(erin.NativeUserID, "m3", 60)
-	use(frank.NativeUserID, "m1", 10)
-	use(ghost, "m2", 20)
-
-	rank := func(q usage.BusinessRankingsQuery) *usage.BusinessRankingsResult {
-		t.Helper()
-		res, err := e.svc.BusinessRankings(ctx, bizPlatform(), window, q)
-		require.NoError(t, err)
-		return res
-	}
-	res := rank(usage.BusinessRankingsQuery{})
-	users := res.Users
-	require.Equal(t, 7, users.TotalUsers)
-	require.False(t, users.Truncated)
-	require.Len(t, users.Items, 7)
-	require.Equal(t, ann.NativeUserID, users.Items[0].NativeUserID)
-	// 400 of 430 tokens are in the top five accounts.
-	require.InDelta(t, 400.0/430, users.Top5TokenShare, 1e-9)
-	require.InDelta(t, 1, users.Top10TokenShare, 1e-9)
-
-	top := users.Items[0]
-	require.Equal(t, ann.ID, top.MemberID)
-	require.Equal(t, "Ann", top.DisplayName)
-	require.Equal(t, "ann@x.co", top.Email)
-	require.Equal(t, alpha.ID, top.TeamID)
-	require.Equal(t, "alpha", top.TeamName)
-	require.False(t, top.IsFallback)
-	require.EqualValues(t, 100, top.TotalTokens)
-	require.EqualValues(t, 5, top.Requests)
-	require.Equal(t, 3, top.ActiveDays)
-	require.Equal(t, 5, top.ModelCount)
-	require.EqualValues(t, 100, businessBreakdownSum(top.ModelBreakdown))
-	require.Len(t, top.ModelBreakdown, 4, "three models of the palette plus __other__")
-	require.Equal(t, usage.BusinessModelOther, top.ModelBreakdown[3].Model)
-	require.EqualValues(t, 20, top.ModelBreakdown[3].TotalTokens, "m4 and m5 folded")
-	require.NotNil(t, top.AvgTokensPerRequest)
-	require.InDelta(t, 20, *top.AvgTokensPerRequest, 1e-9)
-
-	// The account without a member row is the fallback row.
-	var fallback *usage.BusinessUser
-	for i := range users.Items {
-		if users.Items[i].NativeUserID == ghost {
-			fallback = &users.Items[i]
-		}
-	}
-	require.NotNil(t, fallback)
-	require.True(t, fallback.IsFallback)
-	require.Zero(t, fallback.MemberID)
-	require.Equal(t, "ghost@native.test", fallback.Email)
-	require.Zero(t, fallback.TeamID)
-
-	// Test 14: a keyword narrows the rows, never the concentration shares.
-	searched := rank(usage.BusinessRankingsQuery{Q: "cat"})
-	require.Len(t, searched.Users.Items, 1)
-	require.Equal(t, cat.NativeUserID, searched.Users.Items[0].NativeUserID)
-	require.Equal(t, 1, searched.Users.TotalUsers)
-	require.InDelta(t, res.Users.Top5TokenShare, searched.Users.Top5TokenShare, 1e-9)
-	require.InDelta(t, res.Users.Top10TokenShare, searched.Users.Top10TokenShare, 1e-9)
-	require.EqualValues(t, 80, searched.Users.Items[0].TotalTokens)
-	require.NotNil(t, searched.Users.Items[0].AvgTokensPerRequest)
-	require.InDelta(t, 80, *searched.Users.Items[0].AvgTokensPerRequest, 1e-9)
-	require.Equal(t, 1, searched.Users.Items[0].ModelCount)
-	require.Equal(t, 1, searched.Users.Items[0].ActiveDays)
-
-	// The limit truncates the rows only.
-	limited := rank(usage.BusinessRankingsQuery{UserLimit: 2})
-	require.True(t, limited.Users.Truncated)
-	require.Len(t, limited.Users.Items, 2)
-	require.Equal(t, 7, limited.Users.TotalUsers)
-
-	// A team administrator of alpha does not see the account without a member
-	// row.
-	team, err := e.svc.BusinessRankings(ctx, bizTeamScope(alpha, true), window, usage.BusinessRankingsQuery{})
-	require.NoError(t, err)
-	require.Equal(t, 6, team.Users.TotalUsers)
-	for _, item := range team.Users.Items {
-		require.NotEqual(t, ghost, item.NativeUserID)
-	}
-}
-
-// The JSON contract of the three answers: the field names of the design
-// document (4.2, 4.3, 4.4), character for character.
+// The JSON contract of the two answers: the field names of the design document
+// (4.2, 4.3), character for character.
 func TestBusinessBoardJSONContract(t *testing.T) {
 	keys := func(v any) []string {
 		t.Helper()
@@ -1052,51 +464,29 @@ func TestBusinessBoardJSONContract(t *testing.T) {
 
 	require.Equal(t, []string{"effective_end", "elapsed_days", "end", "is_partial", "period", "prev_effective_end",
 		"prev_end", "prev_start", "start"}, keys(w))
-	require.Equal(t, []string{"adoption", "models", "prev_totals", "request_size_buckets", "snapshot_at",
-		"timezone", "totals", "window"}, keys(usage.BusinessSummaryResult{Models: []usage.BusinessModelRow{}}))
+	require.Equal(t, []string{"adoption", "prev_totals", "snapshot_at", "timezone", "totals", "window"},
+		keys(usage.BusinessSummaryResult{}))
 	require.Equal(t, []string{"avg_duration_ms", "context_reuse_rate", "context_reuse_share", "context_reuse_tokens",
-		"cost", "duration_sample_count", "new_input_share", "new_input_tokens", "output_share", "output_tokens",
-		"requests", "total_tokens"}, keys(usage.BusinessTotals{}))
-	require.Equal(t, []string{"cost", "requests", "total_tokens"}, keys(usage.BusinessPrevTotals{}))
+		"cost", "cost_per_million_tokens", "duration_sample_count", "isl", "new_input_share", "new_input_tokens",
+		"osl", "output_share", "output_tokens", "output_tps", "prompt_tokens", "requests", "total_tokens",
+		"ttft_censored", "ttft_ms", "ttft_p50_ms", "ttft_p90_ms", "ttft_samples"}, keys(usage.BusinessTotals{}))
+	require.Equal(t, []string{"cost", "cost_per_million_tokens", "isl", "osl", "output_tokens", "output_tps",
+		"prompt_tokens", "requests", "total_tokens", "ttft_ms", "ttft_p50_ms", "ttft_p90_ms", "ttft_samples"},
+		keys(usage.BusinessPrevTotals{}))
 	require.Equal(t, []string{"active_keys", "active_members", "active_users_total", "covered_teams",
 		"distinct_apps", "named_keys", "penetration", "total_members"}, keys(usage.BusinessAdoption{}))
-	require.Equal(t, []string{"heavy", "light", "medium", "ultra", "zero_token_requests"}, keys(usage.BusinessRequestSizeBuckets{}))
-	require.Equal(t, []string{"avg_duration_ms", "avg_tokens_per_request", "call_share", "context_reuse_rate",
-		"cost", "model", "requests", "token_share", "total_tokens"}, keys(usage.BusinessModelRow{}))
 
 	require.Equal(t, []string{"activity_tiers", "daily", "hours", "peak_date", "peak_dau", "peak_hour",
 		"timezone", "weekdays", "window"}, keys(usage.BusinessActivityResult{
 		Daily: []usage.BusinessDaily{}, Weekdays: []usage.BusinessWeekday{}, Hours: []usage.BusinessHour{},
 	}))
-	require.Equal(t, []string{"cost", "date", "dau", "requests", "total_tokens"}, keys(usage.BusinessDaily{}))
+	require.Equal(t, []string{"cost", "date", "dau", "output_tokens", "output_tps", "prompt_tokens", "requests",
+		"total_tokens", "ttft_ms", "ttft_samples"}, keys(usage.BusinessDaily{}))
 	require.Equal(t, []string{"mode", "tiers"}, keys(usage.BusinessActivityTiers{}))
 	require.Equal(t, []string{"key", "max_days", "min_days", "share", "users"}, keys(usage.BusinessActivityTier{}))
 	require.Equal(t, []string{"dow", "requests", "total_tokens"}, keys(usage.BusinessWeekday{}))
 	require.Equal(t, []string{"hour", "requests", "total_tokens"}, keys(usage.BusinessHour{}))
 
-	require.Equal(t, []string{"departments", "keys", "model_palette_order", "timezone", "users", "window"},
-		keys(usage.BusinessRankingsResult{ModelPaletteOrder: []string{}}))
-	require.Equal(t, []string{"items", "others", "total_departments", "totals", "truncated"},
-		keys(usage.BusinessDepartments{Items: []usage.BusinessDepartment{}}))
-	require.Equal(t, []string{"cost", "requests", "total_tokens"}, keys(usage.BusinessDepartmentTotals{}))
-	require.Equal(t, []string{"cost", "requests", "team_count", "total_tokens"}, keys(usage.BusinessDepartmentsOthers{}))
-	require.Equal(t, []string{"active_members", "cost", "depth", "is_fallback", "is_self", "path", "penetration",
-		"requests", "team_code", "team_id", "team_name", "token_share", "top_users", "total_members", "total_tokens"},
-		keys(usage.BusinessDepartment{TopUsers: []usage.BusinessDepartmentUser{}}))
-	require.Equal(t, []string{"display_name", "email", "native_user_id", "total_tokens"}, keys(usage.BusinessDepartmentUser{}))
-	require.Equal(t, []string{"items", "mode", "total_items", "truncated", "unnamed_key_count"},
-		keys(usage.BusinessKeys{Items: []usage.BusinessKey{}}))
-	require.Equal(t, []string{"app_name", "cost", "editable", "key_count", "key_id", "key_ids", "key_name",
-		"key_names", "masked_key", "model_breakdown", "owner_count", "owner_email", "owner_name", "owner_user_id",
-		"requests", "team_count", "team_id", "team_name", "total_tokens"}, keys(usage.BusinessKey{
-		KeyIDs: []int64{}, KeyNames: []string{}, ModelBreakdown: []usage.BusinessModelTokens{},
-	}))
-	require.Equal(t, []string{"model", "total_tokens"}, keys(usage.BusinessModelTokens{}))
-	require.Equal(t, []string{"items", "top10_token_share", "top5_token_share", "total_users", "truncated"},
-		keys(usage.BusinessUsers{Items: []usage.BusinessUser{}}))
-	require.Equal(t, []string{"active_days", "avg_tokens_per_request", "cost", "display_name", "email",
-		"is_fallback", "member_id", "model_breakdown", "model_count", "native_user_id", "requests", "team_id",
-		"team_name", "total_tokens"}, keys(usage.BusinessUser{ModelBreakdown: []usage.BusinessModelTokens{}}))
 }
 
 // The window of a board read, computed once in the usage layer

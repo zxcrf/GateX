@@ -1,5 +1,11 @@
 # 业务用量看板（Business Token Board）开发设计文档
 
+> **已被取代（2026-12-29，#165 / #167）**：本看板升级为「运营报表」。后端已于 #167 移除
+> `/business/rankings` 三榜与 v2 `col_dim` 交叉矩阵，新增 `task_category` 维度与共享体验语义层
+> （见 `backend/internal/gatex/usage/business_metrics.go`）；`summary` 不再返回 `models` /
+> `request_size_buckets`，`activity.daily[]` 改为按日 `ttft_p50_ms`。本文档的接口章节
+> （§4.4、§4.2 的模型明细/规模分桶）仅作历史参考，前端随之在 #168 重构。
+>
 > **文档状态**：v1.1 定稿待开发（已吸收首轮开发评审全部 6 项 P0、8 项 P1 与 2 处仓库遗漏；开发完成后依据第 9 节 Checklist 逐项验收）
 > **UI 参考原型**：`docs/gatex/design/business-token-board-prototype.html`（本地设计产物，不入库；**方案 A · 运营工作台** 为默认实现基准；接口与布局解耦）
 > **设计原则**：100% 网关真实硬数据 · 零猜测 · 零技术排障噪声 · 零业务表结构变更

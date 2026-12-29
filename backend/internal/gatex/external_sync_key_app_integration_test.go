@@ -80,13 +80,12 @@ func TestExternalSyncKeyAppInvalidatesDashboardCache(t *testing.T) {
 
 	boardWin := "period=custom&" + boardRange(at)
 	summary := "/admin/dashboard/business/summary?" + boardWin
-	rankings := "/admin/dashboard/business/rankings?" + boardWin
 	pivotEvery := "/admin/dashboard/pivot?" + pivotWeek + "&dim=app"
 	cached := func(path string) string {
 		return k.call("GET", path, k.adm, nil).Header.Get("X-Dashboard-Cache")
 	}
 	// warm both caches: the next read is a hit and carries no application name
-	for _, path := range []string{summary, rankings, pivotEvery} {
+	for _, path := range []string{summary, pivotEvery} {
 		require.Equal(t, "miss", cached(path), path)
 		require.Equal(t, "hit", cached(path), path)
 	}
@@ -96,23 +95,19 @@ func TestExternalSyncKeyAppInvalidatesDashboardCache(t *testing.T) {
 	// the 30 s TTL ran out.
 	externalSyncSetApp(t, k, b64Key, k.raw[k.bobKey], extSyncApp)
 	require.Equal(t, "miss", cached(summary), "the board's summary was dropped by the sync")
-	require.Equal(t, "miss", cached(rankings), "the board's rankings were dropped by the sync")
 	require.Contains(t, k.call("GET", summary, k.adm, nil).raw, `"named_keys":1`)
-	require.Contains(t, k.call("GET", rankings, k.adm, nil).raw, `"app_name":"`+extSyncApp+`"`)
 	p, r := pivotRead(t, k, pivotEvery, k.adm)
 	require.Equal(t, "miss", r.Header.Get("X-Dashboard-Cache"), "the pivot's slices were dropped by the sync")
 	require.Equal(t, []string{extSyncApp}, p.keys())
 
 	// Warming again, then clearing the name (app_name "") through the same path:
 	// the next read drops it and the key is back in the unnamed bucket.
-	for _, path := range []string{summary, rankings, pivotEvery} {
+	for _, path := range []string{summary, pivotEvery} {
 		require.Equal(t, "hit", cached(path), path)
 	}
 	externalSyncSetApp(t, k, b64Key, k.raw[k.bobKey], "")
 	require.Equal(t, "miss", cached(summary), "clearing the name dropped the board's summary")
-	require.Equal(t, "miss", cached(rankings), "clearing the name dropped the board's rankings")
 	require.Contains(t, k.call("GET", summary, k.adm, nil).raw, `"named_keys":0`)
-	require.NotContains(t, k.call("GET", rankings, k.adm, nil).raw, extSyncApp)
 	p, r = pivotRead(t, k, pivotEvery, k.adm)
 	require.Equal(t, "miss", r.Header.Get("X-Dashboard-Cache"), "clearing the name dropped the pivot's slices")
 	require.Equal(t, []string{"0"}, p.keys(), "the key is an unnamed bucket again")
