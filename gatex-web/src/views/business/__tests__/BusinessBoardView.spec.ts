@@ -758,10 +758,10 @@ describe('业务用量看板 · 数据透视 Tab (#154)', () => {
     expect($('[data-test=key-mode]')).toBeNull()
     expect($('[data-test=user-scale]')).toBeNull()
     expect(pressed('[data-test=board-tabs]')).toBe('数据透视')
-    // The root level is read with the page's window and scope and the default 部门 → 用户 → 模型 hierarchy.
+    // The root level is read with the page's window and scope and the default 部门 → 用户 × 模型 matrix.
     expect(api.pivot).toHaveBeenCalled()
     expect(api.pivot.mock.calls[0][0]).toEqual({ period: 'month', date: '2026-11-09' })
     expect(api.pivot.mock.calls[0][1]).toEqual({ platform: true })
-    expect(api.pivot.mock.calls[0][2]).toMatchObject({ dims: ['dept', 'user', 'model'], level: 0 })
+    expect(api.pivot.mock.calls[0][2]).toMatchObject({ dims: ['dept', 'user'], level: 0, col_dim: 'model' })
   })
 })
