@@ -3,7 +3,10 @@
 package gatex_test
 
 import (
+	"archive/zip"
+	"bytes"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 	"testing"
@@ -261,4 +264,83 @@ func TestBusinessPivotValidationOverHTTP(t *testing.T) {
 	require.Equal(t, 200, k.call("GET", base+"&dims=day,model&level=1&day=2026-03-01", k.adm, nil).Status)
 	require.Equal(t, 200, k.call("GET", base+"&dims=task_category,model&level=1&task_category=software", k.adm, nil).Status)
 	require.Equal(t, 200, k.call("GET", base+"&dims=day,dept,user,api_key,model,task_category&level=5", k.adm, nil).Status)
+}
+
+// The flat export over HTTP: the zip download, its two entries, the guards and
+// the team scope.
+func TestBusinessPivotExportOverHTTP(t *testing.T) {
+	k := newKeysEnv(t)
+	defer k.noRawKeys()
+	acct := boardAccount(t, k)
+	at := boardAt()
+	boardUsage(t, k, acct, k.bob.NativeUserID, k.bobKey, at, 800, 100, 100)
+
+	win := "period=custom&" + boardRange(at)
+	path := "/admin/dashboard/business/pivot/export?" + win + "&dims=model"
+
+	// Platform export: the platform administrator only.
+	for who, s := range map[string]*session{"team admin": k.as, "member": k.bs, "other team admin": k.cs} {
+		require.Equal(t, 403, k.call("GET", path, s, nil).Status, who)
+	}
+	require.Equal(t, 401, k.call("GET", path, nil, nil).Status)
+
+	got := k.call("GET", path, k.adm, nil)
+	require.Equal(t, 200, got.Status, got.raw)
+	require.Equal(t, "application/zip", got.Header.Get("Content-Type"))
+	require.Regexp(t, `^attachment; filename="ops-report-platform-\d{4}-\d{2}-\d{2}_\d{4}-\d{2}-\d{2}\.zip"$`,
+		got.Header.Get("Content-Disposition"))
+
+	zr, err := zip.NewReader(bytes.NewReader([]byte(got.raw)), int64(len(got.raw)))
+	require.NoError(t, err)
+	names := make([]string, 0, len(zr.File))
+	for _, f := range zr.File {
+		names = append(names, f.Name)
+	}
+	require.Len(t, names, 2)
+	require.Contains(t, names[0], "ops-report-platform-")
+	require.True(t, strings.HasSuffix(names[0], ".csv"))
+	require.Contains(t, names, "METRICS.md")
+
+	read := func(name string) string {
+		t.Helper()
+		for _, f := range zr.File {
+			if f.Name != name {
+				continue
+			}
+			rc, err := f.Open()
+			require.NoError(t, err)
+			defer func() { _ = rc.Close() }()
+			var b strings.Builder
+			_, err = io.Copy(&b, rc)
+			require.NoError(t, err)
+			if strings.HasSuffix(name, ".csv") {
+				require.True(t, strings.HasPrefix(b.String(), "\xEF\xBB\xBF"), "the CSV carries the UTF-8 BOM")
+			}
+			return b.String()
+		}
+		t.Fatalf("no entry %s in %v", name, names)
+		return ""
+	}
+	csvBody := read(names[0])
+	require.Contains(t, csvBody, "model,")
+	require.Contains(t, csvBody, "m-board")
+	manifest := read("METRICS.md")
+	require.Contains(t, manifest, "exported_rows: 1")
+	require.Contains(t, manifest, "truncated: false")
+	require.Contains(t, manifest, "dims: `model`")
+
+	// The team route downloads its own scope under its own file name.
+	teamPath := fmt.Sprintf("/team/teams/%d/usage/business/pivot/export?%s&dims=model", k.alpha, win)
+	team := k.call("GET", teamPath, k.as, nil)
+	require.Equal(t, 200, team.Status, team.raw)
+	require.Contains(t, team.Header.Get("Content-Disposition"), fmt.Sprintf("ops-report-team-%d-", k.alpha))
+	// An out-of-scope team is the usual JSON 404, never a zip.
+	out := k.call("GET", fmt.Sprintf("/team/teams/%d/usage/business/pivot/export?%s&dims=model", k.beta, win), k.as, nil)
+	require.Equal(t, 404, out.Status, out.raw)
+	require.Equal(t, httpapi.ReasonNotFound, out.Reason)
+
+	// A bad dimension is a JSON 400 before the stream starts.
+	bad := k.call("GET", "/admin/dashboard/business/pivot/export?"+win+"&dims=team", k.adm, nil)
+	require.Equal(t, 400, bad.Status, bad.raw)
+	require.Equal(t, httpapi.ReasonInvalidRequest, bad.Reason)
 }

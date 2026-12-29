@@ -7,7 +7,12 @@
 package usage_test
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
+	"encoding/csv"
+	"io"
+	"strconv"
 	"testing"
 	"time"
 
@@ -301,4 +306,175 @@ func TestBusinessPivotPagination(t *testing.T) {
 		Dims: []string{"model"}, Offset: -1,
 	})
 	require.ErrorIs(t, err, usage.ErrInvalidBusinessQuery)
+}
+
+// exportZip streams one export into a buffer and reads the archive back.
+func exportZip(t *testing.T, e *env, sc usage.BusinessScope, w usage.BusinessWindow, q usage.BusinessPivotExportQuery) (map[string][]byte, usage.BusinessPivotExportStats) {
+	t.Helper()
+	var buf bytes.Buffer
+	stats, err := e.svc.WriteBusinessPivotExport(context.Background(), sc, w, q, &buf)
+	require.NoError(t, err)
+	zr, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+	require.NoError(t, err)
+	files := map[string][]byte{}
+	for _, f := range zr.File {
+		rc, err := f.Open()
+		require.NoError(t, err)
+		body, err := io.ReadAll(rc)
+		require.NoError(t, err)
+		require.NoError(t, rc.Close())
+		files[f.Name] = body
+	}
+	return files, stats
+}
+
+// exportCSV parses the CSV entry: the UTF-8 BOM is checked and stripped.
+func exportCSV(t *testing.T, files map[string][]byte, name string) ([][]string, []string, map[string]int) {
+	t.Helper()
+	body, ok := files[name]
+	require.True(t, ok, "the archive holds %s", name)
+	require.True(t, bytes.HasPrefix(body, []byte{0xEF, 0xBB, 0xBF}), "the CSV starts with the UTF-8 BOM")
+	rows, err := csv.NewReader(bytes.NewReader(body[3:])).ReadAll()
+	require.NoError(t, err)
+	require.NotEmpty(t, rows)
+	header := rows[0]
+	cols := map[string]int{}
+	for i, name := range header {
+		cols[name] = i
+	}
+	return rows[1:], header, cols
+}
+
+// exportRow finds the row whose column equals value.
+func exportRow(t *testing.T, rows [][]string, cols map[string]int, column, value string) []string {
+	t.Helper()
+	for _, row := range rows {
+		if row[cols[column]] == value {
+			return row
+		}
+	}
+	t.Fatalf("no row with %s=%q in %v", column, value, rows)
+	return nil
+}
+
+func TestBusinessPivotExportZip(t *testing.T) {
+	r := newReportEnv(t)
+	r.seed()
+
+	files, stats := exportZip(t, r.e, bizPlatform(), r.w, usage.BusinessPivotExportQuery{})
+	require.Equal(t, "ops-report-platform-2026-03-01_2026-03-04.csv", stats.CSVName)
+	require.Len(t, files, 2)
+	require.Contains(t, files, stats.CSVName)
+	require.Contains(t, files, "METRICS.md")
+
+	rows, header, cols := exportCSV(t, files, stats.CSVName)
+	// The full six dimensions, in that order: day, dept, user, api_key, model,
+	// task_category.
+	require.Equal(t, []string{"day", "dept", "dept_code", "user_name", "user_email",
+		"api_key_name", "api_key_masked", "model", "task_category"}, header[0:9])
+	require.Equal(t, 4, stats.Rows, "one flat row per full dimension key")
+	require.False(t, stats.Truncated)
+
+	software := exportRow(t, rows, cols, "task_category", "software")
+	require.Equal(t, "alpha", software[cols["dept"]])
+	require.Equal(t, "Ann", software[cols["user_name"]])
+	require.Equal(t, "ann@x.co", software[cols["user_email"]])
+	require.Equal(t, "m-a", software[cols["model"]])
+	require.Equal(t, "100", software[cols["prompt_tokens"]])
+	require.Equal(t, "120", software[cols["total_tokens"]])
+	require.Equal(t, "1", software[cols["ttft_samples"]])
+	require.Equal(t, "100", software[cols["ttft_sum_ms"]])
+	// The key is masked in the export, never the raw value.
+	require.NotEmpty(t, software[cols["api_key_masked"]])
+	require.NotEqual(t, "sk-ann-abcdefghijklmnopqrstuvwxyz", software[cols["api_key_masked"]])
+	require.Contains(t, software[cols["api_key_masked"]], "****")
+	// Derived columns come from the base ones, not from a second average.
+	require.InDelta(t, 100, parseCSVFloat(t, software[cols["isl"]]), 1e-9)
+	require.InDelta(t, 20, parseCSVFloat(t, software[cols["osl"]]), 1e-9)
+	require.InDelta(t, 100, parseCSVFloat(t, software[cols["ttft_ms"]]), 1e-9)
+	require.InDelta(t, 20, parseCSVFloat(t, software[cols["output_tps"]]), 1e-9)
+	require.Equal(t, "0", software[cols["context_reuse_rate"]], "no cache read over a non-empty prompt is 0")
+	require.NotContains(t, cols, "active_users", "a user-keyed export has no distinct count")
+	require.Contains(t, cols, "cost", "the window bills")
+
+	// unknown and unlabelled stay two buckets.
+	require.NotEmpty(t, exportRow(t, rows, cols, "task_category", "unknown"))
+	require.NotEmpty(t, exportRow(t, rows, cols, "task_category", "unlabelled"))
+
+	manifest := string(files["METRICS.md"])
+	require.Contains(t, manifest, "exported_rows: 4")
+	require.Contains(t, manifest, "truncated: false")
+	require.Contains(t, manifest, "max_rows: 500000")
+	require.Contains(t, manifest, "SUM(cache_read_tokens) / SUM(prompt_tokens)")
+
+	// Without the user dimension the distinct accounts are counted per row, and
+	// the base/derived columns still agree.
+	byModel, byModelStats := exportZip(t, r.e, bizPlatform(), r.w, usage.BusinessPivotExportQuery{Dims: []string{"model"}})
+	modelRows, _, modelCols := exportCSV(t, byModel, byModelStats.CSVName)
+	require.Len(t, modelRows, 2)
+	mA := exportRow(t, modelRows, modelCols, "model", "m-a")
+	require.Equal(t, "2", mA[modelCols["requests"]])
+	require.Equal(t, "130", mA[modelCols["prompt_tokens"]], "100 + 30")
+	require.Equal(t, "155", mA[modelCols["total_tokens"]], "130 prompt + 25 output")
+	require.Equal(t, "1", mA[modelCols["active_users"]])
+	require.Equal(t, "1", mA[modelCols["ttft_samples"]])
+	require.Equal(t, "0", mA[modelCols["context_reuse_rate"]])
+	require.Contains(t, string(byModel["METRICS.md"]), "不可跨行相加")
+
+	// The department bucket, the day expression and the date filter together: the
+	// members' team map joins as arrays, the day is local and the filter slices
+	// the window.
+	byDept, deptStats := exportZip(t, r.e, bizPlatform(), r.w, usage.BusinessPivotExportQuery{
+		Dims: []string{"dept", "day", "task_category"}, Day: "2026-03-01",
+	})
+	deptRows, deptHeader, deptCols := exportCSV(t, byDept, deptStats.CSVName)
+	require.Equal(t, []string{"dept", "dept_code", "day", "task_category"}, deptHeader[0:4])
+	require.Len(t, deptRows, 3, "three task buckets of the one day")
+	softwareDay := exportRow(t, deptRows, deptCols, "task_category", "software")
+	require.Equal(t, "alpha", softwareDay[deptCols["dept"]])
+	require.Equal(t, "2026-03-01", softwareDay[deptCols["day"]])
+
+	// A keyword narrows the exported rows; the manifest reports what was written.
+	searched, searchedStats := exportZip(t, r.e, bizPlatform(), r.w, usage.BusinessPivotExportQuery{Dims: []string{"model"}, Q: "m-b"})
+	require.Equal(t, 1, searchedStats.Rows)
+	searchRows, _, searchCols := exportCSV(t, searched, searchedStats.CSVName)
+	require.Equal(t, "m-b", searchRows[0][searchCols["model"]])
+
+	// The row cap: one row kept, the extra row read proves the cut.
+	capped, cappedStats := exportZip(t, r.e, bizPlatform(), r.w, usage.BusinessPivotExportQuery{Dims: []string{"model"}, MaxRows: 1})
+	require.Equal(t, 1, cappedStats.Rows)
+	require.True(t, cappedStats.Truncated)
+	capRows, _, _ := exportCSV(t, capped, cappedStats.CSVName)
+	require.Len(t, capRows, 1)
+	capManifest := string(capped["METRICS.md"])
+	require.Contains(t, capManifest, "exported_rows: 1")
+	require.Contains(t, capManifest, "truncated: true")
+}
+
+// A zero-billing window leaves the cost column and its formula out.
+func TestBusinessPivotExportZeroBilling(t *testing.T) {
+	e := newEnv(t)
+	loc := bizLocation(t)
+	root := e.team(0, "")
+	alpha := e.team(root.ID, "alpha")
+	ann := e.person(alpha.ID, "ann@x.co", "Ann")
+	key := e.apiKey(ann.NativeUserID, "ann", "sk-ann-abcdefghijklmnopqrstuvwxyz")
+	start := time.Date(2026, 3, 1, 0, 0, 0, 0, loc)
+	w := bizWindow(loc, start, start.AddDate(0, 0, 2))
+	e.bizReportRow(ann.NativeUserID, key, "m-a", "req-zero", 100, [4]int{10, 1, 0, 0}, 0, 500, true, start.Add(time.Hour))
+
+	files, stats := exportZip(t, e, bizPlatform(), w, usage.BusinessPivotExportQuery{Dims: []string{"model"}})
+	rows, _, cols := exportCSV(t, files, stats.CSVName)
+	require.Len(t, rows, 1)
+	require.NotContains(t, cols, "cost")
+	manifest := string(files["METRICS.md"])
+	require.Contains(t, manifest, "the cost column is absent")
+	require.NotContains(t, manifest, "| cost |")
+}
+
+func parseCSVFloat(t *testing.T, cell string) float64 {
+	t.Helper()
+	v, err := strconv.ParseFloat(cell, 64)
+	require.NoError(t, err)
+	return v
 }

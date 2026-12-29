@@ -18,7 +18,8 @@ import (
 // Business usage board (docs/gatex/design/business-token-board.md):
 // GET /admin/dashboard/business/{summary,activity,pivot} for the whole
 // platform, GET /team/teams/:id/usage/business/{summary,activity,pivot} for
-// one team (and, by default, its subtree).
+// one team (and, by default, its subtree). Both pivots also answer .../export:
+// a streamed .zip of the flat rows, which never goes through the cache.
 //
 // The window is a calendar month (the default), a calendar week, or a custom
 // [start_time, end_time). A period that is still running is cut at the snapshot
@@ -351,4 +352,74 @@ func (a *API) teamBusinessPivot(c *gin.Context) {
 	a.businessPivotServe(c, key, q, func(ctx context.Context) (*usage.BusinessPivotSnapshot, error) {
 		return a.d.Usage.BusinessPivotSnapshot(ctx, sc, w, q)
 	})
+}
+
+// businessPivotExportQuery reads the flat export's parameters: the row
+// dimensions (all six when absent), the optional date slice and the keyword.
+// The service validates them (usage.BusinessPivotExportQuery.Normalize).
+func businessPivotExportQuery(c *gin.Context) (usage.BusinessPivotExportQuery, bool) {
+	q := usage.BusinessPivotExportQuery{
+		Dims: strings.Split(strings.TrimSpace(c.Query("dims")), ","),
+	}
+	var ok bool
+	if q.Day, ok = queryText(c, "day", 10); !ok {
+		return q, false
+	}
+	if q.Q, ok = queryText(c, "q", usage.MaxBusinessQueryLen); !ok {
+		return q, false
+	}
+	if err := q.Normalize(); err != nil {
+		fail(c, err, nil)
+		return q, false
+	}
+	return q, true
+}
+
+// businessPivotExport streams the export: the headers are set before the first
+// byte, so a failure past that point aborts the stream instead of answering a
+// JSON body inside a zip.
+func (a *API) businessPivotExportServe(c *gin.Context, sc usage.BusinessScope, w usage.BusinessWindow, q usage.BusinessPivotExportQuery, scope string) {
+	c.Header("Content-Type", "application/zip")
+	c.Header("Content-Disposition", `attachment; filename="`+usage.BusinessExportFilename(scope, w)+`"`)
+	if _, err := a.d.Usage.WriteBusinessPivotExport(c.Request.Context(), sc, w, q, c.Writer); err != nil {
+		_ = c.Error(fmt.Errorf("gatex httpapi: business pivot export: %w", err))
+		c.Abort()
+	}
+}
+
+// businessPivotExport is GET /admin/dashboard/business/pivot/export: the whole
+// platform's flat rows as one .zip.
+func (a *API) businessPivotExport(c *gin.Context) {
+	w, ok := businessWindow(c)
+	if !ok {
+		return
+	}
+	q, ok := businessPivotExportQuery(c)
+	if !ok {
+		return
+	}
+	a.businessPivotExportServe(c, usage.BusinessScope{Platform: true}, w, q, "platform")
+}
+
+// teamBusinessPivotExport is GET /team/teams/:id/usage/business/pivot/export:
+// the same export inside one team (and, by default, its subtree). The scope is
+// checked before the headers, so an out-of-scope caller gets a JSON 404.
+func (a *API) teamBusinessPivotExport(c *gin.Context) {
+	sc, ok := teamBusinessScope(c)
+	if !ok {
+		return
+	}
+	w, ok := businessWindow(c)
+	if !ok {
+		return
+	}
+	q, ok := businessPivotExportQuery(c)
+	if !ok {
+		return
+	}
+	if err := a.d.Usage.CheckBusinessScope(c.Request.Context(), sc); err != nil {
+		fail(c, err, nil)
+		return
+	}
+	a.businessPivotExportServe(c, sc, w, q, usage.BusinessExportScopeName(sc))
 }
