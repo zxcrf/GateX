@@ -1,9 +1,9 @@
 <template>
   <Page>
     <!--
-      业务用量看板 · 编排 (§6.2): the dock (scope, period, masking, copy, export), then the figures of the window — 速览,
-      KPI 带, 趋势, 三榜, 模型与形态 — and the honest health line. Four reads of one window, each panel reading, failing
-      and retrying on its own (§6.3): a 503 on one never empties another.
+      运营报表 · 编排 (§6.2): the dock (scope, period, copy, export), then the figures of the window — 速览, the 5-cell KPI
+      strip, the three-pillar trend row and the one six-dimension pivot — and the honest health line. Each read is its own
+      panel, failing and retrying on its own (§6.3): a 503 on one never empties another.
     -->
     <BoardFilterDock
       :state="state"
@@ -13,19 +13,19 @@
       :preset="preset"
       :issue="issue"
       :busy="busy"
+      :exporting="exporting"
       :window-text="windowText"
       :window-short="windowShort"
-      :exportable="!!summary.data && !!rankings.data"
+      :exportable="exportable"
       @scope="update({ scope: $event })"
       @team="update({ team: $event ?? ownTeam })"
       @subtree="update({ subtree: $event })"
       @preset="setPreset($event)"
       @start="update({ period: 'custom', start: $event })"
       @end="update({ period: 'custom', end: $event })"
-      @mask="update({ mask: $event })"
       @refresh="refresh"
       @copy="copyBrief"
-      @export="exportCsv"
+      @export="exportReport"
     />
 
     <BoardBriefing v-if="briefLines.length > 0" :lines="briefLines" />
@@ -42,46 +42,17 @@
       :requests="requests"
       :loading="activity.loading"
       :error="activity.error"
+      :cost-visible="costVisible"
       @retry="retryActivity"
+      @select-day="onSelectDay"
     />
 
-    <BoardRankings
-      :data="rankings.data"
-      :loading="rankings.loading"
-      :error="rankings.error"
+    <BoardPivotTree
       :window="window"
       :scope="scope"
-      :requests="requests"
-      :tab="state.tab"
-      :dept-sort="state.deptSort"
-      :key-mode="state.keyMode"
-      :scale="state.scale"
-      :mask="state.mask"
-      :palette="palette"
-      :other-label="otherLabel"
-      :q="q"
+      :day="state.day"
       :cost-visible="costVisible"
-      @update:tab="update({ tab: $event })"
-      @update:dept-sort="update({ deptSort: $event })"
-      @update:key-mode="update({ keyMode: $event })"
-      @update:scale="update({ scale: $event })"
-      @update:q="q = $event"
-      @retry="retryRankings"
-      @saved="onKeySaved"
-    />
-
-    <BoardModelAndProfile
-      :data="summary.data"
-      :activity="activity.data"
-      :activity-loading="activity.loading"
-      :activity-error="activity.error"
-      :requests="requests"
-      :palette="palette"
-      :other-label="otherLabel"
-      :loading="summary.loading"
-      :error="summary.error"
-      @retry="retrySummary"
-      @retry-activity="retryActivity"
+      @clear-day="update({ day: '' })"
     />
 
     <BoardFooter
@@ -102,18 +73,17 @@ import { useRoute, useRouter } from 'vue-router'
 import {
   getBusinessActivity,
   getBusinessErrorSummary,
-  getBusinessRankings,
+  getBusinessPivotExport,
   getBusinessSummary,
   type BusinessActivity,
   type BusinessErrorSummary,
-  type BusinessRankings,
   type BusinessSummary
 } from '@/api/businessBoard'
 import { useToast } from '@/components/base'
 import { copyText, Page } from '@/components/house'
 import { useTeamScope } from '@/composables/useTeamScope'
 import { useSessionStore } from '@/stores/session'
-import { downloadText } from '@/utils/exportFile'
+import { downloadBlob } from '@/utils/exportFile'
 import { getZone } from '@/utils/serverZone'
 import { dayText } from '@/utils/zoned'
 import { idlePanel, runPanel } from '@/views/dashboard/panel'
@@ -121,12 +91,10 @@ import { loaded, type Loaded } from '@/views/platform/ops/loaded'
 import { useServerZone } from '@/views/dashboard/useServerZone'
 import {
   applyPreset,
-  boardCsv,
   briefingLines,
   customWindowIssue,
   hasCost,
   presetOf,
-  rankingsQuery,
   readBoardState,
   scopeOf,
   windowParams,
@@ -138,21 +106,19 @@ import BoardBriefing from './parts/BoardBriefing.vue'
 import BoardFilterDock from './parts/BoardFilterDock.vue'
 import BoardFooter from './parts/BoardFooter.vue'
 import BoardKpiStrip from './parts/BoardKpiStrip.vue'
-import BoardModelAndProfile from './parts/BoardModelAndProfile.vue'
-import BoardRankings from './parts/BoardRankings.vue'
+import BoardPivotTree from './parts/BoardPivotTree.vue'
 import BoardTrends from './parts/BoardTrends.vue'
 
 /**
- * 业务用量看板, the page itself: the address is the state (businessBoardState.ts), and every figure comes from one of
- * four reads of the same window — summary (the totals, the request sizes, the models), activity (the days, the tiers, the
- * week and the day), rankings (the three leaderboards) and, on the platform view only, the platform's error summary for
- * the availability line.
+ * 运营报表, the page itself: the address is the state (businessBoardState.ts), and every figure comes from one of three
+ * reads of the same window — summary (the totals, the request shape, the model experience, the adoption), activity (the
+ * days and their DAU / TTFT / throughput) and, on the platform view only, the platform's error summary for the
+ * availability line. The pivot reads its own levels and exports its own .zip.
  *
  * Each read is its own panel (dashboard/panel.ts runPanel): it aborts the read it replaces (a new window never mixes two),
  * keeps what it read until a refresh (a switch back asks nothing), and a failure clears that panel alone (§6.3). The
  * error summary is asked only once the summary has answered: its window ends at the snapshot the server truncated the
- * running period at. Only the platform view asks it (§3.9) — a team view, including a platform administrator's own switch
- * to a team, reads no error log and so shows no availability.
+ * running period at. Only the platform view asks it (§3.9) — a team view shows no availability.
  */
 const { t } = useI18n()
 const route = useRoute()
@@ -177,38 +143,24 @@ const window = computed(() => windowParams(state.value))
 const scope = computed(() => scopeOf(state.value))
 /** The view the page reads now (the scope switch is of the address): only a platform view has an availability line. */
 const viewPlatform = computed(() => scopeOf(state.value).platform)
-/** 搜索: the rankings' `q`, of the panels only (the design keeps it out of the address). */
-const q = ref('')
-const query = computed(() => ({ ...rankingsQuery(state.value), ...(q.value.trim() ? { q: q.value.trim() } : {}) }))
-/**
- * `其他`: the word for the models folded outside the palette (`__other__`, the read / write legend, the ring's
- * remainder) is the catalogue's own `businessBoard.model.other`.
- */
-const otherLabel = computed(() => t('businessBoard.model.other'))
-/** §3.8: money shows when either window has a charge, so the ranking column and the KPI card agree. */
+/** §3.8: money shows when either window has a charge, so the KPI cell, the cost trend and the pivot column agree. */
 const costVisible = computed(() => hasCost(summary.data?.totals, summary.data?.prev_totals))
-/** The models' colours, in the order the server folds them into `__other__` (rankings.model_palette_order). */
-const palette = computed(() => rankings.data?.model_palette_order ?? [])
 
 const summary = reactive(loaded<BusinessSummary>())
 const activity = reactive(loaded<BusinessActivity>())
-const rankings = reactive(loaded<BusinessRankings>())
 const errors = reactive(loaded<BusinessErrorSummary>())
 /** Every read of the page, for the abort on unmount and the clearing of a window that cannot be asked. */
-const panels = (): Array<Loaded<unknown>> => [summary, activity, rankings, errors]
+const panels = (): Array<Loaded<unknown>> => [summary, activity, errors]
 
 /** Answers kept until a refresh: a switch back to a window asks nothing (dashboard/panel.ts Memo). */
 const memo = {
   summary: new Map<string, BusinessSummary>(),
   activity: new Map<string, BusinessActivity>(),
-  rankings: new Map<string, BusinessRankings>(),
   errors: new Map<string, BusinessErrorSummary>()
 }
 
 /** The window and the scope a read is of: what its answer is kept under. */
 const readKey = (): string => `${JSON.stringify(windowParams(state.value))}|${JSON.stringify(scopeOf(state.value))}`
-/** The rankings' own query: a change of 排序 / Key 模式 / 搜索 reads the three rankings again, and nothing else. */
-const queryKey = (): string => `${JSON.stringify(rankingsQuery(state.value))}|${q.value.trim()}`
 /** A team scope without a team has nothing to ask (the route would refuse it). */
 const scoped = (): boolean => scope.value.platform || (scope.value.teamId ?? 0) > 0
 const failed = (): string => t('businessBoard.error.panel')
@@ -221,11 +173,6 @@ async function loadSummary(): Promise<void> {
 async function loadActivity(): Promise<void> {
   if (!ready.value || issue.value || !scoped()) return
   await runPanel(activity, (s) => getBusinessActivity(window.value, scope.value, s), failed(), { cache: memo.activity, key: readKey() })
-}
-
-async function loadRankings(): Promise<void> {
-  if (!ready.value || issue.value || !scoped()) return
-  await runPanel(rankings, (s) => getBusinessRankings(window.value, scope.value, query.value, s), failed(), { cache: memo.rankings, key: `${readKey()}|${queryKey()}` })
 }
 
 /**
@@ -258,7 +205,6 @@ function loadAll(): void {
   }
   void loadSummary().then(loadErrors)
   void loadActivity()
-  void loadRankings()
 }
 
 const retrySummary = async (): Promise<void> => {
@@ -266,10 +212,9 @@ const retrySummary = async (): Promise<void> => {
   loadErrors()
 }
 const retryActivity = (): void => void loadActivity()
-const retryRankings = (): void => void loadRankings()
 const retryErrors = (): void => loadErrors()
 
-const busy = computed(() => [summary, activity, rankings, errors].some((p) => p.loading))
+const busy = computed(() => [summary, activity, errors].some((p) => p.loading))
 /**
  * The window as the server reported it, for the dock: the days it covers (its end truncated at the snapshot while the
  * period runs), and whether it is a running or a complete one. Empty until the summary has answered.
@@ -294,10 +239,8 @@ const windowShort = computed(() => {
 })
 
 /** §6.3: whether the window has any call at all — the panels then share one empty sentence. */
-const requests = computed<number | null>(() => summary.data?.totals.requests ?? rankings.data?.departments.totals.requests ?? null)
-const briefLines = computed(() =>
-  summary.data ? briefingLines({ summary: summary.data, activity: activity.data, rankings: rankings.data }) : []
-)
+const requests = computed<number | null>(() => summary.data?.totals.requests ?? null)
+const briefLines = computed(() => (summary.data ? briefingLines({ summary: summary.data, activity: activity.data }) : []))
 
 /** The address: the state written back, so a reload, a shared link and Back replay the page. */
 function update(patch: Partial<BoardState>): void {
@@ -308,44 +251,37 @@ function setPreset(next: BoardPreset): void {
   update(applyPreset(state.value, next, today.value))
 }
 
+/** A trend chart click names the day the pivot reads: clicking the same day again clears it. */
+function onSelectDay(day: string): void {
+  update({ day: state.value.day === day ? '' : day })
+}
+
 /** A new window, scope or period: every panel reads again (keeping what it had until its answer). */
 watch([() => readKey(), ready], () => loadAll(), { immediate: true })
-/** 排序 / Key 模式 / 搜索: the rankings only. */
-watch(queryKey, (now, before) => {
-  if (now !== before) void loadRankings()
-})
-/** A switch of the leaderboard starts it without the previous tab's search (a search never adds up to the scope). */
-watch(
-  () => state.value.tab,
-  () => (q.value = '')
-)
 onBeforeUnmount(() => panels().forEach((p) => p.controller?.abort()))
 
-/** A refresh drops every kept answer and reads the four panels again (`errors` after `summary`). */
+/** A refresh drops every kept answer and reads the panels again (`errors` after `summary`). */
 function refresh(): void {
   memo.summary.clear()
   memo.activity.clear()
-  memo.rankings.clear()
   memo.errors.clear()
   loadAll()
 }
 
-/**
- * §6.2 / §8.2-6: after the application name of a key was saved the server has already cleared its `"biz:"` cache, so the
- * page drops its own memo of the rankings and the summary and reads them again — at once, not on the next window.
- */
-function onKeySaved(): void {
-  memo.summary.clear()
-  memo.rankings.clear()
-  void loadSummary().then(loadErrors)
-  void loadRankings()
-}
-
-/** 导出汇总数据: the three rankings of what is on screen, names masked as they are shown (§8.2-7). */
-function exportCsv(): void {
-  if (!summary.data || !rankings.data) return
-  const file = boardCsv({ summary: summary.data, rankings: rankings.data, mask: state.value.mask })
-  downloadText(file.filename, file.text)
+/* ---- 导出运营报表: the server streams the whole window (all six dimensions) as one .zip ---- */
+const exporting = ref(false)
+const exportable = computed(() => ready.value && !issue.value && scoped())
+async function exportReport(): Promise<void> {
+  if (!exportable.value || exporting.value) return
+  exporting.value = true
+  try {
+    const { blob, filename } = await getBusinessPivotExport(window.value, scope.value)
+    downloadBlob(filename, blob)
+  } catch (e) {
+    if ((e as { name?: string })?.name !== 'AbortError') toast.error(t('businessBoard.actions.exportFailed'))
+  } finally {
+    exporting.value = false
+  }
 }
 
 /** 复制速览: the factual sentences, one per line, as plain text. */

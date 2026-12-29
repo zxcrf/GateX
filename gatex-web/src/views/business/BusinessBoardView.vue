@@ -1,7 +1,7 @@
 <template>
   <!--
-    业务用量看板 (docs/gatex/design/business-token-board.md §6.2): the shell waits for the SERVER's zone (§3.1: every
-    day, week and hour bucket is cut in it, never in the browser's), then the board builds its window and reads.
+    运营报表 (docs/gatex/design/business-token-board.md §6.2): the shell waits for the SERVER's zone (§3.1: every
+    day, week and hour bucket is cut in it, never in the browser's), then the page builds its window and reads.
   -->
   <BusinessBoardBody v-if="ready" />
   <Page v-else>

@@ -50,7 +50,7 @@ export const menu: MenuItem[] = [
       // 仪表盘 is one entry for everybody. It opens on the widest view the role has (全平台, 团队, 我的: navigation/home.ts)
       // and the page's tabs switch between the views; it stays highlighted on all of them and on their drill-downs.
       { key: 'dashboard', labelKey: 'nav.dashboard', descKey: 'navDesc.dashboard', icon: 'dashboard', to: MY_DASHBOARD, toFor: DASHBOARD_HOME, activeFor: ['/dashboard', '/team/dashboard', '/platform/dashboard'] },
-      // 业务用量看板: the business side of the same usage — adoption, the three rankings and how the gateway is used.
+      // 运营报表: the operational side of the same usage — adoption, cost, experience, activity and the 6-dim pivot.
       // Right after 仪表盘: a platform administrator sees the whole platform on it, a team administrator a team.
       { key: 'business-board', labelKey: 'nav.businessBoard', descKey: 'navDesc.businessBoard', icon: 'chartBar', roles: TEAM_ROLES, to: '/business-board', activeFor: ['/business-board'] },
       // No flag: while ops monitoring is off the page itself says so and where to turn it on.

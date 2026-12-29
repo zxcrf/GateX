@@ -1,69 +1,62 @@
 /**
- * 数据透视 v2 (#162): the 5-dim multi-level tree of 业务用量看板 crossed with one column dimension. What a preset and
- * the orchestrator ask of the server (the hierarchy, 1..5 levels, no duplicate, the column axis never inside it), a node
- * read one level at a time with the parent's exact filter and the root header's `col_keys`, a level failing and retrying
- * on its own, the 脱敏 switch over user and key-owner names, the zero-billing money column, the 2D CSV and the tree one.
+ * 多维运营透视 (#168): the 6-dim tree read one level at a time. What a preset / the chips / the sort / the column view
+ * ask of the server, the two-row grouped header, the labels (real names, masked key), the day a trend chart was clicked
+ * on (a filter of the level-0 read, so the tree starts at level 1), the in-level paging (offset = rows loaded), a level
+ * failing alone, and the server-side export.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
-import type { BusinessPivotCell, BusinessPivotColumn, BusinessPivotItem, BusinessPivotResult, BusinessWindow } from '@/api/businessBoard'
+import type { BusinessPivotDim, BusinessPivotItem, BusinessPivotResult, BusinessPivotTotals, BusinessWindow } from '@/api/businessBoard'
+import { useToast } from '@/components/base'
 import { $, $$, cleanup, mountReal } from '@/components/base/__tests__/real'
 import BoardPivotTree from '../parts/BoardPivotTree.vue'
 
-const api = vi.hoisted(() => ({ getBusinessPivot: vi.fn() }))
+const api = vi.hoisted(() => ({ getBusinessPivot: vi.fn(), getBusinessPivotExport: vi.fn() }))
 vi.mock('@/api/businessBoard', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  getBusinessPivot: api.getBusinessPivot
+  getBusinessPivot: api.getBusinessPivot,
+  getBusinessPivotExport: api.getBusinessPivotExport
+}))
+
+const files = vi.hoisted(() => ({ downloadBlob: vi.fn() }))
+vi.mock('@/utils/exportFile', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  downloadBlob: files.downloadBlob
 }))
 
 const WINDOW: BusinessWindow = {
   period: 'month',
-  start: '2026-11-01T00:00:00+08:00',
-  end: '2026-12-01T00:00:00+08:00',
-  effective_end: '2026-11-16T10:00:00+08:00',
-  prev_start: '2026-10-01T00:00:00+08:00',
-  prev_end: '2026-11-01T00:00:00+08:00',
-  prev_effective_end: '2026-10-16T10:00:00+08:00',
+  start: '2026-12-01T00:00:00+08:00',
+  end: '2027-01-01T00:00:00+08:00',
+  effective_end: '2026-12-29T10:00:00+08:00',
+  prev_start: '2026-11-01T00:00:00+08:00',
+  prev_end: '2026-12-01T00:00:00+08:00',
+  prev_effective_end: '2026-11-29T10:00:00+08:00',
   is_partial: true,
-  elapsed_days: 16
+  elapsed_days: 29
 }
 
-const BASE_PROPS = { window: { period: 'month' as const, date: '2026-11-09' }, scope: { platform: true as const }, mask: false, q: '' }
+const SIX: BusinessPivotDim[] = ['day', 'dept', 'user', 'api_key', 'model', 'task_category']
+const PARAMS = { period: 'month' as const, date: '2026-12-29' }
+const SCOPE = { platform: true as const }
+const BASE_PROPS = { window: PARAMS, scope: SCOPE, day: '', costVisible: true }
 
-const totals = (over: Partial<BusinessPivotResult['totals']> = {}) => ({
-  requests: 100,
-  total_tokens: 1000,
-  new_input_tokens: 400,
-  context_reuse_tokens: 500,
-  output_tokens: 100,
-  cost: 0,
-  context_reuse_rate: 0.5,
-  avg_tokens_per_request: 10,
-  active_users: 2,
-  ...over
-})
-
-const cell = (over: Partial<BusinessPivotCell> = {}): BusinessPivotCell => ({
-  requests: 0,
-  total_tokens: 0,
-  cost: 0,
-  context_reuse_rate: null,
-  avg_tokens_per_request: null,
-  active_users: 0,
-  ...over
-})
-
-const column = (over: Partial<BusinessPivotColumn>): BusinessPivotColumn => ({
-  key: 'k',
-  label: 'k',
-  sub_label: '',
-  is_other: false,
-  requests: 0,
-  total_tokens: 0,
-  cost: 0,
-  context_reuse_rate: null,
-  avg_tokens_per_request: null,
-  active_users: 0,
+const totals = (over: Partial<BusinessPivotTotals> = {}): BusinessPivotTotals => ({
+  requests: 1000,
+  prompt_tokens: 5_000_000,
+  output_tokens: 1_000_000,
+  total_tokens: 6_000_000,
+  new_input_tokens: 3_000_000,
+  context_reuse_tokens: 2_000_000,
+  cost: 12.5,
+  context_reuse_rate: 0.4,
+  active_users: 7,
+  isl: 5000,
+  osl: 1000,
+  ttft_ms: 420,
+  ttft_samples: 900,
+  output_tps: 88.2,
+  cost_per_million_tokens: 2.1,
   ...over
 })
 
@@ -75,16 +68,22 @@ const item = (over: Partial<BusinessPivotItem>): BusinessPivotItem => ({
   has_children: false,
   filter: {},
   requests: 0,
+  prompt_tokens: 0,
+  output_tokens: 0,
   total_tokens: 0,
   input_tokens: 0,
   cache_creation_tokens: 0,
   cache_read_tokens: 0,
-  output_tokens: 0,
   cost: 0,
   token_share: 0,
   context_reuse_rate: null,
-  avg_tokens_per_request: null,
   active_users: 0,
+  isl: null,
+  osl: null,
+  ttft_ms: null,
+  ttft_samples: 0,
+  output_tps: null,
+  cost_per_million_tokens: null,
   team_id: 0,
   team_code: '',
   total_members: 0,
@@ -101,6 +100,7 @@ const item = (over: Partial<BusinessPivotItem>): BusinessPivotItem => ({
   masked_key: '',
   owner_name: '',
   model: '',
+  task_category: '',
   date: '',
   ...over
 })
@@ -108,424 +108,468 @@ const item = (over: Partial<BusinessPivotItem>): BusinessPivotItem => ({
 const result = (over: Partial<BusinessPivotResult> = {}): BusinessPivotResult => ({
   window: WINDOW,
   timezone: 'Asia/Shanghai',
-  dims: ['dept', 'user'],
+  dims: SIX,
   level: 0,
-  dim: 'dept',
-  totals: totals(over.totals),
-  total_rows: over.items?.length ?? 1,
+  dim: 'day',
+  totals: totals(),
+  total_rows: over.items?.length ?? 0,
+  offset: 0,
   truncated: false,
+  has_more: false,
   items: [],
   ...over
 })
 
-const MODEL_COLS = [
-  column({ key: 'gpt-4o', label: 'gpt-4o', requests: 60, total_tokens: 600 }),
-  column({ key: '__other__', label: '', is_other: true, requests: 40, total_tokens: 400 })
-]
-const DEPT = item({ key: '3', label: '平台组', sub_label: 'platform', dim: 'dept', filter: { dept_id: '3' }, total_tokens: 800, team_id: 3 })
-const DEPT_CELLS = { ...DEPT, cells: { 'gpt-4o': cell({ requests: 50, total_tokens: 600 }), __other__: cell({ requests: 20, total_tokens: 200 }) } }
-const USER = item({ key: '1002', label: '张三丰', sub_label: 'zhang@gatex.dev', dim: 'user', filter: { dept_id: '3', user_id: '1002' }, display_name: '张三丰', email: 'zhang@gatex.dev', native_user_id: 1002, total_tokens: 600 })
-const KEY = item({ key: '7001', label: 'alice-main', sub_label: 'sk-****abcd', dim: 'api_key', filter: { dept_id: '3', api_key_id: '7001' }, key_id: 7001, key_name: 'alice-main', masked_key: 'sk-****abcd', owner_name: 'Alice', total_tokens: 300 })
+const DAY = item({ key: '2026-12-29', dim: 'day', date: '2026-12-29', label: '2026-12-29', has_children: true, filter: { day: '2026-12-29' }, requests: 120, prompt_tokens: 1_200_000, output_tokens: 400_000, total_tokens: 1_600_000, token_share: 0.6, context_reuse_rate: 0.5, active_users: 12, cost: 16.42, isl: 6000, osl: 3000, ttft_ms: 761, output_tps: 58.4 })
+const DAY_OLD = item({ key: '2026-12-28', dim: 'day', date: '2026-12-28', label: '2026-12-28', has_children: true, filter: { day: '2026-12-28' }, requests: 80, total_tokens: 800_000, token_share: 0.4 })
+const DEPT = item({ key: '3', dim: 'dept', label: '研发中心', sub_label: 'RD', has_children: true, filter: { day: '2026-12-29', dept_id: '3' }, requests: 120, total_tokens: 1_600_000 })
+const DEPT_B = item({ key: '4', dim: 'dept', label: '数据智能部', sub_label: 'DAT', has_children: true, filter: { day: '2026-12-29', dept_id: '4' }, requests: 30, total_tokens: 300_000 })
+const USER = item({ key: '1002', dim: 'user', label: '张伟', sub_label: 'zhangwei@gatex.dev', display_name: '张伟', email: 'zhangwei@gatex.dev', native_user_id: 1002, filter: { user_id: '1002' }, requests: 120, total_tokens: 1_600_000 })
+const KEY = item({ key: '7001', dim: 'api_key', key_id: 7001, key_name: 'claude-code-prod', app_name: 'claude-code', masked_key: 'sk-***9f2a', owner_name: '张伟', label: 'claude-code-prod', requests: 120, total_tokens: 1_600_000, filter: { api_key_id: '7001' } })
 
-const matrixRoot = (over: Partial<BusinessPivotResult> = {}) => result({ dims: ['dept', 'user'], dim: 'dept', col_dim: 'model', columns: MODEL_COLS, items: [DEPT_CELLS], ...over })
+type Query = {
+  dims: BusinessPivotDim[]
+  level: number
+  filter?: Record<string, string>
+  sort_by?: string
+  sort_order?: string
+  limit?: number
+  offset?: number
+  q?: string
+}
+
+const calls = (): Query[] => api.getBusinessPivot.mock.calls.map((c) => c[2] as Query)
+const first = (): Query => calls()[0]
+const last = (): Query => calls()[calls().length - 1]
+/** 自动展开会让最后一次读取落在子层，树根的读取要单独取。 */
+const lastRoot = (): Query => calls().filter((c) => c.level === 0).at(-1)!
+
+/** 一次层读取的回答；level 决定用哪一份。 */
+const answers = (byLevel: Record<number, BusinessPivotResult | (() => BusinessPivotResult)>) =>
+  api.getBusinessPivot.mockImplementation(async (_w: unknown, _s: unknown, q: Query) => {
+    const a = byLevel[q.level]
+    return typeof a === 'function' ? a() : (a ?? result({ level: q.level, dim: q.dims[q.level], items: [] }))
+  })
+
+/** 默认：日根两层，首行自动展开成部门，部门层无子行。 */
+const mountTree = (over: Record<string, unknown> = {}) =>
+  mountReal(BoardPivotTree, { props: { ...BASE_PROPS, ...over } })
 
 const text = (sel: string): string => ($(sel)?.textContent ?? '').replace(/\s+/g, ' ').trim()
-const lastQuery = () =>
-  api.getBusinessPivot.mock.calls.at(-1)![2] as {
-    dims: string[]
-    level: number
-    filter?: Record<string, string>
-    sort_by?: string
-    sort_order?: string
-    col_dim?: string
-    col_keys?: string[]
-  }
-
-const mount = (over: Record<string, unknown> = {}) => mountReal(BoardPivotTree, { props: { ...BASE_PROPS, ...over } })
-const segment = (root: string, label: string): void => {
+const button = (root: string, label: string): HTMLElement => {
   const btn = $$(`[data-test=${root}] button`).find((b) => b.textContent!.trim() === label)
   if (!btn) throw new Error(`${label} not found`)
-  btn.click()
+  return btn as HTMLElement
 }
+const heads = (): string[] =>
+  $$('[data-test=pivot-table] thead tr:nth-child(2) th').map((th) => {
+    const sub = th.querySelector('span.block')?.textContent?.trim() ?? ''
+    const main = (th.querySelector('button') ?? th.querySelector('span:not(.block)'))?.textContent?.trim() ?? ''
+    return sub ? `${main} ${sub}` : main
+  })
+const cells = (i: number): string[] => $$('[data-test=pivot-row]')[i] ? Array.from($$('[data-test=pivot-row]')[i].querySelectorAll('[data-test=pivot-cell]')).map((td) => td.textContent!.trim()) : []
 
 beforeEach(() => {
   vi.clearAllMocks()
-  // The default: a department root with one department; the child levels answer per test.
-  api.getBusinessPivot.mockImplementation(async (_w: unknown, _s: unknown, q: { level: number; col_dim?: string }) =>
-    q.level === 0
-      ? q.col_dim
-        ? matrixRoot({ items: [DEPT_CELLS] })
-        : result({ items: [DEPT], dims: ['dept', 'user', 'model'] })
-      : result({ items: [], level: q.level, dim: 'user', dims: ['dept', 'user'] })
-  )
+  useToast().clear()
+  answers({ 0: () => result({ items: [DAY, DAY_OLD] }), 1: () => result({ level: 1, dim: 'dept', items: [DEPT] }) })
 })
 afterEach(() => cleanup())
 
-describe('数据透视 · 快捷预设与列维度', () => {
-  it('默认预设是 部门 × 模型：行 部门 → 用户、列=模型、Token 总量，读第 0 层并自动展开首个有子节点的根行', async () => {
-    api.getBusinessPivot.mockImplementation(async (_w: unknown, _s: unknown, q: { level: number }) =>
-      q.level === 0 ? matrixRoot({ items: [{ ...DEPT_CELLS, has_children: true }] }) : result({ items: [], level: 1, dim: 'user', dims: ['dept', 'user'], col_dim: 'model', columns: MODEL_COLS })
-    )
-    mount()
+describe('多维运营透视 · 维度与预设', () => {
+  it('默认 6 维从第 0 层读起，日在前按最新倒序，一页 50 行', async () => {
+    mountTree()
     await flushPromises()
-    expect(lastQuery()).toMatchObject({ dims: ['dept', 'user'], level: 1, col_dim: 'model', sort_by: 'total_tokens', sort_order: 'desc', filter: { dept_id: '3' } })
-    // The child row reuses the root header's own keys.
-    expect(lastQuery().col_keys).toEqual(['gpt-4o', '__other__'])
-    const heads = $$('[data-test=pivot-table] thead th').map((th) => th.textContent!.trim())
-    expect(heads).toEqual(['部门 / 用户', 'gpt-4o', '其他', '合计'])
-  })
-
-  it('切到 部门 × 日 是时间列，切到多指标预设清空列维度', async () => {
-    mount()
-    await flushPromises()
-    segment('pivot-presets', '部门 × 日')
-    await flushPromises()
-    expect(lastQuery()).toMatchObject({ dims: ['dept', 'user'], col_dim: 'day' })
-    segment('pivot-presets', '部门 → 用户 → 模型')
-    await flushPromises()
-    expect(lastQuery()).toMatchObject({ dims: ['dept', 'user', 'model'], col_dim: undefined })
-  })
-})
-
-describe('数据透视 · 5 维编排器', () => {
-  it('最多 5 层：默认已选 部门/用户、列=模型，可加 API Key 与日，清空列维度后可补模型', async () => {
-    mount()
-    await flushPromises()
-    expect($$('[data-test=pivot-add-dim]').map((b) => b.getAttribute('data-dim'))).toEqual(['api_key', 'day'])
-
-    $$('[data-test=pivot-add-dim]').find((b) => b.getAttribute('data-dim') === 'api_key')!.click()
-    await flushPromises()
-    $$('[data-test=pivot-add-dim]').find((b) => b.getAttribute('data-dim') === 'day')!.click()
-    await flushPromises()
-    expect(lastQuery().dims).toEqual(['dept', 'user', 'api_key', 'day'])
-    // Four levels with the model axis: nothing more to add.
+    expect(first()).toMatchObject({ dims: SIX, level: 0, filter: undefined, sort_by: 'label', sort_order: 'desc', limit: 50, offset: undefined, q: undefined })
+    expect($$('[data-test=pivot-dim-chip]').map((c) => c.getAttribute('data-dim'))).toEqual(SIX)
+    // 6 维已满：没有可加的维度，只留提示
     expect($$('[data-test=pivot-add-dim]').length).toBe(0)
-
-    segment('pivot-coldim', '无（多指标）')
-    await flushPromises()
-    $$('[data-test=pivot-add-dim]').find((b) => b.getAttribute('data-dim') === 'model')!.click()
-    await flushPromises()
-    expect(lastQuery().dims).toEqual(['dept', 'user', 'api_key', 'day', 'model'])
-    expect($$('[data-test=pivot-dim-chip]').length).toBe(5)
-    expect($('[data-test=pivot-add-hint]')).not.toBeNull()
+    expect(text('[data-test=pivot-add-hint]')).toBe('最多 6 层，至少 1 层')
   })
 
-  it('水平 ← → 调序，后者禁用首尾；只剩一层时不能再移除', async () => {
-    mount()
+  it('六个预设各自发自己的层级，首维不是日时默认按总 Token 倒序', async () => {
+    mountTree()
     await flushPromises()
-    $$('[data-test=pivot-dim-chip]')[0].querySelector<HTMLElement>('[data-test=pivot-dim-right]')!.click()
+    button('pivot-presets', '按部门').click()
     await flushPromises()
-    expect(lastQuery().dims).toEqual(['user', 'dept'])
-    expect($$('[data-test=pivot-dim-chip]')[0].querySelector<HTMLButtonElement>('[data-test=pivot-dim-left]')!.disabled).toBe(true)
-    $$('[data-test=pivot-dim-chip]')[1].querySelector<HTMLElement>('[data-test=pivot-dim-left]')!.click()
+    expect(lastRoot()).toMatchObject({ dims: ['dept', 'user', 'model', 'task_category'], level: 0, sort_by: 'total_tokens', sort_order: 'desc' })
+
+    button('pivot-presets', '按 API Key').click()
     await flushPromises()
-    expect(lastQuery().dims).toEqual(['dept', 'user'])
-    $$('[data-test=pivot-dim-chip]')[1].querySelector<HTMLElement>('[data-test=pivot-dim-remove]')!.click()
+    expect(lastRoot().dims).toEqual(['api_key', 'model', 'task_category'])
+
+    button('pivot-presets', '按用户').click()
     await flushPromises()
+    expect(lastRoot().dims).toEqual(['user', 'model', 'task_category'])
+
+    button('pivot-presets', '按模型').click()
+    await flushPromises()
+    expect(lastRoot().dims).toEqual(['model', 'task_category', 'dept'])
+
+    button('pivot-presets', '按业务分类').click()
+    await flushPromises()
+    expect(lastRoot().dims).toEqual(['task_category', 'model', 'dept'])
+  })
+
+  it('← → 调序、移除到 1 层、再加回维度；首尾与只剩 1 层时按钮禁用', async () => {
+    mountTree()
+    await flushPromises()
+    const chips = () => $$('[data-test=pivot-dim-chip]')
+    expect((chips()[0].querySelector('[data-test=pivot-dim-left]') as HTMLButtonElement).disabled).toBe(true)
+    expect((chips()[5].querySelector('[data-test=pivot-dim-right]') as HTMLButtonElement).disabled).toBe(true)
+
+    ;(chips()[0].querySelector('[data-test=pivot-dim-right]') as HTMLElement).click()
+    await flushPromises()
+    expect(lastRoot().dims).toEqual(['dept', 'day', 'user', 'api_key', 'model', 'task_category'])
+    expect($$('[data-test=pivot-dim-chip]').map((c) => c.getAttribute('data-dim'))[0]).toBe('dept')
+
+    for (let i = 5; i > 0; i--) {
+      $$('[data-test=pivot-dim-chip]')[i].querySelector<HTMLElement>('[data-test=pivot-dim-remove]')!.click()
+      await flushPromises()
+    }
     expect($$('[data-test=pivot-dim-chip]').length).toBe(1)
-    expect($$('[data-test=pivot-dim-chip]')[0].querySelector<HTMLButtonElement>('[data-test=pivot-dim-remove]')!.disabled).toBe(true)
-  })
+    expect(($('[data-test=pivot-dim-remove]') as HTMLButtonElement).disabled).toBe(true)
 
-  it('列维度与行维度互斥：选列为部门会把它从行里拿掉，且部门不再出现在可添加维度里', async () => {
-    mount()
+    // 只剩一层时可以重新加回，但最多回到 6 层
+    expect($$('[data-test=pivot-add-dim]').length).toBe(5)
+    ;$$('[data-test=pivot-add-dim]')
+      .filter((b) => b.getAttribute('data-dim') === 'model')
+      .forEach((b) => (b as HTMLElement).click())
     await flushPromises()
-    segment('pivot-coldim', '部门')
-    await flushPromises()
-    expect(lastQuery()).toMatchObject({ dims: ['user'], col_dim: 'dept' })
-    expect($$('[data-test=pivot-add-dim]').map((b) => b.getAttribute('data-dim'))).toEqual(['api_key', 'model', 'day'])
-    expect($$('[data-test=pivot-dim-chip]').map((c) => c.getAttribute('data-dim'))).toEqual(['user'])
+    expect(lastRoot().dims).toEqual(['dept', 'model'])
+    expect($$('[data-test=pivot-add-dim]').length).toBe(4)
   })
 })
 
-describe('数据透视 · 2D 交叉热力矩阵', () => {
-  it('特殊列按 key 渲染中文：其他 / 更早 / 历史兜底 / 直属团队名，日期列显示 MM-DD', async () => {
-    const rows = [item({ key: 'gpt-4o', label: 'gpt-4o', dim: 'model', cells: {} })]
-    api.getBusinessPivot.mockResolvedValue(result({ col_dim: 'day', columns: [column({ key: '__earlier__', is_other: true }), column({ key: '2026-11-03' })], items: rows }))
-    mount()
+describe('多维运营透视 · 列视图与表头', () => {
+  it('默认全部指标：三组表头带 colspan，行单元格取各自口径', async () => {
+    mountTree()
     await flushPromises()
-    const heads = $$('[data-test=pivot-table] thead th').map((th) => th.textContent!.trim())
-    expect(heads).toEqual(['部门 / 用户', '更早', '11-03', '合计'])
-    // A zero / missing cell reads as —.
-    expect($$('[data-test=pivot-row] [data-test=pivot-cell]').map((td) => td.textContent!.trim())).toEqual(['—', '—'])
+    expect($('[data-test=pivot-group-usage]')).not.toBeNull()
+    expect($('[data-test=pivot-group-shape]')).not.toBeNull()
+    expect($('[data-test=pivot-group-qoe]')).not.toBeNull()
+    expect($('[data-test=pivot-group-usage]')!.getAttribute('colspan')).toBe('8')
+    expect($('[data-test=pivot-group-shape]')!.getAttribute('colspan')).toBe('2')
+    expect($('[data-test=pivot-group-qoe]')!.getAttribute('colspan')).toBe('2')
+    expect(heads()).toEqual(['调用次数', '输入 Token', '输出 Token', '总 Token', '占比', '输入复用率', '活跃人数', '费用', '平均输入 ISL tok/req', '平均输出 OSL tok/req', '延迟 TTFT', '输出吞吐'])
+    expect(cells(0).slice(0, 4)).toEqual(['120', '1.2M', '400K', '1.6M'])
+    expect(cells(0)[4]).toBe('60.0%')
+    expect(cells(0)[7]).toBe('¥16.42')
+    expect(cells(0)[10]).toBe('761 ms')
+    expect(cells(0)[11]).toBe('58.4 tok/s')
+  })
+
+  it('用量与成本只留用量组，体验与形态是调用次数 + 请求形态 + 体验', async () => {
+    mountTree()
+    await flushPromises()
+    button('pivot-colsets', '用量与成本').click()
+    await flushPromises()
+    expect($('[data-test=pivot-group-shape]')).toBeNull()
+    expect($('[data-test=pivot-group-qoe]')).toBeNull()
+    expect(cells(0).length).toBe(8)
+
+    button('pivot-colsets', '体验与形态').click()
+    await flushPromises()
+    expect($('[data-test=pivot-group-usage]')!.getAttribute('colspan')).toBe('1')
+    expect(heads()).toEqual(['调用次数', '平均输入 ISL tok/req', '平均输出 OSL tok/req', '延迟 TTFT', '输出吞吐'])
+    expect(cells(0)).toEqual(['120', '6K', '3K', '761 ms', '58.4 tok/s'])
+  })
+
+  it('延迟按数值上色：<1s 成功、<1.5s 警告、其余危险，只走色 class', async () => {
+    answers({
+      0: () => result({ items: [{ ...DAY, has_children: false }] }),
+      1: () => result({ level: 1, dim: 'dept', items: [{ ...DEPT, ttft_ms: 1200, has_children: false }] })
+    })
+    mountTree()
+    await flushPromises()
+    answers({
+      0: () =>
+        result({
+          items: [
+            { ...DAY, key: 'a', has_children: false, ttft_ms: 420 },
+            { ...DAY, key: 'b', has_children: false, ttft_ms: 1200 },
+            { ...DAY, key: 'c', has_children: false, ttft_ms: 2100 }
+          ]
+        })
+    })
+    ;($$('[data-test=pivot-sort-total_tokens]')[0] as HTMLElement).click()
+    await flushPromises()
+    const tones = $$('[data-test=pivot-row]').map((tr) => tr.querySelector('[data-col=ttft]')!.className)
+    expect(tones[0]).toContain('text-success-600')
+    expect(tones[1]).toContain('text-warning-600')
+    expect(tones[2]).toContain('text-danger-600')
+    expect(tones.every((c) => !/#|rgb/.test(c))).toBe(true)
+  })
+
+  it('排序按钮按下即降序，再点一次升序；占比列不可排序', async () => {
+    mountTree()
+    await flushPromises()
+    ;($$('[data-test=pivot-sort-total_tokens]')[0] as HTMLElement).click()
+    await flushPromises()
+    expect(lastRoot()).toMatchObject({ sort_by: 'total_tokens', sort_order: 'desc' })
+    expect($('[data-test=pivot-sort-total_tokens]')!.getAttribute('aria-pressed')).toBe('true')
+    ;($$('[data-test=pivot-sort-total_tokens]')[0] as HTMLElement).click()
+    await flushPromises()
+    expect(lastRoot()).toMatchObject({ sort_by: 'total_tokens', sort_order: 'asc' })
+    expect($$('[data-test=pivot-sort-label]').length).toBe(1)
+    expect($('[data-test=pivot-col-share]')).not.toBeNull()
+    expect($('[data-test=pivot-sort-share]')).toBeNull()
+  })
+})
+
+describe('多维运营透视 · 行的标签', () => {
+  it('日显示日期；部门兜底读「历史兜底」；用户实名 + 邮箱；Key 显示掩码与负责人', async () => {
+    answers({
+      0: () => result({ items: [DAY] }),
+      1: () => result({ level: 1, dim: 'dept', items: [{ ...DEPT, is_fallback: true, label: '', has_children: false }] })
+    })
+    mountTree()
+    await flushPromises()
+    expect(text('[data-test=pivot-row]')).toContain('2026-12-29')
+    expect(text('[data-test=pivot-table]')).toContain('历史兜底')
+    expect($('[data-test=pivot-node-tag]')).not.toBeNull()
 
     cleanup()
-    api.getBusinessPivot.mockResolvedValue(result({ col_dim: 'dept', columns: [column({ key: 'fallback' }), column({ key: 'self', label: '平台组' }), column({ key: '__other__', is_other: true })], items: rows }))
-    mount()
+    answers({ 0: () => result({ items: [{ ...DAY, has_children: true }] }), 1: () => result({ level: 1, dim: 'user', items: [USER] }) })
+    mountTree()
     await flushPromises()
-    const deptHeads = $$('[data-test=pivot-table] thead th').map((th) => th.textContent!.trim())
-    expect(deptHeads).toEqual(['部门 / 用户', '历史兜底', '平台组', '其他', '合计'])
+    expect(text('[data-test=pivot-table]')).toContain('张伟')
+    expect($$('[data-test=pivot-sub]').map((s) => s.textContent!.trim())).toContain('zhangwei@gatex.dev')
+
+    cleanup()
+    answers({ 0: () => result({ items: [{ ...DAY, has_children: true }] }), 1: () => result({ level: 1, dim: 'api_key', items: [KEY] }) })
+    mountTree()
+    await flushPromises()
+    const keyRow = text('[data-test=pivot-table]')
+    expect(keyRow).toContain('claude-code-prod')
+    expect(keyRow).toContain('sk-***9f2a')
+    expect(keyRow).toContain('张伟')
+    // 兜底标签与 Key 无关
+    expect($$('[data-test=pivot-node-tag]').length).toBe(0)
   })
 
-  it('缺格显示 —，行合计与总计行取所选指标，热力背景只读品牌 token', async () => {
-    mount()
+  it('业务分类按 macro 读中文，未识别 / 未打标分开，未知 key 原样显示', async () => {
+    const task = (key: string) => item({ key, dim: 'task_category', task_category: key, label: key, requests: 10 })
+    answers({ 0: () => result({ dims: ['task_category', 'model'], dim: 'task_category', items: [task('unknown'), task('unlabelled'), task('writing'), task('zzz')] }) })
+    mountTree()
     await flushPromises()
-    const cells = $$('[data-test=pivot-row] [data-test=pivot-cell]').map((td) => td.textContent!.trim())
-    expect(cells).toEqual(['600', '200'])
-    expect(text('[data-test=pivot-row-total]')).toBe('800')
-    const totalCells = $$('[data-test=pivot-total] td').map((td) => td.textContent!.trim())
-    expect(totalCells).toEqual(['总计', '600', '400', '1K'])
-    const heat = $$('[data-test=pivot-row] [data-test=pivot-cell]').map((td) => td.getAttribute('class') ?? '')
-    expect(heat.every((c) => !/#|rgb/.test(c))).toBe(true)
-    expect(heat.some((c) => c.includes('bg-brand-'))).toBe(true)
+    button('pivot-presets', '按业务分类').click()
+    await flushPromises()
+    const labels = $$('[data-test=pivot-row]').map((tr) => tr.querySelector('td span.font-medium')?.textContent?.trim())
+    expect(labels).toEqual(['未识别', '未打标', '写作', 'zzz'])
+  })
+})
+
+describe('多维运营透视 · 日期联动', () => {
+  it('点过趋势图的那天只作为第 0 层过滤，树从第 1 层读起，chips 仍是用户自己的维度', async () => {
+    mountTree({ day: '2026-12-29' })
+    await flushPromises()
+    expect(first()).toMatchObject({ dims: SIX, level: 1, filter: { day: '2026-12-29' }, sort_by: 'total_tokens' })
+    expect($$('[data-test=pivot-dim-chip]').map((c) => c.getAttribute('data-dim'))).toEqual(SIX)
+    expect(text('[data-test=pivot-drill]')).toContain('已按趋势图联动：2026-12-29')
+
+    cleanup()
+    const wrapper = mountReal(BoardPivotTree, { props: { ...BASE_PROPS, day: '2026-12-29' } })
+    await flushPromises()
+    await wrapper.find('[data-test=pivot-drill-clear]').trigger('click')
+    expect(wrapper.emitted('clear-day')).toBeTruthy()
   })
 
-  it('空窗口：在编部门零用量行带一句说明，也不自动展开一个没有数据可读的行', async () => {
-    api.getBusinessPivot.mockResolvedValue(result({ totals: totals({ requests: 0, total_tokens: 0 }), items: [{ ...DEPT, has_children: true, total_tokens: 0 }] }))
-    mount()
+  it('日期联动时不能把层级删到只剩「日」：那一天在第 0 层无法过滤', async () => {
+    mountTree({ day: '2026-12-29' })
     await flushPromises()
-    expect(api.getBusinessPivot).toHaveBeenCalledTimes(1)
+    for (let i = 5; i > 1; i--) {
+      $$('[data-test=pivot-dim-chip]')[i].querySelector<HTMLElement>('[data-test=pivot-dim-remove]')!.click()
+      await flushPromises()
+    }
+    expect($$('[data-test=pivot-dim-chip]').map((c) => c.getAttribute('data-dim'))).toEqual(['day', 'dept'])
+    expect(($$('[data-test=pivot-dim-remove]')[1] as HTMLButtonElement).disabled).toBe(true)
+    expect(($$('[data-test=pivot-dim-remove]')[0] as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('子层沿用节点自带的 filter（已含 day），不再重复拼接', async () => {
+    answers({ 1: () => result({ level: 1, dim: 'dept', items: [DEPT] }), 2: () => result({ level: 2, dim: 'user', items: [USER] }) })
+    mountTree({ day: '2026-12-29' })
+    await flushPromises()
+    expect(last()).toMatchObject({ level: 2, filter: { day: '2026-12-29', dept_id: '3' }, dims: SIX })
+  })
+})
+
+describe('多维运营透视 · 展开与空窗口', () => {
+  it('日在前时最新一行自动展开一次，失败的那层不牵连根行', async () => {
+    mountTree()
+    await flushPromises()
+    expect(calls().map((c) => c.level)).toEqual([0, 1])
+    expect(calls()[1].filter).toEqual({ day: '2026-12-29' })
+    expect(text('[data-test=pivot-table]')).toContain('研发中心')
+  })
+
+  it('零调用时给一句说明，也不自动展开', async () => {
+    answers({ 0: () => result({ totals: totals({ requests: 0, total_tokens: 0 }), items: [{ ...DEPT, dim: 'day', has_children: false }] }) })
+    mountTree()
+    await flushPromises()
+    expect(calls().length).toBe(1)
     expect(text('[data-test=pivot-zero-note]')).toContain('暂无调用记录')
   })
 
-  it('主指标切换改写排序键与单元格口径，零计费时费用指标不出现', async () => {
-    mount()
+  it('根层为空时给空的提示，总计行仍按同一批列出', async () => {
+    answers({ 0: () => result({ items: [] }) })
+    mountTree()
     await flushPromises()
-    expect($('[data-test=pivot-metric]')).not.toBeNull()
-    segment('pivot-metric', '调用次数')
-    await flushPromises()
-    expect(lastQuery()).toMatchObject({ col_dim: 'model', sort_by: 'requests', sort_order: 'desc' })
-    const cells = $$('[data-test=pivot-row] [data-test=pivot-cell]').map((td) => td.textContent!.trim())
-    expect(cells).toEqual(['50', '20'])
+    expect($('[data-test=pivot-empty]')).not.toBeNull()
+    expect($('[data-test=pivot-table]')).toBeNull()
   })
 
-  it('零计费时费用指标不出现', async () => {
-    mount({ costVisible: false })
+  it('tfoot 的总计行用同一批列', async () => {
+    mountTree()
     await flushPromises()
-    const labels = $$('[data-test=pivot-metric] button').map((b) => b.textContent!.trim())
-    expect(labels).not.toContain('费用')
-  })
-
-  it('横向滚动的表格：左列与右合计列冻结，列数上限提示折叠', async () => {
-    api.getBusinessPivot.mockResolvedValue(matrixRoot({ cols_truncated: true, total_cols: 10, columns: MODEL_COLS }))
-    mount()
-    await flushPromises()
-    const ths = $$('[data-test=pivot-table] thead th')
-    // The two frozen columns carry the component's own sticky class (gx-table's relative needs overriding).
-    expect(ths[0].className).toContain('pivot-pin-left')
-    expect(ths[ths.length - 1].className).toContain('pivot-pin-right')
-    expect(text('[data-test=pivot-cols-truncated]')).toContain('折叠')
+    expect($$('[data-test=pivot-total] td').map((td) => td.textContent!.trim())).toEqual(['总计', '1,000', '5M', '1M', '6M', '—', '40.0%', '7', '¥12.50', '5K', '1K', '420 ms', '88.2 tok/s'])
   })
 })
 
-describe('数据透视 · 表头、口径与批量操作', () => {
-  it('首列表头拼接全部已选行维度，并带完整层级作为 title', async () => {
-    mount()
-    await flushPromises()
-    let th = $('[data-test=pivot-table] thead th')!
-    expect(th.textContent!.trim()).toBe('部门 / 用户')
-    expect(th.getAttribute('title')).toBe('部门 / 用户')
-    $$('[data-test=pivot-add-dim]').find((b) => b.getAttribute('data-dim') === 'api_key')!.click()
-    await flushPromises()
-    th = $('[data-test=pivot-table] thead th')!
-    expect(th.getAttribute('title')).toBe('部门 / 用户 / API Key')
-  })
-
-  it('日期的数据列有独立最小宽度与左右留白，相邻两天不贴在一起', async () => {
-    api.getBusinessPivot.mockResolvedValue(result({ col_dim: 'day', columns: [column({ key: '2026-11-03' })], items: [item({ key: 'gpt-4o', dim: 'model', cells: { '2026-11-03': cell({ requests: 2 }) } })] }))
-    mount()
-    await flushPromises()
-    const th = $$('[data-test=pivot-table] thead th').find((t) => t.getAttribute('data-col') === '2026-11-03')!
-    const td = $('[data-test=pivot-cell]')!
-    for (const el of [th, td]) {
-      expect(el.className).toContain('min-w-[74px]')
-      expect(el.className).toContain('!px-2.5')
-    }
-  })
-
-  it('占比单元格说明它占总计还是占上级，跨层不混淆', async () => {
-    api.getBusinessPivot.mockImplementation(async (_w: unknown, _s: unknown, q: { level: number }) =>
-      q.level === 0
-        ? result({ items: [{ ...DEPT, has_children: true, token_share: 0.4 }] })
-        : result({ items: [{ ...USER, token_share: 0.6 }], level: 1, dim: 'user' })
-    )
-    mount()
-    await flushPromises()
-    // The share column belongs to the multi-metric table, not to the matrix.
-    segment('pivot-presets', '部门 → 用户 → 模型')
-    await flushPromises()
-    const rows = $$('[data-test=pivot-table] tbody tr')
-    const share = (tr: Element) => tr.children[3].getAttribute('title')
-    expect(share(rows[0])).toBe('占当前范围总计 40.0%')
-    expect(share(rows[1])).toBe('占上级「平台组」60.0%')
-    expect(text('[data-test=pivot-col-share]')).toBe('Token 占比')
-    expect(text('[data-test=pivot-table] thead')).toContain('占总计/父级')
-  })
-
-  it('「展开首层」带 title，行维度只剩一层时两个批量按钮都不出现', async () => {
-    mount()
-    await flushPromises()
-    const btn = $('[data-test=pivot-expand-first]')!
-    expect(btn.textContent!.trim()).toBe('展开首层')
-    expect(btn.getAttribute('title')).toBe('展开前 10 个根行')
-    $$('[data-test=pivot-dim-chip]')[1].querySelector<HTMLElement>('[data-test=pivot-dim-remove]')!.click()
-    await flushPromises()
-    expect($('[data-test=pivot-expand-first]')).toBeNull()
-    expect($('[data-test=pivot-collapse-all]')).toBeNull()
-  })
-})
-
-describe('数据透视 · 树形视觉与交互', () => {
-  it('展开图标是 chevronRight 并旋转 90°，整行可点击展开，行内不再有维度噪声标签', async () => {
-    api.getBusinessPivot.mockImplementation(async (_w: unknown, _s: unknown, q: { level: number }) =>
-      q.level === 0 ? result({ items: [{ ...DEPT, has_children: true }] }) : result({ items: [USER], level: 1, dim: 'user' })
-    )
-    mount()
-    await flushPromises()
-    // The default auto-expands the first root row: the row is open and its child is on screen.
-    const row = $$('[data-test=pivot-row]')[0]
-    expect(row.querySelector('svg')).not.toBeNull()
-    expect(row.querySelector('[data-test=pivot-toggle]')!.getAttribute('aria-expanded')).toBe('true')
-    expect(row.querySelector('[data-test=pivot-dim-tag]')).toBeNull()
-    expect(text('[data-test=pivot-table]')).toContain('张三丰')
-
-    // Clicking the row body collapses it.
-    ;($$('[data-test=pivot-row]')[0] as HTMLElement).click()
-    await flushPromises()
-    expect($$('[data-test=pivot-row]').length).toBe(1)
-  })
-
-  it('「展开首层（前 10）」与「全部收起」批量展开 / 收起，重展开不再请求', async () => {
-    api.getBusinessPivot.mockImplementation(async (_w: unknown, _s: unknown, q: { level: number }) => {
-      if (q.level === 0) return result({ items: [{ ...DEPT, has_children: true }] })
-      return result({ items: [USER], level: 1, dim: 'user' })
+describe('多维运营透视 · 层内分页', () => {
+  it('根层的「加载更多」按已加载行数作 offset，追加不丢失已展开的子层，has_more 为假后消失', async () => {
+    let page = 0
+    answers({
+      0: () => {
+        page++
+        return page === 1
+          ? result({ items: [DAY, DAY_OLD], has_more: true, total_rows: 3 })
+          : result({ items: [item({ key: '2026-12-27', dim: 'day', date: '2026-12-27', label: '2026-12-27' })], total_rows: 3 })
+      },
+      1: () => result({ level: 1, dim: 'dept', items: [{ ...DEPT, has_children: false }] })
     })
-    mount()
+    mountTree()
     await flushPromises()
-    const before = api.getBusinessPivot.mock.calls.length
-    $('[data-test=pivot-collapse-all]')!.click()
+    expect(text('[data-test=pivot-load-more]')).toBe('加载更多（已显示 2 / 共 3 项）')
+
+    ;($('[data-test=pivot-load-more]') as HTMLElement).click()
     await flushPromises()
-    expect($$('[data-test=pivot-row]').length).toBe(1)
-    $('[data-test=pivot-expand-first]')!.click()
-    await flushPromises()
-    expect($$('[data-test=pivot-row]').length).toBe(2)
-    const afterExpand = api.getBusinessPivot.mock.calls.length
-    expect(afterExpand).toBeGreaterThanOrEqual(before)
-    $('[data-test=pivot-collapse-all]')!.click()
-    await flushPromises()
-    $('[data-test=pivot-expand-first]')!.click()
-    await flushPromises()
-    expect(api.getBusinessPivot.mock.calls.length).toBe(afterExpand)
+    expect(last()).toMatchObject({ level: 0, offset: 2, limit: 50 })
+    // 已展开子的日仍在，新的一页接在后面
+    expect($$('[data-test=pivot-row]').length).toBe(4)
+    expect(text('[data-test=pivot-table]')).toContain('2026-12-27')
+    expect(text('[data-test=pivot-table]')).toContain('研发中心')
+    expect($('[data-test=pivot-load-more]')).toBeNull()
   })
 
-  it('子行的辅助信息随层级缩进，与名称对齐', async () => {
-    api.getBusinessPivot.mockImplementation(async (_w: unknown, _s: unknown, q: { level: number }) =>
-      q.level === 0 ? result({ items: [{ ...DEPT, has_children: true }] }) : result({ items: [USER], level: 1, dim: 'user' })
-    )
-    mount()
+  it('子层的「加载更多」跟在它最后一行之后，offset 为该层已加载行数', async () => {
+    answers({
+      0: () => result({ items: [{ ...DAY, has_children: true }] }),
+      1: (() => {
+        let page = 0
+        return () => {
+          page++
+          return page === 1
+            ? result({ level: 1, dim: 'dept', items: [DEPT], has_more: true, total_rows: 2 })
+            : result({ level: 1, dim: 'dept', items: [DEPT_B], total_rows: 2 })
+        }
+      })()
+    })
+    mountTree()
     await flushPromises()
-    const subs = $$('[data-test=pivot-sub]')
-    expect(subs).toHaveLength(2)
-    expect((subs[0] as HTMLElement).style.paddingLeft).toBe('24px')
-    expect((subs[1] as HTMLElement).style.paddingLeft).toBe('42px')
+    expect(text('[data-test=pivot-load-more]')).toBe('加载更多（已显示 1 / 共 2 项）')
+    ;($('[data-test=pivot-load-more]') as HTMLElement).click()
+    await flushPromises()
+    expect(last()).toMatchObject({ level: 1, offset: 1, limit: 50, filter: { day: '2026-12-29' } })
+    expect(text('[data-test=pivot-table]')).toContain('数据智能部')
+    expect($('[data-test=pivot-load-more]')).toBeNull()
   })
 
-  it('某层失败只影响该节点，重试只重读这一层', async () => {
+  it('层级变化后重新从 offset 0 读整棵树', async () => {
+    answers({ 0: () => result({ items: [DAY], has_more: true, total_rows: 90 }), 1: () => result({ level: 1, dim: 'dept', items: [{ ...DEPT, has_children: false }] }) })
+    mountTree()
+    await flushPromises()
+    expect($('[data-test=pivot-load-more]')).not.toBeNull()
+    ;($$('[data-test=pivot-dim-remove]')[5] as HTMLElement).click()
+    await flushPromises()
+    expect(lastRoot()).toMatchObject({ dims: ['day', 'dept', 'user', 'api_key', 'model'], level: 0, offset: undefined })
+  })
+
+  it('搜索 300ms 去抖后带上 q，并从头读', async () => {
+    mountTree()
+    await flushPromises()
+    const input = $('[data-test=pivot-search] input') as HTMLInputElement
+    input.value = 'claude'
+    input.dispatchEvent(new Event('input'))
+    await flushPromises()
+    expect(lastRoot().q).toBeUndefined()
+    await new Promise((r) => setTimeout(r, 350))
+    await flushPromises()
+    expect(lastRoot()).toMatchObject({ q: 'claude', level: 0, offset: undefined })
+  })
+})
+
+describe('多维运营透视 · 某层失败与零计费', () => {
+  it('某层失败只在该节点提示，重试只重读这一层', async () => {
     let failed = false
-    api.getBusinessPivot.mockImplementation(async (_w: unknown, _s: unknown, q: { level: number }) => {
-      if (q.level === 0) return result({ items: [{ ...DEPT, has_children: true }] })
+    api.getBusinessPivot.mockImplementation(async (_w: unknown, _s: unknown, q: Query) => {
+      if (q.level === 0) return result({ items: [{ ...DAY, has_children: true }] })
       if (!failed) {
         failed = true
         throw { status: 503, reason: 'GATEX_USAGE_QUERY_TIMEOUT' }
       }
-      return result({ items: [USER], level: 1, dim: 'user' })
+      return result({ level: 1, dim: 'dept', items: [DEPT] })
     })
-    mount()
+    mountTree()
     await flushPromises()
     expect(text('[data-test=pivot-node-error]')).toContain('查询超时')
     expect($('[data-test=pivot-error]')).toBeNull()
-
-    $('[data-test=pivot-node-retry]')!.click()
+    const reads = calls().length
+    ;($('[data-test=pivot-node-retry]') as HTMLElement).click()
     await flushPromises()
+    expect(calls().length).toBe(reads + 1)
+    expect(last().level).toBe(1)
     expect($('[data-test=pivot-node-error]')).toBeNull()
-    expect(text('[data-test=pivot-table]')).toContain('张三丰')
+    expect(text('[data-test=pivot-table]')).toContain('研发中心')
+  })
+
+  it('零计费时费用列不出现，有费用才出现', async () => {
+    mountTree({ costVisible: false })
+    await flushPromises()
+    expect(heads()).not.toContain('费用')
+    expect($$('[data-test=pivot-sort-cost]').length).toBe(0)
+
+    cleanup()
+    mountTree({ costVisible: true })
+    await flushPromises()
+    expect(heads()).toContain('费用')
   })
 })
 
-describe('数据透视 · 姓名脱敏、零计费与导出', () => {
-  it('脱敏开启时 user 节点名称与邮箱、以及 api_key 负责人都是首尾保留的脱敏', async () => {
-    api.getBusinessPivot.mockImplementation(async (_w: unknown, _s: unknown, q: { level: number }) =>
-      q.level === 0 ? result({ items: [{ ...DEPT, has_children: true }], dims: ['dept', 'api_key'] }) : result({ items: [KEY], level: 1, dim: 'api_key' })
-    )
-    mount({ mask: true })
+describe('多维运营透视 · 导出', () => {
+  it('导出把当前层级 / 日期 / 关键词交给服务端，取回的 zip 交给下载', async () => {
+    const blob = new Blob(['zip'])
+    api.getBusinessPivotExport.mockResolvedValue({ blob, filename: 'ops-report-platform-2026-12-01_2027-01-01.zip' })
+    mountTree()
     await flushPromises()
-    const board = text('[data-test=board-pivot]')
-    expect(board).toContain('A***e')
-    expect(board).not.toContain('Alice')
-    cleanup()
-
-    api.getBusinessPivot.mockImplementation(async (_w: unknown, _s: unknown, q: { level: number }) =>
-      q.level === 0 ? result({ items: [{ ...DEPT, has_children: true }] }) : result({ items: [USER], level: 1, dim: 'user' })
-    )
-    mount({ mask: true })
+    ;($('[data-test=pivot-export]') as HTMLElement).click()
     await flushPromises()
-    const users = text('[data-test=board-pivot]')
-    expect(users).toContain('张*丰')
-    expect(users).toContain('z***g@gatex.dev')
-    expect(users).not.toContain('张三丰')
-    expect(users).not.toContain('zhang@gatex.dev')
+    expect(api.getBusinessPivotExport).toHaveBeenCalledWith(PARAMS, SCOPE, { dims: SIX, day: undefined, q: undefined })
+    expect(files.downloadBlob).toHaveBeenCalledWith('ops-report-platform-2026-12-01_2027-01-01.zip', blob)
   })
 
-  it('零计费时隐藏费用列，有费用才出现', async () => {
-    mount({ costVisible: false })
+  it('导出带上日期联动与关键词', async () => {
+    api.getBusinessPivotExport.mockResolvedValue({ blob: new Blob(['zip']), filename: 'a.zip' })
+    mountTree({ day: '2026-12-29' })
     await flushPromises()
-    segment('pivot-presets', '部门 → 用户 → 模型')
+    const input = $('[data-test=pivot-search] input') as HTMLInputElement
+    input.value = 'claude'
+    input.dispatchEvent(new Event('input'))
+    await new Promise((r) => setTimeout(r, 350))
     await flushPromises()
-    let heads = $$('[data-test=pivot-table] thead th').map((th) => th.textContent!.trim())
-    expect(heads).not.toContain('费用')
-
-    cleanup()
-    mount({ costVisible: true })
+    ;($('[data-test=pivot-export]') as HTMLElement).click()
     await flushPromises()
-    segment('pivot-presets', '部门 → 用户 → 模型')
-    await flushPromises()
-    heads = $$('[data-test=pivot-table] thead th').map((th) => th.textContent!.trim())
-    expect(heads).toContain('费用')
+    expect(api.getBusinessPivotExport).toHaveBeenCalledWith(PARAMS, SCOPE, { dims: SIX, day: '2026-12-29', q: 'claude' })
   })
 
-  const exported = async (click: () => void): Promise<string> => {
-    const blobs: Blob[] = []
-    URL.createObjectURL = vi.fn((b: Blob) => (blobs.push(b), 'blob:mock')) as never
-    click()
+  it('导出失败给出错误提示，不下载文件', async () => {
+    api.getBusinessPivotExport.mockRejectedValue({ status: 500 })
+    mountTree()
     await flushPromises()
-    return new Promise<string>((resolve, reject) => {
-      const reader = new FileReader()
-      reader.onload = () => resolve(String(reader.result))
-      reader.onerror = () => reject(reader.error)
-      reader.readAsText(blobs[0])
-    })
-  }
-
-  it('有列维度导出 2D 交叉矩阵：各列 + 行合计 + 总计行，姓名同步脱敏', async () => {
-    api.getBusinessPivot.mockImplementation(async (_w: unknown, _s: unknown, q: { level: number }) =>
-      q.level === 0
-        ? matrixRoot({ items: [{ ...DEPT_CELLS, has_children: true }] })
-        : result({ items: [{ ...USER, cells: { 'gpt-4o': cell({ requests: 5, total_tokens: 600 }) } }], level: 1, dim: 'user', col_dim: 'model', columns: MODEL_COLS })
-    )
-    mount({ mask: true })
+    ;($('[data-test=pivot-export]') as HTMLElement).click()
     await flushPromises()
-    const csv = await exported(() => $('[data-test=pivot-export]')!.click())
-    expect(csv).toContain('业务用量透视 · 部门 → 用户')
-    expect(csv).toContain('列 模型（Token 总量）')
-    expect(csv).toContain('gpt-4o,其他,行合计')
-    expect(csv).toContain('张*丰')
-    expect(csv).not.toContain('张三丰')
-    expect(csv).toContain('总计')
-  })
-
-  it('无列维度导出多指标树形：层级、维度与脱敏姓名', async () => {
-    api.getBusinessPivot.mockImplementation(async (_w: unknown, _s: unknown, q: { level: number }) =>
-      q.level === 0 ? result({ items: [{ ...DEPT, has_children: true }] }) : result({ items: [USER], level: 1, dim: 'user' })
-    )
-    mount({ mask: true })
-    await flushPromises()
-    segment('pivot-presets', '部门 → 用户 → 模型')
-    await flushPromises()
-    $('[data-test=pivot-toggle]')!.click()
-    await flushPromises()
-    const csv = await exported(() => $('[data-test=pivot-export]')!.click())
-    expect(csv).toContain('业务用量透视')
-    expect(csv).toContain('部门 → 用户 → 模型')
-    expect(csv).toContain('张*丰')
-    expect(csv).not.toContain('张三丰')
+    expect(files.downloadBlob).not.toHaveBeenCalled()
+    expect(useToast().toasts.value.some((t) => t.type === 'error' && t.message === '导出失败，请稍后重试')).toBe(true)
   })
 })

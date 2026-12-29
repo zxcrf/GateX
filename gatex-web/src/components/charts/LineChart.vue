@@ -61,7 +61,7 @@
         <!-- A column per x position, centred on its point: hovering or touching it names the time and every series' value there.
              Past DENSE positions (a day by the minute) one band finds the position under the pointer instead. -->
         <div class="absolute inset-0" aria-hidden="true">
-          <span v-if="dense" class="absolute inset-0" data-test="chart-hover-band" @mousemove="pointAt" @click="pointAt"></span>
+          <span v-if="dense" class="absolute inset-0" data-test="chart-hover-band" @mousemove="pointAt" @click="pickAt"></span>
           <template v-else>
             <span
               v-for="(_label, i) in labels"
@@ -71,7 +71,7 @@
               :title="hoverText(i)"
               data-test="chart-hover"
               @mouseenter="active = i"
-              @click="active = i"
+              @click="select(i)"
             ></span>
           </template>
         </div>
@@ -158,6 +158,20 @@ const props = withDefaults(
   }>(),
   { points: () => [], series: undefined, area: false, tone: undefined, height: 160, ariaLabel: undefined, formatValue: undefined, formatTick: undefined }
 )
+
+/**
+ * A click on a position of the multi-series chart (`select`, the index into the first series' points), so a page can
+ * drill into what that position stands for. A one-series chart is a picture of one value per slot and emits nothing.
+ */
+const emit = defineEmits<{ (e: 'select', index: number): void }>()
+function select(index: number): void {
+  active.value = index
+  emit('select', index)
+}
+function pickAt(e: MouseEvent): void {
+  pointAt(e)
+  if (active.value !== null) select(active.value)
+}
 
 const { t } = useI18n()
 const W = 600
