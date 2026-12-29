@@ -54,7 +54,8 @@ func TestBusinessPivotOverHTTP(t *testing.T) {
 
 	var res map[string]any
 	first.into(t, &res)
-	require.Equal(t, []string{"dim", "dims", "items", "level", "timezone", "total_rows", "totals", "truncated", "window"}, jsonKeys(res))
+	require.Equal(t, []string{"dim", "dims", "has_more", "items", "level", "offset", "timezone", "total_rows",
+		"totals", "truncated", "window"}, jsonKeys(res))
 	require.Equal(t, boardWindowKeys, jsonKeys(res["window"].(map[string]any)))
 	require.Equal(t, []any{"dept", "user", "model"}, res["dims"])
 	require.EqualValues(t, 0, res["level"])
@@ -153,6 +154,82 @@ func TestBusinessPivotCacheAndInvalidation(t *testing.T) {
 	require.Equal(t, 200, put.Status, put.raw)
 	require.Equal(t, "miss", k.call("GET", path, k.adm, nil).Header.Get("X-Dashboard-Cache"))
 	require.Contains(t, k.call("GET", path, k.adm, nil).raw, `"app_name":"pivot-app"`)
+}
+
+// The level's pages: offset slices the cached level in memory (it is not part of
+// the 30s cache key), has_more reports the rows after the page, and an offset
+// that is negative or not a number is refused.
+func TestBusinessPivotPaginationOverHTTP(t *testing.T) {
+	k := newKeysEnv(t)
+	defer k.noRawKeys()
+	acct := boardAccount(t, k)
+	at := boardAt()
+	boardUsage(t, k, acct, k.bob.NativeUserID, k.bobKey, at, 800, 100, 100) // 1000 tokens
+	boardUsage(t, k, acct, k.dave.NativeUserID, k.daveKey, at, 400, 0, 100) // 500
+	boardUsage(t, k, acct, k.erin.NativeUserID, k.erinKey, at, 150, 0, 50)  // 200
+
+	win := "period=custom&" + boardRange(at)
+	base := "/admin/dashboard/business/pivot?" + win + "&dims=api_key"
+	page := func(query string) (map[string]any, string) {
+		t.Helper()
+		got := k.call("GET", base+query, k.adm, nil)
+		require.Equal(t, 200, got.Status, query+": "+got.raw)
+		var res map[string]any
+		got.into(t, &res)
+		return res, got.Header.Get("X-Dashboard-Cache")
+	}
+	keys := func(res map[string]any) []any {
+		t.Helper()
+		out := make([]any, 0, len(res["items"].([]any)))
+		for _, raw := range res["items"].([]any) {
+			out = append(out, raw.(map[string]any)["key"])
+		}
+		return out
+	}
+
+	first, cache := page("&limit=2")
+	require.Equal(t, "miss", cache)
+	require.Equal(t, []any{fmt.Sprint(k.bobKey), fmt.Sprint(k.daveKey)}, keys(first))
+	require.EqualValues(t, 3, first["total_rows"])
+	require.EqualValues(t, 0, first["offset"])
+	require.Equal(t, true, first["has_more"])
+	require.Equal(t, true, first["truncated"])
+
+	// The second page reads the same cached level: only its slicing differs.
+	second, cache := page("&limit=2&offset=2")
+	require.Equal(t, "hit", cache, "offset is not part of the snapshot's cache key")
+	require.Equal(t, []any{fmt.Sprint(k.erinKey)}, keys(second))
+	require.EqualValues(t, 2, second["offset"])
+	require.Equal(t, false, second["has_more"])
+	require.Equal(t, true, second["truncated"])
+	require.EqualValues(t, 1700, second["totals"].(map[string]any)["total_tokens"], "paging never narrows the totals")
+
+	// A page that starts at or past the end is empty, not an error.
+	for _, offset := range []string{"3", "9", "999999"} {
+		empty, cache := page("&limit=2&offset=" + offset)
+		require.Empty(t, keys(empty), offset)
+		require.Equal(t, false, empty["has_more"], offset)
+		require.EqualValues(t, 3, empty["total_rows"], offset)
+		require.Equal(t, "hit", cache, offset)
+	}
+
+	// A negative or non-numeric offset is a 400 before any read.
+	for _, bad := range []string{"-1", "abc", "1.5", ""} {
+		query := "&offset=" + bad
+		if bad == "" {
+			continue // absent takes the default
+		}
+		got := k.call("GET", base+query, k.adm, nil)
+		require.Equal(t, 400, got.Status, bad)
+		require.Equal(t, httpapi.ReasonInvalidRequest, got.Reason, bad)
+	}
+	// The team route reads the same pages under its own cache key.
+	teamPath := fmt.Sprintf("/team/teams/%d/usage/business/pivot?%s&dims=api_key&limit=1&offset=1", k.alpha, win)
+	team := k.call("GET", teamPath, k.as, nil)
+	require.Equal(t, 200, team.Status, team.raw)
+	var teamRes map[string]any
+	team.into(t, &teamRes)
+	require.EqualValues(t, 1, teamRes["offset"])
 }
 
 func TestBusinessPivotValidationOverHTTP(t *testing.T) {

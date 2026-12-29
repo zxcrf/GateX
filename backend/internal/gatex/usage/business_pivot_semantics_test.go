@@ -1,6 +1,7 @@
 package usage
 
 import (
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -104,4 +105,85 @@ func TestBusinessMetricsDerivations(t *testing.T) {
 	parent.add(half)
 	require.EqualValues(t, 3, parent.requests)
 	require.InDelta(t, 210.0/3, *parent.isl(), 1e-9, "never the mean of the two ISLs")
+}
+
+func TestShapeBusinessPivotPagination(t *testing.T) {
+	// Five models, 5..1 output tokens: the default order is total tokens, so the
+	// level reads m1..m5.
+	snap := &BusinessPivotSnapshot{
+		Dims:   []string{"model"},
+		Dim:    "model",
+		Totals: BusinessPivotTotals{TotalTokens: 15},
+		nodes: []businessPivotNode{
+			{key: "m1", label: "m1", model: "m1", sums: businessMetrics{output: 5}},
+			{key: "m2", label: "m2", model: "m2", sums: businessMetrics{output: 4}},
+			{key: "m3", label: "m3", model: "m3", sums: businessMetrics{output: 3}},
+			{key: "m4", label: "m4", model: "m4", sums: businessMetrics{output: 2}},
+			{key: "m5", label: "m5", model: "m5", sums: businessMetrics{output: 1}},
+		},
+	}
+	shape := func(limit, offset int) *BusinessPivotResult {
+		t.Helper()
+		q := BusinessPivotQuery{Dims: []string{"model"}, Limit: limit, Offset: offset}
+		require.NoError(t, q.Normalize())
+		return ShapeBusinessPivot(snap, q)
+	}
+	keys := func(res *BusinessPivotResult) []string {
+		t.Helper()
+		out := make([]string, 0, len(res.Items))
+		for i := range res.Items {
+			out = append(out, res.Items[i].Key)
+		}
+		return out
+	}
+
+	first := shape(2, 0)
+	require.Equal(t, []string{"m1", "m2"}, keys(first))
+	require.Equal(t, 5, first.TotalRows)
+	require.Equal(t, 0, first.Offset)
+	require.True(t, first.HasMore)
+	require.True(t, first.Truncated, "more rows than the page")
+
+	middle := shape(2, 2)
+	require.Equal(t, []string{"m3", "m4"}, keys(middle))
+	require.Equal(t, 2, middle.Offset)
+	require.True(t, middle.HasMore)
+
+	last := shape(2, 4)
+	require.Equal(t, []string{"m5"}, keys(last))
+	require.False(t, last.HasMore, "the last row of the level")
+	require.True(t, last.Truncated)
+
+	// A page that starts at or past the end is an empty answer, not an error.
+	for _, offset := range []int{5, 6, 9} {
+		page := shape(2, offset)
+		require.Empty(t, keys(page), "offset %d", offset)
+		require.False(t, page.HasMore, "offset %d", offset)
+		require.Equal(t, 5, page.TotalRows, "the level's size never depends on the page")
+	}
+
+	// The cap marks the level truncated even when the page itself is not cut.
+	capped := &BusinessPivotSnapshot{Dims: []string{"model"}, Dim: "model", truncated: true}
+	q := BusinessPivotQuery{Dims: []string{"model"}, Limit: 10}
+	require.NoError(t, q.Normalize())
+	require.True(t, ShapeBusinessPivot(capped, q).Truncated)
+
+	// A negative offset is refused before any read.
+	require.ErrorIs(t, (&BusinessPivotQuery{Dims: []string{"model"}, Offset: -1}).Normalize(), ErrInvalidBusinessQuery)
+}
+
+func TestBusinessPivotSnapshotCap(t *testing.T) {
+	under := make([]businessPivotNode, MaxBusinessPivotSnapshotRows)
+	kept, truncated := businessPivotCapSnapshot(under)
+	require.Len(t, kept, MaxBusinessPivotSnapshotRows)
+	require.False(t, truncated)
+
+	over := make([]businessPivotNode, MaxBusinessPivotSnapshotRows+1)
+	for i := range over {
+		over[i].key = strconv.Itoa(i)
+	}
+	kept, truncated = businessPivotCapSnapshot(over)
+	require.True(t, truncated, "the level held more rows than the cache keeps")
+	require.Len(t, kept, MaxBusinessPivotSnapshotRows)
+	require.Equal(t, "0", kept[0].key, "the first rows are kept in scan order")
 }

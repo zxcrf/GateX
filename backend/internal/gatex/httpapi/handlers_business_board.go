@@ -221,6 +221,16 @@ func businessPivotQuery(c *gin.Context) (usage.BusinessPivotQuery, bool) {
 		}
 		q.Level = v
 	}
+	// The page start shapes the cached level in memory, like the limit: it is
+	// never part of the cache key, and a negative or non-numeric value is refused.
+	if raw := strings.TrimSpace(c.Query("offset")); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 0 {
+			failReason(c, http.StatusBadRequest, ReasonInvalidRequest, "invalid offset")
+			return q, false
+		}
+		q.Offset = v
+	}
 	f := &q.Filter
 	var ok bool
 	if f.DeptID, ok = queryID(c, "dept_id"); !ok {
@@ -266,8 +276,8 @@ func businessPivotQuery(c *gin.Context) (usage.BusinessPivotQuery, bool) {
 }
 
 // businessPivotCacheExtra is everything the level's aggregation reads: the
-// hierarchy, the level and the parent filters. The request's own sort, keyword
-// and limit are not part of it and shape the cached level.
+// hierarchy, the level and the parent filters. The request's own sort, keyword,
+// limit and offset are not part of it and shape the cached level.
 func businessPivotCacheExtra(q usage.BusinessPivotQuery) []any {
 	f := q.Filter
 	return []any{

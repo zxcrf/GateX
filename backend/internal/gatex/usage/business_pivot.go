@@ -62,6 +62,11 @@ const (
 	MaxBusinessPivotLimit     = 200
 	// MaxBusinessPivotDims is the deepest row hierarchy the pivot expands.
 	MaxBusinessPivotDims = 6
+	// MaxBusinessPivotSnapshotRows bounds the rows one cached level holds: a
+	// level of tens of thousands of users or keys is a spreadsheet, and the 30s
+	// cache keeps every row it read. Past this cap the level keeps its first
+	// rows and the answer reports truncated.
+	MaxBusinessPivotSnapshotRows = 5000
 	// MaxBusinessPivotModelLen bounds the model filter, as the dashboard's.
 	MaxBusinessPivotModelLen = 200
 	// MaxBusinessPivotTaskLen bounds the task category filter (a macro key).
@@ -164,7 +169,10 @@ type BusinessPivotQuery struct {
 	SortOrder string
 	// Limit is 1..MaxBusinessPivotLimit; 0 takes the default.
 	Limit int
-	Q     string
+	// Offset skips that many rows of the shaped level (0 is the first page). It
+	// slices the cached level in memory, so it is never part of the cache key.
+	Offset int
+	Q      string
 }
 
 // Normalize fills the defaults in and checks every field
@@ -204,6 +212,9 @@ func (q *BusinessPivotQuery) normalize() error {
 		q.Limit = DefaultBusinessPivotLimit
 	}
 	if q.Limit < 1 || q.Limit > MaxBusinessPivotLimit {
+		return ErrInvalidBusinessQuery
+	}
+	if q.Offset < 0 {
 		return ErrInvalidBusinessQuery
 	}
 	q.Q = strings.TrimSpace(q.Q)
@@ -351,7 +362,10 @@ type BusinessPivotItem struct {
 	Date string `json:"date"`
 }
 
-// BusinessPivotResult is the answer of one level.
+// BusinessPivotResult is the answer of one level. Offset and HasMore page it:
+// Offset is the requested skip, HasMore reports that the level holds rows after
+// the returned page (offset + len(items) < total_rows). Truncated keeps its
+// meaning: the level had more rows than the limit (or than the snapshot cap).
 type BusinessPivotResult struct {
 	Window    BusinessWindow      `json:"window"`
 	Timezone  string              `json:"timezone"`
@@ -360,7 +374,9 @@ type BusinessPivotResult struct {
 	Dim       string              `json:"dim"`
 	Totals    BusinessPivotTotals `json:"totals"`
 	TotalRows int                 `json:"total_rows"`
+	Offset    int                 `json:"offset"`
 	Truncated bool                `json:"truncated"`
+	HasMore   bool                `json:"has_more"`
 	Items     []BusinessPivotItem `json:"items"`
 }
 
@@ -408,6 +424,9 @@ type BusinessPivotSnapshot struct {
 	Totals BusinessPivotTotals
 
 	nodes []businessPivotNode
+	// truncated reports that the level held more rows than
+	// MaxBusinessPivotSnapshotRows and only the first ones were kept.
+	truncated bool
 }
 
 // BusinessPivotSnapshot reads one level of the tree: a team scope is verified
@@ -466,6 +485,8 @@ func businessPivotRead(ctx context.Context, tx *sql.Tx, bs *businessScope, w Bus
 	if err != nil {
 		return err
 	}
+	// The cached level is bounded: labels are resolved only for the rows kept.
+	nodes, snap.truncated = businessPivotCapSnapshot(nodes)
 	if err = businessPivotLabels(ctx, tx, members, snap.Dim, nodes); err != nil {
 		return err
 	}
@@ -615,6 +636,16 @@ func businessPivotDayBounds(day string, w BusinessWindow) (time.Time, time.Time)
 		end = w.effectiveEnd()
 	}
 	return start, end
+}
+
+// businessPivotCapSnapshot bounds one level's rows: past
+// MaxBusinessPivotSnapshotRows the cached level keeps its first rows and the
+// answer reports truncated.
+func businessPivotCapSnapshot(nodes []businessPivotNode) ([]businessPivotNode, bool) {
+	if len(nodes) <= MaxBusinessPivotSnapshotRows {
+		return nodes, false
+	}
+	return nodes[:MaxBusinessPivotSnapshotRows], true
 }
 
 // businessPivotScan is the one scan of a level: the target dimension and the
@@ -1041,6 +1072,7 @@ func ShapeBusinessPivot(snap *BusinessPivotSnapshot, q BusinessPivotQuery) *Busi
 		Level:    snap.Level,
 		Dim:      snap.Dim,
 		Totals:   snap.Totals,
+		Offset:   q.Offset,
 		Items:    []BusinessPivotItem{},
 	}
 	nodes := make([]businessPivotNode, len(snap.nodes))
@@ -1057,10 +1089,19 @@ func ShapeBusinessPivot(snap *BusinessPivotSnapshot, q BusinessPivotQuery) *Busi
 	}
 	businessPivotSort(nodes, snap.Dim, q.SortBy, q.SortOrder)
 	res.TotalRows = len(nodes)
-	if res.TotalRows > q.Limit {
-		res.Truncated = true
-		nodes = nodes[:q.Limit]
+	res.Truncated = snap.truncated || res.TotalRows > q.Limit
+	// The page is a slice of the cached level, never another read: offset is not
+	// part of the cache key (limit, sort, keyword and q are not either).
+	start := q.Offset
+	if start > len(nodes) {
+		start = len(nodes)
 	}
+	end := start + q.Limit
+	if end > len(nodes) {
+		end = len(nodes)
+	}
+	nodes = nodes[start:end]
+	res.HasMore = end < res.TotalRows
 	hasChildren := snap.Level < len(snap.Dims)-1
 	for i := range nodes {
 		res.Items = append(res.Items, businessPivotItem(snap.Dim, &nodes[i], snap.Totals.TotalTokens, hasChildren))

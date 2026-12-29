@@ -260,3 +260,45 @@ func TestBusinessSummaryAndActivityExperience(t *testing.T) {
 		require.Nil(t, empty.OutputTPS)
 	}
 }
+
+func TestBusinessPivotPagination(t *testing.T) {
+	r := newReportEnv(t)
+	r.seed()
+
+	// Two models: m-a (155 tokens) before m-b (80) in the default order.
+	page := func(limit, offset int) *usage.BusinessPivotResult {
+		t.Helper()
+		return pivotRead(t, r.e, bizPlatform(), r.w, usage.BusinessPivotQuery{
+			Dims: []string{"model"}, Limit: limit, Offset: offset,
+		})
+	}
+
+	first := page(1, 0)
+	require.Len(t, first.Items, 1)
+	require.Equal(t, "m-a", first.Items[0].Model)
+	require.Equal(t, 2, first.TotalRows)
+	require.Equal(t, 0, first.Offset)
+	require.True(t, first.HasMore)
+	require.True(t, first.Truncated)
+	require.EqualValues(t, 235, first.Totals.TotalTokens, "paging never narrows the parent totals")
+
+	second := page(1, 1)
+	require.Len(t, second.Items, 1)
+	require.Equal(t, "m-b", second.Items[0].Model)
+	require.False(t, second.HasMore)
+	require.EqualValues(t, 235, second.Totals.TotalTokens)
+
+	// An offset at or past the end answers an empty page with the same totals.
+	for _, offset := range []int{2, 5} {
+		empty := page(1, offset)
+		require.Empty(t, empty.Items, "offset %d", offset)
+		require.False(t, empty.HasMore, "offset %d", offset)
+		require.Equal(t, 2, empty.TotalRows, "offset %d", offset)
+	}
+
+	// A negative offset is refused by the service too.
+	_, err := r.e.svc.BusinessPivotSnapshot(context.Background(), bizPlatform(), r.w, usage.BusinessPivotQuery{
+		Dims: []string{"model"}, Offset: -1,
+	})
+	require.ErrorIs(t, err, usage.ErrInvalidBusinessQuery)
+}
