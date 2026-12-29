@@ -525,7 +525,8 @@ func TestGatexTripwire_HookMarkerTable(t *testing.T) {
 		// Pause probe (internal/gatex/pauseprobe): the GateX-owned per-kind clears and the note that
 		// tells the 429 fallback (no reset time) from an upstream rate-limit window.
 		"internal/service/gatex_pause_probe.go": 1,
-		"internal/service/ratelimit_service.go": 25, // 1 pause probe + 24 automatic-pause caps (gatex_auto_pause.go)
+		"internal/service/gatex_403_policy.go":  1,
+		"internal/service/ratelimit_service.go": 27, // 1 pause probe + 2 OpenAI 403 policy + 24 automatic-pause caps (gatex_auto_pause.go)
 		// Missing user message (gatex_fill_user.go): an account that asks for it gets an empty user
 		// message on a Chat Completions request that has none, before any protocol routing.
 		"internal/service/openai_gateway_chat_completions.go": 1,
@@ -567,6 +568,7 @@ func TestGatexTripwire_HookMarkerTable(t *testing.T) {
 		"internal/service/ratelimit_service_ollama_429.go":          2,
 		"internal/service/token_refresh_service.go":                 1,
 		"internal/repository/account_repo.go":                       20, // +5 QoS account change hooks (sync/delete/bulk/auto-pause/re-enable)
+		"internal/repository/openai_403_counter_cache.go":           2,  // single-key cooldown gate + dual single-key DEL (gatex_403_policy.go)
 		"internal/repository/temp_unsched_cache.go":                 2,  // the third mention is inside the Lua script
 		"internal/repository/gatex_auto_pause.go":                   2,
 	}

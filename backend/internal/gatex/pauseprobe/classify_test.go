@@ -73,6 +73,11 @@ func TestClassifyProbeable(t *testing.T) {
 			a.TempUnschedulableUntil = at(time.Minute)
 			a.TempUnschedulableReason = "upstream transport error (proxy/network): dial tcp: i/o timeout"
 		}, false, []Kind{KindTempUnsched}, []string{"transport_error"}, []bool{false}},
+		{"openai 403 cooldown on openai account", func(a *service.Account) {
+			a.Platform = service.PlatformOpenAI
+			a.TempUnschedulableUntil = at(5 * time.Minute)
+			a.TempUnschedulableReason = service.GatexOpenAI403CooldownReasonPrefix + "1/3): Access forbidden (403): Invalid authentication credentials"
+		}, false, []Kind{KindTempUnsched}, []string{"openai_403_cooldown"}, []bool{false}},
 		{"429 without reset time", func(a *service.Account) {
 			a.RateLimitedAt, a.RateLimitResetAt = at(-10*time.Second), at(5*time.Minute)
 		}, true, []Kind{KindRateLimit}, []string{"429_fallback"}, []bool{true}},
@@ -135,6 +140,17 @@ func TestClassifyNeverProbed(t *testing.T) {
 			a.Extra["quota_limit"], a.Extra["quota_used"] = 10.0, 10.0
 			a.OverloadUntil = at(time.Minute)
 		}, false, "account_quota"},
+		{"openai 403 cooldown on non-openai account", func(a *service.Account) {
+			a.Platform = service.PlatformAnthropic
+			a.TempUnschedulableUntil = at(5 * time.Minute)
+			a.TempUnschedulableReason = service.GatexOpenAI403CooldownReasonPrefix + "1/3): Access forbidden (403): forbidden"
+		}, false, "temp_unschedulable_other"},
+		{"openai error status never probed", func(a *service.Account) {
+			a.Platform = service.PlatformOpenAI
+			a.Status = service.StatusError
+			a.TempUnschedulableUntil = at(5 * time.Minute)
+			a.TempUnschedulableReason = service.GatexOpenAI403CooldownReasonPrefix + "3/3): Access forbidden (403): forbidden"
+		}, false, "status_error"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

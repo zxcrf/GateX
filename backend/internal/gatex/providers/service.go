@@ -51,16 +51,28 @@ type Catalog interface {
 	PublishedCodesOnAccount(ctx context.Context, q catalog.Querier, accountID int64) (map[string]string, error)
 }
 
+// RecoveryCacheCleaner clears Redis and in-process scheduling caches after
+// Recover clears the account's database state (service.RateLimitService).
+type RecoveryCacheCleaner interface {
+	GatexClearRecoveredCaches(ctx context.Context, accountID int64)
+}
+
 // Service onboards and edits providers.
 type Service struct {
-	db       *sql.DB
-	accounts Accounts
-	drafts   Drafts
-	catalog  Catalog
-	fetcher  ModelFetcher
-	log      *slog.Logger
-	hookMu   sync.RWMutex
-	onChange []func(context.Context)
+	db              *sql.DB
+	accounts        Accounts
+	drafts          Drafts
+	catalog         Catalog
+	fetcher         ModelFetcher
+	recoveryCleaner RecoveryCacheCleaner
+	log             *slog.Logger
+	hookMu          sync.RWMutex
+	onChange        []func(context.Context)
+}
+
+// SetRecoveryCacheCleaner installs the cache cleaner run after Recover.
+func (s *Service) SetRecoveryCacheCleaner(c RecoveryCacheCleaner) {
+	s.recoveryCleaner = c
 }
 
 // SetChangeHook installs the hook run after provider creation, update, or
@@ -913,6 +925,9 @@ func (s *Service) Recover(ctx context.Context, id int64) (*Provider, error) {
 		if _, err := s.accounts.SetAccountSchedulable(ctx, id, true); err != nil {
 			return nil, err
 		}
+	}
+	if s.recoveryCleaner != nil {
+		s.recoveryCleaner.GatexClearRecoveredCaches(ctx, id)
 	}
 	s.notifyChange(ctx)
 	return s.Get(ctx, id)

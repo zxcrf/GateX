@@ -404,3 +404,48 @@ func TestUpdateReasoningMappings_SetKeepClearAndPassthrough(t *testing.T) {
 	require.NotContains(t, f2.accs.updates[0].Extra, reasoning.ExtraKey)
 	require.NoError(t, f2.mock.ExpectationsWereMet())
 }
+
+type fakeRecoveryCleaner struct {
+	cleared []int64
+}
+
+func (c *fakeRecoveryCleaner) GatexClearRecoveredCaches(_ context.Context, accountID int64) {
+	c.cleared = append(c.cleared, accountID)
+}
+
+func TestRecover_ClearsRecoveryCaches(t *testing.T) {
+	t.Run("temp_unschedulable", func(t *testing.T) {
+		f := newEditFixture(t, nil)
+		cleaner := &fakeRecoveryCleaner{}
+		f.svc.SetRecoveryCacheCleaner(cleaner)
+		until := time.Now().Add(5 * time.Minute)
+		f.accs.acc.Status = service.StatusActive
+		f.accs.acc.Schedulable = true
+		f.accs.acc.TempUnschedulableUntil = &until
+		f.accs.acc.TempUnschedulableReason = service.GatexOpenAI403CooldownReasonPrefix + "1/3): Access forbidden (403): blip"
+
+		f.mock.ExpectQuery(selectRow).WithArgs(int64(7)).WillReturnRows(f.row(f.version))
+		f.mock.ExpectQuery(selectRow).WithArgs(int64(7)).WillReturnRows(f.row(f.version))
+
+		_, err := f.svc.Recover(context.Background(), 7)
+		require.NoError(t, err)
+		require.Equal(t, []int64{7}, cleaner.cleared)
+		require.NoError(t, f.mock.ExpectationsWereMet())
+	})
+
+	t.Run("status_error", func(t *testing.T) {
+		f := newEditFixture(t, nil)
+		cleaner := &fakeRecoveryCleaner{}
+		f.svc.SetRecoveryCacheCleaner(cleaner)
+		f.accs.acc.Status = service.StatusError
+		f.accs.acc.Schedulable = false
+
+		f.mock.ExpectQuery(selectRow).WithArgs(int64(7)).WillReturnRows(f.row(f.version))
+		f.mock.ExpectQuery(selectRow).WithArgs(int64(7)).WillReturnRows(f.row(f.version))
+
+		_, err := f.svc.Recover(context.Background(), 7)
+		require.NoError(t, err)
+		require.Equal(t, []int64{7}, cleaner.cleared)
+		require.NoError(t, f.mock.ExpectationsWereMet())
+	})
+}
