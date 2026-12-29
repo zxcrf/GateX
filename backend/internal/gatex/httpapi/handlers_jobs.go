@@ -51,21 +51,39 @@ type jobQueueDTO struct {
 	StateCounts map[string]int64 `json:"state_counts"`
 }
 
+// jobAttemptErrorDTO is one failed attempt with its own timestamp.
+type jobAttemptErrorDTO struct {
+	Attempt int       `json:"attempt"`
+	At      time.Time `json:"at"`
+	Error   string    `json:"error"`
+}
+
+// jobWindowDTO is the read-only window identity of a schedule window job.
+type jobWindowDTO struct {
+	ScheduleID string    `json:"schedule_id"`
+	JobKind    string    `json:"job_kind"`
+	Start      time.Time `json:"start"`
+	End        time.Time `json:"end"`
+	Manual     bool      `json:"manual"`
+}
+
 // jobItemDTO is one async job as the operation surface shows it.
 type jobItemDTO struct {
-	ID          int64      `json:"id"`
-	Kind        string     `json:"kind"`
-	Queue       string     `json:"queue"`
-	State       string     `json:"state"`
-	Priority    int        `json:"priority"`
-	Attempt     int        `json:"attempt"`
-	MaxAttempts int        `json:"max_attempts"`
-	CreatedAt   time.Time  `json:"created_at"`
-	ScheduledAt time.Time  `json:"scheduled_at"`
-	FinalizedAt *time.Time `json:"finalized_at"`
-	Errors      []string   `json:"errors"`
-	Tags        []string   `json:"tags"`
-	Unique      bool       `json:"unique"`
+	ID           int64                `json:"id"`
+	Kind         string               `json:"kind"`
+	Queue        string               `json:"queue"`
+	State        string               `json:"state"`
+	Priority     int                  `json:"priority"`
+	Attempt      int                  `json:"attempt"`
+	MaxAttempts  int                  `json:"max_attempts"`
+	CreatedAt    time.Time            `json:"created_at"`
+	ScheduledAt  time.Time            `json:"scheduled_at"`
+	FinalizedAt  *time.Time           `json:"finalized_at"`
+	Errors       []string             `json:"errors"`
+	ErrorEntries []jobAttemptErrorDTO `json:"error_entries"`
+	Tags         []string             `json:"tags"`
+	Unique       bool                 `json:"unique"`
+	Window       *jobWindowDTO        `json:"window,omitempty"`
 }
 
 // jobPageDTO is one page plus the opaque cursor of the next one ("" = last).
@@ -169,11 +187,24 @@ func toJobItemDTO(j jobs.JobInfo) jobItemDTO {
 	if tags == nil {
 		tags = []string{}
 	}
+	// Always an allocated slice: an empty attempt list must serialize as [] so
+	// the console can iterate without a null check.
+	entries := make([]jobAttemptErrorDTO, 0, len(j.AttemptErrors))
+	for _, e := range j.AttemptErrors {
+		entries = append(entries, jobAttemptErrorDTO{Attempt: e.Attempt, At: e.At, Error: e.Error})
+	}
+	var win *jobWindowDTO
+	if j.Window != nil {
+		win = &jobWindowDTO{
+			ScheduleID: j.Window.ScheduleID, JobKind: j.Window.JobKind,
+			Start: j.Window.Start, End: j.Window.End, Manual: j.Window.Manual,
+		}
+	}
 	return jobItemDTO{
 		ID: j.ID, Kind: j.Kind, Queue: j.Queue, State: j.State, Priority: j.Priority,
 		Attempt: j.Attempt, MaxAttempts: j.MaxAttempts, CreatedAt: j.CreatedAt,
 		ScheduledAt: j.ScheduledAt, FinalizedAt: j.FinalizedAt, Errors: errs,
-		Tags: tags, Unique: j.Unique,
+		ErrorEntries: entries, Tags: tags, Unique: j.Unique, Window: win,
 	}
 }
 

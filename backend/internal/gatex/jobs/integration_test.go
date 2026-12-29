@@ -903,6 +903,88 @@ func TestOperationalSurfaceQueuesJobsAndOverrides(t *testing.T) {
 	require.ErrorIs(t, err, jobs.ErrUnknownSchedule)
 }
 
+// ---- job item window identity and per-attempt errors (#172) ----
+
+func TestListJobsReportsWindowIdentityAndAttemptErrors(t *testing.T) {
+	db := testharness.New(t)
+	svc := newService(t, db, nil)
+	require.NoError(t, jobs.Register(svc, func(_ context.Context, _ pingArgs) error { return nil }))
+	declare(t, svc, jobs.ScheduleSpec{ID: "summary", Kind: "summary", Every: time.Hour,
+		Catchup: jobs.CatchupOldestFirst},
+		func(_ context.Context, _ jobs.Window) error { return errors.New("window boom") })
+	startService(t, svc)
+	ctx := context.Background()
+
+	now := time.Now().Truncate(time.Second)
+	start := now.Add(-2 * time.Hour)
+	setNextRun(t, db, "summary", start)
+	_, err := svc.DispatchDue(ctx)
+	require.NoError(t, err)
+	waitFor(t, 10*time.Second, "the failed window to be dead-lettered", func() bool {
+		return discardedWindows(t, db, "summary") == 1
+	})
+
+	page, err := svc.ListJobs(ctx, jobs.JobFilter{Kinds: []string{jobs.KindScheduleWindow}})
+	require.NoError(t, err)
+	require.Len(t, page.Jobs, 1)
+	job := page.Jobs[0]
+	require.NotNil(t, job.Window)
+	require.Equal(t, "summary", job.Window.ScheduleID)
+	require.Equal(t, "summary", job.Window.JobKind)
+	require.True(t, start.Equal(job.Window.Start), "want %s, got %s", start, job.Window.Start)
+	require.True(t, start.Add(time.Hour).Equal(job.Window.End), "want %s, got %s", start.Add(time.Hour), job.Window.End)
+	require.False(t, job.Window.Manual)
+	require.Equal(t, []string{"window boom"}, job.Errors)
+	require.Len(t, job.AttemptErrors, 1)
+	require.Equal(t, 1, job.AttemptErrors[0].Attempt)
+	require.False(t, job.AttemptErrors[0].At.IsZero())
+	require.Equal(t, "window boom", job.AttemptErrors[0].Error)
+	require.NotEmpty(t, job.EncodedArgs, "the raw arguments stay available")
+
+	// A manual run carries the flag, so the console can tell a replay apart.
+	inserted, err := svc.TriggerNow(ctx, "summary")
+	require.NoError(t, err)
+	require.Equal(t, 1, inserted)
+	waitFor(t, 10*time.Second, "the manual window to be dead-lettered", func() bool {
+		return discardedWindows(t, db, "summary") == 2
+	})
+	page, err = svc.ListJobs(ctx, jobs.JobFilter{Kinds: []string{jobs.KindScheduleWindow}})
+	require.NoError(t, err)
+	require.Len(t, page.Jobs, 2)
+	manual := 0
+	for _, job := range page.Jobs {
+		require.NotNil(t, job.Window)
+		require.Equal(t, "summary", job.Window.ScheduleID)
+		if job.Window.Manual {
+			manual++
+		}
+	}
+	require.Equal(t, 1, manual, "exactly the triggered window is manual")
+
+	// A business job of another kind never exposes a window.
+	require.NoError(t, svc.Enqueue(ctx, pingArgs{ID: "plain"}))
+	waitFor(t, 10*time.Second, "the plain job to complete", func() bool {
+		return jobState(t, db, "plain") == "completed"
+	})
+	plain, err := svc.ListJobs(ctx, jobs.JobFilter{Kinds: []string{"test.ping"}})
+	require.NoError(t, err)
+	require.Len(t, plain.Jobs, 1)
+	require.Nil(t, plain.Jobs[0].Window)
+	require.Empty(t, plain.Jobs[0].AttemptErrors)
+}
+
+// discardedWindows counts the dead-lettered schedule windows of one schedule.
+func discardedWindows(t *testing.T, db *testharness.DB, scheduleID string) int {
+	t.Helper()
+	var n int
+	err := db.QueryRow(`SELECT COUNT(*) FROM river_job WHERE kind = 'gatex_schedule_window'
+		AND state = 'discarded' AND args->>'schedule_id' = $1`, scheduleID).Scan(&n)
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
 func jobState(t *testing.T, db *testharness.DB, id string) string {
 	t.Helper()
 	var state string
