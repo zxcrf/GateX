@@ -265,6 +265,56 @@ func TestJobsListItemsFilters(t *testing.T) {
 	require.Equal(t, ReasonUnavailable, jobsReason(t, w))
 }
 
+func TestJobsListItemsWindowAndErrorEntries(t *testing.T) {
+	at := time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC)
+	start := at.Add(-time.Hour)
+	f := &fakeJobs{page: jobs.JobPage{Jobs: []jobs.JobInfo{{
+		ID: 21, Kind: jobs.KindScheduleWindow, Queue: jobs.QueueCatchup, State: "discarded",
+		Attempt: 1, MaxAttempts: 1, Errors: []string{"window boom"},
+		AttemptErrors: []jobs.JobAttemptError{{Attempt: 1, At: at, Error: "window boom"}},
+		Window: &jobs.ScheduleWindowSummary{
+			ScheduleID: "reqlog.retention", JobKind: "reqlog_retention",
+			Start: start, End: at, Manual: true,
+		},
+	}}}}
+	r := jobsRouter(f)
+
+	var page jobPageDTO
+	w := jobsCall(t, r, "GET", Prefix+"/admin/jobs/items", nil)
+	jobsData(t, w, &page)
+	require.Len(t, page.Items, 1)
+	item := page.Items[0]
+	require.Equal(t, []string{"window boom"}, item.Errors, "the legacy field stays")
+	require.Len(t, item.ErrorEntries, 1)
+	require.Equal(t, 1, item.ErrorEntries[0].Attempt)
+	require.True(t, at.Equal(item.ErrorEntries[0].At))
+	require.Equal(t, "window boom", item.ErrorEntries[0].Error)
+	require.NotNil(t, item.Window)
+	require.Equal(t, "reqlog.retention", item.Window.ScheduleID)
+	require.Equal(t, "reqlog_retention", item.Window.JobKind)
+	require.True(t, start.Equal(item.Window.Start))
+	require.True(t, at.Equal(item.Window.End))
+	require.True(t, item.Window.Manual)
+	require.Contains(t, w.Body.String(), `"window":{`)
+
+	// A job of another kind omits window entirely and still serializes the two
+	// list fields as [] rather than null.
+	f.page = jobs.JobPage{Jobs: []jobs.JobInfo{{
+		ID: 22, Kind: "test.ping", Queue: jobs.QueueDefault, State: "completed",
+	}}}
+	w = jobsCall(t, r, "GET", Prefix+"/admin/jobs/items", nil)
+	var plain jobPageDTO
+	jobsData(t, w, &plain)
+	require.Len(t, plain.Items, 1)
+	require.Nil(t, plain.Items[0].Window)
+	require.NotNil(t, plain.Items[0].ErrorEntries)
+	require.Empty(t, plain.Items[0].ErrorEntries)
+	body := w.Body.String()
+	require.NotContains(t, body, `"window"`)
+	require.Contains(t, body, `"error_entries":[]`)
+	require.Contains(t, body, `"errors":[]`)
+}
+
 func TestJobsUpdateSchedule(t *testing.T) {
 	f := &fakeJobs{
 		queues: []jobs.QueueInfo{{Name: jobs.QueueDefault}, {Name: jobs.QueueMaintenance}},

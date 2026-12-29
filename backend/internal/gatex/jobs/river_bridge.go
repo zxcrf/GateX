@@ -485,6 +485,20 @@ func (b *bridge) listJobs(ctx context.Context, filter JobFilter) (JobPage, error
 		}
 		for _, attempt := range job.Errors {
 			info.Errors = append(info.Errors, attempt.Error)
+			info.AttemptErrors = append(info.AttemptErrors, JobAttemptError{
+				Attempt: attempt.Attempt, At: attempt.At, Error: attempt.Error,
+			})
+		}
+		// Only a schedule window's own envelope is surfaced: any other kind
+		// keeps its payload private and reports no window.
+		if job.Kind == KindScheduleWindow {
+			var args scheduleWindowArgs
+			if err := json.Unmarshal(job.EncodedArgs, &args); err == nil && args.ScheduleID != "" {
+				info.Window = &ScheduleWindowSummary{
+					ScheduleID: args.ScheduleID, JobKind: args.JobKind,
+					Start: args.WindowStart, End: args.WindowEnd, Manual: args.Manual,
+				}
+			}
 		}
 		page.Jobs = append(page.Jobs, info)
 	}

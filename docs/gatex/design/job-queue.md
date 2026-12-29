@@ -135,7 +135,7 @@ River 以 JSON 反序列化历史 args，`kind` 是跨版本契约：
 - `last_warning`：截断的补全缺口、超龄跳过等；
 - 运维面（Slice 3A `httpapi` 消费）：`ListQueues` / `ListJobs` / `ListSchedules` / `UpdateSchedule` / `TriggerNow` / `Backfill` / `RetryJob` / `CancelJob` / `PauseQueue` / `ResumeQueue`，外加 `RetryBlocked` 恢复 `oldest_first` 链。契约要点：
   - `QueueInfo` 带 `Paused` / `PausedAt` 与 `StateCounts`（按 `river_job` 聚合各状态计数），队列集合以配置的 bulkhead 为准；
-  - `JobFilter` 支持 `Queues` / `Kinds` / `States` / `Tags`（AND 语义）与游标分页 `After`；`ListJobs` 返回 `JobPage{Jobs, NextCursor}`，只有本页填满时才给出 `NextCursor`（为空即末页；River 对任何非空页都会给游标，这里刻意收窄），`JobInfo` 带 `Tags` / `Unique`；
+  - `JobFilter` 支持 `Queues` / `Kinds` / `States` / `Tags`（AND 语义）与游标分页 `After`；`ListJobs` 返回 `JobPage{Jobs, NextCursor}`，只有本页填满时才给出 `NextCursor`（为空即末页；River 对任何非空页都会给游标，这里刻意收窄），`JobInfo` 带 `Tags` / `Unique`，以及只读排障字段 `AttemptErrors`（逐次失败尝试的 `Attempt` / `At` / `Error`，既有 `Errors []string` 保留不动）与 `Window`（见 §8.1 的 `window` 契约）；
   - `ScheduleUpdate` 支持 `Every` / `Cron` / `Timezone`（互斥切换，落库时清空另一列），`Validate` 在落库前强校验 cron 语法、IANA 时区（空串直接拒——`time.LoadLocation("")` 会静默当成 UTC，而空 timezone 在 cadence 里表示默认 `Asia/Shanghai`）、数值 CHECK 边界（`misfire_grace ≥ 0`、`max_catchup_windows ≥ 1`、`timeout ≥ 1s`、周期 ≥ 1s）与队列是否已注册；`RowsAffected()==0` 返回 `ErrUnknownSchedule`；
   - `RetryJob` 重投的是 `oldest_first` schedule 的窗口且该 schedule 处于 `blocked` 时，一并清 blocked 恢复链（`RetryBlocked` 内部即走它）。运行中的作业 River 不会重投（静默跳过），所以 `RetryJob` 在重投前后都核对作业状态：仍为 `running` 或重投后没回到 `available` 时返回 `ErrJobNotRetryable` 且**不清** blocked——否则一次无效重投会把 blocked 抹掉、链却停在「有在飞」状态再也推不动；
   - `RetryBlocked`（「恢复被 block 的链」）同时看 `discarded` 与 `cancelled` 两种窗口：取消导致的 blocked 与死信导致的 blocked 必须能被同一个运维动作恢复；
@@ -148,7 +148,7 @@ River 以 JSON 反序列化历史 args，`kind` 是跨版本契约：
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/queues` | 队列、`max_workers`、`paused`/`paused_at`、各状态计数 |
-| GET | `/items` | `queue`/`kind`/`state`/`tag`/`schedule`+`limit`+`cursor` 过滤分页；`schedule=<id>` 即 `jobs.ScheduleTag(id)` |
+| GET | `/items` | `queue`/`kind`/`state`/`tag`/`schedule`+`limit`+`cursor` 过滤分页；`schedule=<id>` 即 `jobs.ScheduleTag(id)`；每项带 `error_entries` 与（仅窗口作业的）`window`，见下文契约 |
 | GET | `/schedules` | 节奏、补全策略、启停、`config_overridden`、`last_status`/`last_error`/`last_warning`、`last_completed_window`、`next_run_at`、`lag_seconds` |
 | PUT | `/schedules/:id` | 启停 / 周期 / 补全参数，落库前强校验并置 `config_overridden`；全 `nil` 空更新体与越界秒数（`> math.MaxInt32`，PG `INTEGER` 上限）直接 400，避免空 PUT 静默锁死默认值刷新 |
 | POST | `/schedules/:id/trigger` | 立即触发一次（`manual`，不改水位） |
@@ -157,6 +157,8 @@ River 以 JSON 反序列化历史 args，`kind` 是跨版本契约：
 | POST | `/items/:id/retry` | 重试 `discarded`/`cancelled` 作业（同时清链上 blocked） |
 | POST | `/items/:id/cancel` | 取消待执行/运行中作业 |
 | POST | `/queues/:name/pause` `/resume` | 队列级暂停/恢复（名称须为已配置 bulkhead；`river_queue` 行尚未创建时归一为 503） |
+
+`GET /items` 每项的 JSON 契约（Slice 3C `#172`，零新增 SQL / 零数据库迁移、既有 `errors` 字段原样保留）：`errors`（`[]string`，既有字段）与 `error_entries`（`[{attempt, at, error}]`，逐次失败尝试及其时间戳）并存，`error_entries` 为空时输出 `[]` 而非 `null`；`window`（`{schedule_id, job_kind, start, end, manual}`）只在 `kind == gatex_schedule_window`、`scheduleWindowArgs` 解析成功且 `schedule_id` 非空时出现，其余作业的 `window` 字段被省略——任意业务 payload 都不会经由该字段外泄。
 
 错误映射（`httpapi/errors.go`）：`ErrUnknownSchedule`/`ErrJobNotFound` → 404（含 `retry-blocked` 对未知 schedule）；`ErrJobNotRetryable` → 409；`ErrDisabled`/`ErrNotStarted` → 503；参数解析、`ScheduleUpdate.Validate`（含 `Local` 时区与 `math.MaxInt32` 上限）、非法回填区间、非法游标 → 400（`jobs.ErrInvalidArgument`）。400 需要的判别点是 Slice 2 补齐的窄哨兵：`ErrInvalidArgument`（游标解码 / 回填参数 / 覆盖校验）与 `ErrJobNotFound`（River `ErrNotFound` 归一），否则这些调用方错误只能落 500。
 

@@ -356,22 +356,43 @@ type QueueInfo struct {
 	StateCounts map[string]int64
 }
 
+// JobAttemptError preserves the attempt number and timestamp of one failed run.
+type JobAttemptError struct {
+	Attempt int
+	At      time.Time
+	Error   string
+}
+
+// ScheduleWindowSummary is the read-only window identity carried by a
+// KindScheduleWindow job.
+type ScheduleWindowSummary struct {
+	ScheduleID string
+	JobKind    string
+	Start      time.Time
+	End        time.Time
+	Manual     bool
+}
+
 // JobInfo is the operation surface's view of one River job.
 type JobInfo struct {
-	ID          int64
-	Kind        string
-	Queue       string
-	State       string
-	Priority    int
-	Attempt     int
-	MaxAttempts int
-	CreatedAt   time.Time
-	ScheduledAt time.Time
-	FinalizedAt *time.Time
-	EncodedArgs []byte
-	Errors      []string
-	Tags        []string
-	Unique      bool
+	ID            int64
+	Kind          string
+	Queue         string
+	State         string
+	Priority      int
+	Attempt       int
+	MaxAttempts   int
+	CreatedAt     time.Time
+	ScheduledAt   time.Time
+	FinalizedAt   *time.Time
+	EncodedArgs   []byte
+	Errors        []string
+	AttemptErrors []JobAttemptError
+	Tags          []string
+	Unique        bool
+	// Window is the decoded identity of a KindScheduleWindow job and nil for
+	// every other kind: arbitrary business arguments are never exposed here.
+	Window *ScheduleWindowSummary
 }
 
 // JobPage is one page of ListJobs. NextCursor is opaque and empty when this page
