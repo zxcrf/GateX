@@ -118,6 +118,71 @@ export function mockRatePolicyOf(memberId: number): { id: number; name: string; 
   return def && m && m.status !== 'removed' ? { id: def.id, name: def.name, source: 'default' } : null
 }
 
+export interface MockRatePolicyDetail {
+  id: number
+  name: string
+  source: 'binding' | 'default'
+  active_schedule_name?: string
+  request_rules: RateRule[]
+  token_rules: RateRule[]
+}
+
+function policyDetail(p: RatePolicy, source: 'binding' | 'default'): MockRatePolicyDetail {
+  const idx = activeOf(p)
+  const rules = idx === null ? p : p.schedules[idx]
+  return {
+    id: p.id,
+    name: p.name,
+    source,
+    ...(idx !== null ? { active_schedule_name: p.schedules[idx].name } : {}),
+    request_rules: rules.request_rules.map((r) => ({ ...r })),
+    token_rules: rules.token_rules.map((r) => ({ ...r }))
+  }
+}
+
+export function mockRatePolicyDetailOfMember(memberId: number): MockRatePolicyDetail | null {
+  const b = allBindings().find((x) => x.target_type === 'member' && x.target_id === memberId)
+  const bound = b && policies.find((p) => p.id === b.policy_id)
+  if (bound) return policyDetail(bound, 'binding')
+  const m = mockUsageMember(memberId)
+  const def = policies.find((p) => p.is_default)
+  return def && m && m.status !== 'removed' ? policyDetail(def, 'default') : null
+}
+
+export function mockRatePolicyDetailOfKey(keyId: number): MockRatePolicyDetail | null {
+  const b = allBindings().find((x) => x.target_type === 'api_key' && x.target_id === keyId)
+  const bound = b && policies.find((p) => p.id === b.policy_id)
+  return bound ? policyDetail(bound, 'binding') : null
+}
+
+export function mockBoundRateKeyIDs(): number[] {
+  return allBindings().filter((x) => x.target_type === 'api_key').map((x) => x.target_id)
+}
+
+export function mockBoundRateMemberIDs(): number[] {
+  return allBindings().filter((x) => x.target_type === 'member').map((x) => x.target_id)
+}
+
+export function mockBuildRateSubject(type: RateTargetType, id: number, native: number): RateSubject {
+  const b = allBindings().find((x) => x.target_type === type && x.target_id === id)
+  const def = type === 'member' && mockUsageMember(id)?.status !== 'removed' ? policies.find((p) => p.is_default) : undefined
+  const p = b ? policies.find((x) => x.id === b.policy_id)! : def
+  const now = Math.floor(Date.now() / 1000)
+  const usage = (rs: RateRule[]) => rs.map((r) => ({ ...r, used: 0, reset_at: new Date((now - (now % r.window_seconds) + r.window_seconds) * 1000).toISOString() }))
+  const inForce = p ? rulesNow(p) : null
+  return {
+    type,
+    id,
+    native_user_id: native,
+    source: b ? 'binding' : def ? 'default' : 'none',
+    policy: p ? { ...p, active_schedule: activeOf(p), member_count: 0, key_count: 0 } : null,
+    binding_id: b?.id ?? 0,
+    request_usage: usage(inForce?.request_rules ?? []),
+    token_usage: usage(inForce?.token_rules ?? []),
+    usage_unavailable: false
+  }
+}
+
 /* ---- scheduled periods (ratelimit/schedule.go) ---- */
 
 const DAY = 1440

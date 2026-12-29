@@ -11,6 +11,7 @@
  *    upstream administrator stored as `disabled` are refused with 409 GATEX_INVALID_STATE.
  */
 import { http } from './http'
+import type { KeyGovernanceSummary, TeamKeyGovernanceFilter } from './limitsGovernance'
 import type { PaginatedResponse } from './types'
 
 /** 'active' | 'inactive' are the two an administrator switches between; the rest are upstream's own. */
@@ -57,6 +58,8 @@ export interface TeamKey {
   team_id: number
   team_code: string
   team_name: string
+  /** Static rate-limit & queue summary (list rows only; zero Redis I/O). */
+  governance?: KeyGovernanceSummary
 }
 
 export interface TeamKeysParams {
@@ -64,6 +67,7 @@ export interface TeamKeysParams {
   /** Key name or member e-mail / name substring. */
   q?: string
   status?: TeamKeyStatus | ''
+  governance?: TeamKeyGovernanceFilter
   member_id?: number | null
   group_id?: number | null
   page: number
@@ -77,6 +81,7 @@ export async function listTeamKeys(teamId: number, p: TeamKeysParams, signal?: A
     ...(p.subtree ? { subtree: 1 } : {}),
     ...(p.q ? { q: p.q } : {}),
     ...(p.status ? { status: p.status } : {}),
+    ...(p.governance ? { governance: p.governance } : {}),
     ...(p.member_id ? { member_id: p.member_id } : {}),
     ...(p.group_id ? { group_id: p.group_id } : {})
   }

@@ -27,6 +27,19 @@
           <MemberFilter :id="id" :model-value="list.filters.member" :team-id="teamId" :subtree="list.filters.subtree" @update:model-value="(v) => list.apply({ member: v })" />
         </template>
       </QueryField>
+      <QueryField :label="t('limitsView.teamKeys.filterLabel')">
+        <template #default="{ id }">
+          <GxSelect
+            :id="id"
+            :aria-label="t('limitsView.teamKeys.filterLabel')"
+            :model-value="list.filters.governance"
+            :options="governanceOptions"
+            :searchable="false"
+            data-test="team-keys-governance-filter"
+            @update:model-value="(v) => list.apply({ governance: v as TeamKeyGovernanceFilter })"
+          />
+        </template>
+      </QueryField>
       <QueryField label-hidden>
         <template #default="{ id }">
           <label class="gx-check-label h-ctl">
@@ -66,8 +79,27 @@
             <GxStatusBadge v-if="row.admin_locked" status="warning" :label="t('teamKeys.adminLocked')" data-test="admin-locked" />
           </div>
         </template>
+        <template #cell-governance="{ row }">
+          <div v-if="(row as TeamKey).governance" class="space-y-0.5" data-test="key-governance-cell">
+            <div class="flex flex-wrap items-center gap-1.5 whitespace-nowrap">
+              <span class="font-medium text-fg">{{ govPolicyName((row as TeamKey).governance!) }}</span>
+              <span v-if="(row as TeamKey).governance!.key_policy || (row as TeamKey).governance!.member_policy" class="text-caption text-fg-muted">
+                {{ (row as TeamKey).governance!.key_policy ? t('limitsView.teamKeys.policyCustom') : t('limitsView.teamKeys.policyInherited') }}
+              </span>
+              <GxTag v-if="govExtraWindows((row as TeamKey).governance!) > 0" tone="neutral">
+                {{ t('limitsView.teamKeys.extraWindows', { n: govExtraWindows((row as TeamKey).governance!) }) }}
+              </GxTag>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5 whitespace-nowrap text-caption text-fg-muted tabular-nums">
+              <span>{{ govQueueLine((row as TeamKey).governance!) }}</span>
+              <GxTag v-if="session.isPlatformAdmin && (row as TeamKey).governance!.qos_enabled && (row as TeamKey).governance!.is_vip" tone="warning">VIP</GxTag>
+            </div>
+          </div>
+          <span v-else class="text-fg-muted">-</span>
+        </template>
         <template #cell-quota="{ row }">
-          <span class="tabular-nums" data-test="key-quota">{{ keyQuotaText(row as TeamKey) }}</span>
+          <span v-if="(row as TeamKey).quota > 0" class="tabular-nums" data-test="key-quota">{{ keyQuotaText(row as TeamKey) }}</span>
+          <span v-else class="cursor-help tabular-nums" :title="t('limitsView.teamKeys.notCountedHint')" data-test="key-quota">{{ keyQuotaText(row as TeamKey) }}</span>
         </template>
         <template #cell-windows="{ row }">
           <!-- The three cost windows: usage of the running window against its limit; a window without a limit is not listed. -->
@@ -77,7 +109,7 @@
             </li>
           </ul>
           <!-- Upstream counts window usage only for a key that has a window limit: without one there is no number, not a zero. -->
-          <span v-else class="text-fg-muted" data-test="key-windows-none">{{ t('keys.notCounted') }}</span>
+          <span v-else class="cursor-help text-fg-muted" :title="t('limitsView.teamKeys.windowNotCountedHint')" data-test="key-windows-none">{{ t('keys.notCounted') }}</span>
         </template>
         <template #cell-last_used_at="{ row }">
           <span v-if="row.last_used_at" class="tabular-nums">{{ formatDateTime(row.last_used_at) }}</span>
@@ -90,6 +122,16 @@
         <template #cell-actions="{ row }">
           <!-- AIStack DataTableActions: icon-only text buttons, their label the tooltip -->
           <div class="flex items-center justify-start gap-1">
+            <GxButton
+              variant="text"
+              size="sm"
+              :aria-label="viewGovLabel"
+              :title="viewGovLabel"
+              data-test="key-governance"
+              @click="govDrawerKeyId = row.id"
+            >
+              <template #icon><GxIcon name="eye" /></template>
+            </GxButton>
             <!-- AIStack: an action that cannot run is a disabled button whose tooltip says why (and the reason is read out) -->
             <template v-if="blocked(row as TeamKey)">
               <GxButton variant="text" size="sm" disabled :aria-label="toggleLabel(row as TeamKey)" :title="`${toggleLabel(row as TeamKey)}（${blocked(row as TeamKey)}）`" data-test="key-toggle-blocked">
@@ -115,6 +157,8 @@
       <GxPagination v-if="list.total.value > 0" :total="list.total.value" :page="list.page.value" :page-size="list.pageSize.value" @update:page="list.setPage" @update:page-size="list.setPageSize" />
     </div>
 
+    <AdminKeyGovernanceDrawer :show="govDrawerKeyId !== null" :key-id="govDrawerKeyId" @close="govDrawerKeyId = null" />
+
     <GxConfirmDialog
       :show="!!ask"
       :danger="ask?.next === 'inactive'"
@@ -133,8 +177,9 @@ import { computed, reactive, ref } from 'vue'
 import KeyAppCell from './KeyAppCell.vue'
 import { useI18n } from 'vue-i18n'
 import { errorMessage } from '@/api/errors'
+import type { KeyGovernanceSummary, TeamKeyGovernanceFilter } from '@/api/limitsGovernance'
 import { listTeamKeys, setTeamKeyStatus, type TeamKey } from '@/api/teamKeys'
-import { GxButton, GxConfirmDialog, GxDataTable, GxInput, GxPagination, GxSelect, GxStatusBadge, useToast, type Column } from '@/components/base'
+import { GxButton, GxConfirmDialog, GxDataTable, GxInput, GxPagination, GxSelect, GxStatusBadge, GxTag, useToast, type Column } from '@/components/base'
 import { GxIcon } from '@/components/icons'
 import { decodeEntities, formatDateTime, formatDay, formatMoney, Page, PageHeader, QueryField, QueryFilter, TableEmpty, TeamPicker } from '@/components/house'
 import { boolField, enumField, idField, textField } from '@/composables/listFields'
@@ -143,6 +188,8 @@ import { useTeamScope } from '@/composables/useTeamScope'
 import { useSessionStore } from '@/stores/session'
 import { groupNameLabel } from '@/utils/groupLabel'
 import MemberFilter from '@/views/team/MemberFilter.vue'
+import AdminKeyGovernanceDrawer from './AdminKeyGovernanceDrawer.vue'
+import { formatConcCap } from './limitsBottleneck'
 import KeyTabs from './KeyTabs.vue'
 import { ensurePlanNames } from '@/composables/planNames'
 
@@ -162,23 +209,34 @@ const scope = useTeamScope()
 
 const STATUSES = ['active', 'inactive', 'disabled', 'quota_exhausted', 'expired'] as const
 type StatusFilter = (typeof STATUSES)[number] | ''
+const GOV_FILTERS = ['key_policy', 'vip', 'key_queue'] as const
 
 const ownTeamId = computed(() => session.member?.team.id ?? 0)
 const selfMemberId = computed(() => session.member?.member_id ?? 0)
+const govDrawerKeyId = ref<number | null>(null)
 
 const list = useListPage({
   fields: {
     team: idField(),
     subtree: boolField(),
     status: enumField(STATUSES),
+    governance: enumField(GOV_FILTERS),
     member: idField(),
     search: textField('', { maxLength: 100 })
   },
-  // Everything is server side: q (key name, member e-mail / name), status, member, subtree and paging.
+  // Everything is server side: q (key name, member e-mail / name), status, governance, member, subtree and paging.
   fetch: async ({ page, pageSize, filters, signal }) => {
     const res = await listTeamKeys(
       filters.team ?? ownTeamId.value,
-      { subtree: filters.subtree, q: filters.search.trim(), status: filters.status, member_id: filters.member, page, page_size: pageSize },
+      {
+        subtree: filters.subtree,
+        q: filters.search.trim(),
+        status: filters.status,
+        ...(filters.governance ? { governance: filters.governance } : {}),
+        member_id: filters.member,
+        page,
+        page_size: pageSize
+      },
       signal
     )
     return { items: res.items, total: res.total }
@@ -190,7 +248,7 @@ const teamId = computed(() => list.applied.value.team ?? ownTeamId.value)
 const onTeam = (id: number | null) => list.apply({ team: id === null || id === ownTeamId.value ? null : id, member: null })
 const hasFilters = computed(() => {
   const a = list.applied.value
-  return !!a.search || !!a.status || a.member !== null || a.subtree
+  return !!a.search || !!a.status || !!a.governance || a.member !== null || a.subtree
 })
 const initialLoading = computed(() => list.loading.value && list.items.value.length === 0)
 const refreshing = computed(() => list.loading.value && list.items.value.length > 0)
@@ -203,6 +261,7 @@ const columns = computed<Column[]>(() => [
   ...(list.applied.value.subtree ? [{ key: 'team', label: t('team.members.team') }] : []),
   { key: 'group', label: t('keys.col.group') },
   { key: 'status', label: t('keys.col.status') },
+  { key: 'governance', label: session.isPlatformAdmin ? t('limitsView.teamKeys.colGovernance') : t('limitsView.teamKeys.colRateConcurrency') },
   { key: 'quota', label: t('keys.col.usage') },
   { key: 'windows', label: t('teamKeys.windows') },
   { key: 'last_used_at', label: t('keys.col.lastUsedAt') },
@@ -212,7 +271,33 @@ const columns = computed<Column[]>(() => [
 
 const statusText = (s: string): string => (te(`keys.status.${s}`) ? t(`keys.status.${s}`) : s)
 const statusOptions = computed(() => [{ value: '', label: t('keys.filter.all') }, ...STATUSES.map((s) => ({ value: s, label: statusText(s) }))])
+const viewGovLabel = computed(() => (session.isPlatformAdmin ? t('limitsView.teamKeys.viewGovernance') : t('limitsView.teamKeys.viewRateConcurrency')))
+const governanceOptions = computed(() =>
+  session.isPlatformAdmin
+    ? [
+        { value: '', label: t('limitsView.teamKeys.filterAll') },
+        { value: 'key_policy', label: t('limitsView.teamKeys.filterKeyPolicy') },
+        { value: 'vip', label: t('limitsView.teamKeys.filterVip') },
+        { value: 'key_queue', label: t('limitsView.teamKeys.filterKeyQueue') }
+      ]
+    : [
+        { value: '', label: t('limitsView.teamKeys.filterAll') },
+        { value: 'key_policy', label: t('limitsView.teamKeys.filterKeyPolicy') }
+      ]
+)
 const badge = (s: string): string => (s === 'active' ? 'active' : s === 'quota_exhausted' ? 'warning' : s === 'expired' ? 'error' : 'inactive')
+
+const govPolicyName = (g: KeyGovernanceSummary): string => g.key_policy?.name ?? g.member_policy?.name ?? t('limitsView.teamKeys.noPolicy')
+function govExtraWindows(g: KeyGovernanceSummary): number {
+  const reqSecs = new Set([...(g.key_policy?.request_rules ?? []), ...(g.member_policy?.request_rules ?? [])].map((r) => r.window_seconds))
+  const tokSecs = new Set([...(g.key_policy?.token_rules ?? []), ...(g.member_policy?.token_rules ?? [])].map((r) => r.window_seconds))
+  return Math.max(0, reqSecs.size - 1) + Math.max(0, tokSecs.size - 1)
+}
+function govQueueLine(g: KeyGovernanceSummary): string {
+  const conc = t('limitsView.teamKeys.concShort', { val: formatConcCap(g.effective_concurrency) })
+  if (!session.isPlatformAdmin || !g.qos_enabled) return conc
+  return `${g.queue_name || g.queue_code || '-'} · ${conc}`
+}
 
 function windowsOf(k: TeamKey): Array<{ key: string; label: string; usage: number; limit: number }> {
   return (

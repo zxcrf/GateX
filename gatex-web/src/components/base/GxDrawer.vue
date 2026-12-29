@@ -19,7 +19,24 @@
           @keydown="(e) => trapTab(e, panelRef)"
         >
           <!-- AIStack .app-drawer: 48px header (border included), the close mark at its end (closable placement "end") -->
-          <div class="drawer-header">
+          <div v-if="$slots.header" class="drawer-header-rich">
+            <div class="min-w-0 flex-1">
+              <slot name="header" :title-id="titleId"></slot>
+            </div>
+            <div class="flex shrink-0 items-center gap-1">
+              <slot name="header-actions"></slot>
+              <button
+                v-if="showCloseButton"
+                type="button"
+                class="overlay-close"
+                :aria-label="t('common.closeDrawer')"
+                @click="emit('close')"
+              >
+                <AntdIcon name="close" size="14px" />
+              </button>
+            </div>
+          </div>
+          <div v-else class="drawer-header">
             <h3 :id="titleId" class="drawer-title min-w-0 flex-1 truncate">{{ title }}</h3>
             <button
               v-if="showCloseButton"
@@ -32,7 +49,11 @@
             </button>
           </div>
 
-          <div class="drawer-body min-h-0 flex-1 overflow-y-auto" :class="canvas && 'bg-bg'">
+          <div v-if="$slots.subheader" class="shrink-0 border-b border-border px-6">
+            <slot name="subheader"></slot>
+          </div>
+
+          <div class="drawer-body min-h-0 flex-1 overflow-y-auto" :class="[canvas && 'bg-bg', bodyFlush && 'drawer-body-flush']">
             <slot></slot>
           </div>
 
@@ -75,9 +96,11 @@ const props = withDefaults(
     closeOnClickOutside?: boolean
     /** 抽屉正文使用浅灰画布背景，衬托白色分组卡片（DrawerSection） */
     canvas?: boolean
+    /** 去掉正文顶部内边距，便于分段边框与设计稿一致贴齐 */
+    bodyFlush?: boolean
     showCloseButton?: boolean
   }>(),
-  { size: 'md', width: undefined, closeOnEscape: true, closeOnClickOutside: true, showCloseButton: true }
+  { size: 'md', width: undefined, closeOnEscape: true, closeOnClickOutside: true, bodyFlush: false, showCloseButton: true }
 )
 
 const emit = defineEmits<{ (e: 'close'): void }>()

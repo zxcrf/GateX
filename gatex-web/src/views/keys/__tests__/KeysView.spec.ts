@@ -4,6 +4,7 @@ import { flushPromises } from '@vue/test-utils'
 import { cleanup, mountReal, $, $$ } from '@/components/base/__tests__/real'
 import { useToast } from '@/components/base'
 import { setMockFault, setMockLatency } from '@/api/mock'
+import { setMockGovernanceUsageUnavailable } from '@/api/mock/limitsGovernanceData'
 import KeysView from '../KeysView.vue'
 import { captureRequests, loginAs, makeRouter, spyConsole, waitFor } from './helpers'
 
@@ -36,8 +37,9 @@ vi.setConfig({ testTimeout: 15000 })
 let cap: ReturnType<typeof captureRequests>
 let con: ReturnType<typeof spyConsole>
 
-async function mountKeys(email: string, index = 0, url = '/keys') {
+async function mountKeys(email: string, index = 0, url = '/keys', setup?: () => void) {
   const { pinia, session } = await loginAs(email, index)
+  setup?.()
   cap = captureRequests()
   const router = await makeRouter(KeysView, '/keys', url)
   const w = mountReal(RouterView, { global: { plugins: [router, pinia] } })
@@ -600,5 +602,42 @@ describe('KeysView create with a typed-in key (migration)', () => {
     click($('[data-test=form-cancel]'))
     await waitFor(() => document.body.textContent!.includes('放弃未保存的修改'))
     expect($('.drawer-panel')).not.toBeNull()
+  })
+})
+
+describe('KeysView limits strip and read-only drawers', () => {
+  const jargonRe = /QoS|队列|VIP|min_pct|max_pct|成员层|Key层/
+
+  it('renders the quiet quota strip, static rate column, and zero-jargon key/account drawers', async () => {
+    await mountKeys('bob@gatex.dev')
+    await waitFor(() => !!$('[data-test=my-limits-strip]') && $('[data-test=strip-balance]')!.textContent!.trim() !== '-')
+    const stripText = $('[data-test=my-limits-strip]')!.textContent!
+    expect(stripText).toContain('账号可用额度')
+    expect(stripText).toContain('含有效订阅套餐')
+    expect(stripText).not.toMatch(jargonRe)
+
+    await waitFor(() => $$('[data-test=key-rate-limits]').length > 0)
+    expect($('[data-test=keys-table]')!.textContent!).not.toMatch(jargonRe)
+
+    click($$('[data-test=key-view-limits]')[0])
+    await waitFor(() => !!$('[data-test=user-key-limits-content]') && $$('[data-test=user-drawer-meter]').length > 0)
+    expect($('[data-test=user-limits-drawer]')!.textContent!).not.toMatch(jargonRe)
+
+    click($('.drawer-panel .overlay-close'))
+    await waitFor(() => !$('[data-test=user-limits-drawer]'))
+
+    click($('[data-test=limits-strip-detail]'))
+    await waitFor(() => !!$('[data-test=user-account-limits-content]'))
+    const accText = $('.drawer-panel')!.textContent!
+    expect(accText).toContain('账号额度说明')
+    expect(accText).not.toMatch(jargonRe)
+  })
+
+  it('renders graceful degraded state when live Redis usage is unavailable', async () => {
+    await mountKeys('bob@gatex.dev', 0, '/keys', () => setMockGovernanceUsageUnavailable(true))
+    await waitFor(() => $('[data-test=strip-reset]')!.textContent!.includes('实时计数暂不可用'))
+    click($$('[data-test=key-view-limits]')[0])
+    await waitFor(() => !!$('[data-test=user-key-limits-content]') && $('[data-test=user-limits-drawer]')!.textContent!.includes('实时用量暂不可用'))
+    expect($('[data-test=user-limits-drawer]')!.textContent!).not.toMatch(jargonRe)
   })
 })

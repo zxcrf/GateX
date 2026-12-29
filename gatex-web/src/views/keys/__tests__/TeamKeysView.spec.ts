@@ -3,6 +3,7 @@ import { flushPromises } from '@vue/test-utils'
 import { cleanup } from '@/components/base/__tests__/real'
 import { useToast } from '@/components/base'
 import { setMockFault } from '@/api/mock'
+import { setMockQoSGlobalMode } from '@/api/mock/qosData'
 import { keysOf, lockedKeys } from '@/api/mock/userData'
 import KeysView from '../KeysView.vue'
 import TeamKeysView from '../TeamKeysView.vue'
@@ -319,5 +320,58 @@ describe('Key 应用名', () => {
     click($('[data-test=key-app-save]'))
     await waitFor(() => $$('[data-test=key-app-name]')[0]!.textContent!.trim() === 'CI 流水线')
     expect(cap.calls.filter((c) => c.method === 'GET' && c.url === '/gatex/team/me/key-apps')).toHaveLength(1)
+  })
+})
+
+describe('TeamKeysView governance column, filter and drawer', () => {
+  it('hides all QoS/queue/VIP UI from team_admin even when QoS is enforce, and sends governance filter only when selected', async () => {
+    await mount('/keys/team?subtree=1&member=4', 'alice@gatex.dev', () => setMockQoSGlobalMode('enforce'))
+    expect(lists()[0].params).not.toHaveProperty('governance')
+    expect($$('[data-test=key-governance-cell]').length).toBeGreaterThan(0)
+    const tableText = $('[data-test=team-keys-table]')!.textContent!
+    expect(tableText).toContain('限流与并发')
+    expect(tableText).not.toMatch(/QoS|队列|VIP|min_pct|max_pct/)
+    const cellsText = $$('[data-test=key-governance-cell]').map((el) => el.textContent!.trim()).join(' ')
+    expect(cellsText).toContain('高频')
+    expect(cellsText).toMatch(/Key独立|继承/)
+
+    click(document.getElementById(labelFor('管控筛选')))
+    await waitFor(() => $$('[role=option]').length > 0)
+    const opts = $$('[role=option]').map((o) => o.textContent!.trim())
+    expect(opts).toEqual(['全部', '独立限流'])
+    click($$('[role=option]').find((o) => o.textContent!.trim() === '独立限流'))
+    await waitFor(() => lists().length === 2 && rows().length === 1)
+    expect(lists()[1].params.governance).toBe('key_policy')
+    expect(rows()).toHaveLength(1)
+
+    click($('[data-test=qf-reset]'))
+    await waitFor(() => lists().length === 3)
+    expect(lists()[2].params).not.toHaveProperty('governance')
+  })
+
+  it('role-gates QoS section and platform controls in AdminKeyGovernanceDrawer (hidden for team_admin, shown for platform_admin)', async () => {
+    await mount('/keys/team?subtree=1&member=4', 'alice@gatex.dev', () => setMockQoSGlobalMode('enforce'))
+    click(rows()[0].querySelector('[data-test=key-governance]'))
+    await waitFor(() => !!$('[data-test=admin-key-gov-drawer]') && $('[data-test=admin-key-gov-drawer]')!.textContent!.includes('本 Key 生效结论'))
+    expect($('[data-test=admin-key-gov-drawer]')!.textContent!).not.toMatch(/QoS|队列|VIP|min_pct|max_pct/)
+    expect($('[data-test=admin-key-qos-section]')).toBeNull()
+    expect($('[data-test=gov-adjust-binding]')).toBeNull()
+    expect($('[data-test=gov-edit-queue]')).toBeNull()
+    expect($('[data-test=gov-toggle-params]')).toBeNull()
+
+    cleanup()
+    cap.stop()
+
+    await mount('/keys/team?subtree=1', 'admin@gatex.dev', () => setMockQoSGlobalMode('enforce'))
+    expect($('[data-test=team-keys-table]')!.textContent!).toContain('限流与队列')
+    click(rows()[0].querySelector('[data-test=key-governance]'))
+    await waitFor(() => !!$('[data-test=admin-key-gov-drawer]') && !!$('[data-test=gov-toggle-params]'))
+    expect($('[data-test=admin-key-qos-section]')).not.toBeNull()
+    expect($('[data-test=gov-adjust-binding]')).not.toBeNull()
+    expect($('[data-test=gov-edit-queue]')).not.toBeNull()
+    expect($('[data-test=gov-queue-params]')).toBeNull()
+    click($('[data-test=gov-toggle-params]'))
+    await waitFor(() => !!$('[data-test=gov-queue-params]'))
+    expect($('[data-test=gov-queue-params]')!.textContent!).toContain('容量配比')
   })
 })

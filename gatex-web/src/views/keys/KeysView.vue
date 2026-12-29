@@ -8,6 +8,16 @@
       <template #action><GxButton size="sm" @click="groups.reload">{{ t('house.list.retry') }}</GxButton></template>
     </GxAlert>
 
+    <MyLimitsStrip
+      :limits="myLimits"
+      :loading="stripLoading"
+      :balance="ownBalance"
+      :today-spent="todaySpent"
+      :has-subscription="activeSubCount > 0"
+      @refresh="loadStrip"
+      @open-account="openAccountLimits"
+    />
+
     <QueryFilter @search="list.search" @reset="list.reset">
       <QueryField :label="t('keys.filter.search')">
         <template #default="{ id }">
@@ -73,7 +83,20 @@
           <template #cell-status="{ row }"><GxStatusBadge :status="badgeStatus(row.status)" :label="t(`keys.status.${row.status}`)" /></template>
           <template #cell-usage="{ row }">
             <!-- Upstream counts a key's usage only when the key has a quota: without one there is no number, not a zero. -->
-            <span class="tabular-nums">{{ row.quota > 0 ? formatMoney(row.quota_used) : t('keys.notCounted') }} / {{ row.quota > 0 ? formatMoney(row.quota) : t('keys.unlimited') }}</span>
+            <span v-if="row.quota > 0" class="tabular-nums">{{ formatMoney(row.quota_used) }} / {{ formatMoney(row.quota) }}</span>
+            <span v-else class="cursor-help border-b border-dotted border-fg-muted/60 tabular-nums" :title="t('limitsView.userCol.noQuotaHint')">{{ t('keys.notCounted') }} / {{ t('keys.unlimited') }}</span>
+          </template>
+          <template #cell-rate_limits="{ row }">
+            <div v-if="keyCapOf(row.id)" class="tabular-nums" data-test="key-rate-limits">
+              <div class="flex flex-wrap items-center gap-1.5 whitespace-nowrap text-body font-medium text-fg">
+                <span>{{ keyCapLine(row.id) }}</span>
+                <GxTag v-if="keyCapOf(row.id)!.extraWindowCount > 0" tone="neutral">
+                  {{ t('limitsView.userCol.extraWindows', { n: keyCapOf(row.id)!.extraWindowCount }) }}
+                </GxTag>
+              </div>
+              <div class="text-caption text-fg-muted">{{ keyCapSub(row.id) }}</div>
+            </div>
+            <span v-else class="text-fg-muted">-</span>
           </template>
           <template #cell-expires_at="{ row }">
             <span v-if="row.expires_at" class="tabular-nums">{{ formatDay(row.expires_at) }}</span>
@@ -85,7 +108,19 @@
           </template>
           <template #cell-created_at="{ row }"><span class="tabular-nums">{{ formatDay(row.created_at) }}</span></template>
           <template #cell-actions="{ row }">
-            <RowActions :inline="{ key: 'edit', label: t('keys.action.edit'), icon: 'pencil' }" :items="menuItems(row)" :handler="(k) => onAction(k, row)" />
+            <div class="flex items-center justify-start gap-1">
+              <GxButton
+                variant="text"
+                size="sm"
+                :aria-label="t('limitsView.userCol.viewAction')"
+                :title="t('limitsView.userCol.viewAction')"
+                data-test="key-view-limits"
+                @click="openKeyLimits(row.id)"
+              >
+                <template #icon><GxIcon name="eye" /></template>
+              </GxButton>
+              <RowActions :inline="{ key: 'edit', label: t('keys.action.edit'), icon: 'pencil' }" :items="menuItems(row)" :handler="(k) => onAction(k, row)" />
+            </div>
           </template>
           <template #empty>
             <TableEmpty
@@ -112,6 +147,18 @@
     </Pane>
 
     <KeyFormDrawer :show="drawerOpen" :editing="editing" :groups="groups.data.value ?? []" @close="drawerOpen = false" @saved="onSaved" />
+
+    <UserLimitsDrawer
+      :show="limitsDrawer.open"
+      :mode="limitsDrawer.mode"
+      :key-id="limitsDrawer.keyId"
+      :limits="myLimits"
+      :balance="ownBalance"
+      :today-spent="todaySpent"
+      :active-sub-count="activeSubCount"
+      @close="limitsDrawer.open = false"
+      @refresh-account="loadStrip"
+    />
 
     <GxModal :show="!!created" :title="t('keys.created.title')" size="md" :close-on-escape="false" :show-close-button="false" @close="closeCreated">
       <div v-if="created" class="space-y-3">
@@ -140,7 +187,10 @@ import { errorMessage } from '@/api/errors'
 import { deleteKey, listKeys, toggleKeyStatus } from '@/api/keys'
 import { getAvailableGroups } from '@/api/groups'
 import type { ApiKey, ApiKeyStatus } from '@/api/types'
-import { GxAlert, GxButton, GxDataTable, GxInput, GxModal, GxPagination, GxSelect, GxStatusBadge, useToast, type Column } from '@/components/base'
+import { ownAccount, subscriptionSummary } from '@/api/billing'
+import { getMyLimits, type MyKeyLimitSummary, type MyLimitsResponse } from '@/api/limitsGovernance'
+import { getDashboardStats } from '@/api/usage'
+import { GxAlert, GxButton, GxDataTable, GxInput, GxModal, GxPagination, GxSelect, GxStatusBadge, GxTag, useToast, type Column } from '@/components/base'
 import {
   copyText, decodeEntities, formatDateTime, formatDay, formatMoney, KeyValue, MaskedSecret, Page, Pane, PageHeader, QueryField, QueryFilter, RowActions,
   RowActionsProvider, TableEmpty, type KeyValueItem, type RowMenuItem
@@ -156,6 +206,9 @@ import KeyAppCell from './KeyAppCell.vue'
 import { getOwnKeyApps } from '@/api/teamKeys'
 import KeyFormDrawer from './KeyFormDrawer.vue'
 import KeyTabs from './KeyTabs.vue'
+import MyLimitsStrip from './MyLimitsStrip.vue'
+import UserLimitsDrawer from './UserLimitsDrawer.vue'
+import { computeStaticKeyCaps, formatUserTokens, formatWindowUnitUser } from './limitsBottleneck'
 import { ensurePlanNames } from '@/composables/planNames'
 
 // A key or a call on a plan's group is named by its plan (订阅计费 · Pro).
@@ -182,6 +235,71 @@ function setApp(id: number, name: string): void {
   else next.delete(id)
   apps.value = next
 }
+const myLimits = ref<MyLimitsResponse | null>(null)
+const stripLoading = ref(false)
+const ownBalance = ref<number | null>(null)
+const todaySpent = ref<number | null>(null)
+const activeSubCount = ref(0)
+
+async function loadStrip(): Promise<void> {
+  stripLoading.value = true
+  try {
+    const [lim, acc, stats, subs] = await Promise.allSettled([getMyLimits(), ownAccount(), getDashboardStats(), subscriptionSummary()])
+    if (lim.status === 'fulfilled') myLimits.value = lim.value
+    if (acc.status === 'fulfilled') ownBalance.value = acc.value.balance
+    if (stats.status === 'fulfilled') todaySpent.value = stats.value.today_actual_cost ?? stats.value.today_cost
+    if (subs.status === 'fulfilled') activeSubCount.value = subs.value.active_count ?? 0
+  } finally {
+    stripLoading.value = false
+  }
+}
+void loadStrip()
+
+const keySummaryMap = computed(() => {
+  const map = new Map<number, MyKeyLimitSummary>()
+  for (const k of myLimits.value?.keys ?? []) map.set(k.api_key_id, k)
+  return map
+})
+
+function keyCapOf(keyId: number) {
+  const summary = keySummaryMap.value.get(keyId)
+  return summary ? computeStaticKeyCaps(summary) : null
+}
+
+function keyCapLine(keyId: number): string {
+  const cap = keyCapOf(keyId)
+  if (!cap) return '-'
+  const conc = cap.effectiveConc && cap.effectiveConc > 0
+    ? t('limitsView.userCol.concCount', { n: cap.effectiveConc })
+    : t('limitsView.userCol.unlimitedConc')
+  const req = cap.shortestReq
+    ? `${cap.shortestReq.limit} ${formatWindowUnitUser(cap.shortestReq.window_seconds, false)}`
+    : t('limitsView.userCol.unlimitedRate')
+  return `${conc} · ${req}`
+}
+
+function keyCapSub(keyId: number): string {
+  const summary = keySummaryMap.value.get(keyId)
+  const cap = keyCapOf(keyId)
+  if (!cap) return ''
+  const tok = cap.shortestTok
+    ? `${formatUserTokens(cap.shortestTok.limit)} ${formatWindowUnitUser(cap.shortestTok.window_seconds, true)}`
+    : t('limitsView.userCol.tokenUnlimited')
+  return summary?.active_schedule_name ? `${tok} · ${t('limitsView.userCol.peakHint')}` : tok
+}
+
+const limitsDrawer = reactive<{ open: boolean; mode: 'key' | 'account'; keyId: number | null }>({ open: false, mode: 'key', keyId: null })
+function openAccountLimits(): void {
+  limitsDrawer.mode = 'account'
+  limitsDrawer.keyId = null
+  limitsDrawer.open = true
+}
+function openKeyLimits(keyId: number): void {
+  limitsDrawer.mode = 'key'
+  limitsDrawer.keyId = keyId
+  limitsDrawer.open = true
+}
+
 const noGroups = computed(() => !groups.loading.value && !groups.error.value && (groups.data.value?.length ?? 0) === 0)
 const canCreate = computed(() => !groups.loading.value && !groups.error.value && (groups.data.value?.length ?? 0) > 0)
 const createHint = computed(() => (noGroups.value ? t('keys.noGroupHint') : groups.error.value ? t('keys.groupsFailedHint') : undefined))
@@ -224,6 +342,7 @@ const columns = computed<Column[]>(() => [
   { key: 'group', label: t('keys.col.group'), sortable: true },
   { key: 'status', label: t('keys.col.status'), sortable: true },
   { key: 'usage', label: t('keys.col.usage') },
+  { key: 'rate_limits', label: t('limitsView.userCol.rateLimits') },
   { key: 'expires_at', label: t('keys.col.expiresAt'), sortable: true },
   { key: 'last_used_at', label: t('keys.col.lastUsedAt'), sortable: true },
   { key: 'created_at', label: t('keys.col.createdAt'), sortable: true },
@@ -305,6 +424,7 @@ function onSaved(key: ApiKey, wasCreated: boolean) {
   drawerOpen.value = false
   if (wasCreated) created.value = key
   void list.reload()
+  void loadStrip()
 }
 
 const createdItems = computed<KeyValueItem[]>(() => [

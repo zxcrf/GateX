@@ -55,7 +55,7 @@
       </p>
 
       <div class="gx-form-item grid grid-cols-1 gap-x-4 gap-y-6 sm:grid-cols-2">
-        <GxInput id="limits-concurrency" v-model="form.concurrency" inputmode="numeric" :label="t('limits.concurrency')" :placeholder="base.concurrency > 0 ? undefined : t('limits.unlimited')" :hint="base.concurrency > 0 ? t('limits.concurrencyQosHint') : `${t('limits.concurrencyUnlimitedHint')}；${t('limits.concurrencyQosHint')}`" :error="errors.concurrency" autocomplete="off" />
+        <GxInput id="limits-concurrency" v-model="form.concurrency" inputmode="numeric" :label="t('limits.concurrency')" :placeholder="base.concurrency > 0 ? undefined : t('limits.unlimited')" :hint="concurrencyHint" :error="errors.concurrency" autocomplete="off" />
         <GxInput id="limits-rpm" v-model="form.rpm" inputmode="numeric" :label="t('limits.rpm')" :hint="t('limits.rpmHint')" :error="errors.rpm" autocomplete="off" />
       </div>
 
@@ -146,6 +146,7 @@ import {
 import type { MemberView } from '@/api/types'
 import { GxAlert, GxButton, GxConfirmDialog, GxInput, GxModal, GxSelect, GxSkeleton, GxTag, useToast } from '@/components/base'
 import { formatMoney } from '@/components/house'
+import { useSessionStore } from '@/stores/session'
 
 /**
  * Edit one member's limits: concurrency, requests per minute, and the cost quota per platform.
@@ -182,6 +183,14 @@ const props = defineProps<{
 const emit = defineEmits<{ (e: 'close'): void; (e: 'saved', m: MemberLimits): void; (e: 'changed', m: MemberLimits): void }>()
 const { t } = useI18n()
 const toast = useToast()
+const session = useSessionStore()
+const concurrencyHint = computed(() => {
+  if (!base.value) return undefined
+  if (session.isPlatformAdmin) {
+    return base.value.concurrency > 0 ? t('limits.concurrencyQosHint') : `${t('limits.concurrencyUnlimitedHint')}；${t('limits.concurrencyQosHint')}`
+  }
+  return base.value.concurrency > 0 ? undefined : t('limits.concurrencyUnlimitedHint')
+})
 
 const picking = computed(() => !!props.memberships)
 const accounts = computed(() => (props.memberships ?? []).filter((m) => m.status !== 'removed'))
