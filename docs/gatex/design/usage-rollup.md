@@ -26,7 +26,7 @@
 
 - `task_macro`：`COALESCE(gatex_response_ids.task_macro, 'unlabelled')`；`unknown`（规则未命中）与 `unlabelled`（没有响应行）保持两个桶；
 - `api_key_id` / `model`：`NOT NULL DEFAULT 0` / `''`，NULL 落到 0 / 空串，grain 不出现 NULL（主键无法去重 NULL）；
-- `duration_sum_ms` / `duration_samples`：`latencySample` 行（stream、有首 token、输出 token 达到 TPOT 下限）的 `duration_ms` 之和与行数；
+- `duration_sum_ms` / `duration_samples`：`duration_ms > 0` 行的 `duration_ms` 之和与行数（与 `business_board.go` 的 `AvgDurationMs` / `DurationSampleCount` 完全一致——非流式或输出 token 未达 TPOT 下限的请求同样计入；`decode_*` 才是 `latencySample` 口径）；
 - 不固化 `dept` / `team_id`：保持 **SCD Type 1**，报表读当前成员关系（兼容 `gatex_0048` 成员迁移）。
 
 ### 2.2 分区与索引

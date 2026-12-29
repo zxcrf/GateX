@@ -225,8 +225,8 @@ func TestHourlyRollupMatchesTheRawReport(t *testing.T) {
 	_, err := f.db.Exec(`ALTER TABLE usage_logs ALTER COLUMN api_key_id DROP NOT NULL`)
 	require.NoError(t, err)
 
-	u1, u2 := f.user(), f.user()
-	k1, k2 := f.key(u1), f.key(u2)
+	u1, u2, u3 := f.user(), f.user(), f.user()
+	k1, k2, k3 := f.key(u1), f.key(u2), f.key(u3)
 	h := time.Date(2026, 3, 2, 10, 0, 0, 0, time.UTC)
 	f.insertRaw(raw{user: u1, key: k1, model: "m-a", request: "r1",
 		tokens: [4]int64{100, 20, 30, 40}, actual: "0.1234567891", total: "0.5",
@@ -239,13 +239,18 @@ func TestHourlyRollupMatchesTheRawReport(t *testing.T) {
 		stream: true, duration: ptr(500), at: h.Add(20 * time.Minute), macro: "unknown"})
 	f.insertRaw(raw{user: u2, keyNull: true, model: "",
 		tokens: [4]int64{7, 0, 0, 0}, actual: "0", total: "0", at: h.Add(40 * time.Minute)})
+	// Not a latency sample (not streamed, output below the TPOT floor) but a
+	// measured duration: the duration pair must still count it.
+	f.insertRaw(raw{user: u3, key: k3, model: "m-c",
+		tokens: [4]int64{1, 2, 0, 0}, actual: "0", total: "0",
+		duration: ptr(300), at: h.Add(45 * time.Minute)})
 
 	stats, err := f.st.RebuildHours(ctx, h, h.Add(2*time.Hour))
 	require.NoError(t, err)
-	require.EqualValues(t, 4, stats.Rows)
+	require.EqualValues(t, 5, stats.Rows)
 
 	rows := f.hours(h, h.Add(2*time.Hour))
-	require.Len(t, rows, 4)
+	require.Len(t, rows, 5)
 	byGrain := map[string]hourRow{}
 	for _, r := range rows {
 		byGrain[itoa(int(r.UserID))+"/"+itoa(int(r.APIKeyID))+"/"+r.Model+"/"+r.TaskMacro] = r
@@ -254,7 +259,8 @@ func TestHourlyRollupMatchesTheRawReport(t *testing.T) {
 	unlabelled := byGrain[itoa(int(u1))+"/"+itoa(int(k1))+"/m-a/unlabelled"]
 	unknown := byGrain[itoa(int(u2))+"/"+itoa(int(k2))+"/m-b/unknown"]
 	nullKey := byGrain[itoa(int(u2))+"/0//unlabelled"]
-	rows = []hourRow{software, unlabelled, unknown, nullKey}
+	shortCall := byGrain[itoa(int(u3))+"/"+itoa(int(k3))+"/m-c/unlabelled"]
+	rows = []hourRow{software, unlabelled, unknown, nullKey, shortCall}
 
 	require.Equal(t, int64(u1), rows[0].UserID)
 	require.Equal(t, int64(k1), rows[0].APIKeyID)
@@ -290,16 +296,39 @@ func TestHourlyRollupMatchesTheRawReport(t *testing.T) {
 	require.Equal(t, 500.0, rows[2].TTFTSumMs)
 	require.Zero(t, rows[2].DecodeMs, "no first token: no decode sample")
 	require.Equal(t, "0.2500000000", rows[2].AccountCost, "no stats cost: the total cost is the account cost")
+	require.Equal(t, int64(500), rows[2].DurationSum, "a duration is counted even without a decode sample")
+	require.Equal(t, int64(1), rows[2].DurationSamp)
 
 	// A NULL api_key_id and an empty model land on the 0 / '' grain.
 	require.Zero(t, rows[3].APIKeyID)
 	require.Equal(t, "", rows[3].Model)
 	require.Equal(t, int64(7), rows[3].Input)
+	require.Zero(t, rows[3].DurationSamp)
+
+	// A short non-streamed call: no TPOT sample, but its duration counts.
+	require.Zero(t, rows[4].DecodeMs)
+	require.Equal(t, int64(2), rows[4].Output)
+	require.Equal(t, int64(300), rows[4].DurationSum)
+	require.Equal(t, int64(1), rows[4].DurationSamp)
+
+	// The duration pair is the business board's own predicate
+	// (businessSummaryCurrent: FILTER (WHERE ul.duration_ms > 0)), so a row-by-row
+	// comparison of #180 cannot disagree with the summary.
+	var rawDurSum, rawDurSamples int64
+	require.NoError(t, f.db.QueryRow(`SELECT COALESCE(SUM(duration_ms::bigint) FILTER (WHERE duration_ms > 0), 0),
+  COUNT(*) FILTER (WHERE duration_ms > 0) FROM usage_logs WHERE created_at >= $1 AND created_at < $2`,
+		h, h.Add(2*time.Hour)).Scan(&rawDurSum, &rawDurSamples))
+	var rollDurSum, rollDurSamples int64
+	require.NoError(t, f.db.QueryRow(`SELECT COALESCE(SUM(duration_sum_ms), 0), COALESCE(SUM(duration_samples), 0)
+  FROM gatex_usage_hourly WHERE bucket_hour >= $1 AND bucket_hour < $2`,
+		h, h.Add(2*time.Hour)).Scan(&rollDurSum, &rollDurSamples))
+	require.Equal(t, rawDurSum, rollDurSum)
+	require.Equal(t, rawDurSamples, rollDurSamples)
 
 	// Coverage: one row per hour, the empty second hour included.
 	cov := f.coverage(rollup.GranularityHour, h, h.Add(2*time.Hour))
 	require.Len(t, cov, 2)
-	require.Equal(t, int64(4), cov[0].RowCount)
+	require.Equal(t, int64(5), cov[0].RowCount)
 	require.Zero(t, cov[1].RowCount)
 	require.Equal(t, "complete", cov[1].Status)
 }

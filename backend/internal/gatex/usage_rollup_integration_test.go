@@ -179,6 +179,60 @@ func TestUsageRollupMultiDayOutageUsesOneDailyWindowPerDay(t *testing.T) {
 	require.EqualValues(t, 24*3+10, e.scalar(`SELECT SUM(requests) FROM gatex_usage_hourly`))
 }
 
+// The daily reconcile re-reads yesterday's 24 hours from the raw tables before it
+// compacts: the hourly schedule never looks back into yesterday, so a call that
+// finished late (and the task label written with it) reaches both layers only
+// through this pass.
+func TestUsageRollupDailyReconcileAbsorbsLateData(t *testing.T) {
+	e := newRollupEnv(t)
+	ctx := context.Background()
+	yesterday := time.Date(2026, 3, 4, 0, 0, 0, 0, rollup.AsiaShanghai)
+	today := yesterday.AddDate(0, 0, 1)
+	// 00:20 the next day: yesterday's daily window closed 15 minutes ago.
+	now := today.Add(20 * time.Minute)
+	e.clk.Set(now)
+	e.traffic(yesterday, today)
+
+	// While the service ran, the hourly schedule covered the day up to 22:00. The
+	// 23:00 bucket is the known gap: its window only closes after midnight, when
+	// the hourly handler leaves it to the daily reconcile.
+	e.clk.Set(yesterday.Add(23*time.Hour + 30*time.Minute))
+	e.runHourlyWindows(yesterday, today.Add(-time.Hour), e.clk.Now())
+	require.EqualValues(t, 23, e.scalar(`SELECT COUNT(*) FROM gatex_usage_hourly`))
+
+	// A late call finishes at 23:40 and its label lands with it.
+	lateAt := yesterday.Add(23*time.Hour + 40*time.Minute)
+	_, err := e.db.Exec(`INSERT INTO usage_logs (user_id, api_key_id, account_id, model, request_id,
+  input_tokens, output_tokens, actual_cost, total_cost, created_at)
+VALUES ($1,$2,$3,'m-a','late-req',5,1,0.5,0.5,$4)`, e.user, e.key, e.acct, lateAt)
+	require.NoError(t, err)
+	_, err = e.db.Exec(`INSERT INTO gatex_response_ids (request_id, api_key_id, status_code, created_at, task_macro)
+VALUES ('late-req',$1,200,$2,'software')`, e.key, lateAt)
+	require.NoError(t, err)
+
+	e.clk.Set(now)
+	require.NoError(t, e.m.runUsageDailyReconcileAt(ctx, jobs.Window{Start: yesterday, End: today}, now))
+
+	// Both the hour bucket and the day bucket absorbed the late call and its label.
+	lastHour := yesterday.Add(23 * time.Hour).UTC()
+	require.EqualValues(t, 1, e.scalar(`SELECT requests FROM gatex_usage_hourly
+		WHERE bucket_hour = $1 AND task_macro = 'unlabelled'`, lastHour), "the on-time call stays unlabelled")
+	require.EqualValues(t, 1, e.scalar(`SELECT requests FROM gatex_usage_hourly
+		WHERE bucket_hour = $1 AND task_macro = 'software'`, lastHour))
+	require.EqualValues(t, 25, e.scalar(`SELECT SUM(requests) FROM gatex_usage_daily WHERE bucket_day = $1`, yesterday))
+	require.EqualValues(t, 1, e.scalar(`SELECT requests FROM gatex_usage_daily
+		WHERE bucket_day = $1 AND task_macro = 'software'`, yesterday))
+
+	// Both watermarks say the slice was re-read.
+	var hourReconciled, dayReconciled bool
+	require.NoError(t, e.db.QueryRow(`SELECT reconciled_at IS NOT NULL FROM gatex_usage_rollup_coverage
+		WHERE granularity='hour' AND bucket_start = $1`, lastHour).Scan(&hourReconciled))
+	require.True(t, hourReconciled, "the hour watermark records the calibration")
+	require.NoError(t, e.db.QueryRow(`SELECT reconciled_at IS NOT NULL FROM gatex_usage_rollup_coverage
+		WHERE granularity='day' AND bucket_start = $1`, yesterday).Scan(&dayReconciled))
+	require.True(t, dayReconciled)
+}
+
 // Case C: a cold start over ten days of raw history, two replicas booting at
 // once, then a restart. Exactly one claim, the history enqueued once newest
 // first, the deployment morning rebuilt directly.

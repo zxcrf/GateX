@@ -84,7 +84,7 @@ COMMENT ON COLUMN gatex_usage_hourly.task_macro IS 'tasktag macro, or unlabelled
 COMMENT ON COLUMN gatex_usage_hourly.account_cost IS
   'SUM(COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1)), as the dashboard model stats read it.';
 COMMENT ON COLUMN gatex_usage_hourly.duration_sum_ms IS
-  'SUM(duration_ms) over latencySample rows (stream, first token, >= TPOT minimum output).';
+  'SUM(duration_ms) over the rows with duration_ms > 0 (the business board''s AvgDurationMs).';
 
 -- ---------------------------------------------------------------------------
 -- Daily: one closed Asia/Shanghai calendar day per row group (< today only).

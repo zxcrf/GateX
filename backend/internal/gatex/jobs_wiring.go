@@ -252,6 +252,26 @@ func (m *Module) runUsageDailyReconcileAt(ctx context.Context, win jobs.Window, 
 	if !ok {
 		return nil
 	}
+	// Calibrate the 24 hours from the raw table first. The hourly schedule never
+	// re-reads yesterday (its lookback is clamped to today's midnight), so a row
+	// that landed after its hour was last rebuilt would otherwise stay missing
+	// from both layers.
+	hours, err := m.Rollup.RebuildHours(ctx, start, end)
+	switch {
+	case err == nil:
+		if hours.BeforeSum != hours.AfterSum {
+			m.log.Warn("gatex usage rollup: the reconcile changed the hour totals",
+				"day", start.Format("2006-01-02"),
+				"requests_before", hours.BeforeSum, "requests_after", hours.AfterSum)
+		}
+	case errors.Is(err, rollup.ErrBeforeRetention):
+		// The raw tables no longer reach that far back: compact what the hourly
+		// table still holds, and let CompactDays mark the coverage partial.
+		m.log.Warn("gatex usage rollup: day is before the raw retention floor; calibrating from the hours that are left",
+			"start", start.Format(time.RFC3339), "error", err)
+	default:
+		return err
+	}
 	stats, err := m.Rollup.CompactDays(ctx, start, end)
 	if err != nil {
 		if errors.Is(err, rollup.ErrBeforeRetention) {
@@ -265,7 +285,7 @@ func (m *Module) runUsageDailyReconcileAt(ctx context.Context, win jobs.Window, 
 		return err
 	}
 	if stats.BeforeSum != stats.AfterSum {
-		m.log.Warn("gatex usage rollup: the reconcile changed the hour totals",
+		m.log.Warn("gatex usage rollup: the reconcile changed the day totals",
 			"day", start.Format("2006-01-02"),
 			"requests_before", stats.BeforeSum, "requests_after", stats.AfterSum)
 	}

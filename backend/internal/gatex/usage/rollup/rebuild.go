@@ -15,6 +15,12 @@ import (
 // task macro. They reuse the report's own predicates (usage.Rollup*) so the
 // summary can never define a token, a latency sample or a cost differently from
 // the raw report.
+//
+// The duration pair is the one exception to "reuse a usage.Rollup* fragment":
+// the report's AvgDurationMs / DurationSampleCount (business_board.go,
+// businessSummaryCurrent) filter on `duration_ms > 0`, not on the TPOT latency
+// sample, so a non-streamed call or one below the TPOT output floor still counts
+// its duration. #180 compares the summary with that read row by row.
 var rawAggregateExprs = `COUNT(*) AS requests,
   COALESCE(SUM(ul.input_tokens), 0) AS input_tokens,
   COALESCE(SUM(ul.cache_creation_tokens), 0) AS cache_creation_tokens,
@@ -29,8 +35,8 @@ var rawAggregateExprs = `COUNT(*) AS requests,
   COALESCE(SUM(` + usage.RollupCensoredTTFT + `), 0) AS ttft_sum_ms,
   COUNT(` + usage.RollupCensoredTTFT + `) AS ttft_samples,
   COUNT(*) FILTER (WHERE ` + usage.RollupTTFTCensoredRow + `) AS ttft_censored,
-  COALESCE(SUM(ul.duration_ms) FILTER (WHERE ` + usage.RollupLatencySample + `), 0) AS duration_sum_ms,
-  COUNT(*) FILTER (WHERE ` + usage.RollupLatencySample + `) AS duration_samples`
+  COALESCE(SUM(ul.duration_ms::bigint) FILTER (WHERE ul.duration_ms > 0), 0) AS duration_sum_ms,
+  COUNT(*) FILTER (WHERE ul.duration_ms > 0) AS duration_samples`
 
 // hourKeyColumns is the grain of the hourly table.
 const hourKeyColumns = "bucket_hour, user_id, api_key_id, model, task_macro"
