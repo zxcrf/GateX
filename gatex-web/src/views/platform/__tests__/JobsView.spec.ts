@@ -73,6 +73,11 @@ describe('JobsView 默认状态', () => {
     expect($('[data-test=jobs-dead-chip]')!.textContent!.trim()).toBe('3 死信')
     expect(document.body.textContent).toContain('保留策略：completed 7d · discarded 30d · cancelled 24h（由后端配置）')
     expect($('[data-test=jobs-updated-at]')!.textContent).toMatch(/\d{2}:\d{2}/)
+    // 顶栏是带文字的入口：日志清理设置直达 + 分工说明，不再是裸 [ i ] 图标。
+    const settings = $('[data-test=jobs-settings-link]') as HTMLAnchorElement
+    expect(settings.getAttribute('href')).toBe('/platform/settings')
+    expect(settings.textContent!.trim()).toBe('前往日志清理设置')
+    expect($('[data-test=jobs-info]')!.textContent!.trim()).toBe('分工说明')
   })
 
   it('opens straight on the journal tab when the URL says ?tab=jobs', async () => {
@@ -134,6 +139,12 @@ describe('JobsView 作业明细', () => {
   it('shows the aggregate chip counts until a filter narrows the journal, and writes the filter into the URL', async () => {
     const { router } = await mount('/platform/jobs?tab=jobs')
     await waitFor(() => jobRows().length === 20)
+    // 筛选区是上下两行：状态芯片一行，其余筛选控件另起一行并左对齐。
+    const chips = $('[data-test=jobs-state-chips]')!
+    const controls = $('[data-test=jobs-filter-controls]')!
+    expect(chips.parentElement).toBe(controls.parentElement)
+    expect(controls.previousElementSibling).toBe(chips)
+    expect(controls.className).not.toContain('justify-end')
     expect($$('[data-test=jobs-chip-count]')).toHaveLength(7)
     expect($('[data-test=jobs-chip-all]')!.textContent).toContain('1604')
 
@@ -374,7 +385,8 @@ describe('JobsView 降级与暂停', () => {
     click(bulkhead('catchup').querySelector('[data-test=jobs-bulkhead-toggle]')!)
     await waitFor(() => !!$('[data-test=jobs-pause-affected]'))
     expect($('[data-test=jobs-pause-affected]')!.textContent).toContain(HEALTHY)
-    expect($('.modal-content')!.textContent).toContain('受影响调度（1 个）')
+    // 计数只出现一次（在正文里），列表不再重复同一句。
+    expect(($('.modal-content')!.textContent!.match(/受影响调度/g) ?? []).length).toBe(1)
     expect($('[data-test=jobs-pause-danger]')).toBeNull()
     click([...$('.modal-content')!.querySelectorAll('button')].find((b) => b.textContent!.trim() === '取消')!)
     await waitFor(() => !$('.modal-content'))

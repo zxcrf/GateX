@@ -2,8 +2,14 @@
   <Page>
     <PageHeader>
       <template #actions>
-        <GxButton :aria-label="t('jobs.introTitle')" :title="t('jobs.introTitle')" data-test="jobs-info" @click="infoOpen = true">
+        <!-- 有文字的入口，避免与标题旁的 ⓘ 说明重影：分工说明 + 日志清理设置直达。 -->
+        <RouterLink to="/platform/settings" class="gx-btn gx-btn-default gx-btn-md gap-1.5" data-test="jobs-settings-link">
+          <GxIcon name="gear" size="14px" />
+          <span>{{ t('jobs.openSettings') }}</span>
+        </RouterLink>
+        <GxButton data-test="jobs-info" @click="infoOpen = true">
           <template #icon><GxIcon name="infoCircle" /></template>
+          {{ t('jobs.scopeButton') }}
         </GxButton>
         <div class="jobs-refresh-pill" data-test="jobs-refresh-group">
           <button
@@ -141,9 +147,6 @@
     <GxModal :show="infoOpen" :title="t('jobs.introTitle')" @close="infoOpen = false">
       <div class="space-y-3 text-body text-ink-600" data-test="jobs-info-dialog">
         <p>{{ t('jobs.intro') }}</p>
-        <RouterLink to="/platform/settings" class="gx-link text-caption" data-test="jobs-settings-link">
-          {{ t('jobs.openSettings') }}
-        </RouterLink>
       </div>
     </GxModal>
 
@@ -190,7 +193,6 @@
       <div v-if="pauseTarget" class="space-y-2">
         <GxAlert v-if="pauseTarget.name === 'default'" type="error" data-test="jobs-pause-danger">{{ t('jobs.bulkheadPauseDanger') }}</GxAlert>
         <div v-if="affectedOf(pauseTarget).length" class="space-y-1" data-test="jobs-pause-affected">
-          <span class="text-caption text-fg-muted">{{ t('jobs.bulkheadAffected', { n: affectedOf(pauseTarget).length }) }}</span>
           <ul class="space-y-0.5">
             <li v-for="id in affectedOf(pauseTarget)" :key="id" class="font-mono text-caption text-fg">{{ id }}</li>
           </ul>

@@ -1,6 +1,6 @@
 <template>
   <div class="space-y-3" data-test="jobs-tab">
-    <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
+    <div class="space-y-2" data-test="jobs-filters">
       <div class="flex flex-wrap items-center gap-1.5" role="group" :aria-label="t('jobs.filterState')" data-test="jobs-state-chips">
         <button
           v-for="chip in STATE_CHIPS"
@@ -17,7 +17,7 @@
         </button>
       </div>
 
-      <div class="flex flex-1 flex-wrap items-center justify-end gap-1.5">
+      <div class="flex flex-wrap items-center gap-1.5" data-test="jobs-filter-controls">
         <div class="w-36">
           <GxSelect
             :model-value="filters.queue"

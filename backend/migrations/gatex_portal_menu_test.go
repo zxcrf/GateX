@@ -60,9 +60,9 @@ func TestPortalMenuMigrationSeedsEverything(t *testing.T) {
 	require.NoError(t, err)
 	raw0046, err := FS.ReadFile("gatex_0046_portal_menu_business_board.sql")
 	require.NoError(t, err)
-	raw0051, err := FS.ReadFile("gatex_0051_portal_menu_jobs.sql")
+	raw0052, err := FS.ReadFile("gatex_0052_portal_menu_jobs.sql")
 	require.NoError(t, err)
-	seedSQL := sql + "\n" + string(raw0036) + "\n" + string(raw0039) + "\n" + string(raw0040) + "\n" + string(raw0041) + "\n" + string(raw0046) + "\n" + string(raw0051)
+	seedSQL := sql + "\n" + string(raw0036) + "\n" + string(raw0039) + "\n" + string(raw0040) + "\n" + string(raw0041) + "\n" + string(raw0046) + "\n" + string(raw0052)
 
 	statements := strings.Split(seedSQL, "ON CONFLICT (key) DO NOTHING")
 	requireSeed := func(key, icon string) {
@@ -173,7 +173,7 @@ func TestAddPlaygroundMenuMigration(t *testing.T) {
 }
 
 func TestPortalMenuJobsMigration(t *testing.T) {
-	raw, err := FS.ReadFile("gatex_0051_portal_menu_jobs.sql")
+	raw, err := FS.ReadFile("gatex_0052_portal_menu_jobs.sql")
 	require.NoError(t, err)
 	sql := string(raw)
 	for _, fragment := range []string{

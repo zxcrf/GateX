@@ -154,7 +154,7 @@ const columns = computed<Column[]>(() => [
   { key: 'status', label: t('jobs.scheduleState') },
   { key: 'cadence', label: t('jobs.scheduleCadence') },
   { key: 'watermark', label: t('jobs.scheduleWatermark') },
-  { key: 'history', label: t('jobs.scheduleHistory') },
+  { key: 'history', label: t('jobs.scheduleHistory'), width: 168 },
   { key: 'actions', label: t('jobs.scheduleActions'), width: 300 }
 ])
 

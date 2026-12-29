@@ -43,7 +43,34 @@
 
       <div>
         <span class="text-body font-medium text-fg">{{ t('jobs.detailWindow') }}</span>
-        <pre v-if="windowJson" class="mt-1 overflow-auto rounded border border-border bg-surface-2 p-2.5 font-mono text-caption text-fg" data-test="jobs-detail-window">{{ windowJson }}</pre>
+        <div
+          v-if="job.window"
+          class="mt-1 rounded border border-border bg-surface-2 p-3"
+          data-test="jobs-detail-window"
+        >
+          <dl class="grid grid-cols-1 gap-2.5 text-caption sm:grid-cols-2">
+            <div>
+              <dt class="text-fg-muted">{{ t('jobs.detailWindowSchedule') }}</dt>
+              <dd class="font-mono text-fg">{{ job.window.schedule_id }}</dd>
+            </div>
+            <div>
+              <dt class="text-fg-muted">{{ t('jobs.detailWindowKind') }}</dt>
+              <dd class="font-mono text-fg">{{ job.window.job_kind }}</dd>
+            </div>
+            <div>
+              <dt class="text-fg-muted">{{ t('jobs.detailWindowStart') }}</dt>
+              <dd class="font-mono tabular-nums text-fg">{{ formatDateTime(job.window.start) }}</dd>
+            </div>
+            <div>
+              <dt class="text-fg-muted">{{ t('jobs.detailWindowEnd') }}</dt>
+              <dd class="font-mono tabular-nums text-fg">{{ formatDateTime(job.window.end) }}</dd>
+            </div>
+            <div>
+              <dt class="text-fg-muted">{{ t('jobs.detailWindowTrigger') }}</dt>
+              <dd class="text-fg">{{ job.window.manual ? t('jobs.detailWindowManual') : t('jobs.detailWindowAuto') }}</dd>
+            </div>
+          </dl>
+        </div>
         <p v-else class="mt-1 rounded border border-border p-2.5 text-caption text-fg-muted" data-test="jobs-detail-no-window">
           {{ t('jobs.detailWindowNone') }}
         </p>
@@ -136,12 +163,6 @@ const cancellable = computed(
 )
 const isCancelling = computed(() => cancelling.value || (props.job?.state as string | undefined) === 'cancelling')
 const isPoison = computed(() => !!props.job && props.job.state === 'discarded' && props.job.attempt >= props.job.max_attempts)
-
-const windowJson = computed(() => {
-  const w = props.job?.window
-  if (!w) return ''
-  return JSON.stringify({ schedule_id: w.schedule_id, window_start: w.start, window_end: w.end, manual: w.manual }, null, 2)
-})
 
 interface ErrorEntry {
   attempt: number
