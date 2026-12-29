@@ -54,6 +54,8 @@
               vector-effect="non-scaling-stroke"
               :data-test="`chart-path-${s.key}`"
             />
+            <!-- One point is not a line: draw it, so a one-day window does not read as an empty chart. -->
+            <circle v-if="s.cs.length === 1" :cx="s.cs[0].x" :cy="s.cs[0].y" r="4" :class="colour(s, i).fill" :data-test="`chart-dot-${s.key}`" />
           </template>
         </svg>
         <!-- the cursor at the active position -->
@@ -61,7 +63,7 @@
         <!-- A column per x position, centred on its point: hovering or touching it names the time and every series' value there.
              Past DENSE positions (a day by the minute) one band finds the position under the pointer instead. -->
         <div class="absolute inset-0" aria-hidden="true">
-          <span v-if="dense" class="absolute inset-0" data-test="chart-hover-band" @mousemove="pointAt" @click="pointAt"></span>
+          <span v-if="dense" class="absolute inset-0" data-test="chart-hover-band" @mousemove="pointAt" @click="pickAt"></span>
           <template v-else>
             <span
               v-for="(_label, i) in labels"
@@ -71,7 +73,7 @@
               :title="hoverText(i)"
               data-test="chart-hover"
               @mouseenter="active = i"
-              @click="active = i"
+              @click="select(i)"
             ></span>
           </template>
         </div>
@@ -113,6 +115,8 @@
       <line v-for="g in grid" :key="g" x1="0" :x2="W" :y1="g" :y2="g" stroke="var(--border)" stroke-width="1" stroke-dasharray="2 4" vector-effect="non-scaling-stroke" />
       <path v-if="area && cs.length > 1" :d="shape.area" :class="[one.fill, 'opacity-10']" data-test="chart-area" />
       <path v-if="cs.length > 1" :d="shape.line" fill="none" :class="one.stroke" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke" data-test="chart-line-path" />
+      <!-- One point is not a line: draw it, so a one-day window does not read as an empty chart. -->
+      <circle v-if="cs.length === 1" :cx="cs[0].x" :cy="cs[0].y" r="4" :class="one.fill" data-test="chart-line-dot" />
     </svg>
     <!-- Dots are HTML so they stay round while the SVG stretches; shown on hover (recharts activeDot). -->
     <div class="pointer-events-none relative -mt-[var(--h)]" :style="{ '--h': `${height}px`, height: `${height}px` }" aria-hidden="true">
@@ -158,6 +162,20 @@ const props = withDefaults(
   }>(),
   { points: () => [], series: undefined, area: false, tone: undefined, height: 160, ariaLabel: undefined, formatValue: undefined, formatTick: undefined }
 )
+
+/**
+ * A click on a position of the multi-series chart (`select`, the index into the first series' points), so a page can
+ * drill into what that position stands for. A one-series chart is a picture of one value per slot and emits nothing.
+ */
+const emit = defineEmits<{ (e: 'select', index: number): void }>()
+function select(index: number): void {
+  active.value = index
+  emit('select', index)
+}
+function pickAt(e: MouseEvent): void {
+  pointAt(e)
+  if (active.value !== null) select(active.value)
+}
 
 const { t } = useI18n()
 const W = 600

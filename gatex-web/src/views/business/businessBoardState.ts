@@ -1,17 +1,17 @@
 /**
- * The state of 业务用量看板 and everything it computes (docs/gatex/design/business-token-board.md §3, §6, §8.2): the
- * address it lives in, the request a period asks for, the 环比 sentence of a running or a finished period, the masked
- * names, the availability that leaves client errors out, the purely factual 速览 sentences and the CSV of the three
- * rankings. No Vue here: the page's components call these plain functions, and they are what the unit test checks.
+ * The state of 运营报表 and what it computes (docs/gatex/design/business-token-board.md §3, §6, §8.2): the address it
+ * lives in, the request a period asks for, the 环比 sentence of a running or a finished period, the availability that
+ * leaves client errors out, the purely factual 速览 sentences and the small formatters of the new metrics (ISL / OSL,
+ * TTFT, output throughput, price per million). No Vue here: the page's components call these plain functions, and they
+ * are what the unit test checks.
  *
  * Figures are null rather than 0 where the server could not divide (no staffed member, no input token, no sample): the
- * page shows `—`, and so does every sentence and cell written here.
+ * page shows `—`, and so does every sentence written here.
  */
-import type { BusinessActivity, BusinessRankings, BusinessRankingsQuery, BusinessScope, BusinessSummary, BusinessWindowParams } from '@/api/businessBoard'
+import type { BusinessActivity, BusinessScope, BusinessSummary, BusinessWindowParams } from '@/api/businessBoard'
 import type { ErrorClass } from '@/api/dashboardAdmin'
 import { formatCompact, formatHitRate, formatNumber } from '@/components/house/format'
 import copy from '@/i18n/businessBoard-zh-CN'
-import { csvText } from '@/utils/exportFile'
 import { dayText } from '@/utils/zoned'
 
 /** What a figure that could not be computed is shown as (§6.3: never `0%`, `100%`, `0:00`). */
@@ -21,14 +21,6 @@ export const BOARD_MAX_DAYS = 93
 
 export const BOARD_PERIODS = ['month', 'week', 'custom'] as const
 export type BoardPeriod = (typeof BOARD_PERIODS)[number]
-export const BOARD_TABS = ['dept', 'key', 'user', 'pivot'] as const
-export type BoardTab = (typeof BOARD_TABS)[number]
-export const BOARD_DEPT_SORTS = ['tokens', 'low_penetration'] as const
-export type BoardDeptSort = (typeof BOARD_DEPT_SORTS)[number]
-export const BOARD_KEY_MODES = ['key', 'app'] as const
-export type BoardKeyMode = (typeof BOARD_KEY_MODES)[number]
-export const BOARD_SCALES = ['sqrt', 'linear'] as const
-export type BoardScale = (typeof BOARD_SCALES)[number]
 export type BoardScope = 'platform' | 'team'
 
 /** The four periods the picker offers; `custom` is the two date fields. */
@@ -37,9 +29,9 @@ export type BoardPreset = 'mtd' | 'lastMonth' | 'wtd' | 'custom'
 /**
  * The page as it lives in the address, so a reload or a shared link replays it:
  *   scope=platform|team  team=<id>  subtree=0  period=month|week|custom  date=YYYY-MM-DD
- *   start=YYYY-MM-DD  end=YYYY-MM-DD  tab=dept|key|user  dept_sort=tokens|low_penetration
- *   key_mode=key|app  scale=sqrt|linear  mask=1
+ *   start=YYYY-MM-DD  end=YYYY-MM-DD  day=YYYY-MM-DD
  * A custom window's `start` and `end` are DAYS, both included: the server reads the half-open `[start, end + 1 day)`.
+ * `day` is the day a trend chart was clicked on: the pivot reads that day alone (§168 联动下钻).
  */
 export interface BoardState {
   scope: BoardScope
@@ -53,12 +45,8 @@ export interface BoardState {
   start: string
   /** The last day of a custom window, included. */
   end: string
-  tab: BoardTab
-  deptSort: BoardDeptSort
-  keyMode: BoardKeyMode
-  scale: BoardScale
-  /** 姓名脱敏: the page and the CSV show masked names. */
-  mask: boolean
+  /** The day the pivot is narrowed to by a trend click (`''`: the whole window). */
+  day: string
 }
 
 type Query = Record<string, unknown>
@@ -104,11 +92,7 @@ export function readBoardState(q: Query, opts: { platform: boolean; ownTeam: num
     date,
     start,
     end,
-    tab: oneOf(BOARD_TABS, first(q.tab), 'dept'),
-    deptSort: oneOf(BOARD_DEPT_SORTS, first(q.dept_sort), 'tokens'),
-    keyMode: oneOf(BOARD_KEY_MODES, first(q.key_mode), 'key'),
-    scale: oneOf(BOARD_SCALES, first(q.scale), 'sqrt'),
-    mask: ['1', 'true'].includes(first(q.mask))
+    day: DATE.test(first(q.day)) ? first(q.day) : ''
   }
 }
 
@@ -127,20 +111,18 @@ export function writeBoardState(s: BoardState): Record<string, string> {
   } else {
     q.date = s.date
   }
-  if (s.tab !== 'dept') q.tab = s.tab
-  if (s.deptSort !== 'tokens') q.dept_sort = s.deptSort
-  if (s.keyMode !== 'key') q.key_mode = s.keyMode
-  if (s.scale !== 'sqrt') q.scale = s.scale
-  if (s.mask) q.mask = '1'
+  if (s.day) q.day = s.day
   return q
 }
 
 /** The state a preset opens on: 本月至今 and 上月 are calendar months anchored on a day, 本周至今 a calendar week. */
 export function applyPreset(s: BoardState, preset: BoardPreset, today: string): BoardState {
-  if (preset === 'mtd') return { ...s, period: 'month', date: today }
-  if (preset === 'lastMonth') return { ...s, period: 'month', date: firstOfPreviousMonth(today) }
-  if (preset === 'wtd') return { ...s, period: 'week', date: today }
-  return { ...s, period: 'custom', start: firstOfMonth(today), end: today }
+  // A new window is a new question: the day of a previous chart click would silently narrow it.
+  const base = { ...s, day: '' }
+  if (preset === 'mtd') return { ...base, period: 'month', date: today }
+  if (preset === 'lastMonth') return { ...base, period: 'month', date: firstOfPreviousMonth(today) }
+  if (preset === 'wtd') return { ...base, period: 'week', date: today }
+  return { ...base, period: 'custom', start: firstOfMonth(today), end: today }
 }
 
 /** Which preset a state is on, or null when it is a period of its own (an old month, a week that is not this one). */
@@ -177,38 +159,6 @@ export function scopeOf(s: BoardState): BusinessScope {
   return s.scope === 'platform' ? { platform: true } : { platform: false, teamId: s.team, subtree: s.subtree }
 }
 
-/** The rankings' own query a state asks with (the limits and the search box belong to the panels). */
-export function rankingsQuery(s: Pick<BoardState, 'deptSort' | 'keyMode'>): BusinessRankingsQuery {
-  return { dept_sort: s.deptSort, key_mode: s.keyMode }
-}
-
-/**
- * 姓名脱敏: the first and the last character stay, the rest becomes `*`; a name of one or two characters keeps its first
- * one and a `*`. The page and the exported CSV both go through this, so a name is never masked in only one of them.
- */
-export function maskDisplayName(name: string, enabled: boolean): string {
-  const text = String(name ?? '')
-  if (!enabled || text.length === 0) return text
-  // A nameless account falls back to its address (the server fills display_name with it): mask it as an address, so the
-  // domain stays and the hint "邮箱保留域名" holds.
-  if (text.includes('@')) return maskEmail(text, true)
-  const chars = [...text]
-  if (chars.length <= 2) return `${chars[0]}*`
-  return `${chars[0]}${'*'.repeat(chars.length - 2)}${chars[chars.length - 1]}`
-}
-
-/**
- * 邮箱脱敏: the local part follows the same first-and-last rule as a name, the `@domain` is kept (`z**g@example.com`), so a
- * reader still sees the domain while the address no longer names the person. Empty stays empty (the page then writes `—`).
- */
-export function maskEmail(email: string, enabled: boolean): string {
-  const text = String(email ?? '')
-  if (!enabled || text === '') return text
-  const at = text.lastIndexOf('@')
-  if (at <= 0) return maskDisplayName(text, true)
-  return `${maskDisplayName(text.slice(0, at), true)}${text.slice(at)}`
-}
-
 export type BoardCompareDirection = 'up' | 'down' | 'flat'
 
 export interface BoardCompare {
@@ -226,8 +176,9 @@ export function compareLabel(period: BoardPeriod, isPartial: boolean): string {
   return copy.compare.custom
 }
 
-export function compareOf(now: number, prev: number, period: BoardPeriod, isPartial: boolean): BoardCompare {
+export function compareOf(now: number | null | undefined, prev: number | null | undefined, period: BoardPeriod, isPartial: boolean): BoardCompare {
   const label = compareLabel(period, isPartial)
+  if (now === null || now === undefined || prev === null || prev === undefined) return { label, percent: null, direction: null }
   if (!(prev > 0) || !Number.isFinite(now)) return { label, percent: null, direction: null }
   const raw = ((now - prev) / prev) * 100
   return { label, percent: Math.round(raw * 10) / 10, direction: raw > 0 ? 'up' : raw < 0 ? 'down' : 'flat' }
@@ -271,44 +222,65 @@ const fill = (template: string, vars: Record<string, string | number>): string =
 /** A 0..1 share or rate as the page writes it (one decimal, `—` when it could not be computed). */
 const ratioText = (v: number | null | undefined): string => (v === null || v === undefined || !Number.isFinite(v) ? DASH : formatHitRate(v * 100))
 
-/** The signed one-decimal percent of a 环比, `—` when there is no previous figure. */
+/** A signed one-decimal percent of a 环比, `—` when there is no previous figure. */
 function changeText(c: BoardCompare): string {
   if (c.percent === null) return DASH
   const sign = c.percent > 0 ? '+' : c.percent < 0 ? '-' : ''
   return `${sign}${Math.abs(c.percent).toFixed(1)}%`
 }
 
-const hourText = (h: number | null | undefined): string => (h === null || h === undefined || !Number.isFinite(h) ? DASH : `${String(h).padStart(2, '0')}:00`)
+/** A latency: `780 ms` under a second, `1.92 s` above it (§6.2's own unit, never a bare number). */
+export function msText(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined || !Number.isFinite(ms)) return DASH
+  return ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${Math.round(ms)} ms`
+}
+
+/** Tokens per request (ISL / OSL), through the page's K/M scaling. */
+export const tokenText = (v: number | null | undefined): string => (v === null || v === undefined || !Number.isFinite(v) ? DASH : formatCompact(v))
+
+/** Output throughput, tokens per second of decoding. */
+export const tpsText = (v: number | null | undefined): string => (v === null || v === undefined || !Number.isFinite(v) ? DASH : `${v.toFixed(1)} tok/s`)
+
+/** The mean price of a million tokens (§3.8: only written when money is on). */
+export const perMillionText = (v: number | null | undefined): string =>
+  v === null || v === undefined || !Number.isFinite(v) ? DASH : `¥${v.toFixed(2)}/M`
 
 export interface BriefingInput {
   summary: BusinessSummary
   /** Absent or failed: the facts that need it say `—`, never a zero. */
   activity?: BusinessActivity | null
-  rankings?: BusinessRankings | null
 }
 
 /**
- * 速览: the sentences a reader can check against the figures on the page — the totals and their 环比, the calls and the
- * average request, the staffed members and their penetration, the departments covered, the peak day, the reuse rates, the
- * Top 5 share, the keys still unnamed and the busiest hour. Every one is computed from a field of the response: no
- * judgement about whether the usage is healthy, heavy or growing (§1.3), and `—` where a figure is null.
+ * 速览: the sentences a reader can check against the figures on the page — the totals and their 环比 with the request
+ * shape, the model experience (TTFT P50 / P90, output throughput) and the organisation's activity under real names.
+ * Every one is computed from a field of the response: no judgement about whether the usage is healthy, heavy or growing
+ * (§1.3), and `—` where a figure is null.
  */
 export function briefingLines(input: BriefingInput): string[] {
-  const { summary, activity, rankings } = input
+  const { summary, activity } = input
   const t = summary.totals
   if (!(t.requests > 0)) return [copy.brief.empty]
 
-  const compare = compareOf(t.total_tokens, summary.prev_totals.total_tokens, summary.window.period, summary.window.is_partial)
-  const avg = formatCompact(t.total_tokens / t.requests)
+  const tokens = compareOf(t.total_tokens, summary.prev_totals.total_tokens, summary.window.period, summary.window.is_partial)
   const adoption = summary.adoption
   const peakDau = activity ? formatNumber(activity.peak_dau) : DASH
-
-  return [
+  const lines = [
     fill(copy.brief.total, {
       tokens: formatCompact(t.total_tokens),
-      compare: `${compare.label} ${changeText(compare)}`,
+      input: formatCompact(t.prompt_tokens),
+      output: formatCompact(t.output_tokens),
+      reuse: ratioText(t.context_reuse_rate),
+      compare: `${tokens.label} ${changeText(tokens)}`,
       calls: formatNumber(t.requests),
-      avg
+      isl: tokenText(t.isl),
+      osl: tokenText(t.osl)
+    }),
+    fill(copy.brief.experience, {
+      p50: msText(t.ttft_p50_ms),
+      p90: msText(t.ttft_p90_ms),
+      tps: tpsText(t.output_tps),
+      samples: formatNumber(t.ttft_samples)
     }),
     fill(copy.brief.adoption, {
       active: formatNumber(adoption.active_members),
@@ -316,109 +288,22 @@ export function briefingLines(input: BriefingInput): string[] {
       penetration: ratioText(adoption.penetration),
       teams: formatNumber(adoption.covered_teams),
       peak: peakDau
-    }),
-    fill(copy.brief.reuse, { rate: ratioText(t.context_reuse_rate), share: ratioText(t.context_reuse_share) }),
-    fill(copy.brief.concentration, {
-      top5: rankings ? ratioText(rankings.users.top5_token_share) : DASH,
-      unnamed: rankings ? formatNumber(rankings.keys.unnamed_key_count) : DASH
-    }),
-    fill(copy.brief.peakHour, { hour: hourText(activity?.peak_hour) })
+    })
   ]
+  if (hasCost(summary.totals, summary.prev_totals)) {
+    lines.push(
+      fill(copy.brief.cost, {
+        cost: `¥${t.cost.toFixed(2)}`,
+        perMillion: perMillionText(t.cost_per_million_tokens),
+        daily: summary.window.elapsed_days > 0 ? `¥${(t.cost / summary.window.elapsed_days).toFixed(2)}` : DASH
+      })
+    )
+  }
+  return lines
 }
 
 /** One day of an instant on the clock of the window's zone (the response carries it; the browser's may differ). */
-function zoneDay(iso: string | null | undefined, zone: string): string {
+export function zoneDay(iso: string | null | undefined, zone: string): string {
   const ms = Date.parse(String(iso ?? ''))
   return Number.isNaN(ms) ? '' : dayText(ms, zone)
-}
-
-/** The last day a half-open window covers: its end is the first instant of the day after it. */
-function zoneLastDay(iso: string | null | undefined, zone: string): string {
-  const ms = Date.parse(String(iso ?? ''))
-  return Number.isNaN(ms) ? '' : dayText(ms - 1, zone)
-}
-
-type Cell = string | number | null | undefined
-
-export interface BoardCsvInput {
-  summary: BusinessSummary
-  rankings: BusinessRankings
-  /** 姓名脱敏 on: the names of the file are masked as on the page. */
-  mask: boolean
-}
-
-export interface BoardCsv {
-  filename: string
-  /** The whole file already: BOM, CRLF and the three tables (utils/exportFile.ts csvText). */
-  text: string
-}
-
-/**
- * The exported summary: a header (the window in the window's own zone and the snapshot), then the three rankings with
- * their fixed columns. Counts and tokens stay numbers (a spreadsheet can add them up), a share is a one-decimal percent,
- * and a figure that could not be computed is `—`. Names go through `maskDisplayName` when masking is on.
- */
-export function boardCsv(input: BoardCsvInput): BoardCsv {
-  const { summary, rankings, mask } = input
-  const zone = summary.timezone
-  const start = zoneDay(summary.window.start, zone)
-  const end = zoneLastDay(summary.window.effective_end, zone)
-  const snapshot = zoneDay(summary.snapshot_at, zone)
-  const head = copy.csv
-  const dh = head.deptHead
-  const kh = head.keyHead
-  const uh = head.userHead
-
-  const rows: Cell[][] = [
-    [head.title],
-    [head.rangeLabel, fill(head.range, { start, end, timezone: zone })],
-    [head.periodLabel, summary.window.is_partial ? fill(head.partial, { days: summary.window.elapsed_days }) : head.complete],
-    [head.snapshotLabel, snapshot],
-    [],
-    [head.deptSection],
-    [dh.code, dh.name, dh.requests, dh.tokens, dh.share, dh.cost, dh.active, dh.members, dh.penetration, dh.type],
-    ...rankings.departments.items.map((d): Cell[] => [
-      d.team_code,
-      d.team_name,
-      d.requests,
-      d.total_tokens,
-      ratioText(d.token_share),
-      d.cost,
-      d.active_members,
-      d.total_members,
-      ratioText(d.penetration),
-      d.is_fallback ? head.fallback : head.staffed
-    ]),
-    [],
-    [head.keySection],
-    [kh.app, kh.keyName, kh.keyCount, kh.owner, kh.team, kh.requests, kh.tokens, kh.cost, kh.masked],
-    ...rankings.keys.items.map((k): Cell[] => [
-      k.app_name || copy.rankings.unnamed,
-      (k.key_names.length ? k.key_names : [k.key_name]).filter(Boolean).join(' / ') || DASH,
-      k.key_count,
-      k.owner_count > 1 ? fill(head.people, { n: k.owner_count }) : maskDisplayName(k.owner_name, mask) || maskEmail(k.owner_email, mask) || DASH,
-      k.team_count > 1 ? fill(head.teams, { n: k.team_count }) : k.team_name || DASH,
-      k.requests,
-      k.total_tokens,
-      k.cost,
-      k.masked_key || DASH
-    ]),
-    [],
-    [head.userSection],
-    [uh.name, uh.email, uh.team, uh.requests, uh.tokens, uh.avg, uh.activeDays, uh.models, uh.cost, uh.type],
-    ...rankings.users.items.map((u): Cell[] => [
-      maskDisplayName(u.display_name, mask) || maskEmail(u.email, mask) || DASH,
-      maskEmail(u.email, mask),
-      u.team_name || DASH,
-      u.requests,
-      u.total_tokens,
-      u.avg_tokens_per_request === null ? DASH : Math.round(u.avg_tokens_per_request * 10) / 10,
-      u.active_days,
-      u.model_count,
-      u.cost,
-      u.is_fallback ? head.fallback : head.staffed
-    ])
-  ]
-
-  return { filename: fill(head.filename, { start, end, snapshot }), text: csvText(rows) }
 }

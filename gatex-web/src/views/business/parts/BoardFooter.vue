@@ -63,8 +63,8 @@ const responseText = computed(() => {
 /** The day a half-open window's end falls on is the day after its last (`effective_end` is the first instant after it). */
 const lastDay = (iso: string, zone: string): string => dayText(Date.parse(iso) - 1, zone)
 
-/** 数据口径说明: the window in its own zone, the running-period rule, the department, rate, size and penetration rules, the
- *  number format, and whether money is on (an internal zero-billing deployment hides it, §3.8). */
+/** 数据口径说明: the window in its own zone, the running-period rule, the department, token, rate, shape, task-category and
+ *  penetration rules, the number format, and whether money is on (an internal zero-billing deployment hides it, §3.8). */
 const methodParts = computed(() => {
   const out: string[] = []
   const d = props.summary
@@ -75,8 +75,10 @@ const methodParts = computed(() => {
   }
   out.push(
     t('businessBoard.method.dept'),
+    t('businessBoard.method.token'),
     t('businessBoard.method.rate'),
-    t('businessBoard.method.size'),
+    t('businessBoard.method.shape'),
+    t('businessBoard.method.task'),
     t('businessBoard.method.penetration'),
     t('businessBoard.method.format')
   )

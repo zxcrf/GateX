@@ -1,5 +1,5 @@
 /**
- * 本期数据事实速览 · 单行轮播 (docs/gatex/design/business-token-board.md §6.2, Issue #155): the facts keep the KPI cards in the
+ * 本期运营速览 · 单行轮播 (docs/gatex/design/business-token-board.md §6.2, Issue #155): the facts keep the KPI cards in the
  * first screen — one line by default, one fact at a time, 上一条 / 下一条, 暂停, 展开全部 — and a fact never turns away
  * while it is being read: hover, focus inside, the pause switch and prefers-reduced-motion all stop it (WCAG 2.2.2).
  */
@@ -32,10 +32,10 @@ afterEach(() => {
   cleanup()
 })
 
-describe('本期数据事实速览 · 默认单行', () => {
+describe('本期运营速览 · 默认单行', () => {
   it('只画标签、当前一条事实与 1 / N 序号，不展开完整列表', () => {
     mount()
-    expect(text('[data-test=board-briefing]')).toContain('本期数据事实速览')
+    expect(text('[data-test=board-briefing]')).toContain('本期运营速览')
     expect(text('[data-test=brief-line]')).toBe('第一条事实。')
     expect(index()).toBe('1 / 5')
     expect($('[data-test=brief-lines]')).toBeNull()
@@ -52,7 +52,7 @@ describe('本期数据事实速览 · 默认单行', () => {
   })
 })
 
-describe('本期数据事实速览 · 单行轮播 (§155)', () => {
+describe('本期运营速览 · 单行轮播 (§155)', () => {
   it('每 5 秒换下一条事实，走到底再回到第一条', async () => {
     const w = mount()
     await vi.advanceTimersByTimeAsync(5000)
@@ -115,7 +115,7 @@ describe('本期数据事实速览 · 单行轮播 (§155)', () => {
   })
 })
 
-describe('本期数据事实速览 · 展开全部', () => {
+describe('本期运营速览 · 展开全部', () => {
   it('展开后是完整有序列表（切条与序号收起），再次点击收回单行', async () => {
     mount()
     $<HTMLElement>('[data-test=brief-toggle]')!.click()
@@ -135,7 +135,7 @@ describe('本期数据事实速览 · 展开全部', () => {
   })
 })
 
-describe('本期数据事实速览 · prefers-reduced-motion', () => {
+describe('本期运营速览 · prefers-reduced-motion', () => {
   it('减弱动效时不自动轮播，静态展示第一条，仍可手动切换与展开', async () => {
     motion(true)
     mount()

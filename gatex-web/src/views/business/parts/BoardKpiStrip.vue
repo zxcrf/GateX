@@ -1,9 +1,11 @@
 <template>
   <!--
-    KPI 带 (§6.2, §6.3): 4 cells, or 5 with 预估使用费用 — the money cell exists only while some figure of either window is
-    above zero (§3.8; an internal zero-billing deployment hides it). The token cell's second line is 输入复用率
-    (context_reuse_rate, §3.5) and 日均 (total / the days the window has passed, §3.1); the 环比 wording is 同期 while the
-    period still runs. A figure the server could not divide is `—`, never 0%.
+    KPI 带 (§6.2, §6.3): five cells, or four without money — the money cell exists only while some figure of either window
+    is above zero (§3.8; an internal zero-billing deployment hides it). Every cell is one figure of the contract
+    (api/businessBoard.ts BusinessTotals / BusinessAdoption) and its second line names the parts it is made of: 输入 / 输出
+    / 复用率, 平均输入 ISL / 平均输出 OSL, TTFT P50 with its P90 and the output throughput, the staffed members behind the
+    penetration, the price per million and the daily cost. There is no 单次均耗: the contract dropped it. The 环比 wording
+    is 同期 while the period still runs; a figure the server could not divide is `—`, never 0%.
   -->
   <section v-if="error" class="rounded-lg border border-border bg-surface p-4" data-test="kpi-error">
     <GxAlert type="error">
@@ -25,37 +27,39 @@
     <template v-else>
       <GxStatCard plain :title="t('businessBoard.kpi.tokens')" :value="formatCompact(data.totals.total_tokens)" data-test="kpi-tokens">
         <template #hint>
-          <span class="flex flex-wrap items-center gap-x-2">
-            <span>{{ t('businessBoard.kpi.reuseRate') }} {{ reuseText }}</span>
-            <span aria-hidden="true">·</span>
-            <span>{{ t('businessBoard.kpi.dailyAverage') }} {{ dailyText }}</span>
-          </span>
+          <span class="block whitespace-nowrap">{{ t('businessBoard.kpi.input') }} {{ formatCompact(data.totals.prompt_tokens) }} · {{ t('businessBoard.kpi.output') }} {{ formatCompact(data.totals.output_tokens) }}</span>
+          <span class="block whitespace-nowrap">{{ t('businessBoard.kpi.reuseRate') }} {{ reuseText }}</span>
           <span v-if="tokensCompare.text" :class="['mt-1 block', tokensCompare.cls]" data-test="kpi-tokens-compare">{{ tokensCompare.text }}</span>
         </template>
       </GxStatCard>
 
       <GxStatCard plain :title="t('businessBoard.kpi.calls')" :value="formatNumber(data.totals.requests)" data-test="kpi-calls">
         <template #hint>
-          <span>{{ t('businessBoard.kpi.avgPerCall') }} {{ avgPerCallText }}</span>
+          <span class="block whitespace-nowrap">{{ t('businessBoard.kpi.islShort') }} {{ tokenText(data.totals.isl) }} · {{ t('businessBoard.kpi.oslShort') }} {{ tokenText(data.totals.osl) }}</span>
           <span v-if="callsCompare.text" :class="['mt-1 block', callsCompare.cls]" data-test="kpi-calls-compare">{{ callsCompare.text }}</span>
         </template>
       </GxStatCard>
 
-      <GxStatCard plain :title="t('businessBoard.kpi.activeMembers')" :value="`${formatNumber(data.adoption.active_members)} / ${formatNumber(data.adoption.total_members)}`" data-test="kpi-active">
+      <GxStatCard plain :title="t('businessBoard.kpi.experience')" :value="msText(data.totals.ttft_p50_ms)" data-test="kpi-experience">
         <template #hint>
-          <span>{{ t('businessBoard.kpi.coveredTeams') }} {{ formatNumber(data.adoption.covered_teams) }}</span>
+          <span class="block whitespace-nowrap">{{ t('businessBoard.kpi.ttftP50') }}（{{ t('businessBoard.kpi.ttftP90') }} {{ msText(data.totals.ttft_p90_ms) }}）</span>
+          <span class="block whitespace-nowrap">{{ t('businessBoard.kpi.tps') }} {{ tpsText(data.totals.output_tps) }}</span>
+          <span v-if="experienceCompare.text" :class="['mt-1 block', experienceCompare.cls]" data-test="kpi-experience-compare">{{ experienceCompare.text }}</span>
         </template>
       </GxStatCard>
 
-      <GxStatCard plain :title="t('businessBoard.kpi.penetration')" :value="penetrationText" data-test="kpi-penetration">
+      <GxStatCard plain :title="t('businessBoard.kpi.activity')" :value="penetrationText" data-test="kpi-penetration">
         <template #hint>
-          <span>{{ t('businessBoard.col.members') }} {{ formatNumber(data.adoption.total_members) }}</span>
+          <span class="block whitespace-nowrap">{{ t('businessBoard.kpi.activeShort') }} {{ formatNumber(data.adoption.active_members) }} / {{ formatNumber(data.adoption.total_members) }}</span>
+          <span class="block whitespace-nowrap">{{ t('businessBoard.kpi.coveredTeams') }} {{ formatNumber(data.adoption.covered_teams) }}</span>
         </template>
       </GxStatCard>
 
       <GxStatCard v-if="showCost" plain :title="t('businessBoard.kpi.cost')" :value="formatMoney(data.totals.cost, 2)" data-test="kpi-cost">
         <template #hint>
-          <span v-if="costCompare.text" :class="costCompare.cls" data-test="kpi-cost-compare">{{ costCompare.text }}</span>
+          <span class="block whitespace-nowrap">{{ t('businessBoard.kpi.perMillion') }} {{ perMillionText(data.totals.cost_per_million_tokens) }}</span>
+          <span class="block whitespace-nowrap">{{ t('businessBoard.kpi.dailyAverage') }} {{ dailyCostText }}</span>
+          <span v-if="costCompare.text" :class="['mt-1 block', costCompare.cls]" data-test="kpi-cost-compare">{{ costCompare.text }}</span>
         </template>
       </GxStatCard>
     </template>
@@ -68,7 +72,7 @@ import { useI18n } from 'vue-i18n'
 import type { BusinessSummary } from '@/api/businessBoard'
 import { GxAlert, GxButton, GxEmpty, GxSkeleton, GxStatCard } from '@/components/base'
 import { formatCompact, formatHitRate, formatMoney, formatNumber } from '@/components/house'
-import { DASH, compareOf, dailyAverage, hasCost } from '../businessBoardState'
+import { DASH, compareLabel, compareOf, hasCost, msText, perMillionText, tokenText, tpsText } from '../businessBoardState'
 
 const props = defineProps<{
   data: BusinessSummary | null
@@ -85,17 +89,13 @@ const cells = computed(() => (showCost.value ? 5 : 4))
 
 const reuseText = computed(() => {
   const rate = props.data?.totals.context_reuse_rate
-  return rate === null || rate === undefined ? DASH : formatHitRate(rate * 100)
+  return rate === null || rate === undefined ? DASH : formatHitRate(rate * 100) || DASH
 })
-const dailyText = computed(() => {
+/** §3.1: the daily cost divides by the days the window has passed, never by the days it does not have yet. */
+const dailyCostText = computed(() => {
   const d = props.data
-  if (!d) return DASH
-  const avg = dailyAverage(d.totals.total_tokens, d.window.elapsed_days)
-  return avg === null ? DASH : formatCompact(avg)
-})
-const avgPerCallText = computed(() => {
-  const totals = props.data?.totals
-  return totals && totals.requests > 0 ? formatCompact(totals.total_tokens / totals.requests) : DASH
+  if (!d || !(d.window.elapsed_days > 0)) return DASH
+  return formatMoney(d.totals.cost / d.window.elapsed_days, 2)
 })
 /** §3.4: no staffed member is `—` (the server answers null), never 0%. */
 const penetrationText = computed(() => {
@@ -115,4 +115,20 @@ function compare(now: number | undefined, prev: number | undefined): { text: str
 const tokensCompare = computed(() => compare(props.data?.totals.total_tokens, props.data?.prev_totals.total_tokens))
 const callsCompare = computed(() => compare(props.data?.totals.requests, props.data?.prev_totals.requests))
 const costCompare = computed(() => compare(props.data?.totals.cost, props.data?.prev_totals.cost))
+
+/**
+ * TTFT P50 的环比 is a difference, not a rate: `较上月同期 −65 ms（更快）`, green when the first token came sooner.
+ * No figure on either side is `较上月同期 —`, never `+0 ms`.
+ */
+const experienceCompare = computed(() => {
+  const w = props.data?.window
+  if (!w) return { text: '', cls: '' }
+  const label = compareLabel(w.period, w.is_partial)
+  const now = props.data?.totals.ttft_p50_ms
+  const prev = props.data?.prev_totals.ttft_p50_ms
+  if (now === null || now === undefined || prev === null || prev === undefined) return { text: `${label} ${DASH}`, cls: 'text-fg-muted' }
+  const delta = Math.round(now - prev)
+  const text = `${label} ${delta > 0 ? '+' : ''}${delta} ms（${delta <= 0 ? t('businessBoard.kpi.faster') : t('businessBoard.kpi.slower')}）`
+  return { text, cls: delta <= 0 ? 'text-success-600' : 'text-danger-500' }
+})
 </script>

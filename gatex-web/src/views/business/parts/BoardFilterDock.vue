@@ -1,11 +1,11 @@
 <template>
   <!--
-    The dock of the board (§6.2): where it looks (the platform or one team, and a team's subtree), the period (本月至今 /
-    上月 / 本周至今 / 自定义 days), 姓名脱敏, and the three actions of the page (刷新, 复制速览, 导出汇总数据). A team
-    administrator is on their own team: no scope switch, no picker — the team is written out as text instead.
+    The dock of the report (§6.2): where it looks (the platform or one team, and a team's subtree), the period (本月至今 /
+    上月 / 本周至今 / 自定义 days), and the actions of the page (刷新, 复制速览, 导出运营报表). A team administrator is on
+    their own team: no scope switch, no picker — the team is written out as text instead.
 
     One compact line: the two ends of a custom window sit in a popover behind the period switch and the window pill, so
-    the KPI cards and the main chart stay in the first screen. The full window sentence is the pill's tooltip.
+    the KPI cards and the trend row stay in the first screen. The full window sentence is the pill's tooltip.
   -->
   <section class="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-border bg-surface px-3 py-2" data-test="board-filter">
     <template v-if="platform">
@@ -49,10 +49,6 @@
     </div>
 
     <div class="ml-auto flex flex-wrap items-center gap-2">
-      <label class="gx-check-label" :title="t('businessBoard.mask.hint')">
-        <input type="checkbox" class="gx-checkbox" :checked="state.mask" data-test="board-mask" @change="emit('mask', ($event.target as HTMLInputElement).checked)" />
-        {{ state.mask ? t('businessBoard.mask.onShort') : t('businessBoard.mask.off') }}
-      </label>
       <GxButton size="sm" :loading="busy" data-test="board-refresh" @click="emit('refresh')">
         <template #icon><GxIcon name="refresh" /></template>
         {{ t('businessBoard.actions.refresh') }}
@@ -61,9 +57,10 @@
         <template #icon><GxIcon name="copy" /></template>
         {{ t('businessBoard.actions.copyShort') }}
       </GxButton>
-      <GxButton size="sm" :disabled="!exportable" :title="t('businessBoard.actions.export')" data-test="board-export" @click="emit('export')">
+      <!-- 导出运营报表: the server streams the whole window as one .zip (all six dimensions). -->
+      <GxButton size="sm" variant="primary" :disabled="!exportable" :loading="exporting" :title="t('businessBoard.actions.export')" data-test="board-export" @click="emit('export')">
         <template #icon><GxIcon name="download" /></template>
-        {{ t('businessBoard.actions.exportShort') }}
+        {{ exporting ? t('businessBoard.actions.exporting') : t('businessBoard.actions.export') }}
       </GxButton>
     </div>
 
@@ -121,11 +118,13 @@ const props = defineProps<{
   /** What is wrong with a custom window, before it is asked ('' when it can be). */
   issue: BoardWindowIssue
   busy: boolean
+  /** The server export of the window is streaming. */
+  exporting: boolean
   /** The window as the server reports it (its truncated end while the period runs), in words. */
   windowText: string
   /** The same window on a compact clock (`12-01 ~ 12-29 · 已过 29 天`), for the one-line pill. */
   windowShort: string
-  /** Both source panels have answered: the file can be written. */
+  /** The page can read the window: the export can be streamed. */
   exportable: boolean
 }>()
 
@@ -136,7 +135,6 @@ const emit = defineEmits<{
   (e: 'preset', value: BoardPreset): void
   (e: 'start', value: string): void
   (e: 'end', value: string): void
-  (e: 'mask', value: boolean): void
   (e: 'refresh'): void
   (e: 'copy'): void
   (e: 'export'): void

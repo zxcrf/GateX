@@ -16,7 +16,7 @@
       <div class="relative min-w-0 flex-1">
         <div v-for="(tk, i) in ticks" :key="i" class="absolute inset-x-0 border-t border-dashed border-border" :style="{ bottom: `${tk.f * 100}%` }" data-test="chart-grid"></div>
         <div class="absolute inset-0 flex" :style="{ gap: `${gap}px` }" data-test="chart-bar-track">
-          <div v-for="(it, i) in items" :key="i" class="relative h-full min-w-0 flex-1">
+          <div v-for="(it, i) in items" :key="i" class="relative h-full min-w-0 flex-1 cursor-pointer" :data-test="`chart-bar-slot-${i}`" @click="emit('select', i)">
             <div
               v-if="share(it.value) > 0"
               :class="['absolute bottom-0 left-1/2 w-full max-w-[48px] -translate-x-1/2 rounded-t', tone ? [tone.bg, 'hover:opacity-80'] : 'bg-brand-500 hover:bg-brand-400']"
@@ -61,6 +61,8 @@ const props = withDefaults(
   }>(),
   { height: 140, ariaLabel: undefined, formatValue: undefined, formatTick: undefined, wrapLabels: false, tone: undefined }
 )
+/** A click on a bar (`select`, its index), so a page can drill into what that bar stands for. */
+const emit = defineEmits<{ (e: 'select', index: number): void }>()
 
 const { t } = useI18n()
 /** The bars share an axis of round ticks; 100% of the track is its last tick, not the largest bar. */
