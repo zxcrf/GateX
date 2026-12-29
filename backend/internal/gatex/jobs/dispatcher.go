@@ -29,8 +29,12 @@ type dispatchWindow struct {
 type dispatchPlan struct {
 	Windows   []dispatchWindow
 	NextRunAt time.Time
-	Warning   string
-	Wait      bool
+	// NextWindowStart is the closed-mode anchor after this dispatch: the start of
+	// the next window still to close. Nil in forward mode, where NextRunAt already
+	// is the boundary.
+	NextWindowStart *time.Time
+	Warning         string
+	Wait            bool
 }
 
 // inFlight reports whether a window of an oldest-first chain has been
@@ -55,6 +59,9 @@ func (r scheduleRow) spec() ScheduleSpec {
 		MaxCatchupWindows: r.MaxCatchupWindows,
 		MaxCatchupAge:     r.MaxCatchupAge,
 		Timeout:           r.Timeout,
+		WindowMode:        r.WindowMode,
+		WindowDelay:       r.WindowDelay,
+		MaxAttempts:       r.MaxAttempts,
 		Disabled:          !r.Enabled,
 	}
 	if r.ScheduleType == ScheduleInterval {
@@ -80,6 +87,10 @@ func planDispatch(row scheduleRow, now time.Time) (dispatchPlan, error) {
 	if spec.Catchup == CatchupOldestFirst && (row.LastStatus == "blocked" || row.inFlight()) {
 		plan.Wait = true
 		return plan, nil
+	}
+
+	if spec.WindowMode == WindowModeClosed {
+		return planClosedDispatch(row, spec, cad, now), nil
 	}
 
 	keep := 1
@@ -145,6 +156,65 @@ func planDispatch(row scheduleRow, now time.Time) (dispatchPlan, error) {
 		return plan, errors.New("jobs: unknown catchup policy " + string(spec.Catchup))
 	}
 	return plan, nil
+}
+
+// maxClosedDispatchWindows bounds one closed-mode pass. Every window it picks is
+// already closed and due, so the cap only stops a long downtime from materializing
+// a week of them in one transaction; whatever is left stays due for the next scan.
+const maxClosedDispatchWindows = 100
+
+// planClosedDispatch decides which closed windows may run now.
+//
+// A closed window is due only once its data range ended, plus the schedule's
+// window delay, so its handler never sees a racing tail. Windows replay in order —
+// next_window_start advances with every dispatch — so a downtime delays the replay
+// instead of skipping a range. The four catch-up policies and the misfire grace
+// describe "what to do with windows missed while nobody was leading", which closed
+// mode answers by construction; only oldest_first's block-on-failure still applies
+// (it is checked before this branch).
+func planClosedDispatch(row scheduleRow, spec ScheduleSpec, cad *cadence, now time.Time) dispatchPlan {
+	plan := dispatchPlan{NextRunAt: row.NextRunAt}
+	if row.NextWindowStart == nil {
+		// A closed schedule is anchored by SyncDefaults, or by the override that
+		// switched it to closed; without an anchor there is nothing to run yet.
+		return plan
+	}
+	win := cad.windowAt(*row.NextWindowStart)
+	if !win.End.After(win.Start) {
+		// A cadence that cannot compute its own window (a cron expression with no
+		// next fire) must not dispatch a zero-length range.
+		return plan
+	}
+	if win.End.Add(spec.WindowDelay).After(now) {
+		return plan
+	}
+	if spec.Catchup == CatchupOldestFirst {
+		// The chain runs one window at a time and dispatches the next from its
+		// finish callback, so a slow run never overlaps the following range.
+		next := cad.windowAt(win.End)
+		start := next.Start
+		plan.Windows = []dispatchWindow{{Window: win, Queue: spec.Queue, Priority: 1}}
+		plan.NextRunAt = next.End.Add(spec.WindowDelay)
+		plan.NextWindowStart = &start
+		return plan
+	}
+	// Every other policy may keep the already-closed ranges in flight at once: a
+	// period shorter than the scan interval would otherwise never catch up.
+	for len(plan.Windows) < maxClosedDispatchWindows {
+		plan.Windows = append(plan.Windows, dispatchWindow{Window: win, Queue: spec.Queue, Priority: 1})
+		next := cad.windowAt(win.End)
+		if !next.End.After(next.Start) {
+			break
+		}
+		start := next.Start
+		plan.NextRunAt = next.End.Add(spec.WindowDelay)
+		plan.NextWindowStart = &start
+		win = next
+		if win.End.Add(spec.WindowDelay).After(now) {
+			break
+		}
+	}
+	return plan
 }
 
 // dispatcher is the single-leader schedule scanner. It holds a session advisory
@@ -299,7 +369,7 @@ func (d *dispatcher) dispatchRow(ctx context.Context, scheduleID string, now tim
 	}
 	if len(plan.Windows) == 0 {
 		if plan.NextRunAt.After(row.NextRunAt) {
-			if err := d.svc.store.Advance(ctx, tx, scheduleID, plan.NextRunAt, Window{}, now); err != nil {
+			if err := d.svc.store.Advance(ctx, tx, scheduleID, plan, now); err != nil {
 				return 0, err
 			}
 		}
@@ -313,17 +383,11 @@ func (d *dispatcher) dispatchRow(ctx context.Context, scheduleID string, now tim
 	if d.svc.bridge == nil {
 		return 0, ErrDisabled
 	}
-	inserted, err := d.svc.bridge.insertScheduleWindowsTx(ctx, tx, row.spec(), plan.Windows, false)
+	inserted, err := d.svc.bridge.insertScheduleWindowsTx(ctx, tx, row.spec(), plan.Windows, originScheduled)
 	if err != nil {
 		return 0, err
 	}
-	last := plan.Windows[0].Window
-	for _, w := range plan.Windows[1:] {
-		if w.Window.Start.After(last.Start) {
-			last = w.Window
-		}
-	}
-	if err := d.svc.store.Advance(ctx, tx, scheduleID, plan.NextRunAt, last, now); err != nil {
+	if err := d.svc.store.Advance(ctx, tx, scheduleID, plan, now); err != nil {
 		return 0, err
 	}
 	if plan.Warning != "" {

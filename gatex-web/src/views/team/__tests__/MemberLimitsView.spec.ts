@@ -83,8 +83,11 @@ describe('团队管理 → 成员限额: the overview', () => {
 
     const bob = rowOf('bob@gatex.dev')
     expect(bob.querySelector('[data-test=limit-concurrency]')!.textContent!.trim()).toBe('3')
-    expect(bob.querySelector('[data-test=limit-rate-summary]')!.textContent!.trim()).toBe('60 RPM · 1M TPM')
-    expect(bob.querySelector('[data-test=limit-rpm-conflict]')!.textContent!.trim()).toBe('受基础硬上限约束（策略 300）')
+    // The mock's 高频 policy carries a 夜间低谷 schedule (22:00–08:00), so the effective
+    // token rule and the base-limit hint depend on the wall clock of the run: both
+    // variants are the same behaviour, only the active rule differs.
+    expect(bob.querySelector('[data-test=limit-rate-summary]')!.textContent!.trim()).toMatch(/^60 RPM · (1M|5M) TPM$/)
+    expect(bob.querySelector('[data-test=limit-rpm-conflict]')!.textContent!.trim()).toMatch(/^受基础硬上限约束（策略 (300|1500)）$/)
     expect(bob.querySelector('[data-test=limit-rate-policy]')!.textContent!.trim()).toBe('高频')
     expect(bob.querySelector('[data-test=limit-quotas-count]')!.textContent!.trim()).toBe('2 个渠道限额')
     expect(bob.querySelector('[data-test=limit-keys]')!.textContent!.replace(/\s+/g, ' ').trim()).toContain('35 把')

@@ -170,6 +170,7 @@ func New(db *sql.DB, opt Options) (*Service, error) {
 	// An operator override must not point a schedule at a queue this deployment
 	// never works; the store asks the container's bulkhead table.
 	svc.store.queueRegistered = svc.queueKnown
+	svc.store.now = svc.opt.Now
 	return svc, nil
 }
 
@@ -265,28 +266,15 @@ func (s *Service) SyncDefaults(ctx context.Context) error {
 
 	now := s.now()
 	for _, spec := range specs {
-		next, err := s.initialRunAt(spec, now)
+		next, anchor, err := initialWatermarks(spec, now)
 		if err != nil {
 			return err
 		}
-		if err := s.store.UpsertDefault(ctx, s.db, spec, next); err != nil {
+		if err := s.store.UpsertDefault(ctx, s.db, spec, next, anchor); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-// initialRunAt is the first window boundary of a new schedule: a cron schedule
-// waits for its next fire, an interval schedule starts now.
-func (s *Service) initialRunAt(spec ScheduleSpec, now time.Time) (time.Time, error) {
-	if spec.Type() == ScheduleCron {
-		cad, err := newCadence(spec)
-		if err != nil {
-			return time.Time{}, err
-		}
-		return cad.initialStart(now), nil
-	}
-	return now, nil
 }
 
 // Start opens the client, starts the workers (worker-enabled deployments) and
@@ -450,12 +438,20 @@ func (s *Service) onWindowFinished(ctx context.Context, args scheduleWindowArgs,
 		s.log.Info("gatex.jobs: schedule window interrupted by shutdown", "schedule", args.ScheduleID, "window", args.WindowStart)
 		return
 	}
-	if args.Manual {
-		// An operator TriggerNow window is an additive replay: it must never
-		// move the watermarks (a later window start would poison the chain
-		// watermarks) nor resume an oldest-first chain. River keeps its state.
-		s.log.Info("gatex.jobs: manual schedule window finished", "schedule", args.ScheduleID,
-			"window", args.WindowStart, "error", runErr)
+	if args.Manual || args.Backfill {
+		// An operator TriggerNow or backfill window is an additive replay: it must
+		// never move the watermarks (a later window start would poison the chain
+		// watermarks) nor resume or block an oldest-first chain. River keeps its
+		// state. The one exception is the frontier it occupied: if the window was
+		// already dispatched, its replay is that window's run, so a success closes
+		// it instead of leaving the chain waiting on a job that never ran.
+		if runErr == nil {
+			if err := s.store.RecordReplayCompletion(ctx, args.ScheduleID, args.WindowStart); err != nil {
+				s.log.Error("gatex.jobs: record replay completion", "schedule", args.ScheduleID, "error", err)
+			}
+		}
+		s.log.Info("gatex.jobs: replay schedule window finished", "schedule", args.ScheduleID,
+			"window", args.WindowStart, "manual", args.Manual, "backfill", args.Backfill, "error", runErr)
 		return
 	}
 	row, err := s.store.Get(ctx, args.ScheduleID)

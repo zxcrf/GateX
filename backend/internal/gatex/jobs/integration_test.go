@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -723,12 +724,49 @@ func lastWindowFor(t *testing.T, db *testharness.DB, scheduleID string) (int64, 
 	return id, state
 }
 
+// holdArgs is a job that parks until the test releases it, so a bulkhead with
+// MaxWorkers=1 can be occupied deterministically.
+type holdArgs struct {
+	ID string `json:"id"`
+}
+
+func (holdArgs) Kind() string { return "test.hold" }
+
+// oneWorkerQueues gives every bulkhead a single worker, so one held job occupies
+// its lane without racing River's asynchronous QueuePause (#149).
+func oneWorkerQueues(o *jobs.Options) {
+	o.Queues = []jobs.QueueOption{
+		{Name: jobs.QueueDefault, MaxWorkers: 1},
+		{Name: jobs.QueueMaintenance, MaxWorkers: 1},
+		{Name: jobs.QueueCatchup, MaxWorkers: 1},
+	}
+}
+
+// holdQueues registers the hold job and returns a channel that receives once per
+// started hold job plus the release channel. Every started hold must be awaited
+// before the lane it occupies is known to be busy.
+func holdQueues(t *testing.T, svc *jobs.Service) (started <-chan struct{}, release chan struct{}) {
+	t.Helper()
+	startedCh := make(chan struct{}, 8)
+	releaseCh := make(chan struct{})
+	require.NoError(t, jobs.Register(svc, func(ctx context.Context, _ holdArgs) error {
+		startedCh <- struct{}{}
+		select {
+		case <-releaseCh:
+		case <-ctx.Done():
+		}
+		return nil
+	}))
+	return startedCh, releaseCh
+}
+
 // Cancelling a window that never ran must block the chain: the slot was consumed,
 // so the next window must not run past it, and the operator has to retry it.
 func TestOldestFirstCancelBeforeItRunsBlocksThenRetryResumes(t *testing.T) {
 	db := testharness.New(t)
 	var runs int32
-	svc := newService(t, db, nil)
+	svc := newService(t, db, oneWorkerQueues)
+	started, release := holdQueues(t, svc)
 	declare(t, svc, jobs.ScheduleSpec{ID: "cancel", Kind: "cancel", Every: time.Hour,
 		Catchup: jobs.CatchupOldestFirst},
 		func(_ context.Context, _ jobs.Window) error {
@@ -739,8 +777,14 @@ func TestOldestFirstCancelBeforeItRunsBlocksThenRetryResumes(t *testing.T) {
 	ctx := context.Background()
 
 	// Keep the dispatched window available so it is cancelled before any worker
-	// picks it up.
-	require.NoError(t, svc.PauseQueue(ctx, jobs.QueueDefault))
+	// picks it up: the bulkhead's only worker is held by another job, which — unlike
+	// QueuePause — takes effect before DispatchDue returns.
+	require.NoError(t, svc.Enqueue(ctx, holdArgs{ID: "hold"}))
+	select {
+	case <-started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the hold job never started")
+	}
 	now := time.Now().Truncate(time.Second)
 	first := now.Add(-3 * time.Hour)
 	setNextRun(t, db, "cancel", first)
@@ -761,7 +805,7 @@ func TestOldestFirstCancelBeforeItRunsBlocksThenRetryResumes(t *testing.T) {
 	require.Zero(t, n, "a blocked chain dispatches nothing")
 	require.Zero(t, atomic.LoadInt32(&runs))
 
-	require.NoError(t, svc.ResumeQueue(ctx, jobs.QueueDefault))
+	close(release)
 	// The documented recovery for a blocked chain has to find a cancelled window,
 	// not only a dead letter.
 	retried, err := svc.RetryBlocked(ctx, "cancel")
@@ -994,4 +1038,516 @@ func jobState(t *testing.T, db *testharness.DB, id string) string {
 		return ""
 	}
 	return state
+}
+
+// ---- backfill isolation, alignment and batching (#178 item 1/2) ----
+
+// A backfilled window is a replay: its failure must not move the watermarks and
+// must never block an oldest-first chain (that was the production bug: a failed
+// replay locked the live schedule until an operator noticed).
+func TestBackfillLeavesTheOldestFirstChainAlone(t *testing.T) {
+	db := testharness.New(t)
+	svc := newService(t, db, nil)
+	declare(t, svc, jobs.ScheduleSpec{ID: "replay-chain", Kind: "replay-chain", Every: time.Hour,
+		Catchup: jobs.CatchupOldestFirst},
+		func(_ context.Context, _ jobs.Window) error { return errors.New("replay boom") })
+	startService(t, svc)
+	ctx := context.Background()
+
+	// The chain is idle and its next natural window is a day away.
+	future := time.Now().Add(24 * time.Hour).Truncate(time.Second)
+	_, err := db.Exec(`UPDATE gatex_job_schedules SET next_run_at = $2, last_dispatched_window = NULL,
+		last_completed_window = NULL, last_status = 'succeeded' WHERE id = $1`, "replay-chain", future)
+	require.NoError(t, err)
+
+	start := time.Now().Add(-48 * time.Hour).Truncate(time.Hour)
+	inserted, err := svc.Backfill(ctx, "replay-chain", start, start.Add(2*time.Hour), jobs.BackfillOldestFirst)
+	require.NoError(t, err)
+	require.Equal(t, 2, inserted)
+	waitFor(t, 20*time.Second, "the backfilled windows to be dead-lettered", func() bool {
+		return discardedWindows(t, db, "replay-chain") == 2
+	})
+
+	next, status, completed, _ := scheduleRow(t, db, "replay-chain")
+	require.True(t, future.Equal(next), "a backfill must not move next_run_at, got %s", next)
+	require.Equal(t, "succeeded", status, "a failed backfill must not block the chain")
+	require.Nil(t, completed, "a backfill must not move the completed watermark")
+}
+
+// Backfilled windows must be the natural ones — same lattice, same unique key —
+// even for a historical range that starts inside a window, and a range wider than
+// one insert batch must still be inserted as one ordered replay.
+func TestBackfillAlignsToTheCadenceAndBatches(t *testing.T) {
+	db := testharness.New(t)
+	svc := newService(t, db, nil)
+	declare(t, svc, jobs.ScheduleSpec{ID: "align", Kind: "align", Every: time.Minute},
+		func(_ context.Context, _ jobs.Window) error { return nil })
+	startService(t, svc)
+	ctx := context.Background()
+
+	// The anchor is the row's own next_run_at; the requested range deliberately
+	// starts in the middle of a window.
+	anchor, _, _, _ := scheduleRow(t, db, "align")
+	start := anchor.Add(-20*time.Hour + 13*time.Second)
+	end := start.Add(20 * time.Hour)
+	inserted, err := svc.Backfill(ctx, "align", start, end, jobs.BackfillOldestFirst)
+	require.NoError(t, err)
+	require.Equal(t, 1200, inserted, "20h of minute windows, inserted in 500-row batches")
+
+	rows, err := db.Query(`SELECT (args->>'window_start')::timestamptz, state FROM river_job
+		WHERE kind = 'gatex_schedule_window' AND args->>'schedule_id' = 'align'
+		ORDER BY id`)
+	require.NoError(t, err)
+	defer func() { _ = rows.Close() }()
+	var starts []time.Time
+	for rows.Next() {
+		var at time.Time
+		var state string
+		require.NoError(t, rows.Scan(&at, &state))
+		require.Equal(t, "available", state, "a replay of past ranges is runnable at once, not parked as scheduled")
+		starts = append(starts, at)
+	}
+	require.NoError(t, rows.Err())
+	require.Len(t, starts, 1200)
+	for i, at := range starts {
+		require.Zero(t, at.Sub(anchor)%time.Minute, "window %s is not on the anchor lattice", at)
+		require.False(t, at.Before(start), "window %s is before the requested start", at)
+		require.True(t, at.Before(end), "window %s is at or after the requested end", at)
+		if i > 0 {
+			require.True(t, at.After(starts[i-1]),
+				"oldest_first must insert in ascending window order (River fetches by priority, scheduled_at, id)")
+		}
+	}
+}
+
+// A replay that already owns the pending window's key must still let the chain
+// move on: the dispatcher's own insert is deduped, so the replay is that window's
+// run and closing it cannot be left to the watermark path a replay skips.
+func TestBackfillOfThePendingWindowClosesTheOldestFirstFrontier(t *testing.T) {
+	db := testharness.New(t)
+	svc := newService(t, db, oneWorkerQueues)
+	started, release := holdQueues(t, svc)
+	declare(t, svc, jobs.ScheduleSpec{ID: "frontier", Kind: "frontier", Every: time.Hour,
+		Catchup: jobs.CatchupOldestFirst},
+		func(_ context.Context, _ jobs.Window) error { return nil })
+	startService(t, svc)
+	ctx := context.Background()
+
+	// Occupy both lanes the test needs frozen: catch-up (where the replay lands)
+	// and default (where the natural window would land).
+	require.NoError(t, svc.Enqueue(ctx, holdArgs{ID: "catchup"}, jobs.WithQueue(jobs.QueueCatchup)))
+	require.NoError(t, svc.Enqueue(ctx, holdArgs{ID: "default"}))
+	for i := 0; i < 2; i++ {
+		select {
+		case <-started:
+		case <-time.After(10 * time.Second):
+			t.Fatal("a hold job never started")
+		}
+	}
+
+	now := time.Now().Truncate(time.Second)
+	first := now.Add(-3 * time.Hour)
+	setNextRun(t, db, "frontier", first)
+
+	inserted, err := svc.Backfill(ctx, "frontier", first, first.Add(time.Hour), jobs.BackfillOldestFirst)
+	require.NoError(t, err)
+	require.Equal(t, 1, inserted, "the replay owns the pending window")
+
+	// The dispatcher's insert for that window is deduped, yet its watermark moves:
+	// without the replay completion the chain would wait on it forever.
+	n, err := svc.DispatchDue(ctx)
+	require.NoError(t, err)
+	require.Zero(t, n, "the replayed window is already live")
+	next, _, completed, _ := scheduleRow(t, db, "frontier")
+	require.True(t, first.Add(time.Hour).Equal(next), "the dispatcher advanced past the window anyway")
+	require.Nil(t, completed)
+
+	close(release)
+	waitFor(t, 20*time.Second, "the replayed window to complete", func() bool {
+		return finishedWindows(t, db, "frontier") == 1
+	})
+	_, _, completed, _ = scheduleRow(t, db, "frontier")
+	require.NotNil(t, completed, "a successful replay closes the window it replayed")
+	require.True(t, first.Equal(*completed))
+
+	n, err = svc.DispatchDue(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, n, "the chain moves on instead of waiting on the replay")
+}
+
+// A replay of past ranges is runnable the moment it is inserted (no future
+// ScheduledAt, which River turns into the `scheduled` state), and the catch-up
+// queue then consumes it in exactly the requested order.
+//
+// The order is the insertion order: one replay lands in one transaction, so every
+// window of it shares the transaction's `now()` as scheduled_at, and River fetches
+// with `ORDER BY priority ASC, scheduled_at ASC, id ASC`.
+func TestBackfillReplaysInTheRequestedOrder(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		order     jobs.BackfillOrder
+		ascending bool
+	}{
+		{"oldest_first", jobs.BackfillOldestFirst, true},
+		{"newest_first", jobs.BackfillNewestFirst, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := testharness.New(t)
+			ctx := context.Background()
+			spec := jobs.ScheduleSpec{ID: "ordered", Kind: "ordered", Every: time.Minute}
+
+			// Phase 1: the insert-only replica (gatex.jobs.worker_enabled=false)
+			// queues the replay and never works it, which is exactly the contract the
+			// operation surface observes.
+			writer := newService(t, db, func(o *jobs.Options) { o.WorkerEnabled = false })
+			declare(t, writer, spec, func(_ context.Context, _ jobs.Window) error { return nil })
+			startService(t, writer)
+
+			anchor, _, _, _ := scheduleRow(t, db, "ordered")
+			start := anchor.Add(-4 * time.Minute)
+			inserted, err := writer.Backfill(ctx, "ordered", start, anchor, tc.order)
+			require.NoError(t, err)
+			require.Equal(t, 4, inserted)
+
+			rows, err := db.Query(`SELECT DISTINCT state FROM river_job
+				WHERE kind = 'gatex_schedule_window' AND args->>'schedule_id' = 'ordered'`)
+			require.NoError(t, err)
+			var states []string
+			for rows.Next() {
+				var state string
+				require.NoError(t, rows.Scan(&state))
+				states = append(states, state)
+			}
+			require.NoError(t, rows.Close())
+			require.Equal(t, []string{"available"}, states,
+				"a replay of past ranges must be runnable at once, never parked as scheduled")
+			require.NoError(t, writer.Stop(ctx))
+
+			// Phase 2: one worker in the catch-up bulkhead, so the consumption order
+			// is observable instead of interleaved.
+			worked := make(chan jobs.Window, 8)
+			worker := newService(t, db, oneWorkerQueues)
+			declare(t, worker, spec, func(_ context.Context, win jobs.Window) error {
+				worked <- win
+				return nil
+			})
+			startService(t, worker)
+
+			var got []time.Time
+			for len(got) < 4 {
+				select {
+				case win := <-worked:
+					got = append(got, win.Start)
+				case <-time.After(30 * time.Second):
+					t.Fatalf("only %d of the 4 replayed windows ran: %v", len(got), got)
+				}
+			}
+			want := make([]time.Time, 4)
+			for i := range want {
+				if tc.ascending {
+					want[i] = start.Add(time.Duration(i) * time.Minute).UTC()
+				} else {
+					want[i] = start.Add(time.Duration(3-i) * time.Minute).UTC()
+				}
+			}
+			gotUTC := make([]time.Time, len(got))
+			for i := range got {
+				gotUTC[i] = got[i].UTC()
+			}
+			require.Equal(t, want, gotUTC, "%s must be consumed in the requested order", tc.order)
+		})
+	}
+}
+
+// ---- closed data interval semantics (#178 item 3) ----
+
+// closedWatermarks reads a closed schedule's anchor and next trigger.
+func closedWatermarks(t *testing.T, db *testharness.DB, scheduleID string) (next time.Time, anchor *time.Time) {
+	t.Helper()
+	var at sql.NullTime
+	require.NoError(t, db.QueryRow(`SELECT next_run_at, next_window_start FROM gatex_job_schedules
+		WHERE id = $1`, scheduleID).Scan(&next, &at))
+	if at.Valid {
+		value := at.Time
+		anchor = &value
+	}
+	return next, anchor
+}
+
+// A closed schedule runs a range only after the range ended, plus its delay.
+func TestClosedScheduleDispatchesAfterTheWindowCloses(t *testing.T) {
+	db := testharness.New(t)
+	worked := make(chan jobs.Window, 4)
+	svc := newService(t, db, nil)
+	declare(t, svc, jobs.ScheduleSpec{ID: "closed", Kind: "closed", Every: time.Hour,
+		WindowMode: jobs.WindowModeClosed, WindowDelay: 30 * time.Minute},
+		func(_ context.Context, win jobs.Window) error {
+			worked <- win
+			return nil
+		})
+	startService(t, svc)
+	ctx := context.Background()
+
+	// Exactly one range is due: the one that ended at `closed` and already waited
+	// out its 30m delay, while the following range's delay has not elapsed. Deriving
+	// it from the delay keeps the test independent of the minute it runs at.
+	delay := 30 * time.Minute
+	closed := time.Now().Add(-delay).Truncate(time.Hour)
+	first := closed.Add(-time.Hour)
+	_, err := db.Exec(`UPDATE gatex_job_schedules SET next_window_start = $2, next_run_at = $3,
+		last_status = 'idle' WHERE id = $1`, "closed", first, closed.Add(delay))
+	require.NoError(t, err)
+
+	n, err := svc.DispatchDue(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	select {
+	case win := <-worked:
+		require.True(t, first.Equal(win.Start), "want %s, got %s", first, win.Start)
+		require.True(t, closed.Equal(win.End), "want %s, got %s", closed, win.End)
+	case <-time.After(20 * time.Second):
+		t.Fatal("the closed window was never worked")
+	}
+	waitFor(t, 20*time.Second, "the window to succeed", func() bool {
+		_, status, _, _ := scheduleRow(t, db, "closed")
+		return status == "succeeded"
+	})
+
+	next, _, completed, _ := scheduleRow(t, db, "closed")
+	require.True(t, closed.Add(time.Hour+delay).Equal(next),
+		"the next trigger is the following window end plus the delay, got %s", next)
+	require.NotNil(t, completed)
+	require.True(t, first.Equal(*completed))
+	var anchor time.Time
+	require.NoError(t, db.QueryRow(`SELECT next_window_start FROM gatex_job_schedules WHERE id = 'closed'`).Scan(&anchor))
+	require.True(t, closed.Equal(anchor), "the anchor advanced to the next closed window, got %s", anchor)
+}
+
+// A closed schedule that was down while its data ranges closed must replay every
+// one of them after a restart: the anchor is progress, not a declaration, so
+// SyncDefaults keeps it and the first scan after Start dispatches what was missed.
+func TestClosedScheduleCatchesUpAfterDowntimeRestart(t *testing.T) {
+	db := testharness.New(t)
+	ctx := context.Background()
+
+	// An injected clock makes the downtime deterministic: the ranges close while no
+	// replica is running.
+	var clockMu sync.Mutex
+	base := time.Now().Add(-6 * time.Hour).Truncate(time.Hour)
+	now := base
+	clock := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	setNow := func(at time.Time) {
+		clockMu.Lock()
+		now = at
+		clockMu.Unlock()
+	}
+	withClock := func(o *jobs.Options) { o.Now = clock }
+	spec := jobs.ScheduleSpec{ID: "closed-restart", Kind: "closed_restart", Every: time.Hour,
+		WindowMode: jobs.WindowModeClosed}
+	declareOn := func(t *testing.T, svc *jobs.Service, worked chan<- jobs.Window) {
+		declare(t, svc, spec, func(_ context.Context, win jobs.Window) error {
+			worked <- win
+			return nil
+		})
+	}
+
+	firstRuns := make(chan jobs.Window, 8)
+	first := newService(t, db, withClock)
+	declareOn(t, first, firstRuns)
+	startService(t, first)
+
+	// A new closed schedule anchors on the window containing now, so its first run
+	// happens when that window closes (base + 1h).
+	next, anchor := closedWatermarks(t, db, "closed-restart")
+	require.NotNil(t, anchor)
+	require.True(t, base.Equal(*anchor), "the anchor is the window containing now, got %s", *anchor)
+	require.True(t, base.Add(time.Hour).Equal(next), "the first trigger is that window's end, got %s", next)
+
+	setNow(base.Add(time.Hour))
+	dispatched, err := first.DispatchDue(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, dispatched)
+	select {
+	case win := <-firstRuns:
+		require.True(t, base.Equal(win.Start), "want %s, got %s", base, win.Start)
+		require.True(t, base.Add(time.Hour).Equal(win.End), "want %s, got %s", base.Add(time.Hour), win.End)
+	case <-time.After(30 * time.Second):
+		t.Fatal("the first closed window never ran")
+	}
+	waitFor(t, 30*time.Second, "the first closed window to finish", func() bool {
+		return finishedWindows(t, db, "closed-restart") == 1
+	})
+
+	// The replica stops, and three more ranges close while nothing is running.
+	require.NoError(t, first.Stop(ctx))
+	setNow(base.Add(4 * time.Hour))
+
+	// The restart resyncs the declarations: the watermarks are progress and must
+	// survive, even though a fresh anchor would now be base + 4h.
+	secondRuns := make(chan jobs.Window, 8)
+	second := newService(t, db, withClock)
+	declareOn(t, second, secondRuns)
+	next, anchor = closedWatermarks(t, db, "closed-restart")
+	require.NotNil(t, anchor)
+	require.True(t, base.Add(time.Hour).Equal(*anchor), "a restart must not reset next_window_start, got %s", *anchor)
+	require.True(t, base.Add(2*time.Hour).Equal(next), "nor next_run_at, got %s", next)
+	startService(t, second)
+
+	// The first scan replays every range that closed during the downtime.
+	dispatched, err = second.DispatchDue(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 3, dispatched, "every range that closed during the downtime is replayed")
+
+	var got []string
+	for len(got) < 3 {
+		select {
+		case win := <-secondRuns:
+			require.Equal(t, time.Hour, win.End.Sub(win.Start), "a replay keeps the natural window length")
+			got = append(got, win.Start.UTC().Format(time.RFC3339))
+		case <-time.After(30 * time.Second):
+			t.Fatalf("only %d of the 3 missed ranges ran: %v", len(got), got)
+		}
+	}
+	// The three ranges run concurrently on the default bulkhead, so their finishing
+	// order is not part of the contract; their boundaries are.
+	sort.Strings(got)
+	require.Equal(t, []string{
+		base.Add(time.Hour).UTC().Format(time.RFC3339),
+		base.Add(2 * time.Hour).UTC().Format(time.RFC3339),
+		base.Add(3 * time.Hour).UTC().Format(time.RFC3339),
+	}, got, "every missed range is replayed on its natural boundary")
+	waitFor(t, 30*time.Second, "all missed ranges to finish", func() bool {
+		return finishedWindows(t, db, "closed-restart") == 4
+	})
+
+	finalNext, finalAnchor := closedWatermarks(t, db, "closed-restart")
+	require.NotNil(t, finalAnchor)
+	require.True(t, base.Add(4*time.Hour).Equal(*finalAnchor), "the anchor advanced past the replay, got %s", *finalAnchor)
+	require.True(t, base.Add(5*time.Hour).Equal(finalNext), "the next trigger waits for the open range, got %s", finalNext)
+}
+
+// Triggering a closed schedule replays the last range that already closed, never a
+// window cut out at the current instant.
+func TestClosedScheduleTriggerNowRunsTheLastClosedRange(t *testing.T) {
+	db := testharness.New(t)
+	worked := make(chan jobs.Window, 4)
+	svc := newService(t, db, nil)
+	declare(t, svc, jobs.ScheduleSpec{ID: "closed-manual", Kind: "closed-manual", Every: time.Hour,
+		WindowMode: jobs.WindowModeClosed, WindowDelay: time.Hour},
+		func(_ context.Context, win jobs.Window) error {
+			worked <- win
+			return nil
+		})
+	startService(t, svc)
+	ctx := context.Background()
+
+	future := time.Now().Add(6 * time.Hour).Truncate(time.Second)
+	past := time.Now().Add(-6 * time.Hour).Truncate(time.Second)
+	_, err := db.Exec(`UPDATE gatex_job_schedules SET next_run_at = $2, next_window_start = NULL,
+		last_dispatched_window = NULL, last_completed_window = $3, last_status = 'succeeded'
+		WHERE id = $1`, "closed-manual", future, past)
+	require.NoError(t, err)
+
+	inserted, err := svc.TriggerNow(ctx, "closed-manual")
+	require.NoError(t, err)
+	require.Equal(t, 1, inserted)
+	select {
+	case win := <-worked:
+		require.False(t, win.End.After(time.Now()), "only ranges that already closed may run, got %s", win.End)
+		require.Zero(t, win.End.Sub(win.Start)%time.Hour, "the range must be a natural one")
+		require.Zero(t, win.Start.UnixNano()%int64(time.Hour), "the range must be lattice aligned, got %s", win.Start)
+	case <-time.After(20 * time.Second):
+		t.Fatal("the manual closed window was never worked")
+	}
+	waitFor(t, 20*time.Second, "the manual window to complete", func() bool {
+		return finishedWindows(t, db, "closed-manual") == 1
+	})
+
+	next, status, completed, _ := scheduleRow(t, db, "closed-manual")
+	require.True(t, future.Equal(next), "a manual run must not move next_run_at, got %s", next)
+	require.Equal(t, "succeeded", status, "a manual run must not rewrite last_status")
+	require.NotNil(t, completed)
+	require.True(t, past.Equal(*completed), "a manual run must not move the completed watermark, got %s", *completed)
+}
+
+// ---- per-schedule attempt budget and cadence retiming (#178 item 4) ----
+
+// windowAttempts is the attempt budget one schedule's newest window was inserted
+// with.
+func windowAttempts(t *testing.T, db *testharness.DB, scheduleID string) int {
+	t.Helper()
+	var n int
+	require.NoError(t, db.QueryRow(`SELECT max_attempts FROM river_job
+		WHERE kind = 'gatex_schedule_window' AND args->>'schedule_id' = $1
+		ORDER BY id DESC LIMIT 1`, scheduleID).Scan(&n))
+	return n
+}
+
+func TestScheduleAttemptBudgetOverridesTheGlobalDefault(t *testing.T) {
+	db := testharness.New(t)
+	svc := newService(t, db, func(o *jobs.Options) { o.MaxAttempts = 7 })
+	declare(t, svc, jobs.ScheduleSpec{ID: "budget", Kind: "budget", Every: time.Hour, MaxAttempts: 2},
+		func(_ context.Context, _ jobs.Window) error { return nil })
+	declare(t, svc, jobs.ScheduleSpec{ID: "budget-default", Kind: "budget-default", Every: time.Hour},
+		func(_ context.Context, _ jobs.Window) error { return nil })
+	startService(t, svc)
+	ctx := context.Background()
+
+	first := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
+	setNextRun(t, db, "budget", first)
+	setNextRun(t, db, "budget-default", first)
+	_, err := svc.DispatchDue(ctx)
+	require.NoError(t, err)
+
+	require.Equal(t, 2, windowAttempts(t, db, "budget"), "the schedule's own budget wins")
+	require.Equal(t, 7, windowAttempts(t, db, "budget-default"), "0 means the deployment default")
+}
+
+// A cadence override takes effect at once: the watermarks are re-derived from now
+// inside the row lock, and a closed schedule gets its anchor (and loses it again
+// when it goes back to forward).
+func TestUpdateScheduleRetimesTheWatermarks(t *testing.T) {
+	db := testharness.New(t)
+	svc := newService(t, db, nil)
+	declare(t, svc, jobs.ScheduleSpec{ID: "retime", Kind: "retime", Every: time.Hour},
+		func(_ context.Context, _ jobs.Window) error { return nil })
+	startService(t, svc)
+	ctx := context.Background()
+
+	far := time.Now().Add(24 * time.Hour).Truncate(time.Second)
+	_, err := db.Exec(`UPDATE gatex_job_schedules SET next_run_at = $2 WHERE id = $1`, "retime", far)
+	require.NoError(t, err)
+
+	every := 15 * time.Minute
+	before := time.Now()
+	info, err := svc.UpdateSchedule(ctx, "retime", jobs.ScheduleUpdate{Every: &every})
+	require.NoError(t, err)
+	require.Equal(t, every, info.Interval)
+	require.WithinDuration(t, before, info.NextRunAt, 10*time.Second,
+		"a forward interval override starts now, not at the old firing point")
+	require.True(t, info.ConfigOverridden)
+
+	mode := jobs.WindowModeClosed
+	delay := 2 * time.Minute
+	attempts := 3
+	info, err = svc.UpdateSchedule(ctx, "retime",
+		jobs.ScheduleUpdate{WindowMode: &mode, WindowDelay: &delay, MaxAttempts: &attempts})
+	require.NoError(t, err)
+	require.Equal(t, jobs.WindowModeClosed, info.WindowMode)
+	require.Equal(t, delay, info.WindowDelay)
+	require.Equal(t, 3, info.MaxAttempts)
+	require.NotNil(t, info.NextWindowStart)
+	require.False(t, info.NextWindowStart.After(time.Now()), "the anchor is the window containing now")
+	require.True(t, info.NextRunAt.After(time.Now()), "a closed window never runs before its range ends")
+	require.Equal(t, info.NextWindowStart.Add(every).Add(delay), info.NextRunAt)
+
+	forward := jobs.WindowModeForward
+	info, err = svc.UpdateSchedule(ctx, "retime", jobs.ScheduleUpdate{WindowMode: &forward})
+	require.NoError(t, err)
+	require.Nil(t, info.NextWindowStart, "leaving closed mode clears the anchor")
+	require.Equal(t, jobs.WindowModeForward, info.WindowMode)
 }

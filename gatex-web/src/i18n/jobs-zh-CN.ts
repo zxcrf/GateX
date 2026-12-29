@@ -159,7 +159,7 @@ export default {
   editInterval: '固定间隔',
   editEvery: '间隔秒数',
   editTimezone: '时区',
-  editCadenceHint: '修改周期 / Cron / 时区不会立即重算 next_run_at，将在当前计划点触发后按新节奏推进。',
+  editCadenceHint: '修改周期 / Cron / 时区会立即按当前时刻重算 next_run_at（已在飞的窗口不会被取消）。',
   editPolicy: '错失补全策略 catchup_policy',
   editMisfire: '错失宽限期 misfire_grace_seconds',
   editMisfireHint: '建议 ≥ 60s，避开 River 最坏 15s 切主耗时误跳过最新窗口。',
@@ -172,7 +172,7 @@ export default {
   editDiffDirty: '{n} 个脏字段',
   editDiffClean: '无改动（禁止空 PUT 误锁）',
   editSave: '保存覆盖',
-  editSaved: '调度 {id} 已保存，参数立即生效（next_run_at 不重算）',
+  editSaved: '调度 {id} 已保存，参数立即生效（改节奏会重算 next_run_at）',
   editNothing: '请先修改至少一个字段',
 
   backfillTitle: '区间回填（Backfill）',
