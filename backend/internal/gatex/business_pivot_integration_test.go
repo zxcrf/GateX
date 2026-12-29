@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/Wei-Shaw/sub2api/internal/gatex/httpapi"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/usage"
 )
 
 // The multi-level tree pivot over HTTP (#152): the two routes, the admin/team
@@ -159,12 +160,21 @@ func TestBusinessPivotValidationOverHTTP(t *testing.T) {
 	at := boardAt()
 	win := "period=custom&" + boardRange(at)
 	base := "/admin/dashboard/business/pivot?" + win
+	tooManyKeys := make([]string, 0, usage.MaxBusinessPivotColKeys+1)
+	for i := 0; i <= usage.MaxBusinessPivotColKeys; i++ {
+		tooManyKeys = append(tooManyKeys, "m"+strconv.Itoa(i))
+	}
 
 	for name, query := range map[string]string{
 		"no dims":        "",
 		"unknown dim":    "&dims=team",
 		"duplicate dims": "&dims=dept,dept",
-		"too deep":       "&dims=dept,user,api_key,model,day",
+		"col dup dim":    "&dims=dept,model&col_dim=dept",
+		"col unknown":    "&dims=dept&col_dim=user",
+		"col limit":      "&dims=dept&col_dim=model&col_limit=21",
+		"col day limit":  "&dims=dept&col_dim=day&col_limit=94",
+		"col day key":    "&dims=dept&col_dim=day&col_keys=2026-13-01",
+		"col keys":       "&dims=dept&col_dim=model&col_keys=" + strings.Join(tooManyKeys, ","),
 		"level":          "&dims=dept,user&level=9",
 		"filter level":   "&dims=dept,user&user_id=1",
 		"dept conflict":  "&dims=dept&dept_id=1&dept_self=1",
@@ -177,6 +187,72 @@ func TestBusinessPivotValidationOverHTTP(t *testing.T) {
 		require.Equal(t, 400, got.Status, name+": "+got.raw)
 		require.Equal(t, httpapi.ReasonInvalidRequest, got.Reason, name+": "+got.raw)
 	}
-	// A well-formed level answers.
+	// A well-formed level answers, and so does the deepest hierarchy: five
+	// dimensions, the day included (#161).
 	require.Equal(t, 200, k.call("GET", base+"&dims=day,model&level=1&day=2026-03-01", k.adm, nil).Status)
+	require.Equal(t, 200, k.call("GET", base+"&dims=dept,user,api_key,model,day&level=4", k.adm, nil).Status)
+}
+
+// The matrix of a level (#161): the optional column dimension over HTTP, the
+// cells of every row, and the parameters that shape the cached level without
+// re-reading it.
+func TestBusinessPivotMatrixOverHTTP(t *testing.T) {
+	k := newKeysEnv(t)
+	defer k.noRawKeys()
+	acct := boardAccount(t, k)
+	at := boardAt()
+	boardUsage(t, k, acct, k.bob.NativeUserID, k.bobKey, at, 800, 100, 100) // 1000 tokens
+	boardUsage(t, k, acct, k.dave.NativeUserID, k.daveKey, at, 400, 0, 100) // 500 tokens
+
+	win := "period=custom&" + boardRange(at)
+	path := "/admin/dashboard/business/pivot?" + win + "&dims=dept,user&col_dim=model"
+
+	first := k.call("GET", path, k.adm, nil)
+	require.Equal(t, 200, first.Status, first.raw)
+	require.Equal(t, "miss", first.Header.Get("X-Dashboard-Cache"))
+	var res map[string]any
+	first.into(t, &res)
+	require.Contains(t, jsonKeys(res), "col_dim")
+	require.Contains(t, jsonKeys(res), "columns")
+	require.Contains(t, jsonKeys(res), "total_cols")
+	require.NotContains(t, jsonKeys(res), "cols_truncated", "one model fits in any col_limit")
+	require.Equal(t, "model", res["col_dim"])
+	require.EqualValues(t, 1, res["total_cols"])
+
+	col := res["columns"].([]any)[0].(map[string]any)
+	require.Equal(t, []string{"active_users", "avg_tokens_per_request", "context_reuse_rate", "cost",
+		"is_other", "key", "label", "requests", "sub_label", "total_tokens"}, jsonKeys(col))
+	require.Equal(t, "m-board", col["key"])
+	require.EqualValues(t, 1500, col["total_tokens"])
+	require.EqualValues(t, 2, col["active_users"])
+
+	alpha := pivotValue(t, res, strconv.FormatInt(k.alpha, 10))
+	cells := alpha["cells"].(map[string]any)
+	require.Len(t, cells, 1)
+	cell := cells["m-board"].(map[string]any)
+	require.Equal(t, []string{"active_users", "avg_tokens_per_request", "context_reuse_rate", "cost",
+		"requests", "total_tokens"}, jsonKeys(cell))
+	require.EqualValues(t, 1500, cell["total_tokens"])
+	require.EqualValues(t, 2, cell["active_users"])
+
+	// col_limit and col_keys fold the cached level in Go, and col_dim decides
+	// what was read: the first two are cache hits, the third a miss.
+	for name, query := range map[string]string{
+		"col_limit": "&col_limit=3",
+		"col_keys":  "&col_keys=m-board",
+		"sort":      "&sort_by=cost&sort_order=asc",
+	} {
+		got := k.call("GET", path+query, k.adm, nil)
+		require.Equal(t, 200, got.Status, name+": "+got.raw)
+		require.Equal(t, "hit", got.Header.Get("X-Dashboard-Cache"), name)
+	}
+	day := k.call("GET", "/admin/dashboard/business/pivot?"+win+"&dims=dept,user&col_dim=day", k.adm, nil)
+	require.Equal(t, 200, day.Status, day.raw)
+	require.Equal(t, "miss", day.Header.Get("X-Dashboard-Cache"), "the column dimension is part of the key")
+
+	// The team route answers the same matrix inside the caller's scope.
+	teamPath := fmt.Sprintf("/team/teams/%d/usage/business/pivot?%s&dims=dept,user&col_dim=model", k.alpha, win)
+	require.Equal(t, 200, k.call("GET", teamPath, k.as, nil).Status)
+	denied := k.call("GET", teamPath, k.cs, nil)
+	require.Equal(t, []any{404, httpapi.ReasonNotFound}, []any{denied.Status, denied.Reason})
 }
