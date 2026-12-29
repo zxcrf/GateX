@@ -85,7 +85,8 @@ describe('LineChart with several series', () => {
   const x = ['10:00', '10:01', '10:02']
   const mk = (key: string, label: string, values: number[], extra: Record<string, unknown> = {}) => ({ key, label, points: values.map((value, i) => ({ label: x[i], value })), ...extra })
 
-  it('a line, a legend entry and one tooltip per x position, naming every series', () => {    mountReal(LineChart, { props: { series: [mk('qps', 'QPS', [1, 4, 2]), mk('err', '错误', [0, 1, 0], { dashed: true })], formatValue: (n: number) => n.toFixed(1) } })
+  it('a line, a legend entry and one tooltip per x position, naming every series', () => {
+    mountReal(LineChart, { props: { series: [mk('qps', 'QPS', [1, 4, 2]), mk('err', '错误', [0, 1, 0], { dashed: true })], formatValue: (n: number) => n.toFixed(1) } })
     expect(html().querySelector('[data-test=chart-multi]')).not.toBeNull()
     expect(html().querySelector('[data-test=chart-line]')).toBeNull()
     expect(html().querySelector('[data-test=chart-path-qps]')!.getAttribute('d')).toMatch(/^M/)
@@ -154,7 +155,8 @@ describe('LineChart with several series', () => {
     expect(html().querySelector('[data-test=chart-readout]')!.textContent).toBe('23:59 · A 1439')
   })
 
-  it('a chart with no right-axis series has no right label; no points at all is the empty text; a gap reads "-"', () => {    mountReal(LineChart, { props: { series: [mk('a', 'A', [1, 2, 3])] } })
+  it('a chart with no right-axis series has no right label; no points at all is the empty text; a gap reads "-"', () => {
+    mountReal(LineChart, { props: { series: [mk('a', 'A', [1, 2, 3])] } })
     expect(html().querySelector('[data-test=chart-axis-right]')).toBeNull()
     cleanup()
     mountReal(LineChart, { props: { series: [mk('a', 'A', [])] } })
