@@ -477,6 +477,64 @@ func (s *Service) PolicyOfUser(nativeUserID int64) Effective {
 	return snap.forUser(nativeUserID)
 }
 
+// PolicyOfKey is the policy this instance applies to an API key now (from the
+// snapshot; no I/O). Policy is nil with SourceNone.
+func (s *Service) PolicyOfKey(apiKeyID int64) Effective {
+	if s == nil {
+		return Effective{Source: SourceNone}
+	}
+	snap := s.snap.Load()
+	if snap == nil {
+		return Effective{Source: SourceNone}
+	}
+	return snap.forKey(apiKeyID)
+}
+
+// ActiveRulesOf returns the rules in force now for e (from the snapshot; no
+// Redis I/O), the active schedule index (-1 for base rules), and its name.
+func (s *Service) ActiveRulesOf(e Effective) (rules Rules, activeSchedule int, scheduleName string) {
+	if s == nil || e.Policy == nil {
+		return Rules{}, -1, ""
+	}
+	rules, activeSchedule = e.Policy.RulesAt(s.opt.Now(), s.Location())
+	if activeSchedule >= 0 && activeSchedule < len(e.Policy.Schedules) {
+		scheduleName = e.Policy.Schedules[activeSchedule].Name
+	}
+	return rules, activeSchedule, scheduleName
+}
+
+// BoundKeyIDs returns a copy of all API key IDs with an explicit rate-limit binding.
+func (s *Service) BoundKeyIDs() []int64 {
+	if s == nil {
+		return nil
+	}
+	snap := s.snap.Load()
+	if snap == nil || len(snap.keys) == 0 {
+		return nil
+	}
+	out := make([]int64, 0, len(snap.keys))
+	for id := range snap.keys {
+		out = append(out, id)
+	}
+	return out
+}
+
+// BoundMemberNativeIDs returns a copy of all upstream user IDs with an explicit rate-limit binding.
+func (s *Service) BoundMemberNativeIDs() []int64 {
+	if s == nil {
+		return nil
+	}
+	snap := s.snap.Load()
+	if snap == nil || len(snap.members) == 0 {
+		return nil
+	}
+	out := make([]int64, 0, len(snap.members))
+	for id := range snap.members {
+		out = append(out, id)
+	}
+	return out
+}
+
 // SubjectView is the effective policy of one subject as the gateway applies it
 // (this instance's snapshot), with the usage of the running windows of the
 // rules in force now.

@@ -2,6 +2,7 @@ package ratelimit
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -196,6 +197,9 @@ func (c *counter) usage(ctx context.Context, s subject) (req, tok []RuleUsage, e
 	tok = add(s.rules.Token, "t")
 	if len(keys) == 0 {
 		return req, tok, nil
+	}
+	if c.rdb == nil {
+		return req, tok, errors.New("ratelimit: redis unavailable")
 	}
 	vals, err := c.rdb.MGet(ctx, keys...).Result()
 	if err != nil {

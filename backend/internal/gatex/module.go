@@ -109,6 +109,8 @@ type ModuleDeps struct {
 	// AccountLoad reads the accounts' current concurrency for the provider list
 	// (service.ConcurrencyService). Optional.
 	AccountLoad httpapi.AccountLoad
+	// UserRPM reads a user's current-minute base RPM counter (read-only). Optional.
+	UserRPM httpapi.UserRPMReader
 	// The pause probe (pauseprobe): ProbeTester runs the connection test
 	// (service.AccountTestService), ProbeClearer ends a disproved pause
 	// (service.RateLimitService), ProbeAccounts loads the paused accounts
@@ -631,7 +633,7 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		Global: d.Global, BackendModeGuard: d.BackendModeGuard, AdminCompliance: d.AdminCompliance,
 		BodyLimit: o.BodyLimit, Audit: st, RequestLogStats: m.RequestLogStats, RequestLogEnabled: m.requestLogEnabled,
 		RequestLogRetention: m.retentionStore, SystemSettings: sys, SMTP: smtp, UsageAudit: usageAudit, Catalog: m.Catalog,
-		Providers: m.Providers, AccountLoad: d.AccountLoad, PauseProbes: probes, Grants: m.Grants, Plans: m.Plans,
+		Providers: m.Providers, AccountLoad: d.AccountLoad, UserRPM: d.UserRPM, PauseProbes: probes, Grants: m.Grants, Plans: m.Plans,
 		Routing: m.Routing, RoutingHealthDropped: m.RoutingHealth.DroppedSamples, QoS: m.QoS, SharedSession: o.SharedSession, AIStack: o.AIStack, CallTrace: m.CallTrace,
 		CanonicalizeSettings: d.CanonicalizeSettings, Jobs: m.Jobs})
 	if err != nil {

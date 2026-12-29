@@ -196,6 +196,9 @@ type keyDTO struct {
 	TeamID            int64  `json:"team_id"`
 	TeamCode          string `json:"team_code"`
 	TeamName          string `json:"team_name"`
+
+	// Governance is the static rate-limit and queue summary (list rows only; zero Redis calls).
+	Governance *keyGovernanceSummaryDTO `json:"governance,omitempty"`
 }
 
 func toKey(k teamsvc.KeyView) keyDTO {
@@ -266,6 +269,8 @@ type memberLimitsDTO struct {
 	// RatePolicy is the rate-limit policy applied to the member's row (list
 	// rows only; omitted when none applies or on the single-item answers).
 	RatePolicy *ratePolicyRefDTO `json:"rate_policy,omitempty"`
+	// Governance is the static QoS and rate-limit summary (list rows only; zero Redis calls).
+	Governance *memberGovernanceSummaryDTO `json:"governance,omitempty"`
 }
 
 // ratePolicyRefDTO names a policy and why it applies: "binding" or "default".

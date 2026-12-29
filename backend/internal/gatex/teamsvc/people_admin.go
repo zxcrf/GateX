@@ -316,16 +316,108 @@ func (s *Service) GetMemberLimits(ctx context.Context, a Actor, memberID int64) 
 	return &out[0], nil
 }
 
+// MemberLimitsQuery narrows ListMemberLimitsQuery.
+type MemberLimitsQuery struct {
+	Subtree       bool
+	Query         string
+	ApplyIDFilter bool
+	NativeUserIDs []int64
+	GatexUserIDs  []int64
+	Page          store.Page
+}
+
 // ListMemberLimits lists the non-removed members of a team (or its subtree) with
 // their request limits and per-platform cost quotas. Scope and the exclusion of
 // upstream admin rows are those of ListMembers.
 func (s *Service) ListMemberLimits(ctx context.Context, a Actor, teamID int64, subtree bool, p store.Page) ([]MemberLimits, int, error) {
-	views, total, err := s.ListMembers(ctx, a, teamID, MemberQuery{Subtree: subtree, Status: store.NonRemoved, Page: p})
+	return s.ListMemberLimitsQuery(ctx, a, teamID, MemberLimitsQuery{Subtree: subtree, Page: p})
+}
+
+// ListMemberLimitsQuery lists non-removed members matching q with their request
+// limits and per-platform cost quotas.
+func (s *Service) ListMemberLimitsQuery(ctx context.Context, a Actor, teamID int64, q MemberLimitsQuery) ([]MemberLimits, int, error) {
+	views, total, err := s.ListMembers(ctx, a, teamID, MemberQuery{
+		Subtree:       q.Subtree,
+		Status:        store.NonRemoved,
+		Query:         q.Query,
+		ApplyIDFilter: q.ApplyIDFilter,
+		NativeUserIDs: q.NativeUserIDs,
+		GatexUserIDs:  q.GatexUserIDs,
+		Page:          q.Page,
+	})
 	if err != nil {
 		return nil, 0, err
 	}
 	out, err := s.withLimits(ctx, views)
 	return out, total, err
+}
+
+// GetOwnLimits returns the caller's own active membership limits (open to every
+// valid signed-in member).
+func (s *Service) GetOwnLimits(ctx context.Context, a Actor) (*MemberLimits, error) {
+	if err := a.valid(); err != nil {
+		return nil, err
+	}
+	own := a.ownNativeID()
+	if own <= 0 {
+		return nil, domain.ErrNotFound
+	}
+	md, err := s.st.GetActiveScopeByNativeUserID(ctx, own)
+	if err != nil {
+		return nil, notFound(err)
+	}
+	balances, err := s.st.NativeBalances(ctx, []int64{own})
+	if err != nil {
+		return nil, err
+	}
+	limits, err := s.st.NativeLimitsByIDs(ctx, []int64{own})
+	if err != nil {
+		return nil, err
+	}
+	lim := limits[own]
+	mv := MemberView{
+		Member:          md.Member,
+		Person:          personInfo(md.User),
+		Team:            md.Team,
+		EffectiveStatus: domain.StatusActive,
+		Balance:         balances[own],
+		Concurrency:     lim.Concurrency,
+		RPMLimit:        lim.RPMLimit,
+	}
+	out, err := s.withLimits(ctx, []MemberView{mv})
+	if err != nil {
+		return nil, err
+	}
+	return &out[0], nil
+}
+
+// ListOwnKeyIDs returns the caller's live API key IDs, newest first.
+func (s *Service) ListOwnKeyIDs(ctx context.Context, a Actor) ([]int64, error) {
+	if err := a.valid(); err != nil {
+		return nil, err
+	}
+	own := a.ownNativeID()
+	if own <= 0 {
+		return []int64{}, nil
+	}
+	m, err := s.st.ListKeyIDsByNativeUserIDs(ctx, []int64{own})
+	if err != nil {
+		return nil, err
+	}
+	if ids := m[own]; ids != nil {
+		return ids, nil
+	}
+	return []int64{}, nil
+}
+
+// ListKeyIDsByNativeUserIDs returns live API key IDs grouped by upstream user ID.
+func (s *Service) ListKeyIDsByNativeUserIDs(ctx context.Context, nativeUserIDs []int64) (map[int64][]int64, error) {
+	return s.st.ListKeyIDsByNativeUserIDs(ctx, nativeUserIDs)
+}
+
+// NativeLimitsByIDs returns concurrency and RPM limits for the given upstream user IDs.
+func (s *Service) NativeLimitsByIDs(ctx context.Context, nativeUserIDs []int64) (map[int64]store.NativeLimits, error) {
+	return s.st.NativeLimitsByIDs(ctx, nativeUserIDs)
 }
 
 func (s *Service) withLimits(ctx context.Context, views []MemberView) ([]MemberLimits, error) {

@@ -366,8 +366,11 @@ type MemberQuery struct {
 	// display name; empty matches everyone.
 	Query string
 	// Role, when not empty, must be a valid member role.
-	Role string
-	Page store.Page
+	Role          string
+	ApplyIDFilter bool
+	NativeUserIDs []int64
+	GatexUserIDs  []int64
+	Page          store.Page
 }
 
 // ListMembers lists members of a team (or its subtree) with effective status
@@ -392,7 +395,13 @@ func (s *Service) ListMembers(ctx context.Context, a Actor, teamID int64, q Memb
 		rows  []domain.MemberDetail
 		total int
 	)
-	mf := store.MemberFilter{Query: q.Query, Role: q.Role}
+	mf := store.MemberFilter{
+		Query:         q.Query,
+		Role:          q.Role,
+		ApplyIDFilter: q.ApplyIDFilter,
+		NativeUserIDs: q.NativeUserIDs,
+		GatexUserIDs:  q.GatexUserIDs,
+	}
 	if q.Subtree {
 		rows, total, err = s.st.ListMembersByScopeFiltered(ctx, t.Path, q.Status, mf, q.Page, a.listOpts())
 	} else {
@@ -829,6 +838,8 @@ type KeyView struct {
 	Window5hStart, Window1dStart, Window7dStart *time.Time
 	Reset5hAt, Reset1dAt, Reset7dAt             *time.Time
 
+	NativeUserID      int64
+	GatexUserID       int64
 	MemberID          int64
 	MemberEmail       string
 	MemberDisplayName string

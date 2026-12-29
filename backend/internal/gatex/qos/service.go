@@ -660,6 +660,12 @@ func (s *Service) ResolveEffectiveContext(nativeUserID, apiKeyID, defaultRouting
 	return s.Snapshot().ResolveEffectiveContext(nativeUserID, apiKeyID, defaultRoutingPolicyID)
 }
 
+// ResolveEffectiveDetail returns the resolved QoS queue, source, VIP status,
+// concurrency caps, and queue scheduling parameters for read-only governance views.
+func (s *Service) ResolveEffectiveDetail(nativeUserID, gatexUserID, apiKeyID int64) EffectiveDetail {
+	return s.Snapshot().ResolveEffectiveDetail(nativeUserID, gatexUserID, apiKeyID)
+}
+
 /* ---------------- Admin & Team API Operations ---------------- */
 
 func (s *Service) GetSettings(ctx context.Context) (Settings, error) {

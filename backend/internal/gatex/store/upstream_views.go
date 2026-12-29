@@ -45,6 +45,7 @@ type ScopedKey struct {
 	Window5hStart, Window1dStart, Window7dStart *time.Time
 
 	NativeUserID      int64
+	GatexUserID       int64
 	MemberID          int64
 	MemberStatus      string
 	MemberEmail       string
@@ -62,6 +63,13 @@ type KeyFilter struct {
 	Status   string
 	MemberID int64
 	GroupID  int64
+
+	// ApplyGovernanceFilter restricts rows to keys matching GovernanceKeyIDs or
+	// owned by members matching GovernanceGatexUserIDs. When true and both
+	// slices are empty, listKeys returns an empty result immediately.
+	ApplyGovernanceFilter  bool
+	GovernanceKeyIDs       []int64
+	GovernanceGatexUserIDs []int64
 }
 
 const scopedKeyCols = `k.id, k.name, ` + MaskedKeyExpr + `, k.group_id, COALESCE(g.name, ''), k.status,
@@ -70,7 +78,7 @@ COALESCE(k.quota, 0)::double precision, COALESCE(k.quota_used, 0)::double precis
 COALESCE(k.rate_limit_5h, 0)::double precision, COALESCE(k.rate_limit_1d, 0)::double precision, COALESCE(k.rate_limit_7d, 0)::double precision,
 COALESCE(k.usage_5h, 0)::double precision, COALESCE(k.usage_1d, 0)::double precision, COALESCE(k.usage_7d, 0)::double precision,
 k.window_5h_start, k.window_1d_start, k.window_7d_start,
-k.user_id, m.id, m.status, u.email, u.display_name, t.id, t.code, t.name, (kl.api_key_id IS NOT NULL)`
+k.user_id, m.gatex_user_id, m.id, m.status, u.email, u.display_name, t.id, t.code, t.name, (kl.api_key_id IS NOT NULL)`
 
 const scopedKeyFrom = `
 FROM api_keys k
@@ -90,7 +98,7 @@ func scanScopedKey(r scanner) (ScopedKey, error) {
 		&allow, &ban, &k.LastUsedAt, &k.CreatedAt, &k.UpdatedAt, &k.ExpiresAt,
 		&k.Quota, &k.QuotaUsed, &k.RateLimit5h, &k.RateLimit1d, &k.RateLimit7d,
 		&k.Usage5h, &k.Usage1d, &k.Usage7d, &k.Window5hStart, &k.Window1dStart, &k.Window7dStart,
-		&k.NativeUserID, &k.MemberID, &k.MemberStatus, &k.MemberEmail, &k.MemberDisplayName, &k.TeamID, &k.TeamCode, &k.TeamName, &k.AdminLocked)
+		&k.NativeUserID, &k.GatexUserID, &k.MemberID, &k.MemberStatus, &k.MemberEmail, &k.MemberDisplayName, &k.TeamID, &k.TeamCode, &k.TeamName, &k.AdminLocked)
 	if err != nil {
 		return k, err
 	}
@@ -148,6 +156,23 @@ func (s *Store) listKeys(ctx context.Context, cond string, arg any, f KeyFilter,
 	if f.GroupID > 0 {
 		add(`k.group_id = $`, f.GroupID)
 	}
+	if f.ApplyGovernanceFilter {
+		hasKeys := len(f.GovernanceKeyIDs) > 0
+		hasUsers := len(f.GovernanceGatexUserIDs) > 0
+		switch {
+		case !hasKeys && !hasUsers:
+			return []ScopedKey{}, 0, nil
+		case hasKeys && !hasUsers:
+			args = append(args, pq.Array(f.GovernanceKeyIDs))
+			where += ` AND k.id = ANY($` + itoa(len(args)) + `::bigint[])`
+		case !hasKeys && hasUsers:
+			args = append(args, pq.Array(f.GovernanceGatexUserIDs))
+			where += ` AND m.gatex_user_id = ANY($` + itoa(len(args)) + `::bigint[])`
+		default:
+			args = append(args, pq.Array(f.GovernanceKeyIDs), pq.Array(f.GovernanceGatexUserIDs))
+			where += ` AND (k.id = ANY($` + itoa(len(args)-1) + `::bigint[]) OR m.gatex_user_id = ANY($` + itoa(len(args)) + `::bigint[]))`
+		}
+	}
 	total, err := queryCount(ctx, s.ex(ctx), `SELECT COUNT(*)`+scopedKeyFrom+where, args...)
 	if err != nil {
 		return nil, 0, err
@@ -157,6 +182,51 @@ func (s *Store) listKeys(ctx context.Context, cond string, arg any, f KeyFilter,
 	rows, err := queryAll(ctx, s.ex(ctx), scanScopedKey,
 		`SELECT `+scopedKeyCols+scopedKeyFrom+where+` ORDER BY k.id DESC LIMIT $`+itoa(len(args)-1)+` OFFSET $`+itoa(len(args)), args...)
 	return rows, total, err
+}
+
+// GetScopedKeyByID loads one live API key (value masked) joined with its owning
+// live member, person, and team. Returns domain.ErrNotFound when absent.
+func (s *Store) GetScopedKeyByID(ctx context.Context, keyID int64) (*ScopedKey, error) {
+	k, err := queryOne(ctx, s.ex(ctx), scanScopedKey,
+		`SELECT `+scopedKeyCols+scopedKeyFrom+` WHERE k.id = $1 AND k.deleted_at IS NULL AND m.deleted_at IS NULL AND t.deleted_at IS NULL`,
+		keyID)
+	if err != nil {
+		return nil, err
+	}
+	return &k, nil
+}
+
+// ListKeyIDsByNativeUserIDs returns live API key IDs grouped by upstream user ID
+// in one query, newest key first.
+func (s *Store) ListKeyIDsByNativeUserIDs(ctx context.Context, nativeUserIDs []int64) (map[int64][]int64, error) {
+	out := make(map[int64][]int64, len(nativeUserIDs))
+	if len(nativeUserIDs) == 0 {
+		return out, nil
+	}
+	type row struct {
+		uid int64
+		id  int64
+	}
+	rows, err := queryAll(ctx, s.ex(ctx), func(r scanner) (row, error) {
+		var x row
+		return x, r.Scan(&x.uid, &x.id)
+	}, `SELECT user_id, id FROM api_keys WHERE user_id = ANY($1::bigint[]) AND deleted_at IS NULL ORDER BY id DESC`,
+		pq.Array(nativeUserIDs))
+	if err != nil {
+		return nil, err
+	}
+	for _, x := range rows {
+		out[x.uid] = append(out[x.uid], x.id)
+	}
+	return out, nil
+}
+
+// ListScopedKeysByNativeUserID returns all live API keys of one upstream user
+// (value masked), newest key first.
+func (s *Store) ListScopedKeysByNativeUserID(ctx context.Context, nativeUserID int64) ([]ScopedKey, error) {
+	return queryAll(ctx, s.ex(ctx), scanScopedKey,
+		`SELECT `+scopedKeyCols+scopedKeyFrom+` WHERE k.user_id = $1 AND k.deleted_at IS NULL AND m.deleted_at IS NULL AND t.deleted_at IS NULL ORDER BY k.id DESC`,
+		nativeUserID)
 }
 
 // LockKeyOff is an administrator switching an API key off: in ONE transaction it

@@ -182,6 +182,10 @@ func ProvideModule(
 	if rateLimit != nil {
 		providerRecoveryCleaner = rateLimit
 	}
+	var userRPM httpapi.UserRPMReader
+	if rdb != nil {
+		userRPM = repository.NewUserRPMCache(rdb)
+	}
 	return New(ctx, ModuleDeps{
 		Config: cfg, DB: db, Redis: rdb,
 		Users: users, Admin: admin, Auth: authService, Settings: settings, APIKeys: apiKeys, KeyImporter: apiKeyService, KeyManager: apiKeyService,
@@ -196,6 +200,7 @@ func ProvideModule(
 		// The provider list shows each account's in-flight requests, read from
 		// the same Redis slots the gateway's concurrency limiter keeps.
 		AccountLoad:          service.NewConcurrencyService(repository.ProvideConcurrencyCache(rdb, cfg)),
+		UserRPM:              userRPM,
 		ProbeTester:          probeTester,
 		ProbeClearer:         probeClearer,
 		ProbeAccounts:        probeAccounts,
