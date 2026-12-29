@@ -115,28 +115,42 @@ export default {
     saved: '已保存应用名'
   },
 
-  /** 数据透视 (#154): 快捷预设、5 维编排器、按层懒展开的树形表与导出。 */
+  /** 数据透视 v2 (#162): 快捷预设、5 维编排器、2D 交叉热力矩阵 / 多指标树形表与导出。 */
   pivot: {
     presetLabel: '快捷预设',
     preset: {
+      deptModel: '部门 × 模型',
+      deptDay: '部门 × 日',
       deptUserModel: '部门 → 用户 → 模型',
       modelDeptUser: '模型 → 部门 → 用户',
-      deptKeyDay: '部门 → API Key → 日',
-      dayDeptModel: '日 → 部门 → 模型',
       custom: '自定义层级'
     },
     dim: { dept: '部门', user: '用户', api_key: 'API Key', model: '模型', day: '时间（日）' },
+    rowLabel: '行维度',
+    columnLabel: '列维度',
+    column: { none: '无（多指标）', model: '模型', day: '时间（日）', dept: '部门' },
+    metricLabel: '主指标',
+    metric: { total_tokens: 'Token 总量', requests: '调用次数', context_reuse_rate: '输入复用率', avg_tokens_per_request: '单次均耗', active_users: '活跃人数', cost: '费用' },
     add: '添加维度',
-    addHint: '最多 4 层，至少 1 层',
+    addHint: '最多 5 层，至少 1 层',
     remove: '移除该维度',
-    up: '上移',
-    down: '下移',
+    left: '前移一层',
+    right: '后移一层',
     expand: '展开下一层',
     collapse: '收起',
+    expandFirst: '展开首层（前 10）',
+    collapseAll: '全部收起',
     empty: '当前范围与周期内暂无透视数据',
+    zeroNote: '当前范围与周期内暂无调用记录，以下为在编部门的零用量行',
     emptyChildren: '该节点下无更细数据',
     truncated: '本层展示前 {shown} / 共 {total}',
+    columnsTruncated: '列数超出上限，已将其余 {folded} 列折叠为「{bucket}」',
     total: '合计',
+    totalRow: '总计',
+    rowTotal: '行合计',
+    shareParent: '占父级',
+    special: { other: '其他', earlier: '更早', fallback: '历史兜底', selfHint: '直属成员（团队根自身的用量）' },
+    cellTitle: '{value} · 调用 {requests} 次 · {tokens} Token · 单次均耗 {avg} · 复用率 {reuse} · {users} 人',
     export: '导出当前透视',
     retry: '重试',
     col: { name: '名称', sub: '辅助信息', owner: '负责人', activeUsers: '活跃人数' }
@@ -220,6 +234,7 @@ export default {
     teams: '{n} 个部门',
     pivotFilename: '业务用量透视-{start}至{end}-{dims}.csv',
     pivotTitle: '业务用量透视 · {dims}',
-    pivotHead: { level: '层级', dim: '维度', name: '名称', sub: '辅助信息', owner: '负责人', requests: '调用次数', tokens: 'Token 总量', share: 'Token 占比', reuse: '输入复用率', avg: '单次均耗', active: '活跃人数', cost: '费用' }
+    pivotMetricTitle: '业务用量透视 · {dims} · 列 {column}（{metric}）',
+    pivotHead: { level: '层级', dim: '维度', name: '名称', sub: '辅助信息', owner: '负责人', requests: '调用次数', tokens: 'Token 总量', share: 'Token 占比', reuse: '输入复用率', avg: '单次均耗', active: '活跃人数', cost: '费用', rowTotal: '行合计' }
   }
 }

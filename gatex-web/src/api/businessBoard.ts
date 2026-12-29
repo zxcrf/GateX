@@ -375,13 +375,15 @@ export interface BusinessRankings {
 
 /** The five dimensions a row hierarchy is built from (backend usage/business_pivot.go). */
 export type BusinessPivotDim = 'dept' | 'user' | 'api_key' | 'model' | 'day'
+/** The optional column dimension a level is crossed with; never one of `dims`. */
+export type BusinessPivotColDim = 'model' | 'day' | 'dept'
 /** The orders the server accepts for one level; nulls (a ratio) sink last in both directions. */
 export type BusinessPivotSortBy = 'total_tokens' | 'requests' | 'cost' | 'context_reuse_rate' | 'avg_tokens_per_request' | 'active_users' | 'label'
 export type BusinessPivotOrder = 'asc' | 'desc'
 
 /** The query of one level: the hierarchy, the level being expanded, the parent filter and the ordering. */
 export interface BusinessPivotQuery {
-  /** 1..4 distinct dimensions, the hierarchy from the root. */
+  /** 1..5 distinct dimensions, the hierarchy from the root. */
   dims: BusinessPivotDim[]
   /** 0..dims.length - 1: the level being read. */
   level: number
@@ -393,6 +395,12 @@ export interface BusinessPivotQuery {
   limit?: number
   /** ≤100 characters; the server filters its cached level by label, never re-scanning. */
   q?: string
+  /** The column dimension crossed with the rows; absent (or empty) is the multi-metric table. */
+  col_dim?: BusinessPivotColDim
+  /** Caps the matrix's columns; the server's default is 31 for day, 8 for model / dept. */
+  col_limit?: number
+  /** Pins the matrix's columns in this order: a child row passes the root header's own keys. */
+  col_keys?: string[]
 }
 
 /** The sums of the current parent filter: the whole scope of the level, not narrowed by limit or q. */
@@ -449,6 +457,35 @@ export interface BusinessPivotItem {
   // model / day
   model: string
   date: string
+  /** The matrix row: its non-zero column cells, keyed by column key. Absent without a `col_dim`. */
+  cells?: Record<string, BusinessPivotCell>
+}
+
+/** One column's part of a row: the sums of that (row, column) pair and the figures derived from them. */
+export interface BusinessPivotCell {
+  requests: number
+  total_tokens: number
+  cost: number
+  context_reuse_rate: number | null
+  avg_tokens_per_request: number | null
+  active_users: number
+}
+
+/**
+ * One column of the matrix. `__other__` / `__earlier__` (and the `fallback` column of a dept axis) carry no label:
+ * the page names them 其他 / 更早 / 历史兜底 itself.
+ */
+export interface BusinessPivotColumn {
+  key: string
+  label: string
+  sub_label: string
+  is_other: boolean
+  requests: number
+  total_tokens: number
+  cost: number
+  context_reuse_rate: number | null
+  avg_tokens_per_request: number | null
+  active_users: number
 }
 
 /** The answer of one level. */
@@ -462,6 +499,12 @@ export interface BusinessPivotResult {
   total_rows: number
   truncated: boolean
   items: BusinessPivotItem[]
+  /** The matrix header; absent when the level has no `col_dim`. */
+  col_dim?: BusinessPivotColDim
+  columns?: BusinessPivotColumn[]
+  /** A real column was folded into `__other__` / `__earlier__`. */
+  cols_truncated?: boolean
+  total_cols?: number
 }
 
 /** What `getBusinessErrorSummary` answers: the platform's error summary (api/dashboardAdmin.ts ErrorSummary). */
@@ -535,6 +578,7 @@ export async function getBusinessRankings(w: BusinessWindowParams, scope: Busine
 const pivotOf = (r: BusinessPivotResult): BusinessPivotResult => ({
   ...r,
   dims: arrays(r.dims),
+  columns: arrays(r.columns),
   items: arrays(r.items).map((i) => ({ ...i, filter: i.filter ?? {} }))
 })
 
@@ -552,6 +596,11 @@ export async function getBusinessPivot(w: BusinessWindowParams, scope: BusinessS
   if (query.sort_order) params.sort_order = query.sort_order
   if (query.limit) params.limit = query.limit
   if (query.q) params.q = query.q.trim()
+  if (query.col_dim) {
+    params.col_dim = query.col_dim
+    if (query.col_limit) params.col_limit = query.col_limit
+    if (query.col_keys?.length) params.col_keys = query.col_keys.join(',')
+  }
   const { data } = await http.get<BusinessPivotResult>(`${base(scope)}/pivot`, { params: withZone(params), signal })
   return pivotOf(data)
 }
