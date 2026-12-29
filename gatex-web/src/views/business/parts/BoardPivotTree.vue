@@ -12,8 +12,8 @@
       <Segmented :model-value="currentPreset" :options="presetOptions" :label="t('businessBoard.pivot.presetLabel')" @update:model-value="applyPreset" />
       <span v-if="!currentPreset" class="text-caption text-fg-muted" data-test="pivot-custom">{{ t('businessBoard.pivot.preset.custom') }}</span>
       <div class="ml-auto flex flex-wrap items-center gap-1">
-        <GxButton size="sm" variant="text" :disabled="!root.result" data-test="pivot-expand-first" @click="expandFirst">{{ t('businessBoard.pivot.expandFirst') }}</GxButton>
-        <GxButton size="sm" variant="text" :disabled="!root.result" data-test="pivot-collapse-all" @click="collapseAll">{{ t('businessBoard.pivot.collapseAll') }}</GxButton>
+        <GxButton v-if="dims.length > 1" size="sm" variant="text" :disabled="!root.result" :title="t('businessBoard.pivot.expandFirstTitle')" data-test="pivot-expand-first" @click="expandFirst">{{ t('businessBoard.pivot.expandFirst') }}</GxButton>
+        <GxButton v-if="dims.length > 1" size="sm" variant="text" :disabled="!root.result" data-test="pivot-collapse-all" @click="collapseAll">{{ t('businessBoard.pivot.collapseAll') }}</GxButton>
         <GxButton size="sm" variant="default" :disabled="!root.result" data-test="pivot-export" @click="exportCsv">{{ t('businessBoard.pivot.export') }}</GxButton>
       </div>
     </div>
@@ -62,12 +62,15 @@
         <table class="gx-table gx-table-compact gx-table-plain" data-test="pivot-table" :data-mode="colDim ? 'matrix' : 'tree'">
           <thead>
             <tr>
-              <th class="pivot-pin-left min-w-[220px]">
-                <button v-if="!colDim" type="button" class="inline-flex items-center gap-1" :aria-pressed="sortBy === 'label'" data-test="pivot-sort-label" @click="toggleSort('label')">{{ dimLabel(dims[0]) }}<span v-if="sortBy === 'label'" aria-hidden="true">{{ sortOrder === 'asc' ? '↑' : '↓' }}</span></button>
-                <span v-else>{{ dimLabel(dims[0]) }}</span>
+              <th class="pivot-pin-left w-[220px] min-w-[220px] max-w-[220px]" :title="rowHeader">
+                <button v-if="!colDim" type="button" class="flex w-full min-w-0 items-center gap-1" :aria-pressed="sortBy === 'label'" :title="rowHeader" data-test="pivot-sort-label" @click="toggleSort('label')">
+                  <span class="min-w-0 truncate">{{ rowHeader }}</span>
+                  <span v-if="sortBy === 'label'" aria-hidden="true">{{ sortOrder === 'asc' ? '↑' : '↓' }}</span>
+                </button>
+                <span v-else class="block truncate" :title="rowHeader">{{ rowHeader }}</span>
               </th>
               <template v-if="colDim">
-                <th v-for="col in columns" :key="col.key" class="text-right align-bottom" :class="columnAxis === 'day' ? 'w-16' : 'max-w-[150px]'" :data-col="col.key" :title="columnTitle(col)">
+                <th v-for="col in columns" :key="col.key" class="text-right align-bottom" :class="columnAxis === 'day' ? 'min-w-[74px] !px-2.5' : 'max-w-[150px]'" :data-col="col.key" :title="columnTitle(col)">
                   <span class="block truncate text-caption font-medium text-fg">{{ columnLabel(col) }}</span>
                 </th>
                 <th class="pivot-pin-right text-right">{{ t('businessBoard.pivot.total') }}</th>
@@ -111,7 +114,7 @@
                   </div>
                 </td>
                 <template v-if="colDim">
-                  <td v-for="col in columns" :key="col.key" class="text-right tabular-nums" :class="heatClass(cellOf(row.node, col))" :data-col="col.key" :title="cellTitle(cellOf(row.node, col))" data-test="pivot-cell">
+                  <td v-for="col in columns" :key="col.key" class="text-right tabular-nums" :class="[heatClass(cellOf(row.node, col)), columnAxis === 'day' && 'min-w-[74px] !px-2.5']" :data-col="col.key" :title="cellTitle(cellOf(row.node, col))" data-test="pivot-cell">
                     {{ cellText(row.node, col) }}
                   </td>
                   <td class="pivot-pin-right text-right tabular-nums font-medium" data-test="pivot-row-total">{{ metricText(row.node.item) }}</td>
@@ -119,7 +122,7 @@
                 <template v-else>
                   <td class="text-right tabular-nums">{{ formatNumber(row.node.item.requests) }}</td>
                   <td class="text-right tabular-nums font-medium">{{ formatCompact(row.node.item.total_tokens) }}</td>
-                  <td class="text-right tabular-nums">{{ ratioText(row.node.item.token_share) }}</td>
+                  <td class="text-right tabular-nums" :title="shareTitle(row)">{{ ratioText(row.node.item.token_share) }}</td>
                   <td class="text-right tabular-nums">{{ ratioText(row.node.item.context_reuse_rate) }}</td>
                   <td class="text-right tabular-nums">{{ avgText(row.node.item.avg_tokens_per_request) }}</td>
                   <td class="text-right tabular-nums">{{ formatNumber(row.node.item.active_users) }}</td>
@@ -236,6 +239,8 @@ const root = reactive({ loading: false, error: '', result: null as BusinessPivot
 const nodes = ref<PivotNode[]>([])
 
 const dimLabel = (dim: BusinessPivotDim): string => t(`businessBoard.pivot.dim.${dim}`)
+/** The first column holds the whole hierarchy: say so, instead of naming only the root level. */
+const rowHeader = computed(() => dims.value.map(dimLabel).join(' / '))
 const presetOptions = computed(() => PRESETS.map((p) => ({ value: p.key, label: t(`businessBoard.pivot.preset.${p.key}`) })))
 const currentPreset = computed(
   () => PRESETS.find((p) => p.dims.join(',') === dims.value.join(',') && p.colDim === colDim.value && (!p.colDim || p.metric === metric.value))?.key ?? ''
@@ -353,7 +358,7 @@ function heatClass(cell: BusinessPivotCell | undefined): string {
 }
 function cellTitle(cell: BusinessPivotCell | undefined): string {
   if (!cell) return ''
-  return fill(t('businessBoard.pivot.cellTitle'), {
+  return t('businessBoard.pivot.cellTitle', {
     value: metricText(cell),
     requests: formatNumber(cell.requests),
     tokens: formatCompact(cell.total_tokens),
@@ -370,6 +375,13 @@ function displayName(item: BusinessPivotItem): string {
   if (item.dim === 'api_key') return item.label || item.key_name || item.app_name || item.masked_key || DASH
   if (item.dim === 'day') return item.date || item.label || DASH
   return item.label || item.model || DASH
+}
+/** Which total the share is of: the whole scope at the root, the parent row below it. */
+function shareTitle(row: { node: PivotNode; parent: PivotNode | null }): string {
+  const pct = ratioText(row.node.item.token_share)
+  return row.parent
+    ? t('businessBoard.pivot.shareParentOf', { parent: displayName(row.parent.item), pct })
+    : t('businessBoard.pivot.shareTotal', { pct })
 }
 function subText(item: BusinessPivotItem): string {
   if (item.dim === 'user') {
@@ -524,16 +536,16 @@ function toggleSort(key: BusinessPivotSortBy): void {
   }
 }
 
-/** The rows on screen: each open node followed by its loaded children. */
-const visibleRows = computed<Array<{ node: PivotNode; depth: number }>>(() => {
-  const out: Array<{ node: PivotNode; depth: number }> = []
-  const walk = (list: PivotNode[], depth: number): void => {
+/** The rows on screen: each open node followed by its loaded children (and who they hang under). */
+const visibleRows = computed<Array<{ node: PivotNode; depth: number; parent: PivotNode | null }>>(() => {
+  const out: Array<{ node: PivotNode; depth: number; parent: PivotNode | null }> = []
+  const walk = (list: PivotNode[], depth: number, parent: PivotNode | null): void => {
     for (const node of list) {
-      out.push({ node, depth })
-      if (node.open && node.children) walk(node.children, depth + 1)
+      out.push({ node, depth, parent })
+      if (node.open && node.children) walk(node.children, depth + 1, node)
     }
   }
-  walk(nodes.value, 0)
+  walk(nodes.value, 0, null)
   return out
 })
 /** Every loaded row, open or not: what 导出当前透视 writes. */
@@ -617,14 +629,23 @@ function exportCsv(): void {
 }
 .pivot-pin-left {
   left: 0;
-  box-shadow: 1px 0 0 var(--table-border);
+  padding-right: 1rem !important;
+  /* border-collapse 会把边框画在表格网格上、不随 sticky 单元格滚动，用内阴影画这条分隔线 */
+  box-shadow: inset -1px 0 0 var(--border-primary);
 }
 .pivot-pin-right {
   right: 0;
-  box-shadow: -1px 0 0 var(--table-border);
+  min-width: 88px;
+  padding-left: 1rem !important;
+  box-shadow: inset 1px 0 0 var(--border-primary);
 }
-:deep(tbody tr:hover) > .pivot-pin-left,
-:deep(tbody tr:hover) > .pivot-pin-right {
+/* 表头压住滚动过来的单元格，滚动列永远钻不到表头下面 */
+thead > .pivot-pin-left,
+thead > .pivot-pin-right {
+  z-index: 20;
+}
+tbody > tr:hover > .pivot-pin-left,
+tbody > tr:hover > .pivot-pin-right {
   background: var(--table-row-hover-bg) !important;
 }
 </style>

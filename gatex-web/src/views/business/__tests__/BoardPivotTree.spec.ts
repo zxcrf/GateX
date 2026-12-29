@@ -172,7 +172,7 @@ describe('数据透视 · 快捷预设与列维度', () => {
     // The child row reuses the root header's own keys.
     expect(lastQuery().col_keys).toEqual(['gpt-4o', '__other__'])
     const heads = $$('[data-test=pivot-table] thead th').map((th) => th.textContent!.trim())
-    expect(heads).toEqual(['部门', 'gpt-4o', '其他', '合计'])
+    expect(heads).toEqual(['部门 / 用户', 'gpt-4o', '其他', '合计'])
   })
 
   it('切到 部门 × 日 是时间列，切到多指标预设清空列维度', async () => {
@@ -244,7 +244,7 @@ describe('数据透视 · 2D 交叉热力矩阵', () => {
     mount()
     await flushPromises()
     const heads = $$('[data-test=pivot-table] thead th').map((th) => th.textContent!.trim())
-    expect(heads).toEqual(['部门', '更早', '11-03', '合计'])
+    expect(heads).toEqual(['部门 / 用户', '更早', '11-03', '合计'])
     // A zero / missing cell reads as —.
     expect($$('[data-test=pivot-row] [data-test=pivot-cell]').map((td) => td.textContent!.trim())).toEqual(['—', '—'])
 
@@ -253,7 +253,7 @@ describe('数据透视 · 2D 交叉热力矩阵', () => {
     mount()
     await flushPromises()
     const deptHeads = $$('[data-test=pivot-table] thead th').map((th) => th.textContent!.trim())
-    expect(deptHeads).toEqual(['部门', '历史兜底', '平台组', '其他', '合计'])
+    expect(deptHeads).toEqual(['部门 / 用户', '历史兜底', '平台组', '其他', '合计'])
   })
 
   it('缺格显示 —，行合计与总计行取所选指标，热力背景只读品牌 token', async () => {
@@ -304,6 +304,63 @@ describe('数据透视 · 2D 交叉热力矩阵', () => {
     expect(ths[0].className).toContain('pivot-pin-left')
     expect(ths[ths.length - 1].className).toContain('pivot-pin-right')
     expect(text('[data-test=pivot-cols-truncated]')).toContain('折叠')
+  })
+})
+
+describe('数据透视 · 表头、口径与批量操作', () => {
+  it('首列表头拼接全部已选行维度，并带完整层级作为 title', async () => {
+    mount()
+    await flushPromises()
+    let th = $('[data-test=pivot-table] thead th')!
+    expect(th.textContent!.trim()).toBe('部门 / 用户')
+    expect(th.getAttribute('title')).toBe('部门 / 用户')
+    $$('[data-test=pivot-add-dim]').find((b) => b.getAttribute('data-dim') === 'api_key')!.click()
+    await flushPromises()
+    th = $('[data-test=pivot-table] thead th')!
+    expect(th.getAttribute('title')).toBe('部门 / 用户 / API Key')
+  })
+
+  it('日期的数据列有独立最小宽度与左右留白，相邻两天不贴在一起', async () => {
+    api.getBusinessPivot.mockResolvedValue(result({ col_dim: 'day', columns: [column({ key: '2026-11-03' })], items: [item({ key: 'gpt-4o', dim: 'model', cells: { '2026-11-03': cell({ requests: 2 }) } })] }))
+    mount()
+    await flushPromises()
+    const th = $$('[data-test=pivot-table] thead th').find((t) => t.getAttribute('data-col') === '2026-11-03')!
+    const td = $('[data-test=pivot-cell]')!
+    for (const el of [th, td]) {
+      expect(el.className).toContain('min-w-[74px]')
+      expect(el.className).toContain('!px-2.5')
+    }
+  })
+
+  it('占比单元格说明它占总计还是占上级，跨层不混淆', async () => {
+    api.getBusinessPivot.mockImplementation(async (_w: unknown, _s: unknown, q: { level: number }) =>
+      q.level === 0
+        ? result({ items: [{ ...DEPT, has_children: true, token_share: 0.4 }] })
+        : result({ items: [{ ...USER, token_share: 0.6 }], level: 1, dim: 'user' })
+    )
+    mount()
+    await flushPromises()
+    // The share column belongs to the multi-metric table, not to the matrix.
+    segment('pivot-presets', '部门 → 用户 → 模型')
+    await flushPromises()
+    const rows = $$('[data-test=pivot-table] tbody tr')
+    const share = (tr: Element) => tr.children[3].getAttribute('title')
+    expect(share(rows[0])).toBe('占当前范围总计 40.0%')
+    expect(share(rows[1])).toBe('占上级「平台组」60.0%')
+    expect(text('[data-test=pivot-col-share]')).toBe('Token 占比')
+    expect(text('[data-test=pivot-table] thead')).toContain('占总计/父级')
+  })
+
+  it('「展开首层」带 title，行维度只剩一层时两个批量按钮都不出现', async () => {
+    mount()
+    await flushPromises()
+    const btn = $('[data-test=pivot-expand-first]')!
+    expect(btn.textContent!.trim()).toBe('展开首层')
+    expect(btn.getAttribute('title')).toBe('展开前 10 个根行')
+    $$('[data-test=pivot-dim-chip]')[1].querySelector<HTMLElement>('[data-test=pivot-dim-remove]')!.click()
+    await flushPromises()
+    expect($('[data-test=pivot-expand-first]')).toBeNull()
+    expect($('[data-test=pivot-collapse-all]')).toBeNull()
   })
 })
 
