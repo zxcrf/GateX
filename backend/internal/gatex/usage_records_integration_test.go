@@ -99,15 +99,54 @@ func (u *usageEnv) records(s *session, team int64, query string) (recordPage, *r
 // Nothing about the serving account, the mapped model or the account-side cost
 // may appear in any usage response.
 var forbiddenUsageText = []string{
-	"account", "acct-secret-name", "upstream", "secret-upstream-model", "billing-model-name", "7.75",
+	"account", "acct-secret-name", "upstream", "secret-upstream-model", "billing-model-name",
 	"channel", "mapping", "billing_tier", "sk-secret-key", "password", `"user_id"`, "subscription",
 }
+
+// accountSideCost is the cost column of the serving account side of a usage row.
+// It is checked as a number, never as a substring: a raw search cannot tell it
+// apart from a timestamp fraction such as "...14:57:57.752719Z".
+const accountSideCost = 7.75
 
 func noForbidden(t *testing.T, raw, what string) {
 	t.Helper()
 	for _, bad := range forbiddenUsageText {
 		require.NotContains(t, raw, bad, "%s leaks %q", what, bad)
 	}
+	require.False(t, leaksNumber(raw, accountSideCost), "%s leaks the account-side cost %v: %s", what, accountSideCost, raw)
+}
+
+// leaksNumber reports whether any JSON number of raw equals want. A response that
+// is not JSON is reported as clean: the substring rules above already cover it.
+func leaksNumber(raw string, want float64) bool {
+	var body any
+	if err := json.Unmarshal([]byte(raw), &body); err != nil {
+		return false
+	}
+	return hasNumber(body, want)
+}
+
+func hasNumber(value any, want float64) bool {
+	switch v := value.(type) {
+	case map[string]any:
+		for _, item := range v {
+			if hasNumber(item, want) {
+				return true
+			}
+		}
+	case []any:
+		for _, item := range v {
+			if hasNumber(item, want) {
+				return true
+			}
+		}
+	case float64:
+		return v == want
+	case string:
+		// A cost rendered as a string must not slip through either.
+		return v == "7.75" || v == "7.7500"
+	}
+	return false
 }
 
 func TestUsageRecordsOverHTTP(t *testing.T) {
