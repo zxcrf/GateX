@@ -242,6 +242,10 @@ type UsageRollupOptions struct {
 	// yet), bounded by what usage_logs still holds, and it never blocks startup:
 	// a failure is logged and the next restart resumes the claim.
 	AutoBackfillOnStartup bool
+	// ReadEnabled makes the operations report read the closed slices from the
+	// rollup (gatex.usage.hourly_rollup_enabled, #180). Off keeps every report
+	// read on usage_logs, the one-way fallback.
+	ReadEnabled bool
 }
 
 // QoSOptions are qos.Options without the logger (the module's).
@@ -512,6 +516,7 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 	// Whether ops_error_logs can be trusted (the south-bound provider statistics).
 	m.Usage.SetOpsPolicy(usage.OpsPolicy{HardEnabled: d.Config.Ops.Enabled, CleanupEnabled: d.Config.Ops.Cleanup.Enabled,
 		RetentionDays: d.Config.Ops.Cleanup.ErrorLogRetentionDays})
+	m.Usage.SetUsageRollupEnabled(o.UsageRollup.ReadEnabled)
 	captcha := d.Captcha
 	if o.LoginCaptcha != LoginCaptchaChallenge {
 		captcha = noCaptcha{}

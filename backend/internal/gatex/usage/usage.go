@@ -68,7 +68,19 @@ type Service struct {
 	now func() time.Time
 	// tagging remembers when task tagging went live (task_stats.go).
 	tagging atomic.Pointer[taggingSinceMemo]
+	// rollupRead turns the three-layer operations-report read on
+	// (gatex.usage.hourly_rollup_enabled, #180). Off means every report read
+	// scans usage_logs exactly as before.
+	rollupRead atomic.Bool
 }
+
+// SetUsageRollupEnabled turns the three-layer read path of the operations report
+// on or off (gatex.usage.hourly_rollup_enabled, wire.go). Off is the untouched
+// raw usage_logs path, the one-way fallback of #180.
+func (s *Service) SetUsageRollupEnabled(on bool) { s.rollupRead.Store(on) }
+
+// usageRollupEnabled reports whether the report reads may use the rollup.
+func (s *Service) usageRollupEnabled() bool { return s.rollupRead.Load() }
 
 // New builds a Service whose request and token counts are read from the
 // store's database.

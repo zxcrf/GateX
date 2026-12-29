@@ -156,7 +156,7 @@ func (s *Service) WriteBusinessPivotExport(ctx context.Context, sc BusinessScope
 	csvName := strings.TrimSuffix(BusinessExportFilename(scope, w), ".zip") + ".csv"
 	stats.CSVName = csvName
 	err = s.readTx(ctx, BusinessExportTimeout, func(ctx context.Context, tx *sql.Tx) error {
-		return businessExportWrite(ctx, tx, bs, w, q, scope, csvName, out, &stats)
+		return businessExportWrite(ctx, tx, bs, w, q, scope, csvName, out, &stats, s)
 	})
 	return stats, err
 }
@@ -175,12 +175,23 @@ type businessExportLabels struct {
 // businessExportWrite builds and streams one export inside one read
 // transaction: labels, the billing probe, the flat aggregate, then the CSV and
 // its manifest.
-func businessExportWrite(ctx context.Context, tx *sql.Tx, bs *businessScope, w BusinessWindow, q BusinessPivotExportQuery, scope, csvName string, out io.Writer, stats *BusinessPivotExportStats) error {
+func businessExportWrite(ctx context.Context, tx *sql.Tx, bs *businessScope, w BusinessWindow, q BusinessPivotExportQuery, scope, csvName string, out io.Writer, stats *BusinessPivotExportStats, s *Service) error {
 	members, memberList, err := businessMemberRows(ctx, tx, bs)
 	if err != nil {
 		return err
 	}
 	scopeUserIDs := businessScopeUserIDs(bs, memberList)
+
+	// Ask the planner once: the label probes and the flat aggregate must read
+	// the same layers of the same snapshot.
+	var segs []businessSegment
+	useRollup := false
+	if s.usageRollupEnabled() {
+		if segs, err = s.businessPlanSegments(ctx, tx, w.Start, w.effectiveEnd(), w.Location(), true); err != nil {
+			return err
+		}
+		useRollup = businessSegmentsHaveRollup(segs)
+	}
 
 	has := func(dim string) bool {
 		for _, d := range q.Dims {
@@ -202,7 +213,7 @@ func businessExportWrite(ctx context.Context, tx *sql.Tx, bs *businessScope, w B
 		labels.deptName, labels.deptCode = businessExportDeptLabels(teams, root)
 	}
 	if hasUser {
-		ids, err := businessExportUserIDs(ctx, tx, bs, scopeUserIDs, w)
+		ids, err := businessExportUserIDs(ctx, tx, bs, scopeUserIDs, w, segs, useRollup)
 		if err != nil {
 			return err
 		}
@@ -217,7 +228,7 @@ func businessExportWrite(ctx context.Context, tx *sql.Tx, bs *businessScope, w B
 		}
 	}
 	if hasKey {
-		ids, err := businessExportKeyIDs(ctx, tx, bs, scopeUserIDs, w)
+		ids, err := businessExportKeyIDs(ctx, tx, bs, scopeUserIDs, w, segs, useRollup)
 		if err != nil {
 			return err
 		}
@@ -227,12 +238,12 @@ func businessExportWrite(ctx context.Context, tx *sql.Tx, bs *businessScope, w B
 	}
 
 	// The billing column exists when the window's rows carry a cost at all.
-	billed, err := businessExportBilled(ctx, tx, bs, scopeUserIDs, w, q.Day)
+	billed, err := businessExportBilled(ctx, tx, bs, scopeUserIDs, w, q.Day, segs, useRollup)
 	if err != nil {
 		return err
 	}
 
-	query, args := businessExportQuery(bs, scopeUserIDs, w, q, root, memberList)
+	query, args := businessExportQuery(bs, scopeUserIDs, w, q, root, memberList, segs, useRollup)
 
 	zw := zip.NewWriter(out)
 	csvFile, err := zw.Create(csvName)
@@ -309,14 +320,29 @@ func businessExportWrite(ctx context.Context, tx *sql.Tx, bs *businessScope, w B
 // businessExportUserIDs reads the accounts with usage in the window (a narrow
 // index-only scan of the cover index), so their labels are read once instead of
 // once per row.
-func businessExportUserIDs(ctx context.Context, tx *sql.Tx, bs *businessScope, scopeUserIDs []int64, w BusinessWindow) ([]int64, error) {
+func businessExportUserIDs(ctx context.Context, tx *sql.Tx, bs *businessScope, scopeUserIDs []int64, w BusinessWindow, segs []businessSegment, useRollup bool) ([]int64, error) {
+	if useRollup {
+		a := &sqlArgs{}
+		with := businessSrcCTE(a, segs, w.Location(), false)
+		cond := businessWhere(bs.srcUsageCond(a, scopeUserIDs))
+		return businessExportScanIDs(ctx, tx, with+`SELECT DISTINCT src.user_id FROM src`+cond, a.args)
+	}
 	query, args := businessExportIDQuery(bs, scopeUserIDs, w, `SELECT DISTINCT ul.user_id FROM usage_logs ul`, "")
 	return businessExportScanIDs(ctx, tx, query, args)
 }
 
 // businessExportKeyIDs reads the keys with usage in the window, the labels
 // businessKeyMetaRows resolves.
-func businessExportKeyIDs(ctx context.Context, tx *sql.Tx, bs *businessScope, scopeUserIDs []int64, w BusinessWindow) ([]int64, error) {
+func businessExportKeyIDs(ctx context.Context, tx *sql.Tx, bs *businessScope, scopeUserIDs []int64, w BusinessWindow, segs []businessSegment, useRollup bool) ([]int64, error) {
+	if useRollup {
+		a := &sqlArgs{}
+		with := businessSrcCTE(a, segs, w.Location(), false)
+		conds := []string{`src.api_key_id > 0`}
+		if c := bs.srcUsageCond(a, scopeUserIDs); c != "" {
+			conds = append(conds, c)
+		}
+		return businessExportScanIDs(ctx, tx, with+`SELECT DISTINCT src.api_key_id FROM src`+businessWhere(conds...), a.args)
+	}
 	query, args := businessExportIDQuery(bs, scopeUserIDs, w, `SELECT DISTINCT ul.api_key_id FROM usage_logs ul`, `ul.api_key_id IS NOT NULL`)
 	return businessExportScanIDs(ctx, tx, query, args)
 }
@@ -368,7 +394,23 @@ func businessExportDeptLabels(teams []businessTeam, root *businessTeam) (map[str
 
 // businessExportBilled reports whether the window carries any cost, so a
 // zero-billing deployment's CSV leaves the column out instead of printing zeros.
-func businessExportBilled(ctx context.Context, tx *sql.Tx, bs *businessScope, scopeUserIDs []int64, w BusinessWindow, day string) (bool, error) {
+func businessExportBilled(ctx context.Context, tx *sql.Tx, bs *businessScope, scopeUserIDs []int64, w BusinessWindow, day string, segs []businessSegment, useRollup bool) (bool, error) {
+	if useRollup {
+		a := &sqlArgs{}
+		with := businessSrcCTE(a, segs, w.Location(), false)
+		var conds []string
+		if c := bs.srcUsageCond(a, scopeUserIDs); c != "" {
+			conds = append(conds, c)
+		}
+		if day != "" {
+			conds = append(conds, `(src.bucket_ts::date)::text = `+a.param(day))
+		}
+		conds = append(conds, `src.actual_cost > 0`)
+		var billed bool
+		err := tx.QueryRowContext(ctx,
+			with+`SELECT EXISTS (SELECT 1 FROM src`+businessWhere(conds...)+`)`, a.args...).Scan(&billed)
+		return billed, err
+	}
 	a := newSQLArgs(w.Start, w.effectiveEnd())
 	conds := []string{businessWindowCond}
 	if c := bs.usageCondFor(a.param, scopeUserIDs); c != "" {
@@ -393,7 +435,10 @@ func businessExportBilled(ctx context.Context, tx *sql.Tx, bs *businessScope, sc
 // distinct-account count. The department dimension is a map of the scope's
 // listed members to their bucket, joined as arrays (never one SQL CASE per team);
 // the task category joins gatex_response_ids only when it is a row key.
-func businessExportQuery(bs *businessScope, scopeUserIDs []int64, w BusinessWindow, q BusinessPivotExportQuery, root *businessTeam, memberList []*businessMember) (string, []any) {
+func businessExportQuery(bs *businessScope, scopeUserIDs []int64, w BusinessWindow, q BusinessPivotExportQuery, root *businessTeam, memberList []*businessMember, segs []businessSegment, useRollup bool) (string, []any) {
+	if useRollup {
+		return businessExportQuerySrc(bs, scopeUserIDs, w, q, root, memberList, segs)
+	}
 	a := newSQLArgs(w.Start, w.effectiveEnd())
 	has := func(dim string) bool {
 		for _, d := range q.Dims {
@@ -462,6 +507,76 @@ func businessExportDimExpr(dim string, a *sqlArgs, w BusinessWindow) string {
 		return businessPivotTaskKey
 	case BusinessPivotDimDay:
 		return `((ul.created_at AT TIME ZONE ` + a.param(w.Location().String()) + `)::date)::text`
+	}
+	return `'0'`
+}
+
+// businessExportQuerySrc is the flat aggregate of the export over src. The row
+// keys read the pre-aggregated columns; the department bucket still maps the
+// current members (SCD Type 1), joined by user id; the task category needs no
+// join because the src CTE resolved it.
+func businessExportQuerySrc(bs *businessScope, scopeUserIDs []int64, w BusinessWindow, q BusinessPivotExportQuery, root *businessTeam, memberList []*businessMember, segs []businessSegment) (string, []any) {
+	has := func(dim string) bool {
+		for _, d := range q.Dims {
+			if d == dim {
+				return true
+			}
+		}
+		return false
+	}
+	a := &sqlArgs{}
+	with := businessSrcCTE(a, segs, w.Location(), has(BusinessPivotDimTaskCategory))
+
+	selects := make([]string, 0, len(q.Dims)+2)
+	for _, dim := range q.Dims {
+		selects = append(selects, businessSrcExportDimExpr(dim))
+	}
+	selects = append(selects, businessSrcMetricSumCols)
+	hasUser := has(BusinessPivotDimUser)
+	if !hasUser {
+		selects = append(selects, "COUNT(DISTINCT src.user_id)")
+	}
+
+	from := "\nFROM src"
+	if has(BusinessPivotDimDept) {
+		ids, buckets := businessExportDeptMembers(memberList, root)
+		from += "\nLEFT JOIN (SELECT unnest(" + a.param(pq.Array(ids)) + "::bigint[]) AS uid, unnest(" +
+			a.param(pq.Array(buckets)) + "::text[]) AS bucket) b ON b.uid = src.user_id"
+	}
+
+	var conds []string
+	if c := bs.srcUsageCond(a, scopeUserIDs); c != "" {
+		conds = append(conds, c)
+	}
+	if q.Day != "" {
+		conds = append(conds, `(src.bucket_ts::date)::text = `+a.param(q.Day))
+	}
+
+	groupBy := make([]string, 0, len(q.Dims))
+	for i := range q.Dims {
+		groupBy = append(groupBy, strconv.Itoa(i+1))
+	}
+	limit := a.param(q.MaxRows + 1)
+	query := with + "SELECT " + strings.Join(selects, ",\n       ") + from + businessWhere(conds...) +
+		"\nGROUP BY " + strings.Join(groupBy, ", ") + "\nLIMIT " + limit
+	return query, a.args
+}
+
+// businessSrcExportDimExpr is one row-key expression over src.
+func businessSrcExportDimExpr(dim string) string {
+	switch dim {
+	case BusinessPivotDimDept:
+		return `COALESCE(b.bucket, '` + businessPivotFallbackKey + `')`
+	case BusinessPivotDimUser:
+		return `src.user_id::text`
+	case BusinessPivotDimAPIKey:
+		return `src.api_key_id::text`
+	case BusinessPivotDimModel:
+		return `src.model`
+	case BusinessPivotDimTaskCategory:
+		return `src.task_macro`
+	case BusinessPivotDimDay:
+		return `(src.bucket_ts::date)::text`
 	}
 	return `'0'`
 }

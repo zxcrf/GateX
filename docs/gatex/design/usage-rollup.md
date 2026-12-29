@@ -1,7 +1,7 @@
 # 用量双层预聚合（gatex usage rollup）
 
-> Issue: [#179](https://github.com/zxcrf/GateX/issues/179) · 压测与结论 [#177](https://github.com/zxcrf/GateX/issues/177) · 调度基础 [#136](https://github.com/zxcrf/GateX/issues/136) / [#178](https://github.com/zxcrf/GateX/issues/178)
-> 状态：迁移 `gatex_0054`、写入引擎 `internal/gatex/usage/rollup`、两条 `gatex/jobs` 周期任务与冷启动自举已落地。
+> Issue: [#179](https://github.com/zxcrf/GateX/issues/179)（写入侧）· [#180](https://github.com/zxcrf/GateX/issues/180)（读路径）· 压测与结论 [#177](https://github.com/zxcrf/GateX/issues/177) · 调度基础 [#136](https://github.com/zxcrf/GateX/issues/136) / [#178](https://github.com/zxcrf/GateX/issues/178)
+> 状态：迁移 `gatex_0054`、写入引擎 `internal/gatex/usage/rollup`、两条 `gatex/jobs` 周期任务与冷启动自举已落地；运营报表三组核心读路径的三层拼接与回退开关见 §8。
 
 ## 1. 目标
 
@@ -110,8 +110,59 @@
 
 ## 7. 已知边界
 
-- 小时表只含**已闭合**小时：当前小时的报表仍需读明细（冷热拼接属读路径 Issue）；
+- 小时表只含**已闭合**小时：当前小时的报表仍需读明细（冷热拼接见 §8，#180 已实现）；
 - 日表 `< today`：当天只能读小时表；
 - 重建窗口内的**标签变化**会把旧 bucket 删除并按新标签重建（`unlabelled` → `software` 会使旧行组消失），这是期望行为，但一次重算可能让切片行数变化；
 - 保留期护栏以 `MIN(usage_logs.created_at)` 为界；人为提前清理 `gatex_response_ids` 会触发标签护栏，需 `ForceRebuildHours` 显式接受标签降级;
 - `gatex_usage_rollup_coverage.status = 'partial'` 目前只在「小时层早于保留期无法补齐」时写入。
+
+## 8. 读路径（#180）
+
+运营报表的三组核心读路径（`business_board.go` 的 summary/activity、`business_pivot.go`、`business_export.go`）在开关打开时按三层连续切片读，对外 HTTP/JSON 契约不变。
+
+### 8.1 回退开关
+
+`gatex.usage.hourly_rollup_enabled`（env `GATEX_USAGE_HOURLY_ROLLUP_ENABLED`），**默认 `true`**；`wire.go` 的 `LoadUsageRollupRead` 读取后经 `UsageRollupOptions.ReadEnabled` 注入 `usage.Service.SetUsageRollupEnabled`。设为 `false` 时所有报表读路径强制走纯原表 `usage_logs`，行为与改造前逐字节一致，用于滚动升级的无感回退。库内零值（直接 construction 的测试）是关，只有真实进程按默认开。
+
+### 8.2 三层连续 Time Boundary 路由器
+
+`internal/gatex/usage/business_rollup.go` 的 `planBusinessSegments` 在同一只读事务的快照里读 `gatex_usage_rollup_coverage`，**只信任 `status = 'complete'`** 的切片，把查询区间切成不相交、无缝连续、无重叠无遗漏的 `TierDaily | TierHourly | TierRaw` 切片（相邻同层合并）：
+
+| 层 | 条件 |
+|---|---|
+| `TierDaily` | `allowDaily` 且时区为 `Asia/Shanghai`、整自然日、`day < todayStart(Asia/Shanghai)`、`day` 覆盖为 `complete` |
+| `TierHourly` | 已闭合 UTC 整点且 `hour_end <= hourFloor(now - 10m)`（与 `usage.rollup.hourly` 的 `WindowDelay` 一致）、`hour` 覆盖为 `complete`、且时区偏移为整小时（见下） |
+| `TierRaw` | 其余：未对齐边界、当前未闭合小时与 `10m` 延迟期内、`coverage` 缺失/`partial`/补跑中途、以及无法精确分桶的时区 |
+
+要点：
+
+- **只信 `complete`**：缺失或 `partial` 的切片按 `daily → hourly → raw` 逐层回退，数字永不掉零；
+- **整小时偏移才走 hourly**：日/小时表以 UTC 小时或 Asia/Shanghai 日切分，只有查询时区相对 UTC 为整小时偏移时，一个 UTC 小时才恰好落在一个本地小时/本地日内（DST 是整小时，安全）；半小时时区（如 `Asia/Kolkata`）整窗回退原表，正确性优先；
+- **补跑中途无感回退**：回填未完成的日期没有 `complete` 行，自动走原表；补完后自动改走冷层，结果不变（用例 C）；
+- 切片过多（>200 段）时整窗回退原表，避免为病态空洞拼出超大 `UNION ALL`；
+- 无任何冷层可用时直接走改造前的原表查询，零额外开销。
+
+三层统一投影成 19 列的可加 `src` CTE（`business_rollup_src.go`），raw 分支逐行复刻 `businessMetricSumCols` 的原子表达式，因此 `SUM(src.*)` 与原表聚合逐值相等。
+
+### 8.3 各读路径的口径
+
+- `BusinessSummary`：当期/环比的可加总量（含 `AvgDurationMs`/`DurationSampleCount`）与 `GROUPING SETS ((user_id), (api_key_id))` 活跃用户/Key 走 `daily+hourly+raw`；**不可加的 `TTFT P50/P90`（`percentile_cont`）保留在 `gatex_0050` 原表覆盖索引**。
+- `BusinessActivity`：小时分桶传 `allowDaily=false`（仅 `hourly+raw`，日表无小时维度）；124-bit `BIT_OR` DAU/活跃天掩码传 `allowDaily=true` 并在 Go 侧按 `user_id` 做 bitwise-OR；**日级 `TTFT P50` 与 decode 率保留在原表**。
+- `BusinessPivot`：全部 6 维；`daily`/`hourly` 段零 `gatex_response_ids` JOIN（`task_macro` 已在汇总列中，`unlabelled`/`unknown` 两桶保持区分）；`active_users` 由 Go 侧按 per-node `map[int64]struct{}` 精确去重。
+- `BusinessExport`：常量内存流式 `WITH src AS (<UNION ALL>) SELECT … GROUP BY …`，预检（活跃用户/Key 探测、计费列探测）同样走 `src`；CSV 的列口径与 `METRICS.md` 不变。
+- **SCD Type 1**：汇总表不存 `dept`/`team_id`，读路径仍读当前成员关系，`gatex_0048` 成员迁移后的归属与改造前一致。
+
+### 8.4 实测对比（93 天）
+
+`TestMeasureBusinessRollupRead`（`GATEX_MEASURE=1`）在一张临时本地 PG 18.4 库造 93 天、**2,000,000 行**、60 成员/60 Key、6 个模型的样本（`work_mem=4MB`），同一窗口分别以纯原表与 `daily + hourly + raw` 三层读，`EXPLAIN (ANALYZE, BUFFERS)`：
+
+| 读 | 纯原表 exec | 三层 exec | 加速 | 原表 shared hit/read | 三层 shared hit/read |
+|---|---|---|---|---|---|
+| summary 可加总量+duration | 601.36 ms | 5.90 ms | 102× | 607 / 0 | 807 / 280 |
+| activity 小时分桶（hourly+raw） | 935.53 ms | 89.41 ms | 10× | 73 / 0 | 380 / 2651 |
+| activity DAU 位掩码（daily+hourly+raw） | 2176.91 ms | 6.79 ms | 321× | 259 / 0 | 29 / 280 |
+| pivot model | 850.91 ms | 6.66 ms | 128× | 19 / 0 | 70 / 280 |
+| pivot day 汇总 | 1309.96 ms | 7.48 ms | 175× | 18 / 0 | 86 / 280 |
+| pivot day 去重用户 | 898.71 ms | 7.24 ms | 124× | 249 / 0 | 35 / 280 |
+
+Planning Time 两侧均在 0.1–1.7 ms。数字随机器与数据分布变化；小时分桶的收益取决于「每小时每个 Key/模型的请求数」（合成样本压缩比有限，真实聊天流量更高），其余读因日表把 93 天压成少量行组而快两个数量级。
