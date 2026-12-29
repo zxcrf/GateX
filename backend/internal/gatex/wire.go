@@ -91,6 +91,25 @@ func LoadJobRetention(v *viper.Viper, key string, fallback time.Duration) time.D
 	return fallback
 }
 
+// UsageRollupBackfillKey switches the one-shot cold-start backfill of the usage
+// rollup (gatex.usage.auto_backfill_on_startup, env
+// GATEX_USAGE_AUTO_BACKFILL_ON_STARTUP, docs/gatex/design/usage-rollup.md).
+// Default true: a deployment that upgrades with months of usage_logs should
+// have its report filled without an operator Backfill. It only runs on a
+// genuinely cold start (both rollup tables empty, no claim yet), replays only
+// the days usage_logs still holds, and never blocks startup; set it false to
+// leave the history to the schedules alone.
+const UsageRollupBackfillKey = "gatex.usage.auto_backfill_on_startup"
+
+// LoadUsageRollupBackfill reads UsageRollupBackfillKey with its documented
+// default (on).
+func LoadUsageRollupBackfill(v *viper.Viper) bool {
+	if v == nil || !v.IsSet(UsageRollupBackfillKey) {
+		return true
+	}
+	return v.GetBool(UsageRollupBackfillKey)
+}
+
 // moduleStartTimeout bounds the construction-time database work (backfill).
 const moduleStartTimeout = 2 * time.Minute
 
@@ -231,6 +250,7 @@ func ProvideModule(
 			DiscardedRetention: LoadJobRetention(viper.GetViper(), JobsDiscardedRetentionKey, jobs.DefaultDiscardedRetention),
 		},
 		RequestLog:    reqlog.LoadConfig(viper.GetViper()),
+		UsageRollup:   UsageRollupOptions{AutoBackfillOnStartup: LoadUsageRollupBackfill(viper.GetViper())},
 		TaskTag:       tasktag.LoadConfig(viper.GetViper()),
 		LogMirror:     logmirror.LoadConfig(viper.GetViper()),
 		HigressImport: LoadHigressImport(viper.GetViper()),

@@ -50,6 +50,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/tasktag"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/teamsvc"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/usage"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/usage/rollup"
 	servermiddleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
@@ -224,8 +225,23 @@ type Options struct {
 	// Jobs configures the platform job queue (gatex.jobs.*). The zero value is
 	// disabled so unit and unrelated integration tests never start River;
 	// wire.go enables it for the real process.
-	Jobs   jobs.Options
-	Logger *slog.Logger
+	Jobs jobs.Options
+	// UsageRollup configures the usage rollup schedules (#179). The zero value
+	// still maintains the rollup on its schedules; it only leaves the one-shot
+	// cold-start backfill off, which wire.go turns on for the real process.
+	UsageRollup UsageRollupOptions
+	Logger      *slog.Logger
+}
+
+// UsageRollupOptions configures the usage rollup (#179), see
+// docs/gatex/design/usage-rollup.md.
+type UsageRollupOptions struct {
+	// AutoBackfillOnStartup replays the raw history into the rollup the first
+	// time a deployment starts (gatex.usage.auto_backfill_on_startup). It only
+	// runs on a genuinely cold start (both rollup tables empty and no claim
+	// yet), bounded by what usage_logs still holds, and it never blocks startup:
+	// a failure is logged and the next restart resumes the claim.
+	AutoBackfillOnStartup bool
 }
 
 // QoSOptions are qos.Options without the logger (the module's).
@@ -305,6 +321,9 @@ type Module struct {
 	Auth  *authsvc.Service
 	Team  *teamsvc.Service
 	Usage *usage.Service
+	// Rollup maintains the two usage rollup tables of #179 and the coverage
+	// watermarks; nil without a database.
+	Rollup *rollup.Store
 	// Catalog is the model catalog; nil without ModuleDeps.Accounts.
 	Catalog *catalog.Service
 	// Plans is the subscription plans (订阅套餐); nil without ModuleDeps.PlanAdmin.
@@ -481,6 +500,7 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 
 	m := &Module{cfg: d.Config, opt: o, log: o.Logger, deps: d, Store: st, Auth: auth, Team: team,
 		Usage: usage.New(st, d.Dashboard), done: make(chan struct{}),
+		Rollup:     rollup.New(d.DB, rollup.Options{Logger: o.Logger}),
 		ctxRedis:   ctxRedis,
 		RateLimits: ratelimit.New(d.DB, redisHot, o.RateLimits.withLogger(o.Logger)),
 		Routing:    routing.New(d.DB, redisHot, o.Routing.withLogger(o.Logger)),
