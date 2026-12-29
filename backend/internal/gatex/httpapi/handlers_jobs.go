@@ -65,6 +65,9 @@ type jobWindowDTO struct {
 	Start      time.Time `json:"start"`
 	End        time.Time `json:"end"`
 	Manual     bool      `json:"manual"`
+	// Backfill marks a replay of the same kind as manual; omitted when false, so
+	// a naturally dispatched window keeps its original shape.
+	Backfill bool `json:"backfill,omitempty"`
 }
 
 // jobItemDTO is one async job as the operation surface shows it.
@@ -107,6 +110,10 @@ type jobScheduleDTO struct {
 	MaxCatchupWindows    int        `json:"max_catchup_windows"`
 	MaxCatchupAgeSeconds int64      `json:"max_catchup_age_seconds"`
 	TimeoutSeconds       int64      `json:"timeout_seconds"`
+	WindowMode           string     `json:"window_mode"`
+	WindowDelaySeconds   int64      `json:"window_delay_seconds"`
+	MaxAttempts          int        `json:"max_attempts"`
+	NextWindowStart      *time.Time `json:"next_window_start"`
 	Enabled              bool       `json:"enabled"`
 	ConfigOverridden     bool       `json:"config_overridden"`
 	NextRunAt            time.Time  `json:"next_run_at"`
@@ -136,6 +143,9 @@ type jobScheduleUpdateReq struct {
 	EverySeconds         *int64  `json:"every_seconds"`
 	Cron                 *string `json:"cron"`
 	Timezone             *string `json:"timezone"`
+	WindowMode           *string `json:"window_mode"`
+	WindowDelaySeconds   *int64  `json:"window_delay_seconds"`
+	MaxAttempts          *int    `json:"max_attempts"`
 }
 
 // jobBackfillReq is the manual replay range of
@@ -198,6 +208,7 @@ func toJobItemDTO(j jobs.JobInfo) jobItemDTO {
 		win = &jobWindowDTO{
 			ScheduleID: j.Window.ScheduleID, JobKind: j.Window.JobKind,
 			Start: j.Window.Start, End: j.Window.End, Manual: j.Window.Manual,
+			Backfill: j.Window.Backfill,
 		}
 	}
 	return jobItemDTO{
@@ -215,6 +226,8 @@ func toJobScheduleDTO(s jobs.ScheduleInfo) jobScheduleDTO {
 		CatchupPolicy: string(s.Catchup), MisfireGraceSeconds: int64(s.MisfireGrace / time.Second),
 		MaxCatchupWindows: s.MaxCatchupWindows, MaxCatchupAgeSeconds: int64(s.MaxCatchupAge / time.Second),
 		TimeoutSeconds: int64(s.Timeout / time.Second), Enabled: s.Enabled,
+		WindowMode: string(s.WindowMode), WindowDelaySeconds: int64(s.WindowDelay / time.Second),
+		MaxAttempts: s.MaxAttempts, NextWindowStart: s.NextWindowStart,
 		ConfigOverridden: s.ConfigOverridden, NextRunAt: s.NextRunAt,
 		LagSeconds:           int64(s.Lag / time.Second),
 		LastDispatchedWindow: s.LastDispatched, LastCompletedWindow: s.LastCompleted,
@@ -462,6 +475,10 @@ func scheduleUpdate(req jobScheduleUpdateReq) (jobs.ScheduleUpdate, error) {
 		policy := jobs.CatchupPolicy(strings.TrimSpace(*req.CatchupPolicy))
 		upd.Catchup = &policy
 	}
+	if req.WindowMode != nil {
+		mode := jobs.WindowMode(strings.TrimSpace(*req.WindowMode))
+		upd.WindowMode = &mode
+	}
 	var err error
 	seconds := func(field string, v *int64) *time.Duration {
 		if v == nil {
@@ -478,10 +495,12 @@ func scheduleUpdate(req jobScheduleUpdateReq) (jobs.ScheduleUpdate, error) {
 	upd.MaxCatchupAge = seconds("max_catchup_age_seconds", req.MaxCatchupAgeSeconds)
 	upd.Timeout = seconds("timeout_seconds", req.TimeoutSeconds)
 	upd.Every = seconds("every_seconds", req.EverySeconds)
+	upd.WindowDelay = seconds("window_delay_seconds", req.WindowDelaySeconds)
 	if err != nil {
 		return jobs.ScheduleUpdate{}, err
 	}
 	upd.MaxCatchupWindows = req.MaxCatchupWindows
+	upd.MaxAttempts = req.MaxAttempts
 	return upd, nil
 }
 
@@ -490,7 +509,8 @@ func scheduleUpdate(req jobScheduleUpdateReq) (jobs.ScheduleUpdate, error) {
 func scheduleUpdateEmpty(upd jobs.ScheduleUpdate) bool {
 	return upd.Enabled == nil && upd.Catchup == nil && upd.MisfireGrace == nil &&
 		upd.MaxCatchupWindows == nil && upd.MaxCatchupAge == nil && upd.Timeout == nil &&
-		upd.Queue == nil && upd.Every == nil && upd.Cron == nil && upd.Timezone == nil
+		upd.Queue == nil && upd.Every == nil && upd.Cron == nil && upd.Timezone == nil &&
+		upd.WindowMode == nil && upd.WindowDelay == nil && upd.MaxAttempts == nil
 }
 
 // triggerJobSchedule serves POST /admin/jobs/schedules/:id/trigger: run the

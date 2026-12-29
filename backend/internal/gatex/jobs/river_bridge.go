@@ -25,7 +25,7 @@ import (
 type scheduleWindowArgs struct {
 	// ScheduleID and WindowStart are the window's identity and the only fields
 	// tagged river:"unique": they form the (schedule_id, window_start) unique
-	// key, so changing the timeout, the display kind or the manual flag can
+	// key, so changing the timeout, the display kind or the replay flags can
 	// never fork the dedupe hash of an already dispatched window.
 	ScheduleID     string    `json:"schedule_id" river:"unique"`
 	JobKind        string    `json:"job_kind"`
@@ -35,6 +35,11 @@ type scheduleWindowArgs struct {
 	// Manual marks an operator TriggerNow run: it is an additive replay that
 	// must never move the schedule watermarks or resume an oldest-first chain.
 	Manual bool `json:"manual,omitempty"`
+	// Backfill marks an operator Backfill window. It is a replay of the same
+	// kind: a completed, failed, cancelled or dead-lettered backfill window
+	// never moves a watermark and never blocks an oldest-first chain, because
+	// it says nothing about where the schedule really stands.
+	Backfill bool `json:"backfill,omitempty"`
 }
 
 // Kind implements Payload.
@@ -328,43 +333,76 @@ func liveUnique() river.UniqueOpts {
 	return river.UniqueOpts{ByArgs: true, ByState: liveJobStates()}
 }
 
+// windowOrigin says why a window was inserted. Only a naturally dispatched
+// window is a schedule advance; the two replay origins must leave the
+// watermarks and the oldest-first chain alone.
+type windowOrigin int
+
+const (
+	// originScheduled is a window the dispatcher dispatched on its own cadence.
+	originScheduled windowOrigin = iota
+	// originManual is an operator TriggerNow run.
+	originManual
+	// originBackfill is an operator Backfill range replay.
+	originBackfill
+)
+
+// scheduleWindowBatchSize bounds one InsertManyTx call, so a large backfill
+// never builds a single enormous statement or forks one huge INSERT on a
+// replica. The transaction still covers the whole range.
+const scheduleWindowBatchSize = 500
+
 // insertScheduleWindowsTx inserts the windows of one schedule inside the
 // dispatcher transaction. The unique key (schedule_id, window_start) makes a
 // re-dispatch of the same window a no-op instead of a duplicate while a job for
 // it is still live; a window that already completed can be dispatched again on
 // purpose (backfill and manual replay both rely on that).
-func (b *bridge) insertScheduleWindowsTx(ctx context.Context, tx *sql.Tx, spec ScheduleSpec, windows []dispatchWindow, manual bool) (int, error) {
+func (b *bridge) insertScheduleWindowsTx(ctx context.Context, tx *sql.Tx, spec ScheduleSpec, windows []dispatchWindow, origin windowOrigin) (int, error) {
 	if len(windows) == 0 {
 		return 0, nil
 	}
-	params := make([]river.InsertManyParams, 0, len(windows))
-	for _, w := range windows {
-		params = append(params, river.InsertManyParams{
-			Args: scheduleWindowArgs{
-				ScheduleID:     spec.ID,
-				JobKind:        spec.Kind,
-				WindowStart:    w.Window.Start.UTC(),
-				WindowEnd:      w.Window.End.UTC(),
-				TimeoutSeconds: int(spec.Timeout / time.Second),
-				Manual:         manual,
-			},
-			InsertOpts: &river.InsertOpts{
-				Queue:       w.Queue,
-				Priority:    w.Priority,
-				MaxAttempts: b.svc.opt.MaxAttempts,
-				Tags:        []string{ScheduleTag(spec.ID)},
-				UniqueOpts:  liveUnique(),
-			},
-		})
-	}
-	results, err := b.client.InsertManyTx(ctx, tx, params)
-	if err != nil {
-		return 0, fmt.Errorf("jobs: insert schedule windows: %w", err)
+	// A schedule's own attempt budget wins over the deployment default; 0 means
+	// "not set", exactly like Options.MaxAttempts.
+	attempts := spec.MaxAttempts
+	if attempts <= 0 {
+		attempts = b.svc.opt.MaxAttempts
 	}
 	inserted := 0
-	for _, res := range results {
-		if res != nil && !res.UniqueSkippedAsDuplicate {
-			inserted++
+	for start := 0; start < len(windows); start += scheduleWindowBatchSize {
+		batch := windows[start:min(start+scheduleWindowBatchSize, len(windows))]
+		params := make([]river.InsertManyParams, 0, len(batch))
+		for _, w := range batch {
+			opts := &river.InsertOpts{
+				Queue:       w.Queue,
+				Priority:    w.Priority,
+				MaxAttempts: attempts,
+				Tags:        []string{ScheduleTag(spec.ID)},
+				UniqueOpts:  liveUnique(),
+			}
+			if !w.ScheduledAt.IsZero() {
+				opts.ScheduledAt = w.ScheduledAt
+			}
+			params = append(params, river.InsertManyParams{
+				Args: scheduleWindowArgs{
+					ScheduleID:     spec.ID,
+					JobKind:        spec.Kind,
+					WindowStart:    w.Window.Start.UTC(),
+					WindowEnd:      w.Window.End.UTC(),
+					TimeoutSeconds: int(spec.Timeout / time.Second),
+					Manual:         origin == originManual,
+					Backfill:       origin == originBackfill,
+				},
+				InsertOpts: opts,
+			})
+		}
+		results, err := b.client.InsertManyTx(ctx, tx, params)
+		if err != nil {
+			return 0, fmt.Errorf("jobs: insert schedule windows: %w", err)
+		}
+		for _, res := range results {
+			if res != nil && !res.UniqueSkippedAsDuplicate {
+				inserted++
+			}
 		}
 	}
 	return inserted, nil
@@ -497,6 +535,7 @@ func (b *bridge) listJobs(ctx context.Context, filter JobFilter) (JobPage, error
 				info.Window = &ScheduleWindowSummary{
 					ScheduleID: args.ScheduleID, JobKind: args.JobKind,
 					Start: args.WindowStart, End: args.WindowEnd, Manual: args.Manual,
+					Backfill: args.Backfill,
 				}
 			}
 		}

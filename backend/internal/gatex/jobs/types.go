@@ -130,6 +130,22 @@ const (
 	ScheduleCron ScheduleType = "cron"
 )
 
+// WindowMode decides when a window of a schedule is dispatched.
+type WindowMode string
+
+const (
+	// WindowModeForward dispatches a window at its start: the handler runs while
+	// the data of the interval is still being written.
+	WindowModeForward WindowMode = "forward"
+	// WindowModeClosed dispatches a window only once its data range has closed
+	// (window end, plus WindowDelay), so the handler always sees a complete
+	// interval instead of a racing tail.
+	WindowModeClosed WindowMode = "closed"
+)
+
+// Valid reports whether m is one of the two window modes.
+func (m WindowMode) Valid() bool { return m == WindowModeForward || m == WindowModeClosed }
+
 // Defaults of a schedule and of the worker.
 const (
 	DefaultTimezone           = "Asia/Shanghai"
@@ -174,6 +190,15 @@ type ScheduleSpec struct {
 	MaxCatchupAge time.Duration
 	// Timeout bounds one run (default 5m); it becomes the worker timeout.
 	Timeout time.Duration
+	// WindowMode decides when a window runs: forward (default) at its start,
+	// closed after its end plus WindowDelay.
+	WindowMode WindowMode
+	// WindowDelay is how long a closed window waits after its end before it is
+	// dispatched (0 = right after the boundary).
+	WindowDelay time.Duration
+	// MaxAttempts is the attempt budget of this schedule's windows (0 means the
+	// deployment default, Options.MaxAttempts).
+	MaxAttempts int
 	// Disabled registers the schedule switched off (default false).
 	Disabled bool
 }
@@ -248,6 +273,21 @@ func (s *ScheduleSpec) Validate() error {
 	}
 	if s.Timeout < 0 {
 		return errors.New("jobs: schedule " + s.ID + " has a negative Timeout")
+	}
+	if s.WindowMode == "" {
+		s.WindowMode = WindowModeForward
+	}
+	if !s.WindowMode.Valid() {
+		return errors.New("jobs: schedule " + s.ID + " has an unknown window mode " + string(s.WindowMode))
+	}
+	if s.WindowDelay < 0 {
+		return errors.New("jobs: schedule " + s.ID + " has a negative WindowDelay")
+	}
+	if s.WindowDelay/time.Second > math.MaxInt32 {
+		return fmt.Errorf("jobs: schedule %s has a WindowDelay above the maximum of %d seconds", s.ID, math.MaxInt32)
+	}
+	if s.MaxAttempts < 0 || int64(s.MaxAttempts) > math.MaxInt32 {
+		return fmt.Errorf("jobs: schedule %s has a MaxAttempts outside 0..%d", s.ID, math.MaxInt32)
 	}
 	return nil
 }
@@ -371,6 +411,9 @@ type ScheduleWindowSummary struct {
 	Start      time.Time
 	End        time.Time
 	Manual     bool
+	// Backfill marks an operator backfill window: like Manual, it is an additive
+	// replay that never moves the watermarks nor blocks an oldest-first chain.
+	Backfill bool
 }
 
 // JobInfo is the operation surface's view of one River job.
@@ -416,18 +459,24 @@ type JobFilter struct {
 
 // ScheduleInfo is the operation surface's view of one schedule row.
 type ScheduleInfo struct {
-	ID                  string
-	Kind                string
-	Queue               string
-	ScheduleType        ScheduleType
-	Interval            time.Duration
-	Cron                string
-	Timezone            string
-	Catchup             CatchupPolicy
-	MisfireGrace        time.Duration
-	MaxCatchupWindows   int
-	MaxCatchupAge       time.Duration
-	Timeout             time.Duration
+	ID                string
+	Kind              string
+	Queue             string
+	ScheduleType      ScheduleType
+	Interval          time.Duration
+	Cron              string
+	Timezone          string
+	Catchup           CatchupPolicy
+	MisfireGrace      time.Duration
+	MaxCatchupWindows int
+	MaxCatchupAge     time.Duration
+	Timeout           time.Duration
+	WindowMode        WindowMode
+	WindowDelay       time.Duration
+	// NextWindowStart is the anchor of a closed schedule: the start of the window
+	// still to close (nil in forward mode).
+	NextWindowStart     *time.Time
+	MaxAttempts         int
 	Enabled             bool
 	ConfigOverridden    bool
 	NextRunAt           time.Time
@@ -460,6 +509,9 @@ type ScheduleUpdate struct {
 	Every             *time.Duration
 	Cron              *string
 	Timezone          *string
+	WindowMode        *WindowMode
+	WindowDelay       *time.Duration
+	MaxAttempts       *int
 }
 
 // Validate checks an override before it is persisted: the cadence stays mutually
@@ -537,6 +589,18 @@ func (u ScheduleUpdate) Validate(queueRegistered func(string) bool) error {
 		if queueRegistered != nil && !queueRegistered(name) {
 			return errors.New("jobs: update names an unregistered queue " + name)
 		}
+	}
+	if u.WindowMode != nil && !u.WindowMode.Valid() {
+		return errors.New("jobs: update has an unknown window mode " + string(*u.WindowMode))
+	}
+	if u.WindowDelay != nil && *u.WindowDelay < 0 {
+		return errors.New("jobs: update has a negative WindowDelay")
+	}
+	if u.WindowDelay != nil && *u.WindowDelay/time.Second > math.MaxInt32 {
+		return fmt.Errorf("jobs: update WindowDelay exceeds the maximum of %d seconds", math.MaxInt32)
+	}
+	if u.MaxAttempts != nil && (*u.MaxAttempts < 0 || int64(*u.MaxAttempts) > math.MaxInt32) {
+		return fmt.Errorf("jobs: update MaxAttempts must be between 0 and %d", math.MaxInt32)
 	}
 	return nil
 }

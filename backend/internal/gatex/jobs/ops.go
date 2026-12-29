@@ -31,6 +31,8 @@ func scheduleInfo(row scheduleRow, now time.Time) ScheduleInfo {
 		Interval: row.Interval, Cron: row.Cron, Timezone: row.Timezone, Catchup: row.Catchup,
 		MisfireGrace: row.MisfireGrace, MaxCatchupWindows: row.MaxCatchupWindows,
 		MaxCatchupAge: row.MaxCatchupAge, Timeout: row.Timeout, Enabled: row.Enabled,
+		WindowMode: row.WindowMode, WindowDelay: row.WindowDelay, MaxAttempts: row.MaxAttempts,
+		NextWindowStart:  row.NextWindowStart,
 		ConfigOverridden: row.ConfigOverridden, NextRunAt: row.NextRunAt,
 		LastDispatched: row.LastDispatched, LastCompleted: row.LastCompleted,
 		LastStartedAt: row.LastStartedAt, LastFinishedAt: row.LastFinishedAt,
@@ -96,6 +98,10 @@ func (s *Service) UpdateSchedule(ctx context.Context, id string, upd ScheduleUpd
 // next natural window is still in the future cannot poison the watermarks nor
 // break an oldest-first chain. Uniqueness covers live jobs only, so repeated
 // triggers each insert a run.
+//
+// A closed schedule is triggered for the latest window that has already closed
+// (its end is at or before now), never for a window cut out at the current
+// instant: its handler may only see complete data ranges.
 func (s *Service) TriggerNow(ctx context.Context, id string) (int, error) {
 	if s == nil || !s.opt.Enabled {
 		return 0, ErrDisabled
@@ -114,23 +120,68 @@ func (s *Service) TriggerNow(ctx context.Context, id string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	win := cad.windowAt(s.now())
+	now := s.now()
+	win := cad.windowAt(now)
+	if row.WindowMode == WindowModeClosed {
+		// A closed row's next_run_at is a trigger time, not a boundary; only
+		// next_window_start names a lattice point (an unanchored row falls back to
+		// the epoch grid of its period).
+		anchor := time.Time{}
+		if row.NextWindowStart != nil {
+			anchor = *row.NextWindowStart
+		}
+		if win, err = closedWindowBefore(cad, now, anchor); err != nil {
+			return 0, err
+		}
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	inserted, err := b.insertScheduleWindowsTx(ctx, tx, row.spec(),
-		[]dispatchWindow{{Window: win, Queue: row.Queue, Priority: 1}}, true)
+		[]dispatchWindow{{Window: win, Queue: row.Queue, Priority: 1}}, originManual)
 	if err != nil {
 		return 0, err
 	}
 	return inserted, tx.Commit()
 }
 
-// Backfill inserts every window in [start, end) in the requested order, reusing
+// closedWindowBefore returns the latest natural window that closed at or before
+// now, i.e. the one whose end is the last window boundary at or before it.
+// anchor is the row's own boundary watermark, so an interval schedule keeps the
+// lattice it actually runs on even after its period was changed.
+func closedWindowBefore(cad *cadence, now, anchor time.Time) (Window, error) {
+	end, ok := cad.lastStartAtOrBefore(now, anchor)
+	if !ok {
+		return Window{}, fmt.Errorf("%w: no natural window closes at or before %s", ErrInvalidArgument, now.Format(time.RFC3339))
+	}
+	start, ok := cad.lastStartAtOrBefore(end.Add(-time.Nanosecond), anchor)
+	if !ok {
+		return Window{}, fmt.Errorf("%w: no natural window closes at or before %s", ErrInvalidArgument, now.Format(time.RFC3339))
+	}
+	win := cad.windowAt(start)
+	if !win.End.After(win.Start) {
+		return Window{}, fmt.Errorf("%w: schedule cadence has no window closing at or before %s", ErrInvalidArgument, now.Format(time.RFC3339))
+	}
+	return win, nil
+}
+
+// maxBackfillWindows bounds one backfill range. A wider request either points at
+// the wrong schedule or would bury the catch-up queue, so it is refused as the
+// caller's mistake instead of being half applied.
+const maxBackfillWindows = 100000
+
+// Backfill inserts the windows of [start, end) in the requested order, reusing
 // the same unique key as the dispatcher. Watermarks are untouched: a backfill is
 // an additive replay, not a schedule advance.
+//
+// A window is replayed when its natural start s satisfies start <= s < end, and
+// the boundaries are the natural ones — the interval lattice anchored at
+// next_run_at, cron fires in the schedule's timezone — so a backfill never cuts a
+// skewed first window that would miss the (schedule_id, window_start) key of the
+// window the dispatcher writes. A range that contains no boundary at all is
+// refused rather than answered with "0 inserted".
 func (s *Service) Backfill(ctx context.Context, id string, start, end time.Time, order BackfillOrder) (int, error) {
 	if s == nil || !s.opt.Enabled {
 		return 0, ErrDisabled
@@ -155,31 +206,51 @@ func (s *Service) Backfill(ctx context.Context, id string, start, end time.Time,
 	if err != nil {
 		return 0, err
 	}
-	var windows []dispatchWindow
-	for cur := start; cur.Before(end); {
-		win := cad.windowAt(cur)
-		windows = append(windows, dispatchWindow{Window: win, Queue: QueueCatchup, Priority: 4})
-		next := win.End
-		if !next.After(cur) {
-			break
-		}
-		cur = next
-		if len(windows) >= 100000 {
-			return 0, fmt.Errorf("%w: backfill range is too large", ErrInvalidArgument)
+	// The boundary lattice follows the mode: a closed schedule advances
+	// next_window_start, while its next_run_at is a trigger time (window end plus
+	// delay) and never a boundary. A closed row without an anchor falls back to the
+	// epoch grid its period defines.
+	anchor := row.NextRunAt
+	if row.WindowMode == WindowModeClosed {
+		anchor = time.Time{}
+		if row.NextWindowStart != nil {
+			anchor = *row.NextWindowStart
 		}
 	}
+	var windows []dispatchWindow
+	for cur := cad.firstStartAtOrAfter(start, anchor); !cur.IsZero() && cur.Before(end); {
+		win := cad.windowAt(cur)
+		if !win.End.After(win.Start) {
+			// A malformed cadence must not spin forever (the CHECK constraints
+			// reject zero periods; defence in depth).
+			return 0, fmt.Errorf("%w: schedule %s has a window without duration", ErrInvalidArgument, id)
+		}
+		windows = append(windows, dispatchWindow{Window: win, Queue: QueueCatchup, Priority: 4})
+		if len(windows) > maxBackfillWindows {
+			return 0, fmt.Errorf("%w: backfill range is too large", ErrInvalidArgument)
+		}
+		cur = win.End
+	}
 	if len(windows) == 0 {
-		return 0, nil
+		return 0, fmt.Errorf("%w: backfill range [%s, %s) contains no window boundary of schedule %s",
+			ErrInvalidArgument, start.Format(time.RFC3339), end.Format(time.RFC3339), id)
 	}
 	if order == BackfillNewestFirst {
 		sort.Slice(windows, func(i, j int) bool { return windows[i].Window.Start.After(windows[j].Window.Start) })
+	}
+	// Order the inserts deterministically: the catch-up queue then consumes the
+	// windows in exactly the order the operator asked for, instead of whatever
+	// order a large batch happens to come back in.
+	base := s.now()
+	for i := range windows {
+		windows[i].ScheduledAt = base.Add(time.Duration(i) * time.Microsecond)
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	inserted, err := b.insertScheduleWindowsTx(ctx, tx, row.spec(), windows, false)
+	inserted, err := b.insertScheduleWindowsTx(ctx, tx, row.spec(), windows, originBackfill)
 	if err != nil {
 		return 0, err
 	}
@@ -216,7 +287,7 @@ func (s *Service) RetryJob(ctx context.Context, id int64) error {
 	if state != jobStateAvailable {
 		return fmt.Errorf("%w: job %d stayed %s", ErrJobNotRetryable, id, state)
 	}
-	if isWindow && !args.Manual {
+	if isWindow && !args.Manual && !args.Backfill {
 		s.clearBlockedChain(ctx, args.ScheduleID)
 	}
 	return nil
@@ -244,9 +315,9 @@ func (s *Service) CancelJob(ctx context.Context, id int64) error {
 	if err != nil {
 		return err
 	}
-	if !isWindow || args.Manual || state != jobStateCancelled {
-		// Not a schedule window, a manual replay, or still running (the
-		// finish callback records that one).
+	if !isWindow || args.Manual || args.Backfill || state != jobStateCancelled {
+		// Not a schedule window, a replay, or still running (the finish callback
+		// records that one).
 		return nil
 	}
 	if err := s.blockChain(ctx, args.ScheduleID, "window cancelled before it ran"); err != nil {

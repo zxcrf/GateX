@@ -187,6 +187,8 @@ func TestJobsListQueuesAndSchedules(t *testing.T) {
 			MaxCatchupAge: time.Hour, Timeout: 5 * time.Minute, Enabled: true, ConfigOverridden: true,
 			NextRunAt: completed.Add(time.Hour), LastCompleted: &completed, LastStatus: "idle",
 			LastWarning: "trimmed 2 windows", Lag: 125 * time.Second,
+			WindowMode: jobs.WindowModeClosed, WindowDelay: 2 * time.Minute, MaxAttempts: 4,
+			NextWindowStart: &completed,
 		}},
 	}
 	r := jobsRouter(f)
@@ -214,6 +216,12 @@ func TestJobsListQueuesAndSchedules(t *testing.T) {
 	require.True(t, s.ConfigOverridden)
 	require.NotNil(t, s.LastCompletedWindow)
 	require.Equal(t, "trimmed 2 windows", s.LastWarning)
+	// Additive closed-mode columns (#178): an old console ignores them, a new one
+	// reads the mode, the delay, the per-schedule budget and the anchor.
+	require.Equal(t, "closed", s.WindowMode)
+	require.Equal(t, int64(120), s.WindowDelaySeconds)
+	require.Equal(t, 4, s.MaxAttempts)
+	require.NotNil(t, s.NextWindowStart)
 }
 
 func TestJobsListItemsFilters(t *testing.T) {
@@ -297,6 +305,26 @@ func TestJobsListItemsWindowAndErrorEntries(t *testing.T) {
 	require.True(t, item.Window.Manual)
 	require.Contains(t, w.Body.String(), `"window":{`)
 
+	// A backfilled window says so, and a plain one omits the flag entirely, so the
+	// #176 console contract keeps its original shape.
+	f.page = jobs.JobPage{Jobs: []jobs.JobInfo{{
+		ID: 23, Kind: jobs.KindScheduleWindow, Queue: jobs.QueueCatchup, State: "completed",
+		Window: &jobs.ScheduleWindowSummary{ScheduleID: "reqlog.retention", Start: start, End: at, Backfill: true},
+	}}}
+	w = jobsCall(t, r, "GET", Prefix+"/admin/jobs/items", nil)
+	var replayed jobPageDTO
+	jobsData(t, w, &replayed)
+	require.NotNil(t, replayed.Items[0].Window)
+	require.True(t, replayed.Items[0].Window.Backfill)
+	require.Contains(t, w.Body.String(), `"backfill":true`)
+
+	f.page = jobs.JobPage{Jobs: []jobs.JobInfo{{
+		ID: 24, Kind: jobs.KindScheduleWindow, Queue: jobs.QueueCatchup, State: "completed",
+		Window: &jobs.ScheduleWindowSummary{ScheduleID: "reqlog.retention", Start: start, End: at},
+	}}}
+	w = jobsCall(t, r, "GET", Prefix+"/admin/jobs/items", nil)
+	require.NotContains(t, w.Body.String(), "backfill")
+
 	// A job of another kind omits window entirely and still serializes the two
 	// list fields as [] rather than null.
 	f.page = jobs.JobPage{Jobs: []jobs.JobInfo{{
@@ -330,6 +358,7 @@ func TestJobsUpdateSchedule(t *testing.T) {
 		"enabled": false, "catchup_policy": "oldest_first", "misfire_grace_seconds": 90,
 		"max_catchup_windows": 10, "max_catchup_age_seconds": 3600, "timeout_seconds": 120,
 		"queue": "maintenance", "cron": "0 3 * * *", "timezone": "Asia/Shanghai",
+		"window_mode": "closed", "window_delay_seconds": 300, "max_attempts": 4,
 	}), &got)
 	require.Equal(t, "reqlog.retention", f.lastID)
 	require.NotNil(t, f.lastUpdate.Enabled)
@@ -342,8 +371,18 @@ func TestJobsUpdateSchedule(t *testing.T) {
 	require.Equal(t, "maintenance", *f.lastUpdate.Queue)
 	require.Equal(t, "0 3 * * *", *f.lastUpdate.Cron)
 	require.Equal(t, "Asia/Shanghai", *f.lastUpdate.Timezone)
+	require.Equal(t, jobs.WindowModeClosed, *f.lastUpdate.WindowMode)
+	require.Equal(t, 300*time.Second, *f.lastUpdate.WindowDelay)
+	require.Equal(t, 4, *f.lastUpdate.MaxAttempts)
 	require.False(t, got.Enabled)
 	require.True(t, got.ConfigOverridden, "every override flips config_overridden")
+
+	// A closed-mode-only override is not an "empty" update: it must reach the store
+	// instead of being refused as a no-op.
+	jobsData(t, jobsCall(t, r, "PUT", path, gin.H{"window_mode": "forward"}), &got)
+	require.Equal(t, jobs.WindowModeForward, *f.lastUpdate.WindowMode)
+	require.Nil(t, f.lastUpdate.WindowDelay)
+	require.Nil(t, f.lastUpdate.MaxAttempts)
 
 	// Refused overrides never reach the store.
 	before := f.lastUpdate
@@ -361,6 +400,11 @@ func TestJobsUpdateSchedule(t *testing.T) {
 		{"short timeout", gin.H{"timeout_seconds": 0}},
 		{"unknown policy", gin.H{"catchup_policy": "sometimes"}},
 		{"broken json", `{"enabled":`},
+		{"unknown window mode", gin.H{"window_mode": "sliding"}},
+		{"negative window delay", gin.H{"window_delay_seconds": -1}},
+		{"huge window delay", gin.H{"window_delay_seconds": 2147483648}},
+		{"negative max attempts", gin.H{"max_attempts": -1}},
+		{"huge max attempts", gin.H{"max_attempts": 2147483648}},
 		// Container-local timezone: never a stable schedule.
 		{"local timezone", gin.H{"timezone": "Local"}},
 		// PostgreSQL INTEGER columns: above math.MaxInt32 seconds the value would

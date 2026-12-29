@@ -49,7 +49,9 @@ river_bridge.go ── River client（lib/pq *sql.DB 为主，pgx LISTEN 池仅�
 | 声明 | `id` / `kind` / `queue` | `id` 是稳定主键；`kind` 是业务名（日志/运维展示） |
 | 节奏 | `schedule_type` + `interval_seconds` / `cron_expr` / `timezone` | `interval` 与 `cron` 互斥（CHECK）；cron 为 5 字段，默认 `Asia/Shanghai` |
 | 补全 | `catchup_policy` / `misfire_grace_seconds` / `max_catchup_windows` / `max_catchup_age_seconds` | 见第 5 节；枚举由 CHECK 约束 |
-| 水位 | `next_run_at` / `last_dispatched_window` / `last_completed_window` | 调度派发与完成水位 |
+| 窗口模式 | `window_mode` / `window_delay_seconds` / `next_window_start` | `forward`（默认，窗口起点即触发）或 `closed`（数据区间闭合后才触发，见 §5.1）；`next_window_start` 只在 `closed` 下维护 |
+| 重试 | `max_attempts` | 本调度窗口的尝试预算；`0` 表示沿用部署默认 `Options.MaxAttempts` |
+| 水位 | `next_run_at` / `last_dispatched_window` / `last_completed_window` | 调度派发与完成水位；两种模式都保证 `next_run_at` 是**下一次真实触发时刻** |
 | 运行态 | `last_started_at` / `last_finished_at` / `last_status` / `last_error` / `last_warning` / `last_duration_ms` / `consecutive_failures` | `last_status ∈ {idle,running,succeeded,failed,blocked}` |
 | 运维 | `enabled` / `config_overridden` | `config_overridden=TRUE` 后部署默认值不再覆盖参数 |
 
@@ -57,9 +59,10 @@ river_bridge.go ── River client（lib/pq *sql.DB 为主，pgx LISTEN 池仅�
 
 启动同步：`Service.SyncDefaults` 对每个已注册 schedule 执行 `INSERT … ON CONFLICT (id) DO UPDATE … WHERE config_overridden = FALSE`。**行为**：
 
-- 新行：`next_run_at` = cron 下一个触发点 / interval 的当前时刻；
-- 已有且未覆盖：仅刷新参数，**不重置** `next_run_at` 与水位（重启不丢进度、不重复补跑）；
-- 已有且已覆盖：整行不动，运维人工配置长期生效。
+- 新行：`next_run_at` = cron 下一个触发点 / interval 的当前时刻；`closed` 模式另有 `next_window_start` = 包含 `now` 的自然窗起点，`next_run_at` = 该窗结束 + `window_delay_seconds`；
+- 已有且未覆盖：仅刷新参数，**不重置** `next_run_at` 与水位（重启不丢进度、不重复补跑）；`closed` 行若 `next_window_start` 已被清空（NULL）则按「模式变更」重新锚定，否则保留；
+- 已有且已覆盖：整行不动，运维人工配置长期生效；
+- 模式变更（默认值从 `forward` 改成 `closed` 或反之）时 `next_run_at` 与 `next_window_start` 一并按新声明重建。
 
 ## 4. 启动与停机
 
@@ -78,7 +81,7 @@ river_bridge.go ── River client（lib/pq *sql.DB 为主，pgx LISTEN 池仅�
 3. 关闭 listener pool，最后 `jobsCancel()`；
 4. 之后才关 ES/DB/Redis 等下游。`Module.Close()` 预算 35s（20+5+10），远小于 `gatex-k8s.yaml` 的 `terminationGracePeriodSeconds: 660`。
 
-停机与取消的区分靠 `Service.stopping`（`Stop` 入口置位）：只有 `stopping` 为真时，处理器返回的 `context.Canceled` 才算「停机打断」——River 不消耗重试次数直接退回 `available`，窗口既不算失败也不置 blocked。**非停机**的 `context.Canceled`（运维 `CancelJob`、他人取消）走失败路径：`oldest_first` 直接置 `blocked`（其余策略记 `failed`）。此外，被取消的窗口若还没被 worker 取到（`available`/`scheduled`），它不会经过完成回调，所以 `CancelJob` 自己补这一步：取消后作业状态为 `cancelled` 且属于 `oldest_first` 时置 blocked；`manual` 窗口与运行中作业（由完成回调负责）不在此列。
+停机与取消的区分靠 `Service.stopping`（`Stop` 入口置位）：只有 `stopping` 为真时，处理器返回的 `context.Canceled` 才算「停机打断」——River 不消耗重试次数直接退回 `available`，窗口既不算失败也不置 blocked。**非停机**的 `context.Canceled`（运维 `CancelJob`、他人取消）走失败路径：`oldest_first` 直接置 `blocked`（其余策略记 `failed`）。此外，被取消的窗口若还没被 worker 取到（`available`/`scheduled`），它不会经过完成回调，所以 `CancelJob` 自己补这一步：取消后作业状态为 `cancelled` 且属于 `oldest_first` 时置 blocked；`manual` / `backfill` 回放窗口与运行中作业（由完成回调负责）不在此列。
 
 ## 5. 四种补全策略（`CatchupPolicy`）
 
@@ -91,13 +94,32 @@ river_bridge.go ── River client（lib/pq *sql.DB 为主，pgx LISTEN 池仅�
 | `newest_first` | 保留最新 `max_catchup_windows`（默认 30）个窗口，按 `Wk → … → W1` 倒序一次性 `InsertManyTx`：最新窗口进 `queue` 且 `Priority=1`，历史窗口进 `catchup` 队列 `Priority=4`；超限缺口写入 `last_warning`，不塞爆队列 |
 | `oldest_first` | **严禁一次性入队**。严格链式：只派发最老未完成窗口 `W1`；成功后推进 `last_completed_window` 并在**同一回调内立即派发** `W2`（两次各自原子的写入，靠 `(schedule_id, window_start)` 唯一键幂等，不空转一个扫描周期）；`max_catchup_age` **只裁剪超龄前缀**——逐个判断 `now - win.End > max_catchup_age`，跳过满足条件的窗口、从最老的未超龄窗口开始补，跳过的数量与起止写入 `last_warning`；只有全部到期窗口都超龄（积压深于 100000 窗口的走查上限）时才 0 派发并跳到下一个未来窗口。`W1` 进入死信（`discarded`）或**非停机取消**时置 `last_status='blocked'`，**绝不跳过**跑 `W2`，待运维 `RetryJob`/`RetryBlocked`（重投 + 清 blocked）后自动续跑 |
 
-去重：所有窗口作业以 `(schedule_id, window_start)` 为唯一键——`scheduleWindowArgs` 的这两个字段带 `river:"unique"`，所以改 `timeout_seconds`、`job_kind` 或 `manual` 标记都不会改变去重哈希。去重状态集显式取 **live 态**（`available` / `pending` / `retryable` / `running` / `scheduled`），**不含 `completed`**：River 默认状态集含 `completed`（保留 7 天），若不覆盖会让「已完成的同窗口」在 7 天内无法重投，`Backfill` 与手动触发会被静默吞掉。`WithUnique(period>0)` 的周期去重仍保留默认状态集（周期内防重正是要包含 `completed`）。
+去重：所有窗口作业以 `(schedule_id, window_start)` 为唯一键——`scheduleWindowArgs` 的这两个字段带 `river:"unique"`，所以改 `timeout_seconds`、`job_kind` 或回放标记都不会改变去重哈希。去重状态集显式取 **live 态**（`available` / `pending` / `retryable` / `running` / `scheduled`），**不含 `completed`**：River 默认状态集含 `completed`（保留 7 天），若不覆盖会让「已完成的同窗口」在 7 天内无法重投，`Backfill` 与手动触发会被静默吞掉。`WithUnique(period>0)` 的周期去重仍保留默认状态集（周期内防重正是要包含 `completed`）。
 
-手动回填 `Backfill(ctx, id, start, end, order)` 复用同一套窗口切片与唯一键，不推进水位（纯追加回放）；已完成的窗口可以重复回填（live 态去重，`inserted` 不再恒为 0）。
+回放（`manual` / `backfill`）与自然派发的区别只在**完成语义**，唯一键完全相同：
 
-`TriggerNow(ctx, id)` 插入**以当前时刻为起点的窗口**并打 `manual=true` 标记：它的完成回调**不写任何水位**（`next_run_at` / `last_dispatched_window` / `last_completed_window` / `last_status` 全部不动），也不触发 `oldest_first` 的链式续跑。这样「下一次自然触发在明天 02:00」时手动触发不会把明天的起点写成已完成窗口、污染水位，也不会让链把 `last_completed_window` 推到 `last_dispatched_window` 之后而误判「无在飞」。同一时刻重复触发各自插入一次（手动动作按次执行）。
+- 回放窗口的完成、失败、取消、死信**绝不**改 `next_run_at` / `last_dispatched_window` / `last_completed_window` / `last_status` / `consecutive_failures`，也**绝不**把 `oldest_first` 链置 `blocked`（`onWindowFinished` 与 `CancelJob` 两侧一致判断），更不会续派链上下一个窗口；
+- 唯一例外是**它占住的那一格**：回放与自然窗口同键，若运维先回填了尚未派发的窗口，派发器那次插入会被 live 去重吞掉、但水位照样推进，而回放自身不写完成水位——链就会永远「有在飞」。因此回放**成功**时补写 `last_completed_window = GREATEST(last_completed, window_start)`，且只在水位范围内生效（`window_start <= last_dispatched_window`，从不越过派发前沿、也不在从未派发时凭空造完成）。回放失败不写，链保持等待，等运维重试。
 
-### 5.1 业务接入（Slice 3B）
+手动回填 `Backfill(ctx, id, start, end, order)` 复用同一套窗口切片与唯一键，不推进水位（纯追加回放）；已完成的窗口可以重复回填（live 态去重，`inserted` 不再恒为 0）。边界语义：
+
+- **窗口起点 `s` 落在 `[start, end)` 内才回放**（`start <= s < end`），不同模式取各自的自然栅格：`interval` 用 `next_run_at`（`closed` 用 `next_window_start`）所在的周期栅格，cron 用调度时区的自然触发点。因此回填窗口与自然窗口共享 `(schedule_id, window_start)` 键，不会切出歪斜首窗；`start` 落在窗口中间时从下一个栅格点开始，**历史区间（锚点之前）同样支持**；
+- 区间内没有任何栅格点时返回 `ErrInvalidArgument`（HTTP 400），不再静默返回 `inserted=0`；
+- 单次上限 100000 个窗口（超出同样 400）；写入按 500 条一批调用 `InsertManyTx`（同一事务），并按请求的 `order` 给 `ScheduledAt` 严格递增的微秒偏移，保证 `catchup` 队列按请求顺序消费。
+
+`TriggerNow(ctx, id)` 插入**以当前时刻为起点的窗口**并打 `manual=true` 标记（`forward` 模式）：它的完成回调**不写任何水位**（`next_run_at` / `last_dispatched_window` / `last_completed_window` / `last_status` 全部不动），也不触发 `oldest_first` 的链式续跑。这样「下一次自然触发在明天 02:00」时手动触发不会把明天的起点写成已完成窗口、污染水位，也不会让链把 `last_completed_window` 推到 `last_dispatched_window` 之后而误判「无在飞」。同一时刻重复触发各自插入一次（手动动作按次执行）。`closed` 模式下改为触发**最近一个已闭合的自然窗**（`End <= now`，`manual=true`，同样不改水位），不会切出非对齐窗口。
+
+### 5.1 闭合数据区间（`window_mode = 'closed'`）
+
+默认 `forward` 的窗口在**起点**触发：处理器与数据写入方并发，可能读到还在写的尾巴。`closed` 模式让窗口在**数据区间闭合之后**才触发：
+
+- `win = [next_window_start, cad.nextStart(next_window_start))`，到期时刻 `next_run_at = win.End + window_delay_seconds`（`window_delay_seconds` 是给数据写入方留的余量，默认 0）。`next_run_at` 始终表示下一次真实触发时间，`/platform/jobs` 的 `next_run_at` / `lag_seconds` 语义不变；
+- 派发时把 `next_window_start = win.End`、`next_run_at` 推进到下一个窗口的结束 + 延迟。一次扫描派发**所有已闭合且已到点**的窗口（单次上限 100，超出部分留到下一轮）：周期短于 `Jobs.DispatcherInterval` 时不会积压；`oldest_first` 例外——它一次只发 1 个，由完成回调续派下一个，慢跑不会与下一段重叠。停机期间错过的窗口会在恢复后**逐窗补齐**（不跳过），因为每个窗口代表一段必须落地的数据区间；
+- 首次 `SyncDefaults`（或运维把调度切到 `closed`）时，以 `t0 = 包含 now 的自然窗起点` 为锚（interval 取 `now` 按周期向下对齐，cron 取 now 之前最近一次触发），所以当前窗口闭合后立刻首跑，不会白等一个额外周期；
+- 因为不存在「要不要跳过」的问题，`catchup_policy` / `misfire_grace` / `max_catchup_age` 在 `closed` 下不参与决策；`oldest_first` 的「失败/取消即 blocked」仍然生效（在派发前统一判断），保证消费掉的区间不会被悄悄越过；
+- 运维改 `Every` / `Cron` / `Timezone` / `WindowMode` / `WindowDelay` 时，在同一行锁事务内按 `now` 重算 `next_run_at`（`closed` 同时重算 `next_window_start`），改点位立即生效；已在飞的窗口不会被取消。
+
+### 5.2 业务接入（Slice 3B）
 
 `jobs_wiring.go` 是全平台唯一注册总表，目前登记两个真实周期任务，旧的手写 ticker 已全部移除：
 
@@ -149,8 +171,8 @@ River 以 JSON 反序列化历史 args，`kind` 是跨版本契约：
 |---|---|---|
 | GET | `/queues` | 队列、`max_workers`、`paused`/`paused_at`、各状态计数 |
 | GET | `/items` | `queue`/`kind`/`state`/`tag`/`schedule`+`limit`+`cursor` 过滤分页；`schedule=<id>` 即 `jobs.ScheduleTag(id)`；每项带 `error_entries` 与（仅窗口作业的）`window`，见下文契约 |
-| GET | `/schedules` | 节奏、补全策略、启停、`config_overridden`、`last_status`/`last_error`/`last_warning`、`last_completed_window`、`next_run_at`、`lag_seconds` |
-| PUT | `/schedules/:id` | 启停 / 周期 / 补全参数，落库前强校验并置 `config_overridden`；全 `nil` 空更新体与越界秒数（`> math.MaxInt32`，PG `INTEGER` 上限）直接 400，避免空 PUT 静默锁死默认值刷新 |
+| GET | `/schedules` | 节奏、补全策略、`window_mode`/`window_delay_seconds`/`next_window_start`、`max_attempts`、启停、`config_overridden`、`last_status`/`last_error`/`last_warning`、`last_completed_window`、`next_run_at`、`lag_seconds` |
+| PUT | `/schedules/:id` | 启停 / 周期 / 时区 / 窗口模式与延迟 / `max_attempts` / 补全参数，落库前强校验并置 `config_overridden`；全 `nil` 空更新体与越界秒数（`> math.MaxInt32`，PG `INTEGER` 上限）、`max_attempts` 越界（`< 0` 或 `> math.MaxInt32`）直接 400，避免空 PUT 静默锁死默认值刷新；改节奏字段（`every_seconds`/`cron`/`timezone`/`window_mode`/`window_delay_seconds`）会在行锁内按 `now` 重算水位 |
 | POST | `/schedules/:id/trigger` | 立即触发一次（`manual`，不改水位） |
 | POST | `/schedules/:id/backfill` | `[start,end)` 回填，`order` 默认 `oldest_first` |
 | POST | `/schedules/:id/retry-blocked` | 重投死信/取消窗口并清 `blocked`，恢复 `oldest_first` 链 |
@@ -158,19 +180,22 @@ River 以 JSON 反序列化历史 args，`kind` 是跨版本契约：
 | POST | `/items/:id/cancel` | 取消待执行/运行中作业 |
 | POST | `/queues/:name/pause` `/resume` | 队列级暂停/恢复（名称须为已配置 bulkhead；`river_queue` 行尚未创建时归一为 503） |
 
-`GET /items` 每项的 JSON 契约（Slice 3C `#172`，零新增 SQL / 零数据库迁移、既有 `errors` 字段原样保留）：`errors`（`[]string`，既有字段）与 `error_entries`（`[{attempt, at, error}]`，逐次失败尝试及其时间戳）并存，`error_entries` 为空时输出 `[]` 而非 `null`；`window`（`{schedule_id, job_kind, start, end, manual}`）只在 `kind == gatex_schedule_window`、`scheduleWindowArgs` 解析成功且 `schedule_id` 非空时出现，其余作业的 `window` 字段被省略——任意业务 payload 都不会经由该字段外泄。
+`GET /items` 每项的 JSON 契约（Slice 3C `#172`，零新增 SQL / 零数据库迁移、既有 `errors` 字段原样保留）：`errors`（`[]string`，既有字段）与 `error_entries`（`[{attempt, at, error}]`，逐次失败尝试及其时间戳）并存，`error_entries` 为空时输出 `[]` 而非 `null`；`window`（`{schedule_id, job_kind, start, end, manual, backfill?}`）只在 `kind == gatex_schedule_window`、`scheduleWindowArgs` 解析成功且 `schedule_id` 非空时出现，其余作业的 `window` 字段被省略——任意业务 payload 都不会经由该字段外泄。`backfill` 是 `#178` 新增的**可选**字段（`omitempty`）：回填窗口为 `true`，自然派发与手动触发不出现该键，因此 `#176` 已上线的 `/platform/jobs` 前端无需改动即可继续工作。
 
 错误映射（`httpapi/errors.go`）：`ErrUnknownSchedule`/`ErrJobNotFound` → 404（含 `retry-blocked` 对未知 schedule）；`ErrJobNotRetryable` → 409；`ErrDisabled`/`ErrNotStarted` → 503；参数解析、`ScheduleUpdate.Validate`（含 `Local` 时区与 `math.MaxInt32` 上限）、非法回填区间、非法游标 → 400（`jobs.ErrInvalidArgument`）。400 需要的判别点是 Slice 2 补齐的窄哨兵：`ErrInvalidArgument`（游标解码 / 回填参数 / 覆盖校验）与 `ErrJobNotFound`（River `ErrNotFound` 归一），否则这些调用方错误只能落 500。
 
 ## 9. 测试
 
-- 单元（`-tags=unit`）：4 种补全策略（宽限期内/外、**长停机后最新窗口仍在宽限期内**、**超龄前缀裁剪与全超龄**、截断与优先级、串行与 blocked 等待）、`Asia/Shanghai` cron 窗口、注册重复拒绝、spec 校验、`ScheduleUpdate.Validate` 全部非法输入；
-- 集成（`-tags=integration`，真实 PG）：`EnqueueTx` 回滚不入队/提交立即可消费、`NewWithPgxListener` 跨副本唤醒（5s poll 下的 NOTIFY 实测）、双副本选主与停机接管、`UniqueOpts` live 态去重与**完成后可再次入队**、4 种策略端到端（`oldest_first` 严格串行 + 死信 blocked + `RetryBlocked` 续跑）、**`Backfill` 重跑已完成窗口**、**`TriggerNow` 不改水位/不续链**、**取消未开始与运行中的 `oldest_first` 窗口均置 blocked 且 `RetryJob` 恢复**、运维面（队列计数与 pause、tag 过滤与游标分页、override 校验与 `ErrUnknownSchedule`）、`config_overridden` 覆盖保留、优雅停机（短任务完成、长任务收到 `ctx.Done()` 并退回 `available`）。
+- 单元（`-tags=unit`）：4 种补全策略（宽限期内/外、**长停机后最新窗口仍在宽限期内**、**超龄前缀裁剪与全超龄**、截断与优先级、串行与 blocked 等待）、`Asia/Shanghai` cron 窗口、注册重复拒绝、spec 校验、`ScheduleUpdate.Validate` 全部非法输入、**回填栅格对齐（含边界点、历史区间、cron 时区）**、**前一自然边界搜索（含 DST）**、**closed 模式到期判定/无锚点/blocked 等待**、**closed 初始水位与手动触发取最近已闭合窗**；
+- 集成（`-tags=integration`，真实 PG）：`EnqueueTx` 回滚不入队/提交立即可消费、`NewWithPgxListener` 跨副本唤醒（5s poll 下的 NOTIFY 实测）、双副本选主与停机接管、`UniqueOpts` live 态去重与**完成后可再次入队**、4 种策略端到端（`oldest_first` 严格串行 + 死信 blocked + `RetryBlocked` 续跑）、**`Backfill` 重跑已完成窗口**、**`Backfill` 失败/取消不污染水位、不 block `oldest_first` 链**、**回填与自然窗口同键时的水位收口（不永久「有在飞」）**、**回填栅格对齐与 >500 窗口分批保序**、**closed 模式按区间闭合触发与锚点推进**、**closed 模式手动触发取最近已闭合窗且不改水位**、**单调度 `max_attempts` 覆盖全局默认**、**改节奏在行锁内重算 `next_run_at`/`next_window_start`**、**`TriggerNow` 不改水位/不续链**、**取消未开始与运行中的 `oldest_first` 窗口均置 blocked 且 `RetryJob` 恢复**（用占满唯一 worker 的 hold 作业替代 `QueuePause`，消除 #149 的异步生效抖动）、运维面（队列计数与 pause、tag 过滤与游标分页、override 校验与 `ErrUnknownSchedule`）、`config_overridden` 覆盖保留、优雅停机（短任务完成、长任务收到 `ctx.Done()` 并退回 `available`）。
 
 ## 10. 已知边界
 
 - `newest_first` 的优先级只在「同一次派发」内区分（River priority 1..4 是队列内排序），历史窗口并发仍受 `catchup` 队列 `MaxWorkers=2` 约束；
 - cron 为 5 字段（分钟精度），秒级周期请用 interval；
-- `ScheduleUpdate` 改周期/cron/时区只改声明，**不重算 `next_run_at`**：改完后由下一轮派发按新节奏继续推进水位；
-- `TriggerNow` 的窗口起点是调用时刻（不是 period 对齐边界），因此不会与自然窗口撞唯一键，两次手动触发各跑一次；
+- `ScheduleUpdate` 改周期/cron/时区/窗口模式/延迟时会在行锁内按 `now` 重算 `next_run_at`（`closed` 同时重算 `next_window_start`）：`forward + interval` 重算后立即到期（等价于「从现在重新开始」），`forward + cron` 跳到新时区下的下一个触发点。改节奏**不会取消在飞窗口**；`closed` 下若已有 `next_window_start` 则保留它、只按时延重算触发时刻，因此不会重放已闭合的窗口；
+- `closed` 模式不做补全裁剪（`catchup_policy` / `misfire_grace` / `max_catchup_age` 不参与）：停机错过的区间会逐窗补齐，因为每个区间都是一段必须落地的数据；`oldest_first` 的 blocked 语义仍然生效；
+- `closed` 的 interval 栅格按**绝对时长**（epoch 对齐）划分：`Every = 24h` 的窗口边界落在 `Asia/Shanghai 08:00`。需要「按本地自然日/小时切窗」请用 cron + 时区；
+- `TriggerNow` 在 `forward` 下窗口起点是调用时刻（不是周期对齐边界），因此不会与自然窗口撞唯一键，两次手动触发各跑一次；`closed` 下取最近一个已闭合的自然窗（对齐），可能与「已闭合但尚未派发」的自然窗同键——此时回放就是那一段的运行：成功由 §5 的水位收口推进前沿，**失败/被取消则非 `oldest_first` 策略下这一段不会被自动补发**（回放不改水位），需要重新回填或重试；`oldest_first` 则会 blocked 等运维重试；
+- `gatex-web` 的编辑抽屉目前还不能切换 `window_mode` / `window_delay_seconds` / `max_attempts`，这三个是纯 API 能力（`PUT /admin/jobs/schedules/:id`）。
 - HTTP 运维面由 Slice 3A（#141）提供（见 §8.1）；`registerJobs` 已含 `subplans.downgrade` 与 `reqlog.retention` 两条真实 schedule。

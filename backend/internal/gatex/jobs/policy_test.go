@@ -19,6 +19,7 @@ func testRow(t *testing.T, spec ScheduleSpec) scheduleRow {
 		Cron: spec.Cron, Timezone: spec.Timezone, Catchup: spec.Catchup,
 		MisfireGrace: spec.MisfireGrace, MaxCatchupWindows: spec.MaxCatchupWindows,
 		MaxCatchupAge: spec.MaxCatchupAge, Timeout: spec.Timeout, Enabled: !spec.Disabled,
+		WindowMode: spec.WindowMode, WindowDelay: spec.WindowDelay, MaxAttempts: spec.MaxAttempts,
 	}
 	if spec.Type() == ScheduleInterval {
 		row.Interval = spec.Every
@@ -240,6 +241,9 @@ func TestScheduleValidate(t *testing.T) {
 	require.Equal(t, DefaultMisfireGrace, base.MisfireGrace)
 	require.Equal(t, DefaultMaxCatchupWindows, base.MaxCatchupWindows)
 	require.Equal(t, DefaultTimeout, base.Timeout)
+	require.Equal(t, WindowModeForward, base.WindowMode, "an unspecified window mode keeps today's behaviour")
+	require.Zero(t, base.WindowDelay)
+	require.Zero(t, base.MaxAttempts)
 
 	cases := []struct {
 		name string
@@ -253,6 +257,11 @@ func TestScheduleValidate(t *testing.T) {
 		{"bad_timezone", ScheduleSpec{ID: "s", Kind: "k", Every: time.Minute, Timezone: "Mars/Olympus"}},
 		{"bad_policy", ScheduleSpec{ID: "s", Kind: "k", Every: time.Minute, Catchup: "sometimes"}},
 		{"negative_grace", ScheduleSpec{ID: "s", Kind: "k", Every: time.Minute, MisfireGrace: -time.Second}},
+		{"bad_window_mode", ScheduleSpec{ID: "s", Kind: "k", Every: time.Minute, WindowMode: "sliding"}},
+		{"negative_window_delay", ScheduleSpec{ID: "s", Kind: "k", Every: time.Minute, WindowDelay: -time.Second}},
+		{"huge_window_delay", ScheduleSpec{ID: "s", Kind: "k", Every: time.Minute, WindowDelay: time.Duration(math.MaxInt32+1) * time.Second}},
+		{"negative_max_attempts", ScheduleSpec{ID: "s", Kind: "k", Every: time.Minute, MaxAttempts: -1}},
+		{"huge_max_attempts", ScheduleSpec{ID: "s", Kind: "k", Every: time.Minute, MaxAttempts: math.MaxInt32 + 1}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -323,9 +332,14 @@ func TestScheduleUpdateValidate(t *testing.T) {
 		MaxCatchupAge:     pointerTo(24 * time.Hour),
 		Timeout:           pointerTo(30 * time.Second),
 		Queue:             pointerTo(QueueCatchup),
+		WindowMode:        pointerTo(WindowModeClosed),
+		WindowDelay:       pointerTo(5 * time.Minute),
+		MaxAttempts:       pointerTo(3),
 	}
 	require.NoError(t, valid.Validate(known))
 	require.NoError(t, ScheduleUpdate{Cron: pointerTo("*/5 * * * *")}.Validate(known))
+	require.NoError(t, ScheduleUpdate{MaxAttempts: pointerTo(0)}.Validate(known), "0 means the deployment default, not an error")
+	require.NoError(t, ScheduleUpdate{WindowDelay: pointerTo(time.Duration(0))}.Validate(known))
 
 	cases := []struct {
 		name string
@@ -346,6 +360,12 @@ func TestScheduleUpdateValidate(t *testing.T) {
 		{"empty_timezone", ScheduleUpdate{Timezone: pointerTo("  ")}},
 		{"container_local_timezone", ScheduleUpdate{Timezone: pointerTo("Local")}},
 		{"lowercase_local_timezone", ScheduleUpdate{Timezone: pointerTo("local")}},
+		{"bad_window_mode", ScheduleUpdate{WindowMode: pointerTo(WindowMode("sliding"))}},
+		{"empty_window_mode", ScheduleUpdate{WindowMode: pointerTo(WindowMode("  "))}},
+		{"negative_window_delay", ScheduleUpdate{WindowDelay: pointerTo(-time.Second)}},
+		{"huge_window_delay", ScheduleUpdate{WindowDelay: pointerTo(time.Duration(math.MaxInt32+1) * time.Second)}},
+		{"negative_max_attempts", ScheduleUpdate{MaxAttempts: pointerTo(-1)}},
+		{"huge_max_attempts", ScheduleUpdate{MaxAttempts: pointerTo(math.MaxInt32 + 1)}},
 		// The gatex_job_schedules columns are PostgreSQL INTEGER: anything above
 		// math.MaxInt32 seconds would be refused by the database (a 500) or
 		// silently overflow time.Duration.
@@ -360,6 +380,256 @@ func TestScheduleUpdateValidate(t *testing.T) {
 			require.Error(t, tc.upd.Validate(known))
 		})
 	}
+}
+
+// window boundary alignment (#178): a backfill replays exactly the natural
+// windows, so its first window is never cut skew and a historical range still
+// works.
+func TestCadenceFirstStartAtOrAfterAlignsToTheLattice(t *testing.T) {
+	hourly := ScheduleSpec{ID: "s", Kind: "k", Every: time.Hour}
+	require.NoError(t, hourly.Validate())
+	interval, err := newCadence(hourly)
+	require.NoError(t, err)
+	anchor := ist(t, "2026-01-01 10:00:00")
+
+	for _, tc := range []struct {
+		name string
+		at   time.Time
+		want time.Time
+	}{
+		{"inside", ist(t, "2026-01-01 10:30:00"), ist(t, "2026-01-01 11:00:00")},
+		{"exactly_on_a_boundary", anchor, anchor},
+		{"before_the_anchor", ist(t, "2026-01-01 09:30:00"), ist(t, "2026-01-01 10:00:00")},
+		{"a_historical_boundary", ist(t, "2026-01-01 07:00:00"), ist(t, "2026-01-01 07:00:00")},
+		{"deep_history", ist(t, "2025-12-30 13:20:00"), ist(t, "2025-12-30 14:00:00")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, interval.firstStartAtOrAfter(tc.at, anchor))
+		})
+	}
+
+	daily := ScheduleSpec{ID: "s", Kind: "k", Cron: "0 2 * * *", Timezone: DefaultTimezone}
+	require.NoError(t, daily.Validate())
+	cad, err := newCadence(daily)
+	require.NoError(t, err)
+	// The cron expression is parsed in the argument's zone, so an aligned start
+	// stays 02:00 Asia/Shanghai even when the caller hands over a UTC instant.
+	require.Equal(t, ist(t, "2026-01-02 02:00:00"), cad.firstStartAtOrAfter(ist(t, "2026-01-01 09:00:00").UTC(), time.Time{}))
+	require.Equal(t, ist(t, "2026-01-02 02:00:00"), cad.firstStartAtOrAfter(ist(t, "2026-01-02 02:00:00"), time.Time{}))
+}
+
+// The previous boundary is what anchors a closed schedule and its manual trigger.
+func TestCadenceLastStartAtOrBefore(t *testing.T) {
+	daily := ScheduleSpec{ID: "s", Kind: "k", Cron: "0 2 * * *", Timezone: DefaultTimezone}
+	require.NoError(t, daily.Validate())
+	cad, err := newCadence(daily)
+	require.NoError(t, err)
+
+	prev, ok := cad.lastStartAtOrBefore(ist(t, "2026-01-01 01:00:00"), time.Time{})
+	require.True(t, ok)
+	require.Equal(t, ist(t, "2025-12-31 02:00:00"), prev)
+
+	at, ok := cad.lastStartAtOrBefore(ist(t, "2026-01-01 02:00:00"), time.Time{})
+	require.True(t, ok)
+	require.Equal(t, ist(t, "2026-01-01 02:00:00"), at, "a boundary exactly at the instant counts as at or before")
+
+	// A leap-day expression has a four-year gap: the backwards probe must reach
+	// across it instead of reporting "no boundary" (which would stop a closed
+	// schedule from starting).
+	leap := ScheduleSpec{ID: "s", Kind: "k", Cron: "0 0 29 2 *", Timezone: DefaultTimezone}
+	require.NoError(t, leap.Validate())
+	leapCad, err := newCadence(leap)
+	require.NoError(t, err)
+	leapDay, ok := leapCad.lastStartAtOrBefore(ist(t, "2028-02-27 12:00:00"), time.Time{})
+	require.True(t, ok, "the previous leap day must still be reachable")
+	require.Equal(t, ist(t, "2028-02-29 00:00:00").AddDate(-4, 0, 0), leapDay)
+
+	// Whatever the expression and its zone (DST included), the answer must be the
+	// last fire at or before the instant: never after it, and the next fire is.
+	zone := ScheduleSpec{ID: "s", Kind: "k", Cron: "0 2 * * *", Timezone: "America/New_York"}
+	require.NoError(t, zone.Validate())
+	ny, err := newCadence(zone)
+	require.NoError(t, err)
+	for _, instant := range []time.Time{
+		time.Date(2026, 3, 8, 12, 0, 0, 0, time.UTC),  // spring forward
+		time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC), // fall back
+		time.Date(2026, 6, 1, 0, 30, 0, 0, time.UTC),
+	} {
+		boundary, ok := ny.lastStartAtOrBefore(instant, time.Time{})
+		require.True(t, ok)
+		require.False(t, boundary.After(instant), "%s: %s is after the instant", instant, boundary)
+		require.True(t, ny.nextStart(boundary).After(instant), "%s: %s is not the last fire", instant, boundary)
+	}
+
+	hourly := ScheduleSpec{ID: "s", Kind: "k", Every: time.Hour}
+	require.NoError(t, hourly.Validate())
+	interval, err := newCadence(hourly)
+	require.NoError(t, err)
+	require.Equal(t, ist(t, "2026-01-01 10:00:00"), func() time.Time {
+		at, _ := interval.lastStartAtOrBefore(ist(t, "2026-01-01 10:37:00"), time.Time{})
+		return at
+	}())
+	// A tracked anchor wins over the epoch grid: after a period change the row keeps
+	// running on the lattice it already advances.
+	shifted := ist(t, "2026-01-01 10:13:00")
+	at, ok = interval.lastStartAtOrBefore(ist(t, "2026-01-01 12:00:00"), shifted)
+	require.True(t, ok)
+	require.Equal(t, ist(t, "2026-01-01 11:13:00"), at)
+	uneven := ScheduleSpec{ID: "s", Kind: "k", Every: 7 * time.Hour}
+	require.NoError(t, uneven.Validate())
+	seven, err := newCadence(uneven)
+	require.NoError(t, err)
+	at, ok = seven.lastStartAtOrBefore(ist(t, "2026-01-01 10:00:00"), time.Time{})
+	require.True(t, ok)
+	require.False(t, at.After(ist(t, "2026-01-01 10:00:00")))
+	require.True(t, at.Add(7*time.Hour).After(ist(t, "2026-01-01 10:00:00")))
+}
+
+// A closed scheduled window is only dispatched once its data range ended.
+func TestPlanDispatchClosedWaitsForTheWindowToClose(t *testing.T) {
+	spec := ScheduleSpec{ID: "s", Kind: "k", Every: time.Hour, WindowMode: WindowModeClosed,
+		WindowDelay: 5 * time.Minute}
+	require.NoError(t, spec.Validate())
+	row := testRow(t, spec)
+	start := ist(t, "2026-01-01 10:00:00")
+	row.NextWindowStart = &start
+	row.NextRunAt = start.Add(time.Hour + 5*time.Minute)
+
+	// One minute before the range closed plus the delay: nothing runs, and the
+	// trigger time is not moved.
+	plan, err := planDispatch(row, ist(t, "2026-01-01 11:04:00"))
+	require.NoError(t, err)
+	require.Empty(t, plan.Windows)
+	require.Equal(t, row.NextRunAt, plan.NextRunAt)
+	require.Nil(t, plan.NextWindowStart)
+
+	plan, err = planDispatch(row, ist(t, "2026-01-01 11:05:00"))
+	require.NoError(t, err)
+	require.Len(t, plan.Windows, 1)
+	require.Equal(t, start, plan.Windows[0].Window.Start)
+	require.Equal(t, start.Add(time.Hour), plan.Windows[0].Window.End)
+	require.Equal(t, spec.Queue, plan.Windows[0].Queue)
+	require.Equal(t, 1, plan.Windows[0].Priority)
+	require.Equal(t, ist(t, "2026-01-01 12:05:00"), plan.NextRunAt, "next trigger is the following window end plus the delay")
+	require.NotNil(t, plan.NextWindowStart)
+	require.Equal(t, start.Add(time.Hour), *plan.NextWindowStart)
+}
+
+// A closed schedule without an anchor has nothing to run: it must not invent a
+// window, and it must not spin.
+func TestPlanDispatchClosedWithoutAnAnchorDoesNothing(t *testing.T) {
+	spec := ScheduleSpec{ID: "s", Kind: "k", Every: time.Hour, WindowMode: WindowModeClosed}
+	require.NoError(t, spec.Validate())
+	row := testRow(t, spec)
+	row.NextRunAt = ist(t, "2026-01-01 10:00:00")
+
+	plan, err := planDispatch(row, ist(t, "2026-02-01 10:00:00"))
+	require.NoError(t, err)
+	require.Empty(t, plan.Windows)
+	require.Equal(t, row.NextRunAt, plan.NextRunAt)
+}
+
+// A blocked oldest-first chain stays blocked in closed mode as well: the consumed
+// window must be retried before the next range runs.
+func TestPlanDispatchClosedOldestFirstWaitsWhileBlocked(t *testing.T) {
+	spec := ScheduleSpec{ID: "s", Kind: "k", Every: time.Hour, WindowMode: WindowModeClosed,
+		Catchup: CatchupOldestFirst}
+	require.NoError(t, spec.Validate())
+	row := testRow(t, spec)
+	start := ist(t, "2026-01-01 10:00:00")
+	row.NextWindowStart = &start
+	row.NextRunAt = start.Add(time.Hour)
+	row.LastStatus = "blocked"
+
+	plan, err := planDispatch(row, ist(t, "2026-01-01 12:00:00"))
+	require.NoError(t, err)
+	require.True(t, plan.Wait)
+	require.Empty(t, plan.Windows)
+}
+
+// A cadence shorter than the scan interval must not build an endless backlog: one
+// pass dispatches every range that is already closed.
+func TestPlanDispatchClosedCatchesUpEveryClosedWindow(t *testing.T) {
+	spec := ScheduleSpec{ID: "s", Kind: "k", Every: time.Minute, WindowMode: WindowModeClosed}
+	require.NoError(t, spec.Validate())
+	row := testRow(t, spec)
+	start := ist(t, "2026-01-01 10:00:00")
+	row.NextWindowStart = &start
+	row.NextRunAt = start.Add(time.Minute)
+
+	plan, err := planDispatch(row, ist(t, "2026-01-01 10:03:00"))
+	require.NoError(t, err)
+	require.Len(t, plan.Windows, 3, "10:00, 10:01 and 10:02 all closed")
+	for i, w := range plan.Windows {
+		require.Equal(t, start.Add(time.Duration(i)*time.Minute), w.Window.Start)
+	}
+	require.NotNil(t, plan.NextWindowStart)
+	require.Equal(t, start.Add(3*time.Minute), *plan.NextWindowStart)
+	require.Equal(t, start.Add(4*time.Minute), plan.NextRunAt)
+
+	// An oldest-first chain still takes exactly one window: the next one follows
+	// from its finish callback, so a slow run never overlaps the following range.
+	spec.Catchup = CatchupOldestFirst
+	require.NoError(t, spec.Validate())
+	chain := testRow(t, spec)
+	chain.NextWindowStart = &start
+	chain.NextRunAt = start.Add(time.Minute)
+	plan, err = planDispatch(chain, ist(t, "2026-01-01 10:03:00"))
+	require.NoError(t, err)
+	require.Len(t, plan.Windows, 1)
+	require.Equal(t, start, plan.Windows[0].Window.Start)
+	require.Equal(t, start.Add(time.Minute), *plan.NextWindowStart)
+}
+
+// A new closed schedule anchors on the window containing now, so its first run
+// happens right after that window closes instead of a period later.
+func TestInitialWatermarksClosedMode(t *testing.T) {
+	spec := ScheduleSpec{ID: "s", Kind: "k", Every: time.Hour, WindowMode: WindowModeClosed,
+		WindowDelay: 2 * time.Minute}
+	require.NoError(t, spec.Validate())
+	next, start, err := initialWatermarks(spec, ist(t, "2026-01-01 10:37:00"))
+	require.NoError(t, err)
+	require.NotNil(t, start)
+	require.Equal(t, ist(t, "2026-01-01 10:00:00"), *start)
+	require.Equal(t, ist(t, "2026-01-01 11:02:00"), next)
+
+	daily := ScheduleSpec{ID: "s", Kind: "k", Cron: "0 2 * * *", Timezone: DefaultTimezone,
+		WindowMode: WindowModeClosed}
+	require.NoError(t, daily.Validate())
+	next, start, err = initialWatermarks(daily, ist(t, "2026-01-01 01:00:00"))
+	require.NoError(t, err)
+	require.NotNil(t, start)
+	require.Equal(t, ist(t, "2025-12-31 02:00:00"), *start)
+	require.Equal(t, ist(t, "2026-01-01 02:00:00"), next)
+
+	// Forward mode is untouched: an interval schedule starts now, a cron one waits
+	// for its next fire, and neither carries a closed-mode anchor.
+	fwd := ScheduleSpec{ID: "s", Kind: "k", Every: time.Hour}
+	require.NoError(t, fwd.Validate())
+	next, start, err = initialWatermarks(fwd, ist(t, "2026-01-01 10:37:00"))
+	require.NoError(t, err)
+	require.Nil(t, start)
+	require.Equal(t, ist(t, "2026-01-01 10:37:00"), next)
+}
+
+// A manual trigger of a closed schedule runs the last range that already closed,
+// never a window cut out at the current instant.
+func TestClosedWindowBeforeUsesTheLastClosedRange(t *testing.T) {
+	spec := ScheduleSpec{ID: "s", Kind: "k", Every: time.Hour, WindowMode: WindowModeClosed}
+	require.NoError(t, spec.Validate())
+	cad, err := newCadence(spec)
+	require.NoError(t, err)
+
+	win, err := closedWindowBefore(cad, ist(t, "2026-01-01 10:37:00"), time.Time{})
+	require.NoError(t, err)
+	require.Equal(t, ist(t, "2026-01-01 09:00:00"), win.Start)
+	require.Equal(t, ist(t, "2026-01-01 10:00:00"), win.End)
+	require.False(t, win.End.After(ist(t, "2026-01-01 10:37:00")), "the range must be closed")
+
+	// Exactly on a boundary the range that just closed is the previous one.
+	win, err = closedWindowBefore(cad, ist(t, "2026-01-01 10:00:00"), time.Time{})
+	require.NoError(t, err)
+	require.Equal(t, ist(t, "2026-01-01 09:00:00"), win.Start)
 }
 
 // schedule tags must satisfy River's tag rule \A[\w][\w\-]+[\w]\z (and 255 chars)
