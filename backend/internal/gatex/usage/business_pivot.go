@@ -450,7 +450,7 @@ func (s *Service) BusinessPivotSnapshot(ctx context.Context, sc BusinessScope, w
 		Dim:    q.Dims[q.Level],
 	}
 	err = s.readTx(ctx, DashboardQueryTimeout, func(ctx context.Context, tx *sql.Tx) error {
-		return businessPivotRead(ctx, tx, bs, w, q, snap)
+		return businessPivotRead(ctx, tx, bs, w, q, snap, s)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("gatex usage: business pivot: %w", err)
@@ -459,7 +459,7 @@ func (s *Service) BusinessPivotSnapshot(ctx context.Context, sc BusinessScope, w
 }
 
 // businessPivotRead reads one level in one transaction.
-func businessPivotRead(ctx context.Context, tx *sql.Tx, bs *businessScope, w BusinessWindow, q BusinessPivotQuery, snap *BusinessPivotSnapshot) error {
+func businessPivotRead(ctx context.Context, tx *sql.Tx, bs *businessScope, w BusinessWindow, q BusinessPivotQuery, snap *BusinessPivotSnapshot, s *Service) error {
 	members, memberList, err := businessMemberRows(ctx, tx, bs)
 	if err != nil {
 		return err
@@ -474,14 +474,11 @@ func businessPivotRead(ctx context.Context, tx *sql.Tx, bs *businessScope, w Bus
 		}
 	}
 
-	a := newSQLArgs(w.Start, w.effectiveEnd())
-	conds := []string{businessWindowCond}
-	if c := bs.usageCondFor(a.param, scopeUserIDs); c != "" {
-		conds = append(conds, c)
+	source, err := businessPivotSource(ctx, tx, bs, w, q, scopeUserIDs, memberList, teams, root, s)
+	if err != nil {
+		return err
 	}
-	conds = businessPivotParentConds(conds, a, q.Filter, memberList, teams, root, w)
-
-	nodes, active, totals, err := businessPivotScan(ctx, tx, a, businessWhere(conds...), q, w, members, memberList, teams, root)
+	nodes, active, totals, err := businessPivotScan(ctx, tx, source, q, w, members, memberList, teams, root)
 	if err != nil {
 		return err
 	}
@@ -494,6 +491,64 @@ func businessPivotRead(ctx context.Context, tx *sql.Tx, bs *businessScope, w Bus
 	snap.nodes = nodes
 	snap.Totals = totals
 	return nil
+}
+
+// pivotSource is the SQL shape of one level: the untouched raw usage_logs query,
+// or the three-layer src CTE of #180 when the rollup covers part of the window.
+// The node building of businessPivotScan is identical for both.
+type pivotSource struct {
+	// with is the leading WITH clause ("" for raw).
+	with  string
+	from  string
+	where string
+	// metrics is businessMetricSumCols or businessSrcMetricSumCols.
+	metrics string
+	keyExpr func(dim string) string
+	// userExpr is the usage row's user id column (ul.user_id or src.user_id).
+	userExpr string
+	args     *sqlArgs
+}
+
+// businessPivotNeedsTask reports whether the level reads the task category, so
+// the raw segment joins gatex_response_ids and the src CTE fills task_macro.
+func businessPivotNeedsTask(q BusinessPivotQuery) bool { return businessPivotJoin(q) != "" }
+
+// businessPivotSource builds the read shape of one level: the src CTE when the
+// switch is on and a summary covers part of the window, the raw query otherwise.
+func businessPivotSource(ctx context.Context, tx *sql.Tx, bs *businessScope, w BusinessWindow, q BusinessPivotQuery, scopeUserIDs []int64, memberList []*businessMember, teams []businessTeam, root *businessTeam, s *Service) (pivotSource, error) {
+	if s.usageRollupEnabled() {
+		segs, err := s.businessPlanSegments(ctx, tx, w.Start, w.effectiveEnd(), w.Location(), true)
+		if err != nil {
+			return pivotSource{}, err
+		}
+		if businessSegmentsHaveRollup(segs) {
+			a := &sqlArgs{}
+			with := businessSrcCTE(a, segs, w.Location(), businessPivotNeedsTask(q))
+			var conds []string
+			if c := bs.srcUsageCond(a, scopeUserIDs); c != "" {
+				conds = append(conds, c)
+			}
+			conds = businessPivotSrcParentConds(conds, a, q.Filter, memberList, teams, root)
+			return pivotSource{
+				with: with, from: "\nFROM src", where: businessWhere(conds...),
+				metrics: businessSrcMetricSumCols, keyExpr: businessSrcDimExpr,
+				userExpr: "src.user_id", args: a,
+			}, nil
+		}
+	}
+
+	a := newSQLArgs(w.Start, w.effectiveEnd())
+	conds := []string{businessWindowCond}
+	if c := bs.usageCondFor(a.param, scopeUserIDs); c != "" {
+		conds = append(conds, c)
+	}
+	conds = businessPivotParentConds(conds, a, q.Filter, memberList, teams, root, w)
+	return pivotSource{
+		from: "\nFROM usage_logs ul" + businessPivotJoin(q), where: businessWhere(conds...),
+		metrics:  businessMetricSumCols,
+		keyExpr:  func(dim string) string { return businessPivotKeyExpr(dim, a, w) },
+		userExpr: "ul.user_id", args: a,
+	}, nil
 }
 
 // businessPivotNeedsTeams reports whether this level reads the team tree: the
@@ -654,10 +709,11 @@ func businessPivotCapSnapshot(nodes []businessPivotNode) ([]businessPivotNode, b
 // distinct users in a second, narrow pass: (day, user) with the sums attached
 // overflows work_mem=4MB at 93d and spills, while the day-only sum and the
 // (day, user) distinct count both fit.
-func businessPivotScan(ctx context.Context, tx *sql.Tx, a *sqlArgs, where string, q BusinessPivotQuery, w BusinessWindow, members map[int64]*businessMember, memberList []*businessMember, teams []businessTeam, root *businessTeam) ([]businessPivotNode, map[int64]struct{}, BusinessPivotTotals, error) {
+func businessPivotScan(ctx context.Context, tx *sql.Tx, source pivotSource, q BusinessPivotQuery, w BusinessWindow, members map[int64]*businessMember, memberList []*businessMember, teams []businessTeam, root *businessTeam) ([]businessPivotNode, map[int64]struct{}, BusinessPivotTotals, error) {
 	dim := q.Dims[q.Level]
 	const fallbackKey = businessPivotFallbackKey
-	from := "\nFROM usage_logs ul" + businessPivotJoin(q)
+	from := source.from
+	where := source.where
 	active := map[int64]struct{}{}
 	var totals businessMetrics
 	nodes := map[string]*businessPivotNode{}
@@ -717,8 +773,8 @@ func businessPivotScan(ctx context.Context, tx *sql.Tx, a *sqlArgs, where string
 	}
 
 	if dim == BusinessPivotDimDay {
-		keyExpr := businessPivotKeyExpr(dim, a, w)
-		sums := `SELECT ` + keyExpr + `, ` + businessMetricSumCols + from + where + `
+		keyExpr := source.keyExpr(dim)
+		sums := source.with + `SELECT ` + keyExpr + `, ` + source.metrics + from + where + `
 GROUP BY 1`
 		err := eachRow(ctx, tx, func(rows *sql.Rows) error {
 			var (
@@ -733,12 +789,12 @@ GROUP BY 1`
 			n.date = key
 			n.sums.add(m)
 			return nil
-		}, sums, a.args...)
+		}, sums, source.args.args...)
 		if err != nil {
 			return nil, nil, BusinessPivotTotals{}, err
 		}
 		// The distinct users of each day: (day, user) without the sums.
-		users := `SELECT ` + keyExpr + `, ul.user_id` + from + where + `
+		users := source.with + `SELECT ` + keyExpr + `, ` + source.userExpr + from + where + `
 GROUP BY 1, 2`
 		err = eachRow(ctx, tx, func(rows *sql.Rows) error {
 			var (
@@ -753,14 +809,14 @@ GROUP BY 1, 2`
 				n.active++
 			}
 			return nil
-		}, users, a.args...)
+		}, users, source.args.args...)
 		if err != nil {
 			return nil, nil, BusinessPivotTotals{}, err
 		}
 		return businessPivotFinish(dim, nodes, order, totals, active, q)
 	}
 
-	query := `SELECT ` + businessPivotKeyExpr(dim, a, w) + `, ul.user_id, ` + businessMetricSumCols + from + where + `
+	query := source.with + `SELECT ` + source.keyExpr(dim) + `, ` + source.userExpr + `, ` + source.metrics + from + where + `
 GROUP BY 1, 2`
 	err := eachRow(ctx, tx, func(rows *sql.Rows) error {
 		var (
@@ -804,7 +860,7 @@ GROUP BY 1, 2`
 		n.sums.add(m)
 		n.active++
 		return nil
-	}, query, a.args...)
+	}, query, source.args.args...)
 	if err != nil {
 		return nil, nil, BusinessPivotTotals{}, err
 	}

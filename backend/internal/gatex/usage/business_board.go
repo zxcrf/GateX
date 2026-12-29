@@ -564,7 +564,7 @@ func (s *Service) BusinessSummary(ctx context.Context, sc BusinessScope, w Busin
 		if bs.team != nil && len(scopeUserIDs) == 0 {
 			return nil
 		}
-		activeUsers, activeKeyIDs, err := businessSummaryCurrent(ctx, tx, bs, scopeUserIDs, w, res)
+		activeUsers, activeKeyIDs, err := businessSummaryCurrent(ctx, tx, bs, scopeUserIDs, w, res, s)
 		if err != nil {
 			return err
 		}
@@ -587,7 +587,7 @@ func (s *Service) BusinessSummary(ctx context.Context, sc BusinessScope, w Busin
 				return err
 			}
 		}
-		return businessSummaryPrevTotals(ctx, tx, bs, scopeUserIDs, w, res)
+		return businessSummaryPrevTotals(ctx, tx, bs, scopeUserIDs, w, res, s)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("gatex usage: business summary: %w", err)
@@ -612,7 +612,10 @@ func (t *BusinessTotals) finish() {
 // primitives and the censored TTFT's P50/P90 and mean, #166) in one plain
 // aggregate, then the active accounts and keys in one GROUPING SETS scan (zero
 // COUNT(DISTINCT) sorts).
-func businessSummaryCurrent(ctx context.Context, tx *sql.Tx, bs *businessScope, scopeUserIDs []int64, w BusinessWindow, res *BusinessSummaryResult) (map[int64]struct{}, []int64, error) {
+func businessSummaryCurrent(ctx context.Context, tx *sql.Tx, bs *businessScope, scopeUserIDs []int64, w BusinessWindow, res *BusinessSummaryResult, s *Service) (map[int64]struct{}, []int64, error) {
+	if used, users, keys, err := businessSummaryCurrentRollup(ctx, tx, bs, scopeUserIDs, w, res, s); used || err != nil {
+		return users, keys, err
+	}
 	a := newSQLArgs(w.Start, w.effectiveEnd())
 	cond := businessWhere(businessWindowCond, bs.usageCondFor(a.param, scopeUserIDs))
 	// The duration figures stay on the summary (the pivot never reads them), so
@@ -684,7 +687,10 @@ GROUP BY GROUPING SETS ((ul.user_id), (ul.api_key_id))`
 
 // businessSummaryPrevTotals reads the comparison window's sums and experience
 // figures, so the caller can subtract any KPI of the answer (TTFT included).
-func businessSummaryPrevTotals(ctx context.Context, tx *sql.Tx, bs *businessScope, scopeUserIDs []int64, w BusinessWindow, res *BusinessSummaryResult) error {
+func businessSummaryPrevTotals(ctx context.Context, tx *sql.Tx, bs *businessScope, scopeUserIDs []int64, w BusinessWindow, res *BusinessSummaryResult, s *Service) error {
+	if used, err := businessSummaryPrevTotalsRollup(ctx, tx, bs, scopeUserIDs, w, res, s); used || err != nil {
+		return err
+	}
 	a := newSQLArgs(w.PrevStart, w.prevEffectiveEnd())
 	cond := businessWhere(businessWindowCond, bs.usageCondFor(a.param, scopeUserIDs))
 	query := `SELECT ` + businessMetricSumCols + `,
@@ -753,7 +759,7 @@ func (s *Service) BusinessActivity(ctx context.Context, sc BusinessScope, w Busi
 			return err
 		}
 		scopeUserIDs := businessScopeUserIDs(bs, memberList)
-		days, err := businessActivityCalendar(ctx, tx, bs, scopeUserIDs, w, res)
+		days, err := businessActivityCalendar(ctx, tx, bs, scopeUserIDs, w, res, s)
 		if err != nil {
 			return err
 		}
@@ -804,7 +810,10 @@ func (s *Service) BusinessActivity(ctx context.Context, sc BusinessScope, w Busi
 //     to (day, user) spilled 28MB at work_mem=4MB.
 //
 // The daily series is then zero-filled for the elapsed natural days in Go.
-func businessActivityCalendar(ctx context.Context, tx *sql.Tx, bs *businessScope, scopeUserIDs []int64, w BusinessWindow, res *BusinessActivityResult) (map[int64]int, error) {
+func businessActivityCalendar(ctx context.Context, tx *sql.Tx, bs *businessScope, scopeUserIDs []int64, w BusinessWindow, res *BusinessActivityResult, s *Service) (map[int64]int, error) {
+	if used, days, err := businessActivityCalendarRollup(ctx, tx, bs, scopeUserIDs, w, res, s); used || err != nil {
+		return days, err
+	}
 	byDate := map[string]*BusinessDaily{}
 	days := map[int64]int{}
 	var dauByOffset [124]int64
@@ -926,8 +935,15 @@ GROUP BY ul.user_id`
 			return nil, err
 		}
 	}
-	// The elapsed natural days of the window: [start, effective_end) contains
-	// the instant of each of them, so a day that has not begun has no bar.
+	businessActivityFill(res, w, byDate, dauByOffset)
+	return days, nil
+}
+
+// businessActivityFill zero-fills the daily series for the elapsed natural days
+// of the window: [start, effective_end) contains the instant of each of them, so
+// a day that has not begun has no bar.
+func businessActivityFill(res *BusinessActivityResult, w BusinessWindow, byDate map[string]*BusinessDaily, dauByOffset [124]int64) {
+	loc := w.Location()
 	year, month, date := w.Start.In(loc).Date()
 	dayStart := time.Date(year, month, date, 0, 0, 0, 0, loc)
 	for offset, end := 0, w.effectiveEnd().In(loc); dayStart.Before(end); offset, dayStart = offset+1, dayStart.AddDate(0, 0, 1) {
@@ -943,7 +959,6 @@ GROUP BY ul.user_id`
 		}
 		res.Daily = append(res.Daily, item)
 	}
-	return days, nil
 }
 
 // businessActivityTiers counts the onboarded members by their number of active

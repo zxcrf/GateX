@@ -110,6 +110,22 @@ func LoadUsageRollupBackfill(v *viper.Viper) bool {
 	return v.GetBool(UsageRollupBackfillKey)
 }
 
+// UsageRollupReadKey switches the three-layer operations-report read path
+// (gatex.usage.hourly_rollup_enabled, env GATEX_USAGE_HOURLY_ROLLUP_ENABLED,
+// #180). Default true: the closed slices are read from the rollup and only the
+// open hour, its 10m delay and any hole fall back to usage_logs. Set it false to
+// put every report read back on the raw table with no behaviour change, the
+// one-way fallback for a rolling upgrade.
+const UsageRollupReadKey = "gatex.usage.hourly_rollup_enabled"
+
+// LoadUsageRollupRead reads UsageRollupReadKey with its documented default (on).
+func LoadUsageRollupRead(v *viper.Viper) bool {
+	if v == nil || !v.IsSet(UsageRollupReadKey) {
+		return true
+	}
+	return v.GetBool(UsageRollupReadKey)
+}
+
 // moduleStartTimeout bounds the construction-time database work (backfill).
 const moduleStartTimeout = 2 * time.Minute
 
@@ -249,8 +265,11 @@ func ProvideModule(
 			CompletedRetention: LoadJobRetention(viper.GetViper(), JobsCompletedRetentionKey, jobs.DefaultCompletedRetention),
 			DiscardedRetention: LoadJobRetention(viper.GetViper(), JobsDiscardedRetentionKey, jobs.DefaultDiscardedRetention),
 		},
-		RequestLog:    reqlog.LoadConfig(viper.GetViper()),
-		UsageRollup:   UsageRollupOptions{AutoBackfillOnStartup: LoadUsageRollupBackfill(viper.GetViper())},
+		RequestLog: reqlog.LoadConfig(viper.GetViper()),
+		UsageRollup: UsageRollupOptions{
+			AutoBackfillOnStartup: LoadUsageRollupBackfill(viper.GetViper()),
+			ReadEnabled:           LoadUsageRollupRead(viper.GetViper()),
+		},
 		TaskTag:       tasktag.LoadConfig(viper.GetViper()),
 		LogMirror:     logmirror.LoadConfig(viper.GetViper()),
 		HigressImport: LoadHigressImport(viper.GetViper()),
