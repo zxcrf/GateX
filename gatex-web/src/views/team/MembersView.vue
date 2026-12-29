@@ -259,7 +259,7 @@ const columns = computed<Column[]>(() => [
   { key: 'balance', label: t('team.members.balanceCol'), class: 'text-right' },
   { key: 'concurrency_rpm', label: t('team.members.concurrencyRpmCol'), class: 'text-right' },
   { key: 'last_login_at', label: t('team.members.lastLogin') },
-  { key: 'actions', label: t('team.col.actions') }
+  { key: 'actions', label: t('team.col.actions'), width: 80 }
 ])
 
 const roleOptions = computed(() => [{ value: '', label: t('keys.filter.all') }, ...ROLES.map((r) => ({ value: r, label: t(`role.${r}`) }))])

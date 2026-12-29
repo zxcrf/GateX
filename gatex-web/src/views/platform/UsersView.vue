@@ -170,7 +170,7 @@ const columns = computed<Column[]>(() => [
   { key: 'membership_count', label: t('platform.users.membershipCount'), class: 'text-right' },
   { key: 'balance', label: t('platform.users.balance'), class: 'text-right' },
   { key: 'last_login_at', label: t('team.members.lastLogin') },
-  { key: 'actions', label: t('team.col.actions') }
+  { key: 'actions', label: t('team.col.actions'), width: 80 }
 ])
 
 const statusOptions = computed(() => [{ value: '', label: t('keys.filter.all') }, ...STATUSES.map((s) => ({ value: s, label: t(`platform.users.state.${s}`) }))])

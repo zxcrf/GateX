@@ -117,7 +117,7 @@ const columns = computed<Column[]>(() => [
   { key: 'team', label: t('modelGrants.col.team') },
   { key: 'grantedBy', label: t('modelGrants.col.grantedBy') },
   { key: 'createdAt', label: t('modelGrants.col.createdAt') },
-  { key: 'actions', label: t('modelGrants.col.actions') }
+  { key: 'actions', label: t('modelGrants.col.actions'), width: 80 }
 ])
 
 /** A team administrator's own grant comes from above (403 GATEX_SELF_TARGET): no action on that row. */

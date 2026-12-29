@@ -104,7 +104,7 @@ const columns = computed<Column[]>(() => [
   { key: 'frozen_total', label: t('billing.col.frozen') },
   { key: 'negative_count', label: t('billing.col.negative') },
   { key: 'removed_with_balance', label: t('billing.col.removed') },
-  { key: 'actions', label: t('billing.col.actions') }
+  { key: 'actions', label: t('billing.col.actions'), width: 80 }
 ])
 
 /** The team whose ledger is open (the same drawer as under 团队管理, without a member). */

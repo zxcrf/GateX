@@ -98,7 +98,7 @@ const columns = computed<Column[]>(() => [
   { key: 'role', label: t('team.members.role') },
   { key: 'status', label: t('team.members.status') },
   { key: 'balance', label: t('team.members.balanceCol'), class: 'text-right' },
-  { key: 'actions', label: t('team.col.actions') }
+  { key: 'actions', label: t('team.col.actions'), width: 80 }
 ])
 
 /** The server's `display_status`. */

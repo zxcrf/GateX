@@ -111,7 +111,7 @@ const columns = computed<Column[]>(() => [
   { key: 'routing', label: t('routing.col.routing') },
   { key: 'fallback', label: t('routing.col.fallback') },
   { key: 'accounts', label: t('routing.col.accounts'), class: 'text-right' },
-  { key: 'actions', label: t('routing.col.actions') }
+  { key: 'actions', label: t('routing.col.actions'), width: 80 }
 ])
 
 const platformOptions = computed(() => [{ value: '', label: t('keys.filter.all') }, ...QUOTA_PLATFORMS.map((p) => ({ value: p.id, label: p.label }))])

@@ -91,7 +91,7 @@ const columns = computed<Column[]>(() => [
   { key: 'state', label: t('billing.col.state') },
   { key: 'balance', label: t('billing.col.balance') },
   { key: 'frozen', label: t('billing.col.frozen') },
-  { key: 'actions', label: t('billing.col.actions') }
+  { key: 'actions', label: t('billing.col.actions'), width: 80 }
 ])
 
 /** The server lists a removed member for an unfinished purge, a balance, a hold, or a deleted team (store/leftovers.go). */

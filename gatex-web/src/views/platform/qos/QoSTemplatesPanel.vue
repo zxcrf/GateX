@@ -76,7 +76,7 @@ const columns = computed<Column[]>(() => [
   { key: 'defaults', label: t('qos.templates.col.defaults') },
   { key: 'quota', label: t('qos.templates.col.quota') },
   { key: 'policy', label: t('qos.templates.col.policy') },
-  { key: 'actions', label: t('qos.templates.col.actions') }
+  { key: 'actions', label: t('qos.templates.col.actions'), width: 80 }
 ])
 
 const drawer = reactive<{ open: boolean; target: QoSTemplate | null }>({ open: false, target: null })

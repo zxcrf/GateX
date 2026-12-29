@@ -235,7 +235,7 @@ const columns = computed<Column[]>(() => [
   { key: 'sort_order', label: t('portalMenus.sort') },
   { key: 'enabled', label: t('portalMenus.status'), class: 'min-w-[80px]' },
   { key: 'description', label: t('portalMenus.descLabel'), class: 'min-w-[200px]' },
-  { key: 'actions', label: t('common.actions') }
+  { key: 'actions', label: t('common.actions'), width: 80 }
 ])
 const appOptions = computed(() => [{ value: 'gatex', label: 'GateX' }, { value: 'aistack', label: 'AIStack' }])
 const appFilterOptions = computed(() => [{ value: '', label: t('portalMenus.allApp') }, ...appOptions.value])

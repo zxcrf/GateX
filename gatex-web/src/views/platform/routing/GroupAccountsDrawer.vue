@@ -119,7 +119,7 @@ const columns = computed<Column[]>(() => [
   { key: 'priority', label: t('routing.accountsDrawer.col.priority'), class: 'text-right' },
   { key: 'concurrency', label: t('routing.accountsDrawer.col.concurrency'), class: 'text-right' },
   { key: 'load_factor', label: t('routing.accountsDrawer.col.loadFactor'), class: 'text-right' },
-  { key: 'actions', label: t('routing.accountsDrawer.col.actions') }
+  { key: 'actions', label: t('routing.accountsDrawer.col.actions'), width: 80 }
 ])
 
 const statusText = (s: string): string => (['active', 'inactive', 'error'].includes(s) ? t(`routing.accountsDrawer.status.${s}`) : s)

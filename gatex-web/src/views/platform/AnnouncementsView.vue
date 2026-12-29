@@ -109,7 +109,7 @@ const columns = computed<Column[]>(() => [
   { key: 'notify', label: t('announce.admin.notify') },
   { key: 'window', label: t('announce.admin.window') },
   { key: 'updated_at', label: t('announce.admin.updatedAt') },
-  { key: 'actions', label: t('usage.col.actions') }
+  { key: 'actions', label: t('usage.col.actions'), width: 80 }
 ])
 /** `立即 至 长期`, or the bounds that are set. */
 const windowText = (a: Announcement): string => `${a.starts_at ? formatDateTime(a.starts_at) : t('announce.admin.fromNow')} ${t('announce.admin.to')} ${a.ends_at ? formatDateTime(a.ends_at) : t('announce.admin.forever')}`

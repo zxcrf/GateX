@@ -241,7 +241,7 @@ const columns = computed<Column[]>(() => [
   { key: 'models', label: t('higress.list.models') },
   { key: 'status', label: t('higress.list.state') },
   { key: 'source', label: t('higress.list.source') },
-  { key: 'actions', label: t('higress.list.actions') }
+  { key: 'actions', label: t('higress.list.actions'), width: 80 }
 ])
 
 const extracting = ref(false)
