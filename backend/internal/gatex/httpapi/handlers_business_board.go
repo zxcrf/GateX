@@ -295,6 +295,23 @@ func businessPivotQuery(c *gin.Context) (usage.BusinessPivotQuery, bool) {
 		Dims:      strings.Split(strings.TrimSpace(c.Query("dims")), ","),
 		SortBy:    strings.TrimSpace(c.Query("sort_by")),
 		SortOrder: strings.ToLower(strings.TrimSpace(c.Query("sort_order"))),
+		ColDim:    strings.TrimSpace(c.Query("col_dim")),
+	}
+	// The matrix's own parameters: col_dim crosses the level's rows with one
+	// more dimension, col_limit and col_keys shape that matrix in Go (they are
+	// not part of the cached level's key). The list is bounded by the service.
+	if keys, ok := queryText(c, "col_keys", usage.MaxBusinessPivotColKeys*(usage.MaxBusinessPivotColKeyLen+1)); !ok {
+		return q, false
+	} else if keys != "" {
+		q.ColKeys = strings.Split(keys, ",")
+	}
+	if raw := strings.TrimSpace(c.Query("col_limit")); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 0 {
+			failReason(c, http.StatusBadRequest, ReasonInvalidRequest, "invalid col_limit")
+			return q, false
+		}
+		q.ColLimit = v
 	}
 	if raw := strings.TrimSpace(c.Query("level")); raw != "" {
 		v, err := strconv.Atoi(raw)
@@ -346,13 +363,15 @@ func businessPivotQuery(c *gin.Context) (usage.BusinessPivotQuery, bool) {
 }
 
 // businessPivotCacheExtra is everything the level's aggregation reads: the
-// hierarchy, the level and the parent filters. The request's own sort, keyword
-// and limit are not part of it and shape the cached level.
+// hierarchy, the level, the parent filters and the matrix's column dimension.
+// The request's own sort, keyword, limit, col_limit and col_keys are not part of
+// it and shape the cached level.
 func businessPivotCacheExtra(q usage.BusinessPivotQuery) []any {
 	f := q.Filter
 	return []any{
 		strings.Join(q.Dims, ","), q.Level,
 		f.DeptID, f.DeptSelf, f.DeptFallback, f.UserID, f.APIKeyID, f.APIKeyNone, f.Model, f.Day,
+		q.ColDim,
 	}
 }
 

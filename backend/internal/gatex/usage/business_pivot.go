@@ -15,10 +15,15 @@ import (
 
 // Multi-level tree pivot of the business usage board (#152): one read per
 // expanded level instead of one GROUP BY over all 4-5 dimensions, which at
-// work_mem=4MB spilled to disk on the 600k-row baseline. The caller picks 1..4
+// work_mem=4MB spilled to disk on the 600k-row baseline. The caller picks 1..5
 // distinct dimensions (dept, user, api_key, model, day) and the level being
 // expanded; the parents are given as exact filters and the children of that
 // level are returned with their totals, sorted and limited.
+//
+// A level may also be crossed with one optional column dimension (#161,
+// ColDim): every row then carries its non-zero cells per column, and the answer
+// carries the columns' own totals. The matrix is read by
+// businessPivotMatrixRead; without a ColDim that code never runs.
 //
 // The figures follow the board's single source of truth: the same window
 // (BusinessWindow), the same onboarded predicate (businessListed) and the same
@@ -46,10 +51,36 @@ const (
 	DefaultBusinessPivotLimit = 50
 	MaxBusinessPivotLimit     = 200
 	// MaxBusinessPivotDims is the deepest row hierarchy the pivot expands.
-	MaxBusinessPivotDims = 4
+	MaxBusinessPivotDims = 5
 	// MaxBusinessPivotModelLen bounds the model filter, as the dashboard's.
 	MaxBusinessPivotModelLen = 200
+	// MaxBusinessPivotColKeys bounds the pinned columns of a matrix, one per
+	// day of MaxRange.
+	MaxBusinessPivotColKeys = 93
+	// MaxBusinessPivotColKeyLen bounds one pinned column key.
+	MaxBusinessPivotColKeyLen = MaxBusinessPivotModelLen
+
+	// businessPivotFallbackKey is the key of the bucket holding the usage no
+	// onboarded member row owns; it can never be a team path (no trailing
+	// slash), and it is passed to SQL as a plain UTF-8 parameter.
+	businessPivotFallbackKey = "fallback:"
+	// businessPivotColOther is the rightmost synthetic column of the model and
+	// dept matrices: every column past the limit folded into one.
+	businessPivotColOther = "__other__"
+	// businessPivotColEarlier is the leftmost synthetic column of the day
+	// matrix: the days before the kept range folded into one.
+	businessPivotColEarlier = "__earlier__"
 )
+
+// businessPivotColBounds is the default and the upper bound of col_limit for one
+// column dimension: a day matrix is bounded by MaxRange, a model or dept one by
+// what a screen can read.
+func businessPivotColBounds(dim string) (def, max int) {
+	if dim == BusinessPivotDimDay {
+		return 31, MaxBusinessPivotColKeys
+	}
+	return 8, 20
+}
 
 // businessPivotKnownDims and businessPivotKnownSorts are the accepted values;
 // the spliced text is picked from these lists, never from the request.
@@ -69,6 +100,15 @@ var businessPivotKnownSorts = map[string]bool{
 	"avg_tokens_per_request": true,
 	"active_users":           true,
 	"label":                  true,
+}
+
+// businessPivotKnownCols are the dimensions a level can be crossed with. user
+// and api_key are absent on purpose: a matrix of them is a spreadsheet, not a
+// screen.
+var businessPivotKnownCols = map[string]bool{
+	BusinessPivotDimModel: true,
+	BusinessPivotDimDay:   true,
+	BusinessPivotDimDept:  true,
 }
 
 // BusinessPivotFilter is the exact filter of the levels already expanded: a
@@ -98,7 +138,7 @@ type BusinessPivotFilter struct {
 
 // BusinessPivotQuery is what the caller asks of one level of the tree.
 type BusinessPivotQuery struct {
-	// Dims is the row hierarchy, 1..4 distinct dimensions.
+	// Dims is the row hierarchy, 1..MaxBusinessPivotDims distinct dimensions.
 	Dims []string
 	// Level is the index of Dims being expanded, 0..len(Dims)-1.
 	Level  int
@@ -109,6 +149,16 @@ type BusinessPivotQuery struct {
 	// Limit is 1..MaxBusinessPivotLimit; 0 takes the default.
 	Limit int
 	Q     string
+
+	// ColDim is the optional column dimension crossed with the rows: "" (no
+	// matrix), model, day or dept, never one of Dims.
+	ColDim string
+	// ColLimit caps the matrix's columns; 0 takes ColDim's default. It shapes
+	// the cached level and is never part of its cache key.
+	ColLimit int
+	// ColKeys pins the matrix's columns in this order (at most
+	// MaxBusinessPivotColKeys, deduplicated); it shapes the cached level too.
+	ColKeys []string
 }
 
 // Normalize fills the defaults in and checks every field
@@ -151,6 +201,29 @@ func (q *BusinessPivotQuery) normalize() error {
 	}
 	if q.Limit < 1 || q.Limit > MaxBusinessPivotLimit {
 		return ErrInvalidBusinessQuery
+	}
+	q.ColDim = strings.ToLower(strings.TrimSpace(q.ColDim))
+	switch q.ColDim {
+	case "":
+		// No matrix: its shaping parameters are dropped, so one level's answer
+		// is exactly the tree it always was.
+		q.ColLimit, q.ColKeys = 0, nil
+	default:
+		if !businessPivotKnownCols[q.ColDim] || seen[q.ColDim] {
+			return ErrInvalidBusinessQuery
+		}
+		def, max := businessPivotColBounds(q.ColDim)
+		if q.ColLimit == 0 {
+			q.ColLimit = def
+		}
+		if q.ColLimit < 1 || q.ColLimit > max {
+			return ErrInvalidBusinessQuery
+		}
+		keys, err := businessPivotColKeyList(q.ColDim, q.ColKeys)
+		if err != nil {
+			return err
+		}
+		q.ColKeys = keys
 	}
 	q.Q = strings.TrimSpace(q.Q)
 	if utf8.RuneCountInString(q.Q) > MaxBusinessQueryLen || !utf8.ValidString(q.Q) || strings.ContainsRune(q.Q, 0) {
@@ -207,6 +280,40 @@ func (q *BusinessPivotQuery) normalize() error {
 		}
 	}
 	return nil
+}
+
+// businessPivotColKeyList normalizes the pinned columns of a matrix: trimmed,
+// without blanks or duplicates, at most MaxBusinessPivotColKeys of them; a day
+// column must be a date (or one of the two synthetic keys). An empty list is
+// nil, the col_dim's own order.
+func businessPivotColKeyList(dim string, raw []string) ([]string, error) {
+	keys := make([]string, 0, len(raw))
+	seen := make(map[string]bool, len(raw))
+	for _, k := range raw {
+		k = strings.TrimSpace(k)
+		if k == "" || seen[k] {
+			continue
+		}
+		if utf8.RuneCountInString(k) > MaxBusinessPivotColKeyLen || !utf8.ValidString(k) || strings.ContainsRune(k, 0) {
+			return nil, ErrInvalidBusinessQuery
+		}
+		switch {
+		case k == businessPivotColOther, k == businessPivotColEarlier:
+		case dim == BusinessPivotDimDay:
+			if _, err := time.Parse("2006-01-02", k); err != nil {
+				return nil, ErrInvalidBusinessQuery
+			}
+		}
+		seen[k] = true
+		keys = append(keys, k)
+	}
+	if len(keys) > MaxBusinessPivotColKeys {
+		return nil, ErrInvalidBusinessQuery
+	}
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	return keys, nil
 }
 
 // BusinessPivotTotals are the sums of the current parent filter: the whole
@@ -272,6 +379,37 @@ type BusinessPivotItem struct {
 	Model string `json:"model"`
 	// Day rows.
 	Date string `json:"date"`
+
+	// Cells is the matrix row: the non-zero column cells, keyed by column key.
+	// Absent without a col_dim.
+	Cells map[string]BusinessPivotCell `json:"cells,omitempty"`
+}
+
+// BusinessPivotCell is one column's part of a row: the additive sums of that
+// (row, column) pair and the figures derived from them. ActiveUsers is the exact
+// number of accounts, never the count of requests.
+type BusinessPivotCell struct {
+	Requests            int64    `json:"requests"`
+	TotalTokens         int64    `json:"total_tokens"`
+	Cost                float64  `json:"cost"`
+	ContextReuseRate    *float64 `json:"context_reuse_rate"`
+	AvgTokensPerRequest *float64 `json:"avg_tokens_per_request"`
+	ActiveUsers         int64    `json:"active_users"`
+}
+
+// BusinessPivotColumn is one column of the matrix: its key, its labels and the
+// totals of the whole column, folded into it when the column is synthetic.
+type BusinessPivotColumn struct {
+	Key                 string   `json:"key"`
+	Label               string   `json:"label"`
+	SubLabel            string   `json:"sub_label"`
+	IsOther             bool     `json:"is_other"`
+	Requests            int64    `json:"requests"`
+	TotalTokens         int64    `json:"total_tokens"`
+	Cost                float64  `json:"cost"`
+	ContextReuseRate    *float64 `json:"context_reuse_rate"`
+	AvgTokensPerRequest *float64 `json:"avg_tokens_per_request"`
+	ActiveUsers         int64    `json:"active_users"`
 }
 
 // BusinessPivotResult is the answer of one level.
@@ -285,6 +423,12 @@ type BusinessPivotResult struct {
 	TotalRows int                 `json:"total_rows"`
 	Truncated bool                `json:"truncated"`
 	Items     []BusinessPivotItem `json:"items"`
+
+	// The matrix: absent when the level has no col_dim.
+	ColDim        string                `json:"col_dim,omitempty"`
+	Columns       []BusinessPivotColumn `json:"columns,omitempty"`
+	ColsTruncated bool                  `json:"cols_truncated,omitempty"`
+	TotalCols     int                   `json:"total_cols,omitempty"`
 }
 
 // businessPivotSums are the additive primitives one node (or the totals) sums.
@@ -349,6 +493,10 @@ type businessPivotNode struct {
 
 	model string
 	date  string
+
+	// cells is the matrix row of a level read with a col_dim, keyed by the
+	// column key; nil otherwise.
+	cells map[string]*businessPivotCell
 }
 
 // BusinessPivotSnapshot is one level read before the request's sort, keyword and
@@ -362,6 +510,11 @@ type BusinessPivotSnapshot struct {
 	Totals BusinessPivotTotals
 
 	nodes []businessPivotNode
+
+	// The matrix of a level read with a col_dim, empty otherwise: every real
+	// column before col_limit and col_keys fold it, and the nodes' cells.
+	ColDim string
+	cols   []businessPivotColumn
 }
 
 // BusinessPivotSnapshot reads one level of the tree: a team scope is verified
@@ -416,6 +569,10 @@ func businessPivotRead(ctx context.Context, tx *sql.Tx, bs *businessScope, w Bus
 	}
 	conds = businessPivotParentConds(conds, a, q.Filter, memberList, teams, root, w)
 
+	if q.ColDim != "" {
+		return businessPivotMatrixRead(ctx, tx, w, q, snap, members, memberList, teams, root, businessWhere(conds...), a)
+	}
+
 	nodes, active, totals, err := businessPivotScan(ctx, tx, a, businessWhere(conds...), q, w, members, memberList, teams, root)
 	if err != nil {
 		return err
@@ -430,8 +587,12 @@ func businessPivotRead(ctx context.Context, tx *sql.Tx, bs *businessScope, w Bus
 }
 
 // businessPivotNeedsTeams reports whether this level reads the team tree: the
-// department is the expanded dimension or one of its ancestors.
+// department is the expanded dimension, one of its ancestors, or the matrix's
+// column dimension.
 func businessPivotNeedsTeams(q BusinessPivotQuery) bool {
+	if q.ColDim == BusinessPivotDimDept {
+		return true
+	}
 	for i := 0; i <= q.Level && i < len(q.Dims); i++ {
 		if q.Dims[i] == BusinessPivotDimDept {
 			return true
@@ -562,7 +723,7 @@ func businessPivotDayBounds(day string, w BusinessWindow) (time.Time, time.Time)
 // (day, user) distinct count both fit.
 func businessPivotScan(ctx context.Context, tx *sql.Tx, a *sqlArgs, where string, q BusinessPivotQuery, w BusinessWindow, members map[int64]*businessMember, memberList []*businessMember, teams []businessTeam, root *businessTeam) ([]businessPivotNode, map[int64]struct{}, BusinessPivotTotals, error) {
 	dim := q.Dims[q.Level]
-	const fallbackKey = "\x00fallback"
+	const fallbackKey = businessPivotFallbackKey
 	active := map[int64]struct{}{}
 	var totals businessPivotSums
 	nodes := map[string]*businessPivotNode{}
@@ -987,9 +1148,20 @@ func ShapeBusinessPivot(snap *BusinessPivotSnapshot, q BusinessPivotQuery) *Busi
 		res.Truncated = true
 		nodes = nodes[:q.Limit]
 	}
+	cols, colsTruncated := businessPivotShapeCols(snap, q)
+	res.ColDim = snap.ColDim
+	if len(cols) > 0 {
+		res.Columns = businessPivotColumnItems(snap, cols)
+		res.ColsTruncated = colsTruncated
+		res.TotalCols = len(snap.cols)
+	}
 	hasChildren := snap.Level < len(snap.Dims)-1
 	for i := range nodes {
-		res.Items = append(res.Items, businessPivotItem(snap.Dim, &nodes[i], snap.Totals.TotalTokens, hasChildren))
+		item := businessPivotItem(snap.Dim, &nodes[i], snap.Totals.TotalTokens, hasChildren)
+		if len(cols) > 0 {
+			item.Cells = businessPivotItemCells(&nodes[i], cols)
+		}
+		res.Items = append(res.Items, item)
 	}
 	return res
 }

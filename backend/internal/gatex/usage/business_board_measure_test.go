@@ -167,6 +167,18 @@ JOIN (SELECT id, user_id, row_number() OVER (ORDER BY id) AS rn FROM api_keys WH
 					_, err := e.svc.BusinessPivotSnapshot(ctx, s.sc, w, usage.BusinessPivotQuery{Dims: []string{"day", "model"}})
 					return err
 				},
+				"pivot-dept-model": func() error {
+					_, err := e.svc.BusinessPivotSnapshot(ctx, s.sc, w, usage.BusinessPivotQuery{Dims: []string{"dept", "user"}, ColDim: "model"})
+					return err
+				},
+				"pivot-dept-day": func() error {
+					_, err := e.svc.BusinessPivotSnapshot(ctx, s.sc, w, usage.BusinessPivotQuery{Dims: []string{"dept", "user"}, ColDim: "day"})
+					return err
+				},
+				"pivot-model-dept": func() error {
+					_, err := e.svc.BusinessPivotSnapshot(ctx, s.sc, w, usage.BusinessPivotQuery{Dims: []string{"model", "user"}, ColDim: "dept"})
+					return err
+				},
 			} {
 				began := time.Now()
 				require.NoError(t, call(), "%s %dd %s", s.name, days, name)
@@ -302,5 +314,60 @@ GROUP BY 1, 2`, wStart, now, "UTC")
 		explain("team120-pivot-model-93d", `SELECT COALESCE(ul.model, ''), ul.user_id, `+pivotSums+`
 FROM usage_logs ul WHERE ul.created_at >= $1 AND ul.created_at < $2 AND ul.user_id = ANY($3::bigint[])
 GROUP BY 1, 2`, wStart, now, pq.Array(alphaNatives))
+
+		// The matrix of a level (#161): the two narrow aggregations the handler
+		// runs, a department axis being the bucket its user rolls up into
+		// (businessPivotMatrixRead). The sums query groups (row, column), the
+		// users query (row, column, user) without the sums. The department join
+		// is the one wide step of the board, and the statement reads with the
+		// 32MB it asks for locally: at the database's 4MB the join's hash table
+		// alone spills ~23MB.
+		bucketIDs := make([]int64, 0, totalMembers)
+		bucketNames := make([]string, 0, totalMembers)
+		for i, uid := range natives {
+			bucketIDs = append(bucketIDs, uid)
+			switch {
+			case i < 120:
+				bucketNames = append(bucketNames, "alpha/")
+			case i < 220:
+				bucketNames = append(bucketNames, "beta/")
+			case i < 320:
+				bucketNames = append(bucketNames, "gamma/")
+			default:
+				bucketNames = append(bucketNames, "delta/")
+			}
+		}
+		const (
+			matrixJoin34 = ` LEFT JOIN (SELECT unnest($3::bigint[]) AS uid, unnest($4::text[]) AS bucket) b ON b.uid = ul.user_id`
+			matrixJoin45 = ` LEFT JOIN (SELECT unnest($4::bigint[]) AS uid, unnest($5::text[]) AS bucket) b ON b.uid = ul.user_id`
+			matrixMemory = "work_mem = '32MB'"
+			deptKey      = `COALESCE(b.bucket, 'fallback:')`
+			modelKey     = `COALESCE(ul.model, '')`
+			dayKey       = `((ul.created_at AT TIME ZONE `
+		)
+		run("platform-pivot-matrix-dept-model-sums-93d", matrixMemory, `SELECT `+deptKey+`, `+modelKey+`, `+pivotSums+`
+FROM usage_logs ul`+matrixJoin34+`
+WHERE ul.created_at >= $1 AND ul.created_at < $2
+GROUP BY 1, 2`, wStart, now, pq.Array(bucketIDs), pq.Array(bucketNames))
+		run("platform-pivot-matrix-dept-model-users-93d", matrixMemory, `SELECT `+deptKey+`, `+modelKey+`, ul.user_id
+FROM usage_logs ul`+matrixJoin34+`
+WHERE ul.created_at >= $1 AND ul.created_at < $2
+GROUP BY 1, 2, 3`, wStart, now, pq.Array(bucketIDs), pq.Array(bucketNames))
+		run("platform-pivot-matrix-dept-day-sums-93d", matrixMemory, `SELECT `+deptKey+`, `+dayKey+`$3)::date)::text, `+pivotSums+`
+FROM usage_logs ul`+matrixJoin45+`
+WHERE ul.created_at >= $1 AND ul.created_at < $2
+GROUP BY 1, 2`, wStart, now, "UTC", pq.Array(bucketIDs), pq.Array(bucketNames))
+		run("platform-pivot-matrix-dept-day-users-93d", matrixMemory, `SELECT `+deptKey+`, `+dayKey+`$3)::date)::text, ul.user_id
+FROM usage_logs ul`+matrixJoin45+`
+WHERE ul.created_at >= $1 AND ul.created_at < $2
+GROUP BY 1, 2, 3`, wStart, now, "UTC", pq.Array(bucketIDs), pq.Array(bucketNames))
+		run("platform-pivot-matrix-model-dept-sums-93d", matrixMemory, `SELECT `+modelKey+`, `+deptKey+`, `+pivotSums+`
+FROM usage_logs ul`+matrixJoin34+`
+WHERE ul.created_at >= $1 AND ul.created_at < $2
+GROUP BY 1, 2`, wStart, now, pq.Array(bucketIDs), pq.Array(bucketNames))
+		run("platform-pivot-matrix-model-dept-users-93d", matrixMemory, `SELECT `+modelKey+`, `+deptKey+`, ul.user_id
+FROM usage_logs ul`+matrixJoin34+`
+WHERE ul.created_at >= $1 AND ul.created_at < $2
+GROUP BY 1, 2, 3`, wStart, now, pq.Array(bucketIDs), pq.Array(bucketNames))
 	}
 }
