@@ -328,6 +328,7 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 		}
 		if changed {
 			responsesBody = policyBody
+			GatexUpdateReasoningIntentAfterPolicy(c, responsesBody, "openai") // GATEX-HOOK
 			if responsesReq.Reasoning != nil {
 				responsesReq.Reasoning.Effort = gjson.GetBytes(responsesBody, "reasoning.effort").String()
 			}

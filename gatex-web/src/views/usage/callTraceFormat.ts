@@ -92,6 +92,7 @@ export interface Stage3View {
   pathTone: TraceTagTone
   waitText: string
   overflowText: string
+  billingMultiplierText: string
   meter: Stage3MeterView | null
   billingChecked: boolean
   billingOk: boolean
@@ -510,18 +511,25 @@ function mapQoSPath(path?: string): { text: string; tone: TraceTagTone } {
       return { text: '观察模式放行（仅统计不拦截）', tone: 'green' }
     case 'shadow_would_wait':
     case 'shadow_queue_full':
+    case 'shadow_fail_fast':
     case 'shadow_zero_capacity':
     case 'shadow_key_would_block':
+    case 'shadow_user_would_block':
     case 'shadow_error':
       return { text: '观察模式命中阈值（未拦截）', tone: 'amber' }
     case 'rejected_queue_full':
       return { text: '队列已满拒载（429）', tone: 'red' }
+    case 'rejected_fail_fast':
+      return { text: '满额快速拒载（429）', tone: 'red' }
     case 'rejected_timeout':
       return { text: '排队超时拒载（429）', tone: 'red' }
     case 'rejected_zero_capacity':
       return { text: '无健康容量拒载（503）', tone: 'red' }
     case 'rejected_l1_busy':
+    case 'rejected_l1_key_limit':
       return { text: '单 Key 并发达上限（429）', tone: 'red' }
+    case 'rejected_l1_user_limit':
+      return { text: '单用户并发达上限（429）', tone: 'red' }
     case 'rejected_busy':
       return { text: '并发繁忙拒载（429）', tone: 'red' }
     case 'rejected_cancelled':
@@ -583,6 +591,7 @@ export function formatStage3View(s3: CallTraceStage3): Stage3View {
       pathTone: 'neutral',
       waitText: '',
       overflowText: '',
+      billingMultiplierText: '',
       meter: null,
       billingChecked,
       billingOk,
@@ -608,6 +617,14 @@ export function formatStage3View(s3: CallTraceStage3): Stage3View {
   const maxWaitMs = s3.max_wait_ms ?? 0
   const rank = s3.rank ?? 0
   const waitText = `${waitMs}ms${maxWaitMs > 0 ? ` / 上限 ${maxWaitMs}ms` : ''}${rank > 0 ? `（排队第 ${rank} 位）` : ''}`
+  const multRaw = s3.billing_multiplier
+  const billingMultiplierText = (() => {
+    if (typeof multRaw !== 'number' || !Number.isFinite(multRaw) || multRaw <= 0) return ''
+    const r = Math.round(multRaw * 100) / 100
+    const num = Math.abs(r * 10 - Math.round(r * 10)) < 1e-6 ? `${r.toFixed(1)}x` : `${r.toFixed(2)}x`
+    const label = r === 0.5 ? '经济' : r === 1 ? '标准' : r === 1.5 ? '高优' : '自定义'
+    return `${num} ${label}`
+  })()
 
   let meter: Stage3MeterView | null = null
   if ((s3.queue_max_slots ?? 0) > 0 || (s3.pool_capacity ?? 0) > 0) {
@@ -668,6 +685,7 @@ export function formatStage3View(s3: CallTraceStage3): Stage3View {
     pathTone: mappedPath.tone,
     waitText,
     overflowText,
+    billingMultiplierText,
     meter,
     billingChecked,
     billingOk,

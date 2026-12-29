@@ -2,7 +2,6 @@ package qos
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math/rand/v2"
 	"strconv"
@@ -27,26 +26,30 @@ const (
 type AdmitErrorKind string
 
 const (
-	ErrKindQueueTimeout AdmitErrorKind = "timeout"
-	ErrKindQueueFull    AdmitErrorKind = "queue_full"
-	ErrKindNoCapacity   AdmitErrorKind = "no_capacity"
+	ErrKindQueueTimeout      AdmitErrorKind = "timeout"
+	ErrKindQueueFull         AdmitErrorKind = "queue_full"
+	ErrKindFailFast          AdmitErrorKind = "fail_fast"
+	ErrKindKeyLimitExceeded  AdmitErrorKind = "key_limit_exceeded"
+	ErrKindUserLimitExceeded AdmitErrorKind = "user_limit_exceeded"
+	ErrKindNoCapacity        AdmitErrorKind = "no_capacity"
 )
 
 // AdmitDiag carries per-request QoS diagnostic telemetry for Call Trace.
 type AdmitDiag struct {
-	Mode            string
-	Level           string
-	Path            string
-	WaitMs          int64
-	Rank            int
-	QueueUsed       int
-	QueueMinSlots   int
-	QueueMaxSlots   int
-	PoolUsed        int
-	PoolCapacity    int
-	HardReserveNote string
-	OverflowPolicy  string
-	RejectKind      string
+	Mode              string
+	Level             string
+	Path              string
+	WaitMs            int64
+	Rank              int
+	QueueUsed         int
+	QueueMinSlots     int
+	QueueMaxSlots     int
+	PoolUsed          int
+	PoolCapacity      int
+	HardReserveNote   string
+	OverflowPolicy    string
+	RejectKind        string
+	BillingMultiplier float64
 }
 
 // AdmitError represents an intentional QoS rejection (never returned on Fail-Open).
@@ -76,13 +79,24 @@ type AdmitRequest struct {
 
 // AdmitResult holds the admission decision and reverse-order release closure.
 type AdmitResult struct {
-	Action    AdmitAction
-	Degraded  bool
-	Release   func()
-	Effective EffectiveContext
-	QueueID   int64
-	MaxWaitS  int
-	Diag      AdmitDiag
+	Action            AdmitAction
+	Degraded          bool
+	Release           func()
+	Effective         EffectiveContext
+	QueueID           int64
+	MaxWaitS          int
+	BillingMultiplier float64
+	Diag              AdmitDiag
+}
+
+func effectiveBillingMultiplier(action AdmitAction, degraded bool, path string, q *Queue) float64 {
+	if action == ActionLegacy || degraded || path == "passthrough" || path == "unmanaged_passthrough" || q == nil {
+		return BillingMultiplierStandard
+	}
+	if ValidBillingMultiplier(q.BillingMultiplier) {
+		return q.BillingMultiplier
+	}
+	return BillingMultiplierStandard
 }
 
 func canOverflowFallback(q *Queue, req AdmitRequest) bool {
@@ -122,14 +136,16 @@ func (s *Service) Admit(ctx context.Context, req AdmitRequest) (AdmitResult, err
 	}
 	if mode == ModeOff {
 		return AdmitResult{
-			Action:    ActionLegacy,
-			Effective: eff,
-			QueueID:   eff.QueueID,
+			Action:            ActionLegacy,
+			Effective:         eff,
+			QueueID:           eff.QueueID,
+			BillingMultiplier: BillingMultiplierStandard,
 			Diag: AdmitDiag{
-				Mode:           ModeOff,
-				Level:          "none",
-				Path:           "legacy_off",
-				OverflowPolicy: ovfPolicy,
+				Mode:              ModeOff,
+				Level:             "none",
+				Path:              "legacy_off",
+				OverflowPolicy:    ovfPolicy,
+				BillingMultiplier: BillingMultiplierStandard,
 			},
 		}, nil
 	}
@@ -139,21 +155,24 @@ func (s *Service) Admit(ctx context.Context, req AdmitRequest) (AdmitResult, err
 		diag := s.evaluateShadow(ctx, snap, eff, q, req)
 		diag.Mode = ModeShadow
 		diag.OverflowPolicy = ovfPolicy
-		return AdmitResult{Action: ActionLegacy, Effective: eff, QueueID: eff.QueueID, Diag: diag}, nil
+		diag.BillingMultiplier = BillingMultiplierStandard
+		return AdmitResult{Action: ActionLegacy, Effective: eff, QueueID: eff.QueueID, BillingMultiplier: BillingMultiplierStandard, Diag: diag}, nil
 	}
 
 	// Empty model code (e.g. non-model management/probe endpoint): keep legacy behavior.
 	canonModel := canonicalModelKeyPart(req.ModelCode)
 	if canonModel == "" {
 		return AdmitResult{
-			Action:    ActionLegacy,
-			Effective: eff,
-			QueueID:   eff.QueueID,
+			Action:            ActionLegacy,
+			Effective:         eff,
+			QueueID:           eff.QueueID,
+			BillingMultiplier: BillingMultiplierStandard,
 			Diag: AdmitDiag{
-				Mode:           mode,
-				Level:          "none",
-				Path:           "empty_model_legacy",
-				OverflowPolicy: ovfPolicy,
+				Mode:              mode,
+				Level:             "none",
+				Path:              "empty_model_legacy",
+				OverflowPolicy:    ovfPolicy,
+				BillingMultiplier: BillingMultiplierStandard,
 			},
 		}, nil
 	}
@@ -166,10 +185,6 @@ func (s *Service) Admit(ctx context.Context, req AdmitRequest) (AdmitResult, err
 	deadline := time.Now().Add(time.Duration(maxWaitS) * time.Second)
 
 	var pingMu sync.Mutex
-	var nextPingIn time.Duration
-	if req.IsStream && maxWaitS > 12 && req.OnStreamPing != nil {
-		nextPingIn = StreamPingDelay
-	}
 	maybePing := func() error {
 		if !req.IsStream || maxWaitS <= 12 || req.OnStreamPing == nil {
 			return nil
@@ -179,50 +194,17 @@ func (s *Service) Admit(ctx context.Context, req AdmitRequest) (AdmitResult, err
 		return req.OnStreamPing()
 	}
 
-	// Level 1: API key concurrency lease + per_key_max enforcement.
-	keyRelease, ok, keyDegraded, keyWaitMs, err := s.acquireKeySlot(ctx, req.APIKeyID, eff.PerKeyMax, reqID, req.NonBlocking, deadline, nextPingIn, maybePing)
-	if err != nil {
-		if ctx != nil && ctx.Err() != nil {
-			return AdmitResult{}, ctx.Err()
-		}
-		// Timeout or wait queue full waiting for own per_key_max: reject with 429 (do not overflow external paid fallback for runaway key).
-		var rejectKind string
+	// Level 1: Non-blocking Redis concurrency leases (per_key_max and optional per_user_max).
+	// Strict intersection: if both are set and the user lease rejects, the key lease MUST roll back immediately.
+	keyRelease, keyOK, keyDegraded := s.acquireKeySlot(ctx, req.APIKeyID, eff.PerKeyMax, reqID)
+	if !keyOK {
 		if q != nil {
 			ctr := s.metrics.counter(canonModel, q.ID)
-			var ae *AdmitError
-			if errors.As(err, &ae) && ae != nil && ae.Kind == ErrKindQueueFull {
-				ctr.queueFull.Add(1)
-				rejectKind = string(ErrKindQueueFull)
-			} else {
-				ctr.timeout.Add(1)
-				ctr.timeoutRejected.Add(1)
-				rejectKind = string(ErrKindQueueTimeout)
-			}
-			ctr.rejected.Add(1)
-		}
-		var ae *AdmitError
-		if errors.As(err, &ae) && ae != nil {
-			ae.Effective = eff
-			ae.MaxWaitS = maxWaitS
-			ae.Diag.Mode = mode
-			ae.Diag.Level = "l1_key"
-			ae.Diag.WaitMs = keyWaitMs
-			ae.Diag.OverflowPolicy = ovfPolicy
-			if ae.Diag.RejectKind == "" {
-				ae.Diag.RejectKind = rejectKind
-			}
-		}
-		return AdmitResult{}, err
-	}
-	if !ok {
-		// Non-blocking busy on per_key_max.
-		if q != nil {
-			ctr := s.metrics.counter(canonModel, q.ID)
-			ctr.busyRejected.Add(1)
-			ctr.rejected.Add(1)
+			ctr.incBusyRejected()
+			ctr.incRejected()
 		}
 		return AdmitResult{}, &AdmitError{
-			Kind:       ErrKindQueueTimeout,
+			Kind:       ErrKindKeyLimitExceeded,
 			Message:    "qos concurrency limit exceeded: per-key concurrency limit reached",
 			RetryAfter: 1,
 			Effective:  eff,
@@ -230,57 +212,97 @@ func (s *Service) Admit(ctx context.Context, req AdmitRequest) (AdmitResult, err
 			Diag: AdmitDiag{
 				Mode:           mode,
 				Level:          "l1_key",
-				Path:           "rejected_l1_busy",
-				WaitMs:         keyWaitMs,
+				Path:           "rejected_l1_key_limit",
 				OverflowPolicy: ovfPolicy,
-				RejectKind:     string(ErrKindQueueTimeout),
+				RejectKind:     string(ErrKindKeyLimitExceeded),
 			},
 		}
 	}
 
-	// Ensure Level 1 API-key lease stays alive while waiting in Level 2 and during execution.
-	hb := s.startLeaseHeartbeat(req.APIKeyID, reqID)
+	userSlotKey := ""
+	userRelease := func() {}
+	userDegraded := false
+	if eff.PerUserMax > 0 {
+		userSlotKey = userQueueSlotKey(eff.GatexUserID, req.NativeUserID, eff.QueueID)
+		var userOK bool
+		userRelease, userOK, userDegraded = s.acquireUserSlot(ctx, userSlotKey, eff.PerUserMax, reqID)
+		if !userOK {
+			// Roll back pre-acquired API key lease immediately.
+			keyRelease()
+			if q != nil {
+				ctr := s.metrics.counter(canonModel, q.ID)
+				ctr.incBusyRejected()
+				ctr.incRejected()
+			}
+			return AdmitResult{}, &AdmitError{
+				Kind:       ErrKindUserLimitExceeded,
+				Message:    "qos concurrency limit exceeded: per-user concurrency limit reached",
+				RetryAfter: 1,
+				Effective:  eff,
+				MaxWaitS:   maxWaitS,
+				Diag: AdmitDiag{
+					Mode:           mode,
+					Level:          "l1_user",
+					Path:           "rejected_l1_user_limit",
+					OverflowPolicy: ovfPolicy,
+					RejectKind:     string(ErrKindUserLimitExceeded),
+				},
+			}
+		}
+	}
 
-	// Unmanaged or non-published model: Level 1 protects per_key_max and model pool passes through.
+	l1Degraded := keyDegraded || userDegraded
+	var l1ReleaseOnce sync.Once
+	l1Release := func() {
+		l1ReleaseOnce.Do(func() {
+			userRelease()
+			keyRelease()
+		})
+	}
+
+	// Ensure Level 1 API-key & user leases stay alive while waiting in Level 2 and during execution.
+	hb := s.startLeaseHeartbeat(req.APIKeyID, userSlotKey, reqID)
+
+	// Unmanaged or non-published model: Level 1 protects per_key_max / per_user_max and model pool passes through.
 	ms := snap.Model(canonModel)
 	if !ms.isPublished() || q == nil {
 		rel := func() {
 			hb.Stop()
-			keyRelease()
+			l1Release()
 		}
 		path := "unmanaged_passthrough"
-		if keyWaitMs > 0 {
-			path = "queued_l1_passthrough"
-		}
-		if keyDegraded {
+		if l1Degraded {
 			path = "fail_open_degraded"
 		}
 		return AdmitResult{
-			Action:    ActionAdmitted,
-			Degraded:  keyDegraded,
-			Release:   rel,
-			Effective: eff,
-			QueueID:   eff.QueueID,
-			MaxWaitS:  maxWaitS,
+			Action:            ActionAdmitted,
+			Degraded:          l1Degraded,
+			Release:           rel,
+			Effective:         eff,
+			QueueID:           eff.QueueID,
+			MaxWaitS:          maxWaitS,
+			BillingMultiplier: BillingMultiplierStandard,
 			Diag: AdmitDiag{
-				Mode:           mode,
-				Level:          "l1_key",
-				Path:           path,
-				WaitMs:         keyWaitMs,
-				OverflowPolicy: ovfPolicy,
+				Mode:              mode,
+				Level:             "l1_key",
+				Path:              path,
+				OverflowPolicy:    ovfPolicy,
+				BillingMultiplier: BillingMultiplierStandard,
 			},
 		}, nil
 	}
 
 	// Level 2: Model queue admission.
-	res, err := s.admitModel(ctx, snap, ms, q, eff, req, reqID, deadline, maybePing, keyRelease, hb, keyWaitMs)
+	res, err := s.admitModel(ctx, snap, ms, q, eff, req, reqID, deadline, maybePing, l1Release, hb, 0)
 	if err != nil {
 		hb.Stop()
-		keyRelease()
+		l1Release()
 		return AdmitResult{}, err
 	}
-	if keyDegraded && res.Action == ActionAdmitted {
+	if l1Degraded && (res.Action == ActionAdmitted || res.Action == ActionOverflowFallback) {
 		res.Degraded = true
+		res.BillingMultiplier = BillingMultiplierStandard
+		res.Diag.BillingMultiplier = BillingMultiplierStandard
 	}
 	return res, nil
 }
@@ -316,7 +338,7 @@ func (s *Service) evaluateShadow(ctx context.Context, snap *Snapshot, eff Effect
 		return AdmitDiag{Mode: ModeShadow, Level: "none", Path: "shadow_unmanaged"}
 	}
 	ctr := s.metrics.counter(canonModel, q.ID)
-	ctr.shadowTotal.Add(1)
+	ctr.incShadowTotal()
 
 	if eff.PerKeyMax > 0 && req.APIKeyID > 0 {
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.opt.AdmitTimeout)
@@ -324,12 +346,30 @@ func (s *Service) evaluateShadow(ctx context.Context, snap *Snapshot, eff Effect
 			eff.PerKeyMax, int(s.opt.LeaseTTL.Seconds()), "shadow", 1).Int()
 		cancel()
 		if err == nil && okInt == 0 {
-			ctr.shadowWouldBlock.Add(1)
+			ctr.incShadowWouldBlock()
 			return AdmitDiag{
 				Mode:           ModeShadow,
 				Level:          "l1_key",
 				Path:           "shadow_key_would_block",
 				OverflowPolicy: q.OverflowMode,
+			}
+		}
+	}
+
+	if eff.PerUserMax > 0 {
+		if uKey := userQueueSlotKey(eff.GatexUserID, req.NativeUserID, eff.QueueID); uKey != "" {
+			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.opt.AdmitTimeout)
+			okInt, err := acquireKeySlotScript.Run(rctx, s.hot, []string{uKey},
+				eff.PerUserMax, int(s.opt.LeaseTTL.Seconds()), "shadow", 1).Int()
+			cancel()
+			if err == nil && okInt == 0 {
+				ctr.incShadowWouldBlock()
+				return AdmitDiag{
+					Mode:           ModeShadow,
+					Level:          "l1_user",
+					Path:           "shadow_user_would_block",
+					OverflowPolicy: q.OverflowMode,
+				}
 			}
 		}
 	}
@@ -348,8 +388,8 @@ func (s *Service) evaluateShadow(ctx context.Context, snap *Snapshot, eff Effect
 		return AdmitDiag{Mode: ModeShadow, Level: "l2_model", Path: "shadow_error", OverflowPolicy: q.OverflowMode}
 	}
 	switch luaRes.status {
-	case "shadow_would_wait", "shadow_queue_full", "shadow_zero_capacity":
-		ctr.shadowWouldBlock.Add(1)
+	case "shadow_would_wait", "shadow_queue_full", "shadow_fail_fast", "shadow_zero_capacity":
+		ctr.incShadowWouldBlock()
 	}
 	return luaRes.toDiag(ModeShadow, "l2_model", luaRes.status, 0, 0, q, "")
 }
@@ -371,150 +411,89 @@ func (s *Service) acquireKeySlot(
 	apiKeyID int64,
 	perKeyMax int,
 	reqID string,
-	nonBlocking bool,
-	deadline time.Time,
-	pingDelay time.Duration,
-	maybePing func() error,
-) (release func(), ok bool, degraded bool, waitMs int64, err error) {
+) (release func(), ok bool, degraded bool) {
 	if apiKeyID <= 0 {
-		return func() {}, true, false, 0, nil
+		return func() {}, true, false
 	}
 	if s.hot == nil {
-		return func() {}, true, true, 0, nil
+		return func() {}, true, true
 	}
 	ttlSec := int(s.opt.LeaseTTL.Seconds())
 	if ttlSec < 1 {
 		ttlSec = 60
 	}
-	tryOnce := func() (bool, error) {
-		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.opt.AdmitTimeout)
-		defer cancel()
-		v, err := acquireKeySlotScript.Run(rctx, s.hot, []string{apiKeySlotKey(apiKeyID)},
-			perKeyMax, ttlSec, reqID, 0).Int()
-		if err != nil {
-			return false, err
-		}
-		return v == 1, nil
-	}
-
-	relFn := func() {
-		rctx, cancel := context.WithTimeout(context.Background(), s.opt.AdmitTimeout)
-		removed, err := releaseKeySlotScript.Run(rctx, s.hot, []string{apiKeySlotKey(apiKeyID)}, reqID).Int64()
-		if err != nil {
-			s.enqueueCleanup(cleanupTask{kind: cleanupReleaseKey, apiKeyID: apiKeyID, reqID: reqID})
-		} else if removed > 0 {
-			s.wakeup.PublishKeyWakeup(rctx, apiKeyID)
-		}
-		cancel()
-	}
-	uncertainKeyRelFn := func() {
-		s.enqueueCleanup(cleanupTask{kind: cleanupReleaseKey, apiKeyID: apiKeyID, reqID: reqID})
-	}
-
-	acquired, err := tryOnce()
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.opt.AdmitTimeout)
+	v, err := acquireKeySlotScript.Run(rctx, s.hot, []string{apiKeySlotKey(apiKeyID)},
+		perKeyMax, ttlSec, reqID, 0).Int()
+	cancel()
 	if err != nil {
 		s.warnFailOpen("acquire_key_slot", strconv.FormatInt(apiKeyID, 10), err)
-		return uncertainKeyRelFn, true, true, 0, nil
+		var once sync.Once
+		return func() {
+			once.Do(func() {
+				s.enqueueCleanup(cleanupTask{kind: cleanupReleaseKey, apiKeyID: apiKeyID, reqID: reqID})
+			})
+		}, true, true
 	}
-	if acquired {
-		return relFn, true, false, 0, nil
+	if v != 1 {
+		return func() {}, false, false
 	}
-	if nonBlocking {
-		return nil, false, false, 0, nil
-	}
-
-	waitStart := time.Now()
-	keyWaitCap := 2 * perKeyMax
-	if keyWaitCap < 16 {
-		keyWaitCap = 16
-	}
-	keyWakeCh, keyUnreg, regOK := s.wakeup.RegisterKey(apiKeyID, keyWaitCap)
-	if !regOK {
-		return nil, false, false, 0, &AdmitError{
-			Kind:       ErrKindQueueFull,
-			Message:    "qos concurrency limit exceeded: per-key wait queue is full",
-			RetryAfter: 1,
-			Diag: AdmitDiag{
-				Level:      "l1_key",
-				Path:       "rejected_l1_queue_full",
-				RejectKind: string(ErrKindQueueFull),
-			},
-		}
-	}
-	defer keyUnreg()
-
-	rem := time.Until(deadline)
-	if rem <= 0 {
-		return nil, false, false, 0, &AdmitError{
-			Kind:       ErrKindQueueTimeout,
-			Message:    "qos concurrency limit exceeded: per-key concurrency wait timeout",
-			RetryAfter: 1,
-			Diag: AdmitDiag{
-				Level:      "l1_key",
-				Path:       "rejected_l1_timeout",
-				RejectKind: string(ErrKindQueueTimeout),
-			},
-		}
-	}
-	waitTimer := time.NewTimer(rem)
-	defer waitTimer.Stop()
-	pollDelay := 50 * time.Millisecond
-	pollTimer := time.NewTimer(jitterDuration(pollDelay))
-	defer pollTimer.Stop()
-
-	var pingCh <-chan time.Time
-	var pingTicker *time.Ticker
-	if pingDelay > 0 {
-		pingTicker = time.NewTicker(pingDelay)
-		defer pingTicker.Stop()
-		pingCh = pingTicker.C
-	}
-
-	for {
-		select {
-		case <-ctx.Done():
-			return nil, false, false, time.Since(waitStart).Milliseconds(), ctx.Err()
-		case <-pingCh:
-			if perr := maybePing(); perr != nil {
-				return nil, false, false, time.Since(waitStart).Milliseconds(), perr
-			}
-		case <-waitTimer.C:
-			return nil, false, false, time.Since(waitStart).Milliseconds(), &AdmitError{
-				Kind:       ErrKindQueueTimeout,
-				Message:    "qos concurrency limit exceeded: per-key concurrency wait timeout",
-				RetryAfter: 1,
-				Diag: AdmitDiag{
-					Level:      "l1_key",
-					Path:       "rejected_l1_timeout",
-					WaitMs:     time.Since(waitStart).Milliseconds(),
-					RejectKind: string(ErrKindQueueTimeout),
-				},
-			}
-		case <-keyWakeCh:
-			acquired, err := tryOnce()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			rctx, cancel := context.WithTimeout(context.Background(), s.opt.AdmitTimeout)
+			err := releaseKeySlotScript.Run(rctx, s.hot, []string{apiKeySlotKey(apiKeyID)}, reqID).Err()
+			cancel()
 			if err != nil {
-				s.warnFailOpen("acquire_key_slot_wakeup", strconv.FormatInt(apiKeyID, 10), err)
-				return uncertainKeyRelFn, true, true, time.Since(waitStart).Milliseconds(), nil
+				s.enqueueCleanup(cleanupTask{kind: cleanupReleaseKey, apiKeyID: apiKeyID, reqID: reqID})
 			}
-			if acquired {
-				return relFn, true, false, time.Since(waitStart).Milliseconds(), nil
-			}
-		case <-pollTimer.C:
-			acquired, err := tryOnce()
-			if err != nil {
-				s.warnFailOpen("acquire_key_slot_wait", strconv.FormatInt(apiKeyID, 10), err)
-				return uncertainKeyRelFn, true, true, time.Since(waitStart).Milliseconds(), nil
-			}
-			if acquired {
-				return relFn, true, false, time.Since(waitStart).Milliseconds(), nil
-			}
-			pollDelay *= 2
-			if pollDelay > 300*time.Millisecond {
-				pollDelay = 300 * time.Millisecond
-			}
-			pollTimer.Reset(jitterDuration(pollDelay))
-		}
+		})
+	}, true, false
+}
+
+func (s *Service) acquireUserSlot(
+	ctx context.Context,
+	slotKey string,
+	perUserMax int,
+	reqID string,
+) (release func(), ok bool, degraded bool) {
+	if perUserMax <= 0 || slotKey == "" {
+		return func() {}, true, false
 	}
+	if s.hot == nil {
+		return func() {}, true, true
+	}
+	ttlSec := int(s.opt.LeaseTTL.Seconds())
+	if ttlSec < 1 {
+		ttlSec = 60
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.opt.AdmitTimeout)
+	v, err := acquireKeySlotScript.Run(rctx, s.hot, []string{slotKey},
+		perUserMax, ttlSec, reqID, 0).Int()
+	cancel()
+	if err != nil {
+		s.warnFailOpen("acquire_user_slot", slotKey, err)
+		var once sync.Once
+		return func() {
+			once.Do(func() {
+				s.enqueueCleanup(cleanupTask{kind: cleanupReleaseUser, userKey: slotKey, reqID: reqID})
+			})
+		}, true, true
+	}
+	if v != 1 {
+		return func() {}, false, false
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			rctx, cancel := context.WithTimeout(context.Background(), s.opt.AdmitTimeout)
+			err := releaseKeySlotScript.Run(rctx, s.hot, []string{slotKey}, reqID).Err()
+			cancel()
+			if err != nil {
+				s.enqueueCleanup(cleanupTask{kind: cleanupReleaseUser, userKey: slotKey, reqID: reqID})
+			}
+		})
+	}, true, false
 }
 
 func (s *Service) knownQueueIDsFor(model string, snap *Snapshot, extraID int64) []int64 {
@@ -549,6 +528,7 @@ type admitLuaRes struct {
 	wakeHint       int
 	totalWaitAfter int
 	rank           int
+	enqueuedAtMs   int64
 	hasDiag        bool
 	queueUsed      int
 	queueMinSlots  int
@@ -664,6 +644,9 @@ func (s *Service) runAdmitLuaEx(ctx context.Context, model string, targetQID int
 		}
 		out.parseMetrics(raw, 4)
 	case "enqueued":
+		if len(raw) >= 2 {
+			out.enqueuedAtMs, _ = strconv.ParseInt(raw[1], 10, 64)
+		}
 		if len(raw) >= 3 {
 			if r, perr := strconv.Atoi(raw[2]); perr == nil {
 				out.rank = r
@@ -677,7 +660,7 @@ func (s *Service) runAdmitLuaEx(ctx context.Context, model string, targetQID int
 			}
 		}
 		out.parseMetrics(raw, 2)
-	case "zero_capacity", "queue_full", "shadow_pass", "shadow_zero_capacity", "shadow_queue_full", "shadow_would_wait":
+	case "zero_capacity", "queue_full", "fail_fast", "shadow_pass", "shadow_zero_capacity", "shadow_queue_full", "shadow_fail_fast", "shadow_would_wait":
 		out.parseMetrics(raw, 1)
 	}
 	return out, nil
@@ -702,6 +685,7 @@ const (
 	cleanupCancelWait cleanupKind = iota
 	cleanupReleaseModel
 	cleanupReleaseKey
+	cleanupReleaseUser
 )
 
 type cleanupTask struct {
@@ -709,6 +693,7 @@ type cleanupTask struct {
 	model    string
 	qid      int64
 	apiKeyID int64
+	userKey  string
 	reqID    string
 }
 
@@ -850,14 +835,14 @@ func (s *Service) execCleanupOnce(ctx context.Context, task cleanupTask) bool {
 		if task.apiKeyID <= 0 {
 			return true
 		}
-		removed, err := releaseKeySlotScript.Run(ctx, s.hot, []string{apiKeySlotKey(task.apiKeyID)}, task.reqID).Int64()
-		if err != nil {
-			return false
+		err := releaseKeySlotScript.Run(ctx, s.hot, []string{apiKeySlotKey(task.apiKeyID)}, task.reqID).Err()
+		return err == nil
+	case cleanupReleaseUser:
+		if task.userKey == "" {
+			return true
 		}
-		if removed > 0 {
-			s.wakeup.PublishKeyWakeup(ctx, task.apiKeyID)
-		}
-		return true
+		err := releaseKeySlotScript.Run(ctx, s.hot, []string{task.userKey}, task.reqID).Err()
+		return err == nil
 	default:
 		return true
 	}
@@ -904,18 +889,20 @@ func (s *Service) admitModel(
 			keyRelease()
 		}
 		return AdmitResult{
-			Action:    ActionAdmitted,
-			Degraded:  true,
-			Release:   rel,
-			Effective: eff,
-			QueueID:   q.ID,
-			MaxWaitS:  q.MaxWaitSeconds,
+			Action:            ActionAdmitted,
+			Degraded:          true,
+			Release:           rel,
+			Effective:         eff,
+			QueueID:           q.ID,
+			MaxWaitS:          q.MaxWaitSeconds,
+			BillingMultiplier: BillingMultiplierStandard,
 			Diag: AdmitDiag{
-				Mode:           ModeEnforce,
-				Level:          "l2_model",
-				Path:           "fail_open_degraded",
-				WaitMs:         keyWaitMs,
-				OverflowPolicy: q.OverflowMode,
+				Mode:              ModeEnforce,
+				Level:             "l2_model",
+				Path:              "fail_open_degraded",
+				WaitMs:            keyWaitMs,
+				OverflowPolicy:    q.OverflowMode,
+				BillingMultiplier: BillingMultiplierStandard,
 			},
 		}, nil
 	}
@@ -954,22 +941,32 @@ func (s *Service) admitModel(
 		mode = 0
 	}
 
-	execAdmit := func(m int) (admitLuaRes, error) {
-		res, err := s.runAdmitLuaEx(ctx, canon, targetQID, reqID, ageDelayMs, waitExpOffsetMs, m)
+	var origVDeadlineMs int64
+	execAdmit := func(m int, allowQueueSwitch bool) (admitLuaRes, error) {
+		scoreArg := ageDelayMs
+		if m == 3 {
+			scoreArg = origVDeadlineMs
+		}
+		res, err := s.runAdmitLuaEx(ctx, canon, targetQID, reqID, scoreArg, waitExpOffsetMs, m)
 		if err == nil && res.status == "need_sync" {
 			if _, serr := s.SyncModelMeta(ctx, canon); serr == nil {
-				// Reload target queue if it was just disabled/reassigned in snapshot.
+				// Reload target queue if it was just disabled/reassigned in snapshot
+				// (allowed for both blocking and non-blocking initial admit so the
+				// final admitted queue's BillingMultiplier is locked accurately).
 				curSnap := s.Snapshot()
 				curEff := curSnap.ResolveEffectiveContext(req.NativeUserID, req.APIKeyID, req.DefaultPolicyID)
-				if curQ := curSnap.Queues[curEff.QueueID]; curQ != nil && curQ.ID != targetQID && m == 1 {
+				if curQ := curSnap.Queues[curEff.QueueID]; curQ != nil && curQ.ID != targetQID && allowQueueSwitch {
 					targetQID = curQ.ID
 					q = curQ
 					eff = curEff
 					ageDelayMs = AgeDelayMs(q.MaxWaitSeconds, eff.IsVIP)
+					if m != 3 {
+						scoreArg = ageDelayMs
+					}
 					waitExpOffsetMs = s.waitLivenessMs()
 					ctr = s.metrics.counter(canon, targetQID)
 				}
-				res, err = s.runAdmitLuaEx(ctx, canon, targetQID, reqID, ageDelayMs, waitExpOffsetMs, m)
+				res, err = s.runAdmitLuaEx(ctx, canon, targetQID, reqID, scoreArg, waitExpOffsetMs, m)
 			}
 		}
 		return res, err
@@ -981,7 +978,7 @@ func (s *Service) admitModel(
 		}
 	}
 
-	initRes, err := execAdmit(mode)
+	initRes, err := execAdmit(mode, true)
 	if err != nil {
 		s.warnFailOpen("admit_model", canon, err)
 		rel := func() {
@@ -990,25 +987,27 @@ func (s *Service) admitModel(
 			keyRelease()
 		}
 		return AdmitResult{
-			Action:    ActionAdmitted,
-			Degraded:  true,
-			Release:   rel,
-			Effective: eff,
-			QueueID:   targetQID,
-			MaxWaitS:  q.MaxWaitSeconds,
+			Action:            ActionAdmitted,
+			Degraded:          true,
+			Release:           rel,
+			Effective:         eff,
+			QueueID:           targetQID,
+			MaxWaitS:          q.MaxWaitSeconds,
+			BillingMultiplier: BillingMultiplierStandard,
 			Diag: AdmitDiag{
-				Mode:           ModeEnforce,
-				Level:          "l2_model",
-				Path:           "fail_open_degraded",
-				WaitMs:         keyWaitMs,
-				OverflowPolicy: q.OverflowMode,
+				Mode:              ModeEnforce,
+				Level:             "l2_model",
+				Path:              "fail_open_degraded",
+				WaitMs:            keyWaitMs,
+				OverflowPolicy:    q.OverflowMode,
+				BillingMultiplier: BillingMultiplierStandard,
 			},
 		}, nil
 	}
 
 	switch initRes.status {
 	case "admitted", "passthrough":
-		ctr.admitted.Add(1)
+		ctr.incAdmitted()
 		dq := initRes.dyedQID
 		if dq <= 0 {
 			dq = targetQID
@@ -1018,28 +1017,36 @@ func (s *Service) admitModel(
 		if initRes.status == "passthrough" {
 			path = "passthrough"
 		}
+		mult := effectiveBillingMultiplier(ActionAdmitted, false, path, q)
+		diag := initRes.toDiag(ModeEnforce, "l2_model", path, keyWaitMs, 0, q, "")
+		diag.BillingMultiplier = mult
 		return AdmitResult{
-			Action:    ActionAdmitted,
-			Release:   buildModelRelease(dq, initRes.status == "passthrough"),
-			Effective: eff,
-			QueueID:   targetQID,
-			MaxWaitS:  q.MaxWaitSeconds,
-			Diag:      initRes.toDiag(ModeEnforce, "l2_model", path, keyWaitMs, 0, q, ""),
+			Action:            ActionAdmitted,
+			Release:           buildModelRelease(dq, initRes.status == "passthrough"),
+			Effective:         eff,
+			QueueID:           targetQID,
+			MaxWaitS:          q.MaxWaitSeconds,
+			BillingMultiplier: mult,
+			Diag:              diag,
 		}, nil
 	case "zero_capacity":
 		if canOverflowFallback(q, req) || req.AllowZeroCapacityFallback {
-			ctr.overflow.Add(1)
+			ctr.incOverflow()
+			mult := effectiveBillingMultiplier(ActionOverflowFallback, false, "overflow_fallback", q)
+			diag := initRes.toDiag(ModeEnforce, "l2_model", "overflow_fallback", keyWaitMs, 0, q, "")
+			diag.BillingMultiplier = mult
 			return AdmitResult{
-				Action:    ActionOverflowFallback,
-				Release:   func() { hb.Stop(); keyRelease() },
-				Effective: eff,
-				QueueID:   targetQID,
-				MaxWaitS:  q.MaxWaitSeconds,
-				Diag:      initRes.toDiag(ModeEnforce, "l2_model", "overflow_fallback", keyWaitMs, 0, q, ""),
+				Action:            ActionOverflowFallback,
+				Release:           func() { hb.Stop(); keyRelease() },
+				Effective:         eff,
+				QueueID:           targetQID,
+				MaxWaitS:          q.MaxWaitSeconds,
+				BillingMultiplier: mult,
+				Diag:              diag,
 			}, nil
 		}
-		ctr.noCapacityRejected.Add(1)
-		ctr.rejected.Add(1)
+		ctr.incNoCapacityRejected()
+		ctr.incRejected()
 		return AdmitResult{}, &AdmitError{
 			Kind:       ErrKindNoCapacity,
 			Message:    "qos concurrency limit exceeded: no healthy capacity for model " + canon,
@@ -1048,20 +1055,35 @@ func (s *Service) admitModel(
 			MaxWaitS:   q.MaxWaitSeconds,
 			Diag:       initRes.toDiag(ModeEnforce, "l2_model", "rejected_zero_capacity", keyWaitMs, 0, q, string(ErrKindNoCapacity)),
 		}
+	case "fail_fast":
+		ctr.incBusyRejected()
+		ctr.incRejected()
+		return AdmitResult{}, &AdmitError{
+			Kind:       ErrKindFailFast,
+			Message:    "qos concurrency limit exceeded: queue fail-fast rejected",
+			RetryAfter: 1,
+			Effective:  eff,
+			MaxWaitS:   q.MaxWaitSeconds,
+			Diag:       initRes.toDiag(ModeEnforce, "l2_model", "rejected_fail_fast", keyWaitMs, 0, q, string(ErrKindFailFast)),
+		}
 	case "queue_full":
 		if canOverflowFallback(q, req) {
-			ctr.overflow.Add(1)
+			ctr.incOverflow()
+			mult := effectiveBillingMultiplier(ActionOverflowFallback, false, "overflow_fallback", q)
+			diag := initRes.toDiag(ModeEnforce, "l2_model", "overflow_fallback", keyWaitMs, 0, q, "")
+			diag.BillingMultiplier = mult
 			return AdmitResult{
-				Action:    ActionOverflowFallback,
-				Release:   func() { hb.Stop(); keyRelease() },
-				Effective: eff,
-				QueueID:   targetQID,
-				MaxWaitS:  q.MaxWaitSeconds,
-				Diag:      initRes.toDiag(ModeEnforce, "l2_model", "overflow_fallback", keyWaitMs, 0, q, ""),
+				Action:            ActionOverflowFallback,
+				Release:           func() { hb.Stop(); keyRelease() },
+				Effective:         eff,
+				QueueID:           targetQID,
+				MaxWaitS:          q.MaxWaitSeconds,
+				BillingMultiplier: mult,
+				Diag:              diag,
 			}, nil
 		}
-		ctr.queueFull.Add(1)
-		ctr.rejected.Add(1)
+		ctr.incQueueFull()
+		ctr.incRejected()
 		return AdmitResult{}, &AdmitError{
 			Kind:       ErrKindQueueFull,
 			Message:    "qos concurrency limit exceeded: wait queue is full",
@@ -1073,18 +1095,22 @@ func (s *Service) admitModel(
 	case "wait":
 		// NonBlocking returned "wait" without enqueueing
 		if canOverflowFallback(q, req) {
-			ctr.overflow.Add(1)
+			ctr.incOverflow()
+			mult := effectiveBillingMultiplier(ActionOverflowFallback, false, "overflow_fallback", q)
+			diag := initRes.toDiag(ModeEnforce, "l2_model", "overflow_fallback", keyWaitMs, 0, q, "")
+			diag.BillingMultiplier = mult
 			return AdmitResult{
-				Action:    ActionOverflowFallback,
-				Release:   func() { hb.Stop(); keyRelease() },
-				Effective: eff,
-				QueueID:   targetQID,
-				MaxWaitS:  q.MaxWaitSeconds,
-				Diag:      initRes.toDiag(ModeEnforce, "l2_model", "overflow_fallback", keyWaitMs, 0, q, ""),
+				Action:            ActionOverflowFallback,
+				Release:           func() { hb.Stop(); keyRelease() },
+				Effective:         eff,
+				QueueID:           targetQID,
+				MaxWaitS:          q.MaxWaitSeconds,
+				BillingMultiplier: mult,
+				Diag:              diag,
 			}, nil
 		}
-		ctr.busyRejected.Add(1)
-		ctr.rejected.Add(1)
+		ctr.incBusyRejected()
+		ctr.incRejected()
 		return AdmitResult{}, &AdmitError{
 			Kind:       ErrKindQueueTimeout,
 			Message:    "qos concurrency limit exceeded: model concurrency busy",
@@ -1101,24 +1127,30 @@ func (s *Service) admitModel(
 			hb.Stop()
 			keyRelease()
 		}
+		diag := initRes.toDiag(ModeEnforce, "l2_model", "fail_open_degraded", keyWaitMs, 0, q, "")
+		diag.BillingMultiplier = BillingMultiplierStandard
 		return AdmitResult{
-			Action:    ActionAdmitted,
-			Degraded:  true,
-			Release:   rel,
-			Effective: eff,
-			QueueID:   targetQID,
-			MaxWaitS:  q.MaxWaitSeconds,
-			Diag:      initRes.toDiag(ModeEnforce, "l2_model", "fail_open_degraded", keyWaitMs, 0, q, ""),
+			Action:            ActionAdmitted,
+			Degraded:          true,
+			Release:           rel,
+			Effective:         eff,
+			QueueID:           targetQID,
+			MaxWaitS:          q.MaxWaitSeconds,
+			BillingMultiplier: BillingMultiplierStandard,
+			Diag:              diag,
 		}, nil
 	}
 
+	if initRes.enqueuedAtMs > 0 {
+		origVDeadlineMs = initRes.enqueuedAtMs + ageDelayMs
+	}
 	enqueuedAt := time.Now()
 	initialRank := 0
 	if initRes.rank >= 0 {
 		initialRank = initRes.rank + 1
 	}
 	lastRes := initRes
-	ctr.enqueued.Add(1)
+	ctr.incEnqueued()
 	dyedWaitQID := targetQID
 	wakeCh, unreg := s.wakeup.Register(canon, dyedWaitQID, enqueuedAt.UnixMilli()+ageDelayMs)
 	defer unreg()
@@ -1126,21 +1158,25 @@ func (s *Service) admitModel(
 	rem := time.Until(deadline)
 	if rem <= 0 {
 		s.cancelWait(canon, dyedWaitQID, reqID)
-		ctr.timeout.Add(1)
+		ctr.incTimeout()
 		totalWait := keyWaitMs + time.Since(enqueuedAt).Milliseconds()
 		if canOverflowFallback(q, req) {
-			ctr.overflow.Add(1)
+			ctr.incOverflow()
+			mult := effectiveBillingMultiplier(ActionOverflowFallback, false, "overflow_fallback", q)
+			diag := lastRes.toDiag(ModeEnforce, "l2_model", "overflow_fallback", totalWait, initialRank, q, "")
+			diag.BillingMultiplier = mult
 			return AdmitResult{
-				Action:    ActionOverflowFallback,
-				Release:   func() { hb.Stop(); keyRelease() },
-				Effective: eff,
-				QueueID:   targetQID,
-				MaxWaitS:  q.MaxWaitSeconds,
-				Diag:      lastRes.toDiag(ModeEnforce, "l2_model", "overflow_fallback", totalWait, initialRank, q, ""),
+				Action:            ActionOverflowFallback,
+				Release:           func() { hb.Stop(); keyRelease() },
+				Effective:         eff,
+				QueueID:           targetQID,
+				MaxWaitS:          q.MaxWaitSeconds,
+				BillingMultiplier: mult,
+				Diag:              diag,
 			}, nil
 		}
-		ctr.timeoutRejected.Add(1)
-		ctr.rejected.Add(1)
+		ctr.incTimeoutRejected()
+		ctr.incRejected()
 		return AdmitResult{}, &AdmitError{
 			Kind:       ErrKindQueueTimeout,
 			Message:    "qos concurrency limit exceeded: queue wait timeout",
@@ -1194,7 +1230,7 @@ func (s *Service) admitModel(
 	consecErrs := 0
 	uncertainAdmit := false
 	tryPollAdmit := func(op string) (done bool, res AdmitResult, err error) {
-		luaRes, aerr := execAdmit(0)
+		luaRes, aerr := execAdmit(3, false)
 		if aerr != nil {
 			uncertainAdmit = true
 			consecErrs++
@@ -1209,14 +1245,17 @@ func (s *Service) admitModel(
 				keyRelease()
 			}
 			totalWait := keyWaitMs + time.Since(enqueuedAt).Milliseconds()
+			diag := lastRes.toDiag(ModeEnforce, "l2_model", "fail_open_degraded", totalWait, initialRank, q, "")
+			diag.BillingMultiplier = BillingMultiplierStandard
 			return true, AdmitResult{
-				Action:    ActionAdmitted,
-				Degraded:  true,
-				Release:   rel,
-				Effective: eff,
-				QueueID:   targetQID,
-				MaxWaitS:  q.MaxWaitSeconds,
-				Diag:      lastRes.toDiag(ModeEnforce, "l2_model", "fail_open_degraded", totalWait, initialRank, q, ""),
+				Action:            ActionAdmitted,
+				Degraded:          true,
+				Release:           rel,
+				Effective:         eff,
+				QueueID:           targetQID,
+				MaxWaitS:          q.MaxWaitSeconds,
+				BillingMultiplier: BillingMultiplierStandard,
+				Diag:              diag,
 			}, nil
 		}
 		consecErrs = 0
@@ -1229,7 +1268,7 @@ func (s *Service) admitModel(
 		if luaRes.status == "admitted" || luaRes.status == "passthrough" {
 			waitedMs := time.Since(enqueuedAt).Milliseconds()
 			ctr.observeWait(waitedMs)
-			ctr.admitted.Add(1)
+			ctr.incAdmitted()
 			dq := luaRes.dyedQID
 			if dq <= 0 {
 				dq = dyedWaitQID
@@ -1239,13 +1278,17 @@ func (s *Service) admitModel(
 			if luaRes.status == "passthrough" {
 				path = "passthrough"
 			}
+			mult := effectiveBillingMultiplier(ActionAdmitted, false, path, q)
+			diag := luaRes.toDiag(ModeEnforce, "l2_model", path, keyWaitMs+waitedMs, initialRank, q, "")
+			diag.BillingMultiplier = mult
 			return true, AdmitResult{
-				Action:    ActionAdmitted,
-				Release:   buildModelRelease(dq, luaRes.status == "passthrough"),
-				Effective: eff,
-				QueueID:   dq,
-				MaxWaitS:  q.MaxWaitSeconds,
-				Diag:      luaRes.toDiag(ModeEnforce, "l2_model", path, keyWaitMs+waitedMs, initialRank, q, ""),
+				Action:            ActionAdmitted,
+				Release:           buildModelRelease(dq, luaRes.status == "passthrough"),
+				Effective:         eff,
+				QueueID:           dq,
+				MaxWaitS:          q.MaxWaitSeconds,
+				BillingMultiplier: mult,
+				Diag:              diag,
 			}, nil
 		}
 		if luaRes.status == "zero_capacity" {
@@ -1255,18 +1298,22 @@ func (s *Service) admitModel(
 			}
 			totalWait := keyWaitMs + time.Since(enqueuedAt).Milliseconds()
 			if canOverflowFallback(q, req) || req.AllowZeroCapacityFallback {
-				ctr.overflow.Add(1)
+				ctr.incOverflow()
+				mult := effectiveBillingMultiplier(ActionOverflowFallback, false, "overflow_fallback", q)
+				diag := luaRes.toDiag(ModeEnforce, "l2_model", "overflow_fallback", totalWait, initialRank, q, "")
+				diag.BillingMultiplier = mult
 				return true, AdmitResult{
-					Action:    ActionOverflowFallback,
-					Release:   func() { hb.Stop(); keyRelease() },
-					Effective: eff,
-					QueueID:   targetQID,
-					MaxWaitS:  q.MaxWaitSeconds,
-					Diag:      luaRes.toDiag(ModeEnforce, "l2_model", "overflow_fallback", totalWait, initialRank, q, ""),
+					Action:            ActionOverflowFallback,
+					Release:           func() { hb.Stop(); keyRelease() },
+					Effective:         eff,
+					QueueID:           targetQID,
+					MaxWaitS:          q.MaxWaitSeconds,
+					BillingMultiplier: mult,
+					Diag:              diag,
 				}, nil
 			}
-			ctr.noCapacityRejected.Add(1)
-			ctr.rejected.Add(1)
+			ctr.incNoCapacityRejected()
+			ctr.incRejected()
 			return true, AdmitResult{}, &AdmitError{
 				Kind:       ErrKindNoCapacity,
 				Message:    "qos concurrency limit exceeded: no healthy capacity for model " + canon,
@@ -1298,14 +1345,14 @@ func (s *Service) admitModel(
 			}
 
 		case <-waitTimer.C:
-			luaRes, err := execAdmit(0)
+			luaRes, err := execAdmit(0, false)
 			if err == nil && luaRes.hasDiag {
 				lastRes = luaRes
 			}
 			if err == nil && (luaRes.status == "admitted" || luaRes.status == "passthrough") {
 				waitedMs := time.Since(enqueuedAt).Milliseconds()
 				ctr.observeWait(waitedMs)
-				ctr.admitted.Add(1)
+				ctr.incAdmitted()
 				dq := luaRes.dyedQID
 				if dq <= 0 {
 					dq = dyedWaitQID
@@ -1315,14 +1362,50 @@ func (s *Service) admitModel(
 				if luaRes.status == "passthrough" {
 					path = "passthrough"
 				}
+				mult := effectiveBillingMultiplier(ActionAdmitted, false, path, q)
+				diag := luaRes.toDiag(ModeEnforce, "l2_model", path, keyWaitMs+waitedMs, initialRank, q, "")
+				diag.BillingMultiplier = mult
 				return AdmitResult{
-					Action:    ActionAdmitted,
-					Release:   buildModelRelease(dq, luaRes.status == "passthrough"),
-					Effective: eff,
-					QueueID:   dq,
-					MaxWaitS:  q.MaxWaitSeconds,
-					Diag:      luaRes.toDiag(ModeEnforce, "l2_model", path, keyWaitMs+waitedMs, initialRank, q, ""),
+					Action:            ActionAdmitted,
+					Release:           buildModelRelease(dq, luaRes.status == "passthrough"),
+					Effective:         eff,
+					QueueID:           dq,
+					MaxWaitS:          q.MaxWaitSeconds,
+					BillingMultiplier: mult,
+					Diag:              diag,
 				}, nil
+			}
+			if err == nil && luaRes.status == "zero_capacity" {
+				s.cancelWait(canon, dyedWaitQID, reqID)
+				if uncertainAdmit {
+					enqueueUncertainRelease(dyedWaitQID)
+				}
+				totalWait := keyWaitMs + time.Since(enqueuedAt).Milliseconds()
+				if canOverflowFallback(q, req) || req.AllowZeroCapacityFallback {
+					ctr.incOverflow()
+					mult := effectiveBillingMultiplier(ActionOverflowFallback, false, "overflow_fallback", q)
+					diag := luaRes.toDiag(ModeEnforce, "l2_model", "overflow_fallback", totalWait, initialRank, q, "")
+					diag.BillingMultiplier = mult
+					return AdmitResult{
+						Action:            ActionOverflowFallback,
+						Release:           func() { hb.Stop(); keyRelease() },
+						Effective:         eff,
+						QueueID:           targetQID,
+						MaxWaitS:          q.MaxWaitSeconds,
+						BillingMultiplier: mult,
+						Diag:              diag,
+					}, nil
+				}
+				ctr.incNoCapacityRejected()
+				ctr.incRejected()
+				return AdmitResult{}, &AdmitError{
+					Kind:       ErrKindNoCapacity,
+					Message:    "qos concurrency limit exceeded: no healthy capacity for model " + canon,
+					RetryAfter: 1,
+					Effective:  eff,
+					MaxWaitS:   q.MaxWaitSeconds,
+					Diag:       luaRes.toDiag(ModeEnforce, "l2_model", "rejected_zero_capacity", totalWait, initialRank, q, string(ErrKindNoCapacity)),
+				}
 			}
 			if err != nil {
 				uncertainAdmit = true
@@ -1332,20 +1415,24 @@ func (s *Service) admitModel(
 				enqueueUncertainRelease(dyedWaitQID)
 			}
 			totalWait := keyWaitMs + time.Since(enqueuedAt).Milliseconds()
-			ctr.timeout.Add(1)
+			ctr.incTimeout()
 			if canOverflowFallback(q, req) {
-				ctr.overflow.Add(1)
+				ctr.incOverflow()
+				mult := effectiveBillingMultiplier(ActionOverflowFallback, false, "overflow_fallback", q)
+				diag := lastRes.toDiag(ModeEnforce, "l2_model", "overflow_fallback", totalWait, initialRank, q, "")
+				diag.BillingMultiplier = mult
 				return AdmitResult{
-					Action:    ActionOverflowFallback,
-					Release:   func() { hb.Stop(); keyRelease() },
-					Effective: eff,
-					QueueID:   targetQID,
-					MaxWaitS:  q.MaxWaitSeconds,
-					Diag:      lastRes.toDiag(ModeEnforce, "l2_model", "overflow_fallback", totalWait, initialRank, q, ""),
+					Action:            ActionOverflowFallback,
+					Release:           func() { hb.Stop(); keyRelease() },
+					Effective:         eff,
+					QueueID:           targetQID,
+					MaxWaitS:          q.MaxWaitSeconds,
+					BillingMultiplier: mult,
+					Diag:              diag,
 				}, nil
 			}
-			ctr.timeoutRejected.Add(1)
-			ctr.rejected.Add(1)
+			ctr.incTimeoutRejected()
+			ctr.incRejected()
 			return AdmitResult{}, &AdmitError{
 				Kind:       ErrKindQueueTimeout,
 				Message:    "qos concurrency limit exceeded: queue wait timeout",
@@ -1372,6 +1459,7 @@ func (s *Service) admitModel(
 type leaseHeartbeat struct {
 	svc      *Service
 	apiKeyID int64
+	userKey  string
 	reqID    string
 
 	mu       sync.Mutex
@@ -1384,11 +1472,12 @@ type leaseHeartbeat struct {
 	wg       sync.WaitGroup
 }
 
-func (s *Service) startLeaseHeartbeat(apiKeyID int64, reqID string) *leaseHeartbeat {
+func (s *Service) startLeaseHeartbeat(apiKeyID int64, userKey, reqID string) *leaseHeartbeat {
 	ctx, cancel := context.WithCancel(context.Background())
 	hb := &leaseHeartbeat{
 		svc:      s,
 		apiKeyID: apiKeyID,
+		userKey:  userKey,
 		reqID:    reqID,
 		cancel:   cancel,
 	}
@@ -1437,6 +1526,11 @@ func (hb *leaseHeartbeat) run(ctx context.Context) {
 			if hb.apiKeyID > 0 {
 				rctx, cancel := context.WithTimeout(ctx, hb.svc.opt.AdmitTimeout)
 				_ = renewKeySlotScript.Run(rctx, hb.svc.hot, []string{apiKeySlotKey(hb.apiKeyID)}, ttlSec, hb.reqID).Err()
+				cancel()
+			}
+			if hb.userKey != "" {
+				rctx, cancel := context.WithTimeout(ctx, hb.svc.opt.AdmitTimeout)
+				_ = renewKeySlotScript.Run(rctx, hb.svc.hot, []string{hb.userKey}, ttlSec, hb.reqID).Err()
 				cancel()
 			}
 			hb.mu.Lock()
@@ -1503,7 +1597,10 @@ func (s *Service) RedisLiveCountsBatch(ctx context.Context, models []string, qid
 		}
 		return out
 	}
-	nowMs := time.Now().UnixMilli()
+	nowMs := s.opt.Now().UnixMilli()
+	if rt, err := s.hot.Time(ctx).Result(); err == nil && !rt.IsZero() {
+		nowMs = rt.UnixMilli()
+	}
 	minScore := "(" + strconv.FormatInt(nowMs, 10)
 	pipe := s.hot.Pipeline()
 	type qCmds struct {

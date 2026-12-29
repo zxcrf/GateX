@@ -650,12 +650,14 @@ func writeUsageLogBestEffort(ctx context.Context, repo UsageLogRepository, usage
 				logger.LegacyPrintf(logKey, "Create usage log sync fallback failed: %v", syncErr)
 			}
 		}
+		recordGatexQoSUsageMeta(ctx, usageLog) // GATEX-HOOK
 		return
 	}
 
 	if _, err := repo.Create(usageCtx, usageLog); err != nil {
 		logger.LegacyPrintf(logKey, "Create usage log failed: %v", err)
 	}
+	recordGatexQoSUsageMeta(ctx, usageLog) // GATEX-HOOK
 }
 
 // RecordUsage 记录使用量并扣费（或更新订阅用量）
@@ -922,7 +924,7 @@ func (s *GatewayService) recordUsageMultipliers(ctx context.Context, apiKey *API
 	if pricingAt.IsZero() {
 		pricingAt = timezone.Now()
 	}
-	multiplier, imageMultiplier := computePeakAwareMultipliers(apiKey, multiplier, pricingAt)
+	multiplier, imageMultiplier := computePeakAwareMultipliers(ctx, apiKey, multiplier, pricingAt)
 	return multiplier, imageMultiplier, pricingAt
 }
 

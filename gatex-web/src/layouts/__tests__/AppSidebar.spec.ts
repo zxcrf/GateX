@@ -62,7 +62,7 @@ describe('AppSidebar menu per role (v1-plan section 2)', () => {
     expect(sections()).toEqual(['总览', '模型服务', '用量与计费', '团队'])
     // one 仪表盘 entry (no separate 工作台), opening on 团队
     // 限流策略 is the platform administrator's: a team administrator sets a member's limits on 团队管理 → 成员
-    expect(labels()).toEqual(['仪表盘', 'API 密钥', '模型广场', '模型体验', '调用明细', '用量透视', '账单 & 充值', '团队管理', '模型授权'])
+    expect(labels()).toEqual(['仪表盘', '业务用量看板', 'API 密钥', '模型广场', '模型体验', '调用明细', '用量透视', '账单 & 充值', '团队管理', '模型授权'])
     expect($$('nav a').find((a) => a.textContent!.trim() === '模型授权')!.getAttribute('href')).toBe('/team/model-grants')
     expect($$('nav a').find((a) => a.textContent!.trim() === '仪表盘')!.getAttribute('href')).toBe('/team/dashboard')
     expect($$('[data-test=external-mark]')).toHaveLength(0)
@@ -74,7 +74,7 @@ describe('AppSidebar menu per role (v1-plan section 2)', () => {
     await settled()
     expect(sections()).toEqual(['总览', '模型服务', '用量与计费', '团队', '系统'])
     expect(labels()).toEqual([
-      '仪表盘', '运维监控', 'API 密钥',
+      '仪表盘', '业务用量看板', '运维监控', 'API 密钥',
       '模型广场', '模型体验', '模型供应商', '模型管理', '资源队列', '调度策略', '限流策略',
       '调用明细', '用量透视', '账单 & 充值', '套餐订购', 'FinOps',
       '团队管理', '模型授权',
@@ -110,7 +110,7 @@ describe('AppSidebar menu per role (v1-plan section 2)', () => {
     const { answered } = await open('admin@gatex.dev', 0, '/dashboard', () => setMockFlags({ model_plaza_enabled: false, ops_monitoring_enabled: false }))
     await answered()
     await settled()
-    expect(labels()).toHaveLength(23)
+    expect(labels()).toHaveLength(24)
     expect(labels()).toEqual(expect.arrayContaining(['运维监控', '模型广场', '模型体验', '模型管理', '系统设置']))
   })
 })
@@ -334,13 +334,13 @@ describe('AppSidebar menu injection', () => {
     await open('admin@gatex.dev', 0, '/app/gatex/keys', undefined, injected)
 
     expect(labels()).toEqual([
-      '仪表盘', '运维监控', 'API 密钥',
+      '仪表盘', '业务用量看板', '运维监控', 'API 密钥',
       '模型广场', '模型体验', '模型供应商', '模型管理', '资源队列', '调度策略', '限流策略',
       '调用明细', '用量透视', '账单 & 充值', '套餐订购', 'FinOps',
       'GPU 实例', '实例模板', '存储', '存储类型', 'SSH 公钥',
-      '模型库', '模型部署', '模型调试', '推理后端', '缓存服务', '模型文件', '推理池', '参数调优',
-      '压测任务', '能力测评', '测试报告', '模型端点', '数据集', '测试方案', 'Tokenizer', '主机体检', '算子追踪',
-      'GPU 利用率', '集群', '节点', 'GPU',
+      '模型库', '模型部署', '推理后端', '缓存服务', '模型文件',
+      '模型端点', '数据集', 'Tokenizer', '压测任务', '测试方案', '测试报告',
+      'GPU 利用率', '运维看板', '集群', '节点', 'GPU',
       '团队管理', '模型授权',
       '用户管理', '公告管理', '审计日志', '用量审计', '系统状态', '系统设置', '算力配置', 'Higress 迁移'
     ])
@@ -364,12 +364,11 @@ describe('AppSidebar menu injection', () => {
       ['/app/aistack/admin/models/7/metrics', '模型部署'],
       ['/app/aistack/admin/models/benchmark', '压测任务'],
       ['/app/aistack/admin/models/benchmark/12', '压测任务'],
-      ['/app/aistack/admin/models/evaluations', '能力测评'],
       ['/app/aistack/admin/models/benchmark-reports', '测试报告'],
       ['/app/aistack/admin/models/benchmark-library/datasets', '数据集'],
+      ['/app/aistack/admin/ops-dashboard', '运维看板'],
       ['/app/aistack/admin/clusters', '集群'],
-      ['/app/aistack/admin/clusters/host-checks', '主机体检'],
-      ['/app/aistack/admin/clusters/operator-tracing', '算子追踪']
+      ['/app/aistack/admin/clusters/7', '集群']
     ]
     for (const [path, label] of cases) {
       cleanup()

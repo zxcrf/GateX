@@ -425,8 +425,8 @@ body.overlay-open {
    column gear) is --icon; a coloured button (primary / danger / link / antd danger, or a Tailwind semantic text colour
    text-danger|success|warning|info|brand-*) lets it follow the button's text colour. The button's own text colour stays
    antd's. The icon sits in GxButton's icon slot, or straight in a hand-written .gx-btn. */
-.gx-btn:not(.gx-btn-primary):not(.gx-btn-danger):not(.gx-btn-dangerous):not(.gx-btn-link):not([class*='text-danger-']):not([class*='text-success-']):not([class*='text-warning-']):not([class*='text-info-']):not([class*='text-brand-']) > .gx-btn-icon > svg.modo-icon,
-.gx-btn:not(.gx-btn-primary):not(.gx-btn-danger):not(.gx-btn-dangerous):not(.gx-btn-link):not([class*='text-danger-']):not([class*='text-success-']):not([class*='text-warning-']):not([class*='text-info-']):not([class*='text-brand-']) > svg.modo-icon {
+.gx-btn:not(.gx-btn-primary):not(.gx-btn-primary-outline):not(.gx-btn-danger):not(.gx-btn-dangerous):not(.gx-btn-link):not([class*='text-danger-']):not([class*='text-success-']):not([class*='text-warning-']):not([class*='text-info-']):not([class*='text-brand-']) > .gx-btn-icon > svg.modo-icon,
+.gx-btn:not(.gx-btn-primary):not(.gx-btn-primary-outline):not(.gx-btn-danger):not(.gx-btn-dangerous):not(.gx-btn-link):not([class*='text-danger-']):not([class*='text-success-']):not([class*='text-warning-']):not([class*='text-info-']):not([class*='text-brand-']) > svg.modo-icon {
   color: var(--icon);
 }
 .gx-btn-primary {
@@ -441,6 +441,22 @@ body.overlay-open {
 }
 .gx-btn-primary:not(:disabled):active {
   background: var(--color-primary-active);
+  border-color: var(--color-primary-active);
+}
+.gx-btn-primary-outline {
+  background: var(--btn-default-bg);
+  color: var(--color-primary);
+  border-color: var(--color-primary-border);
+  box-shadow: var(--btn-default-shadow);
+}
+.gx-btn-primary-outline:not(:disabled):hover {
+  background: var(--color-primary-bg);
+  color: var(--color-primary-hover);
+  border-color: var(--color-primary);
+}
+.gx-btn-primary-outline:not(:disabled):active {
+  background: var(--color-primary-bg-hover);
+  color: var(--color-primary-active);
   border-color: var(--color-primary-active);
 }
 .gx-btn-danger {
@@ -519,10 +535,63 @@ body.overlay-open {
 }
 .gx-btn-default:disabled,
 .gx-btn-primary:disabled,
+.gx-btn-primary-outline:disabled,
 .gx-btn-danger:disabled,
 .gx-btn-filled:disabled {
   background: var(--btn-disabled-bg);
   border-color: var(--btn-disabled-border);
+}
+.gx-batch-bar {
+  background: var(--color-primary-bg);
+  border: 1px solid var(--color-primary-border);
+  border-radius: var(--border-radius-lg);
+}
+.gx-meter-track {
+  height: 8px;
+  border-radius: 9999px;
+  background: var(--color-fill-secondary);
+  overflow: hidden;
+}
+.gx-meter-fill {
+  height: 100%;
+  border-radius: 9999px;
+  background: var(--color-primary);
+  transition: width 0.2s ease, background-color 0.2s ease;
+}
+.gx-meter-fill-over {
+  background: var(--color-error);
+}
+.gx-pill {
+  border: 1px solid var(--border);
+  border-radius: 9999px;
+  background: var(--surface);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+  line-height: 18px;
+  transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+}
+.gx-pill:hover {
+  color: var(--color-text);
+  border-color: var(--color-border);
+}
+.gx-pill.is-active {
+  border-color: var(--color-primary);
+  background: var(--color-primary-bg);
+  color: var(--color-primary-active);
+  font-weight: 500;
+}
+.gx-choice-card {
+  border: 1px solid var(--border);
+  border-radius: var(--border-radius-lg);
+  background: var(--surface);
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+.gx-choice-card:hover {
+  border-color: var(--color-border);
+}
+.gx-choice-card.is-selected {
+  border-color: var(--color-primary);
+  background: var(--color-primary-bg);
 }
 .gx-btn[aria-busy='true'] {
   cursor: default;

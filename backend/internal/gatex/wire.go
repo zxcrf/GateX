@@ -13,9 +13,12 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/aistack"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/catalog"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/externalsync"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/httpapi"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/jobs"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/logmirror"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/pauseprobe"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/providers"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/reqlog"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/sharedsession"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/tasktag"
@@ -55,6 +58,37 @@ const HigressImportKey = "gatex.higress_import.enabled"
 // LoadHigressImport reads HigressImportKey: true only when it is set to true.
 func LoadHigressImport(v *viper.Viper) bool {
 	return v != nil && v.GetBool(HigressImportKey)
+}
+
+// JobsWorkerEnabledKey switches the job workers and the schedule dispatcher
+// (gatex.jobs.worker_enabled, env GATEX_JOBS_WORKER_ENABLED). It defaults to
+// true; false keeps the queue usable for inserts only, for a future split
+// between gateway replicas and worker replicas.
+const JobsWorkerEnabledKey = "gatex.jobs.worker_enabled"
+
+// LoadJobsWorkerEnabled reads JobsWorkerEnabledKey with its documented default.
+func LoadJobsWorkerEnabled(v *viper.Viper) bool {
+	if v == nil || !v.IsSet(JobsWorkerEnabledKey) {
+		return true
+	}
+	return v.GetBool(JobsWorkerEnabledKey)
+}
+
+// Retention keys bound the growth of river_job. They are explicit so an
+// operator can raise the window for audit, not silent defaults.
+const (
+	JobsCompletedRetentionKey = "gatex.jobs.completed_retention"
+	JobsDiscardedRetentionKey = "gatex.jobs.discarded_retention"
+)
+
+// LoadJobRetention reads a retention duration, falling back to the default.
+func LoadJobRetention(v *viper.Viper, key string, fallback time.Duration) time.Duration {
+	if v != nil {
+		if d := v.GetDuration(key); d > 0 {
+			return d
+		}
+	}
+	return fallback
 }
 
 // moduleStartTimeout bounds the construction-time database work (backfill).
@@ -115,6 +149,20 @@ func ProvideModule(
 	if err != nil {
 		return nil, err
 	}
+	if d := viper.GetDuration("gatex.qos.strong_sticky_wait_timeout"); d > 0 {
+		service.SetGatexStrongStickyWaitTimeout(d)
+	}
+	extSyncCfg, err := externalsync.LoadConfig(viper.GetViper())
+	if err != nil {
+		return nil, err
+	}
+	var extSyncLimit gin.HandlerFunc
+	if extSyncCfg.Enabled && rdb != nil {
+		extSyncLimit = httpapi.NewExternalSyncRateLimit(
+			externalSyncRateAllower{rl: middleware.NewRateLimiter(rdb)},
+			extSyncCfg.EffectiveRateLimitRPM(),
+		)
+	}
 	panel := servermiddleware.NewPanelRateLimiter(rdb, settings)
 	// Publication writes a composite group, which upstream refuses in simple
 	// mode: there the catalog stays read/write but cannot publish.
@@ -130,41 +178,58 @@ func ProvideModule(
 	if accountTest != nil && rateLimit != nil && accountRepo != nil {
 		probeTester, probeClearer, probeAccounts = accountTest, rateLimit, accountRepo
 	}
+	var providerRecoveryCleaner providers.RecoveryCacheCleaner
+	if rateLimit != nil {
+		providerRecoveryCleaner = rateLimit
+	}
 	return New(ctx, ModuleDeps{
 		Config: cfg, DB: db, Redis: rdb,
-		Users: users, Admin: admin, Auth: authService, Settings: settings, APIKeys: apiKeys, KeyImporter: apiKeyService,
+		Users: users, Admin: admin, Auth: authService, Settings: settings, APIKeys: apiKeys, KeyImporter: apiKeyService, KeyManager: apiKeyService,
 		AuthCache: authCache, BillingCache: billingCache, Totp: totp, RefreshTokens: refreshTokens,
 		Dashboard: dashboard, RedeemCodes: redeemCodes, Quotas: quotas, QuotaCache: quotaCache,
-		Accounts:        admin,
-		CatalogUpstream: catalogUp,
-		PlanAdmin:       admin,
-		Providers:       admin,
-		ModelFetcher:    accountTest,
+		Accounts:                admin,
+		CatalogUpstream:         catalogUp,
+		PlanAdmin:               admin,
+		Providers:               admin,
+		ProviderRecoveryCleaner: providerRecoveryCleaner,
+		ModelFetcher:            accountTest,
 		// The provider list shows each account's in-flight requests, read from
 		// the same Redis slots the gateway's concurrency limiter keeps.
-		AccountLoad:    service.NewConcurrencyService(repository.ProvideConcurrencyCache(rdb, cfg)),
-		ProbeTester:    probeTester,
-		ProbeClearer:   probeClearer,
-		ProbeAccounts:  probeAccounts,
-		Captcha:        &captchaAdapter{auth: authService, settings: settings},
-		SystemSettings: settings,
-		JWTAuth:        gin.HandlerFunc(jwtAuth),
-		AdminAuth:      gin.HandlerFunc(adminAuth),
-		AuditLog:       gin.HandlerFunc(auditLog),
+		AccountLoad:          service.NewConcurrencyService(repository.ProvideConcurrencyCache(rdb, cfg)),
+		ProbeTester:          probeTester,
+		ProbeClearer:         probeClearer,
+		ProbeAccounts:        probeAccounts,
+		Captcha:              &captchaAdapter{auth: authService, settings: settings},
+		SystemSettings:       settings,
+		CanonicalizeSettings: settings,
+		JWTAuth:              gin.HandlerFunc(jwtAuth),
+		AdminAuth:            gin.HandlerFunc(adminAuth),
+		AuditLog:             gin.HandlerFunc(auditLog),
 		LoginLimit: middleware.NewRateLimiter(rdb).LimitWithOptions("gatex-login", 20, time.Minute, middleware.RateLimitOptions{
 			FailureMode: middleware.RateLimitFailClose,
 		}),
-		Heavy: panel.Heavy(),
+		ExternalSyncLimit: extSyncLimit,
+		Heavy:             panel.Heavy(),
 		// Upstream's compliance guard; the platform admin's acknowledgement is
 		// recorded at initialization (bootstrap/compliance.go).
 		AdminCompliance:  servermiddleware.AdminComplianceGuard(settings),
 		Global:           panel.Global(),
 		BackendModeGuard: servermiddleware.BackendModeUserGuard(settings),
 	}, Options{LoginCaptcha: mode, LoginCaptchaExpire: captchaExpire,
+		Jobs: jobs.Options{
+			Enabled:       true,
+			WorkerEnabled: LoadJobsWorkerEnabled(viper.GetViper()),
+			// The LISTEN pool connects directly to PostgreSQL with pgx while the
+			// queue keeps using the shared lib/pq pool.
+			ListenerDSN:        cfg.Database.DSN(),
+			CompletedRetention: LoadJobRetention(viper.GetViper(), JobsCompletedRetentionKey, jobs.DefaultCompletedRetention),
+			DiscardedRetention: LoadJobRetention(viper.GetViper(), JobsDiscardedRetentionKey, jobs.DefaultDiscardedRetention),
+		},
 		RequestLog:    reqlog.LoadConfig(viper.GetViper()),
 		TaskTag:       tasktag.LoadConfig(viper.GetViper()),
 		LogMirror:     logmirror.LoadConfig(viper.GetViper()),
 		HigressImport: LoadHigressImport(viper.GetViper()),
+		ExternalSync:  extSyncCfg,
 		SharedSession: shared,
 		AIStack:       aistackClient})
 }
@@ -233,4 +298,16 @@ func (a *captchaAdapter) Info(ctx context.Context) httpapi.CaptchaInfo {
 		return info
 	}
 	return httpapi.CaptchaInfo{}
+}
+
+type externalSyncRateAllower struct {
+	rl *middleware.RateLimiter
+}
+
+func (a externalSyncRateAllower) Allow(ctx context.Context, key string, limit int, window time.Duration) (bool, time.Duration, error) {
+	res, err := a.rl.Allow(ctx, key, limit, window)
+	if err != nil {
+		return false, 0, err
+	}
+	return res.Allowed, res.RetryAfter, nil
 }

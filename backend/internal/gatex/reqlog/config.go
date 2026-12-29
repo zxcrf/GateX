@@ -67,6 +67,7 @@ const (
 	KeyESProxyURL         = keyPrefix + "es.proxy_url"
 	KeyESManageTemplate   = keyPrefix + "es.manage_template"
 	KeyESNumberOfReplicas = keyPrefix + "es.number_of_replicas"
+	KeyESNumberOfShards   = keyPrefix + "es.number_of_shards"
 	KeyIndexPattern       = keyPrefix + "index_pattern"
 	// KeyLegacyIndexPrefix is the daily-index prefix of earlier versions. It is
 	// no longer read: GateX writes and reads index_pattern only (see warnAtStartup).
@@ -119,6 +120,12 @@ type ESConfig struct {
 	// its indices stay yellow. Ignored when ManageTemplate is false. It applies to
 	// indices created after the template is written (from the next month's index).
 	NumberOfReplicas *int
+	// NumberOfShards, when set, is written to the index template as
+	// index.number_of_shards (primary shards). Nil (the default) sends no
+	// setting, so Elasticsearch's own default (1) applies. A busy log fills one
+	// primary shard per month far past the size Elasticsearch handles well;
+	// spread it over more. Same scope as NumberOfReplicas: new indices only.
+	NumberOfShards *int
 }
 
 // Config is the request-log configuration. It holds credentials: never log it.
@@ -218,14 +225,8 @@ func LoadConfig(v *viper.Viper) Config {
 	if v.IsSet(KeyESManageTemplate) {
 		c.ES.ManageTemplate = v.GetBool(KeyESManageTemplate)
 	}
-	// An empty value (a blank environment variable) is "not set".
-	if v.IsSet(KeyESNumberOfReplicas) && strings.TrimSpace(v.GetString(KeyESNumberOfReplicas)) != "" {
-		n, err := strconv.Atoi(strings.TrimSpace(v.GetString(KeyESNumberOfReplicas)))
-		if err != nil {
-			n = -1 // rejected by validate, with the key's name and without the value
-		}
-		c.ES.NumberOfReplicas = &n
-	}
+	c.ES.NumberOfReplicas = optionalInt(v, KeyESNumberOfReplicas)
+	c.ES.NumberOfShards = optionalInt(v, KeyESNumberOfShards)
 	if v.IsSet(KeyIndexPattern) {
 		c.IndexPattern = strings.TrimSpace(v.GetString(KeyIndexPattern))
 		if c.IndexPattern != "" {
@@ -272,6 +273,20 @@ func LoadConfig(v *viper.Viper) Config {
 
 // stringList reads a list key: a YAML list, or a comma separated string (the
 // environment). Lower case, trimmed, without empties and duplicates.
+// optionalInt reads a whole number that may be left unset. An empty value (a
+// blank environment variable) is "not set"; a value that is not a whole number
+// becomes -1, which validate rejects with the key's name and without the value.
+func optionalInt(v *viper.Viper, key string) *int {
+	if !v.IsSet(key) || strings.TrimSpace(v.GetString(key)) == "" {
+		return nil
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(v.GetString(key)))
+	if err != nil {
+		n = -1
+	}
+	return &n
+}
+
 func stringList(v *viper.Viper, key string) []string {
 	var raw []string
 	if s, ok := v.Get(key).(string); ok {
@@ -304,6 +319,7 @@ const (
 	maxBulkBytes     = 64 << 20
 	maxInflightBytes = 4 << 30
 	maxReplicas      = 10
+	maxShards        = 64
 )
 
 // validate checks the configuration of an enabled feature and replaces
@@ -327,6 +343,9 @@ func (c *Config) validate() error {
 
 	if n := c.ES.NumberOfReplicas; n != nil && (*n < 0 || *n > maxReplicas) {
 		return fmt.Errorf("es.number_of_replicas must be a whole number between 0 and %d", maxReplicas)
+	}
+	if n := c.ES.NumberOfShards; n != nil && (*n < 1 || *n > maxShards) {
+		return fmt.Errorf("es.number_of_shards must be a whole number between 1 and %d", maxShards)
 	}
 	if c.IndexPattern == "" {
 		c.IndexPattern = d.IndexPattern

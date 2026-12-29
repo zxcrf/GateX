@@ -16,6 +16,29 @@
           {{ t('qos.panorama.detail.debounceBanner', { eff: pinnedModel.effective_cm, raw: pinnedModel.raw_cm }) }}
         </GxAlert>
 
+        <GxAlert
+          v-for="w in pinnedModel.sharedProviderWarnings"
+          :key="w.account_id"
+          type="error"
+          data-test="panorama-shared-provider-warning"
+        >
+          {{
+            w.has_unlimited_model
+              ? t('qos.panorama.detail.sharedProviderUnlimitedWarning', { name: w.account_name, cap: w.provider_concurrency })
+              : t('qos.panorama.detail.sharedProviderWarning', { name: w.account_name, sum: w.sum_effective_cm, cap: w.provider_concurrency })
+          }}
+        </GxAlert>
+
+        <GxAlert
+          v-for="iw in pinnedModel.isolationWarnings"
+          :key="iw.kind"
+          type="warning"
+          data-test="panorama-isolation-warning"
+        >
+          {{ iw.detail }}
+          <span v-if="iw.policy_names?.length" class="ml-1 font-medium">（{{ iw.policy_names.join('、') }}）</span>
+        </GxAlert>
+
         <section class="space-y-2.5">
           <div class="flex items-center justify-between gap-2">
             <h4 class="m-0 text-body font-semibold text-fg">{{ t('qos.panorama.detail.modelQuotaTitle') }}</h4>
@@ -47,6 +70,9 @@
                 </button>
                 <GxTag tone="brand">{{ t('qos.panorama.card.priority', { n: qm.priority }) }}</GxTag>
                 <GxTag v-if="qm.hard_reserve" tone="warning">{{ t('qos.panorama.card.hardReserve') }}</GxTag>
+                <GxTag v-else-if="qm.hard_reserve_configured" tone="neutral" data-test="panorama-hard-softened">
+                  {{ t('qos.hardReserveSoftenedTag') }}
+                </GxTag>
                 <GxTag v-if="qm.waiting > 0" tone="warning">{{ t('qos.panorama.card.waitingPill', { n: qm.waiting }) }}</GxTag>
               </div>
               <div class="flex flex-wrap items-center gap-3 text-caption tabular-nums text-fg-muted">
@@ -69,7 +95,13 @@
           <div class="flex flex-wrap items-center justify-between gap-2">
             <h4 class="m-0 text-body font-semibold text-fg">{{ t('qos.panorama.detail.chainTitle') }}</h4>
             <span class="text-caption tabular-nums text-fg-muted">
-              {{ t('qos.panorama.detail.chainCounters', { enqueued: pinnedModel.enqueuedTotal, overflow: pinnedModel.overflowTotal, rejected: pinnedModel.rejectedTotal }) }}
+              {{
+                t(statsScope === 'node_local' ? 'qos.panorama.detail.chainCountersLocal' : 'qos.panorama.detail.chainCounters', {
+                  enqueued: pinnedModel.enqueuedTotal,
+                  overflow: pinnedModel.overflowTotal,
+                  rejected: pinnedModel.rejectedTotal
+                })
+              }}
               <template v-if="pinnedModel.rejectedTotal > 0">
                 {{
                   t('qos.panorama.detail.chainRejectBreakdown', {
@@ -161,6 +193,9 @@
           <GxTag tone="brand">{{ t('qos.panorama.card.priority', { n: pinnedQueue.queue.priority }) }}</GxTag>
           <GxTag v-if="pinnedQueue.queue.hard_reserve" tone="warning">{{ t('qos.panorama.card.hardReserve') }}</GxTag>
           <GxTag v-if="pinnedQueue.queue.is_default" tone="neutral">{{ t('qos.panorama.card.defaultTag') }}</GxTag>
+          <GxTag v-if="pinnedQueue.queue.group_tag" tone="neutral" data-test="panorama-queue-group-tag">
+            {{ pinnedQueue.queue.group_tag }}
+          </GxTag>
         </div>
 
         <section class="space-y-2.5">
@@ -183,10 +218,21 @@
             <div class="rounded border border-border bg-canvas px-3 py-2.5">
               <div class="text-caption text-fg-muted">{{ t('qos.panorama.detail.ruleWaitTitle') }}</div>
               <div class="mt-0.5 text-body font-semibold tabular-nums text-fg">
-                {{ t('qos.panorama.detail.ruleWaitVal', { sec: pinnedQueue.queue.max_wait_seconds, overflow: t(`qos.overflow.${pinnedQueue.queue.overflow_mode}`) }) }}
+                {{
+                  pinnedQueue.queue.overflow_mode === 'fail_fast'
+                    ? t('qos.panorama.detail.ruleWaitValFailFast', { overflow: t(`qos.overflow.${pinnedQueue.queue.overflow_mode}`) })
+                    : t('qos.panorama.detail.ruleWaitVal', { sec: pinnedQueue.queue.max_wait_seconds, overflow: t(`qos.overflow.${pinnedQueue.queue.overflow_mode}`) })
+                }}
+              </div>
+              <div v-if="pinnedQueue.queue.overflow_mode !== 'fail_fast'" class="mt-0.5 text-caption text-fg-muted" data-test="panorama-queue-wait-depth">
+                {{ t('qos.panorama.detail.ruleWaitDepthFmt', { rule: waitDepthRuleText(pinnedQueue.queue) }) }}
               </div>
               <div class="mt-0.5 text-caption text-fg-muted">
-                {{ t(pinnedQueue.queue.overflow_mode === 'fallback' ? 'qos.panorama.detail.ruleWaitFallbackDesc' : 'qos.panorama.detail.ruleWaitOtherDesc') }}
+                {{
+                  pinnedQueue.queue.overflow_mode === 'fail_fast'
+                    ? t('qos.panorama.detail.ruleWaitFailFastDesc')
+                    : t(pinnedQueue.queue.overflow_mode === 'fallback' ? 'qos.panorama.detail.ruleWaitFallbackDesc' : 'qos.panorama.detail.ruleWaitOtherDesc')
+                }}
               </div>
             </div>
             <div class="rounded border border-border bg-canvas px-3 py-2.5">
@@ -198,11 +244,15 @@
             </div>
             <div class="rounded border border-border bg-canvas px-3 py-2.5">
               <div class="text-caption text-fg-muted">{{ t('qos.panorama.detail.ruleKeysTitle') }}</div>
-              <div class="mt-0.5 text-body font-semibold tabular-nums text-fg">
+              <div class="mt-0.5 text-body font-semibold tabular-nums text-fg" data-test="panorama-queue-caps">
                 {{
                   t('qos.panorama.detail.ruleKeysVal', {
                     keys: pinnedQueue.queue.bound_key_count,
-                    cap: pinnedQueue.queue.per_key_max > 0 ? t('qos.panorama.detail.ruleKeyCapVal', { n: pinnedQueue.queue.per_key_max }) : t('qos.panorama.detail.ruleKeyCapUnlimited')
+                    cap: pinnedQueue.queue.per_key_max > 0 ? t('qos.panorama.detail.ruleKeyCapVal', { n: pinnedQueue.queue.per_key_max }) : t('qos.panorama.detail.ruleKeyCapUnlimited'),
+                    userCap:
+                      (pinnedQueue.queue.per_user_max ?? 0) > 0
+                        ? t('qos.panorama.detail.ruleUserCapVal', { n: pinnedQueue.queue.per_user_max })
+                        : t('qos.panorama.detail.ruleUserCapUnlimited')
                   })
                 }}
               </div>
@@ -266,6 +316,25 @@
           </GxTag>
           <GxTag v-if="pinnedProvider.tier === 'fast'" tone="success">{{ t('qos.panorama.card.fastTag') }}</GxTag>
         </div>
+
+        <GxAlert
+          v-if="pinnedProvider.sharedProviderWarning"
+          type="error"
+          data-test="panorama-shared-provider-warning"
+        >
+          {{
+            pinnedProvider.sharedProviderWarning.has_unlimited_model
+              ? t('qos.panorama.detail.sharedProviderUnlimitedWarning', {
+                  name: pinnedProvider.sharedProviderWarning.account_name,
+                  cap: pinnedProvider.sharedProviderWarning.provider_concurrency
+                })
+              : t('qos.panorama.detail.sharedProviderWarning', {
+                  name: pinnedProvider.sharedProviderWarning.account_name,
+                  sum: pinnedProvider.sharedProviderWarning.sum_effective_cm,
+                  cap: pinnedProvider.sharedProviderWarning.provider_concurrency
+                })
+          }}
+        </GxAlert>
 
         <section class="space-y-2.5">
           <h4 class="m-0 text-body font-semibold text-fg">{{ t('qos.panorama.detail.providerPhysicalTitle') }}</h4>
@@ -373,6 +442,7 @@ const props = defineProps<{
   queues: PanoramaQueueSummary[]
   models: PanoramaModel[]
   providers: PanoramaProvider[]
+  statsScope?: 'cluster_daily' | 'node_local' | string
   showLocate?: boolean
 }>()
 
@@ -417,6 +487,15 @@ const providerLinks = computed(() => {
   if (!pinnedProvider.value) return []
   return [...pinnedProvider.value.primaryModels, ...pinnedProvider.value.fallbackModels]
 })
+
+function waitDepthRuleText(q: PanoramaQueueSummary['queue']): string {
+  const mode = q.wait_depth_mode === 'fixed' ? 'fixed' : 'pct'
+  const val = q.wait_depth_value ?? (mode === 'pct' ? 50 : 0)
+  if (val <= 0) return t('qos.waitDepthNone')
+  return mode === 'fixed'
+    ? t('qos.waitDepthBadgeFixed', { n: val })
+    : t('qos.waitDepthBadgePct', { n: val })
+}
 
 function modelCapText(m: PanoramaModel): string {
   if (m.passthrough) return t('qos.panorama.detail.modelCapUnlimited')

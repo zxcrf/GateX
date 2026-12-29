@@ -32,11 +32,13 @@ func (a *qosAdmitterAdapter) defaultPolicyID() int64 {
 
 func toServiceQoSEffective(eff qos.EffectiveContext) service.GatexQoSEffectiveContext {
 	return service.GatexQoSEffectiveContext{
-		QueueID:   eff.QueueID,
-		QueueCode: eff.QueueCode,
-		PolicyID:  eff.RoutingPolicyID,
-		IsVIP:     eff.IsVIP,
-		PerKeyMax: eff.PerKeyMax,
+		QueueID:           eff.QueueID,
+		QueueCode:         eff.QueueCode,
+		PolicyID:          eff.RoutingPolicyID,
+		IsVIP:             eff.IsVIP,
+		PerKeyMax:         eff.PerKeyMax,
+		PerUserMax:        eff.PerUserMax,
+		BillingMultiplier: eff.BillingMultiplier,
 	}
 }
 
@@ -64,24 +66,25 @@ func toServiceQoSResult(res qos.AdmitResult) service.GatexQoSAdmitResult {
 		action = service.GatexQoSActionLegacy
 	}
 	return service.GatexQoSAdmitResult{
-		Action:          action,
-		Degraded:        res.Degraded,
-		Release:         res.Release,
-		Effective:       toServiceQoSEffective(res.Effective),
-		MaxWaitSeconds:  res.MaxWaitS,
-		Mode:            res.Diag.Mode,
-		Level:           res.Diag.Level,
-		Path:            res.Diag.Path,
-		WaitMs:          res.Diag.WaitMs,
-		Rank:            res.Diag.Rank,
-		QueueUsed:       res.Diag.QueueUsed,
-		QueueMinSlots:   res.Diag.QueueMinSlots,
-		QueueMaxSlots:   res.Diag.QueueMaxSlots,
-		PoolUsed:        res.Diag.PoolUsed,
-		PoolCapacity:    res.Diag.PoolCapacity,
-		HardReserveNote: res.Diag.HardReserveNote,
-		OverflowPolicy:  res.Diag.OverflowPolicy,
-		RejectKind:      res.Diag.RejectKind,
+		Action:            action,
+		Degraded:          res.Degraded,
+		Release:           res.Release,
+		Effective:         toServiceQoSEffective(res.Effective),
+		MaxWaitSeconds:    res.MaxWaitS,
+		BillingMultiplier: res.BillingMultiplier,
+		Mode:              res.Diag.Mode,
+		Level:             res.Diag.Level,
+		Path:              res.Diag.Path,
+		WaitMs:            res.Diag.WaitMs,
+		Rank:              res.Diag.Rank,
+		QueueUsed:         res.Diag.QueueUsed,
+		QueueMinSlots:     res.Diag.QueueMinSlots,
+		QueueMaxSlots:     res.Diag.QueueMaxSlots,
+		PoolUsed:          res.Diag.PoolUsed,
+		PoolCapacity:      res.Diag.PoolCapacity,
+		HardReserveNote:   res.Diag.HardReserveNote,
+		OverflowPolicy:    res.Diag.OverflowPolicy,
+		RejectKind:        res.Diag.RejectKind,
 	}
 }
 
@@ -99,6 +102,15 @@ func translateQoSAdmitError(err error) error {
 	case qos.ErrKindQueueFull:
 		status = http.StatusTooManyRequests
 		code = service.GatexQoSCodeQueueFull
+	case qos.ErrKindFailFast:
+		status = http.StatusTooManyRequests
+		code = service.GatexQoSCodeFailFast
+	case qos.ErrKindKeyLimitExceeded:
+		status = http.StatusTooManyRequests
+		code = service.GatexQoSCodeKeyLimit
+	case qos.ErrKindUserLimitExceeded:
+		status = http.StatusTooManyRequests
+		code = service.GatexQoSCodeUserLimit
 	case qos.ErrKindNoCapacity:
 		status = http.StatusServiceUnavailable
 		code = service.GatexQoSCodeNoCapacity

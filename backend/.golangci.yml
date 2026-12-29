@@ -43,6 +43,38 @@ linters:
               desc: "handler must not import gorm"
             - pkg: github.com/redis/go-redis/v9
               desc: "handler must not import redis"
+        # River is confined to the two files that own its driver: the jobs
+        # bridge and the migration runner. A River 0.x upgrade then touches
+        # those files only, and no other package ever sees a River type.
+        river-import-confinement:
+          list-mode: original
+          files:
+            - "**/*.go"
+            - "!**/internal/gatex/jobs/river_bridge.go"
+            - "!**/internal/repository/migrations_runner_river.go"
+          deny:
+            - pkg: github.com/riverqueue/
+              desc: "only gatex/jobs/river_bridge.go and internal/repository/migrations_runner_river.go may import River"
+        # gatex/jobs is a deep module: the standard library, its own types and
+        # the River/pgx adapter are all it may import. Business packages
+        # register plain handlers; they never become a dependency of the queue.
+        jobs-package-boundary:
+          list-mode: strict
+          files:
+            - "**/internal/gatex/jobs/*.go"
+            - "**/internal/gatex/jobs/**/*.go"
+            - "!$test"
+          allow:
+            - $gostd
+            - github.com/Wei-Shaw/sub2api/internal/gatex/jobs
+            - github.com/riverqueue/
+            - github.com/jackc/pgx/v5
+            # The five-field cron parser is a pure library, not a business
+            # dependency: it is what turns ScheduleSpec.Cron into windows.
+            - github.com/robfig/cron/v3
+          deny:
+            - pkg: github.com/Wei-Shaw/sub2api/internal
+              desc: "gatex/jobs must not import a GateX business package; register a handler from the business package instead"
     gosec:
       excludes:
         - G101

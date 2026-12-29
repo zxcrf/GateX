@@ -157,7 +157,7 @@ func TestPeakMultiplier_GatewayBillingSequence(t *testing.T) {
 
 	t.Run("peak hour amplifies token multiplier only", func(t *testing.T) {
 		now := at(15, 30) // 处于 [14:00, 18:00)
-		tokenMultiplier, imageMultiplier := computePeakAwareMultipliers(apiKey, baseMultiplier, now)
+		tokenMultiplier, imageMultiplier := computePeakAwareMultipliers(context.Background(), apiKey, baseMultiplier, now)
 		if !approxEq(imageMultiplier, baseMultiplier) {
 			t.Fatalf("image multiplier must not be affected by peak: got %v, want %v", imageMultiplier, baseMultiplier)
 		}
@@ -168,7 +168,7 @@ func TestPeakMultiplier_GatewayBillingSequence(t *testing.T) {
 
 	t.Run("off-peak leaves both multipliers at base", func(t *testing.T) {
 		now := at(20, 0)
-		tokenMultiplier, imageMultiplier := computePeakAwareMultipliers(apiKey, baseMultiplier, now)
+		tokenMultiplier, imageMultiplier := computePeakAwareMultipliers(context.Background(), apiKey, baseMultiplier, now)
 		if !approxEq(imageMultiplier, baseMultiplier) {
 			t.Fatalf("image multiplier: got %v, want %v", imageMultiplier, baseMultiplier)
 		}
@@ -183,7 +183,7 @@ func TestPeakMultiplier_GatewayBillingSequence(t *testing.T) {
 		indGroup.ImageRateMultiplier = 0.5
 		indKey := &APIKey{Group: indGroup}
 		now := at(15, 30)
-		tokenMultiplier, imageMultiplier := computePeakAwareMultipliers(indKey, baseMultiplier, now)
+		tokenMultiplier, imageMultiplier := computePeakAwareMultipliers(context.Background(), indKey, baseMultiplier, now)
 		if !approxEq(imageMultiplier, 0.5) {
 			t.Fatalf("independent image multiplier: got %v, want 0.5", imageMultiplier)
 		}
@@ -194,7 +194,7 @@ func TestPeakMultiplier_GatewayBillingSequence(t *testing.T) {
 
 	t.Run("nil api key degrades to base multipliers", func(t *testing.T) {
 		now := at(15, 30)
-		tokenMultiplier, imageMultiplier := computePeakAwareMultipliers(nil, baseMultiplier, now)
+		tokenMultiplier, imageMultiplier := computePeakAwareMultipliers(context.Background(), nil, baseMultiplier, now)
 		if !approxEq(tokenMultiplier, baseMultiplier) {
 			t.Fatalf("nil group token multiplier: got %v, want %v", tokenMultiplier, baseMultiplier)
 		}

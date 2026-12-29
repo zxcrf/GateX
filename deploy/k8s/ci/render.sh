@@ -41,7 +41,7 @@ render() { # src dst
   if grep -n '__[A-Z_]*__' "$2"; then echo "unfilled placeholder in $2" >&2; exit 1; fi
 }
 for f in upgrade.sh deploy.sh; do render "$SRC/$f" "$DIR/$f"; chmod +x "$DIR/$f"; done
-for f in upgrade.env.example gatex-k8s.yaml README.md CAPACITY.md; do render "$SRC/$f" "$DIR/$f"; done
+for f in upgrade.env.example gatex-k8s.yaml gatex-logsink.yaml README.md CAPACITY.md; do render "$SRC/$f" "$DIR/$f"; done
 
 # Release notes
 {

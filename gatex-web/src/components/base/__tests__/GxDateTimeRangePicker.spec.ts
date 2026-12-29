@@ -47,13 +47,16 @@ const open = async () => {
 const day = (side: string, date: string) => $(`.date-time-side[data-side="${side}"] [data-date="${date}"]`)!
 const hour = (side: string, h: string) => $(`.date-time-side[data-side="${side}"] [data-hour="${h}"]`)!
 
-/** Flip the side's month back/forward until the wanted cell is drawn (its day may be in another month). */
+/** Flip the side's month back/forward until the wanted cell is drawn (its day may be in another month).
+ *  The check is scoped to the side: the other side's grid can already hold the same date (its month is
+ *  ahead), which must not stop this side from flipping to it. */
 async function reveal(side: string, selector: string) {
-  for (let i = 0; i < 24 && !$(selector); i++) {
+  const inSide = `.date-time-side[data-side="${side}"] ${selector}`
+  for (let i = 0; i < 24 && !$(inSide); i++) {
     $(`.date-time-side[data-side="${side}"] .date-time-nav-next`)!.click()
     await flush()
   }
-  for (let i = 0; i < 24 && !$(selector); i++) {
+  for (let i = 0; i < 24 && !$(inSide); i++) {
     $(`.date-time-side[data-side="${side}"] .date-time-nav-prev`)!.click()
     await flush()
   }

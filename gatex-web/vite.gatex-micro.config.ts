@@ -38,7 +38,7 @@ export default defineConfig(({ mode, command }) => {
   </head>
   <body>
     <div id="app"></div>
-    <script src="./${js}"></script>
+    <script src="./${js}" entry></script>
   </body>
 </html>
 `

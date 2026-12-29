@@ -91,15 +91,36 @@ func applyGatexEffectiveToState(st *service.GatexRequestSlotState, eff service.G
 	}
 }
 
+func applyGatexQoSBillingToState(st *service.GatexRequestSlotState, res service.GatexQoSAdmitResult) {
+	if st == nil {
+		return
+	}
+	switch res.Action {
+	case service.GatexQoSActionAdmitted, service.GatexQoSActionOverflowFallback:
+		active := !res.Degraded && res.Path != "passthrough" && res.Path != "unmanaged_passthrough" && res.Effective.QueueID > 0
+		mult := res.BillingMultiplier
+		if !active || mult <= 0 {
+			mult = 1.0
+		}
+		st.SetQoSBilling(res.Effective.QueueID, res.Effective.QueueCode, mult, active)
+	default:
+		st.SetQoSBilling(0, "", 1.0, false)
+	}
+}
+
 func gatexStage3PathStyle(path string, err error) (tone, pathTone, summaryPrefix string) {
 	if err != nil {
 		switch path {
 		case "rejected_queue_full":
 			return "err", "red", "队列已满拒载（429）"
+		case "rejected_fail_fast":
+			return "err", "red", "满额快速拒载（429）"
 		case "rejected_zero_capacity":
 			return "err", "red", "无健康容量拒载（503）"
-		case "rejected_l1_busy":
+		case "rejected_l1_busy", "rejected_l1_key_limit":
 			return "err", "red", "单 Key 并发达上限（429）"
+		case "rejected_l1_user_limit":
+			return "err", "red", "单用户并发达上限（429）"
 		case "rejected_busy":
 			return "err", "red", "并发繁忙拒载（429）"
 		case "rejected_timeout":
@@ -123,7 +144,7 @@ func gatexStage3PathStyle(path string, err error) (tone, pathTone, summaryPrefix
 		return "warn", "amber", "主池满载切备源"
 	case "fail_open_degraded":
 		return "warn", "amber", "Redis 异常降级直通"
-	case "shadow_would_wait", "shadow_queue_full", "shadow_zero_capacity", "shadow_key_would_block", "shadow_error":
+	case "shadow_would_wait", "shadow_queue_full", "shadow_fail_fast", "shadow_zero_capacity", "shadow_key_would_block", "shadow_user_would_block", "shadow_error":
 		return "warn", "amber", "观察模式命中阈值（未拦截）"
 	default:
 		return "ok", "green", "准入放行"
@@ -232,27 +253,28 @@ func recordGatexQoSTrace(ctx context.Context, res service.GatexQoSAdmitResult, e
 		summary = fmt.Sprintf("%s · 队列 %s", prefix, res.Effective.QueueCode)
 	}
 	st3 = &service.GatexTraceStage3{
-		DurationMs:      elapsedMs,
-		Tone:            tone,
-		Summary:         summary,
-		QueueID:         res.Effective.QueueID,
-		QueueCode:       res.Effective.QueueCode,
-		IsVIP:           res.Effective.IsVIP,
-		Mode:            mode,
-		Level:           res.Level,
-		Path:            path,
-		PathTone:        pathTone,
-		WaitMs:          res.WaitMs,
-		MaxWaitMs:       int64(res.MaxWaitSeconds) * 1000,
-		Rank:            res.Rank,
-		QueueUsed:       res.QueueUsed,
-		QueueMinSlots:   res.QueueMinSlots,
-		QueueMaxSlots:   res.QueueMaxSlots,
-		PoolUsed:        res.PoolUsed,
-		PoolCapacity:    res.PoolCapacity,
-		HardReserveNote: res.HardReserveNote,
-		OverflowPolicy:  res.OverflowPolicy,
-		RejectKind:      res.RejectKind,
+		DurationMs:        elapsedMs,
+		Tone:              tone,
+		Summary:           summary,
+		QueueID:           res.Effective.QueueID,
+		QueueCode:         res.Effective.QueueCode,
+		IsVIP:             res.Effective.IsVIP,
+		Mode:              mode,
+		Level:             res.Level,
+		Path:              path,
+		PathTone:          pathTone,
+		WaitMs:            res.WaitMs,
+		MaxWaitMs:         int64(res.MaxWaitSeconds) * 1000,
+		Rank:              res.Rank,
+		QueueUsed:         res.QueueUsed,
+		QueueMinSlots:     res.QueueMinSlots,
+		QueueMaxSlots:     res.QueueMaxSlots,
+		PoolUsed:          res.PoolUsed,
+		PoolCapacity:      res.PoolCapacity,
+		HardReserveNote:   res.HardReserveNote,
+		OverflowPolicy:    res.OverflowPolicy,
+		RejectKind:        res.RejectKind,
+		BillingMultiplier: res.BillingMultiplier,
 	}
 	col.SetStage3(st3)
 }
@@ -321,6 +343,7 @@ func gatexAcquireUserSlotWithWait(h *ConcurrencyHelper, c *gin.Context, userID i
 	}
 
 	applyGatexEffectiveToState(st, res.Effective)
+	applyGatexQoSBillingToState(st, res)
 
 	switch res.Action {
 	case service.GatexQoSActionLegacy:
@@ -376,6 +399,7 @@ func gatexTryAcquireUserSlot(ctx context.Context, userID, apiKeyID int64) (func(
 	}
 	st := service.GatexSlotStateFromContext(ctx)
 	applyGatexEffectiveToState(st, res.Effective)
+	applyGatexQoSBillingToState(st, res)
 
 	switch res.Action {
 	case service.GatexQoSActionLegacy:
@@ -510,6 +534,7 @@ func gatexTrySwitchCrossModelFallback(
 			}
 			st.SetLastFallbackQoSErr(nil)
 			applyGatexEffectiveToState(st, res.Effective)
+			applyGatexQoSBillingToState(st, res)
 			switch res.Action {
 			case service.GatexQoSActionAdmitted:
 				if userReleaseFunc != nil && *userReleaseFunc != nil {

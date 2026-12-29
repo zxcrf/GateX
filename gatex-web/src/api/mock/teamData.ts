@@ -11,16 +11,20 @@
 import { GROUPS, keyApps, keysOf, lockedKeys } from './userData'
 import { maskKey, NO_LATENCY, rankAnswer, rankQuery, rankShape, type MockRankDirectory, type MockRankRow } from './rankingData'
 import { pivotDirectory, rows as requestRows, wall as wallInstant } from './dashboardData'
-import { pivotAnswer, pivotQuery, pivotWindow } from './pivotData'
+import { pivotAnswer, pivotCut, pivotQuery, pivotWindow } from './pivotData'
 // Circular with rateData.ts (which reads members from here); both only call each other inside route handlers.
 import { mockRatePolicyOf } from './rateData'
 import { people, teams as seedTeams } from './seed'
 import { QUOTA_PLATFORMS, type MemberLimits, type PlatformQuota } from '../limits'
 import type { TeamKey } from '../teamKeys'
 import type {
+  ActiveKeyBrief,
   ApiKey,
+  BatchMemberOutcome,
+  BatchResult,
   CreateMemberResult,
   GrantResult,
+  GroupBrief,
   HeldBalance,
   LedgerRow,
   MemberKey,
@@ -28,8 +32,12 @@ import type {
   MemberRow,
   MemberStatus,
   MemberView,
+  MoveMissingGroup,
+  MovePrecheckItem,
+  MovePrecheckResult,
   PaginatedResponse,
   PersonInfo,
+  RolePolicy,
   RowFailure,
   TeamGroup,
   TeamNode,
@@ -236,8 +244,9 @@ function view(m: MMember): MemberView {
   const eff = m.status !== 'active' ? m.status : chainActive(t) && p.status === 'active' ? 'active' : 'disabled'
   const { deleted: _d, ...tn } = t
   void _d
+  const l = rowLimits(m.native_user_id)
   // dto.go: display_status is `removed` for a removed membership, else the effective status.
-  return { ...m, person: p, team: tn, effective_status: eff, display_status: m.status === 'removed' ? 'removed' : eff, balance: balances.get(m.native_user_id) ?? 0 }
+  return { ...m, person: p, team: tn, effective_status: eff, display_status: m.status === 'removed' ? 'removed' : eff, balance: balances.get(m.native_user_id) ?? 0, concurrency: l.concurrency, rpm_limit: l.rpm }
 }
 
 const isPlatformRow = (m: MMember) => m.team_id === 1 && m.role === 'team_admin'
@@ -921,6 +930,238 @@ export function teamRoutes(ctx: TeamCtx): Record<string, Handler> {
       if (body.direction !== 'grant' && body.direction !== 'reclaim') fail(400, 'GATEX_INVALID_REQUEST', 'Invalid request: direction')
       return movement(c, body, body.direction === 'grant' ? 'transfer' : 'reclaim', idOf(c, 'members'))
     },
+
+    /* ---- batch operations & member move ---- */
+    'POST /gatex/team/members/batch-move/precheck': (c, raw) => {
+      const a = ctx.actor(c)
+      if (!a.platform) fail(403, 'GATEX_PLATFORM_ONLY', 'platform administrator only')
+      const body = (raw ?? {}) as { member_ids?: unknown; target_team_id?: unknown; role_policy?: unknown }
+      const rawIds = Array.isArray(body.member_ids) ? body.member_ids.map(Number) : []
+      const ids = Array.from(new Set(rawIds.filter((x) => Number.isInteger(x) && x > 0)))
+      if (ids.length === 0 || ids.length > 50) fail(400, 'GATEX_INVALID_INPUT', 'invalid member_ids')
+      const targetId = Number(body.target_team_id)
+      const target = team(targetId)
+      const policy = (body.role_policy ? String(body.role_policy) : 'keep') as RolePolicy
+      const targetGroupIds = target ? grants.filter((g) => g.team_id === target.id).map((g) => g.group_id) : []
+      const targetGroupSet = new Set(targetGroupIds)
+      const targetGroups: GroupBrief[] = targetGroupIds.map((gid) => ({ id: gid, name: GROUPS.find((g) => g.id === gid)?.name ?? `#${gid}` }))
+      const targetBlock = !target ? 'target_team_not_found' : target.kind === 'root' ? 'target_team_root' : !chainActive(target) ? 'target_team_disabled' : ''
+
+      let passCount = 0
+      let blockCount = 0
+      const items: MovePrecheckItem[] = ids.map((id) => {
+        const m = memberById(id)
+        if (!m || m.purged) {
+          blockCount++
+          return { member_id: id, email: '', display_name: '', current_team_name: '', current_team_code: '', current_role: 'team_member', next_role: 'team_member', status: 'removed', balance: 0, active_keys: [], ok: false, block_code: 'member_not_found', missing_groups: [] }
+        }
+        const t = teams.find((x) => x.id === m.team_id)!
+        const p = person(m.gatex_user_id)
+        const activeKeys: ActiveKeyBrief[] = keysOf(m.id).filter((k) => k.status === 'active').map((k) => ({
+          id: k.id, name: k.name, group_id: k.group_id, group_name: GROUPS.find((g) => g.id === k.group_id)?.name ?? ''
+        }))
+        const nextRole: MemberRole = policy === 'keep' ? m.role : policy
+        let blockCode = targetBlock
+        let missing: MoveMissingGroup[] = []
+        if (!blockCode && a.memberId === m.id) blockCode = 'self_target'
+        else if (!blockCode && t.kind === 'root') blockCode = 'root_member'
+        else if (!blockCode && m.status === 'removed') blockCode = 'member_removed'
+        else if (!blockCode && target && m.team_id === target.id) blockCode = 'same_team'
+        else if (!blockCode && target) {
+          const existing = members.find((x) => !x.purged && x.team_id === target.id && x.gatex_user_id === m.gatex_user_id && x.id !== m.id)
+          if (existing) blockCode = existing.status === 'removed' ? 'removed_record_exists' : 'already_member'
+        }
+        if (!blockCode) {
+          const byGrp = new Map<number, MoveMissingGroup>()
+          for (const k of activeKeys) {
+            if (k.group_id && !targetGroupSet.has(k.group_id)) {
+              let entry = byGrp.get(k.group_id)
+              if (!entry) byGrp.set(k.group_id, (entry = { group_id: k.group_id, group_name: k.group_name || `#${k.group_id}`, key_names: [] }))
+              entry.key_names.push(k.name)
+            }
+          }
+          if (byGrp.size > 0) {
+            blockCode = 'missing_groups'
+            missing = Array.from(byGrp.values())
+          }
+        }
+        const ok = !blockCode
+        if (ok) passCount++
+        else blockCount++
+        return {
+          member_id: m.id, email: p.email, display_name: p.display_name,
+          current_team_name: t.name, current_team_code: t.code,
+          current_role: m.role, next_role: nextRole, status: m.status,
+          balance: balances.get(m.native_user_id) ?? 0, active_keys: activeKeys,
+          ok, ...(blockCode ? { block_code: blockCode } : {}), missing_groups: missing
+        }
+      })
+      const emptyTeam: TeamNode = target
+        ? (() => { const { deleted: _d, ...tn } = target; void _d; return tn })()
+        : { id: 0, code: '', name: '', parent_id: null, kind: 'business', status: 'disabled', path: '', depth: 0, created_at: NOW(), updated_at: NOW() }
+      return { target_team: emptyTeam, target_groups: targetGroups, items, pass_count: passCount, block_count: blockCount } satisfies MovePrecheckResult
+    },
+    'POST /gatex/team/members/:id/move': (c, raw) => {
+      const a = ctx.actor(c)
+      if (!a.platform) fail(403, 'GATEX_PLATFORM_ONLY', 'platform administrator only')
+      const m = memberById(idOf(c, 'members'))
+      if (!m || m.purged) fail(404, 'GATEX_NOT_FOUND', 'not found')
+      const body = (raw ?? {}) as { target_team_id?: unknown; role_policy?: unknown }
+      const target = team(Number(body.target_team_id))
+      if (!target) fail(409, 'GATEX_TEAM_DELETED', 'team deleted')
+      if (target.kind === 'root') fail(403, 'GATEX_ROOT_IMMUTABLE', 'root immutable')
+      if (!chainActive(target)) fail(409, 'GATEX_TEAM_DISABLED', 'team disabled')
+      const policy = (body.role_policy ? String(body.role_policy) : 'keep') as RolePolicy
+      m.team_id = target.id
+      if (policy !== 'keep') m.role = policy
+      m.updated_at = NOW()
+      return view(m)
+    },
+    'POST /gatex/team/members/batch-move': (c, raw) => {
+      const a = ctx.actor(c)
+      if (!a.platform) fail(403, 'GATEX_PLATFORM_ONLY', 'platform administrator only')
+      const body = (raw ?? {}) as { member_ids?: unknown; target_team_id?: unknown; role_policy?: unknown }
+      const ids = Array.from(new Set((Array.isArray(body.member_ids) ? body.member_ids.map(Number) : []).filter((x) => x > 0)))
+      const target = team(Number(body.target_team_id))
+      if (!target) fail(409, 'GATEX_TEAM_DELETED', 'team deleted')
+      if (target.kind === 'root') fail(403, 'GATEX_ROOT_IMMUTABLE', 'root immutable')
+      if (!chainActive(target)) fail(409, 'GATEX_TEAM_DISABLED', 'team disabled')
+      const policy = (body.role_policy ? String(body.role_policy) : 'keep') as RolePolicy
+      const targetGroupSet = new Set(grants.filter((g) => g.team_id === target.id).map((g) => g.group_id))
+      const out: BatchResult = { succeeded: [], skipped: [], failed: [] }
+      for (const id of ids) {
+        const m = memberById(id)
+        if (!m || m.purged) { out.failed.push({ member_id: id, email: '', display_name: '', status: 'failed', code: 'member_not_found' }); continue }
+        const p = person(m.gatex_user_id)
+        const srcTeam = teams.find((x) => x.id === m.team_id)!
+        const base: BatchMemberOutcome = { member_id: m.id, email: p.email, display_name: p.display_name, status: 'failed', code: '', before: srcTeam.name }
+        const activeKeys = keysOf(m.id).filter((k) => k.status === 'active')
+        const missingNames = Array.from(new Set(activeKeys.filter((k) => k.group_id && !targetGroupSet.has(k.group_id)).map((k) => GROUPS.find((g) => g.id === k.group_id)?.name ?? `#${k.group_id}`)))
+        const existing = members.find((x) => !x.purged && x.team_id === target.id && x.gatex_user_id === m.gatex_user_id && x.id !== m.id)
+        if (m.team_id === target.id) { base.code = 'same_team'; out.failed.push(base); continue }
+        if (existing) { base.code = existing.status === 'removed' ? 'removed_record_exists' : 'already_member'; out.failed.push(base); continue }
+        if (missingNames.length > 0) { base.code = 'missing_groups'; base.detail = missingNames.join(', '); out.failed.push(base); continue }
+        m.team_id = target.id
+        if (policy !== 'keep') m.role = policy
+        m.updated_at = NOW()
+        base.status = 'ok'; base.code = 'moved'; base.after = target.name
+        out.succeeded.push(base)
+      }
+      return out
+    },
+    'POST /gatex/admin/members/batch-mint': (c, raw) => {
+      const a = ctx.actor(c)
+      if (!a.platform) fail(403, 'GATEX_PLATFORM_ONLY', 'platform administrator only')
+      const body = (raw ?? {}) as { member_ids?: unknown; amount?: unknown; notes?: unknown }
+      const ids = Array.from(new Set((Array.isArray(body.member_ids) ? body.member_ids.map(Number) : []).filter((x) => x > 0)))
+      const amount = Number(body.amount)
+      const notes = String(body.notes ?? '').trim()
+      if (!(amount > 0) || !notes) fail(400, 'GATEX_INVALID_INPUT', 'invalid input')
+      const out: BatchResult = { succeeded: [], skipped: [], failed: [] }
+      for (const id of ids) {
+        const m = memberById(id)
+        if (!m || m.purged) { out.failed.push({ member_id: id, email: '', display_name: '', status: 'failed', code: 'member_not_found' }); continue }
+        const p = person(m.gatex_user_id)
+        const before = balances.get(m.native_user_id) ?? 0
+        if (m.status === 'disabled') { out.skipped.push({ member_id: m.id, email: p.email, display_name: p.display_name, status: 'skipped', code: 'member_disabled', before: before.toFixed(4), after: before.toFixed(4) }); continue }
+        if (m.status === 'removed') { out.failed.push({ member_id: m.id, email: p.email, display_name: p.display_name, status: 'failed', code: 'member_removed' }); continue }
+        const after = +(before + amount).toFixed(8)
+        balances.set(m.native_user_id, after)
+        ledger.push({ id: seq.ledger++, kind: 'mint', amount, notes, created_at: NOW(), actor_member_id: a.memberId || null, from: null, to: m.native_user_id, actor_external: false, from_external: false, to_external: false, actorNative: a.nativeId, sig: `batch-mint|${m.id}|${amount}|${notes}` })
+        out.succeeded.push({ member_id: m.id, email: p.email, display_name: p.display_name, status: 'ok', code: 'minted', before: before.toFixed(4), after: after.toFixed(4) })
+      }
+      return out
+    },
+    'POST /gatex/team/members/batch-transfer': (c, raw) => {
+      const a = ctx.actor(c)
+      const { scope } = admin(c)
+      const body = (raw ?? {}) as { member_ids?: unknown; amount?: unknown; notes?: unknown }
+      const ids = Array.from(new Set((Array.isArray(body.member_ids) ? body.member_ids.map(Number) : []).filter((x) => x > 0)))
+      const amount = Number(body.amount)
+      const notes = String(body.notes ?? '').trim()
+      if (!(amount > 0) || !notes) fail(400, 'GATEX_INVALID_INPUT', 'invalid input')
+      const eligible = ids.map(memberById).filter((m): m is MMember => !!m && !m.purged && inScope(scope, teams.find((x) => x.id === m.team_id)?.path ?? '') && m.status === 'active' && m.id !== a.memberId)
+      const ownBal = balances.get(a.nativeId) ?? 0
+      const required = +(amount * eligible.length).toFixed(8)
+      if (ownBal < required) fail(409, 'GATEX_INSUFFICIENT_BALANCE', 'insufficient balance')
+      const out: BatchResult = { succeeded: [], skipped: [], failed: [] }
+      for (const id of ids) {
+        const m = memberById(id)
+        if (!m || m.purged || !inScope(scope, teams.find((x) => x.id === m.team_id)?.path ?? '')) { out.failed.push({ member_id: id, email: '', display_name: '', status: 'failed', code: 'member_not_found' }); continue }
+        const p = person(m.gatex_user_id)
+        const before = balances.get(m.native_user_id) ?? 0
+        if (m.id === a.memberId || m.native_user_id === a.nativeId) { out.failed.push({ member_id: m.id, email: p.email, display_name: p.display_name, status: 'failed', code: 'self_target' }); continue }
+        if (m.status === 'disabled') { out.skipped.push({ member_id: m.id, email: p.email, display_name: p.display_name, status: 'skipped', code: 'member_disabled', before: before.toFixed(4), after: before.toFixed(4) }); continue }
+        if (m.status === 'removed') { out.failed.push({ member_id: m.id, email: p.email, display_name: p.display_name, status: 'failed', code: 'member_removed' }); continue }
+        const after = +(before + amount).toFixed(8)
+        balances.set(a.nativeId, +((balances.get(a.nativeId) ?? 0) - amount).toFixed(8))
+        balances.set(m.native_user_id, after)
+        ledger.push({ id: seq.ledger++, kind: 'transfer', amount, notes, created_at: NOW(), actor_member_id: a.memberId || null, from: a.nativeId, to: m.native_user_id, actor_external: false, from_external: false, to_external: false, actorNative: a.nativeId, sig: `batch-tr|${m.id}|${amount}|${notes}` })
+        out.succeeded.push({ member_id: m.id, email: p.email, display_name: p.display_name, status: 'ok', code: 'transferred', before: before.toFixed(4), after: after.toFixed(4) })
+      }
+      return out
+    },
+    'POST /gatex/team/members/batch-limits': (c, raw) => {
+      const a = ctx.actor(c)
+      const { scope } = admin(c)
+      const body = (raw ?? {}) as { member_ids?: unknown; concurrency?: number; rpm_limit?: number }
+      const ids = Array.from(new Set((Array.isArray(body.member_ids) ? body.member_ids.map(Number) : []).filter((x) => x > 0)))
+      if (body.concurrency === undefined && body.rpm_limit === undefined) fail(400, 'GATEX_INVALID_INPUT', 'provide concurrency or rpm_limit')
+      const fmtLim = (v: number) => (v > 0 ? String(v) : 'unlimited')
+      const out: BatchResult = { succeeded: [], skipped: [], failed: [] }
+      for (const id of ids) {
+        const m = memberById(id)
+        if (!m || m.purged || !inScope(scope, teams.find((x) => x.id === m.team_id)?.path ?? '')) { out.failed.push({ member_id: id, email: '', display_name: '', status: 'failed', code: 'member_not_found' }); continue }
+        const p = person(m.gatex_user_id)
+        const lim = rowLimits(m.native_user_id)
+        const before = `${fmtLim(lim.concurrency)} / ${fmtLim(lim.rpm)}`
+        if (m.id === a.memberId) { out.failed.push({ member_id: m.id, email: p.email, display_name: p.display_name, status: 'failed', code: 'self_target' }); continue }
+        if (m.status === 'removed') { out.failed.push({ member_id: m.id, email: p.email, display_name: p.display_name, status: 'failed', code: 'member_removed' }); continue }
+        const sameC = body.concurrency === undefined || lim.concurrency === body.concurrency
+        const sameR = body.rpm_limit === undefined || lim.rpm === body.rpm_limit
+        if (sameC && sameR) { out.skipped.push({ member_id: m.id, email: p.email, display_name: p.display_name, status: 'skipped', code: 'no_change', before, after: before }); continue }
+        if (body.concurrency !== undefined) lim.concurrency = body.concurrency
+        if (body.rpm_limit !== undefined) lim.rpm = body.rpm_limit
+        const after = `${fmtLim(lim.concurrency)} / ${fmtLim(lim.rpm)}`
+        out.succeeded.push({ member_id: m.id, email: p.email, display_name: p.display_name, status: 'ok', code: 'limits_updated', before, after })
+      }
+      return out
+    },
+    'POST /gatex/team/members/batch-status': (c, raw) => {
+      const a = ctx.actor(c)
+      const { scope } = admin(c)
+      const body = (raw ?? {}) as { member_ids?: unknown; status?: unknown }
+      const next = body.status === 'active' || body.status === 'disabled' ? body.status : fail(400, 'GATEX_INVALID_INPUT', 'invalid status')
+      const ids = Array.from(new Set((Array.isArray(body.member_ids) ? body.member_ids.map(Number) : []).filter((x) => x > 0)))
+      const out: BatchResult = { succeeded: [], skipped: [], failed: [] }
+      for (const id of ids) {
+        const m = memberById(id)
+        if (!m || m.purged || !inScope(scope, teams.find((x) => x.id === m.team_id)?.path ?? '')) { out.failed.push({ member_id: id, email: '', display_name: '', status: 'failed', code: 'member_not_found' }); continue }
+        const p = person(m.gatex_user_id)
+        if (m.id === a.memberId) { out.failed.push({ member_id: m.id, email: p.email, display_name: p.display_name, status: 'failed', code: 'self_target' }); continue }
+        if (m.status === 'removed') { out.failed.push({ member_id: m.id, email: p.email, display_name: p.display_name, status: 'failed', code: 'member_removed' }); continue }
+        if (m.status === next) { out.skipped.push({ member_id: m.id, email: p.email, display_name: p.display_name, status: 'skipped', code: 'already_in_status', before: m.status, after: m.status }); continue }
+        const before = m.status
+        m.status = next
+        m.updated_at = NOW()
+        out.succeeded.push({ member_id: m.id, email: p.email, display_name: p.display_name, status: 'ok', code: 'status_updated', before, after: next })
+      }
+      return out
+    },
+    'POST /gatex/team/members/active-keys': (c, raw) => {
+      const { scope } = admin(c)
+      const body = (raw ?? {}) as { member_ids?: unknown }
+      const ids = Array.from(new Set((Array.isArray(body.member_ids) ? body.member_ids.map(Number) : []).filter((x) => x > 0)))
+      const out: Record<string, ActiveKeyBrief[]> = {}
+      for (const id of ids) {
+        const m = memberById(id)
+        if (!m || m.purged || !inScope(scope, teams.find((x) => x.id === m.team_id)?.path ?? '')) continue
+        out[String(id)] = keysOf(m.id).filter((k) => k.status === 'active').map((k) => ({
+          id: k.id, name: k.name, group_id: k.group_id, group_name: GROUPS.find((g) => g.id === k.group_id)?.name ?? ''
+        }))
+      }
+      return out
+    },
     'GET /gatex/team/members/:id/transfers': (c) => {
       const { a, m } = scopedMember(c, idOf(c, 'members'))
       const { scope } = admin(c)
@@ -1108,13 +1349,14 @@ export function teamRoutes(ctx: TeamCtx): Record<string, Handler> {
       const sub = ['1', 'true'].includes(String(q(c).subtree))
       const w = pivotWindow(q(c), fail, wallInstant)
       const qy = pivotQuery(q(c), fail)
+      const cut = pivotCut(w, Date.now(), fail)
       const inScope = (native: number): boolean => {
         const m = members.find((x) => x.native_user_id === native)
         const mt = m && teams.find((x) => x.id === m.team_id)
         return !!m && !!mt && (sub ? mt.path.startsWith(t.path) : mt.id === t.id) && (a.platform || !isUpstreamAdmin(m))
       }
       const mine = (from: number, to: number) => requestRows(from, to, w.zone).filter((r) => inScope(r.user))
-      return pivotAnswer(mine(w.start, w.end), mine(w.prevStart, w.prevEnd), qy, pivotDirectory(rankDirectory()), w)
+      return pivotAnswer(mine(w.start, cut.effectiveEnd), mine(w.prevStart, cut.prevEffectiveEnd), qy, pivotDirectory(rankDirectory()), w, cut)
     },
     'GET /gatex/team/teams/:id/usage/ranking': (c) => {
       // (the scope and the range first, as the server: a team admin's bad query is a 403 / 404 before a 400)

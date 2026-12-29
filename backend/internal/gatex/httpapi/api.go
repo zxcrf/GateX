@@ -114,6 +114,11 @@ type Deps struct {
 	// setting is off; the routes are then not mounted and the team context
 	// reports higress_import false.
 	HigressImport HigressImport
+	// ExternalSync backs POST /api/v1/external-sync (upstream gateway account
+	// and encrypted API key push sync). Optional: nil returns 404 SYNC_DISABLED.
+	ExternalSync ExternalSync
+	// ExternalSyncLimit optionally rate-limits POST /api/v1/external-sync.
+	ExternalSyncLimit gin.HandlerFunc
 	// SystemSettings backs GET/PATCH /admin/settings. Optional: without it the
 	// routes are not mounted.
 	SystemSettings SystemSettings
@@ -157,9 +162,15 @@ type Deps struct {
 	AIStack *aistack.Client
 	// CallTrace manages per-request call traces and sampling settings. Optional.
 	CallTrace *calltrace.Service
+	// CanonicalizeSettings backs GET/PUT /admin/canonicalize-tool-args. Optional.
+	CanonicalizeSettings CanonicalizeSettings
 	// Live is the deployment's in-flight requests. Optional: without it
 	// /admin/dashboard/live is not mounted.
 	Live LiveSource
+	// Jobs is the platform job queue's operation surface (gatex/jobs). Optional:
+	// without it the /admin/jobs routes are not mounted; a queue that is wired
+	// but switched off answers 503.
+	Jobs Jobs
 }
 
 // API registers the GateX routes.
@@ -257,6 +268,10 @@ func (a *API) Register(r gin.IRouter) {
 	mgr.GET("/teams/:id/usage/models", a.d.Heavy, a.usageModels)
 	mgr.GET("/teams/:id/usage/ranking", a.d.Heavy, a.teamRanking)
 	mgr.GET("/teams/:id/usage/pivot", a.d.Heavy, a.teamPivot)
+	mgr.GET("/teams/:id/usage/business/summary", a.d.Heavy, a.teamBusinessSummary)
+	mgr.GET("/teams/:id/usage/business/activity", a.d.Heavy, a.teamBusinessActivity)
+	mgr.GET("/teams/:id/usage/business/rankings", a.d.Heavy, a.teamBusinessRankings)
+	mgr.GET("/teams/:id/usage/business/pivot", a.d.Heavy, a.teamBusinessPivot)
 	mgr.GET("/teams/:id/usage-records", a.d.Heavy, a.usageRecords)
 	mgr.GET("/teams/:id/usage-records/summary", a.d.Heavy, a.usageRecordsSummary)
 	mgr.GET("/usage-records/:id", a.usageRecord)
@@ -264,11 +279,18 @@ func (a *API) Register(r gin.IRouter) {
 	mgr.GET("/teams/:id/keys", a.teamKeys)
 	mgr.PATCH("/keys/:id", a.patchKey)
 	mgr.GET("/teams/:id/limits", a.teamLimits)
+	mgr.POST("/members/batch-move/precheck", a.precheckMoveMembers)
+	mgr.POST("/members/batch-move", a.batchMoveMembers)
+	mgr.POST("/members/batch-transfer", a.batchTransferMembers)
+	mgr.POST("/members/batch-limits", a.batchLimitsMembers)
+	mgr.POST("/members/batch-status", a.batchStatusMembers)
+	mgr.POST("/members/active-keys", a.membersActiveKeys)
 	mgr.GET("/members/:id/limits", a.memberLimits)
 	mgr.PATCH("/members/:id/limits", a.patchMemberLimits)
 	mgr.POST("/members/:id/limits/reset-quota", a.resetMemberQuota)
 	mgr.GET("/members/:id", a.getMember)
 	mgr.PATCH("/members/:id", a.patchMember)
+	mgr.POST("/members/:id/move", a.moveMember)
 	mgr.DELETE("/members/:id", a.removeMember)
 	mgr.POST("/members/:id/force-logout", a.forceLogoutMember)
 	mgr.GET("/members/:id/keys", a.memberKeys)
@@ -295,6 +317,7 @@ func (a *API) Register(r gin.IRouter) {
 	ad.POST("/users/:id/reset-password", a.resetPassword)
 	ad.POST("/users/:id/force-logout", a.forceLogoutUser)
 	ad.POST("/members/:id/mint", a.mint)
+	ad.POST("/members/batch-mint", a.batchMintMembers)
 	ad.POST("/members/:id/keys", a.importKey)
 	ad.POST("/members/:id/deduct", a.deduct)
 	ad.POST("/members/:id/contain", a.contain)
@@ -372,6 +395,13 @@ func (a *API) Register(r gin.IRouter) {
 	ad.GET("/dashboard/error-summary", a.d.Heavy, a.errorSummary)
 	ad.GET("/dashboard/ranking", a.d.Heavy, a.dashboardRanking)
 	ad.GET("/dashboard/pivot", a.d.Heavy, a.dashboardPivot)
+	// Business usage board (docs/gatex/design/business-token-board.md): the
+	// platform answers are cached under the "biz:" prefix (dropped when a key's
+	// application name changes, see InvalidateKeyAppCache).
+	ad.GET("/dashboard/business/summary", a.d.Heavy, a.businessSummary)
+	ad.GET("/dashboard/business/activity", a.d.Heavy, a.businessActivity)
+	ad.GET("/dashboard/business/rankings", a.d.Heavy, a.businessRankings)
+	ad.GET("/dashboard/business/pivot", a.d.Heavy, a.businessPivot)
 	ad.GET("/dashboard/users/:user_id/performance", a.d.Heavy, a.userPerformance)
 	if a.d.Live != nil {
 		// Not Heavy: a few minutes of rows and a Redis read, polled by the pages.
@@ -384,4 +414,7 @@ func (a *API) Register(r gin.IRouter) {
 	a.registerRouting(ad)
 	a.registerQoS(ad, mgr)
 	a.registerCallTrace(ad, mgr)
+	a.registerCanonicalize(ad)
+	a.registerExternalSync(r)
+	a.registerJobs(ad)
 }

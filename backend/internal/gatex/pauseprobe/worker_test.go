@@ -723,3 +723,51 @@ func TestStoreLock(t *testing.T) {
 		t.Fatal("the lock was not released")
 	}
 }
+
+func TestWorkerProbesOpenAI403CooldownAfter30s(t *testing.T) {
+	r := newRig(t)
+	a := active(50)
+	a.Platform = service.PlatformOpenAI
+	until := r.base.Add(5 * time.Minute)
+	reason := service.GatexOpenAI403CooldownReasonPrefix + "1/3): Access forbidden (403): temporary edge rejection"
+	a.TempUnschedulableUntil = &until
+	a.TempUnschedulableReason = reason
+	r.add(a, Candidate{Requested: "deepseek-v4.1-flash-1214", Upstream: "deepseek-v4.1-flash-1214"})
+
+	// First probe fails: pause must remain intact.
+	r.tester.ok = func(int64) bool { return false }
+	w := r.worker()
+	r.tick(t, w, 0) // records FirstSeen
+	if got := r.tester.Calls(); len(got) != 0 {
+		t.Fatalf("probed too early: %v", got)
+	}
+	r.tick(t, w, FirstProbeAfter)
+	if got := r.tester.Calls(); len(got) != 1 || got[0] != "50:deepseek-v4.1-flash-1214" {
+		t.Fatalf("probes after 30s = %v", got)
+	}
+	if got := r.clearer.Calls(); len(got) != 0 {
+		t.Fatalf("failed probe must not clear pause: %v", got)
+	}
+	r.db.mu.Lock()
+	stillUntil := r.db.accounts[50].TempUnschedulableUntil
+	r.db.mu.Unlock()
+	if stillUntil == nil || !stillUntil.Equal(until) {
+		t.Fatalf("failed probe altered pause deadline: %v, want %v", stillUntil, until)
+	}
+
+	// Next probe after RetryAfter succeeds: pause is cleared.
+	r.tester.ok = func(int64) bool { return true }
+	r.tick(t, w, FirstProbeAfter+RetryAfter)
+	if got := r.tester.Calls(); len(got) != 2 {
+		t.Fatalf("expected second probe, got %v", got)
+	}
+	if got := r.clearer.Calls(); len(got) != 1 || got[0] != "temp:50" {
+		t.Fatalf("clears = %v, want [temp:50]", got)
+	}
+	r.db.mu.Lock()
+	clearedUntil := r.db.accounts[50].TempUnschedulableUntil
+	r.db.mu.Unlock()
+	if clearedUntil != nil {
+		t.Fatalf("pause was not cleared on success: %v", clearedUntil)
+	}
+}

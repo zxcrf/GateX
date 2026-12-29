@@ -103,6 +103,7 @@
 | `es.proxy_url` | 空 | 只有这里配了才走代理；环境变量 `HTTP(S)_PROXY` 一律不用 |
 | `es.manage_template` | `true` | 关闭后 GateX 不写索引模板，映射由运维负责（正文字段不能被索引，`@timestamp` 必须是日期类型） |
 | `es.number_of_replicas` | 不设 | 写进索引模板的副本数，0 到 10。不设时模板不带这个设置，用 ES 的默认值 1。单节点 ES 设 `0`。`manage_template` 关闭时无效 |
+| `es.number_of_shards` | 不设 | 写进索引模板的主分片数，1 到 64。不设时模板不带这个设置，用 ES 的默认值 1。按月建索引，一个月的量放进一个主分片会远超 ES 建议的单分片大小（几十 GB），量大时按「每月总量 ÷ 30～50 GB」估算，并取数据节点数的整数倍。只对写入模板之后新建的索引生效。`manage_template` 关闭时无效 |
 | `index_pattern` | `gatex-body-log-{yyyy.mm}` | 按月索引：小写前缀（以 `-` 结尾）加 `{yyyy.mm}`，月份取文档 `@timestamp` 的 UTC 月份。没设过这一项的部署，升级后新文档写进新名字，旧默认名 `sub2api-gateway-body-log-*` 里的文档仍然能在调用明细里查看，也按「日志清理」的保留期删除，但不再写入；显式设置了这一项（哪怕设成旧名）就只用设置的名字 |
 | `queue_size` | `2048` | 待写队列长度，满了丢新文档 |
 | `max_request_bytes` | `20971520`（20 MB） | 请求正文保留上限，与 AIStack 的 `gateway.body_log.max_entry_mb: 20` 一致。硬上限 32 MB，配得更大按 32 MB |

@@ -117,7 +117,13 @@ func ApplyMigrations(ctx context.Context, db *sql.DB) error {
 	if db == nil {
 		return errors.New("nil sql db")
 	}
-	return applyMigrationsFS(ctx, db, migrations.FS)
+	// GATEX-HOOK: River OSS 队列迁移复用同一 advisory lock 临界区，需要第 2 条连接；
+	// 单连接池会在这里永久阻塞，先快速失败（细节见 migrations_runner_river.go）。
+	if err := ensureRiverMigrationConnectionBudget(db); err != nil {
+		return err
+	}
+	// GATEX-HOOK: 嵌入 SQL 迁移全部执行完成后，再串行执行 River 迁移。
+	return applyMigrationsFSWithPostHook(ctx, db, migrations.FS, applyRiverMigrations)
 }
 
 // applyMigrationsFS 是迁移执行的核心实现。
@@ -139,6 +145,15 @@ func ApplyMigrations(ctx context.Context, db *sql.DB) error {
 //   - db: 数据库连接
 //   - fsys: 包含迁移文件的文件系统（通常是 embed.FS）
 func applyMigrationsFS(ctx context.Context, db *sql.DB, fsys fs.FS) error {
+	// GATEX-HOOK: 保持「纯 SQL 迁移」语义（既有 sqlmock 单测依赖该入口），
+	// River 迁移钩子仅由 ApplyMigrations 挂入。
+	return applyMigrationsFSWithPostHook(ctx, db, fsys, nil)
+}
+
+// GATEX-HOOK: 新增 applyMigrationsFSWithPostHook —— applyMigrationsFS 的核心实现加上一个
+// 可选 postHook。postHook 在 advisory lock 仍被持有、所有嵌入 .sql 迁移执行完毕之后调用，
+// 让 River 迁移与 GateX 自身迁移共享同一个串行临界区（多副本启动安全）。
+func applyMigrationsFSWithPostHook(ctx context.Context, db *sql.DB, fsys fs.FS, postHook func(context.Context, *sql.DB) error) error {
 	if db == nil {
 		return errors.New("nil sql db")
 	}
@@ -279,6 +294,12 @@ func applyMigrationsFS(ctx context.Context, db *sql.DB, fsys fs.FS) error {
 		if err := tx.Commit(); err != nil {
 			_ = tx.Rollback()
 			return fmt.Errorf("commit migration %s: %w", name, err)
+		}
+	}
+
+	if postHook != nil {
+		if err := postHook(ctx, db); err != nil {
+			return err
 		}
 	}
 

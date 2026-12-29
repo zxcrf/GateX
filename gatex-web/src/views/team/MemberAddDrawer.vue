@@ -1,13 +1,13 @@
 <template>
-  <GxDrawer :show="show" :title="t('team.members.addTitle')" size="md" :close-on-click-outside="false" @close="requestClose">
+  <GxDrawer :show="show" :title="person ? t('platform.users.joinTeamTitle', { name: person.email }) : t('team.members.addTitle')" size="md" :close-on-click-outside="false" @close="requestClose">
     <form id="member-add-form" novalidate @submit.prevent="submit">
       <div class="gx-form-item">
         <label for="member-team" class="gx-form-label"><span class="mr-1 text-danger-500" aria-hidden="true">*</span>{{ t('team.members.team') }}</label>
         <TeamPicker id="member-team" v-model="teamId" :teams="teams" :disabled-ids="disabledIds" :aria-label="t('team.members.team')" :error="!!errors.team" />
         <p v-if="errors.team" class="gx-form-error">{{ errors.team }}</p>
       </div>
-      <GxInput id="member-email" v-model="email" class="gx-form-item" type="email" :label="t('team.members.email')" :error="errors.email" required maxlength="254" autocomplete="off" />
-      <GxInput id="member-name" v-model="displayName" class="gx-form-item" :label="t('team.members.name')" :error="errors.name" maxlength="100" autocomplete="off" />
+      <GxInput id="member-email" v-model="email" class="gx-form-item" type="email" :label="t('team.members.email')" :error="errors.email" required maxlength="254" autocomplete="off" :readonly="!!person" />
+      <GxInput v-if="!person" id="member-name" v-model="displayName" class="gx-form-item" :label="t('team.members.name')" :error="errors.name" maxlength="100" autocomplete="off" />
       <div class="gx-form-item">
         <label for="member-role" class="gx-form-label">{{ t('team.members.role') }}</label>
         <GxSelect id="member-role" :aria-label="t('team.members.role')" :model-value="role" :options="roleOptions" :searchable="false" @update:model-value="(v) => (role = v as MemberRole)" />
@@ -30,7 +30,16 @@ import type { CreateMemberResult, MemberRole, TeamNode } from '@/api/types'
 import { GxButton, GxDrawer, GxInput, GxSelect } from '@/components/base'
 import { TeamPicker } from '@/components/house'
 
-const props = defineProps<{ show: boolean; teams: TeamNode[]; defaultTeamId: number | null }>()
+const props = defineProps<{
+  show: boolean
+  teams: TeamNode[]
+  defaultTeamId: number | null
+  /**
+   * 用户管理 → 成员关系 → 加入团队: an existing person joins another team. The e-mail is fixed, the name is
+   * the person's own (not asked), and the teams where the person already has a live membership are disabled.
+   */
+  person?: { email: string; takenTeamIds: number[] } | null
+}>()
 const emit = defineEmits<{
   (e: 'close'): void
   /** The member was added (also on 202). `result.temp_password` is present once for a new person. */
@@ -39,7 +48,7 @@ const emit = defineEmits<{
 const { t } = useI18n()
 
 /** A disabled team cannot take members (409 GATEX_TEAM_DISABLED). */
-const disabledIds = computed(() => props.teams.filter((x) => x.status !== 'active').map((x) => x.id))
+const disabledIds = computed(() => [...props.teams.filter((x) => x.status !== 'active').map((x) => x.id), ...(props.person?.takenTeamIds ?? [])])
 const teamId = ref<number | null>(null)
 const email = ref('')
 const displayName = ref('')
@@ -58,10 +67,10 @@ watch(
     if (!open) return
     for (const k of Object.keys(errors)) delete errors[k]
     teamId.value = props.defaultTeamId
-    email.value = ''
+    email.value = props.person?.email ?? ''
     displayName.value = ''
     role.value = 'team_member'
-    setTimeout(() => document.getElementById('member-email')?.focus(), 0)
+    setTimeout(() => document.getElementById(props.person ? 'member-team' : 'member-email')?.focus(), 0)
   },
   { immediate: true }
 )

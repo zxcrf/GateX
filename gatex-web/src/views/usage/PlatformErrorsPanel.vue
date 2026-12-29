@@ -50,7 +50,7 @@
         <GxSelect :model-value="draft.group" :options="groupOptions" :placeholder="t('usageAll.filter.group')" :aria-label="t('usageAll.filter.group')" searchable="auto" clearable data-test="errors-group" @update:model-value="(v) => (draft.group = typeof v === 'number' ? v : null)" />
       </template>
       <template #field-view>
-        <GxSelect :model-value="draft.view || 'errors'" :options="viewOptions" :aria-label="t('usageAll.filter.view')" :searchable="false" data-test="errors-view" @update:model-value="(v) => (draft.view = v === 'excluded' || v === 'all' ? v : '')" />
+        <GxSelect :model-value="draft.view || 'all'" :options="viewOptions" :aria-label="t('usageAll.filter.view')" :searchable="false" data-test="errors-view" @update:model-value="(v) => (draft.view = v === 'errors' || v === 'excluded' ? v : '')" />
       </template>
     </FitFilterBar>
 
@@ -215,7 +215,7 @@ const list = useListPage({
           status_codes: f.status === null ? undefined : String(f.status),
           phase: f.phase || undefined,
           error_owner: f.owner || undefined,
-          view: f.view || 'errors',
+          view: f.view || 'all',
           sort_by: sort.by,
           sort_order: sort.order,
           page,
@@ -285,9 +285,9 @@ const statusOptions = computed(() => USUAL_CODES.map((c) => ({ value: c, label: 
 const phaseOptions = computed(() => OPS_PHASES.map((p) => ({ value: p, label: t(`ops.errors.phases.${p}`) })))
 const ownerOptions = computed(() => OPS_OWNERS.map((o) => ({ value: o, label: t(`ops.errors.owners.${o}`) })))
 const viewOptions = computed(() => [
+  { value: 'all', label: t('ops.errors.viewAll') },
   { value: 'errors', label: t('ops.errors.viewErrors') },
-  { value: 'excluded', label: t('ops.errors.viewExcluded') },
-  { value: 'all', label: t('ops.errors.viewAll') }
+  { value: 'excluded', label: t('ops.errors.viewExcluded') }
 ])
 const phaseText = (p: string): string => ((OPS_PHASES as readonly string[]).includes(p) ? t(`ops.errors.phases.${p}`) : p || '-')
 

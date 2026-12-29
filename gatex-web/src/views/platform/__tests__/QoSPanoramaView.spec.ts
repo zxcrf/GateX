@@ -51,8 +51,9 @@ describe('QoSPanoramaView', () => {
     expect($('[data-test=panorama-expand-providers]')).toBeNull()
 
     const kpiTitles = $$('[data-test=panorama-kpis] [data-test=stat-title]').map((el) => el.textContent!.trim())
-    expect(kpiTitles).toEqual(['上游物理并发（在途 / 上限）', '当前排队请求', '高负载 / 排队模型', '累计溢出 / 拒载'])
-    expect($$('[data-test=panorama-kpis] [data-test=stat-sub]')[3]!.textContent).toContain('忙拒')
+    expect(kpiTitles).toEqual(['上游物理并发（执行中 / 上限）', '当前排队请求', '高负载 / 排队模型', '今日切备源 / 拒载'])
+    expect($$('[data-test=panorama-kpis] [data-test=stat-sub]')[3]!.textContent).toContain('今日全集群累计')
+    expect($$('[data-test=panorama-kpis] [data-test=stat-sub]')[3]!.textContent).toContain('快拒/超限')
 
     expect($('[data-test=panorama-col-queues]')!.textContent).toContain('资源队列')
     expect($('[data-test=panorama-col-queues]')!.textContent).toContain('未接管')
@@ -75,10 +76,20 @@ describe('QoSPanoramaView', () => {
     expect($('[data-test=panorama-focus-pill]')!.textContent).toContain('实时在线服务')
     expect($('[data-test=panorama-detail]')).toBeNull()
 
-    // Open detail drawer from focus bar -> shows queue rules
+    // Open detail drawer from focus bar -> realtime (id=2) is fail_fast so wait-depth row is hidden and copy says 不排队
     click($('[data-test=panorama-open-detail]'))
     await waitFor(() => $('[data-test=panorama-detail-title]')?.textContent?.trim() === '实时在线服务')
     expect($('[data-test=panorama-detail]')!.textContent).toContain('队列运行规则')
+    expect($('[data-test=panorama-queue-wait-depth]')).toBeNull()
+    expect($('[data-test=panorama-detail]')!.textContent).toContain('不排队')
+    expect($('[data-test=panorama-queue-caps]')!.textContent).toContain('单用户')
+
+    // Close drawer, check batch queue (id=3, retry_pool) shows wait-depth rule
+    click($('[data-test=panorama-detail-close]'))
+    await waitFor(() => !$('[data-test=panorama-detail]'))
+    $('[data-test=panorama-queue-card-3]')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    await waitFor(() => $('[data-test=panorama-detail-title]')?.textContent?.trim() === '后台批处理')
+    expect($('[data-test=panorama-queue-wait-depth]')!.textContent).toContain('排队深度')
 
     // Close drawer, then open model detail via double-click
     click($('[data-test=panorama-detail-close]'))
@@ -167,5 +178,143 @@ describe('QoSPanoramaView', () => {
     await waitFor(() => !!$('[data-test=panorama-topology]'))
     expect($('[data-test=panorama-expand-models]')).toBeNull()
     expect($$('[data-test=panorama-col-models] [data-test^=panorama-model-card-]')).toHaveLength(21)
+  })
+
+  it('derives shared-provider oversubscription warnings and badges in panoramaModel', async () => {
+    const { buildPanoramaData } = await import('../qos/panoramaModel')
+    const built = buildPanoramaData({
+      metrics: [
+        {
+          model_id: 1,
+          model_code: 'm-a',
+          effective_cm: 8,
+          raw_cm: 10,
+          passthrough: false,
+          debounce_pending: false,
+          effective_mode: 'enforce',
+          qos_override_enabled: false,
+          inflight_total: 2,
+          waiting_total: 0,
+          cm_changes_total: 0,
+          queues: [
+            {
+              queue_id: 2,
+              queue_code: 'rt',
+              queue_name: '实时',
+              priority: 1,
+              is_default: false,
+              min_pct: 30,
+              max_pct: 70,
+              min_slots: 2,
+              max_slots: 5,
+              hard_reserve: false,
+              hard_reserve_configured: true,
+              inflight: 1,
+              waiting: 0,
+              admitted_total: 1,
+              enqueued_total: 0,
+              timeout_total: 0,
+              overflow_total: 0,
+              queue_full_total: 0,
+              rejected_total: 0,
+              shadow_total: 0,
+              shadow_would_block_total: 0,
+              shadow_would_block_rate: 0,
+              wait_p50_ms: 0,
+              wait_p95_ms: 0
+            }
+          ]
+        },
+        {
+          model_id: 2,
+          model_code: 'm-b',
+          effective_cm: 6,
+          raw_cm: 10,
+          passthrough: false,
+          debounce_pending: false,
+          effective_mode: 'enforce',
+          qos_override_enabled: false,
+          inflight_total: 1,
+          waiting_total: 0,
+          cm_changes_total: 0,
+          queues: []
+        }
+      ],
+      queues: [],
+      catalogModels: [
+        {
+          id: 1,
+          code: 'm-a',
+          platform: 'openai',
+          kind: 'standard',
+          status: 'published',
+          display_name: 'm-a',
+          vendor: 'OpenAI',
+          model_type: 'chat',
+          context_window: 128000,
+          description: '',
+          capped_cm: 8,
+          qos_mode: 'enforce',
+          qos_override_enabled: false,
+          row_version: 1,
+          created_at: '',
+          updated_at: '',
+          version: {
+            id: 1,
+            version: 1,
+            billing_mode: 'token',
+            prices: {},
+            sources: [{ account_id: 9, account_name: 'shared-p', upstream_model: 'm-a', enabled: true, source_role: 'primary', fallback_priority: 0, concurrency: 10, health: 'healthy' }]
+          }
+        } as never,
+        {
+          id: 2,
+          code: 'm-b',
+          platform: 'openai',
+          kind: 'standard',
+          status: 'published',
+          display_name: 'm-b',
+          vendor: 'OpenAI',
+          model_type: 'chat',
+          context_window: 128000,
+          description: '',
+          capped_cm: 6,
+          qos_mode: 'enforce',
+          qos_override_enabled: false,
+          row_version: 1,
+          created_at: '',
+          updated_at: '',
+          version: {
+            id: 2,
+            version: 1,
+            billing_mode: 'token',
+            prices: {},
+            sources: [{ account_id: 9, account_name: 'shared-p', upstream_model: 'm-b', enabled: true, source_role: 'primary', fallback_priority: 0, concurrency: 10, health: 'healthy' }]
+          }
+        } as never
+      ],
+      providers: [
+        {
+          id: 9,
+          name: 'shared-p',
+          platform: 'openai',
+          status: 'active',
+          schedulable: true,
+          concurrency: 10,
+          current_concurrency: 3
+        } as never
+      ],
+      statsScope: 'node_local'
+    })
+
+    expect(built.statsScope).toBe('node_local')
+    expect(built.sharedProviderWarnings).toHaveLength(1)
+    expect(built.sharedProviderWarnings[0]).toMatchObject({
+      account_id: 9,
+      provider_concurrency: 10,
+      sum_effective_cm: 14
+    })
+    expect(built.providers[0].sharedProviderWarning?.sum_effective_cm).toBe(14)
+    expect(built.models[0].sharedProviderWarnings).toHaveLength(1)
   })
 })

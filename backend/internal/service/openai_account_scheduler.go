@@ -614,12 +614,15 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 			)
 			return nil, true, nil
 		}
+		if !req.DisableStickyEscape && gatexShouldSkipPerAccountWait(ctx) { // GATEX-HOOK
+			return nil, true, nil
+		}
 		return attachSelectionProfitGate(ctx, &AccountSelectionResult{
 			Account: account,
 			WaitPlan: &AccountWaitPlan{
 				AccountID:      accountID,
 				MaxConcurrency: account.Concurrency,
-				Timeout:        cfg.StickySessionWaitTimeout,
+				Timeout:        gatexStrongStickyWaitTimeout(ctx, cfg.StickySessionWaitTimeout), // GATEX-HOOK
 				MaxWaiting:     cfg.StickySessionMaxWaiting,
 			},
 		}), false, nil
@@ -1350,6 +1353,9 @@ func (s *defaultOpenAIAccountScheduler) tryFallbackToWeightedSticky(
 			}), nil
 		}
 		if s.service.concurrencyService != nil {
+			if gatexShouldSkipPerAccountWait(ctx) { // GATEX-HOOK
+				continue
+			}
 			cfg := s.service.schedulingConfig()
 			return attachSelectionProfitGate(ctx, &AccountSelectionResult{
 				Account: account,

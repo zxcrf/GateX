@@ -328,7 +328,11 @@ func newEnv(t *testing.T, eo envOpts) *env {
 		Providers:       accounts,
 	}
 	// The platform admin's key import goes through upstream's key creation.
-	e.deps.KeyImporter = service.NewAPIKeyService(apiKeys, users, repository.NewGroupRepository(ent, svcDB), nil, nil, nil, &config.Config{})
+	keySvc := service.NewAPIKeyService(apiKeys, users, repository.NewGroupRepository(ent, svcDB), nil, nil, nil, &config.Config{})
+	e.deps.KeyImporter = keySvc
+	// External sync (envOpts.opt.ExternalSync) looks a key up and renames it
+	// through upstream's key service.
+	e.deps.KeyManager = keySvc
 	if eo.catalogUpstream {
 		e.deps.CatalogUpstream = newCatalogUpstream(cfg, ent, svcDB, users, apiKeys, redeem, cache)
 	}
@@ -602,9 +606,18 @@ func (e *env) rdbPressure(email string) {
 // process restart would (the first one keeps running, like a second instance).
 func (e *env) restart() *gatex.Module {
 	e.t.Helper()
-	d := e.deps
-	m, err := gatex.New(context.Background(), d, gatex.Options{DrainInterval: time.Hour})
+	return e.replica(gatex.Options{DrainInterval: time.Hour})
+}
+
+// replica builds another module over the same database and Redis with opt, as
+// a second process instance of a rolling deployment would.
+func (e *env) replica(opt gatex.Options) *gatex.Module {
+	e.t.Helper()
+	m, err := gatex.New(context.Background(), e.deps, opt)
 	require.NoError(e.t, err)
+	if e.subs != nil {
+		m.UseSubscriptions(e.subs)
+	}
 	e.t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()

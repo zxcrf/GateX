@@ -27,9 +27,11 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/calltrace"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/catalog"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/domain"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/externalsync"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/grants"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/higressimport"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/httpapi"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/jobs"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/live"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/logincaptcha"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/logmirror"
@@ -98,6 +100,9 @@ type ModuleDeps struct {
 	// (service.AdminService). Optional: without it the provider routes are not
 	// mounted.
 	Providers providers.Accounts
+	// ProviderRecoveryCleaner clears Redis/in-process caches after manual
+	// provider recovery ("恢复调度"). Optional.
+	ProviderRecoveryCleaner providers.RecoveryCacheCleaner
 	// ModelFetcher reads the models an upstream offers for the provider form
 	// (service.AccountTestService). Optional: without it that route answers 503.
 	ModelFetcher providers.ModelFetcher
@@ -118,17 +123,24 @@ type ModuleDeps struct {
 	// (syssettings). Optional: nil leaves GET/PATCH /admin/settings unmounted.
 	SystemSettings syssettings.Store
 
+	// CanonicalizeSettings backs GET/PUT /admin/canonicalize-tool-args (对话重排开关). Optional.
+	CanonicalizeSettings httpapi.CanonicalizeSettings
+
 	// KeyImporter is upstream's API key service, for the platform admin's key
 	// import (POST /admin/members/:id/keys). Optional: without it that route
 	// answers 503.
 	KeyImporter teamsvc.KeyImporter
+	// KeyManager is upstream's API key service (*service.APIKeyService), used by
+	// POST /api/v1/external-sync for lookup, in-place update, and deletion.
+	KeyManager externalsync.APIKeyManager
 
 	// Upstream middleware and limiters used by the routes.
-	JWTAuth    gin.HandlerFunc
-	AdminAuth  gin.HandlerFunc
-	AuditLog   gin.HandlerFunc // optional
-	LoginLimit gin.HandlerFunc
-	Heavy      gin.HandlerFunc
+	JWTAuth           gin.HandlerFunc
+	AdminAuth         gin.HandlerFunc
+	AuditLog          gin.HandlerFunc // optional
+	LoginLimit        gin.HandlerFunc
+	ExternalSyncLimit gin.HandlerFunc // optional rate limiter for POST /api/v1/external-sync
+	Heavy             gin.HandlerFunc
 	// Global, BackendModeGuard and AdminCompliance: see httpapi.Deps.
 	Global           gin.HandlerFunc
 	BackendModeGuard gin.HandlerFunc
@@ -205,7 +217,13 @@ type Options struct {
 	// wire.go). Off by default: the routes are not mounted and the team context
 	// tells the console to hide the menu.
 	HigressImport bool
-	Logger        *slog.Logger
+	// ExternalSync configures POST /api/v1/external-sync (off by default).
+	ExternalSync externalsync.Config
+	// Jobs configures the platform job queue (gatex.jobs.*). The zero value is
+	// disabled so unit and unrelated integration tests never start River;
+	// wire.go enables it for the real process.
+	Jobs   jobs.Options
+	Logger *slog.Logger
 }
 
 // QoSOptions are qos.Options without the logger (the module's).
@@ -314,8 +332,9 @@ type Module struct {
 	// database.
 	taskSampler *tasktag.SamplerOne
 	// retentionStore holds the body-log retention policy and round state (nil
-	// in unit tests without a database); retention runs the daily rounds while
-	// the request log is on.
+	// in unit tests without a database); retention is the daily round worker
+	// registered by jobs_wiring.go while the request log and the job queue are
+	// on.
 	retentionStore reqlog.RetentionStore
 	retention      *reqlog.Retention
 	// logMirror is the site log mirror (always built by New; its tap costs one
@@ -357,6 +376,14 @@ type Module struct {
 
 	// CallTrace persists bounded per-request call trace snapshots for troubleshooting.
 	CallTrace *calltrace.Service
+
+	// externalSync backs POST /api/v1/external-sync and its background log pruning.
+	externalSync *externalsync.Service
+
+	// Jobs is the platform-wide asynchronous queue and periodic scheduler
+	// (gatex/jobs). Nil only when a test builds the module without it.
+	Jobs       *jobs.Service
+	jobsCancel context.CancelFunc
 
 	// ctxRedis is a single shared context-timeout-enabled Redis client reused across
 	// GateX hot subsystems (rate limits, routing, health store, QoS) to avoid 4x idle pool bloat.
@@ -523,6 +550,9 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		if d.ModelFetcher != nil {
 			m.Providers.SetModelFetcher(d.ModelFetcher)
 		}
+		if d.ProviderRecoveryCleaner != nil {
+			m.Providers.SetRecoveryCacheCleaner(d.ProviderRecoveryCleaner)
+		}
 		m.Providers.SetChangeHook(m.Routing.Changed)
 		m.Providers.AddChangeHook(m.QoS.Changed)
 	}
@@ -564,17 +594,54 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 		higress = higressimport.New(d.DB, team, m.Grants)
 		o.Logger.Info("gatex.higress_import: enabled")
 	}
-	m.api, err = httpapi.New(httpapi.Deps{Live: m.liveCluster, LogMirror: m.logMirror, TaskTag: taskTagDeps(m.taskSettings), HigressImport: higress, Auth: auth, Team: team, Usage: m.Usage, RateLimits: m.RateLimits, PortalMenus: portalmenu.New(st), Store: st, Users: d.Users,
+	var extSync httpapi.ExternalSync
+	if o.ExternalSync.Enabled && d.DB != nil && d.KeyManager != nil {
+		extSvc, serr := externalsync.New(o.ExternalSync, externalsync.Deps{
+			DB:             d.DB,
+			Team:           team,
+			Store:          st,
+			APIKeys:        d.KeyManager,
+			Admins:         d.Users,
+			PublicGroup:    m.Grants,
+			OnMemberChange: func(context.Context) { m.QoS.ScheduleChanged() },
+			Logger:         o.Logger,
+		})
+		if serr != nil {
+			return nil, fmt.Errorf("gatex: external sync: %w", serr)
+		}
+		m.externalSync = extSvc
+		extSync = extSvc
+		o.Logger.Info("gatex.external_sync: enabled", "sources", len(o.ExternalSync.Sources))
+	}
+	// The job queue is built (not started) before the HTTP API: the operation
+	// surface (#141 /admin/jobs) consumes it as an optional narrow port, so the
+	// container has to exist first. It only needs d.DB and o.Jobs (no cycle).
+	// Start happens after registration, on its own long-lived context (see
+	// startJobs).
+	if o.Jobs.Logger == nil {
+		o.Jobs.Logger = o.Logger
+	}
+	m.Jobs, err = jobs.New(d.DB, o.Jobs)
+	if err != nil {
+		return nil, fmt.Errorf("gatex: job queue: %w", err)
+	}
+	m.api, err = httpapi.New(httpapi.Deps{Live: m.liveCluster, LogMirror: m.logMirror, TaskTag: taskTagDeps(m.taskSettings), HigressImport: higress, ExternalSync: extSync, ExternalSyncLimit: d.ExternalSyncLimit, Auth: auth, Team: team, Usage: m.Usage, RateLimits: m.RateLimits, PortalMenus: portalmenu.New(st), Store: st, Users: d.Users,
 		Captcha: captcha, MathCaptcha: math, Ready: m.ready, Preflight: m.preflight,
 		JWTAuth: d.JWTAuth, AdminAuth: d.AdminAuth, AuditLog: d.AuditLog, LoginLimit: d.LoginLimit, Heavy: d.Heavy,
 		Global: d.Global, BackendModeGuard: d.BackendModeGuard, AdminCompliance: d.AdminCompliance,
 		BodyLimit: o.BodyLimit, Audit: st, RequestLogStats: m.RequestLogStats, RequestLogEnabled: m.requestLogEnabled,
 		RequestLogRetention: m.retentionStore, SystemSettings: sys, SMTP: smtp, UsageAudit: usageAudit, Catalog: m.Catalog,
 		Providers: m.Providers, AccountLoad: d.AccountLoad, PauseProbes: probes, Grants: m.Grants, Plans: m.Plans,
-		Routing: m.Routing, RoutingHealthDropped: m.RoutingHealth.DroppedSamples, QoS: m.QoS, SharedSession: o.SharedSession, AIStack: o.AIStack, CallTrace: m.CallTrace})
+		Routing: m.Routing, RoutingHealthDropped: m.RoutingHealth.DroppedSamples, QoS: m.QoS, SharedSession: o.SharedSession, AIStack: o.AIStack, CallTrace: m.CallTrace,
+		CanonicalizeSettings: d.CanonicalizeSettings, Jobs: m.Jobs})
 	if err != nil {
 		return nil, fmt.Errorf("gatex: http api: %w", err)
 	}
+	// A key's application name labels cached dashboard answers (the business
+	// board and the usage pivot): invalidate them from the team service, so
+	// every write path — PUT /team/keys/:id/app and external sync alike — drops
+	// them, not just the HTTP handler.
+	team.SetOnKeyAppChanged(m.api.InvalidateKeyAppCache)
 
 	if err := m.backfill(ctx); err != nil {
 		return nil, err
@@ -594,9 +661,15 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 	m.startGrants(ctx)
 	m.startRouting(ctx)
 	m.startQoS(ctx)
+	if m.externalSync != nil {
+		m.externalSync.Start()
+	}
 	m.startCallTrace()
 	m.startFixedPassthrough()
 	m.startPauseProbe()
+	if err := m.startJobs(ctx); err != nil {
+		return nil, err
+	}
 
 	if m.unavailable.Load() != nil {
 		close(m.done)
@@ -717,13 +790,6 @@ func (m *Module) run(ctx context.Context, startupDone chan<- struct{}) {
 			m.Catalog.WatchDrift(ctx, m.opt.DriftInterval)
 		}()
 	}
-	if m.Plans != nil {
-		watchers.Add(1)
-		go func() {
-			defer watchers.Done()
-			m.runPlanChanges(ctx)
-		}()
-	}
 	for {
 		timer := time.NewTimer(jitter(m.opt.DrainInterval))
 		select {
@@ -836,31 +902,13 @@ func (m *Module) UseSubscriptions(subs subplans.Subscriptions) {
 	m.Plans.UseSubscriptions(subs)
 }
 
-// planChangeInterval is how often due plan downgrades are applied (each one
-// is due dueAhead before its subscription ends, longer than this).
-const planChangeInterval = 15 * time.Second
+// closeTimeout bounds Close. It covers the two-phase job drain (20s graceful +
+// 5s hard stop) plus the remaining subsystems (10s), still far below the 660s
+// terminationGracePeriodSeconds of gatex-k8s.yaml.
+const closeTimeout = 35 * time.Second
 
-// runPlanChanges applies the due plan downgrades until ctx ends. Every
-// replica runs it; the per-member lock keeps one change applied once.
-func (m *Module) runPlanChanges(ctx context.Context) {
-	t := time.NewTicker(planChangeInterval)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-		}
-		if n, err := m.Plans.RunDue(ctx); err != nil {
-			m.log.Error("gatex: plan changes", "error", err)
-		} else if n > 0 {
-			m.log.Info("gatex: plan downgrades applied", "count", n)
-		}
-	}
-}
-
-// closeTimeout bounds Close.
-const closeTimeout = 10 * time.Second
+// jobsDrainBudget is the graceful phase of the job drain inside Stop.
+const jobsDrainBudget = 20 * time.Second
 
 // Close is Stop with the standard shutdown bound; it is what main defers.
 func (m *Module) Close() {
@@ -876,6 +924,9 @@ func (m *Module) Stop(ctx context.Context) {
 		return
 	}
 	m.stopOnce.Do(func() {
+		// Jobs drain first: in-flight work must finish before the downstream
+		// resources (DB, ES, Redis) it uses go away.
+		m.stopJobs(ctx)
 		if m.cancel != nil {
 			m.cancel()
 		}
@@ -886,6 +937,9 @@ func (m *Module) Stop(ctx context.Context) {
 		m.stopRateLimits(ctx)
 		m.Grants.Stop(ctx)
 		m.stopQoS(ctx)
+		if m.externalSync != nil {
+			m.externalSync.Stop(ctx)
+		}
 		m.stopRouting(ctx)
 		m.stopCallTrace(ctx)
 		if m.ctxRedis != nil {
@@ -934,7 +988,6 @@ func (m *Module) startRequestLog() {
 	}
 	if m.retentionStore != nil {
 		m.retention = svc.NewRetention(m.retentionStore)
-		m.retention.Start()
 	}
 	m.log.Info("gatex: request log enabled", "index_pattern", cfg.IndexPattern, "legacy_index_patterns", cfg.LegacyIndexPatterns, "team_admin_read", cfg.TeamAdminRead,
 		"body_scope", cfg.BodyScope, "request_headers", cfg.RequestHeaders, "request_header_prefixes", cfg.RequestHeaderPrefixes)
@@ -1132,9 +1185,22 @@ func (m *Module) stopRouting(ctx context.Context) {
 func (m *Module) startQoS(ctx context.Context) {
 	m.QoS.Start(ctx)
 	service.SetGatexQoSAdmitter(newQoSAdmitterAdapter(m.QoS, m.Routing))
+	service.SetGatexQoSWaitingTotalHook(m.QoS.LiveWaitingTotal)
+	service.SetGatexAccountChangeHook(func(_ context.Context) { m.QoS.ScheduleChanged() })
+	service.SetGatexQoSUsageMetaHook(func(hctx context.Context, rec service.GatexQoSUsageMetaRecord) {
+		m.QoS.RecordUsageMeta(hctx, qos.UsageMetaRecord{
+			RequestID:         rec.RequestID,
+			QueueID:           rec.QueueID,
+			QueueCode:         rec.QueueCode,
+			BillingMultiplier: rec.BillingMultiplier,
+		})
+	})
 }
 
 func (m *Module) stopQoS(ctx context.Context) {
+	service.SetGatexQoSUsageMetaHook(nil)
+	service.SetGatexAccountChangeHook(nil)
+	service.SetGatexQoSWaitingTotalHook(nil)
 	service.SetGatexQoSAdmitter(nil)
 	m.QoS.Stop(ctx)
 }
@@ -1180,7 +1246,6 @@ func (m *Module) stopRequestLog(ctx context.Context) {
 		return
 	}
 	servermiddleware.SetGatexGatewayTap(nil)
-	m.retention.Stop(ctx)
 	m.audit.Stop(ctx)
 	m.reqlog.Stop(ctx)
 	// The response store stops after it (stopResponses): a request still in

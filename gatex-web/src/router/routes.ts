@@ -184,6 +184,14 @@ export const routes: RouteRecordRaw[] = [
     meta: { titleKey: 'nav.teamDashboard', access: 'member', roles: TEAM_ROLES, layout: 'app' }
   },
   {
+    // 业务用量看板: adoption, the department / application · key / user rankings and how the gateway is used, for the
+    // business side of a team. The platform administrator sees the whole platform on it, a team administrator a team.
+    path: '/business-board',
+    name: 'business-board',
+    component: () => import('@/views/business/BusinessBoardView.vue'),
+    meta: { titleKey: 'nav.businessBoard', descKey: 'navDesc.businessBoard', access: 'member', roles: TEAM_ROLES, layout: 'app' }
+  },
+  {
     // 用量透视: the platform administrator's whole platform, a team administrator's own teams.
     path: '/pivot',
     name: 'usage-pivot',

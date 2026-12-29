@@ -407,12 +407,40 @@ func TestIndexTemplateReplicas(t *testing.T) {
 		require.Equal(t, false, body.Template.Mappings.Dynamic, "the mapping is unchanged")
 		require.Contains(t, body.Template.Mappings.Properties, "request_body")
 	}
-	// The pure builder: nil sends nothing, and the two bodies differ only by the settings.
-	zero := 0
-	without, with := templateBody("p", nil), templateBody("p", &zero)
+	// The pure builder: nil sends nothing, and the bodies differ only by the settings.
+	zero, six := 0, 6
+	without := templateBody("p", nil, nil)
 	require.NotContains(t, without["template"], "settings")
-	delete(with["template"].(map[string]any), "settings")
-	require.Equal(t, without, with)
+	for _, with := range []map[string]any{templateBody("p", &zero, nil), templateBody("p", nil, &six), templateBody("p", &zero, &six)} {
+		delete(with["template"].(map[string]any), "settings")
+		require.Equal(t, without, with)
+	}
+}
+
+// es.number_of_shards goes into the template's settings, next to the replicas when both are set.
+func TestIndexTemplateShards(t *testing.T) {
+	one, six := 1, 6
+	for _, tc := range []struct {
+		replicas *int
+		want     map[string]any
+	}{
+		{nil, map[string]any{"number_of_shards": float64(6)}},
+		{&one, map[string]any{"number_of_shards": float64(6), "number_of_replicas": float64(1)}},
+	} {
+		es := newFakeES(t)
+		s := newService(t, es, svcOpt{cfg: func(c *Config) { c.ES.NumberOfShards = &six; c.ES.NumberOfReplicas = tc.replicas }})
+		timedCall(t, okGateway(t, s))
+		es.waitDocs(1)
+		tmpl := es.templateCalls()
+		require.Len(t, tmpl, 1)
+		var body struct {
+			Template struct {
+				Settings map[string]map[string]any `json:"settings"`
+			} `json:"template"`
+		}
+		require.NoError(t, json.Unmarshal(tmpl[0].body, &body))
+		require.Equal(t, tc.want, body.Template.Settings["index"])
+	}
 }
 
 func TestTemplateFailureDropsUntilItSucceeds(t *testing.T) {

@@ -13,8 +13,8 @@ let cap: ReturnType<typeof captureRequests>
 let con: ReturnType<typeof spyConsole>
 
 const rows = () => $$('tbody tr').filter((r) => r.querySelector('td') && !r.querySelector('.gx-skeleton') && !r.querySelector('[data-test^=list-]'))
-const rowOf = (email: string) => rows().find((r) => r.querySelector('td')!.textContent === email)!
-const emails = () => rows().map((r) => r.querySelector('td')!.textContent)
+const rowOf = (email: string) => rows().find((r) => r.querySelector('[data-test=member-email]')?.textContent === email)!
+const emails = () => rows().map((r) => r.querySelector('[data-test=member-email]')?.textContent)
 const more = (email: string) => rowOf(email).querySelector('[data-test=row-more]')!
 const inline = (email: string) => rowOf(email).querySelector('[data-test=row-inline]')!
 const items = async (email: string) => {
@@ -69,8 +69,8 @@ describe('MembersView list', () => {
     const self = await items('admin@gatex.dev')
     expect(self.find((i) => i.label === '移除')).toMatchObject({ disabled: true, title: '平台管理员账号不能通过团队管理修改' })
     const other = await items('totp@gatex.dev')
-    // 扣减余额 right after 发放额度 (both platform only)
-    expect(other.map((i) => i.label)).toEqual(['调整角色', '额度调拨', '限额', '调拨记录', '发放额度', '扣减余额', '停用', '强制下线', '移除'])
+    // 移动团队 is platform only (right after 调整角色); 扣减余额 right after 发放额度 (both platform only)
+    expect(other.map((i) => i.label)).toEqual(['调整角色', '移动团队', '额度调拨', '限额', '调拨记录', '发放额度', '扣减余额', '停用', '强制下线', '移除'])
     cleanup()
     await mount('alice@gatex.dev', 0)
     expect((await items('dave@gatex.dev')).map((i) => i.label)).not.toContain('发放额度')

@@ -8,11 +8,13 @@ import (
 	"time"
 
 	"github.com/lib/pq"
+	"github.com/lib/pq/pqerror"
 	"github.com/stretchr/testify/require"
 )
 
 func transientDatabaseError(code string) error {
-	return &pq.Error{Code: pq.ErrorCode(code), Message: "database is temporarily unavailable"}
+	// GATEX-HOOK: lib/pq v1.12.3 起 pq.ErrorCode 标注 Deprecated（现为 pqerror.Code 的别名）。
+	return &pq.Error{Code: pqerror.Code(code), Message: "database is temporarily unavailable"}
 }
 
 func TestIsTransientDatabaseInitializationError(t *testing.T) {

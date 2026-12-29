@@ -9,6 +9,8 @@ type SlotSpec struct {
 	MinPct         int
 	MaxPct         int
 	MaxWaitSeconds int
+	WaitDepthMode  string
+	WaitDepthValue int
 	OverflowMode   string
 	HardReserve    bool
 	PerKeyMax      int
@@ -23,6 +25,7 @@ type AllocatedSlot struct {
 	Priority     int
 	MinSlots     int
 	MaxSlots     int
+	WaitDepth    int
 	MaxWaitMs    int64
 	OverflowMode string
 	HardReserve  bool
@@ -69,6 +72,7 @@ func AllocateSlots(cm int, specs []SlotSpec) map[int64]AllocatedSlot {
 				Priority:     s.Priority,
 				MinSlots:     0,
 				MaxSlots:     0,
+				WaitDepth:    0,
 				MaxWaitMs:    int64(s.MaxWaitSeconds) * 1000,
 				OverflowMode: s.OverflowMode,
 				HardReserve:  s.HardReserve && state == StateActive,
@@ -98,11 +102,16 @@ func AllocateSlots(cm int, specs []SlotSpec) map[int64]AllocatedSlot {
 			if rawMax > cm {
 				rawMax = cm
 			}
+			wd := ComputeWaitDepth(rawMax, s.WaitDepthMode, s.WaitDepthValue)
+			if s.OverflowMode == OverflowFailFast {
+				wd = 0
+			}
 			out[s.QueueID] = AllocatedSlot{
 				QueueID:      s.QueueID,
 				Priority:     s.Priority,
 				MinSlots:     0,
 				MaxSlots:     rawMax,
+				WaitDepth:    wd,
 				MaxWaitMs:    int64(s.MaxWaitSeconds) * 1000,
 				OverflowMode: s.OverflowMode,
 				HardReserve:  false,
@@ -243,11 +252,16 @@ func AllocateSlots(cm int, specs []SlotSpec) map[int64]AllocatedSlot {
 		if rawMax > cm {
 			rawMax = cm
 		}
+		wd := ComputeWaitDepth(rawMax, s.WaitDepthMode, s.WaitDepthValue)
+		if s.OverflowMode == OverflowFailFast {
+			wd = 0
+		}
 		out[s.QueueID] = AllocatedSlot{
 			QueueID:      s.QueueID,
 			Priority:     s.Priority,
 			MinSlots:     minS,
 			MaxSlots:     rawMax,
+			WaitDepth:    wd,
 			MaxWaitMs:    int64(s.MaxWaitSeconds) * 1000,
 			OverflowMode: s.OverflowMode,
 			HardReserve:  s.HardReserve && !softenHardReserve,
@@ -279,13 +293,18 @@ func VirtualDeadlineMs(nowMs int64, maxWaitSeconds int, isVIP bool) int64 {
 	return nowMs + AgeDelayMs(maxWaitSeconds, isVIP)
 }
 
-// MaxWaitDepth caps queue wait depth at max(32, 2 * max_slots).
-func MaxWaitDepth(maxSlots int) int {
-	d := 2 * maxSlots
-	if d < 32 {
-		return 32
+// ComputeWaitDepth computes the integer max waiting queue length for a queue.
+// When mode is empty, defaults to ("pct", 50). For pct > 0 and maxSlots > 0,
+// rounds up via ceil(maxSlots * pct / 100) so small models never truncate to 0.
+func ComputeWaitDepth(maxSlots int, mode string, value int) int {
+	m, v := NormalizeWaitDepth(mode, value)
+	if m == WaitDepthModeFixed {
+		return v
 	}
-	return d
+	if v <= 0 || maxSlots <= 0 {
+		return 0
+	}
+	return (maxSlots*v + 99) / 100
 }
 
 func itoa(v int) string {

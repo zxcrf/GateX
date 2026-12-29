@@ -11,6 +11,7 @@
 const ACTIONS: Record<string, string> = {
   // set by handlers
   'gatex.usage_records.body.read': '查看调用的请求内容',
+  'gatex.canonicalize_tool_args.update': '修改对话重排配置',
   'auth.login': '登录',
   'auth.register': '注册',
   'auth.token.refresh': '刷新登录凭证',

@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ConfigEnv, UserConfig } from 'vite'
 import viteConfig from '../../vite.config'
+import gatexClassicConfig from '../../vite.gatex-classic.config'
 import gatexMicroConfig from '../../vite.gatex-micro.config'
 
 function resolveConfig(command: 'serve' | 'build' = 'serve'): UserConfig {
@@ -95,5 +96,36 @@ describe('Portal development base and proxies', () => {
 describe('GateX micro UMD build', () => {
   it('defines process.env.NODE_ENV for classic browser scripts', () => {
     expect(resolveMicroConfig().define).toMatchObject({ 'process.env.NODE_ENV': '"production"' })
+  })
+})
+
+describe('GateX production classic UMD build', () => {
+  it('builds Portal only in vite.config.ts with Chrome 109 / Firefox 115 targets', () => {
+    const build = resolveConfig('build').build
+    expect(build?.target).toEqual(expect.arrayContaining(['chrome109', 'firefox115']))
+    const input = build?.rollupOptions?.input as Record<string, string>
+    expect(Object.keys(input)).toEqual(['portal'])
+  })
+
+  it('emits Classic UMD with placeholder base, immutable asset naming, and non-destructive output', () => {
+    expect(gatexClassicConfig.base).toBe('/__GATEX_BASE__/')
+    expect(gatexClassicConfig.define).toMatchObject({
+      __GATEX_MOCK__: 'false',
+      'process.env.NODE_ENV': '"production"'
+    })
+    const build = gatexClassicConfig.build
+    expect(build?.emptyOutDir).toBe(false)
+    expect(build?.copyPublicDir).toBe(false)
+    expect(build?.target).toEqual(expect.arrayContaining(['chrome109', 'firefox115']))
+    expect(build?.lib).toMatchObject({
+      formats: ['umd'],
+      name: 'gatex'
+    })
+    const output = build?.rollupOptions?.output
+    expect(Array.isArray(output)).toBe(false)
+    expect(output).toMatchObject({
+      entryFileNames: 'assets/main-[hash].js',
+      assetFileNames: 'assets/[name]-[hash][extname]'
+    })
   })
 })

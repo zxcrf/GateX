@@ -15,6 +15,15 @@
       <template #action><GxButton size="sm" :loading="reconciling" data-test="catalog-reconcile" @click="onReconcile">{{ t('catalogAdmin.gateway.reconcile') }}</GxButton></template>
     </GxAlert>
 
+    <GxAlert v-if="sharedProviderWarnings.length" type="warning" class="mb-4" role="alert" data-test="catalog-shared-provider-warning">
+      {{
+        t('catalogAdmin.qosDrawer.sharedProviderListAlert', {
+          n: sharedProviderWarnings.length,
+          names: sharedProviderWarnings.map((w) => w.account_name).join('、')
+        })
+      }}
+    </GxAlert>
+
     <QueryFilter @search="list.search" @reset="list.reset()">
       <QueryField :label="t('catalogAdmin.filter.search')">
         <template #default="{ id }">
@@ -106,6 +115,12 @@
               <GxTag :tone="row.qos_mode === 'enforce' ? 'brand' : row.qos_mode === 'shadow' ? 'warning' : 'neutral'" data-test="row-qos-mode">
                 {{ t(`catalogAdmin.qosMode.${row.qos_mode || 'inherit'}`) }}
               </GxTag>
+              <GxTag v-if="modelQoSWarnings.get(row.id)?.shared" tone="danger" data-test="row-shared-warning">
+                {{ t('qos.panorama.detail.sharedProviderOversubBadge') }}
+              </GxTag>
+              <GxTag v-if="modelQoSWarnings.get(row.id)?.isolation" tone="warning" data-test="row-isolation-warning">
+                {{ t('catalogAdmin.qosDrawer.isolationBadge') }}
+              </GxTag>
             </div>
           </template>
           <template #cell-status="{ row }">
@@ -174,6 +189,7 @@ import {
   type CatalogStatus
 } from '@/api/catalog'
 import type { CallableModel } from '@/api/modelPlaza'
+import { getQoSMetrics, type QoSMetricsSnapshot, type QoSSharedProviderWarning } from '@/api/qos'
 import { errorKey, errorMessage } from '@/api/errors'
 import { GxAlert, GxButton, GxDataTable, GxInput, GxPagination, GxSelect, GxStatusBadge, GxTag, useToast, type Column } from '@/components/base'
 import { formatDateTime, Page, Pane, QueryField, QueryFilter, RowActions, RowActionsProvider, TableEmpty, type RowMenuItem } from '@/components/house'
@@ -372,7 +388,19 @@ function deleteMessage(row: CatalogListItem): string {
 /* ---------------- the public gateway ---------------- */
 
 const gateway = ref<CatalogGateway | null>(null)
+const qosMetrics = ref<QoSMetricsSnapshot | null>(null)
 const reconciling = ref(false)
+
+const sharedProviderWarnings = computed<QoSSharedProviderWarning[]>(() => qosMetrics.value?.shared_provider_warnings ?? [])
+const modelQoSWarnings = computed(() => {
+  const map = new Map<number, { shared: boolean; isolation: boolean }>()
+  for (const m of qosMetrics.value?.models ?? []) {
+    const shared = (m.shared_provider_warnings?.length ?? 0) > 0
+    const isolation = (m.isolation_warnings?.length ?? 0) > 0
+    if (shared || isolation) map.set(m.model_id, { shared, isolation })
+  }
+  return map
+})
 
 const gatewayIssue = computed(() => {
   const g = gateway.value
@@ -394,10 +422,21 @@ async function loadGateway(): Promise<void> {
   }
 }
 
-onMounted(loadGateway)
+async function loadQoSWarnings(): Promise<void> {
+  try {
+    qosMetrics.value = await getQoSMetrics()
+  } catch {
+    // Best-effort warning fetch; never blocks catalog management.
+  }
+}
+
+onMounted(() => {
+  void loadGateway()
+  void loadQoSWarnings()
+})
 
 async function refresh(): Promise<void> {
-  await Promise.all([list.reload(), loadGateway()])
+  await Promise.all([list.reload(), loadGateway(), loadQoSWarnings()])
 }
 
 async function onReconcile(): Promise<void> {

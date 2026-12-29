@@ -16,6 +16,7 @@ import (
 	"github.com/lib/pq"
 
 	"github.com/Wei-Shaw/sub2api/internal/gatex/catalog"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/reasoning"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -50,16 +51,28 @@ type Catalog interface {
 	PublishedCodesOnAccount(ctx context.Context, q catalog.Querier, accountID int64) (map[string]string, error)
 }
 
+// RecoveryCacheCleaner clears Redis and in-process scheduling caches after
+// Recover clears the account's database state (service.RateLimitService).
+type RecoveryCacheCleaner interface {
+	GatexClearRecoveredCaches(ctx context.Context, accountID int64)
+}
+
 // Service onboards and edits providers.
 type Service struct {
-	db       *sql.DB
-	accounts Accounts
-	drafts   Drafts
-	catalog  Catalog
-	fetcher  ModelFetcher
-	log      *slog.Logger
-	hookMu   sync.RWMutex
-	onChange []func(context.Context)
+	db              *sql.DB
+	accounts        Accounts
+	drafts          Drafts
+	catalog         Catalog
+	fetcher         ModelFetcher
+	recoveryCleaner RecoveryCacheCleaner
+	log             *slog.Logger
+	hookMu          sync.RWMutex
+	onChange        []func(context.Context)
+}
+
+// SetRecoveryCacheCleaner installs the cache cleaner run after Recover.
+func (s *Service) SetRecoveryCacheCleaner(c RecoveryCacheCleaner) {
+	s.recoveryCleaner = c
 }
 
 // SetChangeHook installs the hook run after provider creation, update, or
@@ -163,6 +176,9 @@ type Provider struct {
 	// FillMissingUser: Chat Completions requests without a user message are
 	// sent with an empty one (CreateInput.FillMissingUser).
 	FillMissingUser bool
+	// ReasoningMappings maps upstream chat model IDs to per-condition outbound
+	// reasoning parameter rewrite rules.
+	ReasoningMappings map[string]reasoning.Config
 }
 
 // Version is the provider's edit version: an edit sends it back and fails
@@ -205,7 +221,7 @@ func needsRecovery(a *service.Account, now time.Time) bool {
 
 func providerOf(a *service.Account, row *Row, published map[string]string) *Provider {
 	p := &Provider{Account: a, Row: row, Kind: row.Kind, Published: published, Protocol: protocolOf(a.Platform, a.Credentials, a.Extra),
-		FillMissingUser: fillMissingUserOf(a.Extra)}
+		FillMissingUser: fillMissingUserOf(a.Extra), ReasoningMappings: reasoningMappingsOf(a.Extra)}
 	if p.Published == nil {
 		p.Published = map[string]string{}
 	}
@@ -449,14 +465,22 @@ func (s *Service) Create(ctx context.Context, actorMemberID int64, in CreateInpu
 		creds["account_mode"] = mode
 	}
 	var extra map[string]any
+	proto := in.OpenAIProtocol
 	if in.Platform == service.PlatformOpenAI {
-		proto := in.OpenAIProtocol
 		if proto == "" {
 			proto = defaultProtocol(in.BaseURL)
 		}
 		withProtocolCreds(creds, proto)
 		extra = openAIExtra(nil, proto, in.BaseURL)
 		withFillMissingUser(extra, proto, in.FillMissingUser)
+	}
+	if len(in.ReasoningMappings) > 0 {
+		if extra == nil {
+			extra = map[string]any{}
+		}
+		if err := withReasoningMappings(extra, in.Platform, proto, in.ReasoningMappings); err != nil {
+			return nil, nil, invalid("reasoning_mappings", err.Error())
+		}
 	}
 	input := &service.CreateAccountInput{Name: in.Name, Platform: in.Platform, Type: service.AccountTypeAPIKey,
 		Credentials: creds, Extra: extra, Concurrency: defaultConcurrency, Priority: defaultPriority,
@@ -767,8 +791,18 @@ func (s *Service) edit(ctx context.Context, q catalog.Querier, acc *service.Acco
 	if in.FillMissingUser != nil {
 		fill = *in.FillMissingUser
 	}
-	ci := CreateInput{Kind: row.Kind, Name: in.Name, Platform: acc.Platform, AccountMode: mode, OpenAIProtocol: in.OpenAIProtocol,
-		FillMissingUser: fill, Vendor: in.Vendor, VendorName: in.VendorName, BaseURL: in.BaseURL, APIKey: in.APIKey, MetricsURL: in.MetricsURL,
+	proto := strings.TrimSpace(in.OpenAIProtocol)
+	if acc.Platform == service.PlatformOpenAI && proto == "" {
+		proto = protocolOf(acc.Platform, acc.Credentials, acc.Extra)
+	}
+	var mappings map[string]reasoning.Config
+	if in.ReasoningMappings != nil {
+		mappings = *in.ReasoningMappings
+	} else if acc.Platform != service.PlatformOpenAI || proto != ProtocolPassthrough {
+		mappings = filterReasoningMappingsToChatModels(reasoningMappingsOf(acc.Extra), in.Models)
+	}
+	ci := CreateInput{Kind: row.Kind, Name: in.Name, Platform: acc.Platform, AccountMode: mode, OpenAIProtocol: proto,
+		FillMissingUser: fill, ReasoningMappings: mappings, Vendor: in.Vendor, VendorName: in.VendorName, BaseURL: in.BaseURL, APIKey: in.APIKey, MetricsURL: in.MetricsURL,
 		Region: region, PerformanceTier: tier, TTFTP99ThresholdMs: ttftMs, MaxDataLevel: dataLevel,
 		Models: in.Models, Schedule: in.Schedule}
 	if strings.TrimSpace(ci.APIKey) == "" {
@@ -799,17 +833,17 @@ func (s *Service) edit(ctx context.Context, q catalog.Querier, acc *service.Acco
 	upd := scheduleInput(in.Schedule)
 	upd.Name = ci.Name
 	upd.Credentials = creds
+	next := copyMap(acc.Extra)
 	if acc.Platform == service.PlatformOpenAI {
-		proto := ci.OpenAIProtocol
-		if proto == "" {
-			proto = protocolOf(acc.Platform, acc.Credentials, acc.Extra)
-		}
 		withProtocolCreds(creds, proto)
-		next := openAIExtra(acc.Extra, proto, ci.BaseURL)
+		next = openAIExtra(next, proto, ci.BaseURL)
 		withFillMissingUser(next, proto, ci.FillMissingUser)
-		if !reflect.DeepEqual(next, acc.Extra) {
-			upd.Extra = next
-		}
+	}
+	if err := withReasoningMappings(next, acc.Platform, proto, ci.ReasoningMappings); err != nil {
+		return nil, ci, invalid("reasoning_mappings", err.Error())
+	}
+	if (len(acc.Extra) > 0 || len(next) > 0) && !reflect.DeepEqual(next, acc.Extra) {
+		upd.Extra = next
 	}
 	return upd, ci, nil
 }
@@ -891,6 +925,9 @@ func (s *Service) Recover(ctx context.Context, id int64) (*Provider, error) {
 		if _, err := s.accounts.SetAccountSchedulable(ctx, id, true); err != nil {
 			return nil, err
 		}
+	}
+	if s.recoveryCleaner != nil {
+		s.recoveryCleaner.GatexClearRecoveredCaches(ctx, id)
 	}
 	s.notifyChange(ctx)
 	return s.Get(ctx, id)

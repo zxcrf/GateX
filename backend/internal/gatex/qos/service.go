@@ -30,12 +30,17 @@ type Options struct {
 	RefreshInterval           time.Duration
 	CapacityReconcileInterval time.Duration
 	CapacityUpDebounce        time.Duration
+	ChangeDebounce            time.Duration
 	AdmitTimeout              time.Duration
 	LeaseTTL                  time.Duration
 	HeartbeatInterval         time.Duration
 	WakeupPollInterval        time.Duration
 	WaitLivenessTTL           time.Duration
 	MetricsCacheTTL           time.Duration
+	StatsFlushInterval        time.Duration
+	StaleCfgReloadCooldown    time.Duration
+	UsageMetaRetentionDays    int
+	UsageMetaCleanupInterval  time.Duration
 	Now                       func() time.Time
 	Logger                    *slog.Logger
 }
@@ -52,6 +57,9 @@ func (o *Options) defaults() {
 	}
 	if o.CapacityUpDebounce <= 0 {
 		o.CapacityUpDebounce = DefaultCapacityUpDebounce
+	}
+	if o.ChangeDebounce <= 0 {
+		o.ChangeDebounce = DefaultChangeDebounce
 	}
 	if o.AdmitTimeout <= 0 {
 		o.AdmitTimeout = DefaultAdmitTimeout
@@ -70,6 +78,18 @@ func (o *Options) defaults() {
 	}
 	if o.MetricsCacheTTL == 0 {
 		o.MetricsCacheTTL = DefaultMetricsCacheTTL
+	}
+	if o.StatsFlushInterval <= 0 {
+		o.StatsFlushInterval = DefaultStatsFlushInterval
+	}
+	if o.StaleCfgReloadCooldown <= 0 {
+		o.StaleCfgReloadCooldown = DefaultStaleCfgReloadCooldown
+	}
+	if o.UsageMetaRetentionDays == 0 {
+		o.UsageMetaRetentionDays = DefaultUsageMetaRetentionDays
+	}
+	if o.UsageMetaCleanupInterval <= 0 {
+		o.UsageMetaCleanupInterval = DefaultUsageMetaCleanupInterval
 	}
 	if o.Now == nil {
 		o.Now = time.Now
@@ -94,8 +114,11 @@ type Service struct {
 	metrics    *metricsRegistry
 	wakeup     *wakeupHub
 
-	reloadMu    sync.Mutex
-	seenVersion string
+	reloadMu           sync.Mutex
+	seenVersion        string
+	asyncReloadPending atomic.Bool
+	lastAsyncReloadNs  atomic.Int64
+	staleCfgReloads    atomic.Int64
 
 	knownQueuesMu sync.RWMutex
 	knownQueues   map[string][]int64
@@ -106,6 +129,12 @@ type Service struct {
 	cleanupStop context.CancelFunc
 	cleanupOnce sync.Once
 	cleanupWg   sync.WaitGroup
+
+	onScheduledChange   func(context.Context)
+	changeDebounceMu    sync.Mutex
+	changeDebounceTimer *time.Timer
+	changeDebounceStop  bool
+	changeDebounceWg    sync.WaitGroup
 
 	liveCacheMu   sync.RWMutex
 	liveCacheAt   time.Time
@@ -124,6 +153,9 @@ type Service struct {
 
 	cancel context.CancelFunc
 	done   chan struct{}
+
+	statsCancel context.CancelFunc
+	statsDone   chan struct{}
 }
 
 // New constructs a QoS Service. DB and Redis are optional in isolated unit tests.
@@ -148,6 +180,7 @@ func New(db *sql.DB, rdb *redis.Client, opt Options) *Service {
 		instanceID:  fmt.Sprintf("qos-%d-%d", os.Getpid(), opt.Now().UnixNano()),
 	}
 	s.snap.Store(newEmptySnapshot())
+	s.onScheduledChange = s.Changed
 	s.wakeup = newWakeupHub(rdb, s.instanceID, opt.Logger, func(rctx context.Context) {
 		if err := s.Reload(rctx); err != nil && s.st.db != nil {
 			s.log.Warn("gatex qos: config reload from pubsub failed", "error", err)
@@ -168,6 +201,12 @@ func (s *Service) Start(ctx context.Context) {
 		}
 	}
 	s.wakeup.Start()
+	if s.hot != nil {
+		sbg, scancel := context.WithCancel(context.Background())
+		s.statsCancel = scancel
+		s.statsDone = make(chan struct{})
+		go s.statsLoop(sbg)
+	}
 	if s.st.db == nil {
 		return
 	}
@@ -189,12 +228,32 @@ func (s *Service) Stop(ctx context.Context) {
 		case <-ctx.Done():
 		}
 	}
+	if s.statsCancel != nil {
+		s.statsCancel()
+		select {
+		case <-s.statsDone:
+		case <-ctx.Done():
+		}
+		fctx, fcancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		s.FlushStats(fctx)
+		fcancel()
+	}
 	s.wakeup.Stop(ctx)
+	s.changeDebounceMu.Lock()
+	s.changeDebounceStop = true
+	if t := s.changeDebounceTimer; t != nil {
+		s.changeDebounceTimer = nil
+		if t.Stop() {
+			s.changeDebounceWg.Done()
+		}
+	}
+	s.changeDebounceMu.Unlock()
 	if s.cleanupStop != nil {
 		s.cleanupStop()
 		cleanupDone := make(chan struct{})
 		go func() {
 			s.cleanupWg.Wait()
+			s.changeDebounceWg.Wait()
 			close(cleanupDone)
 		}()
 		select {
@@ -213,6 +272,7 @@ func (s *Service) loop(ctx context.Context) {
 	defer poll.Stop()
 	lastReload := s.opt.Now()
 	lastCap := s.opt.Now()
+	lastMetaCleanup := s.opt.Now()
 	for {
 		select {
 		case <-ctx.Done():
@@ -220,6 +280,14 @@ func (s *Service) loop(ctx context.Context) {
 		case <-poll.C:
 		}
 		now := s.opt.Now()
+		if s.opt.UsageMetaRetentionDays > 0 && now.Sub(lastMetaCleanup) >= s.opt.UsageMetaCleanupInterval {
+			cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			if _, err := s.PruneUsageMeta(cctx); err != nil && ctx.Err() == nil {
+				s.log.Warn("gatex qos: usage meta cleanup failed", "error", err)
+			}
+			cancel()
+			lastMetaCleanup = now
+		}
 		dueReload := now.Sub(lastReload) >= s.opt.RefreshInterval
 		if !dueReload && s.hot != nil {
 			rctx, cancel := context.WithTimeout(ctx, time.Second)
@@ -265,9 +333,21 @@ func (s *Service) Reload(ctx context.Context) error {
 		cancel()
 		switch err {
 		case nil:
-			v = got
+			if parsed, perr := strconv.ParseInt(strings.TrimSpace(got), 10, 64); perr == nil && parsed > 0 {
+				v = got
+			} else {
+				sctx, scancel := context.WithTimeout(ctx, time.Second)
+				if seeded, serr := runEnsureVersion(sctx, s.hot, versionKey); serr == nil && seeded > 0 {
+					v = strconv.FormatInt(seeded, 10)
+				}
+				scancel()
+			}
 		case redis.Nil:
-			v = ""
+			sctx, scancel := context.WithTimeout(ctx, time.Second)
+			if seeded, serr := runEnsureVersion(sctx, s.hot, versionKey); serr == nil && seeded > 0 {
+				v = strconv.FormatInt(seeded, 10)
+			}
+			scancel()
 		}
 	}
 
@@ -275,11 +355,102 @@ func (s *Service) Reload(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if cfgVer, perr := strconv.ParseInt(strings.TrimSpace(v), 10, 64); perr == nil && cfgVer > 0 {
+		snap.CfgVer = cfgVer
+	}
 	snap.LoadedAt = s.opt.Now()
 	s.snap.Store(snap)
 	s.seenVersion = v
+	s.lastAsyncReloadNs.Store(snap.LoadedAt.UnixNano())
 	s.syncSnapshotModelsLocked(ctx, snap)
 	return nil
+}
+
+func (s *Service) healVersionFloorIfBehind(ctx context.Context, storedCfgVer int64) {
+	if s == nil || s.hot == nil || storedCfgVer <= 0 {
+		return
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	got, err := s.hot.Get(rctx, versionKey).Result()
+	cur := int64(0)
+	if err == nil {
+		cur, _ = strconv.ParseInt(strings.TrimSpace(got), 10, 64)
+	}
+	if err == nil || err == redis.Nil {
+		if cur < storedCfgVer {
+			if _, aerr := runAdvanceVersionFloor(rctx, s.hot, versionKey, storedCfgVer+1); aerr != nil {
+				s.log.Warn("gatex qos: advance version floor failed", "stored_cfg_ver", storedCfgVer, "error", aerr)
+			}
+		}
+	}
+}
+
+func (s *Service) triggerAsyncReload() {
+	if s == nil {
+		return
+	}
+	s.staleCfgReloads.Add(1)
+	if s.st.db == nil || s.cleanupCtx == nil || s.cleanupCtx.Err() != nil {
+		return
+	}
+	nowNs := s.opt.Now().UnixNano()
+	if cooldown := s.opt.StaleCfgReloadCooldown; cooldown > 0 {
+		if last := s.lastAsyncReloadNs.Load(); last > 0 && nowNs-last < cooldown.Nanoseconds() {
+			return
+		}
+	}
+	if !s.asyncReloadPending.CompareAndSwap(false, true) {
+		return
+	}
+	s.lastAsyncReloadNs.Store(nowNs)
+	s.cleanupWg.Add(1)
+	go func() {
+		defer s.cleanupWg.Done()
+		defer s.asyncReloadPending.Store(false)
+		rctx, cancel := context.WithTimeout(s.cleanupCtx, changeTimeout)
+		defer cancel()
+		if err := s.Reload(rctx); err != nil && s.cleanupCtx.Err() == nil {
+			s.log.Warn("gatex qos: async reload after stale cfg_ver failed", "error", err)
+		}
+	}()
+}
+
+func (s *Service) evaluateCapacity(ctx context.Context, modelCode string, rawCM int, rawPT bool, cfgVer int64, inReload bool) (CapacityResult, int64, bool, bool) {
+	if s.hot != nil {
+		timeout := s.opt.AdmitTimeout
+		if timeout < time.Second {
+			timeout = time.Second
+		}
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+		ev, err := runEvaluateCapacity(rctx, s.hot, modelCode, rawCM, rawPT, s.opt.CapacityUpDebounce, cfgVer)
+		cancel()
+		if err == nil {
+			s.capTracker.SyncFromCluster(modelCode, ev.EffectiveCM, ev.Passthrough, ev.DebouncePending)
+			if ev.staleCfg {
+				if inReload && ev.storedCapCfgVer > cfgVer {
+					s.healVersionFloorIfBehind(ctx, ev.storedCapCfgVer)
+				}
+				s.triggerAsyncReload()
+				return ev.CapacityResult, ev.capEpoch, false, true
+			}
+			return ev.CapacityResult, ev.capEpoch, ev.needMetaSync, false
+		}
+	}
+	return s.capTracker.Evaluate(modelCode, rawCM, rawPT), 0, false, false
+}
+
+func (s *Service) readClusterCapacities(ctx context.Context, codes []string) map[string]clusterCapacityView {
+	if s.hot == nil || len(codes) == 0 {
+		return nil
+	}
+	timeout := s.opt.AdmitTimeout
+	if timeout < time.Second {
+		timeout = time.Second
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	defer cancel()
+	return readClusterCapacitiesBatch(rctx, s.hot, codes)
 }
 
 func (s *Service) reconcileCapacities(ctx context.Context) {
@@ -296,11 +467,16 @@ func (s *Service) reconcileCapacities(ctx context.Context) {
 		}
 		codes = append(codes, ms.Code)
 		rawCM, rawPT, _ := ms.ComputeRawCapacity(now)
-		res := s.capTracker.Evaluate(ms.Code, rawCM, rawPT)
+		res, capEpoch, needMetaSync, staleCfg := s.evaluateCapacity(ctx, ms.Code, rawCM, rawPT, snap.CfgVer, false)
+		if staleCfg {
+			continue
+		}
 		if res.Changed {
 			anyChanged = true
 			s.metrics.recordCMChange(ms.Code)
-			_, _ = s.SyncModelMeta(ctx, ms.Code)
+		}
+		if res.Changed || needMetaSync {
+			_, _ = s.syncModelMetaWithSnap(ctx, snap, ms.Code, res.EffectiveCM, res.Passthrough, capEpoch, false)
 		}
 	}
 	if anyChanged {
@@ -341,14 +517,49 @@ func (s *Service) syncSnapshotModelsLocked(ctx context.Context, snap *Snapshot) 
 		}
 		activeCodes[code] = struct{}{}
 		rawCM, rawPT, _ := ms.ComputeRawCapacity(now)
-		res := s.capTracker.Evaluate(ms.Code, rawCM, rawPT)
+		res, capEpoch, _, staleCfg := s.evaluateCapacity(ctx, ms.Code, rawCM, rawPT, snap.CfgVer, true)
+		if staleCfg {
+			continue
+		}
 		if res.Changed {
 			s.metrics.recordCMChange(ms.Code)
 		}
-		_, _ = s.syncModelMetaWithSnap(ctx, snap, ms.Code, res.EffectiveCM, res.Passthrough)
+		_, _ = s.syncModelMetaWithSnap(ctx, snap, ms.Code, res.EffectiveCM, res.Passthrough, capEpoch, true)
 	}
 	s.capTracker.Prune(activeCodes)
 	s.invalidateLiveCache()
+}
+
+// ScheduleChanged coalesces bursts of upstream account/model health events
+// into a fixed debounce window (default 250ms) and dispatches Changed
+// asynchronously without blocking the caller or starving under sustained storms.
+func (s *Service) ScheduleChanged() {
+	if s == nil {
+		return
+	}
+	s.changeDebounceMu.Lock()
+	if s.changeDebounceStop || s.changeDebounceTimer != nil {
+		s.changeDebounceMu.Unlock()
+		return
+	}
+	delay := s.opt.ChangeDebounce
+	if delay <= 0 {
+		delay = DefaultChangeDebounce
+	}
+	s.changeDebounceWg.Add(1)
+	s.changeDebounceTimer = time.AfterFunc(delay, func() {
+		defer s.changeDebounceWg.Done()
+		s.changeDebounceMu.Lock()
+		s.changeDebounceTimer = nil
+		stopped := s.changeDebounceStop
+		fn := s.onScheduledChange
+		s.changeDebounceMu.Unlock()
+		if stopped || fn == nil {
+			return
+		}
+		fn(s.cleanupCtx)
+	})
+	s.changeDebounceMu.Unlock()
 }
 
 // Changed notifies cluster instances of config/model/provider updates and reloads locally.
@@ -359,7 +570,7 @@ func (s *Service) Changed(ctx context.Context) {
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), changeTimeout)
 	defer cancel()
 	if s.hot != nil {
-		if err := s.hot.Incr(cctx, versionKey).Err(); err != nil {
+		if _, err := runBumpVersion(cctx, s.hot, versionKey); err != nil {
 			s.log.Warn("gatex qos: bump version failed", "error", err)
 		}
 		_ = s.hot.Publish(cctx, configReloadChannel, "1").Err()
@@ -377,14 +588,17 @@ func (s *Service) SyncModelMeta(ctx context.Context, modelCode string) ([]int64,
 		return nil, nil
 	}
 	rawCM, rawPT, _ := ms.ComputeRawCapacity(s.opt.Now())
-	res := s.capTracker.Evaluate(ms.Code, rawCM, rawPT)
+	res, capEpoch, _, staleCfg := s.evaluateCapacity(ctx, ms.Code, rawCM, rawPT, snap.CfgVer, false)
+	if staleCfg {
+		return nil, nil
+	}
 	if res.Changed {
 		s.metrics.recordCMChange(ms.Code)
 	}
-	return s.syncModelMetaWithSnap(ctx, snap, ms.Code, res.EffectiveCM, res.Passthrough)
+	return s.syncModelMetaWithSnap(ctx, snap, ms.Code, res.EffectiveCM, res.Passthrough, capEpoch, false)
 }
 
-func (s *Service) syncModelMetaWithSnap(ctx context.Context, snap *Snapshot, modelCode string, cm int, passthrough bool) ([]int64, error) {
+func (s *Service) syncModelMetaWithSnap(ctx context.Context, snap *Snapshot, modelCode string, cm int, passthrough bool, capEpoch int64, inReload bool) ([]int64, error) {
 	ms := snap.Model(modelCode)
 	if !ms.isPublished() {
 		return nil, nil
@@ -394,9 +608,19 @@ func (s *Service) syncModelMetaWithSnap(ctx context.Context, snap *Snapshot, mod
 	canon := canonicalModelKeyPart(ms.Code)
 	ver := s.metaVer.Add(1)
 
-	res, err := runSyncMeta(ctx, s.hot, canon, cm, passthrough, ver, alloc)
+	res, err := runSyncMeta(ctx, s.hot, canon, cm, passthrough, ver, capEpoch, snap.CfgVer, alloc)
 	if err != nil {
 		return nil, err
+	}
+	if res.staleEpoch {
+		return nil, nil
+	}
+	if res.staleCfg {
+		if inReload && res.storedCfgVer > snap.CfgVer {
+			s.healVersionFloorIfBehind(ctx, res.storedCfgVer)
+		}
+		s.triggerAsyncReload()
+		return nil, nil
 	}
 	if s.hot != nil {
 		_ = s.hot.ZAdd(ctx, activeModelsIndexKey, redis.Z{Score: float64(s.opt.Now().Unix()), Member: canon}).Err()
@@ -517,6 +741,26 @@ func (s *Service) ListBindableKeys(ctx context.Context, f KeyQuery) ([]BindableK
 	return s.st.listBindableKeys(ctx, f)
 }
 
+func (s *Service) BindQueueUsers(ctx context.Context, actorMemberID, queueID int64, in BindUsersInput) error {
+	if err := s.st.bindQueueUsers(ctx, actorMemberID, queueID, in); err != nil {
+		return err
+	}
+	s.Changed(ctx)
+	return nil
+}
+
+func (s *Service) UnbindQueueUser(ctx context.Context, actorMemberID, queueID, userID int64) error {
+	if err := s.st.unbindQueueUser(ctx, actorMemberID, queueID, userID); err != nil {
+		return err
+	}
+	s.Changed(ctx)
+	return nil
+}
+
+func (s *Service) ListBindableUsers(ctx context.Context, f UserQuery) ([]BindableUser, int, error) {
+	return s.st.listBindableUsers(ctx, f)
+}
+
 func (s *Service) ListTemplates(ctx context.Context) ([]Template, error) {
 	return s.st.listTemplates(ctx)
 }
@@ -579,6 +823,198 @@ func (s *Service) SetAPIKeyQoS(ctx context.Context, actorMemberID, keyID int64, 
 	return item, nil
 }
 
+// RecordUsageMeta writes a best-effort sidecar row into gatex_qos_usage_meta
+// for an enforced QoS billing call. Errors are logged and never fail billing.
+func (s *Service) RecordUsageMeta(ctx context.Context, rec UsageMetaRecord) {
+	if s == nil || s.st == nil || s.st.db == nil {
+		return
+	}
+	rec.RequestID = strings.TrimSpace(rec.RequestID)
+	if rec.RequestID == "" || rec.QueueID <= 0 {
+		return
+	}
+	if !ValidBillingMultiplier(rec.BillingMultiplier) {
+		rec.BillingMultiplier = BillingMultiplierStandard
+	}
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	if err := s.st.recordUsageMeta(wctx, rec); err != nil {
+		s.log.Warn("gatex qos: record usage meta failed", "request_id", rec.RequestID, "queue_id", rec.QueueID, "error", err)
+	}
+}
+
+// PruneUsageMeta deletes expired rows from gatex_qos_usage_meta in bounded
+// multi-node-safe batches matching UsageMetaRetentionDays.
+func (s *Service) PruneUsageMeta(ctx context.Context) (int64, error) {
+	if s == nil || s.st == nil || s.st.db == nil || s.opt.UsageMetaRetentionDays < 0 {
+		return 0, nil
+	}
+	cutoff := s.opt.Now().AddDate(0, 0, -s.opt.UsageMetaRetentionDays)
+	var total int64
+	for i := 0; i < defaultUsageMetaCleanupMaxBatch; i++ {
+		if ctx.Err() != nil {
+			break
+		}
+		n, err := s.st.pruneUsageMetaBatch(ctx, cutoff, defaultUsageMetaCleanupBatch)
+		if err != nil {
+			return total, err
+		}
+		total += n
+		if n < defaultUsageMetaCleanupBatch {
+			break
+		}
+	}
+	return total, nil
+}
+
+func (s *Service) statsLoop(ctx context.Context) {
+	defer close(s.statsDone)
+	ticker := time.NewTicker(s.opt.StatsFlushInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.FlushStats(ctx)
+		}
+	}
+}
+
+// FlushStats swaps unflushed local counter/histogram deltas for published models
+// and enabled queues and writes them into qos:stats:{model}:YYYYMMDD with TTL.
+// Failures drop the swapped batch without backlog so admission is never impacted.
+func (s *Service) FlushStats(ctx context.Context) {
+	if s == nil || s.hot == nil {
+		return
+	}
+	snap := s.Snapshot()
+	pubModels := make(map[string]struct{}, len(snap.Models))
+	for code, ms := range snap.Models {
+		if ms.isPublished() {
+			pubModels[canonicalModelKeyPart(code)] = struct{}{}
+		}
+	}
+	enabledQueues := make(map[int64]struct{}, len(snap.EnabledQueues))
+	for _, q := range snap.EnabledQueues {
+		if q != nil {
+			enabledQueues[q.ID] = struct{}{}
+		}
+	}
+	deltas := s.metrics.swapPending(pubModels, enabledQueues)
+	if len(deltas) == 0 {
+		return
+	}
+	dayKey, _ := statsDay(s.opt.Now())
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+
+	pipe := s.hot.Pipeline()
+	written := 0
+	for model, mp := range deltas {
+		if mp.isZero() {
+			continue
+		}
+		key := statsKey(model, dayKey)
+		if mp.cmChanges != 0 {
+			pipe.HIncrBy(rctx, key, "cm_changes", mp.cmChanges)
+		}
+		for qid, qd := range mp.queues {
+			if qd.admitted != 0 {
+				pipe.HIncrBy(rctx, key, statsField(qid, "admitted"), qd.admitted)
+			}
+			if qd.enqueued != 0 {
+				pipe.HIncrBy(rctx, key, statsField(qid, "enqueued"), qd.enqueued)
+			}
+			if qd.timeout != 0 {
+				pipe.HIncrBy(rctx, key, statsField(qid, "timeout"), qd.timeout)
+			}
+			if qd.timeoutRejected != 0 {
+				pipe.HIncrBy(rctx, key, statsField(qid, "timeout_rejected"), qd.timeoutRejected)
+			}
+			if qd.overflow != 0 {
+				pipe.HIncrBy(rctx, key, statsField(qid, "overflow"), qd.overflow)
+			}
+			if qd.queueFull != 0 {
+				pipe.HIncrBy(rctx, key, statsField(qid, "queue_full"), qd.queueFull)
+			}
+			if qd.busyRejected != 0 {
+				pipe.HIncrBy(rctx, key, statsField(qid, "busy_rejected"), qd.busyRejected)
+			}
+			if qd.noCapacityRejected != 0 {
+				pipe.HIncrBy(rctx, key, statsField(qid, "no_capacity_rejected"), qd.noCapacityRejected)
+			}
+			if qd.rejected != 0 {
+				pipe.HIncrBy(rctx, key, statsField(qid, "rejected"), qd.rejected)
+			}
+			if qd.shadowTotal != 0 {
+				pipe.HIncrBy(rctx, key, statsField(qid, "shadow_total"), qd.shadowTotal)
+			}
+			if qd.shadowWouldBlock != 0 {
+				pipe.HIncrBy(rctx, key, statsField(qid, "shadow_would_block"), qd.shadowWouldBlock)
+			}
+			for i, bc := range qd.buckets {
+				if bc != 0 {
+					pipe.HIncrBy(rctx, key, statsBucketField(qid, i), bc)
+				}
+			}
+		}
+		pipe.Expire(rctx, key, DefaultStatsRetention)
+		written++
+	}
+	if written == 0 {
+		return
+	}
+	if _, err := pipe.Exec(rctx); err != nil && err != redis.Nil {
+		s.warnFailOpen("flush_stats", dayKey, err)
+	}
+}
+
+func (s *Service) readClusterDailyStats(ctx context.Context, codes []string, yyyymmdd string) (map[string]map[string]int64, bool) {
+	if s == nil || s.hot == nil || len(codes) == 0 {
+		return nil, false
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	pipe := s.hot.Pipeline()
+	cmds := make(map[string]*redis.MapStringStringCmd, len(codes))
+	for _, code := range codes {
+		canon := canonicalModelKeyPart(code)
+		cmds[canon] = pipe.HGetAll(rctx, statsKey(canon, yyyymmdd))
+	}
+	if _, err := pipe.Exec(rctx); err != nil && err != redis.Nil {
+		return nil, false
+	}
+	out := make(map[string]map[string]int64, len(cmds))
+	for canon, cmd := range cmds {
+		if raw, err := cmd.Result(); err == nil && len(raw) > 0 {
+			out[canon] = parseRedisHashInt64(raw)
+		}
+	}
+	return out, true
+}
+
+func (s *Service) resolveEffectiveCapsMap(ctx context.Context, snap *Snapshot, codes []string, now time.Time) (map[string]modelEffectiveCap, map[string]clusterCapacityView) {
+	clusterCaps := s.readClusterCapacities(ctx, codes)
+	effCaps := make(map[string]modelEffectiveCap, len(codes))
+	for _, code := range codes {
+		canon := canonicalModelKeyPart(code)
+		ms := snap.Models[canon]
+		if ms == nil {
+			continue
+		}
+		if cv, ok := clusterCaps[canon]; ok {
+			effCaps[canon] = modelEffectiveCap{effectiveCM: cv.effectiveCM, passthrough: cv.passthrough}
+		} else if localCM, localPT, _, ok := s.capTracker.Peek(code); ok {
+			effCaps[canon] = modelEffectiveCap{effectiveCM: localCM, passthrough: localPT}
+		} else {
+			rawCM, rawPT, _ := ms.ComputeRawCapacity(now)
+			effCaps[canon] = modelEffectiveCap{effectiveCM: rawCM, passthrough: rawPT}
+		}
+	}
+	return effCaps, clusterCaps
+}
+
 func (s *Service) GetModelCapacityDetail(ctx context.Context, modelID int64) (*ModelCapacityDetail, error) {
 	if err := s.Reload(ctx); err != nil && s.st.db != nil {
 		return nil, err
@@ -589,11 +1025,29 @@ func (s *Service) GetModelCapacityDetail(ctx context.Context, modelID int64) (*M
 		return nil, ErrModelNotFound
 	}
 	now := s.opt.Now()
-	rawCM, rawPT, sources := ms.ComputeRawCapacity(now)
-	effCM, effPT, _, ok := s.capTracker.Peek(ms.Code)
-	if !ok {
-		effCM, effPT = rawCM, rawPT
+	codes := make([]string, 0, len(snap.Models))
+	for c, m := range snap.Models {
+		if m.isPublished() {
+			codes = append(codes, c)
+		}
 	}
+	sort.Strings(codes)
+	effCaps, _ := s.resolveEffectiveCapsMap(ctx, snap, codes, now)
+	rawCM, rawPT, sources := ms.ComputeRawCapacity(now)
+	effCM, effPT := rawCM, rawPT
+	if ec, ok := effCaps[canonicalModelKeyPart(ms.Code)]; ok {
+		effCM, effPT = ec.effectiveCM, ec.passthrough
+	}
+	_, sharedByModel, otherByModelAccount := snap.ComputeSharedProviderAnalysis(effCaps)
+	if others := otherByModelAccount[ms.ID]; len(others) > 0 {
+		for i := range sources {
+			if info, ok := others[sources[i].AccountID]; ok {
+				sources[i].SharedOtherCM = info.otherCM
+				sources[i].SharedModelCodes = info.otherCodes
+			}
+		}
+	}
+	isoWarnings := snap.ComputeIsolationWarnings(ms)
 	specs := snap.SlotSpecsForModel(ms)
 	alloc := AllocateSlots(effCM, specs)
 
@@ -603,10 +1057,20 @@ func (s *Service) GetModelCapacityDetail(ctx context.Context, modelID int64) (*M
 			continue
 		}
 		minPct, maxPct := q.MinPct, q.MaxPct
+		globalWDMode, globalWDVal := NormalizeWaitDepth(q.WaitDepthMode, q.WaitDepthValue)
+		var ovWDMode *string
+		var ovWDVal *int
+		effWDMode, effWDVal := globalWDMode, globalWDVal
 		if ms.QoSOverrideEnabled {
 			if ov, ok := ms.Overrides[q.ID]; ok {
 				minPct = ov.MinPct
 				maxPct = ov.MaxPct
+				if ov.WaitDepthMode != nil && ov.WaitDepthValue != nil {
+					m, v := NormalizeWaitDepth(*ov.WaitDepthMode, *ov.WaitDepthValue)
+					ovWDMode = &m
+					ovWDVal = &v
+					effWDMode, effWDVal = m, v
+				}
 			} else if !q.IsDefault {
 				minPct = 0
 				maxPct = q.MaxPct
@@ -614,37 +1078,48 @@ func (s *Service) GetModelCapacityDetail(ctx context.Context, modelID int64) (*M
 		}
 		a := alloc[q.ID]
 		allocs = append(allocs, ModelOverrideEntry{
-			QueueID:        q.ID,
-			QueueCode:      q.Code,
-			QueueName:      q.Name,
-			Priority:       q.Priority,
-			IsDefault:      q.IsDefault,
-			MinPct:         minPct,
-			MaxPct:         maxPct,
-			EffectiveMin:   a.MinSlots,
-			EffectiveMax:   a.MaxSlots,
-			GlobalMinPct:   q.MinPct,
-			GlobalMaxPct:   q.MaxPct,
-			HardReserve:    q.HardReserve,
-			PerKeyMax:      q.PerKeyMax,
-			MaxWaitSeconds: q.MaxWaitSeconds,
-			OverflowMode:   q.OverflowMode,
+			QueueID:                 q.ID,
+			QueueCode:               q.Code,
+			QueueName:               q.Name,
+			Priority:                q.Priority,
+			IsDefault:               q.IsDefault,
+			MinPct:                  minPct,
+			MaxPct:                  maxPct,
+			EffectiveMin:            a.MinSlots,
+			EffectiveMax:            a.MaxSlots,
+			GlobalMinPct:            q.MinPct,
+			GlobalMaxPct:            q.MaxPct,
+			HardReserve:             a.HardReserve,
+			HardReserveConfigured:   q.HardReserve,
+			WaitDepthMode:           ovWDMode,
+			WaitDepthValue:          ovWDVal,
+			GlobalWaitDepthMode:     globalWDMode,
+			GlobalWaitDepthValue:    globalWDVal,
+			EffectiveWaitDepthMode:  effWDMode,
+			EffectiveWaitDepthValue: effWDVal,
+			EffectiveWaitDepth:      a.WaitDepth,
+			PerKeyMax:               q.PerKeyMax,
+			PerUserMax:              q.PerUserMax,
+			MaxWaitSeconds:          q.MaxWaitSeconds,
+			OverflowMode:            q.OverflowMode,
 		})
 	}
 	return &ModelCapacityDetail{
-		ModelID:            ms.ID,
-		ModelCode:          ms.Code,
-		CappedCM:           ms.CappedCM,
-		RawCM:              rawCM,
-		EffectiveCM:        effCM,
-		Passthrough:        effPT,
-		QoSMode:            ms.QoSMode,
-		GlobalMode:         snap.GlobalMode,
-		EffectiveMode:      snap.EffectiveMode(ms.Code),
-		QoSOverrideEnabled: ms.QoSOverrideEnabled,
-		RowVersion:         ms.RowVersion,
-		PrimarySources:     sources,
-		Allocations:        allocs,
+		ModelID:                ms.ID,
+		ModelCode:              ms.Code,
+		CappedCM:               ms.CappedCM,
+		RawCM:                  rawCM,
+		EffectiveCM:            effCM,
+		Passthrough:            effPT,
+		QoSMode:                ms.QoSMode,
+		GlobalMode:             snap.GlobalMode,
+		EffectiveMode:          snap.EffectiveMode(ms.Code),
+		QoSOverrideEnabled:     ms.QoSOverrideEnabled,
+		RowVersion:             ms.RowVersion,
+		PrimarySources:         sources,
+		Allocations:            allocs,
+		SharedProviderWarnings: sharedByModel[ms.ID],
+		IsolationWarnings:      isoWarnings,
 	}, nil
 }
 
@@ -815,18 +1290,39 @@ func (s *Service) Metrics(ctx context.Context) MetricsSnapshot {
 	sort.Strings(codes)
 
 	liveAll := s.liveCountsForModels(ctx, snap.LoadedAt, codes, qids)
+	effCaps, clusterCaps := s.resolveEffectiveCapsMap(ctx, snap, codes, now)
+	allSharedWarnings, sharedByModel, _ := snap.ComputeSharedProviderAnalysis(effCaps)
+
+	dayKey, isoDate := statsDay(now)
+	clusterStats, statsOK := s.readClusterDailyStats(ctx, codes, dayKey)
+	statsScope := "node_local"
+	if statsOK {
+		statsScope = "cluster_daily"
+	}
 
 	models := make([]ModelMetrics, 0, len(codes))
 	for _, code := range codes {
+		canon := canonicalModelKeyPart(code)
 		ms := snap.Models[code]
 		rawCM, rawPT, _ := ms.ComputeRawCapacity(now)
-		effCM, effPT, pending, ok := s.capTracker.Peek(code)
-		if !ok {
+		var effCM int
+		var effPT, pending bool
+		if cv, ok := clusterCaps[canon]; ok {
+			effCM, effPT, pending = cv.effectiveCM, cv.passthrough, cv.debouncePending
+		} else if localCM, localPT, localPending, ok := s.capTracker.Peek(code); ok {
+			effCM, effPT, pending = localCM, localPT, localPending
+		} else {
 			effCM, effPT = rawCM, rawPT
 		}
 		alloc := AllocateSlots(effCM, snap.SlotSpecsForModel(ms))
-		ml := liveAll[canonicalModelKeyPart(code)]
+		ml := liveAll[canon]
 		totalInf, liveByQ := ml.totalInflight, ml.byQ
+
+		modelFields := clusterStats[canon]
+		cmChanges := s.metrics.cmChanges(code)
+		if statsOK {
+			cmChanges = modelFields["cm_changes"] + s.metrics.peekPendingCMChanges(code)
+		}
 
 		qMetrics := make([]QueueMetrics, 0, len(snap.EnabledQueues))
 		var totalWait int64
@@ -845,7 +1341,12 @@ func (s *Service) Metrics(ctx context.Context) MetricsSnapshot {
 			a := alloc[q.ID]
 			live := liveByQ[q.ID]
 			totalWait += live[1]
-			st := s.metrics.readQueue(code, q.ID)
+			var st queueCounterSnap
+			if statsOK {
+				st = s.metrics.readClusterQueue(code, q.ID, modelFields)
+			} else {
+				st = s.metrics.readQueue(code, q.ID)
+			}
 			qMetrics = append(qMetrics, QueueMetrics{
 				QueueID:                 q.ID,
 				QueueCode:               q.Code,
@@ -856,7 +1357,12 @@ func (s *Service) Metrics(ctx context.Context) MetricsSnapshot {
 				MaxPct:                  maxPct,
 				MinSlots:                a.MinSlots,
 				MaxSlots:                a.MaxSlots,
-				HardReserve:             q.HardReserve,
+				MaxWaitDepth:            a.WaitDepth,
+				OverflowMode:            q.OverflowMode,
+				PerUserMax:              q.PerUserMax,
+				GroupTag:                q.GroupTag,
+				HardReserve:             a.HardReserve,
+				HardReserveConfigured:   q.HardReserve,
 				Inflight:                live[0],
 				Waiting:                 live[1],
 				AdmittedTotal:           st.admitted,
@@ -876,25 +1382,68 @@ func (s *Service) Metrics(ctx context.Context) MetricsSnapshot {
 			})
 		}
 		models = append(models, ModelMetrics{
-			ModelID:            ms.ID,
-			ModelCode:          ms.Code,
-			EffectiveCM:        effCM,
-			RawCM:              rawCM,
-			Passthrough:        effPT,
-			DebouncePending:    pending,
-			EffectiveMode:      snap.EffectiveMode(code),
-			QoSOverrideEnabled: ms.QoSOverrideEnabled,
-			InflightTotal:      totalInf,
-			WaitingTotal:       totalWait,
-			CMChangesTotal:     s.metrics.cmChanges(code),
-			Queues:             qMetrics,
+			ModelID:                ms.ID,
+			ModelCode:              ms.Code,
+			EffectiveCM:            effCM,
+			RawCM:                  rawCM,
+			Passthrough:            effPT,
+			DebouncePending:        pending,
+			EffectiveMode:          snap.EffectiveMode(code),
+			QoSOverrideEnabled:     ms.QoSOverrideEnabled,
+			InflightTotal:          totalInf,
+			WaitingTotal:           totalWait,
+			CMChangesTotal:         cmChanges,
+			Queues:                 qMetrics,
+			SharedProviderWarnings: sharedByModel[ms.ID],
+			IsolationWarnings:      snap.ComputeIsolationWarnings(ms),
 		})
 	}
 	return MetricsSnapshot{
-		GlobalMode:  snap.GlobalMode,
-		CollectedAt: now,
-		Models:      models,
+		GlobalMode:             snap.GlobalMode,
+		CollectedAt:            now,
+		StatsScope:             statsScope,
+		StatsDate:              isoDate,
+		SharedProviderWarnings: allSharedWarnings,
+		Models:                 models,
 	}
+}
+
+// LiveWaitingTotal returns the cluster-wide count of live waiters across all
+// published models and enabled queues (used by ops concurrency_queue_depth).
+func (s *Service) LiveWaitingTotal(ctx context.Context) int64 {
+	if s == nil || s.hot == nil {
+		return 0
+	}
+	snap := s.Snapshot()
+	qids := make([]int64, 0, len(snap.EnabledQueues))
+	for _, q := range snap.EnabledQueues {
+		if q != nil {
+			qids = append(qids, q.ID)
+		}
+	}
+	if len(qids) == 0 {
+		return 0
+	}
+	codes := make([]string, 0, len(snap.Models))
+	for c, ms := range snap.Models {
+		if ms.isPublished() {
+			codes = append(codes, c)
+		}
+	}
+	if len(codes) == 0 {
+		return 0
+	}
+	sort.Strings(codes)
+	liveAll := s.liveCountsForModels(ctx, snap.LoadedAt, codes, qids)
+	var total int64
+	for _, ml := range liveAll {
+		for _, pair := range ml.byQ {
+			if pair[1] > 0 {
+				total += pair[1]
+			}
+		}
+	}
+	return total
 }
 
 // TeamSummary returns the team's own API keys' QoS assignments and model saturation (read-only).
@@ -920,13 +1469,19 @@ func (s *Service) TeamSummary(ctx context.Context, teamID int64) (TeamQoSSummary
 	sort.Strings(codes)
 
 	liveAll := s.liveCountsForModels(ctx, snap.LoadedAt, codes, qids)
+	clusterCaps := s.readClusterCapacities(ctx, codes)
 
 	models := make([]TeamModelWaterline, 0, len(codes))
 	for _, code := range codes {
 		ms := snap.Models[code]
 		rawCM, rawPT, _ := ms.ComputeRawCapacity(now)
-		effCM, effPT, _, ok := s.capTracker.Peek(code)
-		if !ok {
+		var effCM int
+		var effPT bool
+		if cv, ok := clusterCaps[canonicalModelKeyPart(code)]; ok {
+			effCM, effPT = cv.effectiveCM, cv.passthrough
+		} else if localCM, localPT, _, ok := s.capTracker.Peek(code); ok {
+			effCM, effPT = localCM, localPT
+		} else {
 			effCM, effPT = rawCM, rawPT
 		}
 		ml := liveAll[canonicalModelKeyPart(code)]

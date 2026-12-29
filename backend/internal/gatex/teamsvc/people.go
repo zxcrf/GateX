@@ -94,14 +94,20 @@ func (s *Service) ListPersonMemberships(ctx context.Context, a Actor, userID int
 	if err != nil {
 		return nil, err
 	}
+	limits, err := s.st.NativeLimitsByIDs(ctx, nativeIDs)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]MemberView, len(rows))
 	for i, r := range rows {
 		chain, err := s.teamChainActive(ctx, &rows[i].Team)
 		if err != nil {
 			return nil, err
 		}
+		lim := limits[r.NativeUserID]
 		out[i] = MemberView{Member: r.Member, Person: personInfo(r.User), Team: r.Team,
-			EffectiveStatus: desiredStatus(r.Member, r.User, chain), Balance: balances[r.NativeUserID]}
+			EffectiveStatus: desiredStatus(r.Member, r.User, chain), Balance: balances[r.NativeUserID],
+			Concurrency: lim.Concurrency, RPMLimit: lim.RPMLimit}
 	}
 	return out, nil
 }

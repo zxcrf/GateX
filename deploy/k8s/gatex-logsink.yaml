@@ -1,0 +1,101 @@
+# GateX 现场访问日志导出（可选组件，默认不部署）
+#
+# 从 GateX 自己的请求体日志（ES，gatex-body-log-*）按小时导出现场 Higress/MSE 格式的 JSONL：
+#   <输出目录>/AGENT_INFER_yyyyMMddHH.jsonl   （UTC+8；HH 是这一小时的结束点，即 [HH-1:00, HH:00) 的请求）
+# 写入中的小时文件名带 .tmp，这一小时导完后才改名，下游只会看到完整文件。
+# 前提：请求体日志已开启（upgrade.env 里 ES_URL=...，见 UPGRADE.md 第 3 节）；导出依赖它在 ES 里的数据，
+# 指定节点停机期间的数据留在 ES，节点恢复后从断点续导（不能超过请求体日志的保留天数，后台「系统设置」里配置）。
+#
+# 部署前改两处 CHANGE-ME：输出文件所在的节点名（kubectl get nodes）和该节点上的目录。
+# 目录要预先在该节点上建好，并对 runAsUser 可写；要和现场已有文件同属主，把 runAsUser/runAsGroup 改成那个用户的
+# uid/gid（在该节点上 `id ocdc` 查看）。否则先建目录：mkdir -p <目录> && chown 1000:1000 <目录>
+#   kubectl apply -f gatex-logsink.yaml
+#   kubectl -n gatex logs deploy/gatex-logsink
+#   kubectl -n gatex exec deploy/gatex-logsink -- wget -qO- 127.0.0.1:8091/healthz   # 进度、积压秒数、失败次数
+#
+# ES 和数据库连接直接用 GateX 的 gatex-config / gatex-secrets（DATABASE_*、GATEX_REQUEST_LOG_ES_*），这里不用再配。
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gatex-logsink-config
+  namespace: gatex
+data:
+  # 容器内的输出目录（挂载的是下面 hostPath 指定的节点目录），断点文件 .gatex-logsink-state.json 也在这里
+  GATEX_LOGSINK_OUTPUT_DIR: /export
+  GATEX_LOGSINK_FILE_PREFIX: AGENT_INFER_
+  GATEX_LOGSINK_TIMEZONE: Asia/Shanghai
+  # 文件名小时 = 数据所在小时 + 1h（现场的命名规则）
+  GATEX_LOGSINK_HOUR_OFFSET: 1h
+  # 只导出完成超过这么久的请求（网关批量写 ES 的延迟）；一小时的文件在 HH:00 + 这个时间后定稿
+  GATEX_LOGSINK_SAFETY_WINDOW: 2m
+  GATEX_LOGSINK_POLL_INTERVAL: 15s
+  # 首次启动（没有断点文件）从哪里开始：hour = 当前小时起点，now = 现在，或 RFC 3339 时间（如 2026-12-14T00:00:00+08:00）
+  GATEX_LOGSINK_START_FROM: hour
+  # 不导出的响应状态码
+  GATEX_LOGSINK_SKIP_STATUS: "401,404"
+  # 停机恢复后补数据时每秒最多导出的条数（0 = 不限）
+  GATEX_LOGSINK_MAX_DOCS_PER_SECOND: "200"
+  # 每次从 ES 取的条数；单条请求体可达几十 MB，别调太大
+  GATEX_LOGSINK_PAGE_SIZE: "20"
+  # true：API Key 和 authorization 明文（与现场文件一致）；false：打码
+  GATEX_LOGSINK_RAW_CREDENTIALS: "true"
+  # true：每行带 _index/_id/_score/_source 外层（与现场文件一致）；false：只写 _source
+  GATEX_LOGSINK_WRAP: "true"
+  GATEX_LOGSINK_INDEX_PREFIX: ai_model_log_
+  GATEX_LOGSINK_ROUTE_NAME_TEMPLATE: "{group}"
+  GATEX_LOGSINK_LISTEN: ":8091"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gatex-logsink
+  namespace: gatex
+spec:
+  # 只能有一个实例：它独占断点文件和小时文件。Recreate 保证升级时旧实例先退出。
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app: gatex-logsink}
+  template:
+    metadata:
+      labels: {app: gatex-logsink}
+    spec:
+      terminationGracePeriodSeconds: 60
+      # imagePullSecrets: [{name: harbor-pull}]
+      # 固定到输出文件所在的节点；该节点停机时 Pod 不会漂到别处，数据留在 ES 等它恢复。
+      nodeSelector:
+        kubernetes.io/hostname: CHANGE-ME-node-name
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+        runAsNonRoot: true
+      containers:
+        - name: logsink
+          image: __REGISTRY__/gatex:__GATEX_TAG__
+          imagePullPolicy: IfNotPresent
+          command: ["/app/gatex-logsink"]
+          envFrom:
+            - configMapRef: {name: gatex-config}
+            - secretRef: {name: gatex-secrets}
+            - configMapRef: {name: gatex-logsink-config}
+          env:
+            - {name: GOMEMLIMIT, value: 1800MiB}
+          ports:
+            - {name: health, containerPort: 8091}
+          resources:
+            requests: {cpu: 200m, memory: 512Mi}
+            limits: {cpu: "2", memory: 2Gi}
+          livenessProbe:
+            httpGet: {path: /healthz, port: health}
+            periodSeconds: 30
+            failureThreshold: 3
+          volumeMounts:
+            - {name: export, mountPath: /export}
+      volumes:
+        - name: export
+          # 目录要预先建好并属于 runAsUser（不用 DirectoryOrCreate：它建出的目录属于 root，Pod 写不进去）
+          hostPath:
+            path: /CHANGE-ME/output-dir
+            type: Directory

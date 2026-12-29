@@ -458,13 +458,16 @@ func TestGatexTripwire_HookMarkerTable(t *testing.T) {
 		// billing (repo and legacy paths), the 429 rendering, an OpenAI WebSocket session's first-turn
 		// close and later turns, and the ops error log's "local business limit" classification.
 		"internal/service/billing_cache_service.go":            1,
-		"internal/service/gateway_usage_billing.go":            3,  // + routing health telemetry decoupled from billing (recordGatexRoutingUsageSuccess)
+		"internal/service/gateway_usage_billing.go":            5,  // + routing health telemetry + QoS usage meta sidecar hook
+		"internal/service/group.go":                            1,  // QoS billing multiplier on token multiplier
+		"internal/service/gateway_profit_control.go":           1,  // QoS billing multiplier in profit control threshold
+		"internal/service/openai_profit_control.go":            2,  // QoS billing multiplier in profit control gate & threshold
 		"internal/handler/gateway_handler.go":                  5,  // + preserve QoS error messages after classifyNoAccountErrorFromGin + QoS 429 system log skip
 		"internal/handler/gateway_handler_chat_completions.go": 1,  // QoS 429 system log skip
 		"internal/handler/gateway_handler_responses.go":        1,  // QoS 429 system log skip
 		"internal/handler/gateway_systemone.go":                1,  // QoS 429 system log skip
 		"internal/handler/no_account_error.go":                 1,  // gatexClassifyNoAccountError override for fallback/zero-capacity errors
-		"internal/handler/openai_gateway_handler.go":           11, // + member model grants on WS later turns + WS exact-case allowlist + route check + image slot + cross-model fallback + QoS 429 skip
+		"internal/handler/openai_gateway_handler.go":           13, // + member model grants on WS later turns + WS exact-case allowlist + route check + image slot + cross-model fallback + QoS 429 skip + immutable QoS billing snapshot + WS requested model for QoS
 		"internal/handler/openai_chat_completions.go":          1,  // cross-model fallback on ChatCompletions
 		"internal/handler/ops_error_logger.go":                 6,  // + live in-flight notes + worker cap + QoS 429 folding
 		// QoS concurrency bridge, execution release guard, slot acquisition order, and error rendering.
@@ -475,11 +478,13 @@ func TestGatexTripwire_HookMarkerTable(t *testing.T) {
 		"internal/handler/gemini_cached_contents_handler.go": 1, // + QoS 429 system log skip
 		"internal/handler/concurrency_error_response.go":     1,
 		// Unified routing engine & full-protocol execution telemetry across OpenAI and Gateway pipelines.
-		"internal/service/openai_account_scheduler.go":  7, // + GateX engine forces the advanced scheduler; soft sticky no longer short-circuits
-		"internal/service/gateway_scheduling.go":        4, // + engine bypass of layer 1.5 legacy sticky, Gatex routing invocation, skip account wait, fail-open account slot acquire
-		"internal/service/openai_gateway_scheduling.go": 2, // fail-open account slot acquire + transient DB recheck snapshot fallback
-		"internal/service/openai_gateway_usage.go":      3, // passthrough usage + routing health telemetry before simple-mode early return
-		"internal/service/ops_upstream_context.go":      1,
+		"internal/service/openai_account_scheduler.go":    10, // + GateX engine forces the advanced scheduler; soft sticky no longer short-circuits; QoS skip/strong-sticky timeout cap
+		"internal/service/gateway_scheduling.go":          8,  // + engine bypass of layer 1.5 legacy sticky, Gatex routing invocation, skip account wait (all paths), fail-open account slot acquire
+		"internal/service/openai_gateway_scheduling.go":   5,  // fail-open account slot acquire + transient DB recheck snapshot fallback + QoS skip account wait (non-batch/L1/L3)
+		"internal/service/openai_ws_forwarder_support.go": 1,  // QoS strong-sticky wait timeout cap
+		"internal/service/ops_metrics_collector.go":       1,  // QoS live waiting total aggregated into concurrency_queue_depth
+		"internal/service/openai_gateway_usage.go":        3,  // passthrough usage + routing health telemetry before simple-mode early return
+		"internal/service/ops_upstream_context.go":        1,
 		// Stream truth (gatex_stream_truth.go): the first token is the first output frame, and a stream
 		// the upstream left silent until the client gave up is an upstream failure, not a success.
 		"internal/service/openai_gateway_chat_completions_raw.go": 3,
@@ -520,10 +525,21 @@ func TestGatexTripwire_HookMarkerTable(t *testing.T) {
 		// Pause probe (internal/gatex/pauseprobe): the GateX-owned per-kind clears and the note that
 		// tells the 429 fallback (no reset time) from an upstream rate-limit window.
 		"internal/service/gatex_pause_probe.go": 1,
-		"internal/service/ratelimit_service.go": 25, // 1 pause probe + 24 automatic-pause caps (gatex_auto_pause.go)
+		"internal/service/gatex_403_policy.go":  1,
+		"internal/service/ratelimit_service.go": 27, // 1 pause probe + 2 OpenAI 403 policy + 24 automatic-pause caps (gatex_auto_pause.go)
 		// Missing user message (gatex_fill_user.go): an account that asks for it gets an empty user
 		// message on a Chat Completions request that has none, before any protocol routing.
 		"internal/service/openai_gateway_chat_completions.go": 1,
+		// Reasoning alias normalization & per-model parameter mapping (gatex_reasoning.go).
+		"internal/handler/composite_platform.go":                       5,
+		"internal/service/openai_gateway_messages.go":                  1,
+		"internal/service/openai_gateway_messages_chat_fallback.go":    1,
+		"internal/service/openai_gateway_cc_pipeline.go":               1,
+		"internal/service/openai_gateway_forward.go":                   1,
+		"internal/service/openai_gateway_passthrough.go":               1,
+		"internal/service/openai_gateway_messages_anthropic_native.go": 1,
+		"internal/service/gateway_upstream_request.go":                 1,
+		"internal/service/gateway_anthropic_passthrough.go":            1,
 		// Automatic pauses (gatex_auto_pause.go): every pause the system sets by itself lasts at most
 		// 5 minutes; the call sites cap the deadline once so the runtime block, caches and logs agree
 		// with the stored one, and the administrator threshold writes are marked exempt.
@@ -551,8 +567,9 @@ func TestGatexTripwire_HookMarkerTable(t *testing.T) {
 		"internal/service/ratelimit_command_code.go":                3,
 		"internal/service/ratelimit_service_ollama_429.go":          2,
 		"internal/service/token_refresh_service.go":                 1,
-		"internal/repository/account_repo.go":                       15,
-		"internal/repository/temp_unsched_cache.go":                 2, // the third mention is inside the Lua script
+		"internal/repository/account_repo.go":                       20, // +5 QoS account change hooks (sync/delete/bulk/auto-pause/re-enable)
+		"internal/repository/openai_403_counter_cache.go":           2,  // single-key cooldown gate + dual single-key DEL (gatex_403_policy.go)
+		"internal/repository/temp_unsched_cache.go":                 2,  // the third mention is inside the Lua script
 		"internal/repository/gatex_auto_pause.go":                   2,
 	}
 	got := map[string]int{}

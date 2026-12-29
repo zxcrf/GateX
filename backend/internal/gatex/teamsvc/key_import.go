@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/Wei-Shaw/sub2api/internal/gatex/domain"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -35,6 +36,11 @@ type ImportKeyInput struct {
 	GroupID int64
 	// Quota is the key's spending cap (0 = none), in the gateway's balance unit.
 	Quota float64
+	// AllowDisabled permits importing a key onto a disabled (non-removed) member
+	// or a member of a disabled team chain (platform-only; used by external sync).
+	// The upstream gateway row stays disabled so inference remains blocked until
+	// the member and team chain are re-enabled.
+	AllowDisabled bool
 }
 
 // ImportKey creates an API key with a given value for a member (platform
@@ -71,7 +77,11 @@ func (s *Service) ImportKey(ctx context.Context, a Actor, in ImportKeyInput) (*K
 	if err := a.requirePlatform(); err != nil {
 		return nil, false, err
 	}
-	if err := requireLive(md); err != nil {
+	if in.AllowDisabled {
+		if err := requireNotRemoved(md); err != nil {
+			return nil, false, err
+		}
+	} else if err := requireLive(md); err != nil {
 		return nil, false, err
 	}
 	if s.d.KeyImporter == nil {
@@ -106,4 +116,14 @@ func (s *Service) ImportKey(ctx context.Context, a Actor, in ImportKeyInput) (*K
 	}
 	v, err := view(k)
 	return v, true, err
+}
+
+// requireNotRemoved rejects key import onto a removed or deleted member, user,
+// or team, while allowing disabled (non-removed) members and disabled teams.
+func requireNotRemoved(md *domain.MemberDetail) error {
+	if (md.Status != domain.StatusActive && md.Status != domain.StatusDisabled) ||
+		md.DeletedAt != nil || md.User.DeletedAt != nil || md.Team.DeletedAt != nil {
+		return fmt.Errorf("%w: member is removed", domain.ErrInvalidState)
+	}
+	return nil
 }

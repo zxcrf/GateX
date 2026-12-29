@@ -11,7 +11,8 @@
 //	overload_until (529)                                   probed
 //	temp_unschedulable: a temp-unsched rule hit, a stream
 //	  timeout, the OpenAI API-key health breaker, an
-//	  upstream transport (proxy/network) failure            probed
+//	  upstream transport (proxy/network) failure, an
+//	  OpenAI 403 temporary cooldown (OpenAI accounts)      probed
 //	rate_limit_reset_at written by the 429 fallback (no
 //	  reset time from the upstream; noted in Redis)          probed
 //	extra.model_rate_limits: a model-scoped temp-unsched
@@ -137,7 +138,7 @@ func Classify(a *service.Account, fallback429 bool, now time.Time) Plan {
 		p.Account = append(p.Account, Pause{Kind: KindOverload, Until: *a.OverloadUntil, Class: "529"})
 	}
 	if running(a.TempUnschedulableUntil) {
-		class, start, ok := tempClass(a.TempUnschedulableReason)
+		class, start, ok := tempClass(a.Platform, a.TempUnschedulableReason)
 		if !ok {
 			p.Skip = "temp_unschedulable_" + class
 			p.Account = nil
@@ -178,7 +179,7 @@ func Classify(a *service.Account, fallback429 bool, now time.Time) Plan {
 
 // tempClass says whether an account-level temp_unschedulable_reason is a
 // transient upstream failure, which one, and when it began when it says so.
-func tempClass(reason string) (class string, start time.Time, ok bool) {
+func tempClass(platform, reason string) (class string, start time.Time, ok bool) {
 	if st, isState := tempState(reason); isState {
 		if st.TriggeredAtUnix > 0 {
 			start = time.Unix(st.TriggeredAtUnix, 0)
@@ -195,6 +196,9 @@ func tempClass(reason string) (class string, start time.Time, ok bool) {
 	}
 	if strings.HasPrefix(reason, reasonTransportPrefix) {
 		return "transport_error", time.Time{}, true
+	}
+	if platform == service.PlatformOpenAI && strings.HasPrefix(reason, service.GatexOpenAI403CooldownReasonPrefix) {
+		return "openai_403_cooldown", time.Time{}, true
 	}
 	return "other", time.Time{}, false
 }

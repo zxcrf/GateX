@@ -20,14 +20,9 @@ type waitEntry struct {
 	ch          chan struct{}
 }
 
-type keyWaitEntry struct {
-	id uint64
-	ch chan struct{}
-}
-
 // wakeupHub maintains a single process-wide Redis Pub/Sub connection for
-// qos:wakeup:*, qos:keywake:*, and qos:config:reload and dispatches wakeups per queue
-// to the earliest-deadline local waiters (or FIFO per-key waiters).
+// qos:wakeup:* and qos:config:reload and dispatches wakeups per queue
+// to the earliest-deadline local waiters.
 type wakeupHub struct {
 	rdb        *redis.Client
 	instanceID string
@@ -37,7 +32,6 @@ type wakeupHub struct {
 	mu           sync.Mutex
 	nextSeq      atomic.Uint64
 	waiters      map[string][]*waitEntry
-	keyWaiters   map[int64][]*keyWaitEntry
 	lastChainPub map[string]int64
 
 	cancel context.CancelFunc
@@ -54,7 +48,6 @@ func newWakeupHub(rdb *redis.Client, instanceID string, log *slog.Logger, onRelo
 		log:          log,
 		onReload:     onReload,
 		waiters:      make(map[string][]*waitEntry),
-		keyWaiters:   make(map[int64][]*keyWaitEntry),
 		lastChainPub: make(map[string]int64),
 	}
 }
@@ -84,7 +77,7 @@ func (h *wakeupHub) loop(ctx context.Context) {
 	defer close(h.done)
 	backoff := 100 * time.Millisecond
 	for ctx.Err() == nil {
-		ps := h.rdb.PSubscribe(ctx, "qos:wakeup:*", "qos:keywake:*", configReloadChannel)
+		ps := h.rdb.PSubscribe(ctx, "qos:wakeup:*", configReloadChannel)
 		ch := ps.Channel()
 		closed := false
 		for !closed {
@@ -114,11 +107,6 @@ func (h *wakeupHub) loop(ctx context.Context) {
 				if strings.HasPrefix(msg.Channel, "qos:wakeup:") {
 					model := strings.TrimPrefix(msg.Channel, "qos:wakeup:")
 					h.WakeLocal(model, count)
-				} else if strings.HasPrefix(msg.Channel, "qos:keywake:") {
-					rawID := strings.TrimPrefix(msg.Channel, "qos:keywake:")
-					if apiKeyID, err := strconv.ParseInt(rawID, 10, 64); err == nil && apiKeyID > 0 {
-						h.WakeKeyLocal(apiKeyID, count)
-					}
 				}
 			}
 		}
@@ -255,83 +243,6 @@ func (h *wakeupHub) PublishChainWakeup(ctx context.Context, model string, availA
 	if shouldPub {
 		payload := h.instanceID + ":" + strconv.Itoa(wakeCount)
 		_ = h.rdb.Publish(ctx, wakeupChannel(m), payload).Err()
-	}
-}
-
-// RegisterKey adds a local per-API-key waiter if local queue depth < maxWaiters.
-func (h *wakeupHub) RegisterKey(apiKeyID int64, maxWaiters int) (<-chan struct{}, func(), bool) {
-	if h == nil {
-		ch := make(chan struct{})
-		return ch, func() {}, true
-	}
-	entry := &keyWaitEntry{
-		id: h.nextSeq.Add(1),
-		ch: make(chan struct{}, 1),
-	}
-	h.mu.Lock()
-	cur := h.keyWaiters[apiKeyID]
-	if maxWaiters > 0 && len(cur) >= maxWaiters {
-		h.mu.Unlock()
-		return nil, nil, false
-	}
-	h.keyWaiters[apiKeyID] = append(cur, entry)
-	h.mu.Unlock()
-
-	var once sync.Once
-	return entry.ch, func() {
-		once.Do(func() {
-			h.mu.Lock()
-			defer h.mu.Unlock()
-			list := h.keyWaiters[apiKeyID]
-			for i, w := range list {
-				if w.id == entry.id {
-					list = append(list[:i], list[i+1:]...)
-					break
-				}
-			}
-			if len(list) == 0 {
-				delete(h.keyWaiters, apiKeyID)
-			} else {
-				h.keyWaiters[apiKeyID] = list
-			}
-		})
-	}, true
-}
-
-// WakeKeyLocal wakes up to maxWake oldest local waiters for apiKeyID.
-func (h *wakeupHub) WakeKeyLocal(apiKeyID int64, maxWake int) {
-	if h == nil || apiKeyID <= 0 || maxWake <= 0 {
-		return
-	}
-	h.mu.Lock()
-	cur := h.keyWaiters[apiKeyID]
-	if len(cur) == 0 {
-		h.mu.Unlock()
-		return
-	}
-	woken := 0
-	for _, w := range cur {
-		if woken >= maxWake {
-			break
-		}
-		select {
-		case w.ch <- struct{}{}:
-			woken++
-		default:
-		}
-	}
-	h.mu.Unlock()
-}
-
-// PublishKeyWakeup notifies local and peer per-key waiters that a key slot was released.
-func (h *wakeupHub) PublishKeyWakeup(ctx context.Context, apiKeyID int64) {
-	if h == nil || apiKeyID <= 0 {
-		return
-	}
-	h.WakeKeyLocal(apiKeyID, 2)
-	if h.rdb != nil {
-		payload := h.instanceID + ":2"
-		_ = h.rdb.Publish(ctx, keyWakeupChannel(apiKeyID), payload).Err()
 	}
 }
 

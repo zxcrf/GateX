@@ -32,7 +32,7 @@
             </button>
           </div>
 
-          <div class="drawer-body min-h-0 flex-1 overflow-y-auto">
+          <div class="drawer-body min-h-0 flex-1 overflow-y-auto" :class="canvas && 'bg-bg'">
             <slot></slot>
           </div>
 
@@ -73,6 +73,8 @@ const props = withDefaults(
     width?: number | string
     closeOnEscape?: boolean
     closeOnClickOutside?: boolean
+    /** 抽屉正文使用浅灰画布背景，衬托白色分组卡片（DrawerSection） */
+    canvas?: boolean
     showCloseButton?: boolean
   }>(),
   { size: 'md', width: undefined, closeOnEscape: true, closeOnClickOutside: true, showCloseButton: true }

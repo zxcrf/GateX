@@ -43,10 +43,82 @@
       </template>
     </QueryFilter>
 
+    <!-- Batch action bar (Option B: white/light-blue outline buttons, red outline for disable) -->
+    <div
+      v-if="selectedMembers.length > 0"
+      class="gx-batch-bar flex flex-wrap items-center justify-between gap-2 px-3.5 py-2"
+      data-test="batch-bar"
+    >
+      <div class="flex items-center gap-2 text-body text-brand-700">
+        <span>
+          {{ t('team.batch.selected') }}
+          <span class="mx-1 inline-flex min-w-5 items-center justify-center rounded-full bg-brand-500 px-1.5 text-caption font-semibold text-surface tabular-nums" data-test="batch-count">
+            {{ selectedMembers.length }}
+          </span>
+          {{ t('team.batch.membersUnit') }}
+        </span>
+        <span class="text-caption text-fg-muted">{{ t('team.batch.maxHint') }}</span>
+      </div>
+      <div class="flex flex-wrap items-center gap-1.5">
+        <GxButton v-if="session.isPlatformAdmin" variant="primary-outline" size="sm" data-test="batch-move" @click="openMove(selectedMembers)">
+          <template #icon><GxIcon name="folderShare" /></template>
+          {{ t('team.batch.actions.move') }}
+        </GxButton>
+        <GxButton v-if="session.isPlatformAdmin" variant="primary-outline" size="sm" data-test="batch-mint" @click="openBatchBalance('mint')">
+          <template #icon><GxIcon name="addCircle" /></template>
+          {{ t('team.batch.actions.mint') }}
+        </GxButton>
+        <GxButton variant="primary-outline" size="sm" data-test="batch-transfer" @click="openBatchBalance('transfer')">
+          <template #icon><GxIcon name="wallet" /></template>
+          {{ t('team.batch.actions.transfer') }}
+        </GxButton>
+        <GxButton variant="primary-outline" size="sm" data-test="batch-limits" @click="batchLimitsOpen = true">
+          <template #icon><GxIcon name="clock" /></template>
+          {{ t('team.batch.actions.limits') }}
+        </GxButton>
+        <GxButton
+          variant="primary-outline"
+          size="sm"
+          :disabled="selectedDisabledCount === 0"
+          :title="selectedDisabledCount === 0 ? t('team.batch.disabledHint.noDisabledSelected') : undefined"
+          data-test="batch-enable"
+          @click="openBatchStatus('enable')"
+        >
+          <template #icon><GxIcon name="play" /></template>
+          {{ t('team.batch.actions.enable') }}
+        </GxButton>
+        <GxButton
+          danger
+          size="sm"
+          :disabled="selectedActiveCount === 0"
+          :title="selectedActiveCount === 0 ? t('team.batch.disabledHint.noActiveSelected') : undefined"
+          data-test="batch-disable"
+          @click="openBatchStatus('disable')"
+        >
+          <template #icon><GxIcon name="stop" /></template>
+          {{ t('team.batch.actions.disable') }}
+        </GxButton>
+        <span class="mx-1 h-4 w-px bg-brand-200" aria-hidden="true"></span>
+        <GxButton variant="text" size="sm" data-test="batch-clear" @click="selectedKeys = []">
+          {{ t('team.batch.clearSelection') }}
+        </GxButton>
+      </div>
+    </div>
+
     <RowActionsProvider>
       <div class="overflow-hidden rounded-lg border border-border bg-surface" :class="refreshing && 'opacity-60'" :aria-busy="list.loading.value" data-focus-fallback tabindex="-1" data-test="members-table">
-        <GxDataTable :columns="columns" :data="list.items.value" :loading="initialLoading" row-key="id">
-          <template #cell-email="{ row }"><span class="font-medium text-fg">{{ row.person.email }}</span></template>
+        <GxDataTable
+          :columns="columns"
+          :data="list.items.value"
+          :loading="initialLoading"
+          row-key="id"
+          selectable
+          :selected-keys="selectedKeys"
+          :row-selectable="isRowSelectable"
+          :row-select-disabled-title="rowSelectDisabledTitle"
+          @update:selected-keys="onSelectionChange"
+        >
+          <template #cell-email="{ row }"><span class="font-medium text-fg" data-test="member-email">{{ row.person.email }}</span></template>
           <template #cell-name="{ row }">{{ row.person.display_name || '-' }}</template>
           <template #cell-team="{ row }">{{ row.team.name }}</template>
           <template #cell-role="{ row }"><GxStatusBadge :status="row.role === 'team_admin' ? 'error' : 'default'" :label="t(`role.${row.role}`)" /></template>
@@ -55,6 +127,11 @@
           </template>
           <!-- Four decimals, as the removal confirmation states the amount: the two must read the same. -->
           <template #cell-balance="{ row }"><span class="tabular-nums" data-test="member-balance">{{ formatMoney(row.balance, 4) }}</span></template>
+          <template #cell-concurrency_rpm="{ row }">
+            <span class="tabular-nums text-fg-muted" data-test="member-limits">
+              {{ formatLimit(row.concurrency ?? 0) }} / {{ formatLimit(row.rpm_limit ?? 0) }}
+            </span>
+          </template>
           <template #cell-last_login_at="{ row }">
             <span v-if="row.person.last_login_at" class="tabular-nums">{{ formatDateTime(row.person.last_login_at) }}</span>
             <span v-else class="text-fg-muted">{{ t('team.members.neverLoggedIn') }}</span>
@@ -77,6 +154,13 @@
     <LimitsDialog :show="limits.open" :member-id="limits.row?.id ?? null" :label="limits.row?.person.email ?? ''" @close="limits.open = false" @saved="limits.open = false" />
     <TransfersDrawer :show="transfers.open" :member-id="transfers.row?.id ?? null" :team-id="transfers.row?.team_id ?? teamId" :team-name="transfers.row?.team.name ?? ''" :native-label="nativeLabel" @close="transfers.open = false" />
 
+    <!-- Batch & Move Dialogs -->
+    <MemberMoveDialog :show="moveModal.open" :members="moveModal.members" :teams="scope.teams.value" @close="moveModal.open = false" @single-done="onSingleMoveDone" @batch-done="onBatchDone" />
+    <BatchBalanceDialog :show="batchBalance.open" :mode="batchBalance.mode" :members="selectedMembers" @close="batchBalance.open = false" @done="onBatchDone" />
+    <BatchLimitsDialog :show="batchLimitsOpen" :members="selectedMembers" @close="batchLimitsOpen = false" @done="onBatchDone" />
+    <BatchStatusDialog :show="batchStatus.open" :action="batchStatus.action" :members="selectedMembers" @close="batchStatus.open = false" @done="onBatchDone" />
+    <BatchResultDialog :show="batchResult.open" :title="batchResult.title" :result="batchResult.data" :finished-at="batchResult.finishedAt" @close="batchResult.open = false" />
+
     <OneTimeSecretDialog
       :show="!!secret"
       :title="t('team.members.secretTitle')"
@@ -91,14 +175,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { forceLogoutMember, listMembers, removeMember, setMemberStatus } from '@/api/team'
 import { errorMessage } from '@/api/errors'
-import type { CreateMemberResult, MemberView } from '@/api/types'
+import type { BatchResult, CreateMemberResult, MemberView } from '@/api/types'
 import { GxButton, GxDataTable, GxInput, GxPagination, GxSelect, GxStatusBadge, useToast, type Column } from '@/components/base'
 import {
-  displayStatus, formatDateTime, formatMoney, OneTimeSecretDialog, OutcomeDialog, Page, PageHeader, provideOutcome, QueryField, QueryFilter, RowActions, RowActionsProvider,
+  displayStatus, formatDateTime, formatMoney, formatNumber, OneTimeSecretDialog, OutcomeDialog, Page, PageHeader, provideOutcome, QueryField, QueryFilter, RowActions, RowActionsProvider,
   TableEmpty, TeamPicker, type KeyValueItem, type RowMenuItem
 } from '@/components/house'
 import { GxIcon } from '@/components/icons'
@@ -107,12 +191,19 @@ import { useListPage } from '@/composables/useListPage'
 import { useTeamScope } from '@/composables/useTeamScope'
 import { useSessionStore } from '@/stores/session'
 import BalanceDialog from './BalanceDialog.vue'
+import BatchBalanceDialog from './BatchBalanceDialog.vue'
+import BatchLimitsDialog from './BatchLimitsDialog.vue'
+import BatchResultDialog from './BatchResultDialog.vue'
+import BatchStatusDialog from './BatchStatusDialog.vue'
 import LimitsDialog from './LimitsDialog.vue'
 import MemberAddDrawer from './MemberAddDrawer.vue'
 import MemberKeysDrawer from './MemberKeysDrawer.vue'
+import MemberMoveDialog from './MemberMoveDialog.vue'
 import MemberRoleDialog from './MemberRoleDialog.vue'
 import TeamTabs from './TeamTabs.vue'
 import TransfersDrawer from './TransfersDrawer.vue'
+
+const MAX_BATCH = 50
 
 const { t } = useI18n()
 const toast = useToast()
@@ -137,7 +228,6 @@ const list = useListPage({
     search: textField('', { maxLength: 100 })
   },
   fetch: async ({ page, pageSize, filters, signal }) => {
-    // Everything is server side: q (e-mail / name substring), role, status, subtree and paging.
     const res = await listMembers(
       filters.team ?? ownTeamId.value,
       { subtree: filters.subtree, status: filters.status, q: filters.search.trim(), role: filters.role, page, page_size: pageSize },
@@ -147,13 +237,15 @@ const list = useListPage({
   }
 })
 
-/** Filters of the bar (the team picker is not one: 重置 leaves it alone). */
 const hasFilters = computed(() => {
   const a = list.applied.value
   return !!a.search || !!a.role || !!a.status || a.subtree
 })
 const teamId = computed(() => list.applied.value.team ?? ownTeamId.value)
-const onTeam = (id: number | null) => list.apply({ team: id === null || id === ownTeamId.value ? null : id })
+const onTeam = (id: number | null) => {
+  selectedKeys.value = []
+  list.apply({ team: id === null || id === ownTeamId.value ? null : id })
+}
 
 const initialLoading = computed(() => list.loading.value && list.items.value.length === 0)
 const refreshing = computed(() => list.loading.value && list.items.value.length > 0)
@@ -164,7 +256,8 @@ const columns = computed<Column[]>(() => [
   ...(list.applied.value.subtree ? [{ key: 'team', label: t('team.members.team') }] : []),
   { key: 'role', label: t('team.members.role') },
   { key: 'status', label: t('team.members.status') },
-  { key: 'balance', label: t('team.members.balanceCol') },
+  { key: 'balance', label: t('team.members.balanceCol'), class: 'text-right' },
+  { key: 'concurrency_rpm', label: t('team.members.concurrencyRpmCol'), class: 'text-right' },
   { key: 'last_login_at', label: t('team.members.lastLogin') },
   { key: 'actions', label: t('team.col.actions') }
 ])
@@ -176,11 +269,42 @@ const statusOptions = computed(() => [
 ])
 
 const badge = (s: string) => (s === 'active' ? 'active' : s === 'removed' ? 'error' : 'inactive')
+const formatLimit = (v: number): string => (v > 0 ? formatNumber(v) : t('team.members.unlimited'))
 
-/** E-mail of a NATIVE (upstream) user id among the loaded rows: transfer history keys its parties by native id. */
+const selectedKeys = ref<Array<string | number>>([])
+const isRowSelectable = (row: MemberView): boolean =>
+  row.id !== selfMemberId.value && row.team.kind !== 'root' && row.status !== 'removed'
+const rowSelectDisabledTitle = (row: MemberView): string | undefined => {
+  if (row.id === selfMemberId.value) return t('team.members.selectDisabledSelf')
+  if (row.team.kind === 'root') return t('team.members.selectDisabledRoot')
+  if (row.status === 'removed') return t('team.members.selectDisabledRemoved')
+  return undefined
+}
+const onSelectionChange = (keys: Array<string | number>) => {
+  if (keys.length > MAX_BATCH) {
+    toast.warning(t('team.batch.maxExceeded'))
+    selectedKeys.value = keys.slice(0, MAX_BATCH)
+    return
+  }
+  selectedKeys.value = keys
+}
+
+const selectedMembers = computed<MemberView[]>(() => {
+  const keySet = new Set(selectedKeys.value.map(Number))
+  return list.items.value.filter((m) => keySet.has(m.id) && isRowSelectable(m))
+})
+const selectedActiveCount = computed(() => selectedMembers.value.filter((m) => m.status === 'active').length)
+const selectedDisabledCount = computed(() => selectedMembers.value.filter((m) => m.status === 'disabled').length)
+
+watch(
+  () => list.items.value,
+  (items) => {
+    const valid = new Set(items.filter(isRowSelectable).map((m) => m.id))
+    selectedKeys.value = selectedKeys.value.filter((k) => valid.has(Number(k)))
+  }
+)
+
 const nativeLabel = (nativeId: number): string | null => list.items.value.find((m) => m.native_user_id === nativeId)?.person.email ?? null
-
-/** Why money cannot move to / from this member: only an active member takes part (the server refuses otherwise). */
 const inactiveReason = (row: MemberView): string | undefined => (row.status === 'active' ? undefined : row.status === 'removed' ? t('team.members.removedRow') : t('team.members.inactiveRow'))
 
 function menuItems(row: MemberView): RowMenuItem[] {
@@ -189,14 +313,18 @@ function menuItems(row: MemberView): RowMenuItem[] {
   const blocked = isSelf ? (session.isPlatformAdmin ? t('team.members.platformSelf') : t('team.members.selfTarget')) : removed ? t('team.members.removedRow') : undefined
   const active = row.status === 'active'
   const items: RowMenuItem[] = [
-    { key: 'role', label: t('team.members.changeRole'), icon: 'pencil', disabled: !!blocked, title: blocked },
-    { key: 'balance', label: t('team.members.balance'), icon: 'wallet', disabled: isSelf || !active, title: isSelf ? t('team.members.selfTarget') : inactiveReason(row) },
-    // 并发、每分钟请求数和平台费用限额; a team administrator's own limits are set by the one above them.
-    { key: 'limits', label: t('limits.menu'), icon: 'clock', disabled: (isSelf && !session.isPlatformAdmin) || removed, title: isSelf && !session.isPlatformAdmin ? t('limits.blocked.self') : removed ? t('team.members.removedRow') : undefined },
-    { key: 'transfers', label: t('team.members.transfers'), icon: 'history' }
+    { key: 'role', label: t('team.members.changeRole'), icon: 'pencil', disabled: !!blocked, title: blocked }
   ]
   if (session.isPlatformAdmin) {
-    // Platform only: create balance on the row, or take it off (the money leaves the system).
+    const moveBlocked = blocked ?? (row.team.kind === 'root' ? t('team.members.moveDisabledRoot') : undefined)
+    items.push({ key: 'move', label: t('team.members.moveTeam'), icon: 'folderShare', disabled: !!moveBlocked, title: moveBlocked })
+  }
+  items.push(
+    { key: 'balance', label: t('team.members.balance'), icon: 'wallet', disabled: isSelf || !active, title: isSelf ? t('team.members.selfTarget') : inactiveReason(row) },
+    { key: 'limits', label: t('limits.menu'), icon: 'clock', disabled: (isSelf && !session.isPlatformAdmin) || removed, title: isSelf && !session.isPlatformAdmin ? t('limits.blocked.self') : removed ? t('team.members.removedRow') : undefined },
+    { key: 'transfers', label: t('team.members.transfers'), icon: 'history' }
+  )
+  if (session.isPlatformAdmin) {
     items.push(
       { key: 'mint', label: t('team.members.mint'), icon: 'addCircle', disabled: !active, title: inactiveReason(row) },
       { key: 'deduct', label: t('team.members.deduct'), icon: 'subtractCircle', disabled: !active, title: inactiveReason(row) }
@@ -228,8 +356,6 @@ function menuItems(row: MemberView): RowMenuItem[] {
       danger: true,
       disabled: !!blocked,
       title: blocked,
-      // Removal moves whatever balance the member still has to the administrator who removes them; a debt
-      // is not taken over, it stays on the closed row until the platform administrator settles it.
       confirm: {
         title: t('team.members.remove'),
         message:
@@ -250,8 +376,53 @@ const role = reactive<{ open: boolean; row: MemberView | null }>({ open: false, 
 const balance = reactive<{ open: boolean; mode: 'transfer' | 'mint' | 'deduct'; row: MemberView | null }>({ open: false, mode: 'transfer', row: null })
 const transfers = reactive<{ open: boolean; row: MemberView | null }>({ open: false, row: null })
 const limits = reactive<{ open: boolean; row: MemberView | null }>({ open: false, row: null })
-/** The one-time temporary password; dropped from memory when the user confirms. */
 const secret = ref<{ value: string; items: KeyValueItem[] } | null>(null)
+
+const moveModal = reactive<{ open: boolean; members: MemberView[] }>({ open: false, members: [] })
+const batchBalance = reactive<{ open: boolean; mode: 'mint' | 'transfer' }>({ open: false, mode: 'mint' })
+const batchLimitsOpen = ref(false)
+const batchStatus = reactive<{ open: boolean; action: 'disable' | 'enable' }>({ open: false, action: 'disable' })
+const batchResult = reactive<{ open: boolean; title: string; data: BatchResult | null; finishedAt: string }>({
+  open: false, title: '', data: null, finishedAt: ''
+})
+
+const nowTime = (): string => {
+  const d = new Date()
+  return [d.getHours(), d.getMinutes(), d.getSeconds()].map((x) => String(x).padStart(2, '0')).join(':')
+}
+
+function openMove(members: MemberView[]): void {
+  moveModal.members = [...members]
+  moveModal.open = true
+}
+function openBatchBalance(mode: 'mint' | 'transfer'): void {
+  batchBalance.mode = mode
+  batchBalance.open = true
+}
+function openBatchStatus(action: 'disable' | 'enable'): void {
+  batchStatus.action = action
+  batchStatus.open = true
+}
+
+async function onSingleMoveDone(msg: string, pending: boolean): Promise<void> {
+  moveModal.open = false
+  selectedKeys.value = []
+  outcome.done(pending ? { warning: { reason: 'GATEX_PROJECTION_PENDING', message: '' } } : {}, msg)
+  await list.reload()
+}
+
+async function onBatchDone(title: string, res: BatchResult): Promise<void> {
+  moveModal.open = false
+  batchBalance.open = false
+  batchLimitsOpen.value = false
+  batchStatus.open = false
+  selectedKeys.value = []
+  batchResult.title = title
+  batchResult.data = res
+  batchResult.finishedAt = nowTime()
+  batchResult.open = true
+  await list.reload()
+}
 
 async function onBalanceDone() {
   balance.open = false
@@ -266,7 +437,6 @@ async function onSaved(close: () => void) {
 function onAdded(res: CreateMemberResult, pending: boolean) {
   addOpen.value = false
   const message = res.reactivated ? t('team.toast.memberRestored') : t('team.toast.memberAdded')
-  // The temporary password is shown once, also when the answer was 202 (the member is recorded).
   if (res.temp_password) {
     secret.value = { value: res.temp_password, items: [{ key: 'email', label: t('team.members.email'), value: res.person.email }] }
     if (pending) outcome.done({ warning: { reason: 'GATEX_PROJECTION_PENDING', message: '' } }, message)
@@ -282,6 +452,8 @@ async function onAction(key: string, row: MemberView): Promise<void> {
     } else if (key === 'role') {
       role.row = row
       role.open = true
+    } else if (key === 'move') {
+      openMove([row])
     } else if (key === 'balance' || key === 'mint' || key === 'deduct') {
       balance.row = row
       balance.mode = key === 'balance' ? 'transfer' : key
@@ -306,7 +478,6 @@ async function onAction(key: string, row: MemberView): Promise<void> {
         const reclaimed = res.data?.reclaimed_amount ?? 0
         outcome.done(res, reclaimed > 0 ? t('team.toast.memberRemovedReclaimed', { amount: formatMoney(reclaimed, 4) }) : t('team.toast.memberRemoved'))
       } catch (e) {
-        // 409 GATEX_MEMBER_HAS_FROZEN_BALANCE carries held[] (a hold that has not settled): shown, not just a toast.
         outcome.failed(e, { title: t('team.outcome.removeTitle'), memberLabel: (id) => list.items.value.find((m) => m.id === id)?.person.email ?? t('house.outcome.member', { id }) })
       }
       await list.reload()

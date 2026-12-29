@@ -383,22 +383,21 @@ func (c *OpsMetricsCollector) collectConcurrencyQueueDepth(parentCtx context.Con
 	if err != nil {
 		return nil
 	}
-	if len(accountLoads) == 0 {
-		zero := 0
-		return &zero
-	}
-
-	loadMap, err := c.concurrencyService.GetAccountsLoadBatch(ctx, accountLoads)
-	if err != nil {
-		return nil
-	}
-
 	var total int64
-	for _, info := range loadMap {
-		if info == nil || info.WaitingCount <= 0 {
-			continue
+	if len(accountLoads) > 0 {
+		loadMap, err := c.concurrencyService.GetAccountsLoadBatch(ctx, accountLoads)
+		if err != nil {
+			return nil
 		}
-		total += int64(info.WaitingCount)
+		for _, info := range loadMap {
+			if info == nil || info.WaitingCount <= 0 {
+				continue
+			}
+			total += int64(info.WaitingCount)
+		}
+	}
+	if qosWait := gatexQoSWaitingTotal(ctx); qosWait > 0 { // GATEX-HOOK
+		total += qosWait
 	}
 	if total < 0 {
 		total = 0

@@ -10,9 +10,11 @@ import {
   type ProviderItem,
   type ProviderRegion,
   type ProviderTier,
+  type ReasoningMappings,
   type UpdateProviderBody
 } from '@/api/providers'
 import { codeOf, presetOf, presetProtocol, type VendorPreset } from './presets'
+import { cloneMappings, hasAnyMapping, pruneConfig, takesReasoningMapping } from './reasoningMapping'
 
 export interface ModelRow {
   /** Picked: sent. Preset rows start picked; a row added by hand is always picked. */
@@ -47,6 +49,8 @@ export interface SelfHostedForm extends ScheduleForm {
   openai_protocol: OpenAIProtocol | ''
   /** openai platform only: send requests without a user message with an empty one. */
   fill_missing_user: boolean
+  /** Keyed by upstream chat model ID. */
+  reasoning_mappings: ReasoningMappings
   base_url: string
   api_key: string
   metrics_url: string
@@ -62,6 +66,8 @@ export interface VendorForm extends ScheduleForm {
   openai_protocol: OpenAIProtocol | ''
   /** openai platform only: send requests without a user message with an empty one. */
   fill_missing_user: boolean
+  /** Keyed by upstream chat model ID. */
+  reasoning_mappings: ReasoningMappings
   base_url: string
   api_key: string
   models: ModelRow[]
@@ -83,9 +89,9 @@ const schedule = (): ScheduleForm => ({
 
 export const blankModel = (manual = true): ModelRow => ({ on: true, upstream: '', code: '', codeTouched: false, model_type: 'chat', context_window: '', manual, locked: false })
 
-export const blankSelfHosted = (): SelfHostedForm => ({ ...schedule(), concurrency: '8', name: '', platform: 'openai', openai_protocol: 'chat_completions', fill_missing_user: false, base_url: '', api_key: '', metrics_url: '', model: blankModel(false), aistack: null })
+export const blankSelfHosted = (): SelfHostedForm => ({ ...schedule(), concurrency: '8', name: '', platform: 'openai', openai_protocol: 'chat_completions', fill_missing_user: false, reasoning_mappings: {}, base_url: '', api_key: '', metrics_url: '', model: blankModel(false), aistack: null })
 
-export const blankVendor = (): VendorForm => ({ ...schedule(), concurrency: '10', preset: '', name: '', openai_protocol: '', fill_missing_user: false, base_url: '', api_key: '', models: [], create_drafts: false })
+export const blankVendor = (): VendorForm => ({ ...schedule(), region: 'external', concurrency: '10', preset: '', name: '', openai_protocol: '', fill_missing_user: false, reasoning_mappings: {}, base_url: '', api_key: '', models: [], create_drafts: false })
 
 /** The preset's models as rows, all picked. */
 export const presetRows = (p: VendorPreset): ModelRow[] =>
@@ -144,6 +150,7 @@ export function selfHostedFrom(p: ProviderItem): SelfHostedForm {
     platform: p.platform,
     openai_protocol: protocolOf(p),
     fill_missing_user: !!p.provider.fill_missing_user,
+    reasoning_mappings: cloneMappings(p.provider.reasoning_mappings),
     base_url: String(p.credentials?.base_url ?? ''),
     api_key: '',
     metrics_url: p.provider.metrics_url,
@@ -160,6 +167,7 @@ export function vendorFrom(p: ProviderItem): VendorForm {
     name: p.name,
     openai_protocol: protocolOf(p),
     fill_missing_user: !!p.provider.fill_missing_user,
+    reasoning_mappings: cloneMappings(p.provider.reasoning_mappings),
     base_url: String(p.credentials?.base_url ?? ''),
     api_key: '',
     models: p.provider.models.map((m) => rowOf(m, published)),
@@ -307,6 +315,36 @@ export const takesFillMissingUser = (platform: string, protocol: OpenAIProtocol 
 const fillBody = (platform: string, protocol: OpenAIProtocol | '', on: boolean): { fill_missing_user?: boolean } =>
   platform === 'openai' ? { fill_missing_user: on && takesFillMissingUser(platform, protocol) } : {}
 
+function filteredMappings(platform: string, protocol: OpenAIProtocol | '', models: ModelRow[], raw: ReasoningMappings): ReasoningMappings {
+  if (!takesReasoningMapping(platform, protocol)) return {}
+  const chatUpstreams = new Set(models.filter((m) => m.on && m.model_type === 'chat' && m.upstream.trim()).map((m) => m.upstream.trim()))
+  const out: ReasoningMappings = {}
+  for (const [k, v] of Object.entries(raw)) {
+    if (!chatUpstreams.has(k)) continue
+    const pruned = pruneConfig(v)
+    if (pruned) out[k] = pruned
+  }
+  return out
+}
+
+function reasoningMappingsBody(
+  platform: string,
+  protocol: OpenAIProtocol | '',
+  models: ModelRow[],
+  raw: ReasoningMappings,
+  stored?: ProviderItem
+): { reasoning_mappings?: ReasoningMappings } {
+  const next = filteredMappings(platform, protocol, models, raw)
+  if (!stored) {
+    return hasAnyMapping(next) ? { reasoning_mappings: next } : {}
+  }
+  const hadStored = hasAnyMapping(stored.provider.reasoning_mappings)
+  if (hasAnyMapping(next) || (hadStored && takesReasoningMapping(platform, protocol))) {
+    return { reasoning_mappings: next }
+  }
+  return {}
+}
+
 export function selfHostedCreate(f: SelfHostedForm): CreateProviderBody {
   return {
     kind: 'self_hosted',
@@ -314,6 +352,7 @@ export function selfHostedCreate(f: SelfHostedForm): CreateProviderBody {
     platform: f.platform,
     ...protocolBody(f.platform, f.openai_protocol),
     ...fillBody(f.platform, f.openai_protocol, f.fill_missing_user),
+    ...reasoningMappingsBody(f.platform, f.openai_protocol, [f.model], f.reasoning_mappings),
     base_url: f.aistack ? '' : f.base_url.trim(),
     api_key: f.aistack ? '' : f.api_key.trim(),
     metrics_url: f.metrics_url.trim(),
@@ -330,6 +369,7 @@ export function selfHostedUpdate(f: SelfHostedForm, stored: ProviderItem): Updat
     name: f.name.trim(),
     ...protocolBody(stored.platform, f.openai_protocol),
     ...fillBody(stored.platform, f.openai_protocol, f.fill_missing_user),
+    ...reasoningMappingsBody(stored.platform, f.openai_protocol, [f.model], f.reasoning_mappings, stored),
     base_url: f.base_url.trim(),
     ...(key ? { api_key: key } : {}),
     metrics_url: f.metrics_url.trim(),
@@ -359,6 +399,7 @@ export function vendorCreate(f: VendorForm): CreateProviderBody {
     ...target,
     ...protocolBody(target.platform, f.openai_protocol),
     ...fillBody(target.platform, f.openai_protocol, f.fill_missing_user),
+    ...reasoningMappingsBody(target.platform, f.openai_protocol, picked(f), f.reasoning_mappings),
     base_url: f.base_url.trim(),
     api_key: f.api_key.trim(),
     models: picked(f).map(modelBody),
@@ -376,6 +417,7 @@ export function vendorUpdate(f: VendorForm, stored: ProviderItem): UpdateProvide
     ...target,
     ...protocolBody(platform, f.openai_protocol),
     ...fillBody(platform, f.openai_protocol, f.fill_missing_user),
+    ...reasoningMappingsBody(platform, f.openai_protocol, picked(f), f.reasoning_mappings, stored),
     base_url: f.base_url.trim(),
     ...(key ? { api_key: key } : {}),
     models: picked(f).map(modelBody),

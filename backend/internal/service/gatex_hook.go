@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -246,6 +247,9 @@ const (
 	GatexQoSMessagePrefix  = "qos concurrency limit exceeded"
 	GatexQoSCodeTimeout    = "qos_queue_timeout"
 	GatexQoSCodeQueueFull  = "qos_queue_full"
+	GatexQoSCodeFailFast   = "qos_fail_fast"
+	GatexQoSCodeKeyLimit   = "qos_key_limit_exceeded"
+	GatexQoSCodeUserLimit  = "qos_user_limit_exceeded"
 	GatexQoSCodeNoCapacity = "qos_no_capacity"
 )
 
@@ -304,6 +308,62 @@ type GatexRequestSlotState struct {
 	isVIP              atomic.Bool
 	mu                 sync.Mutex
 	lastFallbackQoSErr *GatexQoSError
+	qosQueueID         int64
+	qosQueueCode       string
+	qosBillingMult     float64
+	qosBillingActive   bool
+}
+
+// GatexQoSBillingSnapshot is an immutable snapshot of the queue and billing
+// multiplier locked at QoS admission time.
+type GatexQoSBillingSnapshot struct {
+	QueueID           int64
+	QueueCode         string
+	BillingMultiplier float64
+	Active            bool
+}
+
+func normalizeQoSBillingMultiplier(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+		return 1.0
+	}
+	return v
+}
+
+func (s *GatexRequestSlotState) SetQoSBilling(queueID int64, queueCode string, mult float64, active bool) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !active || queueID <= 0 {
+		s.qosQueueID = 0
+		s.qosQueueCode = ""
+		s.qosBillingMult = 1.0
+		s.qosBillingActive = false
+		return
+	}
+	s.qosQueueID = queueID
+	s.qosQueueCode = queueCode
+	s.qosBillingMult = normalizeQoSBillingMultiplier(mult)
+	s.qosBillingActive = true
+}
+
+func (s *GatexRequestSlotState) QoSBilling() GatexQoSBillingSnapshot {
+	if s == nil {
+		return GatexQoSBillingSnapshot{BillingMultiplier: 1.0}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.qosBillingActive || s.qosQueueID <= 0 {
+		return GatexQoSBillingSnapshot{BillingMultiplier: 1.0}
+	}
+	return GatexQoSBillingSnapshot{
+		QueueID:           s.qosQueueID,
+		QueueCode:         s.qosQueueCode,
+		BillingMultiplier: normalizeQoSBillingMultiplier(s.qosBillingMult),
+		Active:            true,
+	}
 }
 
 func (s *GatexRequestSlotState) APIKeyID() int64 {
@@ -378,11 +438,55 @@ func (s *GatexRequestSlotState) SetLastFallbackQoSErr(err *GatexQoSError) {
 }
 
 type (
-	gatexRoutingCtxKey   struct{}
-	gatexReqModelCtxKey  struct{}
-	gatexSlotStateCtxKey struct{}
-	gatexExecRelCtxKey   struct{}
+	gatexRoutingCtxKey    struct{}
+	gatexReqModelCtxKey   struct{}
+	gatexSlotStateCtxKey  struct{}
+	gatexExecRelCtxKey    struct{}
+	gatexQoSBillingCtxKey struct{}
 )
+
+// WithGatexQoSBillingSnapshot attaches an immutable QoS billing snapshot onto ctx
+// so async billing workers observe the admission-locked multiplier even if the
+// mutable request slot state later changes or goes out of scope.
+func WithGatexQoSBillingSnapshot(ctx context.Context, snap GatexQoSBillingSnapshot) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if !snap.Active || snap.QueueID <= 0 {
+		snap = GatexQoSBillingSnapshot{BillingMultiplier: 1.0, Active: false}
+	} else {
+		snap.BillingMultiplier = normalizeQoSBillingMultiplier(snap.BillingMultiplier)
+	}
+	return context.WithValue(ctx, gatexQoSBillingCtxKey{}, snap)
+}
+
+// GatexQoSBillingFromContext returns the immutable QoS billing snapshot if set,
+// otherwise the current mutable GatexRequestSlotState billing snapshot.
+func GatexQoSBillingFromContext(ctx context.Context) GatexQoSBillingSnapshot {
+	if ctx != nil {
+		if snap, ok := ctx.Value(gatexQoSBillingCtxKey{}).(GatexQoSBillingSnapshot); ok {
+			if !snap.Active || snap.QueueID <= 0 {
+				return GatexQoSBillingSnapshot{BillingMultiplier: 1.0}
+			}
+			snap.BillingMultiplier = normalizeQoSBillingMultiplier(snap.BillingMultiplier)
+			return snap
+		}
+		if st := GatexSlotStateFromContext(ctx); st != nil {
+			return st.QoSBilling()
+		}
+	}
+	return GatexQoSBillingSnapshot{BillingMultiplier: 1.0}
+}
+
+// GatexQoSBillingMultiplierFromContext returns the effective QoS billing multiplier
+// for token billing, inflight reservations, and profit control (1.0 when inactive).
+func GatexQoSBillingMultiplierFromContext(ctx context.Context) float64 {
+	snap := GatexQoSBillingFromContext(ctx)
+	if !snap.Active {
+		return 1.0
+	}
+	return normalizeQoSBillingMultiplier(snap.BillingMultiplier)
+}
 
 // GatexRoutingContext carries request-scoped routing policy, VIP, QoS,
 // primary/fallback, and reserved data-security hints through Gateway contexts.
@@ -586,11 +690,13 @@ const (
 
 // GatexQoSEffectiveContext holds resolved queue, routing policy, and VIP attributes.
 type GatexQoSEffectiveContext struct {
-	QueueID   int64
-	QueueCode string
-	PolicyID  int64
-	IsVIP     bool
-	PerKeyMax int
+	QueueID           int64
+	QueueCode         string
+	PolicyID          int64
+	IsVIP             bool
+	PerKeyMax         int
+	PerUserMax        int
+	BillingMultiplier float64
 }
 
 // GatexQoSAdmitRequest carries request parameters for Stage 2 QoS admission.
@@ -606,24 +712,25 @@ type GatexQoSAdmitRequest struct {
 
 // GatexQoSAdmitResult contains the QoS decision and reverse-order release closure.
 type GatexQoSAdmitResult struct {
-	Action          GatexQoSAdmitAction
-	Degraded        bool
-	Release         func()
-	Effective       GatexQoSEffectiveContext
-	MaxWaitSeconds  int
-	Mode            string
-	Level           string
-	Path            string
-	WaitMs          int64
-	Rank            int
-	QueueUsed       int
-	QueueMinSlots   int
-	QueueMaxSlots   int
-	PoolUsed        int
-	PoolCapacity    int
-	HardReserveNote string
-	OverflowPolicy  string
-	RejectKind      string
+	Action            GatexQoSAdmitAction
+	Degraded          bool
+	Release           func()
+	Effective         GatexQoSEffectiveContext
+	MaxWaitSeconds    int
+	BillingMultiplier float64
+	Mode              string
+	Level             string
+	Path              string
+	WaitMs            int64
+	Rank              int
+	QueueUsed         int
+	QueueMinSlots     int
+	QueueMaxSlots     int
+	PoolUsed          int
+	PoolCapacity      int
+	HardReserveNote   string
+	OverflowPolicy    string
+	RejectKind        string
 }
 
 // GatexQoSAdmitter is installed at startup by internal/gatex to manage tiered QoS concurrency.
@@ -652,6 +759,94 @@ func LoadGatexQoSAdmitter() GatexQoSAdmitter {
 		return b.a
 	}
 	return nil
+}
+
+type gatexQoSWaitingTotalBox struct{ fn func(context.Context) int64 }
+
+var gatexQoSWaitingTotalFn atomic.Pointer[gatexQoSWaitingTotalBox]
+
+// SetGatexQoSWaitingTotalHook installs a best-effort provider returning the
+// cluster-wide live waiter total across published QoS models.
+func SetGatexQoSWaitingTotalHook(fn func(context.Context) int64) {
+	if fn == nil {
+		gatexQoSWaitingTotalFn.Store(nil)
+		return
+	}
+	gatexQoSWaitingTotalFn.Store(&gatexQoSWaitingTotalBox{fn: fn})
+}
+
+func gatexQoSWaitingTotal(ctx context.Context) int64 {
+	if b := gatexQoSWaitingTotalFn.Load(); b != nil && b.fn != nil {
+		return b.fn(ctx)
+	}
+	return 0
+}
+
+type gatexAccountChangeBox struct{ fn func(context.Context) }
+
+var gatexAccountChangeFn atomic.Pointer[gatexAccountChangeBox]
+
+// SetGatexAccountChangeHook installs an async listener notified when upstream
+// account availability changes in the repository layer.
+func SetGatexAccountChangeHook(fn func(context.Context)) {
+	if fn == nil {
+		gatexAccountChangeFn.Store(nil)
+		return
+	}
+	gatexAccountChangeFn.Store(&gatexAccountChangeBox{fn: fn})
+}
+
+// NotifyGatexAccountChanged signals installed listeners that an upstream account's
+// schedulable or rate-limit state changed (excluding observation-only updates).
+func NotifyGatexAccountChanged(ctx context.Context) {
+	if b := gatexAccountChangeFn.Load(); b != nil && b.fn != nil {
+		b.fn(ctx)
+	}
+}
+
+// GatexQoSUsageMetaRecord is persisted to gatex_qos_usage_meta alongside usage_logs.
+type GatexQoSUsageMetaRecord struct {
+	RequestID         string
+	QueueID           int64
+	QueueCode         string
+	BillingMultiplier float64
+}
+
+// GatexQoSUsageMetaHook records the locked QoS queue and billing multiplier for a billed call.
+type GatexQoSUsageMetaHook func(ctx context.Context, rec GatexQoSUsageMetaRecord)
+
+type gatexQoSUsageMetaBox struct{ fn GatexQoSUsageMetaHook }
+
+var gatexQoSUsageMetaFn atomic.Pointer[gatexQoSUsageMetaBox]
+
+// SetGatexQoSUsageMetaHook installs the sidecar usage meta writer once at startup (nil clears).
+func SetGatexQoSUsageMetaHook(fn GatexQoSUsageMetaHook) {
+	if fn == nil {
+		gatexQoSUsageMetaFn.Store(nil)
+		return
+	}
+	gatexQoSUsageMetaFn.Store(&gatexQoSUsageMetaBox{fn: fn})
+}
+
+func recordGatexQoSUsageMeta(ctx context.Context, usageLog *UsageLog) {
+	b := gatexQoSUsageMetaFn.Load()
+	if b == nil || b.fn == nil || usageLog == nil {
+		return
+	}
+	reqID := strings.TrimSpace(usageLog.RequestID)
+	if reqID == "" {
+		return
+	}
+	snap := GatexQoSBillingFromContext(ctx)
+	if !snap.Active || snap.QueueID <= 0 {
+		return
+	}
+	b.fn(ctx, GatexQoSUsageMetaRecord{
+		RequestID:         reqID,
+		QueueID:           snap.QueueID,
+		QueueCode:         snap.QueueCode,
+		BillingMultiplier: normalizeQoSBillingMultiplier(snap.BillingMultiplier),
+	})
 }
 
 // GatexRoutingCandidate describes one schedulable upstream account passed into

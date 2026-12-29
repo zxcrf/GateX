@@ -483,18 +483,134 @@ func TestAuthorizationMatrix(t *testing.T) {
 		require.ErrorIs(t, err, teamsvc.ErrForbidden, role)
 	}
 
+	// Platform-only member move & batch mint: non-platform actors always get forbidden;
+	// platform admin succeeds on fresh scratch members.
+	moveDst := e.scratchTeam(e.root)
+	for _, ac := range actors {
+		t.Run("batch-platform/"+ac.name, func(t *testing.T) {
+			bg := context.Background()
+			_, mSingle := e.member(tr.a, domain.RoleTeamMember)
+			_, mBatch := e.member(tr.a, domain.RoleTeamMember)
+			want := forbidden
+			if ac.a.IsPlatform() {
+				want = ok
+			}
+
+			pre, err := e.svc.PrecheckMoveMembers(bg, ac.a, teamsvc.MoveMembersInput{
+				MemberIDs: []int64{mSingle.ID}, TargetTeamID: moveDst.ID, RolePolicy: teamsvc.RolePolicyKeep,
+			})
+			require.Equal(t, want, classify(err))
+			if want == ok {
+				require.Equal(t, 1, pre.PassCount)
+			}
+
+			_, err = e.svc.MoveMember(bg, ac.a, mSingle.ID, moveDst.ID, teamsvc.RolePolicyKeep)
+			require.Equal(t, want, classify(err))
+
+			bmRes, err := e.svc.BatchMoveMembers(bg, ac.a, teamsvc.MoveMembersInput{
+				MemberIDs: []int64{mBatch.ID}, TargetTeamID: moveDst.ID, RolePolicy: teamsvc.RolePolicyKeep,
+			})
+			require.Equal(t, want, classify(err))
+			if want == ok {
+				require.Len(t, bmRes.Succeeded, 1)
+				require.Empty(t, bmRes.Failed)
+			}
+
+			mintRes, err := e.svc.BatchMint(bg, ac.a, teamsvc.BatchMintInput{
+				MemberIDs: []int64{mBatch.ID}, Amount: 1, Notes: "authz matrix",
+			})
+			require.Equal(t, want, classify(err))
+			if want == ok {
+				require.Len(t, mintRes.Succeeded, 1)
+				require.Empty(t, mintRes.Failed)
+			}
+		})
+	}
+
+	// Scoped batch operations (ActiveKeysForMembers, BatchTransferGrant, BatchSetLimits, BatchSetStatus):
+	// plain members get forbidden; team admins only see/act on in-scope non-admin rows and never learn
+	// the email or existence of out-of-scope or tampered admin rows.
+	for _, ac := range actors {
+		for _, tn := range []string{"A", "A1", "B", "A1-adminrow"} {
+			t.Run(fmt.Sprintf("batch-scoped/%s/%s", ac.name, tn), func(t *testing.T) {
+				bg := context.Background()
+				teamName, adminRow := tn, false
+				if tn == "A1-adminrow" {
+					teamName, adminRow = "A1", true
+				}
+				_, target := e.member(teams[teamName], domain.RoleTeamMember)
+				if adminRow {
+					e.fund(target.NativeUserID, 20)
+					e.tamper(target.NativeUserID)
+				}
+				keyID := e.keyOf(target.NativeUserID)
+				inScope := domain.InScope(ac.a.Scope(), scope[teamName])
+				visible := ac.name != "member-A" && inScope && (!adminRow || ac.a.IsPlatform())
+
+				conc := 9
+				keysMap, kerr := e.svc.ActiveKeysForMembers(bg, ac.a, []int64{target.ID})
+				txRes, terr := e.svc.BatchTransferGrant(bg, ac.a, teamsvc.BatchTransferInput{
+					MemberIDs: []int64{target.ID}, Amount: 0.5, Notes: "authz matrix",
+				})
+				limRes, lerr := e.svc.BatchSetLimits(bg, ac.a, teamsvc.BatchLimitsInput{
+					MemberIDs: []int64{target.ID}, Concurrency: &conc,
+				})
+				stRes, serr := e.svc.BatchSetStatus(bg, ac.a, teamsvc.BatchStatusInput{
+					MemberIDs: []int64{target.ID}, Status: domain.StatusDisabled,
+				})
+
+				if ac.name == "member-A" {
+					require.Equal(t, forbidden, classify(kerr))
+					require.Equal(t, forbidden, classify(terr))
+					require.Equal(t, forbidden, classify(lerr))
+					require.Equal(t, forbidden, classify(serr))
+					return
+				}
+
+				require.NoError(t, kerr)
+				require.NoError(t, terr)
+				require.NoError(t, lerr)
+				require.NoError(t, serr)
+
+				if !visible {
+					_, hasKeyEntry := keysMap[target.ID]
+					require.False(t, hasKeyEntry, "out-of-scope or tampered admin row leaked via ActiveKeysForMembers")
+					for _, r := range []*teamsvc.BatchResult{txRes, limRes, stRes} {
+						require.Empty(t, r.Succeeded)
+						require.Len(t, r.Failed, 1)
+						require.Equal(t, "member_not_found", r.Failed[0].Code)
+						require.Empty(t, r.Failed[0].Email, "out-of-scope email must not leak")
+					}
+					return
+				}
+
+				ks, hasKeyEntry := keysMap[target.ID]
+				require.True(t, hasKeyEntry)
+				require.Len(t, ks, 1)
+				require.Equal(t, keyID, ks[0].ID)
+				require.Len(t, txRes.Succeeded, 1)
+				require.Empty(t, txRes.Failed)
+				require.Len(t, limRes.Succeeded, 1)
+				require.Empty(t, limRes.Failed)
+				require.Len(t, stRes.Succeeded, 1)
+				require.Empty(t, stRes.Failed)
+			})
+		}
+	}
+
 	// Coverage: every exported Service method must appear in this matrix (or be
 	// listed as exempt) so a new operation cannot ship without an isolation case.
 	covered := map[string]bool{"ListPeople": true, "SetPersonStatus": true, "ResetPersonPassword": true,
 		"ListPersonMemberships": true, "ForceLogoutPerson": true, "CreatePerson": true, "DeletePerson": true, "SettleMember": true, "ResolveNativeUsers": true, "SearchNativeUsers": true, "ListAllTransfers": true, "ListLeftovers": true,
-		"ListOwnTransfers": true, "SetKeyApp": true, "OwnKeyApps": true, "Reconcile": true, "ReconcileWith": true, "Context": true, "ListTeams": true, "ListTeamSummaries": true}
+		"ListOwnTransfers": true, "SetKeyApp": true, "OwnKeyApps": true, "Reconcile": true, "ReconcileWith": true, "Context": true, "ListTeams": true, "ListTeamSummaries": true,
+		"PrecheckMoveMembers": true, "MoveMember": true, "BatchMoveMembers": true, "BatchMint": true, "BatchTransferGrant": true, "BatchSetLimits": true, "BatchSetStatus": true, "ActiveKeysForMembers": true}
 	for _, op := range teamOps() {
 		covered[methodOf[op.name]] = true
 	}
 	for _, op := range memberOps() {
 		covered[methodOf[op.name]] = true
 	}
-	exempt := map[string]string{"Preflight": "no actor, reads settings only", "ProjectionLimit": "no actor, reports a number", "DrainPending": "infrastructure called by the wiring, no actor", "DrainPendingWith": "infrastructure called by the wiring, no actor", "PendingStats": "infrastructure called by the wiring, no actor"}
+	exempt := map[string]string{"Preflight": "no actor, reads settings only", "ProjectionLimit": "no actor, reports a number", "DrainPending": "infrastructure called by the wiring, no actor", "DrainPendingWith": "infrastructure called by the wiring, no actor", "PendingStats": "infrastructure called by the wiring, no actor", "SetOnKeyAppChanged": "no actor, the wiring installs the cache-invalidation hook"}
 	typ := reflect.TypeOf(e.svc)
 	for i := 0; i < typ.NumMethod(); i++ {
 		name := typ.Method(i).Name

@@ -93,9 +93,11 @@ func TestVirtualDeadlineAndWaitDepth(t *testing.T) {
 	require.Equal(t, int64(6000), VirtualDeadlineMs(1000, 10, false))  // +5s
 	require.Equal(t, int64(11000), VirtualDeadlineMs(1000, 30, false)) // capped at +10s
 
-	require.Equal(t, 32, MaxWaitDepth(0))
-	require.Equal(t, 32, MaxWaitDepth(10))
-	require.Equal(t, 80, MaxWaitDepth(40))
+	require.Equal(t, 0, ComputeWaitDepth(0, WaitDepthModePct, 50))
+	require.Equal(t, 5, ComputeWaitDepth(10, WaitDepthModePct, 50))
+	require.Equal(t, 6, ComputeWaitDepth(11, WaitDepthModePct, 50))
+	require.Equal(t, 20, ComputeWaitDepth(40, WaitDepthModePct, 50))
+	require.Equal(t, 12, ComputeWaitDepth(40, WaitDepthModeFixed, 12))
 }
 
 func TestSnapshot_ResolveEffectiveContextAndFallbackModes(t *testing.T) {

@@ -297,7 +297,7 @@ describe('成员关系 drawer · 充值 / 扣减余额', () => {
     expect(inline.querySelector('svg')).not.toBeNull()
     click(row.querySelector('[data-test=row-more]'))
     await waitFor(() => $$('[role=menuitem]').length > 0)
-    expect($$('[role=menuitem]').map((e) => e.querySelector('.truncate')!.textContent!.trim())).toEqual(['扣减余额', '强制下线'])
+    expect($$('[role=menuitem]').map((e) => e.querySelector('.truncate')!.textContent!.trim())).toEqual(['扣减余额', '调整角色', '强制下线'])
     for (const e of $$('[role=menuitem]')) expect(e.querySelector('svg')).not.toBeNull()
   })
 

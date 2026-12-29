@@ -564,6 +564,54 @@ describe('私有化部署', () => {
     expect(accountNamed('Qwen3 内部').extra).not.toHaveProperty('gatex_fill_missing_user')
   })
 
+  it('shows help tooltips and configures, saves, reads back, and clears reasoning mappings on self-hosted OpenAI providers', async () => {
+    await mount()
+    await fill()
+    expect($('[data-test=sh-fill-user-tip]')).not.toBeNull()
+    expect($('[data-test=sh-rm-tip]')).not.toBeNull()
+    expect($('[data-test=sh-rm-card]')).not.toBeNull()
+
+    // Open modal, switch disabled -> replace chat_template_kwargs.enable_thinking = false
+    click($('[data-test=sh-rm-edit]'))
+    await waitFor(() => !!$('[data-test=rm-mode-replace]'))
+    click($('[data-test=rm-mode-replace]'))
+    await flushPromises()
+    setInput(input('[data-test=rm-param-path-0]'), 'chat_template_kwargs.enable_thinking')
+    await flushPromises()
+    expect($('[data-test=rm-preview-after]')!.textContent).toContain('enable_thinking')
+    click($('[data-test=rm-confirm]'))
+    await waitFor(() => !$('[data-test=rm-mode-replace]'))
+    expect($('[data-test=sh-rm-summary]')!.textContent).toContain('chat_template_kwargs.enable_thinking = false')
+
+    // Save and verify stored in account extra & read back
+    click($('[data-test=sh-save]'))
+    await waitFor(() => !!$('[data-test=connection-test]'))
+    const body = cap.where('POST', '/gatex/admin/providers')[0].body!
+    expect(body).toMatchObject({
+      reasoning_mappings: {
+        'Qwen/Qwen3-32B': {
+          schema_version: 1,
+          rules: {
+            disabled: {
+              mode: 'replace',
+              params: [{ path: 'chat_template_kwargs.enable_thinking', type: 'boolean', value: false }]
+            }
+          }
+        }
+      }
+    })
+    const a = accountNamed('Qwen3 内部')
+    expect(a.extra).toHaveProperty('reasoning_mappings')
+
+    // Clear and save -> sends empty reasoning_mappings: {} and deletes key in mock store
+    click($('[data-test=sh-rm-clear]'))
+    await flushPromises()
+    click($('[data-test=sh-save]'))
+    await waitFor(() => cap.where('PUT', `/gatex/admin/providers/${a.id}`).length > 0)
+    expect(cap.where('PUT', `/gatex/admin/providers/${a.id}`)[0].body).toMatchObject({ reasoning_mappings: {} })
+    await waitFor(() => !('reasoning_mappings' in mockAccountRecord(a.id)!.extra))
+  })
+
   it('the protocol select has the three OpenAI protocols, Anthropic and Gemini; there is no proxy', async () => {
     await mount()
     await fill()
@@ -782,7 +830,7 @@ describe('接供应商', () => {
       priority: 1,
       concurrency: 10,
       load_factor: 0,
-      region: 'internal',
+      region: 'external',
       performance_tier: 'normal',
       ttft_p99_threshold_ms: 0,
       max_data_level: 0
@@ -1037,6 +1085,34 @@ describe('接供应商', () => {
     expect(cap.where('POST', '/gatex/admin/providers')[0].body).toMatchObject({ platform: 'openai', vendor: 'qwen', fill_missing_user: true })
     expect(accountNamed('阿里云百炼（通义千问）').extra).toMatchObject({ gatex_fill_missing_user: true })
     expect($('[data-test=vd-fill-user]')!.getAttribute('aria-checked')).toBe('true')
+  })
+
+  it('vendor drawer shows fill_missing_user tooltip and supports per-model reasoning mapping on DeepSeek', async () => {
+    await mount()
+    await start('阿里云百炼（通义千问）')
+    expect($('[data-test=vd-fill-user-tip]')).not.toBeNull()
+
+    // Close and open DeepSeek preset (native CN platform supports reasoning mapping)
+    await mount()
+    await start('DeepSeek')
+    setInput(input('#vd-api-key'), 'sk-created-key-ds')
+    await flushPromises()
+    next()
+    await waitFor(() => shown('[data-test=vd-step-2]'))
+    expect($('[data-test=vd-rm-col]')).not.toBeNull()
+    expect($('[data-test=vd-rm-tip]')).not.toBeNull()
+    click($('[data-test=vd-rm-btn-0]'))
+    await waitFor(() => !!$('[data-test=rm-mode-strip]'))
+    click($('[data-test=rm-mode-strip]'))
+    await flushPromises()
+    click($('[data-test=rm-confirm]'))
+    await waitFor(() => !$('[data-test=rm-mode-strip]'))
+    expect($('[data-test=vd-rm-btn-0]')!.textContent).toContain('已配 1 项')
+    next()
+    await waitFor(() => !!$('[data-test=connection-test]'))
+    const body = cap.where('POST', '/gatex/admin/providers')[0].body as { reasoning_mappings?: Record<string, unknown> }
+    expect(body.reasoning_mappings).toBeTruthy()
+    expect(Object.keys(body.reasoning_mappings!)).toHaveLength(1)
   })
 
   it('saves routing attributes (region, performance_tier, ttft_p99_threshold_ms, max_data_level) and renders badges', async () => {

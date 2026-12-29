@@ -65,6 +65,31 @@ export type ProviderTier = (typeof PROVIDER_TIERS)[number]
 /** A model code: what the account is asked for, and a catalog code candidate (catalog.go codeRe). */
 export const CODE_RE = /^[a-z0-9][a-z0-9._/-]{0,127}$/
 
+/** Fixed reasoning mapping conditions matching backend pkg/reasoning.ValidConditions. */
+export const REASONING_CONDITIONS = ['disabled', 'enabled', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
+export type ReasoningCondition = (typeof REASONING_CONDITIONS)[number]
+export type ReasoningRuleMode = 'default' | 'strip' | 'replace'
+export type ReasoningParamType = 'string' | 'boolean' | 'number'
+
+export interface ReasoningParameter {
+  path: string
+  type: ReasoningParamType
+  value: string | boolean | number
+}
+
+export interface ReasoningRule {
+  mode: ReasoningRuleMode
+  params?: ReasoningParameter[]
+}
+
+export interface ReasoningModelConfig {
+  schema_version: 1
+  rules: Partial<Record<ReasoningCondition, ReasoningRule>>
+}
+
+/** Keyed by actual upstream chat model ID (accounts.extra["reasoning_mappings"]). */
+export type ReasoningMappings = Record<string, ReasoningModelConfig>
+
 export interface ProviderModel {
   code: string
   /** What the code is sent upstream as ('' when the mapping key was removed upstream). */
@@ -98,6 +123,8 @@ export interface ProviderInfo {
    * templates refuse a system-only conversation). Absent from older servers.
    */
   fill_missing_user?: boolean
+  /** Per-upstream-model reasoning parameter rewrite rules (non-passthrough openai, anthropic, kimi, zhipu, deepseek, minimax). */
+  reasoning_mappings?: ReasoningMappings
   /** Code → upstream model of the catalog models published (or being published) with this account as a source. */
   published_codes: Record<string, string>
   /** The pause probe on this account; null when it never probed it and plans no probe. Absent from older servers. */
@@ -161,6 +188,7 @@ export interface CreateProviderBody extends ProviderSchedule {
   openai_protocol?: OpenAIProtocol
   /** openai platform only (not passthrough): send requests without a user message with an empty one. */
   fill_missing_user?: boolean
+  reasoning_mappings?: ReasoningMappings
   vendor?: string
   vendor_name?: string
   base_url: string
@@ -188,6 +216,7 @@ export interface UpdateProviderBody extends ProviderSchedule {
   account_mode?: string
   openai_protocol?: OpenAIProtocol
   fill_missing_user?: boolean
+  reasoning_mappings?: ReasoningMappings
   vendor?: string
   vendor_name?: string
   base_url?: string

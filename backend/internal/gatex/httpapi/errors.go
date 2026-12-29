@@ -16,6 +16,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/catalog"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/domain"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/grants"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/jobs"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/portalmenu"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/providers"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/qos"
@@ -51,6 +52,9 @@ const (
 	ReasonRequestLogNotRecorded   = "GATEX_REQUEST_LOG_NOT_RECORDED"
 	ReasonRequestLogUnavailable   = "GATEX_REQUEST_LOG_UNAVAILABLE"
 	ReasonRequestLogBusy          = "GATEX_REQUEST_LOG_BUSY"
+	ReasonJobScheduleNotFound     = "GATEX_JOB_SCHEDULE_NOT_FOUND"
+	ReasonJobNotFound             = "GATEX_JOB_NOT_FOUND"
+	ReasonJobNotRetryable         = "GATEX_JOB_NOT_RETRYABLE"
 	reasonInternal                = "INTERNAL_ERROR"
 )
 
@@ -178,6 +182,7 @@ var errTable = []errEntry{
 	{err: usage.ErrModelRequired, status: http.StatusBadRequest, reason: ReasonInvalidRequest, msg: "model is required"},
 	{err: usage.ErrInvalidRanking, status: http.StatusBadRequest, reason: ReasonInvalidRequest, msg: "invalid ranking query: check dim, usage, sort_by, sort_order, page and page_size"},
 	{err: usage.ErrInvalidPivot, status: http.StatusBadRequest, reason: ReasonInvalidRequest, msg: "invalid pivot query: check dim, period, sort_by, sort_order, page, page_size, team_id and unassigned"},
+	{err: usage.ErrInvalidBusinessQuery, status: http.StatusBadRequest, reason: ReasonInvalidRequest, msg: "invalid business board query: check period, date, dept_sort, key_mode, the limits and q"},
 	{err: usage.ErrQueryTimeout, status: http.StatusServiceUnavailable, reason: "GATEX_USAGE_QUERY_TIMEOUT", msg: "the query took too long; narrow the time range or the filters"},
 	{err: usage.ErrInvalidCursor, status: http.StatusBadRequest, reason: "GATEX_INVALID_CURSOR", msg: "invalid cursor"},
 	{err: usage.ErrInvalidFilter, status: http.StatusBadRequest, reason: ReasonInvalidRequest, msg: "invalid filter"},
@@ -295,6 +300,14 @@ var errTable = []errEntry{
 	{err: calltrace.ErrForbidden, status: http.StatusForbidden, reason: "GATEX_CALL_TRACE_FORBIDDEN", msg: "call trace belongs to another team"},
 	{err: calltrace.ErrNotFound, status: http.StatusNotFound, reason: "GATEX_CALL_TRACE_NOT_FOUND", msg: "call trace not found"},
 	{err: calltrace.ErrInvalidSamplingMode, status: http.StatusBadRequest, reason: "GATEX_CALL_TRACE_INVALID_SAMPLING_MODE", msg: "sampling_mode must be all, abnormal, or off"},
+
+	// --- platform job queue (gatex/jobs operation surface)
+	{err: jobs.ErrUnknownSchedule, status: http.StatusNotFound, reason: ReasonJobScheduleNotFound, msg: "schedule not found"},
+	{err: jobs.ErrJobNotFound, status: http.StatusNotFound, reason: ReasonJobNotFound, msg: "job not found"},
+	{err: jobs.ErrJobNotRetryable, status: http.StatusConflict, reason: ReasonJobNotRetryable, msg: "the job cannot be made runnable again; reload it and try again"},
+	{err: jobs.ErrDisabled, status: http.StatusServiceUnavailable, reason: ReasonUnavailable, msg: "the job queue is disabled on this server"},
+	{err: jobs.ErrNotStarted, status: http.StatusServiceUnavailable, reason: ReasonUnavailable, msg: "the job queue is not started"},
+	{err: jobs.ErrInvalidArgument, status: http.StatusBadRequest, reason: ReasonInvalidRequest, msg: "invalid job operation parameter"},
 
 	// --- bootstrap
 	{err: bootstrap.ErrNoAdmin, status: http.StatusServiceUnavailable, reason: ReasonUnavailable, msg: "the team system is not available"},

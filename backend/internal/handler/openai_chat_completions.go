@@ -181,6 +181,10 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 	sessionHash := h.gatewayService.GenerateSessionHash(c, body)
 	promptCacheKey := h.gatewayService.ExtractSessionID(c, body)
 
+	// 对话重排：在 failover 循环外规范化一次，重试与跨模型兜底复用；
+	// 入站原始 body 保持不变，供审计、风控哈希及 reqlog 记录使用。
+	outboundBaseBody := h.gatewayService.CanonicalizeChatCompletionsBodyIfEnabled(c.Request.Context(), apiKey.ID, body)
+
 	maxAccountSwitches := h.maxAccountSwitches
 	switchCount := 0
 	profitVetoCount := 0
@@ -206,6 +210,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 		}
 		reqModel = sw.Model
 		body = h.gatewayService.ReplaceModelInBody(body, sw.BodyModel)
+		outboundBaseBody = h.gatewayService.ReplaceModelInBody(outboundBaseBody, sw.BodyModel)
 		channelMapping, _ = h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
 		forwardModel = openAIChannelForwardModel(channelMapping, reqModel)
 		requestPlatform = openAICompatibleRequestPlatform(c.Request.Context(), apiKey)
@@ -310,9 +315,9 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 		service.SetOpsLatencyMs(c, service.OpsRoutingLatencyMsKey, time.Since(routingStart).Milliseconds())
 		forwardStart := time.Now()
 
-		forwardBody := body
+		forwardBody := outboundBaseBody
 		if channelMapping.Mapped {
-			forwardBody = h.gatewayService.ReplaceModelInBody(body, channelMapping.MappedModel)
+			forwardBody = h.gatewayService.ReplaceModelInBody(outboundBaseBody, channelMapping.MappedModel)
 		}
 		writerSizeBeforeForward := c.Writer.Size()
 		result, err := func() (*service.OpenAIForwardResult, error) {

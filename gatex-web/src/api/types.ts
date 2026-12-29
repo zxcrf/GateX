@@ -423,6 +423,72 @@ export interface MemberView extends MemberRow {
   display_status?: string
   /** The member's upstream balance (display only). */
   balance: number
+  /** Upstream request limits (0 RPM = unlimited). */
+  concurrency?: number
+  rpm_limit?: number
+}
+
+export interface ActiveKeyBrief {
+  id: number
+  name: string
+  group_id: number | null
+  group_name: string
+}
+
+export interface GroupBrief {
+  id: number
+  name: string
+}
+
+export interface MoveMissingGroup {
+  group_id: number
+  group_name: string
+  key_names: string[]
+}
+
+export type RolePolicy = 'keep' | 'team_member' | 'team_admin'
+
+export interface MovePrecheckItem {
+  member_id: number
+  email: string
+  display_name: string
+  current_team_name: string
+  current_team_code: string
+  current_role: MemberRole
+  next_role: MemberRole
+  status: MemberStatus
+  balance: number
+  active_keys: ActiveKeyBrief[]
+  ok: boolean
+  block_code?: string
+  missing_groups: MoveMissingGroup[]
+}
+
+export interface MovePrecheckResult {
+  target_team: TeamNode
+  target_groups: GroupBrief[]
+  items: MovePrecheckItem[]
+  pass_count: number
+  block_count: number
+}
+
+export type BatchItemStatus = 'ok' | 'pending' | 'skipped' | 'failed'
+
+export interface BatchMemberOutcome {
+  member_id: number
+  email: string
+  display_name: string
+  status: BatchItemStatus
+  code: string
+  before?: string
+  after?: string
+  detail?: string
+}
+
+export interface BatchResult {
+  succeeded: BatchMemberOutcome[]
+  skipped: BatchMemberOutcome[]
+  failed: BatchMemberOutcome[]
 }
 
 /** dto.go:99 createMemberResp. `temp_password` is present once (also on 202). */

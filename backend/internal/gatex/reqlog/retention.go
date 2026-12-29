@@ -14,7 +14,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -22,15 +21,17 @@ import (
 // once a day at 02:00 Beijing time, the way AIStack's call-log retention does
 // (modules/sub2api/call_log_retention*.go):
 //
-//   - every instance ticks; the one that holds the PostgreSQL advisory lock
-//     acts, so one round runs per day whatever the number of instances;
-//   - a round starts only within the 02:00 minute (UTC+8, whatever the host's
-//     time zone); a missed window is not made up, and the persisted start time
-//     keeps a restart from running it twice;
+//   - the daily trigger is a gatex/jobs cron schedule (Asia/Shanghai 02:00);
+//     the one replica that wins the PostgreSQL advisory lock acts, so one
+//     round runs per day whatever the number of instances. A replica that was
+//     down at 02:00 catches the latest window up on its next start
+//     (CatchupLatestOnly);
 //   - the deletion is one asynchronous _delete_by_query over the monthly
 //     indices (range @timestamp < cutoff), tagged with an X-Opaque-Id so that a
 //     round whose submission answer was lost finds its task again; the task is
-//     polled until it completes and its counts are stored.
+//     polled by an asynchronous gatex/jobs observer until it completes and its
+//     counts are stored. The observer schedules its successor while the task
+//     runs, so no hand-written ticker races the daily round.
 //
 // Unlike AIStack, a round whose outcome cannot be established is closed with
 // an error instead of pausing the cleanup for good: deleting old documents a
@@ -39,12 +40,6 @@ type Retention struct {
 	svc   *Service
 	store RetentionStore
 	log   *slog.Logger
-	every time.Duration
-	now   func() time.Time
-
-	stopOnce sync.Once
-	stop     chan struct{}
-	done     chan struct{}
 }
 
 // retentionLocation is fixed UTC+8 (Beijing time), like AIStack's.
@@ -61,58 +56,110 @@ const (
 )
 
 // retentionTimeout bounds one tick (every Elasticsearch call of it included).
+// It bounds the Elasticsearch calls of one observation; the job that runs the
+// observation carries its own, larger, worker timeout.
 const retentionTimeout = 30 * time.Second
+
+// RetentionPollInterval is how long the daily round's asynchronous observer
+// waits between two checks of the running Elasticsearch task.
+const RetentionPollInterval = 15 * time.Second
 
 // deleteRequestsPerSecond throttles the deletion (documents per second).
 const deleteRequestsPerSecond = 1000
 
 // NewRetention builds the worker over the service's Elasticsearch client.
 func (s *Service) NewRetention(store RetentionStore) *Retention {
-	return &Retention{svc: s, store: store, log: s.log, every: 15 * time.Second, now: time.Now,
-		stop: make(chan struct{}), done: make(chan struct{})}
+	return &Retention{svc: s, store: store, log: s.log}
 }
 
-// Start runs the worker until Stop.
-func (r *Retention) Start() { go r.run() }
+// errRetentionBusy is returned when the daily trigger could not take the
+// advisory lock: another instance is starting or observing a round, and the
+// trigger must be retried rather than silently skipped for the day.
+var errRetentionBusy = errors.New("reqlog: the retention row is locked by another instance")
 
-// Stop ends the worker and waits for it, at most until ctx is done.
-func (r *Retention) Stop(ctx context.Context) {
-	if r == nil {
-		return
-	}
-	r.stopOnce.Do(func() { close(r.stop) })
-	select {
-	case <-r.done:
-	case <-ctx.Done():
-	}
-}
-
-func (r *Retention) run() {
-	defer close(r.done)
-	t := time.NewTicker(r.every)
-	defer t.Stop()
-	for {
-		select {
-		case <-r.stop:
-			return
-		case <-t.C:
-			ctx, cancel := context.WithTimeout(context.Background(), retentionTimeout)
-			go func() {
-				select {
-				case <-r.stop:
-					cancel()
-				case <-ctx.Done():
-				}
-			}()
-			if err := r.Tick(ctx, r.now().UTC()); err != nil {
-				r.log.Warn("gatex reqlog: retention check failed", "error", err)
+// StartDailyRound starts a round whatever the time of day; it is what the
+// gatex/jobs schedule calls at 02:00 (and on a latest_only catch-up after a
+// missed one). A round already running is observed instead of being
+// overwritten. The returned bool reports whether a round is still running
+// afterwards, i.e. whether the asynchronous poll must keep observing it.
+func (r *Retention) StartDailyRound(ctx context.Context, now time.Time) (running bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, retentionTimeout)
+	defer cancel()
+	ran := false
+	err = r.store.Locked(ctx, func(st *RetentionState, save func() error) error {
+		ran = true
+		if st.Running {
+			running = true
+			if err := r.observe(ctx, st, save, now); err != nil {
+				return err
 			}
-			cancel()
+			running = st.Running
+			return nil
 		}
+		if !st.Enabled || st.Days < MinRetentionDays {
+			return nil
+		}
+		if err := r.startRound(ctx, st, save, now); err != nil {
+			return err
+		}
+		running = st.Running
+		return nil
+	})
+	if err != nil {
+		return false, err
 	}
+	if !ran {
+		// Another instance holds the lock. Keep observing its round, but never
+		// start a round from here: that instance owns the start.
+		st, readErr := r.store.Read(ctx)
+		if readErr != nil {
+			return false, readErr
+		}
+		if st.Running {
+			return true, nil
+		}
+		return false, errRetentionBusy
+	}
+	return running, nil
+}
+
+// Poll observes the running round once and reports whether it is still
+// running. It never starts a round: that is the daily trigger's job.
+func (r *Retention) Poll(ctx context.Context, now time.Time) (running bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, retentionTimeout)
+	defer cancel()
+	ran := false
+	err = r.store.Locked(ctx, func(st *RetentionState, save func() error) error {
+		ran = true
+		if !st.Running {
+			return nil
+		}
+		running = true
+		if err := r.observe(ctx, st, save, now); err != nil {
+			return err
+		}
+		running = st.Running
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	if !ran {
+		// Another instance holds the lock: read the shared row to decide
+		// whether the observer chain must continue instead of stopping on a
+		// lock collision.
+		st, readErr := r.store.Read(ctx)
+		if readErr != nil {
+			return false, readErr
+		}
+		return st.Running, nil
+	}
+	return running, nil
 }
 
 // Tick is one check: observe a running round, or start today's when it is due.
+// Production drives StartDailyRound and Poll through gatex/jobs; Tick remains
+// the single-call entry point the unit tests exercise.
 func (r *Retention) Tick(ctx context.Context, now time.Time) error {
 	return r.store.Locked(ctx, func(st *RetentionState, save func() error) error {
 		if st.Running {

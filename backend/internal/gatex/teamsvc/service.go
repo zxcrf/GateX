@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -143,6 +144,11 @@ type Service struct {
 	st      *store.Store
 	d       Deps
 	projSem chan struct{} // bounds concurrently held per-row projection locks (sized from the pool)
+
+	// keyAppMu guards onKeyAppChanged, installed after construction by the
+	// composition root (SetOnKeyAppChanged).
+	keyAppMu        sync.RWMutex
+	onKeyAppChanged func()
 }
 
 // The pool size must be FINAL before New: the projection limit is computed once.
@@ -205,6 +211,9 @@ type MemberView struct {
 	// Balance is the balance of the member's upstream users row (0 when the
 	// row no longer exists).
 	Balance float64
+	// Concurrency and RPMLimit are the upstream row's request limits (0 RPM = unlimited).
+	Concurrency int
+	RPMLimit    int
 }
 
 // ---- scope resolution ------------------------------------------------------
