@@ -85,7 +85,7 @@ const policyColumns = computed<Column[]>(() => [
   { key: 'schedule', label: t('rate.col.schedule') },
   { key: 'bound', label: t('rate.col.bound') },
   { key: 'updated_at', label: t('rate.col.updated') },
-  { key: 'actions', label: t('team.col.actions') }
+  { key: 'actions', label: t('team.col.actions'), width: 80 }
 ])
 
 const policyMenu = (p: RatePolicy): RowMenuItem[] => {

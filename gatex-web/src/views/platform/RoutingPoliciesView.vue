@@ -135,7 +135,7 @@ const columns = computed<Column[]>(() => [
   { key: 'refs', label: t('routingPolicies.col.refs') },
   { key: 'enabled', label: t('routingPolicies.col.enabled') },
   { key: 'updated_at', label: t('routingPolicies.col.updated') },
-  { key: 'actions', label: t('routingPolicies.col.actions') }
+  { key: 'actions', label: t('routingPolicies.col.actions'), width: 80 }
 ])
 
 function refLabel(r: RoutingPolicyRef): string {

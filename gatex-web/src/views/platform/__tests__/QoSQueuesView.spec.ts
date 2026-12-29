@@ -13,8 +13,8 @@ let con: ReturnType<typeof spyConsole>
 const rows = () => $$('[data-test=qos-queues-table] tbody tr').filter((r) => r.querySelector('td') && !r.querySelector('.gx-skeleton') && !r.querySelector('[data-test^=list-]'))
 const rowOf = (code: string) => rows().find((r) => r.querySelector('[data-test=qos-row-code]')?.textContent?.trim() === code)!
 const codes = () => rows().map((r) => r.querySelector('[data-test=qos-row-code]')!.textContent!.trim())
-const rowEdit = (code: string) => rowOf(code).querySelector('[data-test=qos-action-edit]') as HTMLButtonElement | null
-const rowBind = (code: string) => rowOf(code).querySelector('[data-test=qos-action-bind]') as HTMLButtonElement | null
+const rowEdit = (code: string) => rowOf(code).querySelector('[data-test=row-inline]') as HTMLButtonElement | null
+const rowBind = async (code: string) => menuItem(rowOf(code).querySelector('[data-test=row-more]')!, '绑定管理')
 
 async function mount(setup?: () => Promise<void>) {
   cap = captureRequests()
@@ -263,7 +263,7 @@ describe('QoSQueuesView', () => {
 
   it('manages API Key bindings and User default bindings in the dual-tab binding drawer (including inheritance & unbind)', async () => {
     await mount()
-    click(rowBind('realtime'))
+    click(await rowBind('realtime'))
     await waitFor(() => $$('[data-test=qos-bound-keys-table] tbody tr[data-row-id]').length === 1)
     expect($('[data-test=qos-keys-precedence-banner]')).not.toBeNull()
     expect($('[data-test=qos-keys-vip-note]')).toBeNull()
@@ -400,7 +400,7 @@ describe('QoSQueuesView', () => {
     await waitFor(() => !$('#qos-per-user'))
     await waitFor(() => rowOf('realtime').textContent!.includes('单用户 ≤ 3'))
 
-    click(rowBind('realtime'))
+    click(await rowBind('realtime'))
     await waitFor(() => !!$('[data-test=qos-key-cap-edit-1001]'))
 
     // Override > per_user_max -> warning

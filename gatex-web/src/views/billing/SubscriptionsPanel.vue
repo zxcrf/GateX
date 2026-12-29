@@ -292,7 +292,7 @@ const columns = computed<Column[]>(() => [
   { key: 'weekly', label: t('billing.subs.col.weekly') },
   { key: 'monthly', label: t('billing.subs.col.monthly') },
   { key: 'expires', label: t('billing.subs.col.expires') },
-  { key: 'actions', label: t('billing.subs.col.actions') }
+  { key: 'actions', label: t('billing.subs.col.actions'), width: 80 }
 ])
 
 const memberState = (userId: number): '' | 'removed' | 'disabled' => {

@@ -245,7 +245,7 @@ const columns = computed<Column[]>(() => [
   { key: 'concurrencyQoS', label: t('catalogAdmin.col.concurrencyQoS') },
   { key: 'status', label: t('catalogAdmin.col.status') },
   { key: 'updated', label: t('catalogAdmin.col.updated') },
-  { key: 'actions', label: t('catalogAdmin.col.actions') }
+  { key: 'actions', label: t('catalogAdmin.col.actions'), width: 80 }
 ])
 
 function effectiveCmOf(row: CatalogListItem): number {

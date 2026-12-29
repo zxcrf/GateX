@@ -207,7 +207,7 @@ const columns = computed<Column[]>(() => [
   { key: 'windows', label: t('teamKeys.windows') },
   { key: 'last_used_at', label: t('keys.col.lastUsedAt') },
   { key: 'expires_at', label: t('keys.col.expiresAt') },
-  { key: 'actions', label: t('keys.col.actions') }
+  { key: 'actions', label: t('keys.col.actions'), width: 80 }
 ])
 
 const statusText = (s: string): string => (te(`keys.status.${s}`) ? t(`keys.status.${s}`) : s)

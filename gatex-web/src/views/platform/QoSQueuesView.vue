@@ -320,37 +320,11 @@
             </template>
 
             <template #cell-actions="{ row }">
-              <div class="flex items-center gap-0.5 whitespace-nowrap">
-                <GxButton size="sm" variant="text" data-test="qos-action-edit" @click="openQueueForm(row as QoSQueue)">
-                  {{ t('qos.edit') }}
-                </GxButton>
-                <GxButton size="sm" variant="text" data-test="qos-action-bind" @click="openKeysDrawer(row as QoSQueue, 'keys')">
-                  {{ t('qos.bindKeys') }}
-                </GxButton>
-                <GxDropdown align="right" :min-width="120">
-                  <template #trigger="{ triggerAttrs }">
-                    <button
-                      type="button"
-                      class="inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-muted hover:bg-surface-2 hover:text-fg"
-                      :aria-label="t('qos.col.actions')"
-                      data-test="row-more"
-                      v-bind="triggerAttrs"
-                    >
-                      <GxIcon name="moreHorizontal" size="15px" />
-                    </button>
-                  </template>
-                  <GxDropdownItem
-                    danger
-                    :disabled="row.is_default"
-                    :title="row.is_default ? t('qos.deleteBlockedDefault') : undefined"
-                    data-test="qos-action-delete"
-                    @click="askingDelete = row as QoSQueue"
-                  >
-                    <GxIcon name="trash" size="14px" class="mr-1.5" />
-                    {{ t('qos.delete') }}
-                  </GxDropdownItem>
-                </GxDropdown>
-              </div>
+              <RowActions
+                :inline="{ key: 'edit', label: t('qos.edit'), icon: 'pencil' }"
+                :items="queueMenuItems(row)"
+                :handler="(k) => onQueueAction(k, row)"
+              />
             </template>
 
             <template #empty>
@@ -450,8 +424,8 @@ import {
   type QoSQueue
 } from '@/api/qos'
 import { listRoutingPolicies } from '@/api/routingPolicies'
-import { GxAlert, GxButton, GxConfirmDialog, GxDataTable, GxDropdown, GxDropdownItem, GxSelect, GxSpinner, GxTag, GxToggle, GxTooltip, useToast, type Column } from '@/components/base'
-import { MetricCard, Page, PageHeader, RowActionsProvider, TableEmpty } from '@/components/house'
+import { GxAlert, GxButton, GxConfirmDialog, GxDataTable, GxSelect, GxSpinner, GxTag, GxToggle, GxTooltip, useToast, type Column } from '@/components/base'
+import { MetricCard, Page, PageHeader, RowActions, RowActionsProvider, TableEmpty, type RowMenuItem } from '@/components/house'
 import { GxIcon } from '@/components/icons'
 import { useAsyncResource } from '@/composables/useAsyncResource'
 import { usePolling } from '@/composables/usePolling'
@@ -724,7 +698,7 @@ const columns = computed<Column[]>(() => [
   { key: 'policy', label: t('qos.col.policy'), defaultHidden: true },
   { key: 'keys', label: t('qos.col.keys'), width: 128 },
   { key: 'enabled', label: t('qos.col.enabled'), width: 76 },
-  { key: 'actions', label: t('qos.col.actions'), width: 148 }
+  { key: 'actions', label: t('qos.col.actions'), width: 80 }
 ])
 
 function requestToggleMode(nextEnabled: boolean): void {
@@ -810,6 +784,28 @@ function policyLabel(q: QoSQueue): string {
     if (found) return found.name
   }
   return t('qos.noPolicy')
+}
+
+/** 操作菜单:绑定管理(keys)与删除;删除项经 confirm:false 直接走原 GxConfirmDialog。 */
+function queueMenuItems(row: QoSQueue): RowMenuItem[] {
+  return [
+    { key: 'bind', label: t('qos.bindKeys'), icon: 'key' },
+    {
+      key: 'delete',
+      label: t('qos.delete'),
+      icon: 'trash',
+      danger: true,
+      disabled: row.is_default,
+      title: row.is_default ? t('qos.deleteBlockedDefault') : undefined,
+      confirm: false
+    }
+  ]
+}
+
+function onQueueAction(key: string, row: QoSQueue): void {
+  if (key === 'edit') openQueueForm(row)
+  else if (key === 'bind') openKeysDrawer(row, 'keys')
+  else if (key === 'delete') askingDelete.value = row
 }
 
 function openQueueForm(q: QoSQueue | null): void {

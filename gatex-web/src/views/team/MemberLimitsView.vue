@@ -117,7 +117,7 @@ const columns = computed<Column[]>(() => [
   { key: 'rpm', label: t('limits.rpm'), class: 'text-right' },
   { key: 'rate', label: t('limits.ratePolicy') },
   { key: 'quotas', label: t('limits.quotas') },
-  { key: 'actions', label: t('team.col.actions') }
+  { key: 'actions', label: t('team.col.actions'), width: 80 }
 ])
 
 /** A usage below one cent keeps four decimals, so a little use does not read as none. */

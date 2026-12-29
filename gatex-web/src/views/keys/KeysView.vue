@@ -227,7 +227,7 @@ const columns = computed<Column[]>(() => [
   { key: 'expires_at', label: t('keys.col.expiresAt'), sortable: true },
   { key: 'last_used_at', label: t('keys.col.lastUsedAt'), sortable: true },
   { key: 'created_at', label: t('keys.col.createdAt'), sortable: true },
-  { key: 'actions', label: t('keys.col.actions') }
+  { key: 'actions', label: t('keys.col.actions'), width: 80 }
 ])
 
 const statusOptions = computed(() => [
