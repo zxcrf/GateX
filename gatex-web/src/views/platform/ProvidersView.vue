@@ -79,7 +79,7 @@
                   width-class="max-w-xs w-max"
                 >
                   <template #trigger>
-                    <span class="inline-flex h-[22px] cursor-help items-center rounded border border-border bg-canvas px-1.5 font-mono text-caption font-medium text-fg-muted" :title="row.provider.models.slice(2).map((m: ProviderModel) => m.code).join('、')">+{{ row.provider.models.length - 2 }}</span>
+                    <span class="inline-flex h-[22px] items-center rounded border border-border bg-canvas px-1.5 font-mono text-caption font-medium text-fg-muted" :title="row.provider.models.slice(2).map((m: ProviderModel) => m.code).join('、')">+{{ row.provider.models.length - 2 }}</span>
                   </template>
                 </GxTooltip>
               </div>
@@ -104,7 +104,16 @@
             <template #cell-groups="{ row }">
               <div v-if="row.groups?.length" class="flex max-w-[200px] flex-wrap items-center gap-1" data-test="row-groups">
                 <span v-for="g in row.groups.slice(0, 2)" :key="g.id" class="inline-flex h-[22px] items-center rounded bg-surface-2 px-1.5 text-caption font-medium text-secondary">{{ g.name }}</span>
-                <span v-if="row.groups.length > 2" class="inline-flex h-[22px] items-center rounded bg-surface-2 px-1.5 text-caption text-fg-muted" :title="row.groups.slice(2).map((g: AccountGroup) => g.name).join('、')">+{{ row.groups.length - 2 }}</span>
+                <GxTooltip
+                  v-if="row.groups.length > 2"
+                  class="!ml-0"
+                  :content="row.groups.slice(2).map((g: AccountGroup) => g.name).join('、')"
+                  width-class="max-w-xs w-max"
+                >
+                  <template #trigger>
+                    <span class="inline-flex h-[22px] items-center rounded bg-surface-2 px-1.5 text-caption text-fg-muted" :title="row.groups.slice(2).map((g: AccountGroup) => g.name).join('、')">+{{ row.groups.length - 2 }}</span>
+                  </template>
+                </GxTooltip>
               </div>
               <span v-else class="text-caption text-fg-muted" data-test="row-no-group">{{ t('platform.providers.noGroup') }}</span>
             </template>

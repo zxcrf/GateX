@@ -1,7 +1,7 @@
 <template>
-  <!-- AIStack Badge (globals.css .pill): a rounded-full tag, tone/15 fill, 1px tone/20 ring, 12px medium text.
+  <!-- AIStack Badge (globals.css .pill): a rounded-full tag, tone/15 fill, 1px tone/20 ring, 12px normal text.
        Warning / danger text is one step darker than AIStack's (-700) to reach WCAG AA (4.5:1) at 12px. -->
-  <span :class="['inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium ring-1', toneClass]">{{ label }}</span>
+  <span :class="['inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-normal ring-1', toneClass]">{{ label }}</span>
 </template>
 
 <script setup lang="ts">
