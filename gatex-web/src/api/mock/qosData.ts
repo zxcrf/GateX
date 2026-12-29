@@ -334,6 +334,125 @@ export function getMockUserVIP(userId: number): { is_vip: boolean; vip_granted_a
   return userVIPs.get(userId) ?? { is_vip: false, vip_granted_at: null }
 }
 
+export function mockQoSGlobalMode(): QoSGlobalMode {
+  return settings.global_mode
+}
+
+/** Test hook: switch global QoS mode ('off' | 'shadow' | 'enforce'). */
+export function setMockQoSGlobalMode(mode: QoSGlobalMode): void {
+  settings = { global_mode: mode, updated_at: nowIso() }
+}
+
+/** Test hook: override a user's default queue binding and/or queue per_user_max. */
+export function setMockUserQueueBinding(gatexUserId: number, queueId: number | null): void {
+  if (queueId === null) userBindings.delete(gatexUserId)
+  else userBindings.set(gatexUserId, queueId)
+}
+
+export function setMockQueueCaps(queueId: number, caps: { per_key_max?: number; per_user_max?: number }): void {
+  const q = queues.find((x) => x.id === queueId)
+  if (!q) return
+  if (caps.per_key_max !== undefined) q.per_key_max = caps.per_key_max
+  if (caps.per_user_max !== undefined) q.per_user_max = caps.per_user_max
+}
+
+export interface MockResolvedQoSDetail {
+  enabled: boolean
+  global_mode: QoSGlobalMode
+  queue_id: number
+  queue_code: string
+  queue_name: string
+  queue_priority: number
+  queue_source: 'key_binding' | 'user_binding' | 'default'
+  is_vip: boolean
+  vip_source: 'key' | 'user' | 'none'
+  per_key_max: number
+  per_key_overridden: boolean
+  per_user_max: number
+  min_pct: number
+  max_pct: number
+  hard_reserve: boolean
+  overflow_mode: QoSOverflowMode
+  routing_policy_name: string
+}
+
+export function mockResolveQoSDetail(gatexUserId: number, apiKeyId = 0): MockResolvedQoSDetail {
+  const qById = new Map(queues.map((x) => [x.id, x]))
+  const defQ = queues.find((x) => x.is_default)
+  const kb = apiKeyId > 0 ? ensureKeyBindings().get(apiKeyId) : undefined
+  let resolvedQ: QoSQueue | undefined
+  let queueSource: 'key_binding' | 'user_binding' | 'default' = 'default'
+  if (kb?.queue_id) {
+    const c = qById.get(kb.queue_id)
+    if (c?.enabled) {
+      resolvedQ = c
+      queueSource = 'key_binding'
+    }
+  }
+  if (!resolvedQ && gatexUserId > 0) {
+    const uqid = userBindings.get(gatexUserId)
+    if (uqid) {
+      const c = qById.get(uqid)
+      if (c?.enabled) {
+        resolvedQ = c
+        queueSource = 'user_binding'
+      }
+    }
+  }
+  if (!resolvedQ) {
+    resolvedQ = defQ
+    queueSource = 'default'
+  }
+  const uv = getMockUserVIP(gatexUserId)
+  const isVip = Boolean(kb?.is_vip || uv.is_vip)
+  const vipSource: 'key' | 'user' | 'none' = kb?.is_vip ? 'key' : uv.is_vip ? 'user' : 'none'
+  const perKeyOverridden = kb?.per_key_max_override !== undefined && kb?.per_key_max_override !== null
+  const perKeyMax = perKeyOverridden ? kb!.per_key_max_override! : resolvedQ?.per_key_max ?? 0
+  const pols = mockRoutingPolicies()
+  const pid = kb?.routing_policy_id ?? resolvedQ?.routing_policy_id ?? pols.find((p) => p.is_default)?.id ?? null
+  const pol = pid ? pols.find((p) => p.id === pid) : undefined
+  return {
+    enabled: settings.global_mode !== 'off',
+    global_mode: settings.global_mode,
+    queue_id: resolvedQ?.id ?? 0,
+    queue_code: resolvedQ?.code ?? 'default',
+    queue_name: resolvedQ?.name ?? 'default 默认队列',
+    queue_priority: resolvedQ?.priority ?? 3,
+    queue_source: queueSource,
+    is_vip: isVip,
+    vip_source: vipSource,
+    per_key_max: perKeyMax,
+    per_key_overridden: perKeyOverridden,
+    per_user_max: resolvedQ?.per_user_max ?? 0,
+    min_pct: resolvedQ?.min_pct ?? 0,
+    max_pct: resolvedQ?.max_pct ?? 100,
+    hard_reserve: resolvedQ?.hard_reserve ?? false,
+    overflow_mode: resolvedQ?.overflow_mode ?? 'retry_pool',
+    routing_policy_name: pol?.name ?? ''
+  }
+}
+
+export function mockVIPGatexUserIDs(): number[] {
+  return [...userVIPs.entries()].filter(([, v]) => v.is_vip).map(([id]) => id)
+}
+
+export function mockGovernanceQoSKeyFilter(kind: 'vip' | 'key_queue'): { keyIds: number[]; gatexUserIds: number[] } {
+  const kb = ensureKeyBindings()
+  const qById = new Map(queues.map((x) => [x.id, x]))
+  if (kind === 'vip') {
+    const keyIds = [...kb.entries()].filter(([, v]) => v.is_vip).map(([id]) => id)
+    return { keyIds, gatexUserIds: mockVIPGatexUserIDs() }
+  }
+  const keyIds = [...kb.entries()]
+    .filter(([, v]) => {
+      if (!v.queue_id) return false
+      const q = qById.get(v.queue_id)
+      return Boolean(q && q.enabled)
+    })
+    .map(([id]) => id)
+  return { keyIds, gatexUserIds: [] }
+}
+
 function rebalanceDefault(): void {
   const def = queues.find((q) => q.is_default)
   if (!def) return

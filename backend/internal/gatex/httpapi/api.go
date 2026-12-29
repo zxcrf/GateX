@@ -54,6 +54,11 @@ type PortalMenus interface {
 	Delete(context.Context, int64) error
 }
 
+// UserRPMReader reads the current-minute base RPM usage of an upstream user.
+type UserRPMReader interface {
+	GetUserRPM(ctx context.Context, userID int64) (int, error)
+}
+
 // Deps are the collaborators of the API. Every field except AuditLog is required.
 type Deps struct {
 	Auth  *authsvc.Service
@@ -137,6 +142,9 @@ type Deps struct {
 	// AccountLoad reads the accounts' current concurrency for the provider list.
 	// Optional: without it the figure is 0.
 	AccountLoad AccountLoad
+	// UserRPM reads a user's current-minute base RPM counter (read-only).
+	// Optional: without it base_rpm_unavailable is reported when base_rpm > 0.
+	UserRPM UserRPMReader
 	// PauseProbes reads the pause probe's status for the provider list.
 	// Optional: without it every provider's probe is null.
 	PauseProbes PauseProbes
@@ -242,6 +250,9 @@ func (a *API) Register(r gin.IRouter) {
 	// scope (teamsvc.SetKeyApp decides).
 	tm.GET("/me/key-apps", a.ownKeyApps)
 	tm.PUT("/keys/:id/app", a.putKeyApp)
+	// Desensitized limits views for the signed-in member (never expose QoS/queue/VIP jargon).
+	tm.GET("/me/limits", a.ownLimits)
+	tm.GET("/me/keys/:id/limits", a.ownKeyLimits)
 	// The aliases (映射) the caller may call, for the model plaza (模型目录).
 	if a.d.Grants != nil {
 		tm.GET("/me/model-aliases", a.ownModelAliases)
@@ -277,8 +288,10 @@ func (a *API) Register(r gin.IRouter) {
 	mgr.GET("/usage-records/:id", a.usageRecord)
 	mgr.GET("/teams/:id/counts", a.teamCounts)
 	mgr.GET("/teams/:id/keys", a.teamKeys)
+	mgr.GET("/keys/:id/governance", a.adminKeyGovernance)
 	mgr.PATCH("/keys/:id", a.patchKey)
 	mgr.GET("/teams/:id/limits", a.teamLimits)
+	mgr.GET("/members/:id/governance", a.adminMemberGovernance)
 	mgr.POST("/members/batch-move/precheck", a.precheckMoveMembers)
 	mgr.POST("/members/batch-move", a.batchMoveMembers)
 	mgr.POST("/members/batch-transfer", a.batchTransferMembers)

@@ -382,6 +382,140 @@ func (s *Snapshot) ResolveEffectiveContext(nativeUserID, apiKeyID, defaultRoutin
 	return out
 }
 
+// ResolveEffectiveDetail returns the resolved QoS queue, source, VIP status,
+// concurrency caps, and queue scheduling parameters in O(1) memory lookups.
+func (s *Snapshot) ResolveEffectiveDetail(nativeUserID, gatexUserID, apiKeyID int64) EffectiveDetail {
+	out := EffectiveDetail{
+		GlobalMode:  ModeOff,
+		QueueSource: "default",
+		VIPSource:   "none",
+	}
+	if s == nil {
+		return out
+	}
+	if ValidGlobalMode(s.GlobalMode) {
+		out.GlobalMode = s.GlobalMode
+	}
+	out.Enabled = out.GlobalMode != ModeOff
+
+	if gatexUserID <= 0 && nativeUserID > 0 {
+		gatexUserID = s.NativeToGatexUser[nativeUserID]
+	}
+
+	var q *Queue
+	var keyBind APIKeyBindingSnapshot
+	var hasBind bool
+	if apiKeyID > 0 {
+		keyBind, hasBind = s.KeyBindings[apiKeyID]
+		if hasBind && keyBind.QueueID != nil {
+			if candidate := s.Queues[*keyBind.QueueID]; candidate != nil && candidate.Enabled {
+				q = candidate
+				out.QueueSource = "key_binding"
+			}
+		}
+	}
+	if q == nil && gatexUserID > 0 {
+		if uqid, ok := s.UserBindings[gatexUserID]; ok && uqid > 0 {
+			if candidate := s.Queues[uqid]; candidate != nil && candidate.Enabled {
+				q = candidate
+				out.QueueSource = "user_binding"
+			}
+		}
+	}
+	if q == nil && s.DefaultQueueID > 0 {
+		q = s.Queues[s.DefaultQueueID]
+		out.QueueSource = "default"
+	}
+	if q != nil {
+		out.QueueID = q.ID
+		out.QueueCode = q.Code
+		out.QueueName = q.Name
+		out.QueuePriority = q.Priority
+		out.QueueIsDefault = q.IsDefault
+		out.PerKeyMax = q.PerKeyMax
+		out.PerUserMax = q.PerUserMax
+		out.MinPct = q.MinPct
+		out.MaxPct = q.MaxPct
+		out.HardReserve = q.HardReserve
+		out.OverflowMode = q.OverflowMode
+	}
+	if hasBind && keyBind.PerKeyMaxOverride != nil {
+		out.PerKeyMax = *keyBind.PerKeyMaxOverride
+		out.PerKeyOverridden = true
+	}
+
+	if hasBind && keyBind.IsVIP {
+		out.IsVIP = true
+		out.VIPSource = "key"
+	} else if gatexUserID > 0 && s.UserVIPs[gatexUserID] {
+		out.IsVIP = true
+		out.VIPSource = "user"
+	}
+
+	var pid int64
+	if hasBind && keyBind.RoutingPolicyID != nil && *keyBind.RoutingPolicyID > 0 {
+		pid = *keyBind.RoutingPolicyID
+	} else if q != nil && q.RoutingPolicyID != nil && *q.RoutingPolicyID > 0 {
+		pid = *q.RoutingPolicyID
+	} else {
+		pid = s.DefaultRoutingPolicyID
+	}
+	if pid > 0 {
+		if pol, ok := s.RoutingPolicies[pid]; ok {
+			if pol.Name != "" {
+				out.RoutingPolicyName = pol.Name
+			} else {
+				out.RoutingPolicyName = pol.Code
+			}
+		}
+	}
+	return out
+}
+
+// GovernanceKeyFilter returns matching API key IDs and GateX user IDs for a
+// static governance filter ("vip" or "key_queue").
+func (s *Snapshot) GovernanceKeyFilter(kind string) (keyIDs []int64, gatexUserIDs []int64) {
+	if s == nil {
+		return nil, nil
+	}
+	switch kind {
+	case "vip":
+		for id, kb := range s.KeyBindings {
+			if kb.IsVIP {
+				keyIDs = append(keyIDs, id)
+			}
+		}
+		for uid, vip := range s.UserVIPs {
+			if vip {
+				gatexUserIDs = append(gatexUserIDs, uid)
+			}
+		}
+	case "key_queue":
+		for id, kb := range s.KeyBindings {
+			if kb.QueueID != nil {
+				if q := s.Queues[*kb.QueueID]; q != nil && q.Enabled {
+					keyIDs = append(keyIDs, id)
+				}
+			}
+		}
+	}
+	return keyIDs, gatexUserIDs
+}
+
+// VIPGatexUserIDs returns a copy of all GateX user IDs marked as VIP.
+func (s *Snapshot) VIPGatexUserIDs() []int64 {
+	if s == nil || len(s.UserVIPs) == 0 {
+		return nil
+	}
+	out := make([]int64, 0, len(s.UserVIPs))
+	for uid, vip := range s.UserVIPs {
+		if vip {
+			out = append(out, uid)
+		}
+	}
+	return out
+}
+
 // SlotSpecsForModel builds SlotSpec entries for every enabled queue (and any
 // requested draining queue IDs if present in Queues), applying per-model
 // overrides when qos_override_enabled is true on m.

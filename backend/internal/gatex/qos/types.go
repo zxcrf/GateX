@@ -493,6 +493,29 @@ type EffectiveContext struct {
 	BillingMultiplier float64
 }
 
+// EffectiveDetail describes the resolved QoS queue, source, VIP status,
+// concurrency caps, and scheduling parameters for read-only governance views.
+type EffectiveDetail struct {
+	GlobalMode        string
+	Enabled           bool
+	QueueID           int64
+	QueueCode         string
+	QueueName         string
+	QueuePriority     int
+	QueueIsDefault    bool
+	QueueSource       string // "key_binding" | "user_binding" | "default"
+	IsVIP             bool
+	VIPSource         string // "key" | "user" | "none"
+	PerKeyMax         int
+	PerKeyOverridden  bool
+	PerUserMax        int
+	MinPct            int
+	MaxPct            int
+	HardReserve       bool
+	OverflowMode      string
+	RoutingPolicyName string
+}
+
 // UsageMetaRecord captures the locked QoS queue and billing multiplier written
 // to the gatex_qos_usage_meta sidecar table alongside usage_logs.
 type UsageMetaRecord struct {

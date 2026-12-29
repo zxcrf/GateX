@@ -36,10 +36,30 @@ type KeyQuery struct {
 	// Query is a case-insensitive substring of the key name.
 	Query string
 	// Status, when not empty, is one of the upstream key statuses.
-	Status   string
-	MemberID int64
-	GroupID  int64
-	Page     store.Page
+	Status                 string
+	MemberID               int64
+	GroupID                int64
+	ApplyGovernanceFilter  bool
+	GovernanceKeyIDs       []int64
+	GovernanceGatexUserIDs []int64
+	Page                   store.Page
+}
+
+func scopedKeyView(r store.ScopedKey) KeyView {
+	// Through the same renderer as the per-member listing; the value was
+	// masked by the query, so there is nothing to mask here.
+	k := service.APIKey{ID: r.ID, Name: r.Name, GroupID: r.GroupID, Status: r.Status,
+		IPWhitelist: r.IPWhitelist, IPBlacklist: r.IPBlacklist, LastUsedAt: r.LastUsedAt,
+		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, ExpiresAt: r.ExpiresAt, Quota: r.Quota, QuotaUsed: r.QuotaUsed,
+		RateLimit5h: r.RateLimit5h, RateLimit1d: r.RateLimit1d, RateLimit7d: r.RateLimit7d,
+		Usage5h: r.Usage5h, Usage1d: r.Usage1d, Usage7d: r.Usage7d,
+		Window5hStart: r.Window5hStart, Window1dStart: r.Window1dStart, Window7dStart: r.Window7dStart}
+	v := keyView(&k)
+	v.MaskedKey, v.GroupName, v.AdminLocked = r.MaskedKey, r.GroupName, r.AdminLocked
+	v.NativeUserID, v.GatexUserID = r.NativeUserID, r.GatexUserID
+	v.MemberID, v.MemberEmail, v.MemberDisplayName, v.MemberStatus = r.MemberID, r.MemberEmail, r.MemberDisplayName, r.MemberStatus
+	v.TeamID, v.TeamCode, v.TeamName = r.TeamID, r.TeamCode, r.TeamName
+	return v
 }
 
 // ListTeamKeys lists the upstream API keys of the members of a team (or its
@@ -63,7 +83,15 @@ func (s *Service) ListTeamKeys(ctx context.Context, a Actor, teamID int64, q Key
 	if err != nil {
 		return nil, 0, err
 	}
-	f := store.KeyFilter{Query: q.Query, Status: q.Status, MemberID: q.MemberID, GroupID: q.GroupID}
+	f := store.KeyFilter{
+		Query:                  q.Query,
+		Status:                 q.Status,
+		MemberID:               q.MemberID,
+		GroupID:                q.GroupID,
+		ApplyGovernanceFilter:  q.ApplyGovernanceFilter,
+		GovernanceKeyIDs:       q.GovernanceKeyIDs,
+		GovernanceGatexUserIDs: q.GovernanceGatexUserIDs,
+	}
 	var (
 		rows  []store.ScopedKey
 		total int
@@ -78,24 +106,80 @@ func (s *Service) ListTeamKeys(ctx context.Context, a Actor, teamID int64, q Key
 	}
 	out := make([]KeyView, len(rows))
 	for i, r := range rows {
-		// Through the same renderer as the per-member listing; the value was
-		// masked by the query, so there is nothing to mask here.
-		k := service.APIKey{ID: r.ID, Name: r.Name, GroupID: r.GroupID, Status: r.Status,
-			IPWhitelist: r.IPWhitelist, IPBlacklist: r.IPBlacklist, LastUsedAt: r.LastUsedAt,
-			CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, ExpiresAt: r.ExpiresAt, Quota: r.Quota, QuotaUsed: r.QuotaUsed,
-			RateLimit5h: r.RateLimit5h, RateLimit1d: r.RateLimit1d, RateLimit7d: r.RateLimit7d,
-			Usage5h: r.Usage5h, Usage1d: r.Usage1d, Usage7d: r.Usage7d,
-			Window5hStart: r.Window5hStart, Window1dStart: r.Window1dStart, Window7dStart: r.Window7dStart}
-		v := keyView(&k)
-		v.MaskedKey, v.GroupName, v.AdminLocked = r.MaskedKey, r.GroupName, r.AdminLocked
-		v.MemberID, v.MemberEmail, v.MemberDisplayName, v.MemberStatus = r.MemberID, r.MemberEmail, r.MemberDisplayName, r.MemberStatus
-		v.TeamID, v.TeamCode, v.TeamName = r.TeamID, r.TeamCode, r.TeamName
-		out[i] = v
+		out[i] = scopedKeyView(r)
 	}
 	if err := s.withKeyApps(ctx, out); err != nil {
 		return nil, 0, err
 	}
 	return out, total, nil
+}
+
+// GetKeyForOwner loads one masked key owned by the caller, returning
+// domain.ErrNotFound for missing or someone else's key.
+func (s *Service) GetKeyForOwner(ctx context.Context, a Actor, keyID int64) (*KeyView, error) {
+	if err := a.valid(); err != nil {
+		return nil, err
+	}
+	own := a.ownNativeID()
+	if own <= 0 {
+		return nil, domain.ErrNotFound
+	}
+	r, err := s.st.GetScopedKeyByID(ctx, keyID)
+	if err != nil {
+		return nil, notFound(err)
+	}
+	if r.NativeUserID != own {
+		return nil, domain.ErrNotFound
+	}
+	out := []KeyView{scopedKeyView(*r)}
+	if err := s.withKeyApps(ctx, out); err != nil {
+		return nil, err
+	}
+	return &out[0], nil
+}
+
+// GetKeyForAdmin loads one masked key owned by a member in the admin actor's
+// scope, returning domain.ErrNotFound when absent or out of scope.
+func (s *Service) GetKeyForAdmin(ctx context.Context, a Actor, keyID int64) (*KeyView, error) {
+	if err := a.requireAdmin(); err != nil {
+		return nil, err
+	}
+	r, err := s.st.GetScopedKeyByID(ctx, keyID)
+	if err != nil {
+		return nil, notFound(err)
+	}
+	if _, err := s.memberInScope(ctx, a, r.MemberID); err != nil {
+		return nil, err
+	}
+	out := []KeyView{scopedKeyView(*r)}
+	if err := s.withKeyApps(ctx, out); err != nil {
+		return nil, err
+	}
+	return &out[0], nil
+}
+
+// ListMemberKeysScoped returns all live masked keys of a member in the admin
+// actor's scope, newest first.
+func (s *Service) ListMemberKeysScoped(ctx context.Context, a Actor, memberID int64) ([]KeyView, error) {
+	if err := a.requireAdmin(); err != nil {
+		return nil, err
+	}
+	md, err := s.memberInScope(ctx, a, memberID)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.st.ListScopedKeysByNativeUserID(ctx, md.NativeUserID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]KeyView, len(rows))
+	for i, r := range rows {
+		out[i] = scopedKeyView(r)
+	}
+	if err := s.withKeyApps(ctx, out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // SetKeyStatus switches a member's API key on (KeyStatusActive) or off

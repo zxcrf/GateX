@@ -12,8 +12,9 @@ import { GROUPS, keyApps, keysOf, lockedKeys } from './userData'
 import { maskKey, NO_LATENCY, rankAnswer, rankQuery, rankShape, type MockRankDirectory, type MockRankRow } from './rankingData'
 import { pivotDirectory, rows as requestRows, wall as wallInstant } from './dashboardData'
 import { pivotAnswer, pivotCut, pivotQuery, pivotWindow } from './pivotData'
-// Circular with rateData.ts (which reads members from here); both only call each other inside route handlers.
-import { mockRatePolicyOf } from './rateData'
+// Circular with rateData.ts and qosData.ts (all only call each other inside route handlers).
+import { mockBoundRateKeyIDs, mockBoundRateMemberIDs, mockRatePolicyDetailOfKey, mockRatePolicyDetailOfMember, mockRatePolicyOf } from './rateData'
+import { mockGovernanceQoSKeyFilter, mockResolveQoSDetail, mockVIPGatexUserIDs } from './qosData'
 import { people, teams as seedTeams } from './seed'
 import { QUOTA_PLATFORMS, type MemberLimits, type PlatformQuota } from '../limits'
 import type { TeamKey } from '../teamKeys'
@@ -1420,17 +1421,58 @@ export function teamRoutes(ctx: TeamCtx): Record<string, Handler> {
       const p = q(c)
       const sub = ['1', 'true'].includes(String(p.subtree))
       if (p.status && !['active', 'inactive', 'disabled', 'quota_exhausted', 'expired'].includes(p.status)) fail(400, 'GATEX_INVALID_REQUEST', 'invalid status')
+      if (p.governance && !['key_policy', 'vip', 'key_queue'].includes(p.governance)) fail(400, 'GATEX_INVALID_REQUEST', 'invalid governance filter')
+      if (!a.platform && (p.governance === 'vip' || p.governance === 'key_queue')) fail(403, 'GATEX_FORBIDDEN', 'platform admin only')
       const needle = String(p.q ?? '').trim().toLowerCase()
+      const govKeyIds = p.governance === 'key_policy' ? new Set(mockBoundRateKeyIDs()) : p.governance === 'vip' || p.governance === 'key_queue' ? new Set(mockGovernanceQoSKeyFilter(p.governance as 'vip' | 'key_queue').keyIds) : null
+      const govUserIds = p.governance === 'vip' ? new Set(mockGovernanceQoSKeyFilter('vip').gatexUserIds) : null
       const rows = members
         .filter((m) => {
           const mt = team(m.team_id)
           return !!mt && (sub ? mt.path.startsWith(t.path) : mt.id === t.id) && !m.purged && (a.platform || !isUpstreamAdmin(m))
         })
         .filter((m) => !p.member_id || m.id === Number(p.member_id))
-        .flatMap((m) => keysOf(m.id).map((k) => keyView(k, m)))
+        .flatMap((m) =>
+          keysOf(m.id).map((k) => {
+            const lim = rowLimits(m.native_user_id)
+            const qd = mockResolveQoSDetail(m.gatex_user_id, k.id)
+            const keyPol = mockRatePolicyDetailOfKey(k.id) ?? undefined
+            const memPol = mockRatePolicyDetailOfMember(m.id) ?? undefined
+            const keyEffConc = qd.enabled ? (qd.per_key_max > 0 && qd.per_user_max > 0 ? Math.min(qd.per_key_max, qd.per_user_max) : qd.per_key_max > 0 ? qd.per_key_max : qd.per_user_max) : lim.concurrency
+            return {
+              ...keyView(k, m),
+              _gatexUserId: m.gatex_user_id,
+              governance: {
+                effective_concurrency: keyEffConc,
+                member_concurrency: lim.concurrency,
+                member_rpm_limit: lim.rpm,
+                ...(keyPol ? { key_policy: keyPol } : {}),
+                ...(memPol ? { member_policy: memPol } : {}),
+                ...(a.platform
+                  ? {
+                      qos_enabled: qd.enabled,
+                      queue_code: qd.queue_code,
+                      queue_name: qd.queue_name,
+                      queue_source: qd.queue_source,
+                      per_key_max: qd.per_key_max,
+                      per_key_overridden: qd.per_key_overridden,
+                      per_user_max: qd.per_user_max,
+                      is_vip: qd.is_vip,
+                      vip_source: qd.vip_source
+                    }
+                  : {})
+              }
+            }
+          })
+        )
         .filter((k) => (!p.status || k.status === p.status) && (!p.group_id || k.group_id === Number(p.group_id)))
+        .filter((k) => !govKeyIds || govKeyIds.has(k.id) || (govUserIds ? govUserIds.has(k._gatexUserId) : false))
         .filter((k) => !needle || k.name.toLowerCase().includes(needle) || k.member_email.toLowerCase().includes(needle) || k.member_display_name.toLowerCase().includes(needle))
         .sort((x, y) => y.id - x.id)
+        .map(({ _gatexUserId: _g, ...rest }) => {
+          void _g
+          return rest
+        })
       return paginate(rows, p)
     },
     'PATCH /gatex/team/keys/:id': (c, raw) => {
@@ -1488,21 +1530,66 @@ export function teamRoutes(ctx: TeamCtx): Record<string, Handler> {
     /* ---- member limits (handlers_keys.go teamLimits / patchMemberLimits / resetMemberQuota) ---- */
     'GET /gatex/team/teams/:id/limits': (c) => {
       const { a, t } = scopedTeam(c, idOf(c, 'teams'))
-      const sub = ['1', 'true'].includes(String(q(c).subtree))
+      const p = q(c)
+      const sub = ['1', 'true'].includes(String(p.subtree))
+      if (p.governance && !['explicit_policy', 'vip', 'conflict'].includes(p.governance)) fail(400, 'GATEX_INVALID_REQUEST', 'invalid governance filter')
+      if (!a.platform && p.governance === 'vip') fail(403, 'GATEX_FORBIDDEN', 'platform admin only')
+      const needle = String(p.q ?? '').trim().toLowerCase()
+      const explicitIds = p.governance === 'explicit_policy' ? new Set(mockBoundRateMemberIDs()) : null
+      const vipIds = p.governance === 'vip' ? new Set(mockVIPGatexUserIDs()) : null
       const rows = members
         .filter((m) => {
           const mt = team(m.team_id)
-          return !!mt && (sub ? mt.path.startsWith(t.path) : mt.id === t.id) && !m.purged && m.status !== 'removed' && (a.platform || !isUpstreamAdmin(m))
+          if (!mt || !(sub ? mt.path.startsWith(t.path) : mt.id === t.id) || m.purged || m.status === 'removed' || (!a.platform && isUpstreamAdmin(m))) return false
+          if (needle) {
+            const who = person(m.gatex_user_id)
+            if (!who.email.toLowerCase().includes(needle) && !who.display_name.toLowerCase().includes(needle)) return false
+          }
+          if (explicitIds && !explicitIds.has(m.id)) return false
+          if (vipIds && !vipIds.has(m.gatex_user_id)) return false
+          return true
         })
         .sort((x, y) => x.id - y.id)
-      // List rows also name the rate-limit policy that applies (handlers_keys.go memberLimitsRow); omitted when none.
-      return paginate(
-        rows.map((m) => {
+        .map((m) => {
           const rate = mockRatePolicyOf(m.id)
-          return rate ? { ...limitsView(m), rate_policy: rate } : limitsView(m)
-        }),
-        q(c)
-      )
+          const polDetail = mockRatePolicyDetailOfMember(m.id)
+          const qd = mockResolveQoSDetail(m.gatex_user_id, 0)
+          const base = limitsView(m)
+          const effConc = qd.enabled ? qd.per_user_max : base.concurrency
+          const mKeys = keysOf(m.id)
+          let customCount = 0
+          for (const k of mKeys) {
+            const hasPol = Boolean(mockRatePolicyDetailOfKey(k.id))
+            const kqd = a.platform && qd.enabled ? mockResolveQoSDetail(m.gatex_user_id, k.id) : null
+            if (hasPol || (kqd && (kqd.queue_id !== qd.queue_id || kqd.per_key_overridden))) customCount++
+          }
+          const governance = {
+            effective_concurrency: effConc,
+            ...(a.platform
+              ? {
+                  qos_enabled: qd.enabled,
+                  queue_code: qd.queue_code,
+                  queue_name: qd.queue_name,
+                  queue_source: qd.queue_source,
+                  per_user_max: qd.per_user_max,
+                  per_key_max: qd.per_key_max,
+                  is_vip: qd.is_vip
+                }
+              : {}),
+            ...(polDetail?.active_schedule_name ? { active_schedule_name: polDetail.active_schedule_name } : {}),
+            request_rules: polDetail?.request_rules ?? [],
+            token_rules: polDetail?.token_rules ?? [],
+            key_count: mKeys.length,
+            custom_rule_key_count: customCount
+          }
+          return rate ? { ...base, rate_policy: rate, governance } : { ...base, governance }
+        })
+        .filter((row) => {
+          if (p.governance !== 'conflict') return true
+          const p60 = row.governance.request_rules.find((r) => r.window_seconds === 60)?.limit ?? 0
+          return row.rpm_limit > 0 && p60 > 0 && row.rpm_limit < p60
+        })
+      return paginate(rows, p)
     },
     // One member's limits as they are now: what the edit dialog starts from.
     // Same scope as the list and, like the list, not for removed members (404). A team administrator may read
@@ -1755,3 +1842,15 @@ export function mockGrantMember(memberId: number): { member_id: number; email: s
 /** The actor's own balance (upstream /auth/me `balance`). */
 export const balanceOf = (nativeId: number): number => balances.get(nativeId) ?? 0
 export const teamPlatformRow = (memberId: number): boolean => isPlatformRow(memberById(memberId)!)
+export const mockLimitsViewOfMember = (memberId: number): MemberLimits | null => {
+  const m = memberById(memberId)
+  return m && !m.purged && m.status !== 'removed' ? limitsView(m) : null
+}
+export const mockTeamKeyView = (keyId: number): TeamKey | null => {
+  for (const m of members) {
+    if (m.purged) continue
+    const k = keysOf(m.id).find((x) => x.id === keyId)
+    if (k) return keyView(k, m)
+  }
+  return null
+}

@@ -110,8 +110,9 @@ var methodOf = map[string]string{
 	"EnableMember": "SetMemberStatus", "RemoveMember": "RemoveMember", "ForceLogout": "ForceLogoutMember",
 	"ListKeys": "ListMemberKeys", "ListMemberTransfers": "ListMemberTransfers", "TransferTo": "Transfer",
 	"ReclaimFrom": "Transfer", "Mint": "Mint", "ImportKey": "ImportKey", "Deduct": "Deduct", "ContainTampered": "ContainTamperedAdminRow",
-	"ListTeamKeys": "ListTeamKeys", "ListTeamKeysSubtree": "ListTeamKeys", "ListMemberLimits": "ListMemberLimits",
-	"SetKeyStatus": "SetKeyStatus", "SetMemberLimits": "SetMemberLimits", "SetMemberQuotas": "SetMemberLimits",
+	"ListTeamKeys": "ListTeamKeys", "ListTeamKeysSubtree": "ListTeamKeys", "ListMemberLimits": "ListMemberLimits", "ListMemberLimitsQuery": "ListMemberLimitsQuery",
+	"SetKeyStatus": "SetKeyStatus", "GetKeyForAdmin": "GetKeyForAdmin", "ListMemberKeysScoped": "ListMemberKeysScoped",
+	"SetMemberLimits": "SetMemberLimits", "SetMemberQuotas": "SetMemberLimits",
 	"ResetMemberQuotaWindow": "ResetMemberQuotaWindow", "GetMemberLimits": "GetMemberLimits",
 }
 
@@ -212,6 +213,10 @@ func teamOps() []teamOp {
 			_, _, err := e.svc.ListMemberLimits(bg, a, t.ID, true, store.Page{})
 			return err
 		}},
+		{name: "ListMemberLimitsQuery", run: func(e *env, a teamsvc.Actor, t *domain.Team) error {
+			_, _, err := e.svc.ListMemberLimitsQuery(bg, a, t.ID, teamsvc.MemberLimitsQuery{Subtree: true})
+			return err
+		}},
 	}
 }
 
@@ -240,6 +245,14 @@ func memberOps() []memberOp {
 		}},
 		{name: "ListKeys", run: func(e *env, a teamsvc.Actor, m *domain.MemberDetail) error {
 			_, _, err := e.svc.ListMemberKeys(bg, a, m.ID, 1, 10)
+			return err
+		}},
+		{name: "ListMemberKeysScoped", run: func(e *env, a teamsvc.Actor, m *domain.MemberDetail) error {
+			_, err := e.svc.ListMemberKeysScoped(bg, a, m.ID)
+			return err
+		}},
+		{name: "GetKeyForAdmin", run: func(e *env, a teamsvc.Actor, m *domain.MemberDetail) error {
+			_, err := e.svc.GetKeyForAdmin(bg, a, e.keyOf(m.NativeUserID))
 			return err
 		}},
 		{name: "ListMemberTransfers", run: func(e *env, a teamsvc.Actor, m *domain.MemberDetail) error {
@@ -433,6 +446,32 @@ func TestAuthorizationMatrix(t *testing.T) {
 		})
 	}
 
+	// GetKeyForOwner: every actor reads only their own key; anyone else's
+	// (including when the caller is platform admin) reports not found.
+	ownerNative := map[string]int64{
+		"admin-A":  tr.adm["aa"].NativeUserID,
+		"admin-A1": tr.adm["aa1"].NativeUserID,
+		"admin-B":  tr.adm["bb"].NativeUserID,
+		"member-A": tr.mem["aa"].NativeUserID,
+		"platform": e.adminNID,
+	}
+	ownerKeys := make(map[string]int64, len(ownerNative))
+	for name, nid := range ownerNative {
+		ownerKeys[name] = e.keyOf(nid)
+	}
+	for _, ac := range actors {
+		for _, other := range actors {
+			t.Run(fmt.Sprintf("member/GetKeyForOwner/%s/%s", ac.name, other.name), func(t *testing.T) {
+				want := notFound
+				if other.name == ac.name {
+					want = ok
+				}
+				_, err := e.svc.GetKeyForOwner(context.Background(), ac.a, ownerKeys[other.name])
+				require.Equal(t, want, classify(err))
+			})
+		}
+	}
+
 	// ListTeams: members get nothing; admins see exactly their subtree.
 	for _, ac := range actors {
 		t.Run("teams/ListTeams/"+ac.name, func(t *testing.T) {
@@ -602,7 +641,7 @@ func TestAuthorizationMatrix(t *testing.T) {
 	// listed as exempt) so a new operation cannot ship without an isolation case.
 	covered := map[string]bool{"ListPeople": true, "SetPersonStatus": true, "ResetPersonPassword": true,
 		"ListPersonMemberships": true, "ForceLogoutPerson": true, "CreatePerson": true, "DeletePerson": true, "SettleMember": true, "ResolveNativeUsers": true, "SearchNativeUsers": true, "ListAllTransfers": true, "ListLeftovers": true,
-		"ListOwnTransfers": true, "SetKeyApp": true, "OwnKeyApps": true, "Reconcile": true, "ReconcileWith": true, "Context": true, "ListTeams": true, "ListTeamSummaries": true,
+		"ListOwnTransfers": true, "SetKeyApp": true, "OwnKeyApps": true, "GetKeyForOwner": true, "GetOwnLimits": true, "ListOwnKeyIDs": true, "Reconcile": true, "ReconcileWith": true, "Context": true, "ListTeams": true, "ListTeamSummaries": true,
 		"PrecheckMoveMembers": true, "MoveMember": true, "BatchMoveMembers": true, "BatchMint": true, "BatchTransferGrant": true, "BatchSetLimits": true, "BatchSetStatus": true, "ActiveKeysForMembers": true}
 	for _, op := range teamOps() {
 		covered[methodOf[op.name]] = true
@@ -610,7 +649,16 @@ func TestAuthorizationMatrix(t *testing.T) {
 	for _, op := range memberOps() {
 		covered[methodOf[op.name]] = true
 	}
-	exempt := map[string]string{"Preflight": "no actor, reads settings only", "ProjectionLimit": "no actor, reports a number", "DrainPending": "infrastructure called by the wiring, no actor", "DrainPendingWith": "infrastructure called by the wiring, no actor", "PendingStats": "infrastructure called by the wiring, no actor", "SetOnKeyAppChanged": "no actor, the wiring installs the cache-invalidation hook"}
+	exempt := map[string]string{
+		"Preflight":                 "no actor, reads settings only",
+		"ProjectionLimit":           "no actor, reports a number",
+		"DrainPending":              "infrastructure called by the wiring, no actor",
+		"DrainPendingWith":          "infrastructure called by the wiring, no actor",
+		"PendingStats":              "infrastructure called by the wiring, no actor",
+		"SetOnKeyAppChanged":        "no actor, the wiring installs the cache-invalidation hook",
+		"ListKeyIDsByNativeUserIDs": "no actor, internal batch lookup for already-scoped native user IDs",
+		"NativeLimitsByIDs":         "no actor, internal batch lookup for already-scoped native user IDs",
+	}
 	typ := reflect.TypeOf(e.svc)
 	for i := 0; i < typ.NumMethod(); i++ {
 		name := typ.Method(i).Name
@@ -682,6 +730,10 @@ func TestAuthorizationMatrix(t *testing.T) {
 		require.NoError(t, err, ac.name)
 		require.Equal(t, ac.a.IsPlatform(), cx.Platform)
 		_, _, err = e.svc.ListOwnTransfers(context.Background(), ac.a, store.TransferFilter{}, store.Page{})
+		require.NoError(t, err, ac.name)
+		_, err = e.svc.GetOwnLimits(context.Background(), ac.a)
+		require.NoError(t, err, ac.name)
+		_, err = e.svc.ListOwnKeyIDs(context.Background(), ac.a)
 		require.NoError(t, err, ac.name)
 	}
 }

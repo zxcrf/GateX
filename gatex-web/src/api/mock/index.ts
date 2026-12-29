@@ -25,6 +25,7 @@ import { MockText, platformRoutes, resetPlatformData } from './platformData'
 import { modelGrantRoutes, resetModelGrantsData } from './modelGrantsData'
 import { providerOnboardRoutes, resetProviderOnboardData } from './providerOnboardData'
 import { rateRoutes, resetRateData } from './rateData'
+import { limitsGovernanceRoutes, resetLimitsGovernanceData } from './limitsGovernanceData'
 import { qosRoutes, resetQoSData } from './qosData'
 import { resetRoutingData, routingRoutes } from './routingData'
 import { resetRoutingPoliciesData, routingPoliciesRoutes } from './routingPoliciesData'
@@ -483,6 +484,15 @@ const routes: Record<string, Handler> = {
       throw new MockHttpError(status, reason, message)
     }
   }),
+  ...limitsGovernanceRoutes({
+    actor: (c) => {
+      const { p, m } = accessMember(c as InternalAxiosRequestConfig)
+      return { memberId: m.member_id, nativeId: nativeId(m), platform: p.upstream_role === 'admin', role: m.role, teamId: m.team_id }
+    },
+    fail: (status, reason, message) => {
+      throw new MockHttpError(status, reason, message)
+    }
+  }),
   ...teamUsageRoutes({
     actor: (c) => {
       const { p, m } = accessMember(c as InternalAxiosRequestConfig)
@@ -707,6 +717,7 @@ export function resetMockState(): void {
   resetRoutingPoliciesData()
   resetQoSData()
   resetRateData()
+  resetLimitsGovernanceData()
   resetUsageRecords()
   setMockServerTimezone(null)
   setMockLiveScene('default')

@@ -351,6 +351,12 @@ type MemberFilter struct {
 	Query string
 	// Role, when not empty, matches exactly that member role.
 	Role string
+	// ApplyIDFilter restricts rows to members matching NativeUserIDs or
+	// GatexUserIDs. When true and both slices are empty, listMembers returns
+	// an empty result immediately.
+	ApplyIDFilter bool
+	NativeUserIDs []int64
+	GatexUserIDs  []int64
 }
 
 // ListMembersByTeamOpts is ListMembersByTeam with ListOpts.
@@ -395,6 +401,23 @@ func (s *Store) listMembers(ctx context.Context, cond string, arg any, f StatusF
 	if mf.Role != "" {
 		args = append(args, mf.Role)
 		where += ` AND m.role = $` + itoa(len(args))
+	}
+	if mf.ApplyIDFilter {
+		hasNative := len(mf.NativeUserIDs) > 0
+		hasGatex := len(mf.GatexUserIDs) > 0
+		switch {
+		case !hasNative && !hasGatex:
+			return []domain.MemberDetail{}, 0, nil
+		case hasNative && !hasGatex:
+			args = append(args, pq.Array(mf.NativeUserIDs))
+			where += ` AND m.native_user_id = ANY($` + itoa(len(args)) + `::bigint[])`
+		case !hasNative && hasGatex:
+			args = append(args, pq.Array(mf.GatexUserIDs))
+			where += ` AND m.gatex_user_id = ANY($` + itoa(len(args)) + `::bigint[])`
+		default:
+			args = append(args, pq.Array(mf.NativeUserIDs), pq.Array(mf.GatexUserIDs))
+			where += ` AND (m.native_user_id = ANY($` + itoa(len(args)-1) + `::bigint[]) OR m.gatex_user_id = ANY($` + itoa(len(args)) + `::bigint[]))`
+		}
 	}
 	total, err := queryCount(ctx, s.ex(ctx), `SELECT COUNT(*)`+memberDetailFrom+where, args...)
 	if err != nil {

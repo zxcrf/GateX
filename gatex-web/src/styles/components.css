@@ -114,6 +114,15 @@
   padding: 13px 24px;
   border-bottom: 1px solid var(--border);
 }
+.drawer-header-rich {
+  display: flex;
+  flex-shrink: 0;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 20px 24px 16px;
+  border-bottom: 1px solid var(--border);
+}
 .drawer-title {
   font-size: var(--font-size-heading-5);
   line-height: 22px;
@@ -122,6 +131,9 @@
 }
 .drawer-body {
   padding: 20px 24px 28px;
+}
+.drawer-body-flush {
+  padding: 0 24px 32px;
 }
 .drawer-footer {
   display: flex;
@@ -135,7 +147,9 @@
 }
 @media (max-width: 640px) {
   .drawer-header,
+  .drawer-header-rich,
   .drawer-body,
+  .drawer-body-flush,
   .drawer-footer {
     padding-inline: 16px;
   }

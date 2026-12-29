@@ -5,6 +5,7 @@ import callTrace, { callTraceApiErrors } from './callTrace-zh-CN'
 import canonicalize from './canonicalize-zh-CN'
 import finops from './finops-zh-CN'
 import higress from './higress-zh-CN'
+import limitsView from './limitsView-zh-CN'
 import modelGrants from './modelGrants-zh-CN'
 import pivot from './pivot-zh-CN'
 import qos, { qosApiErrors } from './qos-zh-CN'
@@ -32,6 +33,7 @@ export const i18n = createI18n({
       pivot,
       businessBoard,
       higress,
+      limitsView,
       finops
     }
   }

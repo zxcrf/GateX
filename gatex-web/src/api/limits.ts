@@ -7,6 +7,7 @@
  * limit at all) loses its quota AND its accumulated usage. Callers always send the full set they loaded.
  */
 import { http } from './http'
+import type { MemberGovernanceSummary, MemberLimitsGovernanceFilter } from './limitsGovernance'
 import type { MemberView, PaginatedResponse } from './types'
 
 /**
@@ -70,6 +71,8 @@ export interface MemberLimits extends MemberView {
    * the platform administrator on 限流策略. Absent when none applies.
    */
   rate_policy?: { id: number; name: string; source: 'binding' | 'default' }
+  /** Static QoS, rate-limit, and key-override summary (list rows only; zero Redis I/O). */
+  governance?: MemberGovernanceSummary
 }
 
 export interface PlatformQuotaInput {
@@ -103,8 +106,18 @@ export function limitsConflict(e: unknown): MemberLimits | null {
   return normal(err.data as MemberLimits)
 }
 
-export async function listTeamLimits(teamId: number, p: { subtree?: boolean; page: number; page_size: number }, signal?: AbortSignal): Promise<PaginatedResponse<MemberLimits>> {
-  const params = { page: p.page, page_size: p.page_size, ...(p.subtree ? { subtree: 1 } : {}) }
+export async function listTeamLimits(
+  teamId: number,
+  p: { subtree?: boolean; q?: string; governance?: MemberLimitsGovernanceFilter; page: number; page_size: number },
+  signal?: AbortSignal
+): Promise<PaginatedResponse<MemberLimits>> {
+  const params = {
+    page: p.page,
+    page_size: p.page_size,
+    ...(p.subtree ? { subtree: 1 } : {}),
+    ...(p.q ? { q: p.q } : {}),
+    ...(p.governance ? { governance: p.governance } : {})
+  }
   const { data } = await http.get<PaginatedResponse<MemberLimits>>(`/gatex/team/teams/${teamId}/limits`, { params, signal })
   return { ...data, items: (data.items ?? []).map(normal) }
 }

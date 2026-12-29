@@ -39,12 +39,38 @@ func (a *API) teamKeys(c *gin.Context) {
 		failReason(c, http.StatusBadRequest, ReasonInvalidRequest, "invalid status")
 		return
 	}
-	ks, total, err := a.d.Team.ListTeamKeys(c.Request.Context(), scopeOf(c).Actor, id, q)
+	sc := scopeOf(c)
+	gov := c.Query("governance")
+	switch gov {
+	case "", "key_policy", "vip", "key_queue":
+	default:
+		failReason(c, http.StatusBadRequest, ReasonInvalidRequest, "invalid governance filter")
+		return
+	}
+	if !sc.Platform && (gov == "vip" || gov == "key_queue") {
+		failReason(c, http.StatusForbidden, ReasonForbidden, "platform admin only")
+		return
+	}
+	if gov != "" {
+		q.ApplyGovernanceFilter = true
+		switch gov {
+		case "key_policy":
+			if a.d.RateLimits != nil {
+				q.GovernanceKeyIDs = a.d.RateLimits.BoundKeyIDs()
+			}
+		case "vip", "key_queue":
+			if a.d.QoS != nil {
+				q.GovernanceKeyIDs, q.GovernanceGatexUserIDs = a.d.QoS.Snapshot().GovernanceKeyFilter(gov)
+			}
+		}
+	}
+	ks, total, err := a.d.Team.ListTeamKeys(c.Request.Context(), sc.Actor, id, q)
 	if err != nil {
 		fail(c, err, nil)
 		return
 	}
-	response.Paginated(c, mapSlice(ks, toKey), int64(total), pg.Page, pg.Size)
+	dtos := a.enrichTeamKeys(c.Request.Context(), ks, sc.Platform)
+	response.Paginated(c, dtos, int64(total), pg.Page, pg.Size)
 }
 
 // patchKeyReq carries the only thing a team admin may change on a member's key.
@@ -61,12 +87,13 @@ func (a *API) patchKey(c *gin.Context) {
 	if !bindJSON(c, &req) {
 		return
 	}
-	k, err := a.d.Team.SetKeyStatus(c.Request.Context(), scopeOf(c).Actor, id, req.Status)
+	sc := scopeOf(c)
+	k, err := a.d.Team.SetKeyStatus(c.Request.Context(), sc.Actor, id, req.Status)
 	if err != nil {
 		fail(c, err, nil)
 		return
 	}
-	response.Success(c, toKey(*k))
+	response.Success(c, a.enrichTeamKeys(c.Request.Context(), []teamsvc.KeyView{*k}, sc.Platform)[0])
 }
 
 type importKeyReq struct {
@@ -88,17 +115,19 @@ func (a *API) importKey(c *gin.Context) {
 	if !bindJSON(c, &req) {
 		return
 	}
-	k, created, err := a.d.Team.ImportKey(c.Request.Context(), scopeOf(c).Actor, teamsvc.ImportKeyInput{
+	sc := scopeOf(c)
+	k, created, err := a.d.Team.ImportKey(c.Request.Context(), sc.Actor, teamsvc.ImportKeyInput{
 		MemberID: id, Name: req.Name, Key: req.Key, GroupID: req.GroupID, Quota: req.Quota})
 	if err != nil {
 		fail(c, err, nil)
 		return
 	}
+	dto := a.enrichTeamKeys(c.Request.Context(), []teamsvc.KeyView{*k}, sc.Platform)[0]
 	if created {
-		response.Created(c, toKey(*k))
+		response.Created(c, dto)
 		return
 	}
-	response.Success(c, toKey(*k))
+	response.Success(c, dto)
 }
 
 // ownTransfers is the caller's own ledger; open to team members.
@@ -191,12 +220,52 @@ func (a *API) teamLimits(c *gin.Context) {
 	if !ok {
 		return
 	}
-	ls, total, err := a.d.Team.ListMemberLimits(c.Request.Context(), scopeOf(c).Actor, id, sub, pg.store())
+	qText, ok := queryText(c, "q", teamsvc.MaxMemberQueryLen)
+	if !ok {
+		return
+	}
+	sc := scopeOf(c)
+	gov := c.Query("governance")
+	switch gov {
+	case "", "explicit_policy", "vip", "conflict":
+	default:
+		failReason(c, http.StatusBadRequest, ReasonInvalidRequest, "invalid governance filter")
+		return
+	}
+	if !sc.Platform && gov == "vip" {
+		failReason(c, http.StatusForbidden, ReasonForbidden, "platform admin only")
+		return
+	}
+	ctx := c.Request.Context()
+	actor := sc.Actor
+	lq := teamsvc.MemberLimitsQuery{Subtree: sub, Query: qText, Page: pg.store()}
+	if gov == "conflict" {
+		ls, total, err := a.listMemberLimitsConflict(ctx, actor, id, lq, pg)
+		if err != nil {
+			fail(c, err, nil)
+			return
+		}
+		response.Paginated(c, a.enrichMemberLimits(ctx, ls, sc.Platform), int64(total), pg.Page, pg.Size)
+		return
+	}
+	switch gov {
+	case "explicit_policy":
+		lq.ApplyIDFilter = true
+		if a.d.RateLimits != nil {
+			lq.NativeUserIDs = a.d.RateLimits.BoundMemberNativeIDs()
+		}
+	case "vip":
+		lq.ApplyIDFilter = true
+		if a.d.QoS != nil {
+			lq.GatexUserIDs = a.d.QoS.Snapshot().VIPGatexUserIDs()
+		}
+	}
+	ls, total, err := a.d.Team.ListMemberLimitsQuery(ctx, actor, id, lq)
 	if err != nil {
 		fail(c, err, nil)
 		return
 	}
-	response.Paginated(c, mapSlice(ls, a.memberLimitsRow), int64(total), pg.Page, pg.Size)
+	response.Paginated(c, a.enrichMemberLimits(ctx, ls, sc.Platform), int64(total), pg.Page, pg.Size)
 }
 
 // memberLimitsRow is a list row: the limits plus the rate-limit policy that
@@ -204,8 +273,10 @@ func (a *API) teamLimits(c *gin.Context) {
 // administrator on 限流策略).
 func (a *API) memberLimitsRow(l teamsvc.MemberLimits) memberLimitsDTO {
 	d := toMemberLimits(l)
-	if e := a.d.RateLimits.PolicyOfUser(l.Member.NativeUserID); e.Policy != nil {
-		d.RatePolicy = &ratePolicyRefDTO{ID: e.Policy.ID, Name: e.Policy.Name, Source: string(e.Source)}
+	if a.d.RateLimits != nil {
+		if e := a.d.RateLimits.PolicyOfUser(l.Member.NativeUserID); e.Policy != nil {
+			d.RatePolicy = &ratePolicyRefDTO{ID: e.Policy.ID, Name: e.Policy.Name, Source: string(e.Source)}
+		}
 	}
 	return d
 }
@@ -244,12 +315,13 @@ func (a *API) resetMemberQuota(c *gin.Context) {
 	if !bindJSON(c, &req) {
 		return
 	}
-	l, err := a.d.Team.ResetMemberQuotaWindow(c.Request.Context(), scopeOf(c).Actor, id, req.Platform, req.Window)
+	sc := scopeOf(c)
+	l, err := a.d.Team.ResetMemberQuotaWindow(c.Request.Context(), sc.Actor, id, req.Platform, req.Window)
 	if err != nil {
 		fail(c, err, nil)
 		return
 	}
-	response.Success(c, toMemberLimits(*l))
+	response.Success(c, a.enrichMemberLimits(c.Request.Context(), []teamsvc.MemberLimits{*l}, sc.Platform)[0])
 }
 
 func (a *API) patchMemberLimits(c *gin.Context) {
@@ -270,18 +342,19 @@ func (a *API) patchMemberLimits(c *gin.Context) {
 		}
 		in.Quotas = &qs
 	}
-	l, err := a.d.Team.SetMemberLimits(c.Request.Context(), scopeOf(c).Actor, id, in)
+	sc := scopeOf(c)
+	l, err := a.d.Team.SetMemberLimits(c.Request.Context(), sc.Actor, id, in)
 	if err != nil {
 		// A stale limits_version: the refusal carries the current item.
 		var changed *teamsvc.LimitsChangedError
 		if errors.As(err, &changed) && changed.Current != nil {
-			fail(c, err, toMemberLimits(*changed.Current))
+			fail(c, err, a.enrichMemberLimits(c.Request.Context(), []teamsvc.MemberLimits{*changed.Current}, sc.Platform)[0])
 			return
 		}
 		fail(c, err, nil)
 		return
 	}
-	response.Success(c, toMemberLimits(*l))
+	response.Success(c, a.enrichMemberLimits(c.Request.Context(), []teamsvc.MemberLimits{*l}, sc.Platform)[0])
 }
 
 // memberLimits: GET /team/members/:id/limits, one item of the limits list (rate_policy included).
@@ -290,12 +363,13 @@ func (a *API) memberLimits(c *gin.Context) {
 	if !ok {
 		return
 	}
-	l, err := a.d.Team.GetMemberLimits(c.Request.Context(), scopeOf(c).Actor, id)
+	sc := scopeOf(c)
+	l, err := a.d.Team.GetMemberLimits(c.Request.Context(), sc.Actor, id)
 	if err != nil {
 		fail(c, err, nil)
 		return
 	}
-	response.Success(c, a.memberLimitsRow(*l))
+	response.Success(c, a.enrichMemberLimits(c.Request.Context(), []teamsvc.MemberLimits{*l}, sc.Platform)[0])
 }
 
 // InvalidateKeyAppCache drops the cached dashboard answers labelled with a
