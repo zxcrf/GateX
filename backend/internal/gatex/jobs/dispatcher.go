@@ -22,10 +22,6 @@ type dispatchWindow struct {
 	Window   Window
 	Queue    string
 	Priority int
-	// ScheduledAt orders one insertion deterministically (zero = right now): a
-	// backfill gives its windows microsecond increments so the catch-up queue
-	// consumes them in the order the operator asked for.
-	ScheduledAt time.Time
 }
 
 // dispatchPlan is the pure outcome of applying a catch-up policy to one

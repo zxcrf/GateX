@@ -238,13 +238,11 @@ func (s *Service) Backfill(ctx context.Context, id string, start, end time.Time,
 	if order == BackfillNewestFirst {
 		sort.Slice(windows, func(i, j int) bool { return windows[i].Window.Start.After(windows[j].Window.Start) })
 	}
-	// Order the inserts deterministically: the catch-up queue then consumes the
-	// windows in exactly the order the operator asked for, instead of whatever
-	// order a large batch happens to come back in.
-	base := s.now()
-	for i := range windows {
-		windows[i].ScheduledAt = base.Add(time.Duration(i) * time.Microsecond)
-	}
+	// The replay order is the insertion order: every window of one range lands in
+	// the same transaction (one scheduled_at), and River fetches by
+	// priority → scheduled_at → id, so the catch-up queue consumes them exactly as
+	// requested. A per-window future ScheduledAt would instead park them all in the
+	// `scheduled` state, which is not what a replay of past ranges means.
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err

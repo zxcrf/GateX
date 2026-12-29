@@ -105,7 +105,7 @@ river_bridge.go ── River client（lib/pq *sql.DB 为主，pgx LISTEN 池仅�
 
 - **窗口起点 `s` 落在 `[start, end)` 内才回放**（`start <= s < end`），不同模式取各自的自然栅格：`interval` 用 `next_run_at`（`closed` 用 `next_window_start`）所在的周期栅格，cron 用调度时区的自然触发点。因此回填窗口与自然窗口共享 `(schedule_id, window_start)` 键，不会切出歪斜首窗；`start` 落在窗口中间时从下一个栅格点开始，**历史区间（锚点之前）同样支持**；
 - 区间内没有任何栅格点时返回 `ErrInvalidArgument`（HTTP 400），不再静默返回 `inserted=0`；
-- 单次上限 100000 个窗口（超出同样 400）；写入按 500 条一批调用 `InsertManyTx`（同一事务），并按请求的 `order` 给 `ScheduledAt` 严格递增的微秒偏移，保证 `catchup` 队列按请求顺序消费。
+- 单次上限 100000 个窗口（超出同样 400）；按 500 条一批调用 `InsertManyTx`（同一事务）。**消费顺序 = 插入顺序**：同一事务内 `scheduled_at` 相同，River 按 `priority → scheduled_at → id` 取作业，所以 `catchup` 队列严格按请求的 `order` 消费；刻意**不**给窗口设未来 `ScheduledAt`（那会把它们放进 `scheduled` 态而不是立即 `available`）。
 
 `TriggerNow(ctx, id)` 插入**以当前时刻为起点的窗口**并打 `manual=true` 标记（`forward` 模式）：它的完成回调**不写任何水位**（`next_run_at` / `last_dispatched_window` / `last_completed_window` / `last_status` 全部不动），也不触发 `oldest_first` 的链式续跑。这样「下一次自然触发在明天 02:00」时手动触发不会把明天的起点写成已完成窗口、污染水位，也不会让链把 `last_completed_window` 推到 `last_dispatched_window` 之后而误判「无在飞」。同一时刻重复触发各自插入一次（手动动作按次执行）。`closed` 模式下改为触发**最近一个已闭合的自然窗**（`End <= now`，`manual=true`，同样不改水位），不会切出非对齐窗口。
 

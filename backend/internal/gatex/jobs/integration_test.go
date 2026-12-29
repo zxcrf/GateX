@@ -1093,15 +1093,17 @@ func TestBackfillAlignsToTheCadenceAndBatches(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1200, inserted, "20h of minute windows, inserted in 500-row batches")
 
-	rows, err := db.Query(`SELECT (args->>'window_start')::timestamptz, scheduled_at FROM river_job
+	rows, err := db.Query(`SELECT (args->>'window_start')::timestamptz, state FROM river_job
 		WHERE kind = 'gatex_schedule_window' AND args->>'schedule_id' = 'align'
-		ORDER BY scheduled_at`)
+		ORDER BY id`)
 	require.NoError(t, err)
 	defer func() { _ = rows.Close() }()
 	var starts []time.Time
 	for rows.Next() {
-		var at, scheduledAt time.Time
-		require.NoError(t, rows.Scan(&at, &scheduledAt))
+		var at time.Time
+		var state string
+		require.NoError(t, rows.Scan(&at, &state))
+		require.Equal(t, "available", state, "a replay of past ranges is runnable at once, not parked as scheduled")
 		starts = append(starts, at)
 	}
 	require.NoError(t, rows.Err())
@@ -1111,7 +1113,8 @@ func TestBackfillAlignsToTheCadenceAndBatches(t *testing.T) {
 		require.False(t, at.Before(start), "window %s is before the requested start", at)
 		require.True(t, at.Before(end), "window %s is at or after the requested end", at)
 		if i > 0 {
-			require.True(t, at.After(starts[i-1]), "oldest_first must insert in ascending window order")
+			require.True(t, at.After(starts[i-1]),
+				"oldest_first must insert in ascending window order (River fetches by priority, scheduled_at, id)")
 		}
 	}
 }

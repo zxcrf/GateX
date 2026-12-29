@@ -228,8 +228,10 @@ func TestJobsHTTPOperationSurface(t *testing.T) {
 	require.Len(t, second.Items, 1)
 	require.NotEqual(t, first.Items[0].ID, second.Items[0].ID)
 
-	// ---- a cancelled oldest-first window blocks the chain, and retrying the
-	// job releases it (RetryJob clears the block)
+	// ---- a cancelled replay window is not a schedule advance: it neither blocks an
+	// oldest-first chain nor moves a watermark (#178). A naturally dispatched window
+	// still blocks; jobs.TestOldestFirstCancelBeforeItRunsBlocksThenRetryResumes
+	// covers that one, which needs a worker-enabled service to dispatch it.
 	cancelledID := page.Items[0].ID
 	r = e.do("POST", fmt.Sprintf("%s/admin/jobs/items/%d/cancel", base, cancelledID), adm.jwt, nil)
 	require.Equal(t, 200, r.Status, r.raw)
@@ -239,20 +241,20 @@ func TestJobsHTTPOperationSurface(t *testing.T) {
 	require.Len(t, cancelled.Items, 1)
 	require.Equal(t, cancelledID, cancelled.Items[0].ID)
 	require.NotNil(t, cancelled.Items[0].FinalizedAt)
-	require.Equal(t, "blocked", scheduleOf(t, e, adm.jwt, "jobsops.tick").LastStatus)
+	require.NotEqual(t, "blocked", scheduleOf(t, e, adm.jwt, "jobsops.tick").LastStatus,
+		"cancelling a backfilled window must not block the live chain")
 
 	r = e.do("POST", fmt.Sprintf("%s/admin/jobs/items/%d/retry", base, cancelledID), adm.jwt, nil)
 	require.Equal(t, 200, r.Status, r.raw)
 	require.Equal(t, true, r.field(t, "retried"))
-	require.NotEqual(t, "blocked", scheduleOf(t, e, adm.jwt, "jobsops.tick").LastStatus,
-		"retrying the blocked window resumes the chain")
+	require.NotEqual(t, "blocked", scheduleOf(t, e, adm.jwt, "jobsops.tick").LastStatus)
 
-	// ---- the schedule-level recovery action retries the dead-lettered window
-	// and clears the block in one call
+	// ---- the schedule-level recovery action retries a cancelled window (and, for a
+	// naturally blocked chain, clears the block in the same call)
 	otherID := page.Items[1].ID
 	r = e.do("POST", fmt.Sprintf("%s/admin/jobs/items/%d/cancel", base, otherID), adm.jwt, nil)
 	require.Equal(t, 200, r.Status, r.raw)
-	require.Equal(t, "blocked", scheduleOf(t, e, adm.jwt, "jobsops.tick").LastStatus)
+	require.NotEqual(t, "blocked", scheduleOf(t, e, adm.jwt, "jobsops.tick").LastStatus)
 
 	r = e.do("POST", base+"/admin/jobs/schedules/jobsops.tick/retry-blocked", adm.jwt, nil)
 	require.Equal(t, 200, r.Status, r.raw)

@@ -372,16 +372,6 @@ func (b *bridge) insertScheduleWindowsTx(ctx context.Context, tx *sql.Tx, spec S
 		batch := windows[start:min(start+scheduleWindowBatchSize, len(windows))]
 		params := make([]river.InsertManyParams, 0, len(batch))
 		for _, w := range batch {
-			opts := &river.InsertOpts{
-				Queue:       w.Queue,
-				Priority:    w.Priority,
-				MaxAttempts: attempts,
-				Tags:        []string{ScheduleTag(spec.ID)},
-				UniqueOpts:  liveUnique(),
-			}
-			if !w.ScheduledAt.IsZero() {
-				opts.ScheduledAt = w.ScheduledAt
-			}
 			params = append(params, river.InsertManyParams{
 				Args: scheduleWindowArgs{
 					ScheduleID:     spec.ID,
@@ -392,7 +382,13 @@ func (b *bridge) insertScheduleWindowsTx(ctx context.Context, tx *sql.Tx, spec S
 					Manual:         origin == originManual,
 					Backfill:       origin == originBackfill,
 				},
-				InsertOpts: opts,
+				InsertOpts: &river.InsertOpts{
+					Queue:       w.Queue,
+					Priority:    w.Priority,
+					MaxAttempts: attempts,
+					Tags:        []string{ScheduleTag(spec.ID)},
+					UniqueOpts:  liveUnique(),
+				},
 			})
 		}
 		results, err := b.client.InsertManyTx(ctx, tx, params)
