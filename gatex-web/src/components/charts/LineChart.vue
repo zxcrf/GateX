@@ -54,6 +54,8 @@
               vector-effect="non-scaling-stroke"
               :data-test="`chart-path-${s.key}`"
             />
+            <!-- One point is not a line: draw it, so a one-day window does not read as an empty chart. -->
+            <circle v-if="s.cs.length === 1" :cx="s.cs[0].x" :cy="s.cs[0].y" r="4" :class="colour(s, i).fill" :data-test="`chart-dot-${s.key}`" />
           </template>
         </svg>
         <!-- the cursor at the active position -->
@@ -113,6 +115,8 @@
       <line v-for="g in grid" :key="g" x1="0" :x2="W" :y1="g" :y2="g" stroke="var(--border)" stroke-width="1" stroke-dasharray="2 4" vector-effect="non-scaling-stroke" />
       <path v-if="area && cs.length > 1" :d="shape.area" :class="[one.fill, 'opacity-10']" data-test="chart-area" />
       <path v-if="cs.length > 1" :d="shape.line" fill="none" :class="one.stroke" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke" data-test="chart-line-path" />
+      <!-- One point is not a line: draw it, so a one-day window does not read as an empty chart. -->
+      <circle v-if="cs.length === 1" :cx="cs[0].x" :cy="cs[0].y" r="4" :class="one.fill" data-test="chart-line-dot" />
     </svg>
     <!-- Dots are HTML so they stay round while the SVG stretches; shown on hover (recharts activeDot). -->
     <div class="pointer-events-none relative -mt-[var(--h)]" :style="{ '--h': `${height}px`, height: `${height}px` }" aria-hidden="true">

@@ -486,6 +486,21 @@ describe('多维运营透视 · 层内分页', () => {
     expect(lastRoot()).toMatchObject({ dims: ['day', 'dept', 'user', 'api_key', 'model'], level: 0, offset: undefined })
   })
 
+  it('has_more 为真时不再显示「本层展示前 N / 共 M」，只在 truncated 且无下一页时提示截断', async () => {
+    answers({ 0: () => result({ items: [DAY, DAY_OLD], has_more: true, total_rows: 3, truncated: true }) })
+    mountTree()
+    await flushPromises()
+    expect($('[data-test=pivot-load-more]')).not.toBeNull()
+    expect($('[data-test=pivot-truncated]')).toBeNull()
+    cleanup()
+
+    answers({ 0: () => result({ items: [DAY, DAY_OLD], has_more: false, total_rows: 2, truncated: true }) })
+    mountTree()
+    await flushPromises()
+    expect($('[data-test=pivot-load-more]')).toBeNull()
+    expect(text('[data-test=pivot-truncated]')).toContain('共 2')
+  })
+
   it('搜索 300ms 去抖后带上 q，并从头读', async () => {
     mountTree()
     await flushPromises()

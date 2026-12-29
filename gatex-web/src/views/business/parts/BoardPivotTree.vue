@@ -78,9 +78,8 @@
           </span>
         </template>
         <GxButton v-for="dim in addable" :key="dim" size="sm" variant="text" :data-dim="dim" data-test="pivot-add-dim" @click="addDim(dim)">+ {{ dimLabel(dim) }}</GxButton>
-        <span v-if="addable.length === 0" class="text-caption text-fg-muted" data-test="pivot-add-hint">{{ t('businessBoard.pivot.addHint') }}</span>
+        <span v-if="addable.length === 0" class="ml-auto text-caption text-fg-muted" data-test="pivot-add-hint">{{ t('businessBoard.pivot.addHint') }}</span>
       </div>
-      <span class="ml-auto text-caption text-fg-muted">{{ t('businessBoard.pivot.hint') }}</span>
     </div>
 
     <div class="mt-3">
@@ -111,12 +110,12 @@
                     <span v-if="sortBy === 'label'" aria-hidden="true">{{ sortOrder === 'asc' ? '↑' : '↓' }}</span>
                   </button>
                 </th>
-                <th v-for="g in groups" :key="g.key" :colspan="g.span" class="text-center" :data-test="`pivot-group-${g.key}`">
+                <th v-for="g in groups" :key="g.key" :colspan="g.span" class="whitespace-nowrap text-center" :data-test="`pivot-group-${g.key}`">
                   {{ t(`businessBoard.pivot.group.${g.key}`) }}
                 </th>
               </tr>
               <tr>
-                <th v-for="col in columns" :key="col.key" class="text-right align-bottom" :data-col="col.key">
+                <th v-for="col in columns" :key="col.key" class="whitespace-nowrap text-right align-bottom" :class="metricMinWidth(col)" :data-col="col.key">
                   <button
                     v-if="col.sort"
                     type="button"
@@ -184,8 +183,8 @@
                   <td
                     v-for="col in columns"
                     :key="col.key"
-                    class="text-right tabular-nums"
-                    :class="[col.key === 'total' && 'font-medium', col.key === 'ttft' ? ttftTone(row.node.item.ttft_ms) : '']"
+                    class="whitespace-nowrap text-right tabular-nums"
+                    :class="[metricMinWidth(col), col.key === 'total' && 'font-medium', col.key === 'ttft' ? ttftTone(row.node.item.ttft_ms) : '']"
                     :data-col="col.key"
                     :title="col.key === 'share' ? shareTitle(row) : undefined"
                     data-test="pivot-cell"
@@ -212,8 +211,8 @@
                 <td
                   v-for="col in columns"
                   :key="col.key"
-                  class="text-right tabular-nums"
-                  :class="[col.key === 'ttft' ? ttftTone(root.result.totals.ttft_ms) : '', col.key === 'share' && 'text-fg-muted']"
+                  class="whitespace-nowrap text-right tabular-nums"
+                  :class="[metricMinWidth(col), col.key === 'ttft' ? ttftTone(root.result.totals.ttft_ms) : '', col.key === 'share' && 'text-fg-muted']"
                 >
                   {{ cellText(root.result.totals, col) }}
                 </td>
@@ -221,7 +220,7 @@
             </tfoot>
           </table>
 
-          <p v-if="root.truncated" class="mt-1 text-caption text-fg-muted" data-test="pivot-truncated">
+          <p v-if="root.truncated && !root.hasMore" class="mt-1 text-caption text-fg-muted" data-test="pivot-truncated">
             {{ t('businessBoard.pivot.truncated', { shown: nodes.length, total: root.total }) }}
           </p>
         </div>
@@ -375,6 +374,19 @@ const ratioText = (v: number | null | undefined): string => (v === null || v ===
 const ttftTone = (ms: number | null | undefined): string => {
   if (ms === null || ms === undefined || !Number.isFinite(ms)) return ''
   return ms < 1000 ? 'text-success-600' : ms < 1500 ? 'text-warning-600' : 'text-danger-600'
+}
+
+/**
+ * The narrowest a metric column may be: a rate stays on one line, and `24.5 tok/s` / `¥12,345.67` are never broken
+ * mid-value (whitespace-nowrap on the cell keeps them whole and the table scrolls sideways instead).
+ */
+const metricMinWidth = (col: Col): string => {
+  if (col.key === 'isl' || col.key === 'osl') return 'min-w-[92px]'
+  if (col.key === 'ttft') return 'min-w-[84px]'
+  if (col.key === 'tps') return 'min-w-[96px]'
+  if (col.key === 'cost') return 'min-w-[96px]'
+  if (col.key === 'reuse') return 'min-w-[96px]'
+  return ''
 }
 
 /** What a metric column of one row or of the level's totals reads. */

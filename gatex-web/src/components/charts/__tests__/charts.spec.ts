@@ -60,6 +60,8 @@ describe('LineChart', () => {
     mountReal(LineChart, { props: { points: [{ label: '11-20', value: 5 }], area: true } })
     expect(html().querySelectorAll('[data-test=chart-point]')).toHaveLength(1)
     expect(html().querySelector('[data-test=chart-line-path]')).toBeNull()
+    // a one-day window is a dot, not an empty plot (#168 UX round 1)
+    expect(html().querySelector('[data-test=chart-line-dot]')!.getAttribute('r')).toBe('4')
     expect(html().querySelector('figcaption')!.textContent).toBe('11-20')
   })
 
@@ -83,8 +85,7 @@ describe('LineChart with several series', () => {
   const x = ['10:00', '10:01', '10:02']
   const mk = (key: string, label: string, values: number[], extra: Record<string, unknown> = {}) => ({ key, label, points: values.map((value, i) => ({ label: x[i], value })), ...extra })
 
-  it('a line, a legend entry and one tooltip per x position, naming every series', () => {
-    mountReal(LineChart, { props: { series: [mk('qps', 'QPS', [1, 4, 2]), mk('err', '错误', [0, 1, 0], { dashed: true })], formatValue: (n: number) => n.toFixed(1) } })
+  it('a line, a legend entry and one tooltip per x position, naming every series', () => {    mountReal(LineChart, { props: { series: [mk('qps', 'QPS', [1, 4, 2]), mk('err', '错误', [0, 1, 0], { dashed: true })], formatValue: (n: number) => n.toFixed(1) } })
     expect(html().querySelector('[data-test=chart-multi]')).not.toBeNull()
     expect(html().querySelector('[data-test=chart-line]')).toBeNull()
     expect(html().querySelector('[data-test=chart-path-qps]')!.getAttribute('d')).toMatch(/^M/)
@@ -153,8 +154,7 @@ describe('LineChart with several series', () => {
     expect(html().querySelector('[data-test=chart-readout]')!.textContent).toBe('23:59 · A 1439')
   })
 
-  it('a chart with no right-axis series has no right label; no points at all is the empty text; a gap reads "-"', () => {
-    mountReal(LineChart, { props: { series: [mk('a', 'A', [1, 2, 3])] } })
+  it('a chart with no right-axis series has no right label; no points at all is the empty text; a gap reads "-"', () => {    mountReal(LineChart, { props: { series: [mk('a', 'A', [1, 2, 3])] } })
     expect(html().querySelector('[data-test=chart-axis-right]')).toBeNull()
     cleanup()
     mountReal(LineChart, { props: { series: [mk('a', 'A', [])] } })
@@ -163,6 +163,13 @@ describe('LineChart with several series', () => {
     mountReal(LineChart, { props: { series: [mk('a', 'A', [NaN, 2, 3])] } })
     expect(html().querySelector('[data-test=chart-hover]')!.getAttribute('title')).toBe('10:00 · A -')
     expect(html().innerHTML).not.toContain('NaN')
+  })
+  it('a series with one point draws a visible dot instead of nothing (#168)', () => {
+    mountReal(LineChart, { props: { series: [mk('a', 'A', [5]), mk('b', 'B', [3], { dashed: true })] } })
+    const dots = [...html().querySelectorAll('[data-test^=chart-dot-]')]
+    expect(dots.map((d) => d.getAttribute('data-test'))).toEqual(['chart-dot-a', 'chart-dot-b'])
+    expect(dots.every((d) => d.getAttribute('r') === '4')).toBe(true)
+    expect(html().querySelector('[data-test=chart-path-a]')).toBeNull()
   })
 })
 

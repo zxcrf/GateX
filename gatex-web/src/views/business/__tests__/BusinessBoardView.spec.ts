@@ -323,8 +323,8 @@ describe('运营报表 · 5 格 KPI 与进行中周期 (§8.2-1)', () => {
 
     const calls = text('[data-test=kpi-calls]')
     expect(calls).toContain('1,000')
-    expect(calls).toContain('平均输入 ISL')
-    expect(calls).toContain('平均输出 OSL')
+    expect(calls).toContain('ISL 6.5M')
+    expect(calls).toContain('OSL 446.5K')
     expect(calls).not.toContain('单次均耗')
     expect(text('[data-test=kpi-calls-compare]')).toContain('较上月同期')
 

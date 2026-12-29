@@ -27,56 +27,38 @@
     <template v-else>
       <GxStatCard plain :title="t('businessBoard.kpi.tokens')" :value="formatCompact(data.totals.total_tokens)" data-test="kpi-tokens">
         <template #hint>
-          <span class="flex flex-wrap items-center gap-x-2">
-            <span>{{ t('businessBoard.kpi.input') }} {{ formatCompact(data.totals.prompt_tokens) }}</span>
-            <span aria-hidden="true">·</span>
-            <span>{{ t('businessBoard.kpi.output') }} {{ formatCompact(data.totals.output_tokens) }}</span>
-            <span aria-hidden="true">·</span>
-            <span>{{ t('businessBoard.kpi.reuseRate') }} {{ reuseText }}</span>
-          </span>
+          <span class="block whitespace-nowrap">{{ t('businessBoard.kpi.input') }} {{ formatCompact(data.totals.prompt_tokens) }} · {{ t('businessBoard.kpi.output') }} {{ formatCompact(data.totals.output_tokens) }}</span>
+          <span class="block whitespace-nowrap">{{ t('businessBoard.kpi.reuseRate') }} {{ reuseText }}</span>
           <span v-if="tokensCompare.text" :class="['mt-1 block', tokensCompare.cls]" data-test="kpi-tokens-compare">{{ tokensCompare.text }}</span>
         </template>
       </GxStatCard>
 
       <GxStatCard plain :title="t('businessBoard.kpi.calls')" :value="formatNumber(data.totals.requests)" data-test="kpi-calls">
         <template #hint>
-          <span class="flex flex-wrap items-center gap-x-2">
-            <span>{{ t('businessBoard.kpi.isl') }} {{ tokenText(data.totals.isl) }}</span>
-            <span aria-hidden="true">·</span>
-            <span>{{ t('businessBoard.kpi.osl') }} {{ tokenText(data.totals.osl) }}</span>
-          </span>
+          <span class="block whitespace-nowrap">{{ t('businessBoard.kpi.islShort') }} {{ tokenText(data.totals.isl) }} · {{ t('businessBoard.kpi.oslShort') }} {{ tokenText(data.totals.osl) }}</span>
           <span v-if="callsCompare.text" :class="['mt-1 block', callsCompare.cls]" data-test="kpi-calls-compare">{{ callsCompare.text }}</span>
         </template>
       </GxStatCard>
 
       <GxStatCard plain :title="t('businessBoard.kpi.experience')" :value="msText(data.totals.ttft_p50_ms)" data-test="kpi-experience">
         <template #hint>
-          <span class="flex flex-wrap items-center gap-x-2">
-            <span>{{ t('businessBoard.kpi.ttftP50') }}（{{ t('businessBoard.kpi.ttftP90') }} {{ msText(data.totals.ttft_p90_ms) }}）</span>
-            <span aria-hidden="true">·</span>
-            <span>{{ t('businessBoard.kpi.tps') }} {{ tpsText(data.totals.output_tps) }}</span>
-          </span>
+          <span class="block whitespace-nowrap">{{ t('businessBoard.kpi.ttftP50') }}（{{ t('businessBoard.kpi.ttftP90') }} {{ msText(data.totals.ttft_p90_ms) }}）</span>
+          <span class="block whitespace-nowrap">{{ t('businessBoard.kpi.tps') }} {{ tpsText(data.totals.output_tps) }}</span>
           <span v-if="experienceCompare.text" :class="['mt-1 block', experienceCompare.cls]" data-test="kpi-experience-compare">{{ experienceCompare.text }}</span>
         </template>
       </GxStatCard>
 
       <GxStatCard plain :title="t('businessBoard.kpi.activity')" :value="penetrationText" data-test="kpi-penetration">
         <template #hint>
-          <span class="flex flex-wrap items-center gap-x-2">
-            <span>{{ t('businessBoard.kpi.activeShort') }} {{ formatNumber(data.adoption.active_members) }} / {{ formatNumber(data.adoption.total_members) }}</span>
-            <span aria-hidden="true">·</span>
-            <span>{{ t('businessBoard.kpi.coveredTeams') }} {{ formatNumber(data.adoption.covered_teams) }}</span>
-          </span>
+          <span class="block whitespace-nowrap">{{ t('businessBoard.kpi.activeShort') }} {{ formatNumber(data.adoption.active_members) }} / {{ formatNumber(data.adoption.total_members) }}</span>
+          <span class="block whitespace-nowrap">{{ t('businessBoard.kpi.coveredTeams') }} {{ formatNumber(data.adoption.covered_teams) }}</span>
         </template>
       </GxStatCard>
 
       <GxStatCard v-if="showCost" plain :title="t('businessBoard.kpi.cost')" :value="formatMoney(data.totals.cost, 2)" data-test="kpi-cost">
         <template #hint>
-          <span class="flex flex-wrap items-center gap-x-2">
-            <span>{{ t('businessBoard.kpi.perMillion') }} {{ perMillionText(data.totals.cost_per_million_tokens) }}</span>
-            <span aria-hidden="true">·</span>
-            <span>{{ t('businessBoard.kpi.dailyAverage') }} {{ dailyCostText }}</span>
-          </span>
+          <span class="block whitespace-nowrap">{{ t('businessBoard.kpi.perMillion') }} {{ perMillionText(data.totals.cost_per_million_tokens) }}</span>
+          <span class="block whitespace-nowrap">{{ t('businessBoard.kpi.dailyAverage') }} {{ dailyCostText }}</span>
           <span v-if="costCompare.text" :class="['mt-1 block', costCompare.cls]" data-test="kpi-cost-compare">{{ costCompare.text }}</span>
         </template>
       </GxStatCard>
