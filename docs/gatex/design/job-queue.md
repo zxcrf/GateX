@@ -121,12 +121,14 @@ river_bridge.go ── River client（lib/pq *sql.DB 为主，pgx LISTEN 池仅�
 
 ### 5.2 业务接入（Slice 3B）
 
-`jobs_wiring.go` 是全平台唯一注册总表，目前登记两个真实周期任务，旧的手写 ticker 已全部移除：
+`jobs_wiring.go` 是全平台唯一注册总表，目前登记四类真实周期任务（含 `#179` 的两条用量汇总），旧的手写 ticker 已全部移除：
 
 | schedule ID | 节奏 | 队列 | 补全 | 处理器 |
 |---|---|---|---|---|
 | `subplans.downgrade` | `interval = 15s` | `default` | `skip` | `m.Plans.RunDue(ctx)`；每成员行锁保证一次只应用一次 |
 | `reqlog.retention` | `cron = 0 2 * * *`（`Asia/Shanghai`） | `maintenance` | `latest_only` | `Retention.StartDailyRound`：任意时刻都能发起（补跑）一轮，已在跑的轮次只观察不覆盖 |
+| `usage.rollup.hourly` | `cron = 0 * * * *`（`UTC`） | `maintenance` | `closed` + `WindowDelay=10m` | 重算刚闭合小时 + 前 2 个闭合小时（`[win.End-3h, win.End)`），窗口早于「今日 `Asia/Shanghai` 零点」则跳过；只写 `gatex_usage_hourly`（见 [usage-rollup.md](usage-rollup.md)） |
+| `usage.rollup.daily_reconcile` | `cron = 0 0 * * *`（`Asia/Shanghai`） | `maintenance` | `closed` + `WindowDelay=15m` | 校准昨日 24 小时进小时表并压缩进 `gatex_usage_daily`，写双层水位；长停机时每天 1 窗补齐 |
 
 `reqlog.retention` 的 ES `_delete_by_query` 是异步任务，因此拆成「每日发起」+「进行中轮询」：`StartDailyRound` / `Poll` 返回「是否仍在运行」，运行中则由 `reqlog.retention.poll`（`maintenance` 队列）在 `+15s` 带 `Unique(0)` 自续派，直到任务结束。payload 带 `scheduled_for` 只用于让后继作业与正在运行的自身不撞 River 的 live 去重（running 也在去重状态集内）。`RetentionState` 字段与系统设置页读取路径不变；`NextRetentionRun` 仍表示下一个 02:00。
 
@@ -198,4 +200,4 @@ River 以 JSON 反序列化历史 args，`kind` 是跨版本契约：
 - `closed` 的 interval 栅格按**绝对时长**（epoch 对齐）划分：`Every = 24h` 的窗口边界落在 `Asia/Shanghai 08:00`。需要「按本地自然日/小时切窗」请用 cron + 时区；
 - `TriggerNow` 在 `forward` 下窗口起点是调用时刻（不是周期对齐边界），因此不会与自然窗口撞唯一键，两次手动触发各跑一次；`closed` 下取最近一个已闭合的自然窗（对齐），可能与「已闭合但尚未派发」的自然窗同键——此时回放就是那一段的运行：成功由 §5 的水位收口推进前沿，**失败/被取消则非 `oldest_first` 策略下这一段不会被自动补发**（回放不改水位），需要重新回填或重试；`oldest_first` 则会 blocked 等运维重试；
 - `gatex-web` 的编辑抽屉目前还不能切换 `window_mode` / `window_delay_seconds` / `max_attempts`，这三个是纯 API 能力（`PUT /admin/jobs/schedules/:id`）。
-- HTTP 运维面由 Slice 3A（#141）提供（见 §8.1）；`registerJobs` 已含 `subplans.downgrade` 与 `reqlog.retention` 两条真实 schedule。
+- HTTP 运维面由 Slice 3A（#141）提供（见 §8.1）；`registerJobs` 已含 `subplans.downgrade`、`reqlog.retention` 与 `#179` 的两条用量汇总 schedule（`usage.rollup.hourly` / `usage.rollup.daily_reconcile`，见 [usage-rollup.md](usage-rollup.md)）。
