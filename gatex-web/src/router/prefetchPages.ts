@@ -24,6 +24,7 @@ export const PREFETCH_PATHS = [
   '/platform/users',
   '/platform/audit',
   '/platform/system',
+  '/platform/jobs',
   '/playground',
   '/catalog',
   '/team/teams'

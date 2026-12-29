@@ -45,9 +45,9 @@ describe('visibleMenu (docs/gatex/v1-plan.md section 2)', () => {
     expect(flat(menu).map((i) => i.key).filter((k) => k.startsWith('c-'))).toEqual([])
   })
 
-  it('the 系统 section holds the six native pages, 用量审计 after 审计日志, 系统设置 last (where AIStack has it)', () => {
+  it('the 系统 section holds the native pages, 后台任务与调度 after 系统状态, 系统设置 last (where AIStack has it)', () => {
     const system = visibleMenu(menu, ['platform_admin']).find((s) => s.key === 'system')!.children!
-    expect(system.map((c) => c.key)).toEqual(['p-people', 'p-announcements', 'p-audit', 'p-usage-audit', 'p-system', 'p-settings'])
+    expect(system.map((c) => c.key)).toEqual(['p-people', 'p-announcements', 'p-audit', 'p-usage-audit', 'p-system', 'p-jobs', 'p-settings'])
     expect(system.find((c) => c.key === 'p-usage-audit')).toMatchObject({ to: '/platform/usage-audit', labelKey: 'nav.usageAudit', roles: ['platform_admin'] })
     expect(system.every((c) => typeof c.to === 'string' && c.to.startsWith('/platform/'))).toBe(true)
     expect(system.find((c) => c.key === 'p-settings')).toMatchObject({ to: '/platform/settings', labelKey: 'nav.platformSettings', roles: ['platform_admin'] })

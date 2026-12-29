@@ -26,6 +26,7 @@ import { modelGrantRoutes, resetModelGrantsData } from './modelGrantsData'
 import { providerOnboardRoutes, resetProviderOnboardData } from './providerOnboardData'
 import { rateRoutes, resetRateData } from './rateData'
 import { limitsGovernanceRoutes, resetLimitsGovernanceData } from './limitsGovernanceData'
+import { jobsRoutes, resetJobsData } from './jobsData'
 import { qosRoutes, resetQoSData } from './qosData'
 import { resetRoutingData, routingRoutes } from './routingData'
 import { resetRoutingPoliciesData, routingPoliciesRoutes } from './routingPoliciesData'
@@ -478,6 +479,12 @@ const routes: Record<string, Handler> = {
     },
     reply: (status, data) => new MockReply(status, { code: 0, message: 'success', data })
   }),
+  ...jobsRoutes({
+    platform: (c) => accessMember(c as InternalAxiosRequestConfig).p.upstream_role === 'admin',
+    fail: (status, reason, message) => {
+      throw new MockHttpError(status, reason, message)
+    }
+  }),
   ...rateRoutes({
     platform: (c) => accessMember(c as InternalAxiosRequestConfig).p.upstream_role === 'admin',
     fail: (status, reason, message) => {
@@ -618,6 +625,8 @@ function wait(ms: number, config: InternalAxiosRequestConfig): Promise<void> {
 /** `/gatex/team/teams/12/members` -> `/gatex/team/teams/:id/members`; an audit fingerprint (hex) -> `:fp`. */
 const normalisePath = (path: string): string =>
   path
+    // Schedule ids and bulkhead names are stable strings, not numbers.
+    .replace(/(\/jobs\/(?:schedules|queues)\/)[^/]+/, '$1:id')
     .replace(/(\/call-traces\/)[^/]+$/, '$1:request_id')
     .replace(/\/\d+(?=\/|$)/g, '/:id')
     .replace(/(\/usage-audit\/allowlist\/)[^/]+$/, '$1:fp')
@@ -716,6 +725,7 @@ export function resetMockState(): void {
   resetRoutingData()
   resetRoutingPoliciesData()
   resetQoSData()
+  resetJobsData()
   resetRateData()
   resetLimitsGovernanceData()
   resetUsageRecords()

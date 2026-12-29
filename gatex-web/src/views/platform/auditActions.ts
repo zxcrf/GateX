@@ -62,6 +62,19 @@ const ACTIONS: Record<string, string> = {
   'gatex.admin.providers.update': '修改模型供应商',
   'gatex.admin.providers.recover.create': '恢复供应商调度',
 
+  // GateX background jobs (/gatex/admin/jobs)
+  'gatex.admin.jobs.items.read': '查看后台作业明细',
+  'gatex.admin.jobs.items.retry.create': '重试后台作业',
+  'gatex.admin.jobs.items.cancel.create': '取消后台作业',
+  'gatex.admin.jobs.schedules.read': '查看定时调度',
+  'gatex.admin.jobs.schedules.update': '修改定时调度（节奏、补全策略或启停）',
+  'gatex.admin.jobs.schedules.trigger.create': '立即触发调度',
+  'gatex.admin.jobs.schedules.backfill.create': '区间回填调度',
+  'gatex.admin.jobs.schedules.retry_blocked.create': '解除调度卡停并重投死信',
+  'gatex.admin.jobs.queues.read': '查看作业队列',
+  'gatex.admin.jobs.queues.pause.create': '暂停作业队列',
+  'gatex.admin.jobs.queues.resume.create': '恢复作业队列',
+
   // upstream administration the GateX pages and the console use most
   'admin.announcements.create': '新建公告',
   'admin.announcements.update': '修改公告',

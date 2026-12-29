@@ -56,6 +56,7 @@ describe('prefetchRoutes', () => {
       '/platform/users',
       '/platform/audit',
       '/platform/system',
+      '/platform/jobs',
       '/playground',
       '/catalog',
       '/team/teams'
