@@ -16,8 +16,8 @@ import (
 )
 
 // Business usage board (docs/gatex/design/business-token-board.md):
-// GET /admin/dashboard/business/{summary,activity,rankings} for the whole
-// platform, GET /team/teams/:id/usage/business/{summary,activity,rankings} for
+// GET /admin/dashboard/business/{summary,activity,pivot} for the whole
+// platform, GET /team/teams/:id/usage/business/{summary,activity,pivot} for
 // one team (and, by default, its subtree).
 //
 // The window is a calendar month (the default), a calendar week, or a custom
@@ -29,11 +29,11 @@ import (
 // The platform and team answers go through the dashboard's 30 s cache
 // (dashboardServe, every key prefixed "biz:"), so a renamed application is
 // dropped from both the moment it is saved (teamsvc.SetKeyApp, which any write
-// path goes through). The rankings cache one snapshot of the scope and window and
-// shape it per request (ShapeBusinessRankings), so switching the department
-// order, the key/application rows, the keyword or a limit reads no SQL. Team
-// routes verify scope via CheckBusinessScope before looking up the cache so an
-// out-of-scope caller never reads another team's cached answer.
+// path goes through). The pivot caches one snapshot of the scope and window and
+// shapes it per request (ShapeBusinessPivot), so switching the sort, the keyword
+// or a limit reads no SQL. Team routes verify scope via CheckBusinessScope
+// before looking up the cache so an out-of-scope caller never reads another
+// team's cached answer.
 
 const (
 	// businessCachePrefix prefixes every key of the board in the dashboard
@@ -103,8 +103,7 @@ func businessWindow(c *gin.Context) (usage.BusinessWindow, bool) {
 }
 
 // businessCacheKey is the cache key of a board answer: every input of the read
-// behind it, the window's own instant included. A rankings snapshot is keyed
-// without the query, whose shapings are applied to the cached snapshot.
+// behind it, the window's own instant included.
 func businessCacheKey(section string, w usage.BusinessWindow, extra ...any) string {
 	return fmt.Sprintf("%s%s|%s|%d|%d|%d|%d|%d|%t|%s|%v", businessCachePrefix, section, w.Period,
 		w.Start.UnixNano(), w.End.UnixNano(), w.EffectiveEnd.UnixNano(), w.PrevStart.UnixNano(),
@@ -146,41 +145,6 @@ func teamBusinessScope(c *gin.Context) (usage.BusinessScope, bool) {
 	}, true
 }
 
-// businessRankingsQuery reads the rankings' own parameters. Their values are
-// the service's to accept (usage.BusinessRankingsQuery.normalize: dept_sort
-// tokens|low_penetration, key_mode key|app, three limits of 1..100 defaulting
-// to 20, a keyword of at most 100 characters): an unaccepted one is
-// usage.ErrInvalidBusinessQuery, a 400 GATEX_INVALID_REQUEST.
-func businessRankingsQuery(c *gin.Context) (usage.BusinessRankingsQuery, bool) {
-	q := usage.BusinessRankingsQuery{
-		DeptSort: strings.TrimSpace(c.Query("dept_sort")),
-		KeyMode:  strings.TrimSpace(c.Query("key_mode")),
-	}
-	var ok bool
-	if q.DeptLimit, ok = businessLimit(c, "dept_limit"); !ok {
-		return q, false
-	}
-	if q.KeyLimit, ok = businessLimit(c, "key_limit"); !ok {
-		return q, false
-	}
-	if q.UserLimit, ok = businessLimit(c, "user_limit"); !ok {
-		return q, false
-	}
-	q.Q, ok = queryText(c, "q", usage.MaxBusinessQueryLen)
-	return q, ok
-}
-
-// businessLimit reads one optional row limit; absent is 0 and leaves the
-// service's default, a value above usage.MaxBusinessLimit is its refusal
-// (ErrInvalidBusinessQuery).
-func businessLimit(c *gin.Context, name string) (int, bool) {
-	v, ok := queryID(c, name)
-	if !ok {
-		return 0, false
-	}
-	return int(v), true
-}
-
 func (a *API) businessSummary(c *gin.Context) {
 	w, ok := businessWindow(c)
 	if !ok {
@@ -199,53 +163,6 @@ func (a *API) businessActivity(c *gin.Context) {
 	a.dashboardServe(c, businessCacheKey("activity", w), func(ctx context.Context) (any, error) {
 		return a.d.Usage.BusinessActivity(ctx, usage.BusinessScope{Platform: true}, w)
 	})
-}
-
-func (a *API) businessRankings(c *gin.Context) {
-	w, ok := businessWindow(c)
-	if !ok {
-		return
-	}
-	q, ok := businessRankingsQuery(c)
-	if !ok {
-		return
-	}
-	// The query is validated here (a 400 before any read) and applied after the
-	// cached snapshot: it is not part of the key.
-	if err := q.Normalize(); err != nil {
-		fail(c, err, nil)
-		return
-	}
-	key := businessCacheKey("rankings", w)
-	a.businessRankingsServe(c, key, q, func(ctx context.Context) (*usage.BusinessRankingsSnapshot, error) {
-		return a.d.Usage.BusinessRankingsSnapshot(ctx, usage.BusinessScope{Platform: true}, w)
-	})
-}
-
-// businessRankingsServe answers a rankings read from the cached snapshot of its
-// scope and window: the request's own shaping (department order, key or
-// application rows, keyword, limits) is applied to the snapshot, so switching
-// any of them reads no SQL. A key's application rename drops the snapshot with
-// the rest of the "biz:" answers (InvalidateKeyAppCache).
-func (a *API) businessRankingsServe(c *gin.Context, key string, q usage.BusinessRankingsQuery, load func(ctx context.Context) (*usage.BusinessRankingsSnapshot, error)) {
-	v, hit, err := a.dash.get(key, func() (any, error) {
-		return load(context.WithoutCancel(c.Request.Context()))
-	})
-	if err != nil {
-		fail(c, err, nil)
-		return
-	}
-	snap, ok := v.(*usage.BusinessRankingsSnapshot)
-	if !ok {
-		fail(c, errors.New("gatex httpapi: business rankings cache answered no snapshot"), nil)
-		return
-	}
-	if hit {
-		c.Header("X-Dashboard-Cache", "hit")
-	} else {
-		c.Header("X-Dashboard-Cache", "miss")
-	}
-	response.Success(c, usage.ShapeBusinessRankings(snap, q))
 }
 
 func (a *API) teamBusinessSummary(c *gin.Context) {
@@ -295,23 +212,6 @@ func businessPivotQuery(c *gin.Context) (usage.BusinessPivotQuery, bool) {
 		Dims:      strings.Split(strings.TrimSpace(c.Query("dims")), ","),
 		SortBy:    strings.TrimSpace(c.Query("sort_by")),
 		SortOrder: strings.ToLower(strings.TrimSpace(c.Query("sort_order"))),
-		ColDim:    strings.TrimSpace(c.Query("col_dim")),
-	}
-	// The matrix's own parameters: col_dim crosses the level's rows with one
-	// more dimension, col_limit and col_keys shape that matrix in Go (they are
-	// not part of the cached level's key). The list is bounded by the service.
-	if keys, ok := queryText(c, "col_keys", usage.MaxBusinessPivotColKeys*(usage.MaxBusinessPivotColKeyLen+1)); !ok {
-		return q, false
-	} else if keys != "" {
-		q.ColKeys = strings.Split(keys, ",")
-	}
-	if raw := strings.TrimSpace(c.Query("col_limit")); raw != "" {
-		v, err := strconv.Atoi(raw)
-		if err != nil || v < 0 {
-			failReason(c, http.StatusBadRequest, ReasonInvalidRequest, "invalid col_limit")
-			return q, false
-		}
-		q.ColLimit = v
 	}
 	if raw := strings.TrimSpace(c.Query("level")); raw != "" {
 		v, err := strconv.Atoi(raw)
@@ -344,6 +244,9 @@ func businessPivotQuery(c *gin.Context) (usage.BusinessPivotQuery, bool) {
 	if f.Model, ok = queryText(c, "model", usage.MaxBusinessPivotModelLen); !ok {
 		return q, false
 	}
+	if f.TaskCategory, ok = queryText(c, "task_category", usage.MaxBusinessPivotTaskLen); !ok {
+		return q, false
+	}
 	if f.Day, ok = queryText(c, "day", 10); !ok {
 		return q, false
 	}
@@ -363,15 +266,13 @@ func businessPivotQuery(c *gin.Context) (usage.BusinessPivotQuery, bool) {
 }
 
 // businessPivotCacheExtra is everything the level's aggregation reads: the
-// hierarchy, the level, the parent filters and the matrix's column dimension.
-// The request's own sort, keyword, limit, col_limit and col_keys are not part of
-// it and shape the cached level.
+// hierarchy, the level and the parent filters. The request's own sort, keyword
+// and limit are not part of it and shape the cached level.
 func businessPivotCacheExtra(q usage.BusinessPivotQuery) []any {
 	f := q.Filter
 	return []any{
 		strings.Join(q.Dims, ","), q.Level,
-		f.DeptID, f.DeptSelf, f.DeptFallback, f.UserID, f.APIKeyID, f.APIKeyNone, f.Model, f.Day,
-		q.ColDim,
+		f.DeptID, f.DeptSelf, f.DeptFallback, f.UserID, f.APIKeyID, f.APIKeyNone, f.Model, f.TaskCategory, f.Day,
 	}
 }
 
@@ -439,32 +340,5 @@ func (a *API) teamBusinessPivot(c *gin.Context) {
 	key := businessCacheKey("team-pivot", w, append([]any{sc.TeamID, sc.Subtree, sc.Platform}, businessPivotCacheExtra(q)...)...)
 	a.businessPivotServe(c, key, q, func(ctx context.Context) (*usage.BusinessPivotSnapshot, error) {
 		return a.d.Usage.BusinessPivotSnapshot(ctx, sc, w, q)
-	})
-}
-
-func (a *API) teamBusinessRankings(c *gin.Context) {
-	sc, ok := teamBusinessScope(c)
-	if !ok {
-		return
-	}
-	w, ok := businessWindow(c)
-	if !ok {
-		return
-	}
-	q, ok := businessRankingsQuery(c)
-	if !ok {
-		return
-	}
-	if err := q.Normalize(); err != nil {
-		fail(c, err, nil)
-		return
-	}
-	if err := a.d.Usage.CheckBusinessScope(c.Request.Context(), sc); err != nil {
-		fail(c, err, nil)
-		return
-	}
-	key := businessCacheKey("team-rankings", w, sc.TeamID, sc.Subtree, sc.Platform)
-	a.businessRankingsServe(c, key, q, func(ctx context.Context) (*usage.BusinessRankingsSnapshot, error) {
-		return a.d.Usage.BusinessRankingsSnapshot(ctx, sc, w)
 	})
 }

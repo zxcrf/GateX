@@ -270,7 +270,6 @@ func (a *API) Register(r gin.IRouter) {
 	mgr.GET("/teams/:id/usage/pivot", a.d.Heavy, a.teamPivot)
 	mgr.GET("/teams/:id/usage/business/summary", a.d.Heavy, a.teamBusinessSummary)
 	mgr.GET("/teams/:id/usage/business/activity", a.d.Heavy, a.teamBusinessActivity)
-	mgr.GET("/teams/:id/usage/business/rankings", a.d.Heavy, a.teamBusinessRankings)
 	mgr.GET("/teams/:id/usage/business/pivot", a.d.Heavy, a.teamBusinessPivot)
 	mgr.GET("/teams/:id/usage-records", a.d.Heavy, a.usageRecords)
 	mgr.GET("/teams/:id/usage-records/summary", a.d.Heavy, a.usageRecordsSummary)
@@ -400,7 +399,6 @@ func (a *API) Register(r gin.IRouter) {
 	// application name changes, see InvalidateKeyAppCache).
 	ad.GET("/dashboard/business/summary", a.d.Heavy, a.businessSummary)
 	ad.GET("/dashboard/business/activity", a.d.Heavy, a.businessActivity)
-	ad.GET("/dashboard/business/rankings", a.d.Heavy, a.businessRankings)
 	ad.GET("/dashboard/business/pivot", a.d.Heavy, a.businessPivot)
 	ad.GET("/dashboard/users/:user_id/performance", a.d.Heavy, a.userPerformance)
 	if a.d.Live != nil {

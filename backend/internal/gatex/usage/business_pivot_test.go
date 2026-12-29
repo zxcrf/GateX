@@ -290,10 +290,6 @@ func TestBusinessPivotDayBoundary(t *testing.T) {
 }
 
 func TestBusinessPivotQueryValidation(t *testing.T) {
-	tooManyKeys := make([]string, 0, usage.MaxBusinessPivotColKeys+1)
-	for i := 0; i <= usage.MaxBusinessPivotColKeys; i++ {
-		tooManyKeys = append(tooManyKeys, strconv.Itoa(i))
-	}
 	bad := []usage.BusinessPivotQuery{
 		{},                                 // no dims
 		{Dims: []string{"dept", "dept"}},   // duplicate
@@ -304,16 +300,13 @@ func TestBusinessPivotQueryValidation(t *testing.T) {
 		{Dims: []string{"dept"}, Filter: usage.BusinessPivotFilter{DeptID: 1, DeptSelf: true}},
 		{Dims: []string{"api_key"}, Filter: usage.BusinessPivotFilter{APIKeyID: 1, APIKeyNone: true}},
 		{Dims: []string{"day"}, Filter: usage.BusinessPivotFilter{Day: "2026-13-01"}},
+		{Dims: []string{"task_category"}, Level: 0, Filter: usage.BusinessPivotFilter{TaskCategory: "nope"}},
+		{Dims: []string{"task_category"}, Level: 0, Filter: usage.BusinessPivotFilter{TaskCategory: "software:debugging"}},
+		{Dims: []string{"dept"}, Filter: usage.BusinessPivotFilter{TaskCategory: "unknown"}},
+		{Dims: []string{"model"}, SortBy: "avg_tokens_per_request"},
 		{Dims: []string{"model"}, SortBy: "nope"},
 		{Dims: []string{"model"}, SortOrder: "sideways"},
 		{Dims: []string{"model"}, Limit: usage.MaxBusinessPivotLimit + 1},
-		// The matrix's column dimension: one of three, never a row dimension.
-		{Dims: []string{"dept"}, ColDim: "user"},
-		{Dims: []string{"dept", "model"}, ColDim: "model"},
-		{Dims: []string{"dept"}, ColDim: "model", ColLimit: 21},
-		{Dims: []string{"dept"}, ColDim: "day", ColLimit: 94},
-		{Dims: []string{"dept"}, ColDim: "day", ColKeys: []string{"2026-13-01"}},
-		{Dims: []string{"dept"}, ColDim: "model", ColKeys: tooManyKeys},
 	}
 	for i := range bad {
 		q := bad[i]
@@ -325,24 +318,26 @@ func TestBusinessPivotQueryValidation(t *testing.T) {
 	withDay := usage.BusinessPivotQuery{Dims: []string{"dept", "day", "model"}, Level: 2,
 		Filter: usage.BusinessPivotFilter{DeptSelf: true, Day: "2026-03-01"}}
 	require.NoError(t, withDay.Normalize())
-	// Five dimensions are the deepest hierarchy, for both the read and the
-	// matrix; the matrix's defaults follow its column dimension.
-	deep := usage.BusinessPivotQuery{Dims: []string{"dept", "user", "api_key", "model", "day"}, Level: 4}
+	// Six dimensions are the deepest hierarchy (#167), the business category
+	// included, and its filter names the taxonomy or the unlabelled bucket.
+	deep := usage.BusinessPivotQuery{Dims: []string{"day", "dept", "user", "api_key", "model", "task_category"}, Level: 5}
 	require.NoError(t, deep.Normalize())
-	matrix := usage.BusinessPivotQuery{Dims: []string{"dept", "user"}, ColDim: "MODEL"}
-	require.NoError(t, matrix.Normalize())
-	require.Equal(t, "model", matrix.ColDim)
-	require.Equal(t, 8, matrix.ColLimit)
-	days := usage.BusinessPivotQuery{Dims: []string{"dept"}, ColDim: "day", ColKeys: []string{"2026-03-02", " 2026-03-02", "", "2026-03-01"}}
-	require.NoError(t, days.Normalize())
-	require.Equal(t, 31, days.ColLimit)
-	require.Equal(t, []string{"2026-03-02", "2026-03-01"}, days.ColKeys)
-	// Without a column dimension its parameters are dropped: the answer is the
-	// tree it always was.
-	plain := usage.BusinessPivotQuery{Dims: []string{"dept"}, ColLimit: 5, ColKeys: []string{"m"}}
-	require.NoError(t, plain.Normalize())
-	require.Zero(t, plain.ColLimit)
-	require.Empty(t, plain.ColKeys)
+	withTask := usage.BusinessPivotQuery{Dims: []string{"task_category", "model"}, Level: 1,
+		Filter: usage.BusinessPivotFilter{TaskCategory: "SOFTWARE"}}
+	require.NoError(t, withTask.Normalize())
+	require.Equal(t, "software", withTask.Filter.TaskCategory)
+	unlabelled := usage.BusinessPivotQuery{Dims: []string{"task_category", "model"}, Level: 1,
+		Filter: usage.BusinessPivotFilter{TaskCategory: "unlabelled"}}
+	require.NoError(t, unlabelled.Normalize())
+	// Without an explicit order the day level reads newest first; the other
+	// levels fall back to total tokens.
+	dayDefault := usage.BusinessPivotQuery{Dims: []string{"day", "model"}}
+	require.NoError(t, dayDefault.Normalize())
+	require.Empty(t, dayDefault.SortBy)
+	require.Equal(t, "desc", dayDefault.SortOrder)
+	byIsl := usage.BusinessPivotQuery{Dims: []string{"model"}, SortBy: "isl", SortOrder: "asc"}
+	require.NoError(t, byIsl.Normalize())
+	require.Equal(t, "isl", byIsl.SortBy)
 }
 
 // itoa is strconv.FormatInt, kept short in assertions.

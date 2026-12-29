@@ -11,38 +11,48 @@ import (
 	"unicode/utf8"
 
 	"github.com/lib/pq"
+
+	"github.com/Wei-Shaw/sub2api/internal/gatex/tasktag"
 )
 
-// Multi-level tree pivot of the business usage board (#152): one read per
-// expanded level instead of one GROUP BY over all 4-5 dimensions, which at
-// work_mem=4MB spilled to disk on the 600k-row baseline. The caller picks 1..5
-// distinct dimensions (dept, user, api_key, model, day) and the level being
-// expanded; the parents are given as exact filters and the children of that
-// level are returned with their totals, sorted and limited.
+// Multi-level tree pivot of the operations report (#167, ex-#152): one read per
+// expanded level instead of one GROUP BY over all six dimensions, which at
+// work_mem=4MB spilled to disk on the 600k-row baseline. The caller picks 1..6
+// distinct dimensions (day, dept, user, api_key, model, task_category) and the
+// level being expanded; the parents are given as exact filters and the children
+// of that level are returned with their totals, sorted and limited.
 //
-// A level may also be crossed with one optional column dimension (#161,
-// ColDim): every row then carries its non-zero cells per column, and the answer
-// carries the columns' own totals. The matrix is read by
-// businessPivotMatrixRead; without a ColDim that code never runs.
+// The figures are the shared semantics of business_metrics.go: every node and
+// the level's totals carry the same metric set, derived from summed components
+// (Kimball additivity), so a parent equals the sum of its children and no column
+// is an average of averages. The experience figures follow #166: the pivot
+// reports the additive mean of the censored TTFT (ttft_ms over ttft_samples) and
+// the token-weighted output rate, keeping the aggregation a pure HashAggregate;
+// the P50/P90 of the summary and the activity series would make it a sorted
+// aggregate (30-34MB spill, +0.4-0.5s at 30-93 days).
 //
-// The figures follow the board's single source of truth: the same window
-// (BusinessWindow), the same onboarded predicate (businessListed) and the same
-// team roll-up as the department ranking. A department node is a direct child
-// team of the view root with its subtree rolled up, the root's own members
-// (is_self) or the usage no onboarded member row owns (is_fallback).
+// A department node is a direct child team of the view root with its subtree
+// rolled up, the root's own members (is_self) or the usage no onboarded member
+// row owns (is_fallback). The business category is a left join to
+// gatex_response_ids.task_macro, read only when the hierarchy, the filters or
+// the expanded level name it: unknown (no rule matched) and unlabelled (no
+// response row at all) stay two distinct nodes.
 //
 // One scan per request. The SQL groups by the target dimension AND the usage
 // row's user, so active_users is an exact count in Go without COUNT(DISTINCT)
-// (which a small work_mem sorts to disk). The department level groups by user
-// only and rolls the buckets up by team path in this pass.
+// (which a small work_mem sorts to disk). The day level groups its sums by the
+// day alone and counts the distinct users in a second, narrow pass: (day, user)
+// with the sums attached overflows work_mem=4MB at 93d and spills, while the
+// day-only sum and the (day, user) distinct count both fit.
 
 // Business pivot dimensions.
 const (
-	BusinessPivotDimDept   = "dept"
-	BusinessPivotDimUser   = "user"
-	BusinessPivotDimAPIKey = "api_key"
-	BusinessPivotDimModel  = "model"
-	BusinessPivotDimDay    = "day"
+	BusinessPivotDimDept         = "dept"
+	BusinessPivotDimUser         = "user"
+	BusinessPivotDimAPIKey       = "api_key"
+	BusinessPivotDimModel        = "model"
+	BusinessPivotDimTaskCategory = "task_category"
+	BusinessPivotDimDay          = "day"
 )
 
 // DefaultBusinessPivotLimit is the rows one level carries when limit is absent;
@@ -51,65 +61,67 @@ const (
 	DefaultBusinessPivotLimit = 50
 	MaxBusinessPivotLimit     = 200
 	// MaxBusinessPivotDims is the deepest row hierarchy the pivot expands.
-	MaxBusinessPivotDims = 5
+	MaxBusinessPivotDims = 6
 	// MaxBusinessPivotModelLen bounds the model filter, as the dashboard's.
 	MaxBusinessPivotModelLen = 200
-	// MaxBusinessPivotColKeys bounds the pinned columns of a matrix, one per
-	// day of MaxRange.
-	MaxBusinessPivotColKeys = 93
-	// MaxBusinessPivotColKeyLen bounds one pinned column key.
-	MaxBusinessPivotColKeyLen = MaxBusinessPivotModelLen
+	// MaxBusinessPivotTaskLen bounds the task category filter (a macro key).
+	MaxBusinessPivotTaskLen = 32
 
 	// businessPivotFallbackKey is the key of the bucket holding the usage no
 	// onboarded member row owns; it can never be a team path (no trailing
 	// slash), and it is passed to SQL as a plain UTF-8 parameter.
 	businessPivotFallbackKey = "fallback:"
-	// businessPivotColOther is the rightmost synthetic column of the model and
-	// dept matrices: every column past the limit folded into one.
-	businessPivotColOther = "__other__"
-	// businessPivotColEarlier is the leftmost synthetic column of the day
-	// matrix: the days before the kept range folded into one.
-	businessPivotColEarlier = "__earlier__"
+	// businessPivotUnlabelled is the task category of the usage rows with no
+	// gatex_response_ids row (the labeler never saw them); it is distinct from
+	// tasktag.MacroUnknown, a row the rules could not classify.
+	businessPivotUnlabelled = "unlabelled"
+
+	// businessPivotTaskJoin resolves one usage row's macro category. It is
+	// added only when a level or filter reads task_category (businessPivotJoin),
+	// so the other five dimensions keep their index-only scans.
+	businessPivotTaskJoin = "\nLEFT JOIN gatex_response_ids x ON x.request_id = ul.request_id"
 )
 
-// businessPivotColBounds is the default and the upper bound of col_limit for one
-// column dimension: a day matrix is bounded by MaxRange, a model or dept one by
-// what a screen can read.
-func businessPivotColBounds(dim string) (def, max int) {
-	if dim == BusinessPivotDimDay {
-		return 31, MaxBusinessPivotColKeys
-	}
-	return 8, 20
-}
+// businessPivotTaskKey is the task category of a usage row: its macro label, or
+// the unlabelled bucket when the response row is missing.
+const businessPivotTaskKey = `COALESCE(x.task_macro, '` + businessPivotUnlabelled + `')`
 
 // businessPivotKnownDims and businessPivotKnownSorts are the accepted values;
 // the spliced text is picked from these lists, never from the request.
 var businessPivotKnownDims = map[string]bool{
-	BusinessPivotDimDept:   true,
-	BusinessPivotDimUser:   true,
-	BusinessPivotDimAPIKey: true,
-	BusinessPivotDimModel:  true,
-	BusinessPivotDimDay:    true,
+	BusinessPivotDimDept:         true,
+	BusinessPivotDimUser:         true,
+	BusinessPivotDimAPIKey:       true,
+	BusinessPivotDimModel:        true,
+	BusinessPivotDimTaskCategory: true,
+	BusinessPivotDimDay:          true,
 }
 
 var businessPivotKnownSorts = map[string]bool{
-	"total_tokens":           true,
-	"requests":               true,
-	"cost":                   true,
-	"context_reuse_rate":     true,
-	"avg_tokens_per_request": true,
-	"active_users":           true,
-	"label":                  true,
+	"total_tokens":       true,
+	"prompt_tokens":      true,
+	"output_tokens":      true,
+	"requests":           true,
+	"cost":               true,
+	"context_reuse_rate": true,
+	"active_users":       true,
+	"isl":                true,
+	"osl":                true,
+	"ttft_ms":            true,
+	"ttft_samples":       true,
+	"output_tps":         true,
+	"label":              true,
 }
 
-// businessPivotKnownCols are the dimensions a level can be crossed with. user
-// and api_key are absent on purpose: a matrix of them is a spreadsheet, not a
-// screen.
-var businessPivotKnownCols = map[string]bool{
-	BusinessPivotDimModel: true,
-	BusinessPivotDimDay:   true,
-	BusinessPivotDimDept:  true,
-}
+// businessPivotTaskMacros is the taxonomy of the business category, for the
+// filter validation: a macro key of tasktag.Taxonomy, or the unlabelled bucket.
+var businessPivotTaskMacros = func() map[string]bool {
+	out := map[string]bool{businessPivotUnlabelled: true}
+	for _, macro := range tasktag.Taxonomy {
+		out[macro.Macro] = true
+	}
+	return out
+}()
 
 // BusinessPivotFilter is the exact filter of the levels already expanded: a
 // field belongs to the dimension named by it and may only be set when that
@@ -132,6 +144,8 @@ type BusinessPivotFilter struct {
 
 	// Model is the raw usage_logs.model value.
 	Model string
+	// TaskCategory is a macro key of tasktag.Taxonomy, or "unlabelled".
+	TaskCategory string
 	// Day is a natural day (YYYY-MM-DD) in the window's zone.
 	Day string
 }
@@ -143,22 +157,14 @@ type BusinessPivotQuery struct {
 	// Level is the index of Dims being expanded, 0..len(Dims)-1.
 	Level  int
 	Filter BusinessPivotFilter
+	// SortBy is one of businessPivotKnownSorts; "" sorts the day level by date
+	// (newest first) and every other level by total tokens.
 	SortBy string
 	// SortOrder is asc or desc; the default is desc.
 	SortOrder string
 	// Limit is 1..MaxBusinessPivotLimit; 0 takes the default.
 	Limit int
 	Q     string
-
-	// ColDim is the optional column dimension crossed with the rows: "" (no
-	// matrix), model, day or dept, never one of Dims.
-	ColDim string
-	// ColLimit caps the matrix's columns; 0 takes ColDim's default. It shapes
-	// the cached level and is never part of its cache key.
-	ColLimit int
-	// ColKeys pins the matrix's columns in this order (at most
-	// MaxBusinessPivotColKeys, deduplicated); it shapes the cached level too.
-	ColKeys []string
 }
 
 // Normalize fills the defaults in and checks every field
@@ -183,10 +189,8 @@ func (q *BusinessPivotQuery) normalize() error {
 	if q.Level < 0 || q.Level >= len(dims) {
 		return ErrInvalidBusinessQuery
 	}
-	if q.SortBy == "" {
-		q.SortBy = "total_tokens"
-	}
-	if !businessPivotKnownSorts[q.SortBy] {
+	q.SortBy = strings.ToLower(strings.TrimSpace(q.SortBy))
+	if q.SortBy != "" && !businessPivotKnownSorts[q.SortBy] {
 		return ErrInvalidBusinessQuery
 	}
 	q.SortOrder = strings.ToLower(strings.TrimSpace(q.SortOrder))
@@ -202,29 +206,6 @@ func (q *BusinessPivotQuery) normalize() error {
 	if q.Limit < 1 || q.Limit > MaxBusinessPivotLimit {
 		return ErrInvalidBusinessQuery
 	}
-	q.ColDim = strings.ToLower(strings.TrimSpace(q.ColDim))
-	switch q.ColDim {
-	case "":
-		// No matrix: its shaping parameters are dropped, so one level's answer
-		// is exactly the tree it always was.
-		q.ColLimit, q.ColKeys = 0, nil
-	default:
-		if !businessPivotKnownCols[q.ColDim] || seen[q.ColDim] {
-			return ErrInvalidBusinessQuery
-		}
-		def, max := businessPivotColBounds(q.ColDim)
-		if q.ColLimit == 0 {
-			q.ColLimit = def
-		}
-		if q.ColLimit < 1 || q.ColLimit > max {
-			return ErrInvalidBusinessQuery
-		}
-		keys, err := businessPivotColKeyList(q.ColDim, q.ColKeys)
-		if err != nil {
-			return err
-		}
-		q.ColKeys = keys
-	}
 	q.Q = strings.TrimSpace(q.Q)
 	if utf8.RuneCountInString(q.Q) > MaxBusinessQueryLen || !utf8.ValidString(q.Q) || strings.ContainsRune(q.Q, 0) {
 		return ErrInvalidBusinessQuery
@@ -233,6 +214,12 @@ func (q *BusinessPivotQuery) normalize() error {
 	f.Model = strings.TrimSpace(f.Model)
 	if utf8.RuneCountInString(f.Model) > MaxBusinessPivotModelLen {
 		return ErrInvalidBusinessQuery
+	}
+	f.TaskCategory = strings.ToLower(strings.TrimSpace(f.TaskCategory))
+	if f.TaskCategory != "" {
+		if utf8.RuneCountInString(f.TaskCategory) > MaxBusinessPivotTaskLen || !businessPivotTaskMacros[f.TaskCategory] {
+			return ErrInvalidBusinessQuery
+		}
 	}
 	f.Day = strings.TrimSpace(f.Day)
 	if f.Day != "" {
@@ -271,6 +258,9 @@ func (q *BusinessPivotQuery) normalize() error {
 	if f.Model != "" {
 		set[BusinessPivotDimModel] = true
 	}
+	if f.TaskCategory != "" {
+		set[BusinessPivotDimTaskCategory] = true
+	}
 	if f.Day != "" {
 		set[BusinessPivotDimDay] = true
 	}
@@ -282,54 +272,26 @@ func (q *BusinessPivotQuery) normalize() error {
 	return nil
 }
 
-// businessPivotColKeyList normalizes the pinned columns of a matrix: trimmed,
-// without blanks or duplicates, at most MaxBusinessPivotColKeys of them; a day
-// column must be a date (or one of the two synthetic keys). An empty list is
-// nil, the col_dim's own order.
-func businessPivotColKeyList(dim string, raw []string) ([]string, error) {
-	keys := make([]string, 0, len(raw))
-	seen := make(map[string]bool, len(raw))
-	for _, k := range raw {
-		k = strings.TrimSpace(k)
-		if k == "" || seen[k] {
-			continue
-		}
-		if utf8.RuneCountInString(k) > MaxBusinessPivotColKeyLen || !utf8.ValidString(k) || strings.ContainsRune(k, 0) {
-			return nil, ErrInvalidBusinessQuery
-		}
-		switch {
-		case k == businessPivotColOther, k == businessPivotColEarlier:
-		case dim == BusinessPivotDimDay:
-			if _, err := time.Parse("2006-01-02", k); err != nil {
-				return nil, ErrInvalidBusinessQuery
-			}
-		}
-		seen[k] = true
-		keys = append(keys, k)
-	}
-	if len(keys) > MaxBusinessPivotColKeys {
-		return nil, ErrInvalidBusinessQuery
-	}
-	if len(keys) == 0 {
-		return nil, nil
-	}
-	return keys, nil
-}
-
-// BusinessPivotTotals are the sums of the current parent filter: the whole
+// BusinessPivotTotals are the metrics of the current parent filter: the whole
 // scope of the level, never narrowed by limit or q, so a child's share stays
 // anchored to its parent. NewInputTokens is the uncached and cache-written
 // input, ContextReuseTokens the cache reads.
 type BusinessPivotTotals struct {
 	Requests            int64    `json:"requests"`
+	PromptTokens        int64    `json:"prompt_tokens"`
+	OutputTokens        int64    `json:"output_tokens"`
 	TotalTokens         int64    `json:"total_tokens"`
 	NewInputTokens      int64    `json:"new_input_tokens"`
 	ContextReuseTokens  int64    `json:"context_reuse_tokens"`
-	OutputTokens        int64    `json:"output_tokens"`
-	Cost                float64  `json:"cost"`
 	ContextReuseRate    *float64 `json:"context_reuse_rate"`
-	AvgTokensPerRequest *float64 `json:"avg_tokens_per_request"`
 	ActiveUsers         int64    `json:"active_users"`
+	Cost                float64  `json:"cost"`
+	ISL                 *float64 `json:"isl"`
+	OSL                 *float64 `json:"osl"`
+	TTFTMs              *float64 `json:"ttft_ms"`
+	TTFTSamples         int64    `json:"ttft_samples"`
+	OutputTPS           *float64 `json:"output_tps"`
+	CostPerMillionToken *float64 `json:"cost_per_million_tokens"`
 }
 
 // BusinessPivotItem is one node of a level. Filter is the exact parent filter
@@ -343,16 +305,22 @@ type BusinessPivotItem struct {
 	Filter      map[string]string `json:"filter"`
 
 	Requests            int64    `json:"requests"`
+	PromptTokens        int64    `json:"prompt_tokens"`
+	OutputTokens        int64    `json:"output_tokens"`
 	TotalTokens         int64    `json:"total_tokens"`
 	InputTokens         int64    `json:"input_tokens"`
 	CacheCreationTokens int64    `json:"cache_creation_tokens"`
 	CacheReadTokens     int64    `json:"cache_read_tokens"`
-	OutputTokens        int64    `json:"output_tokens"`
 	Cost                float64  `json:"cost"`
 	TokenShare          float64  `json:"token_share"`
 	ContextReuseRate    *float64 `json:"context_reuse_rate"`
-	AvgTokensPerRequest *float64 `json:"avg_tokens_per_request"`
 	ActiveUsers         int64    `json:"active_users"`
+	ISL                 *float64 `json:"isl"`
+	OSL                 *float64 `json:"osl"`
+	TTFTMs              *float64 `json:"ttft_ms"`
+	TTFTSamples         int64    `json:"ttft_samples"`
+	OutputTPS           *float64 `json:"output_tps"`
+	CostPerMillionToken *float64 `json:"cost_per_million_tokens"`
 
 	// Department rows.
 	TeamID       int64    `json:"team_id"`
@@ -377,39 +345,10 @@ type BusinessPivotItem struct {
 
 	// Model rows.
 	Model string `json:"model"`
+	// Task category rows.
+	TaskCategory string `json:"task_category"`
 	// Day rows.
 	Date string `json:"date"`
-
-	// Cells is the matrix row: the non-zero column cells, keyed by column key.
-	// Absent without a col_dim.
-	Cells map[string]BusinessPivotCell `json:"cells,omitempty"`
-}
-
-// BusinessPivotCell is one column's part of a row: the additive sums of that
-// (row, column) pair and the figures derived from them. ActiveUsers is the exact
-// number of accounts, never the count of requests.
-type BusinessPivotCell struct {
-	Requests            int64    `json:"requests"`
-	TotalTokens         int64    `json:"total_tokens"`
-	Cost                float64  `json:"cost"`
-	ContextReuseRate    *float64 `json:"context_reuse_rate"`
-	AvgTokensPerRequest *float64 `json:"avg_tokens_per_request"`
-	ActiveUsers         int64    `json:"active_users"`
-}
-
-// BusinessPivotColumn is one column of the matrix: its key, its labels and the
-// totals of the whole column, folded into it when the column is synthetic.
-type BusinessPivotColumn struct {
-	Key                 string   `json:"key"`
-	Label               string   `json:"label"`
-	SubLabel            string   `json:"sub_label"`
-	IsOther             bool     `json:"is_other"`
-	Requests            int64    `json:"requests"`
-	TotalTokens         int64    `json:"total_tokens"`
-	Cost                float64  `json:"cost"`
-	ContextReuseRate    *float64 `json:"context_reuse_rate"`
-	AvgTokensPerRequest *float64 `json:"avg_tokens_per_request"`
-	ActiveUsers         int64    `json:"active_users"`
 }
 
 // BusinessPivotResult is the answer of one level.
@@ -423,55 +362,17 @@ type BusinessPivotResult struct {
 	TotalRows int                 `json:"total_rows"`
 	Truncated bool                `json:"truncated"`
 	Items     []BusinessPivotItem `json:"items"`
-
-	// The matrix: absent when the level has no col_dim.
-	ColDim        string                `json:"col_dim,omitempty"`
-	Columns       []BusinessPivotColumn `json:"columns,omitempty"`
-	ColsTruncated bool                  `json:"cols_truncated,omitempty"`
-	TotalCols     int                   `json:"total_cols,omitempty"`
 }
-
-// businessPivotSums are the additive primitives one node (or the totals) sums.
-type businessPivotSums struct {
-	requests      int64
-	input         int64
-	cacheCreation int64
-	cacheRead     int64
-	output        int64
-	cost          float64
-}
-
-func (s *businessPivotSums) add(o businessPivotSums) {
-	s.requests += o.requests
-	s.input += o.input
-	s.cacheCreation += o.cacheCreation
-	s.cacheRead += o.cacheRead
-	s.output += o.output
-	s.cost += o.cost
-}
-
-func (s businessPivotSums) tokens() int64 {
-	return s.input + s.cacheCreation + s.cacheRead + s.output
-}
-
-// businessPivotSumCols are the summed columns of a level, in the order the scan
-// reads them.
-const businessPivotSumCols = `COUNT(*),
-       COALESCE(SUM(ul.input_tokens), 0),
-       COALESCE(SUM(ul.cache_creation_tokens), 0),
-       COALESCE(SUM(ul.cache_read_tokens), 0),
-       COALESCE(SUM(ul.output_tokens), 0),
-       ` + businessCostSum
 
 // businessPivotNode is one child of a level while it is built: its key and
-// labels, its additive sums and its exact distinct-user count.
+// labels, its additive metrics and its exact distinct-user count.
 type businessPivotNode struct {
 	key      string
 	label    string
 	subLabel string
 	match    string
 	filter   map[string]string
-	sums     businessPivotSums
+	sums     businessMetrics
 	active   int64
 
 	teamID       int64
@@ -491,12 +392,9 @@ type businessPivotNode struct {
 	maskedKey string
 	ownerName string
 
-	model string
-	date  string
-
-	// cells is the matrix row of a level read with a col_dim, keyed by the
-	// column key; nil otherwise.
-	cells map[string]*businessPivotCell
+	model        string
+	taskCategory string
+	date         string
 }
 
 // BusinessPivotSnapshot is one level read before the request's sort, keyword and
@@ -510,11 +408,6 @@ type BusinessPivotSnapshot struct {
 	Totals BusinessPivotTotals
 
 	nodes []businessPivotNode
-
-	// The matrix of a level read with a col_dim, empty otherwise: every real
-	// column before col_limit and col_keys fold it, and the nodes' cells.
-	ColDim string
-	cols   []businessPivotColumn
 }
 
 // BusinessPivotSnapshot reads one level of the tree: a team scope is verified
@@ -569,10 +462,6 @@ func businessPivotRead(ctx context.Context, tx *sql.Tx, bs *businessScope, w Bus
 	}
 	conds = businessPivotParentConds(conds, a, q.Filter, memberList, teams, root, w)
 
-	if q.ColDim != "" {
-		return businessPivotMatrixRead(ctx, tx, w, q, snap, members, memberList, teams, root, businessWhere(conds...), a)
-	}
-
 	nodes, active, totals, err := businessPivotScan(ctx, tx, a, businessWhere(conds...), q, w, members, memberList, teams, root)
 	if err != nil {
 		return err
@@ -587,18 +476,28 @@ func businessPivotRead(ctx context.Context, tx *sql.Tx, bs *businessScope, w Bus
 }
 
 // businessPivotNeedsTeams reports whether this level reads the team tree: the
-// department is the expanded dimension, one of its ancestors, or the matrix's
-// column dimension.
+// department is the expanded dimension or one of its ancestors.
 func businessPivotNeedsTeams(q BusinessPivotQuery) bool {
-	if q.ColDim == BusinessPivotDimDept {
-		return true
-	}
 	for i := 0; i <= q.Level && i < len(q.Dims); i++ {
 		if q.Dims[i] == BusinessPivotDimDept {
 			return true
 		}
 	}
 	return false
+}
+
+// businessPivotJoin is the task category's left join, or "" when neither the
+// expanded level nor a parent filter reads it.
+func businessPivotJoin(q BusinessPivotQuery) string {
+	if q.Filter.TaskCategory != "" {
+		return businessPivotTaskJoin
+	}
+	for i := 0; i <= q.Level && i < len(q.Dims); i++ {
+		if q.Dims[i] == BusinessPivotDimTaskCategory {
+			return businessPivotTaskJoin
+		}
+	}
+	return ""
 }
 
 // businessPivotParentConds appends the SQL predicates of the filters already
@@ -631,6 +530,9 @@ func businessPivotParentConds(conds []string, a *sqlArgs, f BusinessPivotFilter,
 	}
 	if f.Model != "" {
 		conds = append(conds, `ul.model = `+a.param(f.Model))
+	}
+	if f.TaskCategory != "" {
+		conds = append(conds, businessPivotTaskKey+` = `+a.param(f.TaskCategory))
 	}
 	if f.Day != "" {
 		start, end := businessPivotDayBounds(f.Day, w)
@@ -724,8 +626,9 @@ func businessPivotDayBounds(day string, w BusinessWindow) (time.Time, time.Time)
 func businessPivotScan(ctx context.Context, tx *sql.Tx, a *sqlArgs, where string, q BusinessPivotQuery, w BusinessWindow, members map[int64]*businessMember, memberList []*businessMember, teams []businessTeam, root *businessTeam) ([]businessPivotNode, map[int64]struct{}, BusinessPivotTotals, error) {
 	dim := q.Dims[q.Level]
 	const fallbackKey = businessPivotFallbackKey
+	from := "\nFROM usage_logs ul" + businessPivotJoin(q)
 	active := map[int64]struct{}{}
-	var totals businessPivotSums
+	var totals businessMetrics
 	nodes := map[string]*businessPivotNode{}
 	order := make([]string, 0)
 
@@ -784,32 +687,27 @@ func businessPivotScan(ctx context.Context, tx *sql.Tx, a *sqlArgs, where string
 
 	if dim == BusinessPivotDimDay {
 		keyExpr := businessPivotKeyExpr(dim, a, w)
-		sums := `SELECT ` + keyExpr + `, ` + businessPivotSumCols + `
-FROM usage_logs ul` + where + `
+		sums := `SELECT ` + keyExpr + `, ` + businessMetricSumCols + from + where + `
 GROUP BY 1`
 		err := eachRow(ctx, tx, func(rows *sql.Rows) error {
 			var (
-				key             string
-				requests        int64
-				in, cc, cr, out int64
-				cost            float64
+				key string
+				m   businessMetrics
 			)
-			if err := rows.Scan(&key, &requests, &in, &cc, &cr, &out, &cost); err != nil {
+			if err := rows.Scan(append([]any{&key}, m.dest()...)...); err != nil {
 				return err
 			}
-			row := businessPivotSums{requests: requests, input: in, cacheCreation: cc, cacheRead: cr, output: out, cost: cost}
-			totals.add(row)
+			totals.add(m)
 			n := ensure(key)
 			n.date = key
-			n.sums.add(row)
+			n.sums.add(m)
 			return nil
 		}, sums, a.args...)
 		if err != nil {
 			return nil, nil, BusinessPivotTotals{}, err
 		}
 		// The distinct users of each day: (day, user) without the sums.
-		users := `SELECT ` + keyExpr + `, ul.user_id
-FROM usage_logs ul` + where + `
+		users := `SELECT ` + keyExpr + `, ul.user_id` + from + where + `
 GROUP BY 1, 2`
 		err = eachRow(ctx, tx, func(rows *sql.Rows) error {
 			var (
@@ -831,29 +729,24 @@ GROUP BY 1, 2`
 		return businessPivotFinish(dim, nodes, order, totals, active, q)
 	}
 
-	query := `SELECT ` + businessPivotKeyExpr(dim, a, w) + `, ul.user_id,
-       ` + businessPivotSumCols + `
-FROM usage_logs ul` + where + `
+	query := `SELECT ` + businessPivotKeyExpr(dim, a, w) + `, ul.user_id, ` + businessMetricSumCols + from + where + `
 GROUP BY 1, 2`
 	err := eachRow(ctx, tx, func(rows *sql.Rows) error {
 		var (
-			key             string
-			uid             int64
-			requests        int64
-			in, cc, cr, out int64
-			cost            float64
+			key string
+			uid int64
+			m   businessMetrics
 		)
-		if err := rows.Scan(&key, &uid, &requests, &in, &cc, &cr, &out, &cost); err != nil {
+		if err := rows.Scan(append([]any{&key, &uid}, m.dest()...)...); err != nil {
 			return err
 		}
-		row := businessPivotSums{requests: requests, input: in, cacheCreation: cc, cacheRead: cr, output: out, cost: cost}
-		totals.add(row)
+		totals.add(m)
 		active[uid] = struct{}{}
 
 		var n *businessPivotNode
 		if dim == BusinessPivotDimDept {
-			if m := members[uid]; m != nil && m.listed {
-				if bucket, ok := bucketOfTeam[m.teamID]; ok {
+			if mb := members[uid]; mb != nil && mb.listed {
+				if bucket, ok := bucketOfTeam[mb.teamID]; ok {
 					if n = nodes[bucket]; n == nil && seedDept != nil {
 						n = seedDept(bucket)
 					}
@@ -873,9 +766,11 @@ GROUP BY 1, 2`
 				n.keyID, _ = strconv.ParseInt(key, 10, 64)
 			case BusinessPivotDimModel:
 				n.model = key
+			case BusinessPivotDimTaskCategory:
+				n.taskCategory = key
 			}
 		}
-		n.sums.add(row)
+		n.sums.add(m)
 		n.active++
 		return nil
 	}, query, a.args...)
@@ -888,7 +783,7 @@ GROUP BY 1, 2`
 // businessPivotFinish keeps the used nodes, attaches the exact parent filter of
 // each and derives the totals: the department level drops staffed-but-unused
 // rows only when they carry neither a member nor usage.
-func businessPivotFinish(dim string, nodes map[string]*businessPivotNode, order []string, totals businessPivotSums, active map[int64]struct{}, q BusinessPivotQuery) ([]businessPivotNode, map[int64]struct{}, BusinessPivotTotals, error) {
+func businessPivotFinish(dim string, nodes map[string]*businessPivotNode, order []string, totals businessMetrics, active map[int64]struct{}, q BusinessPivotQuery) ([]businessPivotNode, map[int64]struct{}, BusinessPivotTotals, error) {
 	out := make([]businessPivotNode, 0, len(nodes))
 	for _, key := range order {
 		n := nodes[key]
@@ -897,10 +792,10 @@ func businessPivotFinish(dim string, nodes map[string]*businessPivotNode, order 
 		}
 		if dim == BusinessPivotDimDept {
 			if n.isFallback {
-				if n.sums.requests == 0 && n.sums.tokens() == 0 {
+				if n.sums.requests == 0 && n.sums.totalTokens() == 0 {
 					continue
 				}
-			} else if n.totalMembers == 0 && n.sums.requests == 0 && n.sums.tokens() == 0 {
+			} else if n.totalMembers == 0 && n.sums.requests == 0 && n.sums.totalTokens() == 0 {
 				continue
 			}
 		}
@@ -927,13 +822,19 @@ func businessPivotFinish(dim string, nodes map[string]*businessPivotNode, order 
 
 	t := BusinessPivotTotals{
 		Requests:            totals.requests,
-		TotalTokens:         totals.tokens(),
-		NewInputTokens:      totals.input + totals.cacheCreation,
-		ContextReuseTokens:  totals.cacheRead,
+		PromptTokens:        totals.promptTokens(),
 		OutputTokens:        totals.output,
+		TotalTokens:         totals.totalTokens(),
+		NewInputTokens:      totals.newInputTokens(),
+		ContextReuseTokens:  totals.cacheRead,
 		Cost:                totals.cost,
-		ContextReuseRate:    businessRatio(totals.cacheRead, totals.input+totals.cacheCreation+totals.cacheRead),
-		AvgTokensPerRequest: businessRatio(totals.tokens(), totals.requests),
+		ContextReuseRate:    totals.contextReuseRate(),
+		ISL:                 totals.isl(),
+		OSL:                 totals.osl(),
+		TTFTMs:              totals.ttftMs(),
+		TTFTSamples:         totals.ttftSamples,
+		OutputTPS:           totals.outputTPS(),
+		CostPerMillionToken: totals.costPerMillionTokens(),
 	}
 	return out, active, t, nil
 }
@@ -949,6 +850,8 @@ func businessPivotKeyExpr(dim string, a *sqlArgs, w BusinessWindow) string {
 		return `COALESCE(ul.api_key_id, 0)::text`
 	case BusinessPivotDimModel:
 		return `COALESCE(ul.model, '')`
+	case BusinessPivotDimTaskCategory:
+		return businessPivotTaskKey
 	case BusinessPivotDimDay:
 		return `((ul.created_at AT TIME ZONE ` + a.param(w.Location().String()) + `)::date)::text`
 	}
@@ -979,6 +882,9 @@ func businessPivotBaseFilter(f BusinessPivotFilter) map[string]string {
 	if f.Model != "" {
 		out["model"] = f.Model
 	}
+	if f.TaskCategory != "" {
+		out["task_category"] = f.TaskCategory
+	}
 	if f.Day != "" {
 		out["day"] = f.Day
 	}
@@ -1005,6 +911,8 @@ func businessPivotNodeFilter(dim string, n *businessPivotNode) map[string]string
 		return map[string]string{"api_key_none": "1"}
 	case BusinessPivotDimModel:
 		return map[string]string{"model": n.model}
+	case BusinessPivotDimTaskCategory:
+		return map[string]string{"task_category": n.taskCategory}
 	case BusinessPivotDimDay:
 		return map[string]string{"day": n.date}
 	}
@@ -1085,6 +993,11 @@ func businessPivotLabels(ctx context.Context, tx *sql.Tx, members map[int64]*bus
 			nodes[i].label = nodes[i].model
 			nodes[i].match = nodes[i].model
 		}
+	case BusinessPivotDimTaskCategory:
+		for i := range nodes {
+			nodes[i].label = nodes[i].taskCategory
+			nodes[i].match = nodes[i].taskCategory
+		}
 	case BusinessPivotDimDay:
 		for i := range nodes {
 			nodes[i].label = nodes[i].date
@@ -1142,33 +1055,21 @@ func ShapeBusinessPivot(snap *BusinessPivotSnapshot, q BusinessPivotQuery) *Busi
 		}
 		nodes = kept
 	}
-	businessPivotSort(nodes, q.SortBy, q.SortOrder)
+	businessPivotSort(nodes, snap.Dim, q.SortBy, q.SortOrder)
 	res.TotalRows = len(nodes)
 	if res.TotalRows > q.Limit {
 		res.Truncated = true
 		nodes = nodes[:q.Limit]
 	}
-	cols, colsTruncated := businessPivotShapeCols(snap, q)
-	res.ColDim = snap.ColDim
-	if len(cols) > 0 {
-		res.Columns = businessPivotColumnItems(snap, cols)
-		res.ColsTruncated = colsTruncated
-		res.TotalCols = len(snap.cols)
-	}
 	hasChildren := snap.Level < len(snap.Dims)-1
 	for i := range nodes {
-		item := businessPivotItem(snap.Dim, &nodes[i], snap.Totals.TotalTokens, hasChildren)
-		if len(cols) > 0 {
-			item.Cells = businessPivotItemCells(&nodes[i], cols)
-		}
-		res.Items = append(res.Items, item)
+		res.Items = append(res.Items, businessPivotItem(snap.Dim, &nodes[i], snap.Totals.TotalTokens, hasChildren))
 	}
 	return res
 }
 
 // businessPivotItem is the DTO of one node.
 func businessPivotItem(dim string, n *businessPivotNode, whole int64, hasChildren bool) BusinessPivotItem {
-	total := n.sums.tokens()
 	out := BusinessPivotItem{
 		Key:                 n.key,
 		Label:               n.label,
@@ -1177,16 +1078,22 @@ func businessPivotItem(dim string, n *businessPivotNode, whole int64, hasChildre
 		HasChildren:         hasChildren,
 		Filter:              n.filter,
 		Requests:            n.sums.requests,
-		TotalTokens:         total,
+		PromptTokens:        n.sums.promptTokens(),
+		OutputTokens:        n.sums.output,
+		TotalTokens:         n.sums.totalTokens(),
 		InputTokens:         n.sums.input,
 		CacheCreationTokens: n.sums.cacheCreation,
 		CacheReadTokens:     n.sums.cacheRead,
-		OutputTokens:        n.sums.output,
 		Cost:                n.sums.cost,
-		TokenShare:          businessShare(total, whole),
-		ContextReuseRate:    businessRatio(n.sums.cacheRead, n.sums.input+n.sums.cacheCreation+n.sums.cacheRead),
-		AvgTokensPerRequest: businessRatio(total, n.sums.requests),
+		TokenShare:          businessShare(n.sums.totalTokens(), whole),
+		ContextReuseRate:    n.sums.contextReuseRate(),
 		ActiveUsers:         n.active,
+		ISL:                 n.sums.isl(),
+		OSL:                 n.sums.osl(),
+		TTFTMs:              n.sums.ttftMs(),
+		TTFTSamples:         n.sums.ttftSamples,
+		OutputTPS:           n.sums.outputTPS(),
+		CostPerMillionToken: n.sums.costPerMillionTokens(),
 	}
 	switch dim {
 	case BusinessPivotDimDept:
@@ -1211,6 +1118,8 @@ func businessPivotItem(dim string, n *businessPivotNode, whole int64, hasChildre
 		out.TeamName = n.teamName
 	case BusinessPivotDimModel:
 		out.Model = n.model
+	case BusinessPivotDimTaskCategory:
+		out.TaskCategory = n.taskCategory
 	case BusinessPivotDimDay:
 		out.Date = n.date
 	}
@@ -1218,8 +1127,19 @@ func businessPivotItem(dim string, n *businessPivotNode, whole int64, hasChildre
 }
 
 // businessPivotSort orders one level: nulls last in both directions for the
-// ratios, with a stable tiebreak so two nodes never swap places.
-func businessPivotSort(nodes []businessPivotNode, sortBy, order string) {
+// ratios, with a stable tiebreak so two nodes never swap places. Without an
+// explicit sort the day level is newest first (the trend chart reads top-down)
+// and every other level by total tokens.
+func businessPivotSort(nodes []businessPivotNode, dim, sortBy, order string) {
+	if sortBy == "" && dim == BusinessPivotDimDay {
+		sort.SliceStable(nodes, func(i, j int) bool {
+			if nodes[i].date != nodes[j].date {
+				return nodes[i].date > nodes[j].date
+			}
+			return nodes[i].key < nodes[j].key
+		})
+		return
+	}
 	asc := order == "asc"
 	less := func(a, b *businessPivotNode) bool {
 		switch sortBy {
@@ -1227,17 +1147,40 @@ func businessPivotSort(nodes []businessPivotNode, sortBy, order string) {
 			if a.sums.requests != b.sums.requests {
 				return pickInt(asc, a.sums.requests, b.sums.requests)
 			}
+		case "prompt_tokens":
+			if a.sums.promptTokens() != b.sums.promptTokens() {
+				return pickInt(asc, a.sums.promptTokens(), b.sums.promptTokens())
+			}
+		case "output_tokens":
+			if a.sums.output != b.sums.output {
+				return pickInt(asc, a.sums.output, b.sums.output)
+			}
 		case "cost":
 			if a.sums.cost != b.sums.cost {
 				return pickFloat(asc, a.sums.cost, b.sums.cost)
 			}
 		case "context_reuse_rate":
-			if c, ok := pickRatio(asc, businessRatio(a.sums.cacheRead, a.sums.input+a.sums.cacheCreation+a.sums.cacheRead),
-				businessRatio(b.sums.cacheRead, b.sums.input+b.sums.cacheCreation+b.sums.cacheRead)); ok {
+			if c, ok := pickRatio(asc, a.sums.contextReuseRate(), b.sums.contextReuseRate()); ok {
 				return c
 			}
-		case "avg_tokens_per_request":
-			if c, ok := pickRatio(asc, businessRatio(a.sums.tokens(), a.sums.requests), businessRatio(b.sums.tokens(), b.sums.requests)); ok {
+		case "isl":
+			if c, ok := pickRatio(asc, a.sums.isl(), b.sums.isl()); ok {
+				return c
+			}
+		case "osl":
+			if c, ok := pickRatio(asc, a.sums.osl(), b.sums.osl()); ok {
+				return c
+			}
+		case "ttft_ms":
+			if c, ok := pickRatio(asc, a.sums.ttftMs(), b.sums.ttftMs()); ok {
+				return c
+			}
+		case "ttft_samples":
+			if a.sums.ttftSamples != b.sums.ttftSamples {
+				return pickInt(asc, a.sums.ttftSamples, b.sums.ttftSamples)
+			}
+		case "output_tps":
+			if c, ok := pickRatio(asc, a.sums.outputTPS(), b.sums.outputTPS()); ok {
 				return c
 			}
 		case "active_users":
@@ -1252,12 +1195,12 @@ func businessPivotSort(nodes []businessPivotNode, sortBy, order string) {
 				return la > lb
 			}
 		default: // total_tokens
-			if a.sums.tokens() != b.sums.tokens() {
-				return pickInt(asc, a.sums.tokens(), b.sums.tokens())
+			if a.sums.totalTokens() != b.sums.totalTokens() {
+				return pickInt(asc, a.sums.totalTokens(), b.sums.totalTokens())
 			}
 		}
-		if a.sums.tokens() != b.sums.tokens() {
-			return a.sums.tokens() > b.sums.tokens()
+		if a.sums.totalTokens() != b.sums.totalTokens() {
+			return a.sums.totalTokens() > b.sums.totalTokens()
 		}
 		if a.sums.requests != b.sums.requests {
 			return a.sums.requests > b.sums.requests
