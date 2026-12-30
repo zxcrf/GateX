@@ -1,9 +1,23 @@
 name: Security Scan
 
+# Documentation-only changes skip the push and pull_request runs (same filter as backend-ci.yml); the weekly
+# schedule still scans everything.
 on:
   push:
+    paths:
+      - '**'
+      - '!**.md'
+      - '!docs/**'
+      - '!openspec/**'
+      - 'docs/legal/**'
     branches: [main]
   pull_request:
+    paths:
+      - '**'
+      - '!**.md'
+      - '!docs/**'
+      - '!openspec/**'
+      - 'docs/legal/**'
   schedule:
     - cron: '0 3 * * 1'
 
