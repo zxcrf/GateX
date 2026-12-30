@@ -1,7 +1,7 @@
 # 用量双层预聚合（gatex usage rollup）
 
 > Issue: [#179](https://github.com/zxcrf/GateX/issues/179)（写入侧）· [#180](https://github.com/zxcrf/GateX/issues/180)（读路径）· 压测与结论 [#177](https://github.com/zxcrf/GateX/issues/177) · 调度基础 [#136](https://github.com/zxcrf/GateX/issues/136) / [#178](https://github.com/zxcrf/GateX/issues/178)
-> 状态：迁移 `gatex_0054`、写入引擎 `internal/gatex/usage/rollup`、两条 `gatex/jobs` 周期任务与冷启动自举已落地；运营报表三组核心读路径的三层拼接与回退开关见 §8。
+> 状态：迁移 `gatex_0054`（非 UTC 会话时区的分区自愈见 `gatex_0055`，§2.3）、写入引擎 `internal/gatex/usage/rollup`、两条 `gatex/jobs` 周期任务与冷启动自举已落地；运营报表三组核心读路径的三层拼接与回退开关见 §8。
 
 ## 1. 目标
 
@@ -34,6 +34,19 @@
 - 两表均**按月声明式分区**（3 年 = 36 分区；#177 实测 Planning Time 0.2–5.2 ms，日分区 1,095 个是 7.4–86 ms）；
 - 只保留主键 `UNIQUE` + 窄索引 `(bucket_hour)` / `(bucket_day)`；**不建** 211 MB 宽覆盖索引（#177 实测 93 天从未被选中）；
 - 每个叶子分区 `autovacuum_vacuum_scale_factor = 0.02`（无此设置时 10 轮 `DELETE+INSERT` 膨胀 10.8×）。注意：PostgreSQL 不允许在分区父表上设置存储参数（`cannot specify storage parameters for a partitioned table`），因此只能逐个叶子分区设置——迁移在预创建时设置，引擎在新建分区时同样设置。
+
+### 2.3 非 UTC 会话时区与 `gatex_0055` 自愈（#190）
+
+`gatex_0054` 预建小时分区时把无类型 `DATE` 字面量传给 `TIMESTAMPTZ` 分区键，PostgreSQL 按**会话时区**解释：部署实例为 `Asia/Shanghai`（`+08`）时，小时表的月分区比 UTC 整月边界早 8 小时，与写侧 `ensurePartitions` 的 UTC 精确边界重叠，跨月回填即报 `partition ... would overlap`。`gatex_usage_daily.bucket_day` 是 `DATE`，不受会话时区影响。
+
+`gatex_0055_fix_usage_hourly_partition_bounds.sql` 幂等自愈：
+
+- 从 `pg_get_expr(relpartbound, oid)` 的 `FROM ('...') TO ('...')` 取证；渲染始终带显式偏移，强转 `TIMESTAMPTZ` 后是绝对时刻，再与 `make_timestamptz(..., 'UTC')` / `+ INTERVAL '1 month'` 比较。全程不使用 `SET timezone`：会话时区既不参与判断，也不会被污染；
+- 无偏移分区（UTC 环境或已修复的 `+08`）直接 `RETURN`：零锁表、完全 no-op；
+- 存在偏移分区时：`SET LOCAL lock_timeout = '5s'` + `ACCESS EXCLUSIVE`，把全部偏移分区的行暂存到临时表，**先全部 DROP 再统一重建**（逐个重建会与相邻偏移分区 overlap）；目标月份 = 被 DROP 的月份 ∪ 暂存行按 UTC 实际落入的月份（`+08` 倒退 8h 落入上月、负偏移前进 5h 落入次月，对应月份可能尚不存在）。重建统一用 `'YYYY-MM-01 00:00:00+00'` 显式 UTC 字面量并设置 `autovacuum_vacuum_scale_factor = 0.02`；回灌后校验行数完全一致，不等则 `RAISE EXCEPTION` 回滚整个事务；
+- 全部在迁移运行器的默认事务内执行，不含 `CONCURRENTLY` / `VACUUM`。
+
+写侧 `internal/gatex/usage/rollup` 的 `monthStart` / `monthName` / `quoteTime` / `quoteDate` 均显式按 UTC 计算（`quoteDate` 只服务 `DATE` 分区键），不依赖进程或会话时区；`partition_repair_integration_test.go` 在真实 PG 上覆盖 `+08` 全新/已踩坑、`America/New_York` 负偏移与 UTC/已修复的 no-op 四类场景。
 
 ## 3. 写入引擎（`internal/gatex/usage/rollup`）
 
