@@ -113,7 +113,7 @@ func TestBusinessBoardOverHTTP(t *testing.T) {
 	require.Equal(t, []string{"avg_duration_ms", "context_reuse_rate", "context_reuse_share", "context_reuse_tokens",
 		"cost", "cost_per_million_tokens", "duration_sample_count", "isl", "new_input_share", "new_input_tokens",
 		"osl", "output_share", "output_tokens", "output_tps", "prompt_tokens", "requests", "total_tokens",
-		"ttft_censored", "ttft_ms", "ttft_samples"},
+		"ttft_censored", "ttft_fast_rate", "ttft_ms", "ttft_samples", "ttft_slow_rate"},
 		jsonKeys(s["totals"].(map[string]any)))
 	totals := s["totals"].(map[string]any)
 	require.EqualValues(t, 1, totals["requests"])
@@ -125,6 +125,9 @@ func TestBusinessBoardOverHTTP(t *testing.T) {
 	require.InDelta(t, 100, totals["osl"], 1e-9)
 	require.EqualValues(t, 1, totals["ttft_samples"])
 	require.InDelta(t, 300, totals["ttft_ms"], 1e-9)
+	// The single 300 ms sample is fast; no sample is slower than 3000 ms (#199).
+	require.InDelta(t, 1, totals["ttft_fast_rate"], 1e-9)
+	require.InDelta(t, 0, totals["ttft_slow_rate"], 1e-9)
 	require.InDelta(t, 100.0*1000/900, totals["output_tps"], 1e-9, "output tokens over the decode milliseconds")
 	adoption := s["adoption"].(map[string]any)
 	require.EqualValues(t, 6, adoption["total_members"], "the five members plus the root team's own administrator")
@@ -208,6 +211,14 @@ func TestBusinessBoardWindowBoundaries(t *testing.T) {
 	k.call("GET", base+"?timezone=Asia/Shanghai", k.adm, nil).into(t, &d)
 	require.Equal(t, "month", d["window"].(map[string]any)["period"])
 	require.Equal(t, "Asia/Shanghai", d["timezone"])
+	// A window with no call has no latency sample: both fast/slow rates are null
+	// (JSON null), never 0% (#199).
+	empty := d["totals"].(map[string]any)
+	require.EqualValues(t, 0, empty["ttft_samples"])
+	require.Nil(t, empty["ttft_fast_rate"])
+	require.Nil(t, empty["ttft_slow_rate"])
+	require.Nil(t, d["prev_totals"].(map[string]any)["ttft_fast_rate"])
+	require.Nil(t, d["prev_totals"].(map[string]any)["ttft_slow_rate"])
 	for _, period := range []string{"day", "year", "MONTH"} {
 		got := k.call("GET", base+"?period="+period, k.adm, nil)
 		require.Equal(t, []any{400, httpapi.ReasonInvalidRequest}, []any{got.Status, got.Reason}, period+": "+got.raw)

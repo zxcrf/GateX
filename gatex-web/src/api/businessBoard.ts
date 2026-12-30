@@ -102,6 +102,14 @@ export interface BusinessTotals {
   ttft_ms: number | null
   ttft_samples: number
   ttft_censored: number
+  /**
+   * 快响应达标率: the share of the samples whose right-censored TTFT is at or under 1000 ms
+   * (`ttft_le_1000_count / ttft_samples`); null without a sample, and while the slice predates gatex_0056
+   * and carries no bucket counter (never read as 0%).
+   */
+  ttft_fast_rate: number | null
+  /** 慢请求占比: the share of the samples slower than 3000 ms (`ttft_gt_3000_count / ttft_samples`); same null rules. */
+  ttft_slow_rate: number | null
   /** Token-weighted output rate, tokens per second of decoding. */
   output_tps: number | null
   cost_per_million_tokens: number | null
@@ -118,6 +126,8 @@ export interface BusinessPrevTotals {
   osl: number | null
   ttft_ms: number | null
   ttft_samples: number
+  ttft_fast_rate: number | null
+  ttft_slow_rate: number | null
   output_tps: number | null
   cost_per_million_tokens: number | null
 }

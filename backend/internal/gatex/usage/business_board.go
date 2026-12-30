@@ -289,7 +289,9 @@ func (w BusinessWindow) validate() error {
 // censored first-token time (the rollup's own additive ttft_sum_ms /
 // ttft_samples, so the summary and the pivot read one figure), OutputTPS the
 // token-weighted decode rate and CostPerMillionTokens the mean price of a
-// million tokens. Each is null without a sample.
+// million tokens. TTFTFastRate / TTFTSlowRate are the additive latency buckets
+// (share of samples at or under 1000 ms / over 3000 ms). Each is null without a
+// sample, and the two rates also while their slice predates gatex_0056.
 type BusinessTotals struct {
 	Requests            int64    `json:"requests"`
 	PromptTokens        int64    `json:"prompt_tokens"`
@@ -309,6 +311,8 @@ type BusinessTotals struct {
 	TTFTMs              *float64 `json:"ttft_ms"`
 	TTFTSamples         int64    `json:"ttft_samples"`
 	TTFTCensored        int64    `json:"ttft_censored"`
+	TTFTFastRate        *float64 `json:"ttft_fast_rate"`
+	TTFTSlowRate        *float64 `json:"ttft_slow_rate"`
 	OutputTPS           *float64 `json:"output_tps"`
 	CostPerMillionToken *float64 `json:"cost_per_million_tokens"`
 }
@@ -325,6 +329,8 @@ type BusinessPrevTotals struct {
 	OSL                 *float64 `json:"osl"`
 	TTFTMs              *float64 `json:"ttft_ms"`
 	TTFTSamples         int64    `json:"ttft_samples"`
+	TTFTFastRate        *float64 `json:"ttft_fast_rate"`
+	TTFTSlowRate        *float64 `json:"ttft_slow_rate"`
 	OutputTPS           *float64 `json:"output_tps"`
 	CostPerMillionToken *float64 `json:"cost_per_million_tokens"`
 }
@@ -684,6 +690,7 @@ FROM usage_logs ul` + cond
 	t.ISL, t.OSL = m.isl(), m.osl()
 	t.TTFTMs = m.ttftMs()
 	t.TTFTSamples, t.TTFTCensored = m.ttftSamples, m.ttftCensored
+	t.TTFTFastRate, t.TTFTSlowRate = m.ttftFastRate(), m.ttftSlowRate()
 	t.OutputTPS = m.outputTPS()
 	t.CostPerMillionToken = m.costPerMillionTokens()
 	t.DurationSampleCount = durCnt
@@ -749,6 +756,7 @@ FROM usage_logs ul` + cond
 	p.ISL, p.OSL = m.isl(), m.osl()
 	p.TTFTMs = m.ttftMs()
 	p.TTFTSamples = m.ttftSamples
+	p.TTFTFastRate, p.TTFTSlowRate = m.ttftFastRate(), m.ttftSlowRate()
 	p.OutputTPS = m.outputTPS()
 	p.CostPerMillionToken = m.costPerMillionTokens()
 	return nil

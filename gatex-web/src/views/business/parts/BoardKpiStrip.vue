@@ -3,8 +3,9 @@
     KPI 带 (§6.2, §6.3): five cells, or four without money — the money cell exists only while some figure of either window
     is above zero (§3.8; an internal zero-billing deployment hides it). Every cell is one figure of the contract
     (api/businessBoard.ts BusinessTotals / BusinessAdoption) and its second line names the parts it is made of: 输入 / 输出
-    / 复用率, 平均输入 ISL / 平均输出 OSL, the mean TTFT with the output throughput and the latency sample count behind
-    it, the staffed members behind the penetration, the price per million and the daily cost. There is no 单次均耗: the contract dropped it. The 环比 wording
+    / 复用率, 平均输入 ISL / 平均输出 OSL, the mean TTFT with the output throughput, the latency sample count behind it
+    and the fast/slow TTFT buckets (their 环比 in percentage points), the staffed members behind the penetration, the
+    price per million and the daily cost. There is no 单次均耗: the contract dropped it. The 环比 wording
     is 同期 while the period still runs; a figure the server could not divide is `—`, never 0%.
   -->
   <section v-if="error" class="rounded-lg border border-border bg-surface p-4" data-test="kpi-error">
@@ -49,8 +50,10 @@
       >
         <template #hint>
           <span class="block whitespace-nowrap">{{ t('businessBoard.kpi.tps') }} {{ tpsText(data.totals.output_tps) }}</span>
+          <span class="block whitespace-nowrap" data-test="kpi-experience-sla">{{ t('businessBoard.kpi.fastRate') }} {{ ratioText(data.totals.ttft_fast_rate) }} · {{ t('businessBoard.kpi.slowRate') }} {{ ratioText(data.totals.ttft_slow_rate) }}</span>
           <span class="block whitespace-nowrap" data-test="kpi-experience-samples">{{ t('businessBoard.kpi.samples', { n: formatNumber(data.totals.ttft_samples) }) }}</span>
           <span v-if="experienceCompare.text" :class="['mt-1 block', experienceCompare.cls]" data-test="kpi-experience-compare">{{ experienceCompare.text }}</span>
+          <span v-if="slaCompare.text" :class="['block', slaCompare.cls]" data-test="kpi-experience-sla-compare">{{ slaCompare.text }}</span>
         </template>
       </GxStatCard>
 
@@ -78,7 +81,7 @@ import { useI18n } from 'vue-i18n'
 import type { BusinessSummary } from '@/api/businessBoard'
 import { GxAlert, GxButton, GxEmpty, GxSkeleton, GxStatCard } from '@/components/base'
 import { formatCompact, formatHitRate, formatMoney, formatNumber } from '@/components/house'
-import { DASH, compareLabel, compareOf, hasCost, msText, perMillionText, tokenText, tpsText } from '../businessBoardState'
+import { DASH, compareLabel, compareOf, hasCost, msText, perMillionText, ratioText, tokenText, tpsText } from '../businessBoardState'
 
 const props = defineProps<{
   data: BusinessSummary | null
@@ -136,5 +139,26 @@ const experienceCompare = computed(() => {
   const delta = Math.round(now - prev)
   const text = `${label} ${delta > 0 ? '+' : ''}${delta} ms（${delta <= 0 ? t('businessBoard.kpi.faster') : t('businessBoard.kpi.slower')}）`
   return { text, cls: delta <= 0 ? 'text-success-600' : 'text-danger-500' }
+})
+
+/**
+ * 达标率与慢占比的环比 is a difference in percentage points, `较上月同期 快响应 +3.1pt · 慢请求 −1.2pt`; a window without a
+ * sample on either side is `—`. Green when the net move is better (more fast, fewer slow).
+ */
+const slaCompare = computed(() => {
+  const w = props.data?.window
+  if (!w) return { text: '', cls: '' }
+  const label = compareLabel(w.period, w.is_partial)
+  const now = props.data?.totals
+  const prev = props.data?.prev_totals
+  if (!now || !prev || now.ttft_fast_rate == null || prev.ttft_fast_rate == null || now.ttft_slow_rate == null || prev.ttft_slow_rate == null) {
+    return { text: t('businessBoard.kpi.slaCompare', { label, fast: DASH, slow: DASH }), cls: 'text-fg-muted' }
+  }
+  const fast = Math.round((now.ttft_fast_rate - prev.ttft_fast_rate) * 1000) / 10
+  const slow = Math.round((now.ttft_slow_rate - prev.ttft_slow_rate) * 1000) / 10
+  const pt = (v: number) => `${v > 0 ? '+' : ''}${v.toFixed(1)}pt`
+  const text = t('businessBoard.kpi.slaCompare', { label, fast: pt(fast), slow: pt(slow) })
+  const net = fast - slow
+  return { text, cls: net === 0 ? 'text-fg-muted' : net > 0 ? 'text-success-600' : 'text-danger-500' }
 })
 </script>

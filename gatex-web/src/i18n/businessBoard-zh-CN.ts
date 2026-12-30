@@ -61,6 +61,7 @@ export default {
     resume: '继续轮播',
     total: '总量与形态：累计 {tokens} Token（输入 {input} / 输出 {output}），输入复用率 {reuse}，调用 {calls} 次，平均输入 ISL {isl}、平均输出 OSL {osl}（{compare}）。',
     experience: '体验健康：流式 TTFT 均值 {ttft}，Token 加权输出吞吐 {tps}，共 {samples} 个延迟样本。',
+    sla: '延迟达标率：快响应（TTFT ≤ 1000 ms）{fast}，慢请求（TTFT > 3000 ms）{slow}（{compare}）。',
     adoption: '组织活跃：在编活跃 {active} / {total} 人（渗透率 {penetration}），覆盖 {teams} 个部门，单日峰值 {peak} 人。',
     cost: '成本与单效：本期费用 {cost}，每百万 Token 均价 {perMillion}，日均 {daily}。'
   },
@@ -88,7 +89,12 @@ export default {
     dailyAverage: '日均',
     faster: '更快',
     slower: '更慢',
-    samples: '{n} 个延迟样本'
+    samples: '{n} 个延迟样本',
+    fastRate: '快响应达标率',
+    slowRate: '慢请求占比',
+    fastRateShort: '快响应',
+    slowRateShort: '慢请求',
+    slaCompare: '{label} 快响应 {fast} · 慢请求 {slow}',
   },
 
   empty: { panel: '当前范围与周期内暂无调用记录' },

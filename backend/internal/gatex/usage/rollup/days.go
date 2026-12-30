@@ -10,7 +10,7 @@ import (
 const dayKeyColumns = "bucket_day, user_id, api_key_id, model, task_macro"
 
 // dayUpsertSQL compresses [dayStart, dayEnd) of the hourly table into the daily
-// table in one differential statement: the same 16 sums over the hour rows, the
+// table in one differential statement: the same 18 sums over the hour rows, the
 // same upsert-with-IS-DISTINCT-FROM, the deletion of the day keys the hourly
 // table no longer has, and one coverage row per Asia/Shanghai day (empty days
 // included). The caller holds the hour-class locks of the UTC days the range
@@ -40,6 +40,8 @@ WITH agg AS (
          ` + sumOfHourly("ttft_sum_ms") + `,
          ` + sumOfHourly("ttft_samples") + `,
          ` + sumOfHourly("ttft_censored") + `,
+         ` + sumOfHourly("ttft_le_1000_count") + `,
+         ` + sumOfHourly("ttft_gt_3000_count") + `,
          ` + sumOfHourly("duration_sum_ms") + `,
          ` + sumOfHourly("duration_samples") + `
     FROM ` + hourlyTable + ` h

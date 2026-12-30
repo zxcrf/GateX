@@ -68,6 +68,8 @@ const TOTALS: BusinessTotals = {
   ttft_ms: 845,
   ttft_samples: 980,
   ttft_censored: 3,
+  ttft_fast_rate: 0.612,
+  ttft_slow_rate: 0.041,
   output_tps: 54.2,
   cost_per_million_tokens: 1.77
 }
@@ -81,6 +83,8 @@ const PREV_TOTALS: BusinessPrevTotals = {
   osl: 510_000,
   ttft_ms: 900,
   ttft_samples: 800,
+  ttft_fast_rate: 0.58,
+  ttft_slow_rate: 0.058,
   output_tps: 50.1,
   cost_per_million_tokens: 1.77
 }
@@ -334,6 +338,11 @@ describe('运营报表 · 5 格 KPI 与进行中周期 (§8.2-1)', () => {
     expect(qoe).not.toContain('P50')
     expect(qoe).not.toContain('P90')
     expect(text('[data-test=kpi-experience]')).toContain('较上月同期 -55 ms（更快）')
+    // …and the fast/slow TTFT buckets with their 环比 in percentage points (a share moves in points, not percent)
+    const sla = text('[data-test=kpi-experience-sla]')
+    expect(sla).toContain('快响应达标率 61.2%')
+    expect(sla).toContain('慢请求占比 4.1%')
+    expect(text('[data-test=kpi-experience-sla-compare]')).toContain('较上月同期 快响应 +3.2pt · 慢请求 -1.7pt')
 
     // 4) the organisation cell: penetration over the staffed members
     const org = text('[data-test=kpi-penetration]')
@@ -554,8 +563,8 @@ describe('运营报表 · 整板无流量 (§6.3)', () => {
   it('零流量的窗口：KPI 显示 0 与 —，趋势与透视共用一句空态，而在编部门仍可列出', async () => {
     api.summary.mockResolvedValue(
       summaryOf({
-        totals: { requests: 0, total_tokens: 0, prompt_tokens: 0, output_tokens: 0, context_reuse_rate: null, isl: null, osl: null, ttft_ms: null, output_tps: null, ttft_samples: 0 },
-        prev: { requests: 0, total_tokens: 0 },
+        totals: { requests: 0, total_tokens: 0, prompt_tokens: 0, output_tokens: 0, context_reuse_rate: null, isl: null, osl: null, ttft_ms: null, output_tps: null, ttft_samples: 0, ttft_fast_rate: null, ttft_slow_rate: null },
+        prev: { requests: 0, total_tokens: 0, ttft_fast_rate: null, ttft_slow_rate: null },
         adoption: { active_members: 0, total_members: 12, penetration: 0, covered_teams: 0 }
       })
     )
@@ -564,6 +573,10 @@ describe('运营报表 · 整板无流量 (§6.3)', () => {
     await mount()
     await waitFor(() => !!$('[data-test=kpi-tokens]'))
     expect(text('[data-test=kpi-tokens]')).toContain('复用率 —')
+    // No latency sample: the fast/slow line and its 环比 are `—`, never 0%.
+    expect(text('[data-test=kpi-experience-sla]')).toContain('快响应达标率 —')
+    expect(text('[data-test=kpi-experience-sla]')).toContain('慢请求占比 —')
+    expect(text('[data-test=kpi-experience-sla-compare]')).toContain('快响应 — · 慢请求 —')
     expect(text('[data-test=trend-tokens]')).toContain('当前范围与周期内暂无调用记录')
     expect(text('[data-test=pivot-zero-note]')).toContain('暂无调用记录')
   })
