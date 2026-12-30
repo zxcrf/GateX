@@ -13,6 +13,8 @@ package usage
 //	isl                  = prompt_tokens / requests with usage
 //	osl                  = output_tokens / requests with usage
 //	ttft                 = censoredTTFT (right-censored lower bound)
+//	ttft_fast_rate       = ttft_le_1000_count / ttft_samples (share of TTFT <= 1000 ms)
+//	ttft_slow_rate       = ttft_gt_3000_count / ttft_samples (share of TTFT > 3000 ms)
 //	output_tps           = output_tokens * 1000 / decode milliseconds (latencySample)
 //	cost_per_million     = actual cost * 1e6 / total_tokens
 //
@@ -29,8 +31,9 @@ const (
 // order businessMetrics.dest scans them: requests, the four token kinds, cost,
 // the usage samples (the ISL/OSL denominator), the decode sample (output tokens
 // and decode milliseconds over latencySample rows), the censored TTFT sum and
-// sample count, and the censored ones. A variable, not a constant: latencySample
-// is one (dashboard.go builds it with fmt).
+// sample count, the censored ones, and the two latency-bucket counters of the
+// fast/slow rates. A variable, not a constant: latencySample is one
+// (dashboard.go builds it with fmt).
 var businessMetricSumCols = `COUNT(*),
        COALESCE(SUM(ul.input_tokens), 0),
        COALESCE(SUM(ul.cache_creation_tokens), 0),
@@ -42,7 +45,9 @@ var businessMetricSumCols = `COUNT(*),
        COALESCE(SUM((ul.duration_ms - ul.first_token_ms)::bigint) FILTER (WHERE ` + latencySample + `), 0),
        COALESCE(SUM(` + censoredTTFT + `), 0),
        COUNT(` + censoredTTFT + `),
-       COUNT(*) FILTER (WHERE ` + ttftCensoredRow + `)`
+       COUNT(*) FILTER (WHERE ` + ttftCensoredRow + `),
+       COUNT(*) FILTER (WHERE (` + censoredTTFT + `) <= 1000),
+       COUNT(*) FILTER (WHERE (` + censoredTTFT + `) > 3000)`
 
 // businessMetrics are the additive primitives of one row group and the figures
 // derived from them. Every field is summed; the methods divide the sums, so a
@@ -61,6 +66,11 @@ type businessMetrics struct {
 	ttftSumMs     float64
 	ttftSamples   int64
 	ttftCensored  int64
+	// ttftFast / ttftSlow are the two latency-bucket counts (<= 1000 ms and
+	// > 3000 ms of the same censored TTFT), the numerators of the fast/slow
+	// rates over ttftSamples.
+	ttftFast int64
+	ttftSlow int64
 }
 
 // dest is the scan destination of businessMetricSumCols, in its order.
@@ -69,6 +79,7 @@ func (m *businessMetrics) dest() []any {
 		&m.requests, &m.input, &m.cacheCreation, &m.cacheRead, &m.output, &m.cost,
 		&m.usageRequests, &m.decodeTokens, &m.decodeMs,
 		&m.ttftSumMs, &m.ttftSamples, &m.ttftCensored,
+		&m.ttftFast, &m.ttftSlow,
 	}
 }
 
@@ -87,6 +98,8 @@ func (m *businessMetrics) add(o businessMetrics) {
 	m.ttftSumMs += o.ttftSumMs
 	m.ttftSamples += o.ttftSamples
 	m.ttftCensored += o.ttftCensored
+	m.ttftFast += o.ttftFast
+	m.ttftSlow += o.ttftSlow
 }
 
 // promptTokens is the whole input.
@@ -117,6 +130,25 @@ func (m businessMetrics) ttftMs() *float64 {
 	}
 	v := m.ttftSumMs / float64(m.ttftSamples)
 	return &v
+}
+
+// ttftFastRate is the share of the TTFT samples that came within 1000 ms. It is
+// null without a sample, and also when the row group carries a sample count but
+// neither bucket counter: a slice written before gatex_0056 has not been
+// backfilled, and reading that as 0% would invent a regression. A window whose
+// every sample happens to fall in (1000, 3000] therefore reads null too — the
+// same "unknown rather than 0%" choice, stated in #199's compatibility note.
+func (m businessMetrics) ttftFastRate() *float64 { return m.ttftBucketRate(m.ttftFast) }
+
+// ttftSlowRate is the share of the TTFT samples slower than 3000 ms, with the
+// same null rules as ttftFastRate.
+func (m businessMetrics) ttftSlowRate() *float64 { return m.ttftBucketRate(m.ttftSlow) }
+
+func (m businessMetrics) ttftBucketRate(n int64) *float64 {
+	if m.ttftSamples <= 0 || m.ttftFast+m.ttftSlow == 0 {
+		return nil
+	}
+	return businessRatio(n, m.ttftSamples)
 }
 
 // outputTPS is the token-weighted output rate: output tokens per second of

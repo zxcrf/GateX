@@ -10,7 +10,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/usage"
 )
 
-// rawAggregateExprs are the source expressions of the 16 columns over
+// rawAggregateExprs are the source expressions of the 18 columns over
 // usage_logs (aliased ul), joined to gatex_response_ids (aliased x) for the
 // task macro. They reuse the report's own predicates (usage.Rollup*) so the
 // summary can never define a token, a latency sample or a cost differently from
@@ -35,6 +35,8 @@ var rawAggregateExprs = `COUNT(*) AS requests,
   COALESCE(SUM(` + usage.RollupCensoredTTFT + `), 0) AS ttft_sum_ms,
   COUNT(` + usage.RollupCensoredTTFT + `) AS ttft_samples,
   COUNT(*) FILTER (WHERE ` + usage.RollupTTFTCensoredRow + `) AS ttft_censored,
+  COUNT(*) FILTER (WHERE (` + usage.RollupCensoredTTFT + `) <= 1000) AS ttft_le_1000_count,
+  COUNT(*) FILTER (WHERE (` + usage.RollupCensoredTTFT + `) > 3000) AS ttft_gt_3000_count,
   COALESCE(SUM(ul.duration_ms::bigint) FILTER (WHERE ul.duration_ms > 0), 0) AS duration_sum_ms,
   COUNT(*) FILTER (WHERE ul.duration_ms > 0) AS duration_samples`
 

@@ -62,6 +62,7 @@ FROM src` + cond
 	t.ISL, t.OSL = m.isl(), m.osl()
 	t.TTFTMs = m.ttftMs()
 	t.TTFTSamples, t.TTFTCensored = m.ttftSamples, m.ttftCensored
+	t.TTFTFastRate, t.TTFTSlowRate = m.ttftFastRate(), m.ttftSlowRate()
 	t.OutputTPS = m.outputTPS()
 	t.CostPerMillionToken = m.costPerMillionTokens()
 	t.DurationSampleCount = durCnt
@@ -130,6 +131,7 @@ FROM src` + cond
 	p.ISL, p.OSL = m.isl(), m.osl()
 	p.TTFTMs = m.ttftMs()
 	p.TTFTSamples = m.ttftSamples
+	p.TTFTFastRate, p.TTFTSlowRate = m.ttftFastRate(), m.ttftSlowRate()
 	p.OutputTPS = m.outputTPS()
 	p.CostPerMillionToken = m.costPerMillionTokens()
 	return true, nil
