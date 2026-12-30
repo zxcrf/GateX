@@ -21,7 +21,7 @@ import (
 // boardWindowKeys are the window fields every answer carries.
 var boardWindowKeys = []string{
 	"effective_end", "elapsed_days", "end", "is_partial", "period",
-	"prev_effective_end", "prev_end", "prev_start", "start",
+	"prev_effective_end", "prev_end", "prev_start", "rollup_only", "start",
 }
 
 // boardAccount is the upstream account the board's usage rows are billed to.

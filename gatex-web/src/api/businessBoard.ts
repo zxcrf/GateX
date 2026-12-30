@@ -58,6 +58,12 @@ export interface BusinessWindow {
   is_partial: boolean
   /** The natural days from `start` to the snapshot, today included; the divisor of 日均. */
   elapsed_days: number
+  /**
+   * The figures come from the hourly/daily summaries only (#197): `effective_end` is the Event-Time Watermark (an
+   * exact hour), so the page says 每小时更新 · 截止至 …. An empty window (`effective_end` at `start`) is a running
+   * period whose first hour has no summary yet — a legal empty state, not an error.
+   */
+  rollup_only?: boolean
 }
 
 /**

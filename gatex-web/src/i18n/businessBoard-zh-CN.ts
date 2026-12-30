@@ -19,7 +19,22 @@ export default {
   /** 环比: 同期 while the period still runs, the whole one before it once it has ended. */
   compare: { monthPartial: '较上月同期', month: '较上月', weekPartial: '较上周同期', week: '较上周', custom: '较上期' },
 
-  window: { range: '{start} 至 {end}', partial: '进行中，已过 {days} 天', complete: '完整周期', snapshot: '快照 {at}', shortRange: '{start} ~ {end}', shortPartial: '已过 {days} 天' },
+  window: {
+    range: '{start} 至 {end}',
+    partial: '进行中，已过 {days} 天',
+    complete: '完整周期',
+    snapshot: '快照 {at}',
+    shortRange: '{start} ~ {end}',
+    shortPartial: '已过 {days} 天',
+    /** 运营报表按整点汇总出数 (#197)：窗口终点是已闭合的小时水位，不是当前时刻。 */
+    watermark: '每小时更新 · 截止至 {at}',
+    /** 工具条上的紧凑胶囊：只到整点，完整日期在水位 span 的 tooltip 里（1280 宽不折行）。 */
+    watermarkShort: '每小时更新 · {at}',
+    /** A running period whose first hour has no summary yet: a legal empty state, never a 400. */
+    emptyHour: '本周期首小时汇总生成中，汇总完成后将按小时更新。',
+    since: '{start} 起',
+    sinceShort: '{start} 起'
+  },
 
   actions: {
     refresh: '刷新',

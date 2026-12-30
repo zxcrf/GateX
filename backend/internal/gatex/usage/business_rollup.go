@@ -3,31 +3,38 @@ package usage
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 )
 
-// The read path of the two-layer usage rollup (#180, docs/gatex/design/usage-rollup.md).
+// The read path of the two-layer usage rollup (#180/#197,
+// docs/gatex/design/usage-rollup.md).
 //
 // The write side (#179, internal/gatex/usage/rollup) keeps two additive summaries
-// of usage_logs and a coverage watermark per completed slice. This file turns a
-// requested window into a contiguous, non-overlapping chain of read segments,
-// each read from the coldest layer that provably covers it:
+// of usage_logs and a coverage watermark per completed slice. The operations
+// report reads these summaries only (rollup-only mode, #197): a window is cut at
+// its Event-Time Watermark — the end of the contiguous complete-hour prefix of
+// the window, capped at the newest hour whose rows had time to land — and the
+// segments of that prefix are read from the coldest layer that covers them:
 //
 //	day    gatex_usage_daily    a complete Asia/Shanghai day before today
 //	hour   gatex_usage_hourly   a closed UTC hour whose end is at least
 //	                            businessRollupWindowDelay in the past
-//	raw    usage_logs           everything else: the open hour and its delay, a
-//	                            missing or partial slice, an inner hole after a
-//	                            restart, and any window the summaries cannot
-//	                            bucket exactly (see businessWholeHourZone)
 //
-// The planner only trusts coverage rows with status 'complete'. A missing row or
-// a 'partial' one is a hole: the segment falls back one layer at a time, daily to
-// hourly to raw, so a figure never drops to zero while a slice is still being
-// backfilled. The tables are the migration's (gatex_0054); they are mirrored here
-// rather than imported because the rollup package already imports this one for
-// the shared predicates, and importing it back would be a cycle.
+// usage_logs is never read: a missing or partial slice is a hole and simply has
+// no segment (the gap UI of #198 is what tells the reader), and a window the
+// summaries cannot bucket exactly (a half-hour zone, an unaligned range) is
+// ErrRollupWindowUnsupported rather than a silent scan of the raw table.
+//
+// The tables are the migration's (gatex_0054); they are mirrored here rather than
+// imported because the rollup package already imports this one for the shared
+// predicates, and importing it back would be a cycle.
+
+// ErrRollupWindowUnsupported: rollup-only mode cannot bucket this window exactly
+// (a half-hour time zone, or a range that does not start/end on a UTC hour), and
+// it refuses to fall back to usage_logs.
+var ErrRollupWindowUnsupported = errors.New("gatex usage: the rollup summaries cannot bucket this window exactly")
 
 const (
 	// businessRollupWindowDelay is how long after an hour closes its rows are
@@ -61,8 +68,7 @@ var businessShanghai = func() *time.Location {
 type businessTier int
 
 const (
-	businessTierRaw businessTier = iota
-	businessTierHourly
+	businessTierHourly businessTier = iota
 	businessTierDaily
 )
 
@@ -122,74 +128,52 @@ func businessWholeHourZone(loc *time.Location, start, end time.Time) bool {
 	return true
 }
 
-// planBusinessSegments cuts [start, end) into contiguous segments, coldest layer
-// first, merging adjacent segments of the same layer. now is the clock that says
-// which hours have settled; allowDaily is false for the reads that need an hour
-// grain (the activity hour histogram), and for those only hourly and raw are
-// planned.
+// planBusinessSegments cuts the covered prefix of [start, end) into contiguous
+// segments, coldest layer first, merging adjacent segments of the same layer.
+// now is the clock that says which hours have settled; allowDaily is false for
+// the reads that need an hour grain (the activity hour histogram).
 //
-// The invariants are the acceptance criteria of #180: segments are non-empty,
-// non-overlapping, cover [start, end) exactly, and each is a whole slice of its
-// layer (a UTC hour or a Shanghai day) except the raw ones, which may be the
-// unaligned prefix, the partial last hour and the tail after the settled hour.
-func planBusinessSegments(start, end, now time.Time, loc *time.Location, allowDaily bool, cov businessCoverage) []businessSegment {
+// Rollup-only (#197): every segment is a whole slice of a summary layer (a UTC
+// hour or an Asia/Shanghai day); a missing or partial slice yields no segment at
+// all, so a window is exactly as complete as its watermark. A window whose
+// bounds are not UTC hours, or whose zone has a half-hour offset, cannot be
+// bucketed by the summaries and is ErrRollupWindowUnsupported.
+func planBusinessSegments(start, end, now time.Time, loc *time.Location, allowDaily bool, cov businessCoverage) ([]businessSegment, error) {
 	if !end.After(start) {
-		return nil
+		return nil, nil
+	}
+	if !start.Equal(businessHourFloor(start)) || !end.Equal(businessHourFloor(end)) ||
+		!businessWholeHourZone(loc, start, end) {
+		return nil, ErrRollupWindowUnsupported
 	}
 	shanghai := loc != nil && loc.String() == businessShanghaiZoneName
-	wholeHour := businessWholeHourZone(loc, start, end)
 
-	// Only hours that closed at least the window delay ago are trusted from the
-	// summaries; the open hour and its delay are always raw.
-	settled := businessHourFloor(now.Add(-businessRollupWindowDelay))
-	cut := end
-	if settled.Before(cut) {
-		cut = settled
+	// The newest hour whose rows had time to land; a caller outside the watermark
+	// path (a finished window read straight from its bounds) is still held here.
+	if settled := businessHourFloor(now.Add(-businessRollupWindowDelay)); settled.Before(end) {
+		end = settled
 	}
-	if cut.Before(start) {
-		cut = start
+	if !end.After(start) {
+		return nil, nil
 	}
 
 	var segs []businessSegment
-	pos := start
-	// The unaligned prefix up to the next UTC hour is raw: an hour slice must
-	// start on its boundary.
-	if floor := businessHourFloor(pos); !pos.Equal(floor) {
-		next := floor.Add(time.Hour)
-		if next.After(cut) {
-			next = cut
-		}
-		if next.After(pos) {
-			segs = append(segs, businessSegment{businessTierRaw, pos, next})
-			pos = next
-		}
-	}
-	for pos.Before(cut) {
+	for pos := start; pos.Before(end); {
 		if shanghai && allowDaily && businessIsShanghaiMidnight(pos) {
 			dayEnd := pos.AddDate(0, 0, 1)
-			if !dayEnd.After(cut) && cov.dailyComplete(pos) {
+			if !dayEnd.After(end) && cov.dailyComplete(pos) {
 				segs = append(segs, businessSegment{businessTierDaily, pos, dayEnd})
 				pos = dayEnd
 				continue
 			}
 		}
 		hourEnd := pos.Add(time.Hour)
-		if wholeHour && !hourEnd.After(cut) && cov.hourlyComplete(pos) {
+		if cov.hourlyComplete(pos) {
 			segs = append(segs, businessSegment{businessTierHourly, pos, hourEnd})
-			pos = hourEnd
-			continue
 		}
-		step := hourEnd
-		if step.After(cut) {
-			step = cut
-		}
-		segs = append(segs, businessSegment{businessTierRaw, pos, step})
-		pos = step
+		pos = hourEnd
 	}
-	if pos.Before(end) {
-		segs = append(segs, businessSegment{businessTierRaw, pos, end})
-	}
-	return mergeBusinessSegments(segs)
+	return mergeBusinessSegments(segs), nil
 }
 
 // mergeBusinessSegments joins adjacent segments of the same layer and drops any
@@ -207,23 +191,6 @@ func mergeBusinessSegments(segs []businessSegment) []businessSegment {
 		out = append(out, s)
 	}
 	return out
-}
-
-// businessSegmentsHaveRollup reports whether any segment is read from a summary.
-// When none is, the caller keeps its existing raw query: no coverage, no rollup
-// and the switched-off deployment all take the untouched path.
-func businessSegmentsHaveRollup(segs []businessSegment) bool {
-	// A pathological alternation (a hole every other hour) would build a huge
-	// UNION ALL for no gain; fall back to the single raw query instead.
-	if len(segs) > 200 {
-		return false
-	}
-	for _, s := range segs {
-		if s.tier != businessTierRaw {
-			return true
-		}
-	}
-	return false
 }
 
 // readBusinessCoverage reads the complete slices of [start, end) in the read
@@ -271,5 +238,42 @@ func (s *Service) businessPlanSegments(ctx context.Context, tx *sql.Tx, start, e
 	if err != nil {
 		return nil, err
 	}
-	return planBusinessSegments(start, end, s.now(), loc, allowDaily, cov), nil
+	return planBusinessSegments(start, end, s.now(), loc, allowDaily, cov)
+}
+
+// RollupWatermark is the Event-Time Watermark of rollup-only mode (#197): the end
+// of the contiguous prefix of complete hours from start, capped at the newest
+// hour whose rows had time to land. The first missing or partial hour stops it,
+// so the report never shows a window whose summaries have a hole in it; a period
+// whose first hour has not closed yet yields start itself (the empty state).
+//
+// The hourly writer writes a coverage row for every hour (zero traffic
+// included), so a mid-window hole is a real stall, not an empty slice. Gaps are
+// marked separately (#198); this function only decides where the read stops.
+func (s *Service) RollupWatermark(ctx context.Context, start, now time.Time) (time.Time, error) {
+	from := businessHourFloor(start)
+	settled := businessHourFloor(now.Add(-businessRollupWindowDelay))
+	if !settled.After(from) {
+		return start, nil
+	}
+	var firstHole sql.NullTime
+	err := s.readTx(ctx, DashboardQueryTimeout, func(ctx context.Context, tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx, `SELECT MIN(h.bucket_start)
+  FROM generate_series($1::timestamptz, $2::timestamptz - INTERVAL '1 hour', INTERVAL '1 hour') AS h(bucket_start)
+ WHERE NOT EXISTS (
+         SELECT 1 FROM `+businessRollupCoverageTable+` c
+          WHERE c.granularity = 'hour' AND c.status = 'complete' AND c.bucket_start = h.bucket_start)`,
+			from, settled).Scan(&firstHole)
+	})
+	if err != nil {
+		return time.Time{}, fmt.Errorf("gatex usage: read rollup watermark: %w", err)
+	}
+	watermark := settled
+	if firstHole.Valid {
+		watermark = firstHole.Time
+	}
+	if watermark.Before(start) {
+		return start, nil
+	}
+	return watermark, nil
 }

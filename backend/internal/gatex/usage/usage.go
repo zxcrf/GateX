@@ -82,6 +82,11 @@ func (s *Service) SetUsageRollupEnabled(on bool) { s.rollupRead.Store(on) }
 // usageRollupEnabled reports whether the report reads may use the rollup.
 func (s *Service) usageRollupEnabled() bool { return s.rollupRead.Load() }
 
+// RollupOnly reports whether the operations report reads the rollup summaries
+// only (#197): usage_logs is never scanned, and a running period is cut at the
+// Event-Time Watermark. Off is the untouched raw usage_logs path of #180.
+func (s *Service) RollupOnly() bool { return s.usageRollupEnabled() }
+
 // New builds a Service whose request and token counts are read from the
 // store's database.
 func New(st *store.Store, src BatchStatsSource) *Service {

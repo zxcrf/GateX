@@ -45,13 +45,24 @@ const (
 	businessPeriodMonth  = usage.PivotPeriodMonth
 	businessPeriodWeek   = usage.PivotPeriodWeek
 	businessPeriodCustom = usage.PivotPeriodCustom
+
+	// businessCacheTTL is how long a board answer is reused. The window is cut at
+	// the hourly Event-Time Watermark, so its cache key only changes when a new
+	// hour rolls up; a longer lifetime keeps that hour warm without ever serving
+	// a window other than the key's own.
+	businessCacheTTL = 5 * time.Minute
 )
 
 // businessWindow reads the window of a board read and the stretch it is compared
 // with: period (month by default, never day), the date that period holds, or
 // start_time/end_time for a custom window, in timezone. The calendar bounds are
 // computed here, the cut of a running period in usage.BusinessWindowOf.
-func businessWindow(c *gin.Context) (usage.BusinessWindow, bool) {
+//
+// When the rollup read is on (#197) the running period is cut at the Event-Time
+// Watermark instead (usage.CutBusinessRollupWindow), so every figure comes from
+// the summaries and the cut stays on the hour: the window — and its cache key —
+// changes once per rollup, not once per minute.
+func (a *API) businessWindow(c *gin.Context) (usage.BusinessWindow, bool) {
 	loc, ok := strictLocation(c)
 	if !ok {
 		return usage.BusinessWindow{}, false
@@ -95,10 +106,24 @@ func businessWindow(c *gin.Context) (usage.BusinessWindow, bool) {
 		}
 		w = calendar
 	}
-	bw, err := usage.BusinessWindowOf(w.Period, w.Start, w.End, w.PrevStart, w.PrevEnd, time.Now(), loc)
+	now := time.Now()
+	bw, err := usage.BusinessWindowOf(w.Period, w.Start, w.End, w.PrevStart, w.PrevEnd, now, loc)
 	if err != nil {
 		fail(c, err, nil)
 		return usage.BusinessWindow{}, false
+	}
+	if a.d.Usage.RollupOnly() {
+		// Only a running period needs the watermark: a finished one already ends
+		// on a closed slice and keeps its bounds.
+		var watermark time.Time
+		if bw.IsPartial {
+			watermark, err = a.d.Usage.RollupWatermark(c.Request.Context(), bw.Start, now)
+			if err != nil {
+				fail(c, err, nil)
+				return usage.BusinessWindow{}, false
+			}
+		}
+		bw = usage.CutBusinessRollupWindow(bw, watermark)
 	}
 	return bw, true
 }
@@ -147,21 +172,21 @@ func teamBusinessScope(c *gin.Context) (usage.BusinessScope, bool) {
 }
 
 func (a *API) businessSummary(c *gin.Context) {
-	w, ok := businessWindow(c)
+	w, ok := a.businessWindow(c)
 	if !ok {
 		return
 	}
-	a.dashboardServe(c, businessCacheKey("summary", w), func(ctx context.Context) (any, error) {
+	a.dashboardServeTTL(c, businessCacheKey("summary", w), businessCacheTTL, func(ctx context.Context) (any, error) {
 		return a.d.Usage.BusinessSummary(ctx, usage.BusinessScope{Platform: true}, w)
 	})
 }
 
 func (a *API) businessActivity(c *gin.Context) {
-	w, ok := businessWindow(c)
+	w, ok := a.businessWindow(c)
 	if !ok {
 		return
 	}
-	a.dashboardServe(c, businessCacheKey("activity", w), func(ctx context.Context) (any, error) {
+	a.dashboardServeTTL(c, businessCacheKey("activity", w), businessCacheTTL, func(ctx context.Context) (any, error) {
 		return a.d.Usage.BusinessActivity(ctx, usage.BusinessScope{Platform: true}, w)
 	})
 }
@@ -171,7 +196,7 @@ func (a *API) teamBusinessSummary(c *gin.Context) {
 	if !ok {
 		return
 	}
-	w, ok := businessWindow(c)
+	w, ok := a.businessWindow(c)
 	if !ok {
 		return
 	}
@@ -180,7 +205,7 @@ func (a *API) teamBusinessSummary(c *gin.Context) {
 		return
 	}
 	key := businessCacheKey("team-summary", w, sc.TeamID, sc.Subtree, sc.Platform)
-	a.dashboardServe(c, key, func(ctx context.Context) (any, error) {
+	a.dashboardServeTTL(c, key, businessCacheTTL, func(ctx context.Context) (any, error) {
 		return a.d.Usage.BusinessSummary(ctx, sc, w)
 	})
 }
@@ -190,7 +215,7 @@ func (a *API) teamBusinessActivity(c *gin.Context) {
 	if !ok {
 		return
 	}
-	w, ok := businessWindow(c)
+	w, ok := a.businessWindow(c)
 	if !ok {
 		return
 	}
@@ -199,7 +224,7 @@ func (a *API) teamBusinessActivity(c *gin.Context) {
 		return
 	}
 	key := businessCacheKey("team-activity", w, sc.TeamID, sc.Subtree, sc.Platform)
-	a.dashboardServe(c, key, func(ctx context.Context) (any, error) {
+	a.dashboardServeTTL(c, key, businessCacheTTL, func(ctx context.Context) (any, error) {
 		return a.d.Usage.BusinessActivity(ctx, sc, w)
 	})
 }
@@ -291,7 +316,7 @@ func businessPivotCacheExtra(q usage.BusinessPivotQuery) []any {
 // hierarchy and parent filters, applying the request's own sort, keyword and
 // limit to it.
 func (a *API) businessPivotServe(c *gin.Context, key string, q usage.BusinessPivotQuery, load func(ctx context.Context) (*usage.BusinessPivotSnapshot, error)) {
-	v, hit, err := a.dash.get(key, func() (any, error) {
+	v, hit, err := a.dash.getTTL(key, businessCacheTTL, func() (any, error) {
 		return load(context.WithoutCancel(c.Request.Context()))
 	})
 	if err != nil {
@@ -314,7 +339,7 @@ func (a *API) businessPivotServe(c *gin.Context, key string, q usage.BusinessPiv
 // businessPivot is GET /admin/dashboard/business/pivot: one level of the
 // platform's multi-level tree pivot.
 func (a *API) businessPivot(c *gin.Context) {
-	w, ok := businessWindow(c)
+	w, ok := a.businessWindow(c)
 	if !ok {
 		return
 	}
@@ -336,7 +361,7 @@ func (a *API) teamBusinessPivot(c *gin.Context) {
 	if !ok {
 		return
 	}
-	w, ok := businessWindow(c)
+	w, ok := a.businessWindow(c)
 	if !ok {
 		return
 	}
@@ -390,7 +415,7 @@ func (a *API) businessPivotExportServe(c *gin.Context, sc usage.BusinessScope, w
 // businessPivotExport is GET /admin/dashboard/business/pivot/export: the whole
 // platform's flat rows as one .zip.
 func (a *API) businessPivotExport(c *gin.Context) {
-	w, ok := businessWindow(c)
+	w, ok := a.businessWindow(c)
 	if !ok {
 		return
 	}
@@ -409,7 +434,7 @@ func (a *API) teamBusinessPivotExport(c *gin.Context) {
 	if !ok {
 		return
 	}
-	w, ok := businessWindow(c)
+	w, ok := a.businessWindow(c)
 	if !ok {
 		return
 	}

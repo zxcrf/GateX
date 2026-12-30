@@ -18,6 +18,7 @@ import {
   compareOf,
   customWindowIssue,
   dailyAverage,
+  firstHourEmpty,
   hasCost,
   msText,
   perMillionText,
@@ -26,6 +27,7 @@ import {
   scopeOf,
   tokenText,
   tpsText,
+  watermarkText,
   windowParams,
   writeBoardState,
   zoneDay,
@@ -318,5 +320,28 @@ describe('运营报表 · 速览只写事实 (§8.2-9)', () => {
     expect(briefingLines({ summary: empty })).toEqual(['当前范围与周期内暂无调用记录。'])
     const lines = briefingLines({ summary: SUMMARY })
     expect(lines[2]).toContain(`单日峰值 ${DASH}`)
+  })
+})
+
+describe('rollup-only 水位与首小时空窗 (#197)', () => {
+  it('states the closed-hour watermark on the window\'s own clock', () => {
+    const partial = { ...SUMMARY.window, rollup_only: true, is_partial: true, effective_end: '2026-10-16T10:00:00+08:00' }
+    expect(watermarkText(partial, 'Asia/Shanghai')).toBe('10-16 10:00')
+    // The zone of the window decides the wall clock, never the browser's.
+    expect(watermarkText(partial, 'UTC')).toBe('10-16 02:00')
+    // A finished period has no cut to state.
+    expect(watermarkText({ ...partial, is_partial: false }, 'Asia/Shanghai')).toBe('')
+    // Not a rollup window: nothing is claimed.
+    expect(watermarkText({ ...partial, rollup_only: false }, 'Asia/Shanghai')).toBe('')
+    expect(watermarkText(null, 'Asia/Shanghai')).toBe('')
+  })
+
+  it('treats a running period whose first hour has no summary as a legal empty window', () => {
+    const empty = { ...SUMMARY.window, rollup_only: true, is_partial: true, effective_end: SUMMARY.window.start }
+    expect(firstHourEmpty(empty)).toBe(true)
+    expect(firstHourEmpty({ ...empty, effective_end: '2026-10-16T10:00:00+08:00' })).toBe(false)
+    expect(firstHourEmpty({ ...empty, is_partial: false })).toBe(false)
+    expect(firstHourEmpty({ ...empty, rollup_only: false })).toBe(false)
+    expect(firstHourEmpty(null)).toBe(false)
   })
 })

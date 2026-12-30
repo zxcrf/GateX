@@ -190,7 +190,7 @@ func businessExportWrite(ctx context.Context, tx *sql.Tx, bs *businessScope, w B
 		if segs, err = s.businessPlanSegments(ctx, tx, w.Start, w.effectiveEnd(), w.Location(), true); err != nil {
 			return err
 		}
-		useRollup = businessSegmentsHaveRollup(segs)
+		useRollup = true
 	}
 
 	has := func(dim string) bool {
@@ -323,7 +323,7 @@ func businessExportWrite(ctx context.Context, tx *sql.Tx, bs *businessScope, w B
 func businessExportUserIDs(ctx context.Context, tx *sql.Tx, bs *businessScope, scopeUserIDs []int64, w BusinessWindow, segs []businessSegment, useRollup bool) ([]int64, error) {
 	if useRollup {
 		a := &sqlArgs{}
-		with := businessSrcCTE(a, segs, w.Location(), false)
+		with := businessSrcCTE(a, segs, w.Location())
 		cond := businessWhere(bs.srcUsageCond(a, scopeUserIDs))
 		return businessExportScanIDs(ctx, tx, with+`SELECT DISTINCT src.user_id FROM src`+cond, a.args)
 	}
@@ -336,7 +336,7 @@ func businessExportUserIDs(ctx context.Context, tx *sql.Tx, bs *businessScope, s
 func businessExportKeyIDs(ctx context.Context, tx *sql.Tx, bs *businessScope, scopeUserIDs []int64, w BusinessWindow, segs []businessSegment, useRollup bool) ([]int64, error) {
 	if useRollup {
 		a := &sqlArgs{}
-		with := businessSrcCTE(a, segs, w.Location(), false)
+		with := businessSrcCTE(a, segs, w.Location())
 		conds := []string{`src.api_key_id > 0`}
 		if c := bs.srcUsageCond(a, scopeUserIDs); c != "" {
 			conds = append(conds, c)
@@ -397,7 +397,7 @@ func businessExportDeptLabels(teams []businessTeam, root *businessTeam) (map[str
 func businessExportBilled(ctx context.Context, tx *sql.Tx, bs *businessScope, scopeUserIDs []int64, w BusinessWindow, day string, segs []businessSegment, useRollup bool) (bool, error) {
 	if useRollup {
 		a := &sqlArgs{}
-		with := businessSrcCTE(a, segs, w.Location(), false)
+		with := businessSrcCTE(a, segs, w.Location())
 		var conds []string
 		if c := bs.srcUsageCond(a, scopeUserIDs); c != "" {
 			conds = append(conds, c)
@@ -525,7 +525,7 @@ func businessExportQuerySrc(bs *businessScope, scopeUserIDs []int64, w BusinessW
 		return false
 	}
 	a := &sqlArgs{}
-	with := businessSrcCTE(a, segs, w.Location(), has(BusinessPivotDimTaskCategory))
+	with := businessSrcCTE(a, segs, w.Location())
 
 	selects := make([]string, 0, len(q.Dims)+2)
 	for _, dim := range q.Dims {

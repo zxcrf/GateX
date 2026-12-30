@@ -461,7 +461,7 @@ func TestBusinessBoardJSONContract(t *testing.T) {
 	w := usage.BusinessWindow{Loc: loc}
 
 	require.Equal(t, []string{"effective_end", "elapsed_days", "end", "is_partial", "period", "prev_effective_end",
-		"prev_end", "prev_start", "start"}, keys(w))
+		"prev_end", "prev_start", "rollup_only", "start"}, keys(w))
 	require.Equal(t, []string{"adoption", "prev_totals", "snapshot_at", "timezone", "totals", "window"},
 		keys(usage.BusinessSummaryResult{}))
 	require.Equal(t, []string{"avg_duration_ms", "context_reuse_rate", "context_reuse_share", "context_reuse_tokens",
