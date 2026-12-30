@@ -76,23 +76,7 @@ func newBizOrgEnv(t *testing.T) *bizOrgEnv {
 
 	// member creates one native gateway user, its member row, and its key.
 	member := func(email string, teamID int64, key string) (int64, *domain.Member, int64) {
-		u := &domain.User{Email: email, PasswordHash: "h"}
-		var native, keyID int64
-		var m *domain.Member
-		require.NoError(t, st.WithTx(ctx, func(ctx context.Context) error {
-			if err := st.CreateUser(ctx, u); err != nil {
-				return err
-			}
-			if err := db.QueryRow(`INSERT INTO gatex_gateway_users (email, password_hash) VALUES ($1,'h') RETURNING id`, email).Scan(&native); err != nil {
-				return err
-			}
-			m = &domain.Member{TeamID: teamID, GatexUserID: u.ID, NativeUserID: native, Role: domain.RoleTeamMember}
-			if err := st.CreateMember(ctx, m); err != nil {
-				return err
-			}
-			return db.QueryRow(`INSERT INTO api_keys (user_id, key, name) VALUES ($1,$2,$3) RETURNING id`, native, key, email).Scan(&keyID)
-		}))
-		return native, m, keyID
+		return e.addMember(t, email, teamID, key)
 	}
 	e.alice, e.aliceMember, e.keyA = member("alice@x.co", a.ID, "sk-alice-abcdefghijklmnopqrstuvwxyz")
 	e.bob, e.bobMember, e.keyB = member("bob@x.co", b.ID, "sk-bob-abcdefghijklmnopqrstuvwxyz")
@@ -145,6 +129,29 @@ VALUES ($1,$2,$3,$4,10,1,0.5,0.5,600,100,true,$5)`, r.user, r.key, acc, r.model,
 	e.from, e.to = h0, h0.Add(2*time.Hour)
 	e.mount(Scope{})
 	return e
+}
+
+// addMember creates one native gateway user, its member row and its key.
+func (e *bizOrgEnv) addMember(t *testing.T, email string, teamID int64, key string) (int64, *domain.Member, int64) {
+	t.Helper()
+	ctx := context.Background()
+	u := &domain.User{Email: email, PasswordHash: "h"}
+	var native, keyID int64
+	var m *domain.Member
+	require.NoError(t, e.st.WithTx(ctx, func(ctx context.Context) error {
+		if err := e.st.CreateUser(ctx, u); err != nil {
+			return err
+		}
+		if err := e.db.QueryRow(`INSERT INTO gatex_gateway_users (email, password_hash) VALUES ($1,'h') RETURNING id`, email).Scan(&native); err != nil {
+			return err
+		}
+		m = &domain.Member{TeamID: teamID, GatexUserID: u.ID, NativeUserID: native, Role: domain.RoleTeamMember}
+		if err := e.st.CreateMember(ctx, m); err != nil {
+			return err
+		}
+		return e.db.QueryRow(`INSERT INTO api_keys (user_id, key, name) VALUES ($1,$2,$3) RETURNING id`, native, key, email).Scan(&keyID)
+	}))
+	return native, m, keyID
 }
 
 // mount rebuilds the API over the same service and routes the two scopes: the
@@ -398,6 +405,43 @@ func TestBusinessOrgFacetsMaskedAndRollupOnly(t *testing.T) {
 	require.Equal(t, facets["users"], again["users"])
 	require.Equal(t, facets["api_keys"], again["api_keys"])
 	require.Equal(t, facets["depts"], again["depts"])
+}
+
+// A member of a grandchild team is offered under the direct child team the
+// board shows it beneath: the facet value is that department's id, and picking
+// it carries every account of the parent's subtree (#201).
+func TestBusinessOrgFacetDeptOfGrandchildMember(t *testing.T) {
+	e := newBizOrgEnv(t)
+	ctx := context.Background()
+
+	grand, err := e.st.CreateChildTeam(ctx, e.aID, "a1", "AI Platform")
+	require.NoError(t, err)
+	gina, _, keyG := e.addMember(t, "gina@x.co", grand.ID, "sk-gina-abcdefghijklmnopqrstuvwxyz")
+
+	var acc int64
+	require.NoError(t, e.db.QueryRow(`SELECT id FROM accounts LIMIT 1`).Scan(&acc))
+	_, err = e.db.Exec(`INSERT INTO usage_logs (user_id, api_key_id, account_id, model, input_tokens, output_tokens,
+  actual_cost, total_cost, duration_ms, first_token_ms, stream, created_at)
+VALUES ($1,$2,$3,'m-a',10,1,0.5,0.5,600,100,true,$4)`, gina, keyG, acc, e.from.Add(20*time.Minute))
+	require.NoError(t, err)
+	engine := rollup.New(e.db.DB, rollup.Options{Now: time.Now})
+	_, err = engine.RebuildHours(ctx, e.from, e.to)
+	require.NoError(t, err)
+
+	e.asPlatform(t)
+	facets := decodeSuccess(t, e.get(t, "/x/facets", e.query(t)))
+	var value string
+	for _, it := range facets["depts"].([]any) {
+		o := it.(map[string]any)
+		if o["label"] == "AI Core" {
+			value = o["value"].(string)
+		}
+	}
+	require.Equal(t, strconv.FormatInt(e.aID, 10), value,
+		"a grandchild member is offered under the direct child team, never its own id")
+	require.NotEqual(t, strconv.FormatInt(grand.ID, 10), value)
+	// Picking it carries the whole parent subtree: alice, the admin and gina.
+	require.EqualValues(t, 4, e.orgRequests(t, "/x", "&dept_ids="+value))
 }
 
 // The export path reads the tree for a dept slicer even when dept is not a row

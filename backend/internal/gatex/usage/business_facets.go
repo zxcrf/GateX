@@ -192,7 +192,7 @@ func businessDeptFacets(ctx context.Context, tx *sql.Tx, bs *businessScope, memb
 	if root == nil {
 		return out, nil
 	}
-	names, codes := businessExportDeptLabels(teams, root)
+	names, codes, ids := businessExportDeptBuckets(teams, root)
 	listed := make(map[int64]*businessMember, len(memberList))
 	for _, m := range memberList {
 		if m.listed {
@@ -212,9 +212,13 @@ func businessDeptFacets(ctx context.Context, tx *sql.Tx, bs *businessScope, memb
 			continue
 		}
 		seen[bucket] = true
-		opt := BusinessFacetOption{Value: strconv.FormatInt(m.teamID, 10), Label: names[bucket], Sub: codes[bucket]}
+		opt := BusinessFacetOption{Label: names[bucket], Sub: codes[bucket]}
 		if bucket == root.Path {
 			opt.Value = businessPivotPickSelf
+		} else {
+			// The pick is the bucket's own team: a member of a grandchild team
+			// still picks the direct child the board shows it under (#201).
+			opt.Value = strconv.FormatInt(ids[bucket], 10)
 		}
 		if opt.Label == "" {
 			opt.Label = opt.Value

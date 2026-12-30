@@ -456,6 +456,20 @@ describe('多维运营透视 · 六个筛选器 (issue 200 / 201)', () => {
     expect(wrapper.emitted('slicers')).toBeUndefined()
   })
 
+  it('面板搜索也匹配副行：邮箱 / 掩码 Key / 部门编码 (issue 201)', async () => {
+    const users = Array.from({ length: 10 }, (_, i) => ({ value: String(i + 1), label: `成员${i}`, sub: `user-${i}@x.co` }))
+    mountTree({ facets: { ...FACETS, users } })
+    await flushPromises()
+    slicerTrigger('用户').click()
+    await flushPromises()
+    expect($$('[data-test=pivot-slicer-panel] [data-test=pivot-slicer-option]').length).toBe(10)
+    const box = $('[data-test=pivot-slicer-filter]') as HTMLInputElement
+    box.value = 'user-3@x.co'
+    box.dispatchEvent(new Event('input'))
+    await flushPromises()
+    expect($$('[data-test=pivot-slicer-panel] [data-test=pivot-slicer-option]').map((i) => i.getAttribute('data-value'))).toEqual(['4'])
+  })
+
   it('业务分类的选项读 tasktag 的中文 macro，日期按页面给的顺序列出', async () => {
     mountTree({ facets: FACETS, dayOptions: ['2026-12-29', '2026-12-28'] })
     await flushPromises()

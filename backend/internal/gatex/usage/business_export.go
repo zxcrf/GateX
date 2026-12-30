@@ -385,18 +385,25 @@ func businessExportScanIDs(ctx context.Context, tx *sql.Tx, query string, args [
 // that names it (the bucket's root team, which is the first of its subtree in
 // depth order).
 func businessExportDeptLabels(teams []businessTeam, root *businessTeam) (map[string]string, map[string]string) {
-	names, codes := map[string]string{}, map[string]string{}
+	names, codes, _ := businessExportDeptBuckets(teams, root)
+	return names, codes
+}
+
+// businessExportDeptBuckets is businessExportDeptLabels plus the id of the team
+// that names each bucket, so a picker offers the department it shows.
+func businessExportDeptBuckets(teams []businessTeam, root *businessTeam) (map[string]string, map[string]string, map[string]int64) {
+	names, codes, ids := map[string]string{}, map[string]string{}, map[string]int64{}
 	if root == nil {
-		return names, codes
+		return names, codes, ids
 	}
 	for i := range teams {
 		bucket := businessDeptBucket(root.Path, teams[i].Path)
 		if _, ok := names[bucket]; ok {
 			continue
 		}
-		names[bucket], codes[bucket] = teams[i].Name, teams[i].Code
+		names[bucket], codes[bucket], ids[bucket] = teams[i].Name, teams[i].Code, teams[i].ID
 	}
-	return names, codes
+	return names, codes, ids
 }
 
 // businessExportBilled reports whether the window carries any cost, so a

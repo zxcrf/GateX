@@ -69,7 +69,7 @@ const filter = ref('')
 const shown = computed(() => {
   const q = filter.value.trim().toLowerCase()
   if (!q) return props.options
-  return props.options.filter((o) => o.label.toLowerCase().includes(q) || o.value.toLowerCase().includes(q))
+  return props.options.filter((o) => o.label.toLowerCase().includes(q) || o.value.toLowerCase().includes(q) || (o.sub ?? '').toLowerCase().includes(q))
 })
 
 /** The next selection in the order the options are listed; a value the panel does not offer keeps its own place after them. */
