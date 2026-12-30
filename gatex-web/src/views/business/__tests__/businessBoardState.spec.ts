@@ -66,8 +66,6 @@ const SUMMARY: BusinessSummary = {
     isl: 45_321,
     osl: 3_066,
     ttft_ms: 812,
-    ttft_p50_ms: 780,
-    ttft_p90_ms: 1920,
     ttft_samples: 144100,
     ttft_censored: 512,
     output_tps: 54.2,
@@ -82,8 +80,6 @@ const SUMMARY: BusinessSummary = {
     isl: 44_000,
     osl: 3_100,
     ttft_ms: 900,
-    ttft_p50_ms: 845,
-    ttft_p90_ms: 2100,
     ttft_samples: 117_000,
     output_tps: 50.1,
     cost_per_million_tokens: 1.77
@@ -280,7 +276,7 @@ describe('运营报表 · 速览只写事实 (§8.2-9)', () => {
     const lines = briefingLines({ summary: SUMMARY, activity: ACTIVITY })
     expect(lines).toEqual([
       '总量与形态：累计 7B Token（输入 6.6B / 输出 446.5M），输入复用率 52.7%，调用 145,639 次，平均输入 ISL 45.3K、平均输出 OSL 3.1K（较上月 +23.5%）。',
-      '体验健康：流式 TTFT P50 780 ms（P90 1.92 s），Token 加权输出吞吐 54.2 tok/s，共 144,100 个延迟样本。',
+      '体验健康：流式 TTFT 均值 812 ms，Token 加权输出吞吐 54.2 tok/s，共 144,100 个延迟样本。',
       '组织活跃：在编活跃 111 / 163 人（渗透率 68.1%），覆盖 15 个部门，单日峰值 38 人。',
       '成本与单效：本期费用 ¥12450.32，每百万 Token 均价 ¥1.77/M，日均 ¥415.01。'
     ])
@@ -304,14 +300,14 @@ describe('运营报表 · 速览只写事实 (§8.2-9)', () => {
   it('shows — for every figure it cannot compute, never 0%', () => {
     const nothing = {
       ...SUMMARY,
-      totals: { ...SUMMARY.totals, context_reuse_rate: null, isl: null, osl: null, ttft_p50_ms: null, ttft_p90_ms: null, output_tps: null },
-      prev_totals: { ...SUMMARY.prev_totals, requests: 0, total_tokens: 0, cost: 0, isl: null, osl: null, ttft_p50_ms: null, ttft_p90_ms: null, output_tps: null },
+      totals: { ...SUMMARY.totals, context_reuse_rate: null, isl: null, osl: null, ttft_ms: null, output_tps: null },
+      prev_totals: { ...SUMMARY.prev_totals, requests: 0, total_tokens: 0, cost: 0, isl: null, osl: null, ttft_ms: null, output_tps: null },
       adoption: { ...SUMMARY.adoption, active_members: 0, total_members: 0, penetration: null }
     }
     const lines = briefingLines({ summary: nothing, activity: ACTIVITY })
     expect(lines[0]).toContain('较上月 —')
     expect(lines[0]).toContain(`平均输入 ISL ${DASH}`)
-    expect(lines[1]).toContain(`TTFT P50 ${DASH}`)
+    expect(lines[1]).toContain(`TTFT 均值 ${DASH}`)
     expect(lines[1]).toContain(`吞吐 ${DASH}`)
     expect(lines[2]).toContain(`渗透率 ${DASH}`)
     expect(lines[2]).not.toContain('0%')

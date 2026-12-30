@@ -44,15 +44,6 @@ var businessMetricSumCols = `COUNT(*),
        COUNT(` + censoredTTFT + `),
        COUNT(*) FILTER (WHERE ` + ttftCensoredRow + `)`
 
-// businessTTFTPercentileCols are the P50, P90 and the mean of the censored TTFT
-// samples, in that order. They are read only where a grouped percentile is
-// affordable (one row of the summary, one day of the activity series): a
-// percentile over many groups sorts every sample, which the pivot avoids by
-// reporting the additive mean (businessPivot's ttft_ms).
-const businessTTFTPercentileCols = `percentile_cont(0.50) WITHIN GROUP (ORDER BY ` + censoredTTFT + `) FILTER (WHERE ` + ttftSample + `),
-       percentile_cont(0.90) WITHIN GROUP (ORDER BY ` + censoredTTFT + `) FILTER (WHERE ` + ttftSample + `),
-       AVG(` + censoredTTFT + `) FILTER (WHERE ` + ttftSample + `)`
-
 // businessMetrics are the additive primitives of one row group and the figures
 // derived from them. Every field is summed; the methods divide the sums, so a
 // group's figures and its parent's stay consistent.

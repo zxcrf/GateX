@@ -65,8 +65,6 @@ const TOTALS: BusinessTotals = {
   isl: 6_531_620,
   osl: 446_500,
   ttft_ms: 845,
-  ttft_p50_ms: 780,
-  ttft_p90_ms: 1920,
   ttft_samples: 980,
   ttft_censored: 3,
   output_tps: 54.2,
@@ -81,8 +79,6 @@ const PREV_TOTALS: BusinessPrevTotals = {
   isl: 6_625_000,
   osl: 510_000,
   ttft_ms: 900,
-  ttft_p50_ms: 845,
-  ttft_p90_ms: 2100,
   ttft_samples: 800,
   output_tps: 50.1,
   cost_per_million_tokens: 1.77
@@ -328,12 +324,15 @@ describe('运营报表 · 5 格 KPI 与进行中周期 (§8.2-1)', () => {
     expect(calls).not.toContain('单次均耗')
     expect(text('[data-test=kpi-calls-compare]')).toContain('较上月同期')
 
-    // 3) the model experience cell: P50 / P90 / throughput, and a 更快 / 更慢 delta of the P50
+    // 3) the model experience cell: the mean TTFT as the figure, the output throughput and the latency samples under it,
+    // and a 更快 / 更慢 delta of the mean (a difference, not a rate)
     const qoe = text('[data-test=kpi-experience]')
-    expect(qoe).toContain('780 ms')
-    expect(qoe).toContain('1.92 s')
+    expect(qoe).toContain('845 ms')
     expect(qoe).toContain('54.2 tok/s')
-    expect(text('[data-test=kpi-experience-compare]')).toContain('更快')
+    expect(qoe).toContain('980 个延迟样本')
+    expect(qoe).not.toContain('P50')
+    expect(qoe).not.toContain('P90')
+    expect(text('[data-test=kpi-experience]')).toContain('较上月同期 -55 ms（更快）')
 
     // 4) the organisation cell: penetration over the staffed members
     const org = text('[data-test=kpi-penetration]')
@@ -554,7 +553,7 @@ describe('运营报表 · 整板无流量 (§6.3)', () => {
   it('零流量的窗口：KPI 显示 0 与 —，趋势与透视共用一句空态，而在编部门仍可列出', async () => {
     api.summary.mockResolvedValue(
       summaryOf({
-        totals: { requests: 0, total_tokens: 0, prompt_tokens: 0, output_tokens: 0, context_reuse_rate: null, isl: null, osl: null, ttft_p50_ms: null, ttft_p90_ms: null, output_tps: null, ttft_samples: 0 },
+        totals: { requests: 0, total_tokens: 0, prompt_tokens: 0, output_tokens: 0, context_reuse_rate: null, isl: null, osl: null, ttft_ms: null, output_tps: null, ttft_samples: 0 },
         prev: { requests: 0, total_tokens: 0 },
         adoption: { active_members: 0, total_members: 12, penetration: 0, covered_teams: 0 }
       })

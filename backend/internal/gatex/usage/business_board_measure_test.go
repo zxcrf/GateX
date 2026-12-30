@@ -265,11 +265,17 @@ GROUP BY ul.user_id`
   COUNT(*) FILTER (WHERE `+tokenOf+` BETWEEN 10001 AND 50000), COUNT(*) FILTER (WHERE `+tokenOf+` > 50000), COUNT(*) FILTER (WHERE `+tokenOf+` = 0)
 FROM usage_logs ul WHERE ul.created_at >= $1 AND ul.created_at < $2
 GROUP BY GROUPING SETS ((ul.model), (ul.user_id), (ul.api_key_id))`, wStart, now)
-		explain("platform-activity-buckets-93d", `SELECT date_trunc('hour', ul.created_at AT TIME ZONE $3), COUNT(*), `+tokenSum+`, `+costSum+`
+		explain("platform-activity-buckets-93d", `SELECT date_trunc('hour', ul.created_at AT TIME ZONE $3), COUNT(*), `+tokenSum+`, `+costSum+`,
+  COALESCE(SUM(`+censoredTTFTSQL+`), 0), COUNT(`+censoredTTFTSQL+`),
+  COALESCE(SUM(ul.output_tokens) FILTER (WHERE `+latencySampleSQL+`), 0),
+  COALESCE(SUM((ul.duration_ms - ul.first_token_ms)::bigint) FILTER (WHERE `+latencySampleSQL+`), 0)
 FROM usage_logs ul WHERE ul.created_at >= $1 AND ul.created_at < $2
 GROUP BY 1`, wStart, now, "UTC")
 		explain("platform-activity-users-93d", platformActivityUsers, wStart, now, "UTC", startDate)
-		explain("team120-activity-buckets-93d", `SELECT date_trunc('hour', ul.created_at AT TIME ZONE $3), COUNT(*), `+tokenSum+`, `+costSum+`
+		explain("team120-activity-buckets-93d", `SELECT date_trunc('hour', ul.created_at AT TIME ZONE $3), COUNT(*), `+tokenSum+`, `+costSum+`,
+  COALESCE(SUM(`+censoredTTFTSQL+`), 0), COUNT(`+censoredTTFTSQL+`),
+  COALESCE(SUM(ul.output_tokens) FILTER (WHERE `+latencySampleSQL+`), 0),
+  COALESCE(SUM((ul.duration_ms - ul.first_token_ms)::bigint) FILTER (WHERE `+latencySampleSQL+`), 0)
 FROM usage_logs ul WHERE ul.created_at >= $1 AND ul.created_at < $2 AND ul.user_id = ANY($4::bigint[])
 GROUP BY 1`, wStart, now, "UTC", pq.Array(alphaNatives))
 		explain("team120-activity-users-93d", `SELECT ul.user_id, `+mask0+`, `+mask1+`
@@ -303,25 +309,17 @@ FROM usage_logs ul WHERE ul.created_at >= $1 AND ul.created_at < $2 AND ul.user_
 GROUP BY 1, 2`, wStart, now, pq.Array(alphaNatives))
 
 		// The operations report (#167): the summary's plain aggregate with the
-		// censored TTFT P50/P90, its GROUPING SETS pass over accounts and keys, the
-		// activity's day-level percentile, and the task category's left join. The
-		// pivot keeps AVG(censoredTTFT) and the token-weighted rate (#166), so it
-		// stays one HashAggregate.
+		// censored TTFT mean and the duration pair (no percentile whatsoever), its
+		// GROUPING SETS pass over accounts and keys, the activity's hour buckets
+		// carrying the day's TTFT mean and decode atoms, and the task category's
+		// left join. The pivot reports the same additive mean (#196).
 		explain("platform-summary-93d", `SELECT `+pivotSums+`,
-  percentile_cont(0.50) WITHIN GROUP (ORDER BY `+censoredTTFTSQL+`) FILTER (WHERE (`+censoredTTFTSQL+`) IS NOT NULL),
-  percentile_cont(0.90) WITHIN GROUP (ORDER BY `+censoredTTFTSQL+`) FILTER (WHERE (`+censoredTTFTSQL+`) IS NOT NULL),
-  AVG(`+censoredTTFTSQL+`) FILTER (WHERE (`+censoredTTFTSQL+`) IS NOT NULL)
+  COALESCE(SUM(ul.duration_ms::bigint) FILTER (WHERE ul.duration_ms > 0), 0),
+  COUNT(*) FILTER (WHERE ul.duration_ms > 0)
 FROM usage_logs ul WHERE ul.created_at >= $1 AND ul.created_at < $2`, wStart, now)
 		explain("platform-summary-groups-93d", `SELECT GROUPING(ul.user_id), ul.user_id, COALESCE(ul.api_key_id, 0)
 FROM usage_logs ul WHERE ul.created_at >= $1 AND ul.created_at < $2
 GROUP BY GROUPING SETS ((ul.user_id), (ul.api_key_id))`, wStart, now)
-		explain("platform-activity-experience-93d", `SELECT ((ul.created_at AT TIME ZONE $3)::date)::text,
-  percentile_cont(0.50) WITHIN GROUP (ORDER BY `+censoredTTFTSQL+`) FILTER (WHERE (`+censoredTTFTSQL+`) IS NOT NULL),
-  COUNT(`+censoredTTFTSQL+`),
-  COALESCE(SUM(ul.output_tokens) FILTER (WHERE `+latencySampleSQL+`), 0),
-  COALESCE(SUM((ul.duration_ms - ul.first_token_ms)::bigint) FILTER (WHERE `+latencySampleSQL+`), 0)
-FROM usage_logs ul WHERE ul.created_at >= $1 AND ul.created_at < $2
-GROUP BY 1`, wStart, now, "UTC")
 		explain("platform-pivot-task-category-93d", `SELECT COALESCE(x.task_macro, 'unlabelled'), ul.user_id, `+pivotSums+`
 FROM usage_logs ul`+taskJoin+`
 WHERE ul.created_at >= $1 AND ul.created_at < $2

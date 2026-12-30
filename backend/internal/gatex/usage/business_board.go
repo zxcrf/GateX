@@ -238,10 +238,11 @@ func (w BusinessWindow) validate() error {
 //
 // The experience and shape figures are the shared semantics of
 // business_metrics.go: PromptTokens is the whole input, ISL/OSL are the mean
-// prompt and output tokens of the requests that reported usage, TTFTMs/P50/P90
-// the censored first-token time (#166: the summary can afford the percentiles),
-// OutputTPS the token-weighted decode rate and CostPerMillionTokens the mean
-// price of a million tokens. Each is null without a sample.
+// prompt and output tokens of the requests that reported usage, TTFTMs the mean
+// censored first-token time (the rollup's own additive ttft_sum_ms /
+// ttft_samples, so the summary and the pivot read one figure), OutputTPS the
+// token-weighted decode rate and CostPerMillionTokens the mean price of a
+// million tokens. Each is null without a sample.
 type BusinessTotals struct {
 	Requests            int64    `json:"requests"`
 	PromptTokens        int64    `json:"prompt_tokens"`
@@ -259,8 +260,6 @@ type BusinessTotals struct {
 	ISL                 *float64 `json:"isl"`
 	OSL                 *float64 `json:"osl"`
 	TTFTMs              *float64 `json:"ttft_ms"`
-	TTFTP50Ms           *float64 `json:"ttft_p50_ms"`
-	TTFTP90Ms           *float64 `json:"ttft_p90_ms"`
 	TTFTSamples         int64    `json:"ttft_samples"`
 	TTFTCensored        int64    `json:"ttft_censored"`
 	OutputTPS           *float64 `json:"output_tps"`
@@ -278,8 +277,6 @@ type BusinessPrevTotals struct {
 	ISL                 *float64 `json:"isl"`
 	OSL                 *float64 `json:"osl"`
 	TTFTMs              *float64 `json:"ttft_ms"`
-	TTFTP50Ms           *float64 `json:"ttft_p50_ms"`
-	TTFTP90Ms           *float64 `json:"ttft_p90_ms"`
 	TTFTSamples         int64    `json:"ttft_samples"`
 	OutputTPS           *float64 `json:"output_tps"`
 	CostPerMillionToken *float64 `json:"cost_per_million_tokens"`
@@ -312,9 +309,9 @@ type BusinessSummaryResult struct {
 }
 
 // BusinessDaily is one natural day of the window in the caller's zone. TTFTMs is
-// the P50 of the day's censored first-token time (#166: the activity series can
-// afford a percentile per day, the pivot cannot), TTFTSamples its sample count
-// and OutputTPS the day's token-weighted decode rate.
+// the mean censored first-token time of the day (the same additive mean as the
+// summary and the pivot, so no percentile ever sorts a day's samples), TTFTSamples
+// its sample count and OutputTPS the day's token-weighted decode rate.
 type BusinessDaily struct {
 	Date         string   `json:"date"`
 	Requests     int64    `json:"requests"`
@@ -609,9 +606,8 @@ func (t *BusinessTotals) finish() {
 }
 
 // businessSummaryCurrent reads the current window's totals (the shared additive
-// primitives and the censored TTFT's P50/P90 and mean, #166) in one plain
-// aggregate, then the active accounts and keys in one GROUPING SETS scan (zero
-// COUNT(DISTINCT) sorts).
+// primitives, the censored TTFT mean included) in one plain aggregate, then the
+// active accounts and keys in one GROUPING SETS scan (zero COUNT(DISTINCT) sorts).
 func businessSummaryCurrent(ctx context.Context, tx *sql.Tx, bs *businessScope, scopeUserIDs []int64, w BusinessWindow, res *BusinessSummaryResult, s *Service) (map[int64]struct{}, []int64, error) {
 	if used, users, keys, err := businessSummaryCurrentRollup(ctx, tx, bs, scopeUserIDs, w, res, s); used || err != nil {
 		return users, keys, err
@@ -621,15 +617,13 @@ func businessSummaryCurrent(ctx context.Context, tx *sql.Tx, bs *businessScope, 
 	// The duration figures stay on the summary (the pivot never reads them), so
 	// they are appended here rather than in the shared metric columns.
 	query := `SELECT ` + businessMetricSumCols + `,
-       ` + businessTTFTPercentileCols + `,
        COALESCE(SUM(ul.duration_ms::bigint) FILTER (WHERE ul.duration_ms > 0), 0),
        COUNT(*) FILTER (WHERE ul.duration_ms > 0)
 FROM usage_logs ul` + cond
 	var m businessMetrics
-	var p50, p90, avg *float64
 	var durSum, durCnt int64
 	if err := tx.QueryRowContext(ctx, query, a.args...).Scan(
-		append(m.dest(), &p50, &p90, &avg, &durSum, &durCnt)...); err != nil {
+		append(m.dest(), &durSum, &durCnt)...); err != nil {
 		return nil, nil, err
 	}
 	t := &res.Totals
@@ -641,7 +635,7 @@ FROM usage_logs ul` + cond
 	t.TotalTokens = m.totalTokens()
 	t.Cost = m.cost
 	t.ISL, t.OSL = m.isl(), m.osl()
-	t.TTFTMs, t.TTFTP50Ms, t.TTFTP90Ms = avg, p50, p90
+	t.TTFTMs = m.ttftMs()
 	t.TTFTSamples, t.TTFTCensored = m.ttftSamples, m.ttftCensored
 	t.OutputTPS = m.outputTPS()
 	t.CostPerMillionToken = m.costPerMillionTokens()
@@ -693,13 +687,10 @@ func businessSummaryPrevTotals(ctx context.Context, tx *sql.Tx, bs *businessScop
 	}
 	a := newSQLArgs(w.PrevStart, w.prevEffectiveEnd())
 	cond := businessWhere(businessWindowCond, bs.usageCondFor(a.param, scopeUserIDs))
-	query := `SELECT ` + businessMetricSumCols + `,
-       ` + businessTTFTPercentileCols + `
+	query := `SELECT ` + businessMetricSumCols + `
 FROM usage_logs ul` + cond
 	var m businessMetrics
-	var p50, p90, avg *float64
-	if err := tx.QueryRowContext(ctx, query, a.args...).Scan(
-		append(m.dest(), &p50, &p90, &avg)...); err != nil {
+	if err := tx.QueryRowContext(ctx, query, a.args...).Scan(m.dest()...); err != nil {
 		return err
 	}
 	p := &res.PrevTotals
@@ -709,7 +700,7 @@ FROM usage_logs ul` + cond
 	p.TotalTokens = m.totalTokens()
 	p.Cost = m.cost
 	p.ISL, p.OSL = m.isl(), m.osl()
-	p.TTFTMs, p.TTFTP50Ms, p.TTFTP90Ms = avg, p50, p90
+	p.TTFTMs = m.ttftMs()
 	p.TTFTSamples = m.ttftSamples
 	p.OutputTPS = m.outputTPS()
 	p.CostPerMillionToken = m.costPerMillionTokens()
@@ -796,14 +787,62 @@ func (s *Service) BusinessActivity(ctx context.Context, sc BusinessScope, w Busi
 	return res, nil
 }
 
+// businessActivityBucket folds one local hour of the window into the daily
+// series, the weekday and hour distributions, and the day's additive experience
+// sums (so a day's TTFT mean and decode rate never need a second scan).
+type businessActivityBucket struct {
+	res    *BusinessActivityResult
+	byDate map[string]*BusinessDaily
+	acc    map[string]*businessMetrics
+}
+
+// newBusinessActivityBucket returns a folder over the daily series in byDate.
+func newBusinessActivityBucket(res *BusinessActivityResult, byDate map[string]*BusinessDaily) *businessActivityBucket {
+	return &businessActivityBucket{res: res, byDate: byDate, acc: map[string]*businessMetrics{}}
+}
+
+// add folds one hour bucket: its totals, its experience atoms, and its share of
+// the weekday and hour figures.
+func (b *businessActivityBucket) add(ts time.Time, requests, totalTokens int64, cost float64, promptTokens, outTokens int64, e businessMetrics) {
+	key := ts.Format("2006-01-02")
+	d := b.byDate[key]
+	if d == nil {
+		d = &BusinessDaily{Date: key}
+		b.byDate[key] = d
+	}
+	d.Requests += requests
+	d.TotalTokens += totalTokens
+	d.Cost += cost
+	d.PromptTokens += promptTokens
+	d.OutputTokens += outTokens
+	acc := b.acc[key]
+	if acc == nil {
+		acc = &businessMetrics{}
+		b.acc[key] = acc
+	}
+	acc.add(e)
+	d.TTFTMs, d.TTFTSamples = acc.ttftMs(), acc.ttftSamples
+	d.OutputTPS = acc.outputTPS()
+	dow := int(ts.Weekday())
+	if dow == 0 {
+		dow = 7
+	}
+	b.res.Weekdays[dow-1].Requests += requests
+	b.res.Weekdays[dow-1].TotalTokens += totalTokens
+	if h := ts.Hour(); h >= 0 && h <= 23 {
+		b.res.Hours[h].Requests += requests
+		b.res.Hours[h].TotalTokens += totalTokens
+	}
+}
+
 // businessActivityCalendar reads the daily, weekday, hour and per-account
-// active-day figures of the window in three simple single-GROUP BY scans (zero
+// active-day figures of the window in two simple single-GROUP BY scans (zero
 // COUNT(DISTINCT) and zero multi-set Sort):
 //   - date_trunc('hour', created_at AT TIME ZONE $tz): at most 93×24 groups
-//     yielding daily totals, ISO weekdays and 24-hour distribution in Go.
-//   - the day bucket alone for the daily censored TTFT P50 and decode rate: a
-//     percentile cannot be folded from hourly buckets, and #166 measured this
-//     day-level aggregate at 260 ms over 93 days.
+//     yielding the daily totals, the weekdays, the 24-hour distribution and the
+//     day's experience sums in Go. The censored TTFT mean and the decode rate are
+//     folded from those sums, never from a percentile (a percentile sorts every
+//     sample of the window, and the mean is what the pivot reports too).
 //   - GROUP BY ul.user_id with 124-bit BIT_OR day bitmasks: pure HashAggregate
 //     yielding both each account's unique active natural days and each day's
 //     DAU. It stays the narrow two-column scan #166 measured: attaching the sums
@@ -822,13 +861,20 @@ func businessActivityCalendar(ctx context.Context, tx *sql.Tx, bs *businessScope
 		a := newSQLArgs(w.Start, w.effectiveEnd())
 		tz := a.param(loc.String())
 		cond := businessWhere(businessWindowCond, bs.usageCondFor(a.param, scopeUserIDs))
-		// Query 1: hourly buckets in the window's local zone (safe across DST).
+		// Query 1: the hour buckets in the window's local zone (safe across DST),
+		// with the day's censored TTFT and decode atoms so the mean and the rate
+		// come from the same scan.
 		bucketQuery := `SELECT date_trunc('hour', ul.created_at AT TIME ZONE ` + tz + `),
        COUNT(*), ` + businessTokenSum + `, ` + businessCostSum + `,
        COALESCE(SUM(` + businessPromptTokens + `), 0),
-       COALESCE(SUM(ul.output_tokens), 0)
+       COALESCE(SUM(ul.output_tokens), 0),
+       COALESCE(SUM(` + censoredTTFT + `), 0),
+       COUNT(` + censoredTTFT + `),
+       COALESCE(SUM(ul.output_tokens) FILTER (WHERE ` + latencySample + `), 0),
+       COALESCE(SUM((ul.duration_ms - ul.first_token_ms)::bigint) FILTER (WHERE ` + latencySample + `), 0)
 FROM usage_logs ul` + cond + `
 GROUP BY 1`
+		bucket := newBusinessActivityBucket(res, byDate)
 		err := eachRow(ctx, tx, func(rows *sql.Rows) error {
 			var (
 				ts                      time.Time
@@ -836,77 +882,20 @@ GROUP BY 1`
 				totalTokens             int64
 				cost                    float64
 				promptTokens, outTokens int64
+				e                       businessMetrics
 			)
-			if err := rows.Scan(&ts, &requests, &totalTokens, &cost, &promptTokens, &outTokens); err != nil {
+			if err := rows.Scan(&ts, &requests, &totalTokens, &cost, &promptTokens, &outTokens,
+				&e.ttftSumMs, &e.ttftSamples, &e.decodeTokens, &e.decodeMs); err != nil {
 				return err
 			}
-			key := ts.Format("2006-01-02")
-			d := byDate[key]
-			if d == nil {
-				d = &BusinessDaily{Date: key}
-				byDate[key] = d
-			}
-			d.Requests += requests
-			d.TotalTokens += totalTokens
-			d.Cost += cost
-			d.PromptTokens += promptTokens
-			d.OutputTokens += outTokens
-			dow := int(ts.Weekday())
-			if dow == 0 {
-				dow = 7
-			}
-			res.Weekdays[dow-1].Requests += requests
-			res.Weekdays[dow-1].TotalTokens += totalTokens
-			if h := ts.Hour(); h >= 0 && h <= 23 {
-				res.Hours[h].Requests += requests
-				res.Hours[h].TotalTokens += totalTokens
-			}
+			bucket.add(ts, requests, totalTokens, cost, promptTokens, outTokens, e)
 			return nil
 		}, bucketQuery, a.args...)
 		if err != nil {
 			return nil, err
 		}
 
-		// Query 2: each day's censored TTFT P50 and token-weighted decode rate.
-		ea := newSQLArgs(w.Start, w.effectiveEnd())
-		etz := ea.param(loc.String())
-		econd := businessWhere(businessWindowCond, bs.usageCondFor(ea.param, scopeUserIDs))
-		experienceQuery := `SELECT ((ul.created_at AT TIME ZONE ` + etz + `)::date)::text,
-       percentile_cont(0.50) WITHIN GROUP (ORDER BY ` + censoredTTFT + `) FILTER (WHERE ` + ttftSample + `),
-       COUNT(` + censoredTTFT + `),
-       COALESCE(SUM(ul.output_tokens) FILTER (WHERE ` + latencySample + `), 0),
-       COALESCE(SUM((ul.duration_ms - ul.first_token_ms)::bigint) FILTER (WHERE ` + latencySample + `), 0)
-FROM usage_logs ul` + econd + `
-GROUP BY 1`
-		err = eachRow(ctx, tx, func(rows *sql.Rows) error {
-			var (
-				key         string
-				p50         *float64
-				samples     int64
-				decodeToken int64
-				decodeMs    int64
-			)
-			if err := rows.Scan(&key, &p50, &samples, &decodeToken, &decodeMs); err != nil {
-				return err
-			}
-			d := byDate[key]
-			if d == nil {
-				d = &BusinessDaily{Date: key}
-				byDate[key] = d
-			}
-			d.TTFTMs = p50
-			d.TTFTSamples = samples
-			if decodeMs > 0 {
-				v := float64(decodeToken) * 1000 / float64(decodeMs)
-				d.OutputTPS = &v
-			}
-			return nil
-		}, experienceQuery, ea.args...)
-		if err != nil {
-			return nil, err
-		}
-
-		// Query 3: plain-column GROUP BY user_id with 124-bit day bitmasks.
+		// Query 2: plain-column GROUP BY user_id with 124-bit day bitmasks.
 		ua := newSQLArgs(w.Start, w.effectiveEnd())
 		mask0, mask1 := businessDayBitmasks(ua.param(loc.String()), ua.param(w.Start.In(loc).Format("2006-01-02")))
 		ucond := businessWhere(businessWindowCond, bs.usageCondFor(ua.param, scopeUserIDs))

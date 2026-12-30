@@ -66,8 +66,8 @@ export interface BusinessWindow {
  * `total_tokens = prompt_tokens + output_tokens`, `new_input_tokens = input + cache_creation`,
  * `context_reuse_tokens = cache_read`.
  *
- * `isl` / `osl` are the mean prompt / output tokens of the requests that reported usage, `ttft_*_ms` and `output_tps`
- * the censored first-token time and the token-weighted decode rate (both null without a sample), and
+ * `isl` / `osl` are the mean prompt / output tokens of the requests that reported usage, `ttft_ms` and `output_tps`
+ * the mean censored first-token time and the token-weighted decode rate (both null without a sample), and
  * `cost_per_million_tokens` the mean price of a million tokens. Every one is null when the server could not divide.
  */
 export interface BusinessTotals {
@@ -92,10 +92,8 @@ export interface BusinessTotals {
   /** 平均输入 ISL / 平均输出 OSL, in tokens per request with usage. */
   isl: number | null
   osl: number | null
-  /** The censored TTFT: the mean, and the P50 / P90 of the same samples (#166). */
+  /** The mean censored TTFT of the samples: the rollup's own ttft_sum_ms / ttft_samples, never a percentile. */
   ttft_ms: number | null
-  ttft_p50_ms: number | null
-  ttft_p90_ms: number | null
   ttft_samples: number
   ttft_censored: number
   /** Token-weighted output rate, tokens per second of decoding. */
@@ -113,8 +111,6 @@ export interface BusinessPrevTotals {
   isl: number | null
   osl: number | null
   ttft_ms: number | null
-  ttft_p50_ms: number | null
-  ttft_p90_ms: number | null
   ttft_samples: number
   output_tps: number | null
   cost_per_million_tokens: number | null
@@ -159,7 +155,7 @@ export interface BusinessDailyPoint {
   cost: number
   /** The distinct accounts that called that day. */
   dau: number
-  /** The day's censored TTFT P50 (#166: the activity series can afford a percentile per day). */
+  /** The day's mean censored TTFT, folded from the same additive sums as the summary. */
   ttft_ms: number | null
   ttft_samples: number
   output_tps: number | null

@@ -253,7 +253,7 @@ export interface BriefingInput {
 
 /**
  * 速览: the sentences a reader can check against the figures on the page — the totals and their 环比 with the request
- * shape, the model experience (TTFT P50 / P90, output throughput) and the organisation's activity under real names.
+ * shape, the model experience (the mean TTFT and the output throughput) and the organisation's activity under real names.
  * Every one is computed from a field of the response: no judgement about whether the usage is healthy, heavy or growing
  * (§1.3), and `—` where a figure is null.
  */
@@ -277,8 +277,7 @@ export function briefingLines(input: BriefingInput): string[] {
       osl: tokenText(t.osl)
     }),
     fill(copy.brief.experience, {
-      p50: msText(t.ttft_p50_ms),
-      p90: msText(t.ttft_p90_ms),
+      ttft: msText(t.ttft_ms),
       tps: tpsText(t.output_tps),
       samples: formatNumber(t.ttft_samples)
     }),
