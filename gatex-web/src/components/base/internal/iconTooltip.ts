@@ -29,6 +29,9 @@ let pending: HTMLElement | null = null
 let showTimer: ReturnType<typeof setTimeout> | undefined
 let hideTimer: ReturnType<typeof setTimeout> | undefined
 let watcher: MutationObserver | null = null
+/** The pointer the bubble follows; the keyboard path has none and centres on the trigger instead. */
+let pointerX = 0
+let pointerY = 0
 
 function triggerOf(target: EventTarget | null): HTMLElement | null {
   return target instanceof Element ? (target.closest(TRIGGER) as HTMLElement | null) : null
@@ -88,6 +91,16 @@ function place() {
   const r = active.getBoundingClientRect()
   const w = bubble.offsetWidth
   const h = bubble.offsetHeight
+  // 鼠标悬停/移动:气泡跟着指针走(上方居中,靠边时收进视口,箭头指光标);键盘聚焦无指针时退回元素居中。
+  if (pointerX > 0 && pointerY > 0) {
+    const left = Math.max(EDGE, Math.min(pointerX - w / 2, window.innerWidth - w - EDGE))
+    const below = pointerY - GAP - h < EDGE
+    bubble.dataset.placement = below ? 'bottom' : 'top'
+    bubble.style.left = `${left}px`
+    bubble.style.top = `${below ? pointerY + GAP : pointerY - GAP - h}px`
+    bubble.style.setProperty('--gx-tooltip-arrow-x', `${Math.max(8, Math.min(pointerX - left, w - 8))}px`)
+    return
+  }
   const centre = r.left + r.width / 2
   const below = r.top - GAP - h < EDGE
   const left = Math.max(EDGE, Math.min(centre - w / 2, window.innerWidth - w - EDGE))
@@ -177,9 +190,19 @@ function focusVisible(el: Element): boolean {
 
 function onPointerOver(e: PointerEvent) {
   if (e.pointerType === 'touch') return
+  pointerX = e.clientX
+  pointerY = e.clientY
   const el = triggerOf(e.target)
   if (el) enter(el)
   else if (active || pending) leave()
+}
+
+/** The bubble follows the pointer while it is up (a treemap block or an icon button). */
+function onPointerMove(e: PointerEvent) {
+  if (e.pointerType === 'touch') return
+  pointerX = e.clientX
+  pointerY = e.clientY
+  if (active) place()
 }
 
 function onPointerOut(e: PointerEvent) {
@@ -208,6 +231,7 @@ export function installIconTooltips() {
   if (installed || typeof document === 'undefined') return
   installed = true
   document.addEventListener('pointerover', onPointerOver)
+  document.addEventListener('pointermove', onPointerMove)
   document.addEventListener('pointerout', onPointerOut)
   document.addEventListener('focusin', onFocusIn)
   document.addEventListener('focusout', onFocusOut)
@@ -216,7 +240,9 @@ export function installIconTooltips() {
   window.addEventListener('resize', place)
 }
 
-/** Tests: drop any open bubble and timers. */
+/** Tests: drop any open bubble, timers and the remembered pointer. */
 export function resetIconTooltips() {
+  pointerX = 0
+  pointerY = 0
   hide()
 }

@@ -50,7 +50,7 @@
             class="absolute flex items-start overflow-hidden rounded-[3px] border-0 p-0 text-left text-white transition-opacity focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-text-primary"
             :class="{ 'opacity-50': selected && selected !== b.tag }"
             :style="b.style"
-            :title="`${taskName(b.tag)} · ${formatMoney(b.cost)} · ${pct(b.share)} · ${formatNumber(b.requests)}`"
+            :data-gx-tooltip="`${taskName(b.tag)} · ${formatMoney(b.cost)} · ${pct(b.share)} · ${formatNumber(b.requests)}`"
             :aria-pressed="selected === b.tag"
             data-test="dash-tasks-block"
             :data-tag="b.tag"
@@ -59,7 +59,7 @@
             <span v-if="b.roomy" class="block px-2 pt-1.5 text-caption leading-tight" :style="{ color: b.ink }">
               <span class="block truncate opacity-80">{{ macroName(b.macro) }}</span>
               <span class="block truncate text-body-sm font-semibold">{{ subName(b.tag) }}</span>
-              <span class="block truncate tabular-nums">{{ formatMoney(b.cost) }} · {{ pct(b.share) }}</span>
+              <span v-if="b.full" class="block truncate tabular-nums">{{ formatMoney(b.cost) }} · {{ pct(b.share) }}</span>
             </span>
           </button>
         </div>
@@ -162,7 +162,9 @@ const blocks = computed(() => {
         cost: tg.actual_cost,
         requests: tg.requests,
         share: share(tg.actual_cost, whole),
-        roomy: w >= 70 && h >= 44,
+        // 文本按块尺寸分级:小块不显示(悬停 title 有完整信息),中等块两行名称,高块再加费用行
+        roomy: w >= 60 && h >= 42,
+        full: w >= 88 && h >= 56,
         ink: m.key === 'unknown' ? '#4e5969' : '#fff',
         style: {
           left: `${((r.x + GAP / 2) / MAP_W) * 100}%`,

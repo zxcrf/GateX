@@ -8,6 +8,7 @@ import { resetIconTooltips } from '../internal/iconTooltip'
 import { $, cleanup, mountReal } from './real'
 
 const over = (el: Element) => el.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }))
+const overAt = (el: Element, x: number, y: number) => el.dispatchEvent(new MouseEvent('pointerover', { bubbles: true, clientX: x, clientY: y }))
 const out = (el: Element, to: Element | null = document.body) => el.dispatchEvent(new MouseEvent('pointerout', { bubbles: true, relatedTarget: to }))
 const bubble = () => $('[data-test=icon-tooltip]')
 const shown = () => !!bubble() && !bubble()!.hidden
@@ -133,6 +134,22 @@ describe('icon-only buttons show the antd tooltip', () => {
     expect(shown()).toBe(true)
     expect(bubble()!.style.left).toBe('110px')
     expect(bubble()!.style.top).toBe('38px')
+  })
+
+  it('follows the pointer (a treemap block) above the cursor, and re-anchors as it moves; keyboard keeps the centred one', () => {
+    const b = iconButton({ 'aria-label': '跟随' })
+    document.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 200, clientY: 100 }))
+    overAt(b, 200, 100)
+    vi.advanceTimersByTime(100)
+    expect(shown()).toBe(true)
+    // jsdom 无布局(w/h = 0):气泡在光标正上方 12px 居中
+    expect(bubble()!.style.left).toBe('200px')
+    expect(bubble()!.style.top).toBe('88px')
+    expect(bubble()!.dataset.placement).toBe('top')
+    // 指针移动,气泡跟着走
+    document.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 160, clientY: 80 }))
+    expect(bubble()!.style.left).toBe('160px')
+    expect(bubble()!.style.top).toBe('68px')
   })
 
   it('data-gx-tooltip on any element (e.g. the collapsed-sidebar logo) shows it, and out hides it', () => {

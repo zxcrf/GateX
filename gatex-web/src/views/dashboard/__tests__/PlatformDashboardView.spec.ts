@@ -642,7 +642,8 @@ describe('PlatformDashboardView: what is shown', () => {
     await mount()
     const trigger = $('[data-test=dash-card-accounts] [data-test=stat-help-trigger]') as HTMLButtonElement
     expect(trigger.tagName).toBe('BUTTON')
-    const tip = () => $$('.gx-tooltip').find((e) => e.textContent!.includes('限流'))
+    // 点击型气泡走 GxTooltip 的 click 模式(类名 gx-popover),hover 提示是 gx-tooltip
+    const tip = () => $$('.gx-tooltip, .gx-popover').find((e) => e.textContent!.includes('限流'))
     expect(tip()).toBeUndefined()
     click(trigger)
     await waitFor(() => !!tip())
@@ -1344,12 +1345,20 @@ describe('PlatformDashboardView: 任务类型', () => {
     // One block per task on the treemap, each with a positive area; nothing opened below yet.
     const blocks = $$('[data-test=dash-tasks-block]')
     expect(blocks.map((b) => b.getAttribute('data-tag')).sort()).toEqual(d.tags.map((x) => x.tag).sort())
-    for (const b of blocks) expect(parseFloat((b as HTMLElement).style.width) * parseFloat((b as HTMLElement).style.height)).toBeGreaterThan(0)
-    // The largest task's block is the largest, and is named in Chinese (macro, then sub), never the raw label.
     const area = (b: Element) => parseFloat((b as HTMLElement).style.width) * parseFloat((b as HTMLElement).style.height)
+    for (const b of blocks) expect(area(b)).toBeGreaterThan(0)
+    // The largest task's block is the largest, and is named in Chinese (macro, then sub), never the raw label.
     const largest = [...blocks].sort((a, b) => area(b) - area(a))[0]!
     expect(largest.getAttribute('data-tag')).toBe(d.tags[0]!.tag)
-    expect(largest.getAttribute('title')).toMatch(/^[\u4e00-\u9fa5]+ · [\u4e00-\u9fa5]+ · /)
+    // 悬停块弹出跟随光标的委托气泡(替代原生 title),内容仍是 中文 · 中文 · 费用 · 占比
+    vi.spyOn(largest, 'getBoundingClientRect').mockReturnValue({
+      top: 50, bottom: 70, left: 100, right: 120, width: 20, height: 20, x: 100, y: 50, toJSON: () => ({})
+    } as DOMRect)
+    vi.spyOn(largest, 'getClientRects').mockReturnValue({ length: 1 } as DOMRectList)
+    largest.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 120, clientY: 60 }))
+    largest.dispatchEvent(new MouseEvent('pointerover', { bubbles: true, clientX: 120, clientY: 60 }))
+    await waitFor(() => !!$('[data-test=icon-tooltip]') && !$('[data-test=icon-tooltip]')!.hidden)
+    expect(text('[data-test=icon-tooltip]')).toMatch(/^[\u4e00-\u9fa5]+ · [\u4e00-\u9fa5]+ · /)
     expect($('[data-test=dash-task-drill]')).toBeNull()
     expect(gx('tasks/breakdown')).toHaveLength(0)
     expect(document.body.textContent).not.toMatch(/NaN|undefined/)
