@@ -33,7 +33,9 @@ const props = withDefaults(defineProps<{
 const open = ref(false)
 const { zIndex } = useOverlayLayer(open, { close: () => (open.value = false) })
 const contentClass = computed(() => [
-  'gx-tooltip relative selection:bg-brand-200 selection:text-ink-900 before:absolute before:inset-x-0 before:top-full before:h-3',
+  // 点击型气泡走 antd Popover zoom-big(0.2s),hover 提示走 Tooltip zoom-big-fast(0.1s)
+  props.trigger === 'click' ? 'gx-popover' : 'gx-tooltip',
+  'relative selection:bg-brand-200 selection:text-ink-900 before:absolute before:inset-x-0 before:top-full before:h-3',
   props.widthClass,
 ])
 

@@ -228,18 +228,44 @@ defineExpose({ open, close, toggle })
 </script>
 
 <style>
+/* antd Dropdown: slide-up(down) scaleY(0.8→1) origin top,enter 0.2s motionEaseOutQuint / leave motionEaseInQuint */
 .gx-dropdown-enter-active {
-  transition: opacity 140ms cubic-bezier(0.16, 1, 0.3, 1), transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
+  animation: gx-dropdown-in 0.2s cubic-bezier(0.23, 1, 0.32, 1) both;
+  transform-origin: 0% 0%;
 }
 
 .gx-dropdown-leave-active {
-  transition: opacity 100ms cubic-bezier(0.16, 1, 0.3, 1), transform 100ms cubic-bezier(0.16, 1, 0.3, 1);
+  animation: gx-dropdown-out 0.2s cubic-bezier(0.755, 0.05, 0.855, 0.06) both;
+  transform-origin: 0% 0%;
 }
 
-.gx-dropdown-enter-from,
-.gx-dropdown-leave-to {
-  opacity: 0;
-  transform: translateY(-4px) scale(0.98);
+@keyframes gx-dropdown-in {
+  from {
+    opacity: 0;
+    transform: scaleY(0.8);
+  }
+  to {
+    opacity: 1;
+    transform: scaleY(1);
+  }
+}
+
+@keyframes gx-dropdown-out {
+  from {
+    opacity: 1;
+    transform: scaleY(1);
+  }
+  to {
+    opacity: 0;
+    transform: scaleY(0.8);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gx-dropdown-enter-active,
+  .gx-dropdown-leave-active {
+    animation: none;
+  }
 }
 
 .gx-dropdown-enter-from[data-placement='top'],

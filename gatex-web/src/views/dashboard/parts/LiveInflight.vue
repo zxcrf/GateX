@@ -117,7 +117,7 @@
            heading, none leave the box empty in its middle. The tab is the reader's: a stuck request colours the count of
            the longest-running ones, it does not switch to them. -->
       <div class="relative mt-4 border-t border-border pt-1" data-test="live-detail" v-bind="unseen">
-        <div role="tablist" class="gx-tabs gx-tabs-sm" :aria-label="t('dash.live.detailTabs')" data-test="live-tabs" @keydown="onTabKey">
+        <div ref="tabsRef" role="tablist" class="gx-tabs gx-tabs-sm gx-tabs-ink-mode" :aria-label="t('dash.live.detailTabs')" data-test="live-tabs" @keydown="onTabKey">
           <button
             v-for="k in tabs"
             :id="`${tabId}-${k}`"
@@ -137,6 +137,7 @@
               <span class="ml-1 tabular-nums" :class="tone === 'bad' && data ? 'font-semibold text-danger-500' : 'text-fg-muted'" data-test="live-oldest-count">{{ formatNumber(shown.oldest.length) }}</span>
             </template>
           </button>
+          <span class="gx-tabs-ink" aria-hidden="true" />
         </div>
         <div :id="`${tabId}-panel`" role="tabpanel" :aria-labelledby="`${tabId}-${current}`" class="gx-table-frame mt-3 overflow-auto" :class="DETAIL_HEIGHT" :data-test="`live-panel-${current}`">
           <GxEmpty v-if="rows === 0" class="h-full" data-test="live-detail-empty">{{ t('dash.live.detailEmpty') }}</GxEmpty>
@@ -219,6 +220,7 @@ import type { LatencyStats, LiveAccount, LiveCounts, LiveDashboard, LivePhase } 
 import { GxAlert, GxEmpty, GxSkeleton, GxStatusBadge, GxTag } from '@/components/base'
 import { formatNumber } from '@/components/house'
 import { GxIcon } from '@/components/icons'
+import { useTabsInk } from '@/composables/useTabsInk'
 import type { Loaded } from '@/views/platform/ops/loaded'
 import { DASH } from '../dashboardMetrics'
 import { ageText, countTone, isLifted, LIVE_POLL_MS, LIVE_STALL_MS, latencyCompare, liftText, liveHealth, livePhases, liveTone, pairText, slowAfter, TONE_TEXT, type LiveHealth } from '../liveMetrics'
@@ -318,6 +320,8 @@ type DetailTab = 'models' | 'oldest'
 const tab = ref<DetailTab>('models')
 const tabs = computed<DetailTab[]>(() => (props.breakdown ? ['models', 'oldest'] : ['oldest']))
 const current = computed<DetailTab>(() => (props.breakdown ? tab.value : 'oldest'))
+const tabsRef = ref<HTMLElement | null>(null)
+useTabsInk(tabsRef, [current])
 const rows = computed(() => (current.value === 'models' ? shown.value.models.length : shown.value.oldest.length))
 const tabId = `live-detail-${useId()}`
 /** The tabs from the keyboard: left and right, Home and End (antd Tabs, as PageHeader). */

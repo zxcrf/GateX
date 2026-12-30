@@ -17,12 +17,16 @@ import {
   customWindowIssue,
   dailyAverage,
   hasCost,
+  lastDayOfMonth,
   maskDisplayName,
   maskEmail,
+  mondayOf,
   presetOf,
+  presetRange,
   rankingsQuery,
   readBoardState,
   scopeOf,
+  windowOf,
   windowParams,
   writeBoardState,
   type AvailabilityErrors
@@ -264,6 +268,22 @@ describe('业务用量看板 · 周期与窗口 (§3.1, §8.2-1)', () => {
     // a month that is neither this one nor the one before is a period of its own
     expect(presetOf({ ...base, date: '2026-07-04' }, OPTS.today)).toBeNull()
     expect(presetOf({ ...base, period: 'week', date: '2026-09-20' }, OPTS.today)).toBeNull()
+  })
+
+  it('resolves a state to the concrete days of its window, for the range picker (antd RangePicker + presets)', () => {
+    // 本月至今 and 本周至今 run to today; 上月 is its whole month; a period of its own is the whole calendar unit.
+    expect(presetRange('mtd', OPTS.today)).toEqual({ start: '2026-10-01', end: '2026-10-03' })
+    expect(presetRange('lastMonth', OPTS.today)).toEqual({ start: '2026-09-01', end: '2026-09-30' })
+    expect(presetRange('wtd', OPTS.today)).toEqual({ start: '2026-09-28', end: '2026-10-03' })
+    expect(mondayOf('2026-09-20')).toBe('2026-09-14')
+    expect(lastDayOfMonth('2026-07-04')).toBe('2026-07-31')
+
+    expect(windowOf(applyPreset(base, 'mtd', OPTS.today), OPTS.today)).toEqual({ start: '2026-10-01', end: '2026-10-03' })
+    expect(windowOf(applyPreset(base, 'lastMonth', OPTS.today), OPTS.today)).toEqual({ start: '2026-09-01', end: '2026-09-30' })
+    expect(windowOf(applyPreset(base, 'wtd', OPTS.today), OPTS.today)).toEqual({ start: '2026-09-28', end: '2026-10-03' })
+    expect(windowOf(applyPreset(base, 'custom', OPTS.today), OPTS.today)).toEqual({ start: '2026-10-01', end: '2026-10-03' })
+    expect(windowOf({ ...base, date: '2026-07-04' }, OPTS.today)).toEqual({ start: '2026-07-01', end: '2026-07-31' })
+    expect(windowOf({ ...base, period: 'week', date: '2026-09-20' }, OPTS.today)).toEqual({ start: '2026-09-14', end: '2026-09-20' })
   })
 
   it('asks for a calendar period by its day, and for a custom window as the half-open days it was picked as', () => {

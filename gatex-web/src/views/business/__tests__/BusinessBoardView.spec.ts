@@ -676,50 +676,73 @@ describe('业务用量看板 · 整板无流量 (§6.3)', () => {
   })
 })
 
-describe('业务用量看板 · 顶部单行工具条与窗口胶囊 (§155)', () => {
-  it('窗口胶囊一行给出 MM-DD 区间与已过天数，完整句子在 title', async () => {
+describe('业务用量看板 · 周期控件 (antd RangePicker + presets)', () => {
+  const dayCell = (date: string) => $<HTMLButtonElement>(`.dp-day[data-date="${date}"]`)!
+  /** 点开始再点结束(日历格子);跨月需先翻月。 */
+  const setRange = (start: string, end: string) => {
+    click(dayCell(start))
+    click(dayCell(end))
+  }
+
+  it('周期控件是 RangePicker:点开面板有本月至今/上月/本周至今预设、antd 日历与确定', async () => {
     await mount()
-    await waitFor(() => !!$('[data-test=board-window]'))
-    const pill = $('[data-test=board-window]')!
-    expect(text('[data-test=board-window]')).toBe('11-01 ~ 11-16 · 已过 16 天')
-    expect(pill.getAttribute('title')).toBe('2026-11-01 至 2026-11-16 · 进行中，已过 16 天')
+    click($('[data-test=board-period] .date-picker-trigger'))
+    await waitFor(() => !!$('.date-picker-dropdown'))
+    const panelText = text('.date-picker-dropdown')
+    expect(panelText).toContain('本月至今')
+    expect(panelText).toContain('上月')
+    expect(panelText).toContain('本周至今')
+    expect($('[data-test=date-picker-calendar]')).not.toBeNull()
+    expect($$('.dp-day').length).toBe(42)
+    expect(btn('确定', $('.date-picker-dropdown')!)).toBeTruthy()
   })
 
-  it('自定义日期的两端起止默认收在浮层里；点「自定义」打开，Escape 关闭并回到胶囊', async () => {
+  it('点「本月至今」确定 → 以今天为锚点请求 period=month', async () => {
     await mount()
-    await waitFor(() => !!$('[data-test=board-window]'))
-    // The two ends are not in the toolbar: the row stays one line until they are asked for.
-    expect($('[data-test=board-custom]')).toBeNull()
-    expect($('[data-test=board-start]')).toBeNull()
-
-    // The pill opens the same popover from any period.
-    click($('[data-test=board-window]'))
-    await waitFor(() => !!$('[data-test=board-custom]'))
-    expect($$('[data-test=board-custom] input[type=date]').length).toBe(2)
-    expect(text('[data-test=board-custom]')).not.toContain('结束日期不能早于开始日期')
-
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
-    await flushPromises()
-    expect($('[data-test=board-custom]')).toBeNull()
-    expect(document.activeElement).toBe($('[data-test=board-window]'))
-
-    await pickSegment('board-period', '自定义')
-    await waitFor(() => !!$('[data-test=board-custom]'))
+    click($('[data-test=board-period] .date-picker-trigger'))
+    await waitFor(() => !!$('.date-picker-dropdown'))
+    click($$('.date-picker-preset').find((b) => b.textContent!.includes('本月至今'))!)
+    click(btn('确定', $('.date-picker-dropdown')!))
+    await waitFor(() => api.summary.mock.calls.length > 1)
+    expect(api.summary.mock.calls.at(-1)![0].period).toBe('month')
   })
 
-  it('说不通的自定义窗口在浮层里说清楚，且一列数字都不发请求', async () => {
+  it('自定义窗口:日历里点起止并确定 → 请求 period=custom 的半开区间', async () => {
+    await mount()
+    click($('[data-test=board-period] .date-picker-trigger'))
+    await waitFor(() => !!$('.date-picker-dropdown'))
+    setRange('2026-11-01', '2026-11-16')
+    click(btn('确定', $('.date-picker-dropdown')!))
+    await waitFor(() => api.summary.mock.calls.length > 1)
+    expect(api.summary.mock.calls.at(-1)![0]).toEqual({ period: 'custom', start_time: '2026-11-01', end_time: '2026-11-17' })
+  })
+
+  it('超过 93 天的自定义窗口被拒绝:提示且确定禁用,不发请求', async () => {
+    await mount()
+    click($('[data-test=board-period] .date-picker-trigger'))
+    await waitFor(() => !!$('.date-picker-dropdown'))
+    click(dayCell('2026-11-01'))
+    for (let i = 0; i < 4; i++) click($('[data-test=dp-next-month]'))
+    await flushPromises() // 翻月后等网格重渲染
+    click(dayCell('2027-03-31'))
+    await waitFor(() => !!$('[data-test=date-picker-max-range]'))
+    expect(text('[data-test=date-picker-max-range]')).toContain('93')
+    expect((btn('确定', $('.date-picker-dropdown')!) as HTMLButtonElement).disabled).toBe(true)
+    expect(api.summary.mock.calls.length).toBe(1)
+  })
+
+  it('说不通的自定义窗口(结束早于开始)什么都不发;在面板里修正后才请求', async () => {
     await mount('/business-board?period=custom&start=2026-11-10&end=2026-11-01')
-    await waitFor(() => !!$('[data-test=board-window]'))
-    expect(text('[data-test=board-window]')).toBe('11-10 ~ 11-01')
+    await flushPromises()
     expect(api.summary).not.toHaveBeenCalled()
-    click($('[data-test=board-window]'))
-    await waitFor(() => !!$('[data-test=board-custom-error]'))
-    expect(text('[data-test=board-custom-error]')).toBe('结束日期不能早于开始日期')
-    // The pill says the same in red as a tooltip once the popover is closed.
-    expect($('[data-test=board-custom]')).not.toBeNull()
-    setInput($('[data-test=board-start]') as HTMLInputElement, '2026-11-01')
-    await waitFor(() => $('[data-test=board-custom-error]') === null)
-    expect(api.summary).toHaveBeenCalled()
+    click($('[data-test=board-period] .date-picker-trigger'))
+    await waitFor(() => !!$('.date-picker-dropdown'))
+    // 反向窗口在日历上仍亮出起点(2026-11-10);点同一天两次修正为单日窗口。
+    expect(dayCell('2026-11-10').classList.contains('dp-day-start')).toBe(true)
+    setRange('2026-11-01', '2026-11-01')
+    click(btn('确定', $('.date-picker-dropdown')!))
+    await waitFor(() => api.summary.mock.calls.length > 0)
+    expect(api.summary.mock.calls[0][0]).toEqual({ period: 'custom', start_time: '2026-11-01', end_time: '2026-11-02' })
   })
 })
 

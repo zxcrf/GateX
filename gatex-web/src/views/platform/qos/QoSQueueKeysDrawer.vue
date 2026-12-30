@@ -6,7 +6,7 @@
     @close="emit('close')"
   >
     <div v-if="queue" class="space-y-4">
-      <div role="tablist" class="gx-tabs gx-tabs-sm" :aria-label="t('qos.keysDrawer.title', { name: queue.name })" data-test="qos-bindings-tabs">
+      <div ref="tabsRef" role="tablist" class="gx-tabs gx-tabs-sm gx-tabs-ink-mode" :aria-label="t('qos.keysDrawer.title', { name: queue.name })" data-test="qos-bindings-tabs">
         <button
           v-for="tab in tabOptions"
           :key="tab.value"
@@ -20,6 +20,7 @@
           <span>{{ tab.label }}</span>
           <span class="text-caption font-normal tabular-nums text-fg-muted">({{ tab.count }})</span>
         </button>
+        <span class="gx-tabs-ink" aria-hidden="true" />
       </div>
 
       <GxAlert v-if="isDisabled" type="warning" data-test="qos-keys-disabled-banner">
@@ -505,6 +506,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useTabsInk } from '@/composables/useTabsInk'
 import { errorMessage } from '@/api/errors'
 import {
   bindQoSQueueKeys,
@@ -551,6 +553,8 @@ const { t } = useI18n()
 const toast = useToast()
 
 const activeTab = ref<'keys' | 'users'>(props.initialTab)
+const tabsRef = ref<HTMLElement | null>(null)
+useTabsInk(tabsRef, [activeTab])
 const isDefault = computed(() => Boolean(props.queue?.is_default))
 const isDisabled = computed(() => Boolean(props.queue && !props.queue.enabled))
 const resolvedDefaultQueueName = computed(() => props.defaultQueueName || t('qos.defaultTag'))

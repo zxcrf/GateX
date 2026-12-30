@@ -25,19 +25,21 @@
         </div>
 
         <div class="flex flex-wrap items-center gap-2">
-          <!-- Segmented View Switcher: Cards | Comparison Table -->
+          <!-- Segmented View Switcher: Cards | Comparison Table(选中态由滑动 thumb 表示) -->
           <div
-            class="inline-flex items-center rounded-[7px] border border-border bg-ink-100 p-[2px]"
+            ref="viewSwitchRef"
+            class="relative inline-flex items-center rounded-[7px] border border-border bg-ink-100 p-[2px]"
             role="group"
             :aria-label="t('models.viewModeLabel')"
             data-test="catalog-view-switch"
           >
+            <span class="gx-segmented-thumb" aria-hidden="true" />
             <button
               type="button"
               :aria-pressed="viewMode === 'cards'"
               :class="[
-                'inline-flex h-[26px] items-center gap-1.5 rounded-[5px] px-2.5 text-caption font-medium transition-all',
-                viewMode === 'cards' ? 'bg-surface text-fg shadow-card' : 'text-secondary hover:text-fg'
+                'relative inline-flex h-[26px] items-center gap-1.5 rounded-[5px] px-2.5 text-caption font-medium transition-colors',
+                viewMode === 'cards' ? 'is-selected text-fg' : 'text-secondary hover:text-fg'
               ]"
               data-test="view-switch-cards"
               @click="viewMode = 'cards'"
@@ -49,8 +51,8 @@
               type="button"
               :aria-pressed="viewMode === 'table'"
               :class="[
-                'inline-flex h-[26px] items-center gap-1.5 rounded-[5px] px-2.5 text-caption font-medium transition-all',
-                viewMode === 'table' ? 'bg-surface text-fg shadow-card' : 'text-secondary hover:text-fg'
+                'relative inline-flex h-[26px] items-center gap-1.5 rounded-[5px] px-2.5 text-caption font-medium transition-colors',
+                viewMode === 'table' ? 'is-selected text-fg' : 'text-secondary hover:text-fg'
               ]"
               data-test="view-switch-table"
               @click="viewMode = 'table'"
@@ -81,7 +83,7 @@
 
       <!-- Integrated Category + Search Filter Bar Card -->
       <div class="flex flex-wrap items-center justify-between gap-3 rounded-[8px] border border-border bg-surface px-4 shadow-card">
-        <div class="flex flex-wrap items-stretch gap-5" role="tablist" :aria-label="t('models.allTypes')" data-test="catalog-type-pills">
+        <div ref="typePillsRef" class="relative flex flex-wrap items-stretch gap-5" role="tablist" :aria-label="t('models.allTypes')" data-test="catalog-type-pills">
           <button
             v-for="pill in typePills"
             :key="pill.value || 'all'"
@@ -91,7 +93,7 @@
             :data-test="`catalog-type-${pill.value || 'all'}`"
             :class="[
               'relative inline-flex h-12 items-center gap-1.5 px-0.5 text-body transition-colors',
-              selectedType === pill.value ? 'font-semibold text-brand-600' : 'font-medium text-fg-muted hover:text-fg'
+              selectedType === pill.value ? 'is-selected font-semibold text-brand-600' : 'font-medium text-fg-muted hover:text-fg'
             ]"
             @click="selectedType = pill.value"
           >
@@ -104,8 +106,9 @@
             >
               {{ pill.count }}
             </span>
-            <span v-if="selectedType === pill.value" class="absolute inset-x-0 bottom-0 h-0.5 rounded-t bg-brand-500" aria-hidden="true" />
           </button>
+          <!-- 滑动 ink:antd Tabs 样式,0.3s 平滑跟进选中项 -->
+          <span class="catalog-type-ink absolute bottom-0 left-0 h-0.5 rounded-t bg-brand-500" aria-hidden="true" />
         </div>
 
         <div class="flex flex-wrap items-center gap-2 py-2">
@@ -290,6 +293,7 @@ import { GxButton, GxEmptyState, GxSearchInput, GxSelect, GxSkeleton } from '@/c
 import { GxIcon } from '@/components/icons'
 import { Page, TableEmpty } from '@/components/house'
 import { useAsyncResource } from '@/composables/useAsyncResource'
+import { useTabsInk } from '@/composables/useTabsInk'
 import { platformName } from '../platform/providers/labels'
 import ModelCard from './ModelCard.vue'
 import {
@@ -310,6 +314,12 @@ const availableCount = computed(() => items.value.filter((m) => m.available).len
 const viewMode = ref<'cards' | 'table'>('cards')
 const keyword = ref('')
 const selectedType = ref('')
+
+/* 手写 Segmented / Tabs 的滑动指示器(antd 同款) */
+const viewSwitchRef = ref<HTMLElement | null>(null)
+useTabsInk(viewSwitchRef, [viewMode], '.gx-segmented-thumb')
+const typePillsRef = ref<HTMLElement | null>(null)
+useTabsInk(typePillsRef, [selectedType], '.catalog-type-ink')
 const selectedVendor = ref('')
 const selectedStatus = ref('')
 
@@ -373,3 +383,19 @@ const tokenCellPrice = (item: CallableModel, field: 'input_price' | 'output_pric
 const nonTokenCellPrice = (item: CallableModel) => formatYuanPerRequest(item.prices?.per_request_price, item.rate_multiplier)
 const nonTokenUnit = (mode: string) => (mode === 'image' ? t('models.perImageUnit') : t('models.perRequestUnit'))
 </script>
+
+<style scoped>
+/* 类型筛选页签的滑动 ink(antd Tabs):位置/宽度由 useTabsInk 驱动 */
+.catalog-type-ink {
+  width: 0;
+  transition:
+    width 0.3s cubic-bezier(0.645, 0.045, 0.355, 1),
+    transform 0.3s cubic-bezier(0.645, 0.045, 0.355, 1);
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .catalog-type-ink {
+    transition: none;
+  }
+}
+</style>

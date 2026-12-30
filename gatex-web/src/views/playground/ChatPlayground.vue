@@ -35,7 +35,7 @@
                 v-for="(prompt, idx) in starterPrompts"
                 :key="idx"
                 type="button"
-                class="group flex items-start justify-between gap-2 rounded-[9px] border border-border bg-canvas px-3.5 py-2.5 text-left text-body text-secondary transition-all hover:border-brand-300 hover:bg-surface hover:text-fg hover:shadow-card"
+                class="group flex items-start justify-between gap-2 rounded-[9px] border border-border bg-canvas px-3.5 py-2.5 text-left text-body text-secondary transition-[border-color,background-color,color,box-shadow] hover:border-brand-300 hover:bg-surface hover:text-fg hover:shadow-card"
                 data-test="pg-starter-prompt"
                 @click="sendQuickPrompt(prompt)"
               >

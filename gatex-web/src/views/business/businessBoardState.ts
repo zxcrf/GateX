@@ -85,6 +85,43 @@ export function firstOfPreviousMonth(day: string): string {
   return new Date(Date.UTC(y, m - 2, 1)).toISOString().slice(0, 10)
 }
 
+/** ISO Monday of the week containing `day` (1 = Monday, matching the server's week windows). */
+export function mondayOf(day: string): string {
+  const jsDow = new Date(`${day}T00:00:00Z`).getUTCDay() // 0 = Sunday
+  return addDays(day, -((jsDow + 6) % 7))
+}
+
+/** The last day of the month of `day`. */
+export function lastDayOfMonth(day: string): string {
+  const [y, m] = day.split('-').map(Number)
+  return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10)
+}
+
+/** The last day of the month before the one of `day`. */
+export const lastDayOfPreviousMonth = (day: string): string => lastDayOfMonth(firstOfPreviousMonth(day))
+
+/**
+ * The concrete days one of the fixed presets covers (both included): 本月至今 and 本周至今 run to `today`,
+ * 上月 is its whole month. Used both by the range picker's presets and `windowOf`.
+ */
+export function presetRange(preset: Exclude<BoardPreset, 'custom'>, today: string): { start: string; end: string } {
+  if (preset === 'mtd') return { start: firstOfMonth(today), end: today }
+  if (preset === 'lastMonth') return { start: firstOfPreviousMonth(today), end: lastDayOfPreviousMonth(today) }
+  return { start: mondayOf(today), end: today }
+}
+
+/** The concrete days a state's window covers, for the range picker's display (`today` is the server's day). */
+export function windowOf(s: Pick<BoardState, 'period' | 'date' | 'start' | 'end'>, today: string): { start: string; end: string } {
+  if (s.period === 'custom') return { start: s.start, end: s.end }
+  if (s.period === 'month') {
+    if (monthOf(s.date) === monthOf(today)) return presetRange('mtd', today)
+    if (monthOf(s.date) === monthOf(firstOfPreviousMonth(today))) return presetRange('lastMonth', today)
+    return { start: firstOfMonth(s.date), end: lastDayOfMonth(s.date) }
+  }
+  if (s.date === today) return presetRange('wtd', today)
+  return { start: mondayOf(s.date), end: addDays(mondayOf(s.date), 6) }
+}
+
 /**
  * The state of an address; what is absent or invalid takes its default. `platform` is whether the actor may look at the
  * whole platform (a team administrator is always on a team), `ownTeam` the team they are on, `today` the server's day.

@@ -121,7 +121,7 @@
 
     <!-- Navigation tabs + contextual primary action -->
     <div class="flex flex-wrap items-end justify-between gap-3 border-b border-border">
-      <div role="tablist" class="gx-tabs !border-b-0" :aria-label="t('nav.qosQueues')" data-test="qos-tabs">
+      <div ref="tabsRef" role="tablist" class="gx-tabs gx-tabs-ink-mode !border-b-0" :aria-label="t('nav.qosQueues')" data-test="qos-tabs">
         <button
           v-for="tab in tabOptions"
           :key="tab.value"
@@ -135,6 +135,7 @@
           <span>{{ tab.label }}</span>
           <span class="text-caption tabular-nums text-fg-muted">({{ tab.count }})</span>
         </button>
+        <span class="gx-tabs-ink" aria-hidden="true" />
       </div>
       <GxButton v-if="activeTab === 'queues'" variant="primary" class="mb-2" data-test="qos-create-queue" @click="openQueueForm(null)">
         <template #icon><GxIcon name="plus" /></template>
@@ -429,6 +430,7 @@ import { MetricCard, Page, PageHeader, RowActions, RowActionsProvider, TableEmpt
 import { GxIcon } from '@/components/icons'
 import { useAsyncResource } from '@/composables/useAsyncResource'
 import { usePolling } from '@/composables/usePolling'
+import { useTabsInk } from '@/composables/useTabsInk'
 import { buildPanoramaData, fetchAllProviders, fetchAllPublishedCatalogModels, resolveQueueRejectionBreakdown } from './qos/panoramaModel'
 import QoSGuideModal from './qos/QoSGuideModal.vue'
 import QoSQueueDrawer from './qos/QoSQueueDrawer.vue'
@@ -461,6 +463,8 @@ const nowClock = () =>
   new Date().toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' })
 
 const activeTab = ref<QoSTab>('queues')
+const tabsRef = ref<HTMLElement | null>(null)
+useTabsInk(tabsRef, [activeTab])
 const pendingMode = ref<'off' | 'enforce' | null>(null)
 const savingMode = ref(false)
 const autoRefresh = ref(true)

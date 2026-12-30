@@ -145,42 +145,58 @@ body.overlay-open {
   overflow: hidden;
 }
 
-.modal-enter-active {
-  transition: opacity 200ms ease-out;
-}
+/* 弹窗/抽屉动画对齐 antd v5:Modal 内容 zoom(enter 0.3s motionEaseOutCirc, leave 0.2s motionEaseInOutCirc),
+ * 遮罩 fade 0.2s linear;Drawer 遮罩/面板 all 0.3s ease,面板 translate ±100% + 轻微淡入(0.7→1)。 */
+.modal-enter-active,
 .modal-leave-active {
-  transition: opacity 150ms ease-in;
+  transition: opacity 0.2s linear;
 }
 .modal-enter-from,
 .modal-leave-to {
   opacity: 0;
 }
-.modal-enter-active .modal-content,
-.modal-leave-active .modal-content {
-  transition:
-    transform 200ms ease-out,
-    opacity 200ms ease-out;
+.modal-enter-active .modal-content {
+  animation: gx-modal-zoom-in 0.3s cubic-bezier(0.08, 0.82, 0.17, 1) both;
 }
-.modal-enter-from .modal-content,
-.modal-leave-to .modal-content {
-  transform: translateY(-8px);
-  opacity: 0;
+.modal-leave-active .modal-content {
+  animation: gx-modal-zoom-out 0.2s cubic-bezier(0.78, 0.14, 0.15, 0.86) both;
+}
+@keyframes gx-modal-zoom-in {
+  from {
+    transform: scale(0.2);
+    opacity: 0;
+  }
+  to {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+@keyframes gx-modal-zoom-out {
+  from {
+    transform: scale(1);
+    opacity: 1;
+  }
+  to {
+    transform: scale(0.2);
+    opacity: 0;
+  }
 }
 .drawer-enter-active,
 .drawer-leave-active {
-  transition: opacity 200ms ease;
-}
-.drawer-enter-active .drawer-panel,
-.drawer-leave-active .drawer-panel {
-  transition: transform 200ms ease;
+  transition: all 0.3s ease;
 }
 .drawer-enter-from,
 .drawer-leave-to {
   opacity: 0;
 }
+.drawer-enter-active .drawer-panel,
+.drawer-leave-active .drawer-panel {
+  transition: all 0.3s ease;
+}
 .drawer-enter-from .drawer-panel,
 .drawer-leave-to .drawer-panel {
   transform: translateX(100%);
+  opacity: 0.7;
 }
 @media (prefers-reduced-motion: reduce) {
   .modal-enter-active,
@@ -190,8 +206,18 @@ body.overlay-open {
   .drawer-enter-active,
   .drawer-leave-active,
   .drawer-enter-active .drawer-panel,
-  .drawer-leave-active .drawer-panel {
-    transition-duration: 1ms;
+  .drawer-leave-active .drawer-panel,
+  .gx-btn,
+  .gx-tab,
+  .gx-tabs-ink,
+  .gx-pill,
+  .gx-switch,
+  .gx-popover,
+  .gx-segmented-item,
+  .gx-segmented-thumb,
+  .gx-toast-message,
+  .gx-notification {
+    transition: none !important;
   }
 }
 
@@ -372,6 +398,7 @@ body.overlay-open {
   cursor: pointer;
   user-select: none;
   touch-action: manipulation;
+  transition: all 0.2s cubic-bezier(0.645, 0.045, 0.355, 1); /* antd Button: motionDurationMid motionEaseInOut */
 }
 /* AIStack sets Button.paddingInline* itself (12 / 8 / 16); antd draws it as is, the 1px border comes on top */
 .gx-btn-sm {
@@ -568,7 +595,7 @@ body.overlay-open {
   color: var(--color-text-secondary);
   font-size: var(--font-size-sm);
   line-height: 18px;
-  transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+  transition: all 0.3s cubic-bezier(0.645, 0.045, 0.355, 1); /* antd Segmented: motionDurationSlow motionEaseInOut */
 }
 .gx-pill:hover {
   color: var(--color-text);
@@ -735,16 +762,19 @@ input[type='radio'].gx-radio:disabled {
   border-color: var(--color-error-border);
 }
 
-/* ===== 分段控制器（antd Segmented：--segmented-track-bg 轨道、选中白底 + 三级投影） ===== */
+/* ===== 分段控制器（antd Segmented：--segmented-track-bg 轨道、选中白底 + 三级投影,选中态由滑动 thumb 表示） ===== */
 .gx-segmented {
+  position: relative;
   display: inline-flex;
   align-items: stretch;
   padding: 2px;
   border-radius: var(--border-radius);
   background: var(--segmented-track-bg);
   color: var(--segmented-item-color);
+  transition: all 0.2s; /* antd Segmented 容器 L105 */
 }
 .gx-segmented-item {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -758,25 +788,61 @@ input[type='radio'].gx-radio:disabled {
   color: var(--segmented-item-color);
   cursor: pointer;
   white-space: nowrap;
+  transform: translateZ(0); /* antd: Fix Safari render bug, #45250;同时隔离 ::after 的 z-index */
+  transition: color 0.2s; /* antd Segmented item L149 */
 }
 .gx-segmented-sm .gx-segmented-item {
   min-height: calc(var(--control-height-sm) - 4px);
   line-height: calc(var(--control-height-sm) - 4px);
   padding: 0 7px;
 }
-.gx-segmented-item:hover:not(.is-selected):not(:disabled):not([aria-disabled='true']) {
-  color: var(--color-text);
+/* hover 底色走 ::after(antd Segmented):opacity/background 0.2s,不遮挡文字 */
+.gx-segmented-item::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  opacity: 0;
   background: var(--segmented-item-hover-bg);
+  transition: opacity 0.2s, background-color 0.2s;
+  pointer-events: none;
 }
+.gx-segmented-item:hover:not(.is-selected):not(:disabled):not([aria-disabled='true'])::after {
+  opacity: 1;
+}
+/* 选中态背景/投影交给滑动 thumb,item 自身只变文字色,避免与 thumb 双背景 */
 .gx-segmented-item.is-selected {
   color: var(--color-text);
-  background: var(--segmented-item-selected-bg);
-  box-shadow: var(--box-shadow-tertiary);
 }
 .gx-segmented-item:disabled,
 .gx-segmented-item[aria-disabled='true'] {
   cursor: not-allowed;
   color: var(--color-text-disabled);
+}
+/* 滑动 thumb(antd Segmented MotionThumb):transform + width 0.3s motionEaseInOut */
+.gx-segmented-thumb {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 0;
+  width: 0;
+  border-radius: var(--border-radius-sm);
+  background: var(--segmented-item-selected-bg);
+  box-shadow: var(--box-shadow-tertiary);
+  transition:
+    transform 0.3s cubic-bezier(0.645, 0.045, 0.355, 1),
+    width 0.3s cubic-bezier(0.645, 0.045, 0.355, 1);
+  will-change: transform, width;
+  pointer-events: none;
+}
+/* 首次进入时静默定位(useTabsInk),避免从左上角滑入 */
+.gx-segmented-thumb.gx-tabs-ink-static {
+  transition: none;
+}
+/* 滑动期间(antd Segmented 同款):thumb 经过的非选中项 hover 底色透明,防止覆盖滑块 */
+.gx-segmented.gx-segmented-thumbing .gx-segmented-item:not(.is-selected):not(:disabled):not([aria-disabled='true'])::after {
+  background-color: transparent;
 }
 
 /* ===== 页签（antdComponentTokens.Tabs） ===== */
@@ -785,6 +851,32 @@ input[type='radio'].gx-radio:disabled {
   gap: 32px;
   border-bottom: 1px solid var(--color-border-secondary);
 }
+/* antd Tabs ink bar(PageHeader):选中页签下独立滑动条,width/position 0.3s(同 antd ink-bar 动画);用 transform 定位避免 layout thrash */
+.gx-tabs-ink-mode {
+  position: relative;
+}
+.gx-tabs-ink-mode .gx-tab,
+.gx-tabs-ink-mode .gx-tab.is-selected {
+  border-bottom-color: transparent;
+}
+.gx-tabs-ink {
+  position: absolute;
+  bottom: -1px;
+  left: 0;
+  height: 2px;
+  background: var(--tabs-ink-bar);
+  transition: width 0.3s, transform 0.3s;
+  pointer-events: none;
+}
+/* 首次进入时静默定位(useTabsInk 挂载后立刻移除),避免从左上角滑入的突兀开场 */
+.gx-tabs-ink-static {
+  transition: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .gx-tabs-ink {
+    transition: none;
+  }
+}
 .gx-tab {
   margin-bottom: -1px;
   padding: 12px 0;
@@ -792,6 +884,7 @@ input[type='radio'].gx-radio:disabled {
   font-size: var(--font-size);
   line-height: 20px;
   color: var(--color-text);
+  transition: all 0.3s; /* antd Tabs line: .ant-tabs-tab-btn transition all motionDurationSlow(无 easing) */
 }
 .gx-tab:hover {
   color: var(--tabs-item-hover);
@@ -1317,35 +1410,42 @@ input[type='radio'].gx-radio:disabled {
 .gx-tooltip[data-state='instant-open'],
 .gx-tooltip[data-state='delayed-open'],
 .gx-tooltip[data-state='open'] {
-  animation: gx-tooltip-enter 140ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: gx-tooltip-enter 0.1s cubic-bezier(0.08, 0.82, 0.17, 1) both; /* antd Tooltip zoom-big-fast: 0.1s motionEaseOutCirc */
 }
 .gx-tooltip[data-state='closed'] {
-  animation: gx-tooltip-exit 100ms ease-out both;
+  animation: gx-tooltip-exit 0.1s cubic-bezier(0.78, 0.14, 0.15, 0.86) both; /* antd: leave motionEaseInOutCirc */
 }
 @keyframes gx-tooltip-enter {
   from {
     opacity: 0;
-    transform: translateY(4px) scale(0.98);
+    transform: scale(0.8);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: scale(1);
   }
 }
 @keyframes gx-tooltip-exit {
   from {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: scale(1);
   }
   to {
     opacity: 0;
-    transform: translateY(2px) scale(0.98);
+    transform: scale(0.8);
   }
 }
 @media (prefers-reduced-motion: reduce) {
   .gx-tooltip {
     animation: none !important;
   }
+}
+/* 点击型气泡(antd Popover zoom-big):0.2s scale(0.8→1),比 hover 提示稍慢 */
+.gx-popover[data-state='open'] {
+  animation: gx-tooltip-enter 0.2s cubic-bezier(0.08, 0.82, 0.17, 1) both;
+}
+.gx-popover[data-state='closed'] {
+  animation: gx-tooltip-exit 0.2s cubic-bezier(0.78, 0.14, 0.15, 0.86) both;
 }
 /* 图标按钮的提示（components/base/internal/iconTooltip.ts）：antd 最宽 250px，盖在浮层之上，不挡指针；zoom-big-fast 0.1s 出现 */
 .gx-icon-tooltip {
@@ -1397,6 +1497,7 @@ input[type='radio'].gx-radio:disabled {
   border-radius: 100px;
   background: var(--switch-off-bg);
   cursor: pointer;
+  transition: all 0.2s cubic-bezier(0.645, 0.045, 0.355, 1); /* antd Switch: motionDurationMid motionEaseInOut */
 }
 .gx-switch:not(:disabled):hover {
   background: var(--switch-off-hover-bg);

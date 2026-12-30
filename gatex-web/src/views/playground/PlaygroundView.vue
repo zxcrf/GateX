@@ -16,7 +16,7 @@
             type="button"
             :aria-pressed="mode === opt.value"
             :class="[
-              'inline-flex h-[26px] items-center rounded-[6px] px-2.5 text-caption transition-all',
+              'inline-flex h-[26px] items-center rounded-[6px] px-2.5 text-caption transition-[background-color,color,box-shadow]',
               mode === opt.value ? 'bg-surface font-semibold text-fg shadow-card' : 'font-medium text-secondary hover:text-fg'
             ]"
             @click="mode = opt.value"

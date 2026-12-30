@@ -668,12 +668,39 @@ onUnmounted(() => {
   font-size: var(--font-size);
   color: var(--color-text-tertiary);
 }
-.select-dropdown-enter-active,
-.select-dropdown-leave-active {
-  transition: opacity 0.15s ease;
+/* antd Select 下拉:slide-up,scaleY(0.8→1) origin 顶部,进 0.2s motionEaseOutQuint / 出 motionEaseInQuint */
+.select-dropdown-enter-active {
+  animation: gx-select-slide-up-in 0.2s cubic-bezier(0.23, 1, 0.32, 1) both;
+  transform-origin: 0% 0%;
 }
-.select-dropdown-enter-from,
-.select-dropdown-leave-to {
-  opacity: 0;
+.select-dropdown-leave-active {
+  animation: gx-select-slide-up-out 0.2s cubic-bezier(0.755, 0.05, 0.855, 0.06) both;
+  transform-origin: 0% 0%;
+}
+@keyframes gx-select-slide-up-in {
+  from {
+    opacity: 0;
+    transform: scaleY(0.8);
+  }
+  to {
+    opacity: 1;
+    transform: scaleY(1);
+  }
+}
+@keyframes gx-select-slide-up-out {
+  from {
+    opacity: 1;
+    transform: scaleY(1);
+  }
+  to {
+    opacity: 0;
+    transform: scaleY(0.8);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .select-dropdown-enter-active,
+  .select-dropdown-leave-active {
+    animation: none;
+  }
 }
 </style>

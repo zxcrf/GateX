@@ -10,18 +10,13 @@
       :platform="platform"
       :own-team-name="ownTeamName"
       :teams="teams.teams.value"
-      :preset="preset"
-      :issue="issue"
+      :today="today"
       :busy="busy"
-      :window-text="windowText"
-      :window-short="windowShort"
       :exportable="!!summary.data && !!rankings.data"
       @scope="update({ scope: $event })"
       @team="update({ team: $event ?? ownTeam })"
       @subtree="update({ subtree: $event })"
-      @preset="setPreset($event)"
-      @start="update({ period: 'custom', start: $event })"
-      @end="update({ period: 'custom', end: $event })"
+      @period-change="onPeriodChange"
       @mask="update({ mask: $event })"
       @refresh="refresh"
       @copy="copyBrief"
@@ -125,7 +120,6 @@ import {
   briefingLines,
   customWindowIssue,
   hasCost,
-  presetOf,
   rankingsQuery,
   readBoardState,
   scopeOf,
@@ -169,7 +163,6 @@ const today = computed(() => dayText(Date.now(), getZone()))
 
 /** The page as the address says it (a reload, a shared link and Back all replay it). */
 const state = computed<BoardState>(() => readBoardState(route.query, { platform: platform.value, ownTeam: ownTeam.value, today: today.value }))
-const preset = computed(() => presetOf(state.value, today.value))
 /** A custom window that cannot be asked (§3.1: `start >= end`, or over 93 days): nothing is read until it is fixed. */
 const issue = computed(() => (state.value.period === 'custom' ? customWindowIssue(state.value.start, state.value.end) : ''))
 
@@ -274,25 +267,6 @@ const busy = computed(() => [summary, activity, rankings, errors].some((p) => p.
  * The window as the server reported it, for the dock: the days it covers (its end truncated at the snapshot while the
  * period runs), and whether it is a running or a complete one. Empty until the summary has answered.
  */
-const windowText = computed(() => {
-  const d = summary.data
-  if (!d) return ''
-  const zone = d.timezone
-  const start = dayText(Date.parse(d.window.start), zone)
-  const end = dayText(Date.parse(d.window.effective_end) - 1, zone)
-  const periodText = d.window.is_partial ? t('businessBoard.window.partial', { days: d.window.elapsed_days }) : t('businessBoard.window.complete')
-  return `${t('businessBoard.window.range', { start, end })} · ${periodText}`
-})
-/** The same window on the dock's one line (`12-01 ~ 12-29 · 已过 29 天`); `windowText` is its tooltip. */
-const windowShort = computed(() => {
-  const d = summary.data
-  if (!d) return ''
-  const start = dayText(Date.parse(d.window.start), d.timezone).slice(5)
-  const end = dayText(Date.parse(d.window.effective_end) - 1, d.timezone).slice(5)
-  const period = d.window.is_partial ? t('businessBoard.window.shortPartial', { days: d.window.elapsed_days }) : t('businessBoard.window.complete')
-  return `${t('businessBoard.window.shortRange', { start, end })} · ${period}`
-})
-
 /** §6.3: whether the window has any call at all — the panels then share one empty sentence. */
 const requests = computed<number | null>(() => summary.data?.totals.requests ?? rankings.data?.departments.totals.requests ?? null)
 const briefLines = computed(() =>
@@ -306,6 +280,12 @@ function update(patch: Partial<BoardState>): void {
 
 function setPreset(next: BoardPreset): void {
   update(applyPreset(state.value, next, today.value))
+}
+
+/** 周期控件的选择: 一个快捷预设 → setPreset; 自定义范围(面板里选的起止) → 写入 custom 状态。 */
+function onPeriodChange(r: { startDate: string; endDate: string; preset: BoardPreset | null }): void {
+  if (r.preset) setPreset(r.preset)
+  else update({ period: 'custom', start: r.startDate, end: r.endDate })
 }
 
 /** A new window, scope or period: every panel reads again (keeping what it had until its answer). */

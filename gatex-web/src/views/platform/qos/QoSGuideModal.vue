@@ -6,7 +6,7 @@
     @close="emit('close')"
   >
     <div class="space-y-4" data-test="qos-guide-modal">
-      <div role="tablist" class="gx-tabs gx-tabs-sm" :aria-label="t('qos.guide.title')" data-test="qos-guide-tabs">
+      <div ref="tabsRef" role="tablist" class="gx-tabs gx-tabs-sm gx-tabs-ink-mode" :aria-label="t('qos.guide.title')" data-test="qos-guide-tabs">
         <button
           v-for="opt in tabOptions"
           :key="opt.value"
@@ -19,6 +19,7 @@
         >
           {{ opt.label }}
         </button>
+        <span class="gx-tabs-ink" aria-hidden="true" />
       </div>
 
       <div v-if="tab === 'setup'" class="space-y-4" data-test="qos-guide-setup">
@@ -111,6 +112,7 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { GxAlert, GxButton, GxModal, GxTag } from '@/components/base'
+import { useTabsInk } from '@/composables/useTabsInk'
 
 interface Props {
   show: boolean
@@ -122,6 +124,8 @@ const emit = defineEmits<{ (e: 'close'): void }>()
 
 const { t, tm } = useI18n()
 const tab = ref<'setup' | 'principles'>(props.initialTab)
+const tabsRef = ref<HTMLElement | null>(null)
+useTabsInk(tabsRef, [tab])
 
 watch(
   () => props.show,

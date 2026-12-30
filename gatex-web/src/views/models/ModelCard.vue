@@ -1,7 +1,7 @@
 <template>
   <article
     :data-test="`catalog-card-${item.code}`"
-    class="group flex cursor-pointer flex-col rounded-[8px] border border-border bg-surface px-[18px] pb-3.5 pt-4 shadow-card transition-all duration-150 hover:border-brand-200 hover:shadow-popover"
+    class="group flex cursor-pointer flex-col rounded-[8px] border border-border bg-surface px-[18px] pb-3.5 pt-4 shadow-card transition-[border-color,box-shadow] duration-150 hover:border-brand-200 hover:shadow-popover"
     @click="onCardClick"
   >
     <!-- Header: Vendor badge + Display name & copy chip + Status dot pill -->

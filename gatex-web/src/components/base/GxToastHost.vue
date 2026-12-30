@@ -3,12 +3,12 @@
     <!-- AIStack feedback: an antd message pill (top centre) for successes and infos; no close button, it goes by itself -->
     <div class="pointer-events-none fixed inset-x-0 top-2 z-[100000] flex flex-col items-center gap-2 px-3">
       <TransitionGroup
-        enter-active-class="transition ease-out duration-200"
-        enter-from-class="opacity-0 -translate-y-2"
+        enter-active-class="transition duration-300 [transition-timing-function:cubic-bezier(0.78,0.14,0.15,0.86)]"
+        enter-from-class="opacity-0 -translate-y-full"
         enter-to-class="opacity-100 translate-y-0"
-        leave-active-class="transition ease-in duration-150"
-        leave-from-class="opacity-100"
-        leave-to-class="opacity-0"
+        leave-active-class="transition duration-300 [transition-timing-function:cubic-bezier(0.78,0.14,0.15,0.86)]"
+        leave-from-class="opacity-100 translate-y-0"
+        leave-to-class="opacity-0 -translate-y-2"
       >
         <div
           v-for="toast in messages"
@@ -28,12 +28,12 @@
     <!-- antd notification (placement topRight): 384px cards 24px from the corner, 16px apart -->
     <div class="gx-notification-stack pointer-events-none">
       <TransitionGroup
-        enter-active-class="transition ease-out duration-200"
-        enter-from-class="opacity-0 translate-x-4"
+        enter-active-class="transition duration-200 [transition-timing-function:cubic-bezier(0.645,0.045,0.355,1)]"
+        enter-from-class="opacity-0 translate-x-full"
         enter-to-class="opacity-100 translate-x-0"
-        leave-active-class="transition ease-in duration-150"
+        leave-active-class="transition duration-200 [transition-timing-function:cubic-bezier(0.645,0.045,0.355,1)]"
         leave-from-class="opacity-100 translate-x-0"
-        leave-to-class="opacity-0 translate-x-4"
+        leave-to-class="opacity-0 translate-x-full"
       >
         <div
           v-for="toast in notices"

@@ -85,7 +85,7 @@
                   v-if="texts.length > 1"
                   type="button"
                   :aria-label="t('playground.embedding.removeRow')"
-                  class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[5px] text-fg-muted opacity-60 transition-all hover:bg-ink-100 hover:text-danger-600 group-hover:opacity-100"
+                  class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[5px] text-fg-muted opacity-60 transition-[opacity,background-color,color] hover:bg-ink-100 hover:text-danger-600 group-hover:opacity-100"
                   @click="removeRow(idx)"
                 >
                   <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

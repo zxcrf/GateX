@@ -21,7 +21,7 @@
       </div>
     </div>
     <!-- antd Tabs (AIStack: the selected tab and its ink bar in brand-600) -->
-    <div v-if="tabs && tabs.length" role="tablist" :class="['gx-tabs', !hasHeaderRow && 'gx-tabs-first']" data-test="page-tabs" @keydown="onKeydown">
+    <div v-if="tabs && tabs.length" ref="tabsRef" role="tablist" :class="['gx-tabs gx-tabs-ink-mode', !hasHeaderRow && 'gx-tabs-first']" data-test="page-tabs" @keydown="onKeydown">
       <button
         v-for="tab in tabs"
         :key="tab.key"
@@ -36,14 +36,17 @@
       >
         {{ tab.label }}
       </button>
+      <!-- antd ink bar: 独立元素按选中页签滑动(width/left 动画 0.3s),此处用 transform 达到同等滑动、避免 layout thrash -->
+      <span class="gx-tabs-ink" aria-hidden="true" />
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, inject, nextTick, useSlots } from 'vue'
+import { computed, inject, nextTick, ref, useSlots } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { routeLocationKey, routerKey, type RouteLocationRaw } from 'vue-router'
+import { useTabsInk } from '@/composables/useTabsInk'
 import { GxIcon } from '@/components/icons'
 
 export interface PageTab {
@@ -86,6 +89,10 @@ function select(key: string) {
   }
   emit('update:activeTab', key)
 }
+
+/* antd Tabs ink bar: 测量选中页签的 left/width,滑动条平滑跟进(0.3s,同 antd ink-bar 动画时长) */
+const tabsRef = ref<HTMLElement | null>(null)
+useTabsInk(tabsRef, [() => props.tabs, current])
 
 /** Roving tabindex: Left/Right (wrapping), Home, End move focus and activate. */
 async function onKeydown(e: KeyboardEvent) {
