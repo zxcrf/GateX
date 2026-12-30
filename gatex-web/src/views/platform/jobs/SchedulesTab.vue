@@ -1,66 +1,100 @@
 <template>
-  <div class="overflow-hidden rounded-lg border border-border bg-surface" data-test="jobs-schedules">
-    <GxDataTable
-      :columns="columns"
-      :data="rows"
-      :loading="loading"
-      row-key="id"
-      dense
-      :row-class="(row) => (row.last_status === 'blocked' ? 'bg-danger-50' : undefined)"
+  <div class="space-y-2">
+    <div
+      v-if="selectedQueue"
+      class="flex flex-wrap items-center justify-between gap-2 rounded bg-brand-50 px-3 py-1.5 text-caption text-brand-700"
+      data-test="jobs-schedules-queue-banner"
     >
-      <template #cell-schedule="{ row }">
-        <div class="flex flex-wrap items-center gap-1.5">
-          <span class="font-mono text-caption font-semibold text-fg" data-test="jobs-schedule-id">{{ row.id }}</span>
-          <GxTag v-if="row.config_overridden" tone="warning" :title="t('jobs.scheduleOverriddenHint')">
-            {{ t('jobs.scheduleOverridden') }}
-          </GxTag>
-          <GxTag v-if="!row.enabled" tone="neutral">{{ t('jobs.scheduleDisabled') }}</GxTag>
-        </div>
-        <p v-if="knownLabel(row.id)" class="mt-0.5 max-w-[260px] truncate text-caption text-fg-muted">{{ knownLabel(row.id) }}</p>
-      </template>
+      <span>{{ t('jobs.scheduleQueueFilterBanner', { queue: formatQueueLabel(selectedQueue, t) }) }}</span>
+      <div class="flex items-center gap-1">
+        <GxButton size="sm" variant="text" data-test="jobs-schedules-view-queue-jobs" @click="emit('viewQueueJobs', selectedQueue)">
+          {{ t('jobs.scheduleQueueViewJobs') }}
+        </GxButton>
+        <GxButton size="sm" variant="text" data-test="jobs-schedules-clear-queue" @click="emit('clearQueue')">
+          {{ t('jobs.queuesClearFilter') }}
+        </GxButton>
+      </div>
+    </div>
 
-      <template #cell-status="{ row }">
-        <div class="flex flex-wrap items-center gap-1">
-          <GxTag :tone="statusTone(row.last_status)" data-test="jobs-schedule-status">
-            {{ t(statusLabelKey(row.last_status)) }}
-          </GxTag>
-          <GxTag v-if="isInFlight(row) && row.last_status !== 'blocked'" tone="brand">{{ t('jobs.scheduleInFlight') }}</GxTag>
-        </div>
-        <div v-if="row.last_warning" class="mt-1">
-          <button
-            type="button"
-            class="flex items-center gap-1 text-caption text-warning-700 hover:text-warning-800"
-            :aria-expanded="expanded.has(row.id)"
-            data-test="jobs-schedule-warning-toggle"
-            @click="toggleWarning(row.id)"
+    <div class="overflow-hidden rounded-lg border border-border bg-surface" data-test="jobs-schedules">
+      <GxDataTable
+        :columns="columns"
+        :data="rows"
+        :loading="loading"
+        row-key="id"
+        dense
+        :row-class="(row) => (row.last_status === 'blocked' ? 'bg-danger-50' : undefined)"
+      >
+        <template #cell-schedule="{ row }">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="text-body font-medium text-fg" data-test="jobs-schedule-title">{{ scheduleTitle(row.id) }}</span>
+            <GxTag v-if="row.config_overridden" tone="warning" :title="t('jobs.scheduleOverriddenHint')">
+              {{ t('jobs.scheduleOverridden') }}
+            </GxTag>
+            <GxTag v-if="!row.enabled" tone="neutral">{{ t('jobs.scheduleDisabled') }}</GxTag>
+          </div>
+          <p v-if="scheduleDesc(row.id)" class="mt-0.5 max-w-[320px] text-caption leading-snug text-fg-muted">
+            {{ scheduleDesc(row.id) }}
+          </p>
+          <div
+            class="mt-0.5 font-mono text-caption text-fg-muted"
+            :class="!hasMeta(row.id) && 'sr-only'"
+            data-test="jobs-schedule-id"
+          >{{ row.id }}</div>
+        </template>
+
+        <template #cell-status="{ row }">
+          <div class="flex flex-wrap items-center gap-1">
+            <GxTag :tone="statusTone(row.last_status)" :title="row.last_status" data-test="jobs-schedule-status">
+              {{ t(statusLabelKey(row.last_status)) }}
+            </GxTag>
+            <GxTag v-if="isInFlight(row) && row.last_status !== 'blocked'" tone="brand">{{ t('jobs.scheduleInFlight') }}</GxTag>
+          </div>
+          <div v-if="row.last_warning" class="mt-1">
+            <button
+              type="button"
+              class="flex items-center gap-1 text-caption text-warning-700 hover:text-warning-800"
+              :aria-expanded="expanded.has(row.id)"
+              data-test="jobs-schedule-warning-toggle"
+              @click="toggleWarning(row.id)"
+            >
+              <GxIcon name="warning" size="12px" />
+              {{ t('jobs.scheduleWarningToggle') }}
+              <GxIcon :name="expanded.has(row.id) ? 'caretUp' : 'caretDown'" size="12px" />
+            </button>
+            <pre
+              v-if="expanded.has(row.id)"
+              class="mt-1 max-w-[260px] whitespace-pre-wrap break-all rounded border border-border bg-surface-2 p-1.5 font-mono text-caption text-fg-muted"
+              data-test="jobs-schedule-warning"
+            >{{ row.last_warning }}</pre>
+          </div>
+          <p
+            v-if="row.last_error && row.last_status !== 'succeeded'"
+            class="mt-1 max-w-[220px] truncate font-mono text-caption text-danger-700"
+            :title="row.last_error"
+            data-test="jobs-schedule-error"
           >
-            <GxIcon name="warning" size="12px" />
-            {{ t('jobs.scheduleWarningToggle') }}
-            <GxIcon :name="expanded.has(row.id) ? 'caretUp' : 'caretDown'" size="12px" />
-          </button>
-          <pre
-            v-if="expanded.has(row.id)"
-            class="mt-1 max-w-[260px] whitespace-pre-wrap break-all rounded border border-border bg-surface-2 p-1.5 font-mono text-caption text-fg-muted"
-            data-test="jobs-schedule-warning"
-          >{{ row.last_warning }}</pre>
-        </div>
-        <p
-          v-if="row.last_error && row.last_status !== 'succeeded'"
-          class="mt-1 max-w-[220px] truncate font-mono text-caption text-danger-700"
-          :title="row.last_error"
-          data-test="jobs-schedule-error"
-        >
-          {{ firstLine(row.last_error) }}
-        </p>
-      </template>
+            {{ firstLine(row.last_error) }}
+          </p>
+        </template>
 
-      <template #cell-cadence="{ row }">
-        <div class="font-mono text-caption text-fg">{{ cadence(row) }}</div>
-        <p class="text-caption text-fg-muted">
-          {{ t('jobs.scheduleQueue', { queue: row.queue }) }} · <span class="font-mono">{{ row.timezone }}</span>
-        </p>
-        <p class="text-caption text-secondary">{{ t(policyLabelKey(row.catchup_policy)) }}</p>
-      </template>
+        <template #cell-cadence="{ row }">
+          <div class="text-caption text-fg">
+            <span class="font-medium">{{ cadence(row) }}</span>
+            <span class="ml-1.5 font-mono text-fg-muted">{{ row.timezone }}</span>
+          </div>
+          <div class="mt-0.5 text-caption">
+            <button
+              type="button"
+              class="cursor-pointer rounded px-1 -mx-1 text-brand-700 transition-colors hover:bg-brand-50 hover:underline"
+              data-test="jobs-schedule-queue-btn"
+              @click="emit('selectQueue', row.queue)"
+            >
+              {{ t('jobs.scheduleQueue', { queue: formatQueueLabel(row.queue, t) }) }}
+            </button>
+          </div>
+          <p class="mt-0.5 text-caption text-secondary">{{ t(policyLabelKey(row.catchup_policy)) }}</p>
+        </template>
 
       <template #cell-watermark="{ row }">
         <div class="font-mono text-caption tabular-nums text-fg">
@@ -108,10 +142,22 @@
         </div>
       </template>
 
-      <template #empty>
-        <TableEmpty :error="error" :title="t('jobs.emptySchedules')" @retry="emit('retry')" />
-      </template>
-    </GxDataTable>
+        <template #empty>
+          <div v-if="selectedQueue && !error" class="space-y-3 py-8 text-center" data-test="jobs-schedules-queue-empty">
+            <p class="text-body text-fg-muted">{{ emptyQueueText }}</p>
+            <div class="flex items-center justify-center gap-2">
+              <GxButton size="sm" variant="primary" data-test="jobs-schedules-empty-view-jobs" @click="emit('viewQueueJobs', selectedQueue)">
+                {{ t('jobs.scheduleQueueViewJobs') }}
+              </GxButton>
+              <GxButton size="sm" data-test="jobs-schedules-empty-clear" @click="emit('clearQueue')">
+                {{ t('jobs.queuesClearFilter') }}
+              </GxButton>
+            </div>
+          </div>
+          <TableEmpty v-else :error="error" :title="t('jobs.emptySchedules')" @retry="emit('retry')" />
+        </template>
+      </GxDataTable>
+    </div>
   </div>
 </template>
 
@@ -123,10 +169,11 @@ import { GxButton, GxDataTable, GxTag, type Column } from '@/components/base'
 import { TableEmpty } from '@/components/house'
 import { GxIcon } from '@/components/icons'
 import {
+  formatQueueLabel,
   humanDuration,
   humanLag,
   isInFlight,
-  knownScheduleLabelKey,
+  knownScheduleMeta,
   policyLabelKey,
   shortTime,
   sortSchedules,
@@ -135,7 +182,10 @@ import {
 } from './model'
 
 /** 定时调度：节奏、补全策略、水位与滞后，以及触发 / 回填 / 编辑 / 解除阻塞。 */
-const props = defineProps<{ schedules: JobSchedule[]; loading: boolean; error: string }>()
+const props = withDefaults(
+  defineProps<{ schedules: JobSchedule[]; loading: boolean; error: string; selectedQueue?: string }>(),
+  { selectedQueue: '' }
+)
 const emit = defineEmits<{
   (e: 'retry'): void
   (e: 'trigger', s: JobSchedule): void
@@ -143,6 +193,9 @@ const emit = defineEmits<{
   (e: 'edit', s: JobSchedule): void
   (e: 'release', s: JobSchedule): void
   (e: 'seeJobs', s: JobSchedule): void
+  (e: 'selectQueue', queueName: string): void
+  (e: 'clearQueue'): void
+  (e: 'viewQueueJobs', queueName: string): void
 }>()
 const { t } = useI18n()
 
@@ -158,6 +211,13 @@ const columns = computed<Column[]>(() => [
   { key: 'actions', label: t('jobs.scheduleActions'), width: 300 }
 ])
 
+const emptyQueueText = computed(() => {
+  const queue = formatQueueLabel(props.selectedQueue, t)
+  return props.selectedQueue === 'catchup'
+    ? t('jobs.scheduleQueueCatchupEmpty', { queue })
+    : t('jobs.scheduleQueueEmpty', { queue })
+})
+
 function toggleWarning(id: string): void {
   const next = new Set(expanded.value)
   if (next.has(id)) next.delete(id)
@@ -165,9 +225,18 @@ function toggleWarning(id: string): void {
   expanded.value = next
 }
 
-function knownLabel(id: string): string {
-  const key = knownScheduleLabelKey(id)
-  return key ? t(key) : ''
+function hasMeta(id: string): boolean {
+  return knownScheduleMeta(id) !== null
+}
+
+function scheduleTitle(id: string): string {
+  const meta = knownScheduleMeta(id)
+  return meta ? t(meta.titleKey) : id
+}
+
+function scheduleDesc(id: string): string {
+  const meta = knownScheduleMeta(id)
+  return meta ? t(meta.descKey) : ''
 }
 
 function cadence(s: JobSchedule): string {
