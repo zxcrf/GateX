@@ -120,7 +120,21 @@ const NO_GUESS = ['平稳', '正常', '良好', '增长', '下降', '趋势', '�
 describe('运营报表 · 地址回放 (§8.2-10)', () => {
   it('opens on 本月至今 of the platform with neither a sliced day nor a slicer, and the defaults write a short address', () => {
     const s = readBoardState({}, OPTS)
-    expect(s).toEqual({ scope: 'platform', team: 7, subtree: true, period: 'month', date: '2026-10-03', start: '2026-10-01', end: '2026-10-03', models: [], taskCategories: [], days: [] })
+    expect(s).toEqual({
+      scope: 'platform',
+      team: 7,
+      subtree: true,
+      period: 'month',
+      date: '2026-10-03',
+      start: '2026-10-01',
+      end: '2026-10-03',
+      models: [],
+      taskCategories: [],
+      days: [],
+      deptIds: [],
+      userIds: [],
+      apiKeyIds: []
+    })
     expect(writeBoardState(s)).toEqual({ period: 'month', date: '2026-10-03' })
   })
 
@@ -154,6 +168,22 @@ describe('运营报表 · 地址回放 (§8.2-10)', () => {
       models: ['gpt-5', 'claude'],
       days: ['2026-09-08']
     })
+  })
+
+  it('reads and writes the identity slicers of issue 201, dropping what the server would refuse', () => {
+    const q = { dept_ids: 'self,3,fallback', user_ids: '1002,1002', api_key_ids: '7001,none' }
+    const s = readBoardState(q, OPTS)
+    expect(s).toMatchObject({ deptIds: ['self', '3', 'fallback'], userIds: ['1002'], apiKeyIds: ['7001', 'none'] })
+    expect(writeBoardState(s)).toMatchObject({ dept_ids: 'self,3,fallback', user_ids: '1002', api_key_ids: '7001,none' })
+    // 手工改坏的地址只是缩不窄，不会变成 400
+    expect(readBoardState({ dept_ids: '0,abc,self,', user_ids: 'x,-1', api_key_ids: '0,none' }, OPTS)).toMatchObject({
+      deptIds: ['self'],
+      userIds: [],
+      apiKeyIds: ['none']
+    })
+    expect(writeBoardState(readBoardState({}, OPTS))).not.toHaveProperty('dept_ids')
+    expect(writeBoardState(readBoardState({}, OPTS))).not.toHaveProperty('user_ids')
+    expect(writeBoardState(readBoardState({}, OPTS))).not.toHaveProperty('api_key_ids')
   })
 
   it('drops a malformed day instead of failing the whole read', () => {

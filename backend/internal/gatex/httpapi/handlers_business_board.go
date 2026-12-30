@@ -280,11 +280,14 @@ func businessPivotQuery(c *gin.Context) (usage.BusinessPivotQuery, bool) {
 		SortBy:    strings.TrimSpace(c.Query("sort_by")),
 		SortOrder: strings.ToLower(strings.TrimSpace(c.Query("sort_order"))),
 	}
-	// The slicers (#200) are comma-joined lists like dims; the service drops the
-	// empties and validates every value.
+	// The slicers (#200, #201) are comma-joined lists like dims; the service drops
+	// the empties and validates every value.
 	q.Models = strings.Split(strings.TrimSpace(c.Query("models")), ",")
 	q.TaskCategories = strings.Split(strings.TrimSpace(c.Query("task_categories")), ",")
 	q.Days = strings.Split(strings.TrimSpace(c.Query("days")), ",")
+	q.DeptIDs = strings.Split(strings.TrimSpace(c.Query("dept_ids")), ",")
+	q.UserIDs = strings.Split(strings.TrimSpace(c.Query("user_ids")), ",")
+	q.APIKeyIDs = strings.Split(strings.TrimSpace(c.Query("api_key_ids")), ",")
 	if raw := strings.TrimSpace(c.Query("level")); raw != "" {
 		v, err := strconv.Atoi(raw)
 		if err != nil || v < 0 {
@@ -356,6 +359,7 @@ func businessPivotCacheExtra(q usage.BusinessPivotQuery) []any {
 		strings.Join(q.Dims, ","), q.Level,
 		f.DeptID, f.DeptSelf, f.DeptFallback, f.UserID, f.APIKeyID, f.APIKeyNone, f.Model, f.TaskCategory, f.Day,
 		strings.Join(q.Models, ","), strings.Join(q.TaskCategories, ","), strings.Join(q.Days, ","),
+		strings.Join(q.DeptIDs, ","), strings.Join(q.UserIDs, ","), strings.Join(q.APIKeyIDs, ","),
 	}
 }
 
@@ -436,6 +440,9 @@ func businessPivotExportQuery(c *gin.Context) (usage.BusinessPivotExportQuery, b
 	q.Models = strings.Split(strings.TrimSpace(c.Query("models")), ",")
 	q.TaskCategories = strings.Split(strings.TrimSpace(c.Query("task_categories")), ",")
 	q.Days = strings.Split(strings.TrimSpace(c.Query("days")), ",")
+	q.DeptIDs = strings.Split(strings.TrimSpace(c.Query("dept_ids")), ",")
+	q.UserIDs = strings.Split(strings.TrimSpace(c.Query("user_ids")), ",")
+	q.APIKeyIDs = strings.Split(strings.TrimSpace(c.Query("api_key_ids")), ",")
 	var ok bool
 	if q.Day, ok = queryText(c, "day", 10); !ok {
 		return q, false

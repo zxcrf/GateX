@@ -39,9 +39,21 @@ const WINDOW: BusinessWindow = {
 const SIX: BusinessPivotDim[] = ['day', 'dept', 'user', 'api_key', 'model', 'task_category']
 const PARAMS = { period: 'month' as const, date: '2026-12-29' }
 const SCOPE = { platform: true as const }
-const NO_SLICER = { models: [] as string[], taskCategories: [] as string[], days: [] as string[] }
+const NO_SLICER = { models: [] as string[], taskCategories: [] as string[], days: [] as string[], deptIds: [] as string[], userIds: [] as string[], apiKeyIds: [] as string[] }
 const BASE_PROPS = { window: PARAMS, scope: SCOPE, slicers: NO_SLICER, facets: null, dayOptions: [] as string[], costVisible: true }
-const FACETS = { models: ['gpt-5', 'claude-sonnet'], task_categories: ['writing', 'unknown'] }
+const FACETS = {
+  models: ['gpt-5', 'claude-sonnet'],
+  task_categories: ['writing', 'unknown'],
+  depts: [
+    { value: '3', label: '研发中心', sub: 'RD' },
+    { value: 'self', label: '直属成员', sub: '' }
+  ],
+  users: [{ value: '1002', label: '张伟', sub: 'zhangwei@gatex.dev' }],
+  api_keys: [
+    { value: '7001', label: 'claude-code-prod', sub: 'sk-***9f2a' },
+    { value: 'none', label: '未归属 Key', sub: '' }
+  ]
+}
 
 const totals = (over: Partial<BusinessPivotTotals> = {}): BusinessPivotTotals => ({
   requests: 1000,
@@ -141,6 +153,9 @@ type Query = {
   models?: string[]
   task_categories?: string[]
   days?: string[]
+  dept_ids?: string[]
+  user_ids?: string[]
+  api_key_ids?: string[]
 }
 
 const calls = (): Query[] => api.getBusinessPivot.mock.calls.map((c) => c[2] as Query)
@@ -377,10 +392,10 @@ describe('多维运营透视 · 行的标签', () => {
   })
 })
 
-describe('多维运营透视 · 三个筛选器 (issue 200)', () => {
+describe('多维运营透视 · 六个筛选器 (issue 200 / 201)', () => {
   it('模型筛选在每一层都带上（根层与子层），且不改动层级', async () => {
     answers({ 0: () => result({ items: [DAY] }), 1: () => result({ level: 1, dim: 'dept', items: [DEPT] }) })
-    mountTree({ slicers: { models: ['gpt-5'], taskCategories: [], days: [] } })
+    mountTree({ slicers: { ...NO_SLICER, models: ['gpt-5'] } })
     await flushPromises()
     expect(first()).toMatchObject({ dims: SIX, level: 0, models: ['gpt-5'], task_categories: [], days: [] })
     expect($$('[data-test=pivot-dim-chip]').map((c) => c.getAttribute('data-dim'))).toEqual(SIX)
@@ -398,7 +413,71 @@ describe('多维运营透视 · 三个筛选器 (issue 200)', () => {
     expect(($('[data-test=pivot-slicer-reset]') as HTMLButtonElement).disabled).toBe(true)
     slicerOption('gpt-5').click()
     await flushPromises()
-    expect(wrapper.emitted('slicers')!.at(-1)![0]).toEqual({ models: ['gpt-5'], taskCategories: [], days: [] })
+    expect(wrapper.emitted('slicers')!.at(-1)![0]).toEqual({ models: ['gpt-5'], taskCategories: [], days: [], deptIds: [], userIds: [], apiKeyIds: [] })
+  })
+
+  it('部门筛选 (issue 201)：勾选后面板发出 deptIds，读取与子层都带上 dept_ids', async () => {
+    const wrapper = mountReal(BoardPivotTree, { props: { ...BASE_PROPS, facets: FACETS } })
+    await flushPromises()
+    slicerTrigger('部门').click()
+    await flushPromises()
+    expect($$('[data-test=pivot-slicer-panel] [data-test=pivot-slicer-option]').map((i) => i.getAttribute('data-value'))).toEqual(['3', 'self'])
+    // 副行（团队编码）画在名字之下，两者都在同一个选项里
+    const firstLabel = $$('[data-test=pivot-slicer-panel] [data-test=pivot-slicer-option]')[0].closest('label')!
+    expect(firstLabel.textContent).toContain('研发中心')
+    expect(firstLabel.textContent).toContain('RD')
+    // 选项不多时不塞搜索框
+    expect($('[data-test=pivot-slicer-filter]')).toBeNull()
+    slicerOption('self').click()
+    await flushPromises()
+    expect(wrapper.emitted('slicers')!.at(-1)![0]).toMatchObject({ deptIds: ['self'], userIds: [], apiKeyIds: [] })
+    cleanup()
+
+    // 页面把它写回地址后再读：根层带着三个身份筛选（空的也不落到参数里）
+    mountTree({ slicers: { ...NO_SLICER, deptIds: ['self'] }, facets: FACETS })
+    await flushPromises()
+    expect(lastRoot()).toMatchObject({ level: 0, dept_ids: ['self'], user_ids: [], api_key_ids: [] })
+    expect(calls()[calls().length - 1]).toMatchObject({ level: 1, dept_ids: ['self'] })
+  })
+
+  it('选项多过 8 个才有面板内搜索：只过滤列出的选项，不改筛选、也不发事件', async () => {
+    const models = Array.from({ length: 10 }, (_, i) => `model-${i}`)
+    const wrapper = mountReal(BoardPivotTree, { props: { ...BASE_PROPS, facets: { ...FACETS, models } } })
+    await flushPromises()
+    slicerTrigger('模型').click()
+    await flushPromises()
+    expect($$('[data-test=pivot-slicer-panel] [data-test=pivot-slicer-option]').length).toBe(10)
+    const box = $('[data-test=pivot-slicer-filter]') as HTMLInputElement
+    expect(box).not.toBeNull()
+    box.value = 'MODEL-1'
+    box.dispatchEvent(new Event('input'))
+    await flushPromises()
+    expect($$('[data-test=pivot-slicer-panel] [data-test=pivot-slicer-option]').map((i) => i.getAttribute('data-value'))).toEqual(['model-1'])
+    expect(wrapper.emitted('slicers')).toBeUndefined()
+  })
+
+  it('同一组 slicer 只留一个面板：连续点开两个，DOM 里也只有 1 个', async () => {
+    mountTree({ facets: FACETS })
+    await flushPromises()
+    slicerTrigger('模型').click()
+    await flushPromises()
+    slicerTrigger('部门').click()
+    await flushPromises()
+    expect(document.querySelectorAll('[data-test=pivot-slicer-panel]').length).toBe(1)
+  })
+
+  it('面板搜索也匹配副行：邮箱 / 掩码 Key / 部门编码 (issue 201)', async () => {
+    const users = Array.from({ length: 10 }, (_, i) => ({ value: String(i + 1), label: `成员${i}`, sub: `user-${i}@x.co` }))
+    mountTree({ facets: { ...FACETS, users } })
+    await flushPromises()
+    slicerTrigger('用户').click()
+    await flushPromises()
+    expect($$('[data-test=pivot-slicer-panel] [data-test=pivot-slicer-option]').length).toBe(10)
+    const box = $('[data-test=pivot-slicer-filter]') as HTMLInputElement
+    box.value = 'user-3@x.co'
+    box.dispatchEvent(new Event('input'))
+    await flushPromises()
+    expect($$('[data-test=pivot-slicer-panel] [data-test=pivot-slicer-option]').map((i) => i.getAttribute('data-value'))).toEqual(['4'])
   })
 
   it('业务分类的选项读 tasktag 的中文 macro，日期按页面给的顺序列出', async () => {
@@ -432,7 +511,7 @@ describe('多维运营透视 · 三个筛选器 (issue 200)', () => {
 
   it('工具栏的「清除筛选」把三项一起清空，没有筛选时不出现', async () => {
     const wrapper = mountReal(BoardPivotTree, {
-      props: { ...BASE_PROPS, slicers: { models: ['gpt-5', 'claude-sonnet'], taskCategories: ['writing'], days: ['2026-12-29'] }, facets: FACETS, dayOptions: ['2026-12-29'] }
+      props: { ...BASE_PROPS, slicers: { ...NO_SLICER, models: ['gpt-5', 'claude-sonnet'], taskCategories: ['writing'], days: ['2026-12-29'] }, facets: FACETS, dayOptions: ['2026-12-29'] }
     })
     await flushPromises()
     // 每个触发器自带选中计数
@@ -441,7 +520,7 @@ describe('多维运营透视 · 三个筛选器 (issue 200)', () => {
     expect(slicerTrigger('日期').textContent).toContain('· 1')
     ;($('[data-test=pivot-slicer-clear]') as HTMLElement).click()
     await flushPromises()
-    expect(wrapper.emitted('slicers')!.at(-1)![0]).toEqual({ models: [], taskCategories: [], days: [] })
+    expect(wrapper.emitted('slicers')!.at(-1)![0]).toEqual({ models: [], taskCategories: [], days: [], deptIds: [], userIds: [], apiKeyIds: [] })
     cleanup()
     mountTree()
     await flushPromises()
@@ -450,7 +529,7 @@ describe('多维运营透视 · 三个筛选器 (issue 200)', () => {
 
   it('子层沿用节点自带的 filter，不再重复拼接', async () => {
     answers({ 0: () => result({ items: [DAY] }), 1: () => result({ level: 1, dim: 'dept', items: [DEPT] }), 2: () => result({ level: 2, dim: 'user', items: [USER] }) })
-    mountTree({ slicers: { models: ['gpt-5'], taskCategories: [], days: [] } })
+    mountTree({ slicers: { ...NO_SLICER, models: ['gpt-5'] } })
     await flushPromises()
     // 展开根行下那一层，读第 2 层
     const toggles = $$('[data-test=pivot-toggle]')
@@ -618,10 +697,10 @@ describe('多维运营透视 · 某层失败与零计费', () => {
 })
 
 describe('多维运营透视 · 导出', () => {
-  it('导出把当前层级 / 三个筛选 / 关键词交给服务端，取回的 zip 交给下载', async () => {
+  it('导出把当前层级 / 六个筛选 / 关键词交给服务端，取回的 zip 交给下载', async () => {
     const blob = new Blob(['zip'])
     api.getBusinessPivotExport.mockResolvedValue({ blob, filename: 'ops-report-platform-2026-12-01_2027-01-01.zip' })
-    mountTree({ slicers: { models: ['gpt-5'], taskCategories: ['writing'], days: ['2026-12-29'] } })
+    mountTree({ slicers: { ...NO_SLICER, models: ['gpt-5'], taskCategories: ['writing'], days: ['2026-12-29'] } })
     await flushPromises()
     ;($('[data-test=pivot-export]') as HTMLElement).click()
     await flushPromises()
@@ -630,12 +709,15 @@ describe('多维运营透视 · 导出', () => {
       models: ['gpt-5'],
       task_categories: ['writing'],
       days: ['2026-12-29'],
+      dept_ids: [],
+      user_ids: [],
+      api_key_ids: [],
       q: undefined
     })
     expect(files.downloadBlob).toHaveBeenCalledWith('ops-report-platform-2026-12-01_2027-01-01.zip', blob)
   })
 
-  it('导出同样带上关键词；没有筛选时三项是空数组（不落到参数里）', async () => {
+  it('导出同样带上关键词；没有筛选时六项是空数组（不落到参数里）', async () => {
     api.getBusinessPivotExport.mockResolvedValue({ blob: new Blob(['zip']), filename: 'a.zip' })
     mountTree()
     await flushPromises()
@@ -646,7 +728,16 @@ describe('多维运营透视 · 导出', () => {
     await flushPromises()
     ;($('[data-test=pivot-export]') as HTMLElement).click()
     await flushPromises()
-    expect(api.getBusinessPivotExport).toHaveBeenCalledWith(PARAMS, SCOPE, { dims: SIX, models: [], task_categories: [], days: [], q: 'claude' })
+    expect(api.getBusinessPivotExport).toHaveBeenCalledWith(PARAMS, SCOPE, {
+      dims: SIX,
+      models: [],
+      task_categories: [],
+      days: [],
+      dept_ids: [],
+      user_ids: [],
+      api_key_ids: [],
+      q: 'claude'
+    })
   })
 
   it('导出失败给出错误提示，不下载文件', async () => {
