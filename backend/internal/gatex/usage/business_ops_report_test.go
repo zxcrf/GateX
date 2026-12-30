@@ -219,16 +219,14 @@ func TestBusinessSummaryAndActivityExperience(t *testing.T) {
 	r := newReportEnv(t)
 	r.seed()
 
-	// The summary can afford the percentiles (#166): P50/P90 of the censored
-	// TTFT over the whole window, plus its mean and the additive figures.
+	// The summary reads the censored TTFT as its additive mean over the whole
+	// window (the same figure as the pivot, no percentile scan).
 	sum, err := r.e.svc.BusinessSummary(context.Background(), bizPlatform(), r.w)
 	require.NoError(t, err)
 	totals := sum.Totals
 	require.EqualValues(t, 2, totals.TTFTSamples)
 	require.EqualValues(t, 0, totals.TTFTCensored)
-	require.InDelta(t, 150, *totals.TTFTMs, 1e-9)
-	require.InDelta(t, 150, *totals.TTFTP50Ms, 1e-9)
-	require.InDelta(t, 190, *totals.TTFTP90Ms, 1e-9, "percentile_cont interpolates between 100 and 200")
+	require.InDelta(t, 150, *totals.TTFTMs, 1e-9, "the mean of 100 and 200")
 	require.InDelta(t, 15, *totals.OutputTPS, 1e-9)
 	require.InDelta(t, 1.5e6/235, *totals.CostPerMillionToken, 1e-9, "1.5 over 235 tokens")
 	require.InDelta(t, 50, *totals.ISL, 1e-9)
@@ -237,12 +235,10 @@ func TestBusinessSummaryAndActivityExperience(t *testing.T) {
 	// An empty comparison window has no sample: the nulls stay null, never zero.
 	require.Zero(t, sum.PrevTotals.TTFTSamples)
 	require.Nil(t, sum.PrevTotals.TTFTMs)
-	require.Nil(t, sum.PrevTotals.TTFTP50Ms)
 	require.Nil(t, sum.PrevTotals.OutputTPS)
 
-	// The activity series gives each day the P50 of its own samples (a percentile
-	// is not additive, so the hour buckets cannot supply it) and the day's
-	// token-weighted decode rate.
+	// The activity series gives each day the mean of its own samples, folded
+	// from the hour buckets, and the day's token-weighted decode rate.
 	act, err := r.e.svc.BusinessActivity(context.Background(), bizPlatform(), r.w)
 	require.NoError(t, err)
 	require.Len(t, act.Daily, 3, "the window's three natural days, zero-filled")

@@ -3,8 +3,8 @@
     KPI 带 (§6.2, §6.3): five cells, or four without money — the money cell exists only while some figure of either window
     is above zero (§3.8; an internal zero-billing deployment hides it). Every cell is one figure of the contract
     (api/businessBoard.ts BusinessTotals / BusinessAdoption) and its second line names the parts it is made of: 输入 / 输出
-    / 复用率, 平均输入 ISL / 平均输出 OSL, TTFT P50 with its P90 and the output throughput, the staffed members behind the
-    penetration, the price per million and the daily cost. There is no 单次均耗: the contract dropped it. The 环比 wording
+    / 复用率, 平均输入 ISL / 平均输出 OSL, the mean TTFT with the output throughput and the latency sample count behind
+    it, the staffed members behind the penetration, the price per million and the daily cost. There is no 单次均耗: the contract dropped it. The 环比 wording
     is 同期 while the period still runs; a figure the server could not divide is `—`, never 0%.
   -->
   <section v-if="error" class="rounded-lg border border-border bg-surface p-4" data-test="kpi-error">
@@ -40,10 +40,16 @@
         </template>
       </GxStatCard>
 
-      <GxStatCard plain :title="t('businessBoard.kpi.experience')" :value="msText(data.totals.ttft_p50_ms)" data-test="kpi-experience">
+      <GxStatCard
+        plain
+        :title="t('businessBoard.kpi.experience')"
+        :value="msText(data.totals.ttft_ms)"
+        :help="t('businessBoard.kpi.experienceHelp')"
+        data-test="kpi-experience"
+      >
         <template #hint>
-          <span class="block whitespace-nowrap">{{ t('businessBoard.kpi.ttftP50') }}（{{ t('businessBoard.kpi.ttftP90') }} {{ msText(data.totals.ttft_p90_ms) }}）</span>
           <span class="block whitespace-nowrap">{{ t('businessBoard.kpi.tps') }} {{ tpsText(data.totals.output_tps) }}</span>
+          <span class="block whitespace-nowrap" data-test="kpi-experience-samples">{{ t('businessBoard.kpi.samples', { n: formatNumber(data.totals.ttft_samples) }) }}</span>
           <span v-if="experienceCompare.text" :class="['mt-1 block', experienceCompare.cls]" data-test="kpi-experience-compare">{{ experienceCompare.text }}</span>
         </template>
       </GxStatCard>
@@ -117,15 +123,15 @@ const callsCompare = computed(() => compare(props.data?.totals.requests, props.d
 const costCompare = computed(() => compare(props.data?.totals.cost, props.data?.prev_totals.cost))
 
 /**
- * TTFT P50 的环比 is a difference, not a rate: `较上月同期 −65 ms（更快）`, green when the first token came sooner.
+ * TTFT 均值的环比 is a difference, not a rate: `较上月同期 −65 ms（更快）`, green when the first token came sooner.
  * No figure on either side is `较上月同期 —`, never `+0 ms`.
  */
 const experienceCompare = computed(() => {
   const w = props.data?.window
   if (!w) return { text: '', cls: '' }
   const label = compareLabel(w.period, w.is_partial)
-  const now = props.data?.totals.ttft_p50_ms
-  const prev = props.data?.prev_totals.ttft_p50_ms
+  const now = props.data?.totals.ttft_ms
+  const prev = props.data?.prev_totals.ttft_ms
   if (now === null || now === undefined || prev === null || prev === undefined) return { text: `${label} ${DASH}`, cls: 'text-fg-muted' }
   const delta = Math.round(now - prev)
   const text = `${label} ${delta > 0 ? '+' : ''}${delta} ms（${delta <= 0 ? t('businessBoard.kpi.faster') : t('businessBoard.kpi.slower')}）`

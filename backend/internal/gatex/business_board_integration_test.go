@@ -113,7 +113,7 @@ func TestBusinessBoardOverHTTP(t *testing.T) {
 	require.Equal(t, []string{"avg_duration_ms", "context_reuse_rate", "context_reuse_share", "context_reuse_tokens",
 		"cost", "cost_per_million_tokens", "duration_sample_count", "isl", "new_input_share", "new_input_tokens",
 		"osl", "output_share", "output_tokens", "output_tps", "prompt_tokens", "requests", "total_tokens",
-		"ttft_censored", "ttft_ms", "ttft_p50_ms", "ttft_p90_ms", "ttft_samples"},
+		"ttft_censored", "ttft_ms", "ttft_samples"},
 		jsonKeys(s["totals"].(map[string]any)))
 	totals := s["totals"].(map[string]any)
 	require.EqualValues(t, 1, totals["requests"])
@@ -124,7 +124,6 @@ func TestBusinessBoardOverHTTP(t *testing.T) {
 	require.InDelta(t, 900, totals["isl"], 1e-9, "the whole prompt of the only request")
 	require.InDelta(t, 100, totals["osl"], 1e-9)
 	require.EqualValues(t, 1, totals["ttft_samples"])
-	require.InDelta(t, 300, totals["ttft_p50_ms"], 1e-9, "the one streamed request's first token")
 	require.InDelta(t, 300, totals["ttft_ms"], 1e-9)
 	require.InDelta(t, 100.0*1000/900, totals["output_tps"], 1e-9, "output tokens over the decode milliseconds")
 	adoption := s["adoption"].(map[string]any)

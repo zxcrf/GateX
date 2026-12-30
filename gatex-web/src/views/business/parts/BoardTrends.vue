@@ -16,7 +16,7 @@
       <LineChart v-else :series="growthSeries" :height="190" :aria-label="t(metric === 'cost' ? 'businessBoard.trends.cost' : 'businessBoard.trends.tokens')" @select="selectDay" />
     </section>
 
-    <!-- 体验：TTFT P50 左轴、输出吞吐右轴，两个口径同时在看，没有一天的样本则该点断开（gap），不是 0 -->
+    <!-- 体验：TTFT 均值左轴、输出吞吐右轴，两个口径同时在看，没有一天的样本则该点断开（gap），不是 0 -->
     <section class="min-w-0 rounded-lg border border-border bg-surface p-4" data-test="trend-qoe">
       <CardHeader :title="t('businessBoard.trends.experience')" :subtitle="t('businessBoard.trends.experienceSub')" />
       <GxSkeleton v-if="loading && !data" height="200px" />
@@ -145,7 +145,7 @@ const growthSeries = computed<ChartSeries[]>(() => {
   return out
 })
 
-/* ---- 体验：TTFT P50 左轴, 输出吞吐右轴 ---- */
+/* ---- 体验：TTFT 均值左轴, 输出吞吐右轴 ---- */
 
 /** A day without a sample is a gap (`NaN`), never a zero: the line breaks instead of diving to the baseline. */
 const finiteOrGap = (v: number | null): number => (typeof v === 'number' && Number.isFinite(v) ? v : Number.NaN)

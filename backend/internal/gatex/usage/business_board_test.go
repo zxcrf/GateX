@@ -122,11 +122,9 @@ func TestBusinessSummaryTokenIdentityAndReuseRates(t *testing.T) {
 	require.NotNil(t, totals.CostPerMillionToken)
 	require.InDelta(t, 4e6/7046, *totals.CostPerMillionToken, 1e-9)
 	// This row is not streamed and carries no first token: no TTFT sample and no
-	// decode sample, so the percentiles and the rate stay null.
+	// decode sample, so the mean and the rate stay null.
 	require.Zero(t, totals.TTFTSamples)
 	require.Nil(t, totals.TTFTMs)
-	require.Nil(t, totals.TTFTP50Ms)
-	require.Nil(t, totals.TTFTP90Ms)
 	require.Nil(t, totals.OutputTPS)
 
 	// No usage in the comparison window: the previous sums are zero, not null.
@@ -469,9 +467,9 @@ func TestBusinessBoardJSONContract(t *testing.T) {
 	require.Equal(t, []string{"avg_duration_ms", "context_reuse_rate", "context_reuse_share", "context_reuse_tokens",
 		"cost", "cost_per_million_tokens", "duration_sample_count", "isl", "new_input_share", "new_input_tokens",
 		"osl", "output_share", "output_tokens", "output_tps", "prompt_tokens", "requests", "total_tokens",
-		"ttft_censored", "ttft_ms", "ttft_p50_ms", "ttft_p90_ms", "ttft_samples"}, keys(usage.BusinessTotals{}))
+		"ttft_censored", "ttft_ms", "ttft_samples"}, keys(usage.BusinessTotals{}))
 	require.Equal(t, []string{"cost", "cost_per_million_tokens", "isl", "osl", "output_tokens", "output_tps",
-		"prompt_tokens", "requests", "total_tokens", "ttft_ms", "ttft_p50_ms", "ttft_p90_ms", "ttft_samples"},
+		"prompt_tokens", "requests", "total_tokens", "ttft_ms", "ttft_samples"},
 		keys(usage.BusinessPrevTotals{}))
 	require.Equal(t, []string{"active_keys", "active_members", "active_users_total", "covered_teams",
 		"distinct_apps", "named_keys", "penetration", "total_members"}, keys(usage.BusinessAdoption{}))

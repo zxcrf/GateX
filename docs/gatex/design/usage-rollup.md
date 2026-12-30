@@ -159,8 +159,8 @@
 
 ### 8.3 各读路径的口径
 
-- `BusinessSummary`：当期/环比的可加总量（含 `AvgDurationMs`/`DurationSampleCount`）与 `GROUPING SETS ((user_id), (api_key_id))` 活跃用户/Key 走 `daily+hourly+raw`；**不可加的 `TTFT P50/P90`（`percentile_cont`）保留在 `gatex_0050` 原表覆盖索引**。
-- `BusinessActivity`：小时分桶传 `allowDaily=false`（仅 `hourly+raw`，日表无小时维度）；124-bit `BIT_OR` DAU/活跃天掩码传 `allowDaily=true` 并在 Go 侧按 `user_id` 做 bitwise-OR；**日级 `TTFT P50` 与 decode 率保留在原表**。
+- `BusinessSummary`：当期/环比的可加总量（含 `AvgDurationMs`/`DurationSampleCount`）与 `GROUPING SETS ((user_id), (api_key_id))` 活跃用户/Key 走 `daily+hourly+raw`；体验指标为可加的右删失 TTFT 均值（`SUM(ttft_sum_ms) / SUM(ttft_samples)`）与 Token 加权吞吐（`SUM(decode_tokens) / SUM(decode_ms)`），**两路读法都零 `percentile_cont`**（#196）。
+- `BusinessActivity`：小时分桶传 `allowDaily=false`（仅 `hourly+raw`，日表无小时维度），分桶时同时取 TTFT 与 decode 原子列，日级均值/吞吐由这些分桶和折叠得出；124-bit `BIT_OR` DAU/活跃天掩码传 `allowDaily=true` 并在 Go 侧按 `user_id` 做 bitwise-OR；**不再有第二条按日回扫 `usage_logs` 的分位数查询**。
 - `BusinessPivot`：全部 6 维；`daily`/`hourly` 段零 `gatex_response_ids` JOIN（`task_macro` 已在汇总列中，`unlabelled`/`unknown` 两桶保持区分）；`active_users` 由 Go 侧按 per-node `map[int64]struct{}` 精确去重。
 - `BusinessExport`：常量内存流式 `WITH src AS (<UNION ALL>) SELECT … GROUP BY …`，预检（活跃用户/Key 探测、计费列探测）同样走 `src`；CSV 的列口径与 `METRICS.md` 不变。
 - **SCD Type 1**：汇总表不存 `dept`/`team_id`，读路径仍读当前成员关系，`gatex_0048` 成员迁移后的归属与改造前一致。
