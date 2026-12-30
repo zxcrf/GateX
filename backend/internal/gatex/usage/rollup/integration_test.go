@@ -164,6 +164,8 @@ type hourRow struct {
 	TTFTSumMs    float64
 	TTFTSamples  int64
 	TTFTCensored int64
+	TTFTFast     int64
+	TTFTSlow     int64
 	DurationSum  int64
 	DurationSamp int64
 }
@@ -173,7 +175,7 @@ func (f *fixture) hours(start, end time.Time) []hourRow {
 	rows, err := f.db.Query(`SELECT bucket_hour, user_id, api_key_id, model, task_macro,
   requests, input_tokens, cache_creation_tokens, cache_read_tokens, output_tokens,
   actual_cost::text, total_cost::text, account_cost::text, usage_requests, decode_tokens, decode_ms,
-  ttft_sum_ms, ttft_samples, ttft_censored, duration_sum_ms, duration_samples
+  ttft_sum_ms, ttft_samples, ttft_censored, ttft_le_1000_count, ttft_gt_3000_count, duration_sum_ms, duration_samples
 FROM gatex_usage_hourly WHERE bucket_hour >= $1 AND bucket_hour < $2
 ORDER BY bucket_hour, user_id, api_key_id, model, task_macro`, start, end)
 	require.NoError(f.t, err)
@@ -184,7 +186,7 @@ ORDER BY bucket_hour, user_id, api_key_id, model, task_macro`, start, end)
 		require.NoError(f.t, rows.Scan(&h.BucketHour, &h.UserID, &h.APIKeyID, &h.Model, &h.TaskMacro,
 			&h.Requests, &h.Input, &h.CacheCreate, &h.CacheRead, &h.Output,
 			&h.ActualCost, &h.TotalCost, &h.AccountCost, &h.UsageReqs, &h.DecodeTokens, &h.DecodeMs,
-			&h.TTFTSumMs, &h.TTFTSamples, &h.TTFTCensored, &h.DurationSum, &h.DurationSamp))
+			&h.TTFTSumMs, &h.TTFTSamples, &h.TTFTCensored, &h.TTFTFast, &h.TTFTSlow, &h.DurationSum, &h.DurationSamp))
 		out = append(out, h)
 	}
 	require.NoError(f.t, rows.Err())
@@ -487,6 +489,85 @@ func TestPartitionsAreCreatedAndDetached(t *testing.T) {
 	var kept int
 	require.NoError(t, f.db.QueryRow(`SELECT COUNT(*) FROM gatex_usage_hourly_p202512`).Scan(&kept))
 	require.Equal(t, 1, kept, "detach keeps the rows for archiving")
+}
+
+// Test 6: the two latency buckets (#199) count the same right-censored TTFT the
+// table sums — the boundaries 1000 ms (fast) and 3000 ms (not slow), the
+// censored sample's duration, a row without a TTFT sample, and the day
+// compaction that sums the pair.
+func TestHourlyRollupLatencyBuckets(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	u1 := f.user()
+	k1 := f.key(u1)
+	h := time.Date(2026, 3, 2, 10, 0, 0, 0, time.UTC)
+	for i, c := range []struct {
+		first, duration int
+		stream          bool
+		model           string
+	}{
+		{1000, 1500, true, "m-a"},   // exactly 1000 ms: fast
+		{1001, 2000, true, "m-a"},   // just above: neither bucket
+		{3000, 4000, true, "m-a"},   // exactly 3000 ms: not slow
+		{3001, 5000, true, "m-a"},   // just above: slow
+		{0, 4000, true, "m-a"},      // censored: its duration (4000 ms) is the TTFT, slow
+		{0, 500, false, "m-nosamp"}, // no TTFT sample at all: neither counter
+	} {
+		f.insertRaw(raw{user: u1, key: k1, model: c.model, tokens: [4]int64{1, 1, 0, 0},
+			actual: "0", total: "0", stream: c.stream, firstMs: ptr(c.first), duration: ptr(c.duration),
+			at: h.Add(time.Duration(i) * time.Minute)})
+	}
+
+	stats, err := f.st.RebuildHours(ctx, h, h.Add(time.Hour))
+	require.NoError(t, err)
+	require.EqualValues(t, 2, stats.Rows)
+
+	rows := f.hours(h, h.Add(time.Hour))
+	require.Len(t, rows, 2)
+	sampled, unsampled := rows[0], rows[1]
+	require.Equal(t, "m-a", sampled.Model)
+	require.EqualValues(t, 5, sampled.TTFTSamples)
+	require.EqualValues(t, 1, sampled.TTFTFast, "exactly 1000 ms is fast")
+	require.EqualValues(t, 2, sampled.TTFTSlow, "3001 ms and the censored 4000 ms")
+	require.EqualValues(t, 1, sampled.TTFTCensored)
+	require.Zero(t, unsampled.TTFTSamples)
+	require.Zero(t, unsampled.TTFTFast)
+	require.Zero(t, unsampled.TTFTSlow, "a row without a TTFT sample fills neither bucket")
+
+	// The pair is the raw report's own predicate over usage_logs.
+	var rawFast, rawSlow int64
+	require.NoError(t, f.db.QueryRow(`SELECT
+  COUNT(*) FILTER (WHERE (CASE WHEN first_token_ms > 0 THEN first_token_ms::float8
+                               WHEN stream AND duration_ms > 0 THEN duration_ms::float8 END) <= 1000),
+  COUNT(*) FILTER (WHERE (CASE WHEN first_token_ms > 0 THEN first_token_ms::float8
+                               WHEN stream AND duration_ms > 0 THEN duration_ms::float8 END) > 3000)
+FROM usage_logs WHERE created_at >= $1 AND created_at < $2`, h, h.Add(time.Hour)).Scan(&rawFast, &rawSlow))
+	require.EqualValues(t, rawFast, sampled.TTFTFast)
+	require.EqualValues(t, rawSlow, sampled.TTFTSlow)
+
+	// A rerun over unchanged data writes nothing (the new columns are inside the
+	// IS DISTINCT FROM row).
+	again, err := f.st.RebuildHours(ctx, h, h.Add(time.Hour))
+	require.NoError(t, err)
+	require.Zero(t, again.Inserted)
+	require.Zero(t, again.Updated)
+	require.Zero(t, again.Deleted)
+
+	// The day compaction sums the pair and is idempotent too.
+	d := day(2026, 3, 2)
+	days, err := f.st.CompactDays(ctx, d, d.AddDate(0, 0, 1))
+	require.NoError(t, err)
+	require.EqualValues(t, 2, days.Rows)
+	var fast, slow int64
+	require.NoError(t, f.db.QueryRow(`SELECT COALESCE(SUM(ttft_le_1000_count), 0), COALESCE(SUM(ttft_gt_3000_count), 0)
+FROM gatex_usage_daily WHERE bucket_day = $1`, d).Scan(&fast, &slow))
+	require.EqualValues(t, 1, fast)
+	require.EqualValues(t, 2, slow)
+	recompact, err := f.st.CompactDays(ctx, d, d.AddDate(0, 0, 1))
+	require.NoError(t, err)
+	require.Zero(t, recompact.Inserted)
+	require.Zero(t, recompact.Updated)
+	require.Zero(t, recompact.Deleted)
 }
 
 func TestDayCompactionCompressesTheClosedDayOnly(t *testing.T) {

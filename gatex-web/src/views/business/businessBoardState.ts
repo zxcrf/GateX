@@ -247,7 +247,17 @@ const fill = (template: string, vars: Record<string, string | number>): string =
   template.replace(/\{(\w+)\}/g, (whole, key: string) => (key in vars ? String(vars[key]) : whole))
 
 /** A 0..1 share or rate as the page writes it (one decimal, `—` when it could not be computed). */
-const ratioText = (v: number | null | undefined): string => (v === null || v === undefined || !Number.isFinite(v) ? DASH : formatHitRate(v * 100))
+export const ratioText = (v: number | null | undefined): string => (v === null || v === undefined || !Number.isFinite(v) ? DASH : formatHitRate(v * 100))
+
+/**
+ * 环比 of a share is a difference in percentage points (`+3.1pt`), not a relative change; `—` when either side is
+ * unknown (a zero-sample window, or a slice the server had not backfilled yet).
+ */
+export function shareDeltaText(now: number | null | undefined, prev: number | null | undefined): string {
+  if (now === null || now === undefined || prev === null || prev === undefined || !Number.isFinite(now) || !Number.isFinite(prev)) return DASH
+  const d = Math.round((now - prev) * 1000) / 10
+  return `${d > 0 ? '+' : ''}${d.toFixed(1)}pt`
+}
 
 /** A signed one-decimal percent of a 环比, `—` when there is no previous figure. */
 function changeText(c: BoardCompare): string {
@@ -292,6 +302,12 @@ export function briefingLines(input: BriefingInput): string[] {
   const tokens = compareOf(t.total_tokens, summary.prev_totals.total_tokens, summary.window.period, summary.window.is_partial)
   const adoption = summary.adoption
   const peakDau = activity ? formatNumber(activity.peak_dau) : DASH
+  // 达标率 facts: the two rates and their 环比 in percentage points; a window without a sample (or a slice the server
+  // had not backfilled) reads `—`, never 0%.
+  const fastDelta = shareDeltaText(t.ttft_fast_rate, summary.prev_totals.ttft_fast_rate)
+  const slowDelta = shareDeltaText(t.ttft_slow_rate, summary.prev_totals.ttft_slow_rate)
+  const slaChange =
+    fastDelta === DASH || slowDelta === DASH ? DASH : `${copy.kpi.fastRateShort} ${fastDelta}，${copy.kpi.slowRateShort} ${slowDelta}`
   const lines = [
     fill(copy.brief.total, {
       tokens: formatCompact(t.total_tokens),
@@ -307,6 +323,11 @@ export function briefingLines(input: BriefingInput): string[] {
       ttft: msText(t.ttft_ms),
       tps: tpsText(t.output_tps),
       samples: formatNumber(t.ttft_samples)
+    }),
+    fill(copy.brief.sla, {
+      fast: ratioText(t.ttft_fast_rate),
+      slow: ratioText(t.ttft_slow_rate),
+      compare: `${tokens.label} ${slaChange}`
     }),
     fill(copy.brief.adoption, {
       active: formatNumber(adoption.active_members),

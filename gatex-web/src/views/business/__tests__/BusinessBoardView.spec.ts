@@ -9,7 +9,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
-import type { BusinessActivity, BusinessAdoption, BusinessPivotItem, BusinessPivotResult, BusinessPrevTotals, BusinessSummary, BusinessTotals, BusinessWindow } from '@/api/businessBoard'
+import type { BusinessActivity, BusinessAdoption, BusinessCoverage, BusinessPivotItem, BusinessPivotResult, BusinessPrevTotals, BusinessSummary, BusinessTotals, BusinessWindow } from '@/api/businessBoard'
 import type { ErrorSummary } from '@/api/dashboardAdmin'
 import { cleanup } from '@/components/base/__tests__/real'
 import { useToast } from '@/components/base'
@@ -19,7 +19,7 @@ import { $, $$, click, mountView, pickSegment, setInput, spyConsole, waitFor } f
 
 vi.setConfig({ testTimeout: 15000 })
 
-const api = vi.hoisted(() => ({ summary: vi.fn(), activity: vi.fn(), facets: vi.fn(), pivot: vi.fn(), exportPivot: vi.fn() }))
+const api = vi.hoisted(() => ({ summary: vi.fn(), activity: vi.fn(), coverage: vi.fn(), facets: vi.fn(), pivot: vi.fn(), exportPivot: vi.fn() }))
 /** The platform error summary the data layer's wrapper asks (getBusinessErrorSummary: same window, `granularity=day`). */
 const errApi = vi.hoisted(() => ({ getErrorSummary: vi.fn() }))
 
@@ -29,6 +29,7 @@ vi.mock('@/api/businessBoard', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   getBusinessSummary: api.summary,
   getBusinessActivity: api.activity,
+  getBusinessCoverage: api.coverage,
   getBusinessFacets: api.facets,
   getBusinessPivot: api.pivot,
   getBusinessPivotExport: api.exportPivot
@@ -69,6 +70,8 @@ const TOTALS: BusinessTotals = {
   ttft_ms: 845,
   ttft_samples: 980,
   ttft_censored: 3,
+  ttft_fast_rate: 0.612,
+  ttft_slow_rate: 0.041,
   output_tps: 54.2,
   cost_per_million_tokens: 1.77
 }
@@ -82,6 +85,8 @@ const PREV_TOTALS: BusinessPrevTotals = {
   osl: 510_000,
   ttft_ms: 900,
   ttft_samples: 800,
+  ttft_fast_rate: 0.58,
+  ttft_slow_rate: 0.058,
   output_tps: 50.1,
   cost_per_million_tokens: 1.77
 }
@@ -120,6 +125,18 @@ function activityOf(over: Partial<BusinessActivity> = {}): BusinessActivity {
     weekdays: [1, 2, 3, 4, 5, 6, 7].map((dow) => ({ dow, requests: dow * 10, total_tokens: dow * 1000 })),
     hours: [{ hour: 14, requests: 300, total_tokens: 1000 }],
     peak_hour: 14,
+    ...over
+  }
+}
+
+function coverageOf(over: Partial<BusinessCoverage> = {}): BusinessCoverage {
+  return {
+    window: WINDOW,
+    timezone: 'Asia/Shanghai',
+    rollup_only: true,
+    status: 'complete',
+    complete: true,
+    days: [],
     ...over
   }
 }
@@ -274,6 +291,7 @@ beforeEach(() => {
   useToast().clear()
   api.summary.mockResolvedValue(summaryOf())
   api.activity.mockResolvedValue(activityOf())
+  api.coverage.mockResolvedValue(coverageOf())
   api.facets.mockResolvedValue({ models: ['gpt-5', 'claude-sonnet'], task_categories: ['writing', 'unknown'] })
   api.pivot.mockImplementation(async (_w: unknown, _s: unknown, q: { level: number }) =>
     q.level === 0 ? pivotOf({ items: [DEPT_ITEM] }) : pivotOf({ level: q.level, dim: 'user', items: [USER_ITEM] })
@@ -336,6 +354,11 @@ describe('运营报表 · 5 格 KPI 与进行中周期 (§8.2-1)', () => {
     expect(qoe).not.toContain('P50')
     expect(qoe).not.toContain('P90')
     expect(text('[data-test=kpi-experience]')).toContain('较上月同期 -55 ms（更快）')
+    // …and the fast/slow TTFT buckets with their 环比 in percentage points (a share moves in points, not percent)
+    const sla = text('[data-test=kpi-experience-sla]')
+    expect(sla).toContain('快响应 61.2%')
+    expect(sla).toContain('慢请求 4.1%')
+    expect(text('[data-test=kpi-experience-sla-compare]')).toContain('较上月同期 快响应 +3.2pt · 慢请求 -1.7pt')
 
     // 4) the organisation cell: penetration over the staffed members
     const org = text('[data-test=kpi-penetration]')
@@ -551,8 +574,8 @@ describe('运营报表 · 整板无流量 (§6.3)', () => {
   it('零流量的窗口：KPI 显示 0 与 —，趋势与透视共用一句空态，而在编部门仍可列出', async () => {
     api.summary.mockResolvedValue(
       summaryOf({
-        totals: { requests: 0, total_tokens: 0, prompt_tokens: 0, output_tokens: 0, context_reuse_rate: null, isl: null, osl: null, ttft_ms: null, output_tps: null, ttft_samples: 0 },
-        prev: { requests: 0, total_tokens: 0 },
+        totals: { requests: 0, total_tokens: 0, prompt_tokens: 0, output_tokens: 0, context_reuse_rate: null, isl: null, osl: null, ttft_ms: null, output_tps: null, ttft_samples: 0, ttft_fast_rate: null, ttft_slow_rate: null },
+        prev: { requests: 0, total_tokens: 0, ttft_fast_rate: null, ttft_slow_rate: null },
         adoption: { active_members: 0, total_members: 12, penetration: 0, covered_teams: 0 }
       })
     )
@@ -561,6 +584,10 @@ describe('运营报表 · 整板无流量 (§6.3)', () => {
     await mount()
     await waitFor(() => !!$('[data-test=kpi-tokens]'))
     expect(text('[data-test=kpi-tokens]')).toContain('复用率 —')
+    // No latency sample: the fast/slow line and its 环比 are `—`, never 0%.
+    expect(text('[data-test=kpi-experience-sla]')).toContain('快响应 —')
+    expect(text('[data-test=kpi-experience-sla]')).toContain('慢请求 —')
+    expect(text('[data-test=kpi-experience-sla-compare]')).toContain('快响应 — · 慢请求 —')
     expect(text('[data-test=trend-tokens]')).toContain('当前范围与周期内暂无调用记录')
     expect(text('[data-test=pivot-zero-note]')).toContain('暂无调用记录')
   })
@@ -679,5 +706,66 @@ describe('运营报表 · 小时水位与首小时空窗 (#197)', () => {
     expect(text('[data-test=board-window]')).toContain('11-01 起')
     expect(text('[data-test=board-window]')).not.toContain('10-31')
     expect($('[data-test=kpi-tokens]')).not.toBeNull()
+  })
+})
+
+describe('运营报表 · 数据汇总完整性 (issue 198)', () => {
+  it('全覆盖时提示条静默，不制造视觉噪音', async () => {
+    await mount()
+    await waitFor(() => !!$('[data-test=kpi-tokens]'))
+    await flushPromises()
+    expect(api.coverage).toHaveBeenCalled()
+    expect($('[data-test=board-coverage]')).toBeNull()
+    expect($('[data-test=trend-coverage-note]')).toBeNull()
+  })
+
+  it('平台管理员可展开缺口区间与调度状态，并跳转 /platform/jobs', async () => {
+    api.coverage.mockResolvedValue(
+      coverageOf({
+        status: 'stalled',
+        complete: false,
+        reason: 'schedule_failed',
+        days: [{ date: '2026-11-02', status: 'missing' }],
+        gaps: [{ start: '2026-11-02T02:00:00Z', end: '2026-11-02T05:00:00Z', hours: 3, missing_hours: 2, partial_hours: 1 }],
+        schedules: [
+          {
+            id: 'usage.rollup.hourly',
+            enabled: true,
+            next_run_at: '2026-11-16T11:00:00+08:00',
+            last_status: 'failed',
+            last_started_at: null,
+            last_completed_window: null,
+            consecutive_failures: 2,
+            last_error: 'upstream timeout'
+          }
+        ],
+        next_run_at: '2026-11-16T11:00:00+08:00'
+      })
+    )
+    await mount()
+    await waitFor(() => !!$('[data-test=board-coverage]'))
+    expect(text('[data-test=board-coverage-message]')).toContain('汇总出现延迟')
+    expect(text('[data-test=board-coverage-days]')).toContain('1 天受影响')
+    const toggle = $('[data-test=board-coverage-toggle]')
+    expect(toggle).not.toBeNull()
+    click(toggle)
+    await waitFor(() => !!$('[data-test=board-coverage-details]'))
+    expect(text('[data-test=board-coverage-gap]')).toContain('11-02 10:00')
+    expect(text('[data-test=board-coverage-gap]')).toContain('缺失 2 小时')
+    expect(text('[data-test=board-coverage-error]')).toContain('upstream timeout')
+    expect($('[data-test=board-coverage-jobs]')!.getAttribute('href')).toContain('/platform/jobs')
+    // The trend names the day and draws a dashed placeholder instead of a zero bar.
+    expect(text('[data-test=trend-coverage-note]')).toContain('11-02（未汇总）')
+    expect(document.querySelectorAll('[data-test=chart-bar-missing]').length).toBe(1)
+  })
+
+  it('团队管理员只看到业务提示：没有展开按钮、调度 ID 或运维入口', async () => {
+    api.coverage.mockResolvedValue(coverageOf({ status: 'catching_up', complete: false, days: [{ date: '2026-11-02', status: 'partial' }] }))
+    await mountView(BusinessBoardView, '/business-board', 'alice@gatex.dev', 0, '/business-board')
+    await waitFor(() => !!$('[data-test=board-coverage]'))
+    expect(text('[data-test=board-coverage-message]')).toContain('正在补跑汇总')
+    expect($('[data-test=board-coverage-toggle]')).toBeNull()
+    expect($('[data-test=board-coverage-jobs]')).toBeNull()
+    expect(document.body.textContent).not.toContain('usage.rollup.hourly')
   })
 })

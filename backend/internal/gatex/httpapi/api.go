@@ -281,6 +281,7 @@ func (a *API) Register(r gin.IRouter) {
 	mgr.GET("/teams/:id/usage/pivot", a.d.Heavy, a.teamPivot)
 	mgr.GET("/teams/:id/usage/business/summary", a.d.Heavy, a.teamBusinessSummary)
 	mgr.GET("/teams/:id/usage/business/activity", a.d.Heavy, a.teamBusinessActivity)
+	mgr.GET("/teams/:id/usage/business/coverage", a.d.Heavy, a.teamBusinessCoverage)
 	mgr.GET("/teams/:id/usage/business/pivot", a.d.Heavy, a.teamBusinessPivot)
 	mgr.GET("/teams/:id/usage/business/pivot/export", a.d.Heavy, a.teamBusinessPivotExport)
 	mgr.GET("/teams/:id/usage/business/facets", a.d.Heavy, a.teamBusinessFacets)
@@ -414,6 +415,7 @@ func (a *API) Register(r gin.IRouter) {
 	// application name changes, see InvalidateKeyAppCache).
 	ad.GET("/dashboard/business/summary", a.d.Heavy, a.businessSummary)
 	ad.GET("/dashboard/business/activity", a.d.Heavy, a.businessActivity)
+	ad.GET("/dashboard/business/coverage", a.d.Heavy, a.businessCoverage)
 	ad.GET("/dashboard/business/pivot", a.d.Heavy, a.businessPivot)
 	ad.GET("/dashboard/business/pivot/export", a.d.Heavy, a.businessPivotExport)
 	ad.GET("/dashboard/business/facets", a.d.Heavy, a.businessFacets)

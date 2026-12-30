@@ -35,6 +35,9 @@
       {{ t('businessBoard.window.emptyHour') }}
     </p>
 
+    <!-- 数据汇总完整性 (issue 198): silent when every settled hour is summarized. -->
+    <BoardCoverageBanner :coverage="coverage.data" :platform="viewPlatform" />
+
     <BoardBriefing v-if="briefLines.length > 0" :lines="briefLines" />
 
     <BoardKpiStrip
@@ -50,6 +53,7 @@
       :loading="activity.loading"
       :error="activity.error"
       :cost-visible="costVisible"
+      :gaps="coverage.data?.days ?? []"
       @retry="retryActivity"
       @select-day="onSelectDay"
     />
@@ -81,11 +85,13 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import {
   getBusinessActivity,
+  getBusinessCoverage,
   getBusinessErrorSummary,
   getBusinessFacets,
   getBusinessPivotExport,
   getBusinessSummary,
   type BusinessActivity,
+  type BusinessCoverage,
   type BusinessErrorSummary,
   type BusinessFacets,
   type BusinessSummary
@@ -116,6 +122,7 @@ import {
   type BoardState
 } from './businessBoardState'
 import BoardBriefing from './parts/BoardBriefing.vue'
+import BoardCoverageBanner from './parts/BoardCoverageBanner.vue'
 import BoardFilterDock from './parts/BoardFilterDock.vue'
 import BoardFooter from './parts/BoardFooter.vue'
 import BoardKpiStrip from './parts/BoardKpiStrip.vue'
@@ -162,16 +169,18 @@ const costVisible = computed(() => hasCost(summary.data?.totals, summary.data?.p
 
 const summary = reactive(loaded<BusinessSummary>())
 const activity = reactive(loaded<BusinessActivity>())
+const coverage = reactive(loaded<BusinessCoverage>())
 const errors = reactive(loaded<BusinessErrorSummary>())
 /** The window's model names and task categories, the options of the pivot's two slicers (issue 200). */
 const facets = reactive(loaded<BusinessFacets>())
 /** Every read of the page, for the abort on unmount and the clearing of a window that cannot be asked. */
-const panels = (): Array<Loaded<unknown>> => [summary, activity, errors, facets]
+const panels = (): Array<Loaded<unknown>> => [summary, activity, coverage, errors, facets]
 
 /** Answers kept until a refresh: a switch back to a window asks nothing (dashboard/panel.ts Memo). */
 const memo = {
   summary: new Map<string, BusinessSummary>(),
   activity: new Map<string, BusinessActivity>(),
+  coverage: new Map<string, BusinessCoverage>(),
   errors: new Map<string, BusinessErrorSummary>(),
   facets: new Map<string, BusinessFacets>()
 }
@@ -198,6 +207,12 @@ async function loadSummary(): Promise<void> {
 async function loadActivity(): Promise<void> {
   if (!ready.value || issue.value || !scoped()) return
   await runPanel(activity, (s) => getBusinessActivity(window.value, scope.value, s), failed(), { cache: memo.activity, key: readKey() })
+}
+
+/** The data-completeness report of the same window: its own panel, so a failure never empties a figure. */
+async function loadCoverage(): Promise<void> {
+  if (!ready.value || issue.value || !scoped()) return
+  await runPanel(coverage, (s) => getBusinessCoverage(window.value, scope.value, s), failed(), { cache: memo.coverage, key: readKey() })
 }
 
 /**
@@ -240,6 +255,7 @@ function loadAll(): void {
   void loadSummary().then(loadErrors)
   void loadActivity()
   void loadFacets()
+  void loadCoverage()
 }
 
 const retrySummary = async (): Promise<void> => {
@@ -249,7 +265,7 @@ const retrySummary = async (): Promise<void> => {
 const retryActivity = (): void => void loadActivity()
 const retryErrors = (): void => loadErrors()
 
-const busy = computed(() => [summary, activity, errors, facets].some((p) => p.loading))
+const busy = computed(() => [summary, activity, coverage, errors, facets].some((p) => p.loading))
 /**
  * The window as the server reported it, for the dock: the days it covers (its end truncated at the snapshot while the
  * period runs), and whether it is a running or a complete one. Empty until the summary has answered.
@@ -309,6 +325,7 @@ onBeforeUnmount(() => panels().forEach((p) => p.controller?.abort()))
 function refresh(): void {
   memo.summary.clear()
   memo.activity.clear()
+  memo.coverage.clear()
   memo.errors.clear()
   memo.facets.clear()
   loadAll()

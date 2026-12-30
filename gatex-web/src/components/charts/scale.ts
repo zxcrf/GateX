@@ -1,6 +1,8 @@
 export interface ChartPoint {
   label: string
   value: number
+  /** The bucket could not be fully summarized (issue 198): a bar draws a dashed placeholder, never a zero. */
+  missing?: boolean
 }
 
 export interface Coord {

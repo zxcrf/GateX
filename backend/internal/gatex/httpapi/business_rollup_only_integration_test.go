@@ -30,6 +30,7 @@ import (
 type bizHTTPEnv struct {
 	db     *testharness.DB
 	svc    *usage.Service
+	root   *domain.Team
 	from   time.Time // first closed hour of the seeded window
 	to     time.Time // end of the second closed hour
 	router *gin.Engine
@@ -82,7 +83,7 @@ VALUES ($1,$2,$3,'m-a',$4,$5,0.5,0.5,600,100,true,$6)`, native, key, account, r.
 
 	svc := usage.New(st, nil)
 	svc.SetUsageRollupEnabled(true)
-	env := &bizHTTPEnv{db: db, svc: svc, from: h0, to: h0.Add(2 * time.Hour)}
+	env := &bizHTTPEnv{db: db, svc: svc, root: root, from: h0, to: h0.Add(2 * time.Hour)}
 	env.remount()
 	return env
 }

@@ -71,6 +71,8 @@ const SUMMARY: BusinessSummary = {
     ttft_ms: 812,
     ttft_samples: 144100,
     ttft_censored: 512,
+    ttft_fast_rate: 0.62,
+    ttft_slow_rate: 0.05,
     output_tps: 54.2,
     cost_per_million_tokens: 1.77
   },
@@ -84,6 +86,8 @@ const SUMMARY: BusinessSummary = {
     osl: 3_100,
     ttft_ms: 900,
     ttft_samples: 117_000,
+    ttft_fast_rate: 0.55,
+    ttft_slow_rate: 0.07,
     output_tps: 50.1,
     cost_per_million_tokens: 1.77
   },
@@ -318,6 +322,7 @@ describe('运营报表 · 速览只写事实 (§8.2-9)', () => {
     expect(lines).toEqual([
       '总量与形态：累计 7B Token（输入 6.6B / 输出 446.5M），输入复用率 52.7%，调用 145,639 次，平均输入 ISL 45.3K、平均输出 OSL 3.1K（较上月 +23.5%）。',
       '体验健康：流式 TTFT 均值 812 ms，Token 加权输出吞吐 54.2 tok/s，共 144,100 个延迟样本。',
+      '延迟达标率：快响应（TTFT ≤ 1000 ms）62.0%，慢请求（TTFT > 3000 ms）5.0%（较上月 快响应 +7.0pt，慢请求 -2.0pt）。',
       '组织活跃：在编活跃 111 / 163 人（渗透率 68.1%），覆盖 15 个部门，单日峰值 38 人。',
       '成本与单效：本期费用 ¥12450.32，每百万 Token 均价 ¥1.77/M，日均 ¥415.01。'
     ])
@@ -335,14 +340,14 @@ describe('运营报表 · 速览只写事实 (§8.2-9)', () => {
       totals: { ...SUMMARY.totals, cost: 0, cost_per_million_tokens: null },
       prev_totals: { ...SUMMARY.prev_totals, cost: 0 }
     }
-    expect(briefingLines({ summary: free, activity: ACTIVITY })).toHaveLength(3)
+    expect(briefingLines({ summary: free, activity: ACTIVITY })).toHaveLength(4)
   })
 
   it('shows — for every figure it cannot compute, never 0%', () => {
     const nothing = {
       ...SUMMARY,
-      totals: { ...SUMMARY.totals, context_reuse_rate: null, isl: null, osl: null, ttft_ms: null, output_tps: null },
-      prev_totals: { ...SUMMARY.prev_totals, requests: 0, total_tokens: 0, cost: 0, isl: null, osl: null, ttft_ms: null, output_tps: null },
+      totals: { ...SUMMARY.totals, context_reuse_rate: null, isl: null, osl: null, ttft_ms: null, ttft_fast_rate: null, ttft_slow_rate: null, output_tps: null },
+      prev_totals: { ...SUMMARY.prev_totals, requests: 0, total_tokens: 0, cost: 0, isl: null, osl: null, ttft_ms: null, ttft_fast_rate: null, ttft_slow_rate: null, output_tps: null },
       adoption: { ...SUMMARY.adoption, active_members: 0, total_members: 0, penetration: null }
     }
     const lines = briefingLines({ summary: nothing, activity: ACTIVITY })
@@ -350,15 +355,18 @@ describe('运营报表 · 速览只写事实 (§8.2-9)', () => {
     expect(lines[0]).toContain(`平均输入 ISL ${DASH}`)
     expect(lines[1]).toContain(`TTFT 均值 ${DASH}`)
     expect(lines[1]).toContain(`吞吐 ${DASH}`)
-    expect(lines[2]).toContain(`渗透率 ${DASH}`)
-    expect(lines[2]).not.toContain('0%')
+    expect(lines[2]).toContain(`快响应（TTFT ≤ 1000 ms）${DASH}`)
+    expect(lines[2]).toContain(`慢请求（TTFT > 3000 ms）${DASH}`)
+    expect(lines[2]).toContain(`较上月 ${DASH}`)
+    expect(lines[3]).toContain(`渗透率 ${DASH}`)
+    expect(lines[3]).not.toContain('0%')
   })
 
   it('writes one line when the window has no call at all, and — for a panel that did not answer', () => {
     const empty = { ...SUMMARY, totals: { ...SUMMARY.totals, requests: 0 }, prev_totals: { ...SUMMARY.prev_totals, requests: 0, total_tokens: 0, cost: 0 } }
     expect(briefingLines({ summary: empty })).toEqual(['当前范围与周期内暂无调用记录。'])
     const lines = briefingLines({ summary: SUMMARY })
-    expect(lines[2]).toContain(`单日峰值 ${DASH}`)
+    expect(lines[3]).toContain(`单日峰值 ${DASH}`)
   })
 })
 

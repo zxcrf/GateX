@@ -210,6 +210,47 @@ func (a *API) teamBusinessSummary(c *gin.Context) {
 	})
 }
 
+// businessCoverage is GET /admin/dashboard/business/coverage: the settled hours
+// of the window without a complete summary (issue 198). It reads the coverage
+// and schedule tables only and is not cached: a schedule's state changes
+// between two reads of the same window.
+func (a *API) businessCoverage(c *gin.Context) {
+	w, ok := a.businessWindow(c)
+	if !ok {
+		return
+	}
+	cov, err := a.d.Usage.BusinessCoverage(c.Request.Context(), usage.BusinessScope{Platform: true}, w)
+	if err != nil {
+		fail(c, err, nil)
+		return
+	}
+	response.Success(c, cov)
+}
+
+// teamBusinessCoverage is GET /team/teams/:id/usage/business/coverage: the same
+// report inside one team, redacted for a team administrator (no gaps, schedule
+// state or operator message).
+func (a *API) teamBusinessCoverage(c *gin.Context) {
+	sc, ok := teamBusinessScope(c)
+	if !ok {
+		return
+	}
+	w, ok := a.businessWindow(c)
+	if !ok {
+		return
+	}
+	if err := a.d.Usage.CheckBusinessScope(c.Request.Context(), sc); err != nil {
+		fail(c, err, nil)
+		return
+	}
+	cov, err := a.d.Usage.BusinessCoverage(c.Request.Context(), sc, w)
+	if err != nil {
+		fail(c, err, nil)
+		return
+	}
+	response.Success(c, cov)
+}
+
 func (a *API) teamBusinessActivity(c *gin.Context) {
 	sc, ok := teamBusinessScope(c)
 	if !ok {

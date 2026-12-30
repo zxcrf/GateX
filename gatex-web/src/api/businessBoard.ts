@@ -105,6 +105,14 @@ export interface BusinessTotals {
   ttft_ms: number | null
   ttft_samples: number
   ttft_censored: number
+  /**
+   * 快响应达标率: the share of the samples whose right-censored TTFT is at or under 1000 ms
+   * (`ttft_le_1000_count / ttft_samples`); null without a sample, and while the slice predates gatex_0056
+   * and carries no bucket counter (never read as 0%).
+   */
+  ttft_fast_rate: number | null
+  /** 慢请求占比: the share of the samples slower than 3000 ms (`ttft_gt_3000_count / ttft_samples`); same null rules. */
+  ttft_slow_rate: number | null
   /** Token-weighted output rate, tokens per second of decoding. */
   output_tps: number | null
   cost_per_million_tokens: number | null
@@ -121,6 +129,8 @@ export interface BusinessPrevTotals {
   osl: number | null
   ttft_ms: number | null
   ttft_samples: number
+  ttft_fast_rate: number | null
+  ttft_slow_rate: number | null
   output_tps: number | null
   cost_per_million_tokens: number | null
 }
@@ -350,6 +360,56 @@ export interface BusinessPivotResult {
 /** What `getBusinessErrorSummary` answers: the platform's error summary (api/dashboardAdmin.ts ErrorSummary). */
 export type BusinessErrorSummary = ErrorSummary
 
+/* ---- 数据汇总完整性 (issue 198) ————————————————————————————————————————————— */
+
+/** How the window's gaps are attributed: complete, waiting for the next run, catching up, or stalled. */
+export type BusinessCoverageStatus = 'complete' | 'pending' | 'catching_up' | 'stalled'
+
+/** One contiguous run of settled hours without a complete summary. */
+export interface BusinessCoverageGap {
+  start: string
+  end: string
+  hours: number
+  missing_hours: number
+  partial_hours: number
+}
+
+/** A natural day holding at least one unsummarized hour (never a genuinely zero-traffic day). */
+export interface BusinessCoverageDay {
+  date: string
+  status: 'missing' | 'partial'
+}
+
+/** One rollup schedule's live state (platform view only). */
+export interface BusinessCoverageSchedule {
+  id: string
+  enabled: boolean
+  next_run_at: string
+  last_status: string
+  last_started_at: string | null
+  last_completed_window: string | null
+  consecutive_failures: number
+  last_error?: string
+}
+
+/** GET .../business/coverage: which settled hours of the window have no complete summary. */
+export interface BusinessCoverage {
+  window: BusinessWindow
+  timezone: string
+  rollup_only: boolean
+  status: BusinessCoverageStatus
+  /** Every settled hour is summarized; the page stays silent. */
+  complete: boolean
+  /** The days the charts must tell from a genuine zero-traffic day. */
+  days: BusinessCoverageDay[]
+  /** Platform view only: the intervals, the schedule state and the next run. */
+  gaps?: BusinessCoverageGap[]
+  schedules?: BusinessCoverageSchedule[]
+  next_run_at?: string | null
+  /** Platform view only: schedule_paused | schedule_failed | run_in_flight | retrying | awaiting_next_run | scheduler_missing. */
+  reason?: string
+}
+
 const arrays = <T>(v: T[] | null | undefined): T[] => v ?? []
 
 function base(scope: BusinessScope): string {
@@ -389,6 +449,12 @@ export async function getBusinessSummary(w: BusinessWindowParams, scope: Busines
 export async function getBusinessActivity(w: BusinessWindowParams, scope: BusinessScope, signal?: AbortSignal): Promise<BusinessActivity> {
   const { data } = await http.get<BusinessActivity>(`${base(scope)}/activity`, { params: withZone(windowOf(w, scope)), signal })
   return activityOf(data)
+}
+
+/** The data-completeness report of the same window (issue 198): read from the summaries, never from usage_logs. */
+export async function getBusinessCoverage(w: BusinessWindowParams, scope: BusinessScope, signal?: AbortSignal): Promise<BusinessCoverage> {
+  const { data } = await http.get<BusinessCoverage>(`${base(scope)}/coverage`, { params: withZone(windowOf(w, scope)), signal })
+  return { ...data, days: arrays(data.days), gaps: arrays(data.gaps), schedules: arrays(data.schedules) }
 }
 
 const pivotOf = (r: BusinessPivotResult): BusinessPivotResult => ({

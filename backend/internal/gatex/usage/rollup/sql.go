@@ -2,7 +2,7 @@ package rollup
 
 import "strings"
 
-// additiveColumnNames are the 16 fully additive atomic columns, in the one order
+// additiveColumnNames are the 18 fully additive atomic columns, in the one order
 // both fact tables, the source aggregation and the compaction use.
 var additiveColumnNames = []string{
 	"requests",
@@ -19,6 +19,8 @@ var additiveColumnNames = []string{
 	"ttft_sum_ms",
 	"ttft_samples",
 	"ttft_censored",
+	"ttft_le_1000_count",
+	"ttft_gt_3000_count",
 	"duration_sum_ms",
 	"duration_samples",
 }
