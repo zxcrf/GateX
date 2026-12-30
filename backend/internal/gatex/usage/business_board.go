@@ -105,6 +105,11 @@ type BusinessWindow struct {
 	PrevEffectiveEnd time.Time `json:"prev_effective_end"`
 	IsPartial        bool      `json:"is_partial"`
 	ElapsedDays      int       `json:"elapsed_days"`
+	// RollupOnly says the window's figures come from the usage rollup summaries
+	// only (#197), cut at the Event-Time Watermark instead of the snapshot
+	// instant; usage_logs is never read. An empty window (EffectiveEnd at Start)
+	// is then a legal first-hour answer, not an invalid range.
+	RollupOnly bool `json:"rollup_only"`
 	// Loc is the zone of every day, weekday and hour bucket; nil means UTC.
 	Loc *time.Location `json:"-"`
 }
@@ -214,14 +219,56 @@ func (w BusinessWindow) prevEffectiveEnd() time.Time {
 	return w.PrevEffectiveEnd
 }
 
-// validate checks both halves of the window: start before (effective) end and at
-// most MaxRange long.
-func (w BusinessWindow) validate() error {
-	if err := checkRange(w.Start, w.effectiveEnd()); err != nil {
-		return err
+// CutBusinessRollupWindow turns a board window into its rollup-only form (#197):
+// a running period is cut at the Event-Time Watermark (the end of the newest
+// contiguous complete hour, RollupWatermark) instead of the minute-truncated
+// snapshot, and the comparison window keeps the same elapsed length. A watermark
+// at or before start leaves the window empty: the period's first hour has no
+// summary yet and the page shows its empty state.
+//
+// A finished period keeps its bounds (all of its slices are closed) but is still
+// marked RollupOnly, so its reads never fall back to usage_logs.
+func CutBusinessRollupWindow(w BusinessWindow, watermark time.Time) BusinessWindow {
+	w.RollupOnly = true
+	if !w.IsPartial {
+		return w
 	}
-	if err := checkRange(w.PrevStart, w.prevEffectiveEnd()); err != nil {
-		return err
+	cut := watermark
+	if cut.After(w.End) {
+		cut = w.End
+	}
+	if cut.Before(w.Start) {
+		cut = w.Start
+	}
+	w.EffectiveEnd = cut
+	w.PrevEffectiveEnd = w.PrevStart
+	if elapsed := cut.Sub(w.Start); elapsed > 0 {
+		if p := w.PrevStart.Add(elapsed); p.Before(w.PrevEnd) {
+			w.PrevEffectiveEnd = p
+		}
+	}
+	w.ElapsedDays = businessElapsedDays(w.Start, w.EffectiveEnd, w.Location())
+	return w
+}
+
+// validate checks both halves of the window: start before (effective) end and at
+// most MaxRange long. A rollup-only window may be empty (its first hour has no
+// summary yet): that is a legal answer, not an invalid range.
+func (w BusinessWindow) validate() error {
+	if w.RollupOnly {
+		if w.Start.IsZero() || w.effectiveEnd().Before(w.Start) {
+			return ErrInvalidRange
+		}
+		if w.PrevStart.IsZero() || w.prevEffectiveEnd().Before(w.PrevStart) {
+			return ErrInvalidRange
+		}
+	} else {
+		if err := checkRange(w.Start, w.effectiveEnd()); err != nil {
+			return err
+		}
+		if err := checkRange(w.PrevStart, w.prevEffectiveEnd()); err != nil {
+			return err
+		}
 	}
 	if w.End.Sub(w.Start) > MaxRange || w.PrevEnd.Sub(w.PrevStart) > MaxRange {
 		return ErrRangeTooLarge

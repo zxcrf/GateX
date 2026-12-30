@@ -16,6 +16,8 @@
       :exporting="exporting"
       :window-text="windowText"
       :window-short="windowShort"
+      :watermark="watermarkShortLabel"
+      :watermark-title="watermarkTitleLabel"
       :exportable="exportable"
       @scope="update({ scope: $event })"
       @team="update({ team: $event ?? ownTeam })"
@@ -27,6 +29,11 @@
       @copy="copyBrief"
       @export="exportReport"
     />
+
+    <!-- 首小时空窗 (issue 197): a running period whose first hour has no summary yet — a legal empty state, not a failure. -->
+    <p v-if="emptyHour" class="rounded-lg border border-border bg-surface px-4 py-2 text-body text-fg-muted" data-test="board-empty-hour">
+      {{ t('businessBoard.window.emptyHour') }}
+    </p>
 
     <BoardBriefing v-if="briefLines.length > 0" :lines="briefLines" />
 
@@ -93,10 +100,12 @@ import {
   applyPreset,
   briefingLines,
   customWindowIssue,
+  firstHourEmpty,
   hasCost,
   presetOf,
   readBoardState,
   scopeOf,
+  watermarkText,
   windowParams,
   writeBoardState,
   type BoardPreset,
@@ -222,6 +231,8 @@ const busy = computed(() => [summary, activity, errors].some((p) => p.loading))
 const windowText = computed(() => {
   const d = summary.data
   if (!d) return ''
+  // 首小时空窗: the window has no day to show yet, so the sentence says so.
+  if (firstHourEmpty(d.window)) return t('businessBoard.window.emptyHour')
   const zone = d.timezone
   const start = dayText(Date.parse(d.window.start), zone)
   const end = dayText(Date.parse(d.window.effective_end) - 1, zone)
@@ -233,10 +244,17 @@ const windowShort = computed(() => {
   const d = summary.data
   if (!d) return ''
   const start = dayText(Date.parse(d.window.start), d.timezone).slice(5)
+  if (firstHourEmpty(d.window)) return t('businessBoard.window.sinceShort', { start })
   const end = dayText(Date.parse(d.window.effective_end) - 1, d.timezone).slice(5)
   const period = d.window.is_partial ? t('businessBoard.window.shortPartial', { days: d.window.elapsed_days }) : t('businessBoard.window.complete')
   return `${t('businessBoard.window.shortRange', { start, end })} · ${period}`
 })
+/** 每小时更新 · 11-16 10:00 (#197): the rollup-only cut, stated on the dock; the full 截止至 sentence is its tooltip. */
+const watermark = computed(() => (summary.data ? watermarkText(summary.data.window, summary.data.timezone) : ''))
+const watermarkShortLabel = computed(() => (watermark.value ? t('businessBoard.window.watermarkShort', { at: watermark.value.slice(-5) }) : ''))
+const watermarkTitleLabel = computed(() => (watermark.value ? t('businessBoard.window.watermark', { at: watermark.value }) : ''))
+/** The period's first hour has no summary yet: the whole window is empty, by contract. */
+const emptyHour = computed(() => firstHourEmpty(summary.data?.window))
 
 /** §6.3: whether the window has any call at all — the panels then share one empty sentence. */
 const requests = computed<number | null>(() => summary.data?.totals.requests ?? null)

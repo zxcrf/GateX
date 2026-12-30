@@ -1,10 +1,10 @@
 //go:build integration
 
-// The three-layer operations-report read (#180): the same crafted dataset read
-// with the switch off (raw usage_logs) and on (daily + hourly + raw), asserting
-// the four report interfaces answer row by row identically. It also exercises
-// the fallbacks: a partial day/hour coverage row, a half-hour zone, and a
-// window that straddles a DST transition.
+// The rollup-only operations-report read (#180/#197): the same crafted dataset
+// read with the switch off (raw usage_logs) and on (daily + hourly summaries
+// only), asserting the four report interfaces answer row by row identically on
+// a window the summaries cover. A half-hour zone is refused instead of falling
+// back to the raw table.
 package usage_test
 
 import (
@@ -207,21 +207,23 @@ func TestBusinessRollupReadMatchesRaw(t *testing.T) {
 	e.svc.SetNowForTest(func() time.Time { return bizPin })
 
 	sh := bizLocation(t)
-	// Window A: Mar 7 00:00 Shanghai .. Mar 9 06:20 UTC. Two complete days
-	// (daily), today's closed hours (hourly) and the raw tail.
-	wA := bizWindow(sh, shanghaiMidnight(t, 2026, 3, 7), time.Date(2026, 3, 9, 6, 20, 0, 0, time.UTC))
+	// The newest hour whose rows had landed at bizPin (06:05 minus the 10m delay).
+	settled := time.Date(2026, 3, 9, 5, 0, 0, 0, time.UTC)
+	// Window A: Mar 7 00:00 Shanghai .. the last settled hour. Two complete days
+	// (daily) and today's closed hours (hourly).
+	wA := bizWindow(sh, shanghaiMidnight(t, 2026, 3, 7), settled)
 	// Window B: a New York window over the 2026-03-08 spring-forward transition.
 	ny, err := time.LoadLocation("America/New_York")
 	require.NoError(t, err)
-	wB := bizWindow(ny, time.Date(2026, 3, 7, 0, 0, 0, 0, ny), time.Date(2026, 3, 9, 6, 20, 0, 0, time.UTC))
-	// Window C: a half-hour zone, which cannot bucket UTC hours locally: raw.
+	wB := bizWindow(ny, time.Date(2026, 3, 7, 0, 0, 0, 0, ny), settled)
+	// Window C: a half-hour zone, which cannot bucket UTC hours locally.
 	kolkata, err := time.LoadLocation("Asia/Kolkata")
 	require.NoError(t, err)
-	wC := bizWindow(kolkata, time.Date(2026, 3, 8, 0, 0, 0, 0, kolkata), time.Date(2026, 3, 9, 6, 20, 0, 0, time.UTC))
+	wC := bizWindow(kolkata, time.Date(2026, 3, 8, 0, 0, 0, 0, kolkata), settled)
 
 	// Raw baseline with the switch off.
 	e.svc.SetUsageRollupEnabled(false)
-	rawA, rawB, rawC := readAll(t, e, wA), readAll(t, e, wB), readAll(t, e, wC)
+	rawA, rawB := readAll(t, e, wA), readAll(t, e, wB)
 	var teamID int64
 	var teamPath string
 	require.NoError(t, e.db.QueryRow(`SELECT id, path FROM gatex_teams WHERE code = 'alpha' AND deleted_at IS NULL`).
@@ -250,28 +252,41 @@ func TestBusinessRollupReadMatchesRaw(t *testing.T) {
 	require.NotZero(t, count(t, e, `SELECT COUNT(*) FROM gatex_usage_hourly`))
 
 	e.svc.SetUsageRollupEnabled(true)
+	_, err = e.svc.BusinessSummary(context.Background(), bizPlatform(), wC)
+	require.ErrorIs(t, err, usage.ErrRollupWindowUnsupported,
+		"a half-hour zone is refused, never served from usage_logs")
+	_, err = e.svc.BusinessActivity(context.Background(), bizPlatform(), wC)
+	require.ErrorIs(t, err, usage.ErrRollupWindowUnsupported)
 	requireSameRead(t, rawA, readAll(t, e, wA))
 	requireSameRead(t, rawB, readAll(t, e, wB))
-	requireSameRead(t, rawC, readAll(t, e, wC))
 	require.Equal(t, rawTeam, pivotRead(t, e, teamScope, wA, usage.BusinessPivotQuery{Dims: []string{"dept", "user"}}),
 		"team scope pivot reads the same rows")
 
-	// A partial day coverage row falls back to hourly; a partial hour falls back
-	// to raw. The answer must still match the raw read exactly.
+	// A partial day coverage row is not trusted: its hours serve the day instead.
+	// The answer still matches the raw read exactly.
 	_, err = e.db.Exec(`UPDATE gatex_usage_rollup_coverage SET status = 'partial'
 	  WHERE granularity = 'day' AND bucket_start = $1`, shanghaiMidnight(t, 2026, 3, 8))
 	require.NoError(t, err)
-	_, err = e.db.Exec(`UPDATE gatex_usage_rollup_coverage SET status = 'partial'
-	  WHERE granularity = 'hour' AND bucket_start = $1`, time.Date(2026, 3, 9, 4, 0, 0, 0, time.UTC))
-	require.NoError(t, err)
 	requireSameRead(t, rawA, readAll(t, e, wA))
 	requireSameRead(t, rawB, readAll(t, e, wB))
+
+	// A partial hour is a hole: rollup-only mode does not fall back to its raw
+	// rows, so the answer loses exactly that hour and still answers with no error.
+	partialHour := time.Date(2026, 3, 8, 20, 0, 0, 0, time.UTC) // 04:00-04:59 Shanghai, r-settled
+	_, err = e.db.Exec(`UPDATE gatex_usage_rollup_coverage SET status = 'partial'
+	  WHERE granularity = 'hour' AND bucket_start = $1`, partialHour)
+	require.NoError(t, err)
+	hole := readAll(t, e, wA)
+	require.Less(t, hole.Summary.Totals.Requests, rawA.Summary.Totals.Requests,
+		"the partial hour is not read from usage_logs")
+	require.EqualValues(t, 1, rawA.Summary.Totals.Requests-hole.Summary.Totals.Requests,
+		"only that hour's request is missing (r-settled, 04:59:59 Shanghai on Mar 9)")
 }
 
-// TestBusinessRollupReadMidBackfill is case C of #180: ten days of history, only
-// the recent three backfilled. The unrebuilt seven days fall back to raw and the
-// four interfaces still match; after the full backfill the report reads daily +
-// hourly + raw and still matches.
+// TestBusinessRollupReadMidBackfill: ten days of history, only the recent three
+// backfilled. The unrebuilt seven days are holes and contribute nothing (they are
+// never read from usage_logs); after the full backfill the four interfaces match
+// the raw read exactly.
 func TestBusinessRollupReadMidBackfill(t *testing.T) {
 	e := newEnv(t)
 	sh := bizLocation(t)
@@ -304,7 +319,14 @@ func TestBusinessRollupReadMidBackfill(t *testing.T) {
 		recent.UTC(), dayEnd.AddDate(0, 0, -1).UTC(),
 		recent, dayEnd)
 	e.svc.SetUsageRollupEnabled(true)
-	requireSameRead(t, raw, readAll(t, e, window))
+	// Rollup-only: the seven unrebuilt days are holes, so the totals cover only
+	// the three backfilled days (3 rows a day) and nothing is read from the raw
+	// table. The window itself is unchanged.
+	partial := readAll(t, e, window)
+	require.EqualValues(t, 9, partial.Summary.Totals.Requests)
+	require.EqualValues(t, 9, partial.Summary.Totals.TTFTSamples)
+	require.True(t, partial.Summary.Window.Start.Equal(window.Start))
+	require.Len(t, partial.Activity.Daily, 10, "the elapsed days stay on the chart, the holes as zero bars")
 
 	// Backfill the rest; the same window now reads entirely from the summaries.
 	e.bizBuildRollup(pin, start.UTC(), recent.UTC(), start, recent)

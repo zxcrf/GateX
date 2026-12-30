@@ -8,11 +8,11 @@
  * Figures are null rather than 0 where the server could not divide (no staffed member, no input token, no sample): the
  * page shows `—`, and so does every sentence written here.
  */
-import type { BusinessActivity, BusinessScope, BusinessSummary, BusinessWindowParams } from '@/api/businessBoard'
+import type { BusinessActivity, BusinessScope, BusinessSummary, BusinessWindow, BusinessWindowParams } from '@/api/businessBoard'
 import type { ErrorClass } from '@/api/dashboardAdmin'
 import { formatCompact, formatHitRate, formatNumber } from '@/components/house/format'
 import copy from '@/i18n/businessBoard-zh-CN'
-import { dayText } from '@/utils/zoned'
+import { dayText, inputText } from '@/utils/zoned'
 
 /** What a figure that could not be computed is shown as (§6.3: never `0%`, `100%`, `0:00`). */
 export const DASH = '—'
@@ -305,4 +305,28 @@ export function briefingLines(input: BriefingInput): string[] {
 export function zoneDay(iso: string | null | undefined, zone: string): string {
   const ms = Date.parse(String(iso ?? ''))
   return Number.isNaN(ms) ? '' : dayText(ms, zone)
+}
+
+/**
+ * The hour the running period is complete through, on the window's own clock (`11-16 10:00`), or '' when the window
+ * is not an hourly rollup cut. #197: the read stops at the last closed hour, so the page states the watermark instead
+ * of implying "now".
+ */
+export function watermarkText(w: BusinessWindow | null | undefined, zone: string): string {
+  if (!w?.rollup_only || !w.is_partial) return ''
+  const at = Date.parse(w.effective_end)
+  // An empty first hour has no watermark to state: the page says 汇总生成中 instead.
+  if (Number.isNaN(at) || at <= Date.parse(w.start)) return ''
+  return inputText(at, zone).replace('T', ' ').slice(5)
+}
+
+/**
+ * A running period whose first hour has no summary yet: the window is empty (`effective_end` at `start`) and the page
+ * shows 本周期首小时汇总生成中 rather than a error or a zero figure it cannot explain.
+ */
+export function firstHourEmpty(w: BusinessWindow | null | undefined): boolean {
+  if (!w?.rollup_only || !w.is_partial) return false
+  const start = Date.parse(w.start)
+  const end = Date.parse(w.effective_end)
+  return Number.isFinite(start) && Number.isFinite(end) && end <= start
 }

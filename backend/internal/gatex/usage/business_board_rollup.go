@@ -34,11 +34,8 @@ func businessSummaryCurrentRollup(ctx context.Context, tx *sql.Tx, bs *businessS
 	if err != nil {
 		return false, nil, nil, err
 	}
-	if !businessSegmentsHaveRollup(segs) {
-		return false, nil, nil, nil
-	}
 	a := &sqlArgs{}
-	with := businessSrcCTE(a, segs, w.Location(), false)
+	with := businessSrcCTE(a, segs, w.Location())
 	cond := businessWhere(bs.srcUsageCond(a, scopeUserIDs))
 
 	var (
@@ -115,11 +112,8 @@ func businessSummaryPrevTotalsRollup(ctx context.Context, tx *sql.Tx, bs *busine
 	if err != nil {
 		return false, err
 	}
-	if !businessSegmentsHaveRollup(segs) {
-		return false, nil
-	}
 	a := &sqlArgs{}
-	with := businessSrcCTE(a, segs, w.Location(), false)
+	with := businessSrcCTE(a, segs, w.Location())
 	cond := businessWhere(bs.srcUsageCond(a, scopeUserIDs))
 	var m businessMetrics
 	query := with + `SELECT ` + businessSrcMetricSumCols + `
@@ -158,9 +152,6 @@ func businessActivityCalendarRollup(ctx context.Context, tx *sql.Tx, bs *busines
 	if err != nil {
 		return false, nil, err
 	}
-	if !businessSegmentsHaveRollup(hourSegs) && !businessSegmentsHaveRollup(daySegs) {
-		return false, nil, nil
-	}
 	byDate := map[string]*BusinessDaily{}
 	days := map[int64]int{}
 	var dauByOffset [124]int64
@@ -170,7 +161,7 @@ func businessActivityCalendarRollup(ctx context.Context, tx *sql.Tx, bs *busines
 		// grouped in Go into the daily series, the weekdays and the 24-hour
 		// distribution.
 		a := &sqlArgs{}
-		with := businessSrcCTE(a, hourSegs, loc, false)
+		with := businessSrcCTE(a, hourSegs, loc)
 		cond := businessWhere(bs.srcUsageCond(a, scopeUserIDs))
 		bucketQuery := with + `SELECT src.bucket_ts,
        COALESCE(SUM(src.requests), 0),
@@ -207,7 +198,7 @@ GROUP BY 1`
 
 		// Query 2: per-user 124-bit day bitmasks from daily+hourly+raw.
 		ba := &sqlArgs{}
-		bwith := businessSrcCTE(ba, daySegs, loc, false)
+		bwith := businessSrcCTE(ba, daySegs, loc)
 		bcond := businessWhere(bs.srcUsageCond(ba, scopeUserIDs))
 		mask0, mask1 := businessSrcDayBitmasks(ba, w.Start.In(loc).Format("2006-01-02"))
 		userQuery := bwith + `SELECT src.user_id, ` + mask0 + `, ` + mask1 + `

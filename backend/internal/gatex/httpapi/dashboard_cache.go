@@ -39,6 +39,12 @@ type dashboardCache struct {
 // get returns the cached value of key or loads it; hit says it came from the
 // cache.
 func (c *dashboardCache) get(key string, load func() (any, error)) (v any, hit bool, err error) {
+	return c.getTTL(key, dashboardCacheTTL, load)
+}
+
+// getTTL is get with a caller-chosen lifetime (the operations report's answers
+// only change when an hour rolls up, so they live longer than a dashboard read).
+func (c *dashboardCache) getTTL(key string, ttl time.Duration, load func() (any, error)) (v any, hit bool, err error) {
 	now := time.Now()
 	c.mu.Lock()
 	if e, ok := c.items[key]; ok && now.Before(e.expires) {
@@ -73,7 +79,7 @@ func (c *dashboardCache) get(key string, load func() (any, error)) (v any, hit b
 				clear(c.items)
 			}
 		}
-		c.items[key] = dashboardEntry{value: val, expires: time.Now().Add(dashboardCacheTTL)}
+		c.items[key] = dashboardEntry{value: val, expires: time.Now().Add(ttl)}
 		return val, nil
 	})
 	return v, false, err

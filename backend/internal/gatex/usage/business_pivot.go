@@ -509,10 +509,6 @@ type pivotSource struct {
 	args     *sqlArgs
 }
 
-// businessPivotNeedsTask reports whether the level reads the task category, so
-// the raw segment joins gatex_response_ids and the src CTE fills task_macro.
-func businessPivotNeedsTask(q BusinessPivotQuery) bool { return businessPivotJoin(q) != "" }
-
 // businessPivotSource builds the read shape of one level: the src CTE when the
 // switch is on and a summary covers part of the window, the raw query otherwise.
 func businessPivotSource(ctx context.Context, tx *sql.Tx, bs *businessScope, w BusinessWindow, q BusinessPivotQuery, scopeUserIDs []int64, memberList []*businessMember, teams []businessTeam, root *businessTeam, s *Service) (pivotSource, error) {
@@ -521,20 +517,18 @@ func businessPivotSource(ctx context.Context, tx *sql.Tx, bs *businessScope, w B
 		if err != nil {
 			return pivotSource{}, err
 		}
-		if businessSegmentsHaveRollup(segs) {
-			a := &sqlArgs{}
-			with := businessSrcCTE(a, segs, w.Location(), businessPivotNeedsTask(q))
-			var conds []string
-			if c := bs.srcUsageCond(a, scopeUserIDs); c != "" {
-				conds = append(conds, c)
-			}
-			conds = businessPivotSrcParentConds(conds, a, q.Filter, memberList, teams, root)
-			return pivotSource{
-				with: with, from: "\nFROM src", where: businessWhere(conds...),
-				metrics: businessSrcMetricSumCols, keyExpr: businessSrcDimExpr,
-				userExpr: "src.user_id", args: a,
-			}, nil
+		a := &sqlArgs{}
+		with := businessSrcCTE(a, segs, w.Location())
+		var conds []string
+		if c := bs.srcUsageCond(a, scopeUserIDs); c != "" {
+			conds = append(conds, c)
 		}
+		conds = businessPivotSrcParentConds(conds, a, q.Filter, memberList, teams, root)
+		return pivotSource{
+			with: with, from: "\nFROM src", where: businessWhere(conds...),
+			metrics: businessSrcMetricSumCols, keyExpr: businessSrcDimExpr,
+			userExpr: "src.user_id", args: a,
+		}, nil
 	}
 
 	a := newSQLArgs(w.Start, w.effectiveEnd())

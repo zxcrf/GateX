@@ -45,7 +45,8 @@ const WINDOW: BusinessWindow = {
   prev_end: '2026-11-01T00:00:00+08:00',
   prev_effective_end: '2026-10-16T10:00:00+08:00',
   is_partial: true,
-  elapsed_days: 16
+  elapsed_days: 16,
+  rollup_only: true
 }
 
 const TOTALS: BusinessTotals = {
@@ -603,5 +604,38 @@ describe('运营报表 · 地址回放与统一格式化 (§8.2-10)', () => {
     // a new period is a new question: the drilled day is dropped
     expect(router.currentRoute.value.query.day).toBeUndefined()
     expect(router.currentRoute.value.query.date).toBeTruthy()
+  })
+})
+
+describe('运营报表 · 小时水位与首小时空窗 (#197)', () => {
+  it('滚筒窗口在工具条上写紧凑「每小时更新 · HH:00」，完整截止时刻进 tooltip，终点就是已闭合小时', async () => {
+    await mount()
+    await waitFor(() => !!$('[data-test=board-watermark]'))
+    expect(text('[data-test=board-watermark]')).toBe('每小时更新 · 10:00')
+    expect($('[data-test=board-watermark]')!.getAttribute('title')).toBe('每小时更新 · 截止至 11-16 10:00')
+    expect($('[data-test=board-empty-hour]')).toBeNull()
+    // The KPI and the trend still read the same window the server cut.
+    expect(api.summary.mock.calls[0][0]).toEqual({ period: 'month', date: '2026-11-09' })
+  })
+
+  it('本周期首小时没有汇总时是合法空态：一句「汇总生成中」，不是错误，也没有空水位', async () => {
+    const emptyWindow: BusinessWindow = { ...WINDOW, effective_end: WINDOW.start, prev_effective_end: WINDOW.prev_start, elapsed_days: 0 }
+    api.summary.mockResolvedValue(
+      summaryOf({
+        window: emptyWindow,
+        totals: { requests: 0, total_tokens: 0, prompt_tokens: 0, output_tokens: 0, context_reuse_rate: null, isl: null, osl: null, ttft_ms: null, output_tps: null, ttft_samples: 0 },
+        prev: { requests: 0, total_tokens: 0 },
+        adoption: { active_members: 0, total_members: 12, penetration: 0, covered_teams: 0 }
+      })
+    )
+    api.activity.mockResolvedValue(activityOf({ daily: [], peak_dau: 0, peak_date: null, peak_hour: null, activity_tiers: { mode: 'short', tiers: [] } }))
+    await mount()
+    await waitFor(() => !!$('[data-test=board-empty-hour]'))
+    expect(text('[data-test=board-empty-hour]')).toBe('本周期首小时汇总生成中，汇总完成后将按小时更新。')
+    expect($('[data-test=board-watermark]')).toBeNull()
+    // The pill names the period's start rather than a day range that ends before it.
+    expect(text('[data-test=board-window]')).toContain('11-01 起')
+    expect(text('[data-test=board-window]')).not.toContain('10-31')
+    expect($('[data-test=kpi-tokens]')).not.toBeNull()
   })
 })

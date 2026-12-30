@@ -46,6 +46,9 @@
         <template #icon><GxIcon name="calendar" size="14px" /></template>
         <span class="max-w-[13rem] truncate">{{ pillShort }}</span>
       </GxButton>
+      <!-- 每小时更新 · HH:00 (issue 197): the window ends at the closed-hour watermark, not at "now". Compact so the
+           actions stay on the dock's single line at 1280; the full 截止至 MM-DD HH:00 is the tooltip. -->
+      <span v-if="watermark" class="shrink-0 whitespace-nowrap text-caption text-fg-muted" :title="watermarkTitle" data-test="board-watermark">{{ watermark }}</span>
     </div>
 
     <div class="ml-auto flex flex-wrap items-center gap-2">
@@ -124,6 +127,10 @@ const props = defineProps<{
   windowText: string
   /** The same window on a compact clock (`12-01 ~ 12-29 · 已过 29 天`), for the one-line pill. */
   windowShort: string
+  /** 每小时更新 · 截止至 11-16 10:00, or '' when the window is not an hourly rollup cut (#197). */
+  watermark: string
+  /** The same watermark as the span's tooltip (full `截止至 MM-DD HH:00`), kept off the one line. */
+  watermarkTitle: string
   /** The page can read the window: the export can be streamed. */
   exportable: boolean
 }>()

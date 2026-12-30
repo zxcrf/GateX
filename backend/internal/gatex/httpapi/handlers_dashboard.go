@@ -87,7 +87,12 @@ func dashboardKey(kind string, start, end time.Time, loc *time.Location, f usage
 // caller going away must not fail the others. The query's own time bound
 // (usage.DashboardQueryTimeout) still applies.
 func (a *API) dashboardServe(c *gin.Context, key string, load func(ctx context.Context) (any, error)) {
-	v, hit, err := a.dash.get(key, func() (any, error) {
+	a.dashboardServeTTL(c, key, dashboardCacheTTL, load)
+}
+
+// dashboardServeTTL is dashboardServe with an explicit cache lifetime.
+func (a *API) dashboardServeTTL(c *gin.Context, key string, ttl time.Duration, load func(ctx context.Context) (any, error)) {
+	v, hit, err := a.dash.getTTL(key, ttl, func() (any, error) {
 		return load(context.WithoutCancel(c.Request.Context()))
 	})
 	if err != nil {
