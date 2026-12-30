@@ -48,13 +48,23 @@
         </ul>
       </template>
     </section>
+
+    <!-- 未完整汇总的日期 (issue 198): a missing/partial day is named once under the three panels; a missing day breaks the line
+         and any unsummarized DAU bar is a dashed placeholder, so it never reads as a genuine zero-traffic day. -->
+    <p
+      v-if="gapDays.length"
+      class="rounded-lg border border-dashed border-border bg-surface px-4 py-2 text-caption text-fg-muted xl:col-span-3"
+      data-test="trend-coverage-note"
+    >
+      {{ t('businessBoard.coverage.trendNote', { days: gapDaysText }) }}
+    </p>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { BusinessActivity, BusinessActivityTier, BusinessDailyPoint } from '@/api/businessBoard'
+import type { BusinessActivity, BusinessActivityTier, BusinessCoverageDay, BusinessDailyPoint } from '@/api/businessBoard'
 import { GxAlert, GxButton, GxEmpty, GxSkeleton } from '@/components/base'
 import { BarChart, LineChart, METRIC_COLOURS, type ChartPoint, type ChartSeries } from '@/components/charts'
 import { CardHeader, Segmented, formatCompact, formatHitRate, formatMoney, formatNumber } from '@/components/house'
@@ -68,6 +78,8 @@ const props = defineProps<{
   error: string
   /** §3.8: the 费用 view of the growth chart is offered only while money is on. */
   costVisible: boolean
+  /** Days the coverage report could not fully summarize (issue 198): never drawn as a zero. */
+  gaps?: BusinessCoverageDay[]
 }>()
 const emit = defineEmits<{ (e: 'retry'): void; (e: 'select-day', day: string): void }>()
 
@@ -75,6 +87,14 @@ const { t } = useI18n()
 
 const empty = computed(() => props.requests === 0 || (props.data?.daily.length ?? 0) === 0)
 const daily = computed(() => props.data?.daily ?? [])
+/** `YYYY-MM-DD` → missing|partial (issue 198). A complete day is absent, so a real zero day keeps its zero. */
+const gapOf = computed(() => new Map((props.gaps ?? []).map((g) => [g.date, g.status])))
+const gapDays = computed(() => props.gaps ?? [])
+const gapDaysText = computed(() =>
+  gapDays.value.map((g) => t(g.status === 'missing' ? 'businessBoard.coverage.dayMissing' : 'businessBoard.coverage.dayPartial', { date: g.date.slice(5) })).join('、')
+)
+/** A day without a summary is a break, never a zero: only a "missing" day hides its figure; a partial one keeps what it has. */
+const valueOrGap = (d: BusinessDailyPoint, v: number): number => (gapOf.value.get(d.date) === 'missing' ? Number.NaN : v)
 /** `MM-DD` of the window's own days (the response's `date` is a day of the server's zone; no time zone is applied twice). */
 const label = (date: string): string => date.slice(5)
 
@@ -126,7 +146,7 @@ const growthSubtitle = computed(() => {
 /** The selected metric as a solid line, its 日均 as a `dashed` second series on the same axis (LineChart's own convention). */
 const growthSeries = computed<ChartSeries[]>(() => {
   const cost = metric.value === 'cost'
-  const points: ChartPoint[] = daily.value.map((d) => ({ label: label(d.date), value: valueOfDay(d) }))
+  const points: ChartPoint[] = daily.value.map((d) => ({ label: label(d.date), value: valueOrGap(d, valueOfDay(d)), missing: gapOf.value.get(d.date) === 'missing' }))
   const format = cost ? (n: number): string => formatMoney(n, 2) : formatCompact
   const out: ChartSeries[] = [
     { key: metric.value, label: t(cost ? 'businessBoard.trends.modeCost' : 'businessBoard.trends.modeToken'), points, colour: cost ? METRIC_COLOURS.cost : METRIC_COLOURS.tokens, formatValue: format }
@@ -149,11 +169,12 @@ const growthSeries = computed<ChartSeries[]>(() => {
 
 /** A day without a sample is a gap (`NaN`), never a zero: the line breaks instead of diving to the baseline. */
 const finiteOrGap = (v: number | null): number => (typeof v === 'number' && Number.isFinite(v) ? v : Number.NaN)
+const qoeValue = (d: BusinessDailyPoint, v: number | null): number => (gapOf.value.get(d.date) === 'missing' ? Number.NaN : finiteOrGap(v))
 const qoeSeries = computed<ChartSeries[]>(() => [
   {
     key: 'ttft',
     label: t('businessBoard.trends.ttft'),
-    points: daily.value.map((d) => ({ label: label(d.date), value: finiteOrGap(d.ttft_ms) })),
+    points: daily.value.map((d) => ({ label: label(d.date), value: qoeValue(d, d.ttft_ms), missing: gapOf.value.get(d.date) === 'missing' })),
     colour: METRIC_COLOURS.ttft,
     formatValue: msText,
     formatTick: (n: number): string => String(Math.round(n))
@@ -162,7 +183,7 @@ const qoeSeries = computed<ChartSeries[]>(() => [
     key: 'tps',
     label: t('businessBoard.trends.tps'),
     axis: 'right',
-    points: daily.value.map((d) => ({ label: label(d.date), value: finiteOrGap(d.output_tps) })),
+    points: daily.value.map((d) => ({ label: label(d.date), value: qoeValue(d, d.output_tps), missing: gapOf.value.get(d.date) === 'missing' })),
     colour: METRIC_COLOURS.output,
     formatValue: tpsText,
     formatTick: (n: number): string => n.toFixed(1)
@@ -171,7 +192,9 @@ const qoeSeries = computed<ChartSeries[]>(() => [
 
 /* ---- 粘性：DAU 与三档活跃频率 ---- */
 
-const dauItems = computed<ChartPoint[]>(() => daily.value.map((d) => ({ label: label(d.date), value: d.dau })))
+const dauItems = computed<ChartPoint[]>(() =>
+  daily.value.map((d) => ({ label: label(d.date), value: d.dau, missing: gapOf.value.has(d.date) }))
+)
 const dauSubtitle = computed(() => {
   if (!props.data || empty.value) return ''
   return [t('businessBoard.trends.peakDau', { n: formatNumber(props.data.peak_dau) }), t('businessBoard.trends.elapsed', { days: props.data.window.elapsed_days })].join(' · ')

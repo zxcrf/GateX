@@ -18,7 +18,13 @@
         <div class="absolute inset-0 flex" :style="{ gap: `${gap}px` }" data-test="chart-bar-track">
           <div v-for="(it, i) in items" :key="i" class="relative h-full min-w-0 flex-1 cursor-pointer" :data-test="`chart-bar-slot-${i}`" @click="emit('select', i)">
             <div
-              v-if="share(it.value) > 0"
+              v-if="it.missing"
+              class="absolute bottom-0 left-1/2 h-full w-full max-w-[48px] -translate-x-1/2 rounded-t border border-dashed border-ink-300"
+              :title="`${it.label} · ${t('chart.missing')}`"
+              data-test="chart-bar-missing"
+            ></div>
+            <div
+              v-else-if="share(it.value) > 0"
               :class="['absolute bottom-0 left-1/2 w-full max-w-[48px] -translate-x-1/2 rounded-t', tone ? [tone.bg, 'hover:opacity-80'] : 'bg-brand-500 hover:bg-brand-400']"
               :style="{ height: `${share(it.value) * 100}%` }"
               :title="`${it.label} · ${format(it.value)}`"
