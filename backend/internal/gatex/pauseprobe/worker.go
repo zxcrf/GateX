@@ -197,7 +197,7 @@ func (w *Worker) Tick(ctx context.Context) time.Time {
 			continue
 		}
 		if !d.probe {
-			if next := w.keepNext(ctx, a.ID, statuses[a.ID], d); !next.IsZero() && (soonest.IsZero() || next.Before(soonest)) {
+			if next := w.keepNextLocked(ctx, a.ID, statuses[a.ID], d); !next.IsZero() && (soonest.IsZero() || next.Before(soonest)) {
 				soonest = next
 			}
 			continue
@@ -367,15 +367,56 @@ func (w *Worker) keepNext(ctx context.Context, id int64, st Status, d decision) 
 			"kinds", kinds(d.due), "classes", classes(d.due), "next_at", next)
 		return derefTime(st.NextAt)
 	}
-	next, until := timePtr(d.next, d.until), timePtr(d.until, time.Time{})
-	if d.skip != "" || (d.next.IsZero() && d.until.IsZero()) {
-		next, until = nil, nil
-	}
+	next, until := plannedNext(d)
 	if !sameTime(st.NextAt, next) || !sameTime(st.Until, until) {
 		st.NextAt, st.Until = next, until
 		w.writeStatus(ctx, id, st)
 	}
 	return derefTime(next)
+}
+
+// plannedNext: the next probe time and pause end the status keeps for d.
+func plannedNext(d decision) (next, until *time.Time) {
+	if d.skip != "" || (d.next.IsZero() && d.until.IsZero()) {
+		return nil, nil
+	}
+	return timePtr(d.next, d.until), timePtr(d.until, time.Time{})
+}
+
+// keepNextLocked is keepNext for a scan, whose account and status were read
+// apart: a probe on another replica may have ended between the two reads, and
+// writing the status from them would put back the pause that probe cleared. A
+// change is written under the account's lock from both read again, as
+// probeLocked does; while another replica holds the lock, its probe writes the
+// status.
+func (w *Worker) keepNextLocked(ctx context.Context, id int64, st Status, d decision) time.Time {
+	next, until := plannedNext(d)
+	if d.reason == "" && sameTime(st.NextAt, next) && sameTime(st.Until, until) {
+		return derefTime(next)
+	}
+	token, ok, err := w.store.Lock(ctx, id, lockTTL)
+	if err != nil || !ok {
+		if err != nil {
+			w.log.Warn("gatex_pause_probe_lock_failed", "account_id", id, "error", err)
+		}
+		return derefTime(next)
+	}
+	defer w.store.Unlock(ctx, id, token)
+	accs, err := w.accounts.GetByIDs(ctx, []int64{id})
+	if err != nil || len(accs) == 0 || accs[0] == nil {
+		return time.Time{}
+	}
+	if st, err = w.store.Status(ctx, id); err != nil {
+		return time.Time{}
+	}
+	now := w.now()
+	if d, err = w.decide(ctx, accs[0], st, now); err != nil {
+		return time.Time{}
+	}
+	if d.probe {
+		return now // due now: the next scan probes it
+	}
+	return w.keepNext(ctx, id, st, d)
 }
 
 // probeLocked takes the account's lock, looks again (another replica may have
