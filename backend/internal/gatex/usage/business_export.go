@@ -90,7 +90,7 @@ func (q *BusinessPivotExportQuery) Normalize() error {
 		return ErrInvalidBusinessQuery
 	}
 	q.Dims = dims
-	if err := q.businessPivotSlicers.normalize(); err != nil {
+	if err := q.businessPivotSlicers.normalizeSlicers(); err != nil {
 		return err
 	}
 	q.Day = strings.TrimSpace(q.Day)

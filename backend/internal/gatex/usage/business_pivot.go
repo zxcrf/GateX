@@ -171,9 +171,11 @@ type businessPivotSlicers struct {
 	Days []string
 }
 
-// normalize trims, drops the empties, dedupes preserving order and validates
-// each list (ErrInvalidBusinessQuery). Normalizing twice changes nothing.
-func (s *businessPivotSlicers) normalize() error {
+// normalizeSlicers trims, drops the empties, dedupes preserving order and
+// validates each list (ErrInvalidBusinessQuery). Normalizing twice changes
+// nothing. Named apart from the queries' own normalize: the field is promoted,
+// so a bare q.normalize() would just recurse into this one.
+func (s *businessPivotSlicers) normalizeSlicers() error {
 	models, ok := normalizeBusinessSlicerValues(s.Models, func(v string) (string, bool) {
 		valid := utf8.ValidString(v) && !strings.ContainsRune(v, 0) &&
 			utf8.RuneCountInString(v) <= MaxBusinessPivotModelLen
@@ -310,7 +312,7 @@ func (q *BusinessPivotQuery) normalize() error {
 			return ErrInvalidBusinessQuery
 		}
 	}
-	if err := q.businessPivotSlicers.normalize(); err != nil {
+	if err := q.businessPivotSlicers.normalizeSlicers(); err != nil {
 		return err
 	}
 	deptFilters := 0
