@@ -71,7 +71,10 @@ BEGIN
     expected_lo := make_timestamptz(substring(month_text, 1, 4)::int,
                                     substring(month_text, 5, 2)::int,
                                     1, 0, 0, 0, 'UTC');
-    expected_hi := expected_lo + interval '1 month';
+    -- Calendar month arithmetic on a plain timestamp: timestamptz + interval
+    -- would resolve the month in the session time zone and land days off in a
+    -- DST zone (2026-03 in America/New_York becomes 03-28 23:00Z).
+    expected_hi := (expected_lo AT TIME ZONE 'UTC' + interval '1 month') AT TIME ZONE 'UTC';
     IF bounds[1]::timestamptz = expected_lo AND bounds[2]::timestamptz = expected_hi THEN
       CONTINUE;
     END IF;

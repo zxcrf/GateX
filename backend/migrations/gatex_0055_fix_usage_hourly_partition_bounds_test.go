@@ -38,7 +38,11 @@ func TestFixUsageHourlyPartitionBoundsMigration(t *testing.T) {
 	require.Contains(t, sql, "bounds[1]::timestamptz = expected_lo")
 	require.Contains(t, sql, "make_timestamptz(")
 	require.Contains(t, sql, "'UTC')")
-	require.Contains(t, sql, "expected_lo + interval '1 month'")
+	// The upper edge adds one calendar month on a plain timestamp and only then
+	// returns to UTC: timestamptz + interval would resolve the month in the
+	// session zone and be days off in a DST zone (#190 rework).
+	require.Contains(t, sql, "(expected_lo AT TIME ZONE 'UTC' + interval '1 month') AT TIME ZONE 'UTC'")
+	require.NotContains(t, executable, "expected_lo + interval '1 month'")
 
 	// The no-op path returns before anything locks or writes.
 	noOp := strings.Index(executable, "IF offset_count = 0 THEN RETURN;")

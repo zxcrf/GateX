@@ -441,3 +441,40 @@ func TestEnginePartitionDDLIsSessionTimezoneIndependent(t *testing.T) {
 	}
 	require.True(t, found, "the rebuild created the partition it needed")
 }
+
+// Rework #1 of #190: the expected upper bound is a UTC calendar month. Adding
+// interval '1 month' directly to a TIMESTAMPTZ resolves the month in the
+// session zone, which in America/New_York lands on 2026-03-28T23:00Z for March
+// and one hour off for November. Correctly aligned partitions of both DST
+// transition months must therefore be recognised as correct and left alone.
+func TestHourlyPartitionRepairNoOpAcrossDSTMonths(t *testing.T) {
+	f := newFixture(t)
+	dropHourlyPartitions(t, f.db.DB)
+
+	// 2026-03-08 spring-forward and 2026-11-01 fall-back: the two months whose
+	// session-zone month arithmetic the old expression got wrong.
+	months := []time.Time{
+		time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC),
+	}
+	var ddl strings.Builder
+	for _, m := range months {
+		fmt.Fprintf(&ddl,
+			"CREATE TABLE %s PARTITION OF gatex_usage_hourly FOR VALUES FROM ('%s 00:00:00+00') TO ('%s 00:00:00+00');\n",
+			partitionName(m), m.Format("2006-01-02"), m.AddDate(0, 1, 0).Format("2006-01-02"))
+		fmt.Fprintf(&ddl, "ALTER TABLE %s SET (autovacuum_vacuum_scale_factor = 0.02);\n", partitionName(m))
+	}
+	execInZone(t, f.db.DB, ddl.String(), newYorkSessionTZ)
+	assertHourlyPartitionsAligned(t, hourlyParts(t, f.db.DB))
+
+	insertHourly(t, f.db.DB, months[0].AddDate(0, 0, 9).Add(12*time.Hour), 501, 8)
+	insertHourly(t, f.db.DB, months[1].AddDate(0, 0, 9).Add(12*time.Hour), 502, 9)
+
+	beforeParts := hourlyParts(t, f.db.DB)
+	beforeRows := hourlyRows(t, f.db.DB)
+	applyMigrationInZone(t, f.db.DB, partitionRepairMig, newYorkSessionTZ)
+
+	require.Equal(t, beforeParts, hourlyParts(t, f.db.DB),
+		"UTC-aligned March/November partitions must not be rebuilt in a negative-offset session")
+	require.Equal(t, beforeRows, hourlyRows(t, f.db.DB))
+}
