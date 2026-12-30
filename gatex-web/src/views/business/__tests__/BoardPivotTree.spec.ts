@@ -456,6 +456,16 @@ describe('多维运营透视 · 六个筛选器 (issue 200 / 201)', () => {
     expect(wrapper.emitted('slicers')).toBeUndefined()
   })
 
+  it('同一组 slicer 只留一个面板：连续点开两个，DOM 里也只有 1 个', async () => {
+    mountTree({ facets: FACETS })
+    await flushPromises()
+    slicerTrigger('模型').click()
+    await flushPromises()
+    slicerTrigger('部门').click()
+    await flushPromises()
+    expect(document.querySelectorAll('[data-test=pivot-slicer-panel]').length).toBe(1)
+  })
+
   it('面板搜索也匹配副行：邮箱 / 掩码 Key / 部门编码 (issue 201)', async () => {
     const users = Array.from({ length: 10 }, (_, i) => ({ value: String(i + 1), label: `成员${i}`, sub: `user-${i}@x.co` }))
     mountTree({ facets: { ...FACETS, users } })

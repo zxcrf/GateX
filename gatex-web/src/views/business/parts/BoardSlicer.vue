@@ -4,7 +4,7 @@
     of real checkboxes (Tab and Space work as in any form). Six of these narrow a read — 模型 / 业务分类 / 日期, and the
     identity ones 部门 / 用户 / API Key (issue 201) — and none of them touches the hierarchy.
   -->
-  <GxDropdown :min-width="200">
+  <GxDropdown ref="dropdownRef" :min-width="200" @open="onOpen" @close="onClose">
     <template #trigger="{ triggerAttrs }">
       <GxButton size="sm" variant="default" v-bind="triggerAttrs" :data-slicer="label" data-test="pivot-slicer-trigger">
         {{ label }}<span v-if="modelValue.length" class="ml-1 text-fg-muted">· {{ modelValue.length }}</span>
@@ -48,8 +48,16 @@
   </GxDropdown>
 </template>
 
+<script lang="ts">
+/**
+ * 同一组 slicer 同时只开一个面板：GxDropdown 自带的 overlayStack 只监听 mousedown，连续 click 或键盘激活
+ * 不会关掉上一个面板（issue 201 截图里三个面板横向叠压）。模块级变量让同一页的所有 slicer 共享这一状态。
+ */
+let closeActiveSlicer: (() => void) | null = null
+</script>
+
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { GxButton, GxDropdown, GxInput } from '@/components/base'
 
@@ -63,6 +71,18 @@ const props = defineProps<{
 const emit = defineEmits<{ (e: 'update:modelValue', next: string[]): void }>()
 
 const { t } = useI18n()
+
+const dropdownRef = ref<{ close: () => void } | null>(null)
+const closeSelf = (): void => dropdownRef.value?.close()
+/** 打开自己之前先关掉上一个，所以任何激活方式都只会留下一个面板。 */
+function onOpen(): void {
+  if (closeActiveSlicer && closeActiveSlicer !== closeSelf) closeActiveSlicer()
+  closeActiveSlicer = closeSelf
+}
+function onClose(): void {
+  if (closeActiveSlicer === closeSelf) closeActiveSlicer = null
+}
+onBeforeUnmount(onClose)
 
 /** The panel's own search: a filter of what is listed, never part of what is asked. */
 const filter = ref('')
