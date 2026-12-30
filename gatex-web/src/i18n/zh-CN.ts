@@ -275,7 +275,7 @@ export default {
     statusUpdated: '菜单状态已更新',
     deleted: '菜单已删除'
   },
-  chart: { noData: '暂无数据', line: '折线图', bar: '柱状图', donut: '环形图' },
+  chart: { noData: '暂无数据', line: '折线图', bar: '柱状图', donut: '环形图', missing: '未完整汇总' },
   models: {
     search: '搜索模型',
     count: '{models} 个模型，{groups} 个分组',

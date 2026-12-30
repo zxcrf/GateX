@@ -36,6 +36,38 @@ export default {
     sinceShort: '{start} 起'
   },
 
+  /** 数据汇总完整性 (issue 198)：周期栏下方的提示条，全覆盖时静默。 */
+  coverage: {
+    title: '数据汇总完整性',
+    pending: '所选周期内部分时段尚未完成汇总，系统会在下次调度时自动补全。',
+    catchingUp: '部分时段正在补跑汇总，数字会随后更新。',
+    stalled: '部分时段的汇总出现延迟，系统正在重试，稍后会自动更新。',
+    complete: '所选周期已全部汇总。',
+    days: '{n} 天受影响',
+    dayList: '未完整汇总的日期：{days}',
+    dayMissing: '{date}（未汇总）',
+    dayPartial: '{date}（部分汇总）',
+    gap: '{start} 至 {end}（{hours} 小时）',
+    gapDetail: '缺失 {missing} 小时 · 部分 {partial} 小时',
+    expand: '查看详情',
+    collapse: '收起',
+    jobsLink: '前往调度运维',
+    nextRun: '下次汇总 {at}',
+    schedule: { hourly: '小时汇总', daily: '日校准' },
+    scheduleState: {
+      running: '执行中',
+      succeeded: '已成功',
+      failed: '失败',
+      blocked: '已阻塞',
+      idle: '待命',
+      unknown: '未知'
+    },
+    disabled: '已暂停',
+    failures: '连续失败 {n} 次',
+    lastError: '最近错误',
+    trendNote: '未完整汇总，不作 0 计：{days}'
+  },
+
   actions: {
     refresh: '刷新',
     retry: '重试',

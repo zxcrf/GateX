@@ -9,7 +9,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
-import type { BusinessActivity, BusinessAdoption, BusinessPivotItem, BusinessPivotResult, BusinessPrevTotals, BusinessSummary, BusinessTotals, BusinessWindow } from '@/api/businessBoard'
+import type { BusinessActivity, BusinessAdoption, BusinessCoverage, BusinessPivotItem, BusinessPivotResult, BusinessPrevTotals, BusinessSummary, BusinessTotals, BusinessWindow } from '@/api/businessBoard'
 import type { ErrorSummary } from '@/api/dashboardAdmin'
 import { cleanup } from '@/components/base/__tests__/real'
 import { useToast } from '@/components/base'
@@ -19,7 +19,7 @@ import { $, $$, click, mountView, pickSegment, setInput, spyConsole, waitFor } f
 
 vi.setConfig({ testTimeout: 15000 })
 
-const api = vi.hoisted(() => ({ summary: vi.fn(), activity: vi.fn(), pivot: vi.fn(), exportPivot: vi.fn() }))
+const api = vi.hoisted(() => ({ summary: vi.fn(), activity: vi.fn(), coverage: vi.fn(), pivot: vi.fn(), exportPivot: vi.fn() }))
 /** The platform error summary the data layer's wrapper asks (getBusinessErrorSummary: same window, `granularity=day`). */
 const errApi = vi.hoisted(() => ({ getErrorSummary: vi.fn() }))
 
@@ -29,6 +29,7 @@ vi.mock('@/api/businessBoard', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   getBusinessSummary: api.summary,
   getBusinessActivity: api.activity,
+  getBusinessCoverage: api.coverage,
   getBusinessPivot: api.pivot,
   getBusinessPivotExport: api.exportPivot
 }))
@@ -119,6 +120,18 @@ function activityOf(over: Partial<BusinessActivity> = {}): BusinessActivity {
     weekdays: [1, 2, 3, 4, 5, 6, 7].map((dow) => ({ dow, requests: dow * 10, total_tokens: dow * 1000 })),
     hours: [{ hour: 14, requests: 300, total_tokens: 1000 }],
     peak_hour: 14,
+    ...over
+  }
+}
+
+function coverageOf(over: Partial<BusinessCoverage> = {}): BusinessCoverage {
+  return {
+    window: WINDOW,
+    timezone: 'Asia/Shanghai',
+    rollup_only: true,
+    status: 'complete',
+    complete: true,
+    days: [],
     ...over
   }
 }
@@ -273,6 +286,7 @@ beforeEach(() => {
   useToast().clear()
   api.summary.mockResolvedValue(summaryOf())
   api.activity.mockResolvedValue(activityOf())
+  api.coverage.mockResolvedValue(coverageOf())
   api.pivot.mockImplementation(async (_w: unknown, _s: unknown, q: { level: number }) =>
     q.level === 0 ? pivotOf({ items: [DEPT_ITEM] }) : pivotOf({ level: q.level, dim: 'user', items: [USER_ITEM] })
   )
@@ -637,5 +651,66 @@ describe('运营报表 · 小时水位与首小时空窗 (#197)', () => {
     expect(text('[data-test=board-window]')).toContain('11-01 起')
     expect(text('[data-test=board-window]')).not.toContain('10-31')
     expect($('[data-test=kpi-tokens]')).not.toBeNull()
+  })
+})
+
+describe('运营报表 · 数据汇总完整性 (issue 198)', () => {
+  it('全覆盖时提示条静默，不制造视觉噪音', async () => {
+    await mount()
+    await waitFor(() => !!$('[data-test=kpi-tokens]'))
+    await flushPromises()
+    expect(api.coverage).toHaveBeenCalled()
+    expect($('[data-test=board-coverage]')).toBeNull()
+    expect($('[data-test=trend-coverage-note]')).toBeNull()
+  })
+
+  it('平台管理员可展开缺口区间与调度状态，并跳转 /platform/jobs', async () => {
+    api.coverage.mockResolvedValue(
+      coverageOf({
+        status: 'stalled',
+        complete: false,
+        reason: 'schedule_failed',
+        days: [{ date: '2026-11-02', status: 'missing' }],
+        gaps: [{ start: '2026-11-02T02:00:00Z', end: '2026-11-02T05:00:00Z', hours: 3, missing_hours: 2, partial_hours: 1 }],
+        schedules: [
+          {
+            id: 'usage.rollup.hourly',
+            enabled: true,
+            next_run_at: '2026-11-16T11:00:00+08:00',
+            last_status: 'failed',
+            last_started_at: null,
+            last_completed_window: null,
+            consecutive_failures: 2,
+            last_error: 'upstream timeout'
+          }
+        ],
+        next_run_at: '2026-11-16T11:00:00+08:00'
+      })
+    )
+    await mount()
+    await waitFor(() => !!$('[data-test=board-coverage]'))
+    expect(text('[data-test=board-coverage-message]')).toContain('汇总出现延迟')
+    expect(text('[data-test=board-coverage-days]')).toContain('1 天受影响')
+    const toggle = $('[data-test=board-coverage-toggle]')
+    expect(toggle).not.toBeNull()
+    click(toggle)
+    await waitFor(() => !!$('[data-test=board-coverage-details]'))
+    expect(text('[data-test=board-coverage-gap]')).toContain('11-02 10:00')
+    expect(text('[data-test=board-coverage-gap]')).toContain('缺失 2 小时')
+    expect(text('[data-test=board-coverage-error]')).toContain('upstream timeout')
+    expect($('[data-test=board-coverage-jobs]')!.getAttribute('href')).toContain('/platform/jobs')
+    // The trend names the day and draws a dashed placeholder instead of a zero bar.
+    expect(text('[data-test=trend-coverage-note]')).toContain('11-02（未汇总）')
+    expect(document.querySelectorAll('[data-test=chart-bar-missing]').length).toBe(1)
+  })
+
+  it('团队管理员只看到业务提示：没有展开按钮、调度 ID 或运维入口', async () => {
+    api.coverage.mockResolvedValue(coverageOf({ status: 'catching_up', complete: false, days: [{ date: '2026-11-02', status: 'partial' }] }))
+    await mountView(BusinessBoardView, '/business-board', 'alice@gatex.dev', 0, '/business-board')
+    await waitFor(() => !!$('[data-test=board-coverage]'))
+    expect(text('[data-test=board-coverage-message]')).toContain('正在补跑汇总')
+    expect($('[data-test=board-coverage-toggle]')).toBeNull()
+    expect($('[data-test=board-coverage-jobs]')).toBeNull()
+    expect(document.body.textContent).not.toContain('usage.rollup.hourly')
   })
 })
