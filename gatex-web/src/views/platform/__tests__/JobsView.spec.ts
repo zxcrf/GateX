@@ -69,9 +69,19 @@ describe('JobsView 默认状态', () => {
       'maintenance',
       'catchup'
     ])
+    expect(bulkheads().map((card) => card.querySelector('[data-test=jobs-bulkhead-title]')!.textContent!.trim())).toEqual([
+      '常规任务队列',
+      '后台维护队列',
+      '历史补跑队列'
+    ])
+    expect(bulkhead('default').querySelector('[data-test=jobs-bulkhead-bindings]')!.textContent).toContain('成员套餐到期降级')
+    expect(bulkhead('catchup').querySelector('[data-test=jobs-bulkhead-bindings]')!.textContent).toContain('请求日志保留期清理')
     expect(scheduleRows().map((row) => row.getAttribute('data-row-id'))).toEqual([BLOCKED, HEALTHY])
+    expect(scheduleRow(BLOCKED).querySelector('[data-test=jobs-schedule-title]')!.textContent!.trim()).toBe('成员套餐到期降级')
+    expect(scheduleRow(HEALTHY).querySelector('[data-test=jobs-schedule-title]')!.textContent!.trim()).toBe('请求日志保留期清理')
     expect($('[data-test=jobs-dead-chip]')!.textContent!.trim()).toBe('3 死信')
-    expect(document.body.textContent).toContain('保留策略：completed 7d · discarded 30d · cancelled 24h（由后端配置）')
+    expect(document.body.textContent).toContain('保留策略：已完成 7 天 · 死信 30 天 · 已取消 24 小时（由后端配置）')
+    expect($('[data-test=jobs-queues-header]')!.textContent).toContain('执行队列（工作池）')
     expect($('[data-test=jobs-updated-at]')!.textContent).toMatch(/\d{2}:\d{2}/)
     // 顶栏是带文字的入口：日志清理设置直达 + 分工说明，不再是裸 [ i ] 图标。
     const settings = $('[data-test=jobs-settings-link]') as HTMLAnchorElement
@@ -124,7 +134,7 @@ describe('JobsView 定时调度表', () => {
 
     click(scheduleRow(HEALTHY).querySelector('[data-test=jobs-schedule-trigger]'))
     await waitFor(() => !!$('.modal-content'))
-    expect($('.modal-content')!.textContent).toContain(`立即触发调度 ${HEALTHY}`)
+    expect($('.modal-content')!.textContent).toContain(`立即触发调度 请求日志保留期清理 (${HEALTHY})`)
     click([...$('.modal-content')!.querySelectorAll('button')].find((b) => b.textContent!.trim() === '确定')!)
     await waitFor(() => cap.where('POST', `/gatex/admin/jobs/schedules/${HEALTHY}/trigger`).length === 1)
 
@@ -148,7 +158,7 @@ describe('JobsView 作业明细', () => {
     expect($$('[data-test=jobs-chip-count]')).toHaveLength(7)
     expect($('[data-test=jobs-chip-all]')!.textContent).toContain('1604')
 
-    await pickSelect('jobs-filter-queue', 'default')
+    await pickSelect('jobs-filter-queue', '常规任务队列 (default)')
     await waitFor(() => router.currentRoute.value.query.queue === 'default')
     await waitFor(() => $$('[data-test=jobs-chip-count]').length === 0)
     expect(itemsCalls().at(-1)!.params).toMatchObject({ queue: 'default' })
@@ -232,9 +242,9 @@ describe('JobsView 编辑抽屉', () => {
     await waitFor(() => diffOf().timeout_seconds === 77)
     expect(diffOf()).toEqual({ timeout_seconds: 77 })
 
-    await pickOption('jobs-edit-policy', 'newest_first — 由新到老批量补（防雪崩上限）')
+    await pickOption('jobs-edit-policy', '由新到老批量补（限窗口上限）')
     await waitFor(() => !!$('[data-test=jobs-edit-max-windows]'))
-    await pickOption('jobs-edit-policy', 'skip — 过期跳过（配宽限期）')
+    await pickOption('jobs-edit-policy', '过期跳过（配宽限期）')
     await waitFor(() => !$('[data-test=jobs-edit-max-windows]'))
     await waitFor(() => JSON.stringify(diffOf()) === JSON.stringify({ timeout_seconds: 77 }))
 
@@ -374,7 +384,7 @@ describe('JobsView 降级与暂停', () => {
     await mount()
     click(bulkhead('default').querySelector('[data-test=jobs-bulkhead-toggle]')!)
     await waitFor(() => !!$('.modal-content'))
-    expect($('.modal-content')!.textContent).toContain('暂停队列 default')
+    expect($('.modal-content')!.textContent).toContain('暂停队列 常规任务队列 (default)')
     expect($('[data-test=jobs-pause-danger]')).not.toBeNull()
     expect($('[data-test=jobs-pause-affected]')!.textContent).toContain(BLOCKED)
 
@@ -390,5 +400,30 @@ describe('JobsView 降级与暂停', () => {
     expect($('[data-test=jobs-pause-danger]')).toBeNull()
     click([...$('.modal-content')!.querySelectorAll('button')].find((b) => b.textContent!.trim() === '取消')!)
     await waitFor(() => !$('.modal-content'))
+  })
+
+  it('filters schedules by clicking a queue card and toggles off on second click without toggle interference', async () => {
+    const { router } = await mount()
+    expect(scheduleRows()).toHaveLength(2)
+
+    // 点击队列卡片过滤下方定时调度
+    click(bulkhead('default'))
+    await waitFor(() => router.currentRoute.value.query.queue === 'default')
+    await waitFor(() => scheduleRows().length === 1)
+    expect(scheduleRows()[0].getAttribute('data-row-id')).toBe(BLOCKED)
+    expect($('[data-test=jobs-schedules-queue-banner]')!.textContent).toContain('常规任务队列 (default)')
+
+    // 再次点击同一卡片取消筛选
+    click(bulkhead('default'))
+    await waitFor(() => router.currentRoute.value.query.queue === undefined)
+    await waitFor(() => scheduleRows().length === 2)
+    expect($('[data-test=jobs-schedules-queue-banner]')).toBeNull()
+
+    // 点击没有绑定调度的 maintenance 队列：显示友好空态并可一键跳转作业明细
+    click(bulkhead('maintenance'))
+    await waitFor(() => !!$('[data-test=jobs-schedules-queue-empty]'))
+    expect($('[data-test=jobs-schedules-queue-empty]')!.textContent).toContain('后台维护队列 (maintenance)')
+    click($('[data-test=jobs-schedules-empty-view-jobs]'))
+    await waitFor(() => router.currentRoute.value.query.tab === 'jobs' && router.currentRoute.value.query.queue === 'maintenance')
   })
 })

@@ -1,6 +1,6 @@
 <template>
   <GxAlert type="error" banner :title="t('jobs.blockedTitle')" data-test="jobs-blocked-banner">
-    <span>{{ t('jobs.blockedBody', { id: schedule.id, lag: humanLag(schedule.lag_seconds) }) }}</span>
+    <span>{{ t('jobs.blockedBody', { id: formatScheduleLabel(schedule.id, t), lag: humanLag(schedule.lag_seconds) }) }}</span>
     <p v-if="schedule.last_error" class="mt-1 truncate font-mono text-caption" :title="schedule.last_error" data-test="jobs-blocked-error">
       {{ schedule.last_error.split('\n')[0] }}
     </p>
@@ -21,7 +21,7 @@
 import { useI18n } from 'vue-i18n'
 import type { JobSchedule } from '@/api/jobs'
 import { GxAlert, GxButton } from '@/components/base'
-import { humanLag } from './model'
+import { formatScheduleLabel, humanLag } from './model'
 
 /** oldest_first 链遇到死信/非停机取消就卡停（blocked）：这里给出诊断与两个运维动作。 */
 defineProps<{ schedule: JobSchedule }>()

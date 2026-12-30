@@ -4,10 +4,16 @@ import {
   draftOf,
   emptyFilters,
   estimateWindows,
+  formatKindLabel,
+  formatQueueLabel,
+  formatScheduleLabel,
   humanDuration,
   humanLag,
   isInFlight,
+  knownKindLabelKey,
+  knownQueueMeta,
   knownScheduleLabelKey,
+  knownScheduleMeta,
   scheduleDiff,
   shortTime,
   showsGlobalCounts,
@@ -186,9 +192,52 @@ describe('showsGlobalCounts', () => {
 
 describe('knownScheduleLabelKey', () => {
   it('maps the registered ids and stays empty for anything else', () => {
-    expect(knownScheduleLabelKey('subplans.downgrade')).toBe('jobs.knownScheduleSubplans')
-    expect(knownScheduleLabelKey('reqlog.retention')).toBe('jobs.knownScheduleRetention')
+    expect(knownScheduleLabelKey('subplans.downgrade')).toBe('jobs.knownScheduleSubplansDesc')
+    expect(knownScheduleLabelKey('reqlog.retention')).toBe('jobs.knownScheduleRetentionDesc')
+    expect(knownScheduleLabelKey('usage.rollup.hourly')).toBe('jobs.knownScheduleUsageHourlyDesc')
+    expect(knownScheduleLabelKey('usage.rollup.daily_reconcile')).toBe('jobs.knownScheduleUsageDailyDesc')
     expect(knownScheduleLabelKey('custom.schedule')).toBe('')
+  })
+})
+
+describe('knownQueueMeta / knownScheduleMeta / formatters', () => {
+  const dict: Record<string, string> = {
+    'jobs.knownQueueDefaultTitle': '常规任务队列',
+    'jobs.knownQueueMaintenanceTitle': '后台维护队列',
+    'jobs.knownQueueCatchupTitle': '历史补跑队列',
+    'jobs.knownScheduleSubplansTitle': '成员套餐到期降级',
+    'jobs.knownScheduleUsageHourlyTitle': '用量小时汇总',
+    'jobs.knownScheduleUsageDailyTitle': '用量日汇总与对账',
+    'jobs.knownKindScheduleWindow': '定时调度窗口作业'
+  }
+  const t = (k: string) => dict[k] ?? k
+
+  it('maps the three queues and returns null for unknown queues', () => {
+    expect(knownQueueMeta('default')?.titleKey).toBe('jobs.knownQueueDefaultTitle')
+    expect(knownQueueMeta('maintenance')?.titleKey).toBe('jobs.knownQueueMaintenanceTitle')
+    expect(knownQueueMeta('catchup')?.titleKey).toBe('jobs.knownQueueCatchupTitle')
+    expect(knownQueueMeta('custom')).toBeNull()
+  })
+
+  it('maps all four registered schedules and returns null for unknown schedules', () => {
+    expect(knownScheduleMeta('usage.rollup.hourly')?.titleKey).toBe('jobs.knownScheduleUsageHourlyTitle')
+    expect(knownScheduleMeta('usage.rollup.daily_reconcile')?.titleKey).toBe('jobs.knownScheduleUsageDailyTitle')
+    expect(knownScheduleMeta('unknown.task')).toBeNull()
+  })
+
+  it('maps known job kinds and falls back cleanly for unknown kinds', () => {
+    expect(knownKindLabelKey('gatex_schedule_window')).toBe('jobs.knownKindScheduleWindow')
+    expect(knownKindLabelKey('subplans.downgrade')).toBe('jobs.knownScheduleSubplansTitle')
+    expect(knownKindLabelKey('other.kind')).toBe('')
+  })
+
+  it('formats known labels with Chinese title + technical id, and leaves unknown ids raw', () => {
+    expect(formatQueueLabel('default', t)).toBe('常规任务队列 (default)')
+    expect(formatQueueLabel('custom', t)).toBe('custom')
+    expect(formatScheduleLabel('subplans.downgrade', t)).toBe('成员套餐到期降级 (subplans.downgrade)')
+    expect(formatScheduleLabel('custom.schedule', t)).toBe('custom.schedule')
+    expect(formatKindLabel('gatex_schedule_window', t)).toBe('定时调度窗口作业 (gatex_schedule_window)')
+    expect(formatKindLabel('other.kind', t)).toBe('other.kind')
   })
 })
 

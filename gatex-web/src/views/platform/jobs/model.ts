@@ -131,14 +131,81 @@ export function showsGlobalCounts(filter: Pick<JobFilters, 'schedule' | 'queue' 
   return !filter.schedule && !filter.queue && !filter.kind && !filter.tag.trim()
 }
 
-const KNOWN_SCHEDULES: Record<string, string> = {
-  'subplans.downgrade': 'jobs.knownScheduleSubplans',
-  'reqlog.retention': 'jobs.knownScheduleRetention'
+/** 已知队列/调度任务的中文元信息（标题键 + 说明键）。 */
+export interface NamedMeta {
+  titleKey: string
+  descKey: string
+}
+
+const KNOWN_QUEUES: Record<string, NamedMeta> = {
+  default: { titleKey: 'jobs.knownQueueDefaultTitle', descKey: 'jobs.knownQueueDefaultDesc' },
+  maintenance: { titleKey: 'jobs.knownQueueMaintenanceTitle', descKey: 'jobs.knownQueueMaintenanceDesc' },
+  catchup: { titleKey: 'jobs.knownQueueCatchupTitle', descKey: 'jobs.knownQueueCatchupDesc' }
+}
+
+/** 已登记的执行队列中文元信息；未知队列返回 null（不编造说明）。 */
+export function knownQueueMeta(name: string): NamedMeta | null {
+  return KNOWN_QUEUES[name] ?? null
+}
+
+const KNOWN_SCHEDULE_META: Record<string, NamedMeta> = {
+  'subplans.downgrade': {
+    titleKey: 'jobs.knownScheduleSubplansTitle',
+    descKey: 'jobs.knownScheduleSubplansDesc'
+  },
+  'reqlog.retention': {
+    titleKey: 'jobs.knownScheduleRetentionTitle',
+    descKey: 'jobs.knownScheduleRetentionDesc'
+  },
+  'usage.rollup.hourly': {
+    titleKey: 'jobs.knownScheduleUsageHourlyTitle',
+    descKey: 'jobs.knownScheduleUsageHourlyDesc'
+  },
+  'usage.rollup.daily_reconcile': {
+    titleKey: 'jobs.knownScheduleUsageDailyTitle',
+    descKey: 'jobs.knownScheduleUsageDailyDesc'
+  }
+}
+
+/** 已登记的 schedule 中文元信息；未知 id 返回 null（不编造说明）。 */
+export function knownScheduleMeta(id: string): NamedMeta | null {
+  return KNOWN_SCHEDULE_META[id] ?? null
 }
 
 /** 已登记的 schedule 的中文注释键；未知 id 返回空串（表格里原样显示 id，不编造说明）。 */
 export function knownScheduleLabelKey(id: string): string {
-  return KNOWN_SCHEDULES[id] ?? ''
+  return knownScheduleMeta(id)?.descKey ?? ''
+}
+
+const KNOWN_KINDS: Record<string, string> = {
+  gatex_schedule_window: 'jobs.knownKindScheduleWindow',
+  'reqlog.retention.poll': 'jobs.knownKindRetentionPoll',
+  gatex_projection: 'jobs.knownKindProjection'
+}
+
+/** 已登记的作业类型中文标题键；未知 kind 返回空串。 */
+export function knownKindLabelKey(kind: string): string {
+  return KNOWN_KINDS[kind] ?? knownScheduleMeta(kind)?.titleKey ?? ''
+}
+
+type Translator = (key: string) => string
+
+/** 友好队列名称：`常规任务队列 (default)`；未知队列原样返回。 */
+export function formatQueueLabel(name: string, t: Translator): string {
+  const meta = knownQueueMeta(name)
+  return meta ? `${t(meta.titleKey)} (${name})` : name
+}
+
+/** 友好调度名称：`成员套餐到期降级 (subplans.downgrade)`；未知调度原样返回。 */
+export function formatScheduleLabel(id: string, t: Translator): string {
+  const meta = knownScheduleMeta(id)
+  return meta ? `${t(meta.titleKey)} (${id})` : id
+}
+
+/** 友好作业类型名称：`定时调度窗口作业 (gatex_schedule_window)`；未知类型原样返回。 */
+export function formatKindLabel(kind: string, t: Translator): string {
+  const key = knownKindLabelKey(kind)
+  return key ? `${t(key)} (${kind})` : kind
 }
 
 const pad2 = (n: number): string => String(n).padStart(2, '0')

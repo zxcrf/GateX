@@ -73,12 +73,28 @@
           <GxButton size="sm" @click="refreshCore">{{ t('jobs.retry') }}</GxButton>
         </template>
       </GxAlert>
-      <BulkheadCards
-        v-else
-        :queues="queues.data ?? []"
-        @pause="(q) => (pauseTarget = q)"
-        @resume="(q) => (resumeTarget = q)"
-      />
+      <section v-else class="space-y-2">
+        <div class="flex flex-wrap items-end justify-between gap-2" data-test="jobs-queues-header">
+          <div class="min-w-0">
+            <h2 class="text-body font-semibold text-heading">{{ t('jobs.queuesSectionTitle') }}</h2>
+            <p class="text-caption text-fg-muted">{{ t('jobs.queuesSectionHint') }}</p>
+          </div>
+          <div v-if="filters.queue" class="flex items-center gap-2 text-caption" data-test="jobs-queues-selected">
+            <span class="text-brand-700">{{ t('jobs.queuesSelectedHint', { queue: formatQueueLabel(filters.queue, t) }) }}</span>
+            <GxButton size="sm" variant="text" data-test="jobs-queues-clear" @click="clearQueueFilter">
+              {{ t('jobs.queuesClearFilter') }}
+            </GxButton>
+          </div>
+        </div>
+        <BulkheadCards
+          :queues="queues.data ?? []"
+          :schedules="schedules.data ?? []"
+          :selected-queue="filters.queue"
+          @pause="(q) => (pauseTarget = q)"
+          @resume="(q) => (resumeTarget = q)"
+          @select="toggleQueueFilter"
+        />
+      </section>
 
       <div class="flex flex-wrap items-end justify-between gap-3 border-b border-border">
         <div role="tablist" class="gx-tabs !border-b-0" :aria-label="t('nav.jobs')" data-test="jobs-tabs">
@@ -111,7 +127,8 @@
 
       <SchedulesTab
         v-if="activeTab === 'schedules'"
-        :schedules="schedules.data ?? []"
+        :schedules="visibleSchedules"
+        :selected-queue="filters.queue"
         :loading="schedules.loading && !schedules.data"
         :error="schedules.error"
         @retry="refreshCore"
@@ -120,6 +137,9 @@
         @edit="(s) => (editTarget = s)"
         @release="(s) => (releaseTarget = s)"
         @see-jobs="(s) => goToJobs(s, '')"
+        @select-queue="toggleQueueFilter"
+        @clear-queue="clearQueueFilter"
+        @view-queue-jobs="goToQueueJobs"
       />
 
       <JobsTab
@@ -164,8 +184,8 @@
 
     <GxConfirmDialog
       :show="triggerTarget !== null"
-      :title="triggerTarget ? t('jobs.triggerTitle', { id: triggerTarget.id }) : ''"
-      :message="triggerTarget ? t('jobs.triggerMessage', { id: triggerTarget.id }) : ''"
+      :title="triggerTarget ? t('jobs.triggerTitle', { id: formatScheduleLabel(triggerTarget.id, t) }) : ''"
+      :message="triggerTarget ? t('jobs.triggerMessage', { id: formatScheduleLabel(triggerTarget.id, t) }) : ''"
       data-test="jobs-trigger-confirm"
       @confirm="confirmTrigger"
       @cancel="triggerTarget = null"
@@ -174,7 +194,7 @@
     <GxConfirmDialog
       :show="releaseTarget !== null"
       :title="t('jobs.releaseBlockTitle')"
-      :message="releaseTarget ? t('jobs.releaseBlockMessage', { id: releaseTarget.id }) : ''"
+      :message="releaseTarget ? t('jobs.releaseBlockMessage', { id: formatScheduleLabel(releaseTarget.id, t) }) : ''"
       danger
       data-test="jobs-release-confirm"
       @confirm="confirmRelease"
@@ -183,8 +203,8 @@
 
     <GxConfirmDialog
       :show="pauseTarget !== null"
-      :title="pauseTarget ? t('jobs.bulkheadPauseTitle', { name: pauseTarget.name }) : ''"
-      :message="pauseTarget ? t('jobs.bulkheadPauseMessage', { name: pauseTarget.name, count: affectedOf(pauseTarget).length }) : ''"
+      :title="pauseTarget ? t('jobs.bulkheadPauseTitle', { name: formatQueueLabel(pauseTarget.name, t) }) : ''"
+      :message="pauseTarget ? t('jobs.bulkheadPauseMessage', { name: formatQueueLabel(pauseTarget.name, t), count: affectedOf(pauseTarget).length }) : ''"
       :danger="pauseTarget?.name === 'default'"
       data-test="jobs-pause-confirm"
       @confirm="confirmPause"
@@ -194,7 +214,10 @@
         <GxAlert v-if="pauseTarget.name === 'default'" type="error" data-test="jobs-pause-danger">{{ t('jobs.bulkheadPauseDanger') }}</GxAlert>
         <div v-if="affectedOf(pauseTarget).length" class="space-y-1" data-test="jobs-pause-affected">
           <ul class="space-y-0.5">
-            <li v-for="id in affectedOf(pauseTarget)" :key="id" class="font-mono text-caption text-fg">{{ id }}</li>
+            <li v-for="id in affectedOf(pauseTarget)" :key="id" class="text-caption text-fg">
+              <span>{{ scheduleTitleOf(id) }}</span>
+              <span v-if="scheduleTitleOf(id) !== id" class="ml-1 font-mono text-fg-muted">({{ id }})</span>
+            </li>
           </ul>
         </div>
         <p v-else class="text-caption text-fg-muted">{{ t('jobs.bulkheadNoAffected') }}</p>
@@ -203,8 +226,8 @@
 
     <GxConfirmDialog
       :show="resumeTarget !== null"
-      :title="resumeTarget ? t('jobs.bulkheadResumeTitle', { name: resumeTarget.name }) : ''"
-      :message="resumeTarget ? t('jobs.bulkheadResumeMessage', { name: resumeTarget.name }) : ''"
+      :title="resumeTarget ? t('jobs.bulkheadResumeTitle', { name: formatQueueLabel(resumeTarget.name, t) }) : ''"
+      :message="resumeTarget ? t('jobs.bulkheadResumeMessage', { name: formatQueueLabel(resumeTarget.name, t) }) : ''"
       data-test="jobs-resume-confirm"
       @confirm="confirmResume"
       @cancel="resumeTarget = null"
@@ -248,7 +271,7 @@ import EditScheduleDrawer from './jobs/EditScheduleDrawer.vue'
 import JobDetailDrawer from './jobs/JobDetailDrawer.vue'
 import JobsTab from './jobs/JobsTab.vue'
 import SchedulesTab from './jobs/SchedulesTab.vue'
-import { emptyFilters, type JobFilters } from './jobs/model'
+import { emptyFilters, formatQueueLabel, formatScheduleLabel, knownScheduleMeta, type JobFilters } from './jobs/model'
 
 /**
  * 后台任务与调度：三条舱壁的并发与暂停、定时调度的节奏/补全策略/水位、作业明细与死信重放。
@@ -306,6 +329,14 @@ const resumeTarget = ref<JobQueue | null>(null)
 const drawerOpen = computed(() => editTarget.value !== null || backfillTarget.value !== null || detailJob.value !== null)
 
 const blockedSchedules = computed(() => (schedules.data ?? []).filter((s) => s.last_status === 'blocked'))
+const visibleSchedules = computed(() => {
+  const list = schedules.data ?? []
+  return filters.value.queue ? list.filter((s) => s.queue === filters.value.queue) : list
+})
+const scheduleTitleOf = (id: string): string => {
+  const meta = knownScheduleMeta(id)
+  return meta ? t(meta.titleKey) : id
+}
 
 /** 各状态计数来自 GET /queues 的全平台聚合，不是当前页 —— 死信 chip 与 chip 计数都用它。 */
 const stateTotals = computed<Record<string, number>>(() => {
@@ -440,6 +471,24 @@ function setFilters(next: JobFilters): void {
     schedule: next.schedule,
     tag: next.tag
   })
+}
+
+function toggleQueueFilter(queueName: string): void {
+  const next = filters.value.queue === queueName ? '' : queueName
+  setFilters({ ...filters.value, queue: next })
+}
+
+function clearQueueFilter(): void {
+  setFilters({ ...filters.value, queue: '' })
+}
+
+/** 从队列提示跳转到「作业明细与死信」并按该队列预筛。 */
+function goToQueueJobs(queueName: string): void {
+  filters.value = { ...emptyFilters(), queue: queueName }
+  activeTab.value = 'jobs'
+  resetCursors()
+  replaceQuery({ tab: 'jobs', queue: queueName, state: '', kind: '', schedule: '', tag: '' })
+  void refreshJobs(true)
 }
 
 /** 卡停告警 / 调度行的「作业」：切到作业 Tab 并按调度（可含状态）预筛。 */

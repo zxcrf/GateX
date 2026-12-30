@@ -1,7 +1,7 @@
 <template>
   <GxDrawer
     :show="show"
-    :title="schedule ? `${t('jobs.backfillTitle')} · ${schedule.id}` : t('jobs.backfillTitle')"
+    :title="schedule ? `${t('jobs.backfillTitle')} · ${formatScheduleLabel(schedule.id, t)}` : t('jobs.backfillTitle')"
     @close="emit('close')"
   >
     <div v-if="schedule" class="space-y-4" data-test="jobs-backfill-drawer">
@@ -96,7 +96,7 @@ import { errorMessage } from '@/api/errors'
 import { backfillJobSchedule, type BackfillOrder, type JobSchedule } from '@/api/jobs'
 import { GxAlert, GxButton, GxDrawer, GxInput, useToast } from '@/components/base'
 import { Segmented, formatNumber } from '@/components/house'
-import { estimateWindows, toRfc3339 } from './model'
+import { estimateWindows, formatScheduleLabel, toRfc3339 } from './model'
 
 /** 区间回填：预估窗口数（>200 需勾选确认，>100,000 直接禁用），提交 RFC3339 的 [start, end)。 */
 const props = defineProps<{ show: boolean; schedule: JobSchedule | null }>()

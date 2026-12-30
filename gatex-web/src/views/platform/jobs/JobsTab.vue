@@ -18,7 +18,7 @@
       </div>
 
       <div class="flex flex-wrap items-center gap-1.5" data-test="jobs-filter-controls">
-        <div class="w-36">
+        <div class="w-48">
           <GxSelect
             :model-value="filters.queue"
             :options="queueOptions"
@@ -28,7 +28,7 @@
             @update:model-value="(v) => setFilter({ queue: String(v ?? '') })"
           />
         </div>
-        <div class="w-40">
+        <div class="w-56">
           <GxSelect
             :model-value="filters.kind"
             :options="kindOptions"
@@ -38,7 +38,7 @@
             @update:model-value="(v) => setFilter({ kind: String(v ?? '') })"
           />
         </div>
-        <div class="w-44">
+        <div class="w-60">
           <GxSelect
             :model-value="filters.schedule"
             :options="scheduleOptions"
@@ -69,7 +69,7 @@
       class="flex flex-wrap items-center justify-between gap-2 rounded bg-brand-50 px-3 py-1.5 text-caption text-brand-700"
       data-test="jobs-schedule-filter"
     >
-      <span>{{ t('jobs.filterScheduleChip', { id: filters.schedule }) }}</span>
+      <span>{{ t('jobs.filterScheduleChip', { id: formatScheduleLabel(filters.schedule, t) }) }}</span>
       <GxButton size="sm" variant="text" data-test="jobs-schedule-filter-remove" @click="setFilter({ schedule: '' })">
         {{ t('jobs.filterScheduleRemove') }}
       </GxButton>
@@ -87,19 +87,22 @@
       >
         <template #cell-job="{ row }">
           <div class="font-mono font-semibold text-fg">#{{ row.id }}</div>
+          <div v-if="kindLabel(row.kind)" class="text-caption text-fg">{{ kindLabel(row.kind) }}</div>
           <div class="font-mono text-caption text-fg-muted">{{ row.kind }}</div>
         </template>
 
         <template #cell-state="{ row }">
-          <GxTag :tone="stateTone(row.state)" data-test="jobs-row-state">{{ t(stateLabelKey(row.state)) }}</GxTag>
+          <GxTag :tone="stateTone(row.state)" :title="row.state" data-test="jobs-row-state">{{ t(stateLabelKey(row.state)) }}</GxTag>
           <div class="mt-0.5 font-mono text-caption tabular-nums text-fg-muted">
             {{ t('jobs.jobAttempt', { attempt: row.attempt, max: row.max_attempts }) }}
           </div>
         </template>
 
         <template #cell-queue="{ row }">
-          <span class="font-mono text-caption text-fg">{{ row.queue }}</span>
-          <div class="font-mono text-caption text-fg-muted">{{ t('jobs.jobPriority', { priority: row.priority }) }}</div>
+          <div class="text-caption font-medium text-fg">{{ queueTitle(row.queue) }}</div>
+          <div class="font-mono text-caption text-fg-muted">
+            {{ row.queue }} · {{ t('jobs.jobPriority', { priority: row.priority }) }}
+          </div>
         </template>
 
         <template #cell-window="{ row }">
@@ -108,8 +111,11 @@
               {{ shortTime(row.window.start) }} → {{ shortTime(row.window.end) }}
             </div>
             <div class="text-caption text-fg-muted">
-              <span class="font-mono">{{ row.window.schedule_id }}</span>
-              <span v-if="row.window.manual" class="ml-1 rounded border border-border px-1 font-mono">manual</span>
+              <span>{{ scheduleTitle(row.window.schedule_id) }}</span>
+              <span v-if="scheduleTitle(row.window.schedule_id) !== row.window.schedule_id" class="ml-1 font-mono">
+                ({{ row.window.schedule_id }})
+              </span>
+              <span v-if="row.window.manual" class="ml-1 rounded border border-border px-1">{{ t('jobs.jobManual') }}</span>
             </div>
           </template>
           <div v-else class="text-caption text-fg-muted">{{ t('jobs.jobNoWindow') }}</div>
@@ -208,7 +214,19 @@ import { useI18n } from 'vue-i18n'
 import type { JobItem, JobQueue, JobSchedule, JobState } from '@/api/jobs'
 import { GxButton, GxDataTable, GxInput, GxSelect, GxTag, type Column } from '@/components/base'
 import { TableEmpty } from '@/components/house'
-import { showsGlobalCounts, shortTime, stateLabelKey, stateTone, type JobFilters } from './model'
+import {
+  formatKindLabel,
+  formatQueueLabel,
+  formatScheduleLabel,
+  knownKindLabelKey,
+  knownQueueMeta,
+  knownScheduleMeta,
+  showsGlobalCounts,
+  shortTime,
+  stateLabelKey,
+  stateTone,
+  type JobFilters
+} from './model'
 
 /**
  * 作业明细与死信：状态 chip、队列/类型/调度/标签筛选、Keyset 游标分页。
@@ -255,24 +273,42 @@ const hasFilters = computed(() => Boolean(props.filters.state || props.filters.q
 
 const queueOptions = computed(() => [
   { value: '', label: t('jobs.filterAllQueues') },
-  ...props.queues.map((q) => ({ value: q.name, label: q.name }))
+  ...props.queues.map((q) => ({ value: q.name, label: formatQueueLabel(q.name, t) }))
 ])
 
 const kindOptions = computed(() => {
   const kinds = new Set<string>(['gatex_schedule_window'])
   for (const job of props.items) kinds.add(job.kind)
-  return [{ value: '', label: t('jobs.filterAllKinds') }, ...[...kinds].sort().map((kind) => ({ value: kind, label: kind }))]
+  return [
+    { value: '', label: t('jobs.filterAllKinds') },
+    ...[...kinds].sort().map((kind) => ({ value: kind, label: formatKindLabel(kind, t) }))
+  ]
 })
 
 const scheduleOptions = computed(() => [
   { value: '', label: t('jobs.filterAllSchedules') },
-  ...props.schedules.map((s) => ({ value: s.id, label: s.id }))
+  ...props.schedules.map((s) => ({ value: s.id, label: formatScheduleLabel(s.id, t) }))
 ])
 
+const queueTitle = (name: string): string => {
+  const meta = knownQueueMeta(name)
+  return meta ? t(meta.titleKey) : name
+}
+
+const scheduleTitle = (id: string): string => {
+  const meta = knownScheduleMeta(id)
+  return meta ? t(meta.titleKey) : id
+}
+
+const kindLabel = (kind: string): string => {
+  const key = knownKindLabelKey(kind)
+  return key ? t(key) : ''
+}
+
 const columns = computed<Column[]>(() => [
-  { key: 'job', label: t('jobs.jobId'), width: 180 },
-  { key: 'state', label: t('jobs.jobState'), width: 150 },
-  { key: 'queue', label: t('jobs.jobQueue'), width: 110 },
+  { key: 'job', label: t('jobs.jobId'), width: 210 },
+  { key: 'state', label: t('jobs.jobState'), width: 130 },
+  { key: 'queue', label: t('jobs.jobQueue'), width: 140 },
   { key: 'window', label: t('jobs.jobWindow') },
   { key: 'times', label: t('jobs.jobTimes'), width: 150 },
   { key: 'actions', label: t('jobs.jobActions'), width: 150 }

@@ -6,8 +6,8 @@
         <GxTag :tone="stateTone(job.state)" data-test="jobs-detail-state">{{ t(stateLabelKey(job.state)) }}</GxTag>
         <GxTag v-if="isPoison" tone="danger" data-test="jobs-detail-poison">{{ t('jobs.detailPoison') }}</GxTag>
       </div>
-      <p class="font-mono text-caption text-fg-muted" data-test="jobs-detail-kind">
-        {{ job.kind }} · queue={{ job.queue }} · {{ t('jobs.jobPriority', { priority: job.priority }) }}
+      <p class="text-caption text-fg-muted" data-test="jobs-detail-kind">
+        {{ formatKindLabel(job.kind, t) }} · {{ formatQueueLabel(job.queue, t) }} · {{ t('jobs.jobPriority', { priority: job.priority }) }}
       </p>
 
       <GxAlert v-if="gone" type="warning" data-test="jobs-detail-gone">{{ t('jobs.detailGone') }}</GxAlert>
@@ -51,11 +51,11 @@
           <dl class="grid grid-cols-1 gap-2.5 text-caption sm:grid-cols-2">
             <div>
               <dt class="text-fg-muted">{{ t('jobs.detailWindowSchedule') }}</dt>
-              <dd class="font-mono text-fg">{{ job.window.schedule_id }}</dd>
+              <dd class="text-fg">{{ formatScheduleLabel(job.window.schedule_id, t) }}</dd>
             </div>
             <div>
               <dt class="text-fg-muted">{{ t('jobs.detailWindowKind') }}</dt>
-              <dd class="font-mono text-fg">{{ job.window.job_kind }}</dd>
+              <dd class="text-fg">{{ formatKindLabel(job.window.job_kind, t) }}</dd>
             </div>
             <div>
               <dt class="text-fg-muted">{{ t('jobs.detailWindowStart') }}</dt>
@@ -125,7 +125,7 @@ import { errorMessage } from '@/api/errors'
 import { cancelJobItem, retryJobItem, type JobItem } from '@/api/jobs'
 import { GxAlert, GxButton, GxDrawer, GxTag, useToast } from '@/components/base'
 import { copyText, formatDateTime } from '@/components/house'
-import { stateLabelKey, stateTone } from './model'
+import { formatKindLabel, formatQueueLabel, formatScheduleLabel, stateLabelKey, stateTone } from './model'
 
 /**
  * 作业详情 / Poison 排障：优先用 error_entries（逐次尝试带时间），为空时退回 errors[]（倒序）。

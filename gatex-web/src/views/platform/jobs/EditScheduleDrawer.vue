@@ -1,7 +1,7 @@
 <template>
   <GxDrawer
     :show="show"
-    :title="schedule ? `${t('jobs.editTitle')} · ${schedule.id}` : t('jobs.editTitle')"
+    :title="schedule ? `${t('jobs.editTitle')} · ${formatScheduleLabel(schedule.id, t)}` : t('jobs.editTitle')"
     size="lg"
     @close="emit('close')"
   >
@@ -136,7 +136,7 @@ import { errorMessage } from '@/api/errors'
 import { updateJobSchedule, type CatchupPolicy, type JobQueue, type JobSchedule, type ScheduleType } from '@/api/jobs'
 import { GxAlert, GxButton, GxDrawer, GxInput, GxSelect, GxToggle, useToast } from '@/components/base'
 import { Segmented } from '@/components/house'
-import { draftOf, scheduleDiff, type ScheduleDraft } from './model'
+import { draftOf, formatQueueLabel, formatScheduleLabel, scheduleDiff, type ScheduleDraft } from './model'
 
 /** 编辑调度策略：只提交脏字段（空 PUT 会被后端 400），节奏 cron / interval 互斥。 */
 const props = defineProps<{ show: boolean; schedule: JobSchedule | null; queues: JobQueue[] }>()
@@ -167,7 +167,7 @@ watch(
   { immediate: true }
 )
 
-const queueOptions = computed(() => props.queues.map((q) => ({ value: q.name, label: q.name })))
+const queueOptions = computed(() => props.queues.map((q) => ({ value: q.name, label: formatQueueLabel(q.name, t) })))
 const cadenceOptions = computed<Array<{ value: ScheduleType; label: string }>>(() => [
   { value: 'cron', label: t('jobs.editCron') },
   { value: 'interval', label: t('jobs.editInterval') }
