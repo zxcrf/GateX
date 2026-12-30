@@ -211,7 +211,9 @@ func businessExportWrite(ctx context.Context, tx *sql.Tx, bs *businessScope, w B
 	labels := &businessExportLabels{members: members, deptName: map[string]string{}, deptCode: map[string]string{}}
 	var teams []businessTeam
 	var root *businessTeam
-	if hasDept {
+	// The department row key and a dept slicer both read the tree (#201): the
+	// key labels a team, the slicer resolves a pick to its current members.
+	if hasDept || len(q.DeptIDs) > 0 {
 		if teams, root, err = businessTeams(ctx, tx, bs); err != nil {
 			return err
 		}
@@ -248,7 +250,7 @@ func businessExportWrite(ctx context.Context, tx *sql.Tx, bs *businessScope, w B
 		return err
 	}
 
-	query, args := businessExportQuery(bs, scopeUserIDs, w, q, root, memberList, segs, useRollup)
+	query, args := businessExportQuery(bs, scopeUserIDs, w, q, root, memberList, teams, segs, useRollup)
 
 	zw := zip.NewWriter(out)
 	csvFile, err := zw.Create(csvName)
@@ -442,9 +444,9 @@ func businessExportBilled(ctx context.Context, tx *sql.Tx, bs *businessScope, sc
 // distinct-account count. The department dimension is a map of the scope's
 // listed members to their bucket, joined as arrays (never one SQL CASE per team);
 // the task category joins gatex_response_ids only when it is a row key.
-func businessExportQuery(bs *businessScope, scopeUserIDs []int64, w BusinessWindow, q BusinessPivotExportQuery, root *businessTeam, memberList []*businessMember, segs []businessSegment, useRollup bool) (string, []any) {
+func businessExportQuery(bs *businessScope, scopeUserIDs []int64, w BusinessWindow, q BusinessPivotExportQuery, root *businessTeam, memberList []*businessMember, teams []businessTeam, segs []businessSegment, useRollup bool) (string, []any) {
 	if useRollup {
-		return businessExportQuerySrc(bs, scopeUserIDs, w, q, root, memberList, segs)
+		return businessExportQuerySrc(bs, scopeUserIDs, w, q, root, memberList, teams, segs)
 	}
 	a := newSQLArgs(w.Start, w.effectiveEnd())
 	has := func(dim string) bool {
@@ -488,7 +490,7 @@ func businessExportQuery(bs *businessScope, scopeUserIDs []int64, w BusinessWind
 			conds = append(conds, `ul.created_at >= `+a.param(start)+` AND ul.created_at < `+a.param(end))
 		}
 	}
-	conds = businessPivotSlicerConds(conds, a, q.businessPivotSlicers, false, w)
+	conds = businessPivotSlicerConds(conds, a, q.businessPivotSlicers, false, w, businessPivotDeptPickOf(q.businessPivotSlicers, memberList, teams, root))
 
 	groupBy := make([]string, 0, len(q.Dims))
 	for i := range q.Dims {
@@ -523,7 +525,7 @@ func businessExportDimExpr(dim string, a *sqlArgs, w BusinessWindow) string {
 // keys read the pre-aggregated columns; the department bucket still maps the
 // current members (SCD Type 1), joined by user id; the task category needs no
 // join because the src CTE resolved it.
-func businessExportQuerySrc(bs *businessScope, scopeUserIDs []int64, w BusinessWindow, q BusinessPivotExportQuery, root *businessTeam, memberList []*businessMember, segs []businessSegment) (string, []any) {
+func businessExportQuerySrc(bs *businessScope, scopeUserIDs []int64, w BusinessWindow, q BusinessPivotExportQuery, root *businessTeam, memberList []*businessMember, teams []businessTeam, segs []businessSegment) (string, []any) {
 	has := func(dim string) bool {
 		for _, d := range q.Dims {
 			if d == dim {
@@ -559,7 +561,7 @@ func businessExportQuerySrc(bs *businessScope, scopeUserIDs []int64, w BusinessW
 	if q.Day != "" {
 		conds = append(conds, `(src.bucket_ts::date)::text = `+a.param(q.Day))
 	}
-	conds = businessPivotSlicerConds(conds, a, q.businessPivotSlicers, true, w)
+	conds = businessPivotSlicerConds(conds, a, q.businessPivotSlicers, true, w, businessPivotDeptPickOf(q.businessPivotSlicers, memberList, teams, root))
 
 	groupBy := make([]string, 0, len(q.Dims))
 	for i := range q.Dims {
@@ -766,6 +768,15 @@ func businessExportManifest(scope string, w BusinessWindow, q BusinessPivotExpor
 	}
 	if len(q.Days) > 0 {
 		slicers = append(slicers, "days=`"+strings.Join(q.Days, ",")+"`")
+	}
+	if len(q.DeptIDs) > 0 {
+		slicers = append(slicers, "dept_ids=`"+strings.Join(q.DeptIDs, ",")+"`")
+	}
+	if len(q.UserIDs) > 0 {
+		slicers = append(slicers, "user_ids=`"+strings.Join(q.UserIDs, ",")+"`")
+	}
+	if len(q.APIKeyIDs) > 0 {
+		slicers = append(slicers, "api_key_ids=`"+strings.Join(q.APIKeyIDs, ",")+"`")
 	}
 	if len(slicers) > 0 {
 		fmt.Fprintf(&b, "- slicers: %s\n", strings.Join(slicers, "; "))

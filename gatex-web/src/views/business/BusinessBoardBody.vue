@@ -19,9 +19,9 @@
       :watermark="watermarkShortLabel"
       :watermark-title="watermarkTitleLabel"
       :exportable="exportable"
-      @scope="update({ scope: $event })"
-      @team="update({ team: $event ?? ownTeam })"
-      @subtree="update({ subtree: $event })"
+      @scope="update({ scope: $event, deptIds: [], userIds: [], apiKeyIds: [] })"
+      @team="update({ team: $event ?? ownTeam, deptIds: [], userIds: [], apiKeyIds: [] })"
+      @subtree="update({ subtree: $event, deptIds: [], userIds: [], apiKeyIds: [] })"
       @preset="setPreset($event)"
       @start="update({ period: 'custom', start: $event, days: [] })"
       @end="update({ period: 'custom', end: $event, days: [] })"
@@ -65,7 +65,7 @@
       :facets="facets.data"
       :day-options="dayOptions"
       :cost-visible="costVisible"
-      @slicers="update({ models: $event.models, taskCategories: $event.taskCategories, days: $event.days })"
+      @slicers="update($event)"
     />
 
     <BoardFooter
@@ -132,9 +132,9 @@ import BoardTrends from './parts/BoardTrends.vue'
 /**
  * 运营报表, the page itself: the address is the state (businessBoardState.ts), and every figure comes from one of four
  * reads of the same window — summary (the totals, the request shape, the model experience, the adoption), activity (the
- * days and their DAU / TTFT / throughput), facets (the pivot's model and category options) and, on the platform view
+ * days and their DAU / TTFT / throughput), facets (the pivot's slicer options) and, on the platform view
  * only, the platform's error summary for the availability line. The pivot reads its own levels and exports its own .zip;
- * the three slicers of the address narrow it alone, never the figures of the window.
+ * the six slicers of the address narrow it alone, never the figures of the window.
  *
  * Each read is its own panel (dashboard/panel.ts runPanel): it aborts the read it replaces (a new window never mixes two),
  * keeps what it read until a refresh (a switch back asks nothing), and a failure clears that panel alone (§6.3). The
@@ -171,7 +171,7 @@ const summary = reactive(loaded<BusinessSummary>())
 const activity = reactive(loaded<BusinessActivity>())
 const coverage = reactive(loaded<BusinessCoverage>())
 const errors = reactive(loaded<BusinessErrorSummary>())
-/** The window's model names and task categories, the options of the pivot's two slicers (issue 200). */
+/** The window's model names, task categories, departments, users and keys: the options of the pivot's slicers. */
 const facets = reactive(loaded<BusinessFacets>())
 /** Every read of the page, for the abort on unmount and the clearing of a window that cannot be asked. */
 const panels = (): Array<Loaded<unknown>> => [summary, activity, coverage, errors, facets]
@@ -185,8 +185,15 @@ const memo = {
   facets: new Map<string, BusinessFacets>()
 }
 
-/** The three slices as the address has them: what the pivot is narrowed by and what it writes back. */
-const slicers = computed(() => ({ models: state.value.models, taskCategories: state.value.taskCategories, days: state.value.days }))
+/** The six slices as the address has them: what the pivot is narrowed by and what it writes back. */
+const slicers = computed(() => ({
+  models: state.value.models,
+  taskCategories: state.value.taskCategories,
+  days: state.value.days,
+  deptIds: state.value.deptIds,
+  userIds: state.value.userIds,
+  apiKeyIds: state.value.apiKeyIds
+}))
 /**
  * The pivot's 日期 options: the window's own days as the activity answered them, newest first. Empty until it has
  * answered, so the panel offers nothing rather than a day the window does not have.
@@ -217,7 +224,7 @@ async function loadCoverage(): Promise<void> {
 
 /**
  * The slicer options of the same window and scope. Its own panel: a failure here leaves the pivot reading (it simply
- * offers no model or category), never an empty pivot.
+ * offers no option), never an empty pivot.
  */
 async function loadFacets(): Promise<void> {
   if (!ready.value || issue.value || !scoped()) return
@@ -338,7 +345,14 @@ async function exportReport(): Promise<void> {
   if (!exportable.value || exporting.value) return
   exporting.value = true
   try {
-    const { blob, filename } = await getBusinessPivotExport(window.value, scope.value)
+    const { blob, filename } = await getBusinessPivotExport(window.value, scope.value, {
+      models: state.value.models,
+      task_categories: state.value.taskCategories,
+      days: state.value.days,
+      dept_ids: state.value.deptIds,
+      user_ids: state.value.userIds,
+      api_key_ids: state.value.apiKeyIds
+    })
     downloadBlob(filename, blob)
   } catch (e) {
     if ((e as { name?: string })?.name !== 'AbortError') toast.error(t('businessBoard.actions.exportFailed'))

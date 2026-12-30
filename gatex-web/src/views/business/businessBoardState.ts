@@ -1,6 +1,7 @@
 /**
  * The state of 运营报表 and what it computes (docs/gatex/design/business-token-board.md §3, §6, §8.2): the address it
- * lives in and the three pivot slicers it carries (models / task categories / days, issue 200), the request a period asks
+ * lives in and the three pivot slicers it carries (models / task categories / days, issue 200; departments / users / API
+ * keys, issue 201), the request a period asks
  * for, the 环比 sentence of a running or a finished period, the availability that
  * leaves client errors out, the purely factual 速览 sentences and the small formatters of the new metrics (ISL / OSL,
  * TTFT, output throughput, price per million). No Vue here: the page's components call these plain functions, and they
@@ -31,9 +32,10 @@ export type BoardPreset = 'mtd' | 'lastMonth' | 'wtd' | 'custom'
  * The page as it lives in the address, so a reload or a shared link replays it:
  *   scope=platform|team  team=<id>  subtree=0  period=month|week|custom  date=YYYY-MM-DD
  *   start=YYYY-MM-DD  end=YYYY-MM-DD  models=a,b  task_categories=x,y  days=YYYY-MM-DD,…
+ *   dept_ids=<id>|self|fallback  user_ids=<id>  api_key_ids=<id>|none
  * A custom window's `start` and `end` are DAYS, both included: the server reads the half-open `[start, end + 1 day)`.
- * The three lists are the pivot's own slicers (issue 200), independent of its hierarchy and never restricted to the
- * rows on screen; each is comma-joined and left out while empty.
+ * The lists are the pivot's own slicers (issue 200: models / categories / days, issue 201: departments / users / keys),
+ * independent of its hierarchy and never restricted to the rows on screen; each is comma-joined and left out while empty.
  */
 export interface BoardState {
   scope: BoardScope
@@ -53,6 +55,12 @@ export interface BoardState {
   taskCategories: string[]
   /** The days (`YYYY-MM-DD`) the pivot is narrowed to (`[]`: the whole window). */
   days: string[]
+  /** The departments the pivot is narrowed to: a team id, `self` or `fallback` (`[]`: every department). */
+  deptIds: string[]
+  /** The native user ids the pivot is narrowed to (`[]`: every user). */
+  userIds: string[]
+  /** The API key ids the pivot is narrowed to, or `none` (`[]`: every key). */
+  apiKeyIds: string[]
 }
 
 type Query = Record<string, unknown>
@@ -69,6 +77,14 @@ function listOf(v: unknown): string[] {
   }
   return out
 }
+
+/** The values a slicer of the address may carry (anything else is a hand-edited link, dropped rather than sent). */
+const ID = /^[1-9]\d*$/
+const DEPT = /^[1-9]\d*$|^self$|^fallback$/
+const KEY = /^[1-9]\d*$|^none$/
+
+/** A slicer list of the address: `listOf`, keeping only the values the server reads. */
+const slicersOf = (v: unknown, allowed: RegExp): string[] => listOf(v).filter((value) => allowed.test(value))
 
 const DAY_MS = 86_400_000
 const parseDay = (day: string): number => Date.parse(`${day}T00:00:00Z`)
@@ -116,7 +132,10 @@ export function readBoardState(q: Query, opts: { platform: boolean; ownTeam: num
     taskCategories: listOf(q.task_categories),
     // A malformed value is dropped like every other day parameter, so a
     // hand-edited address narrows nothing instead of failing the whole read.
-    days: days.filter((d) => DATE.test(d))
+    days: days.filter((d) => DATE.test(d)),
+    deptIds: slicersOf(q.dept_ids, DEPT),
+    userIds: slicersOf(q.user_ids, ID),
+    apiKeyIds: slicersOf(q.api_key_ids, KEY)
   }
 }
 
@@ -138,6 +157,9 @@ export function writeBoardState(s: BoardState): Record<string, string> {
   if (s.models.length) q.models = s.models.join(',')
   if (s.taskCategories.length) q.task_categories = s.taskCategories.join(',')
   if (s.days.length) q.days = s.days.join(',')
+  if (s.deptIds.length) q.dept_ids = s.deptIds.join(',')
+  if (s.userIds.length) q.user_ids = s.userIds.join(',')
+  if (s.apiKeyIds.length) q.api_key_ids = s.apiKeyIds.join(',')
   return q
 }
 

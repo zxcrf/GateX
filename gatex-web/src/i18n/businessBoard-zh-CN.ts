@@ -196,8 +196,19 @@ export default {
     shareParentOf: '占上级「{parent}」{pct}',
     tokenUnit: 'tok/req',
     search: '搜索部门、实名用户、Key、模型或分类',
-    /** 三个独立多选筛选器（issue 200）：模型 / 业务分类 / 日期，与维度层级互不干扰。 */
-    slicer: { model: '模型', taskCategory: '业务分类', day: '日期', clear: '清除', clearAll: '清除筛选', empty: '当前窗口暂无可选项' },
+    /** 六个独立多选筛选器：模型 / 业务分类 / 日期（issue 200），部门 / 用户 / API Key（issue 201），与维度层级互不干扰。 */
+    slicer: {
+      model: '模型',
+      taskCategory: '业务分类',
+      day: '日期',
+      department: '部门',
+      user: '用户',
+      apiKey: 'API Key',
+      search: '搜索选项',
+      clear: '清除',
+      clearAll: '清除筛选',
+      empty: '当前窗口暂无可选项'
+    },
     special: { fallback: '历史兜底', selfHint: '直属成员（团队根自身的用量）' },
     task: {
       software: '编程',

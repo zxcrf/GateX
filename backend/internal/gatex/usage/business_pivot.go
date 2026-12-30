@@ -83,6 +83,14 @@ const (
 	// tasktag.MacroUnknown, a row the rules could not classify.
 	businessPivotUnlabelled = "unlabelled"
 
+	// The two words a slicer list accepts beside a positive id (#201):
+	// businessPivotPickSelf is the view root's own members, and
+	// businessPivotPickFallback the usage no onboarded member row owns.
+	// businessPivotPickNone is an api_key pick: the rows without a key.
+	businessPivotPickSelf     = "self"
+	businessPivotPickFallback = "fallback"
+	businessPivotPickNone     = "none"
+
 	// businessPivotTaskJoin resolves one usage row's macro category. It is
 	// added only when a level or filter reads task_category (businessPivotJoin),
 	// so the other five dimensions keep their index-only scans.
@@ -169,6 +177,15 @@ type businessPivotSlicers struct {
 	TaskCategories []string
 	// Days are natural days (YYYY-MM-DD) in the window's zone.
 	Days []string
+
+	// DeptIDs pick departments: a positive team id (its subtree, by the current
+	// membership — SCD Type 1), "self" (the view root's own members) or
+	// "fallback" (the usage no onboarded member row owns). The picks are a union.
+	DeptIDs []string
+	// UserIDs are positive native user ids (usage_logs.user_id).
+	UserIDs []string
+	// APIKeyIDs are positive key ids, or "none" for the rows without a key.
+	APIKeyIDs []string
 }
 
 // normalizeSlicers trims, drops the empties, dedupes preserving order and
@@ -199,8 +216,77 @@ func (s *businessPivotSlicers) normalizeSlicers() error {
 	if !ok {
 		return ErrInvalidBusinessQuery
 	}
+	depts, ok := normalizeBusinessSlicerPicks(s.DeptIDs, businessPivotPickSelf, businessPivotPickFallback)
+	if !ok {
+		return ErrInvalidBusinessQuery
+	}
+	users, ok := normalizeBusinessSlicerPicks(s.UserIDs)
+	if !ok {
+		return ErrInvalidBusinessQuery
+	}
+	keys, ok := normalizeBusinessSlicerPicks(s.APIKeyIDs, businessPivotPickNone)
+	if !ok {
+		return ErrInvalidBusinessQuery
+	}
 	s.Models, s.TaskCategories, s.Days = models, tasks, days
+	s.DeptIDs, s.UserIDs, s.APIKeyIDs = depts, users, keys
 	return nil
+}
+
+// normalizeBusinessSlicerPicks is the shape of an organisation or identity
+// picker: a positive id in its canonical decimal form, or one of the words the
+// dimension accepts. Anything else is not a selectable value.
+func normalizeBusinessSlicerPicks(raw []string, words ...string) ([]string, bool) {
+	allowed := make(map[string]bool, len(words))
+	for _, w := range words {
+		allowed[w] = true
+	}
+	return normalizeBusinessSlicerValues(raw, func(v string) (string, bool) {
+		v = strings.ToLower(v)
+		if allowed[v] {
+			return v, true
+		}
+		id, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || id <= 0 {
+			return v, false
+		}
+		return strconv.FormatInt(id, 10), true
+	})
+}
+
+// businessPivotPickedIDs parses the canonical ids of one picker; the words a
+// picker also accepts are skipped (normalizeSlicers already validated every
+// value, so a parse never fails).
+func businessPivotPickedIDs(values []string) []int64 {
+	out := make([]int64, 0, len(values))
+	for _, v := range values {
+		if id, err := strconv.ParseInt(v, 10, 64); err == nil && id > 0 {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// businessPivotPickedKeyIDs is businessPivotPickedIDs for an api_key picker,
+// where "none" is the 0 bucket of the rows without a key.
+func businessPivotPickedKeyIDs(values []string) []int64 {
+	out := make([]int64, 0, len(values))
+	for _, v := range values {
+		if v == businessPivotPickNone {
+			out = append(out, 0)
+			continue
+		}
+		if id, err := strconv.ParseInt(v, 10, 64); err == nil && id > 0 {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// narrowsIdentity reports whether the pickers already name the accounts (or
+// their keys) of the level.
+func (s *businessPivotSlicers) narrowsIdentity() bool {
+	return len(s.DeptIDs) > 0 || len(s.UserIDs) > 0 || len(s.APIKeyIDs) > 0
 }
 
 // normalizeBusinessSlicerValues is the shared shape of one slicer list: the
@@ -602,7 +688,7 @@ func businessPivotSource(ctx context.Context, tx *sql.Tx, bs *businessScope, w B
 			conds = append(conds, c)
 		}
 		conds = businessPivotSrcParentConds(conds, a, q.Filter, memberList, teams, root)
-		conds = businessPivotSlicerConds(conds, a, q.businessPivotSlicers, true, w)
+		conds = businessPivotSlicerConds(conds, a, q.businessPivotSlicers, true, w, businessPivotDeptPickOf(q.businessPivotSlicers, memberList, teams, root))
 		return pivotSource{
 			with: with, from: "\nFROM src", where: businessWhere(conds...),
 			metrics: businessSrcMetricSumCols, keyExpr: businessSrcDimExpr,
@@ -616,7 +702,7 @@ func businessPivotSource(ctx context.Context, tx *sql.Tx, bs *businessScope, w B
 		conds = append(conds, c)
 	}
 	conds = businessPivotParentConds(conds, a, q.Filter, memberList, teams, root, w)
-	conds = businessPivotSlicerConds(conds, a, q.businessPivotSlicers, false, w)
+	conds = businessPivotSlicerConds(conds, a, q.businessPivotSlicers, false, w, businessPivotDeptPickOf(q.businessPivotSlicers, memberList, teams, root))
 	return pivotSource{
 		from: "\nFROM usage_logs ul" + businessPivotJoin(q), where: businessWhere(conds...),
 		metrics:  businessMetricSumCols,
@@ -626,8 +712,12 @@ func businessPivotSource(ctx context.Context, tx *sql.Tx, bs *businessScope, w B
 }
 
 // businessPivotNeedsTeams reports whether this level reads the team tree: the
-// department is the expanded dimension or one of its ancestors.
+// department is the expanded dimension or one of its ancestors, or a dept
+// slicer has to resolve its picks to the current members (#201).
 func businessPivotNeedsTeams(q BusinessPivotQuery) bool {
+	if len(q.DeptIDs) > 0 {
+		return true
+	}
 	for i := 0; i <= q.Level && i < len(q.Dims); i++ {
 		if q.Dims[i] == BusinessPivotDimDept {
 			return true
@@ -695,11 +785,58 @@ func businessPivotParentConds(conds []string, a *sqlArgs, f BusinessPivotFilter,
 	return conds
 }
 
-// businessPivotSlicerConds appends the slicer predicates (#200). They live in
-// the WHERE, so the level's totals, active_users, token_share and every deeper
+// businessPivotDeptPick is `dept_ids` resolved against the scope: the union of
+// the picked departments' currently onboarded members, plus — when `fallback`
+// is among the picks — the usage no onboarded member row owns.
+type businessPivotDeptPick struct {
+	ids      []int64
+	listed   []int64
+	fallback bool
+}
+
+// businessPivotDeptPickOf resolves the department picks with the same helpers the
+// department dimension and its drill filters use, so a slicer and a drill of the
+// same team always read the same accounts (SCD Type 1: the current membership).
+// A picked team outside the view root contributes no id.
+func businessPivotDeptPickOf(sl businessPivotSlicers, memberList []*businessMember, teams []businessTeam, root *businessTeam) businessPivotDeptPick {
+	var pick businessPivotDeptPick
+	if len(sl.DeptIDs) == 0 {
+		return pick
+	}
+	seen := map[int64]bool{}
+	add := func(ids []int64) {
+		for _, id := range ids {
+			if !seen[id] {
+				seen[id] = true
+				pick.ids = append(pick.ids, id)
+			}
+		}
+	}
+	for _, raw := range sl.DeptIDs {
+		switch raw {
+		case businessPivotPickFallback:
+			pick.fallback = true
+		case businessPivotPickSelf:
+			if root != nil {
+				add(businessPivotListedOfTeam(memberList, root.ID))
+			}
+		default:
+			id, _ := strconv.ParseInt(raw, 10, 64)
+			add(businessPivotListedUnder(teams, memberList, id))
+		}
+	}
+	if pick.fallback {
+		pick.listed = businessPivotListedIDs(memberList)
+	}
+	return pick
+}
+
+// businessPivotSlicerConds appends the slicer predicates (#200, #201). They live
+// in the WHERE, so the level's totals, active_users, token_share and every deeper
 // level inherit them with no post-aggregation filtering. src picks the
-// pre-aggregated columns of the src CTE.
-func businessPivotSlicerConds(conds []string, a *sqlArgs, sl businessPivotSlicers, src bool, w BusinessWindow) []string {
+// pre-aggregated columns of the src CTE. A picker is a union inside itself and an
+// intersection with the other pickers.
+func businessPivotSlicerConds(conds []string, a *sqlArgs, sl businessPivotSlicers, src bool, w BusinessWindow, dept businessPivotDeptPick) []string {
 	if len(sl.Models) > 0 {
 		col := "ul.model"
 		if src {
@@ -736,7 +873,44 @@ func businessPivotSlicerConds(conds []string, a *sqlArgs, sl businessPivotSlicer
 			}
 		}
 	}
+	// The identity pickers: the department resolves to the accounts its subtree
+	// holds now, the other two are the ids themselves. Every predicate is added
+	// beside the scope's own user condition, so an id outside it matches nothing.
+	userCol, keyCol := "ul.user_id", `COALESCE(ul.api_key_id, 0)`
+	if src {
+		userCol, keyCol = "src.user_id", "src.api_key_id"
+	}
+	if len(sl.DeptIDs) > 0 {
+		listed := func() string { return `NOT (` + userCol + ` = ANY(` + a.param(pq.Array(dept.listed)) + `::bigint[]))` }
+		switch {
+		case dept.fallback && len(dept.listed) == 0:
+			// Every account is unlisted: the fallback pick narrows nothing.
+		case dept.fallback && len(dept.ids) == 0:
+			conds = append(conds, listed())
+		case dept.fallback:
+			conds = append(conds, `(`+userCol+` = ANY(`+a.param(pq.Array(dept.ids))+`::bigint[]) OR `+listed()+`)`)
+		default:
+			conds = appendBusinessPivotPickIDs(conds, userCol, a, dept.ids)
+		}
+	}
+	if len(sl.UserIDs) > 0 {
+		conds = appendBusinessPivotPickIDs(conds, userCol, a, businessPivotPickedIDs(sl.UserIDs))
+	}
+	if len(sl.APIKeyIDs) > 0 {
+		// `none` is the bucket of the rows without a key, exactly the 0 the
+		// department filter's api_key_none reads.
+		conds = appendBusinessPivotPickIDs(conds, keyCol, a, businessPivotPickedKeyIDs(sl.APIKeyIDs))
+	}
 	return conds
+}
+
+// appendBusinessPivotPickIDs limits the scan to the given ids on col; an empty
+// set matches nothing.
+func appendBusinessPivotPickIDs(conds []string, col string, a *sqlArgs, ids []int64) []string {
+	if len(ids) == 0 {
+		return append(conds, "FALSE")
+	}
+	return append(conds, col+` = ANY(`+a.param(pq.Array(ids))+`::bigint[])`)
 }
 
 // appendBusinessPivotUserIDs limits the scan to the given native user ids;
@@ -847,10 +1021,12 @@ func businessPivotScan(ctx context.Context, tx *sql.Tx, source pivotSource, q Bu
 		return n
 	}
 
-	// Department nodes are seeded from the team tree when no parent filter
-	// narrows the level, so a staffed team with no usage yet is listed too (the
-	// low-penetration view the board already shows). Under a drilled parent only
-	// the departments that appear in its usage are nodes.
+	// Department nodes are seeded from the team tree when no parent filter and no
+	// identity picker narrows the level, so a staffed team with no usage yet is
+	// listed too (the low-penetration view the board already shows). Under a
+	// drilled parent or a dept/user/key picker only the departments that appear
+	// in the sliced usage are nodes (#201): a team the picker did not match is
+	// not a zero row.
 	bucketOfTeam := map[int64]string{}
 	membersByBucket := map[string]int64{}
 	teamByBucket := map[string]*businessTeam{}
@@ -883,7 +1059,7 @@ func businessPivotScan(ctx context.Context, tx *sql.Tx, source pivotSource, q Bu
 			n.totalMembers = membersByBucket[bucket]
 			return n
 		}
-		if len(businessPivotBaseFilter(q.Filter)) == 0 {
+		if len(businessPivotBaseFilter(q.Filter)) == 0 && !q.narrowsIdentity() {
 			for bucket := range teamByBucket {
 				seedDept(bucket)
 			}

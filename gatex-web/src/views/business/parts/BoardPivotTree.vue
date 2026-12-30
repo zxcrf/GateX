@@ -2,8 +2,8 @@
   <!--
     多维运营透视 (issue 168): a 6-dim hierarchy read one level at a time (backend usage/business_pivot.go): every metric is a
     column, no column axis. The hierarchy, its order, the sort, the column view and the search live here; the page owns
-    the window, the scope and the three slicers (issue 200: models / task categories / days) the tree is narrowed by.
-    Names are shown real (the key stays masked).
+    the window, the scope and the six slicers (issue 200: models / task categories / days; issue 201: departments / users /
+    API keys) the tree is narrowed by. Names are shown real (the key stays masked).
   -->
   <div data-test="board-pivot">
     <div class="flex flex-wrap items-center gap-x-3 gap-y-2 pb-2">
@@ -31,6 +31,27 @@
         :model-value="slicers.days"
         :empty="t('businessBoard.pivot.slicer.empty')"
         @update:model-value="setSlicer('days', $event)"
+      />
+      <BoardSlicer
+        :label="t('businessBoard.pivot.slicer.department')"
+        :options="deptOptions"
+        :model-value="slicers.deptIds"
+        :empty="t('businessBoard.pivot.slicer.empty')"
+        @update:model-value="setSlicer('deptIds', $event)"
+      />
+      <BoardSlicer
+        :label="t('businessBoard.pivot.slicer.user')"
+        :options="userOptions"
+        :model-value="slicers.userIds"
+        :empty="t('businessBoard.pivot.slicer.empty')"
+        @update:model-value="setSlicer('userIds', $event)"
+      />
+      <BoardSlicer
+        :label="t('businessBoard.pivot.slicer.apiKey')"
+        :options="keyOptions"
+        :model-value="slicers.apiKeyIds"
+        :empty="t('businessBoard.pivot.slicer.empty')"
+        @update:model-value="setSlicer('apiKeyIds', $event)"
       />
       <GxButton v-if="sliced" size="sm" variant="text" data-test="pivot-slicer-clear" @click="clearSlicers">{{ t('businessBoard.pivot.slicer.clearAll') }}</GxButton>
 
@@ -262,18 +283,21 @@ import { downloadBlob } from '@/utils/exportFile'
 import { DASH, msText, tokenText, tpsText } from '../businessBoardState'
 import BoardSlicer from './BoardSlicer.vue'
 
-/** The three independent slicers of the tree: never part of the hierarchy, never restricted to the rows on screen. */
+/** The six independent slicers of the tree: never part of the hierarchy, never restricted to the rows on screen. */
 interface PivotSlicers {
   models: string[]
   taskCategories: string[]
   days: string[]
+  deptIds: string[]
+  userIds: string[]
+  apiKeyIds: string[]
 }
 
 const props = defineProps<{
   window: BusinessWindowParams
   scope: BusinessScope
   slicers: PivotSlicers
-  /** The window's model names and task categories; null while /facets has not answered (the panels then offer nothing). */
+  /** The window's slicer options; null while /facets has not answered (the panels then offer nothing). */
   facets: BusinessFacets | null
   /** The natural days of the window, newest first. */
   dayOptions: string[]
@@ -361,11 +385,18 @@ const presetOptions = computed(() => PRESETS.map((p) => ({ value: p.key, label: 
 const currentPreset = computed(() => PRESETS.find((p) => p.dims.join(',') === dims.value.join(','))?.key ?? '')
 const addable = computed(() => ALL_DIMS.filter((d) => !dims.value.includes(d)))
 const colsetOptions = computed(() => (['all', 'usage', 'qoe'] as ColSet[]).map((v) => ({ value: v, label: t(`businessBoard.pivot.colset.${v}`) })))
-/** The slicer panels: the models and categories /facets answered, and the window's own days, newest first. */
+/** The slicer panels: what /facets answered, and the window's own days, newest first. */
 const modelOptions = computed(() => (props.facets?.models ?? []).map((m) => ({ value: m, label: m })))
 const taskOptions = computed(() => (props.facets?.task_categories ?? []).map((k) => ({ value: k, label: taskLabel(k) })))
 const daySlicerOptions = computed(() => props.dayOptions.map((d) => ({ value: d, label: d })))
-const sliced = computed(() => props.slicers.models.length + props.slicers.taskCategories.length + props.slicers.days.length > 0)
+/** 部门 / 用户 / API Key 的选项由服务端给出名字与副行（团队编码、邮箱、掩码），原样使用。 */
+const deptOptions = computed(() => (props.facets?.depts ?? []).map((o) => ({ value: o.value, label: o.label, sub: o.sub })))
+const userOptions = computed(() => (props.facets?.users ?? []).map((o) => ({ value: o.value, label: o.label, sub: o.sub })))
+const keyOptions = computed(() => (props.facets?.api_keys ?? []).map((o) => ({ value: o.value, label: o.label, sub: o.sub })))
+const sliced = computed(() => {
+  const s = props.slicers
+  return s.models.length + s.taskCategories.length + s.days.length + s.deptIds.length + s.userIds.length + s.apiKeyIds.length > 0
+})
 
 const showCost = computed(() => props.costVisible ?? (root.result?.totals.cost ?? 0) > 0)
 const columns = computed<Col[]>(() => {
@@ -488,7 +519,7 @@ const applyPreset = (key: string): void => {
 }
 /** A slicer is set: the tree reads the same hierarchy narrowed by it, on every level. */
 const setSlicer = (key: keyof PivotSlicers, next: string[]): void => emit('slicers', { ...props.slicers, [key]: next })
-const clearSlicers = (): void => emit('slicers', { models: [], taskCategories: [], days: [] })
+const clearSlicers = (): void => emit('slicers', { models: [], taskCategories: [], days: [], deptIds: [], userIds: [], apiKeyIds: [] })
 const addDim = (dim: BusinessPivotDim): void => {
   if (dims.value.length >= ALL_DIMS.length || dims.value.includes(dim)) return
   dims.value = [...dims.value, dim]
@@ -555,7 +586,7 @@ const nodeOf = (item: BusinessPivotItem, level: number): PivotNode => ({
 
 /**
  * The query of one level. `dims` is the reader's own hierarchy at every level, `filter` the parent node's own filter (a
- * root read has none), and the three slicers ride along on every level: they are not dimensions, so they are never
+ * root read has none), and the six slicers ride along on every level: they are not dimensions, so they are never
  * restricted to an ancestor.
  */
 function queryOf(level: number, filter: Record<string, string> | undefined, offset: number) {
@@ -570,7 +601,10 @@ function queryOf(level: number, filter: Record<string, string> | undefined, offs
     q: appliedQ.value || undefined,
     models: props.slicers.models,
     task_categories: props.slicers.taskCategories,
-    days: props.slicers.days
+    days: props.slicers.days,
+    dept_ids: props.slicers.deptIds,
+    user_ids: props.slicers.userIds,
+    api_key_ids: props.slicers.apiKeyIds
   }
 }
 
@@ -738,7 +772,7 @@ watch(
   { immediate: true }
 )
 
-/** Every new question reads its root again: the hierarchy, the three slices, the column view, the sort and the keyword. */
+/** Every new question reads its root again: the hierarchy, the six slices, the column view, the sort and the keyword. */
 const readKey = computed(() =>
   [dims.value.join(','), JSON.stringify(props.slicers), colSet.value, sortBy.value, sortOrder.value, appliedQ.value, JSON.stringify(props.window), JSON.stringify(props.scope)].join('|')
 )
@@ -759,6 +793,9 @@ async function exportPivot(): Promise<void> {
       models: props.slicers.models,
       task_categories: props.slicers.taskCategories,
       days: props.slicers.days,
+      dept_ids: props.slicers.deptIds,
+      user_ids: props.slicers.userIds,
+      api_key_ids: props.slicers.apiKeyIds,
       q: appliedQ.value || undefined
     })
     downloadBlob(filename, blob)

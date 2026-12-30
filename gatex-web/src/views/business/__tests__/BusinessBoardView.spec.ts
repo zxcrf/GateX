@@ -292,7 +292,13 @@ beforeEach(() => {
   api.summary.mockResolvedValue(summaryOf())
   api.activity.mockResolvedValue(activityOf())
   api.coverage.mockResolvedValue(coverageOf())
-  api.facets.mockResolvedValue({ models: ['gpt-5', 'claude-sonnet'], task_categories: ['writing', 'unknown'] })
+  api.facets.mockResolvedValue({
+    models: ['gpt-5', 'claude-sonnet'],
+    task_categories: ['writing', 'unknown'],
+    depts: [{ value: '3', label: '平台组', sub: 'platform' }],
+    users: [{ value: '1002', label: '张三丰', sub: 'zhang@gatex.dev' }],
+    api_keys: [{ value: '7001', label: 'alice-main', sub: 'sk-****abcd' }]
+  })
   api.pivot.mockImplementation(async (_w: unknown, _s: unknown, q: { level: number }) =>
     q.level === 0 ? pivotOf({ items: [DEPT_ITEM] }) : pivotOf({ level: q.level, dim: 'user', items: [USER_ITEM] })
   )
@@ -430,7 +436,8 @@ describe('运营报表 · 团队视图的诚实边界 (§8.2-4)', () => {
 
 describe('运营报表 · 平台管理员切到团队视图 (§3.9)', () => {
   it('切到团队后不再请求 error-summary，页脚没有可用率，范围切换与 TeamPicker 仍在', async () => {
-    await mount()
+    // 地址里带着上一支团队的身份筛选（issue 201）
+    const { router } = await mount(monthUrl('&dept_ids=self&user_ids=1002&api_key_ids=7001'))
     await waitFor(() => !!$('[data-test=health-availability]'))
     expect(errApi.getErrorSummary).toHaveBeenCalledTimes(1)
 
@@ -444,6 +451,10 @@ describe('运营报表 · 平台管理员切到团队视图 (§3.9)', () => {
     // 团队视角：TeamPicker + 含下级团队
     expect($('#board-team')).not.toBeNull()
     expect($('[data-test=board-subtree]')).not.toBeNull()
+    // 换范围即换人：上一支团队的部门 / 用户 / Key 不跟过来
+    await waitFor(() => router.currentRoute.value.query.dept_ids === undefined)
+    expect(router.currentRoute.value.query.user_ids).toBeUndefined()
+    expect(router.currentRoute.value.query.api_key_ids).toBeUndefined()
   })
 })
 
@@ -519,7 +530,7 @@ describe('运营报表 · 趋势图点击即日期筛选 (issue 200)', () => {
 })
 
 describe('运营报表 · 服务端 .zip 导出 (§168)', () => {
-  it('顶栏「导出运营报表」不带 dims（默认全 6 维）请求流式 zip，并读取服务端文件名', async () => {
+  it('顶栏「导出运营报表」不带 dims（默认全 6 维）、带上身份筛选请求流式 zip，并读取服务端文件名', async () => {
     const blobs: Blob[] = []
     URL.createObjectURL = vi.fn((b: Blob) => (blobs.push(b), 'blob:mock')) as never
     await mount()
@@ -531,7 +542,8 @@ describe('运营报表 · 服务端 .zip 导出 (§168)', () => {
     const [win, scope, query] = api.exportPivot.mock.calls[0]
     expect(win).toEqual({ period: 'month', date: '2026-11-09' })
     expect(scope).toEqual({ platform: true })
-    expect(query).toBeUndefined()
+    // 六个筛选（issue 200/201）空着也照传：数据层不把它们落到参数里
+    expect(query).toEqual({ models: [], task_categories: [], days: [], dept_ids: [], user_ids: [], api_key_ids: [] })
     expect(blobs).toHaveLength(1)
   })
 
@@ -658,7 +670,7 @@ describe('运营报表 · 三个筛选器 (issue 200)', () => {
     vi.clearAllMocks()
     api.summary.mockResolvedValue(summaryOf())
     api.activity.mockResolvedValue(activityOf())
-    api.facets.mockResolvedValue({ models: [], task_categories: [] })
+    api.facets.mockResolvedValue({ models: [], task_categories: [], depts: [], users: [], api_keys: [] })
     api.pivot.mockResolvedValue(pivotOf())
     await mountView(BusinessBoardView, '/business-board', 'alice@gatex.dev', 0, '/business-board')
     await waitFor(() => api.facets.mock.calls.length > 0)

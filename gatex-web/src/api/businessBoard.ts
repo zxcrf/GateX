@@ -8,8 +8,9 @@
  *    or its subtree), the team administrator's teams, never an upstream administrator's usage.
  * Both pivots also answer .../pivot/export: a streamed .zip of every row of the window, never through the cache.
  *
- * The pivot takes three independent multi-select slicers (issue 200) — `models`, `task_categories`, `days` — beside its
- * `dims` / `level` hierarchy; `facets` answers the options of the first two for the same window and scope.
+ * The pivot takes six independent multi-select slicers — `models`, `task_categories`, `days` (issue 200) and `dept_ids`,
+ * `user_ids`, `api_key_ids` (issue 201) — beside its `dims` / `level` hierarchy; `facets` answers their options for the
+ * same window and scope.
  *
  * A window is a calendar month or week (from Monday) of the server's zone holding `date`, or a custom
  * [start_time, end_time). The server truncates a period still running at the snapshot: `effective_end`, `elapsed_days`
@@ -267,6 +268,12 @@ export interface BusinessPivotQuery {
   task_categories?: string[]
   /** The natural days (`YYYY-MM-DD`) the tree is narrowed to; empty means the whole window. */
   days?: string[]
+  /** The departments the tree is narrowed to: a team id, `self` (the scope's own team) or `fallback`; empty means all. */
+  dept_ids?: string[]
+  /** The native user ids the tree is narrowed to; empty means every user. */
+  user_ids?: string[]
+  /** The API key ids the tree is narrowed to, or `none` (the calls without a named key); empty means every key. */
+  api_key_ids?: string[]
 }
 
 /** The sums of the current parent filter: the whole scope of the level, not narrowed by limit, offset or q. */
@@ -466,7 +473,7 @@ const pivotOf = (r: BusinessPivotResult): BusinessPivotResult => ({
 /**
  * One level of the 6-dim tree pivot (`/business/pivot`): `query.dims` names the whole hierarchy, `query.level` the one
  * being read, and `query.filter` is the parent node's own `filter` passed back unchanged. `dims` and the parent filter's
- * fields go flat on the wire, as the server reads them, and so do the three slicers (comma-joined, on every level).
+ * fields go flat on the wire, as the server reads them, and so do the six slicers (comma-joined, on every level).
  */
 export async function getBusinessPivot(w: BusinessWindowParams, scope: BusinessScope, query: BusinessPivotQuery, signal?: AbortSignal): Promise<BusinessPivotResult> {
   const params: Record<string, string | number> = { ...windowOf(w, scope) }
@@ -481,27 +488,49 @@ export async function getBusinessPivot(w: BusinessWindowParams, scope: BusinessS
   if (query.models?.length) params.models = query.models.join(',')
   if (query.task_categories?.length) params.task_categories = query.task_categories.join(',')
   if (query.days?.length) params.days = query.days.join(',')
+  if (query.dept_ids?.length) params.dept_ids = query.dept_ids.join(',')
+  if (query.user_ids?.length) params.user_ids = query.user_ids.join(',')
+  if (query.api_key_ids?.length) params.api_key_ids = query.api_key_ids.join(',')
   const { data } = await http.get<BusinessPivotResult>(`${base(scope)}/pivot`, { params: withZone(params), signal })
   return pivotOf(data)
+}
+
+/** One option of a slicer whose label alone does not identify it (a team's code, an email, a masked key under it). */
+export interface BusinessFacetOption {
+  /** What the query takes (a team id, `self` / `fallback`, a user id, a key id, `none`). */
+  value: string
+  /** The name shown; never empty. */
+  label: string
+  /** The second line under the label (team code / email / masked key); may be empty. */
+  sub: string
 }
 
 /** The slicer options of a window and a scope (GET .../facets): already sorted, either one may be empty. */
 export interface BusinessFacets {
   models: string[]
   task_categories: string[]
+  /** The departments of the scope (`self` / `fallback` included). */
+  depts: BusinessFacetOption[]
+  /** The users with calls in the window. */
+  users: BusinessFacetOption[]
+  /** The API keys with calls in the window (`none` included). */
+  api_keys: BusinessFacetOption[]
 }
 
 export async function getBusinessFacets(w: BusinessWindowParams, scope: BusinessScope, signal?: AbortSignal): Promise<BusinessFacets> {
   const { data } = await http.get<BusinessFacets>(`${base(scope)}/facets`, { params: withZone(windowOf(w, scope)), signal })
-  return { models: arrays(data.models), task_categories: arrays(data.task_categories) }
+  return { models: arrays(data.models), task_categories: arrays(data.task_categories), depts: arrays(data.depts), users: arrays(data.users), api_keys: arrays(data.api_keys) }
 }
 
-/** The export's own query: the row dimensions (all six when absent), the three slicers and the keyword. */
+/** The export's own query: the row dimensions (all six when absent), the six slicers and the keyword. */
 export interface BusinessPivotExportQuery {
   dims?: BusinessPivotDim[]
   models?: string[]
   task_categories?: string[]
   days?: string[]
+  dept_ids?: string[]
+  user_ids?: string[]
+  api_key_ids?: string[]
   q?: string
 }
 
@@ -516,6 +545,9 @@ export async function getBusinessPivotExport(w: BusinessWindowParams, scope: Bus
   if (query.models?.length) params.models = query.models.join(',')
   if (query.task_categories?.length) params.task_categories = query.task_categories.join(',')
   if (query.days?.length) params.days = query.days.join(',')
+  if (query.dept_ids?.length) params.dept_ids = query.dept_ids.join(',')
+  if (query.user_ids?.length) params.user_ids = query.user_ids.join(',')
+  if (query.api_key_ids?.length) params.api_key_ids = query.api_key_ids.join(',')
   if (query.q?.trim()) params.q = query.q.trim()
   const response = await http.get<Blob>(`${base(scope)}/pivot/export`, { params: withZone(params), responseType: 'blob', signal })
   const filename = filenameOf(response.headers?.['content-disposition']) || fallbackFilename(scope, w)
