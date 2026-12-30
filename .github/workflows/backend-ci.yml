@@ -8,13 +8,74 @@ on:
 permissions:
   contents: read
 
+# GATEX-HOOK: cancel superseded runs on PRs only; a push to main always finishes.
+concurrency:
+  group: backend-ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  test:
+  # GATEX-HOOK: path filter + affected-test script self-tests; every other job keys off its outputs.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      backend: ${{ steps.filter.outputs.backend }}
+      backend_lint_full: ${{ steps.filter.outputs.backend_lint_full }}
+      frontend: ${{ steps.filter.outputs.frontend }}
+      deploy: ${{ steps.filter.outputs.deploy }}
+      k8s: ${{ steps.filter.outputs.k8s }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Self-test affected-test scripts
+        run: |
+          node scripts/gatex/list-integration-pkgs.mjs --self-test
+          node scripts/gatex/affected-go-pkgs.mjs --self-test
+      - name: Detect changed paths
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          # Pushes and a failing diff all run everything (safe fallback).
+          all=true
+          files=''
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            if files=$(git diff --name-only "$BASE_SHA...$HEAD_SHA"); then
+              all=false
+            else
+              echo "::warning::git diff failed, running every job"
+            fi
+          fi
+          check() {
+            if [ "$all" = "true" ] || printf '%s\n' "$files" | grep -Eq "$1"; then echo true; else echo false; fi
+          }
+          emit() { echo "$1=$2" >> "$GITHUB_OUTPUT"; }
+          emit backend "$(check '^(backend/|Makefile$|scripts/gatex/(list-integration-pkgs|affected-go-pkgs)\.mjs$|\.github/workflows/backend-ci\.yml$)')"
+          emit backend_lint_full "$(check '^(backend/\.golangci\.yml$|backend/go\.(mod|sum)$|\.github/workflows/backend-ci\.yml$)')"
+          emit frontend "$(check '^(frontend/|Makefile$|\.github/workflows/backend-ci\.yml$)')"
+          emit deploy "$(check '^(deploy/|\.github/workflows/backend-ci\.yml$)')"
+          emit k8s "$(check '^(deploy/k8s/|backend/migrations/|\.github/workflows/backend-ci\.yml$)')"
+
+  # GATEX-HOOK: split out of the former `test` job so it no longer runs on backend-only changes.
+  deploy-env:
+    needs: changes
+    if: needs.changes.outputs.deploy == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
       - name: Check Docker Compose simple mode environment
         run: /bin/sh deploy/tests/docker-compose-simple-mode-env-test.sh
+
+  # GATEX-HOOK: former `test` job, split into unit and integration so they run in parallel.
+  test-unit:
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
         with:
           go-version-file: backend/go.mod
@@ -27,11 +88,31 @@ jobs:
       - name: Unit tests
         working-directory: backend
         run: make test-unit
+
+  # GATEX-HOOK: only the packages with integration-tagged tests, so untagged tests are not compiled twice.
+  test-integration:
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: backend/go.mod
+          check-latest: false
+          cache: true
+          cache-dependency-path: backend/go.sum
+      - name: Verify Go version
+        run: |
+          go version | grep -q 'go1.27.5'
       - name: Integration tests
         working-directory: backend
-        run: make test-integration
+        run: make test-integration-scoped
 
+  # GATEX-HOOK: skipped unless frontend/ (or a shared build input) changed.
   frontend:
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -51,10 +132,15 @@ jobs:
       - name: Frontend typecheck and critical vitest
         run: make test-frontend
 
+  # GATEX-HOOK: skipped unless backend/ changed; PRs lint their diff, pushes and lint-config changes lint everything.
   golangci-lint:
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
       - uses: actions/setup-go@v6
         with:
           go-version-file: backend/go.mod
@@ -68,10 +154,13 @@ jobs:
         uses: golangci/golangci-lint-action@v9
         with:
           version: v2.14.0
-          args: --timeout=30m
+          args: ${{ github.event_name == 'pull_request' && needs.changes.outputs.backend_lint_full != 'true' && format('--timeout=30m --new-from-rev={0}', github.event.pull_request.base.sha) || '--timeout=30m' }}
           working-directory: backend
 
+  # GATEX-HOOK: skipped unless deploy/k8s/ or migrations changed.
   k8s-bundle-scripts:
+    needs: changes
+    if: needs.changes.outputs.k8s == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6

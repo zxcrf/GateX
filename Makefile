@@ -1,5 +1,10 @@
 .PHONY: build build-backend build-frontend test test-backend test-frontend test-frontend-critical
 .PHONY: build-console build-gatex-web test-gatex-web # GATEX-HOOK
+.PHONY: test-affected test-backend-affected test-frontend-affected test-gatex-web-affected # GATEX-HOOK
+
+# GATEX-HOOK: ref the *-affected targets diff against, and the changed-path list they share.
+BASE_REF ?= origin/main
+GATEX_CHANGED = { git diff --name-only "$(BASE_REF)...HEAD" 2>/dev/null; git diff --name-only; git diff --cached --name-only; git ls-files --others --exclude-standard; } | sort -u
 
 FRONTEND_CRITICAL_VITEST := \
 	src/i18n/__tests__/localeKeyCompleteness.spec.ts \
@@ -75,3 +80,35 @@ test-gatex-web:
 	@pnpm --dir gatex-web run lint:check
 	@pnpm --dir gatex-web run typecheck
 	@pnpm --dir gatex-web run test
+
+# GATEX-HOOK: fast local verification of what BASE_REF...HEAD plus workspace changes can break.
+test-affected: test-backend-affected test-frontend-affected test-gatex-web-affected
+
+# GATEX-HOOK: backend/ only; the affected-package logic lives in backend/Makefile.
+test-backend-affected:
+	@$(MAKE) -C backend test-affected BASE_REF="$(BASE_REF)"
+
+# GATEX-HOOK: frontend/ changes only; shared build inputs fall back to the full suite.
+test-frontend-affected:
+	@files="$$($(GATEX_CHANGED))"; \
+	if ! printf '%s\n' "$$files" | grep -q '^frontend/'; then echo "test-frontend-affected: no frontend changes since $(BASE_REF), skipping"; exit 0; fi; \
+	if printf '%s\n' "$$files" | grep -Eq '^frontend/(package\.json|pnpm-lock\.yaml|vite[^/]*\.config\.ts|tsconfig[^/]*)$$|^frontend/src/(router|i18n)/'; then \
+		echo "test-frontend-affected: high-fanout frontend change, running full test-frontend"; \
+		$(MAKE) test-frontend; \
+	else \
+		pnpm --dir frontend run typecheck; \
+		pnpm --dir frontend exec vitest run --changed "$(BASE_REF)" --passWithNoTests; \
+	fi
+
+# GATEX-HOOK: gatex-web/ changes only; shared build inputs fall back to the full suite.
+test-gatex-web-affected:
+	@files="$$($(GATEX_CHANGED))"; \
+	if ! printf '%s\n' "$$files" | grep -q '^gatex-web/'; then echo "test-gatex-web-affected: no gatex-web changes since $(BASE_REF), skipping"; exit 0; fi; \
+	if printf '%s\n' "$$files" | grep -Eq '^gatex-web/(package\.json|pnpm-lock\.yaml|vite[^/]*\.config\.ts|tsconfig[^/]*)$$|^gatex-web/src/router/'; then \
+		echo "test-gatex-web-affected: high-fanout gatex-web change, running full test-gatex-web"; \
+		$(MAKE) test-gatex-web; \
+	else \
+		test -d gatex-web/node_modules || pnpm --dir gatex-web install --frozen-lockfile; \
+		pnpm --dir gatex-web run typecheck; \
+		pnpm --dir gatex-web exec vitest run --changed "$(BASE_REF)" --passWithNoTests; \
+	fi

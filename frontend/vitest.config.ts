@@ -1,9 +1,20 @@
 import { defineConfig } from 'vitest/config'
 import { resolve } from 'path'
 import vue from '@vitejs/plugin-vue'
+import { readFileSync } from 'fs'
+
+// GATEX-HOOK: vitest's `--changed` dependency walk strips `?raw` and then parses that file as JS, which
+// fails on Markdown; loading .md as a module keeps the affected-test graph buildable.
+const mdAsModule = {
+  name: 'gatex-md-as-module',
+  enforce: 'pre' as const,
+  load(id: string) {
+    if (id.endsWith('.md')) return `export default ${JSON.stringify(readFileSync(id, 'utf8'))}`
+  }
+}
 
 export default defineConfig({
-  plugins: [vue()],
+  plugins: [mdAsModule, vue()],
   resolve: {
     alias: {
       '@': resolve(__dirname, 'src'),
