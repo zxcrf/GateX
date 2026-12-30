@@ -3,10 +3,13 @@
  * operational view of the gateway's usage — the totals and their 环比, the request shape, the model experience, the
  * organisation's activity, and one six-dimension tree pivot whatever the reader wants to look along. Two routes answer
  * the same shapes:
- *  - platform: GET /gatex/admin/dashboard/business/{summary,activity,pivot} (30 s cache, key prefix "biz:");
- *  - team: GET /gatex/team/teams/:id/usage/business/{summary,activity,pivot} (`subtree`: the team's own row only, or
- *    its subtree), the team administrator's teams, never an upstream administrator's usage.
+ *  - platform: GET /gatex/admin/dashboard/business/{summary,activity,pivot,facets} (30 s cache, key prefix "biz:");
+ *  - team: GET /gatex/team/teams/:id/usage/business/{summary,activity,pivot,facets} (`subtree`: the team's own row only,
+ *    or its subtree), the team administrator's teams, never an upstream administrator's usage.
  * Both pivots also answer .../pivot/export: a streamed .zip of every row of the window, never through the cache.
+ *
+ * The pivot takes three independent multi-select slicers (issue 200) — `models`, `task_categories`, `days` — beside its
+ * `dims` / `level` hierarchy; `facets` answers the options of the first two for the same window and scope.
  *
  * A window is a calendar month or week (from Monday) of the server's zone holding `date`, or a custom
  * [start_time, end_time). The server truncates a period still running at the snapshot: `effective_end`, `elapsed_days`
@@ -248,6 +251,12 @@ export interface BusinessPivotQuery {
   offset?: number
   /** ≤100 characters; the server filters its cached level by label, never re-scanning. */
   q?: string
+  /** The raw model names the tree is narrowed to; empty means every model. */
+  models?: string[]
+  /** The tasktag macro keys the tree is narrowed to (`unknown` / `unlabelled` included); empty means all. */
+  task_categories?: string[]
+  /** The natural days (`YYYY-MM-DD`) the tree is narrowed to; empty means the whole window. */
+  days?: string[]
 }
 
 /** The sums of the current parent filter: the whole scope of the level, not narrowed by limit, offset or q. */
@@ -391,7 +400,7 @@ const pivotOf = (r: BusinessPivotResult): BusinessPivotResult => ({
 /**
  * One level of the 6-dim tree pivot (`/business/pivot`): `query.dims` names the whole hierarchy, `query.level` the one
  * being read, and `query.filter` is the parent node's own `filter` passed back unchanged. `dims` and the parent filter's
- * fields go flat on the wire, as the server reads them.
+ * fields go flat on the wire, as the server reads them, and so do the three slicers (comma-joined, on every level).
  */
 export async function getBusinessPivot(w: BusinessWindowParams, scope: BusinessScope, query: BusinessPivotQuery, signal?: AbortSignal): Promise<BusinessPivotResult> {
   const params: Record<string, string | number> = { ...windowOf(w, scope) }
@@ -403,14 +412,30 @@ export async function getBusinessPivot(w: BusinessWindowParams, scope: BusinessS
   if (query.limit) params.limit = query.limit
   if (query.offset) params.offset = query.offset
   if (query.q) params.q = query.q.trim()
+  if (query.models?.length) params.models = query.models.join(',')
+  if (query.task_categories?.length) params.task_categories = query.task_categories.join(',')
+  if (query.days?.length) params.days = query.days.join(',')
   const { data } = await http.get<BusinessPivotResult>(`${base(scope)}/pivot`, { params: withZone(params), signal })
   return pivotOf(data)
 }
 
-/** The export's own query: the row dimensions (all six when absent), the optional day and the keyword. */
+/** The slicer options of a window and a scope (GET .../facets): already sorted, either one may be empty. */
+export interface BusinessFacets {
+  models: string[]
+  task_categories: string[]
+}
+
+export async function getBusinessFacets(w: BusinessWindowParams, scope: BusinessScope, signal?: AbortSignal): Promise<BusinessFacets> {
+  const { data } = await http.get<BusinessFacets>(`${base(scope)}/facets`, { params: withZone(windowOf(w, scope)), signal })
+  return { models: arrays(data.models), task_categories: arrays(data.task_categories) }
+}
+
+/** The export's own query: the row dimensions (all six when absent), the three slicers and the keyword. */
 export interface BusinessPivotExportQuery {
   dims?: BusinessPivotDim[]
-  day?: string
+  models?: string[]
+  task_categories?: string[]
+  days?: string[]
   q?: string
 }
 
@@ -422,7 +447,9 @@ export interface BusinessPivotExportQuery {
 export async function getBusinessPivotExport(w: BusinessWindowParams, scope: BusinessScope, query: BusinessPivotExportQuery = {}, signal?: AbortSignal): Promise<{ blob: Blob; filename: string }> {
   const params: Record<string, string | number> = { ...windowOf(w, scope) }
   if (query.dims?.length) params.dims = query.dims.join(',')
-  if (query.day) params.day = query.day
+  if (query.models?.length) params.models = query.models.join(',')
+  if (query.task_categories?.length) params.task_categories = query.task_categories.join(',')
+  if (query.days?.length) params.days = query.days.join(',')
   if (query.q?.trim()) params.q = query.q.trim()
   const response = await http.get<Blob>(`${base(scope)}/pivot/export`, { params: withZone(params), responseType: 'blob', signal })
   const filename = filenameOf(response.headers?.['content-disposition']) || fallbackFilename(scope, w)

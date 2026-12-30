@@ -23,8 +23,8 @@
       @team="update({ team: $event ?? ownTeam })"
       @subtree="update({ subtree: $event })"
       @preset="setPreset($event)"
-      @start="update({ period: 'custom', start: $event })"
-      @end="update({ period: 'custom', end: $event })"
+      @start="update({ period: 'custom', start: $event, days: [] })"
+      @end="update({ period: 'custom', end: $event, days: [] })"
       @refresh="refresh"
       @copy="copyBrief"
       @export="exportReport"
@@ -57,9 +57,11 @@
     <BoardPivotTree
       :window="window"
       :scope="scope"
-      :day="state.day"
+      :slicers="slicers"
+      :facets="facets.data"
+      :day-options="dayOptions"
       :cost-visible="costVisible"
-      @clear-day="update({ day: '' })"
+      @slicers="update({ models: $event.models, taskCategories: $event.taskCategories, days: $event.days })"
     />
 
     <BoardFooter
@@ -80,10 +82,12 @@ import { useRoute, useRouter } from 'vue-router'
 import {
   getBusinessActivity,
   getBusinessErrorSummary,
+  getBusinessFacets,
   getBusinessPivotExport,
   getBusinessSummary,
   type BusinessActivity,
   type BusinessErrorSummary,
+  type BusinessFacets,
   type BusinessSummary
 } from '@/api/businessBoard'
 import { useToast } from '@/components/base'
@@ -119,10 +123,11 @@ import BoardPivotTree from './parts/BoardPivotTree.vue'
 import BoardTrends from './parts/BoardTrends.vue'
 
 /**
- * 运营报表, the page itself: the address is the state (businessBoardState.ts), and every figure comes from one of three
+ * 运营报表, the page itself: the address is the state (businessBoardState.ts), and every figure comes from one of four
  * reads of the same window — summary (the totals, the request shape, the model experience, the adoption), activity (the
- * days and their DAU / TTFT / throughput) and, on the platform view only, the platform's error summary for the
- * availability line. The pivot reads its own levels and exports its own .zip.
+ * days and their DAU / TTFT / throughput), facets (the pivot's model and category options) and, on the platform view
+ * only, the platform's error summary for the availability line. The pivot reads its own levels and exports its own .zip;
+ * the three slicers of the address narrow it alone, never the figures of the window.
  *
  * Each read is its own panel (dashboard/panel.ts runPanel): it aborts the read it replaces (a new window never mixes two),
  * keeps what it read until a refresh (a switch back asks nothing), and a failure clears that panel alone (§6.3). The
@@ -158,15 +163,26 @@ const costVisible = computed(() => hasCost(summary.data?.totals, summary.data?.p
 const summary = reactive(loaded<BusinessSummary>())
 const activity = reactive(loaded<BusinessActivity>())
 const errors = reactive(loaded<BusinessErrorSummary>())
+/** The window's model names and task categories, the options of the pivot's two slicers (issue 200). */
+const facets = reactive(loaded<BusinessFacets>())
 /** Every read of the page, for the abort on unmount and the clearing of a window that cannot be asked. */
-const panels = (): Array<Loaded<unknown>> => [summary, activity, errors]
+const panels = (): Array<Loaded<unknown>> => [summary, activity, errors, facets]
 
 /** Answers kept until a refresh: a switch back to a window asks nothing (dashboard/panel.ts Memo). */
 const memo = {
   summary: new Map<string, BusinessSummary>(),
   activity: new Map<string, BusinessActivity>(),
-  errors: new Map<string, BusinessErrorSummary>()
+  errors: new Map<string, BusinessErrorSummary>(),
+  facets: new Map<string, BusinessFacets>()
 }
+
+/** The three slices as the address has them: what the pivot is narrowed by and what it writes back. */
+const slicers = computed(() => ({ models: state.value.models, taskCategories: state.value.taskCategories, days: state.value.days }))
+/**
+ * The pivot's 日期 options: the window's own days as the activity answered them, newest first. Empty until it has
+ * answered, so the panel offers nothing rather than a day the window does not have.
+ */
+const dayOptions = computed(() => (activity.data?.daily ?? []).map((d) => d.date).reverse())
 
 /** The window and the scope a read is of: what its answer is kept under. */
 const readKey = (): string => `${JSON.stringify(windowParams(state.value))}|${JSON.stringify(scopeOf(state.value))}`
@@ -182,6 +198,15 @@ async function loadSummary(): Promise<void> {
 async function loadActivity(): Promise<void> {
   if (!ready.value || issue.value || !scoped()) return
   await runPanel(activity, (s) => getBusinessActivity(window.value, scope.value, s), failed(), { cache: memo.activity, key: readKey() })
+}
+
+/**
+ * The slicer options of the same window and scope. Its own panel: a failure here leaves the pivot reading (it simply
+ * offers no model or category), never an empty pivot.
+ */
+async function loadFacets(): Promise<void> {
+  if (!ready.value || issue.value || !scoped()) return
+  await runPanel(facets, (s) => getBusinessFacets(window.value, scope.value, s), failed(), { cache: memo.facets, key: readKey() })
 }
 
 /**
@@ -214,6 +239,7 @@ function loadAll(): void {
   }
   void loadSummary().then(loadErrors)
   void loadActivity()
+  void loadFacets()
 }
 
 const retrySummary = async (): Promise<void> => {
@@ -223,7 +249,7 @@ const retrySummary = async (): Promise<void> => {
 const retryActivity = (): void => void loadActivity()
 const retryErrors = (): void => loadErrors()
 
-const busy = computed(() => [summary, activity, errors].some((p) => p.loading))
+const busy = computed(() => [summary, activity, errors, facets].some((p) => p.loading))
 /**
  * The window as the server reported it, for the dock: the days it covers (its end truncated at the snapshot while the
  * period runs), and whether it is a running or a complete one. Empty until the summary has answered.
@@ -269,9 +295,10 @@ function setPreset(next: BoardPreset): void {
   update(applyPreset(state.value, next, today.value))
 }
 
-/** A trend chart click names the day the pivot reads: clicking the same day again clears it. */
+/** A trend chart click toggles that day in the pivot's 日期 slice: the same day again takes it back out. */
 function onSelectDay(day: string): void {
-  update({ day: state.value.day === day ? '' : day })
+  const days = state.value.days
+  update({ days: days.includes(day) ? days.filter((d) => d !== day) : [...days, day] })
 }
 
 /** A new window, scope or period: every panel reads again (keeping what it had until its answer). */
@@ -283,6 +310,7 @@ function refresh(): void {
   memo.summary.clear()
   memo.activity.clear()
   memo.errors.clear()
+  memo.facets.clear()
   loadAll()
 }
 

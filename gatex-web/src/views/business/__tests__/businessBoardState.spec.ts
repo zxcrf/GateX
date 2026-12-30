@@ -1,10 +1,11 @@
 /**
- * 运营报表的纯函数层 (views/business/businessBoardState.ts): the address it lives in (the drilled `day` included), the
+ * 运营报表的纯函数层 (views/business/businessBoardState.ts): the address it lives in (its three pivot slicers included), the
  * request a period asks for, the 环比 wording of a running period, the availability without client errors, `null` shown
  * as `—`, the small formatters of the new metrics and the factual 速览. docs/gatex/design/business-token-board.md §8.2.
  *
  * #168 removed the masking of names (real names everywhere; only `masked_key` stays) and the three-ranking CSV: the
- * export is the server's streamed .zip, so nothing here writes a file any more.
+ * export is the server's streamed .zip, so nothing here writes a file any more. Issue 200 turned the clicked day into a
+ * `days` slicer beside `models` / `task_categories`.
  */
 import { describe, expect, it } from 'vitest'
 import type { BusinessActivity, BusinessSummary } from '@/api/businessBoard'
@@ -113,21 +114,57 @@ const OPTS = { platform: true, ownTeam: 7, today: '2026-10-03' }
 const NO_GUESS = ['平稳', '正常', '良好', '增长', '下降', '趋势', '重度', '建议', '业务价值', '等效', '预计', '可能', '说明业务']
 
 describe('运营报表 · 地址回放 (§8.2-10)', () => {
-  it('opens on 本月至今 of the platform with no drilled day, and the defaults write a short address', () => {
+  it('opens on 本月至今 of the platform with neither a sliced day nor a slicer, and the defaults write a short address', () => {
     const s = readBoardState({}, OPTS)
-    expect(s).toEqual({ scope: 'platform', team: 7, subtree: true, period: 'month', date: '2026-10-03', start: '2026-10-01', end: '2026-10-03', day: '' })
+    expect(s).toEqual({ scope: 'platform', team: 7, subtree: true, period: 'month', date: '2026-10-03', start: '2026-10-01', end: '2026-10-03', models: [], taskCategories: [], days: [] })
     expect(writeBoardState(s)).toEqual({ period: 'month', date: '2026-10-03' })
   })
 
-  it('reads back every field a refresh has to replay, the drilled day included', () => {
-    const q = { scope: 'team', team: '12', subtree: '0', period: 'custom', start: '2026-09-01', end: '2026-09-15', day: '2026-09-08' }
+  it('reads back every field a refresh has to replay, the three slices included', () => {
+    const q = { scope: 'team', team: '12', subtree: '0', period: 'custom', start: '2026-09-01', end: '2026-09-15', models: 'gpt-5,claude-sonnet', task_categories: 'writing,unknown', days: '2026-09-08,2026-09-09' }
     const s = readBoardState(q, OPTS)
-    expect(s).toMatchObject({ scope: 'team', team: 12, subtree: false, period: 'custom', start: '2026-09-01', end: '2026-09-15', day: '2026-09-08' })
+    expect(s).toMatchObject({
+      scope: 'team',
+      team: 12,
+      subtree: false,
+      period: 'custom',
+      start: '2026-09-01',
+      end: '2026-09-15',
+      models: ['gpt-5', 'claude-sonnet'],
+      taskCategories: ['writing', 'unknown'],
+      days: ['2026-09-08', '2026-09-09']
+    })
     // what the page writes is what a reload reads
     expect(readBoardState(writeBoardState(s), OPTS)).toEqual(s)
     // a team's subtree is on unless the address says off
-    expect(writeBoardState({ ...s, subtree: true })).toMatchObject({ scope: 'team', team: '12', period: 'custom', start: '2026-09-01', end: '2026-09-15', day: '2026-09-08' })
+    expect(writeBoardState({ ...s, subtree: true })).toMatchObject({ scope: 'team', team: '12', period: 'custom', start: '2026-09-01', end: '2026-09-15', days: '2026-09-08,2026-09-09' })
     expect(writeBoardState({ ...s, subtree: true })).not.toHaveProperty('subtree')
+  })
+
+  it('leaves an empty slice out of the address, and trims / dedupes what it reads back', () => {
+    const s = readBoardState({}, OPTS)
+    expect(writeBoardState({ ...s, models: [], taskCategories: [], days: [] })).not.toHaveProperty('models')
+    expect(writeBoardState({ ...s, models: [], taskCategories: [], days: [] })).not.toHaveProperty('task_categories')
+    expect(writeBoardState({ ...s, models: [], taskCategories: [], days: [] })).not.toHaveProperty('days')
+    expect(readBoardState({ models: ' gpt-5 , ,gpt-5,claude ', days: '2026-09-08,' }, OPTS)).toMatchObject({
+      models: ['gpt-5', 'claude'],
+      days: ['2026-09-08']
+    })
+  })
+
+  it('drops a malformed day instead of failing the whole read', () => {
+    // a hand-edited address narrows nothing: the other slices still replay
+    expect(readBoardState({ days: 'foo,2026-09-08,9/8' }, OPTS).days).toEqual(['2026-09-08'])
+    expect(readBoardState({ days: 'foo', models: 'm-a' }, OPTS)).toMatchObject({ days: [], models: ['m-a'] })
+  })
+
+  it('folds a legacy day of a shared link into days', () => {
+    // before the slicers (issue 200) a trend click wrote `day=YYYY-MM-DD`: the old link still replays
+    expect(readBoardState({ day: '2026-09-08' }, OPTS).days).toEqual(['2026-09-08'])
+    expect(readBoardState({ day: '2026-09-08', days: '2026-09-09' }, OPTS).days).toEqual(['2026-09-09', '2026-09-08'])
+    // and it is written back as a slice, never as day
+    expect(writeBoardState(readBoardState({ day: '2026-09-08' }, OPTS))).toMatchObject({ days: '2026-09-08' })
+    expect(writeBoardState(readBoardState({ day: '2026-09-08' }, OPTS))).not.toHaveProperty('day')
   })
 
   it('never puts a team administrator on the platform, and drops what it cannot read', () => {
@@ -136,7 +173,7 @@ describe('运营报表 · 地址回放 (§8.2-10)', () => {
       period: 'month',
       team: 7,
       date: '2026-10-03',
-      day: ''
+      days: []
     })
   })
 })
@@ -166,8 +203,10 @@ describe('运营报表 · 周期与窗口 (§3.1, §8.2-1)', () => {
     expect(presetOf({ ...base, period: 'week', date: '2026-09-20' }, OPTS.today)).toBeNull()
   })
 
-  it('a new period drops the drilled day: the click belonged to the old window', () => {
-    expect(applyPreset({ ...base, day: '2026-09-15' }, 'lastMonth', OPTS.today).day).toBe('')
+  it('a new period clears the sliced days and keeps the models and categories: those are the reader\'s own choice', () => {
+    const sliced = { ...base, models: ['gpt-5'], taskCategories: ['writing'], days: ['2026-09-15'] }
+    expect(applyPreset(sliced, 'lastMonth', OPTS.today)).toMatchObject({ days: [], models: ['gpt-5'], taskCategories: ['writing'] })
+    expect(applyPreset(sliced, 'custom', OPTS.today)).toMatchObject({ days: [], models: ['gpt-5'], taskCategories: ['writing'] })
   })
 
   it('asks for a calendar period by its day, and for a custom window as the half-open days it was picked as', () => {

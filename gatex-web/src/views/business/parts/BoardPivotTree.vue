@@ -2,7 +2,8 @@
   <!--
     多维运营透视 (issue 168): a 6-dim hierarchy read one level at a time (backend usage/business_pivot.go): every metric is a
     column, no column axis. The hierarchy, its order, the sort, the column view and the search live here; the page owns
-    the window, the scope and the day a trend chart was clicked on. Names are shown real (the key stays masked).
+    the window, the scope and the three slicers (issue 200: models / task categories / days) the tree is narrowed by.
+    Names are shown real (the key stays masked).
   -->
   <div data-test="board-pivot">
     <div class="flex flex-wrap items-center gap-x-3 gap-y-2 pb-2">
@@ -10,21 +11,30 @@
       <Segmented :model-value="currentPreset" :options="presetOptions" :label="t('businessBoard.pivot.presetLabel')" data-test="pivot-presets" @update:model-value="applyPreset" />
       <span class="text-caption text-fg-muted">{{ t('businessBoard.pivot.colsetLabel') }}</span>
       <Segmented :model-value="colSet" :options="colsetOptions" :label="t('businessBoard.pivot.colsetLabel')" data-test="pivot-colsets" @update:model-value="colSet = $event" />
+      <BoardSlicer
+        :label="t('businessBoard.pivot.slicer.model')"
+        :options="modelOptions"
+        :model-value="slicers.models"
+        :empty="t('businessBoard.pivot.slicer.empty')"
+        @update:model-value="setSlicer('models', $event)"
+      />
+      <BoardSlicer
+        :label="t('businessBoard.pivot.slicer.taskCategory')"
+        :options="taskOptions"
+        :model-value="slicers.taskCategories"
+        :empty="t('businessBoard.pivot.slicer.empty')"
+        @update:model-value="setSlicer('taskCategories', $event)"
+      />
+      <BoardSlicer
+        :label="t('businessBoard.pivot.slicer.day')"
+        :options="daySlicerOptions"
+        :model-value="slicers.days"
+        :empty="t('businessBoard.pivot.slicer.empty')"
+        @update:model-value="setSlicer('days', $event)"
+      />
+      <GxButton v-if="sliced" size="sm" variant="text" data-test="pivot-slicer-clear" @click="clearSlicers">{{ t('businessBoard.pivot.slicer.clearAll') }}</GxButton>
 
       <div class="ml-auto flex flex-wrap items-center gap-1">
-        <span v-if="day" class="inline-flex items-center gap-1 rounded bg-brand-50 px-1.5 py-0.5 text-caption text-brand-700" data-test="pivot-drill">
-          {{ t('businessBoard.pivot.drill', { day }) }}
-          <button
-            type="button"
-            class="text-brand-700 hover:text-brand-600"
-            :title="t('businessBoard.pivot.drillClear')"
-            :aria-label="t('businessBoard.pivot.drillClear')"
-            data-test="pivot-drill-clear"
-            @click="emit('clear-day')"
-          >
-            ×
-          </button>
-        </span>
         <div class="min-w-[220px] flex-1" data-test="pivot-search">
           <GxInput v-model="search" type="search" :placeholder="t('businessBoard.pivot.search')" />
         </div>
@@ -235,6 +245,7 @@ import { useI18n } from 'vue-i18n'
 import {
   getBusinessPivot,
   getBusinessPivotExport,
+  type BusinessFacets,
   type BusinessPivotDim,
   type BusinessPivotItem,
   type BusinessPivotOrder,
@@ -249,17 +260,28 @@ import { formatCompact, formatHitRate, formatMoney, formatNumber, Segmented } fr
 import { GxIcon } from '@/components/icons'
 import { downloadBlob } from '@/utils/exportFile'
 import { DASH, msText, tokenText, tpsText } from '../businessBoardState'
+import BoardSlicer from './BoardSlicer.vue'
+
+/** The three independent slicers of the tree: never part of the hierarchy, never restricted to the rows on screen. */
+interface PivotSlicers {
+  models: string[]
+  taskCategories: string[]
+  days: string[]
+}
 
 const props = defineProps<{
   window: BusinessWindowParams
   scope: BusinessScope
-  /** `YYYY-MM-DD` when a trend chart was clicked on that day; '' for the whole window. */
-  day: string
+  slicers: PivotSlicers
+  /** The window's model names and task categories; null while /facets has not answered (the panels then offer nothing). */
+  facets: BusinessFacets | null
+  /** The natural days of the window, newest first. */
+  dayOptions: string[]
   /** §3.8: the page decides once (both windows) whether the money column exists. */
   costVisible?: boolean
 }>()
 
-const emit = defineEmits<{ (e: 'clear-day'): void }>()
+const emit = defineEmits<{ (e: 'slicers', next: PivotSlicers): void }>()
 
 const { t, te } = useI18n()
 const toast = useToast()
@@ -332,16 +354,6 @@ const search = ref('')
 /** The keyword the current read answers (300 ms after the last keystroke). */
 const appliedQ = ref('')
 
-/**
- * The day a chart was clicked on is a filter parameter, and the server only accepts a filter field of a dimension in
- * `dims[0:level]` (business_pivot.go normalize), level 0 taking none. So the day is read as the first dimension and the
- * tree starts at level 1: its root rows are the user's own first dimension. The chips keep the user's dims untouched.
- */
-const effectiveDims = computed<BusinessPivotDim[]>(() => (props.day ? ['day', ...dims.value.filter((d) => d !== 'day')] : dims.value))
-const baseLevel = computed(() => (props.day ? 1 : 0))
-/** The dimension the root rows are of: `day` before any drill, the user's first dim while drilled. */
-const visibleRootDim = computed<BusinessPivotDim>(() => effectiveDims.value[baseLevel.value] ?? effectiveDims.value[0] ?? 'day')
-
 const dimLabel = (dim: BusinessPivotDim): string => t(`businessBoard.pivot.dim.${dim}`)
 /** The first column holds the whole hierarchy: say so, instead of naming only the root level. */
 const rowHeader = computed(() => dims.value.map(dimLabel).join(' / '))
@@ -349,6 +361,11 @@ const presetOptions = computed(() => PRESETS.map((p) => ({ value: p.key, label: 
 const currentPreset = computed(() => PRESETS.find((p) => p.dims.join(',') === dims.value.join(','))?.key ?? '')
 const addable = computed(() => ALL_DIMS.filter((d) => !dims.value.includes(d)))
 const colsetOptions = computed(() => (['all', 'usage', 'qoe'] as ColSet[]).map((v) => ({ value: v, label: t(`businessBoard.pivot.colset.${v}`) })))
+/** The slicer panels: the models and categories /facets answered, and the window's own days, newest first. */
+const modelOptions = computed(() => (props.facets?.models ?? []).map((m) => ({ value: m, label: m })))
+const taskOptions = computed(() => (props.facets?.task_categories ?? []).map((k) => ({ value: k, label: taskLabel(k) })))
+const daySlicerOptions = computed(() => props.dayOptions.map((d) => ({ value: d, label: d })))
+const sliced = computed(() => props.slicers.models.length + props.slicers.taskCategories.length + props.slicers.days.length > 0)
 
 const showCost = computed(() => props.costVisible ?? (root.result?.totals.cost ?? 0) > 0)
 const columns = computed<Col[]>(() => {
@@ -469,6 +486,9 @@ const applyPreset = (key: string): void => {
   const preset = PRESETS.find((p) => p.key === key)
   if (preset) dims.value = [...preset.dims]
 }
+/** A slicer is set: the tree reads the same hierarchy narrowed by it, on every level. */
+const setSlicer = (key: keyof PivotSlicers, next: string[]): void => emit('slicers', { ...props.slicers, [key]: next })
+const clearSlicers = (): void => emit('slicers', { models: [], taskCategories: [], days: [] })
 const addDim = (dim: BusinessPivotDim): void => {
   if (dims.value.length >= ALL_DIMS.length || dims.value.includes(dim)) return
   dims.value = [...dims.value, dim]
@@ -477,14 +497,8 @@ const removeDim = (i: number): void => {
   if (!removable(i)) return
   dims.value = dims.value.filter((_, j) => j !== i)
 }
-/**
- * 日期联动读的是第 1 层：只剩「日」时那天在第 0 层无法过滤（服务端不接受 level 0 的 filter），也没有可下钻的层，
- * 所以联动中不允许把层级删到只剩「日」。
- */
-const removable = (i: number): boolean => {
-  const left = dims.value.filter((_, j) => j !== i)
-  return left.length > 0 && !(props.day && left.length === 1 && left[0] === 'day')
-}
+/** The hierarchy keeps at least one level; every one of them is the reader's own. */
+const removable = (i: number): boolean => dims.value.filter((_, j) => j !== i).length > 0
 const move = (i: number, step: number): void => {
   const j = i + step
   if (j < 0 || j >= dims.value.length) return
@@ -540,19 +554,23 @@ const nodeOf = (item: BusinessPivotItem, level: number): PivotNode => ({
 })
 
 /**
- * The query of one level. `day` rides in the level-0 filter only: deeper levels carry it in their own parent filter,
- * and the dims are the effective ones (the day is the first dimension while drilled).
+ * The query of one level. `dims` is the reader's own hierarchy at every level, `filter` the parent node's own filter (a
+ * root read has none), and the three slicers ride along on every level: they are not dimensions, so they are never
+ * restricted to an ancestor.
  */
 function queryOf(level: number, filter: Record<string, string> | undefined, offset: number) {
   return {
-    dims: effectiveDims.value,
+    dims: dims.value,
     level,
-    filter: level === baseLevel.value && props.day ? { day: props.day } : filter,
+    filter,
     sort_by: sortBy.value,
     sort_order: sortOrder.value,
     limit: PAGE,
     offset: offset || undefined,
-    q: appliedQ.value || undefined
+    q: appliedQ.value || undefined,
+    models: props.slicers.models,
+    task_categories: props.slicers.taskCategories,
+    days: props.slicers.days
   }
 }
 
@@ -578,10 +596,10 @@ async function loadRoot(append = false): Promise<void> {
   }
   const mine = generation
   try {
-    const r = await getBusinessPivot(props.window, props.scope, queryOf(baseLevel.value, undefined, append ? nodes.value.length : 0), newSignal())
+    const r = await getBusinessPivot(props.window, props.scope, queryOf(0, undefined, append ? nodes.value.length : 0), newSignal())
     if (mine !== generation) return
     if (!append) root.result = r
-    nodes.value = append ? withItems(nodes.value, r.items, baseLevel.value) : r.items.map((i) => nodeOf(i, baseLevel.value))
+    nodes.value = append ? withItems(nodes.value, r.items, 0) : r.items.map((i) => nodeOf(i, 0))
     root.hasMore = r.has_more
     root.total = r.total_rows
     root.truncated = r.truncated
@@ -712,7 +730,7 @@ watch(search, () => {
 
 // The default order follows the first row dimension: a date level newest first, anything else its tokens.
 watch(
-  visibleRootDim,
+  () => dims.value[0],
   (dim) => {
     sortBy.value = dim === 'day' ? 'label' : 'total_tokens'
     sortOrder.value = 'desc'
@@ -720,8 +738,9 @@ watch(
   { immediate: true }
 )
 
+/** Every new question reads its root again: the hierarchy, the three slices, the column view, the sort and the keyword. */
 const readKey = computed(() =>
-  [effectiveDims.value.join(','), props.day, colSet.value, sortBy.value, sortOrder.value, appliedQ.value, JSON.stringify(props.window), JSON.stringify(props.scope)].join('|')
+  [dims.value.join(','), JSON.stringify(props.slicers), colSet.value, sortBy.value, sortOrder.value, appliedQ.value, JSON.stringify(props.window), JSON.stringify(props.scope)].join('|')
 )
 watch(readKey, () => void loadRoot(), { immediate: true })
 onBeforeUnmount(() => {
@@ -737,7 +756,9 @@ async function exportPivot(): Promise<void> {
   try {
     const { blob, filename } = await getBusinessPivotExport(props.window, props.scope, {
       dims: dims.value,
-      day: props.day || undefined,
+      models: props.slicers.models,
+      task_categories: props.slicers.taskCategories,
+      days: props.slicers.days,
       q: appliedQ.value || undefined
     })
     downloadBlob(filename, blob)

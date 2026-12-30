@@ -283,6 +283,7 @@ func (a *API) Register(r gin.IRouter) {
 	mgr.GET("/teams/:id/usage/business/activity", a.d.Heavy, a.teamBusinessActivity)
 	mgr.GET("/teams/:id/usage/business/pivot", a.d.Heavy, a.teamBusinessPivot)
 	mgr.GET("/teams/:id/usage/business/pivot/export", a.d.Heavy, a.teamBusinessPivotExport)
+	mgr.GET("/teams/:id/usage/business/facets", a.d.Heavy, a.teamBusinessFacets)
 	mgr.GET("/teams/:id/usage-records", a.d.Heavy, a.usageRecords)
 	mgr.GET("/teams/:id/usage-records/summary", a.d.Heavy, a.usageRecordsSummary)
 	mgr.GET("/usage-records/:id", a.usageRecord)
@@ -415,6 +416,7 @@ func (a *API) Register(r gin.IRouter) {
 	ad.GET("/dashboard/business/activity", a.d.Heavy, a.businessActivity)
 	ad.GET("/dashboard/business/pivot", a.d.Heavy, a.businessPivot)
 	ad.GET("/dashboard/business/pivot/export", a.d.Heavy, a.businessPivotExport)
+	ad.GET("/dashboard/business/facets", a.d.Heavy, a.businessFacets)
 	ad.GET("/dashboard/users/:user_id/performance", a.d.Heavy, a.userPerformance)
 	if a.d.Live != nil {
 		// Not Heavy: a few minutes of rows and a Redis read, polled by the pages.

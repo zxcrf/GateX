@@ -56,6 +56,8 @@ type BusinessPivotExportQuery struct {
 	// Dims is the flat row key, 1..MaxBusinessPivotDims distinct dimensions;
 	// empty takes the full six.
 	Dims []string
+	// Slicers narrow the dumped rows exactly as the pivot's do (#200).
+	businessPivotSlicers
 	// Day is a natural day (YYYY-MM-DD) in the window's zone, or "".
 	Day string
 	// Q filters the rows by their dimension labels (case-insensitive), or "".
@@ -88,6 +90,9 @@ func (q *BusinessPivotExportQuery) Normalize() error {
 		return ErrInvalidBusinessQuery
 	}
 	q.Dims = dims
+	if err := q.businessPivotSlicers.normalize(); err != nil {
+		return err
+	}
 	q.Day = strings.TrimSpace(q.Day)
 	if q.Day != "" {
 		if _, err := time.Parse("2006-01-02", q.Day); err != nil {
@@ -394,6 +399,8 @@ func businessExportDeptLabels(teams []businessTeam, root *businessTeam) (map[str
 
 // businessExportBilled reports whether the window carries any cost, so a
 // zero-billing deployment's CSV leaves the column out instead of printing zeros.
+// It is window-wide on purpose: the cost column is a property of the window, not
+// of the slice (#200), so a slicer never hides a priced window.
 func businessExportBilled(ctx context.Context, tx *sql.Tx, bs *businessScope, scopeUserIDs []int64, w BusinessWindow, day string, segs []businessSegment, useRollup bool) (bool, error) {
 	if useRollup {
 		a := &sqlArgs{}
@@ -460,7 +467,7 @@ func businessExportQuery(bs *businessScope, scopeUserIDs []int64, w BusinessWind
 	}
 
 	from := "\nFROM usage_logs ul"
-	if has(BusinessPivotDimTaskCategory) {
+	if has(BusinessPivotDimTaskCategory) || len(q.TaskCategories) > 0 {
 		from += businessPivotTaskJoin
 	}
 	if has(BusinessPivotDimDept) {
@@ -481,6 +488,7 @@ func businessExportQuery(bs *businessScope, scopeUserIDs []int64, w BusinessWind
 			conds = append(conds, `ul.created_at >= `+a.param(start)+` AND ul.created_at < `+a.param(end))
 		}
 	}
+	conds = businessPivotSlicerConds(conds, a, q.businessPivotSlicers, false, w)
 
 	groupBy := make([]string, 0, len(q.Dims))
 	for i := range q.Dims {
@@ -551,6 +559,7 @@ func businessExportQuerySrc(bs *businessScope, scopeUserIDs []int64, w BusinessW
 	if q.Day != "" {
 		conds = append(conds, `(src.bucket_ts::date)::text = `+a.param(q.Day))
 	}
+	conds = businessPivotSlicerConds(conds, a, q.businessPivotSlicers, true, w)
 
 	groupBy := make([]string, 0, len(q.Dims))
 	for i := range q.Dims {
@@ -748,6 +757,19 @@ func businessExportManifest(scope string, w BusinessWindow, q BusinessPivotExpor
 		w.Start.In(loc).Format(time.RFC3339), w.End.In(loc).Format(time.RFC3339),
 		w.effectiveEnd().In(loc).Format(time.RFC3339))
 	fmt.Fprintf(&b, "- dims: `%s`\n", strings.Join(q.Dims, ","))
+	var slicers []string
+	if len(q.Models) > 0 {
+		slicers = append(slicers, "models=`"+strings.Join(q.Models, ",")+"`")
+	}
+	if len(q.TaskCategories) > 0 {
+		slicers = append(slicers, "task_categories=`"+strings.Join(q.TaskCategories, ",")+"`")
+	}
+	if len(q.Days) > 0 {
+		slicers = append(slicers, "days=`"+strings.Join(q.Days, ",")+"`")
+	}
+	if len(slicers) > 0 {
+		fmt.Fprintf(&b, "- slicers: %s\n", strings.Join(slicers, "; "))
+	}
 	if q.Day != "" {
 		fmt.Fprintf(&b, "- day filter: `%s`\n", q.Day)
 	}

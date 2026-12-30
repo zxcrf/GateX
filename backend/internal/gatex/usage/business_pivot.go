@@ -71,6 +71,8 @@ const (
 	MaxBusinessPivotModelLen = 200
 	// MaxBusinessPivotTaskLen bounds the task category filter (a macro key).
 	MaxBusinessPivotTaskLen = 32
+	// MaxBusinessPivotSlicers bounds each of the three slicer lists (#200).
+	MaxBusinessPivotSlicers = 50
 
 	// businessPivotFallbackKey is the key of the bucket holding the usage no
 	// onboarded member row owns; it can never be a team path (no trailing
@@ -155,6 +157,73 @@ type BusinessPivotFilter struct {
 	Day string
 }
 
+// businessPivotSlicers narrows the scan whatever the row hierarchy is (#200): a
+// model can be sliced out even when `model` is not a dimension, which is the
+// whole point of keeping the three lists apart from Dims/Level/Filter. The pivot
+// and the export carry the same struct, so businessPivotSlicerConds builds the
+// WHERE once.
+type businessPivotSlicers struct {
+	// Models are raw usage_logs.model values.
+	Models []string
+	// TaskCategories are macro keys of tasktag.Taxonomy, or "unlabelled".
+	TaskCategories []string
+	// Days are natural days (YYYY-MM-DD) in the window's zone.
+	Days []string
+}
+
+// normalize trims, drops the empties, dedupes preserving order and validates
+// each list (ErrInvalidBusinessQuery). Normalizing twice changes nothing.
+func (s *businessPivotSlicers) normalize() error {
+	models, ok := normalizeBusinessSlicerValues(s.Models, func(v string) (string, bool) {
+		valid := utf8.ValidString(v) && !strings.ContainsRune(v, 0) &&
+			utf8.RuneCountInString(v) <= MaxBusinessPivotModelLen
+		return v, valid
+	})
+	if !ok {
+		return ErrInvalidBusinessQuery
+	}
+	tasks, ok := normalizeBusinessSlicerValues(s.TaskCategories, func(v string) (string, bool) {
+		v = strings.ToLower(v)
+		return v, utf8.RuneCountInString(v) <= MaxBusinessPivotTaskLen && businessPivotTaskMacros[v]
+	})
+	if !ok {
+		return ErrInvalidBusinessQuery
+	}
+	days, ok := normalizeBusinessSlicerValues(s.Days, func(v string) (string, bool) {
+		_, err := time.Parse("2006-01-02", v)
+		return v, err == nil
+	})
+	if !ok {
+		return ErrInvalidBusinessQuery
+	}
+	s.Models, s.TaskCategories, s.Days = models, tasks, days
+	return nil
+}
+
+// normalizeBusinessSlicerValues is the shared shape of one slicer list: the
+// empties dropped, the values normalized and validated by norm, the duplicates
+// removed in first-seen order, and at most MaxBusinessPivotSlicers kept.
+func normalizeBusinessSlicerValues(raw []string, norm func(string) (string, bool)) ([]string, bool) {
+	out := make([]string, 0, len(raw))
+	seen := make(map[string]bool, len(raw))
+	for _, entry := range raw {
+		v := strings.TrimSpace(entry)
+		if v == "" {
+			continue
+		}
+		v, ok := norm(v)
+		if !ok {
+			return nil, false
+		}
+		if seen[v] {
+			continue
+		}
+		seen[v] = true
+		out = append(out, v)
+	}
+	return out, len(out) <= MaxBusinessPivotSlicers
+}
+
 // BusinessPivotQuery is what the caller asks of one level of the tree.
 type BusinessPivotQuery struct {
 	// Dims is the row hierarchy, 1..MaxBusinessPivotDims distinct dimensions.
@@ -162,6 +231,9 @@ type BusinessPivotQuery struct {
 	// Level is the index of Dims being expanded, 0..len(Dims)-1.
 	Level  int
 	Filter BusinessPivotFilter
+	// Slicers narrow the scan whatever the hierarchy is, independently of Dims,
+	// Level and Filter (they are never restricted to the ancestors).
+	businessPivotSlicers
 	// SortBy is one of businessPivotKnownSorts; "" sorts the day level by date
 	// (newest first) and every other level by total tokens.
 	SortBy string
@@ -237,6 +309,9 @@ func (q *BusinessPivotQuery) normalize() error {
 		if _, err := time.Parse("2006-01-02", f.Day); err != nil {
 			return ErrInvalidBusinessQuery
 		}
+	}
+	if err := q.businessPivotSlicers.normalize(); err != nil {
+		return err
 	}
 	deptFilters := 0
 	if f.DeptID > 0 {
@@ -524,6 +599,7 @@ func businessPivotSource(ctx context.Context, tx *sql.Tx, bs *businessScope, w B
 			conds = append(conds, c)
 		}
 		conds = businessPivotSrcParentConds(conds, a, q.Filter, memberList, teams, root)
+		conds = businessPivotSlicerConds(conds, a, q.businessPivotSlicers, true, w)
 		return pivotSource{
 			with: with, from: "\nFROM src", where: businessWhere(conds...),
 			metrics: businessSrcMetricSumCols, keyExpr: businessSrcDimExpr,
@@ -537,6 +613,7 @@ func businessPivotSource(ctx context.Context, tx *sql.Tx, bs *businessScope, w B
 		conds = append(conds, c)
 	}
 	conds = businessPivotParentConds(conds, a, q.Filter, memberList, teams, root, w)
+	conds = businessPivotSlicerConds(conds, a, q.businessPivotSlicers, false, w)
 	return pivotSource{
 		from: "\nFROM usage_logs ul" + businessPivotJoin(q), where: businessWhere(conds...),
 		metrics:  businessMetricSumCols,
@@ -557,9 +634,9 @@ func businessPivotNeedsTeams(q BusinessPivotQuery) bool {
 }
 
 // businessPivotJoin is the task category's left join, or "" when neither the
-// expanded level nor a parent filter reads it.
+// expanded level, a parent filter nor a slicer reads it.
 func businessPivotJoin(q BusinessPivotQuery) string {
-	if q.Filter.TaskCategory != "" {
+	if q.Filter.TaskCategory != "" || len(q.TaskCategories) > 0 {
 		return businessPivotTaskJoin
 	}
 	for i := 0; i <= q.Level && i < len(q.Dims); i++ {
@@ -610,6 +687,50 @@ func businessPivotParentConds(conds []string, a *sqlArgs, f BusinessPivotFilter,
 			conds = append(conds, "FALSE")
 		} else {
 			conds = append(conds, `ul.created_at >= `+a.param(start)+` AND ul.created_at < `+a.param(end))
+		}
+	}
+	return conds
+}
+
+// businessPivotSlicerConds appends the slicer predicates (#200). They live in
+// the WHERE, so the level's totals, active_users, token_share and every deeper
+// level inherit them with no post-aggregation filtering. src picks the
+// pre-aggregated columns of the src CTE.
+func businessPivotSlicerConds(conds []string, a *sqlArgs, sl businessPivotSlicers, src bool, w BusinessWindow) []string {
+	if len(sl.Models) > 0 {
+		col := "ul.model"
+		if src {
+			col = "src.model"
+		}
+		conds = append(conds, col+` = ANY(`+a.param(pq.Array(sl.Models))+`::text[])`)
+	}
+	if len(sl.TaskCategories) > 0 {
+		col := businessPivotTaskKey // the raw row needs the task join
+		if src {
+			col = "src.task_macro"
+		}
+		conds = append(conds, col+` = ANY(`+a.param(pq.Array(sl.TaskCategories))+`::text[])`)
+	}
+	if len(sl.Days) > 0 {
+		if src {
+			// The bucket already is a local timestamp, so its date is the day.
+			conds = append(conds, `(src.bucket_ts::date)::text = ANY(`+a.param(pq.Array(sl.Days))+`::text[])`)
+		} else {
+			// The raw row has no local date column: the OR of the per-day window
+			// bounds, the same [day, day+1) the day filter uses.
+			spans := make([]string, 0, len(sl.Days))
+			for _, day := range sl.Days {
+				start, end := businessPivotDayBounds(day, w)
+				if !start.Before(end) {
+					continue
+				}
+				spans = append(spans, `(ul.created_at >= `+a.param(start)+` AND ul.created_at < `+a.param(end)+`)`)
+			}
+			if len(spans) == 0 {
+				conds = append(conds, "FALSE")
+			} else {
+				conds = append(conds, "("+strings.Join(spans, " OR ")+")")
+			}
 		}
 	}
 	return conds
