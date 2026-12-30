@@ -46,7 +46,7 @@
         <template #icon><GxIcon name="calendar" size="14px" /></template>
         <span class="max-w-[13rem] truncate">{{ pillShort }}</span>
       </GxButton>
-      <!-- 每小时更新 · HH:00 (#197): the window ends at the closed-hour watermark, not at "now". Compact so the
+      <!-- 每小时更新 · HH:00 (issue 197): the window ends at the closed-hour watermark, not at "now". Compact so the
            actions stay on the dock's single line at 1280; the full 截止至 MM-DD HH:00 is the tooltip. -->
       <span v-if="watermark" class="shrink-0 whitespace-nowrap text-caption text-fg-muted" :title="watermarkTitle" data-test="board-watermark">{{ watermark }}</span>
     </div>

@@ -30,7 +30,7 @@
       @export="exportReport"
     />
 
-    <!-- 首小时空窗 (#197): a running period whose first hour has no summary yet — a legal empty state, not a failure. -->
+    <!-- 首小时空窗 (issue 197): a running period whose first hour has no summary yet — a legal empty state, not a failure. -->
     <p v-if="emptyHour" class="rounded-lg border border-border bg-surface px-4 py-2 text-body text-fg-muted" data-test="board-empty-hour">
       {{ t('businessBoard.window.emptyHour') }}
     </p>
