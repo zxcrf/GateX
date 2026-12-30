@@ -50,7 +50,11 @@
       >
         <template #hint>
           <span class="block whitespace-nowrap">{{ t('businessBoard.kpi.tps') }} {{ tpsText(data.totals.output_tps) }}</span>
-          <span class="block whitespace-nowrap" data-test="kpi-experience-sla">{{ t('businessBoard.kpi.fastRate') }} {{ ratioText(data.totals.ttft_fast_rate) }} · {{ t('businessBoard.kpi.slowRate') }} {{ ratioText(data.totals.ttft_slow_rate) }}</span>
+          <!-- Two deliberate lines: the compact rates never need to wrap or clip the card; thresholds live in the title. -->
+          <span class="block" :title="t('businessBoard.kpi.slaTitle')" data-test="kpi-experience-sla">
+            <span class="block">{{ t('businessBoard.kpi.fastRateShort') }} {{ ratioText(data.totals.ttft_fast_rate) }}</span>
+            <span class="block">{{ t('businessBoard.kpi.slowRateShort') }} {{ ratioText(data.totals.ttft_slow_rate) }}</span>
+          </span>
           <span class="block whitespace-nowrap" data-test="kpi-experience-samples">{{ t('businessBoard.kpi.samples', { n: formatNumber(data.totals.ttft_samples) }) }}</span>
           <span v-if="experienceCompare.text" :class="['mt-1 block', experienceCompare.cls]" data-test="kpi-experience-compare">{{ experienceCompare.text }}</span>
           <span v-if="slaCompare.text" :class="['block', slaCompare.cls]" data-test="kpi-experience-sla-compare">{{ slaCompare.text }}</span>

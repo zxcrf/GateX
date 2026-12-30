@@ -135,7 +135,9 @@ func (m businessMetrics) ttftMs() *float64 {
 // ttftFastRate is the share of the TTFT samples that came within 1000 ms. It is
 // null without a sample, and also when the row group carries a sample count but
 // neither bucket counter: a slice written before gatex_0056 has not been
-// backfilled, and reading that as 0% would invent a regression.
+// backfilled, and reading that as 0% would invent a regression. A window whose
+// every sample happens to fall in (1000, 3000] therefore reads null too — the
+// same "unknown rather than 0%" choice, stated in #199's compatibility note.
 func (m businessMetrics) ttftFastRate() *float64 { return m.ttftBucketRate(m.ttftFast) }
 
 // ttftSlowRate is the share of the TTFT samples slower than 3000 ms, with the

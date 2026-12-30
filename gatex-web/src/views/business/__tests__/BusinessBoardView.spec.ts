@@ -340,8 +340,8 @@ describe('运营报表 · 5 格 KPI 与进行中周期 (§8.2-1)', () => {
     expect(text('[data-test=kpi-experience]')).toContain('较上月同期 -55 ms（更快）')
     // …and the fast/slow TTFT buckets with their 环比 in percentage points (a share moves in points, not percent)
     const sla = text('[data-test=kpi-experience-sla]')
-    expect(sla).toContain('快响应达标率 61.2%')
-    expect(sla).toContain('慢请求占比 4.1%')
+    expect(sla).toContain('快响应 61.2%')
+    expect(sla).toContain('慢请求 4.1%')
     expect(text('[data-test=kpi-experience-sla-compare]')).toContain('较上月同期 快响应 +3.2pt · 慢请求 -1.7pt')
 
     // 4) the organisation cell: penetration over the staffed members
@@ -574,8 +574,8 @@ describe('运营报表 · 整板无流量 (§6.3)', () => {
     await waitFor(() => !!$('[data-test=kpi-tokens]'))
     expect(text('[data-test=kpi-tokens]')).toContain('复用率 —')
     // No latency sample: the fast/slow line and its 环比 are `—`, never 0%.
-    expect(text('[data-test=kpi-experience-sla]')).toContain('快响应达标率 —')
-    expect(text('[data-test=kpi-experience-sla]')).toContain('慢请求占比 —')
+    expect(text('[data-test=kpi-experience-sla]')).toContain('快响应 —')
+    expect(text('[data-test=kpi-experience-sla]')).toContain('慢请求 —')
     expect(text('[data-test=kpi-experience-sla-compare]')).toContain('快响应 — · 慢请求 —')
     expect(text('[data-test=trend-tokens]')).toContain('当前范围与周期内暂无调用记录')
     expect(text('[data-test=pivot-zero-note]')).toContain('暂无调用记录')

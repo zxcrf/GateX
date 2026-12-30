@@ -94,6 +94,7 @@ export default {
     slowRate: '慢请求占比',
     fastRateShort: '快响应',
     slowRateShort: '慢请求',
+    slaTitle: '快响应 = 右删失 TTFT ≤ 1000 ms；慢请求 = 右删失 TTFT > 3000 ms；分母为该窗口全部延迟样本。',
     slaCompare: '{label} 快响应 {fast} · 慢请求 {slow}',
   },
 
