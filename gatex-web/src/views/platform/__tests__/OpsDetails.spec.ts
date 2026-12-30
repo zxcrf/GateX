@@ -483,20 +483,29 @@ describe('运维监控: 错误详情', () => {
     expect($('[data-test=ops-detail-usage]')).toBeNull()
   })
 
-  it('the detail has one status code (the server answers the upstream\'s when there is one); the upstream status shows only when it is a different number', async () => {
+  it('the detail tells the client status (what the gateway answered) from the upstream status; the upstream line is there only when one was recorded', async () => {
     await openDetail()
-    // the mock answers the same code twice: one "状态码", no "上游状态码"
-    expect($$('[data-test=ops-detail-meta] dt').map((d) => d.textContent)).not.toContain('上游状态码')
+    // the mock's first request: the client got 502, the upstream had answered 400
+    const labels = () => $$('[data-test=ops-detail-meta] dt').map((d) => d.textContent)
+    expect(labels()).toContain('客户端状态码')
+    expect(labels()).toContain('上游状态码')
+    const dd = (label: string) => $$('[data-test=ops-detail-meta] dt').find((d) => d.textContent === label)!.nextElementSibling!.textContent!.trim()
+    expect(dd('客户端状态码')).toBe('502')
+    expect(dd('上游状态码')).toBe('400')
+    // each upstream call behind it carries both
+    await waitFor(() => $$('[data-test=ops-related]').length === 1)
+    expect(text('[data-test=ops-related-upstream-status]')).toContain('上游')
+    expect(text('[data-test=ops-related-client-status]')).toContain('客户端')
     cleanup()
     cap.stop()
     await mount()
     click($('[data-test=ops-open-errors]'))
     await waitFor(() => errorRows().length === 5)
-    setMockFault({ method: 'GET', path: '/admin/ops/request-errors/:id', body: detailBody({ status_code: 502, upstream_status_code: 529 }), times: 1 })
+    setMockFault({ method: 'GET', path: '/admin/ops/request-errors/:id', body: detailBody({ status_code: 502, upstream_status_code: null }), times: 1 })
     click($$('[data-test=ops-error-open]')[0])
     await waitFor(() => !!$('[data-test=ops-detail-meta]'))
-    expect($$('[data-test=ops-detail-meta] dt').map((d) => d.textContent)).toContain('上游状态码')
-    expect(text('[data-test=ops-detail-meta]')).toContain('529')
+    expect(labels()).toContain('客户端状态码')
+    expect(labels()).not.toContain('上游状态码')
   })
 
   it('an upstream error: the account, and no upstream calls behind it', async () => {

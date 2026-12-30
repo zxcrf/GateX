@@ -333,8 +333,9 @@ export function setMockAuditLogs(rows: AuditLog[]): void {
  * `api_key_id` is the key the request came with (alice's two keys 7001 and 7002, bob's 7003; a request refused
  * before its key was known has none).
  */
-const ERROR_ROWS: Array<{ status_code: number; excluded: boolean; user_id: number; user_email: string; api_key_id: number | null }> = [
-  { status_code: 502, excluded: false, user_id: 1002, user_email: 'rd-alice@gatex.dev', api_key_id: 7001 },
+// status_code is what the client got; upstream_status_code what the upstream answered (the first: a 400 the gateway answered 502).
+const ERROR_ROWS: Array<{ status_code: number; upstream_status_code?: number; excluded: boolean; user_id: number; user_email: string; api_key_id: number | null }> = [
+  { status_code: 502, upstream_status_code: 400, excluded: false, user_id: 1002, user_email: 'rd-alice@gatex.dev', api_key_id: 7001 },
   { status_code: 502, excluded: false, user_id: 1004, user_email: 'platform-bob@gatex.dev', api_key_id: 7003 },
   { status_code: 429, excluded: true, user_id: 1002, user_email: 'rd-alice@gatex.dev', api_key_id: 7002 },
   { status_code: 502, excluded: false, user_id: 9001, user_email: 'legacy@upstream.invalid', api_key_id: null },
@@ -350,6 +351,7 @@ const requestErrors = (): Array<OpsRequestError & { excluded: boolean }> =>
     type: row.status_code === 429 ? 'rate_limit_error' : 'api_error',
     error_owner: 'provider',
     status_code: row.status_code,
+    upstream_status_code: row.upstream_status_code ?? row.status_code,
     platform: 'anthropic',
     model: 'claude-sonnet-4-5',
     request_id: `req-err-${60 - i}`,
@@ -378,6 +380,7 @@ const upstreamErrors = (): Array<OpsRequestError & { excluded: boolean }> =>
     type: r.status_code === 429 ? 'rate_limit_error' : 'upstream_error',
     error_owner: 'provider',
     status_code: r.status_code,
+    upstream_status_code: r.status_code >= 400 ? r.status_code : null,
     platform: r.platform,
     model: r.platform === 'openai' ? 'gpt-5' : 'claude-sonnet-4-5',
     request_id: r.request_id,
@@ -409,7 +412,7 @@ const withDetail = <T extends OpsRequestError>(row: T): T & OpsErrorDetail => ({
   requested_model: 'claude-sonnet-4-5',
   upstream_model: 'claude-sonnet-4-5-20250929',
   request_type: 2,
-  upstream_status_code: row.status_code,
+  upstream_status_code: row.upstream_status_code ?? row.status_code,
   upstream_error_message: row.message,
   upstream_error_detail: JSON.stringify({ type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } }),
   // As the real server writes it: a JSON text of the upstream events, each with its own body as a JSON text.
@@ -952,7 +955,18 @@ export function platformRoutes(ctx: PlatformCtx): Record<string, Handler> {
       const codes = [...new Set(all.map((e) => e.status_code))]
       const items = codes.map((status_code) => {
         const rows = all.filter((e) => e.status_code === status_code)
-        return { status_code, total: rows.length, sla: rows.filter((e) => !e.excluded).length, business_limited: rows.filter((e) => e.excluded).length }
+        // Grouped by what the client got, each group split by what the upstream answered (0: none recorded).
+        const upstream = [...new Set(rows.map((e) => e.upstream_status_code ?? 0))].map((upstream_status_code) => {
+          const sub = rows.filter((e) => (e.upstream_status_code ?? 0) === upstream_status_code)
+          return { upstream_status_code, total: sub.length, sla: sub.filter((e) => !e.excluded).length, business_limited: sub.filter((e) => e.excluded).length }
+        })
+        return {
+          status_code,
+          total: rows.length,
+          sla: rows.filter((e) => !e.excluded).length,
+          business_limited: rows.filter((e) => e.excluded).length,
+          upstream_status_codes: upstream.sort((a, b) => b.total - a.total || a.upstream_status_code - b.upstream_status_code)
+        }
       })
       return { total: all.length, items: items.sort((a, b) => b.total - a.total || a.status_code - b.status_code) }
     },

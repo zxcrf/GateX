@@ -170,6 +170,24 @@ func opsInsertErrorLogArgs(input *service.OpsInsertErrorLogInput) []any {
 	}
 }
 
+// opsErrorListStatusExpr is the status code an error list shows, sorts by and
+// filters on (status_codes). By default that is the client-visible status
+// (what the gateway answered), so the list agrees with 调用明细 and the error
+// trend. Only a list that opts into recovered upstream rows (provider health:
+// upstream/account_auth phases with IncludeRecoveredUpstream) uses the upstream
+// status first, because there the client status is a success (<400) and the
+// upstream status is the error being looked at.
+func opsErrorListStatusExpr(filter *service.OpsErrorLogFilter) string {
+	phaseFilter := ""
+	if filter != nil {
+		phaseFilter = strings.TrimSpace(strings.ToLower(filter.Phase))
+	}
+	if opsFilterIncludesRecoveredProviderRows(filter, phaseFilter) {
+		return "COALESCE(e.upstream_status_code, e.status_code, 0)"
+	}
+	return "COALESCE(e.status_code, 0)"
+}
+
 // opsErrorLogsOrderBy builds the ORDER BY clause from a whitelist, mirroring
 // usageLogOrderBy semantics. Unknown SortBy falls back to created_at; e.id is
 // always appended as tiebreaker for stable pagination.
@@ -186,10 +204,9 @@ func opsErrorLogsOrderBy(filter *service.OpsErrorLogFilter) string {
 	case "model":
 		column = "COALESCE(NULLIF(TRIM(e.requested_model), ''), e.model)"
 	case "status_code":
-		// 与展示列/过滤保持同义:列表展示 COALESCE(upstream_status_code, status_code, 0),
-		// status_code 过滤也用同一表达式,故排序必须一致——否则 recovered upstream 行
-		//（status_code<400 但展示上游 5xx）排序键与显示值/分页切分不符。
-		column = "COALESCE(e.upstream_status_code, e.status_code, 0)"
+		// 与展示列/status_codes 过滤同一表达式(opsErrorListStatusExpr),
+		// 否则排序键与显示值、分页切分不符。
+		column = opsErrorListStatusExpr(filter)
 	default:
 		column = "e.created_at"
 	}
@@ -240,7 +257,8 @@ SELECT
   COALESCE(e.error_owner, ''),
   COALESCE(e.error_source, ''),
   e.severity,
-  COALESCE(e.upstream_status_code, e.status_code, 0),
+  ` + opsErrorListStatusExpr(filter) + `,
+  e.upstream_status_code,
   COALESCE(e.platform, ''),
   COALESCE(e.model, ''),
   COALESCE(e.resolved, false),
@@ -288,6 +306,7 @@ LIMIT $` + itoa(len(args)+1) + ` OFFSET $` + itoa(len(args)+2)
 	for rows.Next() {
 		var item service.OpsErrorLog
 		var statusCode sql.NullInt64
+		var upstreamStatusCode sql.NullInt64
 		var clientIP sql.NullString
 		var userID sql.NullInt64
 		var apiKeyID sql.NullInt64
@@ -311,6 +330,7 @@ LIMIT $` + itoa(len(args)+1) + ` OFFSET $` + itoa(len(args)+2)
 			&item.Source,
 			&item.Severity,
 			&statusCode,
+			&upstreamStatusCode,
 			&item.Platform,
 			&item.Model,
 			&item.Resolved,
@@ -351,6 +371,10 @@ LIMIT $` + itoa(len(args)+1) + ` OFFSET $` + itoa(len(args)+2)
 		}
 		item.ResolvedByUserName = resolvedByName
 		item.StatusCode = int(statusCode.Int64)
+		if upstreamStatusCode.Valid {
+			v := int(upstreamStatusCode.Int64)
+			item.UpstreamStatusCode = &v
+		}
 		if clientIP.Valid {
 			s := clientIP.String
 			item.ClientIP = &s
@@ -411,7 +435,7 @@ SELECT
   COALESCE(e.error_owner, ''),
   COALESCE(e.error_source, ''),
   e.severity,
-  COALESCE(e.upstream_status_code, e.status_code, 0),
+  COALESCE(e.status_code, 0),
   COALESCE(e.platform, ''),
   COALESCE(e.model, ''),
   COALESCE(e.resolved, false),
@@ -976,14 +1000,16 @@ func buildOpsErrorLogsWhere(filter *service.OpsErrorLogFilter) (string, []any) {
 		// treat unknown as default 'errors'
 		clauses = append(clauses, "COALESCE(e.is_business_limited,false) = false")
 	}
+	// Same expression as the list's status column and its sort (opsErrorListStatusExpr).
+	statusExpr := opsErrorListStatusExpr(filter)
 	if len(filter.StatusCodes) > 0 {
 		args = append(args, pq.Array(filter.StatusCodes))
-		clauses = append(clauses, "COALESCE(e.upstream_status_code, e.status_code, 0) = ANY($"+itoa(len(args))+")")
+		clauses = append(clauses, statusExpr+" = ANY($"+itoa(len(args))+")")
 	} else if filter.StatusCodesOther {
 		// "Other" means: status codes not in the common list.
 		known := []int{400, 401, 403, 404, 409, 422, 429, 500, 502, 503, 504, 529}
 		args = append(args, pq.Array(known))
-		clauses = append(clauses, "NOT (COALESCE(e.upstream_status_code, e.status_code, 0) = ANY($"+itoa(len(args))+"))")
+		clauses = append(clauses, "NOT ("+statusExpr+" = ANY($"+itoa(len(args))+"))")
 	}
 	// Exact correlation keys (preferred for request↔upstream linkage).
 	if rid := strings.TrimSpace(filter.RequestID); rid != "" {

@@ -43,7 +43,9 @@
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <span class="text-body font-medium text-fg">#{{ i + 1 }} <span v-if="ev.type" class="ml-2 font-mono text-caption text-fg-muted">{{ ev.type }}</span></span>
                 <span class="flex items-center gap-2">
-                  <GxTag :tone="statusTone(ev.status_code)">{{ ev.status_code }}</GxTag>
+                  <!-- Each upstream call: what the upstream answered, and what the client got for the request. -->
+                  <GxTag v-if="ev.upstream_status_code" :tone="statusTone(ev.upstream_status_code)" :title="t('ops.detail.upstreamStatus')" data-test="ops-related-upstream-status">{{ t('ops.detail.upstreamShort') }} {{ ev.upstream_status_code }}</GxTag>
+                  <GxTag :tone="statusTone(ev.status_code)" :title="t('ops.detail.clientStatus')" data-test="ops-related-client-status">{{ t('ops.detail.clientShort') }} {{ ev.status_code }}</GxTag>
                   <GxButton size="sm" variant="link" :disabled="!upstreamPreview(ev)" data-test="ops-related-toggle" @click="toggle(ev.id)">{{ opened.has(ev.id) ? t('ops.detail.collapse') : t('ops.detail.expand') }}</GxButton>
                 </span>
               </div>
@@ -129,10 +131,9 @@ const meta = computed<KeyValueItem[]>(() => {
     { key: 'model', label: t('usage.col.model') },
     { key: 'inbound', label: t('ops.detail.inbound'), value: d.inbound_endpoint || '-' },
     { key: 'upstream_endpoint', label: t('ops.detail.upstreamEndpoint'), value: d.upstream_endpoint || '-' },
-    { key: 'status', label: t('usage.col.status') },
-    // The server answers the upstream's status as THE status when there is one (COALESCE(upstream_status_code, status_code)),
-    // so the two are normally the same number: the upstream status is a second line only when it is a different one.
-    ...(d.upstream_status_code && d.upstream_status_code !== d.status_code ? [{ key: 'upstream_status', label: t('ops.detail.upstreamStatus') }] : []),
+    // status_code is what the gateway answered the client; the upstream's own answer is a line of its own whenever one was recorded.
+    { key: 'status', label: t('ops.detail.clientStatus') },
+    ...(d.upstream_status_code ? [{ key: 'upstream_status', label: t('ops.detail.upstreamStatus') }] : []),
     { key: 'phase', label: t('ops.errors.phase'), value: `${d.phase || '-'}${d.type ? ` · ${d.type}` : ''}` },
     { key: 'owner', label: t('ops.errors.owner'), value: d.error_owner || '-' },
     { key: 'type', label: t('ops.detail.requestType'), value: requestType },
