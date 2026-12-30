@@ -36,7 +36,7 @@
       <p v-if="lastError" class="max-h-20 overflow-auto whitespace-pre-wrap break-all rounded border border-border bg-surface px-2 py-1 text-caption text-fg-muted" data-test="board-coverage-error">
         <span class="font-medium">{{ t('businessBoard.coverage.lastError') }}：</span>{{ lastError }}
       </p>
-      <RouterLink v-if="platform" to="/platform/jobs" class="inline-flex text-caption text-brand-600 hover:underline" data-test="board-coverage-jobs">
+      <RouterLink v-if="platform" to="/platform/jobs" class="gx-link inline-flex text-caption" data-test="board-coverage-jobs">
         {{ t('businessBoard.coverage.jobsLink') }}
       </RouterLink>
     </div>
