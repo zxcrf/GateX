@@ -519,6 +519,18 @@ export function setMockOpsRealtime(on: boolean): void {
   realtimeOn = on
 }
 
+/** A server that knows the dashboard's `model` (it echoes `filter_applied` and lists the models); off, an older one that ignores it. */
+let opsModelFilter = true
+export function setMockOpsModelFilter(on: boolean): void {
+  opsModelFilter = on
+}
+/** The models of the mock's window, most requests first. */
+const OPS_MODELS = [
+  { model: 'claude-sonnet-4-5', request_count: 820 },
+  { model: 'gpt-4o', request_count: 310 },
+  { model: 'gemini-2.5-pro', request_count: 70 }
+]
+
 /** The server's load is a raw ratio (66.666...), not a rounded number: the page rounds what it shows. */
 const LOAD = (used: number, max: number, waiting = 0) => ({ current_in_use: used, max_capacity: max, load_percentage: max > 0 ? (used / max) * 100 : 0, waiting_in_queue: waiting })
 
@@ -655,6 +667,7 @@ function availability(c: Req) {
 
 export function resetPlatformData(): void {
   realtimeOn = true
+  opsModelFilter = true
   serving = seedServing()
   alerts = seedAlerts()
   rules = seedRules()
@@ -696,7 +709,11 @@ function bucketAt(c: Req, count: number): (i: number) => string {
 }
 
 /** A platform or a group in the filter shows a share of the traffic (so a test can see the filter reach the numbers). */
-const scaleOf = (c: Req): number => (q(c).platform ? 0.5 : 1) * (q(c).group_id ? 0.4 : 1)
+const scaleOf = (c: Req): number => (q(c).platform ? 0.5 : 1) * (q(c).group_id ? 0.4 : 1) * (modelOf(c) ? 0.25 : 1)
+/** The model a dashboard read is narrowed to: none when the mock plays an older server. */
+const modelOf = (c: Req): string => (opsModelFilter ? String(q(c).model ?? '') : '')
+/** The echo of a model-filtered read (repository: service.FilterAppliedOf); nothing without a model. */
+const appliedOf = (c: Req) => (modelOf(c) ? { filter_applied: { platform: String(q(c).platform ?? '') || undefined, group_id: q(c).group_id ? Number(q(c).group_id) : undefined, model: modelOf(c), query_mode: 'raw' } } : {})
 
 let metricThresholds: Record<string, number | null> = {}
 const resetThresholds = () => {
@@ -711,9 +728,9 @@ function throughputTrend(c: Req, count: number, at: (i: number) => string) {
     points: Array.from({ length: count }, (_x, i) => ({ bucket_start: at(i), request_count: 20 + (i % 7), token_consumed: 90000, switch_count: i % 5 === 0 ? 1 : 0, qps: (0.3 + (i % 7) * 0.1) * k, tps: 1500 * k })),
     // The breakdown of the server (repository/ops_repo_trends.go): no filter, the platforms; a platform, its groups;
     // a group, nothing further to split.
-    by_platform: !q(c).platform && !q(c).group_id ? [{ platform: 'anthropic', request_count: 800, token_consumed: 3600000 }, { platform: 'openai', request_count: 400, token_consumed: 1800000 }] : [],
+    by_platform: !modelOf(c) && !q(c).platform && !q(c).group_id ? [{ platform: 'anthropic', request_count: 800, token_consumed: 3600000 }, { platform: 'openai', request_count: 400, token_consumed: 1800000 }] : [],
     top_groups:
-      q(c).platform && !q(c).group_id
+      !modelOf(c) && q(c).platform && !q(c).group_id
         ? [
             { group_id: 1, group_name: 'Claude 标准', request_count: 700, token_consumed: 3200000, platform: 'anthropic' },
             { group_id: 2, group_name: 'OpenAI 标准', request_count: 500, token_consumed: 2200000, platform: 'openai' }
@@ -918,6 +935,7 @@ export function platformRoutes(ctx: PlatformCtx): Record<string, Handler> {
           ]
         },
         throughput_trend: throughputTrend(c, count, at),
+        ...appliedOf(c),
         error_trend: {
           bucket: '1m',
           points: Array.from({ length: count }, (_x, i) => ({
@@ -936,7 +954,12 @@ export function platformRoutes(ctx: PlatformCtx): Record<string, Handler> {
     'GET /admin/ops/dashboard/throughput-trend': (c) => {
       ops(c)
       const count = pointsOf(c)
-      return throughputTrend(c, count, bucketAt(c, count))
+      return { ...throughputTrend(c, count, bucketAt(c, count)), ...appliedOf(c) }
+    },
+    'GET /admin/ops/dashboard/models': (c) => {
+      ops(c)
+      if (!opsModelFilter) ctx.fail(404, 'NOT_FOUND', 'not found')
+      return { models: OPS_MODELS }
     },
     'GET /admin/ops/settings/metric-thresholds': (c) => {
       ops(c)
@@ -944,7 +967,7 @@ export function platformRoutes(ctx: PlatformCtx): Record<string, Handler> {
     },
     'GET /admin/ops/dashboard/latency-histogram': (c) => {
       ops(c)
-      return { start_time: ago(60), end_time: ago(0), platform: String(q(c).platform ?? ''), group_id: q(c).group_id ? Number(q(c).group_id) : null, total_requests: Math.round(1200 * scaleOf(c)), buckets: [{ range: '0-100ms', count: 0 }, { range: '100-200ms', count: 46 }, { range: '200-500ms', count: 466 }, { range: '500-1000ms', count: 937 }, { range: '1000-2000ms', count: 1551 }, { range: '2000ms+', count: 1214 }] }
+      return { start_time: ago(60), end_time: ago(0), platform: String(q(c).platform ?? ''), group_id: q(c).group_id ? Number(q(c).group_id) : null, total_requests: Math.round(1200 * scaleOf(c)), buckets: [{ range: '0-100ms', count: 0 }, { range: '100-200ms', count: 46 }, { range: '200-500ms', count: 466 }, { range: '500-1000ms', count: 937 }, { range: '1000-2000ms', count: 1551 }, { range: '2000ms+', count: 1214 }], ...appliedOf(c) }
     },
     'GET /admin/ops/dashboard/error-distribution': (c) => {
       ops(c)

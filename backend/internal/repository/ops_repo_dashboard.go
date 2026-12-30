@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -32,6 +33,9 @@ func (r *opsRepository) GetDashboardOverview(ctx context.Context, filter *servic
 	if !mode.IsValid() {
 		mode = service.OpsQueryModeRaw
 	}
+	// The hourly pre-aggregated tables have no model dimension: a model filter must read the raw logs, or the
+	// answer would silently be the whole platform's.
+	mode = filter.EffectiveQueryMode(mode)
 
 	var overview *service.OpsDashboardOverview
 	var err error
@@ -1020,9 +1024,11 @@ func isQueryTimeoutErr(err error) bool {
 func buildUsageWhere(filter *service.OpsDashboardFilter, start, end time.Time, startIndex int) (join string, where string, args []any, nextIndex int) {
 	platform := ""
 	groupID := (*int64)(nil)
+	model := ""
 	if filter != nil {
 		platform = strings.TrimSpace(strings.ToLower(filter.Platform))
 		groupID = filter.GroupID
+		model = filter.ModelFilter()
 	}
 
 	idx := startIndex
@@ -1049,6 +1055,11 @@ func buildUsageWhere(filter *service.OpsDashboardFilter, start, end time.Time, s
 		clauses = append(clauses, fmt.Sprintf("COALESCE(NULLIF(g.platform,''), a.platform) = $%d", idx))
 		idx++
 	}
+	if model != "" {
+		args = append(args, model)
+		clauses = append(clauses, fmt.Sprintf("%s = $%d", opsUsageModelExpr, idx))
+		idx++
+	}
 
 	where = "WHERE " + strings.Join(clauses, " AND ")
 	return join, where, args, idx
@@ -1057,9 +1068,11 @@ func buildUsageWhere(filter *service.OpsDashboardFilter, start, end time.Time, s
 func buildErrorWhere(filter *service.OpsDashboardFilter, start, end time.Time, startIndex int) (where string, args []any, nextIndex int) {
 	platform := ""
 	groupID := (*int64)(nil)
+	model := ""
 	if filter != nil {
 		platform = strings.TrimSpace(strings.ToLower(filter.Platform))
 		groupID = filter.GroupID
+		model = filter.ModelFilter()
 	}
 
 	idx := startIndex
@@ -1085,10 +1098,22 @@ func buildErrorWhere(filter *service.OpsDashboardFilter, start, end time.Time, s
 		clauses = append(clauses, fmt.Sprintf("platform = $%d", idx))
 		idx++
 	}
+	if model != "" {
+		args = append(args, model)
+		clauses = append(clauses, fmt.Sprintf("%s = $%d", opsErrorModelExpr, idx))
+		idx++
+	}
 
 	where = "WHERE " + strings.Join(clauses, " AND ")
 	return where, args, idx
 }
+
+// opsUsageModelExpr is the model a usage row is filtered by on the ops dashboard: the same basis as the usage
+// endpoints (the model the caller asked for, the actual model when it named none).
+var opsUsageModelExpr = resolveModelDimensionExpressionWithAlias(usagestats.ModelSourceRequested, "ul")
+
+// opsErrorModelExpr is the model an ops_error_logs row is filtered by (the error lists' basis, see ops_repo.go).
+const opsErrorModelExpr = "COALESCE(requested_model, model, '')"
 
 func floatToIntPtr(v sql.NullFloat64) *int {
 	if !v.Valid {

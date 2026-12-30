@@ -5,7 +5,11 @@
  * Every endpoint answers 404 OPS_DISABLED while the upstream switch `ops_monitoring_enabled` is off.
  *
  * The windowed reads take the same filter: a `time_range` (5m..24h) or an explicit `start_time` / `end_time`
- * (ISO), and the optional `platform` and `group_id`.
+ * (ISO), and the optional `platform`, `group_id` and `model`.
+ *
+ * `model` (the model the caller asked for, the actual one when it named none) narrows the dashboard reads; the
+ * server then reads the raw logs and echoes what it applied in `filter_applied`. A server that does not know the
+ * parameter ignores it and sends no `filter_applied`: see modelFilterIgnored.
  */
 import { http } from './http'
 import type { PaginatedResponse } from './types'
@@ -20,7 +24,20 @@ export interface OpsQuery {
   end_time?: string
   platform?: string
   group_id?: number | null
+  model?: string
 }
+
+/** What a dashboard answer was computed with (only sent for a model-filtered read). */
+export interface OpsFilterApplied {
+  platform?: string
+  group_id?: number | null
+  model?: string
+  query_mode?: string
+}
+
+/** A model was asked for, and the answer does not say it was applied: the server ignored the parameter. */
+export const modelFilterIgnored = (model: string | undefined, answer: { filter_applied?: OpsFilterApplied | null } | null | undefined): boolean =>
+  !!model && !!answer && answer.filter_applied?.model !== model
 
 /** The query string of a filter: what is not set is left out (the server reads an empty value as invalid). */
 export function opsParams<T extends object>(p: T): Record<string, unknown> {
@@ -127,6 +144,7 @@ export interface OpsThroughputTrend {
   points: OpsThroughputPoint[] | null
   by_platform?: Array<{ platform: string; request_count: number; token_consumed: number }> | null
   top_groups?: Array<{ group_id: number; group_name: string; request_count: number; token_consumed: number }> | null
+  filter_applied?: OpsFilterApplied | null
 }
 
 export interface OpsErrorPoint {
@@ -145,11 +163,13 @@ export interface OpsSnapshot {
   overview: OpsOverview
   throughput_trend: OpsThroughputTrend
   error_trend: { bucket: string; points: OpsErrorPoint[] | null }
+  filter_applied?: OpsFilterApplied | null
 }
 
 export interface OpsLatencyHistogram {
   total_requests: number
   buckets: Array<{ range: string; count: number }> | null
+  filter_applied?: OpsFilterApplied | null
 }
 
 export interface OpsErrorDistribution {
@@ -363,6 +383,14 @@ export async function getOpsRealtime(window: OpsRealtimeWindow, f: Pick<OpsQuery
 
 export async function getOpsSnapshot(q: OpsQuery, signal?: AbortSignal): Promise<OpsSnapshot> {
   return (await http.get<OpsSnapshot>('/admin/ops/dashboard/snapshot-v2', { params: opsParams(q), signal })).data
+}
+
+/**
+ * GET /admin/ops/dashboard/models: the models with traffic (successes and errors) in the window, platform and group,
+ * most requests first: the options of the model filter. An older server without it answers 404: no options.
+ */
+export async function getOpsDashboardModels(q: Omit<OpsQuery, 'model'>, signal?: AbortSignal): Promise<Array<{ model: string; request_count: number }>> {
+  return (await http.get<{ models: Array<{ model: string; request_count: number }> | null }>('/admin/ops/dashboard/models', { params: opsParams(q), signal })).data.models ?? []
 }
 
 export async function getOpsThroughputTrend(q: OpsQuery, signal?: AbortSignal): Promise<OpsThroughputTrend> {

@@ -34,6 +34,9 @@ type OpsThroughputTrendResponse struct {
 	// - When platform is selected but group is not: returns top groups in that platform.
 	ByPlatform []*OpsThroughputPlatformBreakdownItem `json:"by_platform,omitempty"`
 	TopGroups  []*OpsThroughputGroupBreakdownItem    `json:"top_groups,omitempty"`
+
+	// FilterApplied is set only for a model-filtered answer (see OpsDashboardFilterApplied).
+	FilterApplied *OpsDashboardFilterApplied `json:"filter_applied,omitempty"`
 }
 
 type OpsErrorTrendPoint struct {
@@ -51,6 +54,9 @@ type OpsErrorTrendPoint struct {
 type OpsErrorTrendResponse struct {
 	Bucket string                `json:"bucket"`
 	Points []*OpsErrorTrendPoint `json:"points"`
+
+	// FilterApplied is set only for a model-filtered answer (see OpsDashboardFilterApplied).
+	FilterApplied *OpsDashboardFilterApplied `json:"filter_applied,omitempty"`
 }
 
 type OpsErrorDistributionItem struct {
@@ -63,4 +69,7 @@ type OpsErrorDistributionItem struct {
 type OpsErrorDistributionResponse struct {
 	Total int64                       `json:"total"`
 	Items []*OpsErrorDistributionItem `json:"items"`
+
+	// FilterApplied is set only for a model-filtered answer (see OpsDashboardFilterApplied).
+	FilterApplied *OpsDashboardFilterApplied `json:"filter_applied,omitempty"`
 }
