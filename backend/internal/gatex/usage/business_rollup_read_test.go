@@ -74,18 +74,35 @@ type rollupRead struct {
 	Activity *usage.BusinessActivityResult
 	Pivots   []*usage.BusinessPivotResult
 	CSV      []string
-	Stats    usage.BusinessPivotExportStats
+	// SlicedCSV is the same dump under a models slicer (#200).
+	SlicedCSV []string
+	Stats     usage.BusinessPivotExportStats
 }
 
-// pivotQueries cover all six dimensions plus a drilled level.
-var pivotQueries = []usage.BusinessPivotQuery{
-	{Dims: []string{"dept", "user"}},
-	{Dims: []string{"user", "model"}},
-	{Dims: []string{"api_key", "model"}},
-	{Dims: []string{"model", "task_category"}},
-	{Dims: []string{"task_category", "model"}},
-	{Dims: []string{"day", "dept"}},
-	{Dims: []string{"day", "model"}, Level: 1, Filter: usage.BusinessPivotFilter{Day: "2026-03-07"}},
+// pivotQueries cover all six dimensions, a drilled level and the slicers of
+// #200 — the last three narrow a level whose rows do not hold the sliced
+// dimension, so both read paths must answer them identically.
+var pivotQueries = pivotQueriesOf()
+
+func pivotQueriesOf() []usage.BusinessPivotQuery {
+	queries := []usage.BusinessPivotQuery{
+		{Dims: []string{"dept", "user"}},
+		{Dims: []string{"user", "model"}},
+		{Dims: []string{"api_key", "model"}},
+		{Dims: []string{"model", "task_category"}},
+		{Dims: []string{"task_category", "model"}},
+		{Dims: []string{"day", "dept"}},
+		{Dims: []string{"day", "model"}, Level: 1, Filter: usage.BusinessPivotFilter{Day: "2026-03-07"}},
+		// The slicers are promoted fields of an embedded struct, which a composite
+		// literal cannot name: they are set on the value instead.
+		{Dims: []string{"model", "day"}},
+		{Dims: []string{"day", "user"}},
+		{Dims: []string{"model"}},
+	}
+	queries[7].Models = []string{"m-a"}
+	queries[8].Days = []string{"2026-03-07", "2026-03-08"}
+	queries[9].TaskCategories = []string{"software"}
+	return queries
 }
 
 // readAll answers every interface of one window with the switch as configured.
@@ -101,13 +118,29 @@ func readAll(t *testing.T, e *env, w usage.BusinessWindow) rollupRead {
 		pivots = append(pivots, pivotRead(t, e, bizPlatform(), w, q))
 	}
 	files, stats := exportZip(t, e, bizPlatform(), w, usage.BusinessPivotExportQuery{})
+	return rollupRead{Summary: sum, Activity: act, Pivots: pivots, CSV: exportRows(t, files, stats), SlicedCSV: slicedRows(t, e, w), Stats: stats}
+}
+
+// exportRows is the CSV of an exported archive as one sortable string per row.
+func exportRows(t *testing.T, files map[string][]byte, stats usage.BusinessPivotExportStats) []string {
+	t.Helper()
 	rows, _, _ := exportCSV(t, files, stats.CSVName)
-	csv := make([]string, len(rows))
+	out := make([]string, len(rows))
 	for i, r := range rows {
-		csv[i] = strings.Join(r, "\x1f")
+		out[i] = strings.Join(r, "\x1f")
 	}
-	sort.Strings(csv)
-	return rollupRead{Summary: sum, Activity: act, Pivots: pivots, CSV: csv, Stats: stats}
+	sort.Strings(out)
+	return out
+}
+
+// slicedRows is the same dump narrowed to one model: the slice of #200 has to
+// reach the CSV identically through both read paths.
+func slicedRows(t *testing.T, e *env, w usage.BusinessWindow) []string {
+	t.Helper()
+	q := usage.BusinessPivotExportQuery{}
+	q.Models = []string{"m-a"}
+	files, stats := exportZip(t, e, bizPlatform(), w, q)
+	return exportRows(t, files, stats)
 }
 
 // requireSameRead asserts two reads are identical row by row.
@@ -121,6 +154,7 @@ func requireSameRead(t *testing.T, raw, got rollupRead) {
 	}
 	require.Equal(t, raw.Stats.Rows, got.Stats.Rows, "export row count")
 	require.Equal(t, raw.CSV, got.CSV, "export csv rows")
+	require.Equal(t, raw.SlicedCSV, got.SlicedCSV, "export csv rows of the sliced dump")
 }
 
 // seedRollupReport is the crafted dataset: two teams, four accounts (one with a
@@ -199,6 +233,36 @@ func count(t *testing.T, e *env, query string, args ...any) int64 {
 	var n int64
 	require.NoError(t, e.db.QueryRow(query, args...).Scan(&n))
 	return n
+}
+
+// TestBusinessFacetsFollowTheReadSource is the #200 candidate list under both
+// sources: with the rollup read off the slicer panels must still offer what the
+// raw table holds, because the pivot itself still reads that table then.
+func TestBusinessFacetsFollowTheReadSource(t *testing.T) {
+	e := newEnv(t)
+	seedRollupReport(t, e)
+	e.svc.SetNowForTest(func() time.Time { return bizPin })
+	sh := bizLocation(t)
+	w := bizWindow(sh, shanghaiMidnight(t, 2026, 3, 6), shanghaiMidnight(t, 2026, 3, 9))
+	ctx := context.Background()
+
+	// The raw source answers the raw table's own models and categories.
+	e.svc.SetUsageRollupEnabled(false)
+	raw, err := e.svc.BusinessFacets(ctx, bizPlatform(), w)
+	require.NoError(t, err)
+	require.Contains(t, raw.Models, "m-a")
+	require.Contains(t, raw.TaskCategories, "software")
+	require.NotContains(t, raw.Models, "", "an empty model is never a choice")
+
+	// Once the summaries exist, the same list comes from them — identical here.
+	e.bizBuildRollup(bizPin,
+		time.Date(2026, 3, 5, 16, 0, 0, 0, time.UTC), time.Date(2026, 3, 9, 5, 0, 0, 0, time.UTC),
+		shanghaiMidnight(t, 2026, 3, 6), shanghaiMidnight(t, 2026, 3, 9))
+	e.svc.SetUsageRollupEnabled(true)
+	rolled, err := e.svc.BusinessFacets(ctx, bizPlatform(), w)
+	require.NoError(t, err)
+	require.Equal(t, raw.Models, rolled.Models)
+	require.Equal(t, raw.TaskCategories, rolled.TaskCategories)
 }
 
 func TestBusinessRollupReadMatchesRaw(t *testing.T) {

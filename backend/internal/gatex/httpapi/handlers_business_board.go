@@ -280,6 +280,11 @@ func businessPivotQuery(c *gin.Context) (usage.BusinessPivotQuery, bool) {
 		SortBy:    strings.TrimSpace(c.Query("sort_by")),
 		SortOrder: strings.ToLower(strings.TrimSpace(c.Query("sort_order"))),
 	}
+	// The slicers (#200) are comma-joined lists like dims; the service drops the
+	// empties and validates every value.
+	q.Models = strings.Split(strings.TrimSpace(c.Query("models")), ",")
+	q.TaskCategories = strings.Split(strings.TrimSpace(c.Query("task_categories")), ",")
+	q.Days = strings.Split(strings.TrimSpace(c.Query("days")), ",")
 	if raw := strings.TrimSpace(c.Query("level")); raw != "" {
 		v, err := strconv.Atoi(raw)
 		if err != nil || v < 0 {
@@ -343,13 +348,14 @@ func businessPivotQuery(c *gin.Context) (usage.BusinessPivotQuery, bool) {
 }
 
 // businessPivotCacheExtra is everything the level's aggregation reads: the
-// hierarchy, the level and the parent filters. The request's own sort, keyword,
-// limit and offset are not part of it and shape the cached level.
+// hierarchy, the level, the parent filters and the slicers. The request's own
+// sort, keyword, limit and offset are not part of it and shape the cached level.
 func businessPivotCacheExtra(q usage.BusinessPivotQuery) []any {
 	f := q.Filter
 	return []any{
 		strings.Join(q.Dims, ","), q.Level,
 		f.DeptID, f.DeptSelf, f.DeptFallback, f.UserID, f.APIKeyID, f.APIKeyNone, f.Model, f.TaskCategory, f.Day,
+		strings.Join(q.Models, ","), strings.Join(q.TaskCategories, ","), strings.Join(q.Days, ","),
 	}
 }
 
@@ -427,6 +433,9 @@ func businessPivotExportQuery(c *gin.Context) (usage.BusinessPivotExportQuery, b
 	q := usage.BusinessPivotExportQuery{
 		Dims: strings.Split(strings.TrimSpace(c.Query("dims")), ","),
 	}
+	q.Models = strings.Split(strings.TrimSpace(c.Query("models")), ",")
+	q.TaskCategories = strings.Split(strings.TrimSpace(c.Query("task_categories")), ",")
+	q.Days = strings.Split(strings.TrimSpace(c.Query("days")), ",")
 	var ok bool
 	if q.Day, ok = queryText(c, "day", 10); !ok {
 		return q, false
@@ -451,6 +460,39 @@ func (a *API) businessPivotExportServe(c *gin.Context, sc usage.BusinessScope, w
 		_ = c.Error(fmt.Errorf("gatex httpapi: business pivot export: %w", err))
 		c.Abort()
 	}
+}
+
+// businessFacets is GET /admin/dashboard/business/facets: the models and task
+// categories the window holds, the candidates of the slicers (#200).
+func (a *API) businessFacets(c *gin.Context) {
+	w, ok := a.businessWindow(c)
+	if !ok {
+		return
+	}
+	a.dashboardServeTTL(c, businessCacheKey("facets", w), businessCacheTTL, func(ctx context.Context) (any, error) {
+		return a.d.Usage.BusinessFacets(ctx, usage.BusinessScope{Platform: true}, w)
+	})
+}
+
+// teamBusinessFacets is GET /team/teams/:id/usage/business/facets. The scope is
+// checked before the cache, exactly like teamBusinessPivot.
+func (a *API) teamBusinessFacets(c *gin.Context) {
+	sc, ok := teamBusinessScope(c)
+	if !ok {
+		return
+	}
+	w, ok := a.businessWindow(c)
+	if !ok {
+		return
+	}
+	if err := a.d.Usage.CheckBusinessScope(c.Request.Context(), sc); err != nil {
+		fail(c, err, nil)
+		return
+	}
+	key := businessCacheKey("team-facets", w, sc.TeamID, sc.Subtree, sc.Platform)
+	a.dashboardServeTTL(c, key, businessCacheTTL, func(ctx context.Context) (any, error) {
+		return a.d.Usage.BusinessFacets(ctx, sc, w)
+	})
 }
 
 // businessPivotExport is GET /admin/dashboard/business/pivot/export: the whole

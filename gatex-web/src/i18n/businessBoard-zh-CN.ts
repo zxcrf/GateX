@@ -196,8 +196,8 @@ export default {
     shareParentOf: '占上级「{parent}」{pct}',
     tokenUnit: 'tok/req',
     search: '搜索部门、实名用户、Key、模型或分类',
-    drill: '已按趋势图联动：{day}',
-    drillClear: '清除日期联动',
+    /** 三个独立多选筛选器（issue 200）：模型 / 业务分类 / 日期，与维度层级互不干扰。 */
+    slicer: { model: '模型', taskCategory: '业务分类', day: '日期', clear: '清除', clearAll: '清除筛选', empty: '当前窗口暂无可选项' },
     special: { fallback: '历史兜底', selfHint: '直属成员（团队根自身的用量）' },
     task: {
       software: '编程',

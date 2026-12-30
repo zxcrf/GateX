@@ -1,11 +1,11 @@
 /**
  * 运营报表 · 页面 (docs/gatex/design/business-token-board.md §8.2, issue #168): what the page asks, of whom, and what it
  * shows — 进行中周期的环比, 零计费收敛, 可用率的排除项与降级, 团队视图的诚实边界, 单面板失败隔离, 实名（不再脱敏、保留
- * Key 掩码）, 5 格 KPI 与三段趋势, 图表点击联动下钻, 服务端 .zip 导出, 地址回放.
+ * Key 掩码）, 5 格 KPI 与三段趋势, 趋势图点击即日期筛选 (issue 200), 服务端 .zip 导出, 地址回放.
  *
  * The reads are mocked (`@/api/businessBoard`): the page's contract is what it asks with (the window, the scope, the
- * drilled day) and what it draws of the answer. The sign-in and the teams of the scope still come from the mock backend
- * (loginAs), as the shell would serve them.
+ * sliced days / models / categories) and what it draws of the answer. The sign-in and the teams of the scope still come
+ * from the mock backend (loginAs), as the shell would serve them.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
@@ -19,7 +19,7 @@ import { $, $$, click, mountView, pickSegment, setInput, spyConsole, waitFor } f
 
 vi.setConfig({ testTimeout: 15000 })
 
-const api = vi.hoisted(() => ({ summary: vi.fn(), activity: vi.fn(), coverage: vi.fn(), pivot: vi.fn(), exportPivot: vi.fn() }))
+const api = vi.hoisted(() => ({ summary: vi.fn(), activity: vi.fn(), coverage: vi.fn(), facets: vi.fn(), pivot: vi.fn(), exportPivot: vi.fn() }))
 /** The platform error summary the data layer's wrapper asks (getBusinessErrorSummary: same window, `granularity=day`). */
 const errApi = vi.hoisted(() => ({ getErrorSummary: vi.fn() }))
 
@@ -30,6 +30,7 @@ vi.mock('@/api/businessBoard', async (importOriginal) => ({
   getBusinessSummary: api.summary,
   getBusinessActivity: api.activity,
   getBusinessCoverage: api.coverage,
+  getBusinessFacets: api.facets,
   getBusinessPivot: api.pivot,
   getBusinessPivotExport: api.exportPivot
 }))
@@ -291,6 +292,7 @@ beforeEach(() => {
   api.summary.mockResolvedValue(summaryOf())
   api.activity.mockResolvedValue(activityOf())
   api.coverage.mockResolvedValue(coverageOf())
+  api.facets.mockResolvedValue({ models: ['gpt-5', 'claude-sonnet'], task_categories: ['writing', 'unknown'] })
   api.pivot.mockImplementation(async (_w: unknown, _s: unknown, q: { level: number }) =>
     q.level === 0 ? pivotOf({ items: [DEPT_ITEM] }) : pivotOf({ level: q.level, dim: 'user', items: [USER_ITEM] })
   )
@@ -484,8 +486,8 @@ describe('运营报表 · 实名展示与 Key 掩码 (§8.2-7)', () => {
   })
 })
 
-describe('运营报表 · 图表点击联动下钻 (§168)', () => {
-  it('点击趋势图的日期点把 day 写回地址，透视按该日筛选（day 前置 + level 1），并显示联动标签', async () => {
+describe('运营报表 · 趋势图点击即日期筛选 (issue 200)', () => {
+  it('点击趋势图的一天把它加进 days（不是 day），透视带着 days 重读；同一天再点一次移除', async () => {
     const { router } = await mount()
     await waitFor(() => !!$('[data-test=trend-tokens] [data-test=chart-multi]'))
     await flushPromises()
@@ -493,31 +495,26 @@ describe('运营报表 · 图表点击联动下钻 (§168)', () => {
     const cols = $$('[data-test=trend-tokens] [data-test=chart-hover]')
     expect(cols.length).toBeGreaterThan(0)
     click(cols[0])
-    await flushPromises()
-    await waitFor(() => router.currentRoute.value.query.day === '2026-11-01')
+    await waitFor(() => router.currentRoute.value.query.days === '2026-11-01')
+    expect(router.currentRoute.value.query.day).toBeUndefined()
 
-    const drilled = api.pivot.mock.calls.map((c) => c[2] as { level: number; dims: string[]; filter?: Record<string, string> }).filter((q) => q.filter?.day === '2026-11-01')
-    expect(drilled.length).toBeGreaterThan(0)
-    const query = drilled[0]
-    // The backend only accepts `day` as a filter of an expanded dimension: the day is put first and level 1 is read.
-    expect(query.dims[0]).toBe('day')
-    expect(query.level).toBe(1)
+    // 层级没有被改动：趋势图的一天只是一个独立筛选，不再前置成 dims[0]
+    await waitFor(() => api.pivot.mock.calls.some((c) => ((c[2] as { days?: string[] }).days ?? []).includes('2026-11-01')))
+    const sliced = api.pivot.mock.calls.map((c) => c[2] as { level: number; dims: string[]; days?: string[] }).find((q) => q.days?.includes('2026-11-01'))!
+    expect(sliced.level).toBe(0)
+    expect(sliced.dims).toEqual(['day', 'dept', 'user', 'api_key', 'model', 'task_category'])
 
-    await waitFor(() => !!$('[data-test=pivot-drill]'))
-    expect(text('[data-test=pivot-drill]')).toContain('2026-11-01')
-
-    // × clears the drill (the address drops the day)
-    click($('[data-test=pivot-drill-clear]'))
-    await waitFor(() => router.currentRoute.value.query.day === undefined)
+    click($$('[data-test=trend-tokens] [data-test=chart-hover]')[0])
+    await waitFor(() => router.currentRoute.value.query.days === undefined)
   })
 
-  it('DAU 柱状图也可点击联动：同一个日期的点再点一次即清除', async () => {
+  it('DAU 柱状图也可点击联动：同一个日期的点再点一次即移除', async () => {
     const { router } = await mount()
     await waitFor(() => !!$$('[data-test=trend-dau] [data-test=chart-bar-slot-1]').length)
     click($$('[data-test=trend-dau] [data-test=chart-bar-slot-1]')[0])
-    await waitFor(() => router.currentRoute.value.query.day === '2026-11-02')
+    await waitFor(() => router.currentRoute.value.query.days === '2026-11-02')
     click($$('[data-test=trend-dau] [data-test=chart-bar-slot-1]')[0])
-    await waitFor(() => router.currentRoute.value.query.day === undefined)
+    await waitFor(() => router.currentRoute.value.query.days === undefined)
   })
 })
 
@@ -619,18 +616,63 @@ describe('运营报表 · 顶部单行工具条与窗口胶囊 (§155)', () => {
 })
 
 describe('运营报表 · 地址回放与统一格式化 (§8.2-10)', () => {
-  it('地址里的窗口、范围与联动日期都被重放，切换周期后又写回地址', async () => {
+  it('地址里的窗口、范围与筛选都被重放（旧的 day 折进 days），切换周期只清空 days', async () => {
     const { router } = await mount('/business-board?scope=platform&period=week&date=2026-11-05&day=2026-11-04')
     await waitFor(() => !!$('[data-test=board-pivot]'))
     expect(api.summary.mock.calls[0][0]).toEqual({ period: 'week', date: '2026-11-05' })
-    expect(api.pivot.mock.calls[0][2]).toMatchObject({ dims: ['day', 'dept', 'user', 'api_key', 'model', 'task_category'], level: 1, filter: { day: '2026-11-04' } })
+    // 旧链接写的 day 现在是一条 days 筛选，层级保持原样、从第 0 层读起
+    expect(api.pivot.mock.calls[0][2]).toMatchObject({ dims: ['day', 'dept', 'user', 'api_key', 'model', 'task_category'], level: 0, days: ['2026-11-04'] })
     expect(pressed('[data-test=board-period]')).toBe('')
 
     await pickSegment('board-period', '本月至今')
     await waitFor(() => router.currentRoute.value.query.period === 'month')
-    // a new period is a new question: the drilled day is dropped
-    expect(router.currentRoute.value.query.day).toBeUndefined()
+    // a new period is a new question: the sliced days are dropped, the models / categories would stay
+    expect(router.currentRoute.value.query.days).toBeUndefined()
     expect(router.currentRoute.value.query.date).toBeTruthy()
+  })
+})
+
+describe('运营报表 · 三个筛选器 (issue 200)', () => {
+  it('多选模型：透视请求带上 models，地址写回 models=…', async () => {
+    const { router } = await mount()
+    await waitFor(() => !!$('[data-test=board-pivot]'))
+    await flushPromises()
+    click($$('[data-test=pivot-slicer-trigger]').find((b) => b.getAttribute('data-slicer') === '模型'))
+    await flushPromises()
+    const option = $('[data-test=pivot-slicer-panel] [data-test=pivot-slicer-option][data-value="gpt-5"]') as HTMLInputElement
+    expect(option).not.toBeNull()
+    option.click()
+    await waitFor(() => router.currentRoute.value.query.models === 'gpt-5')
+    await waitFor(() => api.pivot.mock.calls.some((c) => ((c[2] as { models?: string[] }).models ?? []).includes('gpt-5')))
+    expect(router.currentRoute.value.query.task_categories).toBeUndefined()
+    expect(router.currentRoute.value.query.days).toBeUndefined()
+  })
+
+  it('facets 按同一个窗口与范围读取：平台视图一次，团队视图带团队', async () => {
+    await mount()
+    await waitFor(() => api.facets.mock.calls.length > 0)
+    expect(api.facets.mock.calls[0][0]).toEqual({ period: 'month', date: '2026-11-09' })
+    expect(api.facets.mock.calls[0][1]).toEqual({ platform: true })
+
+    cleanup()
+    vi.clearAllMocks()
+    api.summary.mockResolvedValue(summaryOf())
+    api.activity.mockResolvedValue(activityOf())
+    api.facets.mockResolvedValue({ models: [], task_categories: [] })
+    api.pivot.mockResolvedValue(pivotOf())
+    await mountView(BusinessBoardView, '/business-board', 'alice@gatex.dev', 0, '/business-board')
+    await waitFor(() => api.facets.mock.calls.length > 0)
+    expect(api.facets.mock.calls[0][1]).toEqual({ platform: false, teamId: 2, subtree: true })
+  })
+
+  it('facets 失败不清空透视：行照常有，面板只是没有可选项', async () => {
+    api.facets.mockRejectedValue({ status: 503 })
+    await mount()
+    await waitFor(() => !!$('[data-test=pivot-table]'))
+    expect(text('[data-test=board-pivot]')).toContain('平台组')
+    click($$('[data-test=pivot-slicer-trigger]')[0])
+    await flushPromises()
+    expect($('[data-test=pivot-slicer-empty]')).not.toBeNull()
   })
 })
 

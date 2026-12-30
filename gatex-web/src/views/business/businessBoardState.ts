@@ -1,6 +1,7 @@
 /**
  * The state of 运营报表 and what it computes (docs/gatex/design/business-token-board.md §3, §6, §8.2): the address it
- * lives in, the request a period asks for, the 环比 sentence of a running or a finished period, the availability that
+ * lives in and the three pivot slicers it carries (models / task categories / days, issue 200), the request a period asks
+ * for, the 环比 sentence of a running or a finished period, the availability that
  * leaves client errors out, the purely factual 速览 sentences and the small formatters of the new metrics (ISL / OSL,
  * TTFT, output throughput, price per million). No Vue here: the page's components call these plain functions, and they
  * are what the unit test checks.
@@ -29,9 +30,10 @@ export type BoardPreset = 'mtd' | 'lastMonth' | 'wtd' | 'custom'
 /**
  * The page as it lives in the address, so a reload or a shared link replays it:
  *   scope=platform|team  team=<id>  subtree=0  period=month|week|custom  date=YYYY-MM-DD
- *   start=YYYY-MM-DD  end=YYYY-MM-DD  day=YYYY-MM-DD
+ *   start=YYYY-MM-DD  end=YYYY-MM-DD  models=a,b  task_categories=x,y  days=YYYY-MM-DD,…
  * A custom window's `start` and `end` are DAYS, both included: the server reads the half-open `[start, end + 1 day)`.
- * `day` is the day a trend chart was clicked on: the pivot reads that day alone (§168 联动下钻).
+ * The three lists are the pivot's own slicers (issue 200), independent of its hierarchy and never restricted to the
+ * rows on screen; each is comma-joined and left out while empty.
  */
 export interface BoardState {
   scope: BoardScope
@@ -45,14 +47,28 @@ export interface BoardState {
   start: string
   /** The last day of a custom window, included. */
   end: string
-  /** The day the pivot is narrowed to by a trend click (`''`: the whole window). */
-  day: string
+  /** The raw model names the pivot is narrowed to (`[]`: every model). */
+  models: string[]
+  /** The tasktag macro keys the pivot is narrowed to (`[]`: every category). */
+  taskCategories: string[]
+  /** The days (`YYYY-MM-DD`) the pivot is narrowed to (`[]`: the whole window). */
+  days: string[]
 }
 
 type Query = Record<string, unknown>
 const DATE = /^\d{4}-\d{2}-\d{2}$/
 const first = (v: unknown): string => String(Array.isArray(v) ? (v[0] ?? '') : (v ?? '')).trim()
 const oneOf = <T extends string>(allowed: readonly T[], v: string, fallback: T): T => (allowed.includes(v as T) ? (v as T) : fallback)
+
+/** A comma-joined list of the address: trimmed, empty parts and duplicates dropped (a repeated key reads the same way). */
+function listOf(v: unknown): string[] {
+  const out: string[] = []
+  for (const part of (Array.isArray(v) ? v : [v]).flatMap((item) => String(item ?? '').split(','))) {
+    const value = part.trim()
+    if (value && !out.includes(value)) out.push(value)
+  }
+  return out
+}
 
 const DAY_MS = 86_400_000
 const parseDay = (day: string): number => Date.parse(`${day}T00:00:00Z`)
@@ -84,6 +100,10 @@ export function readBoardState(q: Query, opts: { platform: boolean; ownTeam: num
   const date = DATE.test(first(q.date)) ? first(q.date) : opts.today
   const start = DATE.test(first(q.start)) ? first(q.start) : firstOfMonth(opts.today)
   const end = DATE.test(first(q.end)) ? first(q.end) : opts.today
+  const dayList = listOf(q.days)
+  // A link shared before the slicers (issue 200) narrowed the pivot to the one day a trend chart was clicked on.
+  const legacyDay = DATE.test(first(q.day)) ? first(q.day) : ''
+  const days = legacyDay && !dayList.includes(legacyDay) ? [...dayList, legacyDay] : dayList
   return {
     scope,
     team,
@@ -92,7 +112,11 @@ export function readBoardState(q: Query, opts: { platform: boolean; ownTeam: num
     date,
     start,
     end,
-    day: DATE.test(first(q.day)) ? first(q.day) : ''
+    models: listOf(q.models),
+    taskCategories: listOf(q.task_categories),
+    // A malformed value is dropped like every other day parameter, so a
+    // hand-edited address narrows nothing instead of failing the whole read.
+    days: days.filter((d) => DATE.test(d))
   }
 }
 
@@ -111,14 +135,17 @@ export function writeBoardState(s: BoardState): Record<string, string> {
   } else {
     q.date = s.date
   }
-  if (s.day) q.day = s.day
+  if (s.models.length) q.models = s.models.join(',')
+  if (s.taskCategories.length) q.task_categories = s.taskCategories.join(',')
+  if (s.days.length) q.days = s.days.join(',')
   return q
 }
 
 /** The state a preset opens on: 本月至今 and 上月 are calendar months anchored on a day, 本周至今 a calendar week. */
 export function applyPreset(s: BoardState, preset: BoardPreset, today: string): BoardState {
-  // A new window is a new question: the day of a previous chart click would silently narrow it.
-  const base = { ...s, day: '' }
+  // A new window is a new question: the days of a previous chart click belong to the old one, while the models and the
+  // categories are the reader's own choice and follow them.
+  const base = { ...s, days: [] }
   if (preset === 'mtd') return { ...base, period: 'month', date: today }
   if (preset === 'lastMonth') return { ...base, period: 'month', date: firstOfPreviousMonth(today) }
   if (preset === 'wtd') return { ...base, period: 'week', date: today }

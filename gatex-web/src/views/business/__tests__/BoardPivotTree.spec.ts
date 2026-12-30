@@ -1,7 +1,7 @@
 /**
  * 多维运营透视 (#168): the 6-dim tree read one level at a time. What a preset / the chips / the sort / the column view
- * ask of the server, the two-row grouped header, the labels (real names, masked key), the day a trend chart was clicked
- * on (a filter of the level-0 read, so the tree starts at level 1), the in-level paging (offset = rows loaded), a level
+ * ask of the server, the two-row grouped header, the labels (real names, masked key), the three slicers of issue 200 (the
+ * models / task categories / days panels, which reach every level), the in-level paging (offset = rows loaded), a level
  * failing alone, and the server-side export.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -39,7 +39,9 @@ const WINDOW: BusinessWindow = {
 const SIX: BusinessPivotDim[] = ['day', 'dept', 'user', 'api_key', 'model', 'task_category']
 const PARAMS = { period: 'month' as const, date: '2026-12-29' }
 const SCOPE = { platform: true as const }
-const BASE_PROPS = { window: PARAMS, scope: SCOPE, day: '', costVisible: true }
+const NO_SLICER = { models: [] as string[], taskCategories: [] as string[], days: [] as string[] }
+const BASE_PROPS = { window: PARAMS, scope: SCOPE, slicers: NO_SLICER, facets: null, dayOptions: [] as string[], costVisible: true }
+const FACETS = { models: ['gpt-5', 'claude-sonnet'], task_categories: ['writing', 'unknown'] }
 
 const totals = (over: Partial<BusinessPivotTotals> = {}): BusinessPivotTotals => ({
   requests: 1000,
@@ -136,6 +138,9 @@ type Query = {
   limit?: number
   offset?: number
   q?: string
+  models?: string[]
+  task_categories?: string[]
+  days?: string[]
 }
 
 const calls = (): Query[] => api.getBusinessPivot.mock.calls.map((c) => c[2] as Query)
@@ -168,6 +173,18 @@ const heads = (): string[] =>
     return sub ? `${main} ${sub}` : main
   })
 const cells = (i: number): string[] => $$('[data-test=pivot-row]')[i] ? Array.from($$('[data-test=pivot-row]')[i].querySelectorAll('[data-test=pivot-cell]')).map((td) => td.textContent!.trim()) : []
+/** A slicer's trigger, by the label it shows (模型 / 业务分类 / 日期). */
+const slicerTrigger = (label: string): HTMLElement => {
+  const el = $$('[data-test=pivot-slicer-trigger]').find((b) => b.getAttribute('data-slicer') === label)
+  if (!el) throw new Error(`slicer ${label} not found`)
+  return el
+}
+/** One checkbox of the open panel. */
+const slicerOption = (value: string): HTMLInputElement => {
+  const el = $(`[data-test=pivot-slicer-panel] [data-test=pivot-slicer-option][data-value="${value}"]`)
+  if (!el) throw new Error(`option ${value} not found`)
+  return el as HTMLInputElement
+}
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -360,38 +377,86 @@ describe('多维运营透视 · 行的标签', () => {
   })
 })
 
-describe('多维运营透视 · 日期联动', () => {
-  it('点过趋势图的那天只作为第 0 层过滤，树从第 1 层读起，chips 仍是用户自己的维度', async () => {
-    mountTree({ day: '2026-12-29' })
+describe('多维运营透视 · 三个筛选器 (issue 200)', () => {
+  it('模型筛选在每一层都带上（根层与子层），且不改动层级', async () => {
+    answers({ 0: () => result({ items: [DAY] }), 1: () => result({ level: 1, dim: 'dept', items: [DEPT] }) })
+    mountTree({ slicers: { models: ['gpt-5'], taskCategories: [], days: [] } })
     await flushPromises()
-    expect(first()).toMatchObject({ dims: SIX, level: 1, filter: { day: '2026-12-29' }, sort_by: 'total_tokens' })
+    expect(first()).toMatchObject({ dims: SIX, level: 0, models: ['gpt-5'], task_categories: [], days: [] })
     expect($$('[data-test=pivot-dim-chip]').map((c) => c.getAttribute('data-dim'))).toEqual(SIX)
-    expect(text('[data-test=pivot-drill]')).toContain('已按趋势图联动：2026-12-29')
-
-    cleanup()
-    const wrapper = mountReal(BoardPivotTree, { props: { ...BASE_PROPS, day: '2026-12-29' } })
-    await flushPromises()
-    await wrapper.find('[data-test=pivot-drill-clear]').trigger('click')
-    expect(wrapper.emitted('clear-day')).toBeTruthy()
+    // 子层同样带着同一组筛选（不是只放在父层的 filter 里）
+    expect(calls()[1]).toMatchObject({ level: 1, filter: { day: '2026-12-29' }, models: ['gpt-5'] })
   })
 
-  it('日期联动时不能把层级删到只剩「日」：那一天在第 0 层无法过滤', async () => {
-    mountTree({ day: '2026-12-29' })
+  it('面板勾选后发出下一组选择，未选中时面板里的「清除」禁用', async () => {
+    const wrapper = mountReal(BoardPivotTree, { props: { ...BASE_PROPS, facets: FACETS, dayOptions: ['2026-12-29', '2026-12-28'] } })
     await flushPromises()
-    for (let i = 5; i > 1; i--) {
+    slicerTrigger('模型').click()
+    await flushPromises()
+    // 选项来自 facets
+    expect($$('[data-test=pivot-slicer-panel] [data-test=pivot-slicer-option]').map((i) => i.getAttribute('data-value'))).toEqual(['gpt-5', 'claude-sonnet'])
+    expect(($('[data-test=pivot-slicer-reset]') as HTMLButtonElement).disabled).toBe(true)
+    slicerOption('gpt-5').click()
+    await flushPromises()
+    expect(wrapper.emitted('slicers')!.at(-1)![0]).toEqual({ models: ['gpt-5'], taskCategories: [], days: [] })
+  })
+
+  it('业务分类的选项读 tasktag 的中文 macro，日期按页面给的顺序列出', async () => {
+    mountTree({ facets: FACETS, dayOptions: ['2026-12-29', '2026-12-28'] })
+    await flushPromises()
+    slicerTrigger('业务分类').click()
+    await flushPromises()
+    expect($$('[data-test=pivot-slicer-panel] [data-test=pivot-slicer-option]').map((i) => i.closest('label')!.textContent!.trim())).toEqual(['写作', '未识别'])
+
+    cleanup()
+    mountTree({ dayOptions: ['2026-12-29', '2026-12-28'] })
+    await flushPromises()
+    slicerTrigger('日期').click()
+    await flushPromises()
+    expect($$('[data-test=pivot-slicer-panel] [data-test=pivot-slicer-option]').map((i) => i.getAttribute('data-value'))).toEqual(['2026-12-29', '2026-12-28'])
+  })
+
+  it('早先的「趋势图联动 day」已经删除：没有 day 时根层仍是第 0 层、维度原样，且「日」可以删到只剩一层', async () => {
+    mountTree()
+    await flushPromises()
+    expect(first()).toMatchObject({ dims: SIX, level: 0, filter: undefined })
+    expect($('[data-test=pivot-drill]')).toBeNull()
+    for (let i = 5; i > 0; i--) {
       $$('[data-test=pivot-dim-chip]')[i].querySelector<HTMLElement>('[data-test=pivot-dim-remove]')!.click()
       await flushPromises()
     }
-    expect($$('[data-test=pivot-dim-chip]').map((c) => c.getAttribute('data-dim'))).toEqual(['day', 'dept'])
-    expect(($$('[data-test=pivot-dim-remove]')[1] as HTMLButtonElement).disabled).toBe(true)
-    expect(($$('[data-test=pivot-dim-remove]')[0] as HTMLButtonElement).disabled).toBe(false)
+    expect($$('[data-test=pivot-dim-chip]').map((c) => c.getAttribute('data-dim'))).toEqual(['day'])
+    expect(($('[data-test=pivot-dim-remove]') as HTMLButtonElement).disabled).toBe(true)
+    expect(lastRoot()).toMatchObject({ dims: ['day'], level: 0 })
   })
 
-  it('子层沿用节点自带的 filter（已含 day），不再重复拼接', async () => {
-    answers({ 1: () => result({ level: 1, dim: 'dept', items: [DEPT] }), 2: () => result({ level: 2, dim: 'user', items: [USER] }) })
-    mountTree({ day: '2026-12-29' })
+  it('工具栏的「清除筛选」把三项一起清空，没有筛选时不出现', async () => {
+    const wrapper = mountReal(BoardPivotTree, {
+      props: { ...BASE_PROPS, slicers: { models: ['gpt-5', 'claude-sonnet'], taskCategories: ['writing'], days: ['2026-12-29'] }, facets: FACETS, dayOptions: ['2026-12-29'] }
+    })
     await flushPromises()
-    expect(last()).toMatchObject({ level: 2, filter: { day: '2026-12-29', dept_id: '3' }, dims: SIX })
+    // 每个触发器自带选中计数
+    expect(slicerTrigger('模型').textContent).toContain('· 2')
+    expect(slicerTrigger('业务分类').textContent).toContain('· 1')
+    expect(slicerTrigger('日期').textContent).toContain('· 1')
+    ;($('[data-test=pivot-slicer-clear]') as HTMLElement).click()
+    await flushPromises()
+    expect(wrapper.emitted('slicers')!.at(-1)![0]).toEqual({ models: [], taskCategories: [], days: [] })
+    cleanup()
+    mountTree()
+    await flushPromises()
+    expect($('[data-test=pivot-slicer-clear]')).toBeNull()
+  })
+
+  it('子层沿用节点自带的 filter，不再重复拼接', async () => {
+    answers({ 0: () => result({ items: [DAY] }), 1: () => result({ level: 1, dim: 'dept', items: [DEPT] }), 2: () => result({ level: 2, dim: 'user', items: [USER] }) })
+    mountTree({ slicers: { models: ['gpt-5'], taskCategories: [], days: [] } })
+    await flushPromises()
+    // 展开根行下那一层，读第 2 层
+    const toggles = $$('[data-test=pivot-toggle]')
+    toggles[toggles.length - 1].click()
+    await flushPromises()
+    expect(last()).toMatchObject({ level: 2, filter: { day: '2026-12-29', dept_id: '3' }, dims: SIX, models: ['gpt-5'] })
   })
 })
 
@@ -553,20 +618,26 @@ describe('多维运营透视 · 某层失败与零计费', () => {
 })
 
 describe('多维运营透视 · 导出', () => {
-  it('导出把当前层级 / 日期 / 关键词交给服务端，取回的 zip 交给下载', async () => {
+  it('导出把当前层级 / 三个筛选 / 关键词交给服务端，取回的 zip 交给下载', async () => {
     const blob = new Blob(['zip'])
     api.getBusinessPivotExport.mockResolvedValue({ blob, filename: 'ops-report-platform-2026-12-01_2027-01-01.zip' })
-    mountTree()
+    mountTree({ slicers: { models: ['gpt-5'], taskCategories: ['writing'], days: ['2026-12-29'] } })
     await flushPromises()
     ;($('[data-test=pivot-export]') as HTMLElement).click()
     await flushPromises()
-    expect(api.getBusinessPivotExport).toHaveBeenCalledWith(PARAMS, SCOPE, { dims: SIX, day: undefined, q: undefined })
+    expect(api.getBusinessPivotExport).toHaveBeenCalledWith(PARAMS, SCOPE, {
+      dims: SIX,
+      models: ['gpt-5'],
+      task_categories: ['writing'],
+      days: ['2026-12-29'],
+      q: undefined
+    })
     expect(files.downloadBlob).toHaveBeenCalledWith('ops-report-platform-2026-12-01_2027-01-01.zip', blob)
   })
 
-  it('导出带上日期联动与关键词', async () => {
+  it('导出同样带上关键词；没有筛选时三项是空数组（不落到参数里）', async () => {
     api.getBusinessPivotExport.mockResolvedValue({ blob: new Blob(['zip']), filename: 'a.zip' })
-    mountTree({ day: '2026-12-29' })
+    mountTree()
     await flushPromises()
     const input = $('[data-test=pivot-search] input') as HTMLInputElement
     input.value = 'claude'
@@ -575,7 +646,7 @@ describe('多维运营透视 · 导出', () => {
     await flushPromises()
     ;($('[data-test=pivot-export]') as HTMLElement).click()
     await flushPromises()
-    expect(api.getBusinessPivotExport).toHaveBeenCalledWith(PARAMS, SCOPE, { dims: SIX, day: '2026-12-29', q: 'claude' })
+    expect(api.getBusinessPivotExport).toHaveBeenCalledWith(PARAMS, SCOPE, { dims: SIX, models: [], task_categories: [], days: [], q: 'claude' })
   })
 
   it('导出失败给出错误提示，不下载文件', async () => {
