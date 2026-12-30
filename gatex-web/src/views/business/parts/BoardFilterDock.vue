@@ -9,7 +9,7 @@
   -->
   <section class="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-border bg-surface px-3 py-2" data-test="board-filter">
     <template v-if="platform">
-      <Segmented :model-value="state.scope" :options="scopeOptions" :label="t('businessBoard.scope.label')" data-test="board-scope" @update:model-value="emit('scope', $event)" />
+      <Segmented size="md" :model-value="state.scope" :options="scopeOptions" :label="t('businessBoard.scope.label')" data-test="board-scope" @update:model-value="emit('scope', $event)" />
       <div v-if="state.scope === 'team'" class="w-44 max-w-full">
         <TeamPicker id="board-team" :model-value="state.team || null" :teams="teams" :aria-label="t('businessBoard.scope.team')" @update:model-value="emit('team', $event)" />
       </div>
@@ -43,15 +43,15 @@
         <input type="checkbox" class="gx-checkbox" :checked="state.mask" data-test="board-mask" @change="emit('mask', ($event.target as HTMLInputElement).checked)" />
         {{ state.mask ? t('businessBoard.mask.onShort') : t('businessBoard.mask.off') }}
       </label>
-      <GxButton size="sm" :loading="busy" data-test="board-refresh" @click="emit('refresh')">
+      <GxButton size="md" :loading="busy" data-test="board-refresh" @click="emit('refresh')">
         <template #icon><GxIcon name="refresh" /></template>
         {{ t('businessBoard.actions.refresh') }}
       </GxButton>
-      <GxButton size="sm" :title="t('businessBoard.actions.copyBrief')" data-test="board-copy" @click="emit('copy')">
+      <GxButton size="md" :title="t('businessBoard.actions.copyBrief')" data-test="board-copy" @click="emit('copy')">
         <template #icon><GxIcon name="copy" /></template>
         {{ t('businessBoard.actions.copyShort') }}
       </GxButton>
-      <GxButton size="sm" :disabled="!exportable" :title="t('businessBoard.actions.export')" data-test="board-export" @click="emit('export')">
+      <GxButton size="md" :disabled="!exportable" :title="t('businessBoard.actions.export')" data-test="board-export" @click="emit('export')">
         <template #icon><GxIcon name="download" /></template>
         {{ t('businessBoard.actions.exportShort') }}
       </GxButton>
