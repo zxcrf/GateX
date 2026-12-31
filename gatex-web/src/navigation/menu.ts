@@ -122,6 +122,7 @@ export const menu: MenuItem[] = [
       { key: 'p-system', labelKey: 'nav.platformSystem', descKey: 'navDesc.platformSystem', icon: 'serverNode', to: '/platform/system', roles: PLATFORM },
       // 后台任务与调度: the async job queue and its schedules, next to 系统状态 (not 资源队列, which is QoS).
       { key: 'p-jobs', labelKey: 'nav.jobs', descKey: 'navDesc.jobs', icon: 'calendarClock', to: '/platform/jobs', roles: PLATFORM },
+      { key: 'p-ops-agent', labelKey: 'nav.opsAgent', descKey: 'navDesc.opsAgent', icon: 'message2', to: '/platform/ops-agent', roles: PLATFORM },
       // Last in 系统, as in AIStack: the few upstream switches GateX needs now that the console is hidden.
       { key: 'p-settings', labelKey: 'nav.platformSettings', descKey: 'navDesc.platformSettings', icon: 'gear', to: '/platform/settings', roles: PLATFORM },
       // Carrying a Higress gateway's consumers over: its own page, next to the settings it belongs with. Only where the

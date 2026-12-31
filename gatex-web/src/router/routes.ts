@@ -321,6 +321,12 @@ export const routes: RouteRecordRaw[] = [
     meta: { titleKey: 'nav.jobs', descKey: 'navDesc.jobs', access: 'member', roles: PLATFORM_ROLES, layout: 'app' }
   },
   {
+    path: '/platform/ops-agent',
+    name: 'platform-ops-agent',
+    component: () => import('@/views/platform/OpsAgentView.vue'),
+    meta: { titleKey: 'nav.opsAgent', descKey: 'navDesc.opsAgent', access: 'member', roles: PLATFORM_ROLES, layout: 'app' }
+  },
+  {
     path: '/platform/system',
     name: 'platform-system',
     component: () => import('@/views/platform/SystemView.vue'),

@@ -147,6 +147,32 @@ export function clearMember(): void {
   remove(GATEX_MEMBER_KEY)
 }
 
+// ---- GateX ops agent (per-user remembered model/key selection) ----
+
+export interface OpsAgentSelection {
+  model: string
+  keyId: number | null
+}
+
+const OPS_AGENT_SELECTION_PREFIX = 'gatex:ops-agent:selection:'
+
+function opsAgentSelectionKey(ownerId: number | string): string {
+  return `${OPS_AGENT_SELECTION_PREFIX}${ownerId}`
+}
+
+export function getOpsAgentSelection(ownerId: number | string): OpsAgentSelection | null {
+  const raw = readJSON<unknown>(opsAgentSelectionKey(ownerId))
+  if (!raw || typeof raw !== 'object') return null
+  const v = raw as { model?: unknown; keyId?: unknown }
+  if (typeof v.model !== 'string') return null
+  const keyId = typeof v.keyId === 'number' && Number.isFinite(v.keyId) && v.keyId > 0 ? v.keyId : null
+  return { model: v.model, keyId }
+}
+
+export function setOpsAgentSelection(ownerId: number | string, selection: OpsAgentSelection): void {
+  set(opsAgentSelectionKey(ownerId), JSON.stringify(selection))
+}
+
 /** Clears all six keys. */
 export function clearAll(): void {
   clearUpstreamSession()
