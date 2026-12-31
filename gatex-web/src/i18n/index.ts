@@ -8,6 +8,7 @@ import higress from './higress-zh-CN'
 import jobs from './jobs-zh-CN'
 import limitsView from './limitsView-zh-CN'
 import modelGrants from './modelGrants-zh-CN'
+import opsAgent from './opsAgent-zh-CN'
 import pivot from './pivot-zh-CN'
 import qos, { qosApiErrors } from './qos-zh-CN'
 import routing from './routing-zh-CN'
@@ -36,7 +37,8 @@ export const i18n = createI18n({
       higress,
       jobs,
       limitsView,
-      finops
+      finops,
+      opsAgent
     }
   }
 })

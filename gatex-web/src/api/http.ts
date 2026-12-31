@@ -22,6 +22,8 @@ declare module 'axios' {
     skipAuthHandling?: boolean
     /** A 423 ADMIN_COMPLIANCE_ACK_REQUIRED only fails this request (background reads); no navigation to the confirmation page. */
     skipComplianceRedirect?: boolean
+    /** The endpoint answers raw JSON, not the {code,message,data} envelope (e.g. the embedded AgentKit). */
+    rawResponse?: boolean
     /** Internal: request already replayed once after a 503 GATEX_RETRY. */
     _gatexRetried?: boolean
     /** Internal: client timestamp when this request attempt was dispatched. */
@@ -237,6 +239,7 @@ async function handleUpstream401(original: InternalAxiosRequestConfig): Promise<
 http.interceptors.response.use(
   (response: AxiosResponse) => {
     recordServerClock(response.headers, { startedAt: response.config?._startedAt })
+    if (response.config?.rawResponse) return response
     const body = response.data as ApiResponse<unknown>
     // A 200 that is not the {code,message,data} envelope (e.g. an HTML fallback page) is an error.
     if (!body || typeof body !== 'object' || !('code' in body)) {
@@ -287,6 +290,8 @@ http.interceptors.response.use(
           return handleUpstream401(config)
         }
       }
+
+      if (config?.rawResponse) return Promise.reject(error)
 
       const retryAfter = parseRetryAfterSeconds(error.response.headers)
 

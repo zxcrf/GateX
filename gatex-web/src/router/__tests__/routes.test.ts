@@ -32,6 +32,13 @@ describe('routes', () => {
     expect(JSON.stringify(menu)).not.toContain('/platform/portal-menus')
   })
 
+  it('registers the platform ops agent as the platform administrator\'s page', () => {
+    const route = routes.find((r) => r.path === '/platform/ops-agent')
+    expect(route?.name).toBe('platform-ops-agent')
+    expect(route?.meta).toMatchObject({ titleKey: 'nav.opsAgent', access: 'member', roles: ['platform_admin'], layout: 'app' })
+    expect(route?.component).toBeTypeOf('function')
+  })
+
   it('registers /_showcase only in dev builds', () => {
     expect(routes.some((r) => r.path === '/_showcase')).toBe(import.meta.env.DEV)
   })

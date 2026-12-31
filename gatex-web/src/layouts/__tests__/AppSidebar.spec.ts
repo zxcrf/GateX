@@ -78,7 +78,7 @@ describe('AppSidebar menu per role (v1-plan section 2)', () => {
       '模型广场', '模型体验', '模型供应商', '模型管理', '资源队列', '调度策略', '限流策略',
       '调用明细', '用量透视', '账单 & 充值', '套餐订购', 'FinOps',
       '团队管理', '模型授权',
-      '用户管理', '公告管理', '审计日志', '用量审计', '系统状态', '后台任务与调度', '系统设置'
+      '用户管理', '公告管理', '审计日志', '用量审计', '系统状态', '后台任务与调度', '运维智能体', '系统设置'
     ])
     const href = (label: string) => $$('nav a').find((a) => a.textContent!.trim() === label)!.getAttribute('href')
     expect(href('仪表盘')).toBe('/platform/dashboard')
@@ -100,6 +100,7 @@ describe('AppSidebar menu per role (v1-plan section 2)', () => {
     expect(href('用户管理')).toBe('/platform/users')
     expect(href('系统状态')).toBe('/platform/system')
     expect(href('后台任务与调度')).toBe('/platform/jobs')
+    expect(href('运维智能体')).toBe('/platform/ops-agent')
     expect(href('系统设置')).toBe('/platform/settings')
     expect($$('nav a').some((a) => a.getAttribute('href')!.startsWith('/console'))).toBe(false)
     expect($$('[data-test=external-mark]')).toHaveLength(0)
@@ -111,7 +112,7 @@ describe('AppSidebar menu per role (v1-plan section 2)', () => {
     const { answered } = await open('admin@gatex.dev', 0, '/dashboard', () => setMockFlags({ model_plaza_enabled: false, ops_monitoring_enabled: false }))
     await answered()
     await settled()
-    expect(labels()).toHaveLength(25)
+    expect(labels()).toHaveLength(26)
     expect(labels()).toEqual(expect.arrayContaining(['运维监控', '模型广场', '模型体验', '模型管理', '系统设置']))
   })
 })
@@ -343,7 +344,7 @@ describe('AppSidebar menu injection', () => {
       '模型端点', '数据集', 'Tokenizer', '压测任务', '测试方案', '测试报告',
       'GPU 利用率', '运维看板', '集群', '节点', 'GPU',
       '团队管理', '模型授权',
-      '用户管理', '公告管理', '审计日志', '用量审计', '系统状态', '后台任务与调度', '系统设置', '算力配置', 'Higress 迁移'
+      '用户管理', '公告管理', '审计日志', '用量审计', '系统状态', '后台任务与调度', '运维智能体', '系统设置', '算力配置', 'Higress 迁移'
     ])
     expect($$('nav a').every((a) => a.getAttribute('href')!.startsWith('/app/'))).toBe(true)
     expect($('nav a[href="/app/aistack/admin/model-library"]')).not.toBeNull()

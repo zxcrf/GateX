@@ -47,7 +47,8 @@ describe('visibleMenu (docs/gatex/v1-plan.md section 2)', () => {
 
   it('the 系统 section holds the native pages, 后台任务与调度 after 系统状态, 系统设置 last (where AIStack has it)', () => {
     const system = visibleMenu(menu, ['platform_admin']).find((s) => s.key === 'system')!.children!
-    expect(system.map((c) => c.key)).toEqual(['p-people', 'p-announcements', 'p-audit', 'p-usage-audit', 'p-system', 'p-jobs', 'p-settings'])
+    expect(system.map((c) => c.key)).toEqual(['p-people', 'p-announcements', 'p-audit', 'p-usage-audit', 'p-system', 'p-jobs', 'p-ops-agent', 'p-settings'])
+    expect(system.find((c) => c.key === 'p-ops-agent')).toMatchObject({ to: '/platform/ops-agent', labelKey: 'nav.opsAgent', roles: ['platform_admin'] })
     expect(system.find((c) => c.key === 'p-usage-audit')).toMatchObject({ to: '/platform/usage-audit', labelKey: 'nav.usageAudit', roles: ['platform_admin'] })
     expect(system.every((c) => typeof c.to === 'string' && c.to.startsWith('/platform/'))).toBe(true)
     expect(system.find((c) => c.key === 'p-settings')).toMatchObject({ to: '/platform/settings', labelKey: 'nav.platformSettings', roles: ['platform_admin'] })
@@ -55,6 +56,7 @@ describe('visibleMenu (docs/gatex/v1-plan.md section 2)', () => {
       expect(keys(role)).not.toEqual(expect.arrayContaining(['p-announcements']))
       expect(keys(role)).not.toContain('p-audit')
       expect(keys(role)).not.toContain('p-usage-audit')
+      expect(keys(role)).not.toContain('p-ops-agent')
       expect(keys(role)).not.toContain('p-settings')
     }
   })
