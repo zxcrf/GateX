@@ -568,11 +568,11 @@ func (s *Service) handleChatResume(w http.ResponseWriter, r *http.Request) {
 	if sessionID == "" {
 		sessionID = strings.TrimSpace(peek.ID)
 	}
-	modelCode := strings.TrimSpace(r.Header.Get(HeaderModel))
+	modelCode := firstNonEmpty(r.Header.Get(HeaderModel), peek.pageModel())
 	if modelCode == "" {
 		modelCode = s.checkpointModel(r.Context(), peek.Checkpoint)
 	}
-	keyID := headerID(r, HeaderKeyID)
+	keyID := firstID(headerID(r, HeaderKeyID), peek.pageKeyID())
 	if choice, ok := s.sess.get(sessionChoiceKey(actor, sessionID)); ok {
 		if modelCode == "" {
 			modelCode = choice.model

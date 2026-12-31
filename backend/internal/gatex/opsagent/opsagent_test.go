@@ -708,6 +708,54 @@ func TestHITLResumeAcrossModels(t *testing.T) {
 	require.Equal(t, "m2", gw.Last().Model, "resume runs on the explicitly selected model")
 }
 
+// Resume selection priority: header > pageContext > checkpoint meta > session memory.
+func TestHITLResumeSelectionPriority(t *testing.T) {
+	gw := &fakeGateway{}
+	keys := map[int64][]service.APIKey{1: {
+		testKey(11, 1, "sk-key-one-11111111111111111111", 10, "gatex-public"),
+		testKey(12, 1, "sk-key-two-22222222222222222222", 11, "gatex-public-sub"),
+	}}
+	_, engine, _ := newTestService(t, gw, nil, keys, func(c *opsagent.Config) {
+		c.ApprovalMode = string(agentkit.ApprovalModeStrict)
+	})
+
+	resumeWith := func(sessionID, checkpointID, interruptID string, pageContext map[string]any, headerModel string) *httptest.ResponseRecorder {
+		t.Helper()
+		payload := resumePayload(sessionID, checkpointID, interruptID)
+		if pageContext != nil {
+			payload["pageContext"] = pageContext
+		}
+		req := httptest.NewRequest(http.MethodPost, opsagent.MountPrefix+"/api/chat/resume", bytes.NewReader(mustJSON(t, payload)))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer jwt-platform")
+		if headerModel != "" {
+			req.Header.Set(opsagent.HeaderModel, headerModel)
+		}
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, req)
+		return w
+	}
+
+	// The checkpoint was written by m1 with key 11; pageContext names m2 with key 12,
+	// which must win over both the checkpoint meta and the session memory.
+	require.Equal(t, http.StatusOK, doJSON(t, engine, http.MethodPost, opsagent.MountPrefix+"/api/chat", "jwt-platform",
+		chatPayload("sess-priority-a", "m1", 11, "write note.txt")).Code)
+	checkpointID, interruptID := pendingInterruptOf(t, engine, "sess-priority-a")
+	w := resumeWith("sess-priority-a", checkpointID, interruptID, map[string]any{"model": "m2", "api_key_id": 12}, "")
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), "Write completed cleanly.")
+	require.Equal(t, "m2", gw.Last().Model)
+	require.Equal(t, "Bearer sk-key-two-22222222222222222222", gw.Last().Auth)
+
+	// An explicit header still wins over pageContext.
+	require.Equal(t, http.StatusOK, doJSON(t, engine, http.MethodPost, opsagent.MountPrefix+"/api/chat", "jwt-platform",
+		chatPayload("sess-priority-b", "m1", 11, "write note.txt")).Code)
+	checkpointID, interruptID = pendingInterruptOf(t, engine, "sess-priority-b")
+	w = resumeWith("sess-priority-b", checkpointID, interruptID, map[string]any{"model": "m2", "api_key_id": 12}, "m1")
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Equal(t, "m1", gw.Last().Model)
+}
+
 func mustJSON(t *testing.T, v any) []byte {
 	t.Helper()
 	raw, err := json.Marshal(v)
