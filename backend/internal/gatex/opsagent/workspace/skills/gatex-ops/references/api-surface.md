@@ -75,3 +75,22 @@
 | `/api/v1/gatex/admin/usage-records` | 用量记录明细 |
 | `/api/v1/gatex/admin/usage-records/summary` | 用量记录汇总 |
 | `/api/v1/gatex/admin/rate-limits/effective` | 当前生效的有效限流配置 |
+
+## 受控止血与核销动作（gatex_api_action）
+
+写动作一律使用 `gatex_api_action`，非只读、强制人工审批、不豁免自动风险裁判；仅精确放行以下 6 条可逆动作，其余写路径、错误方法、非法或非正整数资源标识均 fail-closed 拒绝（不接受查询串、编码路径、反斜杠与路径穿越）。
+
+统一操作规范：**先只读查证 → 列明目标与影响范围 → 人工审批执行 → 二次只读复核恢复**。
+
+| 动作示例（方法与路径） | 请求体 / 说明 |
+|---|---|
+| `POST /api/v1/gatex/admin/pending/drain` | `{"limit": 200}`（0–1000）；团队投影队列排空 |
+| `POST /api/v1/gatex/admin/reconcile` | `{"scope_path": "/1/", "contain_tampered": false}`；残留对账修正 |
+| `POST /api/v1/gatex/admin/log-mirror/test` | `{"urls": []}`；日志镜像连通性测试 |
+| `PUT /api/v1/admin/ops/alert-events/101/status` | `{"status": "manual_resolved"}`（仅 `resolved` / `manual_resolved`）；告警事件状态更新 |
+| `PUT /api/v1/admin/ops/request-errors/202/resolve` | `{"resolved": true}`；请求错误标记解决 |
+| `PUT /api/v1/admin/ops/upstream-errors/303/resolve` | `{"resolved": true}`；上游错误标记解决 |
+
+- `{id}` 必须为正整数（示例中的 `101` / `202` / `303` 仅示意）。
+- 余额调整、成员结算、模型授权增删、告警规则修改等均不在白名单内，不得尝试调用；需要时转人工操作。
+- 复盘字典与具体分诊流程见 `triage-team-projection.md`（经 `load_skill` 按需读取）。

@@ -138,44 +138,57 @@ func (t *apiReadTool) Execute(ctx context.Context, rawArgs json.RawMessage) (str
 	return agentkit.DefaultRedactor().Redact(string(out)), nil
 }
 
-// validateAPIReadPath enforces the fail-closed read whitelist before dispatch.
-func validateAPIReadPath(raw string) (string, error) {
+// parseRelativeAPIPath applies the shared fail-closed path checks used by both
+// the read and action in-process API tools before any whitelist decision.
+func parseRelativeAPIPath(raw, tool string) (*url.URL, error) {
+	fail := func(reason string) (*url.URL, error) {
+		return nil, fmt.Errorf("%s 拒绝调用：%s", tool, reason)
+	}
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return "", errors.New("gatex_api_read 拒绝调用：path 不能为空")
+		return fail("path 不能为空")
 	}
 	if len(raw) > apiReadMaxPathLen {
-		return "", errors.New("gatex_api_read 拒绝调用：path 过长")
+		return fail("path 过长")
 	}
 	if strings.ContainsAny(raw, "\r\n\t\x00") {
-		return "", errors.New("gatex_api_read 拒绝调用：path 含控制字符")
+		return fail("path 含控制字符")
 	}
 	u, err := url.ParseRequestURI(raw)
 	if err != nil || u == nil {
-		return "", errors.New("gatex_api_read 拒绝调用：path 非法")
+		return fail("path 非法")
 	}
 	if u.Scheme != "" || u.Host != "" || u.User != nil {
-		return "", errors.New("gatex_api_read 拒绝调用：仅允许站内相对路径")
+		return fail("仅允许站内相对路径")
 	}
 	rawPath := u.EscapedPath()
 	if rawPath == "" || !strings.HasPrefix(rawPath, "/") {
-		return "", errors.New("gatex_api_read 拒绝调用：path 必须以 / 开头")
+		return fail("path 必须以 / 开头")
 	}
 	// Fail closed on any encoding in the path: legitimate admin routes need none
 	// and percent-encoding is a common traversal/filter bypass vector.
 	if strings.Contains(rawPath, "%") || strings.Contains(u.Path, "%") {
-		return "", errors.New("gatex_api_read 拒绝调用：不允许编码路径")
+		return fail("不允许编码路径")
 	}
 	if strings.ContainsAny(rawPath, "\\") || strings.ContainsAny(u.Path, "\\") {
-		return "", errors.New("gatex_api_read 拒绝调用：不允许反斜杠路径")
+		return fail("不允许反斜杠路径")
 	}
 	if strings.Contains(rawPath, "..") || strings.Contains(u.Path, "..") || strings.Contains(rawPath, "//") || strings.Contains(u.Path, "//") {
-		return "", errors.New("gatex_api_read 拒绝调用：路径穿越被拒绝")
+		return fail("路径穿越被拒绝")
 	}
 	for _, seg := range strings.Split(u.Path, "/") {
 		if seg == "." || seg == ".." {
-			return "", errors.New("gatex_api_read 拒绝调用：路径穿越被拒绝")
+			return fail("路径穿越被拒绝")
 		}
+	}
+	return u, nil
+}
+
+// validateAPIReadPath enforces the fail-closed read whitelist before dispatch.
+func validateAPIReadPath(raw string) (string, error) {
+	u, err := parseRelativeAPIPath(raw, "gatex_api_read")
+	if err != nil {
+		return "", err
 	}
 	lower := strings.ToLower(u.Path)
 	for _, blocked := range []string{"export", "credential", "secret", "password"} {
