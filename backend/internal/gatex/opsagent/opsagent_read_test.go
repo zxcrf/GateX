@@ -225,7 +225,7 @@ func TestConfigExposesAPIReadSkillAndConvergedRunCmd(t *testing.T) {
 			if sk.Name == "gatex-ops" {
 				foundSkill = true
 				require.Contains(t, sk.Path, "skills/gatex-ops/SKILL.md")
-				require.Equal(t, []string{"api-surface.md", "sql-playbook.md", "triage-auth-jobs.md", "triage-live-stuck.md", "triage-team-projection.md"}, sk.References)
+				require.Equal(t, []string{"api-surface.md", "sql-playbook.md", "triage-auth-jobs.md", "triage-es.md", "triage-live-stuck.md", "triage-team-projection.md"}, sk.References)
 			}
 		}
 		require.True(t, foundSkill, "%s must expose gatex-ops skill", name)
@@ -266,7 +266,7 @@ func TestSkillDocsDriftGuardsAndEveryDocumentedPathReadable(t *testing.T) {
 	_, engine, _ := newTestService(t, gw, nil, nil, nil)
 	cfg := apiConfigPayload(t, engine, "jwt-platform", "")
 	require.NotEmpty(t, cfg.Skills)
-	require.Equal(t, []string{"api-surface.md", "sql-playbook.md", "triage-auth-jobs.md", "triage-live-stuck.md", "triage-team-projection.md"}, cfg.Skills[0].References)
+	require.Equal(t, []string{"api-surface.md", "sql-playbook.md", "triage-auth-jobs.md", "triage-es.md", "triage-live-stuck.md", "triage-team-projection.md"}, cfg.Skills[0].References)
 
 	refs := append([]string{"SKILL.md"}, cfg.Skills[0].References...)
 	loadCalls := make([]fakeToolCall, 0, len(refs))

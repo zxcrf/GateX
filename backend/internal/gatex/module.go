@@ -918,7 +918,7 @@ func (m *Module) RegisterRoutes(r gin.IRouter) error {
 	return nil
 }
 
-func (m *Module) initOpsAgent(o Options, d ModuleDeps) {
+func (m *Module) opsAgentDeps(o Options, d ModuleDeps) opsagent.Deps {
 	tv, _ := d.Auth.(opsagent.TokenValidator)
 	authDeps := opsagent.AuthDeps{Tokens: tv}
 	if d.Users != nil {
@@ -937,6 +937,7 @@ func (m *Module) initOpsAgent(o Options, d ModuleDeps) {
 		DB:                d.DB,
 		Auth:              authDeps,
 		RequestLogEnabled: m.requestLogEnabled,
+		ESChannels:        m.esChannels,
 		Logger:            o.Logger,
 	}
 	if m.Catalog != nil {
@@ -948,6 +949,84 @@ func (m *Module) initOpsAgent(o Options, d ModuleDeps) {
 	if d.APIKeys != nil {
 		deps.APIKeys = d.APIKeys
 	}
+	return deps
+}
+
+// esChannels maps both GateX ES log channels to the ops agent's in-process view.
+// The log mirror is read fresh on every call so runtime switches and target
+// overrides flow through; credentials stay in process memory.
+func (m *Module) esChannels() []opsagent.ESChannel {
+	reqCfg := m.opt.RequestLog
+	reqURLs := reqCfg.ES.URLs
+	if len(reqURLs) == 0 && strings.TrimSpace(reqCfg.ES.URL) != "" {
+		reqURLs = []string{strings.TrimSpace(reqCfg.ES.URL)}
+	}
+	requestLog := opsagent.ESChannel{
+		Name:          opsagent.ESChannelRequestLog,
+		Enabled:       m != nil && m.reqlog != nil,
+		URLs:          append([]string(nil), reqURLs...),
+		Username:      reqCfg.ES.Username,
+		Password:      reqCfg.ES.Password,
+		APIKey:        reqCfg.ES.APIKey,
+		TLSSkipVerify: reqCfg.ES.TLSSkipVerify,
+		CAFile:        reqCfg.ES.CAFile,
+		ProxyURL:      reqCfg.ES.ProxyURL,
+		IndexPatterns: reqlogWildcardPatterns(reqCfg.IndexPattern, reqCfg.LegacyIndexPatterns),
+		TimeField:     "@timestamp",
+	}
+	mirrorCfg := logmirror.DefaultConfig()
+	if m != nil && m.logMirror != nil {
+		mirrorCfg = m.logMirror.EffectiveConfig()
+	}
+	var mirrorPatterns []string
+	if prefix := strings.TrimSpace(mirrorCfg.IndexPrefix); prefix != "" {
+		mirrorPatterns = []string{prefix + "*"}
+	}
+	mirror := opsagent.ESChannel{
+		Name:          opsagent.ESChannelLogMirror,
+		Enabled:       m != nil && m.logMirror != nil && mirrorCfg.Enabled && len(mirrorCfg.URLs) > 0,
+		URLs:          append([]string(nil), mirrorCfg.URLs...),
+		Username:      mirrorCfg.Username,
+		Password:      mirrorCfg.Password,
+		APIKey:        mirrorCfg.APIKey,
+		TLSSkipVerify: mirrorCfg.InsecureSkipVerify,
+		IndexPatterns: mirrorPatterns,
+		TimeField:     "sTime",
+	}
+	return []opsagent.ESChannel{requestLog, mirror}
+}
+
+// reqlogWildcardPatterns turns the reqlog monthly patterns into ES wildcard
+// patterns (gatex-body-log-{yyyy.mm} -> gatex-body-log-*).
+func reqlogWildcardPatterns(current string, legacy []string) []string {
+	const monthPlaceholder = "{yyyy.mm}"
+	current = strings.TrimSpace(current)
+	if current == "" {
+		current = reqlog.DefaultIndexPattern
+	}
+	out := []string{strings.TrimSuffix(current, monthPlaceholder) + "*"}
+	for _, p := range legacy {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		w := strings.TrimSuffix(p, monthPlaceholder) + "*"
+		seen := false
+		for _, existing := range out {
+			if existing == w {
+				seen = true
+				break
+			}
+		}
+		if !seen {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+func (m *Module) initOpsAgent(o Options, d ModuleDeps) {
+	deps := m.opsAgentDeps(o, d)
 	svc, err := opsagent.New(o.OpsAgent, deps)
 	if err != nil {
 		m.log.Error("gatex: ops agent failed to initialize; leaving it disabled", "error", logredact.RedactText(err.Error()))

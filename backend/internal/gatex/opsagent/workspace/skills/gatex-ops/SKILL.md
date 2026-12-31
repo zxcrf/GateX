@@ -28,6 +28,7 @@ description: GateX 平台运维分诊手册，覆盖流式停滞/排队、5xx、
 | 鉴权失败、缓存不一致、日志摄入、后台任务堆积 | triage-auth-jobs.md | `/api/v1/admin/ops/auth-cache-invalidation/health`、`/api/v1/admin/ops/system-logs/health`、`/api/v1/gatex/admin/jobs/queues` |
 | 投影积压、残留对账、余额/模型授权异常、日志镜像或告警/错误核销 | triage-team-projection.md | `/api/v1/gatex/admin/pending`、`/api/v1/gatex/admin/leftovers`、`/api/v1/admin/ops/alert-events` |
 | 数据库表/列事实核对、投影积压、用量/错误明细排查 | sql-playbook.md | `gatex_sql_query`（只读事务 + 5s 超时 + 200 行上限） |
+| ES 集群黄红分片/磁盘只读丢包、双通道索引与计数对账、查看原始正文边界 | triage-es.md | `gatex_es_inspect`（`cluster_health` / `indices` / `count` / `search`）、`/api/v1/gatex/admin/request-log/stats`、`/api/v1/gatex/admin/log-mirror` |
 
 ## 操作分级门禁
 
@@ -47,3 +48,4 @@ description: GateX 平台运维分诊手册，覆盖流式停滞/排队、5xx、
 - `triage-auth-jobs.md`：鉴权缓存失效、系统日志摄入、后台任务队列的分诊流程。
 - `triage-team-projection.md`：团队投影积压、残留对账、余额与模型授权故障、日志镜像与告警/错误核销的受控动作剧本。
 - `sql-playbook.md`：核心表速查、跨库关联暗坑、禁读敏感列清单与带时间窗/`LIMIT` 的安全 SQL 排障模板。
+- `triage-es.md`：双 ES 通道索引模式与计费边界、黄红分片/磁盘只读丢包排查、数据库计数对账与原始正文红线。

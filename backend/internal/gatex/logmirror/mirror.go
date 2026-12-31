@@ -315,6 +315,23 @@ func (m *Mirror) Stop(ctx context.Context) {
 	})
 }
 
+// EffectiveConfig returns the configuration currently in effect on this
+// instance (the runtime setting merged over the deployment configuration),
+// credentials included. In-process callers only: never log or return it.
+func (m *Mirror) EffectiveConfig() Config {
+	m.applyMu.Lock()
+	raw := m.lastRaw
+	m.applyMu.Unlock()
+	source, _ := m.source.Load().(string)
+	var rt *Runtime
+	if source == SourceRuntime && raw != "" {
+		if parsed, err := parseRuntime(raw); err == nil {
+			rt = &parsed
+		}
+	}
+	return m.effective(rt)
+}
+
 // View returns the effective settings, the deployment-only ones and the state
 // of this instance.
 func (m *Mirror) View(context.Context) (View, error) {

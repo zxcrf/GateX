@@ -325,6 +325,11 @@ func chatModels() []catalog.CallableModel {
 
 func newTestService(t *testing.T, gw *fakeGateway, models []catalog.CallableModel, keys map[int64][]service.APIKey, tweak func(*opsagent.Config)) (*opsagent.Service, *gin.Engine, string) {
 	t.Helper()
+	return newTestServiceWithDeps(t, gw, models, keys, tweak, nil)
+}
+
+func newTestServiceWithDeps(t *testing.T, gw *fakeGateway, models []catalog.CallableModel, keys map[int64][]service.APIKey, tweak func(*opsagent.Config), depsTweak func(*opsagent.Deps)) (*opsagent.Service, *gin.Engine, string) {
+	t.Helper()
 	wsDir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(wsDir, "hello.txt"), []byte("hello ops world\n"), 0o600))
 
@@ -351,6 +356,9 @@ func newTestService(t *testing.T, gw *fakeGateway, models []catalog.CallableMode
 		Grants:    &fakeGrants{public: 10, hasPub: true, subs: []int64{11}, hasSubs: true},
 		APIKeys:   &fakeKeyStore{keys: keys},
 		Now:       func() time.Time { return time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC) },
+	}
+	if depsTweak != nil {
+		depsTweak(&deps)
 	}
 	svc, err := opsagent.New(cfg, deps)
 	require.NoError(t, err)

@@ -70,8 +70,12 @@ type Deps struct {
 	Grants            GroupScopes
 	APIKeys           APIKeys
 	RequestLogEnabled func() bool
-	Now               func() time.Time
-	Logger            *slog.Logger
+	// ESChannels returns the effective ES log channels (request body log and
+	// site log mirror), including runtime switches, target overrides and
+	// credentials, at call time. The result stays in process memory.
+	ESChannels func() []ESChannel
+	Now        func() time.Time
+	Logger     *slog.Logger
 }
 
 // Service owns the shared AgentKit store, the model-less base agent (UI, sessions,
@@ -317,8 +321,8 @@ func (s *Service) buildAgent(model string, contextWindow int) (*agentkit.Agent, 
 	if err != nil {
 		return nil, fmt.Errorf("opsagent: initialize agentkit: %s", logredact.RedactText(err.Error()))
 	}
-	// Same read-only admin API, controlled action and PG diagnostic tools on the base and every model agent.
-	ag.RegisterTools(s.newAPIReadTool(), s.newAPIActionTool(), s.newSQLQueryTool())
+	// Same read-only admin API, controlled action, PG and ES diagnostic tools on the base and every model agent.
+	ag.RegisterTools(s.newAPIReadTool(), s.newAPIActionTool(), s.newSQLQueryTool(), s.newESInspectTool())
 	return ag, nil
 }
 
@@ -1030,6 +1034,17 @@ func topologyPromptProvider(cfg Config, deps Deps, workDir string) agentkit.Prom
 		}
 		if deps.RequestLogEnabled != nil {
 			fmt.Fprintf(&b, "- Gateway ES Request Body Log Active: `%v`\n", deps.RequestLogEnabled())
+		}
+		if deps.ESChannels != nil {
+			_, _ = b.WriteString("- ES Log Channels (credentials omitted):\n")
+			for _, ch := range deps.ESChannels() {
+				endpoints := make([]string, 0, len(ch.URLs))
+				for _, raw := range ch.URLs {
+					endpoints = append(endpoints, sanitizeESEndpoint(raw))
+				}
+				fmt.Fprintf(&b, "  - `%s`: enabled=`%v` | index_patterns=`%s` | endpoints=`%s`\n",
+					ch.Name, ch.Enabled, strings.Join(ch.IndexPatterns, ","), strings.Join(endpoints, ","))
+			}
 		}
 		fmt.Fprintf(&b, "- Working Directory (FS/Exec): `%s`\n", workDir)
 		if cfg.WorkspaceDir != "" {
