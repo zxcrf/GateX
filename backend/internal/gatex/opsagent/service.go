@@ -317,8 +317,8 @@ func (s *Service) buildAgent(model string, contextWindow int) (*agentkit.Agent, 
 	if err != nil {
 		return nil, fmt.Errorf("opsagent: initialize agentkit: %s", logredact.RedactText(err.Error()))
 	}
-	// Same read-only admin API tool on the base and every model agent.
-	ag.RegisterTools(s.newAPIReadTool())
+	// Same read-only admin API and controlled action tools on the base and every model agent.
+	ag.RegisterTools(s.newAPIReadTool(), s.newAPIActionTool())
 	return ag, nil
 }
 
