@@ -61,6 +61,7 @@
     {"key":"p-usage-audit","label_key":"nav.usageAudit","icon":"shieldCheck","roles":["platform_admin"],"path":"/app/gatex/platform/usage-audit"},
     {"key":"p-system","label_key":"nav.platformSystem","icon":"serverNode","roles":["platform_admin"],"path":"/app/gatex/platform/system"},
     {"key":"p-jobs","label_key":"nav.jobs","icon":"calendarClock","roles":["platform_admin"],"path":"/app/gatex/platform/jobs"},
+    {"key":"p-ops-agent","label_key":"nav.opsAgent","icon":"message2","roles":["platform_admin"],"path":"/app/gatex/platform/ops-agent"},
     {"key":"p-settings","label_key":"nav.platformSettings","icon":"gear","roles":["platform_admin"],"path":"/app/gatex/platform/settings"},
     {"key":"aistack-compute-settings","label_key":"nav.aistackComputeSettings","icon":"gear","roles":["platform_admin"],"path":"/app/aistack/admin/settings","active_for":["/app/aistack/admin/settings"]},
     {"key":"p-higress-import","label_key":"nav.higressImport","icon":"download","roles":["platform_admin"],"capability":"gatex.higress_import","path":"/app/gatex/platform/higress-import"}

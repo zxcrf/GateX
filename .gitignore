@@ -187,3 +187,6 @@ scripts/*
 
 # 本地 Deepwork 进度状态
 .slim/deepwork/
+
+# GATEX-HOOK: Track embedded ops-agent workspace AGENTS.md (upstream ignores `AGENTS.md`)
+!backend/internal/gatex/opsagent/workspace/AGENTS.md

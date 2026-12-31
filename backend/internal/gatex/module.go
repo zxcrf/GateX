@@ -35,6 +35,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/live"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/logincaptcha"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/logmirror"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/opsagent"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/pauseprobe"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/portalmenu"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/providers"
@@ -53,6 +54,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/usage/rollup"
 	servermiddleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/util/logredact"
 )
 
 // minPoolConns is the smallest database pool teamsvc accepts.
@@ -230,7 +232,9 @@ type Options struct {
 	// still maintains the rollup on its schedules; it only leaves the one-shot
 	// cold-start backfill off, which wire.go turns on for the real process.
 	UsageRollup UsageRollupOptions
-	Logger      *slog.Logger
+	// OpsAgent configures the embedded platform-admin operations agent.
+	OpsAgent opsagent.Config
+	Logger   *slog.Logger
 }
 
 // UsageRollupOptions configures the usage rollup (#179), see
@@ -325,6 +329,9 @@ type Module struct {
 	Auth  *authsvc.Service
 	Team  *teamsvc.Service
 	Usage *usage.Service
+	// opsAgent is the embedded AgentKit platform-operations assistant (or disabled stub).
+	opsAgent *opsagent.Service
+
 	// Rollup maintains the two usage rollup tables of #179 and the coverage
 	// watermarks; nil without a database.
 	Rollup *rollup.Store
@@ -669,6 +676,7 @@ func New(ctx context.Context, d ModuleDeps, o Options) (*Module, error) {
 	// every write path — PUT /team/keys/:id/app and external sync alike — drops
 	// them, not just the HTTP handler.
 	team.SetOnKeyAppChanged(m.api.InvalidateKeyAppCache)
+	m.initOpsAgent(o, d)
 
 	if err := m.backfill(ctx); err != nil {
 		return nil, err
@@ -902,7 +910,51 @@ func (m *Module) RegisterRoutes(r gin.IRouter) error {
 		return errors.New("gatex: routes are already registered")
 	}
 	m.api.Register(r)
+	if m.opsAgent != nil {
+		// Mounted on r directly: this bypasses httpapi's 64 KiB BodyLimit, and
+		// binding r lets model agents reach /v1/chat/completions in-process.
+		m.opsAgent.RegisterRoutes(r)
+	}
 	return nil
+}
+
+func (m *Module) initOpsAgent(o Options, d ModuleDeps) {
+	tv, _ := d.Auth.(opsagent.TokenValidator)
+	authDeps := opsagent.AuthDeps{Tokens: tv}
+	if d.Users != nil {
+		// UserRepository leaves TokenVersion unresolved; UserService.GetByID
+		// normalizes it the same way AuthService signs the JWT.
+		authDeps.Users = service.NewUserService(d.Users, nil, nil, nil)
+	}
+	if m.Auth != nil {
+		authDeps.Platform = m.Auth
+	}
+	if m.Store != nil {
+		authDeps.Scope = m.Store
+	}
+	deps := opsagent.Deps{
+		AppConfig:         d.Config,
+		DB:                d.DB,
+		Auth:              authDeps,
+		RequestLogEnabled: m.requestLogEnabled,
+		Logger:            o.Logger,
+	}
+	if m.Catalog != nil {
+		deps.Catalog = m.Catalog
+	}
+	if m.Grants != nil {
+		deps.Grants = m.Grants
+	}
+	if d.APIKeys != nil {
+		deps.APIKeys = d.APIKeys
+	}
+	svc, err := opsagent.New(o.OpsAgent, deps)
+	if err != nil {
+		m.log.Error("gatex: ops agent failed to initialize; leaving it disabled", "error", logredact.RedactText(err.Error()))
+		m.opsAgent = opsagent.NewDisabled(opsagent.ReasonDisabled, "运维智能体初始化失败或配置无效，请检查服务端配置。")
+		return
+	}
+	m.opsAgent = svc
 }
 
 // OpsRuntime is the part of upstream's *service.OpsService that keeps a
@@ -973,6 +1025,9 @@ func (m *Module) Stop(ctx context.Context) {
 			_ = m.ctxRedis.Close()
 		}
 		m.stopPauseProbe(ctx)
+		if m.opsAgent != nil {
+			_ = m.opsAgent.Close()
+		}
 	})
 	select {
 	case <-m.done:
