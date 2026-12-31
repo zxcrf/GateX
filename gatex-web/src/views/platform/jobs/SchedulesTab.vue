@@ -86,7 +86,7 @@
           <div class="mt-0.5 text-caption">
             <button
               type="button"
-              class="cursor-pointer rounded px-1 -mx-1 text-brand-700 transition-colors hover:bg-brand-50 hover:underline"
+              class="gx-link cursor-pointer rounded px-1 -mx-1 transition-colors hover:bg-brand-50"
               data-test="jobs-schedule-queue-btn"
               @click="emit('selectQueue', row.queue)"
             >
