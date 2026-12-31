@@ -2,6 +2,7 @@ package opsagent
 
 import (
 	"context"
+	"sort"
 	"strings"
 	"time"
 
@@ -56,11 +57,12 @@ type KeyOption struct {
 
 // OptionsResponse is GET /api/options.
 type OptionsResponse struct {
-	Enabled      bool          `json:"enabled"`
-	Models       []ModelOption `json:"models"`
-	Keys         []KeyOption   `json:"keys"`
-	DefaultModel string        `json:"default_model"`
-	DefaultKeyID *int64        `json:"default_key_id"`
+	Enabled       bool          `json:"enabled"`
+	Models        []ModelOption `json:"models"`
+	Keys          []KeyOption   `json:"keys"`
+	DefaultModel  string        `json:"default_model"`
+	DefaultKeyID  *int64        `json:"default_key_id"`
+	SelectedKeyID *int64        `json:"selected_key_id"`
 }
 
 // isChatModel treats an unset model_type as chat, as the catalog does.
@@ -90,28 +92,117 @@ func modelOptions(models []catalog.CallableModel) []ModelOption {
 	return out
 }
 
-// findCallable returns the callable model behind code; it must be a chat model.
-func findCallable(models []catalog.CallableModel, code string) (catalog.CallableModel, bool) {
+// findModelOption returns the option behind code; an empty code means no match.
+func findModelOption(options []ModelOption, code string) (ModelOption, bool) {
 	code = strings.TrimSpace(code)
 	if code == "" {
-		return catalog.CallableModel{}, false
+		return ModelOption{}, false
 	}
-	for _, m := range models {
-		if m.Code == code && isChatModel(m) {
+	for _, m := range options {
+		if m.Code == code {
 			return m, true
 		}
 	}
-	return catalog.CallableModel{}, false
+	return ModelOption{}, false
 }
 
-// firstAvailable returns the first callable chat model that can serve.
-func firstAvailable(models []catalog.CallableModel) (catalog.CallableModel, bool) {
-	for _, m := range models {
-		if isChatModel(m) && m.Available {
+// firstAvailableOption returns the first option that can serve.
+func firstAvailableOption(options []ModelOption) (ModelOption, bool) {
+	for _, m := range options {
+		if m.Available {
 			return m, true
 		}
 	}
-	return catalog.CallableModel{}, false
+	return ModelOption{}, false
+}
+
+// isNonChatModelID catches obvious non-chat models returned by the gateway that
+// are absent from the catalog (image / embedding / rerank / audio / video).
+func isNonChatModelID(id string) bool {
+	id = strings.ToLower(strings.TrimSpace(id))
+	if id == "" || service.IsGPTImageGenerationModel(id) {
+		return true
+	}
+	for _, marker := range []string{
+		"embed", "rerank", "whisper", "tts", "speech", "transcribe",
+		"audio", "video", "moderation", "dall-e", "dalle", "imagen",
+		"image", "imagine", "sora", "veo", "midjourney", "flux",
+	} {
+		if strings.Contains(id, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// gatewayModelOptions maps the gateway's model ids to options, enriching known
+// codes from the catalog and falling back to the group platform otherwise.
+func gatewayModelOptions(ids []string, catalogModels []catalog.CallableModel, platform string) []ModelOption {
+	byCode := make(map[string]catalog.CallableModel, len(catalogModels))
+	for _, m := range catalogModels {
+		byCode[m.Code] = m
+	}
+	out := make([]ModelOption, 0, len(ids))
+	seen := make(map[string]bool, len(ids))
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		if m, ok := byCode[id]; ok {
+			if !isChatModel(m) || isNonChatModelID(id) {
+				continue
+			}
+			opt := toModelOption(m)
+			opt.Code = id
+			if opt.DisplayName == "" {
+				opt.DisplayName = id
+			}
+			if opt.ContextWindow <= 0 {
+				opt.ContextWindow = defaultContextWindow
+			}
+			out = append(out, opt)
+			continue
+		}
+		if isNonChatModelID(id) {
+			continue
+		}
+		out = append(out, ModelOption{
+			Code:          id,
+			DisplayName:   id,
+			Platform:      platform,
+			ContextWindow: defaultContextWindow,
+			Available:     true,
+		})
+	}
+	return out
+}
+
+// preferredGroup reports whether groupID is the public or a subscription group.
+func (s *Service) preferredGroup(groupID int64) bool {
+	return s.allowedGroups()[groupID]
+}
+
+// modelsForKey resolves the models a single key may call: public/subscription
+// keys keep the catalog callable list, every other group asks the gateway.
+func (s *Service) modelsForKey(ctx context.Context, actor agentkit.Actor, key service.APIKey) ([]ModelOption, error) {
+	catalogModels, err := s.callableFor(ctx, actor)
+	if err != nil {
+		return nil, err
+	}
+	if key.GroupID != nil && s.preferredGroup(*key.GroupID) {
+		return modelOptions(catalogModels), nil
+	}
+	ids, err := s.gatewayModelIDs(ctx, key.Key)
+	if err != nil {
+		return nil, err
+	}
+	platform := ""
+	if key.Group != nil {
+		platform = key.Group.Platform
+	}
+	return gatewayModelOptions(ids, catalogModels, platform), nil
 }
 
 // allowedGroups is the set of groups a key may belong to: the public group plus
@@ -134,14 +225,19 @@ func (s *Service) allowedGroups() map[int64]bool {
 	return out
 }
 
-func keyUsable(key service.APIKey, groups map[int64]bool, now time.Time) bool {
+func keyUsable(key service.APIKey, now time.Time) bool {
 	if key.Status != service.StatusActive {
 		return false
 	}
 	if key.ExpiresAt != nil && !key.ExpiresAt.After(now) {
 		return false
 	}
-	if key.GroupID == nil || !groups[*key.GroupID] {
+	if key.GroupID == nil || key.Group == nil || key.Group.Status != service.StatusActive {
+		return false
+	}
+	// Pure Claude Code groups reject non-Claude-Code clients, so the ops agent
+	// cannot use them unless they fall back to another group.
+	if key.Group.ClaudeCodeOnly && key.Group.FallbackGroupID == nil {
 		return false
 	}
 	// The in-process gateway call carries no client IP, and the gateway denies
@@ -153,7 +249,8 @@ func keyUsable(key service.APIKey, groups map[int64]bool, now time.Time) bool {
 	return strings.TrimSpace(key.Key) != ""
 }
 
-// usableKeys lists the caller's effective keys, newest use first as upstream orders them.
+// usableKeys lists the caller's effective keys, public/subscription groups
+// first, newest use first as upstream orders them.
 func (s *Service) usableKeys(ctx context.Context, nativeUserID int64, now time.Time) ([]service.APIKey, error) {
 	if s.deps.APIKeys == nil {
 		return nil, errDependencyMissing
@@ -164,13 +261,18 @@ func (s *Service) usableKeys(ctx context.Context, nativeUserID int64, now time.T
 	if err != nil {
 		return nil, err
 	}
-	groups := s.allowedGroups()
 	out := make([]service.APIKey, 0, len(keys))
 	for _, key := range keys {
-		if keyUsable(key, groups, now) {
+		if keyUsable(key, now) {
 			out = append(out, key)
 		}
 	}
+	preferred := s.allowedGroups()
+	sort.SliceStable(out, func(i, j int) bool {
+		pi := out[i].GroupID != nil && preferred[*out[i].GroupID]
+		pj := out[j].GroupID != nil && preferred[*out[j].GroupID]
+		return pi && !pj
+	})
 	return out, nil
 }
 

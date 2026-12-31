@@ -7,35 +7,19 @@
       data-test="ops-agent-toolbar"
     >
       <div class="flex min-w-0 flex-wrap items-center gap-2.5">
-        <div class="flex items-center gap-1.5">
-          <label for="ops-agent-model-select" class="gx-form-label !pb-0 whitespace-nowrap text-fg-muted">{{ t('opsAgent.modelLabel') }}</label>
-          <GxSelect
-            id="ops-agent-model-select"
-            v-model="selectedModelCode"
-            class="w-48 sm:w-56"
-            :options="modelOptions"
-            :searchable="modelOptions.length > 5"
-            :disabled="availableModelOptions.length === 0"
-            :placeholder="availableModelOptions.length === 0 ? t('opsAgent.missingModel') : t('opsAgent.modelPlaceholder')"
-            :aria-label="t('opsAgent.modelLabel')"
-            data-test="ops-agent-model-select"
-          />
-        </div>
-
-        <span class="hidden h-5 w-px bg-border sm:block" aria-hidden="true" />
-
-        <div class="flex items-center gap-1.5">
+        <div class="flex items-center gap-1.5" data-test="ops-agent-key-group">
           <label for="ops-agent-key-select" class="gx-form-label !pb-0 whitespace-nowrap text-fg-muted">{{ t('opsAgent.keyLabel') }}</label>
           <GxSelect
             v-if="keyOptions.length > 0"
             id="ops-agent-key-select"
-            v-model="selectedKeyId"
+            :model-value="selectedKeyId"
             class="w-48 sm:w-56"
             :options="keyOptions"
             :searchable="keyOptions.length > 8"
             :placeholder="t('opsAgent.keyPlaceholder')"
             :aria-label="t('opsAgent.keyLabel')"
             data-test="ops-agent-key-select"
+            @update:model-value="onKeyChange"
           />
           <RouterLink
             v-else
@@ -46,11 +30,28 @@
             {{ t('opsAgent.createKey') }}
           </RouterLink>
         </div>
+
+        <span class="hidden h-5 w-px bg-border sm:block" aria-hidden="true" />
+
+        <div class="flex items-center gap-1.5" data-test="ops-agent-model-group">
+          <label for="ops-agent-model-select" class="gx-form-label !pb-0 whitespace-nowrap text-fg-muted">{{ t('opsAgent.modelLabel') }}</label>
+          <GxSelect
+            id="ops-agent-model-select"
+            v-model="selectedModelCode"
+            class="w-48 sm:w-56"
+            :options="modelOptions"
+            :searchable="modelOptions.length > 5"
+            :disabled="!selectedKey || availableModelOptions.length === 0"
+            :placeholder="modelPlaceholder"
+            :aria-label="t('opsAgent.modelLabel')"
+            data-test="ops-agent-model-select"
+          />
+        </div>
       </div>
 
       <div class="flex shrink-0 flex-wrap items-center gap-2">
         <span
-          v-if="selectedModel"
+          v-if="selectedKey && selectedModel"
           class="inline-flex items-center rounded-full border border-border bg-canvas px-2.5 py-1 text-caption tabular-nums text-fg-muted"
           data-test="ops-agent-context-pill"
         >
@@ -61,29 +62,14 @@
 
     <GxAlert v-if="prereqVisible" type="warning" banner class="shrink-0" data-test="ops-agent-prereq-alert">
       <div class="flex flex-wrap items-center gap-1.5 text-caption">
-        <template v-if="missingModel && missingKey">
-          <span data-test="ops-agent-no-model">
-            {{ t('opsAgent.missingModel') }}
-            <RouterLink to="/platform/models" class="gx-link ml-1 font-medium">{{ t('opsAgent.goModels') }}</RouterLink>
-          </span>
-          <span class="text-fg-muted">·</span>
-          <span data-test="ops-agent-no-key">
-            {{ t('opsAgent.missingKey') }}
-            <RouterLink to="/keys" class="gx-link ml-1 font-medium" data-test="ops-agent-go-keys">{{ t('opsAgent.goKeys') }}</RouterLink>
-          </span>
-        </template>
-        <template v-else-if="missingModel">
-          <span data-test="ops-agent-no-model">
-            {{ t('opsAgent.missingModel') }}
-            <RouterLink to="/platform/models" class="gx-link ml-1 font-medium">{{ t('opsAgent.goModels') }}</RouterLink>
-          </span>
-        </template>
-        <template v-else>
-          <span data-test="ops-agent-no-key">
-            {{ t('opsAgent.missingKey') }}
-            <RouterLink to="/keys" class="gx-link ml-1 font-medium" data-test="ops-agent-go-keys">{{ t('opsAgent.goKeys') }}</RouterLink>
-          </span>
-        </template>
+        <span v-if="missingKey" data-test="ops-agent-no-key">
+          {{ t('opsAgent.missingKey') }}
+          <RouterLink to="/keys" class="gx-link ml-1 font-medium" data-test="ops-agent-go-keys">{{ t('opsAgent.goKeys') }}</RouterLink>
+        </span>
+        <span v-else-if="missingModel" data-test="ops-agent-no-model">
+          {{ t('opsAgent.missingModel') }}
+          <RouterLink to="/platform/models" class="gx-link ml-1 font-medium">{{ t('opsAgent.goModels') }}</RouterLink>
+        </span>
       </div>
     </GxAlert>
 
@@ -248,14 +234,21 @@ const contextWindowLabel = computed(() => {
   return n >= 1000 ? `${Number((n / 1000).toFixed(1))}K` : String(n)
 })
 
-const missingModel = computed(() => state.value === 'ready' && !selectedModel.value)
-const missingKey = computed(() => state.value === 'ready' && keys.value.length === 0)
-const prereqVisible = computed(() => missingModel.value || missingKey.value)
+const modelPlaceholder = computed(() => {
+  if (!selectedKey.value) return t('opsAgent.selectKeyFirst')
+  if (availableModelOptions.value.length === 0) return t('opsAgent.missingModel')
+  return t('opsAgent.modelPlaceholder')
+})
+
+const missingKey = computed(() => state.value === 'ready' && !selectedKey.value)
+const missingModel = computed(() => state.value === 'ready' && !!selectedKey.value && !selectedModel.value)
+const prereqVisible = computed(() => missingKey.value || missingModel.value)
 
 let widget: AgentKitWidget | null = null
 let mounted = false
 let recoveringToken: Promise<void> | null = null
 let optionsLoaded = false
+let requestSeq = 0
 
 function ownerId(): number | null {
   return session.member?.native_user_id ?? null
@@ -297,22 +290,59 @@ function persistSelection(): void {
   })
 }
 
-function applyOptions(data: OpsAgentOptionsResponse): void {
-  optionsData.value = data
-  optionsLoaded = true
+function pickDefaultModel(data: OpsAgentOptionsResponse, preferred?: string): string {
+  const list = data.models ?? []
+  const kept = preferred ? list.find((m) => m.code === preferred && m.available) : undefined
+  const fallback = list.find((m) => m.code === data.default_model && m.available) ?? list.find((m) => m.available)
+  return kept?.code ?? fallback?.code ?? ''
+}
+
+// Key-first restore: prefer the remembered key when still offered, fetch that
+// key's models when it differs from the server default, then restore the model.
+async function applyServerOptions(data: OpsAgentOptionsResponse, seq: number): Promise<'ok' | 'stale' | 'disabled'> {
   const owner = ownerId()
   const stored = owner === null ? null : storage.getOpsAgentSelection(owner)
-  const list = data.models ?? []
   const keyList = data.keys ?? []
-
-  const storedModel = stored ? list.find((m) => m.code === stored.model && m.available) : undefined
-  const defaultModel =
-    list.find((m) => m.code === data.default_model && m.available) ?? list.find((m) => m.available)
-  selectedModelCode.value = storedModel?.code ?? defaultModel?.code ?? ''
-
   const storedKey = stored && stored.keyId !== null ? keyList.find((k) => k.id === stored.keyId) : undefined
-  const defaultKey = data.default_key_id !== null ? keyList.find((k) => k.id === data.default_key_id) : undefined
-  selectedKeyId.value = storedKey ? String(storedKey.id) : defaultKey ? String(defaultKey.id) : keyList[0] ? String(keyList[0].id) : ''
+  const serverSelected =
+    data.selected_key_id !== null && data.selected_key_id !== undefined
+      ? keyList.find((k) => k.id === data.selected_key_id)?.id ?? null
+      : null
+  const defaultKey = data.default_key_id !== null ? keyList.find((k) => k.id === data.default_key_id)?.id ?? null : null
+  const initialKeyId = storedKey?.id ?? serverSelected ?? defaultKey ?? keyList[0]?.id ?? null
+
+  let effective = data
+  if (initialKeyId !== null && initialKeyId !== data.selected_key_id) {
+    const fetched = await loadOpsAgentOptions(initialKeyId)
+    if (seq !== requestSeq) return 'stale'
+    if (fetched.kind === 'disabled') return 'disabled'
+    if (fetched.data.enabled) effective = fetched.data
+  }
+  optionsData.value = effective
+  optionsLoaded = true
+  selectedKeyId.value = initialKeyId !== null ? String(initialKeyId) : ''
+  selectedModelCode.value = pickDefaultModel(effective, stored?.model)
+  return 'ok'
+}
+
+async function onKeyChange(value: string | number | boolean | null): Promise<void> {
+  const keyId = typeof value === 'string' || typeof value === 'number' ? String(value) : ''
+  if (state.value !== 'ready' || !optionsLoaded || !keyId || keyId === selectedKeyId.value) return
+  const seq = ++requestSeq
+  const previousModel = selectedModelCode.value
+  try {
+    const result = await loadOpsAgentOptions(Number(keyId))
+    if (!mounted || seq !== requestSeq || state.value !== 'ready') return
+    if (result.kind === 'disabled' || !result.data.enabled) return
+    const data = result.data
+    optionsData.value = data
+    selectedKeyId.value = keyId
+    selectedModelCode.value = pickDefaultModel(data, previousModel)
+  } catch (err) {
+    if (!mounted || seq !== requestSeq) return
+    errorMessage.value = err instanceof Error ? err.message : String(err)
+    state.value = 'error'
+  }
 }
 
 async function handleUnauthorized(): Promise<void> {
@@ -371,11 +401,12 @@ async function initAgent(): Promise<void> {
   authWarning.value = ''
   errorMessage.value = ''
   optionsLoaded = false
+  const seq = ++requestSeq
   destroyWidget()
 
   try {
     const result = await loadOpsAgentOptions()
-    if (!mounted) return
+    if (!mounted || seq !== requestSeq) return
     if (result.kind === 'disabled') {
       disabledMessage.value = result.message
       state.value = 'disabled'
@@ -387,10 +418,16 @@ async function initAgent(): Promise<void> {
       return
     }
 
-    applyOptions(result.data)
+    const applied = await applyServerOptions(result.data, seq)
+    if (!mounted || seq !== requestSeq || applied === 'stale') return
+    if (applied === 'disabled') {
+      disabledMessage.value = ''
+      state.value = 'disabled'
+      return
+    }
 
     const ak = await loadAgentKit(opsAgentBase)
-    if (!mounted) return
+    if (!mounted || seq !== requestSeq) return
 
     state.value = 'ready'
     await nextTick()
@@ -421,9 +458,10 @@ async function initAgent(): Promise<void> {
 async function onIdentityChanged(): Promise<void> {
   if (!mounted) return
   authWarning.value = ''
+  const seq = ++requestSeq
   try {
     const result = await loadOpsAgentOptions()
-    if (!mounted) return
+    if (!mounted || seq !== requestSeq) return
     if (result.kind === 'disabled' || !result.data.enabled) {
       disabledMessage.value = result.kind === 'disabled' ? result.message : ''
       destroyWidget()
@@ -434,14 +472,15 @@ async function onIdentityChanged(): Promise<void> {
       void initAgent()
       return
     }
-    applyOptions(result.data)
+    const applied = await applyServerOptions(result.data, seq)
+    if (!mounted || seq !== requestSeq || applied !== 'ok') return
     if (widget) {
       widget.resetSession?.()
       widget.setToken(storage.getAuthToken() ?? '')
       widget.setContext?.(buildContext())
     }
   } catch (err) {
-    if (!mounted) return
+    if (!mounted || seq !== requestSeq) return
     errorMessage.value = err instanceof Error ? err.message : String(err)
     state.value = 'error'
   }

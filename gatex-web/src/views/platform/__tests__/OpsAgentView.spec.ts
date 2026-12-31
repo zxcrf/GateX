@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { cleanup, mountReal } from '@/components/base/__tests__/real'
-import { loadOpsAgentOptions, type OpsAgentOptionsResponse } from '@/api/opsAgent'
+import { loadOpsAgentOptions, type OpsAgentOptionsResponse, type OpsAgentOptionsResult } from '@/api/opsAgent'
 import * as tokenRefresh from '@/api/tokenRefresh'
 import * as storage from '@/session/storage'
 import OpsAgentView from '../OpsAgentView.vue'
@@ -52,7 +52,8 @@ const OPTIONS: OpsAgentOptionsResponse = {
     { id: 12, name: 'backup-key', masked_key: 'sk-2****efgh', group_id: 1, group_name: 'gatex-public' }
   ],
   default_model: 'deepseek-v4.1-flash',
-  default_key_id: 11
+  default_key_id: 11,
+  selected_key_id: 11
 }
 
 function cloneOptions(overrides: Partial<OpsAgentOptionsResponse> = {}): OpsAgentOptionsResponse {
@@ -67,9 +68,11 @@ function cloneOptions(overrides: Partial<OpsAgentOptionsResponse> = {}): OpsAgen
 async function mountOpsAgent(
   options: OpsAgentOptionsResponse | { kind: 'disabled'; message: string } = cloneOptions(),
   email = 'admin@gatex.dev',
-  setup?: (session: Awaited<ReturnType<typeof loginAs>>['session']) => void
+  setup?: (session: Awaited<ReturnType<typeof loginAs>>['session']) => void,
+  mockImpl?: (keyId?: number | null) => Promise<OpsAgentOptionsResult>
 ) {
-  if ('kind' in options) mockedLoad.mockResolvedValue(options)
+  if (mockImpl) mockedLoad.mockImplementation((keyId) => mockImpl(keyId))
+  else if ('kind' in options) mockedLoad.mockResolvedValue(options)
   else mockedLoad.mockResolvedValue({ kind: 'ok', data: options })
 
   const { pinia, session } = await loginAs(email, 0)
@@ -176,11 +179,19 @@ describe('OpsAgentView', () => {
     expect($('[data-test=ops-agent-prereq-alert]')).toBeNull()
     expect($('[data-test=ops-agent-disabled]')).toBeNull()
     expect($$('[data-test=ops-agent-model-select]')).toHaveLength(1)
+    const keyGroup = $('[data-test=ops-agent-key-group]')!
+    const modelGroup = $('[data-test=ops-agent-model-group]')!
+    expect(keyGroup.compareDocumentPosition(modelGroup) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(keyGroup.textContent).toContain('API 密钥')
+    expect(modelGroup.textContent).toContain('模型')
   })
 
-  it('switches model and key by calling setContext only (never resetSession), updates context window, and isolates localStorage per user', async () => {
+  it('switches model and compatible key by calling setContext only (never resetSession), updates context window, and isolates localStorage per user', async () => {
     const w = installWidget()
-    const { session } = await mountOpsAgent()
+    const { session } = await mountOpsAgent(cloneOptions(), 'admin@gatex.dev', undefined, async (keyId) => ({
+      kind: 'ok',
+      data: cloneOptions({ selected_key_id: keyId === 12 ? 12 : 11 })
+    }))
     await waitFor(() => w.opts !== null)
 
     const owner = session.member!.native_user_id
@@ -202,22 +213,121 @@ describe('OpsAgentView', () => {
     expect(storage.getOpsAgentSelection(otherOwner)).toEqual({ model: 'glm-5.4', keyId: 12 })
 
     await pickKey('backup-key')
-    await waitFor(() => w.setContext.mock.calls.length > 1)
+    await waitFor(() => w.setContext.mock.calls.some((c) => c[0]?.api_key_id === 12))
+    expect(mockedLoad).toHaveBeenLastCalledWith(12)
     expect(w.setContext).toHaveBeenLastCalledWith(expect.objectContaining({ model: 'glm-5.4', api_key_id: 12 }))
     expect(w.resetSession).not.toHaveBeenCalled()
     expect(storage.getOpsAgentSelection(owner)).toEqual({ model: 'glm-5.4', keyId: 12 })
   })
 
-  it('restores the remembered model and key for the current user', async () => {
+  it('restores the remembered key first by fetching its models, then restores the remembered model', async () => {
     const w = installWidget()
-    await mountOpsAgent(cloneOptions(), 'admin@gatex.dev', (s) => {
-      storage.setOpsAgentSelection(s.member!.native_user_id, { model: 'glm-5.4', keyId: 12 })
-    })
+    await mountOpsAgent(
+      cloneOptions(),
+      'admin@gatex.dev',
+      (s) => {
+        storage.setOpsAgentSelection(s.member!.native_user_id, { model: 'glm-5.4', keyId: 12 })
+      },
+      async (keyId) => ({
+        kind: 'ok',
+        data:
+          keyId === 12
+            ? cloneOptions({ selected_key_id: 12, default_model: 'deepseek-v4.1-flash' })
+            : cloneOptions()
+      })
+    )
     await waitFor(() => w.opts !== null)
 
+    expect(mockedLoad).toHaveBeenNthCalledWith(1)
+    expect(mockedLoad).toHaveBeenNthCalledWith(2, 12)
     expect($('[data-test=ops-agent-model-select]')!.textContent).toContain('GLM 5.4')
     expect($('[data-test=ops-agent-key-select]')!.textContent).toContain('sk-2****efgh')
     expect(w.opts!.context).toMatchObject({ model: 'glm-5.4', api_key_id: 12 })
+  })
+
+  it('switching to a key with different models falls back to that key default when the old model is unavailable', async () => {
+    const w = installWidget()
+    const exclusive = {
+      code: 'exclusive-chat',
+      display_name: 'Exclusive Chat',
+      vendor: 'gatex',
+      platform: 'anthropic',
+      context_window: 64000,
+      available: true,
+      description: ''
+    }
+    await mountOpsAgent(cloneOptions(), 'admin@gatex.dev', undefined, async (keyId) => ({
+      kind: 'ok',
+      data:
+        keyId === 12
+          ? cloneOptions({
+              keys: OPTIONS.keys,
+              models: [exclusive],
+              default_model: 'exclusive-chat',
+              selected_key_id: 12,
+              default_key_id: 11
+            })
+          : cloneOptions()
+    }))
+    await waitFor(() => w.opts !== null)
+    await pickModel('GLM 5.4')
+
+    await pickKey('backup-key')
+    await waitFor(() => w.setContext.mock.calls.some((c) => c[0]?.api_key_id === 12))
+
+    expect(mockedLoad).toHaveBeenLastCalledWith(12)
+    expect($('[data-test=ops-agent-model-select]')!.textContent).toContain('Exclusive Chat')
+    expect($('[data-test=ops-agent-context-pill]')!.textContent).toContain('64K')
+    expect(w.setContext).toHaveBeenLastCalledWith(expect.objectContaining({ model: 'exclusive-chat', api_key_id: 12 }))
+    expect(w.resetSession).not.toHaveBeenCalled()
+  })
+
+  it('ignores a stale key response when the user switches keys out of order', async () => {
+    const w = installWidget()
+    const keys = [
+      ...OPTIONS.keys,
+      { id: 13, name: 'third-key', masked_key: 'sk-3****ijkl', group_id: 2, group_name: 'anthropic' }
+    ]
+    const model = (code: string, window = 64000) => ({
+      code,
+      display_name: code,
+      vendor: 'gatex',
+      platform: 'anthropic',
+      context_window: window,
+      available: true,
+      description: ''
+    })
+    const pending = new Map<number, (data: OpsAgentOptionsResponse) => void>()
+    await mountOpsAgent(
+      cloneOptions(),
+      'admin@gatex.dev',
+      undefined,
+      (keyId) => {
+        if (keyId === 12 || keyId === 13) {
+          return new Promise<OpsAgentOptionsResult>((resolve) => {
+            pending.set(keyId, (data) => resolve({ kind: 'ok', data }))
+          })
+        }
+        return Promise.resolve({ kind: 'ok', data: cloneOptions({ keys }) })
+      }
+    )
+    await waitFor(() => w.opts !== null)
+
+    await pickKey('backup-key')
+    await waitFor(() => pending.has(12))
+    await pickKey('third-key')
+    await waitFor(() => pending.has(13))
+
+    pending.get(13)!(
+      cloneOptions({ keys, models: [model('third-model')], default_model: 'third-model', selected_key_id: 13 })
+    )
+    await waitFor(() => $('[data-test=ops-agent-model-select]')!.textContent!.includes('third-model'))
+    pending.get(12)!(cloneOptions({ keys, models: [model('stale-model')], default_model: 'stale-model', selected_key_id: 12 }))
+    await flushPromises()
+
+    expect($('[data-test=ops-agent-model-select]')!.textContent).toContain('third-model')
+    expect($('[data-test=ops-agent-key-select]')!.textContent).toContain('sk-3****ijkl')
+    expect(w.setContext).toHaveBeenLastCalledWith(expect.objectContaining({ model: 'third-model', api_key_id: 13 }))
   })
 
   it('reloads options and calls resetSession when the team identity changes', async () => {
@@ -231,7 +341,8 @@ describe('OpsAgentView', () => {
       data: cloneOptions({
         keys: [{ id: 21, name: 'other-key', masked_key: 'sk-9****zzzz', group_id: 2, group_name: 'sub-group' }],
         default_model: 'glm-5.4',
-        default_key_id: 21
+        default_key_id: 21,
+        selected_key_id: 21
       })
     })
     session.member = { ...session.member!, member_id: 99, team: { ...session.member!.team, code: 'other-team' } }
@@ -243,24 +354,30 @@ describe('OpsAgentView', () => {
     )
   })
 
-  it('shows a prerequisite GxAlert with the key conditions and /keys link while still mounting the widget (no 503 page)', async () => {
+  it('shows only the missing-key guidance, disables the model select, and hides the context pill when no key is usable', async () => {
     const w = installWidget()
     await mountOpsAgent(
       cloneOptions({
-        models: OPTIONS.models.filter((m) => !m.available),
+        models: [],
         keys: [],
         default_model: '',
-        default_key_id: null
+        default_key_id: null,
+        selected_key_id: null
       })
     )
     await waitFor(() => w.opts !== null)
 
     const alert = $('[data-test=ops-agent-prereq-alert]')
     expect(alert).not.toBeNull()
-    expect(alert!.textContent).toContain('启用、未过期、属于公共/订阅分组且未设置 IP 白/黑名单')
+    expect(alert!.textContent).toContain('启用、未过期、已绑定有效分组且未设置 IP 白/黑名单')
     expect($('[data-test=ops-agent-go-keys]')!.getAttribute('href')).toBe('/keys')
     expect($('[data-test=ops-agent-create-key]')!.getAttribute('href')).toBe('/keys')
-    expect($('[data-test=ops-agent-no-model]')!.textContent).toContain('没有可用的对话模型')
+    expect($('[data-test=ops-agent-no-key]')).not.toBeNull()
+    expect($('[data-test=ops-agent-no-model]')).toBeNull()
+    const modelTrigger = document.getElementById('ops-agent-model-select')!
+    expect(modelTrigger.hasAttribute('disabled')).toBe(true)
+    expect(modelTrigger.textContent).toContain('请先选择 API 密钥')
+    expect($('[data-test=ops-agent-context-pill]')).toBeNull()
     expect($('[data-test=ops-agent-container]')).not.toBeNull()
     expect(w.opts!.context).not.toHaveProperty('model')
     expect(w.opts!.context).not.toHaveProperty('api_key_id')
