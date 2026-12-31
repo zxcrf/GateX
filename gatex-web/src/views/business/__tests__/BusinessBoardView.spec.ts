@@ -419,7 +419,7 @@ describe('运营报表 · 可用率的口径与降级 (§8.2-3)', () => {
 })
 
 describe('运营报表 · 团队视图的诚实边界 (§8.2-4)', () => {
-  it('团队管理员读本团队，不请求 error-summary，也没有可用率', async () => {
+  it('团队管理员读本团队，不请求 error-summary，也没有可用率；仍可切「含下级团队」', async () => {
     const r = await mountView(BusinessBoardView, '/business-board', 'alice@gatex.dev', 0, '/business-board')
     await waitFor(() => !!$('[data-test=board-filter]'))
     await flushPromises()
@@ -431,6 +431,16 @@ describe('运营报表 · 团队视图的诚实边界 (§8.2-4)', () => {
     expect(footer).not.toContain('可用率')
     expect(footer).toContain('平均响应')
     expect(r.router.currentRoute.value.path).toBe('/business-board')
+
+    // 团队锁定本团队，但不是只读：「含下级团队」也能关掉（subtree=0 只读本团队自己那一行）
+    expect($('[data-test=board-own-team]')).not.toBeNull()
+    const subtree = $('[data-test=board-subtree]') as HTMLInputElement
+    expect(subtree).not.toBeNull()
+    expect(subtree.checked).toBe(true)
+    subtree.checked = false
+    subtree.dispatchEvent(new Event('change'))
+    await waitFor(() => api.summary.mock.calls.length === 2)
+    expect(api.summary.mock.calls[1][1]).toEqual({ platform: false, teamId: 2, subtree: false })
   })
 })
 

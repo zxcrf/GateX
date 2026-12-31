@@ -19,17 +19,15 @@
           <div v-if="state.scope === 'team'" class="w-56 max-w-full">
             <TeamPicker id="board-team" :model-value="state.team || null" :teams="teams" :aria-label="t('businessBoard.scope.team')" @update:model-value="emit('team', $event)" />
           </div>
-          <!-- 含下级团队: a team's own row only when switched off (the server's `subtree=0`) -->
-          <label v-if="state.scope === 'team'" class="gx-check-label" :title="t('businessBoard.scope.subtree')">
-            <input type="checkbox" class="gx-checkbox" :checked="state.subtree" data-test="board-subtree" @change="emit('subtree', ($event.target as HTMLInputElement).checked)" />
-            {{ t('businessBoard.scope.subtree') }}
-          </label>
         </template>
-        <!-- 团队管理员：锁定本团队 -->
-        <span v-else class="flex items-center gap-2 text-body text-fg" data-test="board-own-team">
-          <span class="text-fg-muted">{{ t('businessBoard.scope.team') }}</span>
-          <span class="font-medium">{{ ownTeamName || '—' }}</span>
-        </span>
+        <!-- 团队管理员：锁定本团队（行首「范围」标签已说明这是范围，这里只写团队名） -->
+        <span v-else class="text-body font-medium text-fg" data-test="board-own-team">{{ ownTeamName || '—' }}</span>
+
+        <!-- 含下级团队: a team's own row only when switched off (the server's `subtree=0`)；平台与团队管理员都能切换 -->
+        <label v-if="!platform || state.scope === 'team'" class="gx-check-label" :title="t('businessBoard.scope.subtree')">
+          <input type="checkbox" class="gx-checkbox" :checked="state.subtree" data-test="board-subtree" @change="emit('subtree', ($event.target as HTMLInputElement).checked)" />
+          {{ t('businessBoard.scope.subtree') }}
+        </label>
       </div>
 
       <div class="flex flex-wrap items-center gap-2">
