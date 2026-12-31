@@ -62,7 +62,9 @@ func TestPortalMenuMigrationSeedsEverything(t *testing.T) {
 	require.NoError(t, err)
 	raw0052, err := FS.ReadFile("gatex_0052_portal_menu_jobs.sql")
 	require.NoError(t, err)
-	seedSQL := sql + "\n" + string(raw0036) + "\n" + string(raw0039) + "\n" + string(raw0040) + "\n" + string(raw0041) + "\n" + string(raw0046) + "\n" + string(raw0052)
+	raw0059, err := FS.ReadFile("gatex_0059_portal_menu_ops_agent.sql")
+	require.NoError(t, err)
+	seedSQL := sql + "\n" + string(raw0036) + "\n" + string(raw0039) + "\n" + string(raw0040) + "\n" + string(raw0041) + "\n" + string(raw0046) + "\n" + string(raw0052) + "\n" + string(raw0059)
 
 	statements := strings.Split(seedSQL, "ON CONFLICT (key) DO NOTHING")
 	requireSeed := func(key, icon string) {
@@ -170,6 +172,27 @@ func TestAddPlaygroundMenuMigration(t *testing.T) {
 	} {
 		require.Contains(t, sql, fragment)
 	}
+}
+
+func TestPortalMenuOpsAgentMigration(t *testing.T) {
+	raw, err := FS.ReadFile("gatex_0059_portal_menu_ops_agent.sql")
+	require.NoError(t, err)
+	sql := string(raw)
+	for _, fragment := range []string{
+		"INSERT INTO portal_menu_items",
+		"WHERE key = 'system'",
+		"'p-ops-agent'",
+		`"运维智能体"`,
+		`"Ops Agent"`,
+		"'message2'",
+		"'/platform/ops-agent'",
+		"'[\"platform_admin\"]'",
+		"48,TRUE",
+		"ON CONFLICT (key) DO NOTHING",
+	} {
+		require.Contains(t, sql, fragment)
+	}
+	require.NotContains(t, sql, "/app/gatex/")
 }
 
 func TestPortalMenuJobsMigration(t *testing.T) {

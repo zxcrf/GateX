@@ -17,6 +17,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/gatex/httpapi"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/jobs"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/logmirror"
+	"github.com/Wei-Shaw/sub2api/internal/gatex/opsagent"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/pauseprobe"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/providers"
 	"github.com/Wei-Shaw/sub2api/internal/gatex/reqlog"
@@ -275,7 +276,8 @@ func ProvideModule(
 		HigressImport: LoadHigressImport(viper.GetViper()),
 		ExternalSync:  extSyncCfg,
 		SharedSession: shared,
-		AIStack:       aistackClient})
+		AIStack:       aistackClient,
+		OpsAgent:      opsagent.LoadConfig(viper.GetViper())})
 }
 
 // ProvideRouter is server.ProvideRouter plus the GateX routes. Depending on the
