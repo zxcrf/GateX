@@ -27,6 +27,7 @@ description: GateX 平台运维分诊手册，覆盖流式停滞/排队、5xx、
 | 流式停滞、卡死、排队、并发、账号不可调度 | triage-live-stuck.md | `/api/v1/gatex/admin/dashboard/live`、`/api/v1/admin/ops/concurrency`、`/api/v1/admin/ops/account-availability` |
 | 鉴权失败、缓存不一致、日志摄入、后台任务堆积 | triage-auth-jobs.md | `/api/v1/admin/ops/auth-cache-invalidation/health`、`/api/v1/admin/ops/system-logs/health`、`/api/v1/gatex/admin/jobs/queues` |
 | 投影积压、残留对账、余额/模型授权异常、日志镜像或告警/错误核销 | triage-team-projection.md | `/api/v1/gatex/admin/pending`、`/api/v1/gatex/admin/leftovers`、`/api/v1/admin/ops/alert-events` |
+| 数据库表/列事实核对、投影积压、用量/错误明细排查 | sql-playbook.md | `gatex_sql_query`（只读事务 + 5s 超时 + 200 行上限） |
 
 ## 操作分级门禁
 
@@ -45,3 +46,4 @@ description: GateX 平台运维分诊手册，覆盖流式停滞/排队、5xx、
 - `triage-live-stuck.md`：流式停滞/卡死/并发排队/账号不可调度的四层日志与 Redis 白盒观测替代剧本。
 - `triage-auth-jobs.md`：鉴权缓存失效、系统日志摄入、后台任务队列的分诊流程。
 - `triage-team-projection.md`：团队投影积压、残留对账、余额与模型授权故障、日志镜像与告警/错误核销的受控动作剧本。
+- `sql-playbook.md`：核心表速查、跨库关联暗坑、禁读敏感列清单与带时间窗/`LIMIT` 的安全 SQL 排障模板。
