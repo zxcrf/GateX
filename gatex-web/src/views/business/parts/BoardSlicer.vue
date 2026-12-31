@@ -7,7 +7,7 @@
   <GxDropdown ref="dropdownRef" :min-width="200" @open="onOpen" @close="onClose">
     <template #trigger="{ triggerAttrs }">
       <GxButton size="sm" variant="default" v-bind="triggerAttrs" :data-slicer="label" data-test="pivot-slicer-trigger">
-        {{ label }}<span v-if="modelValue.length" class="ml-1 text-fg-muted">· {{ modelValue.length }}</span>
+        {{ label }}<span v-if="modelValue.length" class="ml-1 font-medium text-brand-600">· {{ modelValue.length }}</span><GxIcon name="chevronDown" size="12px" class="ml-0.5 text-fg-muted" />
       </GxButton>
     </template>
 
@@ -60,6 +60,7 @@ let closeActiveSlicer: (() => void) | null = null
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { GxButton, GxDropdown, GxInput } from '@/components/base'
+import { GxIcon } from '@/components/icons'
 
 const props = defineProps<{
   label: string
