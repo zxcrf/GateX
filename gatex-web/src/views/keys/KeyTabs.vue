@@ -1,5 +1,5 @@
 <template>
-  <nav v-if="isAdmin" ref="tabsRef" class="gx-tabs gx-tabs-ink-mode" :aria-label="t('nav.keys')" data-test="key-tabs">
+  <nav v-if="isAdmin" ref="tabsRef" class="gx-tabs gx-tabs-sm gx-tabs-ink-mode" :aria-label="t('nav.keys')" data-test="key-tabs">
     <div v-for="tab in tabs" :key="tab.to" class="flex items-center">
       <RouterLink v-slot="{ href, navigate }" :to="tab.to" custom>
         <a

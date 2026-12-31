@@ -879,7 +879,7 @@ input[type='radio'].gx-radio:disabled {
 }
 .gx-tab {
   margin-bottom: -1px;
-  padding: 12px 0;
+  padding: 8px 0;
   border-bottom: 2px solid transparent;
   font-size: var(--font-size);
   line-height: 20px;
@@ -898,7 +898,7 @@ input[type='radio'].gx-radio:disabled {
 .gx-tabs-sm {
   gap: 24px;
 }
-.gx-tabs-sm > .gx-tab {
+.gx-tabs-sm .gx-tab {
   padding: 8px 0;
 }
 /* 页签是页面/容器第一行（PageHeader 页头行不渲染）时，顶部 12px 由外层容器的 padding 承担 */
