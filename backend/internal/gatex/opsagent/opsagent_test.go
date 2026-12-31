@@ -87,7 +87,8 @@ func (f *fakeScopeLookup) GetActiveScopeByNativeUserID(_ context.Context, native
 func newAuthFixture() opsagent.AuthDeps {
 	return opsagent.AuthDeps{
 		Tokens: &fakeTokenValidator{claims: map[string]*service.JWTClaims{
-			"jwt-platform":   {UserID: 1, Role: service.RoleAdmin, TokenVersion: 10},
+			"jwt-platform": {UserID: 1, Role: service.RoleAdmin, TokenVersion: 10},
+			"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIiwidG9rZW5fdmVyc2lvbiI6MTB9.c2lnbmF0dXJlLXRlc3QtYWRtaW4": {UserID: 1, Role: service.RoleAdmin, TokenVersion: 10},
 			"jwt-platform-2": {UserID: 6, Role: service.RoleAdmin, TokenVersion: 1},
 			"jwt-stale":      {UserID: 1, Role: service.RoleAdmin, TokenVersion: 9},
 			"jwt-inactive":   {UserID: 2, Role: service.RoleAdmin, TokenVersion: 1},
