@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -938,6 +939,7 @@ func (m *Module) opsAgentDeps(o Options, d ModuleDeps) opsagent.Deps {
 		Auth:              authDeps,
 		RequestLogEnabled: m.requestLogEnabled,
 		ESChannels:        m.esChannels,
+		UpstreamAccount:   m.upstreamProbeTarget,
 		Logger:            o.Logger,
 	}
 	if m.Catalog != nil {
@@ -950,6 +952,40 @@ func (m *Module) opsAgentDeps(o Options, d ModuleDeps) opsagent.Deps {
 		deps.APIKeys = d.APIKeys
 	}
 	return deps
+}
+
+// upstreamProbeTarget resolves a registered upstream account's service address
+// for the network probe. Only the address and non-secret labels leave the
+// resolver; credentials never enter the target.
+func (m *Module) upstreamProbeTarget(ctx context.Context, id int64) (opsagent.UpstreamAccountTarget, error) {
+	if m == nil || id <= 0 || m.deps.Providers == nil {
+		return opsagent.UpstreamAccountTarget{}, errors.New("upstream account resolver unavailable")
+	}
+	acc, err := m.deps.Providers.GetAccount(ctx, id)
+	if err != nil || acc == nil {
+		return opsagent.UpstreamAccountTarget{}, errors.New("upstream account not found")
+	}
+	rawURL := strings.TrimSpace(acc.GetCredential("base_url"))
+	if rawURL == "" {
+		rawURL = strings.TrimSpace(acc.GetBaseURL())
+	}
+	if rawURL == "" {
+		return opsagent.UpstreamAccountTarget{}, errors.New("upstream account has no service address")
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" {
+		return opsagent.UpstreamAccountTarget{}, errors.New("upstream account service address is invalid")
+	}
+	// Strip any embedded userinfo/query/fragment so credentials never enter the probe target.
+	u.User = nil
+	u.RawQuery = ""
+	u.Fragment = ""
+	return opsagent.UpstreamAccountTarget{
+		AccountID:   acc.ID,
+		Platform:    acc.Platform,
+		AccountType: acc.Type,
+		URL:         u.String(),
+	}, nil
 }
 
 // esChannels maps both GateX ES log channels to the ops agent's in-process view.

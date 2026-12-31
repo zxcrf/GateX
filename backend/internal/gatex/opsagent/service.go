@@ -74,8 +74,11 @@ type Deps struct {
 	// site log mirror), including runtime switches, target overrides and
 	// credentials, at call time. The result stays in process memory.
 	ESChannels func() []ESChannel
-	Now        func() time.Time
-	Logger     *slog.Logger
+	// UpstreamAccount resolves one registered upstream account's non-secret
+	// service address by id (credentials never leave the resolver).
+	UpstreamAccount func(ctx context.Context, id int64) (UpstreamAccountTarget, error)
+	Now             func() time.Time
+	Logger          *slog.Logger
 }
 
 // Service owns the shared AgentKit store, the model-less base agent (UI, sessions,
@@ -321,8 +324,8 @@ func (s *Service) buildAgent(model string, contextWindow int) (*agentkit.Agent, 
 	if err != nil {
 		return nil, fmt.Errorf("opsagent: initialize agentkit: %s", logredact.RedactText(err.Error()))
 	}
-	// Same read-only admin API, controlled action, PG and ES diagnostic tools on the base and every model agent.
-	ag.RegisterTools(s.newAPIReadTool(), s.newAPIActionTool(), s.newSQLQueryTool(), s.newESInspectTool())
+	// Same read-only admin API, controlled action, PG, ES and network diagnostic tools on the base and every model agent.
+	ag.RegisterTools(s.newAPIReadTool(), s.newAPIActionTool(), s.newSQLQueryTool(), s.newESInspectTool(), s.newNetProbeTool())
 	return ag, nil
 }
 
