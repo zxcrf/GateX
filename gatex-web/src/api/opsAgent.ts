@@ -26,6 +26,7 @@ export interface OpsAgentOptionsResponse {
   keys: OpsAgentKeyOption[]
   default_model: string
   default_key_id: number | null
+  selected_key_id: number | null
 }
 
 export type OpsAgentOptionsResult =
@@ -33,9 +34,13 @@ export type OpsAgentOptionsResult =
   | { kind: 'disabled'; message: string }
 
 /** Load the aggregated model/key options; a disabled service (503) is a normal state, not an error. */
-export async function loadOpsAgentOptions(): Promise<OpsAgentOptionsResult> {
+export async function loadOpsAgentOptions(apiKeyId?: number | null): Promise<OpsAgentOptionsResult> {
   try {
-    const { data } = await http.get<OpsAgentOptionsResponse>('/gatex/ops-agent/api/options', { rawResponse: true })
+    const params = apiKeyId && apiKeyId > 0 ? { api_key_id: apiKeyId } : undefined
+    const { data } = await http.get<OpsAgentOptionsResponse>('/gatex/ops-agent/api/options', {
+      params,
+      rawResponse: true
+    })
     return { kind: 'ok', data }
   } catch (err) {
     if (axios.isAxiosError(err) && err.response?.status === 503) {

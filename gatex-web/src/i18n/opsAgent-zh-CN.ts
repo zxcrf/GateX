@@ -11,6 +11,7 @@ export default {
   forbidden: '仅平台管理员（platform_admin）可使用运维智能体。',
   modelLabel: '模型',
   modelPlaceholder: '选择模型',
+  selectKeyFirst: '请先选择 API 密钥',
   keyLabel: 'API 密钥',
   keyPlaceholder: '选择 API 密钥',
   createKey: '创建 API 密钥',
@@ -18,7 +19,7 @@ export default {
   missingModel: '当前没有可用的对话模型，请先在模型管理中发布并授权 chat 模型。',
   goModels: '前往模型管理',
   missingKey:
-    '当前账号没有可用的 API 密钥。运维智能体仅支持「启用、未过期、属于公共/订阅分组且未设置 IP 白/黑名单」的密钥，请前往 API 密钥页面创建或调整。',
+    '当前账号没有可用的 API 密钥。运维智能体仅支持「启用、未过期、已绑定有效分组且未设置 IP 白/黑名单」的密钥，请前往 API 密钥页面创建或调整。',
   goKeys: '前往 API 密钥',
   disabledReason: '当前服务未启用'
 }

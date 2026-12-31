@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -172,15 +173,19 @@ func (f *fakeKeyStore) ListByUserID(_ context.Context, userID int64, _ paginatio
 /* ---------------- test gateway ---------------- */
 
 type gatewayCall struct {
-	Model string
-	Auth  string
-	Body  string
+	Model  string
+	Auth   string
+	Body   string
+	Path   string
+	Method string
 }
 
 type fakeGateway struct {
-	mu      sync.Mutex
-	calls   []gatewayCall
-	handler func(c *gin.Context, call gatewayCall)
+	mu            sync.Mutex
+	calls         []gatewayCall
+	handler       func(c *gin.Context, call gatewayCall)
+	models        []string
+	modelsHandler func(c *gin.Context)
 }
 
 func (g *fakeGateway) record(call gatewayCall) {
@@ -207,13 +212,26 @@ func (g *fakeGateway) Last() gatewayCall {
 
 func newTestEngine(gw *fakeGateway) *gin.Engine {
 	e := gin.New()
+	e.GET("/v1/models", func(c *gin.Context) {
+		call := gatewayCall{Auth: c.GetHeader("Authorization"), Path: "/v1/models", Method: http.MethodGet}
+		gw.record(call)
+		if gw.modelsHandler != nil {
+			gw.modelsHandler(c)
+			return
+		}
+		data := make([]map[string]any, 0, len(gw.models))
+		for _, id := range gw.models {
+			data = append(data, map[string]any{"id": id, "object": "model"})
+		}
+		c.JSON(http.StatusOK, gin.H{"object": "list", "data": data})
+	})
 	e.POST("/v1/chat/completions", func(c *gin.Context) {
 		raw, _ := io.ReadAll(c.Request.Body)
 		var req struct {
 			Stream bool `json:"stream"`
 		}
 		_ = json.Unmarshal(raw, &req)
-		call := gatewayCall{Model: jsonStringField(raw, "model"), Auth: c.GetHeader("Authorization"), Body: string(raw)}
+		call := gatewayCall{Model: jsonStringField(raw, "model"), Auth: c.GetHeader("Authorization"), Body: string(raw), Path: "/v1/chat/completions", Method: http.MethodPost}
 		gw.record(call)
 		if gw.handler != nil {
 			gw.handler(c, call)
@@ -350,7 +368,7 @@ func testKey(id, userID int64, plaintext string, groupID int64, groupName string
 		Key:       plaintext,
 		Name:      fmt.Sprintf("key-%d", id),
 		GroupID:   &gid,
-		Group:     &service.Group{ID: gid, Name: groupName},
+		Group:     &service.Group{ID: gid, Name: groupName, Status: service.StatusActive},
 		Status:    service.StatusActive,
 		ExpiresAt: timePtr(time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)),
 	}
@@ -508,12 +526,15 @@ func TestOptionsEndpointFiltersAndMasks(t *testing.T) {
 	}
 	require.Equal(t, "m1", resp.DefaultModel)
 
-	require.Len(t, resp.Keys, 2, "only active, unexpired keys in public/subscription groups")
+	require.Len(t, resp.Keys, 3, "all active keys in active groups are offered, public/subscription first")
 	require.Equal(t, int64(11), resp.Keys[0].ID)
 	require.Equal(t, "gatex-public", resp.Keys[0].GroupName)
 	require.Equal(t, int64(15), resp.Keys[1].ID)
+	require.Equal(t, int64(13), resp.Keys[2].ID, "non-public active group sorts after public/subscription")
 	require.NotNil(t, resp.DefaultKeyID)
 	require.Equal(t, int64(11), *resp.DefaultKeyID)
+	require.NotNil(t, resp.SelectedKeyID)
+	require.Equal(t, int64(11), *resp.SelectedKeyID)
 
 	body := w.Body.String()
 	require.NotContains(t, body, plain)
@@ -521,6 +542,176 @@ func TestOptionsEndpointFiltersAndMasks(t *testing.T) {
 	require.NotContains(t, body, disabled)
 	require.NotContains(t, body, "sk-user1-subgroup")
 	require.Contains(t, resp.Keys[0].MaskedKey, "****")
+}
+
+func TestOptionsKeyFilteringAndOrdering(t *testing.T) {
+	gw := &fakeGateway{}
+	fallbackID := int64(10)
+	otherGroup := int64(99)
+	keys := map[int64][]service.APIKey{1: {
+		// Non-public group listed first upstream must sort after public/subscription.
+		testKey(13, 1, "sk-exclusive-cccccccccccccccccccc", 99, "exclusive-group"),
+		testKey(11, 1, "sk-public-aaaaaaaaaaaaaaaaaaaaaaaa", 10, "gatex-public"),
+		testKey(15, 1, "sk-sub-fffffffffffffffffffffffffff", 11, "gatex-public-sub"),
+		func() service.APIKey {
+			k := testKey(16, 1, "sk-inactive-group-1111111111111111", 98, "inactive-group")
+			k.Group.Status = service.StatusDisabled
+			return k
+		}(),
+		func() service.APIKey {
+			k := testKey(17, 1, "sk-claude-only-2222222222222222222", 97, "claude-only")
+			k.Group.ClaudeCodeOnly = true
+			return k
+		}(),
+		func() service.APIKey {
+			k := testKey(18, 1, "sk-claude-fallback-333333333333333", 96, "claude-fallback")
+			k.Group.ClaudeCodeOnly = true
+			k.Group.FallbackGroupID = &fallbackID
+			return k
+		}(),
+		func() service.APIKey {
+			k := testKey(19, 1, "sk-ip-4444444444444444444444444444", 10, "gatex-public")
+			k.IPWhitelist = []string{"10.0.0.0/8"}
+			return k
+		}(),
+	}}
+	keys[1][0].Group.Platform = service.PlatformAnthropic
+	_ = otherGroup
+
+	_, engine, _ := newTestService(t, gw, nil, keys, nil)
+	w := doJSON(t, engine, http.MethodGet, opsagent.MountPrefix+"/api/options", "jwt-platform", nil)
+	require.Equal(t, http.StatusOK, w.Code)
+	var resp opsagent.OptionsResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	require.Len(t, resp.Keys, 4)
+	require.Equal(t, []int64{11, 15, 13, 18}, []int64{resp.Keys[0].ID, resp.Keys[1].ID, resp.Keys[2].ID, resp.Keys[3].ID})
+	require.NotNil(t, resp.SelectedKeyID)
+	require.Equal(t, int64(11), *resp.SelectedKeyID)
+}
+
+func TestOptionsAPIKeyIDValidationAndGatewayCascade(t *testing.T) {
+	gw := &fakeGateway{models: []string{
+		"m1",
+		"gpt-image-1",
+		"text-embedding-3-large",
+		"exclusive-new",
+		"claude-sonnet-video",
+	}}
+	models := []catalog.CallableModel{
+		{Code: "m1", DisplayName: "Model One", Vendor: "V1", Platform: "openai", ModelType: "chat", ContextWindow: 100000, Available: true, Description: "one"},
+		{Code: "m2", DisplayName: "Model Two", Vendor: "V2", Platform: "openai", ModelType: "chat", ContextWindow: 200000, Available: true, Description: "two"},
+		{Code: "embed", DisplayName: "Embed", Vendor: "V", Platform: "openai", ModelType: "embedding", ContextWindow: 8000, Available: true},
+	}
+	exclusive := testKey(13, 1, "sk-exclusive-cccccccccccccccccccc", 99, "exclusive-group")
+	exclusive.Group.Platform = service.PlatformAnthropic
+	keys := map[int64][]service.APIKey{
+		1: {
+			testKey(11, 1, "sk-public-aaaaaaaaaaaaaaaaaaaaaaaa", 10, "gatex-public"),
+			exclusive,
+		},
+		6: {testKey(61, 6, "sk-user6-666666666666666666666666", 10, "gatex-public")},
+	}
+
+	_, engine, _ := newTestService(t, gw, models, keys, nil)
+	base := opsagent.MountPrefix + "/api/options"
+
+	for _, bad := range []string{"abc", "0", "-3", ""} {
+		w := doJSON(t, engine, http.MethodGet, base+"?api_key_id="+bad, "jwt-platform", nil)
+		require.Equal(t, http.StatusBadRequest, w.Code, "api_key_id=%q", bad)
+	}
+	for _, forbidden := range []string{"999", "61"} {
+		w := doJSON(t, engine, http.MethodGet, base+"?api_key_id="+forbidden, "jwt-platform", nil)
+		require.Equal(t, http.StatusForbidden, w.Code, "api_key_id=%s", forbidden)
+	}
+
+	w := doJSON(t, engine, http.MethodGet, base+"?api_key_id=13", "jwt-platform", nil)
+	require.Equal(t, http.StatusOK, w.Code)
+	var resp opsagent.OptionsResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	require.NotNil(t, resp.SelectedKeyID)
+	require.Equal(t, int64(13), *resp.SelectedKeyID)
+	require.NotNil(t, resp.DefaultKeyID)
+	require.Equal(t, int64(11), *resp.DefaultKeyID)
+	require.Len(t, resp.Models, 2, "image/embedding/video models are dropped")
+	require.Equal(t, "m1", resp.Models[0].Code)
+	require.Equal(t, "Model One", resp.Models[0].DisplayName)
+	require.Equal(t, "V1", resp.Models[0].Vendor)
+	require.Equal(t, 100000, resp.Models[0].ContextWindow)
+	require.Equal(t, "one", resp.Models[0].Description)
+	require.True(t, resp.Models[0].Available)
+	require.Equal(t, "exclusive-new", resp.Models[1].Code)
+	require.Equal(t, "exclusive-new", resp.Models[1].DisplayName)
+	require.Equal(t, service.PlatformAnthropic, resp.Models[1].Platform)
+	require.Equal(t, 128000, resp.Models[1].ContextWindow)
+	require.True(t, resp.Models[1].Available)
+	require.Equal(t, "m1", resp.DefaultModel)
+
+	calls := gw.Calls()
+	require.Len(t, calls, 1)
+	require.Equal(t, "/v1/models", calls[0].Path)
+	require.Equal(t, http.MethodGet, calls[0].Method)
+	require.Equal(t, "Bearer sk-exclusive-cccccccccccccccccccc", calls[0].Auth)
+
+	// Key-first: m2 is callable through the public catalog but not by key 13.
+	w = doJSON(t, engine, http.MethodPost, opsagent.MountPrefix+"/api/chat", "jwt-platform",
+		chatPayload("sess-cross-key", "m2", 13, "cross key"))
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, w.Body.String(), "不属于所选 API 密钥")
+	for _, call := range gw.Calls() {
+		require.NotEqual(t, "/v1/chat/completions", call.Path, "cross-key model must never reach the gateway")
+	}
+
+	w = doJSON(t, engine, http.MethodPost, opsagent.MountPrefix+"/api/chat", "jwt-platform",
+		chatPayload("sess-exclusive", "exclusive-new", 13, "hello exclusive"))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), "OK")
+	var chatCall *gatewayCall
+	for _, call := range gw.Calls() {
+		if call.Path == "/v1/chat/completions" {
+			c := call
+			chatCall = &c
+		}
+	}
+	require.NotNil(t, chatCall)
+	require.Equal(t, "exclusive-new", chatCall.Model)
+	require.Equal(t, "Bearer sk-exclusive-cccccccccccccccccccc", chatCall.Auth)
+
+	// GET /api/config routes by (api_key_id, model), falling back to base when
+	// the model is not callable by that key.
+	configFor := func(context string) (string, int) {
+		t.Helper()
+		w := doJSON(t, engine, http.MethodGet, opsagent.MountPrefix+"/api/config?context="+urlQueryEscape(context), "jwt-platform", nil)
+		require.Equal(t, http.StatusOK, w.Code)
+		var payload struct {
+			Model            string `json:"model"`
+			MaxContextTokens int    `json:"maxContextTokens"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &payload))
+		return payload.Model, payload.MaxContextTokens
+	}
+	modelName, window := configFor(`{"model":"exclusive-new","api_key_id":13}`)
+	require.Equal(t, "exclusive-new", modelName)
+	require.Equal(t, 128000, window)
+	modelName, _ = configFor(`{"model":"m2","api_key_id":13}`)
+	require.Empty(t, modelName)
+	modelName, window = configFor(`{"model":"m1","api_key_id":11}`)
+	require.Equal(t, "m1", modelName)
+	require.Equal(t, 100000, window)
+}
+
+func TestOptionsNoUsableKeysReturnsEmptySelection(t *testing.T) {
+	gw := &fakeGateway{}
+	keys := map[int64][]service.APIKey{1: {}}
+	_, engine, _ := newTestService(t, gw, nil, keys, nil)
+	w := doJSON(t, engine, http.MethodGet, opsagent.MountPrefix+"/api/options", "jwt-platform", nil)
+	require.Equal(t, http.StatusOK, w.Code)
+	var resp opsagent.OptionsResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	require.Empty(t, resp.Keys)
+	require.Empty(t, resp.Models)
+	require.Nil(t, resp.DefaultKeyID)
+	require.Nil(t, resp.SelectedKeyID)
+	require.Empty(t, resp.DefaultModel)
 }
 
 func TestConfigReflectsSelectedModel(t *testing.T) {
@@ -989,3 +1180,5 @@ func TestIPRestrictedKeyIsNotUsable(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, w.Code)
 	require.Empty(t, gw.Calls())
 }
+
+func urlQueryEscape(v string) string { return url.QueryEscape(v) }

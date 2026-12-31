@@ -364,11 +364,6 @@ func (s *Service) handleOptions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, "仅平台管理员可访问")
 		return
 	}
-	models, err := s.callableFor(r.Context(), actor)
-	if err != nil {
-		s.writeResolveError(w, err)
-		return
-	}
 	nativeUserID, _ := actorMetaInt64(actor, "native_user_id")
 	keys, err := s.usableKeys(r.Context(), nativeUserID, s.now())
 	if err != nil {
@@ -376,16 +371,53 @@ func (s *Service) handleOptions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp := OptionsResponse{Enabled: s.cfg.Enabled, Models: modelOptions(models), Keys: make([]KeyOption, 0, len(keys))}
+	resp := OptionsResponse{
+		Enabled: s.cfg.Enabled,
+		Models:  []ModelOption{},
+		Keys:    make([]KeyOption, 0, len(keys)),
+	}
 	for _, key := range keys {
 		resp.Keys = append(resp.Keys, toKeyOption(key))
-	}
-	if first, ok := firstAvailable(models); ok {
-		resp.DefaultModel = first.Code
 	}
 	if len(keys) > 0 {
 		id := keys[0].ID
 		resp.DefaultKeyID = &id
+	}
+
+	var selected *service.APIKey
+	if r.URL.Query().Has("api_key_id") {
+		raw := strings.TrimSpace(r.URL.Query().Get("api_key_id"))
+		id, parseErr := strconv.ParseInt(raw, 10, 64)
+		if parseErr != nil || id <= 0 {
+			writeError(w, http.StatusBadRequest, "api_key_id 参数必须为正整数")
+			return
+		}
+		for i := range keys {
+			if keys[i].ID == id {
+				selected = &keys[i]
+				break
+			}
+		}
+		if selected == nil {
+			writeError(w, http.StatusForbidden, "所选 API Key 不可用：不属于当前管理员或不可用")
+			return
+		}
+	} else if len(keys) > 0 {
+		selected = &keys[0]
+	}
+
+	if selected != nil {
+		id := selected.ID
+		resp.SelectedKeyID = &id
+		models, err := s.modelsForKey(r.Context(), actor, *selected)
+		if err != nil {
+			s.writeResolveError(w, err)
+			return
+		}
+		resp.Models = models
+		if first, ok := firstAvailableOption(models); ok {
+			resp.DefaultModel = first.Code
+		}
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -400,14 +432,10 @@ func (s *Service) handleConfig(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, "仅平台管理员可访问")
 		return
 	}
-	modelCode := modelFromConfigContext(r.URL.Query().Get("context"))
+	modelCode, keyID := selectionFromConfigContext(r.URL.Query().Get("context"))
 	if modelCode != "" {
-		models, err := s.callableFor(r.Context(), actor)
-		if err != nil {
-			s.writeResolveError(w, err)
-			return
-		}
-		if m, ok := findCallable(models, modelCode); ok && m.Available {
+		m, _, _, resolveErr := s.resolveModelAndKey(r.Context(), actor, modelCode, keyID)
+		if resolveErr == nil {
 			entry, err := s.pool.get(m.Code, m.ContextWindow)
 			if err != nil {
 				s.writeResolveError(w, err)
@@ -420,19 +448,21 @@ func (s *Service) handleConfig(w http.ResponseWriter, r *http.Request) {
 	s.base.handler.ServeHTTP(w, r)
 }
 
-// modelFromConfigContext reads pageContext.model from GET /api/config?context=...
-func modelFromConfigContext(raw string) string {
+// selectionFromConfigContext reads pageContext.model and pageContext.api_key_id
+// from GET /api/config?context=...
+func selectionFromConfigContext(raw string) (string, int64) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return ""
+		return "", 0
 	}
 	var payload struct {
-		Model string `json:"model"`
+		Model    string `json:"model"`
+		APIKeyID any    `json:"api_key_id"`
 	}
 	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
-		return ""
+		return "", 0
 	}
-	return strings.TrimSpace(payload.Model)
+	return strings.TrimSpace(payload.Model), coerceID(payload.APIKeyID)
 }
 
 type chatPeek struct {
@@ -649,16 +679,6 @@ func (s *Service) handleSessionRoute(w http.ResponseWriter, r *http.Request) {
 			keyID = choice.keyID
 		}
 	}
-	if modelCode == "" {
-		models, err := s.callableFor(r.Context(), actor)
-		if err != nil {
-			s.writeResolveError(w, err)
-			return
-		}
-		if first, ok := firstAvailable(models); ok {
-			modelCode = first.Code
-		}
-	}
 
 	model, key, status, err := s.resolveModelAndKey(r.Context(), actor, modelCode, keyID)
 	if err != nil {
@@ -680,44 +700,55 @@ func sessionIDFromCompactPath(path string) string {
 	return rest
 }
 
-// resolveModelAndKey re-checks, fail-closed, that the model is an available chat
-// model callable by this administrator and that the key (or the first usable one
-// when keyID is 0) belongs to them, is active, unexpired and in a public or
-// subscription group.
-func (s *Service) resolveModelAndKey(ctx context.Context, actor agentkit.Actor, modelCode string, keyID int64) (catalog.CallableModel, service.APIKey, int, error) {
-	models, err := s.callableFor(ctx, actor)
-	if err != nil {
-		return catalog.CallableModel{}, service.APIKey{}, s.statusForError(err), err
-	}
-	model, ok := findCallable(models, modelCode)
-	if !ok {
-		if modelCode == "" {
-			if first, has := firstAvailable(models); has {
-				model, ok = first, true
-			}
-		}
-	}
-	if !ok || !model.Available {
-		return catalog.CallableModel{}, service.APIKey{}, http.StatusBadRequest, errors.New("所选模型不可用或当前管理员未被授权使用")
-	}
-
+// resolveKey verifies that the requested key (or the first usable one when
+// keyID is 0) belongs to this administrator and is usable.
+func (s *Service) resolveKey(ctx context.Context, actor agentkit.Actor, keyID int64) (service.APIKey, int, error) {
 	nativeUserID, _ := actorMetaInt64(actor, "native_user_id")
 	keys, err := s.usableKeys(ctx, nativeUserID, s.now())
 	if err != nil {
-		return catalog.CallableModel{}, service.APIKey{}, s.statusForError(err), err
+		return service.APIKey{}, s.statusForError(err), err
 	}
 	if keyID > 0 {
 		for _, key := range keys {
 			if key.ID == keyID {
-				return model, key, 0, nil
+				return key, 0, nil
 			}
 		}
-		return catalog.CallableModel{}, service.APIKey{}, http.StatusForbidden, errors.New("所选 API Key 不可用：不属于当前管理员或不在公共/订阅分组")
+		return service.APIKey{}, http.StatusForbidden, errors.New("所选 API Key 不可用：不属于当前管理员或未绑定有效分组")
 	}
 	if len(keys) == 0 {
-		return catalog.CallableModel{}, service.APIKey{}, http.StatusBadRequest, errors.New("当前账号没有可用的 API Key：需为启用、未过期、属于公共或订阅分组且未设置 IP 白/黑名单的密钥，可到 /keys 创建或调整")
+		return service.APIKey{}, http.StatusBadRequest, errors.New("当前账号没有可用的 API Key：需为启用、未过期、已绑定有效分组且未设置 IP 白/黑名单的密钥，可到 /keys 创建或调整")
 	}
-	return model, keys[0], 0, nil
+	return keys[0], 0, nil
+}
+
+// resolveModelAndKey is key-first: the key decides which models are callable,
+// and a model outside that key's list is rejected.
+func (s *Service) resolveModelAndKey(ctx context.Context, actor agentkit.Actor, modelCode string, keyID int64) (catalog.CallableModel, service.APIKey, int, error) {
+	key, status, err := s.resolveKey(ctx, actor, keyID)
+	if err != nil {
+		return catalog.CallableModel{}, service.APIKey{}, status, err
+	}
+	models, err := s.modelsForKey(ctx, actor, key)
+	if err != nil {
+		return catalog.CallableModel{}, service.APIKey{}, s.statusForError(err), err
+	}
+	model, ok := findModelOption(models, modelCode)
+	if !ok && strings.TrimSpace(modelCode) == "" {
+		if first, has := firstAvailableOption(models); has {
+			model, ok = first, true
+		}
+	}
+	if !ok || !model.Available {
+		return catalog.CallableModel{}, service.APIKey{}, http.StatusBadRequest, errors.New("所选模型不可用，或不属于所选 API 密钥的可用模型范围")
+	}
+	return catalog.CallableModel{
+		Code:          model.Code,
+		DisplayName:   model.DisplayName,
+		Platform:      model.Platform,
+		ContextWindow: model.ContextWindow,
+		Available:     true,
+	}, key, 0, nil
 }
 
 func (s *Service) statusForError(err error) int {

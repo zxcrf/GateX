@@ -2,11 +2,13 @@ package opsagent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 )
 
@@ -14,6 +16,10 @@ import (
 // model agent's LLM config pins the base URL to a placeholder host, so the
 // transport owns the whole route.
 const gatewayChatPath = "/v1/chat/completions"
+
+// gatewayModelsPath lists the models the resolved key may call, through the
+// same gateway middleware chain as external clients.
+const gatewayModelsPath = "/v1/models"
 
 type gatewayKeyCtxKey struct{}
 
@@ -41,6 +47,8 @@ type inProcessTransport struct {
 	// engine resolves the gateway router at call time so the transport works no
 	// matter when the host binds the router.
 	engine func() http.Handler
+	// path overrides the gateway endpoint; empty means gatewayChatPath.
+	path string
 }
 
 func (t *inProcessTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -60,7 +68,11 @@ func (t *inProcessTransport) RoundTrip(req *http.Request) (*http.Response, error
 	}
 
 	out := req.Clone(req.Context())
-	out.URL = &url.URL{Path: gatewayChatPath, RawQuery: ""}
+	path := t.path
+	if path == "" {
+		path = gatewayChatPath
+	}
+	out.URL = &url.URL{Path: path, RawQuery: ""}
 	out.RequestURI = ""
 	out.Header = req.Header.Clone()
 	// The browser's GateX JWT never reaches the gateway; the resolved key does.
@@ -108,6 +120,47 @@ func (t *inProcessTransport) RoundTrip(req *http.Request) (*http.Response, error
 		ContentLength: -1,
 		Request:       out,
 	}, nil
+}
+
+// gatewayModelIDs asks the in-process gateway for the models the key may call,
+// reusing the streaming transport's cancellation cleanup: reading the body to
+// EOF and closing it unblocks and reaps the gateway goroutine.
+func (s *Service) gatewayModelIDs(ctx context.Context, key string) ([]string, error) {
+	if s.gatewayHandler() == nil {
+		return nil, errors.New("opsagent: gateway router not bound")
+	}
+	req, err := http.NewRequestWithContext(withGatewayAPIKey(ctx, key), http.MethodGet, gatewayPlaceholderBaseURL+gatewayModelsPath, nil)
+	if err != nil {
+		return nil, err
+	}
+	transport := &inProcessTransport{engine: s.gatewayHandler, path: gatewayModelsPath}
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("opsagent: gateway /v1/models returned %d", resp.StatusCode)
+	}
+	var payload struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, fmt.Errorf("opsagent: decode gateway models: %w", err)
+	}
+	ids := make([]string, 0, len(payload.Data))
+	for _, item := range payload.Data {
+		if id := strings.TrimSpace(item.ID); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
 }
 
 // cancelBody releases the cancellation hook once the client is done with the
