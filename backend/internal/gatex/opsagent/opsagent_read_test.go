@@ -211,6 +211,13 @@ func TestConfigExposesAPIReadSkillAndConvergedRunCmd(t *testing.T) {
 		require.True(t, apiAction.confirm, "%s gatex_api_action must require confirmation", name)
 		require.Contains(t, apiAction.desc, "/api/v1/gatex/admin/pending/drain", name)
 		require.Contains(t, apiAction.desc, "/api/v1/admin/ops/upstream-errors/{id}/resolve", name)
+		// The remaining three in-process diagnostic tools must also be exposed as read-only without confirmation.
+		for _, toolName := range []string{"gatex_sql_query", "gatex_es_inspect", "gatex_net_probe"} {
+			tool, ok := tools[toolName]
+			require.True(t, ok, "%s must expose %s", name, toolName)
+			require.True(t, tool.readOnly, "%s %s must be read-only", name, toolName)
+			require.False(t, tool.confirm, "%s %s must not require confirmation", name, toolName)
+		}
 		_, hasLoadSkill := tools["load_skill"]
 		require.True(t, hasLoadSkill, "%s must expose load_skill", name)
 
@@ -312,6 +319,8 @@ func TestSkillDocsDriftGuardsAndEveryDocumentedPathReadable(t *testing.T) {
 		}
 	}
 	require.Contains(t, systemPrompt, "gatex-ops")
+	require.Contains(t, systemPrompt, "[Workspace Skills (Preloaded)]", "gatex-ops must be preloaded inline within the 16 KiB budget")
+	require.NotContains(t, systemPrompt, "[Additional Agent Skills (load on demand)]", "inline skill budget must not overflow")
 	require.NotContains(t, systemPrompt, strings.SplitN(docs["api-surface.md"], "\n", 2)[0])
 
 	// Source-path drift guard also covers the embedded system guide loaded in
