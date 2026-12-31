@@ -49,6 +49,10 @@ const (
 	maxSessionChoices = 2048
 )
 
+// runCmdAllowlist is the production-safe Alpine BusyBox read-only command set:
+// no source tree, git, go, curl, dig or redis-cli exists in the single binary image.
+var runCmdAllowlist = []string{"ls", "cat", "head", "tail", "wc", "pwd", "uname", "date", "df", "ps"}
+
 //go:embed workspace
 var embeddedWorkspace embed.FS
 
@@ -124,6 +128,9 @@ func New(cfg Config, deps Deps) (*Service, error) {
 	}
 	builtins := agentkit.BuiltinsStandard(workDir)
 	builtins.Runtime = false
+	if builtins.Exec != nil {
+		builtins.Exec.AllowedCommands = append([]string(nil), runCmdAllowlist...)
+	}
 
 	store, err := openStore(cfg, deps.DB)
 	if err != nil {
@@ -310,6 +317,8 @@ func (s *Service) buildAgent(model string, contextWindow int) (*agentkit.Agent, 
 	if err != nil {
 		return nil, fmt.Errorf("opsagent: initialize agentkit: %s", logredact.RedactText(err.Error()))
 	}
+	// Same read-only admin API tool on the base and every model agent.
+	ag.RegisterTools(s.newAPIReadTool())
 	return ag, nil
 }
 
@@ -566,7 +575,11 @@ func (s *Service) handleChat(w http.ResponseWriter, r *http.Request) {
 		s.writeResolveError(w, err)
 		return
 	}
-	out := r.WithContext(withGatewayAPIKey(r.Context(), key.Key))
+	ctxOut := withGatewayAPIKey(r.Context(), key.Key)
+	if token, ok := bearerToken(r.Header.Get("Authorization")); ok {
+		ctxOut = withAdminJWT(ctxOut, token)
+	}
+	out := r.WithContext(ctxOut)
 	out.Body = io.NopCloser(bytes.NewReader(body))
 	entry.handler.ServeHTTP(w, out)
 }
@@ -626,7 +639,11 @@ func (s *Service) handleChatResume(w http.ResponseWriter, r *http.Request) {
 		s.writeResolveError(w, err)
 		return
 	}
-	out := r.WithContext(withGatewayAPIKey(r.Context(), key.Key))
+	outCtx := withGatewayAPIKey(r.Context(), key.Key)
+	if token, ok := bearerToken(r.Header.Get("Authorization")); ok {
+		outCtx = withAdminJWT(outCtx, token)
+	}
+	out := r.WithContext(outCtx)
 	out.Body = io.NopCloser(bytes.NewReader(body))
 	entry.handler.ServeHTTP(w, out)
 }
