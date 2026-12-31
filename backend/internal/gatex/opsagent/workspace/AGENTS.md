@@ -30,6 +30,7 @@
 - 受控动作 API：`gatex_api_action`（非只读，强制人工审批，不豁免自动风险裁判），仅精确放行 6 条可逆止血/核销动作；其余写路径一律拒绝。
 - 只读 SQL：`gatex_sql_query`，复用宿主数据库连接，在 READ ONLY 事务与 5 秒超时内执行单条 SELECT/WITH/EXPLAIN，敏感表列拦截或脱敏，最多返回 200 行。
 - 只读 ES 诊断：`gatex_es_inspect`，仅限已登记双通道 `request_log` / `log_mirror`，动作 `cluster_health` / `indices` / `count` / `search`；强制剔除正文、请求/响应头与凭据字段。
+- 只读网络/TLS 探针：`gatex_net_probe`，仅限已登记目标 `postgres` / `redis` / `es_reqlog` / `es_logmirror` / `upstream_account`（可带 `account_id`），超时 5 秒，只返回 DNS/TCP/TLS 证书/HTTP 状态/TTFB/安全头，不读响应正文、不回显凭据。
 - 本地只读 Shell：`run_cmd`，仅允许 `ls`、`cat`、`head`、`tail`、`wc`、`pwd`、`uname`、`date`、`df`、`ps`（Alpine BusyBox 环境）。
 - 技能知识：通过 `load_skill` 按需加载内置运维技能及其参考手册。
 - 生产镜像内**没有**源码树、git、go、curl、dig、redis-cli 等工具；不要尝试调用或假设它们存在，也不要依赖源码路径或数据库直连。
