@@ -5,60 +5,17 @@
     the window, the scope and the six slicers (issue 200: models / task categories / days; issue 201: departments / users /
     API keys) the tree is narrowed by. Names are shown real (the key stays masked).
   -->
-  <div data-test="board-pivot">
-    <div class="flex flex-wrap items-center gap-x-3 gap-y-2 pb-2">
-      <span class="text-caption text-fg-muted">{{ t('businessBoard.pivot.presetLabel') }}</span>
-      <Segmented :model-value="currentPreset" :options="presetOptions" :label="t('businessBoard.pivot.presetLabel')" data-test="pivot-presets" @update:model-value="applyPreset" />
-      <span class="text-caption text-fg-muted">{{ t('businessBoard.pivot.colsetLabel') }}</span>
-      <Segmented :model-value="colSet" :options="colsetOptions" :label="t('businessBoard.pivot.colsetLabel')" data-test="pivot-colsets" @update:model-value="colSet = $event" />
-      <BoardSlicer
-        :label="t('businessBoard.pivot.slicer.model')"
-        :options="modelOptions"
-        :model-value="slicers.models"
-        :empty="t('businessBoard.pivot.slicer.empty')"
-        @update:model-value="setSlicer('models', $event)"
-      />
-      <BoardSlicer
-        :label="t('businessBoard.pivot.slicer.taskCategory')"
-        :options="taskOptions"
-        :model-value="slicers.taskCategories"
-        :empty="t('businessBoard.pivot.slicer.empty')"
-        @update:model-value="setSlicer('taskCategories', $event)"
-      />
-      <BoardSlicer
-        :label="t('businessBoard.pivot.slicer.day')"
-        :options="daySlicerOptions"
-        :model-value="slicers.days"
-        :empty="t('businessBoard.pivot.slicer.empty')"
-        @update:model-value="setSlicer('days', $event)"
-      />
-      <BoardSlicer
-        :label="t('businessBoard.pivot.slicer.department')"
-        :options="deptOptions"
-        :model-value="slicers.deptIds"
-        :empty="t('businessBoard.pivot.slicer.empty')"
-        @update:model-value="setSlicer('deptIds', $event)"
-      />
-      <BoardSlicer
-        :label="t('businessBoard.pivot.slicer.user')"
-        :options="userOptions"
-        :model-value="slicers.userIds"
-        :empty="t('businessBoard.pivot.slicer.empty')"
-        @update:model-value="setSlicer('userIds', $event)"
-      />
-      <BoardSlicer
-        :label="t('businessBoard.pivot.slicer.apiKey')"
-        :options="keyOptions"
-        :model-value="slicers.apiKeyIds"
-        :empty="t('businessBoard.pivot.slicer.empty')"
-        @update:model-value="setSlicer('apiKeyIds', $event)"
-      />
-      <GxButton v-if="sliced" size="sm" variant="text" data-test="pivot-slicer-clear" @click="clearSlicers">{{ t('businessBoard.pivot.slicer.clearAll') }}</GxButton>
-
-      <div class="ml-auto flex flex-wrap items-center gap-1">
-        <div class="min-w-[220px] flex-1" data-test="pivot-search">
-          <GxInput v-model="search" type="search" :placeholder="t('businessBoard.pivot.search')" />
-        </div>
+  <section class="rounded-lg border border-border bg-surface p-4" data-test="board-pivot">
+    <!-- 第 1 层：卡片顶栏（标题 + 列视图 + 表级动作） -->
+    <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+      <div class="flex min-w-0 items-center">
+        <h3 class="gx-card-title">{{ t('businessBoard.pivot.title') }}</h3>
+        <GxTooltip :content="t('businessBoard.pivot.subtitle')" width-class="w-80" data-test="pivot-subtitle" />
+      </div>
+      <div class="flex flex-wrap items-center gap-1.5">
+        <span class="text-caption text-fg-muted">{{ t('businessBoard.pivot.colsetLabel') }}</span>
+        <Segmented :model-value="colSet" :options="colsetOptions" :label="t('businessBoard.pivot.colsetLabel')" data-test="pivot-colsets" @update:model-value="colSet = $event" />
+        <span class="h-4 w-px bg-border" aria-hidden="true"></span>
         <GxButton v-if="dims.length > 1" size="sm" variant="text" :disabled="!root.result" :title="t('businessBoard.pivot.expandFirstTitle')" data-test="pivot-expand-first" @click="expandFirst">
           {{ t('businessBoard.pivot.expandFirst') }}
         </GxButton>
@@ -67,53 +24,114 @@
       </div>
     </div>
 
-    <div class="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-md border border-border bg-ink-50 px-2.5 py-1.5">
-      <div class="flex flex-wrap items-center gap-1" data-test="pivot-dims">
-        <template v-for="(dim, i) in dims" :key="dim">
-          <span class="inline-flex items-center gap-1 rounded bg-surface px-1.5 py-0.5 text-caption shadow-sm" data-test="pivot-dim-chip" :data-dim="dim">
-            <span class="text-fg-muted" data-test="pivot-dim-level">{{ i + 1 }}</span>
-            <span class="font-medium text-fg">{{ dimLabel(dim) }}</span>
-            <button
-              type="button"
-              class="text-fg-muted hover:text-fg disabled:opacity-30"
-              :disabled="i === 0"
-              :title="t('businessBoard.pivot.left')"
-              :aria-label="t('businessBoard.pivot.left')"
-              data-test="pivot-dim-left"
-              @click="move(i, -1)"
-            >
-              ←
-            </button>
-            <button
-              type="button"
-              class="text-fg-muted hover:text-fg disabled:opacity-30"
-              :disabled="i === dims.length - 1"
-              :title="t('businessBoard.pivot.right')"
-              :aria-label="t('businessBoard.pivot.right')"
-              data-test="pivot-dim-right"
-              @click="move(i, 1)"
-            >
-              →
-            </button>
-            <button
-              type="button"
-              class="text-fg-muted hover:text-danger disabled:opacity-30"
-              :disabled="!removable(i)"
-              :title="t('businessBoard.pivot.remove')"
-              :aria-label="t('businessBoard.pivot.remove')"
-              data-test="pivot-dim-remove"
-              @click="removeDim(i)"
-            >
-              ×
-            </button>
-          </span>
-        </template>
-        <GxButton v-for="dim in addable" :key="dim" size="sm" variant="text" :data-dim="dim" data-test="pivot-add-dim" @click="addDim(dim)">+ {{ dimLabel(dim) }}</GxButton>
-        <span v-if="addable.length === 0" class="ml-auto text-caption text-fg-muted" data-test="pivot-add-hint">{{ t('businessBoard.pivot.addHint') }}</span>
+    <!-- 第 2 层：维度编排槽（快捷预设 / 下钻层级 + 芯片 + 添加维度） -->
+    <div class="mt-3 flex flex-col gap-2 rounded-md border border-border bg-ink-50 px-3 py-2">
+      <div class="flex flex-wrap items-center gap-1.5">
+        <span class="text-caption text-fg-muted">{{ t('businessBoard.pivot.presetLabel') }}</span>
+        <Segmented :model-value="currentPreset" :options="presetOptions" :label="t('businessBoard.pivot.presetLabel')" data-test="pivot-presets" @update:model-value="applyPreset" />
+      </div>
+      <div class="flex w-full flex-wrap items-center gap-1.5">
+        <span class="shrink-0 text-caption text-fg-muted">{{ t('businessBoard.pivot.hierarchyLabel') }}</span>
+        <div class="flex min-w-0 flex-wrap items-center gap-1" data-test="pivot-dims">
+          <template v-for="(dim, i) in dims" :key="dim">
+            <span class="inline-flex items-center gap-1 rounded bg-surface px-1.5 py-0.5 text-caption shadow-sm" data-test="pivot-dim-chip" :data-dim="dim">
+              <span class="text-fg-muted" data-test="pivot-dim-level">{{ i + 1 }}</span>
+              <span class="font-medium text-fg">{{ dimLabel(dim) }}</span>
+              <button
+                type="button"
+                class="text-fg-muted hover:text-fg disabled:opacity-30"
+                :disabled="i === 0"
+                :title="t('businessBoard.pivot.left')"
+                :aria-label="t('businessBoard.pivot.left')"
+                data-test="pivot-dim-left"
+                @click="move(i, -1)"
+              >
+                ←
+              </button>
+              <button
+                type="button"
+                class="text-fg-muted hover:text-fg disabled:opacity-30"
+                :disabled="i === dims.length - 1"
+                :title="t('businessBoard.pivot.right')"
+                :aria-label="t('businessBoard.pivot.right')"
+                data-test="pivot-dim-right"
+                @click="move(i, 1)"
+              >
+                →
+              </button>
+              <button
+                type="button"
+                class="text-fg-muted hover:text-danger disabled:opacity-30"
+                :disabled="!removable(i)"
+                :title="t('businessBoard.pivot.remove')"
+                :aria-label="t('businessBoard.pivot.remove')"
+                data-test="pivot-dim-remove"
+                @click="removeDim(i)"
+              >
+                ×
+              </button>
+            </span>
+          </template>
+          <GxButton v-for="dim in addable" :key="dim" size="sm" variant="text" :data-dim="dim" data-test="pivot-add-dim" @click="addDim(dim)">+ {{ dimLabel(dim) }}</GxButton>
+        </div>
+        <span v-if="addable.length === 0" class="ml-auto shrink-0 text-caption text-fg-muted" data-test="pivot-add-hint">{{ t('businessBoard.pivot.addHint') }}</span>
       </div>
     </div>
 
-    <div class="mt-3">
+    <!-- 第 3 层：数据筛选与搜索（紧贴表头） -->
+    <div class="mt-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-border pb-3">
+      <div class="flex flex-wrap items-center gap-1.5">
+        <span class="text-caption text-fg-muted">{{ t('businessBoard.pivot.slicer.label') }}</span>
+        <BoardSlicer
+          :label="t('businessBoard.pivot.slicer.model')"
+          :options="modelOptions"
+          :model-value="slicers.models"
+          :empty="t('businessBoard.pivot.slicer.empty')"
+          @update:model-value="setSlicer('models', $event)"
+        />
+        <BoardSlicer
+          :label="t('businessBoard.pivot.slicer.taskCategory')"
+          :options="taskOptions"
+          :model-value="slicers.taskCategories"
+          :empty="t('businessBoard.pivot.slicer.empty')"
+          @update:model-value="setSlicer('taskCategories', $event)"
+        />
+        <BoardSlicer
+          :label="t('businessBoard.pivot.slicer.day')"
+          :options="daySlicerOptions"
+          :model-value="slicers.days"
+          :empty="t('businessBoard.pivot.slicer.empty')"
+          @update:model-value="setSlicer('days', $event)"
+        />
+        <BoardSlicer
+          :label="t('businessBoard.pivot.slicer.department')"
+          :options="deptOptions"
+          :model-value="slicers.deptIds"
+          :empty="t('businessBoard.pivot.slicer.empty')"
+          @update:model-value="setSlicer('deptIds', $event)"
+        />
+        <BoardSlicer
+          :label="t('businessBoard.pivot.slicer.user')"
+          :options="userOptions"
+          :model-value="slicers.userIds"
+          :empty="t('businessBoard.pivot.slicer.empty')"
+          @update:model-value="setSlicer('userIds', $event)"
+        />
+        <BoardSlicer
+          :label="t('businessBoard.pivot.slicer.apiKey')"
+          :options="keyOptions"
+          :model-value="slicers.apiKeyIds"
+          :empty="t('businessBoard.pivot.slicer.empty')"
+          @update:model-value="setSlicer('apiKeyIds', $event)"
+        />
+        <GxButton v-if="sliced" size="sm" variant="text" data-test="pivot-slicer-clear" @click="clearSlicers">{{ t('businessBoard.pivot.slicer.clearAll') }}</GxButton>
+      </div>
+      <div class="w-64 shrink-0 sm:w-72" data-test="pivot-search">
+        <GxInput v-model="search" type="search" :placeholder="t('businessBoard.pivot.search')" />
+      </div>
+    </div>
+
+    <div class="pt-2">
       <GxAlert v-if="root.error" type="error" data-test="pivot-error">
         <span class="text-fg">{{ root.error }}</span>
         <template #action><GxButton size="sm" @click="loadRoot()">{{ t('businessBoard.pivot.retry') }}</GxButton></template>
@@ -257,7 +275,7 @@
         </div>
       </div>
     </div>
-  </div>
+  </section>
 </template>
 
 <script setup lang="ts">
@@ -276,7 +294,7 @@ import {
   type BusinessWindowParams
 } from '@/api/businessBoard'
 import { errorMessage } from '@/api/errors'
-import { GxAlert, GxButton, GxEmpty, GxInput, GxSkeleton, GxSpinner, GxTag, useToast } from '@/components/base'
+import { GxAlert, GxButton, GxEmpty, GxInput, GxSkeleton, GxSpinner, GxTag, GxTooltip, useToast } from '@/components/base'
 import { formatCompact, formatHitRate, formatMoney, formatNumber, Segmented } from '@/components/house'
 import { GxIcon } from '@/components/icons'
 import { downloadBlob } from '@/utils/exportFile'

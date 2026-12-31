@@ -161,6 +161,8 @@ export default {
     title: '多维运营透视',
     subtitle: '统一承接部门 / API Key / 用户 / 模型 / 业务分类全部视角，通过快捷预设一键切换并支持逐层下钻',
     presetLabel: '快捷预设',
+    /** 维度编排槽的第二排：芯片序列前的小标签（issue 208）。 */
+    hierarchyLabel: '下钻层级',
     preset: {
       default: '默认运营 6 维',
       dept: '按部门',
@@ -198,6 +200,8 @@ export default {
     search: '搜索部门、实名用户、Key、模型或分类',
     /** 六个独立多选筛选器：模型 / 业务分类 / 日期（issue 200），部门 / 用户 / API Key（issue 201），与维度层级互不干扰。 */
     slicer: {
+      /** 数据筛选行前的小标签（issue 208）。 */
+      label: '筛选',
       model: '模型',
       taskCategory: '业务分类',
       day: '日期',

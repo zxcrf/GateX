@@ -4,67 +4,73 @@
     上月 / 本周至今 / 自定义 days), and the actions of the page (刷新, 复制速览, 导出运营报表). A team administrator is on
     their own team: no scope switch, no picker — the team is written out as text instead.
 
-    One compact line: the two ends of a custom window sit in a popover behind the period switch and the window pill, so
-    the KPI cards and the trend row stay in the first screen. The full window sentence is the pill's tooltip.
+    Two semantic lines (issue 208): 范围 + 页面操作 above, 周期 + 更新水位 below. A dock that keeps its height and its two
+    ends on one line in both states (全平台 / 团队) — no control drifts to a line of its own at 1280. The two ends of a custom
+    window sit in a popover behind the period switch and the window pill, so the KPI cards and the trend row stay in the
+    first screen. The full window sentence is the pill's tooltip.
   -->
-  <section class="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-border bg-surface px-3 py-2" data-test="board-filter">
-    <template v-if="platform">
-      <Segmented :model-value="state.scope" :options="scopeOptions" :label="t('businessBoard.scope.label')" data-test="board-scope" @update:model-value="emit('scope', $event)" />
-      <div v-if="state.scope === 'team'" class="w-44 max-w-full">
-        <TeamPicker id="board-team" :model-value="state.team || null" :teams="teams" :aria-label="t('businessBoard.scope.team')" @update:model-value="emit('team', $event)" />
+  <section class="flex flex-col gap-2 rounded-lg border border-border bg-surface px-3 py-2" data-test="board-filter">
+    <!-- 第 1 行：范围 + 页面操作（min-h 让全平台 / 团队切换时这一行等高，切换不跳） -->
+    <div class="flex min-h-8 flex-wrap items-center justify-between gap-x-3 gap-y-2">
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <span class="text-caption text-fg-muted">{{ t('businessBoard.scope.label') }}</span>
+        <template v-if="platform">
+          <Segmented :model-value="state.scope" :options="scopeOptions" :label="t('businessBoard.scope.label')" data-test="board-scope" @update:model-value="emit('scope', $event)" />
+          <div v-if="state.scope === 'team'" class="w-56 max-w-full">
+            <TeamPicker id="board-team" :model-value="state.team || null" :teams="teams" :aria-label="t('businessBoard.scope.team')" @update:model-value="emit('team', $event)" />
+          </div>
+        </template>
+        <!-- 团队管理员：锁定本团队（行首「范围」标签已说明这是范围，这里只写团队名） -->
+        <span v-else class="text-body font-medium text-fg" data-test="board-own-team">{{ ownTeamName || '—' }}</span>
+
+        <!-- 含下级团队: a team's own row only when switched off (the server's `subtree=0`)；平台与团队管理员都能切换 -->
+        <label v-if="!platform || state.scope === 'team'" class="gx-check-label" :title="t('businessBoard.scope.subtree')">
+          <input type="checkbox" class="gx-checkbox" :checked="state.subtree" data-test="board-subtree" @change="emit('subtree', ($event.target as HTMLInputElement).checked)" />
+          {{ t('businessBoard.scope.subtree') }}
+        </label>
       </div>
-    </template>
-    <!-- 团队管理员：锁定本团队 -->
-    <span v-else class="flex items-center gap-2 text-body text-fg" data-test="board-own-team">
-      <span class="text-fg-muted">{{ t('businessBoard.scope.team') }}</span>
-      <span class="font-medium">{{ ownTeamName || '—' }}</span>
-    </span>
 
-    <!-- 含下级团队: a team's own row only when switched off (the server's `subtree=0`) -->
-    <label v-if="state.scope === 'team'" class="gx-check-label" :title="t('businessBoard.scope.subtree')">
-      <input type="checkbox" class="gx-checkbox" :checked="state.subtree" data-test="board-subtree" @change="emit('subtree', ($event.target as HTMLInputElement).checked)" />
-      {{ t('businessBoard.scope.subtree') }}
-    </label>
-
-    <span class="text-ink-300" aria-hidden="true">·</span>
-
-    <!-- The period, and the window it comes to: both ends of a custom window open in the popover below. -->
-    <div ref="anchorRef" class="flex min-w-0 items-center gap-2">
-      <Segmented :model-value="activePreset" :options="presetOptions" :label="t('businessBoard.period.label')" data-test="board-period" @update:model-value="pickPreset" />
-      <GxButton
-        v-if="pillShort"
-        size="sm"
-        :danger="!!issue"
-        :title="pillTitle"
-        :aria-label="`${pillShort}，${t('businessBoard.period.edit')}`"
-        aria-haspopup="dialog"
-        :aria-expanded="datesOpen"
-        :aria-controls="datesOpen ? panelId : undefined"
-        data-test="board-window"
-        @click="toggleDates"
-      >
-        <template #icon><GxIcon name="calendar" size="14px" /></template>
-        <span class="max-w-[13rem] truncate">{{ pillShort }}</span>
-      </GxButton>
-      <!-- 每小时更新 · HH:00 (issue 197): the window ends at the closed-hour watermark, not at "now". Compact so the
-           actions stay on the dock's single line at 1280; the full 截止至 MM-DD HH:00 is the tooltip. -->
-      <span v-if="watermark" class="shrink-0 whitespace-nowrap text-caption text-fg-muted" :title="watermarkTitle" data-test="board-watermark">{{ watermark }}</span>
+      <div class="flex flex-wrap items-center gap-2">
+        <GxButton size="sm" :loading="busy" data-test="board-refresh" @click="emit('refresh')">
+          <template #icon><GxIcon name="refresh" /></template>
+          {{ t('businessBoard.actions.refresh') }}
+        </GxButton>
+        <GxButton size="sm" :title="t('businessBoard.actions.copyBrief')" data-test="board-copy" @click="emit('copy')">
+          <template #icon><GxIcon name="copy" /></template>
+          {{ t('businessBoard.actions.copyBrief') }}
+        </GxButton>
+        <!-- 导出运营报表: the server streams the whole window as one .zip (all six dimensions). -->
+        <GxButton size="sm" variant="primary" :disabled="!exportable" :loading="exporting" :title="t('businessBoard.actions.export')" data-test="board-export" @click="emit('export')">
+          <template #icon><GxIcon name="download" /></template>
+          {{ exporting ? t('businessBoard.actions.exporting') : t('businessBoard.actions.export') }}
+        </GxButton>
+      </div>
     </div>
 
-    <div class="ml-auto flex flex-wrap items-center gap-2">
-      <GxButton size="sm" :loading="busy" data-test="board-refresh" @click="emit('refresh')">
-        <template #icon><GxIcon name="refresh" /></template>
-        {{ t('businessBoard.actions.refresh') }}
-      </GxButton>
-      <GxButton size="sm" :title="t('businessBoard.actions.copyBrief')" data-test="board-copy" @click="emit('copy')">
-        <template #icon><GxIcon name="copy" /></template>
-        {{ t('businessBoard.actions.copyShort') }}
-      </GxButton>
-      <!-- 导出运营报表: the server streams the whole window as one .zip (all six dimensions). -->
-      <GxButton size="sm" variant="primary" :disabled="!exportable" :loading="exporting" :title="t('businessBoard.actions.export')" data-test="board-export" @click="emit('export')">
-        <template #icon><GxIcon name="download" /></template>
-        {{ exporting ? t('businessBoard.actions.exporting') : t('businessBoard.actions.export') }}
-      </GxButton>
+    <!-- 第 2 行：周期 + 更新水位 -->
+    <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t border-border pt-2">
+      <div ref="anchorRef" class="flex min-w-0 flex-wrap items-center gap-2">
+        <span class="text-caption text-fg-muted">{{ t('businessBoard.period.label') }}</span>
+        <Segmented :model-value="activePreset" :options="presetOptions" :label="t('businessBoard.period.label')" data-test="board-period" @update:model-value="pickPreset" />
+        <GxButton
+          v-if="pillShort"
+          size="sm"
+          :danger="!!issue"
+          :title="pillTitle"
+          :aria-label="`${pillShort}，${t('businessBoard.period.edit')}`"
+          aria-haspopup="dialog"
+          :aria-expanded="datesOpen"
+          :aria-controls="datesOpen ? panelId : undefined"
+          data-test="board-window"
+          @click="toggleDates"
+        >
+          <template #icon><GxIcon name="calendar" size="14px" /></template>
+          <span class="max-w-[13rem] truncate">{{ pillShort }}</span>
+        </GxButton>
+      </div>
+      <!-- 每小时更新 · HH:00 (issue 197): the window ends at the closed-hour watermark, not at "now". Its own end of the
+           period line; the full 截止至 MM-DD HH:00 is the tooltip. -->
+      <span v-if="watermark" class="shrink-0 whitespace-nowrap text-caption text-fg-muted" :title="watermarkTitle" data-test="board-watermark">{{ watermark }}</span>
     </div>
 
     <!-- 自定义周期：两天（都包含），服务端读作 [开始, 结束 + 1 天)；说不通的窗口先在浮层里说清楚，不发请求。 -->

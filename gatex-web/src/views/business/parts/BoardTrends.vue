@@ -2,11 +2,16 @@
   <div class="grid grid-cols-1 gap-4 xl:grid-cols-3" data-test="board-trends">
     <!-- 增长：每日 Token 或每日费用（费用 only while money is on, §3.8），一条主折线 + 一条 `dashed` 的日均（§6.2） -->
     <section class="min-w-0 rounded-lg border border-border bg-surface p-4" data-test="trend-tokens">
-      <CardHeader :title="t(metric === 'cost' ? 'businessBoard.trends.cost' : 'businessBoard.trends.tokens')" :subtitle="growthSubtitle">
-        <template v-if="costVisible" #action>
-          <Segmented v-model="metric" :options="modeOptions" :label="t('businessBoard.trends.tokens')" />
-        </template>
-      </CardHeader>
+      <!-- 标题与 [Token | 费用] 同一行，副标题独占下方全宽一行 (issue 208)：窄卡里两者挤在一行会把「已过 N 天」挤成孤字 -->
+      <div class="mb-4">
+        <div class="flex items-start justify-between gap-3">
+          <h3 class="gx-card-title min-w-0 truncate">{{ t(metric === 'cost' ? 'businessBoard.trends.cost' : 'businessBoard.trends.tokens') }}</h3>
+          <div v-if="costVisible" class="shrink-0">
+            <Segmented v-model="metric" :options="modeOptions" :label="t('businessBoard.trends.tokens')" />
+          </div>
+        </div>
+        <p v-if="growthSubtitle" class="gx-card-subtitle" data-test="card-subtitle">{{ growthSubtitle }}</p>
+      </div>
       <GxSkeleton v-if="loading && !data" height="200px" />
       <GxAlert v-else-if="error" type="error" data-test="trend-tokens-error">
         <span class="text-fg">{{ error }}</span>
